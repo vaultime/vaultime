@@ -2,15 +2,22 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Input reports of controllers that `XInput` does not see. Most controllers
-//! describe their reports to Windows, but those of Sony and Nintendo switch
-//! to layouts of their own once Steam talks to them. The layouts follow
-//! SDL's HIDAPI drivers.
+//! describe their reports to Windows, but those of Valve, Sony and Nintendo
+//! switch to layouts of their own once Steam talks to them. The layouts
+//! follow SDL's HIDAPI drivers.
 
 use super::Axis;
 
+const VALVE: u16 = 0x28DE;
 const SONY: u16 = 0x054C;
 const NINTENDO: u16 = 0x057E;
 
+/// Steam Controllers, wired or with their receivers, the one of 2026 also
+/// over Bluetooth, and the Steam Deck. The first Steam Controller sends its
+/// reports in pieces over Bluetooth, so it is left out there.
+const STEAM_CONTROLLERS: [u16; 9] = [
+    0x1101, 0x1102, 0x1142, 0x1201, 0x1205, 0x1302, 0x1303, 0x1304, 0x1305,
+];
 /// Both models of the `DualShock` 4, its Strikepad model and its wireless
 /// adapter.
 const DUALSHOCK_4: [u16; 4] = [0x05C4, 0x05C5, 0x09CC, 0x0BA0];
@@ -18,6 +25,27 @@ const DUALSHOCK_4: [u16; 4] = [0x05C4, 0x05C5, 0x09CC, 0x0BA0];
 const DUALSENSE: [u16; 2] = [0x0CE6, 0x0DF2];
 /// Joy-Con, the Joy-Con charging grip and the Switch Pro Controller.
 const SWITCH: [u16; 4] = [0x2006, 0x2007, 0x2009, 0x200E];
+
+const TRITON_STATE: u8 = 0x42;
+const TRITON_STATE_BLE: u8 = 0x45;
+const TRITON_STATE_TIMESTAMP: u8 = 0x47;
+/// Where the pads start in a Triton state, before and after the timestamp
+/// of the timestamped state.
+const TRITON_PADS: usize = 18;
+const TRITON_PADS_AFTER_TIMESTAMP: usize = 20;
+
+/// Older Steam Controllers and the Steam Deck use no report IDs, so their
+/// reports start with 0, then each message with this version, its type and
+/// its length.
+const VALVE_REPORT_ID: u8 = 0;
+const VALVE_VERSION: [u8; 2] = [0x01, 0x00];
+const VALVE_HEADER_LEN: usize = 4;
+const VALVE_STATE: u8 = 1;
+const VALVE_BLE_STATE: u8 = 7;
+const DECK_STATE: u8 = 9;
+/// The analog triggers of the older Steam Controller sit in bytes 3 and 4
+/// of its button bits.
+const VALVE_TRIGGER_BITS: u64 = 0xFFFF << 24;
 
 const PLAYSTATION_STATE: u8 = 0x01;
 /// Bluetooth states of the `DualShock` 4 once Steam turned on its full reports.
@@ -44,6 +72,7 @@ const GENERIC_AXES: std::ops::RangeInclusive<u16> = 0x30..=0x39;
 /// Controllers whose reports this module reads itself.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Family {
+    Steam,
     DualShock4,
     DualSense,
     Switch,
@@ -52,6 +81,7 @@ pub enum Family {
 impl Family {
     pub fn of(vendor: u16, product: u16) -> Option<Self> {
         match vendor {
+            VALVE if STEAM_CONTROLLERS.contains(&product) => Some(Self::Steam),
             SONY if DUALSHOCK_4.contains(&product) => Some(Self::DualShock4),
             SONY if DUALSENSE.contains(&product) => Some(Self::DualSense),
             NINTENDO if SWITCH.contains(&product) => Some(Self::Switch),
@@ -62,6 +92,7 @@ impl Family {
     /// Reads `report` if it is a state in this family's own layout.
     pub fn parse(self, report: &[u8]) -> Option<Report> {
         match self {
+            Self::Steam => steam(report),
             Self::DualShock4 => dualshock_4(report),
             Self::DualSense => dualsense(report),
             Self::Switch => switch(report),
@@ -73,6 +104,9 @@ impl Family {
 /// axes of one only compare with the same layout.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Layout {
+    SteamController,
+    SteamDeck,
+    Triton,
     PlayStation,
     DualSense,
     Switch,
@@ -99,6 +133,23 @@ pub struct AxisValue {
 }
 
 impl AxisValue {
+    fn stick(value: i16) -> Self {
+        Self {
+            value: value.into(),
+            minimum: i16::MIN.into(),
+            maximum: i16::MAX.into(),
+        }
+    }
+
+    /// Steam triggers use the positive half of a signed 16-bit value.
+    fn trigger(value: i64) -> Self {
+        Self {
+            value,
+            minimum: 0,
+            maximum: i16::MAX.into(),
+        }
+    }
+
     fn byte(value: u8) -> Self {
         Self {
             value: value.into(),
@@ -154,6 +205,80 @@ impl Pad {
     pub fn reported(&self) -> bool {
         !self.layouts.is_empty()
     }
+}
+
+fn steam(report: &[u8]) -> Option<Report> {
+    match *report.first()? {
+        TRITON_STATE | TRITON_STATE_BLE => triton(report, TRITON_PADS),
+        TRITON_STATE_TIMESTAMP => triton(report, TRITON_PADS_AFTER_TIMESTAMP),
+        _ => valve_message(report),
+    }
+}
+
+/// The Steam Controller of 2026: a sequence number, the buttons, both
+/// triggers, both sticks, then each pad with its pressure.
+fn triton(report: &[u8], pads: usize) -> Option<Report> {
+    let mut axes = vec![
+        AxisValue::trigger(i16_at(report, 6)?.into()),
+        AxisValue::trigger(i16_at(report, 8)?.into()),
+    ];
+    for at in [10, 12, 14, 16, pads, pads + 2, pads + 6, pads + 8] {
+        axes.push(AxisValue::stick(i16_at(report, at)?));
+    }
+    Some(Report {
+        layout: Layout::Triton,
+        buttons: u32_at(report, 2)?.into(),
+        axes,
+    })
+}
+
+/// Windows keeps the report ID of 0 in front of the message, which hidapi
+/// drops.
+fn valve_message(report: &[u8]) -> Option<Report> {
+    let header = 1;
+    if report.first() != Some(&VALVE_REPORT_ID)
+        || report.get(header..header + 2) != Some(&VALVE_VERSION[..])
+    {
+        return None;
+    }
+    let payload = report.get(header + VALVE_HEADER_LEN..)?;
+    match report[header + 2] {
+        VALVE_STATE | VALVE_BLE_STATE => steam_controller(payload),
+        DECK_STATE => steam_deck(payload),
+        _ => None,
+    }
+}
+
+/// A packet number, the buttons with both triggers inside, then both pads.
+/// The left pad doubles as the stick.
+fn steam_controller(payload: &[u8]) -> Option<Report> {
+    let buttons = u64_at(payload, 4)?;
+    let mut axes = vec![AxisValue::byte(payload[7]), AxisValue::byte(payload[8])];
+    for at in [12, 14, 16, 18] {
+        axes.push(AxisValue::stick(i16_at(payload, at)?));
+    }
+    Some(Report {
+        layout: Layout::SteamController,
+        buttons: (buttons & !VALVE_TRIGGER_BITS).into(),
+        axes,
+    })
+}
+
+/// A packet number, the buttons, both pads, motion, then the triggers and
+/// both sticks.
+fn steam_deck(payload: &[u8]) -> Option<Report> {
+    let mut axes = vec![
+        AxisValue::trigger(u16_at(payload, 40)?.into()),
+        AxisValue::trigger(u16_at(payload, 42)?.into()),
+    ];
+    for at in [12, 14, 16, 18, 44, 46, 48, 50] {
+        axes.push(AxisValue::stick(i16_at(payload, at)?));
+    }
+    Some(Report {
+        layout: Layout::SteamDeck,
+        buttons: u64_at(payload, 4)?.into(),
+        axes,
+    })
 }
 
 fn dualshock_4(report: &[u8]) -> Option<Report> {
@@ -284,9 +409,29 @@ fn field_mask(bits: u16) -> i64 {
     (1_i64 << bits.clamp(1, 32)) - 1
 }
 
+fn i16_at(bytes: &[u8], at: usize) -> Option<i16> {
+    Some(i16::from_le_bytes(bytes.get(at..at + 2)?.try_into().ok()?))
+}
+
+fn u16_at(bytes: &[u8], at: usize) -> Option<u16> {
+    Some(u16::from_le_bytes(bytes.get(at..at + 2)?.try_into().ok()?))
+}
+
+fn u32_at(bytes: &[u8], at: usize) -> Option<u32> {
+    Some(u32::from_le_bytes(bytes.get(at..at + 4)?.try_into().ok()?))
+}
+
+fn u64_at(bytes: &[u8], at: usize) -> Option<u64> {
+    Some(u64::from_le_bytes(bytes.get(at..at + 8)?.try_into().ok()?))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn put(bytes: &mut [u8], at: usize, value: &[u8]) {
+        bytes[at..at + value.len()].copy_from_slice(value);
+    }
 
     /// Feeds reports to a fresh pad and returns which ones counted.
     fn inputs(family: Family, reports: &[Vec<u8>]) -> Vec<bool> {
@@ -299,11 +444,147 @@ mod tests {
 
     #[test]
     fn finds_families_by_vendor_and_product() {
+        assert_eq!(Family::of(VALVE, 0x1302), Some(Family::Steam));
+        assert_eq!(Family::of(VALVE, 0x1142), Some(Family::Steam));
         assert_eq!(Family::of(SONY, 0x0CE6), Some(Family::DualSense));
         assert_eq!(Family::of(SONY, 0x09CC), Some(Family::DualShock4));
         assert_eq!(Family::of(NINTENDO, 0x2009), Some(Family::Switch));
-        // An unknown Sony device is left alone.
+        // A Valve VR controller and an unknown Sony device are left alone.
+        assert_eq!(Family::of(VALVE, 0x2101), None);
         assert_eq!(Family::of(SONY, 0x0268), None);
+    }
+
+    fn triton(id: u8, pads: usize, change: impl Fn(&mut [u8])) -> Vec<u8> {
+        let mut report = vec![0_u8; 64];
+        report[0] = id;
+        // The timestamp before the pads of the timestamped state ticks on.
+        put(&mut report, 18, &[0x34, 0x12]);
+        // Pressure changes while a thumb rests on a pad.
+        put(&mut report, pads + 4, &[0x00, 0x10]);
+        change(&mut report);
+        report
+    }
+
+    #[test]
+    fn reads_the_new_steam_controller() {
+        let rest = triton(TRITON_STATE, TRITON_PADS, |_| {});
+        let report = Family::Steam.parse(&rest).unwrap();
+        assert_eq!(report.layout, Layout::Triton);
+        assert_eq!(report.axes.len(), 10);
+
+        let pressed = triton(TRITON_STATE, TRITON_PADS, |r| r[2] = 0x01);
+        let stick = triton(TRITON_STATE, TRITON_PADS, |r| {
+            put(r, 10, &20_000_i16.to_le_bytes());
+        });
+        let trigger = triton(TRITON_STATE, TRITON_PADS, |r| {
+            put(r, 8, &30_000_i16.to_le_bytes());
+        });
+        let pad = triton(TRITON_STATE, TRITON_PADS, |r| {
+            put(r, 26, &(-15_000_i16).to_le_bytes());
+        });
+        let jitter = triton(TRITON_STATE, TRITON_PADS, |r| {
+            put(r, 10, &900_i16.to_le_bytes());
+            put(r, 1, &[7]);
+            put(r, 22, &[0xFF, 0x7F]);
+            put(r, 30, &[0x55; 20]);
+        });
+        assert_eq!(
+            inputs(
+                Family::Steam,
+                &[rest.clone(), jitter, pressed, rest.clone(), stick]
+            ),
+            [false, false, true, true, true]
+        );
+        assert_eq!(
+            inputs(Family::Steam, &[rest.clone(), trigger]),
+            [false, true]
+        );
+        assert_eq!(inputs(Family::Steam, &[rest, pad]), [false, true]);
+    }
+
+    #[test]
+    fn skips_the_timestamp_of_the_timestamped_triton_state() {
+        let rest = triton(TRITON_STATE_TIMESTAMP, TRITON_PADS_AFTER_TIMESTAMP, |_| {});
+        let ticked = triton(TRITON_STATE_TIMESTAMP, TRITON_PADS_AFTER_TIMESTAMP, |r| {
+            put(r, 18, &[0xFF, 0x7F]);
+        });
+        let pad = triton(TRITON_STATE_TIMESTAMP, TRITON_PADS_AFTER_TIMESTAMP, |r| {
+            put(r, 20, &25_000_i16.to_le_bytes());
+        });
+        assert_eq!(
+            inputs(Family::Steam, &[rest.clone(), ticked, rest, pad]),
+            [false, false, false, true]
+        );
+    }
+
+    fn valve(kind: u8, change: impl Fn(&mut [u8])) -> Vec<u8> {
+        let mut payload = vec![0_u8; 60];
+        // The packet number counts up with every report.
+        put(&mut payload, 0, &[9, 9, 9, 9]);
+        change(&mut payload);
+        let mut report = vec![VALVE_REPORT_ID];
+        report.extend_from_slice(&VALVE_VERSION);
+        report.extend_from_slice(&[kind, 60]);
+        report.extend_from_slice(&payload);
+        report
+    }
+
+    #[test]
+    fn reads_older_steam_controllers() {
+        for kind in [VALVE_STATE, VALVE_BLE_STATE] {
+            let rest = valve(kind, |_| {});
+            let button = valve(kind, |p| p[4] = 0x80);
+            let trigger = valve(kind, |p| p[8] = 200);
+            let pad = valve(kind, |p| put(p, 16, &12_000_i16.to_le_bytes()));
+            let gyro = valve(kind, |p| put(p, 20, &[0x7F; 20]));
+            let parsed = Family::Steam.parse(&rest).unwrap();
+            assert_eq!(parsed.layout, Layout::SteamController);
+            assert_eq!(parsed.buttons, 0, "the triggers are not buttons");
+            assert_eq!(
+                inputs(
+                    Family::Steam,
+                    &[rest.clone(), gyro, button, rest, trigger, pad]
+                ),
+                [false, false, true, true, true, true]
+            );
+        }
+        // hidapi's form without the report ID never reaches Vaultime.
+        assert_eq!(Family::Steam.parse(&valve(VALVE_STATE, |_| {})[1..]), None);
+    }
+
+    #[test]
+    fn reads_the_steam_deck() {
+        let rest = valve(DECK_STATE, |_| {});
+        let stick = valve(DECK_STATE, |p| {
+            put(p, 46, &(-20_000_i16).to_le_bytes());
+        });
+        let trigger = valve(DECK_STATE, |p| put(p, 42, &20_000_u16.to_le_bytes()));
+        let back = valve(DECK_STATE, |p| p[11] = 0x02);
+        let motion = valve(DECK_STATE, |p| put(p, 20, &[0x40; 20]));
+        assert_eq!(
+            Family::Steam.parse(&rest).unwrap().layout,
+            Layout::SteamDeck
+        );
+        assert_eq!(
+            inputs(
+                Family::Steam,
+                &[rest.clone(), motion, stick, rest, trigger, back]
+            ),
+            [false, false, true, true, true, true]
+        );
+    }
+
+    #[test]
+    fn ignores_other_steam_messages() {
+        assert_eq!(Family::Steam.parse(&valve(3, |_| {})), None);
+        assert_eq!(Family::Steam.parse(&[0x43, 0, 0, 0]), None);
+        // A Triton battery report whose bytes look like a message header.
+        let mut battery = valve(VALVE_STATE, |_| {});
+        battery[0] = 0x43;
+        assert_eq!(Family::Steam.parse(&battery), None);
+        assert_eq!(Family::Steam.parse(&[]), None);
+        // Too short for its layout.
+        assert_eq!(Family::Steam.parse(&[TRITON_STATE, 0, 0]), None);
     }
 
     /// A short Sony state at rest: centered sticks, no hat.
