@@ -79,6 +79,11 @@ Frontend, from `apps/desktop`:
   `npx vite preview --outDir dist-mock` shows the UI in a browser with sample
   data. `bash ../../scripts/ui-screenshots.sh <folder> [page ...]` captures
   pages with headless Edge, `HEIGHT=1800` for long ones.
+- The landing page offers that UI as a demo, which `scripts/build-site.py`
+  builds into `/demo` with `VITE_DEMO=1`: the made-up games only, and nothing
+  that needs files, other PCs, the internet or the system. A new control that
+  needs one of those stays out of the demo behind `DEMO` from `lib/demo.ts`,
+  and the demo leaves no request outside its folder.
 
 Rust, from `apps/desktop/src-tauri` or `apps/api`:
 

@@ -30,6 +30,38 @@
   }
 })();
 
+// Puts the app itself with its made-up games in place of the picture of Home
+// when asked, and the picture back with the next click. The frame may neither
+// leave the page nor open windows. Narrow screens keep the picture, as the
+// app needs a window of its smallest size.
+(() => {
+  const demo = document.querySelector(".demo");
+  const shot = document.querySelector(".shot");
+  const picture = shot?.querySelector("img");
+  const toggle = demo?.querySelector("button");
+  if (!demo || !picture || !toggle) return;
+  const offer = toggle.textContent;
+  let frame = null;
+  toggle.addEventListener("click", () => {
+    if (frame) {
+      frame.remove();
+      frame = null;
+      picture.hidden = false;
+      toggle.textContent = offer;
+      return;
+    }
+    frame = document.createElement("iframe");
+    frame.src = "/demo/";
+    frame.title = "Vaultime with made-up games";
+    frame.setAttribute("sandbox", "allow-scripts allow-same-origin allow-forms");
+    picture.hidden = true;
+    shot.append(frame);
+    toggle.textContent = "Show the picture again";
+    frame.focus();
+  });
+  demo.hidden = false;
+})();
+
 // Marks the section of a documentation page that is in view in its list of
 // sections.
 (() => {

@@ -139,6 +139,12 @@ nav a[aria-current="page"] { color: var(--text); }
    corners and the window's border in the accent of the page. */
 .shot { margin-top: 56px; }
 .shot img { display: block; width: 100%; height: auto; box-shadow: 0 48px 120px -48px rgb(0 0 0 / 0.8); }
+/* The demo in place of the picture, which draws the border itself. */
+.shot iframe { display: block; width: 100%; aspect-ratio: 16 / 10; border: 0; border-radius: 12px; background: var(--ink);
+  box-shadow: 0 48px 120px -48px rgb(0 0 0 / 0.8); }
+.demo { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 20px; margin-top: 20px; }
+.demo p { flex: 1 1 320px; font-size: 14px; color: var(--faint); }
+.demo a { color: var(--soft); }
 .doc .lead a { color: var(--violet); text-decoration: none; }
 .doc .lead a:hover { color: var(--violet-hover); }
 
@@ -232,6 +238,13 @@ nav a[aria-current="page"] { color: var(--text); }
 .docs-card-title { font-family: var(--display); font-stretch: 125%; font-weight: 760; font-size: 19px; line-height: 1.2; letter-spacing: -0.01em; color: var(--text); }
 .docs-card:hover .docs-card-title { color: var(--violet); }
 .docs-card-lead { font-size: 14px; line-height: 1.5; color: var(--faint); }
+
+/* The app's smallest window does not fit narrower screens, which keep the
+   picture, also when the window shrinks with the demo open. */
+@media (max-width: 1099px) {
+  .demo, .shot iframe { display: none; }
+  .shot img[hidden] { display: block !important; }
+}
 
 @media (max-width: 1180px) {
   .docs.has-toc { grid-template-columns: 220px minmax(0, 1fr); }

@@ -3,7 +3,9 @@
 
 // Writes the notices of the software and fonts the app bundles, for the
 // installers and Settings, About. Run by `npm run dev` and `npm run build`.
-//   node scripts/third-party-notices.mjs
+//   node scripts/third-party-notices.mjs [--frontend <file>]
+// With --frontend it writes only the npm packages into <file>, for the demo
+// on the website, which runs the frontend alone.
 // Reads the Rust crates through `cargo metadata`, those every platform build
 // links in, and the npm packages the frontend ships from package-lock.json.
 // Each license text appears once, with every package that comes with it.
@@ -16,7 +18,9 @@ import { fileURLToPath } from "node:url";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const desktop = join(root, "apps/desktop");
-const output = join(desktop, "public/third-party-notices.txt");
+const frontendFlag = process.argv.indexOf("--frontend");
+const frontendOnly = frontendFlag >= 0;
+const output = frontendOnly ? process.argv[frontendFlag + 1] : join(desktop, "public/third-party-notices.txt");
 
 // Packages the frontend build tools put parts of into the app: Tailwind's
 // base styles and Vite's module loader.
@@ -100,7 +104,7 @@ function npmPackages() {
 const byName = (a, b) => a.name.localeCompare(b.name) || a.version.localeCompare(b.version);
 const groups = [
   ["Fonts and frontend libraries", npmPackages().sort(byName)],
-  ["Rust crates", crates().sort(byName)],
+  ...(frontendOnly ? [] : [["Rust crates", crates().sort(byName)]]),
 ];
 
 // Each text once, named by the packages that come with it.

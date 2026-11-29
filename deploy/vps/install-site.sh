@@ -68,8 +68,12 @@ $domain {
 		Strict-Transport-Security "max-age=$hsts_max_age_secs"
 		X-Content-Type-Options nosniff
 		Referrer-Policy no-referrer
-		Content-Security-Policy "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'"
 	}
+	# Only the demo may show inside a page, and only inside a page of this site.
+	@demo path /demo/*
+	@not_demo not path /demo/*
+	header @demo Content-Security-Policy "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; frame-ancestors 'self'"
+	header @not_demo Content-Security-Policy "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'"
 	# Installers change behind the same latest links, so browsers and the
 	# updater always ask again.
 	handle_path /downloads/* {

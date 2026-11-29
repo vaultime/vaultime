@@ -3,12 +3,14 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Builds the website into dist-site: the landing page, its styles and art,
 the fonts the app ships, the documentation, the screenshots and HTML versions
-of the privacy policy and the changelog.
+of the privacy policy and the changelog, and the demo of the landing page.
 
     python scripts/build-site.py
 
-Needs `npm ci` in apps/desktop first for the font files. The fonts are served
-with the site, so visitors make no requests to font services.
+Needs `npm ci` in apps/desktop first for the font files and the demo. The
+fonts are served with the site, so visitors make no requests to font services.
+The demo in /demo is the app's frontend with its sample data, built with
+VITE_DEMO, which leaves out what needs files, other PCs or the internet.
 
 The documentation lives in docs/site/docs, one Markdown file per page. Its
 sidebar, page order and groups come from DOCS_NAV below, so a new page is a
@@ -23,8 +25,10 @@ for search engines, and sitemap.xml and robots.txt list what they may show.
 
 import html
 import json
+import os
 import re
 import shutil
+import subprocess
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -34,7 +38,10 @@ GUIDES = SITE / "guides"
 SCREENSHOTS = ROOT / "assets/screenshots"
 ART = SITE / "art"
 OUT = ROOT / "dist-site"
-FONTS = ROOT / "apps/desktop/node_modules/@fontsource-variable"
+DESKTOP = ROOT / "apps/desktop"
+FONTS = DESKTOP / "node_modules/@fontsource-variable"
+DEMO_COVERS = ROOT / "assets/mock-covers"
+DEMO_SHOTS = ROOT / "assets/mock-screenshots"
 REPO_URL = "https://github.com/vaultime/vaultime"
 SITE_URL = "https://vaultime.codfishcloud.de"
 SOCIAL_PREVIEW = ROOT / "assets/social-preview.png"
@@ -440,6 +447,7 @@ def sitemap():
 # The installers are no pages to show.
 ROBOTS = f"""User-agent: *
 Disallow: /downloads/
+Disallow: /demo/
 
 Sitemap: {SITE_URL}/sitemap.xml
 """
@@ -528,6 +536,26 @@ def build_docs(template, nav=DOCS_NAV, folder=DOCS, url=doc_url, name="Docs", in
         )
 
 
+def build_demo():
+    """The app's frontend with its made-up games under /demo, with the notices
+    of the packages it ships."""
+    node = shutil.which("node")
+    if node is None:
+        raise SystemExit("the demo needs Node.js")
+    demo = OUT / "demo"
+    subprocess.run(
+        [node, str(DESKTOP / "node_modules/vite/bin/vite.js"), "build", "--base", "/demo/",
+         "--outDir", str(demo), "--emptyOutDir", "--logLevel", "error"],
+        cwd=DESKTOP, env={**os.environ, "VITE_MOCK_IPC": "1", "VITE_DEMO": "1"}, check=True,
+    )
+    subprocess.run(
+        [node, str(ROOT / "scripts/third-party-notices.mjs"), "--frontend", str(demo / "third-party-notices.txt")],
+        check=True, stdout=subprocess.DEVNULL,
+    )
+    shutil.copytree(DEMO_COVERS, demo / "covers")
+    shutil.copytree(DEMO_SHOTS, demo / "shots")
+
+
 def main():
     # Empties the folder instead of removing it, so a server running in it
     # keeps working on Windows.
@@ -556,6 +584,7 @@ def main():
         (OUT / name).write_text(text_page(template, title, body, f"/{name}", description), encoding="utf8", newline="\n")
     build_docs(template)
     build_docs(template, GUIDES_NAV, GUIDES, guide_url, "Guides", "Playtime guides")
+    build_demo()
     (OUT / "sitemap.xml").write_text(sitemap(), encoding="utf8", newline="\n")
     (OUT / "robots.txt").write_text(ROBOTS, encoding="utf8", newline="\n")
     print("wrote", ", ".join(sorted(path.name for path in OUT.iterdir())))
