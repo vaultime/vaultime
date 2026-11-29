@@ -2,7 +2,7 @@
 
 Every game has a page in the colors of its cover, with its history, its totals and the settings that decide how it is tracked.
 
-![A game page with its history, recent sessions and totals](../../../assets/screenshots/game.png "A game page takes its tint from the cover.")
+![A game page with its history, recent sessions and totals](../../../assets/screenshots/game.webp "A game page takes its tint from the cover.")
 
 ## History
 

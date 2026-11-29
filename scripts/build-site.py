@@ -413,7 +413,7 @@ def landing_page(template):
         "url": f"{SITE_URL}/",
         "downloadUrl": f"{SITE_URL}/#download",
         "image": f"{SITE_URL}/social-preview.png",
-        "screenshot": f"{SITE_URL}/screenshots/library.png",
+        "screenshot": f"{SITE_URL}/screenshots/library.webp",
         "license": "https://www.gnu.org/licenses/gpl-3.0.html",
         "isAccessibleForFree": True,
         "offers": {"@type": "Offer", "price": "0", "priceCurrency": "EUR"},

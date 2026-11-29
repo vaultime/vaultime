@@ -9,14 +9,18 @@
 #   bash ../../scripts/ui-screenshots.sh <output-folder> [page ...]
 #
 # WIDTH and HEIGHT set the window, 1440 by 900 by default. The app's smallest
-# window is 900 by 600. PORT is the preview port, 4173 by default.
-# Uses the Microsoft Edge that ships with Windows, in headless mode.
+# window is 900 by 600. SCALE is the display scale, 1 by default. ROUND rounds
+# the corners like a window, by that many page pixels, and saves WebP instead
+# of PNG, through frame-screenshots.py, which needs Pillow. PORT is the
+# preview port, 4173 by default. Uses the Microsoft Edge that ships with
+# Windows, in headless mode.
 #
-# The screenshots in assets/screenshots are taken at 1600 by 1000 with made-up
-# games: copy assets/mock-covers to dist-mock/covers and assets/mock-screenshots
-# to dist-mock/shots after the build, then
-# home?mock=fictional journal?mock=fictional stats?mock=fictional
-# library/game-1?mock=fictional.
+# The screenshots in assets/screenshots are taken with WIDTH=1600 HEIGHT=1000
+# SCALE=2 ROUND=12 and made-up games: copy assets/mock-covers to
+# dist-mock/covers and assets/mock-screenshots to dist-mock/shots after the
+# build, then home, journal, stats and library/game-1, each with
+# ?mock=fictional&ground=midnight, copied there as library.webp (Home),
+# journal.webp, stats.webp and game.webp.
 set -euo pipefail
 
 out=${1:?usage: ui-screenshots.sh <output-folder> [page ...]}
@@ -29,16 +33,24 @@ fi
 edge="/c/Program Files (x86)/Microsoft/Edge/Application/msedge.exe"
 width=${WIDTH:-1440}
 height=${HEIGHT:-900}
+scale=${SCALE:-1}
+round=${ROUND:-0}
 port=${PORT:-4173}
 # How long a page may render before the capture, in milliseconds.
 render_budget_ms=4000
 mkdir -p "$out"
+out=$(cd "$out" && pwd)
 out_win=$(cygpath -w "$out" 2>/dev/null || echo "$out")
+python=$(command -v python3 || command -v python)
 
 for page in "${pages[@]}"; do
   name=$(echo "$page" | tr '/?=&' '----')
-  "$edge" --headless=new --disable-gpu --hide-scrollbars --force-device-scale-factor=1 \
+  "$edge" --headless=new --disable-gpu --hide-scrollbars --force-device-scale-factor="$scale" \
     --window-size="$width,$height" --virtual-time-budget="$render_budget_ms" \
     --screenshot="$out_win\\$name.png" "http://localhost:$port/$page" >/dev/null 2>&1
-  echo "$out/$name.png"
+  if [ "$round" != 0 ]; then
+    "$python" "$(dirname "$0")/frame-screenshots.py" "$(awk "BEGIN { print $round * $scale }")" "$out/$name.png"
+  else
+    echo "$out/$name.png"
+  fi
 done

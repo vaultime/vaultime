@@ -2,7 +2,7 @@
 
 The journal tells your play week by week in plain sentences. The stats page looks at a whole year at once.
 
-![The journal with a week of sessions written as sentences](../../../assets/screenshots/journal.png "The journal: the week's games, a 24 hour strip for every day and every session as a sentence beside its cover.")
+![The journal with a week of sessions written as sentences](../../../assets/screenshots/journal.webp "The journal: the week's games, a 24 hour strip for every day and every session as a sentence beside its cover.")
 
 ## The journal
 
@@ -63,7 +63,7 @@ About to play away from the PC? **Start a timer** on the game's page. The live b
 
 ## Stats
 
-![The stats page with the year calendar and the hours you play](../../../assets/screenshots/stats.png "Stats for a year: a calendar of every day and the hours you play.")
+![The stats page with the year calendar and the hours you play](../../../assets/screenshots/stats.webp "Stats for a year: a calendar of every day and the hours you play.")
 
 The stats page shows one year at a time, with **Previous year** and **Next year** to move, or **All time** for everything since your first session. At the top are the hours played, the days you played, your longest streak and your longest session.
 

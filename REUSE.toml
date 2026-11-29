@@ -18,7 +18,7 @@ path = [
   "apps/desktop/src-tauri/Cargo.lock",
   "assets/mock-covers/*.jpg",
   "assets/mock-screenshots/*.jpg",
-  "assets/screenshots/*.png",
+  "assets/screenshots/*.webp",
   "packaging/aur/.SRCINFO",
   "packaging/winget/*.yaml",
 ]
