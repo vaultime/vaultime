@@ -29,6 +29,33 @@ pub fn connected_count() -> usize {
     imp::connected_count()
 }
 
+/// Sticks and triggers jitter, so an axis only counts once it travels a
+/// real distance from where it last counted.
+#[cfg(any(target_os = "linux", test))]
+struct Axis {
+    anchor: i64,
+    step: u64,
+}
+
+#[cfg(any(target_os = "linux", test))]
+impl Axis {
+    fn new(value: i64, minimum: i64, maximum: i64) -> Self {
+        Self {
+            anchor: value,
+            step: maximum.abs_diff(minimum)
+                / u64::from(crate::constants::CONTROLLER_AXIS_MOVE_DIVISOR),
+        }
+    }
+
+    fn moved_to(&mut self, value: i64) -> bool {
+        let moved = value.abs_diff(self.anchor) > self.step;
+        if moved {
+            self.anchor = value;
+        }
+        moved
+    }
+}
+
 #[cfg(windows)]
 mod imp {
     use std::sync::{Mutex, Once, PoisonError};
@@ -173,7 +200,8 @@ mod imp {
 
     use log::info;
 
-    use crate::constants::{CONTROLLER_AXIS_MOVE_DIVISOR, CONTROLLER_EVENTS_PER_READ};
+    use super::Axis;
+    use crate::constants::CONTROLLER_EVENTS_PER_READ;
 
     pub const STRATEGY: &str = "evdev";
 
@@ -312,7 +340,7 @@ mod imp {
                 let info = abs_info(file, axis)?;
                 Some((
                     axis as u16,
-                    Axis::new(info.value, info.minimum, info.maximum),
+                    Axis::new(info.value.into(), info.minimum.into(), info.maximum.into()),
                 ))
             })
             .collect()
@@ -370,7 +398,7 @@ mod imp {
                 EV_ABS => self
                     .axes
                     .get_mut(&code)
-                    .is_some_and(|axis| axis.moved_to(value)),
+                    .is_some_and(|axis| axis.moved_to(value.into())),
                 _ => false,
             }
         }
@@ -384,30 +412,6 @@ mod imp {
             u16::from_ne_bytes([tail[2], tail[3]]),
             i32::from_ne_bytes([tail[4], tail[5], tail[6], tail[7]]),
         )
-    }
-
-    /// Sticks and triggers jitter, so an axis only counts once it travels a
-    /// real distance from where it last counted.
-    pub(super) struct Axis {
-        anchor: i32,
-        step: u32,
-    }
-
-    impl Axis {
-        pub(super) fn new(value: i32, minimum: i32, maximum: i32) -> Self {
-            Self {
-                anchor: value,
-                step: maximum.abs_diff(minimum) / CONTROLLER_AXIS_MOVE_DIVISOR,
-            }
-        }
-
-        pub(super) fn moved_to(&mut self, value: i32) -> bool {
-            let moved = value.abs_diff(self.anchor) > self.step;
-            if moved {
-                self.anchor = value;
-            }
-            moved
-        }
     }
 
     /// One raw `input_event` as the kernel writes it.
@@ -458,6 +462,21 @@ mod tests {
         }
     }
 
+    #[test]
+    fn axes_ignore_jitter() {
+        let mut axis = super::Axis::new(0, -32_768, 32_767);
+        assert!(!axis.moved_to(300));
+        assert!(!axis.moved_to(-2_000));
+        assert!(axis.moved_to(20_000));
+        assert!(!axis.moved_to(19_000));
+        assert!(axis.moved_to(0));
+
+        // A hat only knows -1, 0 and 1, every change counts.
+        let mut hat = super::Axis::new(0, -1, 1);
+        assert!(hat.moved_to(1));
+        assert!(hat.moved_to(0));
+    }
+
     #[cfg(windows)]
     #[test]
     fn xinput_counts_presses_and_real_moves_only() {
@@ -506,8 +525,9 @@ mod tests {
         use std::io::Write;
         use std::path::{Path, PathBuf};
 
+        use super::super::Axis;
         use super::super::imp::{
-            Axis, Controller, TEST_EV_ABS, TEST_EV_KEY, count, event, has_bit, poll,
+            Controller, TEST_EV_ABS, TEST_EV_KEY, count, event, has_bit, poll,
         };
 
         const BTN_SOUTH: usize = 0x130;
@@ -527,21 +547,6 @@ mod tests {
             assert!(has_bit(KEYBOARD_KEYS, KEY_A));
             assert!(!has_bit(KEYBOARD_KEYS, BTN_SOUTH));
             assert!(!has_bit("", KEY_A));
-        }
-
-        #[test]
-        fn axes_ignore_jitter() {
-            let mut axis = Axis::new(0, -32_768, 32_767);
-            assert!(!axis.moved_to(300));
-            assert!(!axis.moved_to(-2_000));
-            assert!(axis.moved_to(20_000));
-            assert!(!axis.moved_to(19_000));
-            assert!(axis.moved_to(0));
-
-            // A hat only knows -1, 0 and 1, every change counts.
-            let mut hat = Axis::new(0, -1, 1);
-            assert!(hat.moved_to(1));
-            assert!(hat.moved_to(0));
         }
 
         fn device(sysfs: &Path, dev: &Path, name: &str, keys: &str, events: &[Vec<u8>]) -> PathBuf {
