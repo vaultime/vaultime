@@ -194,5 +194,14 @@ mod tests {
                 "migration {version} changed, databases that ran it would refuse it"
             );
         }
+        for migration in migrator.iter() {
+            assert!(
+                APPLIED
+                    .iter()
+                    .any(|(version, _)| *version == migration.version),
+                "pin the checksum of migration {} here",
+                migration.version
+            );
+        }
     }
 }
