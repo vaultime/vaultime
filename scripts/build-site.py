@@ -23,6 +23,7 @@ scripts/social-preview.sh draws. The landing page also describes the app
 for search engines, and sitemap.xml and robots.txt list what they may show.
 """
 
+import hashlib
 import html
 import json
 import os
@@ -445,6 +446,11 @@ def sitemap():
 
 
 # The installers are no pages to show.
+# The styles, the script and the pictures a page links to, by their address.
+ASSET_URL = re.compile(r'(?<=["\s,])(/(?:site\.css|site\.js|art/[^"\s,?#]+|screenshots/[^"\s,?#]+))(?=["\s,])')
+# Characters of the content hash in an asset's address.
+ASSET_VERSION_CHARS = 10
+
 ROBOTS = f"""User-agent: *
 Disallow: /downloads/
 Disallow: /demo/
@@ -556,6 +562,27 @@ def build_demo():
     shutil.copytree(DEMO_SHOTS, demo / "shots")
 
 
+def version_assets():
+    """Gives the styles, the script and the pictures in each page an address
+    that changes with their content, so a browser that kept an older copy
+    gets the new one at once. The demo's files carry hashes from Vite."""
+    versions = {}
+
+    def versioned(match):
+        url = match.group(1)
+        if url not in versions:
+            path = OUT / url.lstrip("/")
+            digest = hashlib.sha256(path.read_bytes()).hexdigest()[:ASSET_VERSION_CHARS] if path.is_file() else None
+            versions[url] = f"{url}?v={digest}" if digest else url
+        return versions[url]
+
+    for page in OUT.rglob("*.html"):
+        if page.relative_to(OUT).parts[0] == "demo":
+            continue
+        text = page.read_text(encoding="utf8")
+        page.write_text(ASSET_URL.sub(versioned, text), encoding="utf8", newline="\n")
+
+
 def main():
     # Empties the folder instead of removing it, so a server running in it
     # keeps working on Windows.
@@ -585,6 +612,7 @@ def main():
     build_docs(template)
     build_docs(template, GUIDES_NAV, GUIDES, guide_url, "Guides", "Playtime guides")
     build_demo()
+    version_assets()
     (OUT / "sitemap.xml").write_text(sitemap(), encoding="utf8", newline="\n")
     (OUT / "robots.txt").write_text(ROBOTS, encoding="utf8", newline="\n")
     print("wrote", ", ".join(sorted(path.name for path in OUT.iterdir())))

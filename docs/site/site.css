@@ -30,8 +30,8 @@
 }
 /* A guide takes the color of its picture, as a game page in the app takes
    its cover's. The app's rule in lib/theme.ts gave these from the art. */
-body:has(.docs-article img[src="/art/desk.jpg"]) { --violet: oklch(0.678 0.088 349); --violet-hover: oklch(0.748 0.068 349); --violet-ink: oklch(0.183 0.040 349); }
-body:has(.docs-article img[src="/art/handheld.jpg"]) { --violet: oklch(0.678 0.083 337); --violet-hover: oklch(0.748 0.064 337); --violet-ink: oklch(0.183 0.040 337); }
+body:has(.docs-article img[src^="/art/desk.jpg"]) { --violet: oklch(0.678 0.088 349); --violet-hover: oklch(0.748 0.068 349); --violet-ink: oklch(0.183 0.040 349); }
+body:has(.docs-article img[src^="/art/handheld.jpg"]) { --violet: oklch(0.678 0.083 337); --violet-hover: oklch(0.748 0.064 337); --violet-ink: oklch(0.183 0.040 337); }
 *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
 [hidden] { display: none !important; }
 /* Keeps iOS from enlarging the text when a phone turns sideways. */
