@@ -21,7 +21,8 @@ run cargo test --locked -q
 
 cd /src/apps/api || exit 1
 run cargo fmt --check
-run cargo clippy --locked --all-targets -q -- -D warnings
+# The database tests are linted here and run by scripts/api-tests.sh.
+run cargo clippy --locked --all-targets --features db-tests -q -- -D warnings
 run cargo test --locked -q
 
 if [ "$status" -eq 0 ]; then echo "Linux checks passed"; else echo "Linux checks FAILED"; fi

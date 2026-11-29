@@ -96,6 +96,9 @@ From a Windows machine, with Docker:
 - `bash scripts/linux-check.sh` runs the Linux CI checks for both crates.
 - `bash scripts/linux-package.sh` builds the Linux packages on Ubuntu 22.04
   and installs and starts them on Debian, Ubuntu, Fedora, Arch and openSUSE.
+- `bash scripts/api-tests.sh` runs every server test, the ones against
+  PostgreSQL included (feature `db-tests`, each test in a database of its
+  own). A plain `cargo test` in `apps/api` leaves those out.
 - `bash scripts/cloud-e2e.sh` builds the server image, runs it with
   PostgreSQL in Docker and a cloud backup round trip of the desktop core
   against it. Run it after changes to the backup format or the backup API.

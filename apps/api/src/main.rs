@@ -8,6 +8,8 @@ mod error;
 mod limits;
 mod models;
 mod routes;
+#[cfg(all(test, feature = "db-tests"))]
+mod testing;
 
 use std::io::IsTerminal;
 use std::sync::Arc;

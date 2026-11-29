@@ -28,7 +28,7 @@ pub fn service(state: AppState) -> IntoMakeServiceWithConnectInfo<Router, Socket
 
 // No CORS headers: only the app calls the server, from its core, so no web
 // page can make the browsers of its visitors sign in or sign up.
-fn router(state: AppState) -> Router {
+pub(crate) fn router(state: AppState) -> Router {
     Router::new()
         .route("/healthz", get(health))
         .route("/v1/auth/signup", post(auth::sign_up))

@@ -447,3 +447,206 @@ fn user_agent(headers: &HeaderMap) -> Option<&str> {
         .get(header::USER_AGENT)
         .and_then(|value| value.to_str().ok())
 }
+
+#[cfg(all(test, feature = "db-tests"))]
+mod tests {
+    use axum::http::{Method, StatusCode};
+    use serde_json::json;
+    use sqlx::PgPool;
+
+    use crate::testing::{PASSWORD, Server, Session, error_of};
+
+    #[sqlx::test]
+    async fn an_account_signs_up_once_and_signs_in_with_its_password(db: PgPool) {
+        let server = Server::new(db);
+        server.sign_up("player@example.com").await;
+
+        let again = json!({ "email": " Player@Example.com ", "password": PASSWORD });
+        let (status, answer) = server
+            .send(Method::POST, "/v1/auth/signup", None, Some(again.clone()))
+            .await;
+        assert_eq!(status, StatusCode::CONFLICT, "{answer}");
+
+        let (status, answer) = server
+            .send(Method::POST, "/v1/auth/login", None, Some(again))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        assert_eq!(answer["user"]["email"], "player@example.com");
+
+        for (email, password) in [
+            ("player@example.com", "wrong horse battery"),
+            ("nobody@example.com", PASSWORD),
+        ] {
+            let (status, answer) = server
+                .send(
+                    Method::POST,
+                    "/v1/auth/login",
+                    None,
+                    Some(json!({ "email": email, "password": password })),
+                )
+                .await;
+            assert_eq!(status, StatusCode::UNAUTHORIZED, "{answer}");
+            assert_eq!(error_of(&answer).1, "invalid email or password");
+        }
+    }
+
+    #[sqlx::test]
+    async fn a_replaced_refresh_token_that_comes_back_ends_the_session(db: PgPool) {
+        let server = Server::new(db);
+        let first = server.sign_up("player@example.com").await;
+
+        let (status, answer) = server.refresh(&first.refresh).await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        let second = Session::of(&answer);
+        assert_ne!(second.refresh, first.refresh);
+
+        let (status, _) = server.refresh(&first.refresh).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        let (status, _) = server.refresh(&second.refresh).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "the whole family ended");
+    }
+
+    #[sqlx::test]
+    async fn a_refresh_retried_within_the_grace_renews_once(db: PgPool) {
+        let server = Server::with(db, |config| config.refresh_reuse_grace_secs = 60);
+        let first = server.sign_up("player@example.com").await;
+        let (status, _) = server.refresh(&first.refresh).await;
+        assert_eq!(status, StatusCode::OK);
+
+        // The app never got the answer and tries the same token again.
+        let (status, answer) = server.refresh(&first.refresh).await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        let retried = Session::of(&answer);
+        let (status, answer) = server.refresh(&retried.refresh).await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        let newest = Session::of(&answer);
+
+        // Once the session moved on, the old token is a copy in other hands.
+        let (status, _) = server.refresh(&first.refresh).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        let (status, _) = server.refresh(&newest.refresh).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+    }
+
+    #[sqlx::test]
+    async fn signing_out_ends_only_that_session(db: PgPool) {
+        let server = Server::new(db);
+        let first = server.sign_up("player@example.com").await;
+        let (_, answer) = server
+            .send(
+                Method::POST,
+                "/v1/auth/login",
+                None,
+                Some(json!({ "email": "player@example.com", "password": PASSWORD })),
+            )
+            .await;
+        let other = Session::of(&answer);
+
+        let (status, answer) = server
+            .send(
+                Method::POST,
+                "/v1/auth/logout",
+                None,
+                Some(json!({ "refresh_token": first.refresh })),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        let (status, _) = server.refresh(&first.refresh).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        let (status, _) = server.refresh(&other.refresh).await;
+        assert_eq!(status, StatusCode::OK);
+    }
+
+    #[sqlx::test]
+    async fn a_new_password_signs_out_every_other_session(db: PgPool) {
+        let server = Server::new(db);
+        let first = server.sign_up("player@example.com").await;
+        let change =
+            |current: &str, new: &str| json!({ "current_password": current, "new_password": new });
+
+        let (status, answer) = server
+            .send(
+                Method::POST,
+                "/v1/auth/password",
+                Some(&first.access),
+                Some(change("wrong horse battery", "a much newer password")),
+            )
+            .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{answer}");
+        let (status, _) = server
+            .send(
+                Method::POST,
+                "/v1/auth/password",
+                Some(&first.access),
+                Some(change(PASSWORD, "short")),
+            )
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+
+        let (status, answer) = server
+            .send(
+                Method::POST,
+                "/v1/auth/password",
+                Some(&first.access),
+                Some(change(PASSWORD, "a much newer password")),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        let kept = Session::of(&answer);
+
+        let (status, _) = server.refresh(&first.refresh).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        let (status, _) = server.refresh(&kept.refresh).await;
+        assert_eq!(status, StatusCode::OK);
+        let login = |password: &str| json!({ "email": "player@example.com", "password": password });
+        let (status, _) = server
+            .send(Method::POST, "/v1/auth/login", None, Some(login(PASSWORD)))
+            .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        let (status, _) = server
+            .send(
+                Method::POST,
+                "/v1/auth/login",
+                None,
+                Some(login("a much newer password")),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK);
+    }
+
+    #[sqlx::test]
+    async fn a_locked_account_can_neither_sign_in_nor_renew(db: PgPool) {
+        let server = Server::new(db);
+        let session = server.sign_up("player@example.com").await;
+        sqlx::query("UPDATE cloud_accounts SET access_state = 'locked'")
+            .execute(&server.db)
+            .await
+            .unwrap();
+
+        let (status, answer) = server
+            .send(
+                Method::POST,
+                "/v1/auth/login",
+                None,
+                Some(json!({ "email": "player@example.com", "password": PASSWORD })),
+            )
+            .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{answer}");
+        assert_eq!(error_of(&answer).1, "this account is locked");
+        let (status, _) = server.refresh(&session.refresh).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        let (status, _) = server
+            .send(Method::GET, "/v1/devices", Some(&session.access), None)
+            .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+    }
+
+    #[sqlx::test]
+    async fn requests_without_a_valid_token_are_refused(db: PgPool) {
+        let server = Server::new(db);
+        for token in [None, Some("not-a-token")] {
+            let (status, _) = server.send(Method::GET, "/v1/devices", token, None).await;
+            assert_eq!(status, StatusCode::UNAUTHORIZED);
+        }
+    }
+}

@@ -29,3 +29,10 @@ tower-http = { version = "0.7", features = ["trace"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 uuid = { version = "1", features = ["serde", "v4"] }
+
+[features]
+# Tests against PostgreSQL, see scripts/api-tests.sh.
+db-tests = []
+
+[dev-dependencies]
+tower = { version = "0.5", features = ["util"] }
