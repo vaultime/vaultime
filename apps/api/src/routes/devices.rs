@@ -182,3 +182,111 @@ mod tests {
         assert!(sealed_hex(Some("Laptop"), "sealed_name").is_err());
     }
 }
+
+#[cfg(all(test, feature = "db-tests"))]
+mod db_tests {
+    use axum::http::{Method, StatusCode};
+    use serde_json::{Value, json};
+    use sqlx::PgPool;
+
+    use crate::constants::MAX_DEVICES_PER_ACCOUNT;
+    use crate::testing::{Server, error_of};
+
+    fn device(id: &str, name: &str) -> Value {
+        json!({
+            "client_device_id": id,
+            "device_name": name,
+            "platform": "windows",
+            "app_version": "0.8.0",
+            "sealed_name": "00ff",
+        })
+    }
+
+    async fn register(server: &Server, token: &str, body: Value) -> (StatusCode, Value) {
+        server
+            .send(
+                Method::POST,
+                "/v1/devices/register",
+                Some(token),
+                Some(body),
+            )
+            .await
+    }
+
+    #[sqlx::test]
+    async fn registering_again_updates_the_device_and_lists_it_first(db: PgPool) {
+        let server = Server::new(db);
+        let token = server.sign_up("player@example.com").await.access;
+        let (status, first) = register(&server, &token, device("pc-1", "Desk")).await;
+        assert_eq!(status, StatusCode::OK, "{first}");
+        register(&server, &token, device("pc-2", "Laptop")).await;
+
+        let (status, again) = register(&server, &token, device("pc-1", "Desk upstairs")).await;
+        assert_eq!(status, StatusCode::OK, "{again}");
+        assert_eq!(again["id"], first["id"]);
+        assert_eq!(again["device_name"], "Desk upstairs");
+
+        let (_, list) = server
+            .send(Method::GET, "/v1/devices", Some(&token), None)
+            .await;
+        let names: Vec<&str> = list
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["device_name"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, ["Desk upstairs", "Laptop"]);
+    }
+
+    #[sqlx::test]
+    async fn another_account_neither_sees_nor_removes_a_device(db: PgPool) {
+        let server = Server::new(db);
+        let owner = server.sign_up("player@example.com").await.access;
+        let other = server.sign_up("friend@example.com").await.access;
+        let (_, row) = register(&server, &owner, device("pc-1", "Desk")).await;
+        let path = format!("/v1/devices/{}", row["id"].as_str().unwrap());
+
+        let (_, list) = server
+            .send(Method::GET, "/v1/devices", Some(&other), None)
+            .await;
+        assert_eq!(list, json!([]));
+        let (status, _) = server.send(Method::DELETE, &path, Some(&other), None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+
+        let (status, _) = server.send(Method::DELETE, &path, Some(&owner), None).await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        let (status, _) = server.send(Method::DELETE, &path, Some(&owner), None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+
+    #[sqlx::test]
+    async fn an_account_holds_a_limited_number_of_devices(db: PgPool) {
+        let server = Server::new(db);
+        let token = server.sign_up("player@example.com").await.access;
+        for index in 0..MAX_DEVICES_PER_ACCOUNT {
+            let (status, answer) =
+                register(&server, &token, device(&format!("pc-{index}"), "PC")).await;
+            assert_eq!(status, StatusCode::OK, "{answer}");
+        }
+        let (status, answer) = register(&server, &token, device("one-more", "PC")).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{answer}");
+        let (status, _) = register(&server, &token, device("pc-0", "Renamed")).await;
+        assert_eq!(status, StatusCode::OK, "a known device still registers");
+    }
+
+    #[sqlx::test]
+    async fn fields_are_required_and_names_sealed(db: PgPool) {
+        let server = Server::new(db);
+        let token = server.sign_up("player@example.com").await.access;
+        let mut no_platform = device("pc-1", "Desk");
+        no_platform["platform"] = json!("  ");
+        let (status, answer) = register(&server, &token, no_platform).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(error_of(&answer).1, "platform is required");
+
+        let mut plain_name = device("pc-1", "Desk");
+        plain_name["sealed_name"] = json!("Desk upstairs");
+        let (status, _) = register(&server, &token, plain_name).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+}

@@ -119,3 +119,98 @@ mod tests {
         assert!(!is_public_key(""));
     }
 }
+
+#[cfg(all(test, feature = "db-tests"))]
+mod db_tests {
+    use axum::http::{Method, StatusCode};
+    use serde_json::{Value, json};
+    use sqlx::PgPool;
+
+    use crate::constants::MAX_LEDGER_KEYS_PER_PC;
+    use crate::testing::Server;
+
+    fn key(index: i64) -> String {
+        format!("{index:064x}")
+    }
+
+    async fn register(server: &Server, token: &str, pc: &str, keys: &[String]) -> StatusCode {
+        server
+            .send(
+                Method::POST,
+                "/v1/ledger-keys",
+                Some(token),
+                Some(json!({ "ledger_device_id": pc, "public_keys": keys })),
+            )
+            .await
+            .0
+    }
+
+    #[sqlx::test]
+    async fn the_keys_of_each_pc_add_up_and_stay(db: PgPool) {
+        let server = Server::new(db);
+        let token = server.sign_up("player@example.com").await.access;
+        let shouted = key(10).to_ascii_uppercase();
+        assert_eq!(
+            register(&server, &token, "pc-a", &[shouted, key(11)]).await,
+            StatusCode::NO_CONTENT
+        );
+        assert_eq!(
+            register(&server, &token, "pc-a", &[key(11), key(12)]).await,
+            StatusCode::NO_CONTENT
+        );
+        register(&server, &token, "pc-b", &[key(20)]).await;
+
+        let (status, list) = server
+            .send(Method::GET, "/v1/ledger-keys", Some(&token), None)
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            list,
+            json!([
+                { "ledger_device_id": "pc-a", "public_keys": [key(10), key(11), key(12)] },
+                { "ledger_device_id": "pc-b", "public_keys": [key(20)] },
+            ])
+        );
+
+        let other = server.sign_up("friend@example.com").await.access;
+        let (_, list) = server
+            .send(Method::GET, "/v1/ledger-keys", Some(&other), None)
+            .await;
+        assert_eq!(list, Value::Array(Vec::new()));
+    }
+
+    #[sqlx::test]
+    async fn only_hex_keys_within_the_limit_are_taken(db: PgPool) {
+        let server = Server::new(db);
+        let token = server.sign_up("player@example.com").await.access;
+        for keys in [
+            Vec::new(),
+            vec!["not a key".to_owned()],
+            vec![key(1)[1..].to_owned()],
+        ] {
+            assert_eq!(
+                register(&server, &token, "pc-a", &keys).await,
+                StatusCode::BAD_REQUEST
+            );
+        }
+        assert_eq!(
+            register(&server, &token, " ", &[key(1)]).await,
+            StatusCode::BAD_REQUEST
+        );
+
+        let all: Vec<String> = (0..MAX_LEDGER_KEYS_PER_PC).map(key).collect();
+        assert_eq!(
+            register(&server, &token, "pc-a", &all).await,
+            StatusCode::NO_CONTENT
+        );
+        assert_eq!(
+            register(&server, &token, "pc-a", &[key(MAX_LEDGER_KEYS_PER_PC)]).await,
+            StatusCode::CONFLICT
+        );
+        assert_eq!(
+            register(&server, &token, "pc-a", &all[..2]).await,
+            StatusCode::NO_CONTENT,
+            "keys it already has still register"
+        );
+    }
+}
