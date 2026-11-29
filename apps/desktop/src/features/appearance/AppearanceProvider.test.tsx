@@ -246,7 +246,7 @@ describe("the window look", () => {
       rerender(tree({ page: TEAL, home: ORANGE }));
       await waitFor(() => expect(api.setWindowLook).toHaveBeenCalledOnce());
       expect(Math.abs(sentHue() - TEAL.colors[0].hue)).toBeLessThan(5);
-      // The shortcuts and the next start take Home, so browsing never rewrites them.
+      // The next start takes Home, so browsing never rewrites it.
       expect(Math.abs(sentHue(1) - ORANGE.colors[0].hue)).toBeLessThan(5);
 
       act(() => setPageVisible(false));

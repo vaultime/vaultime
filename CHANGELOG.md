@@ -5,6 +5,12 @@ All notable changes to Vaultime will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Interface
+
+- **The taskbar and the shortcuts keep the Vaultime logo.** They no longer take your accent, as Windows and Linux desktops show them from the installed files and often kept an old color. Shortcuts and the Linux app menu that wore an accent get the installed logo back. The tray icon still takes the accent.
+
 ## [0.7.1] - 2026-11-18
 
 ### Backups

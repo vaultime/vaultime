@@ -19,9 +19,9 @@ The app icons come from vaultime-icon-source.svg. From apps/desktop, run
 32x32.png, 128x128.png, 128x128@2x.png, icon.png, icon.ico and icon.icns into
 src-tauri/icons. The favicon of docs/site is tile_svg(64).
 
-The app draws the tray, taskbar, title bar and shortcut icons from
-vaultime-icon-accent.svg, its frame and hands in the accent in use instead of
-the placeholder violet, like the logo in the app.
+The app draws the tray icon from vaultime-icon-accent.svg, its frame and
+hands in the accent in use instead of the placeholder violet, like the logo in
+the app.
 """
 
 import io

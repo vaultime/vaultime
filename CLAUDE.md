@@ -251,8 +251,8 @@ App logs: `%LOCALAPPDATA%\com.vaultime.app\logs` on Windows and
   else the one played last. Its art fills the window
   behind see-through panels, dimmed more where it would hide the text, and
   the accent, the color of active time, takes the strongest color of that
-  art, a light grey for art without one. The window around the page and its
-  icons match the page while it is seen, and show the game of Home while
+  art, a light grey for art without one. The window around the page and the
+  tray icon match the page while it is seen, and show the game of Home while
   the window waits in the tray. The ground is
   graphite, a step above black, so the art carries the color. Players can
   pick light mode, another ground tone, a fixed accent, a picture of their
@@ -285,9 +285,9 @@ App logs: `%LOCALAPPDATA%\com.vaultime.app\logs` on Windows and
   (`font-wordmark`), and `scripts/build-brand.py` outlines it for the logo
   files. The lockups keep the proportions of the
   logo in the app, the mark a little taller than the letters. The app draws
-  the tray, taskbar and title bar icons from those files in the accent of
-  the window and the shortcut icons in that of Home, which a start opens
-  with, or the one picked.
+  the tray icon from those files in the accent of the window. The window's
+  own icon, which the taskbar, the shortcuts and the Linux launcher show,
+  stays the bundled logo, as desktops show those from the installed files.
 - Show integrity state clearly without exaggerated security claims.
 
 ## Scope

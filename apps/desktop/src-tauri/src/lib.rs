@@ -343,6 +343,15 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     app.manage(discovery::auto::FoundGames::default());
     discovery::auto::start(app.handle().clone(), Arc::clone(&database));
 
+    // Earlier versions colored the shortcuts, and the launcher on Linux, in
+    // the accent. Development builds never touched them.
+    if !cfg!(debug_assertions) {
+        #[cfg(windows)]
+        shortcut_icon::restore(appearance_dir.clone());
+        #[cfg(target_os = "linux")]
+        launcher_icon::restore();
+    }
+
     app.manage(database);
     app.manage(AssetManager::new(asset_cache_dir));
     app.manage(BackgroundStore::new(appearance_dir));

@@ -302,22 +302,14 @@ pub fn show_main_window<R: Runtime>(app: &AppHandle<R>) {
     }
 }
 
-/// Puts the logo in `accent` on the tray, the taskbar and the title bar, or
-/// the bundled logo until the page has told the core its accent.
+/// Puts the logo in `accent` on the tray, or the bundled logo until the page
+/// has told the core its accent.
 pub fn show_icon<R: Runtime>(app: &AppHandle<R>, accent: Option<&str>) {
     let icon = accent
         .and_then(draw_icon)
         .or_else(|| app.default_window_icon().cloned());
-    let Some(icon) = icon else {
-        return;
-    };
-    if let Some(tray) = app.tray_by_id(TRAY_ID) {
-        let _ = tray.set_icon(Some(icon.clone()));
-    }
-    if let Some(window) = app.get_webview_window("main") {
-        #[cfg(windows)]
-        crate::window_look::set_taskbar_icon(&window, &icon);
-        let _ = window.set_icon(icon);
+    if let (Some(icon), Some(tray)) = (icon, app.tray_by_id(TRAY_ID)) {
+        let _ = tray.set_icon(Some(icon));
     }
 }
 

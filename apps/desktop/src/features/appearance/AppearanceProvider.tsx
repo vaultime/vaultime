@@ -190,8 +190,8 @@ export function AppearanceProvider({ children }: { children: ReactNode }) {
     }
   }, [games.home, gamesKnown]);
 
-  // The icons in the tray and the taskbar and the title bar take the accent
-  // and the ground, and the title bar the chosen mode. A change goes out at
+  // The tray icon takes the accent, the title bar the ground and the chosen
+  // mode. A change goes out at
   // once, a color dragged around in the picker at most once per interval and
   // once more where it stops.
   const windowLookSentAt = useRef(Number.NEGATIVE_INFINITY);

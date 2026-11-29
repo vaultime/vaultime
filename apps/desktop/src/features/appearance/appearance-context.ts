@@ -21,7 +21,7 @@ export interface GamesInFront {
   /**
    * The game of Home: the one picked for the pages not about a game, else the
    * one playing, else the one played last. The tray shows it while the window
-   * is hidden, and the shortcuts and the next start always.
+   * is hidden, and the next start always.
    */
   home: GameInFront | null;
 }

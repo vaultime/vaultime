@@ -532,7 +532,7 @@ export interface WindowPresetView {
 export interface WindowLook {
   /** The mode the player chose, which the title bar follows. */
   theme: "dark" | "light" | "system";
-  /** Accent of the logo in the tray, the taskbar and the title bar. */
+  /** Accent of the logo in the tray. */
   iconAccent: string;
   titleBar: string;
   titleText: string;

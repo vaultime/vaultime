@@ -1,13 +1,13 @@
 // SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The window around the page in the look the player picked. The logo on the
-//! tray, the taskbar and the title bar takes the accent of the page in its
-//! frame and hands, as the logo in the app does. The shortcuts of this program
-//! on Windows and its launcher on Linux show the look of Home, which a start
-//! opens with, so browsing never rewrites them. On Windows the title bar
-//! follows dark or light mode, and Windows 11 gives it the window tone and
-//! the window border the accent. Linux leaves the title bar to the desktop.
+//! The window around the page in the look the player picked. The logo in the
+//! tray takes the accent of the page in its frame and hands, as the logo in
+//! the app does. The window's own icon, which the taskbar and the shortcuts
+//! show, stays the bundled logo, as no desktop lets a program recolor its
+//! shortcuts and launchers alike. On Windows the title bar follows dark or
+//! light mode, and Windows 11 gives it the window tone and the window border
+//! the accent. Linux leaves the title bar to the desktop.
 
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -71,7 +71,7 @@ impl WindowLook {
 }
 
 /// What the window should show: the look of the page, and the look of Home
-/// for the shortcuts and the next start.
+/// for the next start.
 #[derive(Default)]
 struct Wanted {
     look: Option<WindowLook>,
@@ -94,12 +94,8 @@ impl Wanted {
 #[derive(Default)]
 struct Drawn {
     look: Option<WindowLook>,
-    /// The accent of the icon, none for the bundled logo.
+    /// The accent of the tray icon, none for the bundled logo.
     icon: Option<String>,
-    /// The accent the shortcuts of this program, or its launcher on Linux,
-    /// were last given.
-    #[cfg(any(windows, target_os = "linux"))]
-    shortcut_accent: Option<String>,
 }
 
 /// The look the window should show and the one it shows.
@@ -131,7 +127,7 @@ impl WindowLookState {
     }
 }
 
-/// Brings the icons and the title bar to what is wanted now. Only what
+/// Brings the tray icon and the title bar to what is wanted now. Only what
 /// changed is drawn, and two redraws never overlap, so the last one always
 /// leaves the latest look behind. Never call it on the main
 /// thread while another thread may redraw: setting the tray icon waits for
@@ -147,30 +143,6 @@ pub fn redraw<R: Runtime>(app: &AppHandle<R>) {
     {
         paint_title_bar(app, look);
         drawn.look = Some(look.clone());
-    }
-    // The shortcuts, and the launcher on Linux, show Home. Development
-    // builds leave them alone, as they do login items.
-    #[cfg(any(windows, target_os = "linux"))]
-    let home = state.wanted().home.clone();
-    #[cfg(windows)]
-    if !cfg!(debug_assertions)
-        && let Some(home) = &home
-        && drawn.shortcut_accent.as_ref() != Some(&home.icon_accent)
-        && let Some(context) = app.try_state::<crate::AppContext>()
-    {
-        crate::shortcut_icon::follow(
-            context.app_dir.join(crate::constants::APPEARANCE_DIR),
-            home.icon_accent.clone(),
-        );
-        drawn.shortcut_accent = Some(home.icon_accent.clone());
-    }
-    #[cfg(target_os = "linux")]
-    if !cfg!(debug_assertions)
-        && let Some(home) = &home
-        && drawn.shortcut_accent.as_ref() != Some(&home.icon_accent)
-    {
-        crate::launcher_icon::follow(home.icon_accent.clone());
-        drawn.shortcut_accent = Some(home.icon_accent.clone());
     }
     // The bundled logo shows until the page has told the accent, at start.
     let accent = look.map(|look| look.icon_accent);
@@ -197,7 +169,7 @@ pub fn draw_icon(accent: &str) -> Option<Image<'static>> {
 }
 
 /// The logo in an accent as RGBA, `size` pixels square.
-pub fn draw_logo(accent: &str, size: u32) -> Option<Vec<u8>> {
+fn draw_logo(accent: &str, size: u32) -> Option<Vec<u8>> {
     // Only a plain color goes into the SVG.
     rgb(accent)?;
     let svg = ICON_SVG.replace(ACCENT_PLACEHOLDER, accent);
@@ -213,59 +185,6 @@ pub fn draw_logo(accent: &str, size: u32) -> Option<Vec<u8>> {
         &mut pixmap.as_mut(),
     );
     Some(pixmap.take_demultiplied())
-}
-
-/// Sets the big icon of a window, the one the taskbar shows. Tauri sets only
-/// the small one, and the taskbar keeps showing an old icon until the big one
-/// changes.
-#[cfg(windows)]
-pub fn set_taskbar_icon<R: Runtime>(window: &tauri::WebviewWindow<R>, icon: &Image<'_>) {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{
-        CreateIcon, DestroyIcon, ICON_BIG, SendMessageW, WM_SETICON,
-    };
-    /// Icons from RGBA have one color plane of 32 bits per pixel.
-    const BITS_PER_PIXEL: u8 = 32;
-
-    let (Ok(hwnd), Ok(width), Ok(height)) = (
-        window.hwnd(),
-        i32::try_from(icon.width()),
-        i32::try_from(icon.height()),
-    ) else {
-        return;
-    };
-    // Windows wants blue first. The alpha of each pixel makes the icon see
-    // through, so the mask, one bit a pixel in rows of whole 16 bit words, is
-    // all clear.
-    let mut bgra = icon.rgba().to_vec();
-    for pixel in bgra.as_chunks_mut::<4>().0 {
-        pixel.swap(0, 2);
-    }
-    let mask_row_bytes = icon.width().div_ceil(16) * 2;
-    let mask = vec![0_u8; usize::try_from(mask_row_bytes * icon.height()).unwrap_or_default()];
-    // SAFETY: the color buffer holds four bytes and the mask one bit for each
-    // of the width times height pixels, and Windows copies both.
-    let handle = unsafe {
-        CreateIcon(
-            std::ptr::null_mut(),
-            width,
-            height,
-            1,
-            BITS_PER_PIXEL,
-            mask.as_ptr(),
-            bgra.as_ptr(),
-        )
-    };
-    if handle.is_null() {
-        return;
-    }
-    // SAFETY: the handle belongs to a live window. The icon it returns was set
-    // here before, as Tauri never sets the big one, so it is ours to destroy.
-    unsafe {
-        let previous = SendMessageW(hwnd.0, WM_SETICON, ICON_BIG as usize, handle as isize);
-        if previous != 0 {
-            DestroyIcon(previous as _);
-        }
-    }
 }
 
 /// Paints the title bar and the border of the main window. Only Windows lets
@@ -321,15 +240,15 @@ fn paint_windows_title_bar<R: Runtime>(window: &tauri::WebviewWindow<R>, look: &
     }
 }
 
-/// Puts the look of the last run on the icons and the title bar, before the
-/// window shows.
+/// Puts the look of the last run on the tray icon and the title bar, before
+/// the window shows.
 pub fn show_stored<R: Runtime>(app: &AppHandle<R>) {
     redraw(app);
 }
 
-/// Takes the colors and mode of the page for the icons and the title bar,
-/// and those of Home for the shortcuts and the next start, which opens Home.
-/// Runs off the main thread, so drawing the icons never holds up the window.
+/// Takes the colors and mode of the page for the tray icon and the title
+/// bar, and those of Home for the next start, which opens Home. Runs off the
+/// main thread, so drawing the icon never holds up the window.
 #[tauri::command(async)]
 pub fn set_window_look(
     app: AppHandle,
@@ -456,7 +375,7 @@ mod tests {
         let mut wanted = Wanted::default();
         assert!(wanted.take(page.clone(), home.clone()));
         assert!(!wanted.take(page.clone(), home.clone()));
-        // Browsing to another game changes the page, Home and its shortcuts stay.
+        // Browsing to another game changes the page, Home and the next start stay.
         let other = WindowLook {
             icon_accent: "#2fbf71".into(),
             border: "#2fbf71".into(),

@@ -1,24 +1,19 @@
 // SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The icon of this program's shortcuts. Windows shows an app started from
-//! the Start menu or a pin on the taskbar with the icon of its shortcut, not
-//! the one its window sets. So the shortcuts that start this program get the
-//! logo the tray shows, in the accent, from an icon file in the appearance
-//! folder. Shortcuts of other copies,
-//! like a development build, stay as they are, and so does everything else
-//! about a shortcut.
+//! Puts back the icon of this program's shortcuts. Earlier versions gave the
+//! shortcuts that start this program the logo in the accent, from icon files
+//! in the appearance folder. Every shortcut that still shows one of those
+//! files gets the icon of the program it starts again, as installers make
+//! them, and the files go.
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, PoisonError};
 
-use image::ExtendedColorType;
-use image::codecs::ico::{IcoEncoder, IcoFrame};
 use log::{info, warn};
 use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
-    CoTaskMemFree, CoUninitialize, IPersistFile, STGM_READWRITE,
+    CoTaskMemFree, CoUninitialize, IPersistFile, STGM_READ, STGM_READWRITE,
 };
 use windows::Win32::UI::Shell::{
     FOLDERID_Desktop, FOLDERID_Programs, FOLDERID_RoamingAppData, IShellLinkW, KF_FLAG_DEFAULT,
@@ -26,49 +21,52 @@ use windows::Win32::UI::Shell::{
 };
 use windows::core::{GUID, HSTRING, Interface, PCWSTR};
 
-use crate::constants::{
-    SHORTCUT_ICON_DELAY, SHORTCUT_ICON_SIZES_PX, SHORTCUT_PATH_UNITS, SHORTCUT_SEARCH_DEPTH,
-};
-use crate::platform::process::{file_name, path_key, resolved_key};
-use crate::window_look::draw_logo;
+use crate::constants::{SHORTCUT_PATH_UNITS, SHORTCUT_SEARCH_DEPTH};
+use crate::platform::process::path_key;
 
+/// How the icon files of earlier versions start their names.
 const ICON_PREFIX: &str = "shortcut-icon-";
-/// Names the drawing of the logo, so icon files of an earlier drawing are
-/// made again instead of taken as they are.
-const ICON_DRAWING: &str = "-framed";
-const ICON_EXTENSION: &str = "ico";
+/// Their extensions, with the one of a file whose writing broke off.
+const ICON_EXTENSIONS: [&str; 2] = ["ico", "partial"];
 /// The pinned taskbar buttons, in the roaming app data folder.
 const TASKBAR_PINS: &str = r"Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar";
 
-/// The accent the shortcuts should show next, with the appearance folder.
-static WANTED: Mutex<Option<(PathBuf, String)>> = Mutex::new(None);
-/// Held while shortcuts change, so two changes never overlap.
-static CHANGING: Mutex<()> = Mutex::new(());
-
-/// Gives this program's shortcuts the logo in `accent`, `#rrggbb`, off the
-/// calling thread. It waits a moment first, so of quick changes, like those
-/// of an accent tried out in the settings, only the last one is drawn.
-pub fn follow(appearance_dir: PathBuf, accent: String) {
-    *WANTED.lock().unwrap_or_else(PoisonError::into_inner) = Some((appearance_dir, accent));
+/// Puts back the icon of every shortcut that shows an icon file of an
+/// earlier version, off the calling thread. Without such a file it does
+/// nothing, so the shortcuts are looked through once.
+pub fn restore(appearance_dir: PathBuf) {
+    if old_icons(&appearance_dir).is_empty() {
+        return;
+    }
     let spawned = std::thread::Builder::new()
         .name("shortcut-icon".into())
-        .spawn(|| {
-            std::thread::sleep(SHORTCUT_ICON_DELAY);
-            let _changing = CHANGING.lock().unwrap_or_else(PoisonError::into_inner);
-            let wanted = WANTED.lock().unwrap_or_else(PoisonError::into_inner).take();
-            let Some((appearance_dir, accent)) = wanted else {
-                return;
-            };
-            let Ok(program) = std::env::current_exe() else {
-                return;
-            };
+        .spawn(move || {
             let _com = Com::start();
-            let folders = shortcut_folders();
-            point_shortcuts(&folders, &program, &appearance_dir, &accent);
+            restore_shortcuts(&shortcut_folders(), &appearance_dir);
         });
     if let Err(error) = spawned {
-        warn!("could not start changing the shortcut icons: {error}");
+        warn!("could not start putting back the shortcut icons: {error}");
     }
+}
+
+/// The icon files earlier versions left in the appearance folder.
+fn old_icons(appearance_dir: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = fs::read_dir(appearance_dir) else {
+        return Vec::new();
+    };
+    entries
+        .filter_map(std::result::Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.file_name()
+                .is_some_and(|name| name.to_string_lossy().starts_with(ICON_PREFIX))
+                && path.extension().is_some_and(|extension| {
+                    ICON_EXTENSIONS
+                        .iter()
+                        .any(|known| extension.eq_ignore_ascii_case(known))
+                })
+        })
+        .collect()
 }
 
 /// The Start menu, the desktop and the pinned taskbar buttons of this user,
@@ -98,21 +96,18 @@ fn known_folder(id: &GUID) -> Option<PathBuf> {
     }
 }
 
-/// Points every shortcut in `folders` that starts `program` at the icon of
-/// the logo in `accent`, made once a shortcut needs it. The icons of earlier
-/// accents go, except one a shortcut that could not be changed still points
-/// at. Returns the shortcuts changed.
-fn point_shortcuts(
-    folders: &[(PathBuf, usize)],
-    program: &Path,
-    appearance_dir: &Path,
-    accent: &str,
-) -> Vec<PathBuf> {
-    // A shortcut gives its target as a long path, the program may run from
-    // a short one like `C:\PROGRA~1`.
-    let program_key = resolved_key(&program.to_string_lossy());
-    let program_name = file_name(&program_key).unwrap_or_default().to_owned();
-    let mut icon: Option<PathBuf> = None;
+/// Points every shortcut in `folders` that shows an icon file of an earlier
+/// version at the icon of the program it starts, then removes the files no
+/// shortcut that could not be changed still shows. Returns the shortcuts
+/// changed.
+fn restore_shortcuts(folders: &[(PathBuf, usize)], appearance_dir: &Path) -> Vec<PathBuf> {
+    let icons: Vec<(PathBuf, String)> = old_icons(appearance_dir)
+        .into_iter()
+        .map(|icon| {
+            let key = path_key(&icon.to_string_lossy());
+            (icon, key)
+        })
+        .collect();
     let mut changed = Vec::new();
     let mut still_used = Vec::new();
     let shortcuts = folders.iter().flat_map(|(folder, depth)| {
@@ -134,114 +129,41 @@ fn point_shortcuts(
         let Some(link) = Shortcut::open(&shortcut) else {
             continue;
         };
-        if link
-            .target()
-            .is_none_or(|target| !starts_program(&target, &program_name, &program_key))
-        {
+        let Some(current) = link.icon().map(|icon| path_key(&icon)) else {
             continue;
-        }
-        if icon.is_none() {
-            icon = write_icon(appearance_dir, accent);
-        }
-        let Some(icon) = &icon else {
-            return changed;
         };
-        let icon_text = icon.to_string_lossy();
-        let current = link.icon();
-        if current
-            .as_deref()
-            .is_some_and(|current| path_key(current) == path_key(&icon_text))
-        {
+        if !icons.iter().any(|(_, key)| *key == current) {
             continue;
         }
-        match link.point_at(&shortcut, icon) {
+        let restored = link
+            .target()
+            .ok_or_else(|| "it names no program".to_owned())
+            .and_then(|target| {
+                link.point_at(&shortcut, Path::new(&target))
+                    .map_err(|error| error.to_string())
+            });
+        match restored {
             Ok(()) => {
-                info!("{} shows the logo in {accent} now", shortcut.display());
+                info!("{} shows its program's icon again", shortcut.display());
                 changed.push(shortcut);
             }
             Err(error) => {
-                still_used.extend(current);
                 warn!(
-                    "could not change the icon of {}: {error}",
+                    "could not put back the icon of {}: {error}",
                     shortcut.display()
                 );
+                still_used.push(current);
             }
         }
     }
-    if let Some(icon) = &icon {
-        remove_other_icons(appearance_dir, icon, &still_used);
+    for (icon, key) in &icons {
+        if !still_used.contains(key)
+            && let Err(error) = fs::remove_file(icon)
+        {
+            warn!("could not remove {}: {error}", icon.display());
+        }
     }
     changed
-}
-
-/// Whether a shortcut's `target` is the program. Only a target of the same
-/// file name is resolved, so other shortcuts cost no file system call.
-fn starts_program(target: &str, program_name: &str, program_key: &str) -> bool {
-    file_name(&path_key(target)) == Some(program_name) && resolved_key(target) == program_key
-}
-
-/// The icon file of the logo in `accent`, written when it is not there yet.
-fn write_icon(appearance_dir: &Path, accent: &str) -> Option<PathBuf> {
-    let name = format!(
-        "{ICON_PREFIX}{}{ICON_DRAWING}.{ICON_EXTENSION}",
-        accent.trim_start_matches('#').to_ascii_lowercase()
-    );
-    let path = appearance_dir.join(name);
-    if path.is_file() {
-        return Some(path);
-    }
-    let frames: Vec<IcoFrame<'_>> = SHORTCUT_ICON_SIZES_PX
-        .iter()
-        .filter_map(|&size| {
-            let rgba = draw_logo(accent, size)?;
-            IcoFrame::as_png(&rgba, size, size, ExtendedColorType::Rgba8).ok()
-        })
-        .collect();
-    if frames.len() != SHORTCUT_ICON_SIZES_PX.len() {
-        warn!("could not draw the shortcut icon in {accent}");
-        return None;
-    }
-    let mut bytes = Vec::new();
-    if let Err(error) = IcoEncoder::new(&mut bytes).encode_images(&frames) {
-        warn!("could not write the shortcut icon: {error}");
-        return None;
-    }
-    // Written beside it first, so a shortcut never points at half a file.
-    let partial = path.with_extension("partial");
-    let written = fs::create_dir_all(appearance_dir)
-        .and_then(|()| fs::write(&partial, &bytes))
-        .and_then(|()| fs::rename(&partial, &path));
-    match written {
-        Ok(()) => Some(path),
-        Err(error) => {
-            warn!("could not save the shortcut icon: {error}");
-            let _ = fs::remove_file(&partial);
-            None
-        }
-    }
-}
-
-/// Removes the icon files of earlier accents and drawings, but `keep` and
-/// those shortcuts still point at.
-fn remove_other_icons(appearance_dir: &Path, keep: &Path, still_used: &[String]) {
-    let Ok(entries) = fs::read_dir(appearance_dir) else {
-        return;
-    };
-    for entry in entries.filter_map(std::result::Result::ok) {
-        let path = entry.path();
-        let name = entry.file_name().to_string_lossy().into_owned();
-        let key = path_key(&path.to_string_lossy());
-        if path != keep
-            && !still_used.iter().any(|used| path_key(used) == key)
-            && name.starts_with(ICON_PREFIX)
-            && path
-                .extension()
-                .is_some_and(|extension| extension == ICON_EXTENSION)
-            && let Err(error) = fs::remove_file(&path)
-        {
-            warn!("could not remove {}: {error}", path.display());
-        }
-    }
 }
 
 /// A shortcut file, loaded for reading and writing.
@@ -258,7 +180,10 @@ impl Shortcut {
             let link: IShellLinkW =
                 CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).ok()?;
             let file: IPersistFile = link.cast().ok()?;
-            file.Load(&HSTRING::from(path.as_os_str()), STGM_READWRITE)
+            let name = HSTRING::from(path.as_os_str());
+            // One that cannot be written is still read, so its icon file stays.
+            file.Load(&name, STGM_READWRITE)
+                .or_else(|_| file.Load(&name, STGM_READ))
                 .ok()?;
             Some(Self { link, file })
         }
@@ -331,11 +256,7 @@ impl Drop for Com {
 
 #[cfg(test)]
 mod tests {
-    use windows::Win32::Storage::FileSystem::GetShortPathNameW;
-
     use super::*;
-
-    const TEAL: &str = "#2BB5A0";
 
     fn folder() -> PathBuf {
         let folder =
@@ -344,131 +265,138 @@ mod tests {
         folder
     }
 
-    /// A shortcut to `target` with the target's own icon, as installers make them.
-    fn make_shortcut(path: &Path, target: &Path) {
+    /// A shortcut to `target` showing the first icon in `icon`.
+    fn make_shortcut(path: &Path, target: &Path, icon: &Path) {
         // SAFETY: COM is started by the caller, the strings outlive the calls.
         unsafe {
             let link: IShellLinkW =
                 CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).unwrap();
             link.SetPath(&HSTRING::from(target.as_os_str())).unwrap();
-            link.SetIconLocation(&HSTRING::from(target.as_os_str()), 0)
+            link.SetIconLocation(&HSTRING::from(icon.as_os_str()), 0)
                 .unwrap();
             let file: IPersistFile = link.cast().unwrap();
             file.Save(&HSTRING::from(path.as_os_str()), true).unwrap();
         }
     }
 
+    fn icon_of(shortcut: &Path) -> String {
+        path_key(&Shortcut::open(shortcut).unwrap().icon().unwrap())
+    }
+
     #[test]
-    fn the_icon_file_holds_every_size() {
+    fn finds_only_the_icon_files_of_earlier_versions() {
         let appearance = folder();
-        let icon = write_icon(&appearance, TEAL).unwrap();
-        assert_eq!(icon.file_name().unwrap(), "shortcut-icon-2bb5a0-framed.ico");
-        let decoded = image::ImageReader::open(&icon)
-            .unwrap()
-            .with_guessed_format()
-            .unwrap();
-        assert_eq!(decoded.format(), Some(image::ImageFormat::Ico));
-        // The decoder gives the largest image.
-        assert_eq!(decoded.decode().unwrap().width(), 256);
-        assert!(write_icon(&appearance, "violet").is_none());
+        assert!(old_icons(&appearance.join("missing")).is_empty());
+        for name in [
+            "shortcut-icon-2bb5a0-framed.ico",
+            "shortcut-icon-ff0000.ICO",
+            "shortcut-icon-2bb5a0-framed.partial",
+            "background.jpg",
+            "shortcut-icon-notes.txt",
+            "icon.ico",
+        ] {
+            fs::write(appearance.join(name), b"x").unwrap();
+        }
+        let mut found: Vec<String> = old_icons(&appearance)
+            .iter()
+            .map(|path| path.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        found.sort();
+        assert_eq!(
+            found,
+            [
+                "shortcut-icon-2bb5a0-framed.ico",
+                "shortcut-icon-2bb5a0-framed.partial",
+                "shortcut-icon-ff0000.ICO",
+            ]
+        );
         fs::remove_dir_all(appearance).unwrap();
     }
 
-    /// The short form Windows gives `path`, when its volume keeps short names.
-    fn short_path(path: &Path) -> Option<PathBuf> {
-        let mut buffer = [0_u16; SHORTCUT_PATH_UNITS];
-        // SAFETY: the buffer outlives the call, which writes inside it only.
-        let length =
-            unsafe { GetShortPathNameW(&HSTRING::from(path.as_os_str()), Some(&mut buffer)) }
-                as usize;
-        (length > 0 && length < buffer.len())
-            .then(|| PathBuf::from(String::from_utf16_lossy(&buffer[..length])))
-    }
-
     #[test]
-    fn a_program_started_through_a_short_path_finds_its_shortcuts() {
+    fn shortcuts_showing_an_old_icon_get_their_programs_icon_back() {
         let _com = Com::start();
         let root = folder();
-        let long = root.join("a long folder name");
-        fs::create_dir_all(&long).unwrap();
-        let ours = long.join("vaultime.exe");
-        fs::write(&ours, b"MZ").unwrap();
-        let programs = root.join("Programs");
-        fs::create_dir_all(&programs).unwrap();
-        make_shortcut(&programs.join("Vaultime.lnk"), &ours);
-
-        let short = short_path(&ours).unwrap();
-        if short != ours {
-            let folders = [(programs.clone(), SHORTCUT_SEARCH_DEPTH)];
-            let changed = point_shortcuts(&folders, &short, &root.join("appearance"), TEAL);
-            assert_eq!(changed, [programs.join("Vaultime.lnk")]);
+        let (programs, pins, appearance) = (
+            root.join("Programs"),
+            root.join("Pins"),
+            root.join("appearance"),
+        );
+        for created in [programs.join("Games"), pins.clone(), appearance.clone()] {
+            fs::create_dir_all(created).unwrap();
         }
+        let ours = root.join("vaultime.exe");
+        let older = root.join("old install").join("vaultime.exe");
+        let other = root.join("other.exe");
+        fs::create_dir_all(older.parent().unwrap()).unwrap();
+        for program in [&ours, &older, &other] {
+            fs::write(program, b"MZ").unwrap();
+        }
+        let teal = appearance.join("shortcut-icon-2bb5a0-framed.ico");
+        let orange = appearance.join("shortcut-icon-f08a2c-framed.ico");
+        let unused = appearance.join("shortcut-icon-ff0000.ico");
+        for icon in [&teal, &orange, &unused] {
+            fs::write(icon, b"icon").unwrap();
+        }
+        make_shortcut(&programs.join("Vaultime.lnk"), &ours, &teal);
+        make_shortcut(&pins.join("Vaultime.lnk"), &ours, &orange);
+        // A shortcut of an earlier install folder still showed the logo too.
+        make_shortcut(&programs.join(r"Games\Old Vaultime.lnk"), &older, &teal);
+        make_shortcut(&programs.join(r"Games\Other.lnk"), &other, &other);
+
+        let folders = [(programs.clone(), SHORTCUT_SEARCH_DEPTH), (pins.clone(), 1)];
+        let mut changed = restore_shortcuts(&folders, &appearance);
+        changed.sort();
+        let mut expected = vec![
+            programs.join("Vaultime.lnk"),
+            programs.join(r"Games\Old Vaultime.lnk"),
+            pins.join("Vaultime.lnk"),
+        ];
+        expected.sort();
+        assert_eq!(changed, expected);
+        let key = |path: &Path| path_key(&path.to_string_lossy());
+        assert_eq!(icon_of(&programs.join("Vaultime.lnk")), key(&ours));
+        assert_eq!(icon_of(&pins.join("Vaultime.lnk")), key(&ours));
+        assert_eq!(
+            icon_of(&programs.join(r"Games\Old Vaultime.lnk")),
+            key(&older)
+        );
+        assert_eq!(icon_of(&programs.join(r"Games\Other.lnk")), key(&other));
+        assert!(old_icons(&appearance).is_empty());
+
+        // With the files gone there is nothing left to do.
+        assert!(restore_shortcuts(&folders, &appearance).is_empty());
         fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
-    fn only_shortcuts_of_this_program_change() {
+    fn an_icon_a_shortcut_still_shows_stays() {
         let _com = Com::start();
         let root = folder();
         let (programs, appearance) = (root.join("Programs"), root.join("appearance"));
-        fs::create_dir_all(programs.join("Games")).unwrap();
-        let ours = root.join("vaultime.exe");
-        let other = root.join("other.exe");
-        fs::write(&ours, b"MZ").unwrap();
-        fs::write(&other, b"MZ").unwrap();
-        make_shortcut(&programs.join("Vaultime.lnk"), &ours);
-        make_shortcut(&programs.join(r"Games\Other.lnk"), &other);
-        // Icons of an earlier accent and of the earlier drawing go once the
-        // new one is in place.
+        fs::create_dir_all(&programs).unwrap();
         fs::create_dir_all(&appearance).unwrap();
-        fs::write(appearance.join("shortcut-icon-ff0000-framed.ico"), b"old").unwrap();
-        fs::write(appearance.join("shortcut-icon-2bb5a0.ico"), b"old").unwrap();
+        let ours = root.join("vaultime.exe");
+        fs::write(&ours, b"MZ").unwrap();
+        let teal = appearance.join("shortcut-icon-2bb5a0-framed.ico");
+        fs::write(&teal, b"icon").unwrap();
+        let shortcut = programs.join("Vaultime.lnk");
+        make_shortcut(&shortcut, &ours, &teal);
+        // A read-only shortcut cannot be saved.
+        let mut permissions = fs::metadata(&shortcut).unwrap().permissions();
+        permissions.set_readonly(true);
+        fs::set_permissions(&shortcut, permissions.clone()).unwrap();
 
         let folders = [(programs.clone(), SHORTCUT_SEARCH_DEPTH)];
-        let changed = point_shortcuts(&folders, &ours, &appearance, TEAL);
-        assert_eq!(changed, [programs.join("Vaultime.lnk")]);
-        let icon = appearance.join("shortcut-icon-2bb5a0-framed.ico");
-        let ours_icon = Shortcut::open(&programs.join("Vaultime.lnk"))
-            .unwrap()
-            .icon()
-            .unwrap();
-        assert_eq!(path_key(&ours_icon), path_key(&icon.to_string_lossy()));
-        let others_icon = Shortcut::open(&programs.join(r"Games\Other.lnk"))
-            .unwrap()
-            .icon()
-            .unwrap();
-        assert_eq!(path_key(&others_icon), path_key(&other.to_string_lossy()));
-        assert!(!appearance.join("shortcut-icon-ff0000-framed.ico").exists());
-        assert!(!appearance.join("shortcut-icon-2bb5a0.ico").exists());
+        assert!(restore_shortcuts(&folders, &appearance).is_empty());
+        assert!(teal.exists());
 
-        // Nothing to do the second time.
-        assert!(point_shortcuts(&folders, &ours, &appearance, TEAL).is_empty());
-        // Icons a shortcut still points at stay, the others go.
-        fs::write(appearance.join("shortcut-icon-00ff00-framed.ico"), b"old").unwrap();
-        fs::write(appearance.join("shortcut-icon-0000ff-framed.ico"), b"old").unwrap();
-        let used = appearance.join("shortcut-icon-00ff00-framed.ico");
-        remove_other_icons(&appearance, &icon, &[used.to_string_lossy().into_owned()]);
-        assert!(used.exists() && icon.exists());
-        assert!(!appearance.join("shortcut-icon-0000ff-framed.ico").exists());
-        fs::remove_file(used).unwrap();
-        // Another accent gets its own icon, and the earlier one goes.
-        assert_eq!(
-            point_shortcuts(&folders, &ours, &appearance, "#F08A2C"),
-            [programs.join("Vaultime.lnk")]
-        );
-        assert!(!icon.exists());
-        assert!(appearance.join("shortcut-icon-f08a2c-framed.ico").exists());
-        // Another program's shortcuts alone make no icon file.
-        assert!(
-            point_shortcuts(
-                &folders,
-                &root.join("elsewhere.exe"),
-                &appearance,
-                "#123456"
-            )
-            .is_empty()
-        );
-        assert!(!appearance.join("shortcut-icon-123456-framed.ico").exists());
+        #[expect(
+            clippy::permissions_set_readonly_false,
+            reason = "Windows has no other mode bits"
+        )]
+        permissions.set_readonly(false);
+        fs::set_permissions(&shortcut, permissions).unwrap();
         fs::remove_dir_all(root).unwrap();
     }
 }
