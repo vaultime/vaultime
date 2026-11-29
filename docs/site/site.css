@@ -10,23 +10,28 @@
 @font-face { font-family: "Geist Mono"; font-style: normal; font-display: swap; font-weight: 100 900; src: url("fonts/geist-mono.woff2") format("woff2"); }
 
 :root {
-  /* The graphite of the app with its grey accent, the look of a page whose
-     art has no strong color, as in the fallback of the app's index.css. */
+  /* The graphite of the app, lit by Velvet Static, the game of the screenshots
+     and the hero art, as the app takes its accent from the game in front. The
+     app's rule in lib/theme.ts gave the accent from that game's cover. */
   --ink: #101112; --surface: #171819; --raised: #1d1e20; --hairline: #2a2b2d; --rule: #202224;
-  --text: #f1f2f2; --soft: #b5b7bb; --faint: #8a8c90; --violet: #d1d1d1; --violet-hover: #e8e8e8;
-  --violet-ink: #121212; --amber: #f0b45b;
+  --text: #f1f2f2; --soft: #b5b7bb; --faint: #8a8c90;
+  --violet: oklch(0.678 0.107 346); --violet-hover: oklch(0.748 0.082 346); --violet-ink: oklch(0.183 0.040 346);
+  --amber: #f0b45b;
   /* Edges of form fields, 3:1 against the ground as WCAG asks of controls. */
   --field-edge: #66686c;
   --display: "Mona Sans", system-ui, sans-serif; --prose: "Newsreader", Georgia, serif;
   --sans: "Geist", system-ui, sans-serif;
   --mono: "Geist Mono", ui-monospace, monospace;
-  /* Marks of the sample games, as the app gives them in the journal. */
-  --kessler-line: oklch(0.74 0.125 250); --mournhollow: oklch(0.74 0.125 85); --wild-ante: oklch(0.74 0.125 25);
+  /* Marks of the sample games, as the app gives them in the journal: the
+     main color of the cover, blending into the second for two-colored art. */
+  --kessler-line: linear-gradient(90deg, oklch(0.72 0.111 45), oklch(0.72 0.111 45));
+  --velvet-static: linear-gradient(90deg, oklch(0.72 0.162 346), oklch(0.72 0.162 346));
+  --wild-ante: linear-gradient(90deg, oklch(0.72 0.142 76), oklch(0.72 0.142 76));
 }
 /* A guide takes the color of its picture, as a game page in the app takes
    its cover's. The app's rule in lib/theme.ts gave these from the art. */
-body:has(.docs-article img[src="/art/desk.jpg"]) { --violet: oklch(0.678 0.080 39); --violet-hover: oklch(0.748 0.062 39); --violet-ink: oklch(0.183 0.040 39); }
-body:has(.docs-article img[src="/art/handheld.jpg"]) { --violet: oklch(0.678 0.083 51); --violet-hover: oklch(0.748 0.064 51); --violet-ink: oklch(0.183 0.040 51); }
+body:has(.docs-article img[src="/art/desk.jpg"]) { --violet: oklch(0.678 0.088 349); --violet-hover: oklch(0.748 0.068 349); --violet-ink: oklch(0.183 0.040 349); }
+body:has(.docs-article img[src="/art/handheld.jpg"]) { --violet: oklch(0.678 0.083 337); --violet-hover: oklch(0.748 0.064 337); --violet-ink: oklch(0.183 0.040 337); }
 *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
 [hidden] { display: none !important; }
 /* Keeps iOS from enlarging the text when a phone turns sideways. */
@@ -81,11 +86,12 @@ nav.top a { padding: 12px 0; }
 .strip { position: relative; height: 10px; border-radius: 5px; background: var(--raised); }
 .strip span { position: absolute; top: 0; bottom: 0; border-radius: 5px; }
 .strip .kessler-line { background: var(--kessler-line); }
-.strip .mournhollow { background: var(--mournhollow); }
+.strip .velvet-static { background: var(--velvet-static); }
 .strip .wild-ante { background: var(--wild-ante); }
-.entry em.kessler-line { color: var(--kessler-line); }
-.entry em.mournhollow { color: var(--mournhollow); }
-.entry em.wild-ante { color: var(--wild-ante); }
+.entry em.kessler-line { background-image: var(--kessler-line); }
+.entry em.velvet-static { background-image: var(--velvet-static); }
+.entry em.wild-ante { background-image: var(--wild-ante); }
+.entry em[class] { -webkit-background-clip: text; background-clip: text; color: transparent; }
 .ticks { display: flex; justify-content: space-between; margin-top: 6px; font-size: 10px; color: var(--faint); }
 .entry { display: flex; align-items: baseline; gap: 20px; margin-top: 18px; }
 .entry .when { width: 132px; flex-shrink: 0; font-size: 13px; color: var(--faint); }

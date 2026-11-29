@@ -243,9 +243,10 @@ App logs: `%LOCALAPPDATA%\com.vaultime.app\logs` on Windows and
   `segment`) and square step buttons. Colors come from the tokens in
   `index.css`, which `lib/theme.ts` derives for the chosen look, never loose
   hex values in components. The website in `docs/site` uses the same fonts,
-  the graphite tokens with the grey accent of art without a strong color and
-  classes of the same names. A guide takes the color of its picture, worked
-  out by the rule of the app.
+  the graphite tokens and classes of the same names, and is lit like a page
+  of the app by Velvet Static, the made-up game of its screenshots and hero
+  art: its accent is what the rule of the app takes from that game's cover.
+  A guide takes the color of its picture, worked out by the same rule.
 - The default look is lit by the game in front: the game a page is about,
   else the one the player picked for the other pages, else the one playing,
   else the one played last. Its art fills the window
@@ -279,9 +280,9 @@ App logs: `%LOCALAPPDATA%\com.vaultime.app\logs` on Windows and
   Its title in the entries takes its mark, both colors for two-colored art.
 - Logo: clock hands at five past eleven forming a V inside a rounded vault
   frame. The frame, the hands and the wordmark take the accent and the pivot
-  the text color, and icons sit on a graphite tile. The logo files and the
-  website show it as the app does where no game lends it a color, in the
-  grey accent. The wordmark is Mona Sans 700 at full width
+  the text color, and icons sit on a graphite tile. The logo files show it
+  as the app does where no game lends it a color, in the grey accent, and
+  the website in its own accent. The wordmark is Mona Sans 700 at full width
   (`font-wordmark`), and `scripts/build-brand.py` outlines it for the logo
   files. The lockups keep the proportions of the
   logo in the app, the mark a little taller than the letters. The app draws
