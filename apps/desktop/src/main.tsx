@@ -3,7 +3,7 @@
 
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
-import { BrowserRouter } from "react-router";
+import { BrowserRouter, MemoryRouter } from "react-router";
 import { AppearanceProvider } from "@/features/appearance/AppearanceProvider";
 import { AwayTimerProvider } from "@/features/away/AwayTimerProvider";
 import { CloudSessionProvider } from "@/features/cloud/CloudSessionProvider";
@@ -12,30 +12,32 @@ import { SettingsProvider } from "@/features/settings/SettingsProvider";
 import { SyncFolderProvider } from "@/features/settings/SyncFolderProvider";
 import { UpdateProvider } from "@/features/updates/UpdateProvider";
 import { App } from "@/App";
+import { DEMO } from "@/lib/demo";
 import "./index.css";
 
 if (import.meta.env.VITE_MOCK_IPC === "1") {
   await import("./dev/mock-ipc");
 }
 
+const app = (
+  <SettingsProvider>
+    <AppearanceProvider>
+      <CloudSessionProvider>
+        <LibraryProvider>
+          <SyncFolderProvider>
+            <AwayTimerProvider>
+              <UpdateProvider>
+                <App />
+              </UpdateProvider>
+            </AwayTimerProvider>
+          </SyncFolderProvider>
+        </LibraryProvider>
+      </CloudSessionProvider>
+    </AppearanceProvider>
+  </SettingsProvider>
+);
+
 createRoot(document.getElementById("root")!).render(
-  <StrictMode>
-    <BrowserRouter>
-      <SettingsProvider>
-        <AppearanceProvider>
-          <CloudSessionProvider>
-            <LibraryProvider>
-              <SyncFolderProvider>
-                <AwayTimerProvider>
-                  <UpdateProvider>
-                    <App />
-                  </UpdateProvider>
-                </AwayTimerProvider>
-              </SyncFolderProvider>
-            </LibraryProvider>
-          </CloudSessionProvider>
-        </AppearanceProvider>
-      </SettingsProvider>
-    </BrowserRouter>
-  </StrictMode>,
+  // The demo keeps its pages out of the address and the history of the website.
+  <StrictMode>{DEMO ? <MemoryRouter>{app}</MemoryRouter> : <BrowserRouter>{app}</BrowserRouter>}</StrictMode>,
 );

@@ -11,6 +11,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 import { Slider } from "@/components/ui/slider";
 import { useAppearance } from "@/features/appearance/appearance-context";
 import { useLibrary } from "@/features/library/library-context";
+import { DEMO } from "@/lib/demo";
 import { formatOklch, oklchToHex } from "@/lib/color";
 import {
   ACCENT_LEVELS,
@@ -328,10 +329,12 @@ export function AppearanceSection() {
               </span>
             )}
             <div className="flex flex-wrap gap-2">
-              <Button variant="outline" size="sm" onClick={() => void choosePicture()} disabled={busy}>
-                {busy ? <Loader2 className="size-3.5 animate-spin" /> : <ImagePlus className="size-3.5" />}
-                Choose a picture
-              </Button>
+              {!DEMO && (
+                <Button variant="outline" size="sm" onClick={() => void choosePicture()} disabled={busy}>
+                  {busy ? <Loader2 className="size-3.5 animate-spin" /> : <ImagePlus className="size-3.5" />}
+                  Choose a picture
+                </Button>
+              )}
               <DropdownMenu>
                 <DropdownMenuTrigger
                   render={

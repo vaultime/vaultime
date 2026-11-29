@@ -6,6 +6,7 @@ import { FileIcon, Folder } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Field } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
+import { DEMO } from "@/lib/demo";
 
 /** File types offered when choosing a game's program. The empty one is Linux binaries. */
 const EXECUTABLE_EXTENSIONS = ["exe", "app", "sh", "bat", "cmd", ""];
@@ -66,9 +67,11 @@ export function GameFields({
             value={executablePath}
             className="flex-1 font-mono text-xs"
           />
-          <Button variant="outline" size="icon" aria-label="Choose the program" onClick={chooseExecutable}>
-            <FileIcon className="size-4" />
-          </Button>
+          {!DEMO && (
+            <Button variant="outline" size="icon" aria-label="Choose the program" onClick={chooseExecutable}>
+              <FileIcon className="size-4" />
+            </Button>
+          )}
         </div>
       </Field>
       <Field id={`${id}-folder`} label="Install folder" hint="Used to find cover art.">
@@ -80,9 +83,11 @@ export function GameFields({
             value={installFolder}
             className="flex-1 font-mono text-xs"
           />
-          <Button variant="outline" size="icon" aria-label="Choose the install folder" onClick={chooseFolder}>
-            <Folder className="size-4" />
-          </Button>
+          {!DEMO && (
+            <Button variant="outline" size="icon" aria-label="Choose the install folder" onClick={chooseFolder}>
+              <Folder className="size-4" />
+            </Button>
+          )}
         </div>
       </Field>
     </div>

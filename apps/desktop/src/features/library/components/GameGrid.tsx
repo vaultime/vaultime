@@ -44,6 +44,7 @@ import type { Game, GameStatus } from "@/lib/types";
 import { formatHoursShort } from "@/lib/time";
 import { scrollMotion } from "@/lib/anchors";
 import { cn, logFailure } from "@/lib/utils";
+import { DEMO } from "@/lib/demo";
 import { plural } from "@/lib/words";
 
 /** Every game, the favorites or the games of one launcher, as covers, with sorting and the ways to add more. */
@@ -182,10 +183,12 @@ export function GameGrid({
             <Search className="size-4" strokeWidth={1.8} />
             Discover
           </Button>
-          <Button onClick={onAdd}>
-            <Plus className="size-4" strokeWidth={1.8} />
-            Add a game
-          </Button>
+          {!DEMO && (
+            <Button onClick={onAdd}>
+              <Plus className="size-4" strokeWidth={1.8} />
+              Add a game
+            </Button>
+          )}
         </div>
       </div>
       {launcher && (

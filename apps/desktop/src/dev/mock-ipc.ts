@@ -38,10 +38,14 @@
 // a local one or one in the cloud, asks whether this PC is the Laptop set up again.
 // ?frame=<radius> draws the window's border, which Windows 11 paints in the
 // accent of the page, with corners of that radius, for the screenshots.
+// The demo on the website (VITE_DEMO=1) shows one fixed state, whatever its
+// address says, draws the border and answers nothing that would reach the
+// system or the internet.
 
 import { mockIPC } from "@tauri-apps/api/mocks";
 import { DAY_MS, DEVICE_NAME_MAX_CHARS, FOLDER_MATCH_LAUNCHERS, HOUR_MS, MINUTE_MS, SECOND_MS } from "@/lib/constants";
 import { fillView, toCrop } from "@/lib/crop";
+import { DEMO } from "@/lib/demo";
 import { artOfImage } from "@/dev/mock-art";
 import {
   estimateGameTotals,
@@ -80,6 +84,7 @@ import type {
   SessionScreenshots,
   SteamPlaytimePreview,
   ThisPc,
+  UpdateGameInput,
   WindowSizeChoice,
   WindowSizeState,
 } from "@/lib/types";
@@ -87,7 +92,51 @@ import type {
 const now = Date.now();
 const iso = (ms: number) => new Date(ms).toISOString();
 
-const params = new URLSearchParams(window.location.search);
+/** The state of the demo: the made-up games, the bluish ground, no cloud. */
+const DEMO_STATE = "mock=fictional&ground=midnight&cloud=off";
+/** Corners of the demo's border, those of its frame on the website and of the screenshots. */
+const DEMO_FRAME_RADIUS_PX = 12;
+/** Commands the demo answers with nothing besides every plugin's, as they would reach the system. */
+const LEFT_OUT_OF_DEMO = new Set([
+  "open_artwork_file",
+  "export_sessions",
+  "save_share_image",
+  "export_local_backup",
+  "import_local_backup",
+  "upload_remote_backup",
+  "restore_remote_backup",
+  "restore_sync_backup",
+  "set_sync_folder",
+  "check_cloud_server",
+  "cloud_request",
+  "set_window_size",
+]);
+/** Where the covers and screenshots are served, beside the page. */
+const ASSETS = import.meta.env.BASE_URL;
+
+const params = new URLSearchParams(DEMO ? DEMO_STATE : window.location.search);
+
+if (DEMO) {
+  // In a frame of the same site, scrolling an element into view scrolls the
+  // website around it as well, so the demo scrolls only its own panels.
+  Element.prototype.scrollIntoView = function scrollWithinDemo(this: Element, arg?: boolean | ScrollIntoViewOptions) {
+    const options: ScrollIntoViewOptions = typeof arg === "object" ? arg : { block: arg === false ? "end" : "start" };
+    let panel = this.parentElement;
+    while (panel && !(panel.scrollHeight > panel.clientHeight && /auto|scroll/.test(getComputedStyle(panel).overflowY))) {
+      panel = panel.parentElement;
+    }
+    const box = this.getBoundingClientRect();
+    const view = panel?.getBoundingClientRect() ?? { top: 0, bottom: window.innerHeight, height: window.innerHeight };
+    const offsets: Record<ScrollLogicalPosition, number> = {
+      start: box.top - view.top,
+      center: box.top - view.top - (view.height - box.height) / 2,
+      end: box.bottom - view.bottom,
+      nearest: box.top < view.top ? box.top - view.top : box.bottom > view.bottom ? box.bottom - view.bottom : 0,
+    };
+    const top = offsets[options.block ?? "start"];
+    (panel ?? window).scrollBy({ top, behavior: options.behavior ?? "auto" });
+  };
+}
 const scenario = params.get("mock");
 const signedIn = params.get("cloud") === "1" || params.has("password");
 /** The server of the last sign-in, which the forms of ?signin and ?signup need. */
@@ -97,11 +146,14 @@ let cloudServerSetting: string | null = ["server", "signin", "signup"].some((key
 let cloudBackupSetting: string | null = params.has("cloudfresh") ? null : params.get("cloud") === "off" ? "false" : "true";
 const takeoverPreview = params.get("takeover") === "1";
 
-const titles =
-  scenario === "covers"
+const MADE_UP_TITLES = ["Velvet Static", "Kessler Line", "Wild Ante", "Moss & Marrow", "Sundown Rally", "Lanternbrook", "Mournhollow"];
+// The demo shows the made-up games only.
+const titles = DEMO
+  ? MADE_UP_TITLES
+  : scenario === "covers"
     ? ["Balatro", "Hades II", "Slay the Spire 2", "Ghost of Tsushima Director's Cut", "Sun Haven", "Counter-Strike 2", "Crab Champions"]
     : scenario === "fictional"
-      ? ["Velvet Static", "Kessler Line", "Wild Ante", "Moss & Marrow", "Sundown Rally", "Lanternbrook", "Mournhollow"]
+      ? MADE_UP_TITLES
       : ["Elden Ring", "Hades II", "Balatro", "Hollow Knight", "Celeste", "Stardew Valley", "Outer Wilds"];
 const coverFiles = scenario === "covers" || scenario === "fictional";
 
@@ -117,6 +169,14 @@ const games: Game[] = titles.map((title, index) => ({
   updated_at: iso(now - 90 * DAY_MS),
   origin_device_id: null,
 }));
+
+/** The cover file of each sample game for ?mock=covers and ?mock=fictional. Games added in the preview have none. */
+const coverFiles_ = new Map(
+  games.map((game, index) => [
+    game.id,
+    scenario === "fictional" ? `${game.title.toLowerCase().replace(/[^a-z]/g, "")}.jpg` : `${index + 1}.jpg`,
+  ]),
+);
 
 /** A session as stored, before the core works out what counts of it. */
 type Recorded = Omit<Session, "counted_runtime_ms" | "counted_active_ms" | "counted_idle_ms">;
@@ -471,7 +531,7 @@ function mockScreenshots(sessionIds: string[]): SessionScreenshots[] {
     taken_at_ms: start + Math.round((span * (index + 1)) / (MOCK_SCREENSHOTS.length + 1)),
     width: 1280,
     height: 720,
-    thumbnail: `/shots/${file}`,
+    thumbnail: `${ASSETS}shots/${file}`,
   }));
   return [{ session_id: newest.id, total: shots.length, shots }];
 }
@@ -740,10 +800,11 @@ function runningNow(): Session[] {
   );
 }
 
-/** One cover per game for ?mock=covers and ?mock=fictional, served from dist-mock/covers. */
+/** One cover per sample game for ?mock=covers and ?mock=fictional, served from dist-mock/covers. */
 function coverAssets() {
-  return allGames.map((game, index) => {
-    const file = scenario === "fictional" ? `${game.title.toLowerCase().replace(/[^a-z]/g, "")}.jpg` : `${index + 1}.jpg`;
+  return allGames.flatMap((game) => {
+    const file = coverFiles_.get(game.id);
+    if (!file) return [];
     return {
       id: `asset-${game.id}`,
       game_id: game.id,
@@ -753,7 +814,7 @@ function coverAssets() {
       cache_path: null,
       hash: null,
       created_at: iso(now),
-      ...shownAt(`/covers/${file}`),
+      ...shownAt(`${ASSETS}covers/${file}`),
       tint: null,
       is_preferred: true,
     };
@@ -1030,9 +1091,9 @@ function samplePicture(): string {
 }
 
 let backgroundPicture: string | null =
-  params.get("bg") === "1" ? samplePicture() : params.get("bg") === "cover" ? "/covers/1.jpg" : null;
+  params.get("bg") === "1" ? samplePicture() : params.get("bg") === "cover" ? `${ASSETS}covers/1.jpg` : null;
 
-const frameRadius = params.has("frame") ? Number(params.get("frame")) : null;
+const frameRadius = DEMO ? DEMO_FRAME_RADIUS_PX : params.has("frame") ? Number(params.get("frame")) : null;
 let windowBorder: HTMLDivElement | null = null;
 
 /** A line around the page in the color Windows 11 gives the window's border. */
@@ -1070,8 +1131,8 @@ function appearanceIpc(cmd: string, args: Record<string, unknown>): unknown {
       backgroundPicture = samplePicture();
       return backgroundPicture;
     case "set_background_from_game": {
-      const index = allGames.findIndex((game) => game.id === args.gameId);
-      backgroundPicture = coverFiles && index >= 0 ? (coverAssets()[index].image_url ?? samplePicture()) : samplePicture();
+      const cover = coverFiles ? coverAssets().find((asset) => asset.game_id === args.gameId) : undefined;
+      backgroundPicture = cover?.image_url ?? samplePicture();
       return backgroundPicture;
     }
     case "clear_background_image":
@@ -1655,6 +1716,7 @@ function laptopBackup(takeOver: boolean, restored: boolean): LocalBackupSummary 
 }
 
 mockIPC((cmd, payload) => {
+  if (DEMO && (cmd.startsWith("plugin:") || LEFT_OUT_OF_DEMO.has(cmd))) return null;
   const args = (payload ?? {}) as Record<string, unknown>;
   const appearanceAnswer = appearanceIpc(cmd, args);
   if (appearanceAnswer !== undefined) return appearanceAnswer;
@@ -1814,8 +1876,15 @@ mockIPC((cmd, payload) => {
     }
     case "update_game": {
       const game = allGames.find((candidate) => candidate.id === args.id);
-      const input = (args.input ?? {}) as { is_hidden?: boolean | null };
-      if (game && typeof input.is_hidden === "boolean") game.is_hidden = input.is_hidden;
+      const input = (args.input ?? {}) as UpdateGameInput;
+      // As in the core, a field left out stays as it was.
+      if (game) {
+        if (typeof input.title === "string") game.title = input.title;
+        if (typeof input.executable_path === "string") game.executable_path = input.executable_path;
+        if (typeof input.install_folder === "string") game.install_folder = input.install_folder;
+        if (typeof input.launcher_source === "string") game.launcher_source = input.launcher_source;
+        if (typeof input.is_hidden === "boolean") game.is_hidden = input.is_hidden;
+      }
       return game ?? null;
     }
     case "list_sessions": {
@@ -1877,7 +1946,7 @@ mockIPC((cmd, payload) => {
     case "session_screenshots":
       return mockScreenshots(Array.isArray(args.sessionIds) ? args.sessionIds.map(String) : []);
     case "steam_screenshot":
-      return `/shots/${String(args.file)}`;
+      return `${ASSETS}shots/${String(args.file)}`;
     case "get_notable_events_for_game": {
       const ids = new Set(shownSessions().filter((session) => session.game_id === args.gameId).map((session) => session.id));
       return events.filter((event) => ids.has(event.session_id) && event.event_type !== "heartbeat");
@@ -1954,7 +2023,15 @@ mockIPC((cmd, payload) => {
       return mockWindowSize();
     case "get_auto_backup_folder":
       return "C:/Users/you/AppData/Roaming/com.vaultime.app/backups";
+    // Made-up finds beside the made-up games, so the demo shows no real ones.
     case "discover_steam_games":
+      if (scenario === "fictional") {
+        return [
+          discovered(games[0].title, "C:/Steam/steamapps/common/Velvet Static/VelvetStatic.exe", "steam", true),
+          discovered("Tidecrown", "D:/SteamLibrary/steamapps/common/Tidecrown/Tidecrown.exe", "steam"),
+          discovered("Quietward", "D:/SteamLibrary/steamapps/common/Quietward/bin/Quietward.exe", "steam"),
+        ];
+      }
       return [
         discovered("Balatro", "C:/Steam/steamapps/common/Balatro/Balatro.exe", "steam", true),
         discovered("Slay the Spire 2", "C:/Steam/steamapps/common/Slay the Spire 2/SlayTheSpire2.exe", "steam"),
@@ -1973,6 +2050,16 @@ mockIPC((cmd, payload) => {
         discovered("Cyberpunk 2077", "D:/SteamLibrary/steamapps/common/Cyberpunk 2077/bin/x64/Cyberpunk2077.exe", "steam"),
       ];
     case "discover_launcher_games":
+      if (scenario === "fictional") {
+        return [
+          discovered("Ember Atlas", "C:/GOG Games/Ember Atlas/EmberAtlas.exe", "gog"),
+          discovered(games[3].title, "C:/XboxGames/Moss and Marrow/Content/MossAndMarrow.exe", "xbox", false, {
+            game_id: games[3].id,
+            title: games[3].title,
+            launcher_source: games[3].launcher_source,
+          }),
+        ];
+      }
       return [
         discovered("Alan Wake 2", "C:/Epic Games/AlanWake2/AlanWake2.exe", "epic"),
         discovered("Stardew Valley", "C:/GOG Games/Stardew Valley/Stardew Valley.exe", "gog"),
@@ -2002,6 +2089,13 @@ mockIPC((cmd, payload) => {
     case "get_default_scan_paths":
       return ["C:/Games"];
     case "discover_games":
+      if (scenario === "fictional") {
+        return [
+          discovered("Paper Comet", "C:/Games/Paper Comet/PaperComet.exe", "folder_scan"),
+          // Inside the GOG game's folder, so the dialog leaves it out.
+          discovered("EmberAtlasSetup", "C:/GOG Games/Ember Atlas/EmberAtlasSetup.exe", "folder_scan"),
+        ];
+      }
       return [
         discovered("Some Indie Game", "C:/Games/Some Indie Game/Game.exe", "folder_scan"),
         // Inside the GOG game's folder, so the dialog leaves it out.
@@ -2108,8 +2202,16 @@ mockIPC((cmd, payload) => {
       );
     case "delete_game": {
       const index = allGames.findIndex((game) => game.id === args.id);
-      if (index >= 0) allGames.splice(index, 1);
-      return index >= 0;
+      if (index < 0) return false;
+      allGames.splice(index, 1);
+      // Its sessions and links go with it, as in the core.
+      for (const list of [allSessions, running]) {
+        for (let at = list.length - 1; at >= 0; at -= 1) {
+          if (list[at].game_id === args.id) list.splice(at, 1);
+        }
+      }
+      gameLinks = gameLinks.filter((link) => link.game_id !== args.id && link.linked_game_id !== args.id);
+      return true;
     }
     case "scan_game_assets":
       return gameAssets(String(args.gameId));

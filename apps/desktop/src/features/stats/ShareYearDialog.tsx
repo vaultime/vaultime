@@ -26,6 +26,7 @@ import {
   type ShareOptions,
 } from "@/lib/share-card";
 import type { YearStats } from "@/lib/stats";
+import { DEMO } from "@/lib/demo";
 import * as api from "@/lib/tauri";
 import type { ThemeMode } from "@/lib/theme";
 import { formatHoursShort } from "@/lib/time";
@@ -246,18 +247,20 @@ export function ShareYearDialog({
               setCardMode={setCardMode}
               empty={!card}
               actions={
-                <>
-                  <Button onClick={() => void save()} disabled={!card || busy !== null}>
-                    {busy === "save" ? <Loader2 className="animate-spin" /> : <Download />}
-                    Save as PNG
-                  </Button>
-                  {canCopy && (
-                    <Button variant="outline" onClick={() => void copy()} disabled={!card || busy !== null}>
-                      {copied ? <Check /> : busy === "copy" ? <Loader2 className="animate-spin" /> : <Copy />}
-                      {copied ? "Copied" : "Copy image"}
+                DEMO ? null : (
+                  <>
+                    <Button onClick={() => void save()} disabled={!card || busy !== null}>
+                      {busy === "save" ? <Loader2 className="animate-spin" /> : <Download />}
+                      Save as PNG
                     </Button>
-                  )}
-                </>
+                    {canCopy && (
+                      <Button variant="outline" onClick={() => void copy()} disabled={!card || busy !== null}>
+                        {copied ? <Check /> : busy === "copy" ? <Loader2 className="animate-spin" /> : <Copy />}
+                        {copied ? "Copied" : "Copy image"}
+                      </Button>
+                    )}
+                  </>
+                )
               }
               message={message}
               error={error}

@@ -41,6 +41,7 @@ import {
 import * as api from "@/lib/tauri";
 import type { BackupSnapshot, TrackingDiagnostics, TrayStatus } from "@/lib/types";
 import { describeError, logFailure } from "@/lib/utils";
+import { DEMO } from "@/lib/demo";
 import { useScrollToAnchor } from "@/lib/anchors";
 import { loadReleaseNotes, type Release } from "@/lib/whats-new";
 import { numberWords } from "@/lib/words";
@@ -292,56 +293,58 @@ export function SettingsPage() {
           </PageRow>
         </PageSection>
 
-        <PageSection title="In the background" description="Vaultime counts games only while it runs.">
-          <PageRow
-            label="Keep tracking when the window is closed"
-            htmlFor="close-to-tray"
-            hint={TRAY_HINTS[tray]}
-          >
-            <Switch
-              id="close-to-tray"
-              checked={tray !== "none" && closeToTray}
-              disabled={tray === "none"}
-              onCheckedChange={(checked) =>
-                void toggle(setCloseToTray, checked, saveSetting(SETTING_KEYS.closeToTray, checked))
+        {!DEMO && (
+          <PageSection title="In the background" description="Vaultime counts games only while it runs.">
+            <PageRow
+              label="Keep tracking when the window is closed"
+              htmlFor="close-to-tray"
+              hint={TRAY_HINTS[tray]}
+            >
+              <Switch
+                id="close-to-tray"
+                checked={tray !== "none" && closeToTray}
+                disabled={tray === "none"}
+                onCheckedChange={(checked) =>
+                  void toggle(setCloseToTray, checked, saveSetting(SETTING_KEYS.closeToTray, checked))
+                }
+              />
+            </PageRow>
+            <PageRow
+              label={diagnostics?.platform === "windows" ? "Start with Windows" : "Start when you log in"}
+              htmlFor="autostart"
+              hint={
+                tray === "shown"
+                  ? "Starts in the tray, so your first game counts too."
+                  : "Starts without a window. Start Vaultime again to open it."
               }
-            />
-          </PageRow>
-          <PageRow
-            label={diagnostics?.platform === "windows" ? "Start with Windows" : "Start when you log in"}
-            htmlFor="autostart"
-            hint={
-              tray === "shown"
-                ? "Starts in the tray, so your first game counts too."
-                : "Starts without a window. Start Vaultime again to open it."
-            }
-          >
-            <Switch
-              id="autostart"
-              checked={autostart}
-              onCheckedChange={(checked) =>
-                void toggle(setAutostart, checked, () => (checked ? enableAutostart() : disableAutostart()))
-              }
-            />
-          </PageRow>
-          <PageRow
-            label="Look for new games when Vaultime starts"
-            htmlFor="auto-discover"
-            hint="Asks about games your launchers newly installed."
-          >
-            <Switch
-              id="auto-discover"
-              checked={autoDiscover}
-              onCheckedChange={(checked) =>
-                void toggle(setAutoDiscover, checked, saveSetting(SETTING_KEYS.autoDiscover, checked))
-              }
-            />
-          </PageRow>
-        </PageSection>
+            >
+              <Switch
+                id="autostart"
+                checked={autostart}
+                onCheckedChange={(checked) =>
+                  void toggle(setAutostart, checked, () => (checked ? enableAutostart() : disableAutostart()))
+                }
+              />
+            </PageRow>
+            <PageRow
+              label="Look for new games when Vaultime starts"
+              htmlFor="auto-discover"
+              hint="Asks about games your launchers newly installed."
+            >
+              <Switch
+                id="auto-discover"
+                checked={autoDiscover}
+                onCheckedChange={(checked) =>
+                  void toggle(setAutoDiscover, checked, saveSetting(SETTING_KEYS.autoDiscover, checked))
+                }
+              />
+            </PageRow>
+          </PageSection>
+        )}
 
         <AppearanceSection />
 
-        <WindowSection />
+        {!DEMO && <WindowSection />}
 
         <PageSection title="Journal">
           <PageRow
@@ -379,66 +382,74 @@ export function SettingsPage() {
           </PageSection>
         )}
 
-        <IgnoredSection onError={setError} />
+        {!DEMO && (
+          <>
+            <IgnoredSection onError={setError} />
 
-        <EarlierPlaytimeSection onError={setError} />
+            <EarlierPlaytimeSection onError={setError} />
+          </>
+        )}
 
         <DetectionSection diagnostics={diagnostics} platform={platform} />
 
-        <ThisPcSection onError={setError} />
+        {!DEMO && (
+          <>
+            <ThisPcSection onError={setError} />
 
-        <OtherPcsSection onError={setError} />
+            <OtherPcsSection onError={setError} />
 
-        <LocalBackupsSection
-          initial={backups}
-          start={intent === "backup"}
-          onError={setError}
-          onRestartRequired={() => setRestartRequired(true)}
-        />
-
-        <SyncFolderSection onError={setError} onRestartRequired={() => setRestartRequired(true)} />
-
-        <CloudBackupSection onError={setError} />
-
-        <ExportSection start={intent === "export-csv" ? "csv" : intent === "export-json" ? "json" : null} />
-
-        <PageSection title="About">
-          <PageRow label="Version">
-            <span className="font-mono">{appVersion ?? "unknown"}</span>
-          </PageRow>
-          <UpdatesRow />
-          <PageRow label="Copyright">{COPYRIGHT_NOTICE}</PageRow>
-          <PageRow label="License">GPL 3.0 or later</PageRow>
-          <div className="mt-5 flex flex-wrap gap-2">
-            {LINKS.map((link) => (
-              <Button key={link.url} variant="outline" size="sm" onClick={() => openUrl(link.url).catch(logFailure(`opening ${link.url}`))}>
-                <ExternalLink className="size-3.5" />
-                {link.label}
-              </Button>
-            ))}
-            {release && (
-              <Button variant="outline" size="sm" onClick={() => setShowingWhatsNew(true)}>
-                <Sparkles className="size-3.5" />
-                What's new
-              </Button>
-            )}
-            <Button variant="outline" size="sm" onClick={() => setShowingNotices(true)}>
-              <ScrollText className="size-3.5" />
-              Third-party notices
-            </Button>
-          </div>
-          {showingNotices && <NoticesDialog onClose={() => setShowingNotices(false)} />}
-          {release && showingWhatsNew && (
-            <WhatsNewDialog
-              release={release}
-              onClose={() => {
-                setShowingWhatsNew(false);
-                // Seen here, the line over the page goes too.
-                save(SETTING_KEYS.whatsNewSeen, release.version).catch(() => {});
-              }}
+            <LocalBackupsSection
+              initial={backups}
+              start={intent === "backup"}
+              onError={setError}
+              onRestartRequired={() => setRestartRequired(true)}
             />
-          )}
-        </PageSection>
+
+            <SyncFolderSection onError={setError} onRestartRequired={() => setRestartRequired(true)} />
+
+            <CloudBackupSection onError={setError} />
+
+            <ExportSection start={intent === "export-csv" ? "csv" : intent === "export-json" ? "json" : null} />
+
+            <PageSection title="About">
+              <PageRow label="Version">
+                <span className="font-mono">{appVersion ?? "unknown"}</span>
+              </PageRow>
+              <UpdatesRow />
+              <PageRow label="Copyright">{COPYRIGHT_NOTICE}</PageRow>
+              <PageRow label="License">GPL 3.0 or later</PageRow>
+              <div className="mt-5 flex flex-wrap gap-2">
+                {LINKS.map((link) => (
+                  <Button key={link.url} variant="outline" size="sm" onClick={() => openUrl(link.url).catch(logFailure(`opening ${link.url}`))}>
+                    <ExternalLink className="size-3.5" />
+                    {link.label}
+                  </Button>
+                ))}
+                {release && (
+                  <Button variant="outline" size="sm" onClick={() => setShowingWhatsNew(true)}>
+                    <Sparkles className="size-3.5" />
+                    What's new
+                  </Button>
+                )}
+                <Button variant="outline" size="sm" onClick={() => setShowingNotices(true)}>
+                  <ScrollText className="size-3.5" />
+                  Third-party notices
+                </Button>
+              </div>
+              {showingNotices && <NoticesDialog onClose={() => setShowingNotices(false)} />}
+              {release && showingWhatsNew && (
+                <WhatsNewDialog
+                  release={release}
+                  onClose={() => {
+                    setShowingWhatsNew(false);
+                    // Seen here, the line over the page goes too.
+                    save(SETTING_KEYS.whatsNewSeen, release.version).catch(() => {});
+                  }}
+                />
+              )}
+            </PageSection>
+          </>
+        )}
       </div>
     </div>
   );

@@ -18,6 +18,7 @@ import { stepsAside } from "@/lib/game-metadata";
 import * as api from "@/lib/tauri";
 import { formatHoursShort } from "@/lib/time";
 import { cn, describeError, logFailure } from "@/lib/utils";
+import { DEMO } from "@/lib/demo";
 import { plural } from "@/lib/words";
 
 interface Command {
@@ -63,6 +64,23 @@ const FIXED: Command[] = [
   { id: "setting-about", label: "About", hint: "Version, license and updates", kind: "Setting", to: "/settings#about" },
 ];
 
+/** What the demo leaves out, as it needs files, other PCs or the internet. */
+const LEFT_OUT_OF_DEMO = new Set([
+  "action-add",
+  "action-backup",
+  "action-export-csv",
+  "action-export-json",
+  "action-whats-new",
+  "setting-this-pc",
+  "setting-other-pcs",
+  "setting-backups",
+  "setting-cloud",
+  "setting-window",
+  "setting-ignored",
+  "setting-earlier",
+  "setting-about",
+]);
+
 export function CommandPalette({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
   const navigate = useNavigate();
   const location = useLocation();
@@ -105,10 +123,12 @@ export function CommandPalette({ open, onOpenChange }: { open: boolean; onOpenCh
           .filter((command) => matches(command.label))
       : [];
     const fixed: Command[] = [
-      ...FIXED.filter((command) => cloudEnabled || command.id !== "page-cloud"),
+      ...FIXED.filter(
+        (command) => (cloudEnabled || command.id !== "page-cloud") && !(DEMO && LEFT_OUT_OF_DEMO.has(command.id)),
+      ),
     ];
     // A package manager that installed Vaultime brings its updates.
-    if (!updates.managedBy) {
+    if (!updates.managedBy && !DEMO) {
       fixed.push({
         id: "action-updates",
         label: "Check for updates",
