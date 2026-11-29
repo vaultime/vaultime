@@ -3,12 +3,12 @@
 
 name: Release
 
-# A version tag runs the CI checks, builds the Windows and Linux installers,
-# installs the Linux packages on several distros, then uploads the
-# installers to the download server and makes the GitHub release once
-# everything passed. The builds only keep their files as workflow
-# artifacts, so the release is made once, by the publish job. A manual run
-# does all of it but the upload and the release.
+# A version tag runs the CI checks, publishes the server image, builds the
+# Windows and Linux installers, installs the Linux packages on several
+# distros, then uploads the installers to the download server and makes the
+# GitHub release once everything passed. The builds only keep their files as
+# workflow artifacts, so the release is made once, by the publish job. A
+# manual run does all of it but the server image, the upload and the release.
 
 on:
   push:
@@ -27,6 +27,16 @@ jobs:
   checks:
     name: Checks
     uses: ./.github/workflows/ci.yml
+
+  # Players pull latest, so a tag that fails the checks publishes no image.
+  server-image:
+    name: Server image
+    needs: checks
+    if: github.event_name == 'push'
+    uses: ./.github/workflows/server-image.yml
+    permissions:
+      contents: read
+      packages: write
 
   windows:
     name: Build (Windows)

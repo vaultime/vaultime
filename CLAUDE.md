@@ -101,7 +101,8 @@ From a Windows machine, with Docker:
   against it. Run it after changes to the backup format or the backup API.
 - `docker build -t vaultime-server apps/api` builds the server image.
   `.github/workflows/server-image.yml` publishes it to GHCR for x86 and ARM
-  on a release tag, or as `edge` when run by hand.
+  when the release workflow runs it for a tag after the checks, or as `edge`
+  when run by hand.
 - `bash scripts/aur-check.sh` builds the AUR package in Arch Linux, writes
   its `.SRCINFO`, installs it and checks its libraries. The package names
   the AUR in `/usr/lib/vaultime/package-manager`, so the app leaves updates

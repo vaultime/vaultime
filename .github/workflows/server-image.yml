@@ -2,14 +2,14 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 # The server image for deploy/server/compose.yaml, for x86 and ARM machines.
-# A release tag publishes its version and latest. Run by hand, it publishes
-# the chosen branch as edge.
+# The release workflow runs it for a version tag once the checks passed, which
+# publishes that version and latest. Run by hand, it publishes the chosen
+# branch as edge.
 
 name: Server image
 
 on:
-  push:
-    tags: ["v*"]
+  workflow_call:
   workflow_dispatch:
 
 permissions:
