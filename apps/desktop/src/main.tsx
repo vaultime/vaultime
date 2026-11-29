@@ -4,14 +4,8 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { BrowserRouter, MemoryRouter } from "react-router";
-import { AppearanceProvider } from "@/features/appearance/AppearanceProvider";
-import { AwayTimerProvider } from "@/features/away/AwayTimerProvider";
-import { CloudSessionProvider } from "@/features/cloud/CloudSessionProvider";
-import { LibraryProvider } from "@/features/library/LibraryProvider";
-import { SettingsProvider } from "@/features/settings/SettingsProvider";
-import { SyncFolderProvider } from "@/features/settings/SyncFolderProvider";
-import { UpdateProvider } from "@/features/updates/UpdateProvider";
 import { App } from "@/App";
+import { AppProviders } from "@/AppProviders";
 import { DEMO } from "@/lib/demo";
 import "./index.css";
 
@@ -20,21 +14,9 @@ if (import.meta.env.VITE_MOCK_IPC === "1") {
 }
 
 const app = (
-  <SettingsProvider>
-    <AppearanceProvider>
-      <CloudSessionProvider>
-        <LibraryProvider>
-          <SyncFolderProvider>
-            <AwayTimerProvider>
-              <UpdateProvider>
-                <App />
-              </UpdateProvider>
-            </AwayTimerProvider>
-          </SyncFolderProvider>
-        </LibraryProvider>
-      </CloudSessionProvider>
-    </AppearanceProvider>
-  </SettingsProvider>
+  <AppProviders>
+    <App />
+  </AppProviders>
 );
 
 createRoot(document.getElementById("root")!).render(
