@@ -7,6 +7,9 @@
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
+#[cfg(test)]
+mod hid;
+
 /// Time since the last controller input, `None` until there was some. The
 /// tracker calls this once per tick, which also collects the input.
 pub fn idle_duration() -> Option<Duration> {
