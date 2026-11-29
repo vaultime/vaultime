@@ -9,7 +9,7 @@
 // ?mock=fictional names the games after made-up ones, for the screenshots in
 // the README and on the website. Copy assets/mock-covers to dist-mock/covers
 // after building for their covers, and assets/mock-screenshots to
-// dist-mock/shots for the Steam screenshots of a Mournhollow session.
+// dist-mock/shots for the Steam screenshots of a Velvet Static session.
 // ?palette=1 opens the command palette. ?hidden=1 hides Celeste from the
 // library. ?cloud=1 signs in to a fake cloud
 // account, and ?password=open|wrong|short|mismatch|ok drives the change
@@ -99,7 +99,7 @@ const titles =
   scenario === "covers"
     ? ["Balatro", "Hades II", "Slay the Spire 2", "Ghost of Tsushima Director's Cut", "Sun Haven", "Counter-Strike 2", "Crab Champions"]
     : scenario === "fictional"
-      ? ["Mournhollow", "Kessler Line", "Wild Ante", "Moss & Marrow", "Sundown Rally", "Lanternbrook", "Tidecrown"]
+      ? ["Velvet Static", "Kessler Line", "Wild Ante", "Moss & Marrow", "Sundown Rally", "Lanternbrook", "Mournhollow"]
       : ["Elden Ring", "Hades II", "Balatro", "Hollow Knight", "Celeste", "Stardew Valley", "Outer Wilds"];
 const coverFiles = scenario === "covers" || scenario === "fictional";
 
@@ -451,8 +451,8 @@ if (scenario !== "empty") {
     });
 }
 
-/** Made-up screenshots of Mournhollow, for its newest finished session among those asked about. */
-const MOCK_SCREENSHOTS = ["mournhollow-forest.jpg", "mournhollow-camp.jpg", "mournhollow-boss.jpg"];
+/** Made-up screenshots of Velvet Static, for its newest finished session among those asked about. */
+const MOCK_SCREENSHOTS = ["velvetstatic-market.jpg", "velvetstatic-rooftop.jpg", "velvetstatic-club.jpg"];
 
 function mockScreenshots(sessionIds: string[]): SessionScreenshots[] {
   if (scenario !== "fictional") return [];
@@ -616,7 +616,8 @@ let statusChanges: GameStatusChange[] =
         { id: "status-4", game_id: "game-7", status: "dropped", changed_at: iso(now - 9 * DAY_MS) },
       ];
 const newestPlayed = allSessions.find((session) => session.ended_at_wall);
-const sessionNotes: Record<string, string> = newestPlayed ? { [newestPlayed.id]: "Beat the boss on the third try." } : {};
+const NOTE = scenario === "fictional" ? "Through the club without tripping one alarm." : "Beat the boss on the third try.";
+const sessionNotes: Record<string, string> = newestPlayed ? { [newestPlayed.id]: NOTE } : {};
 
 let earlierPlaytime: EarlierPlaytime[] = params.get("earlier") === "1" ? steamPreview.games.map(toEarlier) : [];
 
