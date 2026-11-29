@@ -346,3 +346,144 @@ mod tests {
         assert!(validate_blob_ids(&vec!["a".repeat(64); MAX_BLOB_IDS_PER_REQUEST + 1]).is_err());
     }
 }
+
+#[cfg(all(test, feature = "db-tests"))]
+mod db_tests {
+    use axum::http::{Method, StatusCode};
+    use serde_json::{Value, json};
+    use sqlx::PgPool;
+
+    use crate::testing::{Server, error_of};
+
+    fn id(index: u8) -> String {
+        format!("{index:02x}").repeat(32)
+    }
+
+    async fn put(server: &Server, token: &str, blob: &str, content: &[u8]) -> StatusCode {
+        server
+            .raw(
+                Method::PUT,
+                &format!("/v1/blobs/{blob}"),
+                Some(token),
+                "application/octet-stream",
+                content.to_vec(),
+            )
+            .await
+            .0
+    }
+
+    async fn missing(server: &Server, token: &str, ids: &[String]) -> Value {
+        let (status, answer) = server
+            .send(
+                Method::POST,
+                "/v1/blobs/missing",
+                Some(token),
+                Some(json!({ "ids": ids })),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        answer["missing"].clone()
+    }
+
+    fn backup_with(blobs: &[String]) -> Value {
+        json!({
+            "checksum": "ab".repeat(32),
+            "backup_created_at": "2026-11-29T20:00:00Z",
+            "blob_ids": blobs,
+        })
+    }
+
+    #[sqlx::test]
+    async fn artwork_goes_up_once_and_backups_need_all_of_theirs(db: PgPool) {
+        let server = Server::new(db);
+        let token = server.sign_up("player@example.com").await.access;
+        let (cover, banner) = (id(1), id(2));
+        assert_eq!(
+            missing(&server, &token, &[cover.clone(), banner.clone()]).await,
+            json!([cover, banner])
+        );
+
+        assert_eq!(
+            put(&server, &token, &cover.to_ascii_uppercase(), b"cover art").await,
+            StatusCode::CREATED
+        );
+        assert_eq!(
+            put(&server, &token, &cover, b"cover art").await,
+            StatusCode::OK
+        );
+        assert_eq!(
+            missing(&server, &token, &[cover.clone(), banner.clone()]).await,
+            json!([banner])
+        );
+        let (status, downloaded) = server
+            .raw(
+                Method::GET,
+                &format!("/v1/blobs/{cover}"),
+                Some(&token),
+                "",
+                Vec::new(),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(downloaded, b"cover art");
+
+        let (status, answer) = server
+            .send(
+                Method::POST,
+                "/v1/backups",
+                Some(&token),
+                Some(backup_with(&[cover.clone(), banner])),
+            )
+            .await;
+        assert_eq!(status, StatusCode::CONFLICT, "{answer}");
+        assert_eq!(error_of(&answer).0, "missing_artwork");
+        let (status, answer) = server
+            .send(
+                Method::POST,
+                "/v1/backups",
+                Some(&token),
+                Some(backup_with(&[cover])),
+            )
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{answer}");
+
+        let (_, storage) = server
+            .send(Method::GET, "/v1/storage", Some(&token), None)
+            .await;
+        assert_eq!(
+            storage,
+            json!({ "backup_bytes": 0, "artwork_bytes": 9, "limit_bytes": 4096 })
+        );
+    }
+
+    #[sqlx::test]
+    async fn artwork_has_a_size_limit_and_stays_with_its_account(db: PgPool) {
+        let server = Server::new(db);
+        let owner = server.sign_up("player@example.com").await.access;
+        let other = server.sign_up("friend@example.com").await.access;
+        assert_eq!(
+            put(&server, &owner, &id(3), &[0; 2000]).await,
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            put(&server, &owner, "not-a-digest", b"x").await,
+            StatusCode::BAD_REQUEST
+        );
+
+        assert_eq!(
+            put(&server, &owner, &id(4), b"mine").await,
+            StatusCode::CREATED
+        );
+        let (status, _) = server
+            .raw(
+                Method::GET,
+                &format!("/v1/blobs/{}", id(4)),
+                Some(&other),
+                "",
+                Vec::new(),
+            )
+            .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(missing(&server, &other, &[id(4)]).await, json!([id(4)]));
+    }
+}

@@ -697,3 +697,253 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 }
+
+#[cfg(all(test, feature = "db-tests"))]
+mod db_tests {
+    use axum::http::{Method, StatusCode};
+    use serde_json::{Value, json};
+    use sha2::{Digest, Sha256};
+    use sqlx::PgPool;
+
+    use crate::testing::{Server, error_of};
+
+    fn checksum(content: &[u8]) -> String {
+        hex::encode(Sha256::digest(content))
+    }
+
+    fn backup_of(pc: &str, content: &[u8]) -> Value {
+        json!({
+            "label": "Evening",
+            "checksum": checksum(content),
+            "backup_created_at": "2026-11-29T20:00:00Z",
+            "metadata_json": { "source_device_id": pc },
+            "blob_ids": [],
+        })
+    }
+
+    async fn create(server: &Server, token: &str, body: Value) -> (StatusCode, Value) {
+        server
+            .send(Method::POST, "/v1/backups", Some(token), Some(body))
+            .await
+    }
+
+    async fn upload(server: &Server, token: &str, id: &str, content: &[u8]) -> (StatusCode, Value) {
+        let (status, bytes) = server
+            .raw(
+                Method::PUT,
+                &format!("/v1/backups/{id}/content"),
+                Some(token),
+                "application/octet-stream",
+                content.to_vec(),
+            )
+            .await;
+        (
+            status,
+            serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+        )
+    }
+
+    /// Creates and uploads a backup of `pc`, returning its id.
+    async fn back_up(server: &Server, token: &str, pc: &str, content: &[u8]) -> String {
+        let (status, created) = create(server, token, backup_of(pc, content)).await;
+        assert_eq!(status, StatusCode::CREATED, "{created}");
+        let id = created["id"].as_str().unwrap().to_owned();
+        let (status, answer) = upload(server, token, &id, content).await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        id
+    }
+
+    async fn register_keys(server: &Server, token: &str, pc: &str, key: char) {
+        let (status, _) = server
+            .send(
+                Method::POST,
+                "/v1/ledger-keys",
+                Some(token),
+                Some(
+                    json!({ "ledger_device_id": pc, "public_keys": [key.to_string().repeat(64)] }),
+                ),
+            )
+            .await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+    }
+
+    fn ids(list: &Value) -> Vec<&str> {
+        list.as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["id"].as_str().unwrap())
+            .collect()
+    }
+
+    #[sqlx::test]
+    async fn a_backup_goes_up_and_comes_back_whole(db: PgPool) {
+        let server = Server::new(db);
+        let token = server.sign_up("player@example.com").await.access;
+        let content = b"sealed backup bytes";
+
+        let (status, created) = create(&server, &token, backup_of("pc-a", content)).await;
+        assert_eq!(status, StatusCode::CREATED, "{created}");
+        assert_eq!(created["status"], "pending");
+        let id = created["id"].as_str().unwrap();
+        let path = format!("/v1/backups/{id}");
+        let (status, _) = server
+            .raw(
+                Method::GET,
+                &format!("{path}/download"),
+                Some(&token),
+                "",
+                Vec::new(),
+            )
+            .await;
+        assert_eq!(status, StatusCode::CONFLICT, "nothing to download yet");
+
+        let (status, uploaded) = upload(&server, &token, id, content).await;
+        assert_eq!(status, StatusCode::OK, "{uploaded}");
+        assert_eq!(uploaded["status"], "complete");
+        assert_eq!(uploaded["size_bytes"], content.len());
+        let (status, again) = upload(&server, &token, id, content).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{again}");
+
+        let (_, list) = server
+            .send(Method::GET, "/v1/backups", Some(&token), None)
+            .await;
+        assert_eq!(ids(&list), [id]);
+        assert_eq!(list[0]["metadata_json"]["source_device_id"], "pc-a");
+        let (status, downloaded) = server
+            .raw(
+                Method::GET,
+                &format!("{path}/download"),
+                Some(&token),
+                "",
+                Vec::new(),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(downloaded, content);
+
+        let (status, _) = server.send(Method::DELETE, &path, Some(&token), None).await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        let (status, _) = server.send(Method::GET, &path, Some(&token), None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+
+    #[sqlx::test]
+    async fn a_backup_that_differs_from_its_checksum_is_dropped(db: PgPool) {
+        let server = Server::new(db);
+        let token = server.sign_up("player@example.com").await.access;
+        let mut bad = backup_of("pc-a", b"one");
+        bad["checksum"] = json!("not a digest");
+        let (status, _) = create(&server, &token, bad).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+
+        let (_, created) = create(&server, &token, backup_of("pc-a", b"one")).await;
+        let id = created["id"].as_str().unwrap();
+        let (status, answer) = upload(&server, &token, id, b"two").await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{answer}");
+        let (status, _) = server
+            .send(
+                Method::GET,
+                &format!("/v1/backups/{id}"),
+                Some(&token),
+                None,
+            )
+            .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+
+    #[sqlx::test]
+    async fn one_upload_at_a_time_and_a_pause_between_backups_of_a_pc(db: PgPool) {
+        let server = Server::new(db);
+        let token = server.sign_up("player@example.com").await.access;
+        register_keys(&server, &token, "pc-a", 'a').await;
+        register_keys(&server, &token, "pc-b", 'b').await;
+
+        let (_, pending) = create(&server, &token, backup_of("pc-a", b"one")).await;
+        let (status, answer) = create(&server, &token, backup_of("pc-a", b"two")).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{answer}");
+        assert_eq!(
+            error_of(&answer).1,
+            "a backup upload is already pending for this account"
+        );
+
+        upload(&server, &token, pending["id"].as_str().unwrap(), b"one").await;
+        let (status, answer) = create(&server, &token, backup_of("pc-a", b"two")).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{answer}");
+        assert_eq!(
+            error_of(&answer).1,
+            "wait at least 15 minutes between cloud backups"
+        );
+        let (status, answer) = create(&server, &token, backup_of("pc-b", b"two")).await;
+        assert_eq!(
+            status,
+            StatusCode::CREATED,
+            "another PC is not held up: {answer}"
+        );
+    }
+
+    #[sqlx::test]
+    async fn a_backup_over_the_size_limit_is_refused(db: PgPool) {
+        let server = Server::new(db);
+        let token = server.sign_up("player@example.com").await.access;
+        let content = vec![7_u8; 2000];
+        let (_, created) = create(&server, &token, backup_of("pc-a", &content)).await;
+        let id = created["id"].as_str().unwrap();
+        let (status, answer) = upload(&server, &token, id, &content).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{answer}");
+        let (_, list) = server
+            .send(Method::GET, "/v1/backups", Some(&token), None)
+            .await;
+        assert_eq!(list, json!([]));
+    }
+
+    #[sqlx::test]
+    async fn old_backups_rotate_out_and_the_newest_of_each_pc_stays(db: PgPool) {
+        let server = Server::with(db, |config| {
+            config.max_complete_backups_per_account = 2;
+            config.min_backup_interval_secs = 0;
+        });
+        let token = server.sign_up("player@example.com").await.access;
+        register_keys(&server, &token, "pc-a", 'a').await;
+        register_keys(&server, &token, "pc-b", 'b').await;
+
+        back_up(&server, &token, "pc-a", b"a1").await;
+        let b1 = back_up(&server, &token, "pc-b", b"b1").await;
+        back_up(&server, &token, "pc-a", b"a2").await;
+        let a3 = back_up(&server, &token, "pc-a", b"a3").await;
+
+        let (_, list) = server
+            .send(Method::GET, "/v1/backups", Some(&token), None)
+            .await;
+        assert_eq!(ids(&list), [a3.as_str(), b1.as_str()]);
+    }
+
+    #[sqlx::test]
+    async fn another_account_cannot_reach_a_backup(db: PgPool) {
+        let server = Server::new(db);
+        let owner = server.sign_up("player@example.com").await.access;
+        let other = server.sign_up("friend@example.com").await.access;
+        let id = back_up(&server, &owner, "pc-a", b"mine").await;
+        let path = format!("/v1/backups/{id}");
+
+        let (status, _) = server.send(Method::GET, &path, Some(&other), None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        let (status, _) = server
+            .raw(
+                Method::GET,
+                &format!("{path}/download"),
+                Some(&other),
+                "",
+                Vec::new(),
+            )
+            .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        let (status, _) = server.send(Method::DELETE, &path, Some(&other), None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        let (_, list) = server
+            .send(Method::GET, "/v1/backups", Some(&other), None)
+            .await;
+        assert_eq!(list, json!([]));
+        let (status, _) = server.send(Method::GET, &path, Some(&owner), None).await;
+        assert_eq!(status, StatusCode::OK);
+    }
+}
