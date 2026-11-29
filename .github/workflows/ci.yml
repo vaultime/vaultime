@@ -84,6 +84,43 @@ jobs:
         run: cargo clippy --locked --all-targets -- -D warnings
       - name: Test
         run: cargo test --locked
+      # The cloud round trip of scripts/cloud-e2e.sh, for every release and
+      # whenever the server, the backups or the ledger changed. It reuses the
+      # tests built above.
+      - name: Look for cloud changes
+        id: cloud
+        if: runner.os == 'Linux'
+        working-directory: .
+        env:
+          EVENT: ${{ github.event_name }}
+          REF_TYPE: ${{ github.ref_type }}
+          BEFORE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          if [ "$REF_TYPE" = tag ] || [ "$EVENT" = workflow_dispatch ] \
+            || [ -z "$BEFORE" ] || [ "$BEFORE" = 0000000000000000000000000000000000000000 ] \
+            || ! git fetch -q --no-tags --depth=1 origin "$BEFORE"; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          elif git diff --name-only "$BEFORE" HEAD | grep -qE \
+            '^(apps/api/|apps/desktop/src-tauri/src/(backup|integrity)/|apps/desktop/src-tauri/Cargo\.lock|scripts/cloud-e2e\.sh|rust-toolchain\.toml)'; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        if: steps.cloud.outputs.run == 'true'
+      - name: Build the server image
+        if: steps.cloud.outputs.run == 'true'
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: apps/api
+          load: true
+          tags: vaultime-e2e-server
+          cache-from: type=gha,scope=e2e-server
+          cache-to: ${{ github.ref_type != 'tag' && 'type=gha,mode=max,scope=e2e-server' || '' }}
+      - name: Cloud round trip
+        if: steps.cloud.outputs.run == 'true'
+        working-directory: .
+        env:
+          VAULTIME_E2E_IMAGE: vaultime-e2e-server
+        run: bash scripts/cloud-e2e.sh
 
   api:
     name: Cloud API

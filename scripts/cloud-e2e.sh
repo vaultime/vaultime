@@ -9,11 +9,13 @@
 #   bash scripts/cloud-e2e.sh
 #
 # Needs Docker, Python and the Rust toolchain. Everything it starts is removed
-# again when it ends.
+# again when it ends. VAULTIME_E2E_IMAGE names a server image built already,
+# as CI does with a layer cache, which then stays.
 set -euo pipefail
 
 repo="$(cd "$(dirname "$0")/.." && pwd)"
-image=vaultime-e2e-server
+prebuilt=${VAULTIME_E2E_IMAGE:-}
+image=${prebuilt:-vaultime-e2e-server}
 network=vaultime-e2e
 db=vaultime-e2e-db
 api=vaultime-e2e-api
@@ -46,13 +48,15 @@ python=$(command -v python3 || command -v python)
 cleanup() {
   docker rm -f -v "$api" "$small_api" "$closed_api" "$db" >/dev/null 2>&1 || true
   docker network rm "$network" >/dev/null 2>&1 || true
-  docker image rm "$image" >/dev/null 2>&1 || true
+  [ -n "$prebuilt" ] || docker image rm "$image" >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
 cleanup
 
-echo "== building the server image"
-docker build -q -t "$image" "$repo/apps/api" >/dev/null
+if [ -z "$prebuilt" ]; then
+  echo "== building the server image"
+  docker build -q -t "$image" "$repo/apps/api" >/dev/null
+fi
 
 echo "== starting PostgreSQL and the API"
 docker network create "$network" >/dev/null
