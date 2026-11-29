@@ -256,6 +256,8 @@ impl Drop for Com {
 
 #[cfg(test)]
 mod tests {
+    use windows::Win32::Storage::FileSystem::GetShortPathNameW;
+
     use super::*;
 
     fn folder() -> PathBuf {
@@ -279,8 +281,29 @@ mod tests {
         }
     }
 
+    /// The short form Windows gives `path`, or the path where its volume
+    /// keeps no short names. A temp folder can sit under one, as on CI.
+    fn short_path(path: &Path) -> PathBuf {
+        let mut buffer = [0_u16; SHORTCUT_PATH_UNITS];
+        // SAFETY: the buffer outlives the call, which writes inside it only.
+        let length =
+            unsafe { GetShortPathNameW(&HSTRING::from(path.as_os_str()), Some(&mut buffer)) }
+                as usize;
+        if length > 0 && length < buffer.len() {
+            PathBuf::from(String::from_utf16_lossy(&buffer[..length]))
+        } else {
+            path.to_path_buf()
+        }
+    }
+
+    /// The comparison key of `path` with short names resolved, as a shortcut
+    /// gives its target in the long form.
+    fn resolved(path: &str) -> String {
+        path_key(&fs::canonicalize(path).unwrap().to_string_lossy())
+    }
+
     fn icon_of(shortcut: &Path) -> String {
-        path_key(&Shortcut::open(shortcut).unwrap().icon().unwrap())
+        resolved(&Shortcut::open(shortcut).unwrap().icon().unwrap())
     }
 
     #[test]
@@ -316,7 +339,7 @@ mod tests {
     #[test]
     fn shortcuts_showing_an_old_icon_get_their_programs_icon_back() {
         let _com = Com::start();
-        let root = folder();
+        let root = short_path(&folder());
         let (programs, pins, appearance) = (
             root.join("Programs"),
             root.join("Pins"),
@@ -354,7 +377,7 @@ mod tests {
         ];
         expected.sort();
         assert_eq!(changed, expected);
-        let key = |path: &Path| path_key(&path.to_string_lossy());
+        let key = |path: &Path| resolved(&path.to_string_lossy());
         assert_eq!(icon_of(&programs.join("Vaultime.lnk")), key(&ours));
         assert_eq!(icon_of(&pins.join("Vaultime.lnk")), key(&ours));
         assert_eq!(
