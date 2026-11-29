@@ -18,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixes
 
 - **Games that a script starts on Linux.** When Vaultime checked at the very moment a launcher script handed over to the game, it kept the script's name and an empty command line for the game, so a Wine game could go unseen for the whole session. It now looks at the game again on the next check.
+- **Sessions you add with part of an hour.** Adding a session with hours like 1.5 was refused by the window before it reached Vaultime. Hours with a decimal point now save.
 
 ## [0.7.1] - 2026-11-18
 

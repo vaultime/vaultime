@@ -127,6 +127,8 @@ export function AddSessionDialog({
                 type="number"
                 min={0}
                 max={MANUAL_SESSION_MAX_HOURS}
+                // Without it the window refuses to send 1.5 hours.
+                step="any"
                 value={hours}
                 onChange={(event) => setHours(event.target.value)}
               />
