@@ -143,7 +143,14 @@ impl ProcessList {
             let exe_path = process.exe().map(|exe| exe.to_string_lossy().into_owned());
             let started = process.start_time();
             let program = match before.remove(&pid) {
-                Some(program) if program.started == started && program.exe_path == exe_path => {
+                // A tick in the middle of an `exec` sees the new path before
+                // the new name and command line, so an empty one is read
+                // again.
+                Some(program)
+                    if program.started == started
+                        && program.exe_path == exe_path
+                        && (program.command.is_some() || exe_path.is_none()) =>
+                {
                     program
                 }
                 // The same process runs another program now, or the id names
@@ -1289,9 +1296,12 @@ mod tests {
 
         child.stdin.take().unwrap().write_all(b"go\n").unwrap();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        // A tick during the `exec` may see the new path before the new
+        // command line, the next one has both.
         let game = loop {
             let game = listed();
-            if runs_sleep(&game) || std::time::Instant::now() > deadline {
+            let done = runs_sleep(&game) && game.command.is_some();
+            if done || std::time::Instant::now() > deadline {
                 break game;
             }
             std::thread::sleep(std::time::Duration::from_millis(50));

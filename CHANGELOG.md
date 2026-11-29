@@ -11,6 +11,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **The taskbar and the shortcuts keep the Vaultime logo.** They no longer take your accent, as Windows and Linux desktops show them from the installed files and often kept an old color. Shortcuts and the Linux app menu that wore an accent get the installed logo back. The tray icon still takes the accent.
 
+### Fixes
+
+- **Games that a script starts on Linux.** When Vaultime checked at the very moment a launcher script handed over to the game, it kept the script's name and an empty command line for the game, so a Wine game could go unseen for the whole session. It now looks at the game again on the next check.
+
 ## [0.7.1] - 2026-11-18
 
 ### Backups
