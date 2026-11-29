@@ -77,8 +77,11 @@ $domain {
 		header Cache-Control no-cache
 		file_server
 	}
+	# The pages, styles and art keep their names from one deploy to the
+	# next, so browsers check them again too, which costs a 304.
 	handle {
 		root * $site_root
+		header Cache-Control no-cache
 		file_server
 	}
 	# A missing file gets the site's 404 page, a missing download the page
