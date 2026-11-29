@@ -1,0 +1,39 @@
+// SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+import { describe, expect, it } from "vitest";
+import mock from "../dev/mock-ipc.ts?raw";
+import core from "../../src-tauri/src/lib.rs?raw";
+import wrappers from "./tauri.ts?raw";
+
+function handled(source: string): string[] {
+  const start = source.indexOf("generate_handler![");
+  const list = source.slice(start, source.indexOf("]", start));
+  return list
+    .split(",")
+    .map((entry) => entry.trim().split("::").pop() ?? "")
+    .filter(Boolean);
+}
+
+function invoked(source: string): string[] {
+  return [...source.matchAll(/invoke(?:<[\s\S]*?>)?\(\s*"([a-z0-9_]+)"/g)].map((match) => match[1]);
+}
+
+function mocked(source: string): string[] {
+  return [...source.matchAll(/case "([a-z0-9_]+)":/g)].map((match) => match[1]);
+}
+
+const sorted = (names: string[]) => [...new Set(names)].sort();
+
+describe("commands of the core", () => {
+  it("are the ones the pages call", () => {
+    const names = handled(core);
+    expect(names.length).toBeGreaterThan(100);
+    expect(sorted(invoked(wrappers))).toEqual(sorted(names));
+  });
+
+  it("are the only ones the mock answers", () => {
+    const known = new Set(handled(core));
+    expect(sorted(mocked(mock)).filter((name) => !known.has(name))).toEqual([]);
+  });
+});
