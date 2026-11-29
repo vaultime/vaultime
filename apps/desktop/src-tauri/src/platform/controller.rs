@@ -7,8 +7,10 @@
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-#[cfg(test)]
+#[cfg(any(windows, test))]
 mod hid;
+#[cfg(windows)]
+mod raw_input;
 
 /// Time since the last controller input, `None` until there was some. The
 /// tracker calls this once per tick, which also collects the input.
@@ -34,13 +36,13 @@ pub fn connected_count() -> usize {
 
 /// Sticks and triggers jitter, so an axis only counts once it travels a
 /// real distance from where it last counted.
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(windows, target_os = "linux", test))]
 struct Axis {
     anchor: i64,
     step: u64,
 }
 
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(windows, target_os = "linux", test))]
 impl Axis {
     fn new(value: i64, minimum: i64, maximum: i64) -> Self {
         Self {
@@ -72,9 +74,10 @@ mod imp {
         XINPUT_GAMEPAD_TRIGGER_THRESHOLD, XINPUT_STATE, XInputGetState, XUSER_MAX_COUNT,
     };
 
+    use super::raw_input;
     use crate::constants::{CONTROLLER_SAMPLE_INTERVAL, POLL_INTERVAL};
 
-    pub const STRATEGY: &str = "xinput";
+    pub const STRATEGY: &str = "xinput_hid";
 
     const SLOTS: usize = XUSER_MAX_COUNT as usize;
 
@@ -97,17 +100,21 @@ mod imp {
             if let Err(error) = spawned {
                 warn!("could not start reading controllers: {error}");
             }
+            raw_input::spawn();
         });
-        std::mem::take(&mut PADS.lock().unwrap_or_else(PoisonError::into_inner).input)
+        let xinput = std::mem::take(&mut PADS.lock().unwrap_or_else(PoisonError::into_inner).input);
+        raw_input::take_input() | xinput
     }
 
     pub fn connected_count() -> usize {
-        PADS.lock()
+        let xinput = PADS
+            .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .slots
             .iter()
             .flatten()
-            .count()
+            .count();
+        xinput + raw_input::connected_count()
     }
 
     /// `XInput` only reports the current state, so connected controllers are

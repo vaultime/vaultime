@@ -29,7 +29,7 @@ Add it by hand with **Add a game** and pick its program. Discovery reads the com
 
 ### Time counts as idle while I play
 
-- With a controller on Windows, only XInput controllers are seen: Xbox controllers and controllers that act as one. PlayStation and Switch controllers that only Steam Input turns into an Xbox controller are not seen, because Steam does that inside the game.
+- With a controller on Windows, Settings, Detection shows how many controllers Vaultime sees. One that is not an Xbox controller shows up there once it has sent its first report, most at once and some only after the first press. A controller that a tool such as HidHide hides from other programs is not seen.
 - On Linux, check that your user can read the controller's device under `/dev/input`. The log says when it cannot.
 - In a game you play in a window next to other things, switch on **Count background games as active**.
 - If you watch cutscenes or wait in queues without touching anything, raise **Count as idle after** under Settings, Tracking.

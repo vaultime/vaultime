@@ -22,10 +22,10 @@ Vaultime only asks the system when your last input happened. It does not record 
 
 Controller input counts like the keyboard and mouse.
 
-- **Windows.** Xbox controllers and controllers that act as one, read through XInput four times a second.
+- **Windows.** Xbox controllers through XInput, read four times a second, and other gamepads, joysticks and wheels as they describe themselves to Windows. PlayStation, Steam and Switch controllers count while Steam Input runs them, too.
 - **Linux.** Every device the system reports as a gamepad or joystick. Vaultime opens only those, never a keyboard or mouse.
 
-A stick or trigger has to move past a small dead zone, so a resting controller does not keep you active. Some controllers are not seen on Windows, see [Troubleshooting](troubleshooting.md#controller-play-counts-as-idle).
+A stick or trigger has to move past a small dead zone, and the motion sensors of PlayStation, Steam and Switch controllers do not count, so a resting controller does not keep you active. If a controller is not seen, see [Troubleshooting](troubleshooting.md#controller-play-counts-as-idle).
 
 ## Games in the background
 

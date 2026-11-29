@@ -15,7 +15,7 @@ Settings, Detection shows what Vaultime uses on your PC right now: how it tells 
 
 ## Windows
 
-Vaultime asks Windows which window is in front and when you last used the keyboard or mouse. Controllers count through XInput, which covers Xbox controllers and controllers that act as one. It installs for your user account and updates without an admin prompt.
+Vaultime asks Windows which window is in front and when you last used the keyboard or mouse. Controllers count through XInput for Xbox controllers and through the reports of the controller for the rest, PlayStation, Steam and Switch controllers included. It installs for your user account and updates without an admin prompt.
 
 ## Linux on X11
 

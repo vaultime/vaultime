@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Tracking
+
+- **Steam, PlayStation and other controllers count on Windows.** Vaultime read only Xbox controllers there, so play on a Steam Controller, a DualSense or another controller counted as idle, above all while Steam Input ran it. It now also reads gamepads, joysticks and wheels as they describe themselves to Windows, and Steam, PlayStation and Switch controllers in the reports Steam switches them to. Their motion sensors do not count, so one lying on the desk stays idle.
+
 ### Interface
 
 - **The taskbar and the shortcuts keep the Vaultime logo.** They no longer take your accent, as Windows and Linux desktops show them from the installed files and often kept an old color. Shortcuts and the Linux app menu that wore an accent get the installed logo back. The tray icon still takes the accent.

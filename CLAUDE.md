@@ -32,8 +32,12 @@ downloads.
 - Windows uses Win32 APIs for foreground and idle detection. Linux talks to
   the X server directly (x11rb, XWayland included) and reads GNOME's idle
   monitor over D-Bus on Wayland, with a CPU heuristic as the fallback.
-- Controller input counts as activity: XInput on Windows, the evdev devices
-  of controllers on Linux. Never open keyboards or mice directly.
+- Controller input counts as activity: XInput and Raw Input HID reports on
+  Windows, with the report layouts of Steam, PlayStation and Switch
+  controllers that Steam switches them to, the evdev devices of controllers
+  on Linux. Never open keyboards or mice directly. Raw Input listens only to
+  the controller usages of Generic Desktop, as vendor pages carry keyboard
+  and mouse data too, so Steam controllers are opened by their device path.
 
 ## Layout
 
