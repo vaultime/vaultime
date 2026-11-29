@@ -294,7 +294,14 @@ App logs: `%LOCALAPPDATA%\com.vaultime.app\logs` on Windows and
 ## Scope
 
 - Focus on local tracking, a strong UI, local artwork and backups.
-- Defer social features, plugins, mobile apps and deep launcher integrations.
+- Defer social features, plugins, an iOS app and deep launcher integrations.
+  iOS lets no app read how long other apps ran, and it cannot ship for free.
+- Next platforms: an Android app that counts phone games from the system's
+  usage history and joins backups as one more device, then a macOS build
+  that CI makes and tests, released as a preview once someone has tested its
+  tracking on a real Mac. Android sessions read from the usage history are
+  written after the fact, so they keep the `Local` label with a note on
+  where they came from.
 
 ## Code style
 
