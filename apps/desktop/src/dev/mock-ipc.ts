@@ -36,6 +36,8 @@
 // switch unset, as on a PC from before it.
 // ?takeover=1 makes this PC a fresh install, so restoring the Laptop's backup,
 // a local one or one in the cloud, asks whether this PC is the Laptop set up again.
+// ?frame=<radius> draws the window's border, which Windows 11 paints in the
+// accent of the page, with corners of that radius, for the screenshots.
 
 import { mockIPC } from "@tauri-apps/api/mocks";
 import { DAY_MS, DEVICE_NAME_MAX_CHARS, FOLDER_MATCH_LAUNCHERS, HOUR_MS, MINUTE_MS, SECOND_MS } from "@/lib/constants";
@@ -1030,6 +1032,28 @@ function samplePicture(): string {
 let backgroundPicture: string | null =
   params.get("bg") === "1" ? samplePicture() : params.get("bg") === "cover" ? "/covers/1.jpg" : null;
 
+const frameRadius = params.has("frame") ? Number(params.get("frame")) : null;
+let windowBorder: HTMLDivElement | null = null;
+
+/** A line around the page in the color Windows 11 gives the window's border. */
+function drawWindowBorder(color: unknown) {
+  if (frameRadius === null || typeof color !== "string") return;
+  if (!windowBorder) {
+    windowBorder = document.createElement("div");
+    windowBorder.setAttribute("aria-hidden", "true");
+    Object.assign(windowBorder.style, {
+      position: "fixed",
+      inset: "0",
+      zIndex: "2147483647",
+      pointerEvents: "none",
+      border: "1px solid transparent",
+      borderRadius: `${frameRadius}px`,
+    });
+    document.body.append(windowBorder);
+  }
+  windowBorder.style.borderColor = color;
+}
+
 /** Answers the appearance commands, undefined for every other command. */
 function appearanceIpc(cmd: string, args: Record<string, unknown>): unknown {
   switch (cmd) {
@@ -1054,6 +1078,7 @@ function appearanceIpc(cmd: string, args: Record<string, unknown>): unknown {
       backgroundPicture = null;
       return true;
     case "set_window_look":
+      drawWindowBorder((args.look as { border?: unknown } | undefined)?.border);
       return true;
     default:
       return undefined;

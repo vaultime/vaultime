@@ -10,7 +10,8 @@
 #
 # WIDTH and HEIGHT set the window, 1440 by 900 by default. The app's smallest
 # window is 900 by 600. SCALE is the display scale, 1 by default. ROUND rounds
-# the corners like a window, by that many page pixels, and saves WebP instead
+# the corners like a window, by that many page pixels, draws the window's
+# border in the accent of the page, as Windows 11 does, and saves WebP instead
 # of PNG, through frame-screenshots.py, which needs Pillow. PORT is the
 # preview port, 4173 by default. Uses the Microsoft Edge that ships with
 # Windows, in headless mode.
@@ -45,9 +46,20 @@ python=$(command -v python3 || command -v python)
 
 for page in "${pages[@]}"; do
   name=$(echo "$page" | tr '/?=&' '----')
+  url="http://localhost:$port/$page"
+  if [ "$round" != 0 ]; then
+    # The border's switch goes before an anchor.
+    path=${page%%#*}
+    anchor=${page#"$path"}
+    case "$path" in
+      *\?*) path="$path&frame=$round" ;;
+      *) path="$path?frame=$round" ;;
+    esac
+    url="http://localhost:$port/$path$anchor"
+  fi
   "$edge" --headless=new --disable-gpu --hide-scrollbars --force-device-scale-factor="$scale" \
     --window-size="$width,$height" --virtual-time-budget="$render_budget_ms" \
-    --screenshot="$out_win\\$name.png" "http://localhost:$port/$page" >/dev/null 2>&1
+    --screenshot="$out_win\\$name.png" "$url" >/dev/null 2>&1
   if [ "$round" != 0 ]; then
     "$python" "$(dirname "$0")/frame-screenshots.py" "$(awk "BEGIN { print $round * $scale }")" "$out/$name.png"
   else

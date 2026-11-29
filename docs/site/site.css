@@ -135,10 +135,10 @@ footer nav { flex-wrap: wrap; gap: 20px; font-size: 13px; }
 footer nav a { padding: 10px 0; margin: -10px 0; }
 nav a[aria-current="page"] { color: var(--text); }
 
-/* The app as it looks, under the hero. */
+/* The app as it looks, under the hero. The screenshots bring their own round
+   corners and the window's border in the accent of the page. */
 .shot { margin-top: 56px; }
-.shot img { display: block; width: 100%; height: auto; border: 1px solid var(--hairline); border-radius: 14px;
-  box-shadow: 0 48px 120px -48px rgb(0 0 0 / 0.8); }
+.shot img { display: block; width: 100%; height: auto; box-shadow: 0 48px 120px -48px rgb(0 0 0 / 0.8); }
 .doc .lead a { color: var(--violet); text-decoration: none; }
 .doc .lead a:hover { color: var(--violet-hover); }
 
@@ -200,6 +200,7 @@ nav a[aria-current="page"] { color: var(--text); }
 .callout.caution .label-small { color: var(--amber); }
 .docs-article figure { margin-top: 28px; }
 .docs-article figure img { display: block; width: 100%; height: auto; border: 1px solid var(--hairline); border-radius: 12px; }
+.docs-article figure img[src^="/screenshots/"] { border: 0; border-radius: 0; }
 .docs-article figcaption { margin-top: 10px; font-size: 13px; color: var(--faint); }
 .toc-inline { display: none; margin-top: 28px; border-top: 1px solid var(--rule); border-bottom: 1px solid var(--rule); }
 .toc-inline summary, .docs-menu summary { cursor: pointer; list-style: none; }
