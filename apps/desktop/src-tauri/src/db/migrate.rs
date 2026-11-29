@@ -180,6 +180,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn every_migration_file_is_listed() {
+        let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("migrations");
+        let mut files: Vec<String> = std::fs::read_dir(folder)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| path.extension().is_some_and(|extension| extension == "sql"))
+            .map(|path| path.file_stem().unwrap().to_string_lossy().into_owned())
+            .collect();
+        files.sort();
+        assert_eq!(files, known_migrations().collect::<Vec<_>>());
+    }
+
+    #[test]
     fn a_database_a_newer_version_migrated_is_left_alone() {
         let conn = Connection::open_in_memory().unwrap();
         assert_eq!(newer_migration(&conn).unwrap(), None);
