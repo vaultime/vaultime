@@ -34,7 +34,11 @@ if [ "${1:-}" != "--test" ]; then
       cd /build/apps/desktop && npm ci --no-audit --no-fund >/dev/null
       # Bundles of earlier versions stay in the cached target folder otherwise.
       rm -rf src-tauri/target/release/bundle
-      npx tauri build 2>&1 | grep -E "Finished|Error|error|warning: unused" || true
+      if ! npx tauri build >/tmp/tauri-build.log 2>&1; then
+        tail -n 60 /tmp/tauri-build.log
+        exit 1
+      fi
+      grep -E "Finished|warning: unused" /tmp/tauri-build.log || true
       rm -f /out/*
       cp src-tauri/target/release/bundle/deb/*.deb \
          src-tauri/target/release/bundle/rpm/*.rpm \
