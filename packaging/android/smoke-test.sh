@@ -1,0 +1,49 @@
+#!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+# Installs the APK on the running emulator or phone, starts Vaultime and
+# checks that the core opened its data and nothing crashed. Saves what the
+# screen shows to the second argument.
+#
+#   packaging/android/smoke-test.sh <apk> [screenshot.png]
+set -euo pipefail
+
+apk=${1:?usage: smoke-test.sh <apk> [screenshot.png]}
+shot=${2:-vaultime-android.png}
+package=com.vaultime.app
+# How long the core may take to register the device, in seconds.
+start_budget=90
+# How long the page may take to paint after that, in seconds.
+paint_wait=8
+
+adb wait-for-device
+adb install -r "$apk"
+adb logcat -c
+adb shell am start -W -n "$package/.MainActivity"
+
+# The log is read whole before grep looks at it, as grep -q stops reading
+# early and pipefail would count the cut-off writer as a miss.
+started=false
+for _ in $(seq "$start_budget"); do
+  log=$(adb logcat -d)
+  if grep -q "device registered" <<<"$log"; then
+    started=true
+    break
+  fi
+  sleep 1
+done
+sleep "$paint_wait"
+adb exec-out screencap -p > "$shot"
+
+log=$(adb logcat -d)
+grep -iE "vaultime|tauri|panicked|FATAL" <<<"$log" | tail -n 60 || true
+status=0
+$started || { echo "the core did not start"; status=1; }
+if grep -qE "FATAL EXCEPTION|panicked" <<<"$log"; then
+  echo "Vaultime crashed"
+  status=1
+fi
+adb shell pidof "$package" >/dev/null || { echo "Vaultime is not running"; status=1; }
+if [ "$status" -eq 0 ]; then echo "Vaultime started on Android"; fi
+exit "$status"

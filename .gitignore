@@ -41,8 +41,10 @@ PLAN.md
 __pycache__/
 *.pyc
 
-# Output of scripts/linux-package.sh, scripts/deploy-site.sh and scripts/build-site.py
+# Output of scripts/linux-package.sh, scripts/android-build.sh,
+# scripts/deploy-site.sh and scripts/build-site.py
 dist-linux/
+dist-android/
 dist-deploy/
 dist-site/
 

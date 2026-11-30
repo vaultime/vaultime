@@ -48,19 +48,20 @@ downloads.
 ## Layout
 
 ```text
-apps/desktop/     Tauri app, React in src/, Rust in src-tauri/
-apps/api/         Cloud backup server that players run, with its Dockerfile
-deploy/server/    Docker Compose setup of that server, for players
-deploy/vps/       Install script of the website and downloads on our VPS
-docs/             Privacy policy, landing page and documentation (docs/site)
-packaging/linux/  Linux build image, AppStream metadata and package smoke test
-packaging/aur/    PKGBUILD of the vaultime-bin AUR package, made from the deb
-packaging/winget/ winget manifests of the latest release
-scripts/          Dev helpers: Linux checks, packaging, cloud round trip, site
-                  deploy, release upload, logo, UI screenshots, social preview
-assets/           Brand assets, the README screenshots and the social preview
-LICENSES/         The text of every license in use
-REUSE.toml        Licenses of the files without SPDX lines
+apps/desktop/       Tauri app, React in src/, Rust in src-tauri/
+apps/api/           Cloud backup server that players run, with its Dockerfile
+deploy/server/      Docker Compose setup of that server, for players
+deploy/vps/         Install script of the website and downloads on our VPS
+docs/               Privacy policy, landing page and documentation (docs/site)
+packaging/linux/    Linux build image, AppStream metadata and package smoke test
+packaging/android/  Android build image, APK build and emulator smoke test
+packaging/aur/      PKGBUILD of the vaultime-bin AUR package, made from the deb
+packaging/winget/   winget manifests of the latest release
+scripts/            Dev helpers: Linux checks, packaging, cloud round trip, site
+                    deploy, release upload, logo, UI screenshots, social preview
+assets/             Brand assets, the README screenshots and the social preview
+LICENSES/           The text of every license in use
+REUSE.toml          Licenses of the files without SPDX lines
 ```
 
 ## Commands
@@ -124,6 +125,14 @@ From a Windows machine, with Docker:
   its `.SRCINFO`, installs it and checks its libraries. The package names
   the AUR in `/usr/lib/vaultime/package-manager`, so the app leaves updates
   to it.
+
+The Android project is `src-tauri/gen/android`, which `tauri android init`
+wrote once and git keeps, and `tauri.android.conf.json` holds what a phone
+build changes. `bash scripts/android-build.sh [target ...]` builds the APK in
+Docker into `dist-android/`, for phones (aarch64) unless told x86_64 for the
+emulator, as the Tauri CLI on Windows needs Developer Mode.
+`packaging/android/smoke-test.sh` installs and starts an APK with adb, as CI
+does in the emulator.
 
 For winget, `bash scripts/winget-manifest.sh <version>` points the manifests
 in `packaging/winget` at a published release, and
