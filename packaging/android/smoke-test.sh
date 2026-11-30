@@ -186,8 +186,15 @@ resumed=$(adb shell dumpsys activity activities | grep -m1 ResumedActivity | tr 
 echo "after back: $resumed"
 [[ $resumed == *"$package"* ]] && { echo "back on the first page did not leave Vaultime"; status=1; }
 [ "$(adb shell pidof "$package" | tr -d '\r')" = "$pid" ] || { echo "Vaultime did not keep running after back"; status=1; }
+# Starting the process or the activity anew would lose the page. Android
+# calls bringing the running activity back HOT, or UNKNOWN when nothing had
+# to start at all.
 launch=$(adb shell am start -W -n "$package/.MainActivity" | tr -d '\r')
-[[ $launch == *"LaunchState: HOT"* ]] || { echo "opening Vaultime again did not find its page:"; echo "$launch"; status=1; }
+[[ $launch == *"LaunchState: COLD"* || $launch == *"LaunchState: WARM"* ]] && { echo "opening Vaultime again started it anew:"; echo "$launch"; status=1; }
+sleep "$back_wait"
+resumed=$(adb shell dumpsys activity activities | grep -m1 ResumedActivity | tr -d '\r') || true
+[[ $resumed == *"$package"* ]] || { echo "opening Vaultime again did not bring it to the front: $resumed"; status=1; }
+[ "$(adb shell pidof "$package" | tr -d '\r')" = "$pid" ] || { echo "Vaultime did not keep running when opened again"; status=1; }
 
 if [ "$status" -eq 0 ]; then echo "Vaultime started on Android"; fi
 exit "$status"
