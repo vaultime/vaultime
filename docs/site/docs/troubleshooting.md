@@ -78,6 +78,10 @@ The sign-in is kept in the system keyring. If an error mentions secure storage, 
 
 It cannot be recovered, and cloud backups made with it cannot be restored. Your local history and local backups do not depend on it.
 
+### A backup comes from a newer Vaultime
+
+Vaultime reads backups of a newer version, from a file, a sync folder or the cloud, as long as that version changed nothing in what backups hold. When it did, Vaultime says so and leaves the backup alone. Update Vaultime on this PC from the [website](https://vaultime.codfishcloud.de/#download) and try again.
+
 ## Starting
 
 ### Vaultime says another program is using its database

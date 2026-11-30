@@ -38,7 +38,6 @@ mod restore;
 mod snapshot;
 
 use checks::check_plain_schema;
-use checks::ensure_schema_supported;
 pub(crate) use checks::open_staged_database;
 use files::collect_backup_files;
 use files::compact_timestamp;
@@ -253,7 +252,6 @@ pub fn import_local_backup(
 ) -> Result<LocalBackupSummary> {
     let backup_dir = resolve_backup_dir(backup_path)?;
     let (manifest, artwork) = load_and_validate_manifest(&backup_dir)?;
-    ensure_schema_supported(&manifest.schema_migrations)?;
 
     // A fresh name, never one from the backup, so the folder that is cleared
     // afterwards is always our own.

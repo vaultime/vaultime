@@ -32,11 +32,14 @@ pub(super) fn load_and_validate_manifest(
 ) -> Result<(LocalBackupManifest, Vec<String>)> {
     let manifest = read_manifest(backup_dir)?;
 
-    if manifest.backup_version != BACKUP_VERSION {
+    if manifest.backup_version > BACKUP_VERSION {
         return Err(VaultimeError::Backup(format!(
-            "unsupported backup version {}",
+            "this backup was made by a newer Vaultime version (backup version {}). Update Vaultime and try again.",
             manifest.backup_version
         )));
+    }
+    if manifest.backup_version == 0 {
+        return Err(VaultimeError::Backup("unsupported backup version 0".into()));
     }
     if uuid::Uuid::parse_str(&manifest.backup_id).is_err() {
         return Err(VaultimeError::Backup(

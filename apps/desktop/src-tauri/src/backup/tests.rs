@@ -179,10 +179,82 @@ fn checksum_changes_when_file_inventory_changes() {
     assert_ne!(first, second);
 }
 
+/// A database as a newer Vaultime of the same backup version left it,
+/// after `change` ran on it.
+fn newer_database(change: &str) -> (crate::test_support::Scratch, PathBuf) {
+    let folder = crate::test_support::scratch("newer-backup");
+    fs::create_dir_all(&folder).unwrap();
+    let path = folder.join(DATABASE_FILE);
+    drop(Database::open(&path).unwrap());
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    conn.execute_batch(change).unwrap();
+    conn.execute(
+        "INSERT INTO _migrations (name) VALUES ('9999_from_the_future')",
+        [],
+    )
+    .unwrap();
+    (folder, path)
+}
+
+fn index_names(db: &Database) -> Vec<String> {
+    db.with_conn(|conn| {
+        let mut stmt = conn.prepare(
+            "SELECT name FROM sqlite_master WHERE type = 'index' AND sql IS NOT NULL ORDER BY name",
+        )?;
+        let names = stmt
+            .query_map([], |row| row.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(names)
+    })
+    .unwrap()
+}
+
 #[test]
-fn schema_check_rejects_unknown_migrations() {
-    assert!(ensure_schema_supported(&["0001_initial_schema".into()]).is_ok());
-    assert!(ensure_schema_supported(&["9999_from_the_future".into()]).is_err());
+fn a_newer_backup_that_only_moved_indexes_opens_as_this_version() {
+    let fresh = Database::open_in_memory().unwrap();
+    let ours = index_names(&fresh);
+    let (_scratch, path) = newer_database(&format!(
+        "CREATE INDEX future_index ON games(title); DROP INDEX {};",
+        ours[0]
+    ));
+
+    let staged = open_staged_database(&path).unwrap();
+    assert_eq!(index_names(&staged), ours);
+    let migrations = list_applied_migrations(&staged).unwrap();
+    assert_eq!(
+        migrations,
+        crate::db::migrate::known_migrations().collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn a_newer_backup_that_changed_a_table_is_refused_as_newer() {
+    let (_scratch, path) = newer_database("ALTER TABLE games ADD COLUMN future TEXT;");
+    let refused = open_staged_database(&path).err().unwrap().to_string();
+    assert!(refused.contains("newer Vaultime"), "{refused}");
+}
+
+#[test]
+fn a_backup_of_a_higher_backup_version_is_refused() {
+    let (_scratch, context) = test_paths();
+    let db = Database::open(&context.app_dir.join(DATABASE_FILE)).unwrap();
+    let assets = AssetManager::new(context.app_dir.join(ASSET_CACHE_DIR));
+    let exports = context.app_dir.join("exports");
+    fs::create_dir_all(&exports).unwrap();
+    let backup = export_local_backup(&db, &assets, &context, &exports).unwrap();
+    let backup_dir = PathBuf::from(&backup.backup_path);
+    assert!(load_and_validate_manifest(&backup_dir).is_ok());
+    let manifest_path = backup_dir.join(BACKUP_MANIFEST_FILE);
+    let manifest = fs::read_to_string(&manifest_path).unwrap();
+    let current = format!("\"backup_version\": {BACKUP_VERSION}");
+    assert!(manifest.contains(&current));
+    let higher = format!("\"backup_version\": {}", BACKUP_VERSION + 1);
+    fs::write(&manifest_path, manifest.replace(&current, &higher)).unwrap();
+    let refused = load_and_validate_manifest(&backup_dir)
+        .err()
+        .unwrap()
+        .to_string();
+    assert!(refused.contains("newer Vaultime"), "{refused}");
 }
 
 #[test]

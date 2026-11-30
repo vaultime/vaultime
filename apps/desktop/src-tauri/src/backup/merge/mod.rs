@@ -39,8 +39,8 @@ use rusqlite::params;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    LocalBackupManifest, auto, cleanup_staging_dir, create_dir, ensure_schema_supported,
-    load_and_validate_manifest, open_staged_database, resolve_backup_dir, table_columns,
+    LocalBackupManifest, auto, cleanup_staging_dir, create_dir, load_and_validate_manifest,
+    open_staged_database, resolve_backup_dir, table_columns,
 };
 use crate::AppContext;
 use crate::assets::AssetManager;
@@ -218,7 +218,6 @@ impl Staged {
     fn open(app_context: &AppContext, backup_path: &Path) -> Result<Self> {
         let backup_dir = resolve_backup_dir(backup_path)?;
         let (manifest, artwork) = load_and_validate_manifest(&backup_dir)?;
-        ensure_schema_supported(&manifest.schema_migrations)?;
         let dir = app_context
             .app_dir
             .join(format!(".merge-{}", uuid::Uuid::new_v4()));

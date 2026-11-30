@@ -203,7 +203,12 @@ App logs: `%LOCALAPPDATA%\com.vaultime.app\logs` on Windows and
   newer backups of a PC merged before come in by themselves only when they
   need no confirmation and no session fails its check. A backup must pass SQLite's integrity check and match the
   schema a fresh database gets, and a merge checks the rows and hashes it
-  copied against the plan. A restore adopts only sessions that pass this
+  copied against the plan. Raise `BACKUP_VERSION` with every migration
+  that adds or changes a table or a column or what rows mean. A test makes
+  one that changes a table raise it, and one that writes rows raise it or
+  say why their meaning stays. A backup of a newer Vaultime with the same backup
+  version comes in once its staged copy has this version's indexes and no
+  names of newer migrations. A restore adopts only sessions that pass this
   way or that this PC's earlier pins confirm up to their newest timing
   event. After a session's first closing event only corrections follow.
   Never extend a chain recorded by a merged PC, and keep foreign games out

@@ -1,11 +1,13 @@
 // SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+use super::files::sqlite_string_literal;
 use crate::assets::is_plain_name;
 use crate::db::connection::Database;
-use crate::db::migrate::known_migrations;
+use crate::db::migrate::{known_migrations, newer_migration};
 use crate::error::{Result, VaultimeError};
 use rusqlite::Connection;
+use std::fmt::Write;
 use std::path::Path;
 use std::sync::OnceLock;
 
@@ -15,10 +17,68 @@ use std::sync::OnceLock;
 pub(crate) fn open_staged_database(path: &Path) -> Result<Database> {
     check_plain_schema(path)?;
     check_integrity(path)?;
+    let newer = forget_newer_migrations(path)?;
     let staged = Database::open(path)?;
-    check_same_schema(&staged)?;
+    check_same_schema(&staged).map_err(|refused| {
+        if newer {
+            VaultimeError::Backup(NEWER_SCHEMA.into())
+        } else {
+            refused
+        }
+    })?;
     check_restored_ids(path)?;
     Ok(staged)
+}
+
+/// Why a backup of a newer version that changed more than its indexes is
+/// refused, though its backup version said otherwise.
+const NEWER_SCHEMA: &str = "this backup comes from a newer Vaultime that changed more than this one can read. Update Vaultime and try again.";
+
+/// Brings the staged copy of a backup that a newer Vaultime of the same
+/// backup version made to this version, as its newer migrations only
+/// touched indexes or cleaned up: its indexes become the ones this version
+/// creates and the names of those migrations go. The schema check after
+/// compares its tables like any other's. Returns whether it was newer.
+fn forget_newer_migrations(database_path: &Path) -> Result<bool> {
+    let conn = Connection::open(database_path).map_err(check_failed)?;
+    if newer_migration(&conn)?.is_none() {
+        return Ok(false);
+    }
+    let indexes = |parts: &[SchemaPart]| -> Vec<(String, String)> {
+        parts
+            .iter()
+            .filter(|(kind, ..)| kind == "index")
+            .filter_map(|(_, name, _, sql)| Some((name.clone(), sql.clone()?)))
+            .collect()
+    };
+    let wanted = indexes(fresh_schema()?);
+    let present = indexes(&schema_of(&conn)?);
+    let mut statements = String::from("BEGIN;\n");
+    for index in present.iter().filter(|index| !wanted.contains(index)) {
+        let _ = writeln!(
+            statements,
+            "DROP INDEX \"{}\";",
+            index.0.replace('"', "\"\"")
+        );
+    }
+    for index in wanted.iter().filter(|index| !present.contains(index)) {
+        let _ = writeln!(statements, "{};", index.1);
+    }
+    let known: Vec<String> = known_migrations()
+        .map(|name| format!("'{}'", sqlite_string_literal(name)))
+        .collect();
+    let _ = writeln!(
+        statements,
+        "DELETE FROM _migrations WHERE name NOT IN ({});\nCOMMIT;",
+        known.join(", ")
+    );
+    // This version's indexes not fitting its tables says the same as a
+    // schema check that fails.
+    conn.execute_batch(&statements).map_err(|error| {
+        log::warn!("a backup of a newer version did not take this version's indexes: {error}");
+        VaultimeError::Backup(NEWER_SCHEMA.into())
+    })?;
+    Ok(true)
 }
 
 fn check_failed(error: rusqlite::Error) -> VaultimeError {
@@ -72,18 +132,20 @@ fn check_integrity(database_path: &Path) -> Result<()> {
 /// differ from the ones this version creates. A column compared another way
 /// or a key left out could let a copy take rows its check never saw.
 fn check_same_schema(staged: &Database) -> Result<()> {
-    // The schema a fresh database gets never changes while the app runs.
-    static EXPECTED: OnceLock<Vec<SchemaPart>> = OnceLock::new();
-    let expected = if let Some(expected) = EXPECTED.get() {
-        expected
-    } else {
-        let fresh = Database::open_in_memory()?.with_conn(schema_of)?;
-        EXPECTED.get_or_init(|| fresh)
-    };
-    if staged.with_conn(schema_of)? != *expected {
+    if staged.with_conn(schema_of)? != *fresh_schema()? {
         return Err(VaultimeError::Backup(FOREIGN_SCHEMA.into()));
     }
     Ok(())
+}
+
+/// The schema a fresh database gets, which never changes while the app runs.
+fn fresh_schema() -> Result<&'static [SchemaPart]> {
+    static FRESH: OnceLock<Vec<SchemaPart>> = OnceLock::new();
+    if let Some(fresh) = FRESH.get() {
+        return Ok(fresh);
+    }
+    let fresh = Database::open_in_memory()?.with_conn(schema_of)?;
+    Ok(FRESH.get_or_init(|| fresh))
 }
 
 /// A part of a database: its type, name, table and statement.
@@ -132,18 +194,4 @@ fn check_restored_ids(database_path: &Path) -> Result<()> {
         ));
     }
     Ok(())
-}
-
-/// Rejects backups made by a newer app version with migrations we do not know.
-pub(super) fn ensure_schema_supported(backup_migrations: &[String]) -> Result<()> {
-    let known: Vec<&str> = known_migrations().collect();
-    match backup_migrations
-        .iter()
-        .find(|name| !known.contains(&name.as_str()))
-    {
-        Some(unknown) => Err(VaultimeError::Backup(format!(
-            "this backup was made by a newer Vaultime version (unknown migration {unknown}). Update Vaultime and try again."
-        ))),
-        None => Ok(()),
-    }
 }

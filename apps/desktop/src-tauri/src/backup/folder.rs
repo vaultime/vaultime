@@ -387,10 +387,10 @@ fn staged(
         }
         load_and_validate_manifest(&staged).map(|_| ()).map_err(|_| {
             let other_version = read_manifest(&staged)
-                .is_ok_and(|manifest| manifest.backup_version != BACKUP_VERSION);
+                .is_ok_and(|manifest| !(1..=BACKUP_VERSION).contains(&manifest.backup_version));
             VaultimeError::Invalid(
                 if other_version {
-                    "The newest backup of that PC comes from a Vaultime this one cannot read. Update Vaultime on both PCs."
+                    "The newest backup of that PC comes from a Vaultime this one cannot read. Update Vaultime on this PC."
                 } else {
                     "The newest backup of that PC is not whole in the sync folder yet. It may still be syncing."
                 }
@@ -945,7 +945,7 @@ mod tests {
         assert_ne!(newer, text);
         fs::write(&manifest, newer).unwrap();
         let other = preview_merge(&desktop.db, &desktop.context, "laptop", false).unwrap_err();
-        assert!(other.to_string().contains("Update Vaultime on both PCs"));
+        assert!(other.to_string().contains("Update Vaultime on this PC"));
     }
 
     #[test]

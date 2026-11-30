@@ -192,6 +192,76 @@ mod tests {
         assert_eq!(files, known_migrations().collect::<Vec<_>>());
     }
 
+    /// Whether a migration writes rows, which may change what they mean.
+    fn writes_rows(sql: &str) -> bool {
+        let code: String = sql
+            .lines()
+            .map(|line| line.split("--").next().unwrap_or_default())
+            .collect::<Vec<_>>()
+            .join("\n")
+            .to_uppercase();
+        code.split(';').any(|statement| {
+            ["INSERT", "UPDATE", "DELETE", "REPLACE"]
+                .iter()
+                .any(|verb| statement.trim_start().starts_with(verb))
+        })
+    }
+
+    /// An older Vaultime reads backups of a newer one with the same backup
+    /// version, so every migration that changes a table raises it, and one
+    /// that writes rows raises it or says why their meaning stays.
+    #[test]
+    fn a_migration_that_changes_tables_or_rows_raises_the_backup_version() {
+        // Everything up to here shipped as backup version 1.
+        const LAST_OF_VERSION_1: &str = "0017_session_end_indexes";
+        // Each later migration that raised it, with the version it raised it to.
+        const RAISED_BY: &[(&str, u32)] = &[];
+        // Each later migration that writes rows but keeps what they mean,
+        // like one that removes settings nothing reads any more.
+        const KEEPS_MEANING: &[&str] = &[];
+        assert!(known_migrations().any(|name| name == LAST_OF_VERSION_1));
+        let tables = |conn: &Connection| -> Vec<(String, Option<String>)> {
+            let mut stmt = conn
+                .prepare("SELECT name, sql FROM sqlite_master WHERE type = 'table' ORDER BY name")
+                .unwrap();
+            stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+                .unwrap()
+                .collect::<rusqlite::Result<_>>()
+                .unwrap()
+        };
+        let conn = Connection::open_in_memory().unwrap();
+        let mut version = 1;
+        let mut shipped = true;
+        for &(name, sql) in MIGRATIONS {
+            let before = tables(&conn);
+            conn.execute_batch(sql).unwrap();
+            let raised = RAISED_BY
+                .iter()
+                .find(|(raiser, _)| *raiser == name)
+                .map(|&(_, to)| to);
+            if !shipped {
+                if tables(&conn) != before {
+                    assert!(
+                        raised.is_some(),
+                        "{name} changes tables, so it raises BACKUP_VERSION"
+                    );
+                }
+                if writes_rows(sql) {
+                    assert!(
+                        raised.is_some() || KEEPS_MEANING.contains(&name),
+                        "{name} writes rows, so it raises BACKUP_VERSION or keeps their meaning"
+                    );
+                }
+                if let Some(to) = raised {
+                    assert_eq!(to, version + 1, "{name} raises it by one");
+                    version = to;
+                }
+            }
+            shipped &= name != LAST_OF_VERSION_1;
+        }
+        assert_eq!(version, crate::constants::BACKUP_VERSION);
+    }
+
     #[test]
     fn a_database_a_newer_version_migrated_is_left_alone() {
         let conn = Connection::open_in_memory().unwrap();
