@@ -256,6 +256,13 @@
   --text-hero: calc(66px * var(--display-growth));
 }
 
+/* On a touch screen the hours of charts are fine print, the smallest text Material sets. */
+@media (pointer: coarse) {
+  :root {
+    --text-tick: var(--text-fine);
+  }
+}
+
 @theme inline {
   --font-display: "Mona Sans Variable", system-ui, sans-serif;
   --font-prose: "Newsreader Variable", Georgia, serif;

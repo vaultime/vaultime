@@ -325,7 +325,9 @@ App logs: `%LOCALAPPDATA%\com.vaultime.app\logs` on Windows and
   `cn` the names. Only sizes bound to one drawing stay in pixels. On a
   phone they grow with its text size (`--body-growth`), sentences about
   play and titles at half the rate (`--display-growth`), while spacing and
-  boxes keep their size.
+  boxes keep their size. Nothing on a phone is smaller than fine print
+  (`text-fine`, 11px): chart ticks take its size on a touch screen, and the
+  units of big numbers never go below it.
 - Surfaces: panels (`panel`) and cards with a faint 1px inner line, hairline
   rules inside them, no glows. No live blurs in the app: art is blurred once
   into a canvas (`StillBlur`) and controls over the page take a fuller

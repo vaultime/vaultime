@@ -11,7 +11,8 @@ const TAILWIND_SIZES = ["xs", "sm", "base", "lg", "xl", "2xl"];
 
 describe("cn", () => {
   it("knows every text size of the theme", () => {
-    const sizes = [...css.matchAll(/^\s*--text-([a-z0-9-]+):/gm)].map((match) => match[1]);
+    // A size set again for touch screens counts once.
+    const sizes = [...new Set([...css.matchAll(/^\s*--text-([a-z0-9-]+):/gm)].map((match) => match[1]))];
     expect(sizes.filter((size) => !TAILWIND_SIZES.includes(size))).toEqual(TEXT_SIZES);
   });
 

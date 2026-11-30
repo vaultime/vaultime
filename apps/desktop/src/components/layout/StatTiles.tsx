@@ -28,7 +28,7 @@ export function Figures({ text }: { text: string }) {
       <span
         key={index}
         // A word like days stands apart, a letter like h sits close.
-        className={cn("mr-[0.22em] text-[0.62em] font-medium tracking-normal opacity-75", unit.length > 1 ? "ml-[0.2em]" : "ml-[0.06em]")}
+        className={cn("mr-[0.22em] text-[max(0.62em,var(--text-fine))] font-medium tracking-normal opacity-75", unit.length > 1 ? "ml-[0.2em]" : "ml-[0.06em]")}
       >
         {unit}
       </span>
