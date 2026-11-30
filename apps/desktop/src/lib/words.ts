@@ -82,6 +82,13 @@ export function capitalize(text: string): string {
   return text.charAt(0).toUpperCase() + text.slice(1);
 }
 
+const PLATFORM_NAMES: Record<string, string> = { windows: "Windows", linux: "Linux", macos: "macOS", android: "Android" };
+
+/** The name of a system the core calls `platform`, like macOS for "macos", else `fallback`. */
+export function platformName(platform: string, fallback = capitalize(platform)): string {
+  return PLATFORM_NAMES[platform] ?? fallback;
+}
+
 /** "invalid email or password" becomes "Invalid email or password." */
 export function sentence(text: string): string {
   const trimmed = capitalize(text.trim());

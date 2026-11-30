@@ -3,7 +3,7 @@
 
 import { describe, expect, it } from "vitest";
 import { normalizeIntegrityStatus } from "./integrity";
-import { capitalize, numberWords, sentence, shareWords, whichPc } from "./words";
+import { capitalize, numberWords, platformName, sentence, shareWords, whichPc } from "./words";
 
 describe("shareWords", () => {
   it("names a share by the fraction it is nearest to", () => {
@@ -52,6 +52,13 @@ describe("numberWords", () => {
 
   it("capitalizes the first letter", () => {
     expect(capitalize("twenty hours")).toBe("Twenty hours");
+  });
+
+  it("names systems as they write themselves", () => {
+    expect(platformName("macos")).toBe("macOS");
+    expect(platformName("android")).toBe("Android");
+    expect(platformName("freebsd")).toBe("Freebsd");
+    expect(platformName("", "this system")).toBe("this system");
   });
 
   it("turns a message into a sentence once", () => {

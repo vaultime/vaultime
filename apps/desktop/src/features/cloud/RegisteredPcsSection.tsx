@@ -6,7 +6,7 @@ import { PageRow, PageSection } from "@/components/layout/Page";
 import { Button } from "@/components/ui/button";
 import type { CloudDevice } from "@/lib/types";
 import { describeError } from "@/lib/utils";
-import { capitalize } from "@/lib/words";
+import { platformName } from "@/lib/words";
 import { formatTimestamp } from "./backups";
 import { useCloudSession } from "./cloud-context";
 
@@ -56,7 +56,7 @@ export function RegisteredPcsSection({ onError }: { onError: (message: string | 
         <PageRow
           key={each.id}
           label={each.id === thisPc ? `${each.device_name}, this PC` : each.device_name}
-          hint={`${capitalize(each.platform)}, Vaultime ${each.app_version}, last seen ${formatTimestamp(each.last_seen_at)}.`}
+          hint={`${platformName(each.platform)}, Vaultime ${each.app_version}, last seen ${formatTimestamp(each.last_seen_at)}.`}
         >
           {each.id !== thisPc && (
             <Button variant="outline" size="sm" disabled={removing !== null} onClick={() => void remove(each.id)}>

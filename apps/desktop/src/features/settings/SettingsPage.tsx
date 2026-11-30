@@ -37,7 +37,7 @@ import type { BackupSnapshot, TrackingDiagnostics, TrayStatus } from "@/lib/type
 import { describeError, logFailure } from "@/lib/utils";
 import { useScrollToAnchor } from "@/lib/anchors";
 import { loadReleaseNotes, type Release } from "@/lib/whats-new";
-import { numberWords } from "@/lib/words";
+import { numberWords, platformName } from "@/lib/words";
 
 const TRAY_HINTS: Record<TrayStatus, string> = {
   shown: "Vaultime stays in the tray. Quit it from the tray menu.",
@@ -50,8 +50,6 @@ const LINKS = [
   { label: "Changelog", url: `${VAULTIME_URL}/changelog.html` },
   { label: "Privacy policy", url: `${VAULTIME_URL}/privacy.html` },
 ];
-
-const PLATFORM_NAMES: Record<string, string> = { windows: "Windows", linux: "Linux", macos: "macOS" };
 
 /** What the switches of the page show for the saved settings. */
 function switchesFrom(values: Record<string, string>) {
@@ -236,7 +234,7 @@ export function SettingsPage() {
     }
   }
 
-  const platform = PLATFORM_NAMES[diagnostics?.platform ?? ""] ?? "this system";
+  const platform = platformName(diagnostics?.platform ?? "", "this system");
   const pollSeconds = diagnostics?.poll_interval_seconds;
 
   return (

@@ -16,7 +16,7 @@ import { relaunch } from "@/lib/platform";
 import type { CloudBackupRecord, CloudStorage } from "@/lib/types";
 import { getThisPc } from "@/lib/tauri";
 import { describeError } from "@/lib/utils";
-import { capitalize } from "@/lib/words";
+import { platformName } from "@/lib/words";
 import { BackupRow, DeleteBackupDialog, RestoreBackupDialog } from "./BackupDialogs";
 import {
   backupSource,
@@ -443,7 +443,7 @@ export function CloudPage() {
               {device ? (
                 <>
                   <PageRow label="Name">{device.device_name}</PageRow>
-                  <PageRow label="System">{capitalize(device.platform)}</PageRow>
+                  <PageRow label="System">{platformName(device.platform)}</PageRow>
                   <PageRow label="Last seen">{formatTimestamp(device.last_seen_at)}</PageRow>
                   <PageRow label="Device id">
                     <span className="font-mono text-xs text-faint">{device.client_device_id}</span>
