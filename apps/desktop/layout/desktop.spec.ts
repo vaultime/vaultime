@@ -4,20 +4,16 @@
 import fs from "node:fs";
 import { expect, test } from "@playwright/test";
 import { SAMPLE_PAGES } from "../src/dev/sample-pages";
-import { checkPage, DESKTOP_SIZES, DESKTOP_STATES, withState } from "./pages";
+import { checkPage, DESKTOP_SIZES, DESKTOP_STATES, startingAt, withState } from "./pages";
 
-for (const size of DESKTOP_SIZES) {
-  test.describe(`${size.name} window`, () => {
-    test.use({ viewport: { width: size.width, height: size.height } });
-    for (const [path] of SAMPLE_PAGES) {
-      for (const state of DESKTOP_STATES) {
-        test(`${path} with ${state}`, async ({ page }, info) => {
-          await checkPage(page, info, withState(path, state), { phone: false, gate: true });
-        });
-      }
-    }
-  });
-}
+SAMPLE_PAGES.forEach(([path, text], index) => {
+  for (const state of DESKTOP_STATES) {
+    test(`${path} with ${state} at every window size`, async ({ page }, info) => {
+      const sizes = startingAt(DESKTOP_SIZES, index);
+      await checkPage(page, info, withState(path, state), text, sizes, { phone: false, gate: true });
+    });
+  }
+});
 
 test("CI runs the Linux passes in the image of this Playwright", () => {
   const ci = fs.readFileSync(new URL("../../../.github/workflows/ci.yml", import.meta.url), "utf8");

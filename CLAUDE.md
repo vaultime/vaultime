@@ -104,9 +104,10 @@ Frontend, from `apps/desktop`:
 - `bash ../../scripts/layout-check.sh` runs the layout checks in `layout/`:
   every sample page, measured screen by screen by `layout/probe.ts` at the
   smallest free window and each preset in Edge on Windows and in WebKit, and
-  at two phone sizes in Chromium's phone mode. Each engine runs where it
-  draws text as the app does, so the Linux passes run in Playwright's image
-  through Docker. The probe finds a page wider than the window, a box that
+  at two phone sizes in Chromium's phone mode. A page opens once and is
+  measured at each size in turn, each page starting at another size. Each
+  engine runs where it draws text as the app does, so the Linux passes run
+  in Playwright's image through Docker. The probe finds a page wider than the window, a box that
   scrolls sideways, text off screen, cut off without an ellipsis, shortened
   in a control or over other text, edges a pixel or so apart and icons off
   the middle of their label, and on a phone targets under 48 dp and text

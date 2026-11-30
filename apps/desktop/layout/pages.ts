@@ -37,11 +37,16 @@ export const PHONE_GATE = false;
 
 /** The evening every sample page is opened on, so times and relative dates stay put. */
 const SAMPLE_TIME = "2026-11-28T20:14:00+01:00";
-// A page has settled once its document stayed unchanged this long, as a bar
-// that takes a fill when the page scrolls gets it a render later.
+// A page that loaded or changed size has settled once its document stayed
+// unchanged this long, as observers of its size may wait on timers.
 const QUIET_MS = 150;
 // It waits at most this long for that.
 const SETTLE_MAX_MS = 3000;
+// A scrolled page has settled once this many rounds of its task queue went
+// by without a change, so the renders the scroll started have run.
+const SCROLL_QUIET_ROUNDS = 2;
+// A page that keeps loading after it settled is settled again, at most this often.
+const LOAD_ROUNDS = 5;
 // The page's own scroll area is probed at this many screens at most, and a
 // page that needs more says so.
 const MAX_SCROLL_STEPS = 10;
@@ -77,9 +82,63 @@ async function settle(page: Page) {
   );
 }
 
-/** Opens a sample page still: a fixed clock, no motion, data and fonts in. Returns what it logged as errors. */
-async function openStill(page: Page, path: string) {
+/**
+ * Scrolls the marked areas, the page's own to a step or the others to their
+ * end, and waits until the page took it in: each area told of its scroll,
+ * then a few rounds of the page's task queue without a change. React
+ * queues the renders a scroll starts on that same queue, so they have run
+ * by then, and nothing waits for a quiet spell that a scroll seldom needs.
+ */
+async function scrollAndSettle(page: Page, which: "page" | "other", step = 0) {
+  await page.evaluate(
+    ({ which, step, share, rounds, max }) =>
+      new Promise<void>((resolve) => {
+        let changed = false;
+        let calm = 0;
+        let unheard = 0;
+        const observer = new MutationObserver(() => (changed = true));
+        observer.observe(document.documentElement, { subtree: true, childList: true, attributes: true, characterData: true });
+        const limit = setTimeout(done, max);
+        const queue = new MessageChannel();
+        queue.port1.onmessage = () => {
+          calm = changed ? 0 : calm + 1;
+          changed = false;
+          if (calm >= rounds) done();
+          else queue.port2.postMessage(null);
+        };
+        const drain = () => requestAnimationFrame(() => queue.port2.postMessage(null));
+        for (const area of document.querySelectorAll(`[data-layout-scroller=${which}]`)) {
+          const before = area.scrollTop;
+          area.scrollTop = which === "page" ? step * area.clientHeight * share : area.scrollHeight;
+          if (area.scrollTop === before) continue;
+          unheard++;
+          // Runs after the page's own listeners, so the renders they start are queued.
+          area.addEventListener("scroll", () => --unheard || drain(), { once: true });
+        }
+        if (!unheard) drain();
+        function done() {
+          observer.disconnect();
+          clearTimeout(limit);
+          queue.port1.close();
+          resolve();
+        }
+      }),
+    { which, step, share: SCROLL_SHARE, rounds: SCROLL_QUIET_ROUNDS, max: SETTLE_MAX_MS },
+  );
+}
+
+/**
+ * Opens a sample page still: a fixed clock, no motion, its text there, and
+ * fonts, pictures and data in. Returns what it logged as errors.
+ */
+async function openStill(page: Page, path: string, text: string) {
   const errors: string[] = [];
+  // Loads still on their way. Waiting for none beats waiting for the network
+  // to stay silent, which costs half a second on every page.
+  let loading = 0;
+  page.on("request", () => loading++);
+  page.on("requestfinished", () => loading--);
+  page.on("requestfailed", () => loading--);
   page.on("pageerror", (error) => errors.push(String(error)));
   page.on("console", (message) => {
     // A failed load is named with its address below.
@@ -96,10 +155,17 @@ async function openStill(page: Page, path: string) {
   // Dates stand still while timers run, so a page that waits on one settles.
   await page.clock.setFixedTime(new Date(SAMPLE_TIME));
   await page.goto(path);
-  await page.waitForLoadState("networkidle");
+  // Some sizes hide the text, so it only has to be there.
+  await page.getByText(new RegExp(text)).first().waitFor({ state: "attached" });
   await page.addStyleTag({ content: STILL });
-  await page.evaluate(() => document.fonts.ready);
-  await settle(page);
+  for (let round = 0; round < LOAD_ROUNDS; round++) {
+    await expect.poll(() => loading, { message: "loads of the page" }).toBe(0);
+    await page.evaluate(() =>
+      Promise.all([document.fonts.ready, ...[...document.images].map((image) => image.decode().catch(() => undefined))]),
+    );
+    await settle(page);
+    if (loading === 0) break;
+  }
   return errors;
 }
 
@@ -142,53 +208,73 @@ async function shotWithBoxes(page: Page, findings: Finding[]) {
 const describe = (finding: Finding) => `${finding.rule}: ${finding.detail} (${finding.path})`;
 
 /**
- * Opens a sample page, probes it screen by screen through its scroll area and
- * judges what it finds: findings without an exception fail where `gate` says
- * so and are only reported otherwise. Errors the page logs always fail.
+ * Opens a sample page once and probes it at each size in turn, screen by
+ * screen through its scroll area, and judges what it finds: findings
+ * without an exception fail where `gate` says so and are only reported
+ * otherwise. Errors the page logs always fail.
  */
-export async function checkPage(page: Page, info: TestInfo, path: string, options: { phone: boolean; gate: boolean }) {
-  const errors = await openStill(page, path);
+export async function checkPage(
+  page: Page,
+  info: TestInfo,
+  path: string,
+  text: string,
+  sizes: Size[],
+  options: { phone: boolean; gate: boolean },
+) {
+  // Each size keeps the time a test of its own would have.
+  info.setTimeout(info.timeout * sizes.length);
+  const [first] = sizes;
+  await page.setViewportSize({ width: first.width, height: first.height });
+  const errors = await openStill(page, path, text);
+  for (const size of sizes) {
+    if (size !== first) {
+      // Back at the top, as a page opens, before the size changes and settles.
+      await page.evaluate(() => {
+        for (const marked of document.querySelectorAll("[data-layout-scroller]")) {
+          marked.scrollTop = 0;
+          marked.removeAttribute("data-layout-scroller");
+        }
+      });
+      await page.setViewportSize({ width: size.width, height: size.height });
+      await settle(page);
+    }
+    await checkSize(page, info, size, options);
+  }
+  expect.soft(errors, "errors the page logged").toEqual([]);
+}
+
+/** Probes the open page at the size it has. */
+async function checkSize(page: Page, info: TestInfo, size: Size, options: { phone: boolean; gate: boolean }) {
   const needed = await markScrollers(page);
   const steps = Math.min(needed, MAX_SCROLL_STEPS);
-  if (needed > steps) info.annotations.push({ type: "partly measured", description: `the first ${steps} of ${needed} screens` });
+  if (needed > steps) info.annotations.push({ type: "partly measured", description: `${size.name}: the first ${steps} of ${needed} screens` });
   const found = new Map<string, Finding>();
   const measure = async (screen: string) => {
     const { findings } = await page.evaluate(probe, { phone: options.phone });
     const fresh = findings.filter((finding) => !found.has(describe(finding)));
     for (const finding of fresh) found.set(describe(finding), finding);
     const failing = fresh.filter((finding) => !finding.allowed);
-    if (failing.length) await info.attach(screen, { body: await shotWithBoxes(page, failing), contentType: "image/png" });
+    if (failing.length) await info.attach(`${size.name}, ${screen}`, { body: await shotWithBoxes(page, failing), contentType: "image/png" });
   };
   for (let step = 0; step < steps; step++) {
-    if (step > 0) {
-      await page.evaluate(
-        ({ step, share }) => {
-          const scroller = document.querySelector("[data-layout-scroller=page]");
-          if (scroller) scroller.scrollTop = step * scroller.clientHeight * share;
-        },
-        { step, share: SCROLL_SHARE },
-      );
-      await settle(page);
-    }
+    if (step > 0) await scrollAndSettle(page, "page", step);
     await measure(`screen ${step + 1}`);
   }
   // The other scroll areas, like the rail's list, once at their end.
-  const others = await page.evaluate(() => {
-    const areas = document.querySelectorAll("[data-layout-scroller=other]");
-    areas.forEach((area) => (area.scrollTop = area.scrollHeight));
-    return areas.length;
-  });
+  const others = await page.locator("[data-layout-scroller=other]").count();
   if (others) {
-    await settle(page);
+    await scrollAndSettle(page, "other");
     await measure("other scroll areas at their end");
   }
   const all = [...found.values()];
-  await info.attach("findings", { body: JSON.stringify(all, null, 2), contentType: "application/json" });
+  await info.attach(`${size.name}, findings`, { body: JSON.stringify(all, null, 2), contentType: "application/json" });
   const failing = all.filter((finding) => !finding.allowed).map(describe);
-  if (options.gate) expect.soft(failing, "layout findings, each with an exception or a fix").toEqual([]);
-  else if (failing.length) info.annotations.push({ type: "reported", description: `${failing.length} findings:\n${failing.join("\n")}` });
-  expect.soft(errors, "errors the page logged").toEqual([]);
+  if (options.gate) expect.soft(failing, `layout findings at ${size.name}, each with an exception or a fix`).toEqual([]);
+  else if (failing.length) info.annotations.push({ type: "reported", description: `${size.name}: ${failing.length} findings:\n${failing.join("\n")}` });
 }
+
+/** The sizes starting at the nth, so each size is the first a page opens at for some page. */
+export const startingAt = (sizes: Size[], n: number) => sizes.map((_, i) => sizes[(i + n) % sizes.length]);
 
 /** A sample path with its state. */
 export const withState = (path: string, state: string) => `${path}${path.includes("?") ? "&" : "?"}${state}`;
