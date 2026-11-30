@@ -182,35 +182,38 @@ export function SessionLine({
         )}
         {pictures}
       </div>
-      {!editing && (onSaveNote || correctable) && (
-        <span className="flex self-center opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100">
-          {onSaveNote && (
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              aria-label={note ? "Edit the note" : "Add a note"}
-              title={note ? "Edit the note" : "Add a note"}
-              onClick={startEditing}
-              className="text-faint"
-            >
-              <NotebookPen className="size-3.5" />
-            </Button>
-          )}
-          {correctable && (
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              aria-label="Correct the time"
-              title="Correct the time"
-              onClick={() => setCorrecting(true)}
-              className="text-faint"
-            >
-              <Scissors className="size-3.5" />
-            </Button>
-          )}
-        </span>
-      )}
-      <IntegrityBadge status={session.integrity_status} checking={unchecked.has(session.id)} />
+      {/* The tools show under the badge, in its column, so their place takes no room from the sentence. */}
+      <div className="flex shrink-0 flex-col items-end gap-1">
+        <IntegrityBadge status={session.integrity_status} checking={unchecked.has(session.id)} />
+        {!editing && (onSaveNote || correctable) && (
+          <span className="flex opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100">
+            {onSaveNote && (
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                aria-label={note ? "Edit the note" : "Add a note"}
+                title={note ? "Edit the note" : "Add a note"}
+                onClick={startEditing}
+                className="text-faint"
+              >
+                <NotebookPen className="size-3.5" />
+              </Button>
+            )}
+            {correctable && (
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                aria-label="Correct the time"
+                title="Correct the time"
+                onClick={() => setCorrecting(true)}
+                className="text-faint"
+              >
+                <Scissors className="size-3.5" />
+              </Button>
+            )}
+          </span>
+        )}
+      </div>
       {onCorrected && correcting && (
         <CorrectSessionDialog
           session={session}

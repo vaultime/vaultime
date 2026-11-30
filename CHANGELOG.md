@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Interface
 
+- **More room for the sentences of the journal.** The tools to note or correct a session now show under its trust badge when you point at it, so the sentence and your note no longer wrap every few words in a small window.
 - **The middle of the logo stands apart.** The pin of the clock hands now sits in a small ring cut out of them, so it shows even where the accent is a grey close to white, in the app, its icons and the tray.
 - **The taskbar and the shortcuts keep the Vaultime logo.** They no longer take your accent, as Windows and Linux desktops show them from the installed files and often kept an old color. Shortcuts and the Linux app menu that wore an accent get the installed logo back. The tray icon still takes the accent.
 
