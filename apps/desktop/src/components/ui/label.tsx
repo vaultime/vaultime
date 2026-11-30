@@ -8,6 +8,7 @@ import { cn } from "@/lib/utils"
 
 function Label({ className, ...props }: React.ComponentProps<"label">) {
   return (
+    // eslint-disable-next-line jsx-a11y-x/label-has-associated-control -- callers name the control with htmlFor
     <label
       data-slot="label"
       className={cn(

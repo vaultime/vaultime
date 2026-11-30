@@ -165,6 +165,7 @@ export function SessionLine({
               maxLength={SESSION_NOTE_MAX_CHARS}
               placeholder="A line about this session"
               aria-label="Note on this session"
+              // eslint-disable-next-line jsx-a11y-x/no-autofocus -- the player just opened the field to write in it
               autoFocus
               className="h-9 max-w-[480px] min-w-0 flex-1"
             />

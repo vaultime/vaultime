@@ -227,6 +227,7 @@ export function CommandPalette({ open, onOpenChange }: { open: boolean; onOpenCh
           <label className="flex h-14 items-center gap-3 border-b border-rule px-5 text-faint">
             <Search className="size-[18px] shrink-0" strokeWidth={1.6} />
             <input
+              // eslint-disable-next-line jsx-a11y-x/no-autofocus -- the player just opened the palette to type in it
               autoFocus
               value={query}
               onChange={(event) => {
@@ -254,6 +255,7 @@ export function CommandPalette({ open, onOpenChange }: { open: boolean; onOpenCh
           <ul id="command-results" role="listbox" aria-label="Results" className="max-h-[360px] overflow-y-auto p-1.5">
             {results.length === 0 && <li className="px-4 py-6 text-center text-sm text-faint">Nothing matches "{query}".</li>}
             {results.map((command, index) => (
+              // eslint-disable-next-line jsx-a11y-x/click-events-have-key-events -- the search field takes the keys and points at the option
               <li
                 key={command.id}
                 id={`command-${command.id}`}

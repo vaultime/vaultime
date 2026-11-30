@@ -70,6 +70,7 @@ export function PlayBars({
           {points.map((point, index) => (
             <li
               key={point.key}
+              // eslint-disable-next-line jsx-a11y-x/no-noninteractive-tabindex -- focus shows the numbers of the bar, as pointing does
               tabIndex={0}
               aria-label={`${point.name}, ${formatHoursMinutes(point.activeMs)} active, ${formatHoursMinutes(point.idleMs)} idle`}
               onMouseEnter={(event) => show(index, event.currentTarget)}

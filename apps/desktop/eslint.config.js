@@ -3,6 +3,7 @@
 
 import js from '@eslint/js'
 import globals from 'globals'
+import jsxA11y from 'eslint-plugin-jsx-a11y-x'
 import reactHooks from 'eslint-plugin-react-hooks'
 import reactRefresh from 'eslint-plugin-react-refresh'
 import tseslint from 'typescript-eslint'
@@ -26,11 +27,14 @@ export default defineConfig([
       tseslint.configs.recommended,
       reactHooks.configs.flat.recommended,
       reactRefresh.configs.vite,
+      jsxA11y.configs.recommended,
     ],
     languageOptions: {
       ecmaVersion: 'latest',
       globals: globals.browser,
     },
+    // A label may wrap its control beside a text in nested spans.
+    rules: { 'jsx-a11y-x/label-has-associated-control': ['error', { depth: 3 }] },
   },
   // Pages reach the system through lib/platform and the core through
   // lib/tauri, and ask lib/platform what the build can do, so the demo and a

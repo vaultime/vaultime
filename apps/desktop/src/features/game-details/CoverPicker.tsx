@@ -257,6 +257,7 @@ function DeleteCoverConfirm({
   const found = asset.source !== PLAYER_ARTWORK_SOURCE;
 
   return (
+    // eslint-disable-next-line jsx-a11y-x/no-noninteractive-element-interactions -- Escape on either button keeps the image
     <div
       role="group"
       aria-label="Delete this image?"

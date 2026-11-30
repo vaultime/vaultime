@@ -52,6 +52,7 @@ export function PeriodBars({
           {columns.map(({ long, play: month }, index) => (
             <li
               key={long}
+              // eslint-disable-next-line jsx-a11y-x/no-noninteractive-tabindex -- focus shows the numbers of the bar, as pointing does
               tabIndex={0}
               aria-label={describePlay(long, month, labelOf)}
               onMouseEnter={(event) => show(index, event.currentTarget)}

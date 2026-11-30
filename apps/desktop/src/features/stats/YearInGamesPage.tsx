@@ -138,6 +138,7 @@ function YearStory() {
           <p className="font-prose mt-3 text-[17px] leading-[1.45] text-pretty text-soft">{intro}</p>
           {story && chapters.length > 0 && (
             <>
+              {/* eslint-disable-next-line jsx-a11y-x/no-noninteractive-element-interactions -- a click on the buttons of the story keeps the focus, see keepFocus */}
               <ol aria-label="Chapters" onMouseDown={keepFocus} className="mt-6 flex flex-col gap-px">
                 {chapters.map((each, index) => (
                   <li key={each}>
@@ -173,6 +174,7 @@ function YearStory() {
 
         {told && story && chapter && (
           <div className="flex flex-col items-center">
+            {/* eslint-disable-next-line jsx-a11y-x/no-static-element-interactions -- a click on the buttons of the story keeps the focus, see keepFocus */}
             <div onMouseDown={keepFocus} className="flex items-center gap-5">
               <StepButton label="Previous chapter" disabled={at === 0} onClick={() => go(at - 1)}>
                 <ChevronLeft className="size-[18px]" strokeWidth={1.8} />

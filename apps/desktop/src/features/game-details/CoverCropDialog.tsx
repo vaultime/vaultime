@@ -191,8 +191,10 @@ function CropEditor({
       </DialogHeader>
 
       <div className="grid gap-7 sm:grid-cols-[auto_minmax(0,1fr)] [@media(max-height:680px)]:gap-5">
+        {/* eslint-disable-next-line jsx-a11y-x/no-noninteractive-element-interactions -- the arrow keys and the pointer move the image in the frame */}
         <div
           ref={stageRef}
+          // eslint-disable-next-line jsx-a11y-x/no-noninteractive-tabindex -- the frame takes the focus for its arrow keys
           tabIndex={0}
           role="group"
           aria-label="Cover frame. Arrow keys move the image, plus and minus zoom."

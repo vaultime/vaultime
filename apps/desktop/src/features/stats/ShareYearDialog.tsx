@@ -7,12 +7,13 @@ import { Notice } from "@/components/layout/Page";
 import { Cover } from "@/components/media/Cover";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
+import { RadioGroup } from "@/components/ui/radio-group";
 import { Switch } from "@/components/ui/switch";
 import { useAppearance } from "@/features/appearance/appearance-context";
 import { useLibrary } from "@/features/library/library-context";
 import { HOUR_MS, SHARE_COPIED_NOTE_MS, SHARE_FORMATS, SHARE_TOP_GAMES } from "@/lib/constants";
 import { CAN, saveFileDialog } from "@/lib/platform";
-import { onRadioKeys, radioTabIndex } from "@/lib/radio-group";
+import { radioTabIndex } from "@/lib/radio-group";
 import {
   buildShareCard,
   previewScale,
@@ -412,7 +413,7 @@ function SidePanel({
           <>
         <fieldset className="mt-6 min-w-0">
           <legend className="label-small">Format</legend>
-          <div role="radiogroup" aria-label="Format" onKeyDown={onRadioKeys} className="mt-2.5">
+          <RadioGroup aria-label="Format" className="mt-2.5">
             {SHARE_FORMAT_IDS.map((id, index) => {
               const checked = format === id;
               const { width, height } = SHARE_FORMATS[id];
@@ -445,7 +446,7 @@ function SidePanel({
                 </button>
               );
             })}
-          </div>
+          </RadioGroup>
         </fieldset>
 
         <fieldset className="mt-5 min-w-0">
@@ -502,12 +503,7 @@ function SidePanel({
 
         <fieldset className="mt-5 min-w-0">
           <legend className="label-small">Look</legend>
-          <div
-            role="radiogroup"
-            aria-label="Look of the card"
-            onKeyDown={onRadioKeys}
-            className="segmented mt-2.5"
-          >
+          <RadioGroup aria-label="Look of the card" className="segmented mt-2.5">
             {MODES.map((option, index) => (
               <button
                 key={option.value}
@@ -521,7 +517,7 @@ function SidePanel({
                 {option.label}
               </button>
             ))}
-          </div>
+          </RadioGroup>
           <p className="mt-2 text-[12px] leading-relaxed text-faint">In your ground and accent colors.</p>
         </fieldset>
           </>

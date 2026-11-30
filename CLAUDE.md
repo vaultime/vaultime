@@ -373,6 +373,10 @@ App logs: `%LOCALAPPDATA%\com.vaultime.app\logs` on Windows and
   restarts, updates and the login item, from `lib/platform.ts`, and core
   calls from `lib/tauri.ts`, never from `@tauri-apps` directly. ESLint
   checks it.
+- ESLint checks accessibility with jsx-a11y. A deliberate exception, like a
+  chart bar that takes the focus to show its numbers, gets an inline
+  `eslint-disable-next-line` with its reason after `--`. Radio groups use
+  `RadioGroup`, which owns the arrow keys.
 - Keep dependencies on current stable versions and drop unused ones.
 
 ## Docs

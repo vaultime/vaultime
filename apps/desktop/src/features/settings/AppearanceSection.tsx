@@ -7,6 +7,7 @@ import { PageSection } from "@/components/layout/Page";
 import { Cover } from "@/components/media/Cover";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import { RadioGroup } from "@/components/ui/radio-group";
 import { Slider } from "@/components/ui/slider";
 import { useAppearance } from "@/features/appearance/appearance-context";
 import { useLibrary } from "@/features/library/library-context";
@@ -20,7 +21,7 @@ import {
   GAME_ACCENT,
 } from "@/lib/constants";
 import { CAN, openFileDialog } from "@/lib/platform";
-import { onRadioKeys, radioTabIndex } from "@/lib/radio-group";
+import { radioTabIndex } from "@/lib/radio-group";
 import {
   ACCENT_SWATCH_IDS,
   GROUND_IDS,
@@ -129,12 +130,7 @@ export function AppearanceSection() {
       description="How Vaultime looks on this PC."
     >
       <StackedRow label="Mode" hint="System follows your PC.">
-        <div
-          role="radiogroup"
-          aria-label="Mode"
-          onKeyDown={onRadioKeys}
-          className="segmented"
-        >
+        <RadioGroup aria-label="Mode" className="segmented">
           {MODES.map((option, index) => (
             <button
               key={option.value}
@@ -148,16 +144,11 @@ export function AppearanceSection() {
               {option.label}
             </button>
           ))}
-        </div>
+        </RadioGroup>
       </StackedRow>
 
       <StackedRow label="Ground" hint="The tone behind the text.">
-        <div
-          role="radiogroup"
-          aria-label="Ground"
-          onKeyDown={onRadioKeys}
-          className="grid max-w-[600px] grid-cols-3 gap-x-3 gap-y-4 @min-[800px]:grid-cols-6"
-        >
+        <RadioGroup aria-label="Ground" className="grid max-w-[600px] grid-cols-3 gap-x-3 gap-y-4 @min-[800px]:grid-cols-6">
           {GROUND_IDS.map((ground, index) => {
             const tone = (role: Parameters<typeof groundColor>[2]) => formatOklch(groundColor(mode, ground, role));
             const selected = appearance.ground === ground;
@@ -190,12 +181,12 @@ export function AppearanceSection() {
               </button>
             );
           })}
-        </div>
+        </RadioGroup>
       </StackedRow>
 
       <StackedRow label="Accent" hint="The color of active time and buttons, by default from the art of your game.">
         <div className="flex flex-wrap items-center gap-3">
-          <div role="radiogroup" aria-label="Accent" onKeyDown={onRadioKeys} className="flex flex-wrap items-center gap-3">
+          <RadioGroup aria-label="Accent" className="flex flex-wrap items-center gap-3">
             <button
               type="button"
               role="radio"
@@ -235,7 +226,7 @@ export function AppearanceSection() {
                 </button>
               );
             })}
-          </div>
+          </RadioGroup>
           <label
             title="Your own color"
             className={cn(
@@ -264,7 +255,7 @@ export function AppearanceSection() {
       </StackedRow>
 
       <StackedRow label="Background" hint="Your game puts the art of what you play behind every page.">
-        <div role="radiogroup" aria-label="Background" onKeyDown={onRadioKeys} className="segmented">
+        <RadioGroup aria-label="Background" className="segmented">
           {SOURCES.map((option, index) => (
             <button
               key={option.value}
@@ -278,7 +269,7 @@ export function AppearanceSection() {
               {option.label}
             </button>
           ))}
-        </div>
+        </RadioGroup>
 
         {appearance.source === "game" && (
           <div className="mt-5 flex flex-wrap items-center gap-x-4 gap-y-2">

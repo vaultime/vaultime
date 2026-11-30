@@ -229,6 +229,7 @@ const HeatmapRows = memo(function HeatmapRows({
             const play = days.get(key);
             const playedMs = playedOn(key, days, played);
             return (
+              // eslint-disable-next-line jsx-a11y-x/click-events-have-key-events, jsx-a11y-x/interactive-supports-focus -- the grid takes the focus and the keys and points at its cell
               <span
                 key={day.getTime()}
                 id={cellId(day)}
