@@ -359,6 +359,14 @@ App logs: `%LOCALAPPDATA%\com.vaultime.app\logs` on Windows and
   in its foot. A bar over the top of the page holds back, forward and the
   search that opens the Ctrl+K command palette. The live bar at the bottom
   takes a wash of the running game's colors.
+- A window narrower than 600 or lower than 480 CSS pixels, Material's compact
+  class, as on a phone, takes the compact shell instead (`useCompactWindow`):
+  tabs at the foot for Home, Journal, Stats and Library (`TABS` in
+  `pages.tsx`) in place of the rail and the live bar. A tab goes back to
+  its page where the history holds it (`useTabPlaces`), else takes the place
+  of another tab's page or of one of its own, so back leads Home. The
+  window's size decides, never the device, and the page keeps its place in
+  both shells, so crossing the line keeps its state.
 - The window opens at a fixed preset size unless the player picks Free, so
   pages are laid out for those sizes, down to 1024x640, and still work in a
   free window down to 900x600. The layout checks hold every page to that at

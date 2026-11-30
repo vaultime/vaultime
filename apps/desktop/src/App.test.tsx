@@ -1,13 +1,14 @@
 // SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { matchPath, MemoryRouter } from "react-router";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { App } from "@/App";
 import { AppProviders } from "@/AppProviders";
 import { SAMPLE_PAGES } from "@/dev/sample-pages";
 import { PLACES, ROUTES } from "@/features/shell/pages";
+import { COMPACT_QUERY } from "@/lib/window-class";
 
 // Pages and the sample data draw art on canvases, which happy-dom leaves
 // without a drawing context. One that draws nothing is enough here.
@@ -75,6 +76,45 @@ describe("every page", () => {
     expect((await screen.findAllByText(new RegExp(text), undefined, { timeout: 8000 })).length).toBeGreaterThan(0);
     await waitFor(() => expect(screen.queryByText(/did not load/)).toBeNull());
     expect(errors).not.toHaveBeenCalled();
+  });
+});
+
+describe("a window crossing into the compact shell", () => {
+  it("keeps the page and what was typed in it", { timeout: 20_000 }, async () => {
+    let compact = false;
+    const listeners = new Set<() => void>();
+    const real = window.matchMedia.bind(window);
+    vi.spyOn(window, "matchMedia").mockImplementation((query) =>
+      query === COMPACT_QUERY
+        ? ({
+            get matches() {
+              return compact;
+            },
+            addEventListener: (_: string, listener: () => void) => listeners.add(listener),
+            removeEventListener: (_: string, listener: () => void) => listeners.delete(listener),
+          } as unknown as MediaQueryList)
+        : real(query),
+    );
+    const cross = (to: boolean) =>
+      act(() => {
+        compact = to;
+        listeners.forEach((listener) => listener());
+      });
+
+    open("/library");
+    const field = await screen.findByLabelText("Find a game", undefined, { timeout: 8000 });
+    fireEvent.change(field, { target: { value: "Kessler" } });
+    expect(screen.getByRole("contentinfo", { name: "Live session" })).toBeTruthy();
+
+    cross(true);
+    expect(screen.queryByRole("contentinfo", { name: "Live session" })).toBeNull();
+    expect(screen.getByRole("link", { name: "Library" }).getAttribute("aria-current")).toBe("page");
+    expect(screen.getByLabelText("Find a game")).toBe(field);
+    expect((screen.getByLabelText("Find a game") as HTMLInputElement).value).toBe("Kessler");
+
+    cross(false);
+    expect(screen.getByRole("contentinfo", { name: "Live session" })).toBeTruthy();
+    expect(screen.getByLabelText("Find a game")).toBe(field);
   });
 });
 

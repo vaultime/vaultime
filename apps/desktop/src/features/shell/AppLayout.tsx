@@ -13,9 +13,13 @@ import { WhatsNewBanner } from "@/features/updates/WhatsNewBanner";
 import { requestFind } from "@/lib/find";
 import { otherDialogOpen } from "@/lib/found-games";
 import { PHONE } from "@/lib/platform";
+import { cn } from "@/lib/utils";
+import { useCompactWindow } from "@/lib/window-class";
 import { CommandPalette } from "./CommandPalette";
+import { useTabPlaces } from "./history";
 import { LiveBar } from "./LiveBar";
 import { Rail } from "./Rail";
+import { TabBar } from "./TabBar";
 import { TopBar } from "./TopBar";
 import { UpdateBanner } from "./UpdateBanner";
 
@@ -45,10 +49,19 @@ function GameInFrontReporter() {
   return null;
 }
 
+/**
+ * The shell of every page. A desktop window and a wide Android window have
+ * the rail, the top bar and the live bar. A compact window has the top bar
+ * and tabs at its foot. The page and its scroller keep their
+ * place either way, so a window that crosses the line keeps the page, its
+ * scroll and what was typed in it.
+ */
 export function AppLayout() {
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [scrolled, setScrolled] = useState(false);
   const scroller = useRef<HTMLElement>(null);
+  const compact = useCompactWindow();
+  useTabPlaces();
   const [searchParams] = useSearchParams();
   const { refresh } = useLibrary();
   const { found, dismiss } = useFoundGames(otherDialogOpen(searchParams, paletteOpen));
@@ -71,12 +84,19 @@ export function AppLayout() {
   }, []);
 
   return (
-    <div className="relative isolate grid h-screen grid-cols-[248px_minmax(0,1fr)] grid-rows-[minmax(0,1fr)_auto] gap-2 overflow-hidden bg-window p-2 text-text 2xl:grid-cols-[272px_minmax(0,1fr)]">
+    <div
+      className={cn(
+        "relative isolate grid h-screen grid-rows-[minmax(0,1fr)_auto] overflow-hidden bg-window text-text",
+        compact
+          ? "grid-cols-[minmax(0,1fr)]"
+          : "grid-cols-[248px_minmax(0,1fr)] gap-2 p-2 2xl:grid-cols-[272px_minmax(0,1fr)]",
+      )}
+    >
       <Backdrop />
       <GameInFrontReporter />
       {PHONE && <UsageReads />}
-      <Rail />
-      <div className="panel flex min-h-0 flex-col">
+      {!compact && <Rail />}
+      <div className={cn("flex min-h-0 flex-col", !compact && "panel")}>
         {/* Above the scroller, where a tinted header reaching up under the top bar cannot cover it. */}
         <UpdateBanner />
         <WhatsNewBanner />
@@ -93,7 +113,7 @@ export function AppLayout() {
           <Outlet />
         </main>
       </div>
-      <LiveBar />
+      {compact ? <TabBar onReselect={() => scroller.current?.scrollTo({ top: 0 })} /> : <LiveBar />}
       <CommandPalette open={paletteOpen} onOpenChange={setPaletteOpen} />
       <DiscoverGamesDialog
         open={found !== null}

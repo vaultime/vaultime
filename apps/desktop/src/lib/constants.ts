@@ -616,3 +616,12 @@ export const WINDOW_LOOK_INTERVAL_MS = 120;
 export const APPEARANCE_CACHE_KEY = "vaultime.appearance";
 /** Key of the game of Home in local storage, so a start shows its art and color at once. */
 export const APPEARANCE_GAME_CACHE_KEY = "vaultime.appearance-game";
+
+/**
+ * Windows narrower than this, in CSS pixels, take the compact shell of a
+ * phone: a bar of tabs at the bottom and an app bar over each page. It is the
+ * compact width class of Material.
+ */
+export const COMPACT_WIDTH_PX = 600;
+/** Windows lower than this take it as well, as a phone held across does. The compact height class of Material. */
+export const COMPACT_HEIGHT_PX = 480;

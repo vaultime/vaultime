@@ -86,3 +86,15 @@ export const PLACES: Place[] = [
   },
   { id: "page-settings", label: "Settings", hint: "Tracking, backups and more", to: "/settings", icon: Settings2, rail: "foot" },
 ];
+
+/**
+ * The tabs of the compact shell, in order: the pages a phone switches
+ * between, each named for what it holds. Settings and Cloud open from the
+ * app bar.
+ */
+export const TABS: { place: string; label: string }[] = [
+  { place: "page-home", label: "Home" },
+  { place: "page-journal", label: "Journal" },
+  { place: "page-stats", label: "Stats" },
+  { place: "page-library", label: "Library" },
+];

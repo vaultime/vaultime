@@ -1,8 +1,10 @@
 // SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import { useEffect } from "react";
 import { useLocation, useNavigationType, type NavigationType } from "react-router";
 import { DEMO } from "@/lib/demo";
+import { notePlace } from "./tabs";
 
 /** The pages the demo went through, as its router keeps its place to itself. */
 const demoPages: string[] = [];
@@ -33,4 +35,14 @@ export function useHistoryPlace(): number {
   const { key } = useLocation();
   const type = useNavigationType();
   return DEMO ? demoIndex(key, type) : ((window.history.state as { idx?: number } | null)?.idx ?? 0);
+}
+
+/**
+ * Notes each page at its place in the history, for the tabs to go back to.
+ * The shell calls it, as its bars come and go with the window.
+ */
+export function useTabPlaces() {
+  const location = useLocation();
+  const place = useHistoryPlace();
+  useEffect(() => notePlace(location, place), [location, place]);
 }

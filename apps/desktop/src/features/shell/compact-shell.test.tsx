@@ -1,0 +1,187 @@
+// SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+import { act, cleanup, render, screen } from "@testing-library/react";
+import { BrowserRouter } from "react-router";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { COMPACT_QUERY, useCompactWindow } from "@/lib/window-class";
+import { CompactFrame } from "@/test/compact-frame";
+import { press, where } from "@/test/compact-steps";
+import { isTabPage, notePlace, parentOf, tabOf, tabPlace } from "./tabs";
+
+/** Opens the frame at a path, as the first entry of the history, in place of any open before. */
+function open(path: string, props: Parameters<typeof CompactFrame>[0] = {}) {
+  cleanup();
+  window.history.replaceState(null, "", path);
+  render(
+    <BrowserRouter>
+      <CompactFrame {...props} />
+    </BrowserRouter>,
+  );
+}
+
+const back = () => act(() => window.history.back());
+const page = (pathname: string, search = "") => ({ pathname, search, hash: "" });
+
+describe("tabs", () => {
+  it("count a page opened from a tab as that tab's", () => {
+    expect(tabOf("/library")).toBe("/library");
+    expect(tabOf("/library/game-2")).toBe("/library");
+    expect(tabOf("/stats/year")).toBe("/stats");
+    expect(tabOf("/settings")).toBeNull();
+    expect(tabOf("/librarything")).toBeNull();
+  });
+
+  it("know their own page from the same page with a filter or a place in it", () => {
+    expect(isTabPage(page("/library"))).toBe(true);
+    expect(isTabPage(page("/library", "?favorites=1"))).toBe(false);
+    expect(isTabPage({ pathname: "/journal", search: "", hash: "#week" })).toBe(false);
+    expect(isTabPage(page("/library/game-2"))).toBe(false);
+  });
+
+  it("lead Up to the tab, Cloud to Settings and the rest Home", () => {
+    expect(parentOf("/library/game-2")).toBe("/library");
+    expect(parentOf("/cloud")).toBe("/settings");
+    expect(parentOf("/settings")).toBe("/home");
+  });
+
+  it("forget the places a page took over or left ahead of it", () => {
+    notePlace(page("/home"), 0);
+    notePlace(page("/stats"), 1);
+    notePlace(page("/library/game-2"), 2);
+    expect([tabPlace("/home"), tabPlace("/stats")]).toEqual([0, 1]);
+    notePlace(page("/journal"), 1);
+    expect([tabPlace("/home"), tabPlace("/stats"), tabPlace("/journal")]).toEqual([0, undefined, 1]);
+    notePlace(page("/home"), 0);
+    expect(tabPlace("/journal")).toBeUndefined();
+  });
+});
+
+describe("the tab bar", () => {
+  it("marks the tab of the page in front, a page opened from it too", () => {
+    open("/home");
+    expect(screen.getByRole("link", { name: "Home" }).getAttribute("aria-current")).toBe("page");
+    press("Library");
+    press("Open a game");
+    expect(screen.getByRole("link", { name: "Library" }).getAttribute("aria-current")).toBe("page");
+    expect(screen.getByRole("link", { name: "Home" }).getAttribute("aria-current")).toBeNull();
+  });
+
+  it("puts a tab opened from another tab in its place, so Home stays one step back", () => {
+    open("/home");
+    press("Journal");
+    press("Stats");
+    press("Library");
+    expect(where()).toBe("/library at 1");
+    back();
+    expect(where()).toBe("/home at 0");
+  });
+
+  it("goes back to its page where the history holds it", () => {
+    open("/home");
+    press("Library");
+    press("Open a game");
+    press("Home");
+    expect(where()).toBe("/home at 0");
+  });
+
+  it("goes back to its page after a link to another tab's page", () => {
+    open("/home");
+    press("Stats");
+    press("Open a day");
+    expect(where()).toBe("/journal?day=2026-11-20 at 2");
+    press("Stats");
+    expect(where()).toBe("/stats at 1");
+    back();
+    expect(where()).toBe("/home at 0");
+  });
+
+  it("leads from a page of its own back to its first page", () => {
+    open("/home");
+    press("Stats");
+    press("Open the year");
+    press("Stats");
+    expect(where()).toBe("/stats at 1");
+  });
+
+  it("opens its page in place of a filtered view of it when the history holds no other", () => {
+    open("/home");
+    press("Open favorites");
+    press("Library");
+    expect(where()).toBe("/library at 1");
+    back();
+    expect(where()).toBe("/home at 0");
+  });
+
+  it("opens its page in place of a page of its own when the history holds no other", () => {
+    open("/home");
+    press("Open a game");
+    press("Library");
+    expect(where()).toBe("/library at 1");
+  });
+
+  it("keeps a page of another tab one step back", () => {
+    open("/home");
+    press("Library");
+    press("Open a game");
+    press("Journal");
+    expect(where()).toBe("/journal at 3");
+    back();
+    expect(where()).toBe("/library/game-2 at 2");
+  });
+
+  it("opens Home anew when the history holds none, in place of another tab's page", () => {
+    open("/journal");
+    press("Home");
+    expect(where()).toBe("/home at 0");
+    open("/library/game-2");
+    press("Home");
+    expect(where()).toBe("/home at 1");
+  });
+
+  it("scrolls the page of its tab back to the top rather than opening it again", () => {
+    const onReselect = vi.fn();
+    open("/journal", { onReselect });
+    const before = window.history.state;
+    press("Journal");
+    expect(onReselect).toHaveBeenCalledOnce();
+    expect(window.history.state).toBe(before);
+  });
+});
+
+describe("the window class", () => {
+  let matches = false;
+  const listeners = new Set<() => void>();
+  beforeEach(() => {
+    vi.spyOn(window, "matchMedia").mockImplementation(
+      (query) =>
+        ({
+          matches: query === COMPACT_QUERY && matches,
+          addEventListener: (_: string, listener: () => void) => listeners.add(listener),
+          removeEventListener: (_: string, listener: () => void) => listeners.delete(listener),
+        }) as unknown as MediaQueryList,
+    );
+  });
+  afterEach(() => {
+    matches = false;
+    listeners.clear();
+  });
+
+  function Shell() {
+    return <p>{useCompactWindow() ? "compact" : "wide"}</p>;
+  }
+
+  it("follows the window across the line and lets go of it", () => {
+    const { unmount } = render(<Shell />);
+    expect(screen.getByText("wide")).toBeTruthy();
+    matches = true;
+    act(() => listeners.forEach((listener) => listener()));
+    expect(screen.getByText("compact")).toBeTruthy();
+    unmount();
+    expect(listeners.size).toBe(0);
+  });
+
+  it("names a window narrower than a phone held upright or lower than one held across", () => {
+    expect(COMPACT_QUERY).toBe("(max-width: 599px), (max-height: 479px)");
+  });
+});
