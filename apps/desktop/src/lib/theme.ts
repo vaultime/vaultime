@@ -34,7 +34,7 @@ export type ModeChoice = ThemeMode | "system";
 export type GroundId = keyof typeof GROUNDS;
 export type AccentSwatch = keyof typeof ACCENT_SWATCHES;
 
-const MODE_CHOICES: ModeChoice[] = ["dark", "light", "system"];
+export const MODE_CHOICES: ModeChoice[] = ["dark", "light", "system"];
 export const GROUND_IDS = Object.keys(GROUNDS) as GroundId[];
 export const ACCENT_SWATCH_IDS = Object.keys(ACCENT_SWATCHES) as AccentSwatch[];
 
@@ -75,7 +75,8 @@ function isGround(value: string | undefined): value is GroundId {
   return value !== undefined && Object.hasOwn(GROUNDS, value);
 }
 
-function isAccent(value: string | undefined): value is string {
+/** A game accent, a swatch name or a `#rrggbb` color. */
+export function isAccent(value: string | undefined): value is string {
   return value !== undefined && (value === GAME_ACCENT || isSwatch(value) || HEX_COLOR.test(value));
 }
 
