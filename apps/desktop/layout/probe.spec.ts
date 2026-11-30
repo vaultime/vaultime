@@ -109,6 +109,14 @@ test.describe("the probe", () => {
     expect(await broken(page, small, true)).toEqual(["small-target"]);
     expect(await broken(page, small)).toEqual([]);
     expect(await broken(page, `<button style="width: 48px; height: 48px">+</button>`, true)).toEqual([]);
+    // A box laid over a smaller control takes the touch for it, unless the control clips it.
+    const reach = `<style>.reach { position: relative; margin: 40px } .reach::after { content: ""; position: absolute; inset: -9px }</style>`;
+    expect(await broken(page, `${reach}<button class="reach" style="width: 30px; height: 30px">+</button>`, true)).toEqual([]);
+    expect(await broken(page, `${reach}<button class="reach" style="width: 30px; height: 30px; overflow: hidden">+</button>`, true)).toEqual([
+      "small-target",
+    ]);
+    // And it covers no text beside it.
+    expect(await broken(page, `${reach}<p style="display: flex"><button class="reach" style="width: 30px; height: 30px">+</button>Beside</p>`, true)).toEqual([]);
     expect(await broken(page, `<p style="font-size: 10px">Tiny</p>`, true)).toEqual(["tiny-text"]);
     expect(await broken(page, `<p style="font-size: 10px">Tiny</p>`)).toEqual([]);
   });

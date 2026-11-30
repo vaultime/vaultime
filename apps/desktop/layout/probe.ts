@@ -73,6 +73,8 @@ export function probe(options: ProbeOptions): ProbeResult {
   const COVER_OPACITY = 0.5;
   // Android asks for touch targets of 48 dp.
   const TARGET_MIN_PX = 48;
+  // Layout keeps fractions of a pixel, so a box made 48px wide may measure a hair under.
+  const TARGET_SLACK_PX = 0.5;
   const TINY_TEXT_PX = 11;
   // Sentences about play that wrap read best with room for this many
   // characters on a line, counted at the size the page gave them. Display
@@ -259,6 +261,22 @@ export function probe(options: ProbeOptions): ProbeResult {
       if (alphaOf(style.backgroundColor) > COVER_OPACITY || style.backgroundImage !== "none") return false;
     }
     return false;
+  }
+
+  /** Where a touch lands on a control: its box, and a box its ::after lays over it past its edges. */
+  function touchBox(el: Element): Rect {
+    const r = el.getBoundingClientRect();
+    const own = getComputedStyle(el);
+    const after = getComputedStyle(el, "::after");
+    // A control that clips its content clips that box too.
+    const clips = own.overflowX !== "visible" || own.overflowY !== "visible";
+    if (after.content === "none" || after.position !== "absolute" || own.position === "static" || clips) return r;
+    const past = (value: string) => Math.max(0, -(parseFloat(value) || 0));
+    const left = r.left - past(after.left);
+    const top = r.top - past(after.top);
+    const right = r.right + past(after.right);
+    const bottom = r.bottom + past(after.bottom);
+    return { left, top, right, bottom, width: right - left, height: bottom - top };
   }
 
   function measure(): ProbeResult {
@@ -577,12 +595,13 @@ export function probe(options: ProbeOptions): ProbeResult {
       }
     }
 
-    // Touch targets on a phone.
+    // Touch targets on a phone, where a touch lands: a control's own box,
+    // grown by a box its ::after lays over it unless the control clips it.
     if (options.phone) {
       for (const el of scope.querySelectorAll(TARGETS)) {
         if (!shown(el)) continue;
-        const r = el.getBoundingClientRect();
-        if (r.width < TARGET_MIN_PX || r.height < TARGET_MIN_PX) {
+        const r = touchBox(el);
+        if (r.width + TARGET_SLACK_PX < TARGET_MIN_PX || r.height + TARGET_SLACK_PX < TARGET_MIN_PX) {
           const label = (el.getAttribute("aria-label") ?? el.textContent ?? "").trim().slice(0, 30);
           add("small-target", el, `${Math.round(r.width)}x${Math.round(r.height)} "${label}"`);
         }
@@ -595,9 +614,10 @@ export function probe(options: ProbeOptions): ProbeResult {
   // While it measures, every element takes part in hit-testing, so text that
   // lets the pointer through still counts where it is drawn. Pseudo-elements
   // stay out, as a panel's inner line laid over its content would answer for
-  // the panel, which holds all its text.
+  // the panel, which holds all its text, and the box a control lays over its
+  // neighbors to take a touch for the control.
   const everyBox = document.createElement("style");
-  everyBox.textContent = "* { pointer-events: auto !important }";
+  everyBox.textContent = "* { pointer-events: auto !important } *::before, *::after { pointer-events: none !important }";
   document.documentElement.append(everyBox);
   try {
     return measure();

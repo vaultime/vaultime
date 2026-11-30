@@ -116,8 +116,8 @@ Frontend, from `apps/desktop`:
   without an ellipsis, shortened in a control or over other text, edges a
   pixel or so apart, icons off the middle of their label, sentences about
   play that wrap with room for more than 75 characters a line or, below
-  display size, fewer than 20, and by touch targets under 48 dp and text the
-  page sized under 11px. A deliberate case, like a row meant to scroll
+  display size, fewer than 20, and by touch targets under 48 dp, measured
+  where a touch lands, and text the page sized under 11px. A deliberate case, like a row meant to scroll
   sideways, carries
   `data-layout-allow="<rule> -- <reason>"`. The popups of
   `layout/popups.ts`, every dialog, menu and chart card, open from their
