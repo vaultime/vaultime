@@ -112,9 +112,11 @@ Frontend, from `apps/desktop`:
   run in Playwright's image through Docker. The probe finds a page wider
   than the window, a box that scrolls sideways, text off screen, cut off
   without an ellipsis, shortened in a control or over other text, edges a
-  pixel or so apart and icons off the middle of their label, and by touch
-  targets under 48 dp and text the page sized under 11px. A deliberate case,
-  like a row meant to scroll sideways, carries
+  pixel or so apart, icons off the middle of their label, sentences about
+  play that wrap with room for more than 75 characters a line or, below
+  display size, fewer than 20, and by touch targets under 48 dp and text the
+  page sized under 11px. A deliberate case, like a row meant to scroll
+  sideways, carries
   `data-layout-allow="<rule> -- <reason>"`. Android findings only report
   until the shells of phones and tablets land (`PHONE_GATE` and
   `TABLET_GATE` in `layout/pages.ts`).

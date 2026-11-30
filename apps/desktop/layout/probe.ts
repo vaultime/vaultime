@@ -13,6 +13,7 @@ export type Rule =
   | "tiny-text"
   | "near-miss"
   | "off-center"
+  | "line-length"
   | "bad-allow";
 
 /** A box in window pixels. */
@@ -71,6 +72,14 @@ export function probe(options: ProbeOptions): ProbeResult {
   // Android asks for touch targets of 48 dp.
   const TARGET_MIN_PX = 48;
   const TINY_TEXT_PX = 11;
+  // Sentences about play that wrap read best with room for this many
+  // characters on a line, counted at the size the page gave them. Display
+  // sentences from this size up may wrap shorter, as headlines do.
+  const MEASURE_MIN_CH = 20;
+  const MEASURE_MAX_CH = 75;
+  const DISPLAY_PX = 20;
+  // The face of those sentences.
+  const PROSE_FONT = "Newsreader";
   // Edges this far apart look like they were meant to line up and missed.
   const NEAR_MISS_MIN_PX = 0.5;
   const NEAR_MISS_MAX_PX = 3;
@@ -342,6 +351,34 @@ export function probe(options: ProbeOptions): ProbeResult {
       }
 
       if (options.phone && size / (options.textScale ?? 1) < TINY_TEXT_PX) add("tiny-text", run.el, `${size}px "${run.text}"`, run.box);
+    }
+
+    // Sentences that wrap in a box too narrow or too wide to read well.
+    const measuring = document.createElement("canvas").getContext("2d");
+    const prose = new Set<Element>();
+    for (const run of runs) {
+      if (!getComputedStyle(run.el).fontFamily.includes(PROSE_FONT)) continue;
+      let block: Element | null = run.el;
+      while (block && getComputedStyle(block).display.startsWith("inline")) block = block.parentElement;
+      if (block) prose.add(block);
+    }
+    for (const block of prose) {
+      const style = getComputedStyle(block);
+      const size = parseFloat(style.fontSize);
+      const line = style.lineHeight === "normal" ? size * 1.2 : parseFloat(style.lineHeight);
+      const range = document.createRange();
+      range.selectNodeContents(block);
+      if (!measuring || range.getBoundingClientRect().height < line * 1.5) continue;
+      measuring.font = `${style.fontStyle} ${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
+      const ch = measuring.measureText("0".repeat(10)).width / 10;
+      const room = block.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+      const scale = options.textScale ?? 1;
+      const measure = (room / ch) * scale;
+      const display = size / scale >= DISPLAY_PX;
+      if ((measure < MEASURE_MIN_CH && !display) || measure > MEASURE_MAX_CH) {
+        const text = (block.textContent ?? "").trim().replace(/\s+/g, " ").slice(0, 40);
+        add("line-length", block, `room for ${Math.round(measure)} characters "${text}"`);
+      }
     }
 
     // Text over text.

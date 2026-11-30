@@ -113,6 +113,26 @@ test.describe("the probe", () => {
     expect(await broken(page, `<p style="font-size: 10px">Tiny</p>`)).toEqual([]);
   });
 
+  test("finds sentences about play that wrap with too little or too much room", async ({ page }) => {
+    // Room for the widest box, also on a phone.
+    await page.setViewportSize({ width: 2600, height: 800 });
+    const words = "One long evening in a city that never sleeps, ".repeat(6);
+    const prose = (width: string, text = words) => `<p style="font-family: 'Newsreader Variable', Georgia; width: ${width}">${text}</p>`;
+    expect(await broken(page, prose("8ch"))).toEqual(["line-length"]);
+    expect(await broken(page, prose("110ch"))).toEqual(["line-length"]);
+    expect(await broken(page, prose("50ch"))).toEqual([]);
+    // A short sentence that keeps to one line has no measure to judge, nor
+    // does interface text in a narrow box.
+    expect(await broken(page, prose("110ch", "A short evening."))).toEqual([]);
+    expect(await broken(page, `<p style="width: 8ch">${words}</p>`)).toEqual([]);
+    // A display sentence may wrap shorter, but not run on.
+    const display = (width: string) => `<p style="font-family: 'Newsreader Variable'; font-size: 22px; width: ${width}">${words}</p>`;
+    expect(await broken(page, display("12ch"))).toEqual([]);
+    expect(await broken(page, display("110ch"))).toEqual(["line-length"]);
+    // At twice the text the box holds half the characters it was made for.
+    expect(await broken(page, prose("15ch"), false, 2)).toEqual([]);
+  });
+
   test("judges small text by the size the page gave it, before the phone's text size", async ({ page }) => {
     expect(await broken(page, `<p style="font-size: 9.35px">Fine</p>`, true, 0.85)).toEqual([]);
     expect(await broken(page, `<p style="font-size: 20px">Tiny</p>`, true, 2)).toEqual(["tiny-text"]);
