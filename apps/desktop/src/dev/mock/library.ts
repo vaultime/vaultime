@@ -223,8 +223,8 @@ const live: Recorded = {
   integrity_status: "local",
   closed_cleanly: false,
 };
-// ?away=alone: only the timer for play away runs, nothing on this PC.
-const nothingRunning = scenario === "empty" || scenario === "unplayed" || params.get("away") === "alone";
+// A phone sees no game run, and with ?away=alone only the timer for play away runs.
+const nothingRunning = PHONE || scenario === "empty" || scenario === "unplayed" || params.get("away") === "alone";
 const played = scenario === "empty" || scenario === "unplayed" ? [] : nothingRunning ? sessions : [live, ...sessions];
 export const allSessions = played.sort((a, b) => b.started_at_wall.localeCompare(a.started_at_wall));
 export const allGames = scenario === "empty" ? [] : games;

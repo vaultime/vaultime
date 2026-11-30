@@ -20,7 +20,7 @@ import { formatCalendarDay, formatClock, formatClockTime, formatHoursMinutes, pa
 import { usePageVisible } from "@/lib/use-page-visible";
 import type { AwayTimer } from "@/lib/types";
 import { cn } from "@/lib/utils";
-import { DEVICE } from "@/lib/platform";
+import { CAN, DEVICE } from "@/lib/platform";
 
 /** "45s", "5m", "1m 30s": the idle time with the seconds Settings may add to the minutes. */
 function idleTimeText(seconds: number): string {
@@ -42,6 +42,8 @@ export function LiveBar() {
   const todayMs = usePlayedToday();
 
   if (!current && timer) return <TimedBar timer={timer} onStop={stop} />;
+  // A build that sees no game run has nothing live to show but a timer.
+  if (!current && !CAN.trackLive) return null;
   if (!current) {
     // Games that came with another PC's sessions are not watched here.
     const watched = games.filter(

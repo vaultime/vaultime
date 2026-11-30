@@ -4,7 +4,9 @@
 import { useEffect, useState } from "react";
 import { useNavigate } from "react-router";
 import { Button } from "@/components/ui/button";
+import { ReadStatus } from "@/features/phone/ReadStatus";
 import { LIVE_TOTALS_REFRESH_MS, RECENT_DAYS } from "@/lib/constants";
+import { PHONE } from "@/lib/platform";
 import * as api from "@/lib/tauri";
 import type { RecentPlay } from "@/lib/types";
 import { useRefreshWhile } from "@/lib/use-refresh-while";
@@ -93,6 +95,8 @@ export function HomePage() {
           Could not load your library: {error}
         </p>
       )}
+
+      {PHONE && <ReadStatus className="border-b border-rule px-(--gutter) py-3" />}
 
       {featured && recent && <RecentStats recent={recent} summaries={summaries} sessions={sessions} />}
 

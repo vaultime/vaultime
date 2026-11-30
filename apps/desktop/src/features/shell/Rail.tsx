@@ -11,8 +11,10 @@ import { useCloudSession } from "@/features/cloud/cloud-context";
 import { LastPlayed } from "@/features/library/components/LastPlayed";
 import { useLibrary, usePlaying, useTrackedGameId } from "@/features/library/library-context";
 import { useSeenGamesCount } from "@/features/library/use-seen-games";
+import { ReadStatusLine } from "@/features/phone/ReadStatus";
 import { RAIL_RECENT_GAMES } from "@/lib/constants";
 import { launcherCounts, launcherTitle } from "@/lib/launchers";
+import { PHONE } from "@/lib/platform";
 import { cn } from "@/lib/utils";
 import { plural } from "@/lib/words";
 import { PLACES } from "./pages";
@@ -152,7 +154,12 @@ export function Rail() {
             current ? "bg-accent ring-3 ring-accent/20" : "bg-faint/70 ring-3 ring-faint/15",
           )}
         />
-        <span className="min-w-0 flex-1 truncate">{current ? `Tracking ${current.title}` : "Watching for games"}</span>
+        {/* A phone sees no game run and counts play from its usage history instead. */}
+        {PHONE ? (
+          <ReadStatusLine />
+        ) : (
+          <span className="min-w-0 flex-1 truncate">{current ? `Tracking ${current.title}` : "Watching for games"}</span>
+        )}
         {PLACES.filter((each) => each.rail === "foot" && (cloudEnabled || !each.cloud)).map(
           ({ id, to, label, title, icon: Icon }) => (
             <FootLink key={id} to={to} label={title ?? label}>

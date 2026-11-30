@@ -13,6 +13,9 @@ import type { AwayTimer, Game, Session } from "@/lib/types";
 import { at, session } from "@/test/sessions";
 import { LiveBar } from "./LiveBar";
 
+const can = vi.hoisted(() => ({ trackLive: true }));
+vi.mock("@/lib/platform", async (original) => ({ ...(await original<object>()), CAN: can }));
+
 const NOW = new Date(2026, 10, 17, 21, 0);
 
 const games = [
@@ -112,5 +115,23 @@ describe("the live bar", () => {
     });
     wait(10 * MINUTE_MS);
     expect(clocks()).toEqual([formatClock(hades.runtime_ms + MAX_TICK_GAP_MS), "00:10:00"]);
+  });
+});
+
+describe("the live bar of a build that sees no game run", () => {
+  afterEach(() => {
+    can.trackLive = true;
+  });
+
+  it("stays away while nothing is timed", () => {
+    can.trackLive = false;
+    show({});
+    expect(screen.queryByRole("contentinfo", { name: "Live session" })).toBeNull();
+  });
+
+  it("shows the timer for play away", () => {
+    can.trackLive = false;
+    show({ timer: { game_id: "hades", started_at: new Date().toISOString() } });
+    expect(screen.getByText(/^Away from this/)).toBeTruthy();
   });
 });
