@@ -3,13 +3,6 @@
 
 import { useEffect, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router";
-import {
-  disable as disableAutostart,
-  enable as enableAutostart,
-  isEnabled as autostartEnabled,
-} from "@tauri-apps/plugin-autostart";
-import { relaunch } from "@tauri-apps/plugin-process";
-import { openUrl } from "@tauri-apps/plugin-opener";
 import { ExternalLink, Eye, RotateCcw, ScrollText, Sparkles } from "lucide-react";
 import { Notice, PageHeader, PageRow, PageSection } from "@/components/layout/Page";
 import { Button } from "@/components/ui/button";
@@ -38,6 +31,7 @@ import {
   SETTING_KEYS,
   VAULTIME_URL,
 } from "@/lib/constants";
+import { autostartEnabled, disableAutostart, enableAutostart, openUrl, relaunch } from "@/lib/platform";
 import * as api from "@/lib/tauri";
 import type { BackupSnapshot, TrackingDiagnostics, TrayStatus } from "@/lib/types";
 import { describeError, logFailure } from "@/lib/utils";

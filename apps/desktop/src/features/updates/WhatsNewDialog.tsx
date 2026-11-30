@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { openUrl } from "@tauri-apps/plugin-opener";
 import { ExternalLink } from "lucide-react";
 import { Cover } from "@/components/media/Cover";
 import { Button } from "@/components/ui/button";
@@ -16,6 +15,7 @@ import {
 } from "@/components/ui/dialog";
 import { useLibrary } from "@/features/library/library-context";
 import { VAULTIME_URL, WHATS_NEW_COVERS } from "@/lib/constants";
+import { openUrl } from "@/lib/platform";
 import { formatLongDate } from "@/lib/time";
 import { logFailure } from "@/lib/utils";
 import { FIXES_HEADING, type Release } from "@/lib/whats-new";

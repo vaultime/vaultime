@@ -23,4 +23,23 @@ export default defineConfig([
       globals: globals.browser,
     },
   },
+  {
+    // Pages reach the system through lib/platform and the core through
+    // lib/tauri, so the demo and a phone can answer in their own way.
+    files: ['src/**/*.{ts,tsx}'],
+    ignores: ['src/lib/platform.ts', 'src/lib/tauri.ts', 'src/dev/**', 'src/**/*.test.{ts,tsx}'],
+    rules: {
+      'no-restricted-imports': [
+        'error',
+        {
+          patterns: [
+            {
+              group: ['@tauri-apps/*'],
+              message: 'Take system calls from @/lib/platform and core calls from @/lib/tauri.',
+            },
+          ],
+        },
+      ],
+    },
+  },
 ])

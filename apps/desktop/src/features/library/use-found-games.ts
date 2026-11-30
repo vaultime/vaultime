@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { listen } from "@tauri-apps/api/event";
 import { FOUND_GAMES_EVENT } from "@/lib/constants";
+import { listen } from "@/lib/platform";
 import * as api from "@/lib/tauri";
 import type { NewGames } from "@/lib/types";
 import { usePageVisible } from "@/lib/use-page-visible";

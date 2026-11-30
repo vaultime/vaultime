@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { save as saveFileDialog } from "@tauri-apps/plugin-dialog";
 import { Check, Copy, Download, Eye, EyeOff, Loader2 } from "lucide-react";
 import { Notice } from "@/components/layout/Page";
 import { Cover } from "@/components/media/Cover";
@@ -12,6 +11,7 @@ import { Switch } from "@/components/ui/switch";
 import { useAppearance } from "@/features/appearance/appearance-context";
 import { useLibrary } from "@/features/library/library-context";
 import { HOUR_MS, SHARE_COPIED_NOTE_MS, SHARE_FORMATS, SHARE_TOP_GAMES } from "@/lib/constants";
+import { saveFileDialog } from "@/lib/platform";
 import { onRadioKeys, radioTabIndex } from "@/lib/radio-group";
 import {
   buildShareCard,

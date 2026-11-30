@@ -2,10 +2,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { useEffect, useState } from "react";
-import { save as saveFileDialog } from "@tauri-apps/plugin-dialog";
 import { Braces, FileSpreadsheet, Loader2 } from "lucide-react";
 import { Notice, PageSection } from "@/components/layout/Page";
 import { Button } from "@/components/ui/button";
+import { saveFileDialog } from "@/lib/platform";
 import { toDayKey } from "@/lib/time";
 import * as api from "@/lib/tauri";
 import type { ExportFormat } from "@/lib/types";

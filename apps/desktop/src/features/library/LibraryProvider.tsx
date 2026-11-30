@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { listen } from "@tauri-apps/api/event";
 import {
   ACTIVE_POLL_MS,
   DEFAULT_IDLE_THRESHOLD_SECS,
@@ -16,6 +15,7 @@ import { tintForTitle, tintFromArt, type GameTint } from "@/lib/game-tint";
 import { compareTitles } from "@/lib/game-sort";
 import { isFavorite } from "@/lib/game-metadata";
 import { launcherKey, launchersOfGame } from "@/lib/launchers";
+import { listen } from "@/lib/platform";
 import { compareTimes, toDayKey } from "@/lib/time";
 import type {
   Device,

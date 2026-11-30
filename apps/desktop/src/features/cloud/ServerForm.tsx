@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { useEffect, useEffectEvent, useState } from "react";
-import { openUrl } from "@tauri-apps/plugin-opener";
 import { ExternalLink, Loader2, Server } from "lucide-react";
 import { Notice, PageRow } from "@/components/layout/Page";
 import { Button } from "@/components/ui/button";
@@ -12,6 +11,7 @@ import { useCheckedForm } from "@/features/cloud/checked-form";
 import { useCloudSession } from "@/features/cloud/cloud-context";
 import { useSettings } from "@/features/settings/settings-context";
 import { SETTING_KEYS, VAULTIME_URL } from "@/lib/constants";
+import { openUrl } from "@/lib/platform";
 import { logFailure } from "@/lib/utils";
 import { formatServerAddress } from "./backups";
 

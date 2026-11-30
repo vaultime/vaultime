@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { useEffect, useState } from "react";
-import { open as openFileDialog } from "@tauri-apps/plugin-dialog";
 import { Download, Loader2, Upload } from "lucide-react";
 import { Notice, PageRow, PageSection } from "@/components/layout/Page";
 import { Button } from "@/components/ui/button";
@@ -12,6 +11,7 @@ import { useSettings } from "@/features/settings/settings-context";
 import { RestorePreview } from "@/features/settings/RestorePreview";
 import { useFinishRestore } from "@/features/settings/use-finish-restore";
 import { AUTO_BACKUP_KEEP, SETTING_KEYS } from "@/lib/constants";
+import { openFileDialog } from "@/lib/platform";
 import * as api from "@/lib/tauri";
 import { formatSessionStart } from "@/lib/time";
 import type { BackupSnapshot, LocalBackupSummary } from "@/lib/types";

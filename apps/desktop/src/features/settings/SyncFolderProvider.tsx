@@ -2,9 +2,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { useEffect, useMemo, useState, type ReactNode } from "react";
-import { warn } from "@tauri-apps/plugin-log";
 import { SyncFolderContext } from "@/features/settings/sync-folder-context";
 import { SYNC_FOLDER_CHECK_MS } from "@/lib/constants";
+import { warn } from "@/lib/platform";
 import * as api from "@/lib/tauri";
 import type { AutoMerge } from "@/lib/types";
 import { describeError } from "@/lib/utils";

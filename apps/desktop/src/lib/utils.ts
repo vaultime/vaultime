@@ -1,9 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { warn } from "@tauri-apps/plugin-log"
 import { clsx, type ClassValue } from "clsx"
 import { twMerge } from "tailwind-merge"
+import { warn } from "@/lib/platform"
 import type { CoreError } from "@/lib/types"
 
 export function cn(...inputs: ClassValue[]) {

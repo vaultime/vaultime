@@ -8,7 +8,6 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { info, warn } from "@tauri-apps/plugin-log";
 import {
   BACKUP_PASSPHRASE_TOO_SHORT,
   CloudApiError,
@@ -23,6 +22,7 @@ import {
   SETTING_KEYS,
   TOKEN_REFRESH_MARGIN_MS,
 } from "@/lib/constants";
+import { info, warn } from "@/lib/platform";
 import {
   checkCloudServer,
   clearCloudBackupKeySecure,

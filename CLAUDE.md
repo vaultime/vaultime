@@ -363,6 +363,10 @@ App logs: `%LOCALAPPDATA%\com.vaultime.app\logs` on Windows and
   `uvx --from "reuse[charset-normalizer]" reuse lint`, as reuse needs that
   extra on Windows.
 - Match the style of the surrounding code.
+- Pages take system calls, like file dialogs, links, the log, events,
+  restarts, updates and the login item, from `lib/platform.ts`, and core
+  calls from `lib/tauri.ts`, never from `@tauri-apps` directly. ESLint
+  checks it.
 - Keep dependencies on current stable versions and drop unused ones.
 
 ## Docs

@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { useState, type ReactNode } from "react";
-import { open as openFileDialog } from "@tauri-apps/plugin-dialog";
 import { Check, ChevronDown, Gamepad2, ImagePlus, Images, Loader2, Pipette, X } from "lucide-react";
 import { PageSection } from "@/components/layout/Page";
 import { Cover } from "@/components/media/Cover";
@@ -21,6 +20,7 @@ import {
   BACKGROUND_DIM_PERCENT,
   GAME_ACCENT,
 } from "@/lib/constants";
+import { openFileDialog } from "@/lib/platform";
 import { onRadioKeys, radioTabIndex } from "@/lib/radio-group";
 import {
   ACCENT_SWATCH_IDS,

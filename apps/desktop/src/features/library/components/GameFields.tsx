@@ -1,12 +1,12 @@
 // SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { open as openFileDialog } from "@tauri-apps/plugin-dialog";
 import { FileIcon, Folder } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Field } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { DEMO } from "@/lib/demo";
+import { openFileDialog } from "@/lib/platform";
 
 /** File types offered when choosing a game's program. The empty one is Linux binaries. */
 const EXECUTABLE_EXTENSIONS = ["exe", "app", "sh", "bat", "cmd", ""];

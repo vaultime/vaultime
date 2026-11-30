@@ -2,9 +2,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { relaunch } from "@tauri-apps/plugin-process";
-import { check as checkForUpdate } from "@tauri-apps/plugin-updater";
 import { UPDATE_CHECK_INTERVAL_MS } from "@/lib/constants";
+import { checkForUpdate, relaunch } from "@/lib/platform";
 import * as api from "@/lib/tauri";
 import { describeError } from "@/lib/utils";
 import { UpdateContext, type UpdateStatus } from "./update-context";

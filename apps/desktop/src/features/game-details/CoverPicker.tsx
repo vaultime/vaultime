@@ -2,12 +2,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { useEffect, useRef, useState } from "react";
-import { open as openFileDialog } from "@tauri-apps/plugin-dialog";
 import { Crop, ImagePlus, Loader2, RefreshCw, Trash2, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { CoverCropDialog, type CropTarget } from "@/features/game-details/CoverCropDialog";
 import { ARTWORK_DIALOG_EXTENSIONS, PLAYER_ARTWORK_SOURCE } from "@/lib/constants";
 import { DEMO } from "@/lib/demo";
+import { openFileDialog } from "@/lib/platform";
 import * as api from "@/lib/tauri";
 import type { GameAssetView } from "@/lib/types";
 import { cn, describeError } from "@/lib/utils";
