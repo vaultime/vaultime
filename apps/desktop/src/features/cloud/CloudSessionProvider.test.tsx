@@ -20,7 +20,6 @@ import type { CloudServerInfo } from "@/lib/types";
 import { useCloudSession } from "./cloud-context";
 import { CloudSessionProvider } from "./CloudSessionProvider";
 import { ServerForm } from "./ServerForm";
-import { getDeviceName } from "./session-store";
 
 vi.mock("@tauri-apps/plugin-log", () => ({ info: vi.fn(async () => {}), warn: vi.fn(async () => {}) }));
 vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: vi.fn() }));
@@ -30,6 +29,7 @@ vi.mock("@/lib/tauri", () => ({
   clearCloudSessionSecure: vi.fn(async () => true),
   cloudRequest: vi.fn(),
   getAppVersion: vi.fn(async () => "0.5.0"),
+  getPlatform: vi.fn(async () => "linux"),
   getBackupDeviceId: vi.fn(async () => "this-pc"),
   isDevelopmentBuild: vi.fn(async () => false),
   mergeDueCloudBackups: vi.fn(async () => []),
@@ -333,8 +333,12 @@ describe("the names of registered PCs", () => {
     expect(await screen.findByText("Registered as Desk")).toBeTruthy();
     expect(sealPcName).toHaveBeenCalledWith("account-1");
     const registration = vi.mocked(cloudRequest).mock.calls.find(([, , path]) => path === "/v1/devices/register");
-    // The plain label names the system the test runs on.
-    expect(registration?.[3]).toMatchObject({ device_name: getDeviceName(), sealed_name: SEALED_DESK });
+    // The plain label names the system the core runs on.
+    expect(registration?.[3]).toMatchObject({
+      device_name: "Vaultime Linux Desktop",
+      platform: "linux",
+      sealed_name: SEALED_DESK,
+    });
     // Another PC's name that this PC's key does not open keeps its label.
     fireEvent.click(screen.getByRole("button", { name: "List" }));
     expect(await screen.findByText("Desk, Vaultime Linux Desktop")).toBeTruthy();

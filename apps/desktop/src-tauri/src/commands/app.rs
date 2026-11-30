@@ -20,6 +20,13 @@ use crate::platform::activity::{foreground_detection_strategy, idle_detection_st
 use crate::platform::controller;
 use crate::tracking::engine::TrackingEngine;
 
+/// The system this build runs on, as the core names it, like `windows`,
+/// `linux` or `android`.
+#[tauri::command]
+pub fn get_platform() -> String {
+    std::env::consts::OS.to_owned()
+}
+
 #[tauri::command]
 pub fn get_app_version(app_context: State<'_, AppContext>) -> Result<String, VaultimeError> {
     Ok(app_context.app_version.clone())

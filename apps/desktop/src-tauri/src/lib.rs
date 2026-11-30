@@ -111,6 +111,7 @@ fn log_plugin<R: tauri::Runtime>() -> tauri::plugin::TauriPlugin<R> {
 fn command_handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
     tauri::generate_handler![
         commands::app::get_app_version,
+        commands::app::get_platform,
         commands::app::get_device_id,
         commands::app::updates_managed_by,
         commands::app::get_backup_device_id,

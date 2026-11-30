@@ -177,6 +177,11 @@ export async function getAppVersion(): Promise<string> {
   return invoke<string>("get_app_version");
 }
 
+/** The system the core runs on, like "windows", "linux" or "android". */
+export async function getPlatform(): Promise<string> {
+  return invoke<string>("get_platform");
+}
+
 export async function loadCloudSessionSecure(): Promise<string | null> {
   return invoke<string | null>("load_cloud_session_secure");
 }

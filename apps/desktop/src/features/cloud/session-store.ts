@@ -164,30 +164,17 @@ export function getOrCreateClientDeviceId() {
   return created;
 }
 
-export function detectPlatform() {
-  const userAgent = navigator.userAgent.toLowerCase();
-  const platform = navigator.platform.toLowerCase();
-
-  if (platform.includes("win") || userAgent.includes("windows")) {
-    return "windows";
-  }
-  if (platform.includes("mac") || userAgent.includes("mac os")) {
-    return "macos";
-  }
-  if (platform.includes("linux") || userAgent.includes("linux")) {
-    return "linux";
-  }
-  return "unknown";
-}
-
-export function getDeviceName() {
-  switch (detectPlatform()) {
+/** The plain label of a PC on `platform`, as the core names it, for those that cannot open its name. */
+export function getDeviceName(platform: string) {
+  switch (platform) {
     case "windows":
       return "Vaultime Windows Desktop";
     case "macos":
       return "Vaultime macOS Desktop";
     case "linux":
       return "Vaultime Linux Desktop";
+    case "android":
+      return "Vaultime Android Phone";
     default:
       return "Vaultime Desktop";
   }

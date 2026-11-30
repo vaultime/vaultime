@@ -1723,6 +1723,8 @@ mockIPC((cmd, payload) => {
   switch (cmd) {
     case "get_app_version":
       return "0.7.1";
+    case "get_platform":
+      return "windows";
     case "is_development_build":
       return false;
     case "get_device_id":

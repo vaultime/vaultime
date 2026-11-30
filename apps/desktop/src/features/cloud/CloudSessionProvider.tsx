@@ -28,6 +28,7 @@ import {
   clearCloudBackupKeySecure,
   discardCloudMerge as discardCloudMergeCommand,
   getAppVersion,
+  getPlatform,
   getBackupDeviceId,
   hasCloudBackupKeySecure,
   isDevelopmentBuild,
@@ -57,7 +58,6 @@ import { signUpRequest } from "./credentials";
 import {
   backupsForKeyCheck,
   clearPersistedSessionStorage,
-  detectPlatform,
   ensureBackupKeyForSession,
   forgetStoredSession,
   getDeviceName,
@@ -120,6 +120,7 @@ export function CloudSessionProvider({ children }: { children: ReactNode }) {
   // once a later renewal of the session works.
   const registerOnRenewalRef = useRef(false);
   const appVersionRef = useRef<string | null>(null);
+  const platformRef = useRef<string | null>(null);
   const [refreshWithToken] = useState(() =>
     createTokenRefresher<CloudAuthSession>(
       (stale) => sessionFrom(stale.server, "/v1/auth/refresh", { refresh_token: stale.refresh_token }),
@@ -622,10 +623,11 @@ export function CloudSessionProvider({ children }: { children: ReactNode }) {
   async function registerDeviceForSession(activeSession: CloudAuthSession) {
     try {
       const appVersion = await getCachedAppVersion();
+      const platform = await getCachedPlatform();
       const payload = {
         client_device_id: getOrCreateClientDeviceId(),
-        device_name: getDeviceName(),
-        platform: detectPlatform(),
+        device_name: getDeviceName(platform),
+        platform,
         app_version: appVersion,
         // The name the player gave this PC, which only their own PCs can open.
         sealed_name: await sealPcName(activeSession.user.id).catch(() => null),
@@ -675,13 +677,26 @@ export function CloudSessionProvider({ children }: { children: ReactNode }) {
       return appVersionRef.current;
     }
 
+    // A failure is not kept, so the next registration asks again.
     try {
       appVersionRef.current = await getAppVersion();
+      return appVersionRef.current;
     } catch {
-      appVersionRef.current = "unknown";
+      return "unknown";
+    }
+  }
+
+  async function getCachedPlatform() {
+    if (platformRef.current) {
+      return platformRef.current;
     }
 
-    return appVersionRef.current;
+    try {
+      platformRef.current = await getPlatform();
+      return platformRef.current;
+    } catch {
+      return "unknown";
+    }
   }
 
   async function syncBackupKeyState(activeSession: CloudAuthSession) {
