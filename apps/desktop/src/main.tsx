@@ -6,12 +6,18 @@ import { createRoot } from "react-dom/client";
 import { BrowserRouter, MemoryRouter } from "react-router";
 import { App } from "@/App";
 import { AppProviders } from "@/AppProviders";
+import { StartGate } from "@/features/shell/StartScreen";
 import { DEMO } from "@/lib/demo";
+import { PHONE } from "@/lib/platform";
+import { getStartNotice } from "@/lib/tauri";
 import "./index.css";
 
 if (import.meta.env.VITE_MOCK_IPC === "1") {
   await import("./dev/mock-ipc");
 }
+
+// A phone says in the page what the desktop shows in message boxes before its window opens.
+const notice = PHONE ? await getStartNotice().catch(() => null) : null;
 
 const app = (
   <AppProviders>
@@ -20,6 +26,10 @@ const app = (
 );
 
 createRoot(document.getElementById("root")!).render(
-  // The demo keeps its pages out of the address and the history of the website.
-  <StrictMode>{DEMO ? <MemoryRouter>{app}</MemoryRouter> : <BrowserRouter>{app}</BrowserRouter>}</StrictMode>,
+  <StrictMode>
+    <StartGate notice={notice}>
+      {/* The demo keeps its pages out of the address and the history of the website. */}
+      {DEMO ? <MemoryRouter>{app}</MemoryRouter> : <BrowserRouter>{app}</BrowserRouter>}
+    </StartGate>
+  </StrictMode>,
 );

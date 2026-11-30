@@ -22,6 +22,8 @@ pub mod integrity;
 pub mod launcher_icon;
 pub mod library;
 pub mod paths;
+#[cfg(mobile)]
+mod phone;
 pub mod platform;
 pub mod playtime;
 pub mod recovery;
@@ -61,12 +63,12 @@ pub struct AppContext {
     pub app_version: String,
 }
 
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     #[cfg(desktop)]
     let builder = desktop::builder(log_plugin());
-    // Phones get their shell with the Android app.
     #[cfg(mobile)]
-    let builder = tauri::Builder::default().plugin(log_plugin());
+    let builder = phone::builder(log_plugin());
     builder
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
@@ -226,5 +228,9 @@ fn command_handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'sta
         appearance::clear_background_image,
         #[cfg(desktop)]
         window_look::set_window_look,
+        #[cfg(mobile)]
+        phone::get_start_notice,
+        #[cfg(mobile)]
+        phone::start_from_backup,
     ]
 }

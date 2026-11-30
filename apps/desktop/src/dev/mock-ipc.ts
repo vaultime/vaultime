@@ -46,7 +46,17 @@ import { mockIPC } from "@tauri-apps/api/mocks";
 import { DAY_MS, DEVICE_NAME_MAX_CHARS, FOLDER_MATCH_LAUNCHERS, HOUR_MS, MINUTE_MS } from "@/lib/constants";
 import { DEMO } from "@/lib/demo";
 import { artOfImage } from "@/dev/mock-art";
-import { ASSETS, iso, LEFT_OUT_OF_DEMO, now, params, scenario, signedIn, takeoverPreview } from "@/dev/mock/scenario";
+import {
+  ASSETS,
+  iso,
+  LEFT_OUT_OF_DEMO,
+  mockStart,
+  now,
+  params,
+  scenario,
+  signedIn,
+  takeoverPreview,
+} from "@/dev/mock/scenario";
 import {
   addGame,
   allGames,
@@ -484,6 +494,10 @@ mockIPC((cmd, payload) => {
       );
     case "updates_managed_by":
       return null;
+    case "get_start_notice":
+      return mockStart.notice();
+    case "start_from_backup":
+      return mockStart.restore();
     case "session_screenshots":
       return mockScreenshots(Array.isArray(args.sessionIds) ? args.sessionIds.map(String) : []);
     case "steam_screenshot":

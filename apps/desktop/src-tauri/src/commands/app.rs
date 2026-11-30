@@ -33,9 +33,13 @@ pub fn get_app_version(app_context: State<'_, AppContext>) -> Result<String, Vau
 }
 
 /// What brings Vaultime's updates when a distribution package installed it,
-/// so the app leaves them alone.
+/// so the app leaves them alone. A phone app always updates through the
+/// store app that installed it.
 #[tauri::command]
 pub fn updates_managed_by() -> Option<String> {
+    if cfg!(mobile) {
+        return Some("the app you installed Vaultime with".into());
+    }
     crate::updates::managed_by(&std::env::current_exe().ok()?)
 }
 

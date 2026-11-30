@@ -28,6 +28,8 @@ export default defineConfig({
       },
     },
   },
+  // The Tauri CLI names the system it builds for in TAURI_ENV_PLATFORM, which tells a phone build.
+  envPrefix: ["VITE_", "TAURI_ENV_"],
   clearScreen: false,
   server: {
     port: 5173,

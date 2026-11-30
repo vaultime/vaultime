@@ -43,6 +43,7 @@ import type {
   SessionList,
   SessionNote,
   Setting,
+  StartNotice,
   SteamPlaytimePreview,
   StepsAsideHint,
   ThisPc,
@@ -180,6 +181,16 @@ export async function getAppVersion(): Promise<string> {
 /** The system the core runs on, like "windows", "linux" or "android". */
 export async function getPlatform(): Promise<string> {
   return invoke<string>("get_platform");
+}
+
+/** On a phone, what to tell the player before the library shows. */
+export async function getStartNotice(): Promise<StartNotice | null> {
+  return invoke<StartNotice | null>("get_start_notice");
+}
+
+/** On a phone, starts from the newest automatic backup after the database did not open. */
+export async function startFromBackup(): Promise<StartNotice | null> {
+  return invoke<StartNotice | null>("start_from_backup");
 }
 
 export async function loadCloudSessionSecure(): Promise<string | null> {

@@ -10,6 +10,9 @@
 
 import { DEMO } from "./demo";
 
+/** A build for a phone, as the Tauri CLI makes it for Android. */
+export const PHONE = import.meta.env.TAURI_ENV_PLATFORM === "android";
+
 /** What a build of the app can do. A page shows a control only when the build can do what it needs. */
 export interface Capabilities {
   /** Pick and save files and folders with the system's dialogs. */

@@ -55,6 +55,7 @@ import type { SessionNote } from "./bindings/SessionNote";
 import type { SessionScreenshots } from "./bindings/SessionScreenshots";
 import type { Setting } from "./bindings/Setting";
 import type { SideBySideGroup } from "./bindings/SideBySideGroup";
+import type { StartNotice } from "./bindings/StartNotice";
 import type { SteamPlaytimePreview } from "./bindings/SteamPlaytimePreview";
 import type { StepsAsideHint } from "./bindings/StepsAsideHint";
 import type { Streak } from "./bindings/Streak";
@@ -74,7 +75,7 @@ import type { JournalWeekPlay as JournalWeekPlayRow } from "./bindings/JournalWe
 import type { WeekStatusChange as WeekStatusChangeRow } from "./bindings/WeekStatusChange";
 import type { WindowPresetView as WindowPresetViewRow } from "./bindings/WindowPresetView";
 import type { WindowSizeState as WindowSizeStateRow } from "./bindings/WindowSizeState";
-export type { ActiveSessions, ArtworkSource, AutoMerge, AwayTimer, BackupSnapshot, CloudBackupPayloadSummary, CloudBackupRestoreSummary, CloudPc, CloudReply, CloudServerInfo, CreateGameInput, CropRect, DayShare, Device, DiscoveredGame, EarlierCandidate, EarlierPlaytime, ExportFormat, FolderMatch, FolderPc, Game, GameAssetView, GameChoice, GameLink, GameTime, GameTotals, IgnoredProgram, JournalDayPlay, LauncherPlay, LauncherTime, LedgerReport, LocalBackupSummary, MergeConflict, MergeGame, MergePreview, MergeSummary, NewGames, PcTakeover, PlayBucket, PlayRun, PlayTotal, RecentPlay, RunPiece, SameGame, Screenshot, SeenGame, Session, SessionEvent, SessionList, SessionNote, SessionScreenshots, Setting, SideBySideGroup, SteamPlaytimePreview, StepsAsideHint, Streak, StripPart, ThisPc, TrackingDiagnostics, TrayStatus, TrimPreview, UpdateGameInput, WindowLook, YearPlay };
+export type { ActiveSessions, ArtworkSource, AutoMerge, AwayTimer, BackupSnapshot, CloudBackupPayloadSummary, CloudBackupRestoreSummary, CloudPc, CloudReply, CloudServerInfo, CreateGameInput, CropRect, DayShare, Device, DiscoveredGame, EarlierCandidate, EarlierPlaytime, ExportFormat, FolderMatch, FolderPc, Game, GameAssetView, GameChoice, GameLink, GameTime, GameTotals, IgnoredProgram, JournalDayPlay, LauncherPlay, LauncherTime, LedgerReport, LocalBackupSummary, MergeConflict, MergeGame, MergePreview, MergeSummary, NewGames, PcTakeover, PlayBucket, PlayRun, PlayTotal, RecentPlay, RunPiece, SameGame, Screenshot, SeenGame, Session, SessionEvent, SessionList, SessionNote, SessionScreenshots, Setting, SideBySideGroup, StartNotice, SteamPlaytimePreview, StepsAsideHint, Streak, StripPart, ThisPc, TrackingDiagnostics, TrayStatus, TrimPreview, UpdateGameInput, WindowLook, YearPlay };
 
 /** The summary a backup on the server carries as its PC wrote it, so older ones lack newer fields. */
 export interface CloudBackupMetadata extends Omit<CloudBackupPayloadSummary, "artwork_bytes"> {

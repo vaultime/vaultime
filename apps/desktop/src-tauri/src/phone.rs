@@ -1,0 +1,101 @@
+// SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The phone app on top of the core. It never sees a game run, and its page
+//! says what the desktop shows in message boxes.
+
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, PoisonError};
+
+use tauri::{AppHandle, Manager, State, Wry};
+
+use crate::boot::{self, Core, StartNotice};
+use crate::discovery::auto::FoundGames;
+use crate::tracking::engine::TrackingEngine;
+use crate::tracking::live::LiveSessions;
+
+/// How the start went, until the page has told the player.
+pub(crate) struct Start {
+    app_dir: Option<PathBuf>,
+    notice: Mutex<Option<StartNotice>>,
+}
+
+pub(crate) fn builder(log: tauri::plugin::TauriPlugin<Wry>) -> tauri::Builder<Wry> {
+    tauri::Builder::default().plugin(log).setup(setup)
+}
+
+fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
+    boot::log_panics();
+    let start = match app.path().app_data_dir() {
+        Ok(app_dir) => Start {
+            notice: Mutex::new(open_core(app.handle(), app_dir.clone(), false)),
+            app_dir: Some(app_dir),
+        },
+        Err(error) => {
+            let message = format!("Vaultime could not find its data folder. {error}");
+            log::error!("{message}");
+            Start {
+                app_dir: None,
+                notice: Mutex::new(Some(StartNotice::Stopped { message })),
+            }
+        }
+    };
+    app.manage(start);
+    Ok(())
+}
+
+/// Opens the core and runs it, or says why it cannot.
+fn open_core(app: &AppHandle, app_dir: PathBuf, restore: bool) -> Option<StartNotice> {
+    match boot::boot_asking_in_page(app_dir, restore) {
+        Ok(core) => {
+            let note = core.restored.clone();
+            run(app, core);
+            note.map(|note| StartNotice::Restored { note })
+        }
+        Err(notice) => {
+            if let StartNotice::Stopped { message } = &notice {
+                log::error!("{message}");
+            }
+            Some(notice)
+        }
+    }
+}
+
+fn run(app: &AppHandle, core: Core) {
+    let database = Arc::clone(&core.database);
+    boot::start_automatic_backups(Arc::clone(&database), core.assets(), core.context.clone());
+    boot::start_backfills(app.clone(), Arc::clone(&database), core.assets());
+    core.manage(app);
+    // Nothing runs live, so running and found games stay empty.
+    app.manage(TrackingEngine::idle());
+    app.manage(Arc::new(LiveSessions::default()));
+    app.manage(FoundGames::default());
+    boot::start_upkeep(app.clone(), database);
+}
+
+/// What the page tells the player before it shows the library. A start from
+/// a backup is told once, a problem until it is solved. Off the main thread,
+/// as it waits while `start_from_backup` restores.
+#[tauri::command(async)]
+pub fn get_start_notice(start: State<'_, Start>) -> Option<StartNotice> {
+    let mut notice = start.notice.lock().unwrap_or_else(PoisonError::into_inner);
+    tell(&mut notice)
+}
+
+/// Starts from the newest automatic backup, once the player agreed to.
+#[tauri::command(async)]
+pub fn start_from_backup(app: AppHandle, start: State<'_, Start>) -> Option<StartNotice> {
+    let mut notice = start.notice.lock().unwrap_or_else(PoisonError::into_inner);
+    if let (Some(StartNotice::Asks { .. }), Some(app_dir)) = (&*notice, &start.app_dir) {
+        *notice = open_core(&app, app_dir.clone(), true);
+    }
+    tell(&mut notice)
+}
+
+fn tell(notice: &mut Option<StartNotice>) -> Option<StartNotice> {
+    if matches!(notice, Some(StartNotice::Restored { .. })) {
+        notice.take()
+    } else {
+        notice.clone()
+    }
+}
