@@ -88,6 +88,7 @@ function monthColumns(stats: YearStats): PeriodColumn[] {
     const month = new Date(stats.year, index, 1);
     return {
       short: formatDate(month, { month: "short" }),
+      narrow: formatDate(month, { month: "narrow" }),
       long: formatDate(month, { month: "long", year: "numeric" }),
       play,
     };

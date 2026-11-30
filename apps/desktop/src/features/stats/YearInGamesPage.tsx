@@ -12,6 +12,7 @@ import * as api from "@/lib/tauri";
 import { formatDayAndMonth } from "@/lib/time";
 import type { YearPlay } from "@/lib/types";
 import { cn, describeError } from "@/lib/utils";
+import { useCompactWindow } from "@/lib/window-class";
 import { amountWords, capitalize, countWords } from "@/lib/words";
 import { chapterTitle, yearStory, type YearChapter } from "@/lib/year-story";
 import { ShareYearDialog } from "./ShareYearDialog";
@@ -42,6 +43,7 @@ function YearStory() {
   // Chapters already shown, whose numbers sit still when they come back.
   const [seen, setSeen] = useState<ReadonlySet<YearChapter>>(() => new Set());
   const [sharing, setSharing] = useState(false);
+  const compact = useCompactWindow();
 
   useEffect(() => {
     if (!valid) return;
@@ -128,8 +130,8 @@ function YearStory() {
   const cover = (gameId: string) => byGame.get(gameId)?.art ?? covers[gameId] ?? null;
 
   return (
-    <div className="flex min-h-full flex-col px-8 pt-4 pb-8 xl:px-14">
-      <div className="grid flex-1 items-center gap-x-12 gap-y-8 lg:grid-cols-[minmax(240px,320px)_minmax(0,1fr)]">
+    <div className="flex min-h-full flex-col px-(--gutter) pt-4 pb-8">
+      <div className="grid flex-1 grid-cols-[minmax(0,1fr)] items-center gap-x-12 gap-y-8 lg:grid-cols-[minmax(240px,320px)_minmax(0,1fr)]">
         <div className="self-start lg:self-center">
           <Link to="/stats" className="label-small transition-colors hover:text-text">
             Year in games
@@ -147,7 +149,7 @@ function YearStory() {
                       aria-current={index === at ? "step" : undefined}
                       onClick={() => go(index)}
                       className={cn(
-                        "flex h-9 w-full items-center gap-3 rounded-[7px] px-2.5 text-left text-nav transition-colors focus-visible:ring-2 focus-visible:ring-accent/60 focus-visible:outline-none",
+                        "flex min-h-9 w-full items-center gap-3 rounded-[7px] px-2.5 py-1.5 text-left text-nav transition-colors focus-visible:ring-2 focus-visible:ring-accent/60 focus-visible:outline-none",
                         index === at ? "bg-glint/8 text-text" : "text-soft hover:bg-glint/5 hover:text-text",
                       )}
                     >
@@ -173,28 +175,39 @@ function YearStory() {
         </div>
 
         {told && story && chapter && (
-          <div className="flex flex-col items-center">
+          <div className="@container flex flex-col items-center">
+            {/* On a phone held upright the card takes the width and the steps go under it. */}
             {/* eslint-disable-next-line jsx-a11y-x/no-static-element-interactions -- a click on the buttons of the story keeps the focus, see keepFocus */}
-            <div onMouseDown={keepFocus} className="flex items-center gap-5">
+            <div
+              onMouseDown={keepFocus}
+              className={cn("flex max-w-full items-center justify-center gap-5", compact && "flex-wrap")}
+            >
               <StepButton label="Previous chapter" disabled={at === 0} onClick={() => go(at - 1)}>
                 <ChevronLeft className="size-[18px]" strokeWidth={1.8} />
               </StepButton>
-              <StoryCard
-                chapter={chapter}
-                position={at}
-                count={chapters.length}
-                onPick={go}
-                story={story}
-                stats={told.stats}
-                game={(gameId) => byGame.get(gameId)}
-                cover={cover}
-                animate={!seen.has(chapter)}
-              />
+              <div
+                className={cn(
+                  "flex min-w-0 max-w-full justify-center",
+                  compact && "@max-[480px]:order-first @max-[480px]:basis-full",
+                )}
+              >
+                <StoryCard
+                  chapter={chapter}
+                  position={at}
+                  count={chapters.length}
+                  onPick={go}
+                  story={story}
+                  stats={told.stats}
+                  game={(gameId) => byGame.get(gameId)}
+                  cover={cover}
+                  animate={!seen.has(chapter)}
+                />
+              </div>
               <StepButton label="Next chapter" disabled={at === chapters.length - 1} onClick={() => go(at + 1)}>
                 <ChevronRight className="size-[18px]" strokeWidth={1.8} />
               </StepButton>
             </div>
-            <p className="mt-4 text-control text-faint">Space or the arrow keys move on.</p>
+            <p className="mt-4 text-control text-faint pointer-coarse:hidden">Space or the arrow keys move on.</p>
           </div>
         )}
       </div>

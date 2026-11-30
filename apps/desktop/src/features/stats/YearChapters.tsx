@@ -81,7 +81,7 @@ export function StoryCard({
   return (
     <article
       aria-label={`${chapterTitle(chapter, props.story)}, chapter ${position + 1} of ${count}`}
-      className="@container relative isolate flex aspect-[9/16] h-[clamp(380px,calc(100dvh-250px),640px)] shrink-0 flex-col overflow-hidden rounded-[18px] bg-surface shadow-2xl ring-1 shadow-scrim/40 ring-glint/8"
+      className="@container relative isolate flex aspect-[9/16] h-[clamp(380px,calc(100dvh-250px),640px)] max-w-full shrink-0 flex-col overflow-hidden rounded-[18px] bg-surface shadow-2xl ring-1 shadow-scrim/40 ring-glint/8"
     >
       {art && subject?.sharp ? (
         <img
@@ -139,7 +139,12 @@ export function StoryCard({
       <div className="flex items-center justify-between px-5 pt-2.5 text-control text-soft">
         <span className="flex items-center gap-1.5 text-text">
           <LogoMark className="size-4" />
-          <span className="font-wordmark text-[14px] leading-none">Vaultime</span>
+          <span
+            className="font-wordmark text-[14px] leading-none"
+            data-layout-allow="tiny-text -- the wordmark keeps the size of the shared picture"
+          >
+            Vaultime
+          </span>
         </span>
         <span className="tabular-nums">{props.story.year}</span>
       </div>

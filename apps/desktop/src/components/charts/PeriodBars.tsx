@@ -11,6 +11,8 @@ import { PlayCard } from "./PlayCard";
 /** A month or a year on the bars, with its short name under it and its long one for the card. */
 export interface PeriodColumn {
   short: string;
+  /** A shorter name for a narrow chart, like the first letter of a month. */
+  narrow?: string;
   long: string;
   play: BucketPlay;
 }
@@ -42,7 +44,7 @@ export function PeriodBars({
   };
 
   return (
-    <figure className="flex flex-col gap-2.5">
+    <figure className="@container flex flex-col gap-2.5">
       <div ref={frame} className="relative">
         <ol
           aria-label={label}
@@ -77,12 +79,14 @@ export function PeriodBars({
         )}
       </div>
       <figcaption aria-hidden="true" className="flex gap-2.5 text-fine text-faint tabular-nums">
-        {columns.map(({ short, long }, index) => (
+        {columns.map(({ short, narrow, long }, index) => (
           <span
             key={long}
             className={cn("min-w-0 flex-1 text-center", index === busiest && totals[index] > 0 && "text-text")}
           >
-            {short}
+            {/* Twelve short names need about 360px. */}
+            <span className={cn(narrow && "@max-[360px]:hidden")}>{short}</span>
+            {narrow && <span className="hidden @max-[360px]:inline">{narrow}</span>}
           </span>
         ))}
       </figcaption>
