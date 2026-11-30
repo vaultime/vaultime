@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { useState } from "react";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { SettingsContext } from "@/features/settings/settings-context";
 import {
@@ -17,7 +17,7 @@ import {
   uploadRemoteBackup,
 } from "@/lib/tauri";
 import type { CloudServerInfo } from "@/lib/types";
-import { useCloudSession } from "./cloud-context";
+import { useCloudSession, type CloudSessionContextValue } from "./cloud-context";
 import { CloudSessionProvider } from "./CloudSessionProvider";
 import { ServerForm } from "./ServerForm";
 import { fakeSettings } from "@/test/settings";
@@ -331,5 +331,39 @@ describe("the names of registered PCs", () => {
     // Another PC's name that this PC's key does not open keeps its label.
     fireEvent.click(screen.getByRole("button", { name: "List" }));
     expect(await screen.findByText("Desk, Vaultime Linux Desktop")).toBeTruthy();
+  });
+});
+
+describe("its value", () => {
+  it("stays the same until something changes, and its calls stay the same after", async () => {
+    const seen: CloudSessionContextValue[] = [];
+    function Watch() {
+      seen.push(useCloudSession());
+      return null;
+    }
+    // Turned off, nothing starts and nothing changes by itself.
+    const settings = fakeSettings({ cloud_backup: "false" });
+    const tree = () => (
+      <SettingsContext.Provider value={settings}>
+        <CloudSessionProvider>
+          <Watch />
+        </CloudSessionProvider>
+      </SettingsContext.Provider>
+    );
+    const { rerender } = render(tree());
+    rerender(tree());
+    const first = seen[0];
+    expect(seen.length).toBeGreaterThan(1);
+    expect(seen.at(-1)).toBe(first);
+
+    // Forgetting a server this PC does not have changes nothing.
+    act(() => first.forgetServer());
+    expect(seen.at(-1)).toBe(first);
+
+    await act(async () => first.setAutoBackup(false));
+    const changed = seen.at(-1)!;
+    expect(changed).not.toBe(first);
+    expect(changed.login).toBe(first.login);
+    expect(changed.listBackups).toBe(first.listBackups);
   });
 });
