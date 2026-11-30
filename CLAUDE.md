@@ -80,9 +80,10 @@ Frontend, from `apps/desktop`:
   UTC days fails somewhere. Component tests are `*.test.tsx`, render with
   Testing Library in happy-dom and run once. The logic tests share one module
   cache, so one that mocks a module imports it and the code under test after
-  `vi.resetModules()`, as `cloud-api.test.ts` does. `App.test.tsx` opens
-  every page on the sample data of `dev/mock-ipc.ts` and fails on any logged
-  error, so a new page joins its list.
+  `vi.resetModules()`, as `cloud-api.test.ts` does. A new page goes into
+  `features/shell/pages.tsx`, which routes, the rail and the palette read.
+  `App.test.tsx` opens every route on the sample data of `dev/mock-ipc.ts`,
+  fails on any logged error and fails for a route it does not open.
 - `VITE_MOCK_IPC=1 npx vite build --outDir dist-mock`, then
   `npx vite preview --outDir dist-mock` shows the UI in a browser with sample
   data. `bash ../../scripts/ui-screenshots.sh <folder> [page ...]` captures

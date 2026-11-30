@@ -20,12 +20,15 @@ import * as api from "@/lib/tauri";
 import { formatHoursShort } from "@/lib/time";
 import { cn, describeError, logFailure } from "@/lib/utils";
 import { plural } from "@/lib/words";
+import { PLACES } from "./pages";
 
 interface Command {
   id: string;
   label: string;
   hint: string;
   kind: "Game" | "Launcher" | "Page" | "Action" | "Setting";
+  /** Shown only while cloud backup is on. */
+  cloud?: boolean;
   /** What the build must be able to do for the command to show. */
   needs?: keyof Capabilities;
   /** Where the command goes. */
@@ -38,16 +41,9 @@ interface Command {
 }
 
 const FIXED: Command[] = [
-  { id: "page-home", label: "Home", hint: "What you play now and the last days", kind: "Page", to: "/home" },
-  { id: "page-library", label: "All games", hint: "Every game in your library", kind: "Page", to: "/library" },
-  { id: "page-favorites", label: "Favorites", hint: "The games you marked with a heart", kind: "Page", to: "/library?favorites=1" },
-  { id: "page-journal", label: "Journal", hint: "Your play, week by week", kind: "Page", to: "/journal" },
-  { id: "page-stats", label: "Stats", hint: "Your year in numbers", kind: "Page", to: "/stats" },
-  { id: "page-cloud", label: "Cloud", hint: "Encrypted backups on the server", kind: "Page", to: "/cloud" },
-  { id: "page-settings", label: "Settings", hint: "Tracking, backups and more", kind: "Page", to: "/settings" },
+  ...PLACES.map(({ id, label, hint, to, cloud }) => ({ id, label, hint, kind: "Page" as const, to, cloud })),
   { id: "action-add", label: "Add a game", hint: "Pick its program by hand", kind: "Action", to: "/library?add=1", needs: "useFiles" },
   { id: "action-discover", label: "Discover games", hint: "Scan Steam and the folders of other launchers", kind: "Action", to: "/library?discover=1" },
-  { id: "page-year-in-games", label: "Year in games", hint: "Your year told in chapters", kind: "Page", to: "/stats/year" },
   { id: "action-share-year", label: "Share your year", hint: "A picture of your year in play to post", kind: "Action", to: "/stats?share=1" },
   { id: "action-backup", label: "Save a backup", hint: "Pick a folder and save everything now", kind: "Action", to: "/settings?do=backup#local-backups", needs: "useFiles" },
   { id: "action-export-csv", label: "Export as CSV", hint: "Every session for a spreadsheet", kind: "Action", to: "/settings?do=export-csv#export", needs: "useFiles" },
@@ -109,7 +105,7 @@ export function CommandPalette({ open, onOpenChange }: { open: boolean; onOpenCh
       : [];
     const fixed: Command[] = [
       ...FIXED.filter(
-        (command) => (cloudEnabled || command.id !== "page-cloud") && (!command.needs || CAN[command.needs]),
+        (command) => (cloudEnabled || !command.cloud) && (!command.needs || CAN[command.needs]),
       ),
     ];
     // A package manager that installed Vaultime brings its updates.

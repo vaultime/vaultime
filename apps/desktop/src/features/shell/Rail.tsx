@@ -3,7 +3,7 @@
 
 import type { ReactNode } from "react";
 import { Link, NavLink, useLocation } from "react-router";
-import { BookOpen, ChartNoAxesColumn, Cloud, Heart, House, Layers, Plus, Settings2 } from "lucide-react";
+import { Plus } from "lucide-react";
 import { LauncherMark } from "@/components/brand/LauncherMark";
 import { Logo } from "@/components/brand/Logo";
 import { Cover } from "@/components/media/Cover";
@@ -15,12 +15,7 @@ import { RAIL_RECENT_GAMES } from "@/lib/constants";
 import { launcherCounts, launcherTitle } from "@/lib/launchers";
 import { cn } from "@/lib/utils";
 import { plural } from "@/lib/words";
-
-const PAGES = [
-  { to: "/home", label: "Home", icon: House },
-  { to: "/journal", label: "Journal", icon: BookOpen },
-  { to: "/stats", label: "Stats", icon: ChartNoAxesColumn },
-] as const;
+import { PLACES } from "./pages";
 
 const ROW =
   "flex items-center gap-2.5 rounded-[7px] px-2 text-[13px] font-medium transition-colors focus-visible:ring-2 focus-visible:ring-violet/60 focus-visible:outline-none";
@@ -47,15 +42,20 @@ export function Rail() {
   const query = new URLSearchParams(location.search);
   const showingFavorites = inLibrary && query.get("favorites") === "1";
   const shownLauncher = inLibrary && !showingFavorites ? query.get("launcher") : null;
+  // The count and the open state of each view of the library.
+  const views: Record<string, { count: number; active: boolean }> = {
+    "page-library": { count: summaries.length, active: inLibrary && !shownLauncher && !showingFavorites },
+    "page-favorites": { count: summaries.filter((summary) => summary.favorite).length, active: showingFavorites },
+  };
 
   return (
     <nav aria-label="Main" className="panel flex min-h-0 flex-col px-2.5 pt-3 pb-2">
       <Logo className="h-9 px-2" />
 
       <div className="mt-2 flex flex-col gap-px">
-        {PAGES.map(({ to, label, icon: Icon }) => (
+        {PLACES.filter((each) => each.rail === "top").map(({ id, to, label, icon: Icon }) => (
           <RailLink
-            key={to}
+            key={id}
             to={to}
             icon={<Icon className={PAGE_ICON} strokeWidth={1.75} />}
             active={location.pathname.startsWith(to)}
@@ -85,22 +85,17 @@ export function Rail() {
           Library
         </RailLabel>
         <div className="flex flex-col gap-px">
-          <RailLink
-            to="/library"
-            icon={<Layers className={PAGE_ICON} strokeWidth={1.75} />}
-            count={summaries.length}
-            active={inLibrary && !shownLauncher && !showingFavorites}
-          >
-            All games
-          </RailLink>
-          <RailLink
-            to="/library?favorites=1"
-            icon={<Heart className={PAGE_ICON} strokeWidth={1.75} />}
-            count={summaries.filter((summary) => summary.favorite).length}
-            active={showingFavorites}
-          >
-            Favorites
-          </RailLink>
+          {PLACES.filter((each) => each.rail === "library").map(({ id, to, label, icon: Icon }) => (
+            <RailLink
+              key={id}
+              to={to}
+              icon={<Icon className={PAGE_ICON} strokeWidth={1.75} />}
+              count={views[id]?.count}
+              active={views[id]?.active ?? false}
+            >
+              {label}
+            </RailLink>
+          ))}
           {launchers.map(({ launcher, count }) => (
             <RailLink
               key={launcher}
@@ -158,14 +153,13 @@ export function Rail() {
           )}
         />
         <span className="min-w-0 flex-1 truncate">{current ? `Tracking ${current.title}` : "Watching for games"}</span>
-        {cloudEnabled && (
-          <FootLink to="/cloud" label="Cloud backup">
-            <Cloud className="size-4" strokeWidth={1.7} />
-          </FootLink>
+        {PLACES.filter((each) => each.rail === "foot" && (cloudEnabled || !each.cloud)).map(
+          ({ id, to, label, title, icon: Icon }) => (
+            <FootLink key={id} to={to} label={title ?? label}>
+              <Icon className="size-4" strokeWidth={1.7} />
+            </FootLink>
+          ),
         )}
-        <FootLink to="/settings" label="Settings">
-          <Settings2 className="size-4" strokeWidth={1.7} />
-        </FootLink>
       </div>
     </nav>
   );

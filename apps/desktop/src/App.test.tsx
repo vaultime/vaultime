@@ -2,10 +2,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { render, screen, waitFor } from "@testing-library/react";
-import { MemoryRouter } from "react-router";
+import { matchPath, MemoryRouter } from "react-router";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { App } from "@/App";
 import { AppProviders } from "@/AppProviders";
+import { PLACES, ROUTES } from "@/features/shell/pages";
 
 // Pages and the sample data draw art on canvases, which happy-dom leaves
 // without a drawing context. One that draws nothing is enough here.
@@ -52,17 +53,34 @@ function open(path: string) {
   );
 }
 
+/** A page of each route, with a text it shows. */
+const OPENED: [string, string][] = [
+  ["/home", "Active share"],
+  ["/library", "All games"],
+  ["/library/game-2", "Sessions"],
+  ["/journal", "Journal"],
+  ["/stats", "Longest streak"],
+  ["/stats/year", "^Your \\d{4}$"],
+  ["/settings", "Tracking"],
+  ["/cloud", "Cloud"],
+];
+
+const routeOf = (path: string) => ROUTES.find((route) => matchPath(`/${route.path}`, path.split("?")[0]));
+
+describe("the list of pages", () => {
+  it("leads every place to a route", () => {
+    expect(PLACES.filter((place) => !routeOf(place.to)).map((place) => place.id)).toEqual([]);
+    expect(new Set(PLACES.map((place) => place.id)).size).toBe(PLACES.length);
+  });
+
+  it("has every route opened below", () => {
+    const opened = new Set(OPENED.map(([path]) => routeOf(path)));
+    expect(ROUTES.filter((route) => !opened.has(route)).map((route) => route.path)).toEqual([]);
+  });
+});
+
 describe("every page", () => {
-  it.each([
-    ["/home", "Active share"],
-    ["/library", "All games"],
-    ["/library/game-2", "Sessions"],
-    ["/journal", "Journal"],
-    ["/stats", "Longest streak"],
-    ["/stats/year", "^Your \\d{4}$"],
-    ["/settings", "Tracking"],
-    ["/cloud", "Cloud"],
-  ])("%s renders with the sample data", { timeout: 20_000 }, async (path, text) => {
+  it.each(OPENED)("%s renders with the sample data", { timeout: 20_000 }, async (path, text) => {
     const errors = vi.spyOn(console, "error");
     open(path);
     expect((await screen.findAllByText(new RegExp(text), undefined, { timeout: 8000 })).length).toBeGreaterThan(0);
