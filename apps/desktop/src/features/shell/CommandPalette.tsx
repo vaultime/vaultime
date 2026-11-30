@@ -4,7 +4,7 @@
 import { useMemo, useState, type KeyboardEvent } from "react";
 import { matchPath, useLocation, useNavigate } from "react-router";
 import { Dialog as DialogPrimitive } from "@base-ui/react/dialog";
-import { Search } from "lucide-react";
+import { ArrowLeft, Search } from "lucide-react";
 import { LauncherMark } from "@/components/brand/LauncherMark";
 import { Cover } from "@/components/media/Cover";
 import { useCloudSession } from "@/features/cloud/cloud-context";
@@ -62,7 +62,16 @@ const FIXED: Command[] = [
   { id: "setting-about", label: "About", hint: "Version, license and updates", kind: "Setting", to: "/settings#about", needs: "goOnline" },
 ];
 
-export function CommandPalette({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
+/** The palette over the page, or filling a phone's window as its search page. */
+export function CommandPalette({
+  open,
+  onOpenChange,
+  fullScreen = false,
+}: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  fullScreen?: boolean;
+}) {
   const navigate = useNavigate();
   const location = useLocation();
   const { visible: summaries, summaries: everyGame, setStatus, setFavorite, refresh } = useLibrary();
@@ -90,8 +99,9 @@ export function CommandPalette({ open, onOpenChange }: { open: boolean; onOpenCh
         to: `/library/${game.id}`,
         cover: { title: game.title, src: cover },
       }));
-    // The rail lists them already, so they come up only for a search.
-    const launchers: Command[] = query.trim()
+    // The rail lists them already, so they come up only for a search, or
+    // in a compact window, which has no rail.
+    const launchers: Command[] = query.trim() || fullScreen
       ? launcherCounts(summaries)
           .map(({ launcher, count }) => ({
             id: `launcher-${launcher}`,
@@ -169,7 +179,7 @@ export function CommandPalette({ open, onOpenChange }: { open: boolean; onOpenCh
       ...launchers,
       ...fixed.filter((command) => matches(command.label) || matches(command.hint)),
     ];
-  }, [query, summaries, pageGame, setStatus, setFavorite, refresh, updates.check, updates.managedBy, cloudEnabled]);
+  }, [query, fullScreen, summaries, pageGame, setStatus, setFavorite, refresh, updates.check, updates.managedBy, cloudEnabled]);
 
   const active = Math.min(selected, Math.max(results.length - 1, 0));
 
@@ -222,37 +232,58 @@ export function CommandPalette({ open, onOpenChange }: { open: boolean; onOpenCh
         <DialogPrimitive.Backdrop className="fixed inset-0 z-50 bg-ink/80 data-open:animate-in data-open:fade-in-0 data-closed:animate-out data-closed:fade-out-0" />
         <DialogPrimitive.Popup
           aria-label="Command palette"
-          className="fixed top-[18vh] left-1/2 z-50 flex w-[min(640px,calc(100%-2rem))] -translate-x-1/2 flex-col overflow-hidden rounded-2xl border border-hairline bg-surface shadow-2xl shadow-scrim/50 outline-none data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0"
+          className={cn(
+            "fixed z-50 flex flex-col overflow-hidden bg-surface outline-none data-open:animate-in data-open:fade-in-0 data-closed:animate-out data-closed:fade-out-0",
+            fullScreen
+              ? "inset-0 pt-[var(--inset-top,0px)] pb-[var(--inset-bottom,0px)]"
+              : "top-[18vh] left-1/2 w-[min(640px,calc(100%-2rem))] -translate-x-1/2 rounded-2xl border border-hairline shadow-2xl shadow-scrim/50 data-open:zoom-in-95",
+          )}
         >
-          <label className="flex h-14 items-center gap-3 border-b border-rule px-5 text-faint">
-            <Search className="size-[18px] shrink-0" strokeWidth={1.6} />
-            <input
-              // eslint-disable-next-line jsx-a11y-x/no-autofocus -- the player just opened the palette to type in it
-              autoFocus
-              value={query}
-              onChange={(event) => {
-                setQuery(event.target.value);
-                setSelected(0);
-                setFailure(null);
-              }}
-              onKeyDown={onKeyDown}
-              placeholder="Search games, pages and actions"
-              aria-label="Search games, pages and actions"
-              role="combobox"
-              aria-expanded="true"
-              aria-controls="command-results"
-              aria-activedescendant={results[active] ? `command-${results[active].id}` : undefined}
-              className="min-w-0 flex-1 bg-transparent text-base text-text outline-none placeholder:text-faint"
-            />
-            <kbd className="rounded-[5px] border border-hairline px-1.5 py-0.5 font-mono text-fine">Esc</kbd>
-          </label>
+          <div className="flex items-center border-b border-rule">
+            {/* Outside the label, which would otherwise hand it every tap on the row. */}
+            {fullScreen && (
+              <DialogPrimitive.Close
+                aria-label="Close the search"
+                className="ml-1 flex size-12 shrink-0 items-center justify-center rounded-full text-soft hover:text-text focus-visible:ring-2 focus-visible:ring-accent/60 focus-visible:outline-none"
+              >
+                <ArrowLeft className="size-5" strokeWidth={1.8} />
+              </DialogPrimitive.Close>
+            )}
+            <label className={cn("flex min-h-14 min-w-0 flex-1 items-center gap-3 text-faint", fullScreen ? "pr-4 pl-2" : "px-5")}>
+              {!fullScreen && <Search className="size-[18px] shrink-0" strokeWidth={1.6} />}
+              <input
+                // eslint-disable-next-line jsx-a11y-x/no-autofocus -- the player just opened the palette to type in it
+                autoFocus
+                value={query}
+                onChange={(event) => {
+                  setQuery(event.target.value);
+                  setSelected(0);
+                  setFailure(null);
+                }}
+                onKeyDown={onKeyDown}
+                placeholder="Search games, pages and actions"
+                aria-label="Search games, pages and actions"
+                role="combobox"
+                aria-expanded="true"
+                aria-controls="command-results"
+                aria-activedescendant={results[active] ? `command-${results[active].id}` : undefined}
+                className="min-w-0 flex-1 bg-transparent text-base text-text outline-none placeholder:text-faint"
+              />
+              {!fullScreen && <kbd className="rounded-[5px] border border-hairline px-1.5 py-0.5 font-mono text-fine">Esc</kbd>}
+            </label>
+          </div>
           {failure && (
             <p role="alert" className="border-b border-rule px-5 py-3 text-sm text-amber">
               {failure}
             </p>
           )}
 
-          <ul id="command-results" role="listbox" aria-label="Results" className="max-h-[360px] overflow-y-auto p-1.5">
+          <ul
+            id="command-results"
+            role="listbox"
+            aria-label="Results"
+            className={cn("overflow-y-auto p-1.5", fullScreen ? "min-h-0 flex-1" : "max-h-[360px]")}
+          >
             {results.length === 0 && <li className="px-4 py-6 text-center text-sm text-faint">Nothing matches "{query}".</li>}
             {results.map((command, index) => (
               // eslint-disable-next-line jsx-a11y-x/click-events-have-key-events -- the search field takes the keys and points at the option

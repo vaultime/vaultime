@@ -363,8 +363,8 @@ App logs: `%LOCALAPPDATA%\com.vaultime.app\logs` on Windows and
   class, as on a phone, takes the compact shell instead (`useCompactWindow`):
   tabs at the foot for Home, Journal, Stats and Library (`TABS` in
   `pages.tsx`), and an app bar over the page with Up on pages opened from a
-  tab, the page's title once it scrolled away, search, and the rail's foot
-  on the pages of the tabs. A tab goes back to
+  tab, the page's title once it scrolled away, search, which then fills the
+  window, and the rail's foot on the pages of the tabs. A tab goes back to
   its page where the history holds it (`useTabPlaces`), else takes the place
   of another tab's page or of one of its own, so back leads Home. The
   window's size decides, never the device, and the page keeps its place in
