@@ -4,10 +4,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   ACTIVE_POLL_MS,
-  DEFAULT_IDLE_THRESHOLD_SECS,
   LIBRARY_CHANGED_EVENT,
   MINUTE_MS,
-  SETTING_KEYS,
   TRUST_BADGE_RECENT_DAYS,
 } from "@/lib/constants";
 import { useSettings } from "@/features/settings/settings-context";
@@ -16,6 +14,7 @@ import { compareTitles } from "@/lib/game-sort";
 import { isFavorite } from "@/lib/game-metadata";
 import { launcherKey, launchersOfGame } from "@/lib/launchers";
 import { listen } from "@/lib/platform";
+import { SETTINGS } from "@/lib/settings";
 import { compareTimes, toDayKey } from "@/lib/time";
 import type {
   Device,
@@ -104,10 +103,7 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
   const [playedToday, setPlayedToday] = useState(0);
   const [today, setToday] = useState(() => toDayKey(new Date()));
   const [minute, setMinute] = useState(() => Math.floor(Date.now() / MINUTE_MS));
-  const { values: settings } = useSettings();
-  const savedThreshold = Number(settings[SETTING_KEYS.idleThreshold]);
-  const idleThresholdSeconds =
-    Number.isFinite(savedThreshold) && savedThreshold > 0 ? savedThreshold : DEFAULT_IDLE_THRESHOLD_SECS;
+  const idleThresholdSeconds = useSettings().get(SETTINGS.idleThreshold);
   const [artTints, setArtTints] = useState<Record<string, ArtTintOf>>({});
   const [loaded, setLoaded] = useState(false);
   const [error, setError] = useState<string | null>(null);

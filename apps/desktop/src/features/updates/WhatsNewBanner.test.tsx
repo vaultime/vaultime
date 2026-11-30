@@ -6,9 +6,10 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { LibraryContext } from "@/features/library/library-context";
 import { SettingsContext } from "@/features/settings/settings-context";
-import { SETTING_KEYS } from "@/lib/constants";
+import { SETTINGS } from "@/lib/settings";
 import type { Game } from "@/lib/types";
 import { WhatsNewBanner } from "./WhatsNewBanner";
+import { fakeSettings } from "@/test/settings";
 
 vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: vi.fn() }));
 vi.mock("@/lib/tauri", () => ({ getAppVersion: vi.fn(async () => "0.7.0") }));
@@ -29,7 +30,7 @@ const save = vi.fn(async () => {});
 function renderBanner(values: Record<string, string>, games: Partial<Game>[]) {
   const library = { loaded: true, games, visible: [] } as unknown as NonNullable<ContextType<typeof LibraryContext>>;
   render(
-    <SettingsContext.Provider value={{ values, read: true, save, reload: vi.fn(async () => {}), reloads: 0 }}>
+    <SettingsContext.Provider value={fakeSettings(values, { store: save })}>
       <LibraryContext.Provider value={library}>
         <WhatsNewBanner />
       </LibraryContext.Provider>
@@ -43,7 +44,7 @@ describe("what's new after an update", () => {
   });
 
   it("offers the release's changes once", async () => {
-    renderBanner({ [SETTING_KEYS.whatsNewSeen]: "0.6.0" }, [{ id: "elden-ring" }]);
+    renderBanner({ [SETTINGS.whatsNewSeen.key]: "0.6.0" }, [{ id: "elden-ring" }]);
     fireEvent.click(await screen.findByRole("button", { name: /See what's new/ }));
     expect(await screen.findByText("What's new in Vaultime 0.7.0")).toBeTruthy();
     expect(screen.getByText("Seen running")).toBeTruthy();
@@ -51,17 +52,17 @@ describe("what's new after an update", () => {
     expect(save).not.toHaveBeenCalled();
     // The footer button, after the cross in the corner.
     fireEvent.click(screen.getAllByRole("button", { name: "Close" }).at(-1)!);
-    await waitFor(() => expect(save).toHaveBeenCalledWith(SETTING_KEYS.whatsNewSeen, "0.7.0"));
+    await waitFor(() => expect(save).toHaveBeenCalledWith(SETTINGS.whatsNewSeen.key, "0.7.0"));
   });
 
   it("stays away on a fresh install and remembers the version", async () => {
     renderBanner({}, []);
-    await waitFor(() => expect(save).toHaveBeenCalledWith(SETTING_KEYS.whatsNewSeen, "0.7.0"));
+    await waitFor(() => expect(save).toHaveBeenCalledWith(SETTINGS.whatsNewSeen.key, "0.7.0"));
     expect(screen.queryByRole("button", { name: /See what's new/ })).toBeNull();
   });
 
   it("stays away once the version was seen", async () => {
-    renderBanner({ [SETTING_KEYS.whatsNewSeen]: "0.7.0" }, [{ id: "elden-ring" }]);
+    renderBanner({ [SETTINGS.whatsNewSeen.key]: "0.7.0" }, [{ id: "elden-ring" }]);
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(screen.queryByRole("button", { name: /See what's new/ })).toBeNull();
     expect(save).not.toHaveBeenCalled();

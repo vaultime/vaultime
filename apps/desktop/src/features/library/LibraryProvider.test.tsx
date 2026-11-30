@@ -10,6 +10,7 @@ import { listGameLinks, listGames, listSessions } from "@/lib/tauri";
 import type { Game, Session } from "@/lib/types";
 import { useLibrary } from "./library-context";
 import { LibraryProvider } from "./LibraryProvider";
+import { fakeSettings } from "@/test/settings";
 
 /** The revision of the library the core reports. */
 let revision = 1;
@@ -45,9 +46,7 @@ vi.mock("@/lib/tauri", () => ({
 
 function start(page: ReactNode = <span />) {
   render(
-    <SettingsContext.Provider
-      value={{ values: {}, read: true, save: vi.fn(async () => {}), reload: vi.fn(async () => {}), reloads: 0 }}
-    >
+    <SettingsContext.Provider value={fakeSettings()}>
       <LibraryProvider>{page}</LibraryProvider>
     </SettingsContext.Provider>,
   );

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import { readSetting, type SettingSpec } from "@/lib/settings";
 import * as api from "@/lib/tauri";
 import type { Setting } from "@/lib/types";
 import { SettingsContext } from "./settings-context";
@@ -38,9 +39,10 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
     };
   }, []);
 
-  const save = useCallback(async (key: string, value: string) => {
-    await api.setSetting(key, value);
-    setValues((current) => ({ ...current, [key]: value }));
+  const save = useCallback(async <T,>(setting: SettingSpec<T>, value: T) => {
+    const stored = setting.write(value);
+    await api.setSetting(setting.key, stored);
+    setValues((current) => ({ ...current, [setting.key]: stored }));
   }, []);
 
   const [reloads, setReloads] = useState(0);
@@ -51,7 +53,10 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const state = useMemo(
-    () => (values ? { values, read, save, reload, reloads } : null),
+    () =>
+      values
+        ? { values, read, get: <T,>(setting: SettingSpec<T>) => readSetting(values, setting), save, reload, reloads }
+        : null,
     [values, read, save, reload, reloads],
   );
   if (!state) return null;

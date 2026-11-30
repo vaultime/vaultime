@@ -10,8 +10,9 @@ import { Input } from "@/components/ui/input";
 import { useCheckedForm } from "@/features/cloud/checked-form";
 import { useCloudSession } from "@/features/cloud/cloud-context";
 import { useSettings } from "@/features/settings/settings-context";
-import { SETTING_KEYS, VAULTIME_URL } from "@/lib/constants";
+import { VAULTIME_URL } from "@/lib/constants";
 import { openUrl } from "@/lib/platform";
+import { SETTINGS } from "@/lib/settings";
 import { logFailure } from "@/lib/utils";
 import { formatServerAddress } from "./backups";
 
@@ -21,7 +22,7 @@ const OWN_SERVER_DOCS = `${VAULTIME_URL}/docs/own-server/`;
 /** Picks the server to sign in to, the one of the last sign-in to begin with. */
 export function ServerForm() {
   const { server, forgetServer } = useCloudSession();
-  const saved = useSettings().values[SETTING_KEYS.cloudServer] ?? "";
+  const saved = useSettings().get(SETTINGS.cloudServer) ?? "";
 
   if (server) {
     return (

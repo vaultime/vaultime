@@ -10,6 +10,7 @@ import { getThisPc } from "@/lib/tauri";
 import type { CloudAuthSession, CloudBackupRecord, CloudBackupRestoreResult, ThisPc } from "@/lib/types";
 import { CloudSessionContext, type CloudSessionContextValue } from "./cloud-context";
 import { CloudPage } from "./CloudPage";
+import { fakeSettings } from "@/test/settings";
 
 vi.mock("@tauri-apps/plugin-log", () => ({ warn: vi.fn(async () => {}) }));
 vi.mock("@tauri-apps/plugin-process", () => ({ relaunch: vi.fn(async () => {}) }));
@@ -85,7 +86,7 @@ function renderPage(backup: CloudBackupRecord, result: CloudBackupRestoreResult)
   } as unknown as CloudSessionContextValue;
   const library = { refresh, thisDeviceId: "this-pc" } as unknown as NonNullable<ContextType<typeof LibraryContext>>;
   render(
-    <SettingsContext.Provider value={{ values: {}, read: true, save: vi.fn(async () => {}), reload: vi.fn(async () => {}), reloads: 0 }}>
+    <SettingsContext.Provider value={fakeSettings()}>
       <LibraryContext.Provider value={library}>
         <CloudSessionContext.Provider value={cloud}>
           <CloudPage />

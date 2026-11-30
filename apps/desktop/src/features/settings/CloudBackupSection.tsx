@@ -6,7 +6,7 @@ import { PageRow, PageSection } from "@/components/layout/Page";
 import { Switch } from "@/components/ui/switch";
 import { useCloudSession } from "@/features/cloud/cloud-context";
 import { useSettings } from "@/features/settings/settings-context";
-import { SETTING_KEYS } from "@/lib/constants";
+import { SETTINGS } from "@/lib/settings";
 import { describeError } from "@/lib/utils";
 
 /** Whether this PC uses cloud backup, which brings the Cloud page into the menu. */
@@ -18,7 +18,7 @@ export function CloudBackupSection({ onError }: { onError: (message: string | nu
   async function change(next: boolean) {
     try {
       onError(null);
-      await save(SETTING_KEYS.cloudBackup, String(next));
+      await save(SETTINGS.cloudBackup, next);
     } catch (saveError) {
       onError(describeError(saveError));
     }

@@ -19,10 +19,10 @@ import {
   CLOUD_AUTO_BACKUP_CHECK_MS,
   CLOUD_AUTO_BACKUP_INTERVAL_MS,
   MIN_BACKUP_PASSPHRASE_CHARS,
-  SETTING_KEYS,
   TOKEN_REFRESH_MARGIN_MS,
 } from "@/lib/constants";
 import { info, warn } from "@/lib/platform";
+import { SETTINGS } from "@/lib/settings";
 import {
   checkCloudServer,
   clearCloudBackupKeySecure,
@@ -93,18 +93,18 @@ export function CloudSessionProvider({ children }: { children: ReactNode }) {
   const [deviceError, setDeviceError] = useState<string | null>(null);
   const [connectionError, setConnectionError] = useState<string | null>(null);
   const [backupKeyReady, setBackupKeyReady] = useState(false);
-  const { values, read: settingsRead, save, reloads } = useSettings();
+  const { get, read: settingsRead, save, reloads } = useSettings();
   // Unset on PCs from before the switch, until the first start decides.
-  const cloudSetting = values[SETTING_KEYS.cloudBackup];
-  const enabled = cloudSetting === "true";
+  const cloudBackup = get(SETTINGS.cloudBackup);
+  const enabled = cloudBackup === true;
   // Turned off, there is no saved session to look for.
-  const initializing = cloudSetting !== "false" && bootstrapping;
-  const [autoBackup, setAutoBackupState] = useState(() => values[SETTING_KEYS.cloudAutoBackup] !== "false");
+  const initializing = cloudBackup !== false && bootstrapping;
+  const [autoBackup, setAutoBackupState] = useState(() => get(SETTINGS.cloudAutoBackup));
   // A restore replaces the setting, and the switch takes the restored one.
   const [seenReloads, setSeenReloads] = useState(reloads);
   if (reloads !== seenReloads) {
     setSeenReloads(reloads);
-    setAutoBackupState(values[SETTING_KEYS.cloudAutoBackup] !== "false");
+    setAutoBackupState(get(SETTINGS.cloudAutoBackup));
   }
   const [waitingMerges, setWaitingMerges] = useState<AutoMerge[]>([]);
   const [autoBackupError, setAutoBackupError] = useState<string | null>(null);
@@ -194,7 +194,7 @@ export function CloudSessionProvider({ children }: { children: ReactNode }) {
   async function setAutoBackup(enabled: boolean) {
     setAutoBackupState(enabled);
     try {
-      await save(SETTING_KEYS.cloudAutoBackup, String(enabled));
+      await save(SETTINGS.cloudAutoBackup, enabled);
     } catch (error) {
       setAutoBackupState(!enabled);
       throw error;
@@ -203,7 +203,7 @@ export function CloudSessionProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     // Turned off, this PC never reads a saved session or reaches the server.
-    if (cloudSetting === "false" || bootstrappedRef.current) {
+    if (cloudBackup === false || bootstrappedRef.current) {
       return;
     }
     // The ref makes this run once, also through React's development double
@@ -218,11 +218,11 @@ export function CloudSessionProvider({ children }: { children: ReactNode }) {
       // keyring at login or a failed read decides nothing for good. A
       // development build reads a sign-in of its own, so it decides nothing.
       if (
-        cloudSetting === undefined &&
+        cloudBackup === null &&
         (stored !== null || (keyringRead && settingsRead)) &&
         !(await isDevelopmentBuild().catch(() => true))
       ) {
-        await save(SETTING_KEYS.cloudBackup, String(stored !== null)).catch(
+        await save(SETTINGS.cloudBackup, stored !== null).catch(
           logFailure("deciding whether this PC uses cloud backup"),
         );
       }
@@ -266,7 +266,7 @@ export function CloudSessionProvider({ children }: { children: ReactNode }) {
     }
 
     void restoreStoredSession();
-  }, [cloudSetting, settingsRead, refreshWithToken, save]);
+  }, [cloudBackup, settingsRead, refreshWithToken, save]);
 
   function applySession(next: CloudAuthSession) {
     sessionRef.current = next;
@@ -288,7 +288,7 @@ export function CloudSessionProvider({ children }: { children: ReactNode }) {
     const info = await checkCloudServer(address);
     if (check === serverChecksRef.current) {
       setServer(info);
-      await save(SETTING_KEYS.cloudServer, info.address);
+      await save(SETTINGS.cloudServer, info.address);
     }
     return info;
   }
@@ -300,7 +300,7 @@ export function CloudSessionProvider({ children }: { children: ReactNode }) {
 
   // Once per run, so Change stays on the address field.
   function reconnectServer() {
-    const saved = values[SETTING_KEYS.cloudServer];
+    const saved = get(SETTINGS.cloudServer);
     if (reconnectedRef.current || !saved) return;
     reconnectedRef.current = true;
     connectServer(saved).catch(logFailure("connecting to the server of the last sign-in"));

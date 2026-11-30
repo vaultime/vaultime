@@ -29,17 +29,15 @@ import {
   BACKGROUND_HEADER_OPACITY_PERCENT,
   BACKGROUND_PANEL_OPACITY_PERCENT,
   GAME_ACCENT,
-  SETTING_KEYS,
   WINDOW_LOOK_INTERVAL_MS,
 } from "@/lib/constants";
 import { averageLightness } from "@/lib/game-tint";
 import { CAN } from "@/lib/platform";
+import { appearanceFromSettings, appearanceSaves, SETTINGS } from "@/lib/settings";
 import * as api from "@/lib/tauri";
 import {
   accentHues,
   accentInUse,
-  appearanceFromSettings,
-  appearanceSettings,
   resolveMode,
   themeTokens,
   windowLook,
@@ -131,7 +129,7 @@ export function AppearanceProvider({ children }: { children: ReactNode }) {
   const [gamesKnown, setGamesKnown] = useState(false);
   const [pictureLightness, setPictureLightness] = useState<{ of: string; value: number | null } | null>(null);
   // Drags wait a moment before they are saved, so a slider saves once.
-  const pending = useRef(new Map<string, { value: string; timer: number }>());
+  const pending = useRef(new Map<string, { saveNow: () => void; timer: number }>());
 
   useEffect(() => {
     const query = window.matchMedia(DARK_QUERY);
@@ -144,13 +142,13 @@ export function AppearanceProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     const waiting = pending.current;
     return () => {
-      for (const [key, { value, timer }] of waiting) {
+      for (const { saveNow, timer } of waiting.values()) {
         window.clearTimeout(timer);
-        save(key, value).catch(logFailure(`saving ${key}`));
+        saveNow();
       }
       waiting.clear();
     };
-  }, [save]);
+  }, []);
 
   const seen = usePageVisible();
   const mode = resolveMode(appearance.mode, systemDark);
@@ -263,15 +261,15 @@ export function AppearanceProvider({ children }: { children: ReactNode }) {
   const change = useCallback(
     (next: Partial<Appearance>, { gradual = false }: { gradual?: boolean } = {}) => {
       setAppearance((current) => ({ ...current, ...next }));
-      for (const [key, value] of appearanceSettings(next)) {
+      for (const { key, save: savePart } of appearanceSaves(next)) {
         const waiting = pending.current.get(key);
         if (waiting) window.clearTimeout(waiting.timer);
         pending.current.delete(key);
         const saveNow = () => {
           pending.current.delete(key);
-          save(key, value).catch(logFailure(`saving ${key}`));
+          savePart(save).catch(logFailure(`saving ${key}`));
         };
-        if (gradual) pending.current.set(key, { value, timer: window.setTimeout(saveNow, APPEARANCE_SAVE_DELAY_MS) });
+        if (gradual) pending.current.set(key, { saveNow, timer: window.setTimeout(saveNow, APPEARANCE_SAVE_DELAY_MS) });
         else saveNow();
       }
     },
@@ -284,9 +282,9 @@ export function AppearanceProvider({ children }: { children: ReactNode }) {
   // install saves nothing, so a restore can still bring the look of a backup.
   // Settings that could not be read decide nothing.
   const settleEarlierBackground = useEffectEvent((picture: string | null) => {
-    if (!read || values[SETTING_KEYS.backgroundSource] !== undefined) return;
+    if (!read || values[SETTINGS.backgroundSource.key] !== undefined) return;
     if (picture) change({ source: "picture" });
-    else if (values[SETTING_KEYS.backgroundDim] !== undefined || values[SETTING_KEYS.backgroundBlur] !== undefined) {
+    else if (values[SETTINGS.backgroundDim.key] !== undefined || values[SETTINGS.backgroundBlur.key] !== undefined) {
       change({ source: "game", dim: BACKGROUND_DIM_PERCENT.default, blur: BACKGROUND_BLUR_PX.default });
     }
   });

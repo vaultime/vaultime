@@ -11,9 +11,10 @@ import { RestorePreview } from "@/features/settings/RestorePreview";
 import { useSettings } from "@/features/settings/settings-context";
 import { useSyncFolder } from "@/features/settings/sync-folder-context";
 import { useFinishRestore } from "@/features/settings/use-finish-restore";
-import { SETTING_KEYS, SYNC_BACKUP_KEEP } from "@/lib/constants";
+import { SYNC_BACKUP_KEEP } from "@/lib/constants";
 import { backupHint } from "@/lib/merge";
 import { openFileDialog } from "@/lib/platform";
+import { SETTINGS } from "@/lib/settings";
 import * as api from "@/lib/tauri";
 import { formatLongDate } from "@/lib/time";
 import type { AutoMerge, FolderPc, LocalBackupSummary, MergePreview } from "@/lib/types";
@@ -37,10 +38,10 @@ export function SyncFolderSection({
   onRestartRequired: () => void;
 }) {
   const { sessions, refresh } = useLibrary();
-  const { values } = useSettings();
+  const { get } = useSettings();
   const finishRestore = useFinishRestore();
   const { waiting } = useSyncFolder();
-  const autoBackup = values[SETTING_KEYS.autoBackup] !== "false";
+  const autoBackup = get(SETTINGS.autoBackup);
   const [folder, setFolder] = useState<string | null>(null);
   const [pcs, setPcs] = useState<FolderPc[]>([]);
   // What is being read or changed: the folder, or a PC's merge or restore.

@@ -9,6 +9,7 @@ import { SettingsContext } from "@/features/settings/settings-context";
 import * as api from "@/lib/tauri";
 import type { LocalBackupSummary } from "@/lib/types";
 import { LocalBackupsSection } from "./LocalBackupsSection";
+import { fakeSettings } from "@/test/settings";
 
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn(async () => "D:\\Backups\\Laptop") }));
 vi.mock("@tauri-apps/plugin-log", () => ({ warn: vi.fn(async () => {}) }));
@@ -44,7 +45,7 @@ function renderSection() {
   const reload = vi.fn(async () => {});
   const library = { refresh, thisDeviceId: "this-pc" } as unknown as NonNullable<ContextType<typeof LibraryContext>>;
   const section = (values: Record<string, string>, reloads: number) => (
-    <SettingsContext.Provider value={{ values, read: true, save: vi.fn(async () => {}), reload, reloads }}>
+    <SettingsContext.Provider value={fakeSettings(values, { reload, reloads })}>
       <LibraryContext.Provider value={library}>
         <LocalBackupsSection
           initial={{ autoBackup: true, folder: "C:\\Backups", snapshots: [] }}

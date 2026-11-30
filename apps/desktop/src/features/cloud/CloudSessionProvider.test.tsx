@@ -20,6 +20,7 @@ import type { CloudServerInfo } from "@/lib/types";
 import { useCloudSession } from "./cloud-context";
 import { CloudSessionProvider } from "./CloudSessionProvider";
 import { ServerForm } from "./ServerForm";
+import { fakeSettings } from "@/test/settings";
 
 vi.mock("@tauri-apps/plugin-log", () => ({ info: vi.fn(async () => {}), warn: vi.fn(async () => {}) }));
 vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: vi.fn() }));
@@ -61,7 +62,7 @@ const SESSION = JSON.stringify({
 function start(values: Record<string, string> = {}, read = true) {
   const save = vi.fn(async () => {});
   render(
-    <SettingsContext.Provider value={{ values, read, save, reload: vi.fn(async () => {}), reloads: 0 }}>
+    <SettingsContext.Provider value={fakeSettings(values, { read, store: save })}>
       <CloudSessionProvider>
         <span />
       </CloudSessionProvider>
@@ -131,9 +132,7 @@ describe("the server of the Cloud page", () => {
     vi.mocked(loadCloudSessionSecure).mockResolvedValue(null);
     const save = vi.fn(async () => {});
     render(
-      <SettingsContext.Provider
-        value={{ values: { cloud_backup: "true", cloud_server: first.address }, read: true, save, reload: vi.fn(async () => {}), reloads: 0 }}
-      >
+      <SettingsContext.Provider value={fakeSettings({ cloud_backup: "true", cloud_server: first.address }, { store: save })}>
         <CloudSessionProvider>
           <ServerForm />
         </CloudSessionProvider>
@@ -198,9 +197,7 @@ describe("the server of the Cloud page", () => {
     }
     vi.mocked(loadCloudSessionSecure).mockResolvedValue(null);
     render(
-      <SettingsContext.Provider
-        value={{ values: { cloud_backup: "true", cloud_server: first.address }, read: true, save: vi.fn(async () => {}), reload: vi.fn(async () => {}), reloads: 0 }}
-      >
+      <SettingsContext.Provider value={fakeSettings({ cloud_backup: "true", cloud_server: first.address })}>
         <CloudSessionProvider>
           <ServerForm />
           <SignUp />
@@ -315,15 +312,7 @@ describe("the names of registered PCs", () => {
       return { kind: "answer" as const, status: 200, body };
     });
     render(
-      <SettingsContext.Provider
-        value={{
-          values: { cloud_backup: "true", cloud_auto_backup_enabled: "false" },
-          read: true,
-          save: vi.fn(async () => {}),
-          reload: vi.fn(async () => {}),
-          reloads: 0,
-        }}
-      >
+      <SettingsContext.Provider value={fakeSettings({ cloud_backup: "true", cloud_auto_backup_enabled: "false" })}>
         <CloudSessionProvider>
           <Names />
         </CloudSessionProvider>

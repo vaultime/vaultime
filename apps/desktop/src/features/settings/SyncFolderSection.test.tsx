@@ -7,10 +7,11 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { LibraryContext } from "@/features/library/library-context";
 import { SettingsContext } from "@/features/settings/settings-context";
 import { SyncFolderContext } from "@/features/settings/sync-folder-context";
-import { SETTING_KEYS } from "@/lib/constants";
+import { SETTINGS } from "@/lib/settings";
 import * as api from "@/lib/tauri";
 import type { AutoMerge, FolderPc, LocalBackupSummary } from "@/lib/types";
 import { SyncFolderSection } from "./SyncFolderSection";
+import { fakeSettings } from "@/test/settings";
 
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn(async () => "D:\\Dropbox") }));
 vi.mock("@tauri-apps/plugin-log", () => ({ warn: vi.fn(async () => {}) }));
@@ -69,7 +70,7 @@ function renderSection(values: Record<string, string> = {}, waiting: AutoMerge[]
   } as unknown as NonNullable<ContextType<typeof LibraryContext>>;
   const onRestartRequired = vi.fn();
   render(
-    <SettingsContext.Provider value={{ values, read: true, save: vi.fn(async () => {}), reload: vi.fn(async () => {}), reloads: 0 }}>
+    <SettingsContext.Provider value={fakeSettings(values)}>
       <LibraryContext.Provider value={library}>
         <SyncFolderContext.Provider value={{ waiting }}>
           <SyncFolderSection onError={vi.fn()} onRestartRequired={onRestartRequired} />
@@ -106,7 +107,7 @@ describe("the sync folder in Settings", () => {
   it("says no new backup reaches the folder while automatic backups are off", async () => {
     vi.mocked(api.getSyncFolder).mockResolvedValue(FOLDER);
     vi.mocked(api.listSyncFolderPcs).mockResolvedValue([]);
-    renderSection({ [SETTING_KEYS.autoBackup]: "false" });
+    renderSection({ [SETTINGS.autoBackup.key]: "false" });
 
     expect(await screen.findByText(/Automatic backups are off/)).toBeTruthy();
     expect(screen.getByText("No backups in the folder yet.")).toBeTruthy();

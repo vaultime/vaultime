@@ -32,15 +32,16 @@ import {
 import { LastPlayed } from "@/features/library/components/LastPlayed";
 import { useLibrary, useMinute, type GameSummary } from "@/features/library/library-context";
 import { useSettings } from "@/features/settings/settings-context";
-import { MINUTE_MS, SETTING_KEYS, TRUST_BADGE_RECENT_DAYS } from "@/lib/constants";
+import { MINUTE_MS, TRUST_BADGE_RECENT_DAYS } from "@/lib/constants";
 import { onFind } from "@/lib/find";
-import { GAME_GROUPS, groupGames, isGameGroup, type GameGroup } from "@/lib/game-groups";
-import { GAME_SORTS, isGameSort, sortGames, type GameSort } from "@/lib/game-sort";
+import { GAME_GROUPS, groupGames, type GameGroup } from "@/lib/game-groups";
+import { GAME_SORTS, sortGames, type GameSort } from "@/lib/game-sort";
 import { GAME_STATUS_LABELS, GAME_STATUSES } from "@/lib/game-status";
 import { launcherTitle, launcherWhere } from "@/lib/launchers";
 import { CAN } from "@/lib/platform";
 import { launcherPlaytime } from "@/lib/sentences";
 import { matchesGame } from "@/lib/search";
+import { SETTINGS } from "@/lib/settings";
 import type { Game, GameStatus } from "@/lib/types";
 import { formatHoursShort } from "@/lib/time";
 import { scrollMotion } from "@/lib/anchors";
@@ -69,15 +70,9 @@ export function GameGrid({
   onEdit: (game: Game) => void;
   onDelete: (game: Game) => void;
 }) {
-  const { values, save } = useSettings();
-  const [sort, setSort] = useState<GameSort>(() => {
-    const saved = values[SETTING_KEYS.librarySort];
-    return isGameSort(saved) ? saved : "recent";
-  });
-  const [group, setGroup] = useState<GameGroup>(() => {
-    const saved = values[SETTING_KEYS.libraryGroup];
-    return isGameGroup(saved) ? saved : "none";
-  });
+  const { get, save } = useSettings();
+  const [sort, setSort] = useState(() => get(SETTINGS.librarySort));
+  const [group, setGroup] = useState(() => get(SETTINGS.libraryGroup));
   const { links, devices, thisDeviceId } = useLibrary();
   const minute = useMinute();
   const [filter, setFilter] = useState<GameStatus | "all">("all");
@@ -109,12 +104,12 @@ export function GameGrid({
 
   function changeSort(next: GameSort) {
     setSort(next);
-    save(SETTING_KEYS.librarySort, next).catch(logFailure("saving the sort of All games"));
+    save(SETTINGS.librarySort, next).catch(logFailure("saving the sort of All games"));
   }
 
   function changeGroup(next: GameGroup) {
     setGroup(next);
-    save(SETTING_KEYS.libraryGroup, next).catch(logFailure("saving the groups of All games"));
+    save(SETTINGS.libraryGroup, next).catch(logFailure("saving the groups of All games"));
   }
 
   useEffect(

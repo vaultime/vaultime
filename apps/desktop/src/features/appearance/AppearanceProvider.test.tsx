@@ -12,9 +12,9 @@ import {
   APPEARANCE_GAME_CACHE_KEY,
   BACKGROUND_BLUR_PX,
   BACKGROUND_DIM_PERCENT,
-  SETTING_KEYS,
   WINDOW_LOOK_INTERVAL_MS,
 } from "@/lib/constants";
+import { SETTINGS } from "@/lib/settings";
 import * as api from "@/lib/tauri";
 import { useAppearance, type GamesInFront } from "./appearance-context";
 import { AppearanceProvider } from "./AppearanceProvider";
@@ -83,7 +83,7 @@ describe("the backdrop", () => {
 
   it("dims dark art more in light mode, where the text is dark", async () => {
     vi.mocked(api.listSettings).mockResolvedValueOnce([
-      { key: SETTING_KEYS.appearanceMode, value: "light", updated_at: "2026-11-17T07:00:00.000Z" },
+      { key: SETTINGS.appearanceMode.key, value: "light", updated_at: "2026-11-17T07:00:00.000Z" },
     ]);
     render(
       <SettingsProvider>
@@ -99,8 +99,8 @@ describe("the backdrop", () => {
 
 /** Dim and blur a player set for a background picture before the update. */
 const EARLIER_DIM_AND_BLUR = [
-  { key: SETTING_KEYS.backgroundDim, value: "82", updated_at: "2026-10-20T08:00:00.000Z" },
-  { key: SETTING_KEYS.backgroundBlur, value: "8", updated_at: "2026-10-20T08:00:00.000Z" },
+  { key: SETTINGS.backgroundDim.key, value: "82", updated_at: "2026-10-20T08:00:00.000Z" },
+  { key: SETTINGS.backgroundBlur.key, value: "8", updated_at: "2026-10-20T08:00:00.000Z" },
 ];
 
 describe("an update", () => {
@@ -117,9 +117,9 @@ describe("an update", () => {
     );
     const backdrop = await screen.findByLabelText("Backdrop");
     await waitFor(() => expect(backdrop.textContent).toBe("data:image/png;base64,cGljdHVyZQ=="));
-    expect(api.setSetting).toHaveBeenCalledWith(SETTING_KEYS.backgroundSource, "picture");
-    expect(api.setSetting).not.toHaveBeenCalledWith(SETTING_KEYS.backgroundDim, expect.anything());
-    expect(api.setSetting).not.toHaveBeenCalledWith(SETTING_KEYS.backgroundBlur, expect.anything());
+    expect(api.setSetting).toHaveBeenCalledWith(SETTINGS.backgroundSource.key, "picture");
+    expect(api.setSetting).not.toHaveBeenCalledWith(SETTINGS.backgroundDim.key, expect.anything());
+    expect(api.setSetting).not.toHaveBeenCalledWith(SETTINGS.backgroundBlur.key, expect.anything());
   });
 
   it("starts the art at the default dim and blur without a picture", async () => {
@@ -134,8 +134,8 @@ describe("an update", () => {
     );
     const dim = await screen.findByLabelText("Dim");
     await waitFor(() => expect(dim.textContent).toBe(String(BACKGROUND_DIM_PERCENT.default)));
-    expect(api.setSetting).toHaveBeenCalledWith(SETTING_KEYS.backgroundSource, "game");
-    expect(api.setSetting).toHaveBeenCalledWith(SETTING_KEYS.backgroundBlur, String(BACKGROUND_BLUR_PX.default));
+    expect(api.setSetting).toHaveBeenCalledWith(SETTINGS.backgroundSource.key, "game");
+    expect(api.setSetting).toHaveBeenCalledWith(SETTINGS.backgroundBlur.key, String(BACKGROUND_BLUR_PX.default));
   });
 
   it("saves nothing on a fresh install, so a restore can still bring the look of a backup", async () => {
@@ -176,7 +176,7 @@ describe("an update", () => {
   it("leaves dim and blur alone once a background was chosen", async () => {
     vi.mocked(api.listSettings).mockResolvedValueOnce([
       ...EARLIER_DIM_AND_BLUR,
-      { key: SETTING_KEYS.backgroundSource, value: "game", updated_at: "2026-11-17T08:00:00.000Z" },
+      { key: SETTINGS.backgroundSource.key, value: "game", updated_at: "2026-11-17T08:00:00.000Z" },
     ]);
     vi.mocked(api.setSetting).mockClear();
     render(
@@ -267,7 +267,7 @@ describe("the look after a restore", () => {
   it("follows the settings the restore brought", async () => {
     vi.mocked(api.listSettings)
       .mockResolvedValueOnce([])
-      .mockResolvedValueOnce([{ key: SETTING_KEYS.appearanceAccent, value: "teal", updated_at: "2026-10-20T08:00:00.000Z" }]);
+      .mockResolvedValueOnce([{ key: SETTINGS.appearanceAccent.key, value: "teal", updated_at: "2026-10-20T08:00:00.000Z" }]);
     render(
       <SettingsProvider>
         <AppearanceProvider>

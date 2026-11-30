@@ -8,6 +8,7 @@ import { CloudSessionContext, type CloudSessionContextValue } from "@/features/c
 import { SettingsContext } from "@/features/settings/settings-context";
 import type { CloudServerInfo } from "@/lib/types";
 import { ServerForm } from "./ServerForm";
+import { fakeSettings } from "@/test/settings";
 
 vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: vi.fn() }));
 vi.mock("@tauri-apps/plugin-log", () => ({ warn: vi.fn(async () => {}) }));
@@ -38,7 +39,7 @@ function renderForm(check: (address: string) => Promise<CloudServerInfo>, saved?
   }
   const values: Record<string, string> = saved ? { cloud_server: saved } : {};
   render(
-    <SettingsContext.Provider value={{ values, read: true, save: vi.fn(async () => {}), reload: vi.fn(async () => {}), reloads: 0 }}>
+    <SettingsContext.Provider value={fakeSettings(values)}>
       <Cloud />
     </SettingsContext.Provider>,
   );

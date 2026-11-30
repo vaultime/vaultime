@@ -10,8 +10,9 @@ import { useLibrary } from "@/features/library/library-context";
 import { useSettings } from "@/features/settings/settings-context";
 import { RestorePreview } from "@/features/settings/RestorePreview";
 import { useFinishRestore } from "@/features/settings/use-finish-restore";
-import { AUTO_BACKUP_KEEP, SETTING_KEYS } from "@/lib/constants";
+import { AUTO_BACKUP_KEEP } from "@/lib/constants";
 import { openFileDialog } from "@/lib/platform";
+import { SETTINGS } from "@/lib/settings";
 import * as api from "@/lib/tauri";
 import { formatSessionStart } from "@/lib/time";
 import type { BackupSnapshot, LocalBackupSummary } from "@/lib/types";
@@ -38,14 +39,14 @@ export function LocalBackupsSection({
   onRestartRequired: () => void;
 }) {
   const { thisDeviceId } = useLibrary();
-  const { values, save, reloads } = useSettings();
+  const { get, save, reloads } = useSettings();
   const finishRestore = useFinishRestore();
   const [autoBackup, setAutoBackup] = useState(initial.autoBackup);
   // A restore replaces the setting, and the switch takes the restored one.
   const [seenReloads, setSeenReloads] = useState(reloads);
   if (reloads !== seenReloads) {
     setSeenReloads(reloads);
-    setAutoBackup(values[SETTING_KEYS.autoBackup] !== "false");
+    setAutoBackup(get(SETTINGS.autoBackup));
   }
   const [folder, setFolder] = useState(initial.folder);
   const [snapshots, setSnapshots] = useState(initial.snapshots);
@@ -58,7 +59,7 @@ export function LocalBackupsSection({
   async function changeAutoBackup(next: boolean) {
     setAutoBackup(next);
     try {
-      await save(SETTING_KEYS.autoBackup, String(next));
+      await save(SETTINGS.autoBackup, next);
     } catch (saveError) {
       setAutoBackup(!next);
       onError(describeError(saveError));
@@ -101,7 +102,7 @@ export function LocalBackupsSection({
     run(async () => {
       const picked = await chooseFolder("Choose where automatic backups go");
       if (!picked) return;
-      await save(SETTING_KEYS.autoBackupFolder, picked);
+      await save(SETTINGS.autoBackupFolder, picked);
       setFolder(await api.getAutoBackupFolder());
     });
 

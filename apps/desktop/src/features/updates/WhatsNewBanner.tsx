@@ -6,7 +6,7 @@ import { Sparkles, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useLibrary } from "@/features/library/library-context";
 import { useSettings } from "@/features/settings/settings-context";
-import { SETTING_KEYS } from "@/lib/constants";
+import { SETTINGS } from "@/lib/settings";
 import * as api from "@/lib/tauri";
 import { loadReleaseNotes, type Release } from "@/lib/whats-new";
 import { WhatsNewDialog } from "./WhatsNewDialog";
@@ -16,13 +16,13 @@ import { WhatsNewDialog } from "./WhatsNewDialog";
  * A fresh install has nothing to catch up on and shows none.
  */
 export function WhatsNewBanner() {
-  const { values, read, save } = useSettings();
+  const { get, read, save } = useSettings();
   const { loaded, games } = useLibrary();
   const [version, setVersion] = useState<string | null>(null);
   const [release, setRelease] = useState<Release | null>(null);
   const [open, setOpen] = useState(false);
-  const seen = values[SETTING_KEYS.whatsNewSeen];
-  const fresh = seen === undefined && games.length === 0;
+  const seen = get(SETTINGS.whatsNewSeen);
+  const fresh = seen === null && games.length === 0;
 
   useEffect(() => {
     api
@@ -34,7 +34,7 @@ export function WhatsNewBanner() {
   useEffect(() => {
     if (!version || !read || !loaded || seen === version) return;
     if (fresh) {
-      save(SETTING_KEYS.whatsNewSeen, version).catch(() => {});
+      save(SETTINGS.whatsNewSeen, version).catch(() => {});
       return;
     }
     let cancelled = false;
@@ -42,7 +42,7 @@ export function WhatsNewBanner() {
       .then((notes) => {
         if (cancelled) return;
         if (notes) setRelease(notes);
-        else save(SETTING_KEYS.whatsNewSeen, version).catch(() => {});
+        else save(SETTINGS.whatsNewSeen, version).catch(() => {});
       })
       .catch(() => {});
     return () => {
@@ -53,7 +53,7 @@ export function WhatsNewBanner() {
   if (!release || !version) return null;
   const done = () => {
     setOpen(false);
-    save(SETTING_KEYS.whatsNewSeen, version).catch(() => {});
+    save(SETTINGS.whatsNewSeen, version).catch(() => {});
   };
 
   return (

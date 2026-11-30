@@ -8,7 +8,7 @@ import { Notice, PageHeader, PageRow, PageSection } from "@/components/layout/Pa
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import { useLibrary } from "@/features/library/library-context";
-import { useSettings } from "@/features/settings/settings-context";
+import { useSettings, type SettingsState } from "@/features/settings/settings-context";
 import { AppearanceSection } from "@/features/settings/AppearanceSection";
 import { CloudBackupSection } from "@/features/settings/CloudBackupSection";
 import { DetectionSection } from "@/features/settings/DetectionSection";
@@ -26,12 +26,11 @@ import { WindowSection } from "@/features/settings/WindowSection";
 import { WhatsNewDialog } from "@/features/updates/WhatsNewDialog";
 import {
   COPYRIGHT_NOTICE,
-  DEFAULT_IDLE_THRESHOLD_SECS,
   IDLE_SAVE_DELAY_MS,
-  SETTING_KEYS,
   VAULTIME_URL,
 } from "@/lib/constants";
 import { autostartEnabled, CAN, disableAutostart, enableAutostart, openUrl, relaunch } from "@/lib/platform";
+import { SETTINGS, type SettingSpec } from "@/lib/settings";
 import * as api from "@/lib/tauri";
 import type { BackupSnapshot, TrackingDiagnostics, TrayStatus } from "@/lib/types";
 import { describeError, logFailure } from "@/lib/utils";
@@ -52,23 +51,22 @@ const LINKS = [
 ];
 
 /** What the switches of the page show for the saved settings. */
-function switchesFrom(values: Record<string, string>) {
-  const seconds = Number(values[SETTING_KEYS.idleThreshold] ?? DEFAULT_IDLE_THRESHOLD_SECS);
+function switchesFrom(get: SettingsState["get"]) {
   return {
-    idleSeconds: Number.isFinite(seconds) ? seconds : DEFAULT_IDLE_THRESHOLD_SECS,
-    closeToTray: values[SETTING_KEYS.closeToTray] !== "false",
-    autoDiscover: values[SETTING_KEYS.autoDiscover] !== "false",
-    journalScreenshots: values[SETTING_KEYS.journalScreenshots] !== "false",
-    autoBackup: values[SETTING_KEYS.autoBackup] !== "false",
-    backgroundActive: values[SETTING_KEYS.backgroundActive] === "true",
+    idleSeconds: get(SETTINGS.idleThreshold),
+    closeToTray: get(SETTINGS.closeToTray),
+    autoDiscover: get(SETTINGS.autoDiscover),
+    journalScreenshots: get(SETTINGS.journalScreenshots),
+    autoBackup: get(SETTINGS.autoBackup),
+    backgroundActive: get(SETTINGS.backgroundActive),
   };
 }
 
 export function SettingsPage() {
   const { refresh, summaries } = useLibrary();
-  const { values, save, reloads } = useSettings();
+  const { get, save, reloads } = useSettings();
   // Read once when the page opens, as the switches keep their own state.
-  const [initial] = useState(() => switchesFrom(values));
+  const [initial] = useState(() => switchesFrom(get));
   const [loaded, setLoaded] = useState(false);
   // What the command palette asked for, like ?do=backup, once the page is there.
   const [params, setParams] = useSearchParams();
@@ -80,8 +78,8 @@ export function SettingsPage() {
   const pendingIdle = useRef<{ seconds: number; timer: number } | null>(null);
   // A restore saves another idle time, which a failed change falls back to.
   useEffect(() => {
-    savedIdle.current = switchesFrom(values).idleSeconds;
-  }, [values]);
+    savedIdle.current = get(SETTINGS.idleThreshold);
+  }, [get]);
   const [backgroundActive, setBackgroundActive] = useState(initial.backgroundActive);
   const [diagnostics, setDiagnostics] = useState<TrackingDiagnostics | null>(null);
   const [backups, setBackups] = useState<{ autoBackup: boolean; folder: string; snapshots: BackupSnapshot[] }>({
@@ -102,7 +100,7 @@ export function SettingsPage() {
   // A restore replaces these settings, and the switches take the restored ones.
   const [seenReloads, setSeenReloads] = useState(reloads);
   if (reloads !== seenReloads) {
-    const restored = switchesFrom(values);
+    const restored = switchesFrom(get);
     setSeenReloads(reloads);
     setIdleSeconds(restored.idleSeconds);
     setBackgroundActive(restored.backgroundActive);
@@ -149,7 +147,7 @@ export function SettingsPage() {
       if (!pending) return;
       pendingIdle.current = null;
       window.clearTimeout(pending.timer);
-      save(SETTING_KEYS.idleThreshold, String(pending.seconds)).catch(logFailure("saving the idle time"));
+      save(SETTINGS.idleThreshold, pending.seconds).catch(logFailure("saving the idle time"));
     },
     [save],
   );
@@ -160,7 +158,7 @@ export function SettingsPage() {
     if (pendingIdle.current) window.clearTimeout(pendingIdle.current.timer);
     const timer = window.setTimeout(() => {
       pendingIdle.current = null;
-      save(SETTING_KEYS.idleThreshold, String(next))
+      save(SETTINGS.idleThreshold, next)
         .then(() => {
           savedIdle.current = next;
           setError(null);
@@ -184,7 +182,7 @@ export function SettingsPage() {
       setError(describeError(saveError));
     }
   }
-  const saveSetting = (key: string, next: boolean) => () => save(key, String(next));
+  const saveSetting = (setting: SettingSpec<boolean>, next: boolean) => () => save(setting, next);
 
   useScrollToAnchor(loaded);
   // A request from the palette runs once the page is there, also when
@@ -278,7 +276,7 @@ export function SettingsPage() {
               id="background-active"
               checked={backgroundActive}
               onCheckedChange={(checked) =>
-                void toggle(setBackgroundActive, checked, saveSetting(SETTING_KEYS.backgroundActive, checked))
+                void toggle(setBackgroundActive, checked, saveSetting(SETTINGS.backgroundActive, checked))
               }
             />
           </PageRow>
@@ -296,7 +294,7 @@ export function SettingsPage() {
                 checked={tray !== "none" && closeToTray}
                 disabled={tray === "none"}
                 onCheckedChange={(checked) =>
-                  void toggle(setCloseToTray, checked, saveSetting(SETTING_KEYS.closeToTray, checked))
+                  void toggle(setCloseToTray, checked, saveSetting(SETTINGS.closeToTray, checked))
                 }
               />
             </PageRow>
@@ -326,7 +324,7 @@ export function SettingsPage() {
                 id="auto-discover"
                 checked={autoDiscover}
                 onCheckedChange={(checked) =>
-                  void toggle(setAutoDiscover, checked, saveSetting(SETTING_KEYS.autoDiscover, checked))
+                  void toggle(setAutoDiscover, checked, saveSetting(SETTINGS.autoDiscover, checked))
                 }
               />
             </PageRow>
@@ -347,7 +345,7 @@ export function SettingsPage() {
               id="journal-screenshots"
               checked={journalScreenshots}
               onCheckedChange={(checked) =>
-                void toggle(setJournalScreenshots, checked, saveSetting(SETTING_KEYS.journalScreenshots, checked))
+                void toggle(setJournalScreenshots, checked, saveSetting(SETTINGS.journalScreenshots, checked))
               }
             />
           </PageRow>
@@ -444,7 +442,7 @@ export function SettingsPage() {
                   onClose={() => {
                     setShowingWhatsNew(false);
                     // Seen here, the line over the page goes too.
-                    save(SETTING_KEYS.whatsNewSeen, release.version).catch(() => {});
+                    save(SETTINGS.whatsNewSeen, release.version).catch(() => {});
                   }}
                 />
               )}
