@@ -284,6 +284,21 @@ pub const USAGE_SEAMLESS_GAP_MS: i64 = 3_000;
 /// back as far as Android keeps the history and brings in what the restored
 /// sessions lack.
 pub const USAGE_READ_UNTIL_SETTING: &str = "usage_read_until";
+/// How far back the first read of a phone's usage history goes, as far as
+/// Android keeps it.
+pub const USAGE_FIRST_READ_MS: i64 = 10 * 24 * 60 * 60 * 1000;
+/// Folder of the usage journal in the data folder, which the phone's daily
+/// worker writes. Same as `JOURNAL_DIR` in `UsageJournalWorker.kt`.
+pub const USAGE_JOURNAL_DIR: &str = "usage-journal";
+/// Extension of the journal's files of one day each, JSON lines. Same as
+/// `JOURNAL_EXTENSION` in `UsageJournalWorker.kt`.
+pub const USAGE_JOURNAL_EXTENSION: &str = "jsonl";
+/// File in the usage journal with the packages the worker copies. Same as
+/// `PACKAGES_FILE` in `UsageJournalWorker.kt`.
+pub const USAGE_PACKAGES_FILE: &str = "packages";
+/// Folder in the data folder with the covers made from the icons of phone
+/// games, the files their artwork came from.
+pub const APP_ICONS_DIR: &str = "app-icons";
 /// Source of a cover made from an app's icon, which the cover picker lists
 /// with the images Vaultime found.
 pub const APP_ICON_SOURCE: &str = "app_icon";

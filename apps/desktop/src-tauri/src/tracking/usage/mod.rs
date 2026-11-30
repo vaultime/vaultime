@@ -7,10 +7,12 @@
 //! tested on every platform.
 
 mod events;
+pub mod games;
 mod import;
+pub mod journal;
 mod stretches;
 #[cfg(test)]
 mod tests;
 
-pub use events::RawUsageEvent;
+pub use events::{RawUsageEvent, STRETCH_KINDS};
 pub use import::{USAGE_SOURCE, UsageRead, read, read_until};

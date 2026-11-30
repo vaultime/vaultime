@@ -24,6 +24,18 @@ const SCREEN_NON_INTERACTIVE: i32 = 16;
 const DEVICE_SHUTDOWN: i32 = 26;
 const DEVICE_STARTUP: i32 = 27;
 
+/// The event types a read asks the phone for, all others move no stretch.
+/// An activity always pauses before it stops, and the stop of a screen may
+/// come after another one of the same kind came to the front, so a stop
+/// moves none.
+pub const STRETCH_KINDS: [i32; 5] = [
+    ACTIVITY_RESUMED,
+    ACTIVITY_PAUSED,
+    SCREEN_NON_INTERACTIVE,
+    DEVICE_SHUTDOWN,
+    DEVICE_STARTUP,
+];
+
 /// What an event means for the stretches apps spend in front.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum UsageKind {
