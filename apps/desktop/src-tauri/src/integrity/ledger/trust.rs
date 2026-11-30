@@ -38,7 +38,7 @@ pub(crate) fn any_broken(conn: &Connection, keys: &HashSet<String>) -> Result<bo
 }
 
 /// The keys of another PC that this PC's own ledgers trust.
-pub(crate) fn trusted_keys(conn: &Connection, device_id: &str) -> Result<HashSet<String>> {
+pub(super) fn trusted_keys(conn: &Connection, device_id: &str) -> Result<HashSet<String>> {
     let mine = own_keys()?;
     if any_broken(conn, &mine)? {
         return Ok(HashSet::new());
@@ -47,7 +47,7 @@ pub(crate) fn trusted_keys(conn: &Connection, device_id: &str) -> Result<HashSet
 }
 
 /// Every PC this PC's own ledgers trust keys of, with those keys.
-pub(crate) fn all_trusted(conn: &Connection) -> Result<HashMap<String, HashSet<String>>> {
+pub(super) fn all_trusted(conn: &Connection) -> Result<HashMap<String, HashSet<String>>> {
     let mine = own_keys()?;
     if any_broken(conn, &mine)? {
         return Ok(HashMap::new());
@@ -75,7 +75,7 @@ fn seen_devices(conn: &Connection) -> Result<HashSet<String>> {
 
 /// A PC this PC has seen, as its row: id, platform, app version, name and
 /// when it was merged.
-pub(crate) type SeenPc = (String, String, String, Option<String>, Option<String>);
+pub(super) type SeenPc = (String, String, String, Option<String>, Option<String>);
 
 /// The PCs other than this one that this PC has seen, see `seen_devices`.
 pub(crate) fn seen_pcs(conn: &Connection) -> Result<Vec<SeenPc>> {

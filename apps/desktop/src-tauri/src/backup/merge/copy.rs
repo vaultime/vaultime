@@ -44,7 +44,7 @@ pub(super) fn copy_from<T>(
     })
 }
 
-pub(super) fn attach(conn: &Connection, path: &Path) -> Result<()> {
+fn attach(conn: &Connection, path: &Path) -> Result<()> {
     conn.execute(
         &format!("ATTACH DATABASE ?1 AS {SOURCE}"),
         [path.to_string_lossy()],

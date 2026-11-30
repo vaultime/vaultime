@@ -289,14 +289,14 @@ pub(super) fn signed_by(key_id: &str, hash: &str, signature: &str) -> bool {
 
 /// The ledger check as last done for a database: its newest row then, the
 /// chain of each key and what they say together.
-pub(super) struct Checked {
+struct Checked {
     pub(super) newest: Option<(i64, String)>,
     pub(super) chains: HashMap<String, KeyChain>,
     pub(super) state: LedgerState,
 }
 
 /// The ledger checks of each database, by its path.
-pub(super) type StateCache = Mutex<HashMap<String, Checked>>;
+type StateCache = Mutex<HashMap<String, Checked>>;
 
 fn state_cache() -> &'static StateCache {
     static CACHE: OnceLock<StateCache> = OnceLock::new();

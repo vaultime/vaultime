@@ -793,7 +793,7 @@ mod tests {
                 "UPDATE sessions SET runtime_ms = 999 WHERE id = ?1",
                 [&session.id],
             )
-            .map_err(Into::into)
+            .map_err(crate::db::repo::map_db)
         })
         .unwrap();
         assert_eq!(

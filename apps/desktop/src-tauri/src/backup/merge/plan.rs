@@ -167,7 +167,7 @@ fn unvouched_here(conn: &Connection, session_id: &str) -> Result<bool> {
 }
 
 /// Sessions added by hand here that overlap a session that comes in.
-pub(super) fn overlapping_manual(db: &Database, sessions: &[Planned]) -> Result<usize> {
+fn overlapping_manual(db: &Database, sessions: &[Planned]) -> Result<usize> {
     let manual: Vec<(String, String)> = db.with_conn(|conn| {
         let mut stmt = conn.prepare(
             "SELECT started_at_wall, ended_at_wall FROM sessions

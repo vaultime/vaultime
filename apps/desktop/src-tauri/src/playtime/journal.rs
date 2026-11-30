@@ -636,7 +636,7 @@ mod tests {
                  VALUES (?1, ?2, ?3, ?4)",
                 params![format!("{game_id}-{at}"), game_id, status, at],
             )
-            .map_err(Into::into)
+            .map_err(crate::db::repo::map_db)
         })
         .unwrap();
     }

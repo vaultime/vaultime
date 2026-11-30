@@ -87,7 +87,7 @@ fn check_same_schema(staged: &Database) -> Result<()> {
 }
 
 /// A part of a database: its type, name, table and statement.
-pub(super) type SchemaPart = (String, String, String, Option<String>);
+type SchemaPart = (String, String, String, Option<String>);
 
 /// Every part of a database, its statements exactly as stored, since even
 /// a moved line break can end a comment elsewhere. Only a CRLF reads as the
