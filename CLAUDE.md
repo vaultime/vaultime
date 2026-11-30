@@ -31,7 +31,7 @@ downloads.
 - macOS code paths may stay, but nothing builds or tests them.
 - The Android app is the same core and pages. `boot` is the start every app
   shares. The desktop shell in `desktop.rs` adds the tracker, discovery, the
-  tray, the window and the login item on top, the phone shell in `phone.rs`
+  tray, the window and the login item on top, the phone shell in `phone/`
   an engine without a tracker, and its page says what the desktop shows in
   message boxes. Code that only a desktop has, like the tray, window sizes,
   dialogs, the updater and the login item, sits behind `cfg(desktop)` with
@@ -40,6 +40,12 @@ downloads.
   builds for, and `CAN` leaves out what a phone cannot do. CI checks the
   core with clippy for `aarch64-linux-android`, builds the APK and starts it
   in the emulator.
+- The Android window draws edge to edge, but its activity keeps the page
+  clear of the system bars, the cutout and the keyboard itself, as WebView
+  reports them only from version 140, and tells the page the rest as CSS
+  variables on its root, set before its scripts run: `--gesture-*` for the
+  strips where a swipe means back or home and `--keyboard`
+  (`PageEnvironment.kt`). The smoke test checks that the page hears them.
 - Windows uses Win32 APIs for foreground and idle detection. Linux talks to
   the X server directly (x11rb, XWayland included) and reads GNOME's idle
   monitor over D-Bus on Wayland, with a CPU heuristic as the fallback.

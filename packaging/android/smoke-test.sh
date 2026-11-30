@@ -4,8 +4,9 @@
 
 # Installs the APK on the running emulator or phone, gives it usage access,
 # starts Vaultime and checks that the core opened its data, asked the usage
-# plugin and nothing crashed, and that back on the first page leaves it
-# running. Saves what the screen shows to the second argument.
+# plugin and nothing crashed, that the page hears where the bars are when
+# the screen turns, and that back on the first page leaves it running.
+# Saves what the screen shows to the second argument.
 #
 #   packaging/android/smoke-test.sh <apk> [screenshot.png]
 set -euo pipefail
@@ -23,6 +24,33 @@ grant_tries=10
 idle_budget=120
 # How long Android may take to show the home screen after back, in seconds.
 back_wait=3
+# How long the page may take to hear of a turned screen, in seconds.
+turn_wait=3
+
+# Puts a system setting back as it was, unset included.
+put_back() {
+  if [ "$2" = null ]; then
+    adb shell settings delete system "$1" >/dev/null
+  else
+    adb shell settings put system "$1" "$2"
+  fi
+}
+
+# System settings a check changed, each with what it was, put back however
+# the script ends, as this may be a phone.
+changed=()
+change() {
+  changed+=("$1 $(adb shell settings get system "$1" | tr -d '\r')")
+  adb shell settings put system "$1" "$2"
+}
+restore() {
+  local i
+  for ((i = ${#changed[@]} - 1; i >= 0; i--)); do
+    put_back "${changed[i]%% *}" "${changed[i]#* }" || true
+  done
+  changed=()
+}
+trap restore EXIT
 
 adb wait-for-device
 adb install -r "$apk"
@@ -62,6 +90,7 @@ adb exec-out screencap -p > "$shot"
 
 log=$(adb logcat -d)
 grep -iE "vaultime_lib|tauri|panicked|FATAL" <<<"$log" | tail -n 60 || true
+grep "page environment" <<<"$log" || true
 echo "usage access as Android has it: $(adb shell appops get "$package" GET_USAGE_STATS | tr -d '\r')"
 status=0
 $started || { echo "the core did not start"; status=1; }
@@ -73,6 +102,18 @@ if grep -qE "FATAL EXCEPTION|panicked" <<<"$log"; then
 fi
 pid=$(adb shell pidof "$package" | tr -d '\r') || true
 [ -n "$pid" ] || { echo "Vaultime is not running"; status=1; }
+
+# Turning the screen moves the bars. The page keeps running and hears where
+# they are now.
+adb logcat -c
+change accelerometer_rotation 0
+change user_rotation 1
+sleep "$turn_wait"
+turned=$(adb logcat -d)
+restore
+grep "page environment" <<<"$turned" | tail -n 1 || true
+grep -q "the page took it: true" <<<"$turned" || { echo "the page did not hear where the bars are after turning"; status=1; }
+[ "$(adb shell pidof "$package" | tr -d '\r')" = "$pid" ] || { echo "Vaultime did not keep running when the screen turned"; status=1; }
 
 # Back on the first page belongs to Android, which sends the app to the
 # background and plays its back to home animation. The app keeps running, so

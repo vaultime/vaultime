@@ -1,0 +1,117 @@
+// SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package com.vaultime.app
+
+import android.app.Activity
+import android.util.Log
+import android.view.ViewGroup
+import android.webkit.WebView
+import androidx.core.graphics.Insets
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.webkit.ScriptHandler
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
+import java.util.Locale
+
+/** The tag of what Vaultime logs from Kotlin, which the smoke test reads. */
+internal const val LOG_TAG = "Vaultime"
+
+/**
+ * Keeps the page clear of the system bars, the cutout and the keyboard, and
+ * tells it about the screen around it, as `env()` would in a browser, with
+ * CSS variables on its root: `--inset-top`, `--inset-right`,
+ * `--inset-bottom` and `--inset-left` for bars over the page,
+ * `--gesture-left`, `--gesture-right` and `--gesture-bottom` for the strips
+ * where a swipe means back or home, and `--keyboard` for the height of the
+ * keyboard, which the page already sits above, so it can make room. Values
+ * are CSS pixels.
+ *
+ * WebView reports bars to `env(safe-area-inset-*)` only from version 140
+ * and the keyboard only from 139, and never the gesture strips, so the
+ * activity moves the page out from under the bars and the keyboard itself,
+ * as a desktop window would. The page then sees no bars over it.
+ */
+class PageEnvironment(private val activity: Activity, private val webView: WebView) {
+  private var margins = Insets.NONE
+  private var sent = ""
+  private var startScript: ScriptHandler? = null
+  // Set when the screen changed, so the page is told even what it knew.
+  private var told = true
+
+  fun attach() {
+    ViewCompat.setOnApplyWindowInsetsListener(webView) { view, insets ->
+      val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
+      val keyboard = insets.getInsets(WindowInsetsCompat.Type.ime())
+      val gestures = insets.getInsets(WindowInsetsCompat.Type.systemGestures())
+      // A floating keyboard covers nothing at the bottom and moves nothing.
+      val typing = insets.isVisible(WindowInsetsCompat.Type.ime()) && keyboard.bottom > 0
+      val bottom = if (typing) maxOf(bars.bottom, keyboard.bottom) else bars.bottom
+      val next = Insets.of(bars.left, bars.top, bars.right, bottom)
+      val params = view.layoutParams as? ViewGroup.MarginLayoutParams
+      if (params != null && next != margins) {
+        margins = next
+        params.setMargins(next.left, next.top, next.right, next.bottom)
+        view.layoutParams = params
+      }
+      send(
+        linkedMapOf(
+          "--inset-top" to 0,
+          "--inset-right" to 0,
+          "--inset-bottom" to 0,
+          "--inset-left" to 0,
+          "--gesture-left" to maxOf(gestures.left - next.left, 0),
+          "--gesture-right" to maxOf(gestures.right - next.right, 0),
+          "--gesture-bottom" to maxOf(gestures.bottom - next.bottom, 0),
+          "--keyboard" to if (typing) keyboard.bottom else 0,
+        ),
+      )
+      // Zeroed rather than consumed, so WebView keeps no padding of its own
+      // for what the margins already cleared.
+      val clear = WindowInsetsCompat.Builder(insets)
+        .setInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout(), Insets.NONE)
+        .setInsets(WindowInsetsCompat.Type.ime(), Insets.NONE)
+        .setVisible(WindowInsetsCompat.Type.ime(), false)
+        .build()
+      ViewCompat.onApplyWindowInsets(view, clear)
+    }
+  }
+
+  /** Asks again after the screen changed, such as its density. */
+  fun refresh() {
+    told = false
+    ViewCompat.requestApplyInsets(webView)
+  }
+
+  /**
+   * Sets the values on the page shown now and on every page loaded later,
+   * before its own scripts run. Says in the log whether the page took them.
+   */
+  private fun send(values: Map<String, Int>) {
+    val density = activity.resources.displayMetrics.density
+    val css = values.map { (name, px) -> name to String.format(Locale.ROOT, "%.2fpx", px / density) }
+    val script = buildString {
+      append("(() => { const root = document.documentElement; if (!root) return false; ")
+      for ((name, value) in css) append("root.style.setProperty('$name', '$value'); ")
+      append("return true; })()")
+    }
+    if (script == sent && told) return
+    told = true
+    if (script != sent && WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+      startScript?.remove()
+      startScript = WebViewCompat.addDocumentStartJavaScript(webView, script, setOf("*"))
+    }
+    sent = script
+    val margin = "margins ${margins.left} ${margins.top} ${margins.right} ${margins.bottom}"
+    val summary = css.joinToString(", ") { (name, value) -> "$name $value" }
+    webView.evaluateJavascript(script) { took -> Log.i(LOG_TAG, "page environment $margin, $summary, the page took it: $took") }
+  }
+
+  /** Sets the values again on a page that just loaded, for WebViews without start scripts. */
+  fun pageChanged() {
+    if (!WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT) && sent.isNotEmpty()) {
+      webView.evaluateJavascript(sent, null)
+    }
+  }
+}
