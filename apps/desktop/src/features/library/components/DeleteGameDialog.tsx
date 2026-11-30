@@ -74,7 +74,7 @@ export function DeleteGameDialog({ game, onClose, onDeleted }: DeleteGameDialogP
           </DialogDescription>
         </DialogHeader>
         {programs.length > 0 && (
-          <label className="flex cursor-pointer items-start gap-2.5 text-sm text-soft">
+          <label className="flex cursor-pointer items-start gap-2.5 text-sm text-soft pointer-coarse:min-h-12">
             <input
               type="checkbox"
               checked={ignoreProgram}

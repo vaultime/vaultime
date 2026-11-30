@@ -50,12 +50,17 @@ export function StatusPicker({
   return (
     <DropdownMenu>
       <DropdownMenuTrigger
-        className="inline-flex h-[34px] items-center gap-2 rounded-lg border px-3.5 text-ui font-medium transition-colors hover:bg-glint/5 focus-visible:ring-2 focus-visible:ring-accent/60 focus-visible:outline-none"
+        // Its parts wrap inside it where a phone's large text leaves no room on one line.
+        className="inline-flex min-h-[34px] flex-wrap items-center gap-x-2 rounded-lg border px-3.5 py-1 text-left text-ui font-medium transition-colors hover:bg-glint/5 focus-visible:ring-2 focus-visible:ring-accent/60 focus-visible:outline-none"
         style={{ borderColor: tint.edge, color: tint.ink }}
       >
         {status ? <GameStatusIcon status={status} className="size-3.5" /> : <Plus className="size-3.5" />}
         {status ? GAME_STATUS_LABELS[status] : "Set a status"}
-        {status && since && <span style={{ color: tint.muted }}>since {formatCalendarDay(since)}</span>}
+        {status && since && (
+          <span className="whitespace-nowrap" style={{ color: tint.muted }}>
+            since {formatCalendarDay(since)}
+          </span>
+        )}
         <ChevronDown className="size-3.5 opacity-70" />
       </DropdownMenuTrigger>
       <DropdownMenuContent className="w-auto min-w-48">

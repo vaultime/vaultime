@@ -389,7 +389,7 @@ export function DiscoverGamesDialog({
                         </button>
                       )}
                       {same && (
-                        <label className="-mt-1.5 flex basis-full cursor-pointer items-center gap-2 pb-2.5 pl-8 text-ui text-soft">
+                        <label className="-mt-1.5 flex basis-full cursor-pointer items-center gap-2 pb-2.5 pl-8 text-ui text-soft pointer-coarse:min-h-12">
                           <input
                             type="checkbox"
                             checked={!apart.has(game.executable_path)}
