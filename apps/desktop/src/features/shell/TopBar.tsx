@@ -27,7 +27,7 @@ export function TopBar({ scrolled, onSearch }: { scrolled: boolean; onSearch: ()
       <button
         type="button"
         onClick={onSearch}
-        className="mx-auto flex h-[34px] min-w-0 flex-1 basis-0 items-center gap-2 rounded-[9px] bg-glint/6 px-2.5 text-left text-ui text-faint ring-1 ring-glint/7 transition-colors ring-inset hover:bg-glint/9 hover:text-soft focus-visible:ring-2 focus-visible:ring-accent/60 focus-visible:outline-none sm:max-w-[400px]"
+        className="mx-auto flex h-[34px] min-w-0 flex-1 basis-0 items-center gap-2 rounded-[9px] bg-glint/6 px-2.5 text-left text-ui text-faint ring-1 ring-glint/7 transition-colors ring-inset hover:bg-glint/9 hover:text-soft focus-visible:ring-2 focus-visible:ring-accent/60 focus-visible:outline-none sm:max-w-[calc(400px*var(--body-growth))]"
       >
         <Search className="size-[15px] shrink-0" strokeWidth={1.8} />
         <span className="min-w-0 flex-1 truncate">Search games, pages and settings</span>

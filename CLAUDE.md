@@ -397,7 +397,10 @@ App logs: `%LOCALAPPDATA%\com.vaultime.app\logs` on Windows and
   not the window: the year's days become month calendars, rows of the
   journal and of sessions (`EntryRow`) put the time over the sentence, and
   rows of settings a wide control under the label. A row of choices too
-  wide for a phone scrolls as a strip of its own.
+  wide for a phone scrolls as a strip of its own. The box is measured
+  against its text, in `em` or with `useTextWidth`, so a phone's larger text
+  changes the shape where it no longer fits. Rows keep a least height, never
+  a fixed one, and a width capped in pixels grows with `--body-growth`.
 - Write about play in plain sentences ("A long evening in Elden Ring"), not
   tables. Sessions read like a journal, with wording that varies from session
   to session but stays the same for each one.

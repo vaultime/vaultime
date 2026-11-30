@@ -7,8 +7,9 @@ import { cn } from "@/lib/utils";
 /**
  * A row of the journal or of a game's sessions: when it was, a cover or a
  * mark, the sentence with what it says, and a badge with its tools. In a box
- * under 480px the time and the badge go on a line over the sentence and the
- * cover sits beside it, so the sentence keeps room to read.
+ * under 30em, 480px at the default text size and more as a phone's text
+ * grows, the time and the badge go on a line over the sentence and the cover
+ * sits beside it, so the sentence keeps room to read.
  */
 export function EntryRow({
   when,
@@ -33,22 +34,22 @@ export function EntryRow({
       <article
         {...article}
         className={cn(
-          "grid grid-cols-[auto_minmax(0,1fr)_auto] items-baseline gap-x-3 gap-y-2 @min-[480px]:flex @min-[480px]:gap-5",
+          "grid grid-cols-[auto_minmax(0,1fr)_auto] items-baseline gap-x-3 gap-y-2 @min-[30em]:flex @min-[30em]:gap-5",
           className,
         )}
       >
         <span
           style={whenStyle}
-          className="col-span-2 font-mono text-ui text-faint transition-colors @min-[480px]:w-[20ch] @min-[480px]:shrink-0"
+          className="col-span-2 font-mono text-ui text-faint transition-colors @min-[30em]:w-[20ch] @min-[30em]:shrink-0"
         >
           {when}
         </span>
-        {lead && <span className="row-start-2 self-start @min-[480px]:contents">{lead}</span>}
-        <div className={cn("row-start-2 min-w-0 @min-[480px]:flex-1", lead ? "col-span-2 col-start-2" : "col-span-3")}>
+        {lead && <span className="row-start-2 self-start @min-[30em]:contents">{lead}</span>}
+        <div className={cn("row-start-2 min-w-0 @min-[30em]:flex-1", lead ? "col-span-2 col-start-2" : "col-span-3")}>
           {children}
         </div>
         {aside && (
-          <div className="col-start-3 row-start-1 flex items-center gap-1 justify-self-end @min-[480px]:shrink-0 @min-[480px]:flex-col @min-[480px]:items-end">
+          <div className="col-start-3 row-start-1 flex items-center gap-1 justify-self-end @min-[30em]:shrink-0 @min-[30em]:flex-col @min-[30em]:items-end">
             {aside}
           </div>
         )}

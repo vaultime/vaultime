@@ -287,7 +287,7 @@ export function AppearanceSection() {
                     ) : (
                       <Gamepad2 className="size-3.5" />
                     )}
-                    <span className="max-w-[240px] truncate">{pickedName}</span>
+                    <span className="max-w-[calc(240px*var(--body-growth))] truncate">{pickedName}</span>
                     <ChevronDown className="size-3.5 text-faint" />
                   </Button>
                 }

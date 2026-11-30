@@ -61,7 +61,7 @@ export function Rail() {
             to={to}
             icon={<Icon className={PAGE_ICON} strokeWidth={1.75} />}
             active={location.pathname.startsWith(to)}
-            className="h-[34px] text-nav"
+            className="min-h-[34px] text-nav"
           >
             {label}
           </RailLink>
@@ -120,7 +120,7 @@ export function Rail() {
                 <li key={game.id}>
                   <NavLink
                     to={`/library/${game.id}`}
-                    className={({ isActive }) => cn(ROW, "h-11 font-normal", isActive ? ROW_ON : ROW_IDLE)}
+                    className={({ isActive }) => cn(ROW, "min-h-11 font-normal", isActive ? ROW_ON : ROW_IDLE)}
                   >
                     <Cover
                       title={game.title}
@@ -193,7 +193,7 @@ function RailLink({
     <Link
       to={to}
       aria-current={active ? "page" : undefined}
-      className={cn(ROW, "group h-8", active ? ROW_ON : ROW_IDLE, className)}
+      className={cn(ROW, "group min-h-8", active ? ROW_ON : ROW_IDLE, className)}
     >
       <span
         aria-hidden="true"
@@ -212,7 +212,7 @@ function RailLink({
 
 function RailLabel({ action, children }: { action?: ReactNode; children: ReactNode }) {
   return (
-    <div className="flex h-[26px] items-center justify-between pr-1 pl-2 text-meta font-medium text-faint">
+    <div className="flex min-h-[26px] items-center justify-between pr-1 pl-2 text-meta font-medium text-faint">
       {children}
       {action}
     </div>

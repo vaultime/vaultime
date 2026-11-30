@@ -3,7 +3,7 @@
 
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { HEATMAP_MONTHS_BELOW_PX, HOUR_MS } from "@/lib/constants";
+import { DEFAULT_FONT_PX, HEATMAP_MONTHS_BELOW_PX, HOUR_MS } from "@/lib/constants";
 import type { BucketPlay } from "@/lib/play-totals";
 import { YearHeatmap } from "./YearHeatmap";
 
@@ -82,6 +82,15 @@ describe("the year heatmap", () => {
     expect(at(grid)).toBe("heatmap-2026-11-21");
     press(grid, "ArrowUp");
     expect(at(grid)).toBe("heatmap-2026-11-20");
+  });
+
+  it("takes the month calendars where a phone's larger text leaves too little room for the weeks", () => {
+    const real = window.getComputedStyle.bind(window);
+    vi.spyOn(window, "getComputedStyle").mockImplementation(
+      (element) => ({ ...real(element), fontSize: `${DEFAULT_FONT_PX * 2}px` }) as CSSStyleDeclaration,
+    );
+    const { grid } = show(HEATMAP_MONTHS_BELOW_PX * 2 - 1);
+    expect(within(grid).getAllByRole("rowgroup")).toHaveLength(12);
   });
 
   it("opens the day that was clicked, by its time played", () => {

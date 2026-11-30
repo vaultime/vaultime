@@ -6,7 +6,7 @@ import { DAYS_PER_WEEK, HEATMAP_MONTHS_BELOW_PX, MONTHS_PER_YEAR } from "@/lib/c
 import type { BucketPlay } from "@/lib/play-totals";
 import { heatLevel } from "@/lib/stats";
 import { startOfDay, toDayKey, UI_LOCALE, weekdayOf } from "@/lib/time";
-import { useWidth } from "@/lib/use-width";
+import { useTextWidth } from "@/lib/use-width";
 import { cn } from "@/lib/utils";
 import { cardPosition, describePlay, type GameLabel } from "./play-card";
 import { PlayCard } from "./PlayCard";
@@ -76,7 +76,7 @@ export const YearHeatmap = memo(function YearHeatmap({
   const first = new Date(year, 0, 1);
   const last = new Date(year, 11, 31) < today ? new Date(year, 11, 31) : today;
   const figure = useRef<HTMLElement>(null);
-  const width = useWidth(figure);
+  const width = useTextWidth(figure);
   const byMonth = width < HEATMAP_MONTHS_BELOW_PX;
   const frame = useRef<HTMLDivElement>(null);
   const [focused, setFocused] = useState<Date | null>(null);

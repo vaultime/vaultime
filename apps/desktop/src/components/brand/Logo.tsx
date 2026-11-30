@@ -47,7 +47,7 @@ export function Logo({ className }: { className?: string }) {
       <LogoMark className="size-[22px] shrink-0" pivotClassName="fill-text" />
       <span
         className="font-wordmark text-[19.5px] leading-none"
-        data-layout-allow="near-miss -- the mark is wider than the icons beside the labels and lines up with them, so the word starts a little after the labels"
+        data-layout-allow="near-miss, tiny-text -- the word is drawn as part of the logo, so it keeps its size as a phone's text grows, and the mark, wider than the icons beside the labels, lines up with them, so the word starts a little after the labels"
       >
         Vaultime
       </span>
