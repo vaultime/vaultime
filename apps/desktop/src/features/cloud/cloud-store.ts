@@ -175,6 +175,7 @@ export class CloudStore {
     if (decided === false || this.started) return;
     this.started = true;
 
+    const signOuts = this.signOuts;
     const { session: stored, keyringRead } = await loadPersistedSession();
     // A PC that never decided keeps cloud backup only while it is signed
     // in, and a sign-in to the hosted server no longer counts. Turning it
@@ -190,7 +191,8 @@ export class CloudStore {
         logFailure("deciding whether this PC uses cloud backup"),
       );
     }
-    if (!stored) {
+    // Signed out while the keyring was read: the session read is gone.
+    if (!stored || signOuts !== this.signOuts) {
       this.set({ bootstrapping: false });
       return;
     }
@@ -205,7 +207,6 @@ export class CloudStore {
       return;
     }
 
-    const signOuts = this.signOuts;
     try {
       const refreshed = await this.refreshWithToken(stored);
       if (signOuts !== this.signOuts) {
@@ -289,6 +290,8 @@ export class CloudStore {
 
   private applyClearedSession() {
     this.current = null;
+    // The next sign-in registers this PC by itself.
+    this.registerOnRenewal = false;
     this.set({ session: null, device: null, deviceError: null, connectionError: null, backupKeyReady: false });
   }
 
@@ -597,6 +600,8 @@ export class CloudStore {
   }
 
   private async registerDeviceForSession(activeSession: CloudAuthSession) {
+    // An answer that comes after signing out shows nothing.
+    const signOuts = this.signOuts;
     try {
       const appVersion = await this.cachedAppVersion();
       const platform = await this.cachedPlatform();
@@ -617,10 +622,10 @@ export class CloudStore {
       );
 
       const [named] = await withOpenedNames(activeSession, [registered]);
-      this.set({ device: named, deviceError: null });
+      if (signOuts === this.signOuts) this.set({ device: named, deviceError: null });
       return named;
     } catch (error) {
-      this.set({ deviceError: describeError(error) });
+      if (signOuts === this.signOuts) this.set({ deviceError: describeError(error) });
       throw error;
     }
   }
@@ -675,13 +680,14 @@ export class CloudStore {
   }
 
   private async syncBackupKeyState(activeSession: CloudAuthSession) {
+    const signOuts = this.signOuts;
+    let ready = false;
     try {
-      const ready = await hasCloudBackupKeySecure(activeSession.user.id);
-      this.set({ backupKeyReady: ready });
-      return ready;
+      ready = await hasCloudBackupKeySecure(activeSession.user.id);
     } catch {
-      this.set({ backupKeyReady: false });
-      return false;
+      // A keyring that cannot be read holds no key for this PC.
     }
+    if (signOuts === this.signOuts) this.set({ backupKeyReady: ready });
+    return ready;
   }
 }

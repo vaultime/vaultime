@@ -334,6 +334,71 @@ describe("the names of registered PCs", () => {
   });
 });
 
+describe("registering this PC", () => {
+  const registrations = () => vi.mocked(cloudRequest).mock.calls.filter(([, , path]) => path === "/v1/devices/register");
+  const desk = { id: "desk", client_device_id: "client", device_name: "Desk", platform: "linux", app_version: "0.7.0" };
+
+  function Controls() {
+    const { device, initializing, login, logout } = useCloudSession();
+    return (
+      <>
+        <p>{initializing ? "Starting" : device ? `Registered as ${device.device_name}` : "No device"}</p>
+        <button type="button" onClick={() => void logout()}>
+          Sign out
+        </button>
+        <button type="button" onClick={() => void login("https://vaultime.example.com", "player@example.com", "secret")}>
+          Sign in
+        </button>
+      </>
+    );
+  }
+
+  function renderControls() {
+    render(
+      <SettingsContext.Provider value={fakeSettings({ cloud_backup: "true", cloud_auto_backup_enabled: "false" })}>
+        <CloudSessionProvider>
+          <Controls />
+        </CloudSessionProvider>
+      </SettingsContext.Provider>,
+    );
+  }
+
+  beforeEach(() => {
+    vi.mocked(cloudRequest).mockReset();
+    vi.mocked(loadCloudSessionSecure).mockResolvedValue(SESSION);
+  });
+
+  it("happens once when signing in again after the server was out of reach at start", async () => {
+    vi.mocked(cloudRequest).mockImplementation(async (_server, _method, path) =>
+      path === "/v1/auth/refresh"
+        ? { kind: "unreachable" as const }
+        : { kind: "answer" as const, status: 200, body: path === "/v1/auth/login" ? JSON.parse(SESSION) : desk },
+    );
+    renderControls();
+    expect(await screen.findByText("No device")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Sign out" }));
+    fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+    expect(await screen.findByText("Registered as Desk")).toBeTruthy();
+    expect(registrations()).toHaveLength(1);
+  });
+
+  it("shows nothing of an answer that comes after signing out", async () => {
+    let answer: (reply: Awaited<ReturnType<typeof cloudRequest>>) => void = () => {};
+    vi.mocked(cloudRequest).mockImplementation((_server, _method, path) =>
+      path === "/v1/devices/register"
+        ? new Promise((resolve) => {
+            answer = resolve;
+          })
+        : Promise.resolve({ kind: "answer" as const, status: 200, body: JSON.parse(SESSION) }),
+    );
+    renderControls();
+    await waitFor(() => expect(registrations()).toHaveLength(1));
+    fireEvent.click(screen.getByRole("button", { name: "Sign out" }));
+    await act(async () => answer({ kind: "answer", status: 200, body: desk }));
+    expect(screen.getByText("No device")).toBeTruthy();
+  });
+});
+
 describe("its value", () => {
   it("stays the same until something changes, and its calls stay the same after", async () => {
     const seen: CloudSessionContextValue[] = [];
