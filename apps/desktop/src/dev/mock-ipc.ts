@@ -70,7 +70,8 @@ import {
   trimmed,
 } from "@/dev/mock/library";
 import { addManual, correct, events, mergePreview, sessionNotes, steamPreview, toEarlier } from "@/dev/mock/history";
-import { cloudBackup, cloudSession, MOCK_CLOUD_PASSWORD, MOCK_SEALED, MOCK_SIGNUP_CODE, mockCloud, mockCodeRequired } from "@/dev/mock/cloud";
+import { cloudBackup, cloudSession, MOCK_SEALED, mockCloud, mockCodeRequired } from "@/dev/mock/cloud";
+import "@/dev/mock/drivers";
 import {
   estimateGameTotals,
   estimateLauncherTimes,
@@ -208,96 +209,6 @@ let ignoredPrograms: IgnoredProgram[] =
   params.get("ignored") === "1"
     ? [{ path_key: "c:\\tools\\benchmark.exe", path: "C:\\Tools\\Benchmark.exe", title: "Benchmark", ignored_at: iso(now) }]
     : [];
-
-/** Types into a React controlled input. */
-function typeInto(id: string, value: string) {
-  const input = document.getElementById(id);
-  if (!(input instanceof HTMLInputElement)) return;
-  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(input, value);
-  input.dispatchEvent(new Event("input", { bubbles: true }));
-}
-
-function clickButton(text: string) {
-  [...document.querySelectorAll("button")].find((button) => button.textContent?.trim() === text)?.click();
-}
-
-const passwordStep = params.get("password");
-if (passwordStep) {
-  setTimeout(() => clickButton("Change password"), 800);
-  if (passwordStep !== "open") {
-    const next = passwordStep === "short" ? "short" : "a brand new passphrase";
-    setTimeout(() => {
-      typeInto("cloud-current-password", passwordStep === "wrong" ? "not my password" : MOCK_CLOUD_PASSWORD);
-      typeInto("cloud-new-password", next);
-      typeInto("cloud-new-password-confirm", passwordStep === "mismatch" ? `${next}!` : next);
-    }, 1200);
-    setTimeout(() => {
-      const dialog = document.querySelector("[role=dialog]");
-      [...(dialog?.querySelectorAll("button") ?? [])].find((button) => button.textContent?.trim() === "Change password")?.click();
-    }, 1600);
-  }
-}
-
-const signInStep = params.get("signin");
-if (signInStep) {
-  setTimeout(() => {
-    if (signInStep !== "empty") {
-      typeInto("cloud-login-email", "player@example.com");
-      typeInto("cloud-login-password", signInStep === "wrong" ? "not my password" : MOCK_CLOUD_PASSWORD);
-    }
-  }, 800);
-  setTimeout(() => clickButton("Sign in"), 1200);
-}
-
-const signUpStep = params.get("signup");
-if (signUpStep) {
-  setTimeout(() => {
-    document.getElementById("cloud-signup-email")?.scrollIntoView();
-    if (signUpStep !== "empty") {
-      if (mockCodeRequired) {
-        typeInto("cloud-signup-code", signUpStep === "code" ? MOCK_SIGNUP_CODE : "guess-1234");
-      }
-      typeInto("cloud-signup-email", "player@example.com");
-      typeInto("cloud-signup-password", signUpStep === "short" ? "short" : MOCK_CLOUD_PASSWORD);
-      typeInto("cloud-signup-backup-passphrase", "a long backup passphrase");
-      typeInto("cloud-signup-backup-passphrase-confirm", signUpStep === "short" ? "a long backup" : "a long backup passphrase");
-    }
-  }, 800);
-  setTimeout(() => clickButton("Create account"), 1200);
-}
-
-// ?scan=1 presses "Start the scan" in the discover dialog, open it with ?discover=1.
-if (params.get("scan") === "1") {
-  setTimeout(() => {
-    const start = [...document.querySelectorAll("button")].find((button) => button.textContent?.includes("Start the scan"));
-    start?.click();
-  }, 800);
-  // ?same=1 then scrolls to the game marked as another install of a library game.
-  if (params.get("same") === "1") {
-    setTimeout(() => {
-      const marked = [...document.querySelectorAll("label")].find((label) => label.textContent?.startsWith("Same game as"));
-      marked?.scrollIntoView({ block: "center" });
-    }, 1400);
-  }
-}
-
-// ?palette=1 opens the command palette once the app has rendered.
-if (params.get("palette") === "1") {
-  setTimeout(() => window.dispatchEvent(new KeyboardEvent("keydown", { key: "k", ctrlKey: true })), 500);
-}
-
-// Picks a format and switches of the year card once it is open.
-const shareFormat = params.get("shareformat");
-if (params.get("share") === "1" && (shareFormat || params.get("sharegames") === "0")) {
-  setTimeout(() => {
-    const dialog = document.querySelector("[role=dialog]");
-    const radio = [...(dialog?.querySelectorAll<HTMLElement>("[role=radio]") ?? [])].find(
-      (candidate) => candidate.textContent?.toLowerCase().startsWith(shareFormat ?? ""),
-    );
-    if (shareFormat) radio?.click();
-    if (params.get("sharegames") === "0") dialog?.querySelector<HTMLElement>("#share-games")?.click();
-  }, 900);
-}
 
 // Appearance: ?theme=dark|light|system, ?ground=vault|graphite|midnight|moss|umber|garnet,
 // ?accent= a swatch name or a hex color without the #, ?bg=1 for a sample
@@ -523,8 +434,7 @@ function saveCover(gameId: string, art: MockArt, crop: CropRect) {
 
 // Cover groups on a game page. ?covers=both gives each game images the player
 // added and images Vaultime found, ?covers=added and ?covers=found only one
-// kind. ?delete=<n> presses the delete button of the n-th image, ?confirm=1
-// then confirms, and ?focus=delete puts the keyboard focus on the first one.
+// kind.
 const coverMix = params.get("covers");
 const deletedAssets = new Set<string>();
 const mixedCovers = new Map<string, GameAssetView[]>();
@@ -858,22 +768,6 @@ function gameAssets(gameId: string): GameAssetView[] {
   return all;
 }
 
-const deleteStep = params.get("delete");
-if (deleteStep || params.get("focus") === "delete") {
-  setTimeout(() => {
-    const section = [...document.querySelectorAll("section")].find((candidate) => candidate.querySelector("h2")?.textContent === "Cover");
-    const buttons = [...(section?.querySelectorAll<HTMLButtonElement>('button[aria-label^="Delete "]') ?? [])];
-    if (deleteStep) buttons[Number(deleteStep) - 1]?.click();
-    else buttons[0]?.focus();
-  }, 900);
-  // ?confirm=1 then answers the question with Delete.
-  if (params.has("confirm")) {
-    setTimeout(() => {
-      [...document.querySelectorAll("button")].find((button) => button.textContent?.trim() === "Delete")?.click();
-    }, 1500);
-  }
-}
-
 /** A sample image as the core sends it, the thumbnail the image itself. */
 function shownAt(src: string) {
   return { image_url: src, thumb_url: src };
@@ -892,14 +786,6 @@ async function openAsset(gameId: string, assetId: string): Promise<ArtworkSource
   await image.decode();
   pickedArt = mockArt(image, image.naturalWidth, image.naturalHeight, true);
   return { ...pickedArt.source, from_original: false };
-}
-
-const coverStep = params.get("cover");
-if (coverStep) {
-  const press = (label: string) =>
-    [...document.querySelectorAll("button")].find((button) => button.textContent?.trim() === label)?.click();
-  setTimeout(() => press(coverStep === "adjust" ? "Adjust" : "Add image"), 700);
-  if (params.has("save")) setTimeout(() => press("Use as cover"), 1500);
 }
 
 // ?ledger=missing or ?ledger=broken shows the ledger with a problem.
