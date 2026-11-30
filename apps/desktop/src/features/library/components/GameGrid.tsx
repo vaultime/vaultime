@@ -194,7 +194,7 @@ export function GameGrid({
       <div className="mt-5 flex flex-wrap items-center justify-between gap-3">
         {statuses.length > 0 && (
           <div
-            className="max-w-full overflow-x-auto"
+            className="strip"
             data-layout-allow="sideways-scroll -- the statuses scroll as a strip where they do not fit"
           >
             <div role="group" aria-label="Show games by status" className="segmented">

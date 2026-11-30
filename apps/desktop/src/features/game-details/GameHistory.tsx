@@ -142,18 +142,20 @@ export function GameHistory({
         </h2>
         <div className="ml-auto flex flex-wrap items-center justify-end gap-x-4 gap-y-2">
           {range !== "calendar" && <ActiveIdleLegend />}
-          <div role="group" aria-label="Show history by" className="segmented">
-            {(Object.keys(RANGES) as Range[]).map((key) => (
-              <button
-                key={key}
-                type="button"
-                aria-pressed={range === key}
-                onClick={() => setRange(key)}
-                className="segment"
-              >
-                {RANGES[key]}
-              </button>
-            ))}
+          <div className="strip" data-layout-allow="sideways-scroll -- the ranges scroll as a strip where they do not fit">
+            <div role="group" aria-label="Show history by" className="segmented">
+              {(Object.keys(RANGES) as Range[]).map((key) => (
+                <button
+                  key={key}
+                  type="button"
+                  aria-pressed={range === key}
+                  onClick={() => setRange(key)}
+                  className="segment"
+                >
+                  {RANGES[key]}
+                </button>
+              ))}
+            </div>
           </div>
         </div>
       </div>

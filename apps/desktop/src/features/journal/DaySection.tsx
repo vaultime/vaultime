@@ -259,7 +259,7 @@ export const DaySection = memo(function DaySection({
       tabIndex={-1}
       className="flex scroll-mt-6 flex-col gap-5 border-b border-rule py-7 outline-none xl:flex-row xl:gap-10"
     >
-      <div className="flex shrink-0 items-baseline gap-4 xl:block xl:w-[210px] 2xl:w-[240px]">
+      <div className="flex shrink-0 flex-wrap items-baseline gap-x-4 gap-y-1 xl:block xl:w-[210px] 2xl:w-[240px]">
         <h2 className={cn("font-display text-story leading-none transition-colors", flashed && "text-accent")}>
           {formatDate(day.start, { weekday: "long" })}
         </h2>

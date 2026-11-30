@@ -31,7 +31,7 @@ export function WeekGames({
   return (
     // In a narrow box the covers take the width and the longest day goes under them.
     <div className="@container border-b border-rule pt-7 pb-6">
-      <div className="flex flex-col gap-4 @min-[480px]:flex-row @min-[480px]:items-start @min-[480px]:gap-8">
+      <div className="flex flex-col gap-4 @min-[30em]:flex-row @min-[30em]:items-start @min-[30em]:gap-8">
         <ul
           aria-label="Games this week"
           className="flex min-w-0 flex-1 gap-4 overflow-x-auto pb-1"
@@ -67,13 +67,13 @@ export function WeekGames({
           <button
             type="button"
             onClick={() => onDay(longestDay.day)}
-            className="group flex shrink-0 cursor-pointer items-baseline gap-3 rounded-md border-t border-rule pt-4 text-left focus-visible:ring-2 focus-visible:ring-accent/60 focus-visible:outline-none @min-[480px]:block @min-[480px]:border-t-0 @min-[480px]:border-l @min-[480px]:pt-0 @min-[480px]:pl-8"
+            className="group flex shrink-0 cursor-pointer flex-wrap items-baseline gap-x-3 gap-y-1 rounded-md border-t border-rule pt-4 text-left focus-visible:ring-2 focus-visible:ring-accent/60 focus-visible:outline-none @min-[30em]:block @min-[30em]:border-t-0 @min-[30em]:border-l @min-[30em]:pt-0 @min-[30em]:pl-8"
           >
             <span className="label-small block">Longest day</span>
-            <span className="font-display block text-lg transition-colors group-hover:text-accent @min-[480px]:mt-1.5">
+            <span className="font-display block text-lg transition-colors group-hover:text-accent @min-[30em]:mt-1.5">
               {formatDate(parseVaultimeDate(longestDay.day), { weekday: "long" })}
             </span>
-            <span className="ml-auto block text-ui text-faint tabular-nums @min-[480px]:ml-0">
+            <span className="ml-auto block text-ui text-faint tabular-nums @min-[30em]:ml-0">
               {formatHoursMinutes(longestDay.playedMs)}
             </span>
           </button>

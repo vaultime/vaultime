@@ -104,6 +104,21 @@
   box-shadow: inset 0 0 0 1px var(--rule);
 }
 
+/*
+ * A row that scrolls sideways as a strip of its own where it does not fit.
+ * Under a coarse pointer it keeps room above and below a segment for the box
+ * a control lays past its edges to take a touch, so the strip never scrolls
+ * up and down for it.
+ */
+@utility strip {
+  max-width: 100%;
+  overflow-x: auto;
+  @media (pointer: coarse) {
+    padding-block: calc((var(--touch-target) - 28px) / 2);
+    margin-block: calc((28px - var(--touch-target)) / 2);
+  }
+}
+
 /* One choice in a segmented row, raised while picked. */
 @utility segment {
   display: inline-flex;

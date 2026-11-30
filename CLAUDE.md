@@ -401,7 +401,8 @@ App logs: `%LOCALAPPDATA%\com.vaultime.app\logs` on Windows and
   not the window: the year's days become month calendars, rows of the
   journal and of sessions (`EntryRow`) put the time over the sentence, and
   rows of settings a wide control under the label. A row of choices too
-  wide for a phone scrolls as a strip of its own. The box is measured
+  wide for a phone scrolls as a strip of its own (`strip`), and a row of a
+  title and its numbers wraps. The box is measured
   against its text, in `em` or with `useTextWidth`, so a phone's larger text
   changes the shape where it no longer fits. Rows keep a least height, never
   a fixed one, and a width capped in pixels grows with `--body-growth`.
