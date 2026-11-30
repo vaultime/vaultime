@@ -17,6 +17,7 @@ use crate::error::{Result, VaultimeError};
 
 /// A Vaultime server, as its health check describes it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export, rename = "CloudServerInfo"))]
 pub struct ServerInfo {
     /// The address requests go to, without a trailing slash.
     pub address: String,
@@ -39,6 +40,7 @@ struct Health {
 /// What came back for a request of the page.
 #[derive(Debug, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export, rename = "CloudReply"))]
 pub enum Reply {
     Answer { status: u16, body: Value },
     TimedOut,

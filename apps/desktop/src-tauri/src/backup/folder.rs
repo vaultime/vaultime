@@ -57,6 +57,7 @@ static WAITING: LazyLock<Mutex<HashMap<String, AutoMerge>>> = LazyLock::new(Mute
 
 /// The newest backup of a PC in the sync folder.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct FolderPc {
     pub device_id: String,
     /// Its name from its folder, or as this PC knows it.

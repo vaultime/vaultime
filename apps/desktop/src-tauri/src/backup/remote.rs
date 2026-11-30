@@ -46,6 +46,11 @@ const ARTWORK_INDEX_FILE: &str = "artwork.json";
 const MISSING_ARTWORK: &str = "missing_artwork";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(
+    test,
+    derive(ts_rs::TS),
+    ts(export, rename = "CloudBackupPayloadSummary")
+)]
 pub struct RemoteBackupPayloadSummary {
     pub local_backup_id: String,
     pub backup_version: u32,
@@ -68,6 +73,11 @@ pub struct RemoteBackupPayloadSummary {
 }
 
 #[derive(Debug, Clone, Serialize)]
+#[cfg_attr(
+    test,
+    derive(ts_rs::TS),
+    ts(export, rename = "CloudBackupRestoreSummary")
+)]
 pub struct RemoteBackupRestoreSummary {
     pub created_at: String,
     pub source_device_id: String,
@@ -82,6 +92,7 @@ pub struct RemoteBackupRestoreSummary {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export, rename = "CloudBackupRecord"))]
 pub struct RemoteBackupRecord {
     pub id: String,
     pub label: Option<String>,
@@ -96,6 +107,11 @@ pub struct RemoteBackupRecord {
 }
 
 #[derive(Debug, Clone, Serialize)]
+#[cfg_attr(
+    test,
+    derive(ts_rs::TS),
+    ts(export, rename = "CloudBackupUploadResult")
+)]
 pub struct RemoteBackupUploadResult {
     pub backup: RemoteBackupRecord,
     pub payload_summary: RemoteBackupPayloadSummary,
@@ -104,6 +120,11 @@ pub struct RemoteBackupUploadResult {
 }
 
 #[derive(Debug, Clone, Serialize)]
+#[cfg_attr(
+    test,
+    derive(ts_rs::TS),
+    ts(export, rename = "CloudBackupRestoreResult")
+)]
 pub struct RemoteBackupRestoreResult {
     pub backup: RemoteBackupRecord,
     pub restored_summary: RemoteBackupRestoreSummary,

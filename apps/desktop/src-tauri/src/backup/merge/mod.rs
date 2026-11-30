@@ -76,6 +76,7 @@ const SOURCE: &str = "merge_source";
 
 /// A game that comes with the merged sessions.
 #[derive(Debug, Clone, Default, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct MergeGame {
     pub game_id: String,
     pub title: String,
@@ -87,6 +88,7 @@ pub struct MergeGame {
     pub suggested_game_id: Option<String>,
     /// Why: `launcher` for the same launcher and launcher id, `title` for
     /// the same title.
+    #[cfg_attr(test, ts(type = r#""launcher" | "title" | null"#))]
     pub suggested_because: Option<String>,
     /// The game it counts as on its PC, like the Steam copy for a copy from
     /// another launcher there, when that game comes along too or is here
@@ -98,6 +100,7 @@ pub struct MergeGame {
 
 /// A session that stays as it is here.
 #[derive(Debug, Clone, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct MergeConflict {
     pub session_id: String,
     pub game_title: String,
@@ -105,11 +108,13 @@ pub struct MergeConflict {
     /// `changed_on_both` when both copies went on differently,
     /// `update_fails_check` when the copy in the backup grew but fails its
     /// check.
+    #[cfg_attr(test, ts(type = r#""changed_on_both" | "update_fails_check""#))]
     pub reason: String,
 }
 
 /// What a merge would bring in, without changing anything.
 #[derive(Debug, Clone, Default, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct MergePreview {
     pub backup_path: String,
     pub backup_created_at: String,
@@ -149,6 +154,7 @@ pub struct MergePreview {
 
 /// What the player chose for a game that comes along.
 #[derive(Debug, Clone, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct GameChoice {
     pub game_id: String,
     /// The game of this PC it counts as, or none to keep it on its own.
@@ -156,6 +162,7 @@ pub struct GameChoice {
 }
 
 #[derive(Debug, Clone, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct MergeSummary {
     pub device_id: String,
     pub device_name: Option<String>,

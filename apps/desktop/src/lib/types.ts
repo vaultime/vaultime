@@ -4,17 +4,31 @@
 import type { ArtTint } from "@/lib/game-tint";
 
 // What the core sends, as cargo test writes it from the Rust types.
+import type { AutoMerge } from "./bindings/AutoMerge";
 import type { BackupSnapshot } from "./bindings/BackupSnapshot";
+import type { CloudBackupPayloadSummary } from "./bindings/CloudBackupPayloadSummary";
+import type { CloudBackupRestoreSummary } from "./bindings/CloudBackupRestoreSummary";
+import type { CloudPc } from "./bindings/CloudPc";
+import type { CloudReply } from "./bindings/CloudReply";
+import type { CloudServerInfo } from "./bindings/CloudServerInfo";
 import type { CropRect } from "./bindings/CropRect";
 import type { DayShare } from "./bindings/DayShare";
 import type { Device } from "./bindings/Device";
 import type { EarlierPlaytime } from "./bindings/EarlierPlaytime";
+import type { FolderPc } from "./bindings/FolderPc";
 import type { Game } from "./bindings/Game";
+import type { GameChoice } from "./bindings/GameChoice";
 import type { GameTime } from "./bindings/GameTime";
 import type { GameTotals } from "./bindings/GameTotals";
 import type { JournalDayPlay } from "./bindings/JournalDayPlay";
 import type { LauncherPlay } from "./bindings/LauncherPlay";
 import type { LauncherTime } from "./bindings/LauncherTime";
+import type { LocalBackupSummary } from "./bindings/LocalBackupSummary";
+import type { MergeConflict } from "./bindings/MergeConflict";
+import type { MergeGame } from "./bindings/MergeGame";
+import type { MergePreview } from "./bindings/MergePreview";
+import type { MergeSummary } from "./bindings/MergeSummary";
+import type { PcTakeover } from "./bindings/PcTakeover";
 import type { PlayBucket } from "./bindings/PlayBucket";
 import type { PlayRun } from "./bindings/PlayRun";
 import type { PlayTotal } from "./bindings/PlayTotal";
@@ -29,10 +43,34 @@ import type { StepsAsideHint } from "./bindings/StepsAsideHint";
 import type { Streak } from "./bindings/Streak";
 import type { StripPart } from "./bindings/StripPart";
 import type { YearPlay } from "./bindings/YearPlay";
+import type { CloudBackupRecord as CloudBackupRecordRow } from "./bindings/CloudBackupRecord";
+import type { CloudBackupRestoreResult as CloudBackupRestoreResultRow } from "./bindings/CloudBackupRestoreResult";
+import type { CloudBackupUploadResult as CloudBackupUploadResultRow } from "./bindings/CloudBackupUploadResult";
 import type { GameStatusChange as GameStatusChangeRow } from "./bindings/GameStatusChange";
 import type { JournalWeekPlay as JournalWeekPlayRow } from "./bindings/JournalWeekPlay";
 import type { WeekStatusChange as WeekStatusChangeRow } from "./bindings/WeekStatusChange";
-export type { BackupSnapshot, CropRect, DayShare, Device, EarlierPlaytime, Game, GameTime, GameTotals, JournalDayPlay, LauncherPlay, LauncherTime, PlayBucket, PlayRun, PlayTotal, RecentPlay, RunPiece, Session, SessionEvent, SessionNote, Setting, SideBySideGroup, StepsAsideHint, Streak, StripPart, YearPlay };
+export type { AutoMerge, BackupSnapshot, CloudBackupPayloadSummary, CloudBackupRestoreSummary, CloudPc, CloudReply, CloudServerInfo, CropRect, DayShare, Device, EarlierPlaytime, FolderPc, Game, GameChoice, GameTime, GameTotals, JournalDayPlay, LauncherPlay, LauncherTime, LocalBackupSummary, MergeConflict, MergeGame, MergePreview, MergeSummary, PcTakeover, PlayBucket, PlayRun, PlayTotal, RecentPlay, RunPiece, Session, SessionEvent, SessionNote, Setting, SideBySideGroup, StepsAsideHint, Streak, StripPart, YearPlay };
+
+/** The summary a backup on the server carries as its PC wrote it, so older ones lack newer fields. */
+export interface CloudBackupMetadata extends Omit<CloudBackupPayloadSummary, "artwork_bytes"> {
+  /** Tells whether a backup key opens this backup. */
+  key_check?: string;
+  /** Artwork the backup restores, stored once for all backups. */
+  artwork_bytes?: number;
+}
+
+/** A backup on the server, with the summary its PC wrote. */
+export interface CloudBackupRecord extends Omit<CloudBackupRecordRow, "metadata_json"> {
+  metadata_json: CloudBackupMetadata | null;
+}
+
+export interface CloudBackupRestoreResult extends Omit<CloudBackupRestoreResultRow, "backup"> {
+  backup: CloudBackupRecord;
+}
+
+export interface CloudBackupUploadResult extends Omit<CloudBackupUploadResultRow, "backup"> {
+  backup: CloudBackupRecord;
+}
 
 /** A game's status from a moment on, with the statuses the core writes. */
 export interface GameStatusChange extends Omit<GameStatusChangeRow, "status"> {
@@ -103,78 +141,6 @@ export interface GameLink {
   install_folder: string | null;
 }
 
-/** A game that comes with merged sessions. */
-export interface MergeGame {
-  game_id: string;
-  title: string;
-  launcher_source: string | null;
-  sessions: number;
-  runtime_ms: number;
-  /** The game of this PC it most likely is. */
-  suggested_game_id: string | null;
-  /** `launcher` for the same launcher id, `title` for the same title. */
-  suggested_because: "launcher" | "title" | null;
-  /** The game it counts as on its PC, which it follows here without a choice of its own. */
-  counts_as: string | null;
-  counts_as_title: string | null;
-}
-
-/** A session that stays as it is here. */
-export interface MergeConflict {
-  session_id: string;
-  game_title: string;
-  started_at_wall: string;
-  reason: "changed_on_both" | "update_fails_check";
-}
-
-/** What merging another PC's backup would bring in. */
-export interface MergePreview {
-  backup_path: string;
-  backup_created_at: string;
-  device_id: string;
-  device_name: string | null;
-  new_sessions: number;
-  grown_sessions: number;
-  already_here: number;
-  newer_here: number;
-  removed_here: number;
-  running_there: number;
-  /** Sessions that come in unvouched, as they fail their check there too. */
-  failing: number;
-  /** A ledger in the backup claims to be that PC with a key this PC does not trust for it. */
-  unknown_keys: boolean;
-  /** This PC has never seen that PC, so its ledgers are taken at their word. */
-  first_merge: boolean;
-  /** Sessions here that came in unvouched and pass their check now. */
-  vouched_now: number;
-  /** Sessions this PC recorded before it was set up again that fail their check there, so they stay out. */
-  own_failing: number;
-  /** Sessions added by hand here that overlap sessions that come in. */
-  overlapping_manual: number;
-  conflicts: MergeConflict[];
-  games: MergeGame[];
-}
-
-/** The player's choice for a game that comes along. */
-export interface GameChoice {
-  game_id: string;
-  linked_game_id: string | null;
-}
-
-export interface MergeSummary {
-  device_id: string;
-  device_name: string | null;
-  sessions_added: number;
-  sessions_grown: number;
-  /** Sessions here this PC vouches for now. */
-  sessions_vouched: number;
-  failing: number;
-  games_added: number;
-  games_linked: number;
-  /** The backup saved just before, which a restore can go back to. */
-  safety_backup_path: string | null;
-}
-
 /** This PC: its name and what the ledgers say about the history. */
 export interface ThisPc {
   device_id: string;
@@ -182,12 +148,6 @@ export interface ThisPc {
   ledger: LedgerReport;
   /** No history of its own yet, so restoring a backup of another PC can make it continue as that PC. */
   fresh: boolean;
-}
-
-/** Mirrors the Rust `Takeover` struct: the PC this one continues as after a restore. */
-export interface PcTakeover {
-  device_id: string;
-  name: string | null;
 }
 
 /** A Steam screenshot taken during a session. Mirrors the Rust `Screenshot` struct. */
@@ -304,24 +264,6 @@ export interface CoreError {
   message: string;
 }
 
-/** Summary returned by local backup export/import/inspection commands. */
-export interface LocalBackupSummary {
-  backup_id: string;
-  backup_version: number;
-  created_at: string;
-  app_version: string;
-  source_device_id: string;
-  overall_checksum: string;
-  games_count: number;
-  sessions_count: number;
-  assets_count: number;
-  asset_file_count: number;
-  backup_path: string;
-  restart_required: boolean;
-  /** The PC this one continues as once it restores the backup, or did restore it. */
-  continues_as?: PcTakeover | null;
-}
-
 /** A program from the game folders that ran in front for a while, which Discover offers to add. */
 export interface SeenGame extends DiscoveredGame {
   /** How long it had the foreground, over every run of Vaultime. */
@@ -411,21 +353,6 @@ export interface CloudAuthSession {
   server: string;
 }
 
-/** A Vaultime server the player set up, as its health check describes it. */
-export interface CloudServerInfo {
-  /** The address requests go to, without a trailing slash. */
-  address: string;
-  signups_open: boolean;
-  /** Whether a new account needs the code the operator set. */
-  signup_code_required: boolean;
-}
-
-/** What came back for a cloud request the core sent. */
-export type CloudReply =
-  | { kind: "answer"; status: number; body: unknown }
-  | { kind: "timed_out" }
-  | { kind: "unreachable" };
-
 export interface CloudDevice {
   id: string;
   client_device_id: string;
@@ -437,27 +364,6 @@ export interface CloudDevice {
   sealed_name?: string | null;
   registered_at: string;
   last_seen_at: string;
-}
-
-interface CloudBackupPayloadSummary {
-  local_backup_id: string;
-  backup_version: number;
-  created_at: string;
-  app_version: string;
-  source_device_id: string;
-  overall_checksum: string;
-  games_count: number;
-  sessions_count: number;
-  assets_count: number;
-  asset_file_count: number;
-  archive_format: string;
-  encryption: string;
-  archive_checksum: string;
-  archive_size_bytes: number;
-  /** Tells whether a backup key opens this backup. */
-  key_check?: string;
-  /** Artwork the backup restores, stored once for all backups. */
-  artwork_bytes?: number;
 }
 
 /** Where a game stands for the player. */
@@ -493,80 +399,3 @@ export interface CloudStorage {
   limit_bytes: number;
 }
 
-export interface CloudBackupRecord {
-  id: string;
-  label: string | null;
-  storage_key: string;
-  checksum: string;
-  size_bytes: number;
-  backup_created_at: string;
-  uploaded_at: string;
-  status: string;
-  client_device_id: string | null;
-  metadata_json: CloudBackupPayloadSummary | null;
-}
-
-/** The newest cloud backup of another PC of the account. */
-export interface CloudPc {
-  device_id: string;
-  /** Its name, sealed with the backup key in the backup, or as this PC knows it. */
-  name: string | null;
-  backup_id: string;
-  backup_created_at: string;
-  sessions_count: number;
-  /** Whether this PC merged it before, so its newer backups come in by themselves. */
-  merged_before: boolean;
-  /** Whether the backup is newer than the last one merged here. */
-  newer: boolean;
-}
-
-/** What an automatic merge did with a PC: merged, or why it waits for the player. */
-export interface AutoMerge {
-  device_id: string;
-  name: string | null;
-  backup_id: string;
-  outcome: "merged" | "new_key" | "failing" | "error";
-  sessions_added: number;
-  sessions_grown: number;
-}
-
-/** The newest backup of a PC in the sync folder. */
-export interface FolderPc {
-  device_id: string;
-  /** Its name from its folder, or as this PC knows it. */
-  name: string | null;
-  backup_id: string;
-  backup_created_at: string;
-  sessions_count: number;
-  /** Whether the folder is this PC's own. */
-  this_pc: boolean;
-  /** Whether this PC merged it before, so its newer backups come in by themselves. */
-  merged_before: boolean;
-  /** Whether the backup is newer than the last one merged here. */
-  newer: boolean;
-}
-
-export interface CloudBackupUploadResult {
-  backup: CloudBackupRecord;
-  payload_summary: CloudBackupPayloadSummary;
-  /** Artwork files that were new to the server. */
-  artwork_uploaded: number;
-}
-
-interface CloudBackupRestoreSummary {
-  created_at: string;
-  source_device_id: string;
-  overall_checksum: string;
-  games_count: number;
-  sessions_count: number;
-  assets_count: number;
-  asset_file_count: number;
-  restart_required: boolean;
-  /** The PC this one continues as after the restore, if it took one over. */
-  continues_as?: PcTakeover | null;
-}
-
-export interface CloudBackupRestoreResult {
-  backup: CloudBackupRecord;
-  restored_summary: CloudBackupRestoreSummary;
-}

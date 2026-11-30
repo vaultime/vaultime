@@ -51,6 +51,7 @@ fn staging() -> MutexGuard<'static, ()> {
 
 /// The newest cloud backup of another PC.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct CloudPc {
     pub device_id: String,
     /// Its name from the backup, sealed with the backup key, or as this PC
@@ -69,12 +70,14 @@ pub struct CloudPc {
 
 /// What an automatic merge did with a PC.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct AutoMerge {
     pub device_id: String,
     pub name: Option<String>,
     pub backup_id: String,
     /// `merged`, why it waits for the player, `new_key` or `failing`, or
     /// `error` when it did not come in, which the next check tries again.
+    #[cfg_attr(test, ts(type = r#""merged" | "new_key" | "failing" | "error""#))]
     pub outcome: &'static str,
     pub sessions_added: usize,
     pub sessions_grown: usize,

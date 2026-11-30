@@ -147,4 +147,4 @@ custom-protocol = ["tauri/custom-protocol"]
 
 [dev-dependencies]
 chrono-tz = "0.10.4"
-ts-rs = "12"
+ts-rs = { version = "12", features = ["serde-json-impl"] }

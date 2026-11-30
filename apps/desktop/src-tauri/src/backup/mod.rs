@@ -68,6 +68,7 @@ const PREVIOUS_CACHE_DIR: &str = "previous-asset-cache";
 const RESTORED_OPEN_SESSION_REASON: &str = "restored_while_running";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct LocalBackupSummary {
     pub backup_id: String,
     pub backup_version: u32,

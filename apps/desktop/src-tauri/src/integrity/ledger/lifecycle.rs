@@ -125,6 +125,7 @@ pub(crate) fn fresh_install(conn: &Connection) -> Result<bool> {
 /// seen, so a backup made up for it gains nothing more. A PC with history of
 /// its own never takes over, see `fresh_install`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export, rename = "PcTakeover"))]
 pub struct Takeover {
     pub device_id: String,
     pub name: Option<String>,
