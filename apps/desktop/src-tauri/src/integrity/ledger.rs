@@ -1900,13 +1900,11 @@ mod tests {
     /// since the listing relabels a session it finds Suspicious.
     fn problem(db: &Database, id: &str) -> Option<String> {
         db.with_conn(|conn| {
-            let session = conn
-                .query_row(
-                    "SELECT * FROM sessions WHERE id = ?1",
-                    [id],
-                    sessions::row_to_session,
-                )
-                .map_err(map_db)?;
+            let session = conn.query_row(
+                "SELECT * FROM sessions WHERE id = ?1",
+                [id],
+                sessions::row_to_session,
+            )?;
             integrity::validate_session_history(conn, &session)
         })
         .unwrap()
@@ -1951,15 +1949,11 @@ mod tests {
     /// The event types the ledger pinned for a session, in order.
     fn pinned_types(db: &Database, session: &str) -> Vec<String> {
         db.with_conn(|conn| {
-            let mut stmt = conn
-                .prepare(
-                    "SELECT json_extract(payload_json, '$.event_type') FROM ledger_entries
+            let mut stmt = conn.prepare(
+                "SELECT json_extract(payload_json, '$.event_type') FROM ledger_entries
                      WHERE session_id = ?1 AND entry_type = 'pinned' ORDER BY sequence",
-                )
-                .map_err(map_db)?;
-            let rows = stmt
-                .query_map([session], |row| row.get(0))
-                .map_err(map_db)?;
+            )?;
+            let rows = stmt.query_map([session], |row| row.get(0))?;
             rows.collect::<rusqlite::Result<_>>().map_err(map_db)
         })
         .unwrap()
@@ -2038,8 +2032,7 @@ mod tests {
                      integrity_status, closed_cleanly)
                  VALUES (?1, ?2, ?3, ?4, 0, 0, 0, 0, 'local', 0)",
                 rusqlite::params![session, game, DEVICE, wall],
-            )
-            .map_err(map_db)?;
+            )?;
             integrity::append_session_event(
                 conn,
                 &session,
@@ -2070,15 +2063,11 @@ mod tests {
         let session = played(&db, &game);
         let pinned: Vec<String> = db
             .with_conn(|conn| {
-                let mut stmt = conn
-                    .prepare(
-                        "SELECT json_extract(payload_json, '$.event_type') FROM ledger_entries
+                let mut stmt = conn.prepare(
+                    "SELECT json_extract(payload_json, '$.event_type') FROM ledger_entries
                          WHERE session_id = ?1 ORDER BY sequence",
-                    )
-                    .map_err(map_db)?;
-                let rows = stmt
-                    .query_map([&session], |row| row.get(0))
-                    .map_err(map_db)?;
+                )?;
+                let rows = stmt.query_map([&session], |row| row.get(0))?;
                 rows.collect::<rusqlite::Result<_>>().map_err(map_db)
             })
             .unwrap();
@@ -2103,8 +2092,7 @@ mod tests {
                      WHERE session_id = ?1 AND event_type = 'ended'",
                     [&session],
                     |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-                )
-                .map_err(map_db)?;
+                )?;
             let payload = r#"{"runtime_ms":7200000,"active_ms":7200000,"idle_ms":0,"integrity_status":"local","closed_cleanly":true}"#;
             let hash = integrity::compute_event_hash(
                 &session,
@@ -2119,8 +2107,7 @@ mod tests {
                 "UPDATE session_events SET payload_json = ?1, event_time_monotonic = 7200000,
                      hash_self = ?2 WHERE session_id = ?3 AND sequence = ?4",
                 rusqlite::params![payload, hash, session, sequence],
-            )
-            .map_err(map_db)?;
+            )?;
             conn.execute(
                 "UPDATE sessions SET runtime_ms = 7200000, elapsed_monotonic_ms = 7200000,
                      active_ms = 7200000 WHERE id = ?1",
@@ -2173,22 +2160,20 @@ mod tests {
                 String,
                 Option<String>,
                 String,
-            ) = conn
-                .query_row(
-                    "SELECT sequence, entry_type, recorded_at, session_id, hash_prev
+            ) = conn.query_row(
+                "SELECT sequence, entry_type, recorded_at, session_id, hash_prev
                      FROM ledger_entries ORDER BY sequence DESC LIMIT 1",
-                    [],
-                    |row| {
-                        Ok((
-                            row.get(0)?,
-                            row.get(1)?,
-                            row.get(2)?,
-                            row.get(3)?,
-                            row.get(4)?,
-                        ))
-                    },
-                )
-                .map_err(map_db)?;
+                [],
+                |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                    ))
+                },
+            )?;
             let payload = r#"{"sequence":1,"hash":"x"}"#;
             let hash = entry_hash(
                 &key_id,
@@ -2323,8 +2308,7 @@ mod tests {
                 "UPDATE sessions SET runtime_ms = ?1, elapsed_monotonic_ms = ?1, active_ms = ?1
                  WHERE id = ?2",
                 rusqlite::params![i64::MAX, open.id],
-            )
-            .map_err(map_db)?;
+            )?;
             Ok(())
         })
         .unwrap();
@@ -2477,21 +2461,18 @@ mod tests {
         let key_id = key_id().unwrap();
         let taken = db
             .with_conn(|conn| {
-                let entry = conn
-                    .query_row(
-                        &format!(
-                            "SELECT {ENTRY_COLUMNS} FROM ledger_entries
+                let entry = conn.query_row(
+                    &format!(
+                        "SELECT {ENTRY_COLUMNS} FROM ledger_entries
                              WHERE key_id = ?1 AND sequence = 2"
-                        ),
-                        [&key_id],
-                        ledger_row,
-                    )
-                    .map_err(map_db)?;
+                    ),
+                    [&key_id],
+                    ledger_row,
+                )?;
                 conn.execute(
                     "DELETE FROM ledger_entries WHERE key_id = ?1 AND sequence = 2",
                     [&key_id],
-                )
-                .map_err(map_db)?;
+                )?;
                 Ok(entry)
             })
             .unwrap();

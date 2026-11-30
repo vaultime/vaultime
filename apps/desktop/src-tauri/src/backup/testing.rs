@@ -135,8 +135,7 @@ impl Pc {
                          elapsed_monotonic_ms = ?2, active_ms = ?2, closed_cleanly = 1
                      WHERE id = ?3",
                     params![end, runtime, session.id],
-                )
-                .map_err(map_db)?;
+                )?;
                 slices::rebuild_session_and_around(conn, &session.id)
             })
             .unwrap();
@@ -189,17 +188,13 @@ impl Pc {
     pub(crate) fn events(&self, session_id: &str) -> Vec<(i64, String, String, Option<String>)> {
         self.db
             .with_conn(|conn| {
-                let mut stmt = conn
-                    .prepare(
-                        "SELECT sequence, event_type, payload_json, hash_self FROM session_events
+                let mut stmt = conn.prepare(
+                    "SELECT sequence, event_type, payload_json, hash_self FROM session_events
                          WHERE session_id = ?1 ORDER BY sequence",
-                    )
-                    .map_err(map_db)?;
-                let rows = stmt
-                    .query_map([session_id], |row| {
-                        Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
-                    })
-                    .map_err(map_db)?;
+                )?;
+                let rows = stmt.query_map([session_id], |row| {
+                    Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+                })?;
                 rows.collect::<rusqlite::Result<_>>().map_err(map_db)
             })
             .unwrap()

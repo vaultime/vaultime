@@ -28,8 +28,7 @@ fn write_session(db: &Database, game_id: &str, start: DateTime<Utc>, minutes: i6
                  active_ms, idle_ms, runtime_ms, integrity_status, closed_cleanly)
              VALUES (?1, ?2, 'device', ?3, 0, 0, 0, 0, 'local', 0)",
             params![id, game_id, started],
-        )
-        .map_err(map_db)?;
+        )?;
         integrity::append_session_event(
             conn,
             &id,
@@ -75,8 +74,7 @@ fn write_session(db: &Database, game_id: &str, start: DateTime<Utc>, minutes: i6
             "UPDATE sessions SET ended_at_wall = ?1, runtime_ms = ?2, elapsed_monotonic_ms = ?2,
                  active_ms = ?3, idle_ms = ?4, closed_cleanly = 1 WHERE id = ?5",
             params![end, total_ms, active, idle, id],
-        )
-        .map_err(map_db)?;
+        )?;
         Ok(())
     })
     .unwrap();
@@ -424,8 +422,7 @@ fn leave_open_elsewhere(db: &Database, game_id: &str, years: i64) {
                  active_ms, idle_ms, runtime_ms, integrity_status, closed_cleanly)
              VALUES (?1, ?2, 'other', ?3, ?4, ?4, 0, ?4, 'local', 0)",
             params![id, game_id, started, total_ms],
-        )
-        .map_err(map_db)?;
+        )?;
         integrity::append_session_event(
             conn,
             &id,
@@ -510,12 +507,8 @@ fn launcher_and_open_elsewhere_timings(
         &mut || {
             let ids: Vec<String> = db
                 .with_conn(|conn| {
-                    let mut stmt = conn
-                        .prepare("SELECT id FROM sessions WHERE game_id = ?1")
-                        .map_err(map_db)?;
-                    let rows = stmt
-                        .query_map([&game_ids[5]], |row| row.get(0))
-                        .map_err(map_db)?;
+                    let mut stmt = conn.prepare("SELECT id FROM sessions WHERE game_id = ?1")?;
+                    let rows = stmt.query_map([&game_ids[5]], |row| row.get(0))?;
                     rows.collect::<rusqlite::Result<_>>().map_err(map_db)
                 })
                 .unwrap();
@@ -586,13 +579,11 @@ fn listing_timings(
         )
     });
     db.with_conn(|conn| {
-        let (session, hash): (String, String) = conn
-            .query_row(
-                "SELECT session_id, hash_self FROM session_events WHERE sequence = 1 LIMIT 1",
-                [],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .map_err(map_db)?;
+        let (session, hash): (String, String) = conn.query_row(
+            "SELECT session_id, hash_self FROM session_events WHERE sequence = 1 LIMIT 1",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
         integrity::ledger::pin(conn, &session, 1, &hash, "started")
     })
     .unwrap();

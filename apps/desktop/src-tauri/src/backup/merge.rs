@@ -503,14 +503,12 @@ fn read_candidates(
     staged.with_conn(|conn| {
         refuse_unmergeable(conn, source, &this, trust.source_keys())?;
         let device_name = crate::db::repo::devices::clean_name_of(conn, source)?;
-        let mut stmt = conn
-            .prepare("SELECT * FROM sessions WHERE device_id != ?1 OR ?2 ORDER BY started_at_wall")
-            .map_err(map_db)?;
+        let mut stmt = conn.prepare(
+            "SELECT * FROM sessions WHERE device_id != ?1 OR ?2 ORDER BY started_at_wall",
+        )?;
         let sessions = stmt
-            .query_map(params![this, with_own], row_to_session)
-            .map_err(map_db)?
-            .collect::<rusqlite::Result<Vec<_>>>()
-            .map_err(map_db)?;
+            .query_map(params![this, with_own], row_to_session)?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
         let mut candidates = Vec::with_capacity(sessions.len());
         for session in sessions {
             let hashes = event_hashes(conn, &session.id)?;
@@ -570,9 +568,7 @@ fn sort_candidates(
 /// Whether this PC's copy of a session is sound but no pin of this PC
 /// vouches for it, as after a merge whose keys it did not trust yet.
 fn unvouched_here(conn: &Connection, session_id: &str) -> Result<bool> {
-    let session = stored_session(conn, session_id)
-        .optional()
-        .map_err(map_db)?;
+    let session = stored_session(conn, session_id).optional()?;
     Ok(match session {
         Some(session) => {
             integrity::validate_session_history(conn, &session)?.as_deref() == Some("not_in_ledger")
@@ -584,17 +580,13 @@ fn unvouched_here(conn: &Connection, session_id: &str) -> Result<bool> {
 /// Sessions added by hand here that overlap a session that comes in.
 fn overlapping_manual(db: &Database, sessions: &[Planned]) -> Result<usize> {
     let manual: Vec<(String, String)> = db.with_conn(|conn| {
-        let mut stmt = conn
-            .prepare(
-                "SELECT started_at_wall, ended_at_wall FROM sessions
+        let mut stmt = conn.prepare(
+            "SELECT started_at_wall, ended_at_wall FROM sessions
                  WHERE integrity_status = ?1 AND ended_at_wall IS NOT NULL AND runtime_ms > 0",
-            )
-            .map_err(map_db)?;
-        let rows = stmt
-            .query_map([integrity::STATUS_MANUAL], |row| {
-                Ok((row.get(0)?, row.get(1)?))
-            })
-            .map_err(map_db)?;
+        )?;
+        let rows = stmt.query_map([integrity::STATUS_MANUAL], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })?;
         rows.collect::<rusqlite::Result<_>>().map_err(map_db)
     })?;
     Ok(manual
@@ -626,15 +618,12 @@ fn check_candidates(
 ) -> Result<Vec<Planned>> {
     let mut sessions = Vec::with_capacity(wanted.len());
     staged.with_conn(|conn| {
-        let mut stmt = conn
-            .prepare_cached("SELECT title FROM games WHERE id = ?1")
-            .map_err(map_db)?;
+        let mut stmt = conn.prepare_cached("SELECT title FROM games WHERE id = ?1")?;
         let mut conflict = |session: Session, reason: &str| -> Result<MergeConflict> {
             Ok(MergeConflict {
                 game_title: stmt
                     .query_row([&session.game_id], |row| row.get(0))
-                    .optional()
-                    .map_err(map_db)?
+                    .optional()?
                     .unwrap_or_default(),
                 session_id: session.id,
                 started_at_wall: session.started_at_wall,
@@ -730,14 +719,10 @@ fn refuse_unmergeable(
 
 /// The hash of each event of a session, in order.
 fn event_hashes(conn: &Connection, session_id: &str) -> Result<Hashes> {
-    let mut stmt = conn
-        .prepare_cached(
-            "SELECT hash_self FROM session_events WHERE session_id = ?1 ORDER BY sequence",
-        )
-        .map_err(map_db)?;
-    let rows = stmt
-        .query_map([session_id], |row| row.get(0))
-        .map_err(map_db)?;
+    let mut stmt = conn.prepare_cached(
+        "SELECT hash_self FROM session_events WHERE session_id = ?1 ORDER BY sequence",
+    )?;
+    let rows = stmt.query_map([session_id], |row| row.get(0))?;
     rows.collect::<rusqlite::Result<_>>().map_err(map_db)
 }
 
@@ -903,7 +888,7 @@ fn copy_from<T>(
             .map_err(map_db)
             .and_then(|transaction| {
                 let copied = copy(&transaction)?;
-                transaction.commit().map_err(map_db)?;
+                transaction.commit()?;
                 Ok(copied)
             });
         let detached = conn
@@ -919,8 +904,7 @@ fn attach(conn: &Connection, path: &Path) -> Result<()> {
     conn.execute(
         &format!("ATTACH DATABASE ?1 AS {SOURCE}"),
         [path.to_string_lossy()],
-    )
-    .map_err(map_db)?;
+    )?;
     Ok(())
 }
 
@@ -1049,21 +1033,18 @@ fn copy_devices(conn: &Connection, devices: &str, source: &str) -> Result<()> {
     conn.execute(
         &copy_statement(conn, "devices", "OR IGNORE", &format!("id {IN_LIST}"))?,
         [devices],
-    )
-    .map_err(map_db)?;
+    )?;
     conn.execute(
         &format!("UPDATE main.devices SET merged_at = ?2 WHERE id {IN_LIST}"),
         params![devices, integrity::now_timestamp()],
-    )
-    .map_err(map_db)?;
+    )?;
     conn.execute(
         &format!(
             "UPDATE main.devices SET name = (SELECT name FROM {SOURCE}.devices WHERE id = ?1)
              WHERE id = ?1 AND (SELECT name FROM {SOURCE}.devices WHERE id = ?1) IS NOT NULL"
         ),
         [source],
-    )
-    .map_err(map_db)?;
+    )?;
     // A name is cleaned as a rename here would clean it.
     crate::db::repo::devices::clean_names(conn)
 }
@@ -1077,12 +1058,10 @@ fn copy_games(
     source: &str,
 ) -> Result<()> {
     let games = json_list(plan.new_games.iter().map(String::as_str));
-    let written = conn
-        .execute(
-            &copy_statement(conn, "games", "", &format!("id {IN_LIST}"))?,
-            [&games],
-        )
-        .map_err(map_db)?;
+    let written = conn.execute(
+        &copy_statement(conn, "games", "", &format!("id {IN_LIST}"))?,
+        [&games],
+    )?;
     expect_rows(written, plan.new_games.len())?;
     // Games of this PC's own sessions, which come along after it was set up
     // again, are its own once more. Any other game stays out of the tracker,
@@ -1103,14 +1082,12 @@ fn copy_games(
              WHERE id {IN_LIST}"
         ),
         params![games, source, this, own_games],
-    )
-    .map_err(map_db)?;
+    )?;
     for (game, local) in links {
         conn.execute(
             "INSERT INTO main.game_links (game_id, linked_game_id) VALUES (?1, ?2)",
             params![game, local],
-        )
-        .map_err(map_db)?;
+        )?;
     }
     Ok(())
 }
@@ -1127,8 +1104,7 @@ fn copy_annotations(conn: &Connection) -> Result<()> {
             "game_id IN (SELECT id FROM main.games)",
         )?,
         [],
-    )
-    .map_err(map_db)?;
+    )?;
     conn.execute(
         &format!(
             "INSERT INTO main.session_notes (session_id, note, updated_at)
@@ -1139,8 +1115,7 @@ fn copy_annotations(conn: &Connection) -> Result<()> {
              WHERE excluded.updated_at > main.session_notes.updated_at"
         ),
         [],
-    )
-    .map_err(map_db)?;
+    )?;
     Ok(())
 }
 
@@ -1153,19 +1128,15 @@ fn copy_sessions(conn: &Connection, plan: &Plan) -> Result<()> {
         .filter(|planned| matches!(planned.take, Take::New))
         .collect();
     let new_ids = json_list(new.iter().map(|planned| planned.session.id.as_str()));
-    let written = conn
-        .execute(
-            &copy_statement(conn, "sessions", "", &format!("id {IN_LIST}"))?,
-            [&new_ids],
-        )
-        .map_err(map_db)?;
+    let written = conn.execute(
+        &copy_statement(conn, "sessions", "", &format!("id {IN_LIST}"))?,
+        [&new_ids],
+    )?;
     expect_rows(written, new.len())?;
-    let written = conn
-        .execute(
-            &copy_statement(conn, "session_events", "", &format!("session_id {IN_LIST}"))?,
-            [&new_ids],
-        )
-        .map_err(map_db)?;
+    let written = conn.execute(
+        &copy_statement(conn, "session_events", "", &format!("session_id {IN_LIST}"))?,
+        [&new_ids],
+    )?;
     expect_rows(
         written,
         new.iter().map(|planned| planned.hashes.len()).sum(),
@@ -1186,17 +1157,13 @@ fn copy_sessions(conn: &Connection, plan: &Plan) -> Result<()> {
         let Take::Grown { from_sequence } = planned.take else {
             continue;
         };
-        let written = conn
-            .execute(
-                &copy_newer_events,
-                params![planned.session.id, from_sequence],
-            )
-            .map_err(map_db)?;
+        let written = conn.execute(
+            &copy_newer_events,
+            params![planned.session.id, from_sequence],
+        )?;
         let kept = usize::try_from(from_sequence - 1).unwrap_or(usize::MAX);
         expect_rows(written, planned.hashes.len().saturating_sub(kept))?;
-        let written = conn
-            .execute(&update_session, [&planned.session.id])
-            .map_err(map_db)?;
+        let written = conn.execute(&update_session, [&planned.session.id])?;
         expect_rows(written, 1)?;
     }
     Ok(())
@@ -1217,25 +1184,20 @@ fn copy_artwork_rows(
             &format!("game_id {IN_LIST}"),
         )?,
         [games],
-    )
-    .map_err(map_db)?;
+    )?;
     let rows = {
-        let mut stmt = conn
-            .prepare(&format!(
-                "SELECT id, game_id, cache_path FROM main.game_assets
+        let mut stmt = conn.prepare(&format!(
+            "SELECT id, game_id, cache_path FROM main.game_assets
                  WHERE cache_path IS NOT NULL AND game_id {IN_LIST}"
-            ))
-            .map_err(map_db)?;
+        ))?;
         stmt.query_map([games], |row| {
             Ok((
                 row.get::<_, String>(0)?,
                 row.get::<_, String>(1)?,
                 row.get::<_, String>(2)?,
             ))
-        })
-        .map_err(map_db)?
-        .collect::<rusqlite::Result<Vec<_>>>()
-        .map_err(map_db)?
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?
     };
     let mut copied = Vec::new();
     for (asset_id, game_id, old_path) in rows {
@@ -1253,8 +1215,7 @@ fn copy_artwork_rows(
         conn.execute(
             "UPDATE main.game_assets SET cache_path = ?1 WHERE id = ?2",
             params![next_path, asset_id],
-        )
-        .map_err(map_db)?;
+        )?;
         if let Some(name) = name {
             copied.push((game_id, name));
         }
@@ -2285,13 +2246,11 @@ mod tests {
         let stretches = desktop
             .db
             .with_conn(|conn| {
-                let session = conn
-                    .query_row(
-                        "SELECT * FROM sessions WHERE id = ?1",
-                        [&launcher],
-                        sessions::row_to_session,
-                    )
-                    .map_err(map_db)?;
+                let session = conn.query_row(
+                    "SELECT * FROM sessions WHERE id = ?1",
+                    [&launcher],
+                    sessions::row_to_session,
+                )?;
                 let much_later = (last + TimeDelta::days(30)).timestamp_millis();
                 crate::playtime::slices::aside_stretches(conn, &session, much_later)
             })
@@ -2564,21 +2523,18 @@ mod tests {
                     "UPDATE sessions SET ended_at_wall = ?1, runtime_ms = 7200000,
                          elapsed_monotonic_ms = 7200000, active_ms = 7200000 WHERE id = ?2",
                     params![wall, session],
-                )
-                .map_err(map_db)?;
+                )?;
                 Ok(())
             })
             .unwrap();
         let reason = laptop
             .db
             .with_conn(|conn| {
-                let row = conn
-                    .query_row(
-                        "SELECT * FROM sessions WHERE id = ?1",
-                        [&session],
-                        row_to_session,
-                    )
-                    .map_err(map_db)?;
+                let row = conn.query_row(
+                    "SELECT * FROM sessions WHERE id = ?1",
+                    [&session],
+                    row_to_session,
+                )?;
                 integrity::validate_session_history(conn, &row)
             })
             .unwrap();
@@ -3004,8 +2960,7 @@ mod tests {
                     "UPDATE sessions SET ended_at_wall = ?1, integrity_status = 'recovered'
                      WHERE id = ?2",
                     params![wall, session.id],
-                )
-                .map_err(map_db)?;
+                )?;
                 Ok(())
             })
             .unwrap();
@@ -3392,8 +3347,7 @@ mod tests {
                     conn.execute(
                         "INSERT INTO game_links (game_id, linked_game_id) VALUES (?1, ?2)",
                         [game, to],
-                    )
-                    .map_err(map_db)?;
+                    )?;
                 }
                 Ok(())
             })

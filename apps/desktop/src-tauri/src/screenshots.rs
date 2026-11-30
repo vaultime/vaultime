@@ -148,17 +148,13 @@ fn session_ranges(
     let ids =
         serde_json::to_string(ids).map_err(|error| VaultimeError::Invalid(error.to_string()))?;
     let rows: Vec<(String, String, String, Option<String>)> = db.with_conn(|conn| {
-        let mut stmt = conn
-            .prepare(
-                "SELECT id, game_id, started_at_wall, ended_at_wall FROM sessions
+        let mut stmt = conn.prepare(
+            "SELECT id, game_id, started_at_wall, ended_at_wall FROM sessions
                  WHERE device_id = ?1 AND id IN (SELECT value FROM json_each(?2))",
-            )
-            .map_err(map_db)?;
-        let rows = stmt
-            .query_map([device_id, ids.as_str()], |row| {
-                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
-            })
-            .map_err(map_db)?;
+        )?;
+        let rows = stmt.query_map([device_id, ids.as_str()], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+        })?;
         rows.collect::<rusqlite::Result<Vec<_>>>().map_err(map_db)
     })?;
     let ms = |text: &str| {

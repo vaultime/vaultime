@@ -320,8 +320,7 @@ pub(crate) fn take_device_settings(db: &Database, backup_path: &Path) -> Result<
             .query_row("SELECT value FROM settings WHERE key = ?1", [key], |row| {
                 row.get(0)
             })
-            .optional()
-            .map_err(crate::db::repo::map_db)?;
+            .optional()?;
         if let Some(value) = value {
             crate::db::repo::settings::set_setting(db, key, &value)?;
         }
@@ -532,15 +531,12 @@ fn take_in_restored(
              WHERE game_id IN (SELECT id FROM games WHERE origin_device_id = ?1)
                AND linked_game_id NOT IN (SELECT id FROM games WHERE origin_device_id = ?1)",
             [&this],
-        )
-        .map_err(crate::db::repo::map_db)?;
+        )?;
         conn.execute(
             "UPDATE games SET origin_device_id = NULL WHERE origin_device_id = ?1",
             [&this],
-        )
-        .map_err(crate::db::repo::map_db)?;
-        conn.execute("UPDATE devices SET merged_at = NULL WHERE id = ?1", [&this])
-            .map_err(crate::db::repo::map_db)?;
+        )?;
+        conn.execute("UPDATE devices SET merged_at = NULL WHERE id = ?1", [&this])?;
         devices::clean_names(conn)
     })?;
     Ok(())
@@ -804,16 +800,14 @@ fn restore_statements(conn: &Connection) -> Result<String> {
             .collect::<Vec<_>>()
             .join(", ")
     };
-    let chose_look: bool = conn
-        .query_row(
-            &format!(
-                "SELECT EXISTS(SELECT 1 FROM main.settings WHERE key IN ({}))",
-                quoted(&mut LOOK_SETTINGS.iter())
-            ),
-            [],
-            |row| row.get(0),
-        )
-        .map_err(crate::db::repo::map_db)?;
+    let chose_look: bool = conn.query_row(
+        &format!(
+            "SELECT EXISTS(SELECT 1 FROM main.settings WHERE key IN ({}))",
+            quoted(&mut LOOK_SETTINGS.iter())
+        ),
+        [],
+        |row| row.get(0),
+    )?;
     let kept_settings = quoted(
         &mut DEVICE_SETTINGS
             .iter()
