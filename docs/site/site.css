@@ -15,7 +15,7 @@
      app's rule in lib/theme.ts gave the accent from that game's cover. */
   --ink: #101112; --surface: #171819; --raised: #1d1e20; --hairline: #2a2b2d; --rule: #202224;
   --text: #f1f2f2; --soft: #b5b7bb; --faint: #8a8c90;
-  --violet: oklch(0.678 0.107 346); --violet-hover: oklch(0.748 0.082 346); --violet-ink: oklch(0.183 0.040 346);
+  --accent: oklch(0.678 0.107 346); --accent-hover: oklch(0.748 0.082 346); --accent-ink: oklch(0.183 0.040 346);
   --amber: #f0b45b;
   /* Edges of form fields, 3:1 against the ground as WCAG asks of controls. */
   --field-edge: #66686c;
@@ -30,8 +30,8 @@
 }
 /* A guide takes the color of its picture, as a game page in the app takes
    its cover's. The app's rule in lib/theme.ts gave these from the art. */
-body:has(.docs-article img[src^="/art/desk.jpg"]) { --violet: oklch(0.678 0.088 349); --violet-hover: oklch(0.748 0.068 349); --violet-ink: oklch(0.183 0.040 349); }
-body:has(.docs-article img[src^="/art/handheld.jpg"]) { --violet: oklch(0.678 0.083 337); --violet-hover: oklch(0.748 0.064 337); --violet-ink: oklch(0.183 0.040 337); }
+body:has(.docs-article img[src^="/art/desk.jpg"]) { --accent: oklch(0.678 0.088 349); --accent-hover: oklch(0.748 0.068 349); --accent-ink: oklch(0.183 0.040 349); }
+body:has(.docs-article img[src^="/art/handheld.jpg"]) { --accent: oklch(0.678 0.083 337); --accent-hover: oklch(0.748 0.064 337); --accent-ink: oklch(0.183 0.040 337); }
 *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
 [hidden] { display: none !important; }
 /* Keeps iOS from enlarging the text when a phone turns sideways. */
@@ -39,7 +39,7 @@ html { background: var(--ink); color-scheme: dark; -webkit-text-size-adjust: 100
 body { font-family: var(--sans); color: var(--text); background: var(--ink); line-height: 1.55; overflow-wrap: break-word; -webkit-font-smoothing: antialiased; }
 a { color: inherit; }
 /* One focus ring for every link, button and control a keyboard reaches. */
-:focus-visible { outline: 2px solid var(--violet); outline-offset: 2px; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .wrap { max-width: 1080px; margin: 0 auto; padding: 0 32px; }
 /* The type of the app: Mona Sans wide and heavy for titles, Newsreader for
    sentences, and small labels in sentence case. */
@@ -51,7 +51,7 @@ a { color: inherit; }
 header { border-bottom: 1px solid var(--rule); }
 header .wrap { display: flex; align-items: center; justify-content: space-between; height: 72px; }
 /* As in the app: frame, hands and name in the accent, the pivot in the text color. */
-.brand { display: flex; align-items: center; gap: 10px; color: var(--violet); text-decoration: none; }
+.brand { display: flex; align-items: center; gap: 10px; color: var(--accent); text-decoration: none; }
 .brand .pivot { fill: var(--text); }
 .brand span { font-family: var(--display); font-stretch: 125%; font-weight: 700; font-size: 24px; letter-spacing: -0.03em; }
 nav { display: flex; gap: 24px; font-size: 14px; }
@@ -72,8 +72,8 @@ nav.top a { padding: 12px 0; }
 .hero p { margin-top: 24px; max-width: 620px; font-size: clamp(19px, 2.4vw, 24px); line-height: 1.35; color: var(--soft); }
 .actions { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 32px; }
 .button { display: inline-flex; align-items: center; height: 44px; padding: 0 22px; border: 0; border-radius: 22px; font-family: inherit; font-size: 14px; font-weight: 600; text-decoration: none; white-space: nowrap; cursor: pointer; }
-.button.solid { background: var(--violet); color: var(--violet-ink); }
-.button.solid:hover { background: var(--violet-hover); }
+.button.solid { background: var(--accent); color: var(--accent-ink); }
+.button.solid:hover { background: var(--accent-hover); }
 .button.line { border: 1px solid var(--hairline); color: var(--text); font-weight: 500; }
 .button.line:hover { background: var(--raised); }
 
@@ -123,8 +123,8 @@ section.doc .lead { margin-top: 10px; font-size: 14px; color: var(--faint); }
 .prose p, .prose ul { margin-top: 12px; font-size: 15px; color: var(--soft); }
 .prose ul { padding-left: 20px; }
 .prose li { margin-top: 6px; }
-.prose a { color: var(--violet); }
-.prose a:hover { color: var(--violet-hover); }
+.prose a { color: var(--accent); }
+.prose a:hover { color: var(--accent-hover); }
 .prose strong { color: var(--text); font-weight: 600; }
 .prose code { font-family: var(--mono); font-size: 13px; }
 
@@ -145,8 +145,8 @@ nav a[aria-current="page"] { color: var(--text); }
 .demo { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 20px; margin-top: 20px; }
 .demo p { flex: 1 1 320px; font-size: 14px; color: var(--faint); }
 .demo a { color: var(--soft); }
-.doc .lead a { color: var(--violet); text-decoration: none; }
-.doc .lead a:hover { color: var(--violet-hover); }
+.doc .lead a { color: var(--accent); text-decoration: none; }
+.doc .lead a:hover { color: var(--accent-hover); }
 
 /* Documentation: sidebar, text and the sections of the page. */
 .docs { display: grid; grid-template-columns: 220px minmax(0, 1fr); gap: 64px; max-width: 1280px; margin: 0 auto; padding: 0 32px; }
@@ -158,7 +158,7 @@ nav a[aria-current="page"] { color: var(--text); }
 .docs-side ul, .docs-toc ol { list-style: none; margin-top: 10px; }
 .docs-side li a { display: block; padding: 6px 0 6px 14px; border-left: 1px solid var(--rule); font-size: 14px; line-height: 1.4; color: var(--faint); text-decoration: none; }
 .docs-side li a:hover { color: var(--text); }
-.docs-side li a[aria-current="page"] { color: var(--text); font-weight: 500; border-left-color: var(--violet); }
+.docs-side li a[aria-current="page"] { color: var(--text); font-weight: 500; border-left-color: var(--accent); }
 .docs-menu { display: none; }
 .docs-main { min-width: 0; padding: 56px 0 88px; }
 .docs-article { max-width: 720px; }
@@ -176,11 +176,11 @@ nav a[aria-current="page"] { color: var(--text); }
 .docs-article li + li { margin-top: 6px; }
 .docs-article li::marker { color: var(--faint); }
 .docs-article ol li::marker { font-family: var(--mono); font-size: 13px; }
-.docs-article a { color: var(--violet); text-decoration: none; }
-.docs-article a:hover { color: var(--violet-hover); text-decoration: underline; text-underline-offset: 3px; }
+.docs-article a { color: var(--accent); text-decoration: none; }
+.docs-article a:hover { color: var(--accent-hover); text-decoration: underline; text-underline-offset: 3px; }
 .docs-article strong { color: var(--text); font-weight: 600; }
 .docs-article .anchor { margin-left: 6px; color: var(--hairline); font-weight: 400; opacity: 0; }
-.docs-article .anchor:is(:hover, :focus-visible) { color: var(--violet); text-decoration: none; }
+.docs-article .anchor:is(:hover, :focus-visible) { color: var(--accent); text-decoration: none; }
 .docs-article :is(h2, h3, h4):hover .anchor, .docs-article .anchor:focus-visible { opacity: 1; }
 .docs-article code { padding: 1px 6px; border: 1px solid var(--rule); border-radius: 6px; background: var(--surface); font-family: var(--mono); font-size: 0.84em; color: var(--text); overflow-wrap: anywhere; }
 .docs-article pre { padding: 16px 18px; border: 1px solid var(--rule); border-radius: 12px; background: var(--surface); overflow-x: auto; }
@@ -199,8 +199,8 @@ nav a[aria-current="page"] { color: var(--text); }
 .docs-article blockquote { padding: 2px 0 2px 18px; border-left: 1px solid var(--hairline); }
 .docs-article blockquote p:first-child { font-family: var(--prose); font-weight: 420; font-size: 22px; line-height: 1.3; letter-spacing: -0.01em; color: var(--text); }
 .docs-article blockquote p + p { margin-top: 4px; font-size: 14px; color: var(--faint); }
-.callout { margin-top: 20px; padding: 14px 20px 16px; border-left: 2px solid var(--violet); border-radius: 0 12px 12px 0; background: linear-gradient(90deg, color-mix(in srgb, var(--violet) 9%, transparent), color-mix(in srgb, var(--violet) 2%, transparent)); }
-.callout .label-small { color: var(--violet); }
+.callout { margin-top: 20px; padding: 14px 20px 16px; border-left: 2px solid var(--accent); border-radius: 0 12px 12px 0; background: linear-gradient(90deg, color-mix(in srgb, var(--accent) 9%, transparent), color-mix(in srgb, var(--accent) 2%, transparent)); }
+.callout .label-small { color: var(--accent); }
 .callout p:first-of-type { margin-top: 6px; }
 .callout.caution { border-left-color: var(--amber); background: linear-gradient(90deg, rgba(240, 180, 90, 0.09), rgba(240, 180, 90, 0.02)); }
 .callout.caution .label-small { color: var(--amber); }
@@ -222,12 +222,12 @@ nav a[aria-current="page"] { color: var(--text); }
 .docs-toc a { display: block; margin-left: -1px; padding: 4px 0 4px 14px; border-left: 1px solid transparent; font-size: 13px; line-height: 1.4; color: var(--faint); text-decoration: none; }
 .docs-toc .toc-3 a { padding-left: 26px; }
 .docs-toc a:hover { color: var(--text); }
-.docs-toc a.active { color: var(--text); border-left-color: var(--violet); }
+.docs-toc a.active { color: var(--text); border-left-color: var(--accent); }
 .pager { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 24px; max-width: 720px; margin-top: 72px; padding-top: 24px; border-top: 1px solid var(--rule); }
 .pager a { display: flex; flex-direction: column; gap: 6px; text-decoration: none; }
 .pager .next { grid-column: 2; text-align: right; }
 .pager-title { font-family: var(--display); font-stretch: 125%; font-weight: 760; font-size: 20px; line-height: 1.2; letter-spacing: -0.01em; }
-.pager a:hover .pager-title { color: var(--violet); }
+.pager a:hover .pager-title { color: var(--accent); }
 .edit { margin-top: 28px; font-size: 13px; }
 .edit a { color: var(--faint); }
 .edit a:hover { color: var(--text); }
@@ -236,7 +236,7 @@ nav a[aria-current="page"] { color: var(--text); }
 .docs-cards { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 32px; margin-top: 12px; }
 .docs-article .docs-card { display: flex; flex-direction: column; gap: 6px; padding: 18px 0 20px; border-top: 1px solid var(--rule); color: inherit; text-decoration: none; }
 .docs-card-title { font-family: var(--display); font-stretch: 125%; font-weight: 760; font-size: 19px; line-height: 1.2; letter-spacing: -0.01em; color: var(--text); }
-.docs-card:hover .docs-card-title { color: var(--violet); }
+.docs-card:hover .docs-card-title { color: var(--accent); }
 .docs-card-lead { font-size: 14px; line-height: 1.5; color: var(--faint); }
 
 /* The app's smallest window does not fit narrower screens, which keep the
