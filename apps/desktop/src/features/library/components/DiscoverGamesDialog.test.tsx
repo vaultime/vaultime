@@ -105,4 +105,11 @@ describe("programs seen running in Discover", () => {
     expect(screen.getByRole("button", { name: "Start the scan" })).toBeDefined();
     expect(screen.queryByRole("region", { name: "Seen running" })).toBeNull();
   });
+
+  it("opens with the scan in focus, so Enter starts it", async () => {
+    vi.mocked(api.listSeenGames).mockResolvedValue([seen("Hidden Lands")]);
+    render(<DiscoverGamesDialog open onOpenChange={() => {}} onImported={() => {}} />);
+    const scan = screen.getByRole("button", { name: "Start the scan" });
+    await waitFor(() => expect(document.activeElement).toBe(scan));
+  });
 });

@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Check, Loader2, Search } from "lucide-react";
 import { Notice } from "@/components/layout/Page";
 import { Button } from "@/components/ui/button";
@@ -59,6 +59,7 @@ export function DiscoverGamesDialog({
     () => new Set(foundResults(found).map((game) => game.executable_path)),
   );
   const [scanned, setScanned] = useState(Boolean(found));
+  const scanButton = useRef<HTMLButtonElement>(null);
   // The found games while the dialog shows them, until a full scan. Kept
   // while the dialog closes, so its words stay.
   const [shownFound, setShownFound] = useState(found ?? null);
@@ -254,8 +255,12 @@ export function DiscoverGamesDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      {/* The body scrolls between a fixed header and footer, so Add stays in view in small windows. */}
-      <DialogContent className="flex flex-col sm:max-w-2xl">
+      {/* The body scrolls between a fixed header and footer, so Add stays in view in small windows. Before a scan, Enter starts it. */}
+      <DialogContent
+        grows
+        initialFocus={(type) => (type !== "touch" && !scanned ? scanButton.current : true)}
+        className="flex flex-col sm:max-w-2xl"
+      >
         <DialogHeader>
           <DialogTitle>{foundText?.title ?? "Discover games"}</DialogTitle>
           <DialogDescription>
@@ -277,7 +282,7 @@ export function DiscoverGamesDialog({
               <ul className="mt-2 border-y border-rule">
                 {seen.map((game) => (
                   <li key={game.executable_path} className="flex items-center gap-3 border-b border-rule py-2.5 last:border-b-0">
-                    <span className="min-w-0 flex-1 px-1">
+                    <span className="min-w-0 flex-1">
                       <span className="flex items-baseline gap-2">
                         <span className="truncate text-sm text-text">{game.title}</span>
                         <span className="label-small shrink-0 tabular-nums">
@@ -308,14 +313,7 @@ export function DiscoverGamesDialog({
             </section>
           )}
 
-          {!scanned ? (
-            <div className="py-2">
-              <Button onClick={handleScan} disabled={scanning}>
-                {scanning ? <Loader2 className="size-4 animate-spin" /> : <Search className="size-4" />}
-                {scanning ? "Scanning" : "Start the scan"}
-              </Button>
-            </div>
-          ) : results.length === 0 ? (
+          {!scanned ? null : results.length === 0 ? (
             <p className="text-sm text-faint">No games found. You can still add any game by hand.</p>
           ) : (
             <div>
@@ -324,7 +322,8 @@ export function DiscoverGamesDialog({
                   {showingFound ? plural(results.length, "new game") : `${plural(results.length, "game")} found`}
                   {newCount < results.length && `, ${results.length - newCount} already in your library`}
                 </p>
-                <div className="flex gap-1">
+                {/* Out by the padding of its buttons, so their words end where the list does. */}
+                <div className="-mr-3 flex gap-1">
                   <Button
                     variant="ghost"
                     size="sm"
@@ -358,7 +357,7 @@ export function DiscoverGamesDialog({
                         aria-pressed={added || isSelected}
                         disabled={added}
                         onClick={() => toggle(game.executable_path)}
-                        className="flex min-w-0 flex-1 items-center gap-3 px-1 py-2.5 text-left focus-visible:bg-raised focus-visible:outline-none disabled:opacity-50"
+                        className="flex min-w-0 flex-1 items-center gap-3 py-2.5 text-left focus-visible:bg-raised focus-visible:outline-none disabled:opacity-50"
                       >
                         <span
                           aria-hidden="true"
@@ -390,7 +389,7 @@ export function DiscoverGamesDialog({
                         </button>
                       )}
                       {same && (
-                        <label className="-mt-1.5 flex basis-full cursor-pointer items-center gap-2 pb-2.5 pl-9 text-ui text-soft">
+                        <label className="-mt-1.5 flex basis-full cursor-pointer items-center gap-2 pb-2.5 pl-8 text-ui text-soft">
                           <input
                             type="checkbox"
                             checked={!apart.has(game.executable_path)}
@@ -417,12 +416,11 @@ export function DiscoverGamesDialog({
 
         <DialogFooter>
           <DialogClose render={<Button variant="ghost" />}>{showingFound ? "Not now" : "Cancel"}</DialogClose>
-          {scanned && (
-            <Button variant="outline" onClick={handleScan} disabled={scanning}>
-              {scanning ? <Loader2 className="size-4 animate-spin" /> : <Search className="size-4" />}
-              {showingFound ? "Show everything" : "Scan again"}
-            </Button>
-          )}
+          {/* The scan is the dialog's own step until it found something to add. */}
+          <Button ref={scanButton} variant={scanned ? "outline" : "default"} onClick={handleScan} disabled={scanning}>
+            {scanning ? <Loader2 className="size-4 animate-spin" /> : <Search className="size-4" />}
+            {scanning ? "Scanning" : !scanned ? "Start the scan" : showingFound ? "Show everything" : "Scan again"}
+          </Button>
           {scanned && newCount > 0 && (
             <Button onClick={handleImport} disabled={importing || selectedCount === 0}>
               {importing && <Loader2 className="size-4 animate-spin" />}

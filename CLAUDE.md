@@ -332,15 +332,18 @@ App logs: `%LOCALAPPDATA%\com.vaultime.app\logs` on Windows and
   rules inside them, no glows. No live blurs in the app: art is blurred once
   into a canvas (`StillBlur`) and controls over the page take a fuller
   see-through fill, as a PC without a graphics chip works out a live blur
-  again with every repaint. Controls share one system: buttons 34px high
-  with 8px corners and a faint fill, segmented choices (`segmented`,
-  `segment`) and square step buttons. Colors come from the tokens in
-  `index.css`, which `lib/theme.ts` derives for the chosen look, never loose
-  hex values in components. The website in `docs/site` uses the same fonts,
-  the graphite tokens and classes of the same names, and is lit like a page
-  of the app by Velvet Static, the made-up game of its screenshots and hero
-  art: its accent is what the rule of the app takes from that game's cover.
-  A guide takes the color of its picture, worked out by the same rule.
+  again with every repaint. Controls share one system: buttons 34px high with
+  8px corners and a faint fill, segmented choices (`segmented`, `segment`) and
+  square step buttons. A dialog sits in the middle of the window, and one
+  whose content grows, like Discover after a scan, takes `grows` and sits near
+  the top, so it grows down instead of jumping. Its footer sticks to its foot,
+  so the buttons stay in view. Colors come from the tokens in `index.css`,
+  which `lib/theme.ts` derives for the chosen look, never loose hex values in
+  components. The website in `docs/site` uses the same fonts, the graphite
+  tokens and classes of the same names, and is lit like a page of the app by
+  Velvet Static, the made-up game of its screenshots and hero art: its accent
+  is what the rule of the app takes from that game's cover. A guide takes the
+  color of its picture, worked out by the same rule.
 - The default look is lit by the game in front: the game a page is about,
   else the one the player picked for the other pages, else the one playing,
   else the one played last. Its art fills the window
