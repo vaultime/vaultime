@@ -4,7 +4,9 @@
 import { useState } from "react";
 import { Navigate, useSearchParams } from "react-router";
 import { Button } from "@/components/ui/button";
+import { PhoneGamesDialog } from "@/features/phone/PhoneGamesDialog";
 import { timeOnLauncher } from "@/lib/launchers";
+import { PHONE } from "@/lib/platform";
 import type { Game } from "@/lib/types";
 import { AddGameDialog } from "./components/AddGameDialog";
 import { DeleteGameDialog } from "./components/DeleteGameDialog";
@@ -94,11 +96,20 @@ export function LibraryPage() {
         onOpenChange={(open) => setDialog(open ? "add" : null)}
         onAdded={refresh}
       />
-      <DiscoverGamesDialog
-        open={dialog === "discover"}
-        onOpenChange={(open) => setDialog(open ? "discover" : null)}
-        onImported={refresh}
-      />
+      {/* A phone's games are apps the player picks, not programs a scan finds. */}
+      {PHONE ? (
+        <PhoneGamesDialog
+          open={dialog === "discover"}
+          onOpenChange={(open) => setDialog(open ? "discover" : null)}
+          onAdded={refresh}
+        />
+      ) : (
+        <DiscoverGamesDialog
+          open={dialog === "discover"}
+          onOpenChange={(open) => setDialog(open ? "discover" : null)}
+          onImported={refresh}
+        />
+      )}
       <EditGameDialog game={editing} onClose={() => setEditing(null)} onSaved={refresh} />
       <DeleteGameDialog game={deleting} onClose={() => setDeleting(null)} onDeleted={refresh} />
     </div>

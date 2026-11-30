@@ -1,0 +1,95 @@
+// SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+import { act, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ANDROID_LAUNCHER } from "@/lib/constants";
+import * as api from "@/lib/tauri";
+import type { Game, PhoneApp } from "@/lib/types";
+import { PhoneSetupGate } from "./PhoneSetup";
+
+vi.mock("@/lib/tauri", () => ({
+  usageAccess: vi.fn(),
+  openUsageAccess: vi.fn(),
+  listGames: vi.fn(),
+  listPhoneApps: vi.fn(),
+  addPhoneGames: vi.fn(),
+  readUsage: vi.fn(),
+}));
+vi.mock("@/lib/platform", () => ({ warn: vi.fn(() => Promise.resolve()) }));
+
+const mocked = vi.mocked(api);
+
+const apps: PhoneApp[] = [
+  { package: "com.example.drift", label: "Drift", game: true, in_library: false },
+  { package: "com.example.puzzle", label: "Puzzle", game: true, in_library: false },
+  { package: "com.example.notes", label: "Notes", game: false, in_library: false },
+];
+
+const phoneGame = { id: "drift", launcher_source: ANDROID_LAUNCHER, origin_device_id: null } as Game;
+
+function setVisibility(state: DocumentVisibilityState) {
+  Object.defineProperty(document, "visibilityState", { configurable: true, get: () => state });
+  document.dispatchEvent(new Event("visibilitychange"));
+}
+
+describe("the setup of a phone", () => {
+  beforeEach(() => {
+    mocked.openUsageAccess.mockResolvedValue(undefined);
+    mocked.listPhoneApps.mockResolvedValue(apps);
+    mocked.addPhoneGames.mockResolvedValue([phoneGame]);
+    mocked.readUsage.mockResolvedValue({ sessions: 2, read_until_ms: 1 });
+  });
+
+  afterEach(() => {
+    vi.clearAllMocks();
+    setVisibility("visible");
+  });
+
+  it("lets the library through once usage access and games are there", async () => {
+    mocked.usageAccess.mockResolvedValue(true);
+    mocked.listGames.mockResolvedValue([phoneGame]);
+    render(<PhoneSetupGate>Library</PhoneSetupGate>);
+    expect(await screen.findByText("Library")).toBeTruthy();
+  });
+
+  it("asks for usage access, checks again on the way back and then asks for games", async () => {
+    mocked.usageAccess.mockResolvedValue(false);
+    mocked.listGames.mockResolvedValue([]);
+    render(<PhoneSetupGate>Library</PhoneSetupGate>);
+    fireEvent.click(await screen.findByRole("button", { name: "Give usage access" }));
+    await vi.waitFor(() => expect(mocked.openUsageAccess).toHaveBeenCalledTimes(1));
+    expect(await screen.findByText(/Allow restricted settings/)).toBeTruthy();
+
+    mocked.usageAccess.mockResolvedValue(true);
+    await act(async () => {
+      setVisibility("hidden");
+      setVisibility("visible");
+    });
+    expect(await screen.findByRole("heading", { name: "Pick your games" })).toBeTruthy();
+    // The apps that call themselves games start picked, every app on request.
+    expect(screen.queryByText("Notes")).toBeNull();
+    fireEvent.click(screen.getByRole("checkbox", { name: /Show every app/ }));
+    expect(screen.getByText("Notes")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Puzzle" }));
+
+    fireEvent.click(screen.getByRole("button", { name: "Add 1 game" }));
+    expect(await screen.findByText("Library")).toBeTruthy();
+    expect(mocked.addPhoneGames).toHaveBeenCalledWith([{ package: "com.example.drift", label: "Drift" }]);
+    expect(mocked.readUsage).toHaveBeenCalledTimes(1);
+  });
+
+  it("can wait for the next start", async () => {
+    mocked.usageAccess.mockResolvedValue(false);
+    mocked.listGames.mockResolvedValue([]);
+    render(<PhoneSetupGate>Library</PhoneSetupGate>);
+    fireEvent.click(await screen.findByRole("button", { name: "Not now" }));
+    expect(screen.getByText("Library")).toBeTruthy();
+  });
+
+  it("shows the library when the phone cannot be asked", async () => {
+    mocked.usageAccess.mockRejectedValue(new Error("no plugin"));
+    render(<PhoneSetupGate>Library</PhoneSetupGate>);
+    expect(await screen.findByText("Library")).toBeTruthy();
+  });
+});

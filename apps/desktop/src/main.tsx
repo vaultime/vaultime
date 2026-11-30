@@ -6,6 +6,7 @@ import { createRoot } from "react-dom/client";
 import { BrowserRouter, MemoryRouter } from "react-router";
 import { App } from "@/App";
 import { AppProviders } from "@/AppProviders";
+import { PhoneSetupGate } from "@/features/phone/PhoneSetup";
 import { StartGate } from "@/features/shell/StartScreen";
 import { DEMO } from "@/lib/demo";
 import { PHONE } from "@/lib/platform";
@@ -24,12 +25,11 @@ const app = (
     <App />
   </AppProviders>
 );
+// The demo keeps its pages out of the address and the history of the website.
+const routed = DEMO ? <MemoryRouter>{app}</MemoryRouter> : <BrowserRouter>{app}</BrowserRouter>;
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
-    <StartGate notice={notice}>
-      {/* The demo keeps its pages out of the address and the history of the website. */}
-      {DEMO ? <MemoryRouter>{app}</MemoryRouter> : <BrowserRouter>{app}</BrowserRouter>}
-    </StartGate>
+    <StartGate notice={notice}>{PHONE ? <PhoneSetupGate>{routed}</PhoneSetupGate> : routed}</StartGate>
   </StrictMode>,
 );

@@ -8,9 +8,11 @@ import { useShowGameInFront } from "@/features/appearance/game-in-front";
 import { DiscoverGamesDialog } from "@/features/library/components/DiscoverGamesDialog";
 import { useLibrary } from "@/features/library/library-context";
 import { useFoundGames } from "@/features/library/use-found-games";
+import { UsageReads } from "@/features/phone/UsageReads";
 import { WhatsNewBanner } from "@/features/updates/WhatsNewBanner";
 import { requestFind } from "@/lib/find";
 import { otherDialogOpen } from "@/lib/found-games";
+import { PHONE } from "@/lib/platform";
 import { CommandPalette } from "./CommandPalette";
 import { LiveBar } from "./LiveBar";
 import { Rail } from "./Rail";
@@ -72,6 +74,7 @@ export function AppLayout() {
     <div className="relative isolate grid h-screen grid-cols-[248px_minmax(0,1fr)] grid-rows-[minmax(0,1fr)_auto] gap-2 overflow-hidden bg-window p-2 text-text 2xl:grid-cols-[272px_minmax(0,1fr)]">
       <Backdrop />
       <GameInFrontReporter />
+      {PHONE && <UsageReads />}
       <Rail />
       <div className="panel flex min-h-0 flex-col">
         {/* Above the scroller, where a tinted header reaching up under the top bar cannot cover it. */}
