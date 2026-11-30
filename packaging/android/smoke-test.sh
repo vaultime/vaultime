@@ -4,8 +4,8 @@
 
 # Installs the APK on the running emulator or phone, gives it usage access,
 # starts Vaultime and checks that the core opened its data, asked the usage
-# plugin and nothing crashed. Saves what the screen shows to the second
-# argument.
+# plugin and nothing crashed, and that back on the first page leaves it
+# running. Saves what the screen shows to the second argument.
 #
 #   packaging/android/smoke-test.sh <apk> [screenshot.png]
 set -euo pipefail
@@ -21,6 +21,8 @@ paint_wait=8
 grant_tries=10
 # How long the broadcasts after boot and install may take, in seconds.
 idle_budget=120
+# How long Android may take to show the home screen after back, in seconds.
+back_wait=3
 
 adb wait-for-device
 adb install -r "$apk"
@@ -69,6 +71,20 @@ if grep -qE "FATAL EXCEPTION|panicked" <<<"$log"; then
   echo "Vaultime crashed"
   status=1
 fi
-adb shell pidof "$package" >/dev/null || { echo "Vaultime is not running"; status=1; }
+pid=$(adb shell pidof "$package" | tr -d '\r') || true
+[ -n "$pid" ] || { echo "Vaultime is not running"; status=1; }
+
+# Back on the first page belongs to Android, which sends the app to the
+# background and plays its back to home animation. The app keeps running, so
+# opening it again finds the same page.
+adb shell input keyevent KEYCODE_BACK
+sleep "$back_wait"
+resumed=$(adb shell dumpsys activity activities | grep -m1 ResumedActivity | tr -d '\r') || true
+echo "after back: $resumed"
+[[ $resumed == *"$package"* ]] && { echo "back on the first page did not leave Vaultime"; status=1; }
+[ "$(adb shell pidof "$package" | tr -d '\r')" = "$pid" ] || { echo "Vaultime did not keep running after back"; status=1; }
+launch=$(adb shell am start -W -n "$package/.MainActivity" | tr -d '\r')
+[[ $launch == *"LaunchState: HOT"* ]] || { echo "opening Vaultime again did not find its page:"; echo "$launch"; status=1; }
+
 if [ "$status" -eq 0 ]; then echo "Vaultime started on Android"; fi
 exit "$status"
