@@ -12,10 +12,6 @@ export const GAME_SORTS = {
 
 export type GameSort = keyof typeof GAME_SORTS;
 
-export function isGameSort(value: unknown): value is GameSort {
-  return typeof value === "string" && Object.hasOwn(GAME_SORTS, value);
-}
-
 /** Titles in the order of the user's region, case and accents aside, "Game 9" before "Game 10". */
 const TITLE_ORDER = new Intl.Collator(UI_LOCALE, { sensitivity: "base", numeric: true });
 

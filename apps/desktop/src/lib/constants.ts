@@ -37,53 +37,6 @@ export const WEEKEND_DAYS_PER_WEEK = DAYS_PER_WEEK - WORKING_DAYS_PER_WEEK;
 /** Longest name a PC can have. Same as DEVICE_NAME_MAX_CHARS in constants.rs. */
 export const DEVICE_NAME_MAX_CHARS = 40;
 
-/** Keys of the settings table the page may change. Same as the settings with `page` in db/roles.rs. */
-export const SETTING_KEYS = {
-  /** Same as IDLE_THRESHOLD_SETTING in constants.rs. */
-  idleThreshold: "idle_threshold_seconds",
-  /** Same as BACKGROUND_ACTIVE_SETTING in constants.rs. */
-  backgroundActive: "treat_background_as_active",
-  /** Same as CLOSE_TO_TRAY_SETTING in constants.rs. */
-  closeToTray: "close_to_tray",
-  /** Same as AUTO_BACKUP_ENABLED_SETTING in constants.rs. */
-  autoBackup: "auto_backup_enabled",
-  /** Same as AUTO_BACKUP_FOLDER_SETTING in constants.rs. */
-  autoBackupFolder: "auto_backup_folder",
-  /** Same as CLOUD_AUTO_BACKUP_SETTING in constants.rs. */
-  cloudAutoBackup: "cloud_auto_backup_enabled",
-  /** Shows the Cloud page and lets this PC sign in with `true`. Same as CLOUD_BACKUP_SETTING in constants.rs. */
-  cloudBackup: "cloud_backup",
-  /** The address of the cloud server this PC connected to last. Same as CLOUD_SERVER_SETTING in constants.rs. */
-  cloudServer: "cloud_server",
-  /**
-   * How All games sorts the games, under its name from when the rail listed
-   * them. Same as LIBRARY_SORT_SETTING in constants.rs.
-   */
-  librarySort: "rail_sort",
-  /** How All games groups the games. Same as LIBRARY_GROUP_SETTING in constants.rs. */
-  libraryGroup: "library_group",
-  /** Looking for new games at start, on unless `false`. Same as AUTO_DISCOVER_SETTING in constants.rs. */
-  autoDiscover: "auto_discover_on_start",
-  /** Steam screenshots in the journal, on unless `false`. Same as JOURNAL_SCREENSHOTS_SETTING in constants.rs. */
-  journalScreenshots: "journal_steam_screenshots",
-  /** Dark, light or the system's mode. Same as APPEARANCE_MODE_SETTING in constants.rs. */
-  appearanceMode: "appearance_mode",
-  /** The ground tone. Same as APPEARANCE_GROUND_SETTING in constants.rs. */
-  appearanceGround: "appearance_ground",
-  /** The accent color. Same as APPEARANCE_ACCENT_SETTING in constants.rs. */
-  appearanceAccent: "appearance_accent",
-  /** How far the background picture is dimmed. Same as BACKGROUND_DIM_SETTING in constants.rs. */
-  backgroundDim: "background_dim",
-  /** How far the background picture is blurred. Same as BACKGROUND_BLUR_SETTING in constants.rs. */
-  backgroundBlur: "background_blur",
-  /** Where the background comes from. Same as BACKGROUND_SOURCE_SETTING in constants.rs. */
-  backgroundSource: "background_source",
-  /** The game that lights the pages not about one, empty for the one playing or played last. Same as APPEARANCE_GAME_SETTING in constants.rs. */
-  appearanceGame: "appearance_game",
-  /** The version whose changes the player saw or set aside. Same as WHATS_NEW_SEEN_SETTING in constants.rs. */
-  whatsNewSeen: "whats_new_seen",
-} as const;
-
 /** Automatic local backups kept. Same as AUTO_BACKUP_KEEP in constants.rs. */
 export const AUTO_BACKUP_KEEP = 7;
 /** Backups of a PC kept in the sync folder. Same as SYNC_BACKUP_KEEP in constants.rs. */

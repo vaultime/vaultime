@@ -3,14 +3,7 @@
 
 import { describe, expect, it } from "vitest";
 import { contrastRatio, hexToOklch, oklchToHex, type Oklch } from "./color";
-import {
-  ACCENT_MIN_CHROMA,
-  BACKGROUND_BLUR_PX,
-  BACKGROUND_DIM_PERCENT,
-  GAME_ACCENT,
-  SETTING_KEYS,
-  TINT_LEVELS,
-} from "./constants";
+import { ACCENT_MIN_CHROMA, GAME_ACCENT, TINT_LEVELS } from "./constants";
 import { markColors } from "./game-tint";
 import {
   ACCENT_SWATCH_IDS,
@@ -19,8 +12,6 @@ import {
   accentColor,
   accentHues,
   accentInUse,
-  appearanceFromSettings,
-  appearanceSettings,
   resolveMode,
   themeTokens,
   windowLook,
@@ -142,7 +133,7 @@ describe("accentInUse", () => {
 
   it("keeps no hue free in the journal, as it is a game's own color", () => {
     expect(accentHues(GAME_ACCENT)).toEqual([]);
-    expect(appearanceFromSettings({}).accent).toBe(GAME_ACCENT);
+    expect(DEFAULT_APPEARANCE.accent).toBe(GAME_ACCENT);
   });
 });
 
@@ -173,53 +164,6 @@ describe("accentColor", () => {
 
   it("falls back to the neutral accent for an unknown value", () => {
     expect(accentColor("nonsense", "dark").grey).toBe(true);
-  });
-});
-
-describe("appearanceFromSettings", () => {
-  it("takes defaults for missing and unknown values", () => {
-    expect(appearanceFromSettings({})).toEqual(DEFAULT_APPEARANCE);
-    expect(
-      appearanceFromSettings({
-        [SETTING_KEYS.appearanceMode]: "sepia",
-        [SETTING_KEYS.appearanceGround]: "toString",
-        [SETTING_KEYS.appearanceAccent]: "#12345",
-        [SETTING_KEYS.backgroundDim]: "much",
-      }),
-    ).toEqual(DEFAULT_APPEARANCE);
-  });
-
-  it("reads stored values and keeps numbers in range", () => {
-    const appearance = appearanceFromSettings({
-      [SETTING_KEYS.appearanceMode]: "light",
-      [SETTING_KEYS.appearanceGround]: "umber",
-      [SETTING_KEYS.appearanceAccent]: "#AA3355",
-      [SETTING_KEYS.backgroundDim]: "5",
-      [SETTING_KEYS.backgroundBlur]: "999",
-      [SETTING_KEYS.backgroundSource]: "picture",
-      [SETTING_KEYS.appearanceGame]: "kessler-line",
-    });
-    expect(appearance).toEqual({
-      mode: "light",
-      ground: "umber",
-      accent: "#aa3355",
-      source: "picture",
-      dim: BACKGROUND_DIM_PERCENT.min,
-      blur: BACKGROUND_BLUR_PX.max,
-      game: "kessler-line",
-    });
-    expect(appearanceFromSettings(Object.fromEntries(appearanceSettings(appearance)))).toEqual(appearance);
-  });
-
-  it("lights the other pages with the game playing or played last until one is picked", () => {
-    expect(appearanceFromSettings({ [SETTING_KEYS.appearanceGame]: "" }).game).toBeNull();
-    expect(appearanceSettings({ game: null })).toEqual([[SETTING_KEYS.appearanceGame, ""]]);
-  });
-
-  it("shows the art of the game in front unless told otherwise", () => {
-    expect(appearanceFromSettings({}).source).toBe("game");
-    expect(appearanceFromSettings({ [SETTING_KEYS.backgroundSource]: "wallpaper" }).source).toBe("game");
-    expect(appearanceFromSettings({ [SETTING_KEYS.backgroundSource]: "none" }).source).toBe("none");
   });
 });
 

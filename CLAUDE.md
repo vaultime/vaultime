@@ -242,7 +242,9 @@ App logs: `%LOCALAPPDATA%\com.vaultime.app\logs` on Windows and
 - Every table and setting has its role in `db/roles.rs`: what a restore
   does with it, how the fingerprint of an automatic backup reads it, whether
   it stays with a PC and whether the page may change it. A test fails for a
-  new one without.
+  new one without. The pages read and save settings only through `SETTINGS`
+  in `lib/settings.ts`, which says how each stored text reads, as the core
+  reads it, and a test keeps its keys the same as those the page may change.
 - The API migrations 0001 to 0004 carry no SPDX lines and never change,
   because databases recorded their checksums. `REUSE.toml` names their
   license. New migrations carry the lines.

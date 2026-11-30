@@ -3,7 +3,7 @@
 
 import { describe, expect, it } from "vitest";
 import { DAY_MS } from "@/lib/constants";
-import { groupGames, isGameGroup, type GroupContext } from "@/lib/game-groups";
+import { groupGames, type GroupContext } from "@/lib/game-groups";
 import { BY_HAND } from "@/lib/launchers";
 import type { Device, Game, GameLink, GameStatus } from "@/lib/types";
 
@@ -94,13 +94,5 @@ describe("groupGames", () => {
 
   it("names this PC before its id is known", () => {
     expect(shape(groupGames([entry("a")], "pc", { ...context, thisDeviceId: null }))).toEqual([["This PC", ["a"]]]);
-  });
-});
-
-describe("isGameGroup", () => {
-  it("accepts only known groupings", () => {
-    expect(isGameGroup("launcher")).toBe(true);
-    expect(isGameGroup("hasOwnProperty")).toBe(false);
-    expect(isGameGroup(null)).toBe(false);
   });
 });

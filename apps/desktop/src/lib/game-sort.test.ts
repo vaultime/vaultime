@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { describe, expect, it } from "vitest";
-import { isGameSort, sortGames } from "./game-sort";
+import { sortGames } from "./game-sort";
 
 const game = (title: string, totalMs: number, created_at = "2026-01-01T00:00:00.000Z") => ({
   game: { title, created_at },
@@ -47,13 +47,5 @@ describe("sortGames", () => {
   it("puts the most played first without touching the input", () => {
     expect(titles(sortGames(recentFirst, "played"))).toEqual(["Ōkami", "Hades", "Celeste", "hades II", "Hades 2", "Hades 10"]);
     expect(titles(recentFirst)[0]).toBe("hades II");
-  });
-});
-
-describe("isGameSort", () => {
-  it("accepts only known sorts", () => {
-    expect(isGameSort("played")).toBe(true);
-    expect(isGameSort("toString")).toBe(false);
-    expect(isGameSort(undefined)).toBe(false);
   });
 });

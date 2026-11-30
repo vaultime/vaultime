@@ -23,10 +23,6 @@ export const GAME_GROUPS = {
 
 export type GameGroup = keyof typeof GAME_GROUPS;
 
-export function isGameGroup(value: unknown): value is GameGroup {
-  return typeof value === "string" && Object.hasOwn(GAME_GROUPS, value);
-}
-
 /** Games of one group, in the order they came. */
 export interface GroupOfGames<T> {
   key: string;

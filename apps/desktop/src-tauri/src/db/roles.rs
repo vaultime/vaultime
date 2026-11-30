@@ -240,8 +240,8 @@ pub(crate) fn settings_of_this_pc() -> impl Iterator<Item = &'static str> {
     settings_of(Scope::ThisPc).chain(settings_of(Scope::Look))
 }
 
-/// Whether the page may change `key`. Same as `SETTING_KEYS` in
-/// `lib/constants.ts`.
+/// Whether the page may change `key`. Same as `SETTINGS` in
+/// `lib/settings.ts`.
 pub fn page_may_set(key: &str) -> bool {
     SETTINGS
         .iter()
@@ -298,20 +298,23 @@ mod tests {
 
     #[test]
     fn the_page_lists_the_settings_it_may_change() {
-        let source = include_str!("../../../src/lib/constants.ts");
-        let start = source.find("export const SETTING_KEYS = {").unwrap();
+        let source = include_str!("../../../src/lib/settings.ts");
+        let start = source.find("export const SETTINGS = {").unwrap();
         let block = &source[start..start + source[start..].find("} as const;").unwrap()];
-        let listed: BTreeSet<&str> = block
+        let listed: Vec<&str> = block
             .lines()
-            .filter_map(|line| line.trim().split_once(": \""))
-            .filter_map(|(_, value)| value.trim_end_matches(',').strip_suffix('"'))
+            .filter_map(|line| line.split_once("(\""))
+            .filter_map(|(_, rest)| rest.split_once('"'))
+            .map(|(key, _)| key)
             .collect();
+        let unique: BTreeSet<&str> = listed.iter().copied().collect();
+        assert_eq!(unique.len(), listed.len(), "a key twice in SETTINGS");
         let page: BTreeSet<&str> = SETTINGS
             .iter()
             .filter(|setting| setting.page)
             .map(|setting| setting.key)
             .collect();
-        assert_eq!(listed, page);
+        assert_eq!(unique, page);
     }
 
     #[test]

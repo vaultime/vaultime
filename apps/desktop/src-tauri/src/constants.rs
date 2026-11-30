@@ -273,7 +273,7 @@ pub const STEAM_SOURCE: &str = "steam";
 /// X counts property lengths in.
 pub const WINDOW_MANAGER_NAME_MAX_WORDS: u32 = 255;
 /// Setting that turns the look for new games at start off with `false`.
-/// Same as `SETTING_KEYS.autoDiscover` in `lib/constants.ts`.
+/// Same as `SETTINGS.autoDiscover` in `lib/settings.ts`.
 pub const AUTO_DISCOVER_SETTING: &str = "auto_discover_on_start";
 /// File in which a distribution package names what brings its updates, like
 /// `the AUR`, below the folder above the program's own. The app then leaves
@@ -282,7 +282,7 @@ pub const PACKAGE_MANAGER_FILE: &str = "lib/vaultime/package-manager";
 /// Longest name read from `PACKAGE_MANAGER_FILE`.
 pub const PACKAGE_MANAGER_NAME_MAX_CHARS: usize = 40;
 /// Setting that keeps Steam screenshots out of the journal with `false`.
-/// Same as `SETTING_KEYS.journalScreenshots` in `lib/constants.ts`.
+/// Same as `SETTINGS.journalScreenshots` in `lib/settings.ts`.
 pub const JOURNAL_SCREENSHOTS_SETTING: &str = "journal_steam_screenshots";
 /// Wait after start before looking for new games, so the window, the tracker
 /// and the other start work go first.
@@ -467,35 +467,35 @@ pub const BACKUP_HISTORY_LIMIT: usize = 8;
 /// picks another one.
 pub const AUTO_BACKUP_DIR: &str = "backups";
 /// Setting with the idle threshold in seconds. Same as
-/// `SETTING_KEYS.idleThreshold` in `lib/constants.ts`.
+/// `SETTINGS.idleThreshold` in `lib/settings.ts`.
 pub const IDLE_THRESHOLD_SETTING: &str = "idle_threshold_seconds";
 /// Setting that counts time in the background as active with `true`. Same as
-/// `SETTING_KEYS.backgroundActive` in `lib/constants.ts`.
+/// `SETTINGS.backgroundActive` in `lib/settings.ts`.
 pub const BACKGROUND_ACTIVE_SETTING: &str = "treat_background_as_active";
 /// Setting that decides whether closing the window keeps Vaultime in the
-/// tray. Same as `SETTING_KEYS.closeToTray` in `lib/constants.ts`.
+/// tray. Same as `SETTINGS.closeToTray` in `lib/settings.ts`.
 pub const CLOSE_TO_TRAY_SETTING: &str = "close_to_tray";
 /// Setting that turns daily cloud backups off with `false`. Same as
-/// `SETTING_KEYS.cloudAutoBackup` in `lib/constants.ts`.
+/// `SETTINGS.cloudAutoBackup` in `lib/settings.ts`.
 pub const CLOUD_AUTO_BACKUP_SETTING: &str = "cloud_auto_backup_enabled";
 /// Setting that shows the Cloud page and lets this PC sign in with `true`.
-/// Same as `SETTING_KEYS.cloudBackup` in `lib/constants.ts`.
+/// Same as `SETTINGS.cloudBackup` in `lib/settings.ts`.
 pub const CLOUD_BACKUP_SETTING: &str = "cloud_backup";
 /// Setting with the address of the cloud server this PC connected to last.
-/// Same as `SETTING_KEYS.cloudServer` in `lib/constants.ts`.
+/// Same as `SETTINGS.cloudServer` in `lib/settings.ts`.
 pub const CLOUD_SERVER_SETTING: &str = "cloud_server";
 /// Setting with how All games sorts the games, under its name from when the
-/// rail listed them. Same as `SETTING_KEYS.librarySort`
-/// in `lib/constants.ts`.
+/// rail listed them. Same as `SETTINGS.librarySort`
+/// in `lib/settings.ts`.
 pub const LIBRARY_SORT_SETTING: &str = "rail_sort";
 /// Setting with how All games groups the games. Same as
-/// `SETTING_KEYS.libraryGroup` in `lib/constants.ts`.
+/// `SETTINGS.libraryGroup` in `lib/settings.ts`.
 pub const LIBRARY_GROUP_SETTING: &str = "library_group";
 /// Setting with the folder the user picked for automatic backups. Same as
-/// `SETTING_KEYS.autoBackupFolder` in `lib/constants.ts`.
+/// `SETTINGS.autoBackupFolder` in `lib/settings.ts`.
 pub const AUTO_BACKUP_FOLDER_SETTING: &str = "auto_backup_folder";
 /// Setting that turns automatic backups off with `false`. Same as
-/// `SETTING_KEYS.autoBackup` in `lib/constants.ts`.
+/// `SETTINGS.autoBackup` in `lib/settings.ts`.
 pub const AUTO_BACKUP_ENABLED_SETTING: &str = "auto_backup_enabled";
 /// Folder name prefix of automatic backups, so pruning never touches others.
 pub const AUTO_BACKUP_PREFIX: &str = "vaultime-auto";
@@ -589,30 +589,30 @@ pub const MAX_ARTWORK_IDS_PER_REQUEST: usize = 10_000;
 // Appearance
 
 /// Setting with dark, light or the system's mode. Same as
-/// `SETTING_KEYS.appearanceMode` in `lib/constants.ts`.
+/// `SETTINGS.appearanceMode` in `lib/settings.ts`.
 pub const APPEARANCE_MODE_SETTING: &str = "appearance_mode";
-/// Setting with the ground tone. Same as `SETTING_KEYS.appearanceGround` in
-/// `lib/constants.ts`.
+/// Setting with the ground tone. Same as `SETTINGS.appearanceGround` in
+/// `lib/settings.ts`.
 pub const APPEARANCE_GROUND_SETTING: &str = "appearance_ground";
-/// Setting with the accent color. Same as `SETTING_KEYS.appearanceAccent` in
-/// `lib/constants.ts`.
+/// Setting with the accent color. Same as `SETTINGS.appearanceAccent` in
+/// `lib/settings.ts`.
 pub const APPEARANCE_ACCENT_SETTING: &str = "appearance_accent";
 /// Setting with how far the background picture is dimmed. Same as
-/// `SETTING_KEYS.backgroundDim` in `lib/constants.ts`.
+/// `SETTINGS.backgroundDim` in `lib/settings.ts`.
 pub const BACKGROUND_DIM_SETTING: &str = "background_dim";
 /// Setting with how far the background picture is blurred. Same as
-/// `SETTING_KEYS.backgroundBlur` in `lib/constants.ts`.
+/// `SETTINGS.backgroundBlur` in `lib/settings.ts`.
 pub const BACKGROUND_BLUR_SETTING: &str = "background_blur";
 /// Setting with where the background comes from: the game in front, a
-/// picture or none. Same as `SETTING_KEYS.backgroundSource` in
-/// `lib/constants.ts`.
+/// picture or none. Same as `SETTINGS.backgroundSource` in
+/// `lib/settings.ts`.
 pub const BACKGROUND_SOURCE_SETTING: &str = "background_source";
 /// Setting with the game that lights the pages not about one, empty for the
-/// one playing or played last. Same as `SETTING_KEYS.appearanceGame` in
-/// `lib/constants.ts`.
+/// one playing or played last. Same as `SETTINGS.appearanceGame` in
+/// `lib/settings.ts`.
 pub const APPEARANCE_GAME_SETTING: &str = "appearance_game";
 /// Setting with the version whose changes the player saw or set aside. Same
-/// as `SETTING_KEYS.whatsNewSeen` in `lib/constants.ts`.
+/// as `SETTINGS.whatsNewSeen` in `lib/settings.ts`.
 pub const WHATS_NEW_SEEN_SETTING: &str = "whats_new_seen";
 /// Folder in Vaultime's data folder for the background picture. Backups
 /// leave it out.

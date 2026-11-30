@@ -21,7 +21,6 @@ import {
   GROUNDS,
   NO_GAME_ACCENT,
   SCRIM_LIGHTNESS,
-  SETTING_KEYS,
   SIGNAL_LEVELS,
   TINT_LEVELS,
 } from "@/lib/constants";
@@ -71,55 +70,9 @@ function isSwatch(value: string): value is AccentSwatch {
   return Object.hasOwn(ACCENT_SWATCHES, value);
 }
 
-function isGround(value: string | undefined): value is GroundId {
-  return value !== undefined && Object.hasOwn(GROUNDS, value);
-}
-
 /** A game accent, a swatch name or a `#rrggbb` color. */
 export function isAccent(value: string | undefined): value is string {
   return value !== undefined && (value === GAME_ACCENT || isSwatch(value) || HEX_COLOR.test(value));
-}
-
-function clampedNumber(value: string | undefined, range: { min: number; max: number; default: number }): number {
-  const number = Number(value);
-  if (value === undefined || value === "" || !Number.isFinite(number)) return range.default;
-  return Math.min(range.max, Math.max(range.min, Math.round(number)));
-}
-
-/** The setting that stores each part of the look. */
-const APPEARANCE_SETTING_KEYS: Record<keyof Appearance, string> = {
-  mode: SETTING_KEYS.appearanceMode,
-  ground: SETTING_KEYS.appearanceGround,
-  accent: SETTING_KEYS.appearanceAccent,
-  source: SETTING_KEYS.backgroundSource,
-  dim: SETTING_KEYS.backgroundDim,
-  blur: SETTING_KEYS.backgroundBlur,
-  game: SETTING_KEYS.appearanceGame,
-};
-
-/** The look from stored settings. Unknown or missing values take the default. */
-export function appearanceFromSettings(values: Record<string, string | undefined>): Appearance {
-  const mode = values[APPEARANCE_SETTING_KEYS.mode];
-  const ground = values[APPEARANCE_SETTING_KEYS.ground];
-  const accent = values[APPEARANCE_SETTING_KEYS.accent];
-  const source = values[APPEARANCE_SETTING_KEYS.source];
-  return {
-    mode: MODE_CHOICES.includes(mode as ModeChoice) ? (mode as ModeChoice) : DEFAULT_APPEARANCE.mode,
-    ground: isGround(ground) ? ground : DEFAULT_APPEARANCE.ground,
-    accent: isAccent(accent) ? accent.toLowerCase() : DEFAULT_APPEARANCE.accent,
-    source: BACKGROUND_SOURCES.includes(source as BackgroundSource) ? (source as BackgroundSource) : DEFAULT_APPEARANCE.source,
-    dim: clampedNumber(values[APPEARANCE_SETTING_KEYS.dim], BACKGROUND_DIM_PERCENT),
-    blur: clampedNumber(values[APPEARANCE_SETTING_KEYS.blur], BACKGROUND_BLUR_PX),
-    game: values[APPEARANCE_SETTING_KEYS.game] || null,
-  };
-}
-
-/** The stored value of each appearance setting. */
-export function appearanceSettings(appearance: Partial<Appearance>): [string, string][] {
-  return (Object.keys(appearance) as (keyof Appearance)[]).map((part) => [
-    APPEARANCE_SETTING_KEYS[part],
-    String(appearance[part] ?? ""),
-  ]);
 }
 
 interface AccentColor extends Oklch {
