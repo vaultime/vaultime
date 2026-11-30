@@ -57,6 +57,7 @@ import {
   signedIn,
   takeoverPreview,
 } from "@/dev/mock/scenario";
+import { mockPhone } from "@/dev/mock/phone";
 import { PHONE } from "@/lib/platform";
 import {
   addGame,
@@ -499,6 +500,16 @@ mockIPC((cmd, payload) => {
       return mockStart.notice();
     case "start_from_backup":
       return mockStart.restore();
+    case "usage_access":
+      return mockPhone.access();
+    case "open_usage_access":
+      return mockPhone.openAccess();
+    case "read_usage":
+      return mockPhone.read();
+    case "list_phone_apps":
+      return mockPhone.apps();
+    case "add_phone_games":
+      return mockPhone.add(args.apps as { package: string; label: string }[]);
     case "session_screenshots":
       return mockScreenshots(Array.isArray(args.sessionIds) ? args.sessionIds.map(String) : []);
     case "steam_screenshot":

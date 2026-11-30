@@ -1,0 +1,198 @@
+// SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The usage plugin of the Android app, whose Kotlin side reads usage
+//! access, the usage history, the apps and their icons, and the commands
+//! that read play from it.
+
+use std::sync::Arc;
+
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
+use serde::de::{DeserializeOwned, IgnoredAny};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use tauri::plugin::{PluginHandle, TauriPlugin};
+use tauri::{Manager, State, Wry};
+
+use crate::AppContext;
+use crate::assets::AssetManager;
+use crate::constants::{APP_ICON_DRAW_PX, APP_ICONS_DIR, USAGE_FIRST_READ_MS, USAGE_JOURNAL_DIR};
+use crate::db::connection::Database;
+use crate::db::models::Game;
+use crate::error::{Result, VaultimeError};
+use crate::tracking::usage::games::PhoneApp;
+use crate::tracking::usage::{self, RawUsageEvent, UsageRead, games, journal};
+
+/// The Kotlin side of the plugin.
+pub(crate) struct Usage(PluginHandle<Wry>);
+
+pub(crate) fn plugin() -> TauriPlugin<Wry> {
+    tauri::plugin::Builder::new("usage")
+        .setup(|app, api| {
+            #[cfg(target_os = "android")]
+            app.manage(Usage(
+                api.register_android_plugin("com.vaultime.app", "UsagePlugin")?,
+            ));
+            #[cfg(not(target_os = "android"))]
+            let _ = (app, api);
+            Ok(())
+        })
+        .build()
+}
+
+impl Usage {
+    fn run<T: DeserializeOwned>(&self, command: &str, payload: impl Serialize) -> Result<T> {
+        self.0.run_mobile_plugin(command, payload).map_err(|error| {
+            VaultimeError::Tracking(format!("the phone did not answer {command}: {error}"))
+        })
+    }
+
+    pub(crate) fn access(&self) -> Result<bool> {
+        #[derive(Deserialize)]
+        struct Access {
+            granted: bool,
+        }
+        Ok(self.run::<Access>("access", json!({}))?.granted)
+    }
+
+    fn events(&self, from_ms: i64, to_ms: i64, packages: &[String]) -> Result<Vec<RawUsageEvent>> {
+        #[derive(Serialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Range<'a> {
+            from_ms: i64,
+            to_ms: i64,
+            packages: &'a [String],
+        }
+        #[derive(Deserialize)]
+        struct Events {
+            events: Vec<RawUsageEvent>,
+        }
+        let range = Range {
+            from_ms,
+            to_ms,
+            packages,
+        };
+        Ok(self.run::<Events>("events", range)?.events)
+    }
+
+    fn icon(&self, package: &str) -> Result<Vec<u8>> {
+        #[derive(Serialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Icon<'a> {
+            package_name: &'a str,
+            size_px: u32,
+        }
+        #[derive(Deserialize)]
+        struct Png {
+            png: String,
+        }
+        let icon = Icon {
+            package_name: package,
+            size_px: APP_ICON_DRAW_PX,
+        };
+        let png = self.run::<Png>("icon", icon)?.png;
+        STANDARD.decode(png).map_err(|error| {
+            VaultimeError::Asset(format!("the icon of {package} does not read: {error}"))
+        })
+    }
+}
+
+/// Reads the usage history since the last read, from the journal and from
+/// Android, into sessions. Without usage access Android hands over nothing,
+/// so nothing moves until the player gives it.
+pub(crate) fn read_now(usage: &Usage, db: &Database, context: &AppContext) -> Result<UsageRead> {
+    let packages = games::packages(db)?;
+    let journal_dir = context.app_dir.join(USAGE_JOURNAL_DIR);
+    journal::leave_packages(&journal_dir, &packages);
+    if packages.is_empty() || !usage.access()? {
+        return Ok(UsageRead {
+            sessions: 0,
+            read_until_ms: usage::read_until(db)?,
+        });
+    }
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    // A place past now, from a clock that ran ahead, counts as none, as in
+    // `usage::read`.
+    let from_ms = usage::read_until(db)?
+        .filter(|until| *until <= now_ms)
+        .unwrap_or(now_ms - USAGE_FIRST_READ_MS);
+    let mut events = journal::read(&journal_dir, from_ms);
+    events.extend(usage.events(from_ms, now_ms, &packages)?);
+    let read = usage::read(db, &context.device_id, &events, now_ms)?;
+    if let Some(read_until_ms) = read.read_until_ms {
+        journal::prune(&journal_dir, read_until_ms);
+    }
+    Ok(read)
+}
+
+/// Whether the player gave Vaultime usage access.
+#[tauri::command(async)]
+pub fn usage_access(usage: State<'_, Usage>) -> Result<bool> {
+    usage.access()
+}
+
+/// Opens the page of Android's settings where usage access is given.
+#[tauri::command(async)]
+pub fn open_usage_access(usage: State<'_, Usage>) -> Result<()> {
+    usage.run::<IgnoredAny>("openAccessSettings", json!({}))?;
+    Ok(())
+}
+
+/// Reads play from the usage history since the last read.
+#[tauri::command(async)]
+pub fn read_usage(
+    usage: State<'_, Usage>,
+    db: State<'_, Arc<Database>>,
+    context: State<'_, AppContext>,
+) -> Result<UsageRead> {
+    read_now(&usage, &db, &context)
+}
+
+/// The apps of the phone to pick games from, games first.
+#[tauri::command(async)]
+pub fn list_phone_apps(
+    usage: State<'_, Usage>,
+    db: State<'_, Arc<Database>>,
+) -> Result<Vec<PhoneApp>> {
+    #[derive(Deserialize)]
+    struct Apps {
+        apps: Vec<PhoneApp>,
+    }
+    games::offer(&db, usage.run::<Apps>("apps", json!({}))?.apps)
+}
+
+/// An app the player picked as a game.
+#[derive(Debug, Deserialize)]
+pub struct PickedApp {
+    package: String,
+    label: String,
+}
+
+/// Adds the apps the player picked as games, each with its icon as cover.
+#[tauri::command(async)]
+pub fn add_phone_games(
+    usage: State<'_, Usage>,
+    db: State<'_, Arc<Database>>,
+    assets: State<'_, AssetManager>,
+    context: State<'_, AppContext>,
+    apps: Vec<PickedApp>,
+) -> Result<Vec<Game>> {
+    let icons_dir = context.app_dir.join(APP_ICONS_DIR);
+    apps.iter()
+        .map(|app| {
+            let png = usage
+                .icon(&app.package)
+                .inspect_err(|error| log::warn!("{error}"))
+                .ok();
+            games::add(
+                &db,
+                &assets,
+                &icons_dir,
+                &app.package,
+                &app.label,
+                png.as_deref(),
+            )
+        })
+        .collect()
+}

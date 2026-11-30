@@ -34,6 +34,7 @@ import type {
   MergePreview,
   MergeSummary,
   NewGames,
+  PhoneApp,
   PlayBucket,
   PlayTotal,
   RecentPlay,
@@ -51,6 +52,7 @@ import type {
   TrayStatus,
   TrimPreview,
   UpdateGameInput,
+  UsageRead,
   WindowLook,
   WindowSizeChoice,
   WindowSizeState,
@@ -191,6 +193,31 @@ export async function getStartNotice(): Promise<StartNotice | null> {
 /** On a phone, starts from the newest automatic backup after the database did not open. */
 export async function startFromBackup(): Promise<StartNotice | null> {
   return invoke<StartNotice | null>("start_from_backup");
+}
+
+/** On a phone, whether the player gave Vaultime usage access. */
+export async function usageAccess(): Promise<boolean> {
+  return invoke<boolean>("usage_access");
+}
+
+/** On a phone, opens the page of Android's settings where usage access is given. */
+export async function openUsageAccess(): Promise<void> {
+  return invoke<void>("open_usage_access");
+}
+
+/** On a phone, reads play from the usage history since the last read. */
+export async function readUsage(): Promise<UsageRead> {
+  return invoke<UsageRead>("read_usage");
+}
+
+/** On a phone, the apps to pick games from, games first. */
+export async function listPhoneApps(): Promise<PhoneApp[]> {
+  return invoke<PhoneApp[]>("list_phone_apps");
+}
+
+/** On a phone, adds the picked apps as games, each with its icon as cover. */
+export async function addPhoneGames(apps: Pick<PhoneApp, "package" | "label">[]): Promise<Game[]> {
+  return invoke<Game[]>("add_phone_games", { apps });
 }
 
 export async function loadCloudSessionSecure(): Promise<string | null> {

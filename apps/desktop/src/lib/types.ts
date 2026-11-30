@@ -40,6 +40,7 @@ import type { MergePreview } from "./bindings/MergePreview";
 import type { MergeSummary } from "./bindings/MergeSummary";
 import type { NewGames } from "./bindings/NewGames";
 import type { PcTakeover } from "./bindings/PcTakeover";
+import type { PhoneApp } from "./bindings/PhoneApp";
 import type { PlayBucket } from "./bindings/PlayBucket";
 import type { PlayRun } from "./bindings/PlayRun";
 import type { PlayTotal } from "./bindings/PlayTotal";
@@ -65,6 +66,7 @@ import type { TrackingDiagnostics } from "./bindings/TrackingDiagnostics";
 import type { TrayStatus } from "./bindings/TrayStatus";
 import type { TrimPreview } from "./bindings/TrimPreview";
 import type { UpdateGameInput } from "./bindings/UpdateGameInput";
+import type { UsageRead } from "./bindings/UsageRead";
 import type { WindowLook } from "./bindings/WindowLook";
 import type { YearPlay } from "./bindings/YearPlay";
 import type { CloudBackupRecord as CloudBackupRecordRow } from "./bindings/CloudBackupRecord";
@@ -75,7 +77,7 @@ import type { JournalWeekPlay as JournalWeekPlayRow } from "./bindings/JournalWe
 import type { WeekStatusChange as WeekStatusChangeRow } from "./bindings/WeekStatusChange";
 import type { WindowPresetView as WindowPresetViewRow } from "./bindings/WindowPresetView";
 import type { WindowSizeState as WindowSizeStateRow } from "./bindings/WindowSizeState";
-export type { ActiveSessions, ArtworkSource, AutoMerge, AwayTimer, BackupSnapshot, CloudBackupPayloadSummary, CloudBackupRestoreSummary, CloudPc, CloudReply, CloudServerInfo, CreateGameInput, CropRect, DayShare, Device, DiscoveredGame, EarlierCandidate, EarlierPlaytime, ExportFormat, FolderMatch, FolderPc, Game, GameAssetView, GameChoice, GameLink, GameTime, GameTotals, IgnoredProgram, JournalDayPlay, LauncherPlay, LauncherTime, LedgerReport, LocalBackupSummary, MergeConflict, MergeGame, MergePreview, MergeSummary, NewGames, PcTakeover, PlayBucket, PlayRun, PlayTotal, RecentPlay, RunPiece, SameGame, Screenshot, SeenGame, Session, SessionEvent, SessionList, SessionNote, SessionScreenshots, Setting, SideBySideGroup, StartNotice, SteamPlaytimePreview, StepsAsideHint, Streak, StripPart, ThisPc, TrackingDiagnostics, TrayStatus, TrimPreview, UpdateGameInput, WindowLook, YearPlay };
+export type { ActiveSessions, ArtworkSource, AutoMerge, AwayTimer, BackupSnapshot, CloudBackupPayloadSummary, CloudBackupRestoreSummary, CloudPc, CloudReply, CloudServerInfo, CreateGameInput, CropRect, DayShare, Device, DiscoveredGame, EarlierCandidate, EarlierPlaytime, ExportFormat, FolderMatch, FolderPc, Game, GameAssetView, GameChoice, GameLink, GameTime, GameTotals, IgnoredProgram, JournalDayPlay, LauncherPlay, LauncherTime, LedgerReport, LocalBackupSummary, MergeConflict, MergeGame, MergePreview, MergeSummary, NewGames, PcTakeover, PhoneApp, PlayBucket, PlayRun, PlayTotal, RecentPlay, RunPiece, SameGame, Screenshot, SeenGame, Session, SessionEvent, SessionList, SessionNote, SessionScreenshots, Setting, SideBySideGroup, StartNotice, SteamPlaytimePreview, StepsAsideHint, Streak, StripPart, ThisPc, TrackingDiagnostics, TrayStatus, TrimPreview, UpdateGameInput, UsageRead, WindowLook, YearPlay };
 
 /** The summary a backup on the server carries as its PC wrote it, so older ones lack newer fields. */
 export interface CloudBackupMetadata extends Omit<CloudBackupPayloadSummary, "artwork_bytes"> {

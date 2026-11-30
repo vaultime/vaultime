@@ -1,15 +1,21 @@
 // SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The phone app on top of the core. It never sees a game run, and its page
-//! says what the desktop shows in message boxes.
+//! The phone app on top of the core. It never sees a game run but reads
+//! what was played from the usage history, and its page says what the
+//! desktop shows in message boxes.
+
+pub(crate) mod usage;
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use tauri::{AppHandle, Manager, State, Wry};
+use tauri::{AppHandle, Emitter, Manager, State, Wry};
 
+use crate::AppContext;
 use crate::boot::{self, Core, StartNotice};
+use crate::constants::LIBRARY_CHANGED_EVENT;
+use crate::db::connection::Database;
 use crate::discovery::auto::FoundGames;
 use crate::tracking::engine::TrackingEngine;
 use crate::tracking::live::LiveSessions;
@@ -21,7 +27,10 @@ pub(crate) struct Start {
 }
 
 pub(crate) fn builder(log: tauri::plugin::TauriPlugin<Wry>) -> tauri::Builder<Wry> {
-    tauri::Builder::default().plugin(log).setup(setup)
+    tauri::Builder::default()
+        .plugin(log)
+        .plugin(usage::plugin())
+        .setup(setup)
 }
 
 fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
@@ -65,12 +74,39 @@ fn run(app: &AppHandle, core: Core) {
     let database = Arc::clone(&core.database);
     boot::start_automatic_backups(Arc::clone(&database), core.assets(), core.context.clone());
     boot::start_backfills(app.clone(), Arc::clone(&database), core.assets());
+    start_reading(app.clone(), Arc::clone(&database), core.context.clone());
     core.manage(app);
     // Nothing runs live, so running and found games stay empty.
     app.manage(TrackingEngine::idle());
     app.manage(Arc::new(LiveSessions::default()));
     app.manage(FoundGames::default());
     boot::start_upkeep(app.clone(), database);
+}
+
+/// Says in the log whether usage access is on and reads the usage history
+/// once, on a thread of its own so the page shows right away.
+fn start_reading(app: AppHandle, database: Arc<Database>, context: AppContext) {
+    let spawned = std::thread::Builder::new()
+        .name("vaultime-usage".into())
+        .spawn(move || {
+            let Some(usage) = app.try_state::<usage::Usage>() else {
+                return;
+            };
+            match usage.access() {
+                Ok(granted) => log::info!("usage access is {}", if granted { "on" } else { "off" }),
+                Err(error) => log::warn!("{error}"),
+            }
+            match usage::read_now(&usage, &database, &context) {
+                Ok(read) if read.sessions > 0 => {
+                    let _ = app.emit(LIBRARY_CHANGED_EVENT, ());
+                }
+                Ok(_) => {}
+                Err(error) => log::warn!("the usage history was not read: {error}"),
+            }
+        });
+    if let Err(error) = spawned {
+        log::warn!("could not start reading the usage history: {error}");
+    }
 }
 
 /// What the page tells the player before it shows the library. A start from

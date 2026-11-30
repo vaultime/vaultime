@@ -101,6 +101,46 @@ fn assert_sound(db: &Database, session: &Session) {
 }
 
 #[test]
+fn the_phone_reads_the_kinds_and_writes_the_journal_the_core_expects() {
+    use crate::constants::{
+        USAGE_FIRST_READ_MS, USAGE_JOURNAL_DIR, USAGE_JOURNAL_EXTENSION, USAGE_PACKAGES_FILE,
+    };
+    let kotlin = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("gen/android/app/src/main/java/com/vaultime/app");
+    let history = std::fs::read_to_string(kotlin.join("UsageHistory.kt")).unwrap();
+    let kinds_of = |name: &str| -> Vec<i32> {
+        let start = history.find(&format!("val {name} = setOf(")).unwrap();
+        let list = &history[start..];
+        let list = &list[list.find('(').unwrap() + 1..list.find(')').unwrap()];
+        list.split(',')
+            .map(|kind| kind.trim().parse().unwrap())
+            .collect()
+    };
+    let mut read = [kinds_of("APP_KINDS"), kinds_of("SYSTEM_KINDS")].concat();
+    read.sort_unstable();
+    let mut counted = STRETCH_KINDS.to_vec();
+    counted.sort_unstable();
+    assert_eq!(read, counted);
+
+    let worker = std::fs::read_to_string(kotlin.join("UsageJournalWorker.kt")).unwrap();
+    for (name, value) in [
+        ("JOURNAL_DIR", USAGE_JOURNAL_DIR),
+        ("JOURNAL_EXTENSION", USAGE_JOURNAL_EXTENSION),
+        ("PACKAGES_FILE", USAGE_PACKAGES_FILE),
+    ] {
+        assert!(
+            worker.contains(&format!("const val {name} = \"{value}\"")),
+            "{name} is {value} on both sides"
+        );
+    }
+    let kept_days = USAGE_FIRST_READ_MS / (24 * 60 * MINUTE);
+    assert!(
+        worker.contains(&format!("const val KEPT_DAYS = {kept_days}L")),
+        "the worker copies as far back as the first read goes"
+    );
+}
+
+#[test]
 fn an_evening_with_a_game_is_one_session_of_active_time() {
     let (db, ids) = phone_with(&[GAME]);
     let history = [resumed(at(2), GAME), paused(at(41), GAME)];

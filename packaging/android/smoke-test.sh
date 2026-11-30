@@ -2,9 +2,10 @@
 # SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-# Installs the APK on the running emulator or phone, starts Vaultime and
-# checks that the core opened its data and nothing crashed. Saves what the
-# screen shows to the second argument.
+# Installs the APK on the running emulator or phone, gives it usage access,
+# starts Vaultime and checks that the core opened its data, asked the usage
+# plugin and nothing crashed. Saves what the screen shows to the second
+# argument.
 #
 #   packaging/android/smoke-test.sh <apk> [screenshot.png]
 set -euo pipefail
@@ -19,6 +20,8 @@ paint_wait=8
 
 adb wait-for-device
 adb install -r "$apk"
+# Usage access, as the player turns it on in Android's settings.
+adb shell appops set "$package" GET_USAGE_STATS allow
 adb logcat -c
 adb shell am start -W -n "$package/.MainActivity"
 
@@ -40,6 +43,8 @@ log=$(adb logcat -d)
 grep -iE "vaultime|tauri|panicked|FATAL" <<<"$log" | tail -n 60 || true
 status=0
 $started || { echo "the core did not start"; status=1; }
+# The core asked the Kotlin side of the usage plugin.
+grep -q "usage access is on" <<<"$log" || { echo "the usage plugin did not answer"; status=1; }
 if grep -qE "FATAL EXCEPTION|panicked" <<<"$log"; then
   echo "Vaultime crashed"
   status=1

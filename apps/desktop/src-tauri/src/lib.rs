@@ -232,5 +232,15 @@ fn command_handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'sta
         phone::get_start_notice,
         #[cfg(mobile)]
         phone::start_from_backup,
+        #[cfg(mobile)]
+        phone::usage::usage_access,
+        #[cfg(mobile)]
+        phone::usage::open_usage_access,
+        #[cfg(mobile)]
+        phone::usage::read_usage,
+        #[cfg(mobile)]
+        phone::usage::list_phone_apps,
+        #[cfg(mobile)]
+        phone::usage::add_phone_games,
     ]
 }

@@ -285,7 +285,8 @@ pub const USAGE_SEAMLESS_GAP_MS: i64 = 3_000;
 /// sessions lack.
 pub const USAGE_READ_UNTIL_SETTING: &str = "usage_read_until";
 /// How far back the first read of a phone's usage history goes, as far as
-/// Android keeps it.
+/// Android keeps it. The phone's journal worker copies as far back at most,
+/// as `KEPT_DAYS` in `UsageJournalWorker.kt`, which a test checks.
 pub const USAGE_FIRST_READ_MS: i64 = 10 * 24 * 60 * 60 * 1000;
 /// Folder of the usage journal in the data folder, which the phone's daily
 /// worker writes. Same as `JOURNAL_DIR` in `UsageJournalWorker.kt`.
@@ -304,6 +305,9 @@ pub const APP_ICONS_DIR: &str = "app-icons";
 pub const APP_ICON_SOURCE: &str = "app_icon";
 /// Width of the icon on a cover made from it, of `COVER_WIDTH_PX`.
 pub const ICON_COVER_ICON_PX: u32 = 344;
+/// Size the phone draws an app's icon at for its cover, a little more than
+/// the cover shows.
+pub const APP_ICON_DRAW_PX: u32 = 384;
 /// Width the icon shrinks to before it fills the cover behind itself, so
 /// the background is a soft wash of its colors.
 pub const ICON_COVER_WASH_PX: u32 = 6;
