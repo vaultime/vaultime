@@ -14,11 +14,12 @@ import { requestFind } from "@/lib/find";
 import { otherDialogOpen } from "@/lib/found-games";
 import { PHONE } from "@/lib/platform";
 import { cn } from "@/lib/utils";
-import { useCompactWindow } from "@/lib/window-class";
+import { useWindowClass } from "@/lib/window-class";
 import { AppBar } from "./AppBar";
 import { CommandPalette } from "./CommandPalette";
 import { useTabPlaces } from "./history";
 import { LiveBar } from "./LiveBar";
+import { NarrowRail } from "./NarrowRail";
 import { Rail } from "./Rail";
 import { TabBar } from "./TabBar";
 import { TopBar } from "./TopBar";
@@ -52,9 +53,10 @@ function GameInFrontReporter() {
 
 /**
  * The shell of every page. A desktop window and a wide Android window have
- * the rail, the top bar and the live bar. A compact window has an app bar
- * over the page and tabs at its foot. The page and its scroller keep their
- * place either way, so a window that crosses the line keeps the page, its
+ * the rail, the top bar and the live bar. A medium window, as a tablet held
+ * upright, has the narrow rail beside the top bar. A compact window has an
+ * app bar over the page and tabs at its foot. The page and its scroller keep
+ * their place in each, so a window that crosses a line keeps the page, its
  * scroll and what was typed in it.
  */
 export function AppLayout() {
@@ -62,7 +64,8 @@ export function AppLayout() {
   const [scrolled, setScrolled] = useState(false);
   const scroller = useRef<HTMLElement>(null);
   const bar = useRef<HTMLDivElement>(null);
-  const compact = useCompactWindow();
+  const windowClass = useWindowClass();
+  const compact = windowClass === "compact";
   useTabPlaces();
   const [searchParams] = useSearchParams();
   const { refresh } = useLibrary();
@@ -91,13 +94,15 @@ export function AppLayout() {
         "relative isolate grid h-screen grid-rows-[minmax(0,1fr)_auto] overflow-hidden bg-window text-text",
         compact
           ? "grid-cols-[minmax(0,1fr)] [--gutter:1rem] [--top-bar:calc(56px+var(--inset-top,0px))]"
-          : "grid-cols-[248px_minmax(0,1fr)] gap-2 p-2 2xl:grid-cols-[272px_minmax(0,1fr)]",
+          : windowClass === "medium"
+            ? "grid-cols-[auto_minmax(0,1fr)] gap-2 p-2"
+            : "grid-cols-[248px_minmax(0,1fr)] gap-2 p-2 2xl:grid-cols-[272px_minmax(0,1fr)]",
       )}
     >
       <Backdrop />
       <GameInFrontReporter />
       {PHONE && <UsageReads />}
-      {!compact && <Rail />}
+      {windowClass === "medium" ? <NarrowRail /> : windowClass === "expanded" && <Rail />}
       <div className={cn("flex min-h-0 flex-col", !compact && "panel")}>
         {/* Above the scroller, where a tinted header reaching up under the top bar cannot cover it. */}
         <UpdateBanner />

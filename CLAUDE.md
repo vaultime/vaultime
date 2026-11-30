@@ -377,9 +377,13 @@ App logs: `%LOCALAPPDATA%\com.vaultime.app\logs` on Windows and
   tab, the page's title once it scrolled away, search, which then fills the
   window, and the rail's foot on the pages of the tabs. A tab goes back to
   its page where the history holds it (`useTabPlaces`), else takes the place
-  of another tab's page or of one of its own, so back leads Home. The
-  window's size decides, never the device, and the page keeps its place in
-  both shells, so crossing the line keeps its state.
+  of another tab's page or of one of its own, so back leads Home. A window
+  from 600 to 839 pixels wide, Material's medium class, as a tablet held
+  upright, takes the narrow rail beside the top bar instead
+  (`useWindowClass`): the places of the tabs, each icon over its label, and
+  Cloud and Settings at its foot. The window's size decides, never the
+  device, and the page keeps its place in every shell, so crossing a line
+  keeps its state.
 - The window opens at a fixed preset size unless the player picks Free, so
   pages are laid out for those sizes, down to 1024x640, and still work in a
   free window down to 900x600. The layout checks hold every page to that at

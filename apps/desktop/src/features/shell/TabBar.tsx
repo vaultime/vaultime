@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import type { ComponentType } from "react";
 import { Link, useLocation, useNavigate } from "react-router";
 import { cn } from "@/lib/utils";
 import { useHistoryPlace } from "./history";
@@ -50,18 +51,35 @@ export function TabBar({ onReselect }: { onReselect: () => void }) {
             }}
             className="group flex min-h-16 min-w-0 flex-1 flex-col items-center justify-center gap-1 py-2 text-meta font-medium text-soft focus-visible:outline-none"
           >
-            <span
-              className={cn(
-                "flex h-8 w-14 items-center justify-center rounded-full transition-colors group-focus-visible:ring-2 group-focus-visible:ring-accent/60",
-                active ? "bg-accent/18 text-accent" : "group-hover:bg-glint/6",
-              )}
-            >
-              <Icon className="size-5" strokeWidth={1.75} />
-            </span>
-            <span className={cn("max-w-full truncate", active && "text-text")}>{label}</span>
+            <TabFace icon={Icon} label={label} active={active} />
           </Link>
         );
       })}
     </nav>
+  );
+}
+
+/** A place of the tabs as a tab or the narrow rail shows it: its icon in a pill, which lights while it is open, over its label. */
+export function TabFace({
+  icon: Icon,
+  label,
+  active,
+}: {
+  icon: ComponentType<{ className?: string; strokeWidth?: number }>;
+  label: string;
+  active: boolean;
+}) {
+  return (
+    <>
+      <span
+        className={cn(
+          "flex h-8 w-14 items-center justify-center rounded-full transition-colors group-focus-visible:ring-2 group-focus-visible:ring-accent/60",
+          active ? "bg-accent/18 text-accent" : "group-hover:bg-glint/6",
+        )}
+      >
+        <Icon className="size-5" strokeWidth={1.75} />
+      </span>
+      <span className={cn("max-w-full truncate", active && "text-text")}>{label}</span>
+    </>
   );
 }

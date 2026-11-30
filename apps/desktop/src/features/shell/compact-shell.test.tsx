@@ -4,7 +4,7 @@
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { BrowserRouter } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { COMPACT_QUERY, useCompactWindow } from "@/lib/window-class";
+import { COMPACT_QUERY, MEDIUM_QUERY, useCompactWindow, useWindowClass } from "@/lib/window-class";
 import { CompactFrame } from "@/test/compact-frame";
 import { press, pressButton, where } from "@/test/compact-steps";
 import { isTabPage, notePlace, parentOf, tabOf, tabPlace } from "./tabs";
@@ -195,12 +195,13 @@ describe("the app bar", () => {
 
 describe("the window class", () => {
   let matches = false;
+  let medium = false;
   const listeners = new Set<() => void>();
   beforeEach(() => {
     vi.spyOn(window, "matchMedia").mockImplementation(
       (query) =>
         ({
-          matches: query === COMPACT_QUERY && matches,
+          matches: (query === COMPACT_QUERY && matches) || (query === MEDIUM_QUERY && medium),
           addEventListener: (_: string, listener: () => void) => listeners.add(listener),
           removeEventListener: (_: string, listener: () => void) => listeners.delete(listener),
         }) as unknown as MediaQueryList,
@@ -208,6 +209,7 @@ describe("the window class", () => {
   });
   afterEach(() => {
     matches = false;
+    medium = false;
     listeners.clear();
   });
 
@@ -227,5 +229,20 @@ describe("the window class", () => {
 
   it("names a window narrower than a phone held upright or lower than one held across", () => {
     expect(COMPACT_QUERY).toBe("(max-width: 599px), (max-height: 479px)");
+  });
+
+  it("takes a window too narrow for the desktop's shell as medium, unless it is compact", () => {
+    expect(MEDIUM_QUERY).toBe("(max-width: 839px)");
+    function Class() {
+      return <p>{useWindowClass()}</p>;
+    }
+    render(<Class />);
+    expect(screen.getByText("expanded")).toBeTruthy();
+    medium = true;
+    act(() => listeners.forEach((listener) => listener()));
+    expect(screen.getByText("medium")).toBeTruthy();
+    matches = true;
+    act(() => listeners.forEach((listener) => listener()));
+    expect(screen.getByText("compact")).toBeTruthy();
   });
 });

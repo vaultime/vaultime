@@ -631,3 +631,8 @@ export const APPEARANCE_GAME_CACHE_KEY = "vaultime.appearance-game";
 export const COMPACT_WIDTH_PX = 600;
 /** Windows lower than this take it as well, as a phone held across does. The compact height class of Material. */
 export const COMPACT_HEIGHT_PX = 480;
+/**
+ * Windows from this width take the shell of a desktop, and narrower ones that
+ * are not compact the narrow rail. The expanded width class of Material.
+ */
+export const EXPANDED_WIDTH_PX = 840;
