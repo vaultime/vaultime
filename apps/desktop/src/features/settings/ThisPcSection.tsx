@@ -72,7 +72,7 @@ export function ThisPcSection({ onError }: { onError: (message: string | null) =
         hint={`${ledgerSentence(pc.ledger)}${pc.ledger.began_at ? ` Kept since ${formatCalendarDay(pc.ledger.began_at)}.` : ""}`}
       >
         <span className="flex items-center gap-2">
-          <span className={sound ? "size-2 rounded-full bg-violet" : "size-2 rounded-full bg-amber"} />
+          <span className={sound ? "size-2 rounded-full bg-accent" : "size-2 rounded-full bg-amber"} />
           <span className="text-soft">{pc.ledger.broken ? "Changed" : sound ? "In order" : "Sessions missing"}</span>
         </span>
       </PageRow>

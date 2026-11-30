@@ -18,7 +18,7 @@ import { plural } from "@/lib/words";
 import { PLACES } from "./pages";
 
 const ROW =
-  "flex items-center gap-2.5 rounded-[7px] px-2 text-ui font-medium transition-colors focus-visible:ring-2 focus-visible:ring-violet/60 focus-visible:outline-none";
+  "flex items-center gap-2.5 rounded-[7px] px-2 text-ui font-medium transition-colors focus-visible:ring-2 focus-visible:ring-accent/60 focus-visible:outline-none";
 const ROW_IDLE = "text-soft hover:bg-glint/5 hover:text-text";
 const ROW_ON = "bg-glint/8 text-text";
 
@@ -75,10 +75,10 @@ export function Rail() {
               to="/library?discover=1"
               aria-label={seenGames > 0 ? `Discover games, ${plural(seenGames, "game")} seen running` : "Discover games"}
               title={seenGames > 0 ? `Discover games, ${plural(seenGames, "game")} seen running` : "Discover games"}
-              className="relative flex size-6 items-center justify-center rounded-md text-faint transition-colors hover:bg-glint/5 hover:text-text focus-visible:ring-2 focus-visible:ring-violet/60 focus-visible:outline-none"
+              className="relative flex size-6 items-center justify-center rounded-md text-faint transition-colors hover:bg-glint/5 hover:text-text focus-visible:ring-2 focus-visible:ring-accent/60 focus-visible:outline-none"
             >
               <Plus className="size-4" strokeWidth={1.8} />
-              {seenGames > 0 && <span aria-hidden="true" className="absolute top-0.5 right-0.5 size-1.5 rounded-full bg-violet" />}
+              {seenGames > 0 && <span aria-hidden="true" className="absolute top-0.5 right-0.5 size-1.5 rounded-full bg-accent" />}
             </Link>
           }
         >
@@ -129,7 +129,7 @@ export function Rail() {
                     <span className="flex min-w-0 flex-col leading-[1.3]">
                       <span className="truncate font-medium">{game.title}</span>
                       {playing.has(game.id) ? (
-                        <span className="truncate text-xs text-violet-hover">Playing now</span>
+                        <span className="truncate text-xs text-accent-hover">Playing now</span>
                       ) : (
                         <span className="truncate text-xs text-faint">
                           <LastPlayed at={lastPlayedAt} />
@@ -149,7 +149,7 @@ export function Rail() {
           aria-hidden="true"
           className={cn(
             "mr-2 size-[7px] shrink-0 rounded-full",
-            current ? "bg-violet ring-3 ring-violet/20" : "bg-faint/70 ring-3 ring-faint/15",
+            current ? "bg-accent ring-3 ring-accent/20" : "bg-faint/70 ring-3 ring-faint/15",
           )}
         />
         <span className="min-w-0 flex-1 truncate">{current ? `Tracking ${current.title}` : "Watching for games"}</span>
@@ -224,7 +224,7 @@ function FootLink({ to, label, children }: { to: string; label: string; children
       title={label}
       className={({ isActive }) =>
         cn(
-          "flex size-7 shrink-0 items-center justify-center rounded-[7px] transition-colors focus-visible:ring-2 focus-visible:ring-violet/60 focus-visible:outline-none",
+          "flex size-7 shrink-0 items-center justify-center rounded-[7px] transition-colors focus-visible:ring-2 focus-visible:ring-accent/60 focus-visible:outline-none",
           isActive ? "bg-glint/8 text-text" : "text-faint hover:bg-glint/5 hover:text-text",
         )
       }

@@ -82,7 +82,7 @@ export function LibraryHero(props: HeroProps) {
       <div className="flex items-end gap-12">
         <div className="min-w-0 flex-1">
           <TintedOverline tint={tint}>
-            {playing && <span className="size-2 rounded-full bg-violet ring-3 ring-violet/25" />}
+            {playing && <span className="size-2 rounded-full bg-accent ring-3 ring-accent/25" />}
             {playing ? "Playing now" : <LastPlayed at={summary.lastPlayedAt} sentence />}
           </TintedOverline>
           <TintedTitle tint={tint} text={game.title} />

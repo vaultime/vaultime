@@ -122,7 +122,7 @@ export function SessionLine({
       </span>
       {cover}
       <div className="min-w-0 flex-1">
-        <div className={cn("font-prose text-story leading-snug text-pretty", live && "text-violet")}>
+        <div className={cn("font-prose text-story leading-snug text-pretty", live && "text-accent")}>
           <PhraseText phrase={line} emColor={titleColor} emFill={titleFill} />
         </div>
         <div className="mt-1 text-ui text-faint">

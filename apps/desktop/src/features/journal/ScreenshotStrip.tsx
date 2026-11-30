@@ -24,7 +24,7 @@ export function ScreenshotStrip({
               type="button"
               aria-label={`Screenshot from ${formatClockTime(new Date(shot.taken_at_ms))}`}
               onClick={() => onOpen(index)}
-              className="block cursor-pointer overflow-hidden rounded-md border border-glint/5 transition-[border-color] hover:border-hairline-strong focus-visible:ring-2 focus-visible:ring-violet/60 focus-visible:outline-none"
+              className="block cursor-pointer overflow-hidden rounded-md border border-glint/5 transition-[border-color] hover:border-hairline-strong focus-visible:ring-2 focus-visible:ring-accent/60 focus-visible:outline-none"
             >
               {shot.thumbnail ? (
                 <img src={shot.thumbnail} alt="" className="h-[54px] w-24 object-cover" />

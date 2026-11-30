@@ -38,7 +38,7 @@ export function WeekClock({ weekClock }: { weekClock: number[][] }) {
               className="flex aspect-square items-center justify-center"
             >
               {size > 0 ? (
-                <span className="rounded-full bg-violet" style={{ width: `${size}%`, height: `${size}%` }} />
+                <span className="rounded-full bg-accent" style={{ width: `${size}%`, height: `${size}%` }} />
               ) : (
                 <span className="size-[3px] rounded-full bg-hairline" />
               )}

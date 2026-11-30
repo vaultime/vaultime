@@ -158,7 +158,7 @@ export function GameGrid({
               }}
               placeholder="Find a game"
               aria-label="Find a game"
-              className="h-[34px] w-[200px] rounded-lg border border-hairline bg-transparent pr-8 pl-8 text-ui text-text transition-colors outline-none placeholder:text-faint focus-visible:border-violet focus-visible:ring-2 focus-visible:ring-violet/30 [&::-webkit-search-cancel-button]:hidden"
+              className="h-[34px] w-[200px] rounded-lg border border-hairline bg-transparent pr-8 pl-8 text-ui text-text transition-colors outline-none placeholder:text-faint focus-visible:border-accent focus-visible:ring-2 focus-visible:ring-accent/30 [&::-webkit-search-cancel-button]:hidden"
             />
             {query && (
               <button
@@ -220,7 +220,7 @@ export function GameGrid({
           <DropdownMenu>
             <DropdownMenuTrigger
               aria-label={`Group games, now ${shownGroup === "none" ? "not grouped" : `by ${GAME_GROUPS[shownGroup].toLowerCase()}`}`}
-              className="flex h-[34px] items-center gap-1.5 rounded-lg px-3 text-control text-soft ring-1 ring-hairline transition-colors ring-inset hover:bg-glint/5 focus-visible:ring-2 focus-visible:ring-violet/60 focus-visible:outline-none data-popup-open:bg-glint/5"
+              className="flex h-[34px] items-center gap-1.5 rounded-lg px-3 text-control text-soft ring-1 ring-hairline transition-colors ring-inset hover:bg-glint/5 focus-visible:ring-2 focus-visible:ring-accent/60 focus-visible:outline-none data-popup-open:bg-glint/5"
             >
               <Rows3 className="size-3.5 text-faint" strokeWidth={1.8} />
               <span className={cn("font-medium", shownGroup === "none" ? "text-soft" : "text-text")}>
@@ -232,7 +232,7 @@ export function GameGrid({
               {groupings.map((option) => (
                 <DropdownMenuItem key={option} onClick={() => changeGroup(option)}>
                   {option === "none" ? "No groups" : GAME_GROUPS[option]}
-                  {option === shownGroup && <Check className="ml-auto size-4 text-violet" />}
+                  {option === shownGroup && <Check className="ml-auto size-4 text-accent" />}
                 </DropdownMenuItem>
               ))}
             </DropdownMenuContent>
@@ -240,7 +240,7 @@ export function GameGrid({
           <DropdownMenu>
             <DropdownMenuTrigger
               aria-label={`Sort games, now ${GAME_SORTS[sort]}`}
-              className="flex h-[34px] items-center gap-1.5 rounded-lg px-3 text-control text-soft ring-1 ring-hairline transition-colors ring-inset hover:bg-glint/5 focus-visible:ring-2 focus-visible:ring-violet/60 focus-visible:outline-none data-popup-open:bg-glint/5"
+              className="flex h-[34px] items-center gap-1.5 rounded-lg px-3 text-control text-soft ring-1 ring-hairline transition-colors ring-inset hover:bg-glint/5 focus-visible:ring-2 focus-visible:ring-accent/60 focus-visible:outline-none data-popup-open:bg-glint/5"
             >
               <ArrowDownUp className="size-3.5 text-faint" strokeWidth={1.8} />
               <span className="font-medium text-text">{GAME_SORTS[sort]}</span>
@@ -250,7 +250,7 @@ export function GameGrid({
               {(Object.keys(GAME_SORTS) as GameSort[]).map((option) => (
                 <DropdownMenuItem key={option} onClick={() => changeSort(option)}>
                   {GAME_SORTS[option]}
-                  {option === sort && <Check className="ml-auto size-4 text-violet" />}
+                  {option === sort && <Check className="ml-auto size-4 text-accent" />}
                 </DropdownMenuItem>
               ))}
             </DropdownMenuContent>
@@ -329,7 +329,7 @@ function GameTile({
     <li className="group relative">
       <Link
         to={`/library/${game.id}`}
-        className="flex flex-col gap-2.5 rounded-md focus-visible:ring-2 focus-visible:ring-violet/70 focus-visible:ring-offset-4 focus-visible:ring-offset-ink focus-visible:outline-none"
+        className="flex flex-col gap-2.5 rounded-md focus-visible:ring-2 focus-visible:ring-accent/70 focus-visible:ring-offset-4 focus-visible:ring-offset-ink focus-visible:outline-none"
       >
         <span className="relative transition-transform duration-300 group-hover:-translate-y-1">
           <Cover
@@ -338,7 +338,7 @@ function GameTile({
             variant="card"
             className={cn(
               "aspect-[3/4] w-full p-3.5 text-2xl",
-              playing && "ring-2 ring-violet ring-offset-2 ring-offset-ink",
+              playing && "ring-2 ring-accent ring-offset-2 ring-offset-ink",
             )}
           />
           {(recentSuspiciousCount > 0 || recentRecoveredCount > 0) && (
@@ -372,8 +372,8 @@ function GameTile({
             )}
             {playing ? (
               <>
-                <span className="size-1.5 rounded-full bg-violet" />
-                <span className="text-violet">Playing now</span>
+                <span className="size-1.5 rounded-full bg-accent" />
+                <span className="text-accent">Playing now</span>
               </>
             ) : totalMs > 0 || lastPlayedAt ? (
               // On a launcher's view the hours are only that launcher's, so a game played
@@ -397,7 +397,7 @@ function GameTile({
       <DropdownMenu>
         <DropdownMenuTrigger
           aria-label={`Options for ${game.title}`}
-          className="absolute top-2 right-2 flex size-8 items-center justify-center rounded-full bg-ink/80 text-soft opacity-0 transition-opacity group-hover:opacity-100 hover:text-text focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-violet/70 focus-visible:outline-none data-popup-open:opacity-100"
+          className="absolute top-2 right-2 flex size-8 items-center justify-center rounded-full bg-ink/80 text-soft opacity-0 transition-opacity group-hover:opacity-100 hover:text-text focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-accent/70 focus-visible:outline-none data-popup-open:opacity-100"
         >
           <MoreHorizontal className="size-4" strokeWidth={1.8} />
         </DropdownMenuTrigger>

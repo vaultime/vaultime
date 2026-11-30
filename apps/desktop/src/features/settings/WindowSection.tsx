@@ -98,11 +98,11 @@ export function WindowSection() {
                 <span
                   aria-hidden="true"
                   className={cn(
-                    "flex size-[18px] shrink-0 items-center justify-center rounded-full border transition-colors peer-focus-visible:ring-2 peer-focus-visible:ring-violet/60",
-                    checked ? "border-violet" : "border-hairline-strong",
+                    "flex size-[18px] shrink-0 items-center justify-center rounded-full border transition-colors peer-focus-visible:ring-2 peer-focus-visible:ring-accent/60",
+                    checked ? "border-accent" : "border-hairline-strong",
                   )}
                 >
-                  {checked && <span className="size-2 rounded-full bg-violet" />}
+                  {checked && <span className="size-2 rounded-full bg-accent" />}
                 </span>
                 <span className="min-w-0 flex-1">
                   <span className={cn("block text-row", fits ? "text-text" : "text-faint")}>{NAMES[choice]}</span>

@@ -46,7 +46,7 @@ export function StatTiles({ label, tiles }: { label: string; tiles: StatTile[] }
           <div
             className={cn(
               "mt-2 text-[clamp(22px,2.2vw,28px)] font-semibold tracking-[-0.01em] tabular-nums",
-              tile.accent && "text-violet",
+              tile.accent && "text-accent",
             )}
           >
             <Figures text={tile.value} />

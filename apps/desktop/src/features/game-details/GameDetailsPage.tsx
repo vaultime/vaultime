@@ -230,7 +230,7 @@ function GamePage({ gameId }: { gameId: string }) {
               {playing && (
                 <>
                   <span aria-hidden="true">/</span>
-                  <span className="size-2 rounded-full bg-violet ring-3 ring-violet/25" />
+                  <span className="size-2 rounded-full bg-accent ring-3 ring-accent/25" />
                   <span>Playing now</span>
                 </>
               )}
@@ -292,7 +292,7 @@ function GamePage({ gameId }: { gameId: string }) {
               {!game.origin_device_id && (
                 <div className="-mr-3.5 flex items-center">
                   {awayTimer.timer?.game_id === game.id ? (
-                    <Button variant="ghost" size="sm" className="text-violet" onClick={awayTimer.stop}>
+                    <Button variant="ghost" size="sm" className="text-accent" onClick={awayTimer.stop}>
                       <Square className="size-3" fill="currentColor" />
                       Stop the timer
                     </Button>
@@ -339,7 +339,7 @@ function GamePage({ gameId }: { gameId: string }) {
               <button
                 type="button"
                 onClick={() => setShowAll((value) => !value)}
-                className="mt-4 text-sm text-violet hover:text-text focus-visible:underline focus-visible:outline-none"
+                className="mt-4 text-sm text-accent hover:text-text focus-visible:underline focus-visible:outline-none"
               >
                 {showAll ? "Show recent sessions only" : `Show all ${sessions.length} sessions`}
               </button>

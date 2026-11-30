@@ -104,7 +104,7 @@ export function StoryCard({
           className="absolute inset-0 -z-10"
           style={{
             background:
-              "radial-gradient(90% 60% at 85% 10%, color-mix(in oklab, var(--violet) 30%, transparent), transparent 70%)",
+              "radial-gradient(90% 60% at 85% 10%, color-mix(in oklab, var(--accent) 30%, transparent), transparent 70%)",
           }}
         />
       )}
@@ -129,7 +129,7 @@ export function StoryCard({
           >
             <span
               className={cn(
-                "h-[3px] w-full rounded-full transition-colors group-focus-visible:ring-2 group-focus-visible:ring-violet/60",
+                "h-[3px] w-full rounded-full transition-colors group-focus-visible:ring-2 group-focus-visible:ring-accent/60",
                 step <= position ? "bg-text/85" : "bg-glint/20 group-hover:bg-glint/35",
               )}
             />
@@ -341,7 +341,7 @@ function RhythmChapter({ story, stats }: ChapterProps) {
         {story.hours.map((ms, hour) => (
           <div
             key={hour}
-            className={cn("flex-1 rounded-t-[2px]", hour === peak ? "bg-violet" : "bg-glint/22")}
+            className={cn("flex-1 rounded-t-[2px]", hour === peak ? "bg-accent" : "bg-glint/22")}
             style={{ height: `${Math.max(CHART_MIN_BAR_PERCENT, (ms / most) * 100)}%` }}
           />
         ))}
@@ -378,7 +378,7 @@ function LaunchersChapter({ story }: ChapterProps) {
               <span className="shrink-0 text-ui text-soft tabular-nums">{Math.round(entry.share * 100)} %</span>
             </div>
             <div className="mt-1.5 h-[3px] rounded-full bg-glint/10">
-              <div className="h-full rounded-full bg-violet" style={{ width: `${entry.share * 100}%` }} />
+              <div className="h-full rounded-full bg-accent" style={{ width: `${entry.share * 100}%` }} />
             </div>
           </li>
         ))}
@@ -422,7 +422,7 @@ function FinishedChapter({ story, game, cover }: ChapterProps) {
 
 function Eyebrow({ color, children }: { color?: string; children: ReactNode }) {
   return (
-    <p className={cn("text-ui font-medium", !color && "text-violet-hover")} style={color ? { color } : undefined}>
+    <p className={cn("text-ui font-medium", !color && "text-accent-hover")} style={color ? { color } : undefined}>
       {children}
     </p>
   );

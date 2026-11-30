@@ -364,7 +364,7 @@ export function DiscoverGamesDialog({
                           aria-hidden="true"
                           className={cn(
                             "flex size-5 shrink-0 items-center justify-center rounded-md border",
-                            added || isSelected ? "border-violet bg-violet text-violet-ink" : "border-hairline",
+                            added || isSelected ? "border-accent bg-accent text-accent-ink" : "border-hairline",
                           )}
                         >
                           {(added || isSelected) && <Check className="size-3.5" strokeWidth={2.5} />}
@@ -384,7 +384,7 @@ export function DiscoverGamesDialog({
                           type="button"
                           onClick={() => void ignore(game)}
                           title="Never suggest it again and never track it."
-                          className="shrink-0 rounded-full px-2.5 py-1 text-xs text-faint opacity-0 transition-opacity group-hover:opacity-100 hover:text-text focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-violet/60 focus-visible:outline-none"
+                          className="shrink-0 rounded-full px-2.5 py-1 text-xs text-faint opacity-0 transition-opacity group-hover:opacity-100 hover:text-text focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-accent/60 focus-visible:outline-none"
                         >
                           Not a game
                         </button>
@@ -395,7 +395,7 @@ export function DiscoverGamesDialog({
                             type="checkbox"
                             checked={!apart.has(game.executable_path)}
                             onChange={() => toggleApart(game.executable_path)}
-                            className="accent-violet"
+                            className="accent-accent"
                           />
                           <span className="min-w-0 truncate">
                             Same game as {same.title} {whereFrom(same.launcher_source)}

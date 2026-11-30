@@ -37,11 +37,11 @@ export function Slider({
     >
       <SliderPrimitive.Control className="flex h-6 w-full cursor-pointer items-center">
         <SliderPrimitive.Track className="relative h-[3px] w-full rounded-full bg-hairline">
-          <SliderPrimitive.Indicator className="rounded-full bg-violet" />
+          <SliderPrimitive.Indicator className="rounded-full bg-accent" />
           <SliderPrimitive.Thumb
             aria-label={label}
             getAriaValueText={(_, current) => valueText(current)}
-            className="size-3.5 rounded-full bg-violet ring-4 ring-ink outline-none focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-violet/70"
+            className="size-3.5 rounded-full bg-accent ring-4 ring-ink outline-none focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-accent/70"
           />
         </SliderPrimitive.Track>
       </SliderPrimitive.Control>

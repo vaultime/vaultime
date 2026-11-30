@@ -122,7 +122,7 @@ function JumpLink({ label, onClick, children }: { label: string; onClick: () => 
       type="button"
       aria-label={label}
       onClick={onClick}
-      className="cursor-pointer rounded-[2px] underline decoration-hairline-strong decoration-1 underline-offset-[0.2em] transition-colors hover:decoration-current focus-visible:decoration-current focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet/50"
+      className="cursor-pointer rounded-[2px] underline decoration-hairline-strong decoration-1 underline-offset-[0.2em] transition-colors hover:decoration-current focus-visible:decoration-current focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
     >
       {children}
     </button>
@@ -258,7 +258,7 @@ export const DaySection = memo(function DaySection({
       className="flex scroll-mt-6 flex-col gap-5 border-b border-rule py-7 outline-none xl:flex-row xl:gap-10"
     >
       <div className="flex shrink-0 items-baseline gap-4 xl:block xl:w-[210px] 2xl:w-[240px]">
-        <h2 className={cn("font-display text-story leading-none transition-colors", flashed && "text-violet")}>
+        <h2 className={cn("font-display text-story leading-none transition-colors", flashed && "text-accent")}>
           {formatDate(day.start, { weekday: "long" })}
         </h2>
         <div className="text-xs text-faint xl:mt-1.5">
@@ -420,7 +420,7 @@ export const DaySection = memo(function DaySection({
                     {formatClockTime(parseVaultimeDate(change.changed_at))}
                   </span>
                   <span className="flex w-9 shrink-0 justify-center">
-                    <GameStatusIcon status={change.status} className="size-4 translate-y-0.5 text-violet" />
+                    <GameStatusIcon status={change.status} className="size-4 translate-y-0.5 text-accent" />
                   </span>
                   <p className="font-prose min-w-0 flex-1 text-xl leading-snug">
                     <PhraseText phrase={statusSentence(change.status, title, change.played_before_ms)} />

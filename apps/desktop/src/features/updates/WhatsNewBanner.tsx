@@ -59,7 +59,7 @@ export function WhatsNewBanner() {
   return (
     <>
       {seen !== version && (
-        <div className="flex items-center justify-between gap-4 border-b border-violet/30 bg-violet/10 px-8 py-2.5 xl:px-14">
+        <div className="flex items-center justify-between gap-4 border-b border-accent/30 bg-accent/10 px-8 py-2.5 xl:px-14">
           <p className="text-sm text-text">
             Vaultime is now <span className="font-semibold">v{version}</span>.
           </p>

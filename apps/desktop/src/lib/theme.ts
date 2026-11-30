@@ -139,13 +139,13 @@ export function themeTokens(mode: ThemeMode, groundId: GroundId, accent: string)
 
   const levels = ACCENT_LEVELS[mode];
   const color = accentColor(accent, mode);
-  tokens["--violet"] = formatOklch(color);
-  tokens["--violet-hover"] = formatOklch({
+  tokens["--accent"] = formatOklch(color);
+  tokens["--accent-hover"] = formatOklch({
     lightness: color.grey ? levels.greyHover : levels.hover,
     chroma: Math.min(color.chroma * ACCENT_HOVER_CHROMA_SCALE, maxSrgbChroma(levels.hover, color.hue)),
     hue: color.hue,
   });
-  tokens["--violet-ink"] = formatOklch({
+  tokens["--accent-ink"] = formatOklch({
     lightness: levels.ink,
     chroma: color.grey ? 0 : levels.inkChroma,
     hue: color.hue,

@@ -42,7 +42,7 @@ export function PasswordInput({ className, ...props }: Omit<ComponentProps<"inpu
         // Keeps the focus in the field while typing.
         onMouseDown={(event) => event.preventDefault()}
         onClick={toggle}
-        className="absolute inset-y-0 right-0 flex w-10 items-center justify-center rounded-r-[10px] text-faint transition-colors outline-none hover:text-text focus-visible:text-text focus-visible:ring-2 focus-visible:ring-violet/60"
+        className="absolute inset-y-0 right-0 flex w-10 items-center justify-center rounded-r-[10px] text-faint transition-colors outline-none hover:text-text focus-visible:text-text focus-visible:ring-2 focus-visible:ring-accent/60"
       >
         {visible ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
       </button>

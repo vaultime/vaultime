@@ -391,7 +391,7 @@ export function StatsPage() {
 function GameLink({ gameId, title, known }: { gameId: string; title: string; known: boolean }) {
   if (!known) return <span className="block truncate text-row">{title}</span>;
   return (
-    <Link to={`/library/${gameId}`} className="block truncate text-row transition-colors hover:text-violet">
+    <Link to={`/library/${gameId}`} className="block truncate text-row transition-colors hover:text-accent">
       {title}
     </Link>
   );
@@ -421,7 +421,7 @@ function GameRow({
           style={{ width: `${percent(game.runtimeMs, topMs)}%` }}
           title={`${formatHoursMinutes(game.activeMs)} active, ${formatHoursMinutes(game.idleMs)} idle`}
         >
-          <span className="rounded-full bg-violet" style={{ width: `${percent(game.activeMs, game.runtimeMs)}%` }} />
+          <span className="rounded-full bg-accent" style={{ width: `${percent(game.activeMs, game.runtimeMs)}%` }} />
           <span className="flex-1 rounded-full bg-idle" />
         </div>
       </div>
@@ -446,7 +446,7 @@ function ShapeRows({ shapes }: { shapes: Record<SessionShape, number> }) {
             <div className="text-row">{SHAPES[shape].label}</div>
             <div className="text-xs text-faint">{SHAPES[shape].range}</div>
           </div>
-          <div className="h-1.5 rounded-full bg-violet/70" style={{ width: `${percent(shapes[shape], max)}%` }} />
+          <div className="h-1.5 rounded-full bg-accent/70" style={{ width: `${percent(shapes[shape], max)}%` }} />
           <div className="text-right text-sm tabular-nums">{shapes[shape]}</div>
         </li>
       ))}

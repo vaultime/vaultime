@@ -27,7 +27,7 @@ export function FavoriteButton({
       aria-label="Favorite"
       title={favorite ? "Remove from favorites" : "Add to favorites"}
       onClick={() => onChange(!favorite)}
-      className="inline-flex size-[34px] items-center justify-center rounded-lg border transition-colors hover:bg-glint/5 focus-visible:ring-2 focus-visible:ring-violet/60 focus-visible:outline-none"
+      className="inline-flex size-[34px] items-center justify-center rounded-lg border transition-colors hover:bg-glint/5 focus-visible:ring-2 focus-visible:ring-accent/60 focus-visible:outline-none"
       style={{ borderColor: tint.edge, color: favorite ? tint.ink : tint.muted }}
     >
       <Heart className="size-4" fill={favorite ? "currentColor" : "none"} strokeWidth={1.8} />
@@ -50,7 +50,7 @@ export function StatusPicker({
   return (
     <DropdownMenu>
       <DropdownMenuTrigger
-        className="inline-flex h-[34px] items-center gap-2 rounded-lg border px-3.5 text-ui font-medium transition-colors hover:bg-glint/5 focus-visible:ring-2 focus-visible:ring-violet/60 focus-visible:outline-none"
+        className="inline-flex h-[34px] items-center gap-2 rounded-lg border px-3.5 text-ui font-medium transition-colors hover:bg-glint/5 focus-visible:ring-2 focus-visible:ring-accent/60 focus-visible:outline-none"
         style={{ borderColor: tint.edge, color: tint.ink }}
       >
         {status ? <GameStatusIcon status={status} className="size-3.5" /> : <Plus className="size-3.5" />}
@@ -63,7 +63,7 @@ export function StatusPicker({
           <DropdownMenuItem key={option} onClick={() => onChange(option)}>
             <GameStatusIcon status={option} className="size-4" />
             {GAME_STATUS_LABELS[option]}
-            {option === status && <Check className="ml-auto size-4 text-violet" />}
+            {option === status && <Check className="ml-auto size-4 text-accent" />}
           </DropdownMenuItem>
         ))}
         {status && (

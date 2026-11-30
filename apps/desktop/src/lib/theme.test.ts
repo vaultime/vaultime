@@ -45,9 +45,9 @@ describe("themeTokens", () => {
       "--text": "#f1f2f2",
       "--soft": "#b5b7bb",
       "--faint": "#8a8c90",
-      "--violet": "#d1d1d1",
-      "--violet-hover": "#e8e8e8",
-      "--violet-ink": "#121212",
+      "--accent": "#d1d1d1",
+      "--accent-hover": "#e8e8e8",
+      "--accent-ink": "#121212",
       "--hairline-strong": "#383a3d",
       "--idle": "#44464b",
       "--amber": "#f0b45b",
@@ -69,19 +69,19 @@ describe("themeTokens", () => {
       expect(contrastRatio(color("--text"), color(field))).toBeGreaterThanOrEqual(7);
       expect(contrastRatio(color("--soft"), color(field))).toBeGreaterThanOrEqual(7);
       expect(contrastRatio(color("--faint"), color(field))).toBeGreaterThanOrEqual(4.5);
-      expect(contrastRatio(color("--violet"), color(field))).toBeGreaterThanOrEqual(4.5);
+      expect(contrastRatio(color("--accent"), color(field))).toBeGreaterThanOrEqual(4.5);
       for (const signal of ["--amber", "--sky", "--destructive"]) {
         expect(contrastRatio(color(signal), color(field)), signal).toBeGreaterThanOrEqual(4.5);
       }
     }
     expect(contrastRatio(color("--faint"), color("--raised"))).toBeGreaterThanOrEqual(4.5);
-    expect(contrastRatio(color("--violet-ink"), color("--violet"))).toBeGreaterThanOrEqual(4.5);
+    expect(contrastRatio(color("--accent-ink"), color("--accent"))).toBeGreaterThanOrEqual(4.5);
     // Rules and idle time stay visible against the ground.
     expect(contrastRatio(color("--hairline"), color("--ink"))).toBeGreaterThan(1.2);
     expect(contrastRatio(color("--idle"), color("--ink"))).toBeGreaterThanOrEqual(1.5);
     // The panels stand apart from the window around them.
     expect(color("--ink").lightness - color("--window").lightness).toBeGreaterThan(0.025);
-    expect(contrastRatio(color("--violet"), color("--idle"))).toBeGreaterThanOrEqual(1.5);
+    expect(contrastRatio(color("--accent"), color("--idle"))).toBeGreaterThanOrEqual(1.5);
   });
 
   it.each(MODES)("gives game tints readable text in %s mode", (mode) => {

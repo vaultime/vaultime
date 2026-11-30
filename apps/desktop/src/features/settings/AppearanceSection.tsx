@@ -164,15 +164,15 @@ export function AppearanceSection() {
               >
                 <span
                   className={cn(
-                    "flex h-14 w-full flex-col justify-end gap-1.5 rounded-md border p-2.5 transition-shadow group-focus-visible:ring-2 group-focus-visible:ring-violet/70",
-                    selected && "ring-2 ring-violet ring-offset-2 ring-offset-ink",
+                    "flex h-14 w-full flex-col justify-end gap-1.5 rounded-md border p-2.5 transition-shadow group-focus-visible:ring-2 group-focus-visible:ring-accent/70",
+                    selected && "ring-2 ring-accent ring-offset-2 ring-offset-ink",
                   )}
                   style={{ background: tone("ink"), borderColor: tone("hairline") }}
                 >
                   <span className="h-[3px] w-10 rounded-full" style={{ background: tone("text") }} />
                   <span className="flex items-center gap-1.5">
                     <span className="h-[3px] w-6 rounded-full" style={{ background: tone("faint") }} />
-                    <span className="size-1.5 rounded-full bg-violet" />
+                    <span className="size-1.5 rounded-full bg-accent" />
                   </span>
                 </span>
                 <span className={cn("text-ui", selected ? "text-text" : "text-faint group-hover:text-soft")}>
@@ -196,12 +196,12 @@ export function AppearanceSection() {
               title="From your game"
               onClick={() => change({ accent: GAME_ACCENT })}
               className={cn(
-                "flex size-8 items-center justify-center rounded-full transition-shadow focus-visible:ring-2 focus-visible:ring-violet/70 focus-visible:ring-offset-2 focus-visible:ring-offset-ink focus-visible:outline-none",
+                "flex size-8 items-center justify-center rounded-full transition-shadow focus-visible:ring-2 focus-visible:ring-accent/70 focus-visible:ring-offset-2 focus-visible:ring-offset-ink focus-visible:outline-none",
                 appearance.accent === GAME_ACCENT && "ring-2 ring-text ring-offset-2 ring-offset-ink",
               )}
               style={{ background: formatOklch(accentColor(gameAccent, mode)) }}
             >
-              <Gamepad2 className="size-4 text-violet-ink" strokeWidth={2.2} />
+              <Gamepad2 className="size-4 text-accent-ink" strokeWidth={2.2} />
             </button>
             {ACCENT_SWATCH_IDS.map((swatch, swatchIndex) => {
               const index = swatchIndex + 1;
@@ -217,12 +217,12 @@ export function AppearanceSection() {
                   title={ACCENT_NAMES[swatch]}
                   onClick={() => change({ accent: swatch })}
                   className={cn(
-                    "flex size-8 items-center justify-center rounded-full transition-shadow focus-visible:ring-2 focus-visible:ring-violet/70 focus-visible:ring-offset-2 focus-visible:ring-offset-ink focus-visible:outline-none",
+                    "flex size-8 items-center justify-center rounded-full transition-shadow focus-visible:ring-2 focus-visible:ring-accent/70 focus-visible:ring-offset-2 focus-visible:ring-offset-ink focus-visible:outline-none",
                     selected && "ring-2 ring-text ring-offset-2 ring-offset-ink",
                   )}
                   style={{ background: formatOklch(accentColor(swatch, mode)) }}
                 >
-                  {selected && <Check className="size-4 text-violet-ink" strokeWidth={2.4} />}
+                  {selected && <Check className="size-4 text-accent-ink" strokeWidth={2.4} />}
                 </button>
               );
             })}
@@ -230,7 +230,7 @@ export function AppearanceSection() {
           <label
             title="Your own color"
             className={cn(
-              "relative flex size-8 cursor-pointer items-center justify-center rounded-full focus-within:ring-2 focus-within:ring-violet/70 focus-within:ring-offset-2 focus-within:ring-offset-ink",
+              "relative flex size-8 cursor-pointer items-center justify-center rounded-full focus-within:ring-2 focus-within:ring-accent/70 focus-within:ring-offset-2 focus-within:ring-offset-ink",
               custom && "ring-2 ring-text ring-offset-2 ring-offset-ink",
             )}
             style={{
@@ -245,7 +245,7 @@ export function AppearanceSection() {
               className="absolute inset-0 size-full cursor-pointer opacity-0"
             />
             {custom ? (
-              <Check className="pointer-events-none size-4 text-violet-ink" strokeWidth={2.4} />
+              <Check className="pointer-events-none size-4 text-accent-ink" strokeWidth={2.4} />
             ) : (
               <Pipette className="pointer-events-none size-3.5 text-ink" strokeWidth={2} />
             )}

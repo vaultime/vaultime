@@ -299,9 +299,9 @@ App logs: `%LOCALAPPDATA%\com.vaultime.app\logs` on Windows and
   graphite, a step above black, so the art carries the color. Players can
   pick light mode, another ground tone, a fixed accent, a picture of their
   own or no background. Every color derives from these choices in
-  `lib/theme.ts`, so components use tokens only, and the `--violet` tokens
-  mean the accent, whatever its color. Game pages take a tint from the cover
-  art.
+  `lib/theme.ts`, so components use tokens only, like the `--accent` tokens
+  and their classes such as `text-accent`. Game pages take a tint from the
+  cover art.
 - Shell like a music player: the rail, the page and the live bar are panels
   on the darker window tone. The rail lists Home, Journal and Stats, the
   library with All games, and the games played last, with Cloud and Settings

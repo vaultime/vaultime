@@ -29,20 +29,20 @@ export function GameLinkPicker({
     : sorted;
   return (
     <DropdownMenu>
-      <DropdownMenuTrigger className="inline-flex h-[34px] max-w-64 min-w-0 items-center gap-2 rounded-lg border border-rule px-3 text-ui text-text transition-colors hover:bg-glint/5 focus-visible:ring-2 focus-visible:ring-violet/60 focus-visible:outline-none">
+      <DropdownMenuTrigger className="inline-flex h-[34px] max-w-64 min-w-0 items-center gap-2 rounded-lg border border-rule px-3 text-ui text-text transition-colors hover:bg-glint/5 focus-visible:ring-2 focus-visible:ring-accent/60 focus-visible:outline-none">
         <span className="truncate">{chosen ? `Same as ${chosen.title}` : "Its own game"}</span>
         <ChevronDown className="size-3.5 shrink-0 opacity-70" />
       </DropdownMenuTrigger>
       <DropdownMenuContent className="max-h-72 w-auto min-w-56 overflow-y-auto">
         <DropdownMenuItem onClick={() => onChange(null)}>
           Its own game
-          {value === null && <Check className="ml-auto size-4 text-violet" />}
+          {value === null && <Check className="ml-auto size-4 text-accent" />}
         </DropdownMenuItem>
         {ordered.map((game) => (
           <DropdownMenuItem key={game.id} onClick={() => onChange(game.id)}>
             <span className="truncate">Same as {game.title}</span>
             {game.id === suggested && <span className="text-xs text-faint">{hint}</span>}
-            {game.id === value && <Check className="ml-auto size-4 shrink-0 text-violet" />}
+            {game.id === value && <Check className="ml-auto size-4 shrink-0 text-accent" />}
           </DropdownMenuItem>
         ))}
       </DropdownMenuContent>

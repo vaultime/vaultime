@@ -32,7 +32,7 @@ export function Shelf({
         <button
           type="button"
           onClick={onShowAll}
-          className="text-sm text-violet transition-colors hover:text-text focus-visible:underline focus-visible:outline-none"
+          className="text-sm text-accent transition-colors hover:text-text focus-visible:underline focus-visible:outline-none"
         >
           All {totalCount} games
         </button>
@@ -42,7 +42,7 @@ export function Shelf({
           <li key={summary.game.id} className={cn("flex", VISIBLE[index])}>
             <Link
               to={`/library/${summary.game.id}`}
-              className="group flex w-full min-w-0 flex-col gap-2.5 rounded-md focus-visible:ring-2 focus-visible:ring-violet/70 focus-visible:ring-offset-4 focus-visible:ring-offset-ink focus-visible:outline-none"
+              className="group flex w-full min-w-0 flex-col gap-2.5 rounded-md focus-visible:ring-2 focus-visible:ring-accent/70 focus-visible:ring-offset-4 focus-visible:ring-offset-ink focus-visible:outline-none"
             >
               {/* The cover shows the title only as a picture. */}
               <span className="sr-only">{summary.game.title}</span>
@@ -53,7 +53,7 @@ export function Shelf({
                 className="aspect-[3/4] w-full p-3.5 text-2xl transition-transform duration-300 group-hover:-translate-y-1"
               />
               <span className="flex items-baseline justify-between gap-2 text-ui text-faint">
-                <span className={cn("truncate", playing.has(summary.game.id) && "text-violet")}>
+                <span className={cn("truncate", playing.has(summary.game.id) && "text-accent")}>
                   {playing.has(summary.game.id)
                     ? "Playing now"
                     : summary.lastPlayedAt && <LastPlayed at={summary.lastPlayedAt} />}

@@ -39,7 +39,7 @@ export function WeekGames({
             <li key={time.game_id} className="w-[88px] shrink-0">
               <Link
                 to={`/library/${time.game_id}`}
-                className="group block rounded-md focus-visible:ring-2 focus-visible:ring-violet/60 focus-visible:outline-none"
+                className="group block rounded-md focus-visible:ring-2 focus-visible:ring-accent/60 focus-visible:outline-none"
               >
                 <Cover title={title} src={summary?.cover} className="aspect-[2/3] w-full p-2 text-fine" />
                 <span
@@ -61,10 +61,10 @@ export function WeekGames({
         <button
           type="button"
           onClick={() => onDay(longestDay.day)}
-          className="group shrink-0 cursor-pointer rounded-md border-l border-rule pl-8 text-left focus-visible:ring-2 focus-visible:ring-violet/60 focus-visible:outline-none"
+          className="group shrink-0 cursor-pointer rounded-md border-l border-rule pl-8 text-left focus-visible:ring-2 focus-visible:ring-accent/60 focus-visible:outline-none"
         >
           <span className="label-small block">Longest day</span>
-          <span className="font-display mt-1.5 block text-lg transition-colors group-hover:text-violet">
+          <span className="font-display mt-1.5 block text-lg transition-colors group-hover:text-accent">
             {formatDate(parseVaultimeDate(longestDay.day), { weekday: "long" })}
           </span>
           <span className="block text-ui text-faint tabular-nums">{formatHoursMinutes(longestDay.playedMs)}</span>

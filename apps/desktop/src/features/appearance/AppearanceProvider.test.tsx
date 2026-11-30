@@ -255,7 +255,7 @@ describe("the window look", () => {
       // The next start opens Home, so only the game played last is kept for it.
       expect(JSON.parse(localStorage.getItem(APPEARANCE_GAME_CACHE_KEY)!)).toEqual(ORANGE);
       const cached = JSON.parse(localStorage.getItem(APPEARANCE_CACHE_KEY)!);
-      expect(cached.tokens.dark["--violet"]).toMatch(/ 5\d(\.\d+)?\)$/);
+      expect(cached.tokens.dark["--accent"]).toMatch(/ 5\d(\.\d+)?\)$/);
     } finally {
       setPageVisible(true);
       vi.useRealTimers();

@@ -78,7 +78,7 @@ export function DeleteGameDialog({ game, onClose, onDeleted }: DeleteGameDialogP
               type="checkbox"
               checked={ignoreProgram}
               onChange={(event) => setIgnoreProgram(event.target.checked)}
-              className="mt-0.5 accent-violet"
+              className="mt-0.5 accent-accent"
             />
             <span>
               {programs.length > 1

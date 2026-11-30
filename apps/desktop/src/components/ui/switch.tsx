@@ -11,14 +11,14 @@ function Switch({ className, ...props }: SwitchPrimitive.Root.Props) {
     <SwitchPrimitive.Root
       data-slot="switch"
       className={cn(
-        "inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full border border-hairline bg-raised p-0.5 transition-colors outline-none focus-visible:ring-2 focus-visible:ring-violet/60 data-checked:border-violet data-checked:bg-violet data-disabled:cursor-not-allowed data-disabled:opacity-50",
+        "inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full border border-hairline bg-raised p-0.5 transition-colors outline-none focus-visible:ring-2 focus-visible:ring-accent/60 data-checked:border-accent data-checked:bg-accent data-disabled:cursor-not-allowed data-disabled:opacity-50",
         className
       )}
       {...props}
     >
       <SwitchPrimitive.Thumb
         data-slot="switch-thumb"
-        className="size-[18px] rounded-full bg-soft transition-transform data-checked:translate-x-5 data-checked:bg-violet-ink"
+        className="size-[18px] rounded-full bg-soft transition-transform data-checked:translate-x-5 data-checked:bg-accent-ink"
       />
     </SwitchPrimitive.Root>
   )

@@ -7,7 +7,7 @@ import { cn } from "@/lib/utils";
  * view box ends at the outer edge of the frame, so the mark has no margin. */
 export function LogoMark({
   className,
-  pivotClassName = "fill-violet",
+  pivotClassName = "fill-accent",
 }: {
   className?: string;
   pivotClassName?: string;
@@ -31,7 +31,7 @@ export function LogoMark({
 /** In the accent, with the pivot in the text color, as the icons of the window show it. */
 export function Logo({ className }: { className?: string }) {
   return (
-    <span className={cn("inline-flex items-center gap-2 text-violet transition-colors duration-500", className)}>
+    <span className={cn("inline-flex items-center gap-2 text-accent transition-colors duration-500", className)}>
       <LogoMark className="size-[22px] shrink-0" pivotClassName="fill-text" />
       <span className="font-wordmark text-[19.5px] leading-none">Vaultime</span>
     </span>

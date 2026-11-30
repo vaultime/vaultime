@@ -49,7 +49,7 @@ export function DetectionSection({
       <PageRow label="System">{platform}</PageRow>
       <PageRow label="Tracking">
         <span className="flex items-center gap-2">
-          <span className={diagnostics?.running ? "size-2 rounded-full bg-violet" : "size-2 rounded-full bg-amber"} />
+          <span className={diagnostics?.running ? "size-2 rounded-full bg-accent" : "size-2 rounded-full bg-amber"} />
           {diagnostics?.running ? "Running" : "Stopped"}
         </span>
       </PageRow>

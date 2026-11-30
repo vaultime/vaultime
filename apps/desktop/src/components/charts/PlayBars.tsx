@@ -77,14 +77,14 @@ export function PlayBars({
               onFocus={(event) => show(index, event.currentTarget)}
               onBlur={() => setShown(null)}
               className={cn(
-                "flex h-full min-w-0 flex-1 flex-col justify-end gap-0.5 rounded-[2px] outline-none focus-visible:ring-2 focus-visible:ring-violet/50 focus-visible:ring-offset-2 focus-visible:ring-offset-ink",
+                "flex h-full min-w-0 flex-1 flex-col justify-end gap-0.5 rounded-[2px] outline-none focus-visible:ring-2 focus-visible:ring-accent/50 focus-visible:ring-offset-2 focus-visible:ring-offset-ink",
                 // A few years would make wide slabs, so columns stop at a bar's width.
                 axis === "all" && "max-w-16",
               )}
             >
               {point.idleMs > 0 && <span className="rounded-[2px] bg-idle" style={{ height: height(point.idleMs) }} />}
               {point.activeMs > 0 && (
-                <span className="rounded-[2px] bg-violet" style={{ height: height(point.activeMs) }} />
+                <span className="rounded-[2px] bg-accent" style={{ height: height(point.activeMs) }} />
               )}
             </li>
           ))}
@@ -130,7 +130,7 @@ export function ActiveIdleLegend() {
   return (
     <div className="flex gap-4 text-xs text-faint">
       <span className="flex items-center gap-1.5">
-        <span className="size-2.5 rounded-[2px] bg-violet" />
+        <span className="size-2.5 rounded-[2px] bg-accent" />
         Active
       </span>
       <span className="flex items-center gap-1.5">

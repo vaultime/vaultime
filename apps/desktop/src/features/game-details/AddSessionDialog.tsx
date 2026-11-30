@@ -161,7 +161,7 @@ export function AddSessionDialog({
                 type="checkbox"
                 checked={throughSteam}
                 onChange={(event) => setThroughSteam(event.target.checked)}
-                className="mt-1 accent-violet"
+                className="mt-1 accent-accent"
               />
               <span>
                 <span className="block text-sm text-text">Played through Steam</span>

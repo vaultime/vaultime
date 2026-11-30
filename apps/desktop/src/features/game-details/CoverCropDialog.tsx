@@ -203,7 +203,7 @@ function CropEditor({
           onPointerUp={() => (drag.current = null)}
           onPointerCancel={() => (drag.current = null)}
           onKeyDown={onKeyDown}
-          className="relative flex cursor-grab touch-none items-center justify-center overflow-hidden rounded-lg border border-rule bg-ink p-6 outline-none [@media(max-height:680px)]:p-4 select-none focus-visible:ring-2 focus-visible:ring-violet/60 active:cursor-grabbing"
+          className="relative flex cursor-grab touch-none items-center justify-center overflow-hidden rounded-lg border border-rule bg-ink p-6 outline-none [@media(max-height:680px)]:p-4 select-none focus-visible:ring-2 focus-visible:ring-accent/60 active:cursor-grabbing"
         >
           <div ref={frameRef} className="relative w-[228px] [@media(max-height:680px)]:w-[176px]">
             {/* The image beyond the frame, faint, so the player sees what is left out. */}

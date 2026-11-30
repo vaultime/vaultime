@@ -130,7 +130,7 @@
     box-shadow: 0 1px 2px color-mix(in oklab, var(--scrim) 40%, transparent);
   }
   &:focus-visible {
-    outline: 2px solid color-mix(in oklab, var(--violet) 60%, transparent);
+    outline: 2px solid color-mix(in oklab, var(--accent) 60%, transparent);
     outline-offset: 1px;
   }
 }
@@ -239,9 +239,9 @@
   --color-text: var(--text);
   --color-soft: var(--soft);
   --color-faint: var(--faint);
-  --color-violet: var(--violet);
-  --color-violet-hover: var(--violet-hover);
-  --color-violet-ink: var(--violet-ink);
+  --color-accent: var(--accent);
+  --color-accent-hover: var(--accent-hover);
+  --color-accent-ink: var(--accent-ink);
   --color-hairline-strong: var(--hairline-strong);
   --color-idle: var(--idle);
   --color-amber: var(--amber);
@@ -266,8 +266,7 @@
  * The default look, a graphite ground a step above black with a neutral
  * accent, until the game in front gives its color. lib/theme.ts derives every
  * token below for the mode, ground and accent and sets them on the root
- * element, so these only hold until the page starts. The --violet tokens are
- * the accent, whatever its color.
+ * element, so these only hold until the page starts.
  */
 :root {
   --window: #080809;
@@ -279,9 +278,9 @@
   --text: #f1f2f2;
   --soft: #b5b7bb;
   --faint: #8a8c90;
-  --violet: #d1d1d1;
-  --violet-hover: #e8e8e8;
-  --violet-ink: #121212;
+  --accent: #d1d1d1;
+  --accent-hover: #e8e8e8;
+  --accent-ink: #121212;
   --hairline-strong: #383a3d;
   --idle: #44464b;
   --amber: #f0b45b;
@@ -295,7 +294,7 @@
   --foreground: var(--text);
   --destructive: #ff7a85;
   --border: var(--hairline);
-  --ring: var(--violet);
+  --ring: var(--accent);
   --radius: 0.625rem;
   /* Tinted headers let a background picture show through a little. */
   --header-alpha: 100%;

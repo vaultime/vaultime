@@ -425,16 +425,16 @@ function SidePanel({
                   aria-checked={checked}
                   tabIndex={radioTabIndex(checked, index, true)}
                   onClick={() => setFormat(id)}
-                  className="flex w-full items-center gap-3 border-b border-rule py-2.5 text-left last:border-b-0 focus-visible:outline-none [&:focus-visible>span:first-child]:ring-2 [&:focus-visible>span:first-child]:ring-violet/60"
+                  className="flex w-full items-center gap-3 border-b border-rule py-2.5 text-left last:border-b-0 focus-visible:outline-none [&:focus-visible>span:first-child]:ring-2 [&:focus-visible>span:first-child]:ring-accent/60"
                 >
                   <span
                     aria-hidden="true"
                     className={cn(
                       "flex size-[18px] shrink-0 items-center justify-center rounded-full border transition-colors",
-                      checked ? "border-violet" : "border-hairline-strong",
+                      checked ? "border-accent" : "border-hairline-strong",
                     )}
                   >
-                    {checked && <span className="size-2 rounded-full bg-violet" />}
+                    {checked && <span className="size-2 rounded-full bg-accent" />}
                   </span>
                   <span className="min-w-0 flex-1">
                     <span className="block text-row text-text">{FORMAT_NAMES[id].label}</span>
@@ -488,7 +488,7 @@ function SidePanel({
                     aria-label={`Show ${choice.title} on the card`}
                     title={choice.left ? "Put back on the card" : "Leave off the card"}
                     onClick={() => onToggleChoice(choice.gameId)}
-                    className="flex size-7 shrink-0 items-center justify-center rounded-md text-faint transition-colors hover:bg-glint/6 hover:text-text focus-visible:ring-2 focus-visible:ring-violet/60 focus-visible:outline-none"
+                    className="flex size-7 shrink-0 items-center justify-center rounded-md text-faint transition-colors hover:bg-glint/6 hover:text-text focus-visible:ring-2 focus-visible:ring-accent/60 focus-visible:outline-none"
                   >
                     {choice.left ? <EyeOff className="size-4" strokeWidth={1.75} /> : <Eye className="size-4" strokeWidth={1.75} />}
                   </button>

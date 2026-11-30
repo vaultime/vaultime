@@ -120,7 +120,7 @@ export function StepButton({
       aria-disabled={disabled || undefined}
       onClick={disabled ? undefined : onClick}
       className={cn(
-        "flex size-[34px] shrink-0 items-center justify-center rounded-lg bg-glint/7 text-soft ring-1 ring-glint/8 transition-colors ring-inset hover:bg-glint/11 hover:text-text focus-visible:ring-2 focus-visible:ring-violet/60 focus-visible:outline-none aria-disabled:pointer-events-none aria-disabled:bg-transparent aria-disabled:text-faint/50",
+        "flex size-[34px] shrink-0 items-center justify-center rounded-lg bg-glint/7 text-soft ring-1 ring-glint/8 transition-colors ring-inset hover:bg-glint/11 hover:text-text focus-visible:ring-2 focus-visible:ring-accent/60 focus-visible:outline-none aria-disabled:pointer-events-none aria-disabled:bg-transparent aria-disabled:text-faint/50",
         className,
       )}
     >
@@ -144,7 +144,7 @@ export function Notice({
       role={tone === "warning" ? "alert" : "status"}
       className={cn(
         "flex flex-wrap items-center justify-between gap-3 border-l-2 py-1.5 pl-4 text-sm",
-        tone === "warning" ? "border-amber text-amber" : "border-violet text-soft",
+        tone === "warning" ? "border-amber text-amber" : "border-accent text-soft",
         className,
       )}
     >

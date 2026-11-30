@@ -11,7 +11,7 @@ import { cardPosition, describePlay, type GameLabel } from "./play-card";
 import { PlayCard } from "./PlayCard";
 
 /** One class per heat level. The share card repeats the accent shares. */
-const LEVELS = ["bg-raised", "bg-violet/20", "bg-violet/35", "bg-violet/55", "bg-violet/75", "bg-violet"];
+const LEVELS = ["bg-raised", "bg-accent/20", "bg-accent/35", "bg-accent/55", "bg-accent/75", "bg-accent"];
 const WEEKDAY_LABELS = ["Mon", "", "Wed", "", "Fri", "", ""];
 
 
@@ -120,7 +120,7 @@ export const YearHeatmap = memo(function YearHeatmap({
           }}
           onBlur={() => setShown((current) => (current?.byKeyboard ? null : current))}
           onMouseLeave={() => setShown((current) => (current?.byKeyboard ? current : null))}
-          className="grid gap-[3px] rounded-[3px] outline-none focus-visible:ring-2 focus-visible:ring-violet/50 focus-visible:ring-offset-4 focus-visible:ring-offset-ink"
+          className="grid gap-[3px] rounded-[3px] outline-none focus-visible:ring-2 focus-visible:ring-accent/50 focus-visible:ring-offset-4 focus-visible:ring-offset-ink"
           style={{ gridTemplateColumns: `auto repeat(${weeks.length}, minmax(0, 1fr))` }}
         >
           <HeatmapRows

@@ -58,11 +58,11 @@ export function PeriodBars({
               onMouseEnter={(event) => show(index, event.currentTarget)}
               onFocus={(event) => show(index, event.currentTarget)}
               onBlur={() => setShown(null)}
-              className="flex h-full min-w-0 flex-1 flex-col justify-end gap-0.5 rounded-[2px] outline-none focus-visible:ring-2 focus-visible:ring-violet/50 focus-visible:ring-offset-2 focus-visible:ring-offset-ink"
+              className="flex h-full min-w-0 flex-1 flex-col justify-end gap-0.5 rounded-[2px] outline-none focus-visible:ring-2 focus-visible:ring-accent/50 focus-visible:ring-offset-2 focus-visible:ring-offset-ink"
             >
               {month.idleMs > 0 && <span className="rounded-[2px] bg-idle" style={{ height: height(month.idleMs) }} />}
               {month.activeMs > 0 && (
-                <span className="rounded-[2px] bg-violet" style={{ height: height(month.activeMs) }} />
+                <span className="rounded-[2px] bg-accent" style={{ height: height(month.activeMs) }} />
               )}
             </li>
           ))}

@@ -153,7 +153,7 @@ export function CorrectSessionDialog({
                 key={value}
                 className={cn(
                   "flex cursor-pointer items-start gap-3 rounded-lg border px-3.5 py-3",
-                  mode === value ? "border-violet/60 bg-raised" : "border-hairline",
+                  mode === value ? "border-accent/60 bg-raised" : "border-hairline",
                 )}
               >
                 <input
@@ -162,7 +162,7 @@ export function CorrectSessionDialog({
                   value={value}
                   checked={mode === value}
                   onChange={() => setMode(value)}
-                  className="mt-1 accent-violet"
+                  className="mt-1 accent-accent"
                 />
                 <span>
                   <span className="block text-sm text-text">{label}</span>

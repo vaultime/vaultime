@@ -69,7 +69,7 @@ export function HourMarksSection({
             strokeLinecap="round"
             strokeDasharray={around}
             strokeDashoffset={around * (1 - next.progress)}
-            className="stroke-violet"
+            className="stroke-accent"
           />
         </svg>
         <div className="min-w-0">
@@ -93,7 +93,7 @@ export function TotalRow({ label, value, accent = false }: { label: string; valu
   return (
     <div className="flex items-baseline justify-between border-b border-rule py-2.5">
       <span className="text-sm text-soft">{label}</span>
-      <span className={cn("text-row tabular-nums", accent && "text-violet")}>{value}</span>
+      <span className={cn("text-row tabular-nums", accent && "text-accent")}>{value}</span>
     </div>
   );
 }

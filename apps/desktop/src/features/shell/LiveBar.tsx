@@ -91,7 +91,7 @@ export function LiveBar() {
             {others > 0 && <span className="ml-2 text-xs font-normal text-faint">and {others} more</span>}
           </span>
           <span className="flex items-center gap-2 text-xs text-faint">
-            <span className="size-1.5 shrink-0 rounded-full bg-violet ring-3 ring-violet/25" />
+            <span className="size-1.5 shrink-0 rounded-full bg-accent ring-3 ring-accent/25" />
             <span className="truncate">
               Since {startedAt}
               <span aria-hidden="true" className="mx-1.5 opacity-60">
@@ -108,7 +108,7 @@ export function LiveBar() {
         <div className="flex items-center gap-2.5 text-meta text-faint tabular-nums">
           <span className="whitespace-nowrap">Active {formatHoursMinutes(current.active_ms)}</span>
           <span aria-hidden="true" className="block h-1 w-20 overflow-hidden rounded-full bg-idle lg:w-40 xl:w-60">
-            <span className="block h-full rounded-full bg-violet" style={{ width: `${Math.round(activeShare * 100)}%` }} />
+            <span className="block h-full rounded-full bg-accent" style={{ width: `${Math.round(activeShare * 100)}%` }} />
           </span>
           <span className="whitespace-nowrap">Idle {formatHoursMinutes(current.idle_ms)}</span>
         </div>
@@ -120,9 +120,9 @@ export function LiveBar() {
             type="button"
             onClick={stop}
             title={`Stop the timer for ${games.find((g) => g.id === timer.game_id)?.title ?? "a game"}`}
-            className="flex min-w-0 items-center gap-2 rounded-lg px-2 py-1.5 text-soft transition-colors hover:bg-raised hover:text-text focus-visible:ring-2 focus-visible:ring-violet/60 focus-visible:outline-none"
+            className="flex min-w-0 items-center gap-2 rounded-lg px-2 py-1.5 text-soft transition-colors hover:bg-raised hover:text-text focus-visible:ring-2 focus-visible:ring-accent/60 focus-visible:outline-none"
           >
-            <Timer className="size-3.5 shrink-0 text-violet" />
+            <Timer className="size-3.5 shrink-0 text-accent" />
             <span className="hidden truncate xl:inline">{games.find((g) => g.id === timer.game_id)?.title}</span>
             <RunningClock small runtimeMs={0} since={parseVaultimeDate(timer.started_at).getTime()} />
             <Square className="size-2.5 shrink-0" fill="currentColor" />
@@ -138,7 +138,7 @@ export function LiveBar() {
           to={`/library/${current.game_id}`}
           aria-label={`Open ${title}`}
           title={`Open ${title}`}
-          className="flex size-8 shrink-0 items-center justify-center rounded-lg text-soft transition-colors hover:bg-raised hover:text-text focus-visible:ring-2 focus-visible:ring-violet/60 focus-visible:outline-none"
+          className="flex size-8 shrink-0 items-center justify-center rounded-lg text-soft transition-colors hover:bg-raised hover:text-text focus-visible:ring-2 focus-visible:ring-accent/60 focus-visible:outline-none"
         >
           <ArrowUpRight className="size-4" strokeWidth={1.8} />
         </Link>
@@ -170,7 +170,7 @@ function TimedBar({ timer, onStop }: { timer: AwayTimer; onStop: () => void }) {
         <div className="flex min-w-0 flex-col leading-[1.35]">
           <span className="truncate text-nav font-medium">{title}</span>
           <span className="flex items-center gap-2 text-xs text-faint">
-            <Timer className="size-3 shrink-0 text-violet" strokeWidth={2} />
+            <Timer className="size-3 shrink-0 text-accent" strokeWidth={2} />
             <span className="truncate">Away from this PC since {since}</span>
           </span>
         </div>
