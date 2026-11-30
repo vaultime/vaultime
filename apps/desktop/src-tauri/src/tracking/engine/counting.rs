@@ -1,0 +1,278 @@
+// SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+use super::{ActiveSession, GameObservation, TrackingSettings};
+use crate::constants::{
+    CHECKPOINT_INTERVAL, CLOCK_BACKWARDS_TOLERANCE_MS, CLOCK_STEP_TOLERANCE_MS,
+    CLOCK_TOTAL_DRIFT_TOLERANCE_MS, FOREGROUND_GRACE, MAX_TICK_GAP_MS, SUSPEND_DETECT_MS,
+};
+use crate::db::connection::Database;
+use crate::db::repo::sessions;
+use crate::db::repo::sessions::Checkpoint;
+use crate::integrity;
+use crate::platform;
+use crate::platform::activity::ActivitySnapshot;
+use chrono::{DateTime, Utc};
+use log::{error, warn};
+use std::time::Instant;
+
+/// The three clocks of one tick, read at the same moment.
+pub(super) struct Clocks {
+    pub(super) now: Instant,
+    pub(super) wall: DateTime<Utc>,
+    /// How long the PC had slept since boot.
+    pub(super) asleep_ms: Option<i64>,
+}
+
+impl Clocks {
+    pub(super) fn read() -> Self {
+        Self {
+            now: Instant::now(),
+            wall: Utc::now(),
+            asleep_ms: platform::clock::asleep_ms(),
+        }
+    }
+}
+
+/// The time between two ticks on each clock, in milliseconds.
+pub(super) struct ElapsedMs {
+    pub(super) mono: i64,
+    pub(super) wall: i64,
+    pub(super) slept: i64,
+}
+
+impl ElapsedMs {
+    /// Whether the PC slept or tracking stalled in between, so the time is
+    /// skipped, not counted.
+    pub(super) fn is_gap(&self) -> bool {
+        self.mono.max(self.wall) > MAX_TICK_GAP_MS || self.slept > SUSPEND_DETECT_MS
+    }
+}
+
+pub(super) fn apply_observation(
+    db: &Database,
+    session: &mut ActiveSession,
+    observation: GameObservation,
+    tracking_settings: &TrackingSettings,
+    activity_snapshot: &ActivitySnapshot,
+    clocks: &Clocks,
+) -> crate::error::Result<()> {
+    let (now, current_wall) = (clocks.now, clocks.wall);
+    if observation.has_foreground_window {
+        session.last_foreground_at = Some(now);
+    }
+
+    if observation.has_process_activity {
+        session.last_signal_at = now;
+    }
+
+    let elapsed = session.elapsed(clocks);
+    let (delta_ms, wall_delta_ms) = (elapsed.mono, elapsed.wall);
+    if delta_ms <= 0 {
+        return Ok(());
+    }
+
+    // The previous tick, where a checkpoint that closes a stretch belongs.
+    let previous_wall = session.last_wall_at;
+    // The clocks move on only once the writes before them went through, so
+    // a tick whose write fails is taken again in full by the next one.
+    let move_clocks = |session: &mut ActiveSession| {
+        session.last_tick_at = now;
+        session.last_wall_at = current_wall;
+        session.last_asleep_ms = clocks.asleep_ms;
+    };
+
+    if elapsed.is_gap() {
+        save_checkpoint(db, session, previous_wall, now)?;
+        sessions::record_tracking_gap(
+            db,
+            &session.session_id,
+            session.runtime_ms,
+            wall_delta_ms,
+            delta_ms,
+        )?;
+        move_clocks(session);
+        session.skipped_wall_ms += wall_delta_ms.max(0);
+        return Ok(());
+    }
+
+    let active = should_count_as_active(
+        session,
+        observation,
+        tracking_settings,
+        activity_snapshot,
+        now,
+    );
+    // The time between two checkpoints stays all active or all idle.
+    if session
+        .last_tick_active
+        .is_some_and(|was_active| was_active != active)
+    {
+        save_checkpoint(db, session, previous_wall, now)?;
+    }
+    move_clocks(session);
+    session.last_tick_active = Some(active);
+
+    session.runtime_ms += delta_ms;
+    if active {
+        session.active_ms += delta_ms;
+    } else {
+        session.idle_ms += delta_ms;
+    }
+
+    let wall_elapsed_ms = current_wall
+        .signed_duration_since(session.started_at_wall)
+        .num_milliseconds()
+        .max(0);
+    let drift_ms = wall_elapsed_ms - session.skipped_wall_ms - session.runtime_ms;
+    session.last_checkpoint_fields = Checkpoint {
+        runtime_ms: session.runtime_ms,
+        active_ms: session.active_ms,
+        idle_ms: session.idle_ms,
+        wall_elapsed_ms,
+        drift_ms,
+    };
+
+    let mut flagged = false;
+    if let Some(reason) = detect_integrity_reason(wall_delta_ms, delta_ms, drift_ms)
+        && session.integrity_status != integrity::STATUS_SUSPICIOUS
+    {
+        sessions::flag_session_suspicious(
+            db,
+            &session.session_id,
+            session.runtime_ms,
+            wall_elapsed_ms,
+            drift_ms,
+            reason,
+        )?;
+        session.integrity_status = integrity::STATUS_SUSPICIOUS.into();
+        // Its trust label shows in the library too.
+        db.bump_revision();
+        flagged = true;
+    }
+
+    if flagged || now.saturating_duration_since(session.stored_at) >= CHECKPOINT_INTERVAL {
+        save_checkpoint(db, session, current_wall, now)?;
+    }
+    Ok(())
+}
+
+/// Stores the counters as of the last counted tick, which happened at
+/// `wall`, unless the database has them already.
+fn save_checkpoint(
+    db: &Database,
+    session: &mut ActiveSession,
+    wall: DateTime<Utc>,
+    now: Instant,
+) -> crate::error::Result<()> {
+    if !session.has_unsaved_time() {
+        return Ok(());
+    }
+    let checkpoint = session.last_checkpoint_fields;
+    sessions::record_checkpoint(
+        db,
+        &session.session_id,
+        &checkpoint,
+        &session.integrity_status,
+        wall,
+    )?;
+    session.stored = checkpoint;
+    session.stored_at = now;
+    Ok(())
+}
+
+pub(super) fn should_count_as_active(
+    session: &ActiveSession,
+    observation: GameObservation,
+    tracking_settings: &TrackingSettings,
+    activity_snapshot: &ActivitySnapshot,
+    now: Instant,
+) -> bool {
+    if activity_snapshot.idle_supported {
+        if activity_snapshot
+            .idle_for
+            .is_some_and(|idle_for| idle_for >= tracking_settings.idle_threshold)
+        {
+            return false;
+        }
+    } else if !observation.has_process_activity
+        && now.saturating_duration_since(session.last_signal_at) >= tracking_settings.idle_threshold
+    {
+        return false;
+    }
+
+    if tracking_settings.treat_background_as_active {
+        return true;
+    }
+
+    if activity_snapshot.foreground_supported {
+        if observation.has_foreground_window {
+            return true;
+        }
+
+        // On Wayland a game that never showed up as the X11 window in front
+        // runs as a Wayland window, and whether it has the focus cannot be
+        // told. While no X11 window has it, input alone decides for it. A game
+        // that had the X11 focus before has lost it to a Wayland app.
+        if !activity_snapshot.foreground_known && session.last_foreground_at.is_none() {
+            return true;
+        }
+
+        if let Some(last_foreground_at) = session.last_foreground_at {
+            return now.saturating_duration_since(last_foreground_at) <= FOREGROUND_GRACE;
+        }
+
+        return false;
+    }
+
+    observation.has_process_activity
+        || now.saturating_duration_since(session.last_signal_at) < tracking_settings.idle_threshold
+}
+
+pub(super) fn detect_integrity_reason(
+    wall_delta_ms: i64,
+    monotonic_delta_ms: i64,
+    drift_ms: i64,
+) -> Option<&'static str> {
+    if wall_delta_ms < -CLOCK_BACKWARDS_TOLERANCE_MS {
+        return Some("wall_clock_moved_backwards");
+    }
+
+    if (wall_delta_ms - monotonic_delta_ms).abs() > CLOCK_STEP_TOLERANCE_MS {
+        return Some("wall_clock_step_mismatch");
+    }
+
+    if drift_ms.abs() > CLOCK_TOTAL_DRIFT_TOLERANCE_MS {
+        return Some("wall_clock_drift_exceeded");
+    }
+
+    None
+}
+
+pub(super) fn parse_wall_timestamp(value: &str) -> DateTime<Utc> {
+    chrono::DateTime::parse_from_rfc3339(value)
+        .map_or_else(|_| Utc::now(), |timestamp| timestamp.with_timezone(&Utc))
+}
+
+/// Closes any sessions left open from a previous run, for example after a crash.
+pub(super) fn close_orphaned_sessions(db: &Database, device_id: &str) {
+    match sessions::get_active_sessions(db, device_id) {
+        Ok(orphans) if !orphans.is_empty() => {
+            warn!(
+                "found {} orphaned session(s) from previous run, closing",
+                orphans.len()
+            );
+            for session in orphans {
+                if let Err(error) =
+                    sessions::recover_session(db, &session.id, "startup_orphan_cleanup")
+                {
+                    error!("failed to close orphaned session {}: {error}", session.id);
+                }
+            }
+        }
+        Ok(_) => {}
+        Err(error) => {
+            error!("failed to check for orphaned sessions: {error}");
+        }
+    }
+}

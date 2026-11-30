@@ -1,0 +1,192 @@
+// SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+use super::GameObservation;
+use crate::constants::{
+    FOLDER_MATCH_LAUNCHERS, INSTALL_FOLDER_REFRESH, PROCESS_ACTIVITY_CPU_PERCENT,
+};
+use crate::db::models::Game;
+use crate::discovery::metadata::is_likely_game_executable;
+use crate::platform::activity::ActivitySnapshot;
+use crate::platform::process::{
+    ExecutableIndex, FolderIndex, InstallFolder, ProcessList, RunningProcess,
+};
+use serde::Serialize;
+use std::collections::HashMap;
+use std::time::Instant;
+
+/// What each tracked game with an executable is doing right now.
+pub(super) fn observe_games(
+    games: &[Game],
+    processes: &[RunningProcess],
+    activity_snapshot: &ActivitySnapshot,
+    list: &mut ProcessList,
+    folders: &mut FolderCache,
+) -> HashMap<String, GameObservation> {
+    let matched: Vec<(&str, Vec<&RunningProcess>)> = games
+        .iter()
+        .zip(game_processes(games, processes, folders))
+        .filter(|(game, _)| game.executable_path.is_some())
+        .map(|(game, found)| (game.id.as_str(), found))
+        .collect();
+
+    // CPU usage only stands in where the foreground window or input cannot be
+    // read, so it is measured there only and for the game processes alone.
+    let cpu = if activity_snapshot.foreground_supported && activity_snapshot.idle_supported {
+        HashMap::new()
+    } else {
+        let pids: Vec<u32> = matched
+            .iter()
+            .flat_map(|(_, found)| found.iter().map(|process| process.pid))
+            .collect();
+        list.cpu_usage(&pids)
+    };
+
+    matched
+        .into_iter()
+        .map(|(game_id, found)| {
+            (
+                game_id.to_owned(),
+                observe_game_processes(&found, activity_snapshot, &cpu),
+            )
+        })
+        .collect()
+}
+
+/// The running processes of each game, in the order of `games`: those that
+/// run its executable and, where its launcher gives it a folder of its own,
+/// the game programs in that folder. A game without an executable has none.
+pub(super) fn game_processes<'a>(
+    games: &[Game],
+    processes: &'a [RunningProcess],
+    folders: &mut FolderCache,
+) -> Vec<Vec<&'a RunningProcess>> {
+    let executables = ExecutableIndex::new(
+        games
+            .iter()
+            .map(|game| game.executable_path.as_deref().unwrap_or_default()),
+    );
+    let mut own_folders = FolderIndex::default();
+    for (position, game) in games.iter().enumerate() {
+        if game.executable_path.is_some()
+            && let Some(folder) = own_folder(game)
+        {
+            own_folders.add(position, folders.get(folder));
+        }
+    }
+    let mut found = vec![Vec::new(); games.len()];
+    for process in processes {
+        let mut positions = executables.matches(process);
+        let in_own_folders = own_folders.containing(process);
+        if !in_own_folders.is_empty() && is_likely_game_executable(&process.name) {
+            positions.extend(in_own_folders);
+            positions.sort_unstable();
+            positions.dedup();
+        }
+        for position in positions {
+            found[position].push(process);
+        }
+    }
+    found
+}
+
+/// The install folder whose game programs count for the game too, as its
+/// launcher gives every game a folder of its own.
+pub(super) fn own_folder(game: &Game) -> Option<&str> {
+    let source = game.launcher_source.as_deref()?;
+    if FOLDER_MATCH_LAUNCHERS.contains(&source) {
+        game.install_folder.as_deref()
+    } else {
+        None
+    }
+}
+
+/// What the tracker makes of a game's install folder.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FolderMatch {
+    /// Only the game's program counts, as its launcher gives games no folder
+    /// of their own, or the game names no folder or program, or is not
+    /// tracked here.
+    Unused,
+    /// Any game program in the folder counts too.
+    Counts,
+    /// Only the program counts, as the folder is a whole drive or share.
+    Refused,
+}
+
+/// Whether the game programs in a game's install folder count for it. This
+/// resolves the folder's links and mounts.
+pub fn folder_match(game: &Game) -> FolderMatch {
+    // The tracker watches the games `list_local_games` lists.
+    let this = crate::integrity::ledger::this_device().ok();
+    let local = game.origin_device_id.is_none() || game.origin_device_id == this;
+    let tracked = game.executable_path.is_some() && local;
+    match own_folder(game).filter(|_| tracked) {
+        None => FolderMatch::Unused,
+        Some(folder) if InstallFolder::new(folder).is_refused() => FolderMatch::Refused,
+        Some(_) => FolderMatch::Counts,
+    }
+}
+
+/// Install folders with their links resolved, so a tick needs no file
+/// system calls. Links are resolved again after `INSTALL_FOLDER_REFRESH`.
+pub(super) struct FolderCache {
+    pub(super) folders: HashMap<String, InstallFolder>,
+    pub(super) resolved_at: Instant,
+}
+
+impl Default for FolderCache {
+    fn default() -> Self {
+        Self {
+            folders: HashMap::new(),
+            resolved_at: Instant::now(),
+        }
+    }
+}
+
+impl FolderCache {
+    pub(super) fn expire(&mut self) {
+        if self.resolved_at.elapsed() >= INSTALL_FOLDER_REFRESH {
+            self.folders.clear();
+            self.resolved_at = Instant::now();
+        }
+    }
+
+    pub(super) fn get(&mut self, folder: &str) -> &InstallFolder {
+        if !self.folders.contains_key(folder) {
+            self.folders
+                .insert(folder.to_owned(), InstallFolder::new(folder));
+        }
+        &self.folders[folder]
+    }
+}
+
+fn observe_game_processes(
+    matched_processes: &[&RunningProcess],
+    activity_snapshot: &ActivitySnapshot,
+    cpu: &HashMap<u32, f32>,
+) -> GameObservation {
+    if matched_processes.is_empty() {
+        return GameObservation::default();
+    }
+
+    let has_foreground_window = activity_snapshot
+        .foreground_pid
+        .is_some_and(|foreground_pid| {
+            matched_processes
+                .iter()
+                .any(|process| process.pid == foreground_pid)
+        });
+
+    let has_process_activity = matched_processes.iter().any(|process| {
+        cpu.get(&process.pid)
+            .is_some_and(|usage| *usage >= PROCESS_ACTIVITY_CPU_PERCENT)
+    });
+
+    GameObservation {
+        is_running: true,
+        has_foreground_window,
+        has_process_activity,
+    }
+}

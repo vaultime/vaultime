@@ -1,0 +1,466 @@
+// SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Polls running processes and turns them into game sessions.
+
+use std::collections::HashMap;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use chrono::{DateTime, Utc};
+use log::{error, info};
+
+use crate::constants::{
+    BACKGROUND_ACTIVE_SETTING, DEFAULT_IDLE_THRESHOLD_SECS, IDLE_THRESHOLD_SETTING,
+    MIN_IDLE_THRESHOLD_SECS, POLL_INTERVAL,
+};
+#[cfg(test)]
+use crate::constants::{
+    CHECKPOINT_INTERVAL, CLOCK_BACKWARDS_TOLERANCE_MS, CLOCK_STEP_TOLERANCE_MS,
+    CLOCK_TOTAL_DRIFT_TOLERANCE_MS, FOREGROUND_GRACE, MISSED_TICKS_BEFORE_END,
+};
+use crate::db::connection::Database;
+use crate::db::models::Game;
+use crate::db::repo::sessions::Checkpoint;
+use crate::db::repo::{games, ignored, sessions, settings};
+#[cfg(test)]
+use crate::discovery::metadata::is_likely_game_executable;
+use crate::error::VaultimeError;
+use crate::integrity;
+use crate::platform;
+#[cfg(test)]
+use crate::platform::activity::ActivitySnapshot;
+#[cfg(test)]
+use crate::platform::activity::capture_activity_snapshot;
+use crate::platform::process::ProcessList;
+#[cfg(test)]
+use crate::platform::process::RunningProcess;
+use crate::tracking::live::{LiveCounters, LiveSessions};
+use crate::tracking::seen::SeenPrograms;
+
+mod counting;
+mod observe;
+mod tick;
+
+use counting::Clocks;
+use counting::ElapsedMs;
+#[cfg(test)]
+use counting::apply_observation;
+use counting::close_orphaned_sessions;
+#[cfg(test)]
+use counting::detect_integrity_reason;
+#[cfg(test)]
+use counting::parse_wall_timestamp;
+#[cfg(test)]
+use counting::should_count_as_active;
+use observe::FolderCache;
+pub use observe::FolderMatch;
+pub use observe::folder_match;
+#[cfg(test)]
+use observe::game_processes;
+#[cfg(test)]
+use observe::observe_games;
+#[cfg(test)]
+use observe::own_folder;
+#[cfg(test)]
+use tick::count_running_sessions;
+use tick::end_active_session;
+#[cfg(test)]
+use tick::end_finished_sessions;
+use tick::poll_tick;
+#[cfg(test)]
+use tick::start_sessions;
+
+/// Tracks a currently running game session.
+struct ActiveSession {
+    session_id: String,
+    game_id: String,
+    started_at_wall: DateTime<Utc>,
+    last_wall_at: DateTime<Utc>,
+    last_tick_at: Instant,
+    runtime_ms: i64,
+    active_ms: i64,
+    idle_ms: i64,
+    last_signal_at: Instant,
+    last_foreground_at: Option<Instant>,
+    /// Wall time skipped by tracking gaps, left out of the drift check.
+    skipped_wall_ms: i64,
+    /// How long the PC had slept since boot, at the last tick.
+    last_asleep_ms: Option<i64>,
+    integrity_status: String,
+    /// Whether the last counted tick was active. None before the first one.
+    last_tick_active: Option<bool>,
+    /// The checkpoint fields as of the last counted tick.
+    last_checkpoint_fields: Checkpoint,
+    /// What the database holds, as of the last checkpoint.
+    stored: Checkpoint,
+    stored_at: Instant,
+    /// Ticks in a row the game was missing from the process list.
+    missed_ticks: u32,
+    /// Where the session ends when the game stays gone, worked out at the
+    /// first of them. A later tick may come only after the PC slept.
+    missing_since: Option<DateTime<Utc>>,
+}
+
+impl ActiveSession {
+    fn new(
+        session_id: String,
+        game_id: String,
+        now: Instant,
+        started_at_wall: DateTime<Utc>,
+        integrity_status: String,
+    ) -> Self {
+        Self {
+            session_id,
+            game_id,
+            started_at_wall,
+            last_wall_at: started_at_wall,
+            last_tick_at: now,
+            runtime_ms: 0,
+            active_ms: 0,
+            idle_ms: 0,
+            last_signal_at: now,
+            last_foreground_at: None,
+            skipped_wall_ms: 0,
+            last_asleep_ms: platform::clock::asleep_ms(),
+            integrity_status,
+            last_tick_active: None,
+            last_checkpoint_fields: Checkpoint::default(),
+            stored: Checkpoint::default(),
+            stored_at: now,
+            missed_ticks: 0,
+            missing_since: None,
+        }
+    }
+
+    fn counters(&self) -> LiveCounters {
+        LiveCounters {
+            runtime_ms: self.runtime_ms,
+            active_ms: self.active_ms,
+            idle_ms: self.idle_ms,
+        }
+    }
+
+    /// True when ticks were counted since the last checkpoint.
+    fn has_unsaved_time(&self) -> bool {
+        self.stored.runtime_ms != self.runtime_ms
+    }
+
+    /// The time from the last counted tick to the tick of `clocks`.
+    fn elapsed(&self, clocks: &Clocks) -> ElapsedMs {
+        ElapsedMs {
+            mono: clocks
+                .now
+                .saturating_duration_since(self.last_tick_at)
+                .as_millis() as i64,
+            wall: clocks
+                .wall
+                .signed_duration_since(self.last_wall_at)
+                .num_milliseconds(),
+            // Only growth counts. A reading that moved back, as WSL2 can
+            // have it, is no sleep.
+            slept: clocks
+                .asleep_ms
+                .zip(self.last_asleep_ms)
+                .map_or(0, |(now_asleep, before_asleep)| {
+                    (now_asleep - before_asleep).max(0)
+                }),
+        }
+    }
+
+    /// Where the session ends when it ends at the tick of `clocks`: there,
+    /// or at its last counted tick when a sleep or a stall lies between
+    /// them, as the game may have gone any time before it. Never before the
+    /// last counted tick.
+    fn end_at(&self, clocks: &Clocks) -> DateTime<Utc> {
+        if self.elapsed(clocks).is_gap() {
+            self.last_wall_at
+        } else {
+            clocks.wall.max(self.last_wall_at)
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct TrackingSettings {
+    idle_threshold: Duration,
+    treat_background_as_active: bool,
+}
+
+impl TrackingSettings {
+    fn load(db: &Database) -> crate::error::Result<Self> {
+        let idle_threshold_seconds = settings::get_setting(db, IDLE_THRESHOLD_SETTING)?
+            .and_then(|value| value.parse::<u64>().ok())
+            .unwrap_or(DEFAULT_IDLE_THRESHOLD_SECS)
+            .max(MIN_IDLE_THRESHOLD_SECS);
+
+        let treat_background_as_active = settings::get_setting(db, BACKGROUND_ACTIVE_SETTING)?
+            .is_some_and(|value| matches!(value.as_str(), "1" | "true" | "yes" | "on"));
+
+        Ok(Self {
+            idle_threshold: Duration::from_secs(idle_threshold_seconds),
+            treat_background_as_active,
+        })
+    }
+}
+
+/// What a tick reads of the library, kept until the database changes.
+struct Library {
+    /// The revision of the database it was read at.
+    revision: u64,
+    settings: TrackingSettings,
+    games: Vec<Game>,
+    /// Programs the player said are no game.
+    ignored: Vec<String>,
+}
+
+impl Library {
+    /// The library as of now: `kept` while the database has not changed
+    /// since it was read, else read again.
+    fn current(db: &Database, kept: Option<Self>) -> crate::error::Result<Self> {
+        // While the window is closed only the tracker looks for the writes of
+        // a database tool.
+        db.notice_outside_writes()?;
+        // Read first, so a change that lands meanwhile moves it past this one.
+        let revision = db.revision();
+        if let Some(kept) = kept.filter(|kept| kept.revision == revision) {
+            return Ok(kept);
+        }
+        // A read that fails fails the tick, as defaults or a list kept empty
+        // until the next change would count time by other rules than the
+        // player chose.
+        Ok(Self {
+            revision,
+            settings: TrackingSettings::load(db)?,
+            games: games::list_local_games(db)?,
+            ignored: ignored::paths(db)?,
+        })
+    }
+}
+
+/// What the tracker keeps between ticks, so a tick reads only what changed.
+#[derive(Default)]
+struct Kept {
+    processes: ProcessList,
+    folders: FolderCache,
+    library: Option<Library>,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct GameObservation {
+    is_running: bool,
+    has_foreground_window: bool,
+    has_process_activity: bool,
+}
+
+/// Handle to the background tracker thread.
+pub struct TrackingEngine {
+    running: Arc<AtomicBool>,
+    paused: Arc<AtomicBool>,
+    /// Held for the duration of every tick, so `pause` can wait for one to finish.
+    tick_lock: Arc<Mutex<()>>,
+    /// Held through a restore, so a second one waits and the first cannot
+    /// let tracking go on while the second still swaps the history.
+    restoring: Mutex<()>,
+    thread: Mutex<Option<JoinHandle<()>>>,
+}
+
+impl TrackingEngine {
+    /// Spawns the tracker on a background thread. It keeps `live` up to date
+    /// with the counters of the running sessions.
+    pub fn start(db: Arc<Database>, device_id: String, live: Arc<LiveSessions>) -> Self {
+        let running = Arc::new(AtomicBool::new(true));
+        let paused = Arc::new(AtomicBool::new(false));
+        let tick_lock = Arc::new(Mutex::new(()));
+
+        let thread = {
+            let running = Arc::clone(&running);
+            let paused = Arc::clone(&paused);
+            let tick_lock = Arc::clone(&tick_lock);
+            std::thread::Builder::new()
+                .name("vaultime-tracker".into())
+                .spawn(move || poll_loop(&db, &device_id, &live, &running, &paused, &tick_lock))
+                .expect("failed to spawn tracking thread")
+        };
+
+        info!("tracking engine started");
+        Self {
+            running,
+            paused,
+            tick_lock,
+            restoring: Mutex::new(()),
+            thread: Mutex::new(Some(thread)),
+        }
+    }
+
+    /// Stops the tracker and waits until it has closed the running sessions,
+    /// so a quit does not leave them to be recovered on the next start.
+    pub fn shutdown(&self) {
+        self.running.store(false, Ordering::SeqCst);
+        let thread = self
+            .thread
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        if let Some(thread) = thread {
+            thread.thread().unpark();
+            if thread.join().is_err() {
+                error!("tracking thread panicked during shutdown");
+            }
+        }
+    }
+
+    /// Stops tracking and returns once no tick is in progress.
+    pub fn pause(&self) {
+        self.paused.store(true, Ordering::SeqCst);
+        drop(
+            self.tick_lock
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner),
+        );
+        info!("tracking paused");
+    }
+
+    pub fn resume(&self) {
+        self.paused.store(false, Ordering::SeqCst);
+        info!("tracking resumed");
+    }
+
+    /// Runs a restore with tracking paused. Refuses while a game of
+    /// `device_id` is being tracked, because the restore replaces the session
+    /// tables. After a restore that made this PC continue as another one,
+    /// tracking waits for the restart, as the tracker still records with the
+    /// id it started with.
+    pub fn while_paused<T>(
+        &self,
+        db: &Database,
+        device_id: &str,
+        restore: impl FnOnce() -> crate::error::Result<T>,
+    ) -> crate::error::Result<T> {
+        let _restoring = self
+            .restoring
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        self.pause();
+        let result = match sessions::get_active_sessions(db, device_id) {
+            Ok(active) if !active.is_empty() => Err(VaultimeError::Backup(
+                "close all running games before restoring a backup".into(),
+            )),
+            Ok(_) => restore(),
+            Err(error) => Err(error),
+        };
+        if !integrity::ledger::this_device().is_ok_and(|now| now != device_id) {
+            self.resume();
+        }
+        result
+    }
+
+    /// True while the tracker thread runs and is not paused.
+    pub fn is_running(&self) -> bool {
+        let alive = self
+            .thread
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .is_some_and(|thread| !thread.is_finished());
+        alive && self.running.load(Ordering::SeqCst) && !self.paused.load(Ordering::SeqCst)
+    }
+}
+
+impl Drop for TrackingEngine {
+    fn drop(&mut self) {
+        self.running.store(false, Ordering::SeqCst);
+    }
+}
+
+/// Sleeps until the next tick, or returns early when `shutdown` wakes the thread.
+fn wait_for_next_tick(running: &AtomicBool) {
+    let next_tick = Instant::now() + POLL_INTERVAL;
+    while running.load(Ordering::SeqCst) {
+        let now = Instant::now();
+        if now >= next_tick {
+            break;
+        }
+        std::thread::park_timeout(next_tick - now);
+    }
+}
+
+fn poll_loop(
+    db: &Database,
+    device_id: &str,
+    live: &LiveSessions,
+    running: &AtomicBool,
+    paused: &AtomicBool,
+    tick_lock: &Mutex<()>,
+) {
+    let mut active: HashMap<String, ActiveSession> = HashMap::new();
+    let mut kept = Kept::default();
+    let mut seen = SeenPrograms::default();
+
+    run_guarded("closing the sessions left open", || {
+        close_orphaned_sessions(db, device_id);
+        Ok(())
+    });
+
+    while running.load(Ordering::SeqCst) {
+        if !paused.load(Ordering::SeqCst) {
+            let _tick = tick_lock.lock().unwrap_or_else(PoisonError::into_inner);
+            // Checked again because `pause` may have won the race for the lock.
+            if !paused.load(Ordering::SeqCst)
+                && run_guarded("tracking poll", || {
+                    poll_tick(db, device_id, live, &mut kept, &mut seen, &mut active)
+                }) == Guarded::Panicked
+            {
+                // The process list may be half refreshed, so it starts over.
+                kept = Kept::default();
+            }
+        }
+
+        wait_for_next_tick(running);
+    }
+
+    end_all_sessions(db, live, active);
+    info!("tracking engine stopped");
+}
+
+/// Ends every tracked session as tracking stops, one whose game went missing
+/// where it did.
+fn end_all_sessions(db: &Database, live: &LiveSessions, active: HashMap<String, ActiveSession>) {
+    let clocks = Clocks::read();
+    for session in active.into_values() {
+        let ended_at = session
+            .missing_since
+            .unwrap_or_else(|| session.end_at(&clocks));
+        end_active_session(db, live, &session, ended_at);
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Guarded {
+    Done,
+    Failed,
+    Panicked,
+}
+
+/// Runs one step of the tracker and logs how it failed. A panic from a
+/// platform API or a bug must not end tracking for the rest of the run, so it
+/// is caught here. The panic hook has logged where it happened.
+fn run_guarded(what: &str, step: impl FnOnce() -> crate::error::Result<()>) -> Guarded {
+    match catch_unwind(AssertUnwindSafe(step)) {
+        Ok(Ok(())) => Guarded::Done,
+        Ok(Err(error)) => {
+            error!("{what} failed: {error}");
+            Guarded::Failed
+        }
+        Err(_) => {
+            error!("{what} panicked, tracking carries on");
+            Guarded::Panicked
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;
