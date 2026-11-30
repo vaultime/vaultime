@@ -1,7 +1,10 @@
 // SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import { useRef } from "react";
 import { Link, useLocation } from "react-router";
+import { CloudSessionContext, type CloudSessionContextValue } from "@/features/cloud/cloud-context";
+import { AppBar } from "@/features/shell/AppBar";
 import { useHistoryPlace, useTabPlaces } from "@/features/shell/history";
 import { TabBar } from "@/features/shell/TabBar";
 
@@ -21,15 +24,26 @@ function Page() {
   );
 }
 
-/** The tabs of the compact shell under that page, without the rest of the app. */
-export function CompactFrame({ onReselect = () => {} }: { onReselect?: () => void }) {
+/** The compact shell around that page, without the rest of the app. */
+export function CompactFrame({
+  onReselect = () => {},
+  onSearch = () => {},
+  cloud = false,
+}: {
+  onReselect?: () => void;
+  onSearch?: () => void;
+  cloud?: boolean;
+}) {
+  const scroller = useRef<HTMLElement>(null);
+  const bar = useRef<HTMLDivElement>(null);
   useTabPlaces();
   return (
-    <>
-      <main>
+    <CloudSessionContext.Provider value={{ enabled: cloud } as CloudSessionContextValue}>
+      <main ref={scroller}>
+        <AppBar scrolled={false} scroller={scroller} bar={bar} onSearch={onSearch} />
         <Page />
       </main>
       <TabBar onReselect={onReselect} />
-    </>
+    </CloudSessionContext.Provider>
   );
 }

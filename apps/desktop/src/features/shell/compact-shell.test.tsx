@@ -1,12 +1,12 @@
 // SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { act, cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { BrowserRouter } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { COMPACT_QUERY, useCompactWindow } from "@/lib/window-class";
 import { CompactFrame } from "@/test/compact-frame";
-import { press, where } from "@/test/compact-steps";
+import { press, pressButton, where } from "@/test/compact-steps";
 import { isTabPage, notePlace, parentOf, tabOf, tabPlace } from "./tabs";
 
 /** Opens the frame at a path, as the first entry of the history, in place of any open before. */
@@ -146,6 +146,50 @@ describe("the tab bar", () => {
     press("Journal");
     expect(onReselect).toHaveBeenCalledOnce();
     expect(window.history.state).toBe(before);
+  });
+});
+
+describe("the app bar", () => {
+  it("offers Settings on the page of a tab and Up on the pages opened from one", () => {
+    open("/journal");
+    expect(screen.queryByRole("button", { name: "Up" })).toBeNull();
+    expect(screen.queryByRole("link", { name: "Cloud backup" })).toBeNull();
+    press("Settings");
+    expect(where()).toBe("/settings at 1");
+    expect(screen.queryByRole("link", { name: "Settings" })).toBeNull();
+    pressButton("Up");
+    expect(where()).toBe("/journal at 0");
+  });
+
+  it("offers Cloud beside Settings once cloud backup is on, as the rail does", () => {
+    open("/home", { cloud: true });
+    press("Cloud backup");
+    expect(where()).toBe("/cloud at 1");
+    pressButton("Up");
+    expect(where()).toBe("/home at 0");
+  });
+
+  it("leads Up to the page's tab when nothing came before it", () => {
+    open("/library/game-2");
+    pressButton("Up");
+    expect(where()).toBe("/library at 0");
+  });
+
+  it("names the page once its title scrolled up under the bar", async () => {
+    open("/journal");
+    const heading = screen.getByRole("heading", { name: "Page /journal" });
+    const bar = document.querySelector("main > div")!;
+    vi.spyOn(bar, "getBoundingClientRect").mockReturnValue({ bottom: 56 } as DOMRect);
+    const below = vi.spyOn(heading, "getBoundingClientRect").mockReturnValue({ bottom: 120 } as DOMRect);
+    const scroll = async () => {
+      fireEvent.scroll(document.querySelector("main")!);
+      await act(() => new Promise(requestAnimationFrame));
+    };
+    await scroll();
+    expect(bar.textContent).not.toContain("Page /journal");
+    below.mockReturnValue({ bottom: 40 } as DOMRect);
+    await scroll();
+    expect(bar.textContent).toContain("Page /journal");
   });
 });
 

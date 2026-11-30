@@ -15,6 +15,7 @@ import { otherDialogOpen } from "@/lib/found-games";
 import { PHONE } from "@/lib/platform";
 import { cn } from "@/lib/utils";
 import { useCompactWindow } from "@/lib/window-class";
+import { AppBar } from "./AppBar";
 import { CommandPalette } from "./CommandPalette";
 import { useTabPlaces } from "./history";
 import { LiveBar } from "./LiveBar";
@@ -51,8 +52,8 @@ function GameInFrontReporter() {
 
 /**
  * The shell of every page. A desktop window and a wide Android window have
- * the rail, the top bar and the live bar. A compact window has the top bar
- * and tabs at its foot. The page and its scroller keep their
+ * the rail, the top bar and the live bar. A compact window has an app bar
+ * over the page and tabs at its foot. The page and its scroller keep their
  * place either way, so a window that crosses the line keeps the page, its
  * scroll and what was typed in it.
  */
@@ -60,6 +61,7 @@ export function AppLayout() {
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [scrolled, setScrolled] = useState(false);
   const scroller = useRef<HTMLElement>(null);
+  const bar = useRef<HTMLDivElement>(null);
   const compact = useCompactWindow();
   useTabPlaces();
   const [searchParams] = useSearchParams();
@@ -88,7 +90,7 @@ export function AppLayout() {
       className={cn(
         "relative isolate grid h-screen grid-rows-[minmax(0,1fr)_auto] overflow-hidden bg-window text-text",
         compact
-          ? "grid-cols-[minmax(0,1fr)]"
+          ? "grid-cols-[minmax(0,1fr)] [--top-bar:calc(56px+var(--inset-top,0px))]"
           : "grid-cols-[248px_minmax(0,1fr)] gap-2 p-2 2xl:grid-cols-[272px_minmax(0,1fr)]",
       )}
     >
@@ -108,7 +110,11 @@ export function AppLayout() {
           className="relative min-h-0 flex-1 overflow-y-auto"
           onScroll={(event) => setScrolled(event.currentTarget.scrollTop > 0)}
         >
-          <TopBar scrolled={scrolled} onSearch={() => setPaletteOpen(true)} />
+          {compact ? (
+            <AppBar scrolled={scrolled} scroller={scroller} bar={bar} onSearch={() => setPaletteOpen(true)} />
+          ) : (
+            <TopBar scrolled={scrolled} onSearch={() => setPaletteOpen(true)} />
+          )}
           <ScrollToTop scroller={scroller} />
           <Outlet />
         </main>

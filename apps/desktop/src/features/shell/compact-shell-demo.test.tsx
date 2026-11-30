@@ -5,7 +5,7 @@ import { render } from "@testing-library/react";
 import { MemoryRouter } from "react-router";
 import { describe, expect, it, vi } from "vitest";
 import { CompactFrame } from "@/test/compact-frame";
-import { press, where } from "@/test/compact-steps";
+import { press, pressButton, where } from "@/test/compact-steps";
 
 // The demo on the website, whose router keeps its history to itself.
 vi.mock("@/lib/demo", () => ({ DEMO: true }));
@@ -19,6 +19,13 @@ function open() {
 }
 
 describe("the compact shell of the demo", () => {
+  it("goes back with Up", () => {
+    open();
+    press("Open a game");
+    pressButton("Up");
+    expect(where()).toBe("/home at 0");
+  });
+
   it("goes back to Home's place with the Home tab", () => {
     open();
     press("Library");
