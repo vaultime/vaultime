@@ -6,6 +6,7 @@
 use std::path::Path;
 
 use log::warn;
+use serde::{Deserialize, Serialize};
 
 use crate::assets::{AssetManager, app_icon};
 use crate::constants::ANDROID_SOURCE;
@@ -15,20 +16,67 @@ use crate::db::repo::games;
 use crate::error::Result;
 use crate::integrity;
 
-/// The game of this phone for `package`, the first one added where two name
-/// it.
-pub fn find(db: &Database, package: &str) -> Result<Option<Game>> {
+/// An app the launcher of the phone shows, as a game it could be.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+pub struct PhoneApp {
+    pub package: String,
+    pub label: String,
+    /// Whether the app calls itself a game.
+    pub game: bool,
+    /// Whether it is a game in the library already.
+    #[serde(default)]
+    pub in_library: bool,
+}
+
+/// The phone games of this device, oldest first.
+fn phone_games(db: &Database) -> Result<Vec<Game>> {
     let this = integrity::ledger::this_device().ok();
     let mut found: Vec<Game> = games::list_all_games(db)?
         .into_iter()
         .filter(|game| {
             game.launcher_source.as_deref() == Some(ANDROID_SOURCE)
                 && (game.origin_device_id.is_none() || game.origin_device_id == this)
-                && games::launcher_id(game).as_deref() == Some(package)
         })
         .collect();
     found.sort_by(|a, b| (&a.created_at, &a.id).cmp(&(&b.created_at, &b.id)));
-    Ok(found.into_iter().next())
+    Ok(found)
+}
+
+/// The game of this phone for `package`, the first one added where two name
+/// it.
+pub fn find(db: &Database, package: &str) -> Result<Option<Game>> {
+    Ok(phone_games(db)?
+        .into_iter()
+        .find(|game| games::launcher_id(game).as_deref() == Some(package)))
+}
+
+/// The packages of this phone's games, each once.
+pub fn packages(db: &Database) -> Result<Vec<String>> {
+    let mut packages: Vec<String> = phone_games(db)?
+        .iter()
+        .filter_map(games::launcher_id)
+        .filter(|package| !package.is_empty())
+        .collect();
+    packages.sort();
+    packages.dedup();
+    Ok(packages)
+}
+
+/// The apps to offer as games: those that call themselves games first,
+/// then by name, each marked when it is a game already.
+pub fn offer(db: &Database, mut apps: Vec<PhoneApp>) -> Result<Vec<PhoneApp>> {
+    let known = packages(db)?;
+    for app in &mut apps {
+        app.in_library = known.binary_search(&app.package).is_ok();
+    }
+    apps.sort_by(|a, b| {
+        b.game
+            .cmp(&a.game)
+            .then_with(|| a.label.to_lowercase().cmp(&b.label.to_lowercase()))
+            .then_with(|| a.package.cmp(&b.package))
+    });
+    Ok(apps)
 }
 
 /// Adds the app `package` as a game called `title`, with its icon `png` as
@@ -124,6 +172,47 @@ mod tests {
         .unwrap();
         assert_eq!(again.id, game.id);
         assert_eq!(games::list_all_games(&db).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn games_come_first_in_the_offer_and_known_ones_are_marked() {
+        integrity::ledger::act_as(Some(&integrity::ledger::test_pc("phone")));
+        let dir = crate::test_support::scratch("phone-offer");
+        let db = Database::open_in_memory().unwrap();
+        devices::ensure_device(&db, "phone", "android", "0.8.0").unwrap();
+        let assets = AssetManager::new(dir.join(ASSET_CACHE_DIR));
+        add(&db, &assets, &dir, "com.example.drift", "Drift", None).unwrap();
+        let app = |package: &str, label: &str, game: bool| PhoneApp {
+            package: package.into(),
+            label: label.into(),
+            game,
+            in_library: false,
+        };
+
+        let offered = offer(
+            &db,
+            vec![
+                app("com.example.chat", "Chat", false),
+                app("com.example.puzzle", "puzzle", true),
+                app("com.example.drift", "Drift", true),
+                app("com.example.atlas", "Atlas", false),
+            ],
+        )
+        .unwrap();
+        let order: Vec<(&str, bool)> = offered
+            .iter()
+            .map(|app| (app.label.as_str(), app.in_library))
+            .collect();
+        assert_eq!(
+            order,
+            [
+                ("Drift", true),
+                ("puzzle", false),
+                ("Atlas", false),
+                ("Chat", false)
+            ]
+        );
+        assert_eq!(packages(&db).unwrap(), ["com.example.drift"]);
     }
 
     #[test]
