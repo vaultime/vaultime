@@ -18,6 +18,9 @@ shot=${2:-vaultime-android.png}
 home_shot=${shot%.png}-home.png
 large_text_shot=${shot%.png}-large-text.png
 package=com.vaultime.app
+# Started as the launcher starts it. Android sends only such a task to the
+# background on back from its first page, and finishes any other.
+launcher=(-a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n "$package/.MainActivity")
 # How long the core may take to register the device, in seconds.
 start_budget=90
 # How long the page may take to paint after that, in seconds.
@@ -101,7 +104,7 @@ for _ in $(seq "$grant_tries"); do
 done
 $granted || echo "usage access did not stay on"
 adb logcat -c
-adb shell am start -W -n "$package/.MainActivity"
+adb shell am start -W "${launcher[@]}"
 
 # The log is read whole before grep looks at it, as grep -q stops reading
 # early and pipefail would count the cut-off writer as a miss.
@@ -197,7 +200,7 @@ fi
 # Starting the process or the activity anew would lose the page. Android
 # calls bringing the running activity back HOT, or UNKNOWN when nothing had
 # to start at all.
-launch=$(adb shell am start -W -n "$package/.MainActivity" | tr -d '\r')
+launch=$(adb shell am start -W "${launcher[@]}" | tr -d '\r')
 if $kept && [[ $launch == *"LaunchState: COLD"* || $launch == *"LaunchState: WARM"* ]]; then
   echo "opening Vaultime again started it anew:"
   echo "$launch"
