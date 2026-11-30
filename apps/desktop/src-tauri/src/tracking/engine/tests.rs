@@ -495,6 +495,17 @@ fn a_restore_waits_for_running_games_and_tracking_goes_on_after() {
 }
 
 #[test]
+fn an_idle_engine_runs_restores_and_never_tracks() {
+    integrity::ledger::act_as(Some(&integrity::ledger::test_pc("phone")));
+    let (db, _) = library_with("Phone Game");
+    let engine = TrackingEngine::idle();
+    assert!(!engine.is_running());
+    assert_eq!(engine.while_paused(&db, "phone", || Ok(7)).unwrap(), 7);
+    assert!(!engine.is_running());
+    engine.shutdown();
+}
+
+#[test]
 fn a_step_that_fails_or_panics_is_caught() {
     assert_eq!(run_guarded("a step", || Ok(())), Guarded::Done);
     assert_eq!(

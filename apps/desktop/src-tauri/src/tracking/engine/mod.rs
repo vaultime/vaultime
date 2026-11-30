@@ -296,6 +296,19 @@ impl TrackingEngine {
         }
     }
 
+    /// An engine without a tracker, for a phone, which never sees a game
+    /// run. Restores still take its lock, so two never swap the history at
+    /// once.
+    pub fn idle() -> Self {
+        Self {
+            running: Arc::new(AtomicBool::new(false)),
+            paused: Arc::new(AtomicBool::new(false)),
+            tick_lock: Arc::new(Mutex::new(())),
+            restoring: Mutex::new(()),
+            thread: Mutex::new(None),
+        }
+    }
+
     /// Stops the tracker and waits until it has closed the running sessions,
     /// so a quit does not leave them to be recovered on the next start.
     pub fn shutdown(&self) {
