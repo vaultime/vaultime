@@ -140,7 +140,7 @@ export function GameHistory({
         <h2 id="history-title" className="font-display text-lg">
           History
         </h2>
-        <div className="ml-auto flex flex-wrap items-center justify-end gap-x-4 gap-y-2">
+        <div className="ml-auto flex max-w-full min-w-0 flex-wrap items-center justify-end gap-x-4 gap-y-2">
           {range !== "calendar" && <ActiveIdleLegend />}
           <div className="strip" data-layout-allow="sideways-scroll -- the ranges scroll as a strip where they do not fit">
             <div role="group" aria-label="Show history by" className="segmented">

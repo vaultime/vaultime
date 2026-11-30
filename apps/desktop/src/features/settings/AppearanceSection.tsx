@@ -255,21 +255,23 @@ export function AppearanceSection() {
       </StackedRow>
 
       <StackedRow label="Background" hint="Your game puts the art of what you play behind every page.">
-        <RadioGroup aria-label="Background" className="segmented">
-          {SOURCES.map((option, index) => (
-            <button
-              key={option.value}
-              type="button"
-              role="radio"
-              aria-checked={appearance.source === option.value}
-              tabIndex={radioTabIndex(appearance.source === option.value, index, true)}
-              onClick={() => change({ source: option.value })}
-              className="segment"
-            >
-              {option.label}
-            </button>
-          ))}
-        </RadioGroup>
+        <div className="strip" data-layout-allow="sideways-scroll -- the backgrounds scroll as a strip where they do not fit">
+          <RadioGroup aria-label="Background" className="segmented">
+            {SOURCES.map((option, index) => (
+              <button
+                key={option.value}
+                type="button"
+                role="radio"
+                aria-checked={appearance.source === option.value}
+                tabIndex={radioTabIndex(appearance.source === option.value, index, true)}
+                onClick={() => change({ source: option.value })}
+                className="segment"
+              >
+                {option.label}
+              </button>
+            ))}
+          </RadioGroup>
+        </div>
 
         {appearance.source === "game" && (
           <div className="mt-5 flex flex-wrap items-center gap-x-4 gap-y-2">
@@ -281,13 +283,19 @@ export function AppearanceSection() {
                     size="sm"
                     disabled={withArt.length === 0}
                     aria-label={`Game that lights the other pages, ${pickedName}`}
+                    className="max-w-full"
                   >
                     {picked ? (
                       <Cover title={picked.game.title} src={picked.cover} variant="tile" className="size-5 text-tick" />
                     ) : (
                       <Gamepad2 className="size-3.5" />
                     )}
-                    <span className="max-w-[calc(240px*var(--body-growth))] truncate">{pickedName}</span>
+                    <span
+                      className="max-w-[calc(240px*var(--body-growth))] truncate"
+                      data-layout-allow="truncated-control -- a long title, or the default at the largest text on the smallest phone, shortens with an ellipsis"
+                    >
+                      {pickedName}
+                    </span>
                     <ChevronDown className="size-3.5 text-faint" />
                   </Button>
                 }

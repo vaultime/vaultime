@@ -94,7 +94,8 @@ export function PageRow({
         </Label>
         {hint && <p className="mt-1 max-w-[520px] text-ui leading-relaxed text-faint">{hint}</p>}
       </div>
-      {children !== undefined && <div className="ml-auto shrink-0 text-right">{children}</div>}
+      {/* A long word breaks where no line could hold it, as a cipher's name at a phone's largest text. */}
+      {children !== undefined && <div className="ml-auto max-w-full shrink-0 text-right [overflow-wrap:anywhere]">{children}</div>}
     </div>
   );
 }
