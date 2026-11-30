@@ -64,7 +64,7 @@ pub struct ThisPc {
     pub name: String,
     pub ledger: LedgerReport,
     /// Whether this PC has no history of its own yet, so restoring a backup
-    /// of another PC can make it continue as that PC.
+    /// of another PC can make it continue as that PC. Never on a phone.
     pub fresh: bool,
 }
 
@@ -74,7 +74,7 @@ fn this_pc(db: &Database, device_id: &str) -> Result<ThisPc, VaultimeError> {
         name: device.name.unwrap_or_else(|| device.id.clone()),
         device_id: device.id,
         ledger: db.with_conn(ledger::report)?,
-        fresh: db.with_conn(ledger::fresh_install)?,
+        fresh: db.with_conn(ledger::may_take_over)?,
     })
 }
 

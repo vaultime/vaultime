@@ -230,7 +230,8 @@ App logs: `%LOCALAPPDATA%\com.vaultime.app\logs` on Windows and
   where it is on by default, and the restore then runs as on a PC with
   history. A merge then takes in that PC's sessions it lacks only when the
   backup's PC trusted only keys this PC counts as its own for it. A PC with
-  history never takes over.
+  history never takes over, and neither does a phone, which joins backups
+  as a device of its own.
 - Games are linked, never merged. `game_links` maps a game to the game it
   counts as: another install on this PC, like a copy from a second launcher,
   which stays tracked, or a game of another PC. The map stays flat: a linked

@@ -84,6 +84,13 @@ pub fn this_tail(conn: &Connection) -> Result<Option<(i64, String)>> {
     tail(conn, &key_id()?)
 }
 
+/// Whether restoring a backup of another PC makes this one continue as that
+/// PC: only on a fresh install, and never on a phone, which joins backups as
+/// a device of its own.
+pub(crate) fn may_take_over(conn: &Connection) -> Result<bool> {
+    Ok(!cfg!(mobile) && fresh_install(conn)?)
+}
+
 /// Whether this PC is a fresh install with no history of its own: it holds
 /// no session at all and has merged no PC, and its ledger is sound and holds
 /// nothing but the entries that began it, signed with its own keys. Every
@@ -134,15 +141,15 @@ pub struct Takeover {
 }
 
 /// The takeover a restore of a backup of `source`, whose database is
-/// `staged`, would bring this PC in `local`. None unless this PC is a fresh
-/// install, `source` is another PC and the backup holds a sound ledger that
+/// `staged`, would bring this PC in `local`. None unless this PC may take
+/// over, `source` is another PC and the backup holds a sound ledger that
 /// names it.
 pub(crate) fn plan_takeover(
     local: &Connection,
     staged: &Connection,
     source: &str,
 ) -> Result<Option<Takeover>> {
-    if source == this_device()? || !fresh_install(local)? {
+    if source == this_device()? || !may_take_over(local)? {
         return Ok(None);
     }
     let keys = claimed_keys(staged, source)?;

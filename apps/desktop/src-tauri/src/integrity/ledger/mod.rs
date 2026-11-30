@@ -73,7 +73,9 @@ pub use identity::this_device;
 pub use lifecycle::Takeover;
 pub(crate) use lifecycle::TakingOver;
 pub use lifecycle::begin_if_empty;
+#[cfg(test)]
 pub(crate) use lifecycle::fresh_install;
+pub(crate) use lifecycle::may_take_over;
 pub(crate) use lifecycle::plan_takeover;
 pub use lifecycle::record_restored;
 pub(crate) use lifecycle::taken_over_keys;

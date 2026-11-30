@@ -7,6 +7,6 @@ import type { LedgerReport } from "./LedgerReport";
 export type ThisPc = { device_id: string, name: string, ledger: LedgerReport, 
 /**
  * Whether this PC has no history of its own yet, so restoring a backup
- * of another PC can make it continue as that PC.
+ * of another PC can make it continue as that PC. Never on a phone.
  */
 fresh: boolean, };

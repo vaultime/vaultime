@@ -281,7 +281,8 @@ pub fn import_local_backup(
     } else {
         cleanup_staging_dir(&staging_dir);
     }
-    let mut summary = summary_from_manifest(&manifest, &backup_dir, true);
+    // The tracker starts again with the restored history. A phone has none.
+    let mut summary = summary_from_manifest(&manifest, &backup_dir, cfg!(desktop));
     summary.continues_as = result?;
     Ok(summary)
 }
