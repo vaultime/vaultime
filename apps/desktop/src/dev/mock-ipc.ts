@@ -53,7 +53,6 @@ import {
   allGames,
   allSessions,
   autoDiscover,
-  counted,
   coverFiles,
   coverFiles_,
   devices,
@@ -63,7 +62,6 @@ import {
   games,
   libraryRevision,
   mockScreenshots,
-  type Recorded,
   running,
   runningNow,
   sessionsNow,
@@ -71,6 +69,7 @@ import {
   shownSessions,
   trimmed,
 } from "@/dev/mock/library";
+import { addManual, correct, events, mergePreview, sessionNotes, steamPreview, toEarlier } from "@/dev/mock/history";
 import {
   estimateGameTotals,
   estimateLauncherTimes,
@@ -97,11 +96,7 @@ import type {
   GameStatusChange,
   IgnoredProgram,
   LocalBackupSummary,
-  MergePreview,
   PlayBucket,
-  Session,
-  SessionEvent,
-  SteamPlaytimePreview,
   ThisPc,
   UpdateGameInput,
   WindowSizeChoice,
@@ -174,92 +169,7 @@ let cloudPcs: CloudPc[] = [
   },
 ];
 
-const mergePreview: MergePreview = {
-  backup_path: "D:\\Backups\\Laptop\\vaultime-backup-20261003T120000Z",
-  backup_created_at: iso(now - 3 * HOUR_MS),
-  device_id: "laptop",
-  device_name: "Laptop",
-  new_sessions: 14,
-  grown_sessions: 1,
-  already_here: 37,
-  newer_here: 0,
-  removed_here: 0,
-  running_there: 1,
-  failing: 1,
-  unknown_keys: false,
-  first_merge: true,
-  vouched_now: 0,
-  own_failing: 0,
-  overlapping_manual: 1,
-  conflicts: [],
-  games: [
-    {
-      game_id: "laptop-celeste",
-      title: "Celeste",
-      launcher_source: "steam",
-      sessions: 6,
-      runtime_ms: 7 * HOUR_MS,
-      suggested_game_id: "game-5",
-      suggested_because: "launcher",
-      counts_as: null,
-      counts_as_title: null,
-    },
-    {
-      game_id: "laptop-celeste-gog",
-      title: "Celeste",
-      launcher_source: "gog",
-      sessions: 2,
-      runtime_ms: 2 * HOUR_MS,
-      suggested_game_id: null,
-      suggested_because: null,
-      counts_as: "laptop-celeste",
-      counts_as_title: "Celeste",
-    },
-    {
-      game_id: "laptop-tunic",
-      title: "TUNIC",
-      launcher_source: null,
-      sessions: 3,
-      runtime_ms: 4 * HOUR_MS,
-      suggested_game_id: null,
-      suggested_because: null,
-      counts_as: null,
-      counts_as_title: null,
-    },
-  ],
-};
-
-// Steam's own count for three games. Balatro ran less on Steam than Vaultime
-// tracked, so it adds nothing.
-const trackedMs = (gameId: string) =>
-  allSessions.filter((session) => session.game_id === gameId).reduce((sum, session) => sum + session.runtime_ms, 0);
-const steamPreview: SteamPlaytimePreview = {
-  found: true,
-  account: "Player",
-  games: [
-    { gameId: "game-1", minutes: 38_000 },
-    { gameId: "game-2", minutes: 16_500 },
-    { gameId: "game-3", minutes: 900 },
-  ]
-    .map(({ gameId, minutes }) => {
-      const tracked = trackedMs(gameId);
-      return {
-        game_id: gameId,
-        title: games.find((game) => game.id === gameId)?.title ?? "",
-        launcher_minutes: minutes,
-        tracked_before_ms: tracked,
-        earlier_ms: Math.max(0, minutes * MINUTE_MS - tracked),
-        last_played_at: iso(now - 400 * DAY_MS),
-      };
-    })
-    .sort((a, b) => b.earlier_ms - a.earlier_ms),
-};
-const toEarlier = (candidate: SteamPlaytimePreview["games"][number]): EarlierPlaytime => ({
-  ...candidate,
-  source: "steam",
-  imported_at: iso(now - 2 * DAY_MS),
-});
-// Statuses and a note, so the journal and the library show them.
+// Statuses, so the journal and the library show them.
 let statusChanges: GameStatusChange[] =
   scenario === "empty"
     ? []
@@ -269,114 +179,8 @@ let statusChanges: GameStatusChange[] =
         { id: "status-3", game_id: "game-2", status: "finished", changed_at: iso(now - DAY_MS - 3 * HOUR_MS) },
         { id: "status-4", game_id: "game-7", status: "dropped", changed_at: iso(now - 9 * DAY_MS) },
       ];
-const newestPlayed = allSessions.find((session) => session.ended_at_wall);
-const NOTE = scenario === "fictional" ? "Through the club without tripping one alarm." : "Beat the boss on the third try.";
-const sessionNotes: Record<string, string> = newestPlayed ? { [newestPlayed.id]: NOTE } : {};
 
 let earlierPlaytime: EarlierPlaytime[] = params.get("earlier") === "1" ? steamPreview.games.map(toEarlier) : [];
-
-// Flagged and recovered sessions explain themselves, and one skipped a sleep.
-const events: SessionEvent[] = allSessions.flatMap((session, index) => {
-  const event = (type: string, payload: Record<string, unknown>): SessionEvent => ({
-    id: `${session.id}-${type}`,
-    session_id: session.id,
-    sequence: 2,
-    event_type: type,
-    event_time_wall: session.started_at_wall,
-    event_time_monotonic: null,
-    payload_json: JSON.stringify(payload),
-    hash_prev: "preview",
-    hash_self: "preview",
-    signature: null,
-  });
-  if (session.integrity_status === "suspicious") return [event("integrity_flagged", { reason: "wall_clock_step_mismatch" })];
-  if (session.integrity_status === "recovered") return [event("recovered", { reason: "startup_orphan_cleanup" })];
-  if (index === 3) return [event("tracking_gap", { wall_gap_ms: 2 * HOUR_MS + 14 * MINUTE_MS })];
-  return [];
-});
-
-/** A correction as the core writes it: the event keeps the old times and the reason. */
-function correct(session: Recorded, timing: Pick<Session, "ended_at_wall" | "runtime_ms" | "active_ms" | "idle_ms">, reason: string) {
-  events.push({
-    id: `${session.id}-corrected-${events.length}`,
-    session_id: session.id,
-    sequence: 3,
-    event_type: "corrected",
-    event_time_wall: new Date().toISOString(),
-    event_time_monotonic: null,
-    payload_json: JSON.stringify({
-      reason,
-      runtime_ms: timing.runtime_ms,
-      previous: { ended_at_wall: session.ended_at_wall, runtime_ms: session.runtime_ms },
-    }),
-    hash_prev: "preview",
-    hash_self: "preview",
-    signature: null,
-  });
-  Object.assign(session, timing, {
-    elapsed_monotonic_ms: timing.runtime_ms,
-    integrity_status: session.integrity_status === "suspicious" ? "suspicious" : "edited",
-  });
-  return counted(session);
-}
-
-function addManual(gameId: string, startedAt: string, runtimeMs: number, reason: string, launcher: string | null = null): Session {
-  const start = new Date(startedAt).getTime();
-  const session: Recorded = {
-    id: `session-manual-${start}`,
-    game_id: gameId,
-    device_id: "preview",
-    started_at_wall: iso(start),
-    ended_at_wall: iso(start + runtimeMs),
-    elapsed_monotonic_ms: runtimeMs,
-    active_ms: runtimeMs,
-    idle_ms: 0,
-    runtime_ms: runtimeMs,
-    integrity_status: "manual",
-    closed_cleanly: true,
-  };
-  allSessions.push(session);
-  allSessions.sort((a, b) => b.started_at_wall.localeCompare(a.started_at_wall));
-  events.push({
-    id: `${session.id}-added`,
-    session_id: session.id,
-    sequence: 1,
-    event_type: "added_manually",
-    event_time_wall: session.ended_at_wall ?? session.started_at_wall,
-    event_time_monotonic: null,
-    payload_json: JSON.stringify({
-      reason,
-      started_at_wall: session.started_at_wall,
-      ended_at_wall: session.ended_at_wall,
-      launcher,
-    }),
-    hash_prev: null,
-    hash_self: "preview",
-    signature: null,
-  });
-  return counted(session);
-}
-
-// One session cut short and one added by hand, so both labels show.
-const leftRunning = allSessions.find(
-  (session) => session.ended_at_wall && session.integrity_status === "local" && session.runtime_ms > 3 * HOUR_MS,
-);
-if (leftRunning?.ended_at_wall) {
-  const end = new Date(leftRunning.ended_at_wall).getTime() - HOUR_MS;
-  correct(
-    leftRunning,
-    {
-      ended_at_wall: iso(end),
-      runtime_ms: leftRunning.runtime_ms - HOUR_MS,
-      active_ms: leftRunning.active_ms - Math.max(0, HOUR_MS - leftRunning.idle_ms),
-      idle_ms: Math.max(0, leftRunning.idle_ms - HOUR_MS),
-    },
-    "Left it running while I cooked",
-  );
-}
-if (scenario !== "empty" && scenario !== "unplayed") {
-  addManual(games[1].id, iso(now - 2 * DAY_MS - 5 * HOUR_MS), 95 * MINUTE_MS, "On the Steam Deck");
-}
 
 /** One cover per sample game for ?mock=covers and ?mock=fictional, served from dist-mock/covers. */
 function coverAssets() {
