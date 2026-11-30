@@ -67,6 +67,7 @@ export function WeekGames({
           <button
             type="button"
             onClick={() => onDay(longestDay.day)}
+            data-layout-allow="near-miss -- the longest day lines up with the covers of the week only by chance"
             className="group flex shrink-0 cursor-pointer flex-wrap items-baseline gap-x-3 gap-y-1 rounded-md border-t border-rule pt-4 text-left focus-visible:ring-2 focus-visible:ring-accent/60 focus-visible:outline-none @min-[30em]:block @min-[30em]:border-t-0 @min-[30em]:border-l @min-[30em]:pt-0 @min-[30em]:pl-8"
           >
             <span className="label-small block">Longest day</span>

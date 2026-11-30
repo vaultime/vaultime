@@ -264,7 +264,7 @@ function GamePage({ gameId }: { gameId: string }) {
         </div>
       </TintedHeader>
 
-      <div className="grid xl:grid-cols-[minmax(0,1fr)_340px]">
+      <div className="grid grid-cols-[minmax(0,1fr)] xl:grid-cols-[minmax(0,1fr)_340px]">
         <div className="flex min-w-0 flex-col gap-10 px-(--gutter) pt-8 xl:pr-10">
           {(game.is_hidden || actionError) && (
             <div className="-mb-4 flex flex-col gap-3">

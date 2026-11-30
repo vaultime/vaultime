@@ -28,7 +28,7 @@ export function PageHeader({
         <div className="label-small">{overline}</div>
         <h1 className="font-display mt-1.5 text-title leading-[1.1]">{title}</h1>
         {children && (
-          <p className="font-prose mt-2.5 max-w-[640px] text-lead leading-[1.45] text-pretty text-soft">
+          <p className="font-prose mt-2.5 max-w-[calc(640px*var(--body-growth))] text-lead leading-[1.45] text-pretty text-soft">
             {children}
           </p>
         )}

@@ -11,12 +11,12 @@ export interface StatTile {
   accent?: boolean;
 }
 
-// Hairlines and padding per cell, for two columns and for four from lg on.
+// Hairlines and padding per cell, for one column, two from 17em on and four from lg on.
 const CELL_BORDERS = [
-  "border-r border-b lg:border-b-0",
-  "border-b pl-6 lg:border-b-0 lg:border-r",
-  "border-r lg:pl-6",
-  "pl-6",
+  "border-b @min-[17em]:border-r lg:border-b-0",
+  "border-b @min-[17em]:pl-6 lg:border-b-0 lg:border-r",
+  "border-b @min-[17em]:border-r @min-[17em]:border-b-0 lg:pl-6",
+  "@min-[17em]:pl-6",
 ];
 
 /** "17h 06m" with the units smaller than the figures, so the number reads first. */
@@ -36,24 +36,29 @@ export function Figures({ text }: { text: string }) {
   });
 }
 
-/** Four numbers in a row, separated by hairlines. */
+/**
+ * Four numbers in a row, separated by hairlines: two a row in a narrow box,
+ * and one where a phone's larger text leaves no room for two.
+ */
 export function StatTiles({ label, tiles }: { label: string; tiles: StatTile[] }) {
   return (
-    <section aria-label={label} className="grid grid-cols-2 border-b border-rule px-(--gutter) lg:grid-cols-4">
-      {tiles.map((tile, index) => (
-        <div key={tile.label} className={cn("min-w-0 border-rule py-6 pr-6", CELL_BORDERS[index])}>
-          <div className="label-small">{tile.label}</div>
-          <div
-            className={cn(
-              "mt-2 text-[clamp(22px,2.2vw,28px)] font-semibold tracking-[-0.01em] tabular-nums",
-              tile.accent && "text-accent",
-            )}
-          >
-            <Figures text={tile.value} />
+    <div className="@container">
+      <section aria-label={label} className="grid grid-cols-1 border-b border-rule px-(--gutter) @min-[17em]:grid-cols-2 lg:grid-cols-4">
+        {tiles.map((tile, index) => (
+          <div key={tile.label} className={cn("min-w-0 border-rule py-6 pr-6", CELL_BORDERS[index])}>
+            <div className="label-small">{tile.label}</div>
+            <div
+              className={cn(
+                "mt-2 text-[clamp(22px,2.2vw,28px)] font-semibold tracking-[-0.01em] tabular-nums",
+                tile.accent && "text-accent",
+              )}
+            >
+              <Figures text={tile.value} />
+            </div>
+            <div className="mt-1.5 line-clamp-2 text-ui text-pretty text-faint">{tile.note}</div>
           </div>
-          <div className="mt-1.5 line-clamp-2 text-ui text-pretty text-faint">{tile.note}</div>
-        </div>
-      ))}
-    </section>
+        ))}
+      </section>
+    </div>
   );
 }

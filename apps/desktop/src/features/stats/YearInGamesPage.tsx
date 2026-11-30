@@ -138,7 +138,7 @@ function YearStory() {
             Year in games
           </Link>
           <h1 className="font-display mt-1.5 text-headline leading-[1.02]">Your {year}</h1>
-          <p className="font-prose mt-3 text-lead leading-[1.45] text-pretty text-soft">{intro}</p>
+          <p className="font-prose mt-3 max-w-[60ch] text-lead leading-[1.45] text-pretty text-soft">{intro}</p>
           {story && chapters.length > 0 && (
             <>
               {/* eslint-disable-next-line jsx-a11y-x/no-noninteractive-element-interactions -- a click on the buttons of the story keeps the focus, see keepFocus */}

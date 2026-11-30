@@ -184,7 +184,8 @@ function NumbersChapter({ story, animate }: ChapterProps) {
     <>
       <Eyebrow>Your year in numbers</Eyebrow>
       <Big value={story.playedMs} animate={animate} />
-      <p className="font-prose mt-1 text-base text-soft">with a game running</p>
+      {/* As a picture of a fixed shape, a narrow card draws its caption smaller rather than wrap it. */}
+      <p className="font-prose mt-1 text-[max(var(--text-fine),min(var(--text-base),7.5cqw))] text-soft">with a game running</p>
       <Facts
         facts={[
           ["Days played", String(story.daysPlayed)],
@@ -450,7 +451,8 @@ function Big({
 }) {
   const shown = useCountUp(value, animate);
   return (
-    <div className="mt-1 text-[60px] leading-[1.05] font-semibold tracking-[-0.02em] tabular-nums">
+    // Its lines are tighter than its font, so it keeps that much more room from the line above.
+    <div className="mt-2 text-[60px] leading-[1.05] font-semibold tracking-[-0.02em] tabular-nums">
       <Figures text={format(shown)} />
     </div>
   );

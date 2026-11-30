@@ -153,7 +153,8 @@ export function TintedButton({
   onClick?: () => void;
   children: ReactNode;
 }) {
-  const className = cn(BUTTON, solid ? "font-semibold hover:opacity-90" : "border font-medium hover:bg-glint/5");
+  // Both keep a border, so their words line up where they wrap under each other.
+  const className = cn(BUTTON, solid ? "border border-transparent font-semibold hover:opacity-90" : "border font-medium hover:bg-glint/5");
   const style = solid
     ? { background: tint.ink, color: tint.wash }
     : { borderColor: tint.edge, color: tint.ink };

@@ -30,7 +30,11 @@ export function TopBar({ scrolled, onSearch }: { scrolled: boolean; onSearch: ()
         className="mx-auto flex h-[34px] min-w-0 flex-1 basis-0 items-center gap-2 rounded-[9px] bg-glint/6 px-2.5 text-left text-ui text-faint ring-1 ring-glint/7 transition-colors ring-inset hover:bg-glint/9 hover:text-soft focus-visible:ring-2 focus-visible:ring-accent/60 focus-visible:outline-none sm:max-w-[calc(400px*var(--body-growth))]"
       >
         <Search className="size-[15px] shrink-0" strokeWidth={1.8} />
-        <span className="min-w-0 flex-1 truncate">Search games, pages and settings</span>
+        {/* A field too narrow for the whole label, as at a phone's large text, says only what it does. */}
+        <span className="@container min-w-0 flex-1">
+          <span className="block truncate @max-[18em]:hidden">Search games, pages and settings</span>
+          <span className="block truncate @min-[18em]:hidden">Search</span>
+        </span>
         <kbd className="shrink-0 rounded-[5px] px-1.5 py-0.5 font-mono text-fine ring-1 ring-glint/12 ring-inset pointer-coarse:hidden">
           Ctrl K
         </kbd>

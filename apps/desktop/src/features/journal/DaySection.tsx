@@ -328,7 +328,11 @@ export const DaySection = memo(function DaySection({
                   />
                 ))}
             </div>
-            <div aria-hidden="true" className="mt-1.5 flex justify-between font-mono text-tick text-faint">
+            <div
+              aria-hidden="true"
+              className="mt-1.5 flex justify-between font-mono text-tick text-faint"
+              data-layout-allow="near-miss -- an hour mark sits where its hour falls, and what lines up with it does so by chance"
+            >
               {TICKS.map((hour) => (
                 <span key={hour}>{String(hour).padStart(2, "0")}</span>
               ))}
@@ -421,7 +425,7 @@ export const DaySection = memo(function DaySection({
                     </span>
                   }
                 >
-                  <p className="font-prose text-xl leading-snug">
+                  <p className="font-prose max-w-[68ch] text-xl leading-snug">
                     <PhraseText phrase={statusSentence(change.status, title, change.played_before_ms)} />
                   </p>
                 </EntryRow>
