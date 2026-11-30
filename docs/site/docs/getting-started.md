@@ -54,6 +54,9 @@ Folders scanned on Windows
 Folders scanned on Linux
 : `~/Games`, `~/games`, `/opt/games` and `/usr/games`.
 
+Other launchers
+: Games of smaller launchers that Vaultime does not read directly are found too when they are installed in one of the folders above, and once you play one from there, Discover lists it under **Seen running**, see [Games you ran from a game folder](#games-you-ran-from-a-game-folder). Any other game you add by hand with **Add a game**.
+
 You can scan again at any time with **Discover** above the game grid, or from the command palette.
 
 ### New games find you
