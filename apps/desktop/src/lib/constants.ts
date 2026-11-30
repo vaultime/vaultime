@@ -347,6 +347,12 @@ export const WEEK_CLOCK_MIN_DOT_PERCENT = 22;
 export const STATS_TOP_GAMES = 8;
 /** Time played per day, games side by side counted once, at which the year heatmap turns one step brighter. */
 export const HEATMAP_STEPS_MS = [30 * MINUTE_MS, HOUR_MS, 2 * HOUR_MS, 4 * HOUR_MS];
+/**
+ * The year heatmap shows the months as small calendars in a box narrower
+ * than this, in CSS pixels, where 53 weeks side by side would leave days
+ * too small to see or to tap.
+ */
+export const HEATMAP_MONTHS_BELOW_PX = 540;
 /** A game shows among those left running from this much runtime in the year. */
 export const STATS_IDLE_MIN_RUNTIME_MS = 2 * HOUR_MS;
 /** A game shows among those left running from this share of idle runtime. */

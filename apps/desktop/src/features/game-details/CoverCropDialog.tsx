@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type RefObject } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
 import { Maximize2, Minimize2 } from "lucide-react";
 import { Notice } from "@/components/layout/Page";
 import { Button } from "@/components/ui/button";
@@ -38,6 +38,7 @@ import {
   type ImageSize,
 } from "@/lib/crop";
 import type { ArtworkSource, CropRect, GameAssetView } from "@/lib/types";
+import { useWidth } from "@/lib/use-width";
 import { cn, describeError } from "@/lib/utils";
 
 /** An image to frame and what saving the frame does. */
@@ -372,22 +373,4 @@ function CoverComposition({
       )}
     </div>
   );
-}
-
-/**
- * The layout width of an element, kept current as it resizes. Read before
- * the first paint, and without transforms, so the dialog's opening zoom does
- * not skew it.
- */
-function useWidth(ref: RefObject<HTMLElement | null>): number {
-  const [width, setWidth] = useState(0);
-  useLayoutEffect(() => {
-    const element = ref.current;
-    if (!element) return;
-    setWidth(element.offsetWidth);
-    const observer = new ResizeObserver(() => setWidth(element.offsetWidth));
-    observer.observe(element);
-    return () => observer.disconnect();
-  }, [ref]);
-  return width;
 }

@@ -310,6 +310,8 @@ export function StatsPage() {
             ) : (
               <PageSection wide title="Every day" description={streakSentence(streak, stats.currentStreak, current)}>
                 <YearHeatmap
+                  // A day the keyboard was on belongs to its year.
+                  key={year}
                   year={year}
                   days={stats.days}
                   played={stats.played}
