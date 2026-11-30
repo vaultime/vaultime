@@ -26,8 +26,7 @@ pub struct IgnoredProgram {
 pub fn list(db: &Database) -> Result<Vec<IgnoredProgram>> {
     db.with_conn(|conn| {
         let mut stmt = conn
-            .prepare("SELECT path_key, path, title, ignored_at FROM ignored_programs ORDER BY ignored_at DESC, title")
-            .map_err(map_db)?;
+            .prepare("SELECT path_key, path, title, ignored_at FROM ignored_programs ORDER BY ignored_at DESC, title")?;
         let rows = stmt
             .query_map([], |row| {
                 Ok(IgnoredProgram {
@@ -36,8 +35,7 @@ pub fn list(db: &Database) -> Result<Vec<IgnoredProgram>> {
                     title: row.get(2)?,
                     ignored_at: row.get(3)?,
                 })
-            })
-            .map_err(map_db)?;
+            })?;
         rows.collect::<rusqlite::Result<_>>().map_err(map_db)
     })
 }
@@ -45,10 +43,8 @@ pub fn list(db: &Database) -> Result<Vec<IgnoredProgram>> {
 /// The path keys of every ignored program.
 pub fn keys(db: &Database) -> Result<HashSet<String>> {
     db.with_conn(|conn| {
-        let mut stmt = conn
-            .prepare_cached("SELECT path_key FROM ignored_programs")
-            .map_err(map_db)?;
-        let rows = stmt.query_map([], |row| row.get(0)).map_err(map_db)?;
+        let mut stmt = conn.prepare_cached("SELECT path_key FROM ignored_programs")?;
+        let rows = stmt.query_map([], |row| row.get(0))?;
         rows.collect::<rusqlite::Result<_>>().map_err(map_db)
     })
 }
@@ -56,10 +52,8 @@ pub fn keys(db: &Database) -> Result<HashSet<String>> {
 /// The paths of all ignored programs, for the tracker to match like games.
 pub fn paths(db: &Database) -> Result<Vec<String>> {
     db.with_conn(|conn| {
-        let mut stmt = conn
-            .prepare_cached("SELECT path FROM ignored_programs")
-            .map_err(map_db)?;
-        let rows = stmt.query_map([], |row| row.get(0)).map_err(map_db)?;
+        let mut stmt = conn.prepare_cached("SELECT path FROM ignored_programs")?;
+        let rows = stmt.query_map([], |row| row.get(0))?;
         rows.collect::<rusqlite::Result<_>>().map_err(map_db)
     })
 }
@@ -79,8 +73,7 @@ pub fn ignore(db: &Database, path: &str, title: &str) -> Result<()> {
                 path,
                 if title.is_empty() { path } else { title }
             ],
-        )
-        .map_err(map_db)?;
+        )?;
         Ok(())
     })
 }
@@ -88,9 +81,7 @@ pub fn ignore(db: &Database, path: &str, title: &str) -> Result<()> {
 /// Lets discovery offer a program again and the tracker count it.
 pub fn allow(db: &Database, key: &str) -> Result<bool> {
     db.with_conn(|conn| {
-        let removed = conn
-            .execute("DELETE FROM ignored_programs WHERE path_key = ?1", [key])
-            .map_err(map_db)?;
+        let removed = conn.execute("DELETE FROM ignored_programs WHERE path_key = ?1", [key])?;
         Ok(removed > 0)
     })
 }

@@ -312,8 +312,7 @@ mod tests {
                 conn.execute(
                     "INSERT INTO settings (key, value) VALUES ('probe', 'half')",
                     [],
-                )
-                .map_err(map_db)?;
+                )?;
                 panic!("in the middle of a write");
             })
         }));

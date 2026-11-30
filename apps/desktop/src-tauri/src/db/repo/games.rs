@@ -56,12 +56,8 @@ pub fn links(db: &Database) -> Result<HashMap<String, String>> {
 }
 
 pub(crate) fn links_in(conn: &rusqlite::Connection) -> Result<HashMap<String, String>> {
-    let mut stmt = conn
-        .prepare_cached("SELECT game_id, linked_game_id FROM game_links")
-        .map_err(map_db)?;
-    let rows = stmt
-        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
-        .map_err(map_db)?;
+    let mut stmt = conn.prepare_cached("SELECT game_id, linked_game_id FROM game_links")?;
+    let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
     rows.collect::<rusqlite::Result<_>>().map_err(map_db)
 }
 
@@ -70,8 +66,7 @@ pub(crate) fn shown_id(conn: &rusqlite::Connection, game_id: &str) -> Result<Str
     use rusqlite::OptionalExtension;
     Ok(conn
         .prepare_cached("SELECT linked_game_id FROM game_links WHERE game_id = ?1")
-        .and_then(|mut stmt| stmt.query_row([game_id], |row| row.get(0)).optional())
-        .map_err(map_db)?
+        .and_then(|mut stmt| stmt.query_row([game_id], |row| row.get(0)).optional())?
         .unwrap_or_else(|| game_id.to_owned()))
 }
 
@@ -83,14 +78,11 @@ pub(crate) fn linked_set(conn: &rusqlite::Connection, game_id: &str) -> Result<V
 /// A game and the games linked to it.
 pub(crate) fn with_linked(conn: &rusqlite::Connection, game_id: &str) -> Result<Vec<String>> {
     let mut ids = vec![game_id.to_owned()];
-    let mut stmt = conn
-        .prepare_cached("SELECT game_id FROM game_links WHERE linked_game_id = ?1")
-        .map_err(map_db)?;
-    let rows = stmt
-        .query_map([game_id], |row| row.get::<_, String>(0))
-        .map_err(map_db)?;
+    let mut stmt =
+        conn.prepare_cached("SELECT game_id FROM game_links WHERE linked_game_id = ?1")?;
+    let rows = stmt.query_map([game_id], |row| row.get::<_, String>(0))?;
     for row in rows {
-        ids.push(row.map_err(map_db)?);
+        ids.push(row?);
     }
     Ok(ids)
 }
@@ -111,27 +103,23 @@ pub struct GameLink {
 /// Every link, with what the linked game has of its own.
 pub fn list_game_links(db: &Database) -> Result<Vec<GameLink>> {
     db.with_conn(|conn| {
-        let mut stmt = conn
-            .prepare(
-                "SELECT g.id, g.title, g.origin_device_id, l.linked_game_id,
+        let mut stmt = conn.prepare(
+            "SELECT g.id, g.title, g.origin_device_id, l.linked_game_id,
                         g.launcher_source, g.executable_path, g.install_folder
                  FROM game_links l JOIN games g ON g.id = l.game_id
                  ORDER BY g.title COLLATE NOCASE, g.launcher_source",
-            )
-            .map_err(map_db)?;
-        let rows = stmt
-            .query_map([], |row| {
-                Ok(GameLink {
-                    game_id: row.get(0)?,
-                    title: row.get(1)?,
-                    origin_device_id: row.get(2)?,
-                    linked_game_id: row.get(3)?,
-                    launcher_source: row.get(4)?,
-                    executable_path: row.get(5)?,
-                    install_folder: row.get(6)?,
-                })
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok(GameLink {
+                game_id: row.get(0)?,
+                title: row.get(1)?,
+                origin_device_id: row.get(2)?,
+                linked_game_id: row.get(3)?,
+                launcher_source: row.get(4)?,
+                executable_path: row.get(5)?,
+                install_folder: row.get(6)?,
             })
-            .map_err(map_db)?;
+        })?;
         rows.collect::<rusqlite::Result<_>>().map_err(map_db)
     })
 }
@@ -167,8 +155,7 @@ pub(crate) fn link_in(
             "This game is not in the library.".into(),
         ));
     }
-    conn.execute("DELETE FROM game_links WHERE game_id = ?1", [game_id])
-        .map_err(map_db)?;
+    conn.execute("DELETE FROM game_links WHERE game_id = ?1", [game_id])?;
     let Some(linked) = linked_game_id else {
         return Ok(());
     };
@@ -195,13 +182,11 @@ pub(crate) fn link_in(
     conn.execute(
         "UPDATE game_links SET linked_game_id = ?2 WHERE linked_game_id = ?1",
         params![game_id, linked],
-    )
-    .map_err(map_db)?;
+    )?;
     conn.execute(
         "INSERT INTO game_links (game_id, linked_game_id) VALUES (?1, ?2)",
         params![game_id, linked],
-    )
-    .map_err(map_db)?;
+    )?;
     Ok(())
 }
 
@@ -219,8 +204,7 @@ pub fn create_game(db: &Database, input: &CreateGame) -> Result<Game> {
                 input.install_folder,
                 input.launcher_source,
             ],
-        )
-        .map_err(map_db)?;
+        )?;
 
         conn.query_row("SELECT * FROM games WHERE id = ?1", [&id], row_to_game)
             .map_err(map_db)
@@ -230,11 +214,9 @@ pub fn create_game(db: &Database, input: &CreateGame) -> Result<Game> {
 /// Hidden games included, ordered by title.
 pub fn list_all_games(db: &Database) -> Result<Vec<Game>> {
     db.with_conn(|conn| {
-        let mut stmt = conn
-            .prepare("SELECT * FROM games ORDER BY title COLLATE NOCASE")
-            .map_err(map_db)?;
+        let mut stmt = conn.prepare("SELECT * FROM games ORDER BY title COLLATE NOCASE")?;
 
-        let rows = stmt.query_map([], row_to_game).map_err(map_db)?;
+        let rows = stmt.query_map([], row_to_game)?;
 
         rows.collect::<rusqlite::Result<Vec<_>>>().map_err(map_db)
     })
@@ -250,9 +232,7 @@ pub fn get_game(db: &Database, id: &str) -> Result<Game> {
 /// Only the fields set in `input` change.
 pub fn update_game(db: &Database, id: &str, input: &UpdateGame) -> Result<Game> {
     db.with_conn(|conn| {
-        let current = conn
-            .query_row("SELECT * FROM games WHERE id = ?1", [id], row_to_game)
-            .map_err(map_db)?;
+        let current = conn.query_row("SELECT * FROM games WHERE id = ?1", [id], row_to_game)?;
 
         let title = input.title.as_deref().unwrap_or(&current.title);
         // An empty path clears the field, a missing one keeps it.
@@ -281,8 +261,7 @@ pub fn update_game(db: &Database, id: &str, input: &UpdateGame) -> Result<Game> 
                  launcher_source = ?4, is_hidden = ?5, updated_at = datetime('now')
              WHERE id = ?6",
             params![title, exe, folder, launcher, hidden, id],
-        )
-        .map_err(map_db)?;
+        )?;
 
         conn.query_row("SELECT * FROM games WHERE id = ?1", [id], row_to_game)
             .map_err(map_db)
@@ -305,8 +284,7 @@ pub fn delete_game(db: &Database, id: &str) -> Result<bool> {
                     [game_id],
                     |row| Ok((row.get(0)?, row.get(1)?)),
                 )
-                .optional()
-                .map_err(map_db)?;
+                .optional()?;
             // A game of another PC names a path on that PC.
             let program = found
                 .filter(|(_, origin)| origin.is_none() || *origin == this)
@@ -315,25 +293,19 @@ pub fn delete_game(db: &Database, id: &str) -> Result<bool> {
                 conn.execute(
                     "INSERT OR IGNORE INTO offered_programs (path_key) VALUES (?1)",
                     [path_key(program.trim())],
-                )
-                .map_err(map_db)?;
+                )?;
             }
             let sessions: Vec<String> = {
-                let mut stmt = conn
-                    .prepare("SELECT id FROM sessions WHERE game_id = ?1 ORDER BY started_at_wall")
-                    .map_err(map_db)?;
-                let rows = stmt
-                    .query_map([game_id], |row| row.get(0))
-                    .map_err(map_db)?;
-                rows.collect::<rusqlite::Result<_>>().map_err(map_db)?
+                let mut stmt = conn.prepare(
+                    "SELECT id FROM sessions WHERE game_id = ?1 ORDER BY started_at_wall",
+                )?;
+                let rows = stmt.query_map([game_id], |row| row.get(0))?;
+                rows.collect::<rusqlite::Result<_>>()?
             };
             for session_id in &sessions {
                 integrity::ledger::record_removed(conn, session_id, "game_deleted")?;
             }
-            deleted |= conn
-                .execute("DELETE FROM games WHERE id = ?1", [game_id])
-                .map_err(map_db)?
-                > 0;
+            deleted |= conn.execute("DELETE FROM games WHERE id = ?1", [game_id])? > 0;
         }
         // The events go with the sessions, and the row numbers of the newest
         // can come back, which remembered checks go by.
@@ -379,9 +351,7 @@ pub(crate) fn change_metadata(
     change: impl FnOnce(&mut GameMetadata),
 ) -> Result<Game> {
     db.with_transaction(|conn| {
-        let game = conn
-            .query_row("SELECT * FROM games WHERE id = ?1", [id], row_to_game)
-            .map_err(map_db)?;
+        let game = conn.query_row("SELECT * FROM games WHERE id = ?1", [id], row_to_game)?;
         let mut metadata: GameMetadata =
             serde_json::from_str(&game.metadata_json).unwrap_or_default();
         let before = serde_json::to_string(&metadata).ok();
@@ -394,8 +364,7 @@ pub(crate) fn change_metadata(
         conn.execute(
             "UPDATE games SET metadata_json = ?1, updated_at = datetime('now') WHERE id = ?2",
             params![metadata_json, id],
-        )
-        .map_err(map_db)?;
+        )?;
         conn.query_row("SELECT * FROM games WHERE id = ?1", [id], row_to_game)
             .map_err(map_db)
     })

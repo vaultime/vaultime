@@ -13,10 +13,8 @@ use crate::platform::process::path_key;
 /// The path keys of every program shown so far.
 pub fn keys(db: &Database) -> Result<HashSet<String>> {
     db.with_conn(|conn| {
-        let mut stmt = conn
-            .prepare_cached("SELECT path_key FROM offered_programs")
-            .map_err(map_db)?;
-        let rows = stmt.query_map([], |row| row.get(0)).map_err(map_db)?;
+        let mut stmt = conn.prepare_cached("SELECT path_key FROM offered_programs")?;
+        let rows = stmt.query_map([], |row| row.get(0))?;
         rows.collect::<rusqlite::Result<_>>().map_err(map_db)
     })
 }
@@ -24,13 +22,12 @@ pub fn keys(db: &Database) -> Result<HashSet<String>> {
 /// Remembers that these programs were shown. Returns how many are new.
 pub fn remember(db: &Database, paths: &[String]) -> Result<usize> {
     db.with_transaction(|conn| {
-        let mut stmt = conn
-            .prepare_cached("INSERT OR IGNORE INTO offered_programs (path_key) VALUES (?1)")
-            .map_err(map_db)?;
+        let mut stmt =
+            conn.prepare_cached("INSERT OR IGNORE INTO offered_programs (path_key) VALUES (?1)")?;
         let mut added = 0;
         for path in paths.iter().map(|path| path.trim()) {
             if !path.is_empty() {
-                added += stmt.execute([path_key(path)]).map_err(map_db)?;
+                added += stmt.execute([path_key(path)])?;
             }
         }
         Ok(added)

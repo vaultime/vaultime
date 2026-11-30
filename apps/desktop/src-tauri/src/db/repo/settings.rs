@@ -21,11 +21,9 @@ fn row_to_setting(row: &Row) -> rusqlite::Result<Setting> {
 
 pub fn list_settings(db: &Database) -> Result<Vec<Setting>> {
     db.with_conn(|conn| {
-        let mut stmt = conn
-            .prepare("SELECT * FROM settings ORDER BY key")
-            .map_err(map_db)?;
+        let mut stmt = conn.prepare("SELECT * FROM settings ORDER BY key")?;
 
-        let rows = stmt.query_map([], row_to_setting).map_err(map_db)?;
+        let rows = stmt.query_map([], row_to_setting)?;
         rows.collect::<rusqlite::Result<Vec<_>>>().map_err(map_db)
     })
 }
@@ -63,7 +61,6 @@ pub(crate) fn put_setting(conn: &Connection, key: &str, value: &str) -> Result<(
          VALUES (?1, ?2, datetime('now'))
          ON CONFLICT(key) DO UPDATE SET value = ?2, updated_at = datetime('now')",
         params![key, value],
-    )
-    .map_err(map_db)?;
+    )?;
     Ok(())
 }

@@ -94,8 +94,7 @@ pub fn create_session_at(
                 started_at_wall,
                 integrity::STATUS_LOCAL
             ],
-        )
-        .map_err(map_db)?;
+        )?;
 
         // The start names how often its checkpoints are pinned, so the rule
         // it was recorded under stays known.
@@ -147,9 +146,8 @@ pub fn end_session_at(
     ended_at_wall: &str,
 ) -> Result<Session> {
     db.with_transaction(|conn| {
-        let updated = conn
-            .execute(
-                "UPDATE sessions
+        let updated = conn.execute(
+            "UPDATE sessions
                  SET ended_at_wall = ?1,
                      elapsed_monotonic_ms = ?2,
                      active_ms = ?3,
@@ -158,16 +156,15 @@ pub fn end_session_at(
                      integrity_status = ?5,
                      closed_cleanly = 1
                  WHERE id = ?6 AND ended_at_wall IS NULL",
-                params![
-                    ended_at_wall,
-                    runtime_ms,
-                    active_ms,
-                    idle_ms,
-                    integrity_status,
-                    session_id
-                ],
-            )
-            .map_err(map_db)?;
+            params![
+                ended_at_wall,
+                runtime_ms,
+                active_ms,
+                idle_ms,
+                integrity_status,
+                session_id
+            ],
+        )?;
 
         if updated == 0 {
             return Err(VaultimeError::Tracking(
@@ -228,18 +225,16 @@ pub fn record_checkpoint(
     } = *checkpoint;
 
     db.with_transaction(|conn| {
-        let updated = conn
-            .execute(
-                "UPDATE sessions
+        let updated = conn.execute(
+            "UPDATE sessions
                  SET elapsed_monotonic_ms = ?1,
                      active_ms = ?2,
                      idle_ms = ?3,
                      runtime_ms = ?1,
                      integrity_status = ?4
                  WHERE id = ?5 AND ended_at_wall IS NULL",
-                params![runtime_ms, active_ms, idle_ms, integrity_status, session_id],
-            )
-            .map_err(map_db)?;
+            params![runtime_ms, active_ms, idle_ms, integrity_status, session_id],
+        )?;
 
         if updated == 0 {
             return Err(VaultimeError::Tracking(
@@ -280,14 +275,12 @@ pub fn flag_session_suspicious(
     let event_time_wall = integrity::now_timestamp();
 
     db.with_transaction(|conn| {
-        let updated = conn
-            .execute(
-                "UPDATE sessions
+        let updated = conn.execute(
+            "UPDATE sessions
                  SET integrity_status = ?1
                  WHERE id = ?2 AND integrity_status != ?1",
-                params![integrity::STATUS_SUSPICIOUS, session_id],
-            )
-            .map_err(map_db)?;
+            params![integrity::STATUS_SUSPICIOUS, session_id],
+        )?;
 
         if updated == 0 {
             return Ok(());
@@ -347,8 +340,7 @@ pub fn recover_session(db: &Database, session_id: &str, reason: &str) -> Result<
     let recovered_at = integrity::now_timestamp();
 
     db.with_transaction(|conn| {
-        let session =
-            attach_validated_status(conn, stored_session(conn, session_id).map_err(map_db)?)?;
+        let session = attach_validated_status(conn, stored_session(conn, session_id)?)?;
         let status = if session.integrity_status == integrity::STATUS_SUSPICIOUS {
             integrity::STATUS_SUSPICIOUS
         } else {
@@ -375,9 +367,8 @@ pub fn recover_session(db: &Database, session_id: &str, reason: &str) -> Result<
             }
         }
 
-        let updated = conn
-            .execute(
-                "UPDATE sessions
+        let updated = conn.execute(
+            "UPDATE sessions
                  SET ended_at_wall = ?1,
                      integrity_status = ?2,
                      closed_cleanly = 0,
@@ -386,16 +377,15 @@ pub fn recover_session(db: &Database, session_id: &str, reason: &str) -> Result<
                      active_ms = ?5,
                      idle_ms = ?6
                  WHERE id = ?3 AND ended_at_wall IS NULL",
-                params![
-                    ended_at_wall,
-                    status,
-                    session_id,
-                    runtime_ms,
-                    active_ms,
-                    idle_ms
-                ],
-            )
-            .map_err(map_db)?;
+            params![
+                ended_at_wall,
+                status,
+                session_id,
+                runtime_ms,
+                active_ms,
+                idle_ms
+            ],
+        )?;
 
         if updated == 0 {
             return Err(VaultimeError::Tracking(
@@ -439,18 +429,14 @@ fn wall_ms(value: &str) -> Option<i64> {
 pub fn get_active_sessions(db: &Database, device_id: &str) -> Result<Vec<Session>> {
     db.with_conn(|conn| {
         // Named, so a lost index fails loudly instead of slowing every poll.
-        let mut stmt = conn
-            .prepare_cached(
-                "SELECT * FROM sessions INDEXED BY idx_sessions_running
+        let mut stmt = conn.prepare_cached(
+            "SELECT * FROM sessions INDEXED BY idx_sessions_running
                  WHERE ended_at_wall IS NULL AND device_id = ?1
                  ORDER BY started_at_wall DESC",
-            )
-            .map_err(map_db)?;
+        )?;
 
-        let rows = stmt
-            .query_map([device_id], row_to_session)
-            .map_err(map_db)?;
-        let sessions = rows.collect::<rusqlite::Result<Vec<_>>>().map_err(map_db)?;
+        let rows = stmt.query_map([device_id], row_to_session)?;
+        let sessions = rows.collect::<rusqlite::Result<Vec<_>>>()?;
         sessions
             .into_iter()
             .map(|session| attach_validated_status(conn, session))
@@ -473,27 +459,22 @@ pub fn show_running_elsewhere(
         return Ok(());
     }
     db.with_conn(|conn| {
-        let mut last_event = conn
-            .prepare_cached(
-                "SELECT event_time_wall FROM session_events
+        let mut last_event = conn.prepare_cached(
+            "SELECT event_time_wall FROM session_events
                  WHERE session_id = ?1 ORDER BY sequence DESC LIMIT 1",
-            )
-            .map_err(map_db)?;
-        let mut pc_name = conn
-            .prepare_cached("SELECT COALESCE(name, id) FROM devices WHERE id = ?1")
-            .map_err(map_db)?;
+        )?;
+        let mut pc_name =
+            conn.prepare_cached("SELECT COALESCE(name, id) FROM devices WHERE id = ?1")?;
         for session in sessions
             .iter_mut()
             .filter(|session| session.ended_at_wall.is_none() && session.device_id != this_device)
         {
             let last: Option<String> = last_event
                 .query_row([&session.id], |row| row.get(0))
-                .optional()
-                .map_err(map_db)?;
+                .optional()?;
             let name: Option<String> = pc_name
                 .query_row([&session.device_id], |row| row.get(0))
-                .optional()
-                .map_err(map_db)?;
+                .optional()?;
             session.ended_at_wall = Some(last.unwrap_or_else(|| session.started_at_wall.clone()));
             session.still_running_on = Some(name.unwrap_or_else(|| session.device_id.clone()));
         }
@@ -513,9 +494,8 @@ pub struct RunningSession {
 /// integrity check, so it stays cheap to call often.
 pub fn running_on(db: &Database, device_id: &str) -> Result<Vec<RunningSession>> {
     db.with_conn(|conn| {
-        let mut stmt = conn
-            .prepare_cached(
-                "SELECT sessions.id, games.title, sessions.runtime_ms
+        let mut stmt = conn.prepare_cached(
+            "SELECT sessions.id, games.title, sessions.runtime_ms
                  FROM sessions INDEXED BY idx_sessions_running
                  JOIN games ON games.id = COALESCE(
                      (SELECT linked_game_id FROM game_links
@@ -523,17 +503,14 @@ pub fn running_on(db: &Database, device_id: &str) -> Result<Vec<RunningSession>>
                      sessions.game_id)
                  WHERE sessions.ended_at_wall IS NULL AND sessions.device_id = ?1
                  ORDER BY sessions.started_at_wall",
-            )
-            .map_err(map_db)?;
-        let rows = stmt
-            .query_map([device_id], |row| {
-                Ok(RunningSession {
-                    session_id: row.get(0)?,
-                    game_title: row.get(1)?,
-                    runtime_ms: row.get(2)?,
-                })
+        )?;
+        let rows = stmt.query_map([device_id], |row| {
+            Ok(RunningSession {
+                session_id: row.get(0)?,
+                game_title: row.get(1)?,
+                runtime_ms: row.get(2)?,
             })
-            .map_err(map_db)?;
+        })?;
         rows.collect::<rusqlite::Result<_>>().map_err(map_db)
     })
 }
@@ -559,9 +536,8 @@ pub fn launcher_runtime_by_game(
     ended_by: &str,
 ) -> Result<std::collections::HashMap<String, LauncherRuntime>> {
     db.with_conn(|conn| {
-        let mut stmt = conn
-            .prepare(
-                "SELECT sessions.game_id,
+        let mut stmt = conn.prepare(
+            "SELECT sessions.game_id,
                      SUM(CASE WHEN manual.id IS NULL THEN COALESCE(
                          (SELECT json_extract(first.payload_json, '$.previous.runtime_ms')
                           FROM session_events AS first
@@ -577,19 +553,16 @@ pub fn launcher_runtime_by_game(
                     OR json_extract(manual.payload_json, '$.launcher') = ?1)
                     AND +sessions.ended_at_wall <= ?2
                  GROUP BY sessions.game_id",
-            )
-            .map_err(map_db)?;
-        let rows = stmt
-            .query_map([launcher, ended_by], |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    LauncherRuntime {
-                        tracked_ms: row.get(1)?,
-                        manual_ms: row.get(2)?,
-                    },
-                ))
-            })
-            .map_err(map_db)?;
+        )?;
+        let rows = stmt.query_map([launcher, ended_by], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                LauncherRuntime {
+                    tracked_ms: row.get(1)?,
+                    manual_ms: row.get(2)?,
+                },
+            ))
+        })?;
         rows.collect::<rusqlite::Result<_>>().map_err(map_db)
     })
 }
@@ -598,16 +571,14 @@ pub fn launcher_runtime_by_game(
 #[cfg(test)]
 pub fn list_sessions_for_game(db: &Database, game_id: &str) -> Result<Vec<Session>> {
     db.with_conn(|conn| {
-        let mut stmt = conn
-            .prepare(
-                "SELECT * FROM sessions
+        let mut stmt = conn.prepare(
+            "SELECT * FROM sessions
                  WHERE game_id = ?1
                  ORDER BY started_at_wall DESC",
-            )
-            .map_err(map_db)?;
+        )?;
 
-        let rows = stmt.query_map([game_id], row_to_session).map_err(map_db)?;
-        let sessions = rows.collect::<rusqlite::Result<Vec<_>>>().map_err(map_db)?;
+        let rows = stmt.query_map([game_id], row_to_session)?;
+        let sessions = rows.collect::<rusqlite::Result<Vec<_>>>()?;
         sessions
             .into_iter()
             .map(|session| attach_validated_status(conn, session))
@@ -644,14 +615,11 @@ pub fn list_sessions_checked(db: &Database, checks: Checks) -> Result<(Vec<Sessi
     // session's chain grows with every checkpoint, so it is checked every
     // time.
     let (mut listed, reasons, generation) = db.with_conn(|conn| {
-        let mut stmt = conn
-            .prepare_cached("SELECT * FROM sessions ORDER BY started_at_wall DESC")
-            .map_err(map_db)?;
+        let mut stmt =
+            conn.prepare_cached("SELECT * FROM sessions ORDER BY started_at_wall DESC")?;
         let sessions = stmt
-            .query_map([], row_to_session)
-            .map_err(map_db)?
-            .collect::<rusqlite::Result<Vec<_>>>()
-            .map_err(map_db)?;
+            .query_map([], row_to_session)?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
         let mut reasons = integrity::remembered_checks(conn, &sessions)?;
         for (session, reason) in sessions.iter().zip(&mut reasons) {
             if session.ended_at_wall.is_none() {
@@ -723,7 +691,7 @@ fn check_chains(
     generation: u64,
 ) -> Result<HashMap<String, CheckedSession>> {
     let check = |conn: &Connection, id: &str| -> Result<CheckedSession> {
-        let Some(session) = stored_session(conn, id).optional().map_err(map_db)? else {
+        let Some(session) = stored_session(conn, id).optional()? else {
             return Ok(None);
         };
         let reason = integrity::check_and_remember(conn, &session, generation)?;
@@ -774,7 +742,7 @@ fn check_chains(
                         .skip(part)
                         .step_by(threads)
                         .map(|id| {
-                            let read = conn.unchecked_transaction().map_err(map_db)?;
+                            let read = conn.unchecked_transaction()?;
                             let session = check(&read, id)?;
                             drop(read);
                             Ok(((*id).to_owned(), session))
@@ -807,7 +775,7 @@ mod tests {
 
     fn get_session(db: &Database, id: &str) -> Result<Session> {
         db.with_conn(|conn| {
-            let session = stored_session(conn, id).map_err(map_db)?;
+            let session = stored_session(conn, id)?;
             attach_validated_status(conn, session)
         })
     }
@@ -1237,14 +1205,12 @@ mod tests {
 
         // A ledger entry naming the session, as vouching for it adds.
         db.with_conn(|conn| {
-            let (sequence, hash): (i64, String) = conn
-                .query_row(
-                    "SELECT sequence, hash_self FROM session_events
+            let (sequence, hash): (i64, String) = conn.query_row(
+                "SELECT sequence, hash_self FROM session_events
                      WHERE session_id = ?1 ORDER BY sequence DESC LIMIT 1",
-                    [&session],
-                    |row| Ok((row.get(0)?, row.get(1)?)),
-                )
-                .map_err(map_db)?;
+                [&session],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )?;
             integrity::ledger::adopt(conn, &session, sequence, &hash, DEV_ID, "merge", "backup")
         })
         .unwrap();
@@ -1352,8 +1318,7 @@ mod tests {
             conn.execute(
                 "UPDATE sessions SET game_id = ?1 WHERE id = ?2",
                 params![other, session.id],
-            )
-            .map_err(map_db)?;
+            )?;
             Ok(())
         })
         .unwrap();
@@ -1438,8 +1403,7 @@ mod tests {
             conn.execute(
                 "UPDATE sessions SET integrity_status = 'local' WHERE id = ?1",
                 [&flagged.id],
-            )
-            .map_err(map_db)?;
+            )?;
             Ok(())
         })
         .unwrap();
@@ -1480,8 +1444,7 @@ mod tests {
             conn.execute(
                 "UPDATE sessions SET runtime_ms = 999999 WHERE id = ?1",
                 [&session.id],
-            )
-            .map_err(map_db)?;
+            )?;
             Ok(())
         })
         .unwrap();

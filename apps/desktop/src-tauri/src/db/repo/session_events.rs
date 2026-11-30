@@ -35,21 +35,17 @@ pub(crate) fn row_to_session_event(row: &Row) -> rusqlite::Result<SessionEvent> 
 /// newest first, those `filter` keeps.
 fn events_for_game(db: &Database, game_id: &str, filter: &str) -> Result<Vec<SessionEvent>> {
     db.with_conn(|conn| {
-        let mut stmt = conn
-            .prepare_cached(&format!(
-                "SELECT {SESSION_EVENT_COLUMNS}
+        let mut stmt = conn.prepare_cached(&format!(
+            "SELECT {SESSION_EVENT_COLUMNS}
                  FROM session_events se
                  INNER JOIN sessions s ON s.id = se.session_id
                  WHERE (s.game_id = ?1
                     OR s.game_id IN (SELECT game_id FROM game_links WHERE linked_game_id = ?1))
                    AND {filter}
                  ORDER BY se.event_time_wall DESC, se.sequence DESC"
-            ))
-            .map_err(map_db)?;
+        ))?;
 
-        let rows = stmt
-            .query_map([game_id], row_to_session_event)
-            .map_err(map_db)?;
+        let rows = stmt.query_map([game_id], row_to_session_event)?;
 
         rows.collect::<rusqlite::Result<Vec<_>>>().map_err(map_db)
     })

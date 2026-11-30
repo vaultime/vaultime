@@ -16,8 +16,8 @@ use serde_json::{Value, json};
 use crate::constants::{MANUAL_SESSION_MAX, SESSION_NOTE_MAX_CHARS, STEAM_SOURCE};
 use crate::db::connection::Database;
 use crate::db::models::Session;
+use crate::db::repo::games;
 use crate::db::repo::sessions::{attach_validated_status, stored_session};
-use crate::db::repo::{games, map_db};
 use crate::error::{Result, VaultimeError};
 use crate::integrity::{self, STATUS_EDITED, STATUS_MANUAL, STATUS_SUSPICIOUS};
 use crate::playtime::slices;
@@ -51,7 +51,7 @@ fn check_text(text: &str, required: bool) -> Result<&str> {
 /// The session with the label its history supports, so a correction never
 /// starts from a status someone changed by hand in the database.
 fn load(conn: &rusqlite::Connection, session_id: &str) -> Result<Session> {
-    let session = stored_session(conn, session_id).map_err(map_db)?;
+    let session = stored_session(conn, session_id)?;
     attach_validated_status(conn, session)
 }
 
@@ -64,18 +64,15 @@ fn gap_ms_between(
     from: DateTime<Utc>,
     to: DateTime<Utc>,
 ) -> Result<i64> {
-    let mut stmt = conn
-        .prepare(
-            "SELECT event_time_wall, payload_json FROM session_events
+    let mut stmt = conn.prepare(
+        "SELECT event_time_wall, payload_json FROM session_events
              WHERE session_id = ?1 AND event_type = 'tracking_gap'",
-        )
-        .map_err(map_db)?;
+    )?;
     let gaps = stmt
         .query_map([session_id], |row| {
             Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
         })
-        .and_then(Iterator::collect::<rusqlite::Result<Vec<_>>>)
-        .map_err(map_db)?;
+        .and_then(Iterator::collect::<rusqlite::Result<Vec<_>>>)?;
     let mut total = 0;
     for (resumed_at, payload) in gaps {
         let (Ok(resumed_at), Some(gap_ms)) = (
@@ -253,8 +250,7 @@ fn apply_correction(
             status,
             session.id
         ],
-    )
-    .map_err(map_db)?;
+    )?;
     integrity::append_session_event(
         conn,
         &session.id,
@@ -305,8 +301,7 @@ fn check_free_for_play(
             [game_id],
             |row| row.get(0),
         )
-        .optional()
-        .map_err(map_db)?
+        .optional()?
         .flatten();
     if origin.is_some_and(|origin| origin != device_id) {
         return Err(VaultimeError::Invalid(
@@ -318,9 +313,8 @@ fn check_free_for_play(
         .map_err(|error| VaultimeError::Invalid(error.to_string()))?;
     // An open session of this PC runs up to now. One of another PC, left
     // open in a backup, ends at its last event, as every page shows it.
-    let overlaps: bool = conn
-        .query_row(
-            "SELECT EXISTS(
+    let overlaps: bool = conn.query_row(
+        "SELECT EXISTS(
                  SELECT 1 FROM sessions s
                  WHERE s.game_id IN (SELECT value FROM json_each(?1)) AND s.runtime_ms > 0
                    AND s.started_at_wall < ?3
@@ -331,16 +325,15 @@ fn check_free_for_play(
                            WHERE e.session_id = s.id ORDER BY e.sequence DESC LIMIT 1)
                        END,
                        s.started_at_wall) > ?2)",
-            params![
-                same_game,
-                started_at_wall,
-                ended_at_wall,
-                integrity::now_timestamp(),
-                device_id
-            ],
-            |row| row.get(0),
-        )
-        .map_err(map_db)?;
+        params![
+            same_game,
+            started_at_wall,
+            ended_at_wall,
+            integrity::now_timestamp(),
+            device_id
+        ],
+        |row| row.get(0),
+    )?;
     if overlaps {
         return Err(VaultimeError::Invalid(
             "another session of this game already covers part of that time".into(),
@@ -406,8 +399,7 @@ pub fn add_manual_session(
                 runtime_ms,
                 STATUS_MANUAL
             ],
-        )
-        .map_err(map_db)?;
+        )?;
         integrity::append_session_event(
             conn,
             &id,
@@ -471,8 +463,7 @@ mod tests {
                      active_ms, idle_ms, runtime_ms, integrity_status, closed_cleanly)
                  VALUES (?1, ?2, ?3, ?4, 0, 0, 0, 0, 'local', 0)",
                 params![id, game_id, DEVICE, start],
-            )
-            .map_err(map_db)?;
+            )?;
             integrity::append_session_event(
                 conn,
                 &id,
@@ -557,8 +548,7 @@ mod tests {
                          active_ms = ?3, idle_ms = ?4, closed_cleanly = 1
                      WHERE id = ?5",
                     params![end, 90 * MINUTE, 30 * MINUTE, 60 * MINUTE, session.id],
-                )
-                .map_err(map_db)?;
+                )?;
                 integrity::append_session_event(
                     conn,
                     &session.id,
@@ -630,8 +620,7 @@ mod tests {
                      active_ms = ?3, idle_ms = ?4, closed_cleanly = 1
                  WHERE id = ?5",
                 params![end, 90 * MINUTE, 30 * MINUTE, 60 * MINUTE, session.id],
-            )
-            .map_err(map_db)?;
+            )?;
             integrity::append_session_event(
                 conn,
                 &session.id,
@@ -721,8 +710,7 @@ mod tests {
                      integrity_status = 'edited'
                  WHERE id = ?2",
                 params![120 * MINUTE, session.id],
-            )
-            .map_err(map_db)?;
+            )?;
             integrity::append_session_event(
                 conn,
                 &session.id,
@@ -805,7 +793,7 @@ mod tests {
                 "UPDATE sessions SET runtime_ms = 999 WHERE id = ?1",
                 [&session.id],
             )
-            .map_err(map_db)
+            .map_err(Into::into)
         })
         .unwrap();
         assert_eq!(
@@ -887,8 +875,7 @@ mod tests {
                      active_ms, idle_ms, runtime_ms, integrity_status, closed_cleanly)
                  VALUES (?1, ?2, ?3, ?4, 0, 0, 0, 0, 'local', 0)",
                 params![id, game, DEVICE, minutes_ago(120)],
-            )
-            .map_err(map_db)?;
+            )?;
             integrity::append_session_event(
                 conn,
                 &id,
@@ -974,8 +961,7 @@ mod tests {
                      active_ms, idle_ms, runtime_ms, integrity_status, closed_cleanly)
                  VALUES ('elsewhere', ?1, 'laptop', ?2, 0, 0, 0, 0, 'local', 0)",
                 params![game, start],
-            )
-            .map_err(map_db)?;
+            )?;
             integrity::append_session_event(conn, "elsewhere", "started", &start, Some(0), "{}")?;
             integrity::append_session_event(
                 conn,
@@ -988,8 +974,7 @@ mod tests {
             conn.execute(
                 "UPDATE sessions SET runtime_ms = ?1 WHERE id = 'elsewhere'",
                 [30 * MINUTE],
-            )
-            .map_err(map_db)?;
+            )?;
             Ok(())
         })
         .unwrap();

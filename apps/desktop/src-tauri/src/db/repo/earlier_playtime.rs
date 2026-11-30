@@ -38,10 +38,8 @@ pub fn earlier_ms(launcher_minutes: i64, tracked_before_ms: i64) -> i64 {
 
 pub fn list_earlier_playtime(db: &Database) -> Result<Vec<EarlierPlaytime>> {
     db.with_conn(|conn| {
-        let mut stmt = conn
-            .prepare("SELECT * FROM earlier_playtime ORDER BY game_id")
-            .map_err(map_db)?;
-        let rows = stmt.query_map([], row_to_earlier).map_err(map_db)?;
+        let mut stmt = conn.prepare("SELECT * FROM earlier_playtime ORDER BY game_id")?;
+        let rows = stmt.query_map([], row_to_earlier)?;
         rows.collect::<rusqlite::Result<Vec<_>>>().map_err(map_db)
     })
 }
@@ -75,7 +73,7 @@ pub fn by_shown_game(db: &Database, entries: Vec<EarlierPlaytime>) -> Result<Vec
 /// Replaces the imported playtime of the given games, in one transaction.
 pub fn replace_earlier_playtime(db: &Database, entries: &[EarlierPlaytime]) -> Result<()> {
     db.with_conn(|conn| {
-        let tx = conn.unchecked_transaction().map_err(map_db)?;
+        let tx = conn.unchecked_transaction()?;
         for entry in entries {
             tx.execute(
                 "INSERT INTO earlier_playtime
@@ -92,8 +90,7 @@ pub fn replace_earlier_playtime(db: &Database, entries: &[EarlierPlaytime]) -> R
                     entry.last_played_at,
                     entry.imported_at,
                 ],
-            )
-            .map_err(map_db)?;
+            )?;
         }
         tx.commit().map_err(map_db)
     })

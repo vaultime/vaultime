@@ -47,19 +47,17 @@ pub fn list_status_changes(db: &Database) -> Result<Vec<GameStatusChange>> {
 fn counted_changes(conn: &rusqlite::Connection) -> Result<Vec<GameStatusChange>> {
     let this = integrity::ledger::this_device().ok();
     let links = games::links_in(conn)?;
-    let mut stmt = conn
-        .prepare_cached(
-            "SELECT changes.* FROM game_status_changes AS changes
+    let mut stmt = conn.prepare_cached(
+        "SELECT changes.* FROM game_status_changes AS changes
              LEFT JOIN game_links ON game_links.game_id = changes.game_id
              LEFT JOIN games ON games.id = changes.game_id
              WHERE game_links.game_id IS NULL
                 OR (games.origin_device_id IS NOT NULL
                     AND games.origin_device_id IS NOT ?1)
              ORDER BY changes.changed_at, changes.rowid",
-        )
-        .map_err(map_db)?;
-    let rows = stmt.query_map([this], row_to_change).map_err(map_db)?;
-    let mut changes = rows.collect::<rusqlite::Result<Vec<_>>>().map_err(map_db)?;
+    )?;
+    let rows = stmt.query_map([this], row_to_change)?;
+    let mut changes = rows.collect::<rusqlite::Result<Vec<_>>>()?;
     for change in &mut changes {
         if let Some(linked) = links.get(&change.game_id) {
             change.game_id.clone_from(linked);
@@ -100,18 +98,16 @@ pub fn set_game_status(
         conn.execute(
             "INSERT INTO game_status_changes (id, game_id, status, changed_at) VALUES (?1, ?2, ?3, ?4)",
             params![change.id, change.game_id, change.status, change.changed_at],
-        )
-        .map_err(map_db)?;
+        )?;
         Ok(Some(change))
     })
 }
 
 pub fn list_session_notes(db: &Database) -> Result<Vec<SessionNote>> {
     db.with_conn(|conn| {
-        let mut stmt = conn
-            .prepare("SELECT * FROM session_notes WHERE note != '' ORDER BY session_id")
-            .map_err(map_db)?;
-        let rows = stmt.query_map([], row_to_note).map_err(map_db)?;
+        let mut stmt =
+            conn.prepare("SELECT * FROM session_notes WHERE note != '' ORDER BY session_id")?;
+        let rows = stmt.query_map([], row_to_note)?;
         rows.collect::<rusqlite::Result<Vec<_>>>().map_err(map_db)
     })
 }
@@ -136,8 +132,7 @@ pub fn set_session_note(
                 "UPDATE session_notes SET note = '', updated_at = ?2
                  WHERE session_id = ?1 AND note != ''",
                 params![session_id, integrity::now_timestamp()],
-            )
-            .map_err(map_db)?;
+            )?;
             return Ok(None);
         }
         let saved = SessionNote {
@@ -149,8 +144,7 @@ pub fn set_session_note(
             "INSERT INTO session_notes (session_id, note, updated_at) VALUES (?1, ?2, ?3)
              ON CONFLICT(session_id) DO UPDATE SET note = ?2, updated_at = ?3",
             params![saved.session_id, saved.note, saved.updated_at],
-        )
-        .map_err(map_db)?;
+        )?;
         Ok(Some(saved))
     })
 }

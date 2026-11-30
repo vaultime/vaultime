@@ -41,24 +41,20 @@ pub fn add_front_time(db: &Database, path: &str, title: &str, seconds: i64) -> R
 /// without those ignored since.
 pub fn list(db: &Database, min_seconds: i64) -> Result<Vec<SeenProgram>> {
     db.with_conn(|conn| {
-        let mut stmt = conn
-            .prepare(
-                "SELECT path, title, front_seconds, last_seen_at FROM seen_programs
+        let mut stmt = conn.prepare(
+            "SELECT path, title, front_seconds, last_seen_at FROM seen_programs
                  WHERE front_seconds >= ?1
                    AND path_key NOT IN (SELECT path_key FROM ignored_programs)
                  ORDER BY last_seen_at DESC, title",
-            )
-            .map_err(map_db)?;
-        let rows = stmt
-            .query_map([min_seconds], |row| {
-                Ok(SeenProgram {
-                    path: row.get(0)?,
-                    title: row.get(1)?,
-                    front_seconds: row.get(2)?,
-                    last_seen_at: row.get(3)?,
-                })
+        )?;
+        let rows = stmt.query_map([min_seconds], |row| {
+            Ok(SeenProgram {
+                path: row.get(0)?,
+                title: row.get(1)?,
+                front_seconds: row.get(2)?,
+                last_seen_at: row.get(3)?,
             })
-            .map_err(map_db)?;
+        })?;
         rows.collect::<rusqlite::Result<_>>().map_err(map_db)
     })
 }

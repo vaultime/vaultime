@@ -26,10 +26,8 @@ fn row_to_device(row: &Row) -> rusqlite::Result<Device> {
 /// Every PC this database knows, this one included.
 pub fn list_devices(db: &Database) -> Result<Vec<Device>> {
     db.with_conn(|conn| {
-        let mut stmt = conn
-            .prepare("SELECT * FROM devices ORDER BY registered_at")
-            .map_err(map_db)?;
-        let rows = stmt.query_map([], row_to_device).map_err(map_db)?;
+        let mut stmt = conn.prepare("SELECT * FROM devices ORDER BY registered_at")?;
+        let rows = stmt.query_map([], row_to_device)?;
         rows.collect::<rusqlite::Result<_>>().map_err(map_db)
     })
 }
@@ -58,14 +56,12 @@ pub fn ensure_device(db: &Database, id: &str, platform: &str, app_version: &str)
             "INSERT OR IGNORE INTO devices (id, platform, app_version)
              VALUES (?1, ?2, ?3)",
             params![id, platform, app_version],
-        )
-        .map_err(map_db)?;
+        )?;
 
         conn.execute(
             "UPDATE devices SET app_version = ?1 WHERE id = ?2",
             params![app_version, id],
-        )
-        .map_err(map_db)?;
+        )?;
 
         conn.query_row("SELECT * FROM devices WHERE id = ?1", [id], row_to_device)
             .map_err(map_db)
@@ -86,8 +82,7 @@ pub fn describe_this_device(db: &Database, id: &str, key_id: &str, name: &str) -
         conn.execute(
             "UPDATE devices SET key_id = ?1, name = COALESCE(name, ?2) WHERE id = ?3",
             params![key_id, clean_name(name), id],
-        )
-        .map_err(map_db)?;
+        )?;
         Ok(())
     })
 }
@@ -102,8 +97,7 @@ pub fn rename_device(db: &Database, id: &str, name: &str) -> Result<Device> {
         conn.execute(
             "UPDATE devices SET name = ?1 WHERE id = ?2",
             params![name, id],
-        )
-        .map_err(map_db)?;
+        )?;
         conn.query_row("SELECT * FROM devices WHERE id = ?1", [id], row_to_device)
             .map_err(map_db)
     })
@@ -134,8 +128,7 @@ pub(crate) fn clean_name_of(
             [device_id],
             |row| row.get::<_, Option<String>>(0),
         )
-        .optional()
-        .map_err(map_db)?
+        .optional()?
         .flatten()
         .map(|name| clean_name(&name))
         .filter(|name| !name.is_empty()))
@@ -145,13 +138,9 @@ pub(crate) fn clean_name_of(
 /// brought along. A name with nothing left goes.
 pub(crate) fn clean_names(conn: &rusqlite::Connection) -> Result<()> {
     let names: Vec<(String, String)> = {
-        let mut stmt = conn
-            .prepare("SELECT id, name FROM main.devices WHERE name IS NOT NULL")
-            .map_err(map_db)?;
-        let rows = stmt
-            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
-            .map_err(map_db)?;
-        rows.collect::<rusqlite::Result<_>>().map_err(map_db)?
+        let mut stmt = conn.prepare("SELECT id, name FROM main.devices WHERE name IS NOT NULL")?;
+        let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        rows.collect::<rusqlite::Result<_>>()?
     };
     for (id, name) in names {
         let clean = clean_name(&name);
@@ -159,8 +148,7 @@ pub(crate) fn clean_names(conn: &rusqlite::Connection) -> Result<()> {
             conn.execute(
                 "UPDATE main.devices SET name = ?1 WHERE id = ?2",
                 params![(!clean.is_empty()).then_some(clean), id],
-            )
-            .map_err(map_db)?;
+            )?;
         }
     }
     Ok(())

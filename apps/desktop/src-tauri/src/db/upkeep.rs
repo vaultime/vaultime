@@ -29,7 +29,7 @@ pub fn reclaim_space(db: &Database) -> Result<i64> {
         if free < VACUUM_MIN_FREE_BYTES || free * 100 < total * VACUUM_MIN_FREE_PERCENT {
             return Ok(0);
         }
-        conn.execute_batch("VACUUM;").map_err(map_db)?;
+        conn.execute_batch("VACUUM;")?;
         // Rows may be numbered anew, and remembered checks go by their numbers.
         crate::integrity::forget_checks();
         let reclaimed = total - pragma(conn, "page_count")? * pragma(conn, "page_size")?;

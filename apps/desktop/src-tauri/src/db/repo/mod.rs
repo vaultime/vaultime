@@ -29,6 +29,12 @@ pub(crate) fn map_db(error: rusqlite::Error) -> VaultimeError {
     }
 }
 
+impl From<rusqlite::Error> for VaultimeError {
+    fn from(error: rusqlite::Error) -> Self {
+        map_db(error)
+    }
+}
+
 /// Whether `error` says another connection holds the database.
 pub(crate) fn is_busy(error: &rusqlite::Error) -> bool {
     matches!(

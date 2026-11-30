@@ -36,8 +36,7 @@ pub fn create_snapshot(
                 (id, source_device_id, checksum, remote_path, restore_point_label)
              VALUES (?1, ?2, ?3, ?4, ?5)",
             params![id, source_device_id, checksum, location_path, label],
-        )
-        .map_err(map_db)?;
+        )?;
 
         conn.query_row(
             "SELECT * FROM backup_snapshots WHERE id = ?1",
@@ -50,17 +49,13 @@ pub fn create_snapshot(
 
 pub fn list_snapshots(db: &Database, limit: usize) -> Result<Vec<BackupSnapshot>> {
     db.with_conn(|conn| {
-        let mut stmt = conn
-            .prepare(
-                "SELECT * FROM backup_snapshots
+        let mut stmt = conn.prepare(
+            "SELECT * FROM backup_snapshots
                  ORDER BY created_at DESC
                  LIMIT ?1",
-            )
-            .map_err(map_db)?;
+        )?;
 
-        let rows = stmt
-            .query_map([limit as i64], row_to_backup_snapshot)
-            .map_err(map_db)?;
+        let rows = stmt.query_map([limit as i64], row_to_backup_snapshot)?;
 
         rows.collect::<rusqlite::Result<Vec<_>>>().map_err(map_db)
     })
