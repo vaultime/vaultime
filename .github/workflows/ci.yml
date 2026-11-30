@@ -270,6 +270,7 @@ jobs:
           name: android-app
           path: |
             vaultime-android.png
+            vaultime-android-home.png
             ${{ env.APK }}
           if-no-files-found: ignore
           retention-days: 14

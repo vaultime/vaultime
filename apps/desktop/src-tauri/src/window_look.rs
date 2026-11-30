@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 use tauri::image::Image;
 use tauri::{AppHandle, Manager, Runtime, State};
 
+use crate::color::rgb;
 use crate::constants::{WINDOW_ICON_PX, WINDOW_LOOK_SETTING};
 use crate::db::connection::Database;
 use crate::db::repo::settings;
@@ -154,16 +155,6 @@ pub fn redraw<R: Runtime>(app: &AppHandle<R>) {
     }
 }
 
-/// `#rrggbb` as red, green and blue. Anything else is no color.
-fn rgb(color: &str) -> Option<[u8; 3]> {
-    let hex = color.strip_prefix('#')?;
-    if hex.len() != 6 || !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-        return None;
-    }
-    let channel = |start: usize| u8::from_str_radix(&hex[start..start + 2], 16).ok();
-    Some([channel(0)?, channel(2)?, channel(4)?])
-}
-
 /// The logo in an accent.
 pub fn draw_icon(accent: &str) -> Option<Image<'static>> {
     let rgba = draw_logo(accent, WINDOW_ICON_PX)?;
@@ -291,23 +282,6 @@ mod tests {
         let (x, y) = (size / 2, size * 520 / 1024);
         let start = (y * size + x) * 4;
         icon.rgba()[start..start + 4].try_into().unwrap()
-    }
-
-    #[test]
-    fn reads_plain_colors_only() {
-        assert_eq!(rgb("#9d7cff"), Some([0x9d, 0x7c, 0xff]));
-        assert_eq!(rgb("#9D7CFF"), Some([0x9d, 0x7c, 0xff]));
-        for wrong in [
-            "9d7cff",
-            "#9d7cf",
-            "#9d7cffa",
-            "#9d7cfg",
-            "red",
-            "#9d7cff\"/>",
-            "",
-        ] {
-            assert_eq!(rgb(wrong), None, "{wrong}");
-        }
     }
 
     #[test]

@@ -28,13 +28,13 @@ describe("what a build can do", () => {
     expect(Object.keys(can).filter((name) => can[name as keyof typeof can])).toEqual(["trackLive"]);
   });
 
-  it("leaves out the tray, the window, programs, live tracking, updates and files on a phone", async () => {
+  it("leaves out the tray, window sizes, programs, live tracking, updates and files on a phone", async () => {
     const can = await capabilities(false, "android");
     const left = Object.entries(can)
       .filter(([, yes]) => !yes)
       .map(([name]) => name);
     expect(left.sort()).toEqual(
-      ["colorWindow", "runInBackground", "sizeWindow", "trackLive", "updateItself", "useFiles", "watchPrograms"].sort(),
+      ["runInBackground", "sizeWindow", "trackLive", "updateItself", "useFiles", "watchPrograms"].sort(),
     );
   });
 });

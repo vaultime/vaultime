@@ -7,6 +7,7 @@ pub mod appearance;
 pub mod assets;
 pub mod backup;
 pub mod boot;
+pub mod color;
 pub mod commands;
 pub mod constants;
 pub mod db;
@@ -228,6 +229,8 @@ fn command_handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'sta
         appearance::clear_background_image,
         #[cfg(desktop)]
         window_look::set_window_look,
+        #[cfg(mobile)]
+        phone::bars::set_window_look,
         #[cfg(mobile)]
         phone::get_start_notice,
         #[cfg(mobile)]

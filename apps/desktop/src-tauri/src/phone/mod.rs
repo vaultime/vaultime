@@ -5,6 +5,7 @@
 //! what was played from the usage history, and its page says what the
 //! desktop shows in message boxes.
 
+pub(crate) mod bars;
 pub(crate) mod usage;
 
 use std::path::PathBuf;
@@ -29,6 +30,7 @@ pub(crate) struct Start {
 pub(crate) fn builder(log: tauri::plugin::TauriPlugin<Wry>) -> tauri::Builder<Wry> {
     tauri::Builder::default()
         .plugin(log)
+        .plugin(bars::plugin())
         .plugin(usage::plugin())
         .setup(setup)
 }

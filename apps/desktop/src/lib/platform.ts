@@ -31,7 +31,7 @@ export interface Capabilities {
   updateItself: boolean;
   /** Keep what the next start reads early, like the look, in the browser's storage. */
   keepLocalData: boolean;
-  /** Color the title bar and the tray icon with the look. */
+  /** Color the window around the page with the look: the title bar and the tray icon, or a phone's bars. */
   colorWindow: boolean;
   /** Track games while they run, which the demo shows with its sample data. */
   trackLive: boolean;
@@ -39,9 +39,10 @@ export interface Capabilities {
 
 /**
  * The desktop app does it all. The demo on the website stays in its page and
- * leaves nothing behind. A phone has no tray, window or programs to watch,
- * sees no game run, updates through its store app and opens files only
- * through the share sheet, which it does not have yet.
+ * leaves nothing behind. A phone has no tray, window sizes or programs to
+ * watch, colors its bars where a desktop colors its title bar, sees no game
+ * run, updates through its store app and opens files only through the share
+ * sheet, which it does not have yet.
  */
 export const CAN: Capabilities = {
   useFiles: !DEMO && !PHONE,
@@ -52,7 +53,7 @@ export const CAN: Capabilities = {
   sizeWindow: !DEMO && !PHONE,
   updateItself: !DEMO && !PHONE,
   keepLocalData: !DEMO,
-  colorWindow: !DEMO && !PHONE,
+  colorWindow: !DEMO,
   trackLive: !PHONE,
 };
 

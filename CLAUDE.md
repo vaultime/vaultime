@@ -45,7 +45,9 @@ downloads.
   reports them only from version 140, and tells the page the rest as CSS
   variables on its root, set before its scripts run: `--gesture-*` for the
   strips where a swipe means back or home and `--keyboard`
-  (`PageEnvironment.kt`). The smoke test checks that the page hears them.
+  (`PageEnvironment.kt`). The bars take the window tone of the page through
+  `set_window_look`, as the title bar does on a desktop. The smoke test
+  checks that the page hears them and colors the bars.
 - Windows uses Win32 APIs for foreground and idle detection. Linux talks to
   the X server directly (x11rb, XWayland included) and reads GNOME's idle
   monitor over D-Bus on Wayland, with a CPU heuristic as the fallback.

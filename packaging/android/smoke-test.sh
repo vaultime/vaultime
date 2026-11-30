@@ -4,15 +4,17 @@
 
 # Installs the APK on the running emulator or phone, gives it usage access,
 # starts Vaultime and checks that the core opened its data, asked the usage
-# plugin and nothing crashed, that the page hears where the bars are when
-# the screen turns, and that back on the first page leaves it running.
-# Saves what the screen shows to the second argument.
+# plugin and nothing crashed, that the library colors the bars, that the
+# page hears where the bars are when the screen turns, and that back on the
+# first page leaves it running. Saves what the screen shows at the start to
+# the second argument, and the library beside it with -home in its name.
 #
 #   packaging/android/smoke-test.sh <apk> [screenshot.png]
 set -euo pipefail
 
 apk=${1:?usage: smoke-test.sh <apk> [screenshot.png]}
 shot=${2:-vaultime-android.png}
+home_shot=${shot%.png}-home.png
 package=com.vaultime.app
 # How long the core may take to register the device, in seconds.
 start_budget=90
@@ -26,6 +28,10 @@ idle_budget=120
 back_wait=3
 # How long the page may take to hear of a turned screen, in seconds.
 turn_wait=3
+# How long the library may take to color the bars, in seconds.
+look_budget=30
+# How often to look for what to tap while WebView builds its accessibility tree.
+tap_tries=5
 
 # Puts a system setting back as it was, unset included.
 put_back() {
@@ -51,6 +57,26 @@ restore() {
   changed=()
 }
 trap restore EXIT
+
+# Taps what shows this text on the screen, as Android's accessibility tree
+# reads the page, and looks again while WebView builds that tree. Fails when
+# nothing shows it.
+tap_text() {
+  local tree node try
+  for ((try = 0; try < tap_tries; try++)); do
+    adb shell uiautomator dump /sdcard/vaultime-screen.xml >/dev/null
+    tree=$(adb exec-out cat /sdcard/vaultime-screen.xml)
+    adb shell rm -f /sdcard/vaultime-screen.xml
+    if node=$(grep -oE "(text|content-desc)=\"$1\"[^>]*bounds=\"\[[0-9]+,[0-9]+\]\[[0-9]+,[0-9]+\]\"" <<<"$tree"); then
+      node=${node%%$'\n'*}
+      read -r left top right bottom <<<"$(grep -oE '[0-9]+' <<<"${node##*bounds=}" | tr '\n' ' ')"
+      adb shell input tap $(((left + right) / 2)) $(((top + bottom) / 2))
+      return 0
+    fi
+    sleep 1
+  done
+  return 1
+}
 
 adb wait-for-device
 adb install -r "$apk"
@@ -102,6 +128,27 @@ if grep -qE "FATAL EXCEPTION|panicked" <<<"$log"; then
 fi
 pid=$(adb shell pidof "$package" | tr -d '\r') || true
 [ -n "$pid" ] || { echo "Vaultime is not running"; status=1; }
+
+# A fresh install asks for games first. Put off, it opens the library, whose
+# look colors the bars.
+tap_text "Not now" || echo "no setup to put off"
+painted=false
+for _ in $(seq "$look_budget"); do
+  log=$(adb logcat -d)
+  if grep -q "the bars take" <<<"$log"; then
+    painted=true
+    break
+  fi
+  sleep 1
+done
+sleep "$paint_wait"
+adb exec-out screencap -p > "$home_shot"
+grep "the bars take" <<<"$log" || true
+$painted || { echo "the page did not color the bars"; status=1; }
+if grep -qE "FATAL EXCEPTION|panicked" <<<"$log"; then
+  echo "Vaultime crashed in the library"
+  status=1
+fi
 
 # Turning the screen moves the bars. The page keeps running and hears where
 # they are now.
