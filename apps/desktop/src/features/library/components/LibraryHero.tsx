@@ -15,9 +15,9 @@ import { LastPlayed } from "@/features/library/components/LastPlayed";
 import type { GameSummary } from "@/features/library/library-context";
 import { BRAND_TINT } from "@/lib/game-tint";
 import { nextMark } from "@/lib/milestones";
+import { CAN } from "@/lib/platform";
 import { libraryPlaytime } from "@/lib/sentences";
 import { numberWords } from "@/lib/words";
-import { DEMO } from "@/lib/demo";
 
 type HeroProps =
   | { kind: "game"; summary: GameSummary; playing: boolean; weekRuntimeMs: number }
@@ -39,7 +39,7 @@ export function LibraryHero(props: HeroProps) {
           <TintedButton tint={BRAND_TINT} solid onClick={props.onDiscover}>
             Discover games
           </TintedButton>
-          {!DEMO && (
+          {CAN.useFiles && (
             <TintedButton tint={BRAND_TINT} onClick={props.onAdd}>
               Add a game
             </TintedButton>
@@ -64,7 +64,7 @@ export function LibraryHero(props: HeroProps) {
           <TintedButton tint={BRAND_TINT} solid onClick={props.onDiscover}>
             Discover more games
           </TintedButton>
-          {!DEMO && (
+          {CAN.useFiles && (
             <TintedButton tint={BRAND_TINT} onClick={props.onAdd}>
               Add a game
             </TintedButton>

@@ -31,11 +31,10 @@ import {
   SETTING_KEYS,
   VAULTIME_URL,
 } from "@/lib/constants";
-import { autostartEnabled, disableAutostart, enableAutostart, openUrl, relaunch } from "@/lib/platform";
+import { autostartEnabled, CAN, disableAutostart, enableAutostart, openUrl, relaunch } from "@/lib/platform";
 import * as api from "@/lib/tauri";
 import type { BackupSnapshot, TrackingDiagnostics, TrayStatus } from "@/lib/types";
 import { describeError, logFailure } from "@/lib/utils";
-import { DEMO } from "@/lib/demo";
 import { useScrollToAnchor } from "@/lib/anchors";
 import { loadReleaseNotes, type Release } from "@/lib/whats-new";
 import { numberWords } from "@/lib/words";
@@ -287,7 +286,7 @@ export function SettingsPage() {
           </PageRow>
         </PageSection>
 
-        {!DEMO && (
+        {CAN.runInBackground && (
           <PageSection title="In the background" description="Vaultime counts games only while it runs.">
             <PageRow
               label="Keep tracking when the window is closed"
@@ -338,7 +337,7 @@ export function SettingsPage() {
 
         <AppearanceSection />
 
-        {!DEMO && <WindowSection />}
+        {CAN.sizeWindow && <WindowSection />}
 
         <PageSection title="Journal">
           <PageRow
@@ -376,7 +375,7 @@ export function SettingsPage() {
           </PageSection>
         )}
 
-        {!DEMO && (
+        {CAN.watchPrograms && (
           <>
             <IgnoredSection onError={setError} />
 
@@ -386,25 +385,35 @@ export function SettingsPage() {
 
         <DetectionSection diagnostics={diagnostics} platform={platform} />
 
-        {!DEMO && (
+        {CAN.meetOtherPcs && (
           <>
             <ThisPcSection onError={setError} />
 
             <OtherPcsSection onError={setError} />
+          </>
+        )}
 
-            <LocalBackupsSection
-              initial={backups}
-              start={intent === "backup"}
-              onError={setError}
-              onRestartRequired={() => setRestartRequired(true)}
-            />
+        {CAN.useFiles && (
+          <LocalBackupsSection
+            initial={backups}
+            start={intent === "backup"}
+            onError={setError}
+            onRestartRequired={() => setRestartRequired(true)}
+          />
+        )}
 
-            <SyncFolderSection onError={setError} onRestartRequired={() => setRestartRequired(true)} />
+        {CAN.meetOtherPcs && (
+          <SyncFolderSection onError={setError} onRestartRequired={() => setRestartRequired(true)} />
+        )}
 
-            <CloudBackupSection onError={setError} />
+        {CAN.goOnline && <CloudBackupSection onError={setError} />}
 
-            <ExportSection start={intent === "export-csv" ? "csv" : intent === "export-json" ? "json" : null} />
+        {CAN.useFiles && (
+          <ExportSection start={intent === "export-csv" ? "csv" : intent === "export-json" ? "json" : null} />
+        )}
 
+        {CAN.goOnline && (
+          <>
             <PageSection title="About">
               <PageRow label="Version">
                 <span className="font-mono">{appVersion ?? "unknown"}</span>

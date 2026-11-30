@@ -11,7 +11,7 @@ import { Switch } from "@/components/ui/switch";
 import { useAppearance } from "@/features/appearance/appearance-context";
 import { useLibrary } from "@/features/library/library-context";
 import { HOUR_MS, SHARE_COPIED_NOTE_MS, SHARE_FORMATS, SHARE_TOP_GAMES } from "@/lib/constants";
-import { saveFileDialog } from "@/lib/platform";
+import { CAN, saveFileDialog } from "@/lib/platform";
 import { onRadioKeys, radioTabIndex } from "@/lib/radio-group";
 import {
   buildShareCard,
@@ -26,7 +26,6 @@ import {
   type ShareOptions,
 } from "@/lib/share-card";
 import type { YearStats } from "@/lib/stats";
-import { DEMO } from "@/lib/demo";
 import * as api from "@/lib/tauri";
 import type { ThemeMode } from "@/lib/theme";
 import { formatHoursShort } from "@/lib/time";
@@ -247,7 +246,7 @@ export function ShareYearDialog({
               setCardMode={setCardMode}
               empty={!card}
               actions={
-                DEMO ? null : (
+                !CAN.useFiles ? null : (
                   <>
                     <Button onClick={() => void save()} disabled={!card || busy !== null}>
                       {busy === "save" ? <Loader2 className="animate-spin" /> : <Download />}

@@ -38,13 +38,13 @@ import { GAME_GROUPS, groupGames, isGameGroup, type GameGroup } from "@/lib/game
 import { GAME_SORTS, isGameSort, sortGames, type GameSort } from "@/lib/game-sort";
 import { GAME_STATUS_LABELS, GAME_STATUSES } from "@/lib/game-status";
 import { launcherTitle, launcherWhere } from "@/lib/launchers";
+import { CAN } from "@/lib/platform";
 import { launcherPlaytime } from "@/lib/sentences";
 import { matchesGame } from "@/lib/search";
 import type { Game, GameStatus } from "@/lib/types";
 import { formatHoursShort } from "@/lib/time";
 import { scrollMotion } from "@/lib/anchors";
 import { cn, logFailure } from "@/lib/utils";
-import { DEMO } from "@/lib/demo";
 import { plural } from "@/lib/words";
 
 /** Every game, the favorites or the games of one launcher, as covers, with sorting and the ways to add more. */
@@ -183,7 +183,7 @@ export function GameGrid({
             <Search className="size-4" strokeWidth={1.8} />
             Discover
           </Button>
-          {!DEMO && (
+          {CAN.useFiles && (
             <Button onClick={onAdd}>
               <Plus className="size-4" strokeWidth={1.8} />
               Add a game

@@ -6,8 +6,7 @@ import { Crop, ImagePlus, Loader2, RefreshCw, Trash2, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { CoverCropDialog, type CropTarget } from "@/features/game-details/CoverCropDialog";
 import { ARTWORK_DIALOG_EXTENSIONS, PLAYER_ARTWORK_SOURCE } from "@/lib/constants";
-import { DEMO } from "@/lib/demo";
-import { openFileDialog } from "@/lib/platform";
+import { CAN, openFileDialog } from "@/lib/platform";
 import * as api from "@/lib/tauri";
 import type { GameAssetView } from "@/lib/types";
 import { cn, describeError } from "@/lib/utils";
@@ -96,7 +95,7 @@ export function CoverPicker({
     <AsideSection title="Cover">
       {withPreview.length === 0 ? (
         <p className="text-[13px] text-faint">
-          {DEMO
+          {!CAN.useFiles
             ? "No artwork yet."
             : scannable
               ? "No artwork yet. Scan the game folder or add an image."
@@ -106,7 +105,7 @@ export function CoverPicker({
         <div className="flex flex-col gap-4">
           <CoverGroup
             title="Added by you"
-            empty={DEMO ? "None yet." : "None yet. Add an image to frame it yourself."}
+            empty={CAN.useFiles ? "None yet. Add an image to frame it yourself." : "None yet."}
             noun="your image"
             assets={added}
             busy={busy}
@@ -141,7 +140,7 @@ export function CoverPicker({
             Scan folder
           </Button>
         )}
-        {!DEMO && (
+        {CAN.useFiles && (
           <Button variant="outline" size="sm" onClick={addImage} disabled={busy}>
             <ImagePlus className="size-3.5" />
             Add image

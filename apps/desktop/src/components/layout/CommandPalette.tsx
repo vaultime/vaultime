@@ -13,12 +13,12 @@ import { useUpdates } from "@/features/updates/update-context";
 import { PALETTE_GAMES_IDLE, PALETTE_GAMES_SEARCHING } from "@/lib/constants";
 import { GAME_STATUS_LABELS, GAME_STATUSES } from "@/lib/game-status";
 import { launcherCounts, launcherTitle } from "@/lib/launchers";
+import { CAN, type Capabilities } from "@/lib/platform";
 import { matchesGame, matchesSearch } from "@/lib/search";
 import { stepsAside } from "@/lib/game-metadata";
 import * as api from "@/lib/tauri";
 import { formatHoursShort } from "@/lib/time";
 import { cn, describeError, logFailure } from "@/lib/utils";
-import { DEMO } from "@/lib/demo";
 import { plural } from "@/lib/words";
 
 interface Command {
@@ -26,6 +26,8 @@ interface Command {
   label: string;
   hint: string;
   kind: "Game" | "Launcher" | "Page" | "Action" | "Setting";
+  /** What the build must be able to do for the command to show. */
+  needs?: keyof Capabilities;
   /** Where the command goes. */
   to?: string;
   /** What the command does, in place of going somewhere. */
@@ -43,43 +45,26 @@ const FIXED: Command[] = [
   { id: "page-stats", label: "Stats", hint: "Your year in numbers", kind: "Page", to: "/stats" },
   { id: "page-cloud", label: "Cloud", hint: "Encrypted backups on the server", kind: "Page", to: "/cloud" },
   { id: "page-settings", label: "Settings", hint: "Tracking, backups and more", kind: "Page", to: "/settings" },
-  { id: "action-add", label: "Add a game", hint: "Pick its program by hand", kind: "Action", to: "/library?add=1" },
+  { id: "action-add", label: "Add a game", hint: "Pick its program by hand", kind: "Action", to: "/library?add=1", needs: "useFiles" },
   { id: "action-discover", label: "Discover games", hint: "Scan Steam and the folders of other launchers", kind: "Action", to: "/library?discover=1" },
   { id: "page-year-in-games", label: "Year in games", hint: "Your year told in chapters", kind: "Page", to: "/stats/year" },
   { id: "action-share-year", label: "Share your year", hint: "A picture of your year in play to post", kind: "Action", to: "/stats?share=1" },
-  { id: "action-backup", label: "Save a backup", hint: "Pick a folder and save everything now", kind: "Action", to: "/settings?do=backup#local-backups" },
-  { id: "action-export-csv", label: "Export as CSV", hint: "Every session for a spreadsheet", kind: "Action", to: "/settings?do=export-csv#export" },
-  { id: "action-whats-new", label: "What's new", hint: "The changes in this version of Vaultime", kind: "Action", to: "/settings?do=whats-new#about" },
-  { id: "action-export-json", label: "Export as JSON", hint: "Sessions, games, statuses and earlier playtime", kind: "Action", to: "/settings?do=export-json#export" },
+  { id: "action-backup", label: "Save a backup", hint: "Pick a folder and save everything now", kind: "Action", to: "/settings?do=backup#local-backups", needs: "useFiles" },
+  { id: "action-export-csv", label: "Export as CSV", hint: "Every session for a spreadsheet", kind: "Action", to: "/settings?do=export-csv#export", needs: "useFiles" },
+  { id: "action-whats-new", label: "What's new", hint: "The changes in this version of Vaultime", kind: "Action", to: "/settings?do=whats-new#about", needs: "goOnline" },
+  { id: "action-export-json", label: "Export as JSON", hint: "Sessions, games, statuses and earlier playtime", kind: "Action", to: "/settings?do=export-json#export", needs: "useFiles" },
   { id: "setting-idle", label: "Idle time", hint: "When time stops counting as active", kind: "Setting", to: "/settings#tracking" },
-  { id: "setting-this-pc", label: "This PC", hint: "Its name and the ledger of its sessions", kind: "Setting", to: "/settings#this-pc" },
-  { id: "setting-other-pcs", label: "Other PCs", hint: "Merge the sessions of another PC from its backup", kind: "Setting", to: "/settings#other-pcs" },
-  { id: "setting-backups", label: "Local backups", hint: "Save, restore and where daily backups go", kind: "Setting", to: "/settings#local-backups" },
-  { id: "setting-cloud", label: "Cloud backup", hint: "Turn the Cloud page on or off", kind: "Setting", to: "/settings#cloud-backup" },
+  { id: "setting-this-pc", label: "This PC", hint: "Its name and the ledger of its sessions", kind: "Setting", to: "/settings#this-pc", needs: "meetOtherPcs" },
+  { id: "setting-other-pcs", label: "Other PCs", hint: "Merge the sessions of another PC from its backup", kind: "Setting", to: "/settings#other-pcs", needs: "meetOtherPcs" },
+  { id: "setting-backups", label: "Local backups", hint: "Save, restore and where daily backups go", kind: "Setting", to: "/settings#local-backups", needs: "useFiles" },
+  { id: "setting-cloud", label: "Cloud backup", hint: "Turn the Cloud page on or off", kind: "Setting", to: "/settings#cloud-backup", needs: "goOnline" },
   { id: "setting-appearance", label: "Appearance", hint: "Light or dark, ground, accent and background", kind: "Setting", to: "/settings#appearance" },
-  { id: "setting-window", label: "Window size", hint: "Compact to Extra large, or free", kind: "Setting", to: "/settings#window" },
+  { id: "setting-window", label: "Window size", hint: "Compact to Extra large, or free", kind: "Setting", to: "/settings#window", needs: "sizeWindow" },
   { id: "setting-journal", label: "Steam screenshots", hint: "Show them under their sessions in the journal", kind: "Setting", to: "/settings#journal" },
-  { id: "setting-ignored", label: "Ignored programs", hint: "Programs that are no game", kind: "Setting", to: "/settings#ignored-programs" },
-  { id: "setting-earlier", label: "Earlier playtime", hint: "Steam's count from before Vaultime", kind: "Setting", to: "/settings#earlier-playtime" },
-  { id: "setting-about", label: "About", hint: "Version, license and updates", kind: "Setting", to: "/settings#about" },
+  { id: "setting-ignored", label: "Ignored programs", hint: "Programs that are no game", kind: "Setting", to: "/settings#ignored-programs", needs: "watchPrograms" },
+  { id: "setting-earlier", label: "Earlier playtime", hint: "Steam's count from before Vaultime", kind: "Setting", to: "/settings#earlier-playtime", needs: "watchPrograms" },
+  { id: "setting-about", label: "About", hint: "Version, license and updates", kind: "Setting", to: "/settings#about", needs: "goOnline" },
 ];
-
-/** What the demo leaves out, as it needs files, other PCs or the internet. */
-const LEFT_OUT_OF_DEMO = new Set([
-  "action-add",
-  "action-backup",
-  "action-export-csv",
-  "action-export-json",
-  "action-whats-new",
-  "setting-this-pc",
-  "setting-other-pcs",
-  "setting-backups",
-  "setting-cloud",
-  "setting-window",
-  "setting-ignored",
-  "setting-earlier",
-  "setting-about",
-]);
 
 export function CommandPalette({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
   const navigate = useNavigate();
@@ -124,11 +109,11 @@ export function CommandPalette({ open, onOpenChange }: { open: boolean; onOpenCh
       : [];
     const fixed: Command[] = [
       ...FIXED.filter(
-        (command) => (cloudEnabled || command.id !== "page-cloud") && !(DEMO && LEFT_OUT_OF_DEMO.has(command.id)),
+        (command) => (cloudEnabled || command.id !== "page-cloud") && (!command.needs || CAN[command.needs]),
       ),
     ];
     // A package manager that installed Vaultime brings its updates.
-    if (!updates.managedBy && !DEMO) {
+    if (!updates.managedBy && CAN.updateItself) {
       fixed.push({
         id: "action-updates",
         label: "Check for updates",

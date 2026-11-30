@@ -5,8 +5,7 @@ import { FileIcon, Folder } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Field } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
-import { DEMO } from "@/lib/demo";
-import { openFileDialog } from "@/lib/platform";
+import { CAN, openFileDialog } from "@/lib/platform";
 
 /** File types offered when choosing a game's program. The empty one is Linux binaries. */
 const EXECUTABLE_EXTENSIONS = ["exe", "app", "sh", "bat", "cmd", ""];
@@ -67,7 +66,7 @@ export function GameFields({
             value={executablePath}
             className="flex-1 font-mono text-xs"
           />
-          {!DEMO && (
+          {CAN.useFiles && (
             <Button variant="outline" size="icon" aria-label="Choose the program" onClick={chooseExecutable}>
               <FileIcon className="size-4" />
             </Button>
@@ -83,7 +82,7 @@ export function GameFields({
             value={installFolder}
             className="flex-1 font-mono text-xs"
           />
-          {!DEMO && (
+          {CAN.useFiles && (
             <Button variant="outline" size="icon" aria-label="Choose the install folder" onClick={chooseFolder}>
               <Folder className="size-4" />
             </Button>

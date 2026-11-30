@@ -10,7 +10,6 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 import { Slider } from "@/components/ui/slider";
 import { useAppearance } from "@/features/appearance/appearance-context";
 import { useLibrary } from "@/features/library/library-context";
-import { DEMO } from "@/lib/demo";
 import { formatOklch, oklchToHex } from "@/lib/color";
 import {
   ACCENT_LEVELS,
@@ -20,7 +19,7 @@ import {
   BACKGROUND_DIM_PERCENT,
   GAME_ACCENT,
 } from "@/lib/constants";
-import { openFileDialog } from "@/lib/platform";
+import { CAN, openFileDialog } from "@/lib/platform";
 import { onRadioKeys, radioTabIndex } from "@/lib/radio-group";
 import {
   ACCENT_SWATCH_IDS,
@@ -329,7 +328,7 @@ export function AppearanceSection() {
               </span>
             )}
             <div className="flex flex-wrap gap-2">
-              {!DEMO && (
+              {CAN.useFiles && (
                 <Button variant="outline" size="sm" onClick={() => void choosePicture()} disabled={busy}>
                   {busy ? <Loader2 className="size-3.5 animate-spin" /> : <ImagePlus className="size-3.5" />}
                   Choose a picture

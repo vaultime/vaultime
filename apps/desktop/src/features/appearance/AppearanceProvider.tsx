@@ -33,6 +33,7 @@ import {
   WINDOW_LOOK_INTERVAL_MS,
 } from "@/lib/constants";
 import { averageLightness } from "@/lib/game-tint";
+import { CAN } from "@/lib/platform";
 import * as api from "@/lib/tauri";
 import {
   accentHues,
@@ -47,7 +48,6 @@ import {
 } from "@/lib/theme";
 import { usePageVisible } from "@/lib/use-page-visible";
 import { logFailure } from "@/lib/utils";
-import { DEMO } from "@/lib/demo";
 
 const DARK_QUERY = "(prefers-color-scheme: dark)";
 
@@ -168,7 +168,7 @@ export function AppearanceProvider({ children }: { children: ReactNode }) {
   useLayoutEffect(() => {
     applyLook(mode, tokens);
     // The demo on the website leaves nothing in the visitor's browser.
-    if (DEMO) return;
+    if (!CAN.keepLocalData) return;
     try {
       const cached: CachedLook = {
         appearance,
@@ -185,7 +185,7 @@ export function AppearanceProvider({ children }: { children: ReactNode }) {
 
   // Written apart from the look, only when the game changes.
   useEffect(() => {
-    if (!gamesKnown || DEMO) return;
+    if (!gamesKnown || !CAN.keepLocalData) return;
     try {
       localStorage.setItem(APPEARANCE_GAME_CACHE_KEY, JSON.stringify(games.home));
     } catch {

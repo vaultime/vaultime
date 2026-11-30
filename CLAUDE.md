@@ -90,8 +90,9 @@ Frontend, from `apps/desktop`:
 - The landing page offers that UI as a demo, which `scripts/build-site.py`
   builds into `/demo` with `VITE_DEMO=1`: the made-up games only, and nothing
   that needs files, other PCs, the internet or the system. A new control that
-  needs one of those stays out of the demo behind `DEMO` from `lib/demo.ts`,
-  and the demo leaves no request outside its folder.
+  needs one of those shows only when `CAN` in `lib/platform.ts` says the
+  build can do it, which the demo turns off, and the demo leaves no request
+  outside its folder. Only the demo's router reads `DEMO` itself.
 
 Rust, from `apps/desktop/src-tauri` or `apps/api`:
 

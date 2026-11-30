@@ -8,6 +8,40 @@
  * demo and a phone can answer them their own way.
  */
 
+import { DEMO } from "./demo";
+
+/** What a build of the app can do. A page shows a control only when the build can do what it needs. */
+export interface Capabilities {
+  /** Pick and save files and folders with the system's dialogs. */
+  useFiles: boolean;
+  /** Open links, reach a cloud server and read what's new. */
+  goOnline: boolean;
+  /** This PC's ledger, other PCs' backups and the sync folder. */
+  meetOtherPcs: boolean;
+  /** Watch the programs of this PC: ignored programs and Steam's earlier playtime. */
+  watchPrograms: boolean;
+  /** Stay in the tray when the window closes and start with the system. */
+  runInBackground: boolean;
+  /** Give the window one of the fixed sizes. */
+  sizeWindow: boolean;
+  /** Update itself. */
+  updateItself: boolean;
+  /** Keep what the next start reads early, like the look, in the browser's storage. */
+  keepLocalData: boolean;
+}
+
+/** The desktop app does it all. The demo on the website stays in its page and leaves nothing behind. */
+export const CAN: Capabilities = {
+  useFiles: !DEMO,
+  goOnline: !DEMO,
+  meetOtherPcs: !DEMO,
+  watchPrograms: !DEMO,
+  runInBackground: !DEMO,
+  sizeWindow: !DEMO,
+  updateItself: !DEMO,
+  keepLocalData: !DEMO,
+};
+
 export { listen } from "@tauri-apps/api/event";
 export {
   disable as disableAutostart,
