@@ -42,7 +42,7 @@ export default defineConfig([
     rules: { 'no-restricted-imports': ['error', { patterns: [TAURI_IMPORTS, DEMO_IMPORT] }] },
   },
   {
-    files: ['src/main.tsx', 'src/components/layout/TopBar.tsx'],
+    files: ['src/main.tsx', 'src/features/shell/TopBar.tsx'],
     rules: { 'no-restricted-imports': ['error', { patterns: [TAURI_IMPORTS] }] },
   },
   {

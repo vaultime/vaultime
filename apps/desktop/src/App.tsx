@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { Routes, Route, Navigate } from "react-router";
-import { AppLayout } from "@/components/layout/AppLayout";
+import { AppLayout } from "@/features/shell/AppLayout";
 import { HomePage } from "@/features/library/HomePage";
 import { LibraryPage } from "@/features/library/LibraryPage";
 import { JournalPage } from "@/features/journal/JournalPage";
