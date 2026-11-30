@@ -11,7 +11,6 @@ use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Local};
 use log::{error, info, warn};
-use rfd::{MessageButtons, MessageDialog, MessageDialogResult, MessageLevel};
 use rusqlite::{Connection, OpenFlags};
 
 use crate::AppContext;
@@ -22,57 +21,22 @@ use crate::db::connection::Database;
 use crate::db::migrate;
 use crate::error::VaultimeError;
 
-const TITLE: &str = "Vaultime";
-const RESTORE: &str = "Restore the backup";
-const QUIT: &str = "Quit";
 /// The files of a database in WAL mode, besides the database itself.
 const DATABASE_SIDE_FILES: [&str; 2] = ["-wal", "-shm"];
 
-/// Says why Vaultime cannot start and quits. Nothing runs yet at this point,
-/// so quitting leaves nothing half done.
-pub fn fatal(message: &str) -> ! {
-    error!("{message}");
-    MessageDialog::new()
-        .set_level(MessageLevel::Error)
-        .set_title(TITLE)
-        .set_description(message)
-        .set_buttons(MessageButtons::Ok)
-        .show();
-    std::process::exit(1);
-}
-
-/// Opens the database. When it does not open, the player may set it aside
-/// and start from the newest automatic backup. Quits when there is none or
-/// the player declines.
-pub fn open_database(context: &AppContext, assets: &AssetManager, db_path: &Path) -> Database {
-    match open_or_restore(context, assets, db_path, ask_to_restore) {
-        Ok((database, None)) => database,
-        Ok((database, Some(note))) => {
-            MessageDialog::new()
-                .set_level(MessageLevel::Info)
-                .set_title(TITLE)
-                .set_description(note)
-                .set_buttons(MessageButtons::Ok)
-                .show();
-            database
-        }
-        Err(Stop::Declined) => std::process::exit(1),
-        Err(Stop::Fatal(message)) => fatal(&message),
-    }
-}
-
 /// Why Vaultime does not start after all.
 #[derive(Debug, PartialEq, Eq)]
-enum Stop {
+pub enum Stop {
     /// The player chose to quit.
     Declined,
     /// What to tell the player before quitting.
     Fatal(String),
 }
 
-/// The steps of `open_database`, with `ask` deciding on the restore. Returns
-/// the database and, after a restore, what to tell the player.
-fn open_or_restore(
+/// Opens the database. When it does not open, `ask` decides whether to set
+/// it aside and start from the newest automatic backup. Returns the
+/// database and, after a restore, what to tell the player.
+pub fn open_database(
     context: &AppContext,
     assets: &AssetManager,
     db_path: &Path,
@@ -153,23 +117,12 @@ fn open_or_restore(
     }
 }
 
-/// Asks whether to start from `backup`. True when the player agreed.
-fn ask_to_restore(reason: &str, backup: &Path) -> bool {
-    let answer = MessageDialog::new()
-        .set_level(MessageLevel::Warning)
-        .set_title(TITLE)
-        .set_description(format!(
-            "Vaultime could not open its database. {reason}\n\nIt can set the database aside and start from the newest automatic backup, saved {}. Play recorded after that stays only in the database set aside.\n\nWhen another program may be using the file, quit and start Vaultime again later.",
-            saved_at(backup)
-        ))
-        .set_buttons(MessageButtons::OkCancelCustom(RESTORE.into(), QUIT.into()))
-        .show();
-    // Linux answers Ok for the first of two custom buttons.
-    match answer {
-        MessageDialogResult::Ok => true,
-        MessageDialogResult::Custom(label) => label == RESTORE,
-        _ => false,
-    }
+/// The question `open_database` asks before it starts from `backup`.
+pub fn restore_question(reason: &str, backup: &Path) -> String {
+    format!(
+        "Vaultime could not open its database. {reason}\n\nIt can set the database aside and start from the newest automatic backup, saved {}. Play recorded after that stays only in the database set aside.\n\nWhen another program may be using the file, quit and start Vaultime again later.",
+        saved_at(backup)
+    )
 }
 
 /// Where automatic backups go, read from the database that did not open
@@ -341,7 +294,7 @@ mod tests {
         damage(&db_path);
 
         let mut asked = None;
-        let (database, note) = open_or_restore(&context, &assets, &db_path, |reason, backup| {
+        let (database, note) = open_database(&context, &assets, &db_path, |reason, backup| {
             asked = Some((reason.to_owned(), backup.to_path_buf()));
             true
         })
@@ -394,7 +347,7 @@ mod tests {
         };
         let before = files(&context.app_dir);
 
-        let declined = open_or_restore(&context, &assets, &db_path, |_, _| false).err();
+        let declined = open_database(&context, &assets, &db_path, |_, _| false).err();
         assert_eq!(declined, Some(Stop::Declined));
         assert_eq!(files(&context.app_dir), before);
 
@@ -403,7 +356,7 @@ mod tests {
             auto::newest_complete(&context.app_dir.join(AUTO_BACKUP_DIR), &context.device_id)
                 .unwrap();
         fs::write(backup.join(crate::constants::DATABASE_FILE), "damaged too").unwrap();
-        let failed = open_or_restore(&context, &assets, &db_path, |_, _| true).err();
+        let failed = open_database(&context, &assets, &db_path, |_, _| true).err();
         assert!(
             matches!(&failed, Some(Stop::Fatal(message)) if message.contains("did not restore")),
             "{failed:?}"
@@ -424,7 +377,7 @@ mod tests {
             )
             .unwrap();
         }
-        let refused = open_or_restore(&context, &assets, &db_path, |_, _| {
+        let refused = open_database(&context, &assets, &db_path, |_, _| {
             panic!("a newer database must not be offered for a restore")
         })
         .err();
@@ -446,7 +399,7 @@ mod tests {
         let assets = AssetManager::new(context.app_dir.join(crate::constants::ASSET_CACHE_DIR));
         let db_path = context.app_dir.join(crate::constants::DATABASE_FILE);
         damage(&db_path);
-        let stopped = open_or_restore(&context, &assets, &db_path, |_, _| true).err();
+        let stopped = open_database(&context, &assets, &db_path, |_, _| true).err();
         assert!(
             matches!(&stopped, Some(Stop::Fatal(message)) if message.contains("no automatic backup")),
             "{stopped:?}"
@@ -512,7 +465,7 @@ mod tests {
         holder
             .execute_batch("PRAGMA locking_mode=EXCLUSIVE; BEGIN EXCLUSIVE; CREATE TABLE held (x);")
             .unwrap();
-        let refused = open_or_restore(&context, &assets, &db_path, |_, _| {
+        let refused = open_database(&context, &assets, &db_path, |_, _| {
             panic!("a busy database must not be offered for a restore")
         })
         .err();

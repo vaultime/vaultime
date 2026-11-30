@@ -43,6 +43,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use log::{LevelFilter, info};
+use rfd::{MessageButtons, MessageDialog, MessageDialogResult, MessageLevel};
 use tauri::{Emitter, Manager, RunEvent, WindowEvent};
 use tauri_plugin_log::{RotationStrategy, Target, TargetKind};
 
@@ -54,6 +55,7 @@ use constants::{
 };
 use db::connection::Database;
 use db::repo::devices;
+use recovery::Stop;
 use tracking::engine::TrackingEngine;
 use tracking::live::LiveSessions;
 
@@ -253,6 +255,63 @@ fn command_handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'sta
     ]
 }
 
+const DIALOG_TITLE: &str = "Vaultime";
+const RESTORE: &str = "Restore the backup";
+const QUIT: &str = "Quit";
+
+/// Says why Vaultime cannot start and quits. Nothing runs yet at this point,
+/// so quitting leaves nothing half done.
+fn fatal(message: &str) -> ! {
+    log::error!("{message}");
+    MessageDialog::new()
+        .set_level(MessageLevel::Error)
+        .set_title(DIALOG_TITLE)
+        .set_description(message)
+        .set_buttons(MessageButtons::Ok)
+        .show();
+    std::process::exit(1);
+}
+
+fn tell(note: &str) {
+    MessageDialog::new()
+        .set_level(MessageLevel::Info)
+        .set_title(DIALOG_TITLE)
+        .set_description(note)
+        .set_buttons(MessageButtons::Ok)
+        .show();
+}
+
+/// Opens the database, or quits with a message when it does not open and
+/// the player does not start from a backup.
+fn open_database(context: &AppContext, assets: &AssetManager, db_path: &Path) -> Database {
+    match recovery::open_database(context, assets, db_path, ask_to_restore) {
+        Ok((database, restored)) => {
+            if let Some(note) = restored {
+                tell(&note);
+            }
+            database
+        }
+        Err(Stop::Declined) => std::process::exit(1),
+        Err(Stop::Fatal(message)) => fatal(&message),
+    }
+}
+
+/// Asks whether to start from `backup`. True when the player agreed.
+fn ask_to_restore(reason: &str, backup: &Path) -> bool {
+    let answer = MessageDialog::new()
+        .set_level(MessageLevel::Warning)
+        .set_title(DIALOG_TITLE)
+        .set_description(recovery::restore_question(reason, backup))
+        .set_buttons(MessageButtons::OkCancelCustom(RESTORE.into(), QUIT.into()))
+        .show();
+    // Linux answers Ok for the first of two custom buttons.
+    match answer {
+        MessageDialogResult::Ok => true,
+        MessageDialogResult::Custom(label) => label == RESTORE,
+        _ => false,
+    }
+}
+
 /// Writes panics to the log file as well. Release builds on Windows have no
 /// console, where the default hook prints them.
 fn log_panics() {
@@ -268,12 +327,12 @@ fn log_panics() {
 fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     log_panics();
     let app_dir = app.path().app_data_dir().unwrap_or_else(|error| {
-        recovery::fatal(&format!("Vaultime could not find its data folder. {error}"))
+        fatal(&format!("Vaultime could not find its data folder. {error}"))
     });
     let asset_cache_dir = app_dir.join(ASSET_CACHE_DIR);
     let appearance_dir = app_dir.join(APPEARANCE_DIR);
     fs::create_dir_all(&asset_cache_dir).unwrap_or_else(|error| {
-        recovery::fatal(&format!(
+        fatal(&format!(
             "Vaultime could not create its data folder {}. {error}",
             asset_cache_dir.display()
         ))
@@ -285,7 +344,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let device_id = device_id(&app_dir, !first_start);
     // Before the database opens, as a restore at start checks sessions with it.
     integrity::ledger::load_key(&app_dir, &device_id).unwrap_or_else(|error| {
-        recovery::fatal(&format!(
+        fatal(&format!(
             "Vaultime could not load the key of this PC's ledger. {}",
             error.user_message()
         ))
@@ -297,7 +356,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         device_id: device_id.clone(),
         app_version: version.clone(),
     };
-    let database = Arc::new(recovery::open_database(
+    let database = Arc::new(open_database(
         &context,
         &AssetManager::new(asset_cache_dir.clone()),
         &db_path,
@@ -314,7 +373,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
             devices::describe_this_device(&database, &device_id, &key_id, &pc_name)
         });
     if let Err(error) = started {
-        recovery::fatal(&format!(
+        fatal(&format!(
             "Vaultime could not register this PC in its database. {}",
             error.user_message()
         ));
