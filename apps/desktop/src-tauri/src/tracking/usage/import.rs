@@ -51,7 +51,11 @@ pub fn read_until(db: &Database) -> Result<Option<i64>> {
 /// event may come twice. A session is written once no later stretch can
 /// join it: its last stretch ended `USAGE_JOIN_GAP_MS` before `now_ms` and
 /// no stretch of its game is still open. The next read starts at the first
-/// stretch that waits, so none is cut in two.
+/// stretch that waits, so none is cut in two, and a session that one of its
+/// game already covers is never written again. Without phone games nothing
+/// moves, so the first games picked bring the history before them along.
+/// A place past `now_ms`, left by a clock that ran ahead, counts as none,
+/// so the play after the clock came back is read.
 pub fn read(
     db: &Database,
     device_id: &str,
@@ -59,9 +63,16 @@ pub fn read(
     now_ms: i64,
 ) -> Result<UsageRead> {
     let read = db.with_transaction(|conn| {
-        let since = read_until_in(conn)?;
-        let games = phone_games(conn)?;
+        let since = read_until_in(conn)?.filter(|since| *since <= now_ms);
+        let games = phone_games(conn, device_id)?;
+        if games.is_empty() {
+            return Ok(UsageRead {
+                sessions: 0,
+                read_until_ms: since,
+            });
+        }
         let tracked: HashSet<String> = games.keys().cloned().collect();
+        let mut seen = HashSet::new();
         let mut events: Vec<RawUsageEvent> = events
             .iter()
             .filter(|event| {
@@ -69,6 +80,7 @@ pub fn read(
                     && event.at_ms <= now_ms
                     && DateTime::from_timestamp_millis(event.at_ms).is_some()
             })
+            .filter(|event| seen.insert(*event))
             .cloned()
             .collect();
         events.sort_by_key(|event| event.at_ms);
@@ -79,6 +91,9 @@ pub fn read(
             let Some(game_id) = games.get(&session.package) else {
                 continue;
             };
+            if covered(conn, game_id, session.start_ms(), session.end_ms())? {
+                continue;
+            }
             write_session(conn, game_id, device_id, session, now_ms)?;
             written += 1;
         }
@@ -106,20 +121,28 @@ fn read_until_in(conn: &Connection) -> Result<Option<i64>> {
     Ok(value.and_then(|value| value.trim().parse().ok()))
 }
 
-/// The phone games by their package, the first one added where two name the
-/// same package.
-fn phone_games(conn: &Connection) -> Result<HashMap<String, String>> {
+/// The phone games of this device by their package, the first one added
+/// where two name the same package. Games that came with another device's
+/// sessions stay out, as only their own device records their time.
+fn phone_games(conn: &Connection, device_id: &str) -> Result<HashMap<String, String>> {
     let mut stmt = conn.prepare(
-        "SELECT id, metadata_json FROM games
+        "SELECT id, metadata_json, origin_device_id FROM games
              WHERE launcher_source = ?1 ORDER BY created_at, id",
     )?;
     let rows = stmt
         .query_map([ANDROID_SOURCE], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, Option<String>>(2)?,
+            ))
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     let mut games = HashMap::new();
-    for (id, metadata) in rows {
+    for (id, metadata, origin) in rows {
+        if origin.is_some_and(|origin| origin != device_id) {
+            continue;
+        }
         let package = serde_json::from_str::<GameMetadata>(&metadata)
             .ok()
             .and_then(|metadata| metadata.launcher_id);
@@ -193,6 +216,25 @@ fn sessions_of(in_front: InFront, now_ms: i64) -> (Vec<PhoneSession>, i64) {
         }
     }
     (ready, waiting_from)
+}
+
+/// Whether a session of the game already covers part of the time from
+/// `start_ms` to `end_ms`, as when the same days are read again.
+fn covered(conn: &Connection, game_id: &str, start_ms: i64, end_ms: i64) -> Result<bool> {
+    let mut stmt =
+        conn.prepare("SELECT started_at_wall, ended_at_wall FROM sessions WHERE game_id = ?1")?;
+    let rows = stmt
+        .query_map([game_id], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows.iter().any(|(started, ended)| {
+        let Some(from) = slices::wall_ms(started) else {
+            return false;
+        };
+        let to = ended.as_deref().and_then(slices::wall_ms).unwrap_or(from);
+        from < end_ms && to > start_ms
+    }))
 }
 
 fn wall(ms: i64) -> Result<String> {

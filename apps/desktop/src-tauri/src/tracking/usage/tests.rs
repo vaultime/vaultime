@@ -270,6 +270,99 @@ fn a_session_that_just_ended_waits_until_nothing_can_join_it() {
 }
 
 #[test]
+fn reading_the_same_days_again_writes_nothing_twice() {
+    let (db, ids) = phone_with(&[GAME, PUZZLE]);
+    let history = [
+        resumed(at(0), GAME),
+        paused(at(30), GAME),
+        resumed(at(40), PUZZLE),
+        paused(at(60), PUZZLE),
+        // Still in front at the first read.
+        resumed(at(100), GAME),
+    ];
+    read_at(&db, &history, 110);
+    assert_eq!(
+        all_sessions(&db).len(),
+        2,
+        "the game's first session and the puzzle"
+    );
+    let read_until = read_until(&db).unwrap();
+    assert_eq!(read_until, Some(at(100)));
+
+    // As after a restore of an older backup, or a journal and the live
+    // history both holding the same events.
+    settings::set_setting(&db, USAGE_READ_UNTIL_SETTING, &at(0).to_string()).unwrap();
+    let mut twice = history.to_vec();
+    twice.extend(history.iter().cloned());
+    twice.push(paused(at(120), GAME));
+    let again = read_at(&db, &twice, 200);
+    assert_eq!(again.sessions, 1, "only the stretch that was still open");
+    let all = all_sessions(&db);
+    assert_eq!(all.len(), 3);
+    assert_eq!(
+        all.iter()
+            .filter(|session| session.game_id == ids[0])
+            .count(),
+        2
+    );
+    for session in &all {
+        assert_sound(&db, session);
+    }
+}
+
+#[test]
+fn only_the_games_of_this_phone_count() {
+    let (db, _) = phone_with(&[GAME]);
+    let other = add_game(&db, PUZZLE);
+    db.with_conn(|conn| {
+        Ok(conn.execute(
+            "UPDATE games SET origin_device_id = 'another-phone' WHERE id = ?1",
+            [&other],
+        )?)
+    })
+    .unwrap();
+    let history = [
+        resumed(at(0), CHAT),
+        paused(at(10), CHAT),
+        resumed(at(10), PUZZLE),
+        paused(at(20), PUZZLE),
+    ];
+    read_at(&db, &history, 60);
+    assert!(all_sessions(&db).is_empty());
+}
+
+#[test]
+fn the_first_games_picked_bring_the_history_before_them() {
+    let (db, _) = phone_with(&[]);
+    let history = [resumed(at(0), GAME), paused(at(20), GAME)];
+    let nothing = read_at(&db, &history, 60);
+    assert_eq!(
+        nothing,
+        UsageRead {
+            sessions: 0,
+            read_until_ms: None
+        }
+    );
+    assert_eq!(
+        read_until(&db).unwrap(),
+        None,
+        "a read without games moves nothing"
+    );
+
+    let id = add_game(&db, GAME);
+    let history = [
+        resumed(at(0), GAME),
+        paused(at(20), GAME),
+        resumed(at(70), GAME),
+        paused(at(90), GAME),
+    ];
+    read_at(&db, &history, 120);
+    let all = all_sessions(&db);
+    assert_eq!(all.len(), 2);
+    assert!(all.iter().all(|session| session.game_id == id));
+}
+
+#[test]
 fn a_game_added_later_counts_from_where_the_last_read_stopped() {
     let (db, _) = phone_with(&[GAME]);
     read_at(&db, &[resumed(at(0), PUZZLE), paused(at(20), PUZZLE)], 60);
@@ -305,6 +398,28 @@ fn history_before_the_last_read_and_after_now_is_left_alone() {
         }
     );
     assert!(all_sessions(&db).is_empty());
+}
+
+#[test]
+fn a_clock_that_ran_ahead_leaves_nothing_unread_once_it_is_back() {
+    let (db, ids) = phone_with(&[GAME]);
+    // A read while the clock was set a week ahead.
+    read_at(&db, &[], 7 * 24 * 60);
+    assert_eq!(read_until(&db).unwrap(), Some(at(7 * 24 * 60)));
+
+    let history = [resumed(at(0), GAME), paused(at(30), GAME)];
+    let back = read_at(&db, &history, 60);
+    assert_eq!(
+        back,
+        UsageRead {
+            sessions: 1,
+            read_until_ms: Some(at(60))
+        }
+    );
+    let [session] = &all_sessions(&db)[..] else {
+        panic!("one session");
+    };
+    assert_eq!(session.game_id, ids[0]);
 }
 
 #[test]
