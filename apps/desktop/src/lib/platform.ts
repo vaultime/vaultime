@@ -31,18 +31,29 @@ export interface Capabilities {
   updateItself: boolean;
   /** Keep what the next start reads early, like the look, in the browser's storage. */
   keepLocalData: boolean;
+  /** Color the title bar and the tray icon with the look. */
+  colorWindow: boolean;
+  /** Track games while they run, which the demo shows with its sample data. */
+  trackLive: boolean;
 }
 
-/** The desktop app does it all. The demo on the website stays in its page and leaves nothing behind. */
+/**
+ * The desktop app does it all. The demo on the website stays in its page and
+ * leaves nothing behind. A phone has no tray, window or programs to watch,
+ * sees no game run, updates through its store app and opens files only
+ * through the share sheet, which it does not have yet.
+ */
 export const CAN: Capabilities = {
-  useFiles: !DEMO,
+  useFiles: !DEMO && !PHONE,
   goOnline: !DEMO,
   meetOtherPcs: !DEMO,
-  watchPrograms: !DEMO,
-  runInBackground: !DEMO,
-  sizeWindow: !DEMO,
-  updateItself: !DEMO,
+  watchPrograms: !DEMO && !PHONE,
+  runInBackground: !DEMO && !PHONE,
+  sizeWindow: !DEMO && !PHONE,
+  updateItself: !DEMO && !PHONE,
   keepLocalData: !DEMO,
+  colorWindow: !DEMO && !PHONE,
+  trackLive: !PHONE,
 };
 
 export { listen } from "@tauri-apps/api/event";

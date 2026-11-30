@@ -57,6 +57,7 @@ import {
   signedIn,
   takeoverPreview,
 } from "@/dev/mock/scenario";
+import { PHONE } from "@/lib/platform";
 import {
   addGame,
   allGames,
@@ -273,7 +274,7 @@ mockIPC((cmd, payload) => {
     case "get_app_version":
       return "0.7.1";
     case "get_platform":
-      return "windows";
+      return PHONE ? "android" : "windows";
     case "is_development_build":
       return false;
     case "get_device_id":
@@ -493,7 +494,7 @@ mockIPC((cmd, payload) => {
         typeof args.launcher === "string" ? args.launcher : null,
       );
     case "updates_managed_by":
-      return null;
+      return PHONE ? "the app you installed Vaultime with" : null;
     case "get_start_notice":
       return mockStart.notice();
     case "start_from_backup":

@@ -238,9 +238,11 @@ export function SettingsPage() {
   return (
     <div className="pb-16">
       <PageHeader overline={appVersion ? `Vaultime ${appVersion}` : "Vaultime"} title="Settings">
-        {diagnostics?.running
-          ? `Tracking runs on ${platform}${pollSeconds ? `, checking every ${numberWords(pollSeconds)} seconds` : ""}. Your play leaves this PC only in the backups you make.`
-          : "Tracking is stopped. Restart Vaultime to start it again."}
+        {!CAN.trackLive
+          ? "Your play leaves this phone only in the backups you make."
+          : diagnostics?.running
+            ? `Tracking runs on ${platform}${pollSeconds ? `, checking every ${numberWords(pollSeconds)} seconds` : ""}. Your play leaves this PC only in the backups you make.`
+            : "Tracking is stopped. Restart Vaultime to start it again."}
       </PageHeader>
 
       <div className="px-8 xl:px-14">
@@ -379,7 +381,7 @@ export function SettingsPage() {
           </>
         )}
 
-        <DetectionSection diagnostics={diagnostics} platform={platform} />
+        {CAN.trackLive && <DetectionSection diagnostics={diagnostics} platform={platform} />}
 
         {CAN.meetOtherPcs && (
           <>

@@ -198,7 +198,7 @@ export function AppearanceProvider({ children }: { children: ReactNode }) {
   const windowLookSentAt = useRef(Number.NEGATIVE_INFINITY);
   const waitForGames = appearance.accent === GAME_ACCENT && !gamesKnown;
   useEffect(() => {
-    if (waitForGames) return;
+    if (waitForGames || !CAN.colorWindow) return;
     const send = () => {
       windowLookSentAt.current = performance.now();
       api
