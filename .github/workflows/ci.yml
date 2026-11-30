@@ -134,7 +134,7 @@ jobs:
         run: bash scripts/cloud-e2e.sh
 
   # The core has to keep compiling for phones, where the desktop parts are
-  # left out. Nothing runs yet, the Android app comes later.
+  # left out.
   android:
     name: Desktop core (Android)
     runs-on: ubuntu-24.04
@@ -160,6 +160,57 @@ jobs:
           export AR_aarch64_linux_android="$bin/llvm-ar"
           export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$CC_aarch64_linux_android"
           cargo clippy --locked --target aarch64-linux-android --all-targets -- -D warnings
+
+  # The Android app, built with the runner's SDK and NDK and started in the
+  # emulator. Its APK and what the screen showed stay with the run.
+  android-app:
+    name: Android app
+    runs-on: ubuntu-24.04
+    # With pipefail, so a failed build stops at the pipe into tee.
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: apps/desktop/package-lock.json
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: apps/desktop/src-tauri
+          save-if: ${{ github.ref_type != 'tag' }}
+      - name: Build the APK
+        run: |
+          export JAVA_HOME="$JAVA_HOME_17_X64" NDK_HOME="$ANDROID_NDK_LATEST_HOME"
+          bash packaging/android/build.sh x86_64 | tee /tmp/android-build.log
+          echo "APK=$(tail -n 1 /tmp/android-build.log)" >> "$GITHUB_ENV"
+      # The emulator needs the runner's KVM.
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      # A recent Android, as the system image of an old one brings a WebView
+      # far older than phones update theirs to.
+      - name: Start in the emulator
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        with:
+          api-level: 35
+          arch: x86_64
+          target: google_apis
+          disable-animations: true
+          script: bash packaging/android/smoke-test.sh "$APK" vaultime-android.png
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: always()
+        with:
+          name: android-app
+          path: |
+            vaultime-android.png
+            ${{ env.APK }}
+          if-no-files-found: ignore
+          retention-days: 14
 
   api:
     name: Cloud API
@@ -187,10 +238,10 @@ jobs:
       DATABASE_URL: postgres://vaultime:tests@127.0.0.1:5432/vaultime
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      # The dev helpers, the Linux package scripts and the install script of the website.
+      # The dev helpers, the Linux and Android package scripts and the install script of the website.
       - name: Shell scripts
         working-directory: .
-        run: shellcheck scripts/*.sh scripts/linux-check/check.sh packaging/linux/*.sh deploy/vps/install-site.sh
+        run: shellcheck scripts/*.sh scripts/linux-check/check.sh packaging/linux/*.sh packaging/android/*.sh deploy/vps/install-site.sh
       - run: rustup toolchain install
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:

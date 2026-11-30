@@ -29,12 +29,17 @@ downloads.
 - Windows and Linux are both first-class. Every feature has to work on both
   and CI checks both.
 - macOS code paths may stay, but nothing builds or tests them.
-- The core also compiles for Android, which CI checks with clippy for
-  `aarch64-linux-android`. `boot` is the start every app shares, and the
-  desktop shell in `desktop.rs` adds the tracker, discovery, the tray, the
-  window and the login item on top. Code that only a desktop has, like the
-  tray, window sizes, dialogs, the updater and the login item, sits behind
-  `cfg(desktop)` with its crates and its capability in `desktop.json`.
+- The Android app is the same core and pages. `boot` is the start every app
+  shares. The desktop shell in `desktop.rs` adds the tracker, discovery, the
+  tray, the window and the login item on top, the phone shell in `phone.rs`
+  an engine without a tracker, and its page says what the desktop shows in
+  message boxes. Code that only a desktop has, like the tray, window sizes,
+  dialogs, the updater and the login item, sits behind `cfg(desktop)` with
+  its crates and its capability in `desktop.json`. The pages know a phone
+  build by `PHONE` in `lib/platform.ts`, from the platform the Tauri CLI
+  builds for, and `CAN` leaves out what a phone cannot do. CI checks the
+  core with clippy for `aarch64-linux-android`, builds the APK and starts it
+  in the emulator.
 - Windows uses Win32 APIs for foreground and idle detection. Linux talks to
   the X server directly (x11rb, XWayland included) and reads GNOME's idle
   monitor over D-Bus on Wayland, with a CPU heuristic as the fallback.
