@@ -1084,8 +1084,9 @@ mod tests {
 
     #[test]
     fn a_quick_listing_leaves_unchecked_chains_and_a_full_one_checks_them_on_readers() {
-        let path =
-            std::env::temp_dir().join(format!("vaultime-checks-{}.db", uuid::Uuid::new_v4()));
+        let scratch = crate::test_support::scratch("checks");
+        std::fs::create_dir_all(&scratch).unwrap();
+        let path = scratch.join("vaultime.db");
         let db = Database::open(&path).unwrap();
         devices::ensure_device(&db, DEV_ID, "linux", "0.1.0").unwrap();
         let (game_id, other) = (seed_game(&db), seed_game(&db));
@@ -1281,8 +1282,9 @@ mod tests {
 
     #[test]
     fn a_check_read_before_a_new_event_is_not_taken_for_after_it() {
-        let path =
-            std::env::temp_dir().join(format!("vaultime-snapshot-{}.db", uuid::Uuid::new_v4()));
+        let scratch = crate::test_support::scratch("snapshot");
+        std::fs::create_dir_all(&scratch).unwrap();
+        let path = scratch.join("vaultime.db");
         let db = Database::open(&path).unwrap();
         devices::ensure_device(&db, DEV_ID, "linux", "0.1.0").unwrap();
         let game_id = seed_game(&db);

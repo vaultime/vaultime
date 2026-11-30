@@ -1149,7 +1149,7 @@ mod tests {
             },
         )
         .unwrap();
-        let cache = test_cache();
+        let (_scratch, cache) = test_cache();
         let assets = scan_game_assets(&db, &cache, &game.id).unwrap();
         for asset in &assets {
             println!(
@@ -1169,17 +1169,18 @@ mod tests {
         fs::remove_dir_all(cache.cache_dir()).unwrap();
     }
 
-    fn test_cache() -> AssetManager {
-        let dir = crate::test_support::scratch_path("asset-test");
+    fn test_cache() -> (crate::test_support::Scratch, AssetManager) {
+        let dir = crate::test_support::scratch("asset-test");
         fs::create_dir_all(&dir).unwrap();
-        AssetManager::new(dir)
+        let cache = AssetManager::new(dir.to_path_buf());
+        (dir, cache)
     }
 
     #[test]
     fn backfill_runs_once_and_skips_other_games() {
         let db = Database::open_in_memory().unwrap();
         create_game(&db);
-        let cache = test_cache();
+        let (_scratch, cache) = test_cache();
         assert_eq!(backfill_steam_covers(&db, &cache).unwrap(), 0);
         assert_eq!(
             settings::get_setting(&db, ARTWORK_BACKFILL_SETTING)
@@ -1208,7 +1209,7 @@ mod tests {
     #[test]
     fn deleting_a_game_removes_its_cached_artwork() {
         let db = Database::open_in_memory().unwrap();
-        let asset_manager = test_cache();
+        let (_scratch, asset_manager) = test_cache();
         let game = create_game(&db);
         let other = create_game(&db);
         for id in [&game.id, &other.id] {
@@ -1231,7 +1232,7 @@ mod tests {
     #[test]
     fn an_icon_is_cached_as_a_whole_png_with_its_transparency() {
         let db = Database::open_in_memory().unwrap();
-        let asset_manager = test_cache();
+        let (_scratch, asset_manager) = test_cache();
         let game = create_game(&db);
         let icon = image::DynamicImage::ImageRgba8(image::RgbaImage::from_fn(32, 32, |x, _| {
             image::Rgba([220, 30, 30, if x < 16 { 0 } else { 255 }])
@@ -1246,7 +1247,7 @@ mod tests {
     #[test]
     fn cover_falls_back_when_the_preferred_file_is_missing() {
         let db = Database::open_in_memory().unwrap();
-        let asset_manager = test_cache();
+        let (_scratch, asset_manager) = test_cache();
         let game = create_game(&db);
         let image = image::DynamicImage::ImageRgb8(image::RgbImage::new(60, 80));
         let readable = write_cached_image(&asset_manager, &game, &image, true).unwrap();
@@ -1283,7 +1284,7 @@ mod tests {
     #[test]
     fn data_urls_hold_the_covers_of_the_games_asked_for() {
         let db = Database::open_in_memory().unwrap();
-        let asset_manager = test_cache();
+        let (_scratch, asset_manager) = test_cache();
         let game = create_game(&db);
         let other = games::create_game(
             &db,
@@ -1320,7 +1321,7 @@ mod tests {
     #[test]
     fn covers_come_with_their_colors_worked_out_once() {
         let db = Database::open_in_memory().unwrap();
-        let asset_manager = test_cache();
+        let (_scratch, asset_manager) = test_cache();
         let game = create_game(&db);
         let plain = games::create_game(
             &db,
@@ -1423,7 +1424,7 @@ mod tests {
     #[test]
     fn importing_the_same_file_again_recuts_it() {
         let db = Database::open_in_memory().unwrap();
-        let asset_manager = test_cache();
+        let (_scratch, asset_manager) = test_cache();
         let game = create_game(&db);
         let logo = asset_manager.cache_dir().join("logo.png");
         write_logo(&logo);
@@ -1463,7 +1464,7 @@ mod tests {
     #[test]
     fn recropping_uses_the_cached_cover_once_the_original_changed() {
         let db = Database::open_in_memory().unwrap();
-        let asset_manager = test_cache();
+        let (_scratch, asset_manager) = test_cache();
         let game = create_game(&db);
         let logo = asset_manager.cache_dir().join("logo.png");
         write_logo(&logo);
@@ -1498,7 +1499,7 @@ mod tests {
     #[test]
     fn recropping_a_scanned_image_keeps_it_through_the_next_scan() {
         let db = Database::open_in_memory().unwrap();
-        let asset_manager = test_cache();
+        let (_scratch, asset_manager) = test_cache();
         let folder = asset_manager.cache_dir().join("Game Folder");
         fs::create_dir_all(&folder).unwrap();
         write_logo(&folder.join("cover.png"));
@@ -1532,7 +1533,7 @@ mod tests {
     #[test]
     fn crops_only_apply_to_images_of_the_game() {
         let db = Database::open_in_memory().unwrap();
-        let asset_manager = test_cache();
+        let (_scratch, asset_manager) = test_cache();
         let game = create_game(&db);
         let other = create_game(&db);
         let logo = asset_manager.cache_dir().join("logo.png");
@@ -1586,7 +1587,7 @@ mod tests {
     #[test]
     fn deleting_an_image_removes_its_row_and_cached_copy_only() {
         let db = Database::open_in_memory().unwrap();
-        let asset_manager = test_cache();
+        let (_scratch, asset_manager) = test_cache();
         let (game, cover) = scanned_game(&db, &asset_manager);
         let scanned = list_game_assets(&db, &asset_manager, &game.id)
             .unwrap()
@@ -1606,7 +1607,7 @@ mod tests {
     #[test]
     fn deleting_the_cover_in_use_hands_over_to_the_next_image() {
         let db = Database::open_in_memory().unwrap();
-        let asset_manager = test_cache();
+        let (_scratch, asset_manager) = test_cache();
         let (game, _) = scanned_game(&db, &asset_manager);
         let logo = asset_manager.cache_dir().join("logo.png");
         image::RgbImage::from_pixel(300, 400, image::Rgb([40, 200, 90]))
@@ -1633,7 +1634,7 @@ mod tests {
     #[test]
     fn a_scan_finds_a_deleted_image_again() {
         let db = Database::open_in_memory().unwrap();
-        let asset_manager = test_cache();
+        let (_scratch, asset_manager) = test_cache();
         let (game, _) = scanned_game(&db, &asset_manager);
         let scanned = list_game_assets(&db, &asset_manager, &game.id)
             .unwrap()
@@ -1650,7 +1651,7 @@ mod tests {
     #[test]
     fn a_scan_keeps_found_images_and_the_cover_in_use() {
         let db = Database::open_in_memory().unwrap();
-        let asset_manager = test_cache();
+        let (_scratch, asset_manager) = test_cache();
         let (game, cover) = scanned_game(&db, &asset_manager);
         let folder = cover.parent().unwrap().to_path_buf();
         write_logo(&folder.join("screenshot-1.png"));
@@ -1685,7 +1686,7 @@ mod tests {
     #[test]
     fn a_scan_drops_images_that_left_the_folder_and_adds_new_ones() {
         let db = Database::open_in_memory().unwrap();
-        let asset_manager = test_cache();
+        let (_scratch, asset_manager) = test_cache();
         let (game, cover) = scanned_game(&db, &asset_manager);
         let old = list_game_assets(&db, &asset_manager, &game.id)
             .unwrap()
@@ -1706,7 +1707,7 @@ mod tests {
     #[test]
     fn deleting_never_touches_a_file_outside_the_cache() {
         let db = Database::open_in_memory().unwrap();
-        let root = test_cache();
+        let (_scratch, root) = test_cache();
         let asset_manager = AssetManager::new(root.cache_dir().join("cache"));
         fs::create_dir_all(asset_manager.cache_dir()).unwrap();
         let outside = root.cache_dir().join("outside.png");
@@ -1733,7 +1734,7 @@ mod tests {
     #[test]
     fn deleting_needs_an_image_of_the_game() {
         let db = Database::open_in_memory().unwrap();
-        let asset_manager = test_cache();
+        let (_scratch, asset_manager) = test_cache();
         let (game, _) = scanned_game(&db, &asset_manager);
         let other = create_game(&db);
         let scanned = list_game_assets(&db, &asset_manager, &game.id)
@@ -1748,7 +1749,7 @@ mod tests {
 
     #[test]
     fn cache_removal_ignores_ids_that_are_not_a_folder_name() {
-        let asset_manager = test_cache();
+        let (_scratch, asset_manager) = test_cache();
         let outside = asset_manager.cache_dir().join("outside");
         let cache = AssetManager::new(asset_manager.cache_dir().join("cache"));
         fs::create_dir_all(&outside).unwrap();
@@ -1779,7 +1780,7 @@ mod tests {
     #[test]
     fn a_scan_caches_a_changed_file_again_under_the_same_id() {
         let db = Database::open_in_memory().unwrap();
-        let asset_manager = test_cache();
+        let (_scratch, asset_manager) = test_cache();
         let (game, cover) = scanned_game(&db, &asset_manager);
         let before = list_game_assets(&db, &asset_manager, &game.id)
             .unwrap()
@@ -1803,7 +1804,7 @@ mod tests {
     #[test]
     fn the_same_image_from_a_new_place_keeps_the_new_path() {
         let db = Database::open_in_memory().unwrap();
-        let asset_manager = test_cache();
+        let (_scratch, asset_manager) = test_cache();
         let game = create_game(&db);
         let first = asset_manager.cache_dir().join("first.png");
         let moved = asset_manager.cache_dir().join("moved.png");
@@ -1836,7 +1837,7 @@ mod tests {
     #[test]
     fn the_cover_is_read_right_before_it_is_kept() {
         let db = Database::open_in_memory().unwrap();
-        let asset_manager = test_cache();
+        let (_scratch, asset_manager) = test_cache();
         let (game, cover) = scanned_game(&db, &asset_manager);
         write_logo(&cover.parent().unwrap().join("poster.png"));
         let assets = scan_game_assets(&db, &asset_manager, &game.id).unwrap();
@@ -1856,7 +1857,7 @@ mod tests {
     #[test]
     fn the_sweep_removes_only_old_cached_images_no_asset_uses() {
         let db = Database::open_in_memory().unwrap();
-        let asset_manager = test_cache();
+        let (_scratch, asset_manager) = test_cache();
         let game = create_game(&db);
         let folder = asset_manager.cache_dir().join(&game.id);
         fs::create_dir_all(&folder).unwrap();
@@ -1918,7 +1919,7 @@ mod tests {
 
     #[test]
     fn reads_only_regular_files_within_the_limit() {
-        let dir = test_cache();
+        let (_scratch, dir) = test_cache();
         let file = dir.cache_dir().join("small.bin");
         fs::write(&file, [7_u8; 16]).unwrap();
         assert_eq!(read_file_limited(&file, 16).unwrap().len(), 16);

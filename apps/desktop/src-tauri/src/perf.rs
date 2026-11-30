@@ -605,7 +605,9 @@ fn listing_timings(
 #[test]
 #[ignore = "builds a large history and prints timings"]
 fn large_history() {
-    let path = std::env::temp_dir().join(format!("vaultime-perf-{}.db", uuid::Uuid::new_v4()));
+    let scratch = crate::test_support::scratch("perf");
+    std::fs::create_dir_all(&scratch).unwrap();
+    let path = scratch.join("vaultime.db");
     let db = Database::open(&path).unwrap();
     let started = Instant::now();
     let game_ids = build_history(&db);

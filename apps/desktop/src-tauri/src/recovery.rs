@@ -276,18 +276,24 @@ fn restore_into_new(
 mod tests {
     use super::*;
 
-    fn folder() -> PathBuf {
-        let root = crate::test_support::scratch_path("recovery");
+    fn folder() -> crate::test_support::Scratch {
+        let root = crate::test_support::scratch("recovery");
         fs::create_dir_all(&root).unwrap();
         root
     }
 
     /// A data folder whose database holds one finished session and has an
     /// automatic backup of it.
-    fn played_and_backed_up() -> (AppContext, AssetManager, PathBuf) {
+    fn played_and_backed_up() -> (
+        crate::test_support::Scratch,
+        AppContext,
+        AssetManager,
+        PathBuf,
+    ) {
         crate::integrity::ledger::act_as(Some(&crate::integrity::ledger::test_pc("test-device")));
+        let root = folder();
         let context = AppContext {
-            app_dir: folder(),
+            app_dir: root.to_path_buf(),
             device_id: "test-device".into(),
             app_version: "0.1.0".into(),
         };
@@ -319,7 +325,7 @@ mod tests {
         crate::db::repo::settings::set_setting(&db, crate::constants::WINDOW_SIZE_SETTING, "large")
             .unwrap();
         auto::back_up_now(&db, &assets, &context).unwrap();
-        (context, assets, db_path)
+        (root, context, assets, db_path)
     }
 
     fn damage(db_path: &Path) {
@@ -331,7 +337,7 @@ mod tests {
 
     #[test]
     fn a_damaged_database_is_set_aside_for_the_newest_automatic_backup() {
-        let (context, assets, db_path) = played_and_backed_up();
+        let (_scratch, context, assets, db_path) = played_and_backed_up();
         damage(&db_path);
 
         let mut asked = None;
@@ -375,7 +381,7 @@ mod tests {
 
     #[test]
     fn declining_or_a_failed_restore_changes_nothing() {
-        let (context, assets, db_path) = played_and_backed_up();
+        let (_scratch, context, assets, db_path) = played_and_backed_up();
         damage(&db_path);
         let files = |dir: &Path| {
             let mut names: Vec<_> = fs::read_dir(dir)
@@ -409,7 +415,7 @@ mod tests {
 
     #[test]
     fn a_database_of_a_newer_version_is_never_replaced() {
-        let (context, assets, db_path) = played_and_backed_up();
+        let (_scratch, context, assets, db_path) = played_and_backed_up();
         {
             let conn = Connection::open(&db_path).unwrap();
             conn.execute(
@@ -431,8 +437,9 @@ mod tests {
 
     #[test]
     fn without_an_automatic_backup_it_only_says_where_the_database_is() {
+        let root = folder();
         let context = AppContext {
-            app_dir: folder(),
+            app_dir: root.to_path_buf(),
             device_id: "test-device".into(),
             app_version: "0.1.0".into(),
         };
@@ -499,7 +506,7 @@ mod tests {
 
     #[test]
     fn a_database_another_program_holds_is_not_offered_for_a_restore() {
-        let (context, assets, db_path) = played_and_backed_up();
+        let (_scratch, context, assets, db_path) = played_and_backed_up();
         // A program that keeps the file to itself, so not even reading works.
         let holder = Connection::open(&db_path).unwrap();
         holder

@@ -33,7 +33,7 @@ fn a_backup_leaves_the_programs_seen_running_out() {
 
 #[test]
 fn restores_a_backup_that_predates_a_table() {
-    let context = test_paths();
+    let (_scratch, context) = test_paths();
     let db = Database::open(&context.app_dir.join("vaultime.db")).unwrap();
     let game = games::create_game(
         &db,
@@ -80,7 +80,7 @@ fn restores_a_backup_that_predates_a_table() {
 
 #[test]
 fn a_restore_forgets_the_checks_before_the_new_rows_can_be_read() {
-    let context = test_paths();
+    let (_scratch, context) = test_paths();
     let db = Database::open(&context.app_dir.join("vaultime.db")).unwrap();
     devices::ensure_device(&db, &context.device_id, "linux", "0.1.0").unwrap();
     let game = games::create_game(
@@ -119,20 +119,21 @@ fn a_restore_forgets_the_checks_before_the_new_rows_can_be_read() {
 }
 
 /// A data folder of its own for a PC that acts as `test-device`.
-fn test_paths() -> AppContext {
+fn test_paths() -> (crate::test_support::Scratch, AppContext) {
     integrity::ledger::act_as(Some(&integrity::ledger::test_pc("test-device")));
-    let root = crate::test_support::scratch_path("backup-test");
+    let root = crate::test_support::scratch("backup-test");
     fs::create_dir_all(&root).unwrap();
-    AppContext {
-        app_dir: root,
+    let context = AppContext {
+        app_dir: root.to_path_buf(),
         device_id: "test-device".into(),
         app_version: "0.1.0".into(),
-    }
+    };
+    (root, context)
 }
 
 #[test]
 fn a_snapshot_reads_without_the_database_lock() {
-    let context = test_paths();
+    let (_scratch, context) = test_paths();
     let db = Database::open(&context.app_dir.join(DATABASE_FILE)).unwrap();
     let destination = context.app_dir.join("snapshot.db");
     // The tracker and the window keep the lock meanwhile, a snapshot that
@@ -182,7 +183,7 @@ fn schema_check_rejects_unknown_migrations() {
 
 #[test]
 fn export_and_import_roundtrip_restores_data() {
-    let context = test_paths();
+    let (_scratch, context) = test_paths();
     let asset_cache_dir = context.app_dir.join("asset-cache");
     let db = Database::open(&context.app_dir.join("vaultime.db")).unwrap();
     devices::ensure_device(&db, &context.device_id, "linux", &context.app_version).unwrap();
@@ -266,11 +267,13 @@ struct Fixture {
     assets: AssetManager,
     game_id: String,
     backup_dir: PathBuf,
+    /// Last, so the database has closed when the folder goes.
+    _folder: crate::test_support::Scratch,
 }
 
 impl Fixture {
     fn new() -> Self {
-        let context = test_paths();
+        let (folder, context) = test_paths();
         let db = Database::open(&context.app_dir.join("vaultime.db")).unwrap();
         devices::ensure_device(&db, &context.device_id, "linux", &context.app_version).unwrap();
         let game = games::create_game(
@@ -303,6 +306,7 @@ impl Fixture {
             assets: AssetManager::new(cache_dir),
             game_id: game.id,
             backup_dir: PathBuf::new(),
+            _folder: folder,
         }
     }
 

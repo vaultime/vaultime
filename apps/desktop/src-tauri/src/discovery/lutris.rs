@@ -127,8 +127,9 @@ mod tests {
 
     #[test]
     fn lists_installed_games_from_the_database() {
-        let path =
-            std::env::temp_dir().join(format!("vaultime-lutris-test-{}.db", uuid::Uuid::new_v4()));
+        let scratch = crate::test_support::scratch("lutris-test");
+        std::fs::create_dir_all(&scratch).unwrap();
+        let path = scratch.join("vaultime.db");
         {
             let connection = Connection::open(&path).unwrap();
             connection

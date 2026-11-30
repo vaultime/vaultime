@@ -15,13 +15,7 @@ pub(crate) const MINUTE: i64 = 60_000;
 pub(crate) struct Scratch(PathBuf);
 
 pub(crate) fn scratch(name: &str) -> Scratch {
-    Scratch(scratch_path(name))
-}
-
-/// A path of its own under the temporary folder, for a folder that outlives
-/// the function that made it, like one a test PC owns and removes itself.
-pub(crate) fn scratch_path(name: &str) -> PathBuf {
-    std::env::temp_dir().join(format!("vaultime-{name}-{}", uuid::Uuid::new_v4()))
+    Scratch(std::env::temp_dir().join(format!("vaultime-{name}-{}", uuid::Uuid::new_v4())))
 }
 
 impl Deref for Scratch {
