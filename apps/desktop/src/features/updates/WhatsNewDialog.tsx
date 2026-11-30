@@ -39,9 +39,10 @@ export function WhatsNewDialog({ release, onClose }: { release: Release; onClose
     >
       <DialogContent className="sm:max-w-xl">
         {covers.length > 0 && (
+          // The covers stop short of the close button.
           <div
             aria-hidden="true"
-            className="-mx-6 -mt-6 flex h-32 justify-center gap-2 overflow-hidden px-6 pt-6 [mask-image:linear-gradient(to_bottom,black_35%,transparent)]"
+            className="-mx-6 -mt-6 flex h-32 gap-2 overflow-hidden pt-6 pr-14 pl-6 [mask-image:linear-gradient(to_bottom,black_35%,transparent)]"
           >
             {covers.map((summary) => (
               <Cover
@@ -60,9 +61,10 @@ export function WhatsNewDialog({ release, onClose }: { release: Release; onClose
           </DialogDescription>
         </DialogHeader>
 
-        <div className="-mx-6 max-h-[min(24rem,calc(100dvh-20rem))] overflow-y-auto border-y border-rule px-6">
+        {/* It meets the footer, whose rule closes it. */}
+        <div className="-mx-6 -mb-5 max-h-[min(24rem,calc(100dvh-20rem))] divide-y divide-rule overflow-y-auto border-t border-rule px-6">
           {groups.map((group) => (
-            <section key={group.heading} aria-label={group.heading} className="border-b border-rule py-4 last:border-b-0">
+            <section key={group.heading} aria-label={group.heading} className="py-4">
               <h3 className="label-small">{group.heading}</h3>
               <ul className="mt-2 flex flex-col gap-3">
                 {group.notes.map((note) => (
@@ -75,7 +77,7 @@ export function WhatsNewDialog({ release, onClose }: { release: Release; onClose
             </section>
           ))}
           {fixes > 0 && (
-            <p className="border-t border-rule py-4 text-ui text-soft">
+            <p className="py-4 text-ui text-soft">
               And {fixes === 1 ? "one fix" : `${fixes} fixes`}, listed in the full changelog.
             </p>
           )}

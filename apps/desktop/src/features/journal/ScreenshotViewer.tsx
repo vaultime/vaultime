@@ -57,12 +57,19 @@ export function ScreenshotViewer({
           if (event.key === "ArrowRight") step(1);
         }}
       >
-        <div className="flex min-h-9 items-center gap-3 pr-10 pl-2">
-          <DialogTitle className="min-w-0 truncate text-row font-medium">{title}</DialogTitle>
-          {shot && <span className="font-mono text-xs text-faint">{formatClockTime(new Date(shot.taken_at_ms))}</span>}
+        {/* The title starts where the picture does, and the steps go under it where the two do not fit. */}
+        <div className="flex min-h-9 flex-wrap items-center gap-x-3 gap-y-1 pr-10">
+          <span className="flex min-w-0 flex-1 basis-40 items-baseline gap-3">
+            <DialogTitle className="min-w-0 truncate text-row font-medium">{title}</DialogTitle>
+            {shot && (
+              <span className="shrink-0 font-mono text-xs whitespace-nowrap text-faint">
+                {formatClockTime(new Date(shot.taken_at_ms))}
+              </span>
+            )}
+          </span>
           {shots.length > 1 && (
-            <>
-              <span className="ml-auto text-xs text-faint tabular-nums">
+            <span className="ml-auto flex items-center gap-3">
+              <span className="text-xs text-faint tabular-nums">
                 {at + 1} of {shots.length}
               </span>
               <StepButton label="Previous screenshot" disabled={at === 0} onClick={() => step(-1)}>
@@ -71,7 +78,7 @@ export function ScreenshotViewer({
               <StepButton label="Next screenshot" disabled={at >= shots.length - 1} onClick={() => step(1)}>
                 <ChevronRight className="size-[18px]" strokeWidth={1.8} />
               </StepButton>
-            </>
+            </span>
           )}
         </div>
         {src && (
