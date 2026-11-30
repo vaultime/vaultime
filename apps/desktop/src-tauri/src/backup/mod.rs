@@ -224,8 +224,9 @@ pub fn inspect_local_backup(db: &Database, backup_path: &Path) -> Result<LocalBa
 }
 
 /// The takeover a restore of the backup database at `database_path` would
-/// bring, read without changing it. A backup the restore would refuse, or
-/// one that cannot be read here, brings none.
+/// bring, read without changing it. A backup with database parts of its
+/// own, or one that cannot be read here, brings none. The other checks run
+/// on the copy the restore stages, which refuses before anything changes.
 fn preview_takeover(
     db: &Database,
     database_path: &Path,
