@@ -1,0 +1,13 @@
+// SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Play read after the fact from a phone's usage history, which records when
+//! apps came to the front and left it. The phone hands the history over as
+//! it is, and what makes a session is decided here, so it runs and is
+//! tested on every platform.
+
+mod events;
+#[cfg_attr(not(test), expect(dead_code, reason = "the importer comes next"))]
+mod stretches;
+
+pub use events::RawUsageEvent;

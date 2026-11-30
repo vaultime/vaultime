@@ -269,6 +269,10 @@ pub const TITLE_WORD_MIN_CHARS: usize = 3;
 /// Launcher source of Steam games and of playtime read from Steam. Same as
 /// `STEAM_LAUNCHER` in `lib/constants.ts`.
 pub const STEAM_SOURCE: &str = "steam";
+/// Stretches of one app in front of a phone less than this apart, like a
+/// move between two of its screens, are one stretch, the move counted as
+/// play.
+pub const USAGE_SEAMLESS_GAP_MS: i64 = 3_000;
 /// Longest window manager name read from the X server, in the 32-bit words
 /// X counts property lengths in.
 pub const WINDOW_MANAGER_NAME_MAX_WORDS: u32 = 255;

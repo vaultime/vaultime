@@ -1,0 +1,275 @@
+// SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The stretches apps spent in front, from the usage history.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+
+use super::events::{RawUsageEvent, UsageKind};
+use crate::constants::USAGE_SEAMLESS_GAP_MS;
+
+/// A stretch an app spent in front, in milliseconds since 1970.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Stretch {
+    pub package: String,
+    pub from_ms: i64,
+    pub to_ms: i64,
+}
+
+/// The stretches the usage history closes, and the start of each one still
+/// open after its last event.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(super) struct InFront {
+    pub closed: Vec<Stretch>,
+    pub open: BTreeMap<String, i64>,
+}
+
+/// The stretches the apps in `tracked` spent in front, from `events` in the
+/// order they happened. A stretch opens when an activity of the app comes
+/// to the front and closes once none of its activities is there any more,
+/// the screen turns off or the phone shuts down. In split screen another
+/// app comes to the front beside it, which leaves its stretch open. A start
+/// without a shutdown before it, as after a crash, closes every stretch at
+/// the last event before it, the last moment known.
+pub(super) fn in_front(events: &[RawUsageEvent], tracked: &HashSet<String>) -> InFront {
+    let mut in_front = InFront::default();
+    // The activities of each tracked app in front now.
+    let mut activities: HashMap<&str, HashSet<&str>> = HashMap::new();
+    let mut last_ms = None;
+    for event in events {
+        let Some(kind) = event.usage_kind() else {
+            continue;
+        };
+        let package = event.package.as_str();
+        match kind {
+            UsageKind::Resumed if tracked.contains(package) => {
+                activities
+                    .entry(package)
+                    .or_default()
+                    .insert(event.class.as_str());
+                in_front
+                    .open
+                    .entry(package.to_owned())
+                    .or_insert(event.at_ms);
+            }
+            UsageKind::Left if tracked.contains(package) => {
+                let still = activities.get_mut(package).is_some_and(|open| {
+                    open.remove(event.class.as_str());
+                    !open.is_empty()
+                });
+                if !still {
+                    activities.remove(package);
+                    in_front.close(package, event.at_ms);
+                }
+            }
+            UsageKind::ScreenOff | UsageKind::Shutdown => {
+                activities.clear();
+                in_front.close_all(event.at_ms);
+            }
+            UsageKind::Startup => {
+                activities.clear();
+                in_front.close_all(last_ms.unwrap_or(event.at_ms));
+            }
+            UsageKind::Resumed | UsageKind::Left => {}
+        }
+        last_ms = Some(event.at_ms);
+    }
+    in_front.seamless()
+}
+
+impl InFront {
+    /// Joins the stretches of an app less than `USAGE_SEAMLESS_GAP_MS`
+    /// apart, like a move between two of its screens, into one.
+    fn seamless(mut self) -> Self {
+        self.closed
+            .sort_by(|a, b| (&a.package, a.from_ms).cmp(&(&b.package, b.from_ms)));
+        let mut joined: Vec<Stretch> = Vec::with_capacity(self.closed.len());
+        for stretch in self.closed {
+            match joined.last_mut() {
+                Some(last)
+                    if last.package == stretch.package
+                        && stretch.from_ms - last.to_ms < USAGE_SEAMLESS_GAP_MS =>
+                {
+                    last.to_ms = last.to_ms.max(stretch.to_ms);
+                }
+                _ => joined.push(stretch),
+            }
+        }
+        // A stretch still open goes back to the start of one it follows
+        // right after.
+        for (package, from_ms) in &mut self.open {
+            if let Some(index) = joined.iter().rposition(|stretch| {
+                &stretch.package == package && *from_ms - stretch.to_ms < USAGE_SEAMLESS_GAP_MS
+            }) {
+                *from_ms = joined.remove(index).from_ms;
+            }
+        }
+        self.closed = joined;
+        self
+    }
+
+    fn close(&mut self, package: &str, at_ms: i64) {
+        if let Some(from_ms) = self.open.remove(package)
+            && at_ms > from_ms
+        {
+            self.closed.push(Stretch {
+                package: package.to_owned(),
+                from_ms,
+                to_ms: at_ms,
+            });
+        }
+    }
+
+    fn close_all(&mut self, at_ms: i64) {
+        let open: Vec<String> = self.open.keys().cloned().collect();
+        for package in open {
+            self.close(&package, at_ms);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::events::testing::*;
+    use super::*;
+
+    const GAME: &str = "com.example.game";
+    const CHAT: &str = "com.example.chat";
+    const MINUTE: i64 = 60_000;
+
+    fn tracked() -> HashSet<String> {
+        HashSet::from([GAME.to_owned()])
+    }
+
+    fn stretch(from_ms: i64, to_ms: i64) -> Stretch {
+        Stretch {
+            package: GAME.into(),
+            from_ms,
+            to_ms,
+        }
+    }
+
+    #[test]
+    fn a_game_in_front_until_it_leaves() {
+        let read = in_front(&[resumed(0, GAME), paused(30 * MINUTE, GAME)], &tracked());
+        assert_eq!(read.closed, vec![stretch(0, 30 * MINUTE)]);
+        assert!(read.open.is_empty());
+    }
+
+    #[test]
+    fn apps_that_are_no_game_never_count() {
+        let read = in_front(&[resumed(0, CHAT), paused(MINUTE, CHAT)], &tracked());
+        assert_eq!(read, InFront::default());
+    }
+
+    #[test]
+    fn the_screen_turning_off_and_a_shutdown_end_a_stretch() {
+        let events = [
+            resumed(0, GAME),
+            screen_off(10 * MINUTE),
+            // Some phones pause the game only after the screen went off.
+            paused(10 * MINUTE + 300, GAME),
+            resumed(20 * MINUTE, GAME),
+            shutdown(25 * MINUTE),
+        ];
+        let read = in_front(&events, &tracked());
+        assert_eq!(
+            read.closed,
+            vec![stretch(0, 10 * MINUTE), stretch(20 * MINUTE, 25 * MINUTE)]
+        );
+        assert!(read.open.is_empty());
+    }
+
+    #[test]
+    fn a_start_without_a_shutdown_ends_a_stretch_at_the_last_event_before_it() {
+        let events = [
+            resumed(0, GAME),
+            resumed_activity(5 * MINUTE, GAME, "Battle"),
+            // The phone died, it starts again two hours later.
+            startup(125 * MINUTE),
+        ];
+        let read = in_front(&events, &tracked());
+        assert_eq!(read.closed, vec![stretch(0, 5 * MINUTE)]);
+    }
+
+    #[test]
+    fn moving_between_its_own_screens_keeps_a_game_in_front() {
+        // Android pauses the old activity, resumes the new one and stops
+        // the old one after that.
+        let events = [
+            resumed_activity(0, GAME, "Menu"),
+            paused_activity(10 * MINUTE, GAME, "Menu"),
+            resumed_activity(10 * MINUTE + 50, GAME, "Battle"),
+            stopped_activity(10 * MINUTE + 400, GAME, "Menu"),
+            paused_activity(40 * MINUTE, GAME, "Battle"),
+        ];
+        let read = in_front(&events, &tracked());
+        assert_eq!(read.closed, vec![stretch(0, 40 * MINUTE)]);
+
+        // Still on its second screen when the history ends.
+        let read = in_front(&events[..4], &tracked());
+        assert!(read.closed.is_empty());
+        assert_eq!(read.open, BTreeMap::from([(GAME.to_owned(), 0)]));
+    }
+
+    #[test]
+    fn the_late_stop_of_an_earlier_screen_of_the_same_kind_leaves_it_in_front() {
+        let events = [
+            resumed(0, GAME),
+            paused(10 * MINUTE, GAME),
+            // A new screen of the same kind, then the old one stops.
+            resumed(10 * MINUTE + 50, GAME),
+            stopped_activity(10 * MINUTE + 400, GAME, "Main"),
+            paused(40 * MINUTE, GAME),
+        ];
+        let read = in_front(&events, &tracked());
+        assert_eq!(read.closed, vec![stretch(0, 40 * MINUTE)]);
+    }
+
+    #[test]
+    fn coming_back_after_a_few_seconds_is_a_stretch_of_its_own() {
+        let back = USAGE_SEAMLESS_GAP_MS;
+        let events = [
+            resumed(0, GAME),
+            paused(MINUTE, GAME),
+            resumed(MINUTE + back, GAME),
+            paused(2 * MINUTE, GAME),
+        ];
+        let read = in_front(&events, &tracked());
+        assert_eq!(
+            read.closed,
+            vec![stretch(0, MINUTE), stretch(MINUTE + back, 2 * MINUTE)]
+        );
+    }
+
+    #[test]
+    fn another_app_beside_it_in_split_screen_leaves_it_in_front() {
+        let events = [
+            resumed(0, GAME),
+            resumed(5 * MINUTE, CHAT),
+            paused(9 * MINUTE, CHAT),
+            paused(20 * MINUTE, GAME),
+        ];
+        let read = in_front(&events, &tracked());
+        assert_eq!(read.closed, vec![stretch(0, 20 * MINUTE)]);
+    }
+
+    #[test]
+    fn a_game_still_in_front_stays_open() {
+        let read = in_front(&[resumed(7 * MINUTE, GAME)], &tracked());
+        assert!(read.closed.is_empty());
+        assert_eq!(read.open, BTreeMap::from([(GAME.to_owned(), 7 * MINUTE)]));
+    }
+
+    #[test]
+    fn leaving_without_coming_to_the_front_first_is_ignored() {
+        let read = in_front(
+            &[
+                paused(MINUTE, GAME),
+                stopped_activity(2 * MINUTE, GAME, "Main"),
+            ],
+            &tracked(),
+        );
+        assert_eq!(read, InFront::default());
+    }
+}

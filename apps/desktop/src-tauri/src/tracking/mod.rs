@@ -7,3 +7,4 @@ pub mod away;
 pub mod engine;
 pub mod live;
 pub mod seen;
+pub mod usage;
