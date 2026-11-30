@@ -6,7 +6,6 @@
 use argon2::Argon2;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
-use log::warn;
 
 use crate::constants::BACKUP_KEY_BYTES;
 use crate::error::{Result, VaultimeError};
@@ -21,7 +20,6 @@ const KEYRING_SERVICE: &str = if cfg!(debug_assertions) {
 };
 const CLOUD_SESSION_ACCOUNT: &str = "cloud-session";
 const CLOUD_BACKUP_KEY_ACCOUNT_PREFIX: &str = "cloud-backup-key:";
-const LEGACY_CLOUD_BACKUP_KEY_ACCOUNT: &str = "cloud-backup-key";
 
 #[cfg(not(test))]
 use keyring_store as store;
@@ -61,7 +59,6 @@ pub fn store_cloud_backup_key(
     }
     let encoded = STANDARD.encode(key);
     store::set(&backup_key_account(account_id), &encoded)?;
-    clear_legacy_backup_key();
     Ok(())
 }
 
@@ -91,7 +88,6 @@ pub fn find_cloud_backup_key(account_id: &str) -> Result<Option<[u8; BACKUP_KEY_
 
 pub fn clear_cloud_backup_key(account_id: &str) -> Result<()> {
     store::delete(&backup_key_account(account_id))?;
-    clear_legacy_backup_key();
     Ok(())
 }
 
@@ -109,19 +105,7 @@ fn backup_key_account(account_id: &str) -> String {
 }
 
 fn load_cloud_backup_key_encoded(account_id: &str) -> Result<Option<String>> {
-    if let Some(encoded) = store::get(&backup_key_account(account_id))? {
-        return Ok(Some(encoded));
-    }
-
-    store::get(LEGACY_CLOUD_BACKUP_KEY_ACCOUNT)
-}
-
-/// Older versions stored a single backup key for all accounts. Removing it is
-/// cleanup only, so a failure must not block the user.
-fn clear_legacy_backup_key() {
-    if let Err(error) = store::delete(LEGACY_CLOUD_BACKUP_KEY_ACCOUNT) {
-        warn!("failed to remove the legacy cloud backup key: {error}");
-    }
+    store::get(&backup_key_account(account_id))
 }
 
 /// The system's credential store: the Windows Credential Manager, or the
@@ -267,17 +251,6 @@ mod tests {
         assert!(!has_cloud_backup_key(ACCOUNT).unwrap());
         store_cloud_backup_key(ACCOUNT, PASSPHRASE, Some(&check)).unwrap();
         assert_eq!(load_cloud_backup_key(ACCOUNT).unwrap(), key);
-    }
-
-    #[test]
-    fn reads_the_key_of_older_versions_until_a_new_one_is_stored() {
-        let old = [9_u8; BACKUP_KEY_BYTES];
-        store::set(LEGACY_CLOUD_BACKUP_KEY_ACCOUNT, &STANDARD.encode(old)).unwrap();
-        assert_eq!(load_cloud_backup_key(ACCOUNT).unwrap(), old);
-
-        store_cloud_backup_key(ACCOUNT, PASSPHRASE, None).unwrap();
-        assert_eq!(store::get(LEGACY_CLOUD_BACKUP_KEY_ACCOUNT).unwrap(), None);
-        assert_ne!(load_cloud_backup_key(ACCOUNT).unwrap(), old);
     }
 
     #[test]
