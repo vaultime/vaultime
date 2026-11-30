@@ -1,0 +1,704 @@
+// SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+use super::*;
+use crate::db::models::CreateGame;
+use crate::db::repo::{devices, game_assets, games, seen, sessions};
+
+#[test]
+fn a_backup_leaves_the_programs_seen_running_out() {
+    let db = crate::playtime::testing::database();
+    seen::add_front_time(&db, "C:/Games/Tunic/Tunic.exe", "Tunic", 900).unwrap();
+    let folder = crate::test_support::scratch("snapshot");
+    fs::create_dir_all(&folder).unwrap();
+    let file = folder.join(DATABASE_FILE);
+    export_database_snapshot(&db, &file).unwrap();
+    let count: i64 = Connection::open(&file)
+        .unwrap()
+        .query_row("SELECT COUNT(*) FROM seen_programs", [], |row| row.get(0))
+        .unwrap();
+    let files = fs::read_dir(&folder).unwrap().count();
+    fs::remove_dir_all(&folder).ok();
+    assert_eq!(
+        (count, files),
+        (0, 1),
+        "no rows and no journal left beside it"
+    );
+    assert_eq!(
+        seen::list(&db, 0).unwrap().len(),
+        1,
+        "this PC keeps its own"
+    );
+}
+
+#[test]
+fn restores_a_backup_that_predates_a_table() {
+    let context = test_paths();
+    let db = Database::open(&context.app_dir.join("vaultime.db")).unwrap();
+    let game = games::create_game(
+        &db,
+        &CreateGame {
+            title: "Old Game".into(),
+            executable_path: Some("/games/old.exe".into()),
+            install_folder: None,
+            launcher_source: Some("steam".into()),
+        },
+    )
+    .unwrap();
+    crate::db::repo::earlier_playtime::replace_earlier_playtime(
+        &db,
+        &[crate::db::models::EarlierPlaytime {
+            game_id: game.id.clone(),
+            source: "steam".into(),
+            launcher_minutes: 60,
+            tracked_before_ms: 0,
+            earlier_ms: 0,
+            last_played_at: None,
+            imported_at: "2026-09-30T10:00:00Z".into(),
+        }],
+    )
+    .unwrap();
+
+    // A backup from before the table existed.
+    let old_path = context.app_dir.join("old.db");
+    export_database_snapshot(&db, &old_path).unwrap();
+    Connection::open(&old_path)
+        .unwrap()
+        .execute_batch("DROP TABLE earlier_playtime;")
+        .unwrap();
+
+    restore_database_snapshot(&db, &old_path).unwrap();
+    assert_eq!(games::list_all_games(&db).unwrap().len(), 1);
+    assert!(
+        crate::db::repo::earlier_playtime::list_earlier_playtime(&db)
+            .unwrap()
+            .is_empty()
+    );
+    drop(db);
+    fs::remove_dir_all(&context.app_dir).ok();
+}
+
+#[test]
+fn a_restore_forgets_the_checks_before_the_new_rows_can_be_read() {
+    let context = test_paths();
+    let db = Database::open(&context.app_dir.join("vaultime.db")).unwrap();
+    devices::ensure_device(&db, &context.device_id, "linux", "0.1.0").unwrap();
+    let game = games::create_game(
+        &db,
+        &CreateGame {
+            title: "Game".into(),
+            executable_path: Some("/games/game.exe".into()),
+            install_folder: None,
+            launcher_source: None,
+        },
+    )
+    .unwrap();
+    let session = sessions::create_session(&db, &game.id, &context.device_id).unwrap();
+    sessions::end_session(&db, &session.id, 60_000, 60_000, 0, integrity::STATUS_LOCAL).unwrap();
+    let copy = context.app_dir.join("copy.db");
+    export_database_snapshot(&db, &copy).unwrap();
+    let all_remembered = |db: &Database| {
+        sessions::list_sessions_checked(db, sessions::Checks::Remembered)
+            .unwrap()
+            .1
+            .is_empty()
+    };
+    // Other tests forget remembered checks at any time.
+    let generation = integrity::check_generation();
+    sessions::list_all_sessions(&db).unwrap();
+    let remembered = all_remembered(&db);
+    if integrity::check_generation() == generation {
+        assert!(remembered);
+    }
+
+    // The same rows again, under the numbers they had.
+    restore_database_snapshot(&db, &copy).unwrap();
+    assert!(!all_remembered(&db));
+    drop(db);
+    fs::remove_dir_all(&context.app_dir).ok();
+}
+
+/// A data folder of its own for a PC that acts as `test-device`.
+fn test_paths() -> AppContext {
+    integrity::ledger::act_as(Some(&integrity::ledger::test_pc("test-device")));
+    let root = crate::test_support::scratch_path("backup-test");
+    fs::create_dir_all(&root).unwrap();
+    AppContext {
+        app_dir: root,
+        device_id: "test-device".into(),
+        app_version: "0.1.0".into(),
+    }
+}
+
+#[test]
+fn a_snapshot_reads_without_the_database_lock() {
+    let context = test_paths();
+    let db = Database::open(&context.app_dir.join(DATABASE_FILE)).unwrap();
+    let destination = context.app_dir.join("snapshot.db");
+    // The tracker and the window keep the lock meanwhile, a snapshot that
+    // waited for it would never finish here.
+    db.with_conn(|_| export_database_snapshot(&db, &destination))
+        .unwrap();
+    assert_eq!(summarize_database(&destination).unwrap(), (0, 0, 0));
+    drop(db);
+    fs::remove_dir_all(&context.app_dir).unwrap();
+}
+
+#[test]
+fn checksum_changes_when_file_inventory_changes() {
+    let files = vec![BackupFileEntry {
+        path: "vaultime.db".into(),
+        bytes: 42,
+        sha256: "abc".into(),
+    }];
+    let first = compute_overall_checksum(
+        "backup",
+        "2026-01-01T00:00:00.000Z",
+        "0.1.0",
+        "device",
+        &["0001_initial_schema".into()],
+        &files,
+    );
+    let second = compute_overall_checksum(
+        "backup",
+        "2026-01-01T00:00:00.000Z",
+        "0.1.0",
+        "device",
+        &["0001_initial_schema".into()],
+        &[BackupFileEntry {
+            path: "vaultime.db".into(),
+            bytes: 43,
+            sha256: "abc".into(),
+        }],
+    );
+    assert_ne!(first, second);
+}
+
+#[test]
+fn schema_check_rejects_unknown_migrations() {
+    assert!(ensure_schema_supported(&["0001_initial_schema".into()]).is_ok());
+    assert!(ensure_schema_supported(&["9999_from_the_future".into()]).is_err());
+}
+
+#[test]
+fn export_and_import_roundtrip_restores_data() {
+    let context = test_paths();
+    let asset_cache_dir = context.app_dir.join("asset-cache");
+    let db = Database::open(&context.app_dir.join("vaultime.db")).unwrap();
+    devices::ensure_device(&db, &context.device_id, "linux", &context.app_version).unwrap();
+
+    let game = games::create_game(
+        &db,
+        &CreateGame {
+            title: "Roundtrip Game".into(),
+            executable_path: Some("/games/roundtrip.exe".into()),
+            install_folder: Some("/games".into()),
+            launcher_source: None,
+        },
+    )
+    .unwrap();
+    let session = sessions::create_session(&db, &game.id, &context.device_id).unwrap();
+    sessions::end_session(
+        &db,
+        &session.id,
+        60_000,
+        45_000,
+        15_000,
+        integrity::STATUS_LOCAL,
+    )
+    .unwrap();
+
+    let cached_asset_path = asset_cache_dir.join(&game.id).join("asset-1.png");
+    fs::create_dir_all(cached_asset_path.parent().unwrap()).unwrap();
+    fs::write(&cached_asset_path, b"vaultime").unwrap();
+    game_assets::create_asset(
+        &db,
+        &game.id,
+        "cover",
+        "user_picked",
+        "/games/cover.png",
+        Some(&cached_asset_path.to_string_lossy()),
+        Some("asset-hash"),
+    )
+    .unwrap();
+
+    let exports_root = context.app_dir.join("exports");
+    fs::create_dir_all(&exports_root).unwrap();
+    let asset_manager = AssetManager::new(asset_cache_dir.clone());
+    let backup = export_local_backup(&db, &asset_manager, &context, &exports_root).unwrap();
+
+    games::delete_game(&db, &game.id).unwrap();
+    assert!(games::list_all_games(&db).unwrap().is_empty());
+
+    import_local_backup(
+        &db,
+        &asset_manager,
+        &context,
+        Path::new(&backup.backup_path),
+        true,
+    )
+    .unwrap();
+
+    let restored_games = games::list_all_games(&db).unwrap();
+    assert_eq!(restored_games.len(), 1);
+    let restored_assets = game_assets::list_assets_for_game(&db, &game.id).unwrap();
+    assert_eq!(restored_assets.len(), 1);
+    let restored_path = restored_assets[0].cache_path.as_deref().unwrap();
+    assert!(restored_path.starts_with(&*asset_cache_dir.to_string_lossy()));
+    assert!(Path::new(restored_path).is_file());
+    assert!(fs::read_dir(&context.app_dir).unwrap().all(|entry| {
+        !entry
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .starts_with(".restore-")
+    }));
+
+    // Windows cannot delete the folder while the database is open.
+    drop(db);
+    fs::remove_dir_all(&context.app_dir).unwrap();
+}
+
+/// A library with one game, one cached cover and a backup of it.
+struct Fixture {
+    context: AppContext,
+    db: Database,
+    assets: AssetManager,
+    game_id: String,
+    backup_dir: PathBuf,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        let context = test_paths();
+        let db = Database::open(&context.app_dir.join("vaultime.db")).unwrap();
+        devices::ensure_device(&db, &context.device_id, "linux", &context.app_version).unwrap();
+        let game = games::create_game(
+            &db,
+            &CreateGame {
+                title: "Fixture Game".into(),
+                executable_path: Some("/games/fixture.exe".into()),
+                install_folder: None,
+                launcher_source: None,
+            },
+        )
+        .unwrap();
+        let cache_dir = context.app_dir.join("asset-cache");
+        let cover = cache_dir.join(&game.id).join("cover.png");
+        fs::create_dir_all(cover.parent().unwrap()).unwrap();
+        fs::write(&cover, b"cover").unwrap();
+        game_assets::create_asset(
+            &db,
+            &game.id,
+            "cover",
+            "user_picked",
+            "/games/cover.png",
+            Some(&cover.to_string_lossy()),
+            Some("cover-hash"),
+        )
+        .unwrap();
+        Self {
+            context,
+            db,
+            assets: AssetManager::new(cache_dir),
+            game_id: game.id,
+            backup_dir: PathBuf::new(),
+        }
+    }
+
+    fn back_up(mut self) -> Self {
+        let exports = self.context.app_dir.join("exports");
+        fs::create_dir_all(&exports).unwrap();
+        let backup = export_local_backup(&self.db, &self.assets, &self.context, &exports).unwrap();
+        self.backup_dir = PathBuf::from(backup.backup_path);
+        self
+    }
+
+    /// Changes the backup the way someone crafting one could, checksums included.
+    fn tamper(&self, change: impl FnOnce(&mut LocalBackupManifest, &Connection)) {
+        let manifest_path = self.backup_dir.join(BACKUP_MANIFEST_FILE);
+        let mut manifest: LocalBackupManifest =
+            serde_json::from_str(&fs::read_to_string(&manifest_path).unwrap()).unwrap();
+        let conn = Connection::open(self.backup_dir.join(DATABASE_FILE)).unwrap();
+        change(&mut manifest, &conn);
+        drop(conn);
+        manifest.files = collect_backup_files(&self.backup_dir)
+            .unwrap()
+            .into_iter()
+            .filter(|file| file.path != BACKUP_MANIFEST_FILE)
+            .collect();
+        manifest.overall_checksum = compute_overall_checksum(
+            &manifest.backup_id,
+            &manifest.created_at,
+            &manifest.app_version,
+            &manifest.source_device_id,
+            &manifest.schema_migrations,
+            &manifest.files,
+        );
+        write_manifest(&self.backup_dir, &manifest).unwrap();
+    }
+
+    fn restore(&self) -> Result<LocalBackupSummary> {
+        import_local_backup(
+            &self.db,
+            &self.assets,
+            &self.context,
+            &self.backup_dir,
+            true,
+        )
+    }
+
+    fn finish(self) {
+        drop(self.db);
+        fs::remove_dir_all(&self.context.app_dir).ok();
+    }
+}
+
+#[test]
+fn a_crafted_backup_id_cannot_reach_outside_the_app_folder() {
+    let fixture = Fixture::new().back_up();
+    // Where the crafted id pointed the staging folder: next to it, not inside it.
+    let victim = fixture.context.app_dir.join("victim");
+    fs::create_dir_all(&victim).unwrap();
+    fs::write(victim.join("keep.txt"), b"keep").unwrap();
+    fixture.tamper(|manifest, _| manifest.backup_id = "x/../victim".into());
+
+    assert!(fixture.restore().is_err());
+    assert!(victim.join("keep.txt").is_file());
+    fixture.finish();
+}
+
+#[test]
+fn refuses_a_game_id_that_is_a_path_and_changes_nothing() {
+    let fixture = Fixture::new().back_up();
+    fixture.tamper(|_, conn| {
+        conn.execute_batch(
+            "PRAGMA foreign_keys=OFF; UPDATE game_assets SET game_id = '../../elsewhere';",
+        )
+        .unwrap();
+    });
+    games::update_game(
+        &fixture.db,
+        &fixture.game_id,
+        &crate::db::models::UpdateGame {
+            title: Some("Renamed here".into()),
+            executable_path: None,
+            install_folder: None,
+            launcher_source: None,
+            is_hidden: None,
+        },
+    )
+    .unwrap();
+
+    assert!(fixture.restore().is_err());
+    let game = games::get_game(&fixture.db, &fixture.game_id).unwrap();
+    assert_eq!(game.title, "Renamed here");
+    assert!(
+        fixture
+            .assets
+            .cache_dir()
+            .join(&fixture.game_id)
+            .join("cover.png")
+            .is_file()
+    );
+    fixture.finish();
+}
+
+#[test]
+fn keeps_the_backup_folder_of_this_pc() {
+    let fixture = Fixture::new();
+    crate::db::repo::settings::set_setting(
+        &fixture.db,
+        AUTO_BACKUP_FOLDER_SETTING,
+        "\\\\elsewhere\\share",
+    )
+    .unwrap();
+    crate::db::repo::settings::set_setting(
+        &fixture.db,
+        crate::constants::IDLE_THRESHOLD_SETTING,
+        "600",
+    )
+    .unwrap();
+    let fixture = fixture.back_up();
+    crate::db::repo::settings::set_setting(&fixture.db, AUTO_BACKUP_FOLDER_SETTING, "D:/Mine")
+        .unwrap();
+    crate::db::repo::settings::set_setting(&fixture.db, WINDOW_SIZE_SETTING, "compact").unwrap();
+
+    fixture.restore().unwrap();
+    let setting = |key| crate::db::repo::settings::get_setting(&fixture.db, key).unwrap();
+    assert_eq!(
+        setting(AUTO_BACKUP_FOLDER_SETTING).as_deref(),
+        Some("D:/Mine")
+    );
+    assert_eq!(
+        setting(crate::constants::IDLE_THRESHOLD_SETTING).as_deref(),
+        Some("600")
+    );
+    assert_eq!(setting(WINDOW_SIZE_SETTING).as_deref(), Some("compact"));
+    fixture.finish();
+}
+
+#[test]
+fn keeps_the_look_of_this_pc() {
+    let fixture = Fixture::new();
+    crate::db::repo::settings::set_setting(&fixture.db, APPEARANCE_ACCENT_SETTING, "teal").unwrap();
+    let fixture = fixture.back_up();
+    crate::db::repo::settings::set_setting(&fixture.db, APPEARANCE_ACCENT_SETTING, "rose").unwrap();
+    crate::db::repo::settings::set_setting(&fixture.db, APPEARANCE_MODE_SETTING, "light").unwrap();
+
+    fixture.restore().unwrap();
+    let setting = |key| crate::db::repo::settings::get_setting(&fixture.db, key).unwrap();
+    assert_eq!(setting(APPEARANCE_ACCENT_SETTING).as_deref(), Some("rose"));
+    assert_eq!(setting(APPEARANCE_MODE_SETTING).as_deref(), Some("light"));
+    fixture.finish();
+}
+
+#[test]
+fn a_pc_that_never_chose_a_look_takes_the_backups() {
+    let fixture = Fixture::new();
+    for (key, value) in [
+        (APPEARANCE_ACCENT_SETTING, "teal"),
+        (APPEARANCE_GROUND_SETTING, "moss"),
+        (BACKGROUND_DIM_SETTING, "0.4"),
+        (WINDOW_SIZE_SETTING, "large"),
+    ] {
+        crate::db::repo::settings::set_setting(&fixture.db, key, value).unwrap();
+    }
+    let fixture = fixture.back_up();
+    // As on a new PC: no look of its own, a window size for its screen.
+    fixture
+        .db
+        .with_conn(|conn| {
+            conn.execute(
+                "DELETE FROM settings WHERE key LIKE 'appearance_%' OR key LIKE 'background_%'",
+                [],
+            )
+            .map_err(crate::db::repo::map_db)
+        })
+        .unwrap();
+    crate::db::repo::settings::set_setting(&fixture.db, WINDOW_SIZE_SETTING, "compact").unwrap();
+
+    fixture.restore().unwrap();
+    let setting = |key| crate::db::repo::settings::get_setting(&fixture.db, key).unwrap();
+    assert_eq!(setting(APPEARANCE_ACCENT_SETTING).as_deref(), Some("teal"));
+    assert_eq!(setting(APPEARANCE_GROUND_SETTING).as_deref(), Some("moss"));
+    assert_eq!(setting(BACKGROUND_DIM_SETTING).as_deref(), Some("0.4"));
+    assert_eq!(setting(WINDOW_SIZE_SETTING).as_deref(), Some("compact"));
+    fixture.finish();
+}
+
+#[test]
+fn a_backup_takes_the_images_and_not_what_is_made_from_them() {
+    let root = crate::test_support::scratch("artwork");
+    let game = root.join("cache").join("game");
+    fs::create_dir_all(&game).unwrap();
+    let image = "0f8fad5b-d9cb-469f-a165-70867728950e";
+    for file in ["jpg", "thumb.jpg", "tint.json", "thumb.5e1f.tmp"] {
+        fs::write(game.join(format!("{image}.{file}")), file).unwrap();
+    }
+    copy_directory_contents(&root.join("cache"), &root.join("copy"), None).unwrap();
+    let copied: Vec<String> = fs::read_dir(root.join("copy").join("game"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(copied, [format!("{image}.jpg")]);
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn leaves_out_damaged_artwork_but_restores_the_rest() {
+    let fixture = Fixture::new().back_up();
+    let cover = fixture
+        .backup_dir
+        .join(ASSET_CACHE_DIR)
+        .join(&fixture.game_id)
+        .join("cover.png");
+    fs::write(&cover, b"damaged").unwrap();
+    games::delete_game(&fixture.db, &fixture.game_id).unwrap();
+
+    fixture.restore().unwrap();
+    assert_eq!(games::list_all_games(&fixture.db).unwrap().len(), 1);
+    assert!(
+        !fixture
+            .assets
+            .cache_dir()
+            .join(&fixture.game_id)
+            .join("cover.png")
+            .exists()
+    );
+    fixture.finish();
+}
+
+#[test]
+fn closes_sessions_the_backup_caught_while_running() {
+    let fixture = Fixture::new();
+    let running =
+        sessions::create_session(&fixture.db, &fixture.game_id, &fixture.context.device_id)
+            .unwrap();
+    let fixture = fixture.back_up();
+    sessions::end_session(
+        &fixture.db,
+        &running.id,
+        1_000,
+        1_000,
+        0,
+        integrity::STATUS_LOCAL,
+    )
+    .unwrap();
+
+    fixture.restore().unwrap();
+    assert!(
+        sessions::get_active_sessions(&fixture.db, "test-device")
+            .unwrap()
+            .is_empty()
+    );
+    let restored = sessions::list_all_sessions(&fixture.db).unwrap();
+    assert_eq!(restored[0].integrity_status, integrity::STATUS_RECOVERED);
+    fixture.finish();
+}
+
+#[test]
+fn checks_the_restored_chains_again_before_the_restart() {
+    let fixture = Fixture::new();
+    let session =
+        sessions::create_session(&fixture.db, &fixture.game_id, &fixture.context.device_id)
+            .unwrap();
+    sessions::end_session(
+        &fixture.db,
+        &session.id,
+        60_000,
+        60_000,
+        0,
+        integrity::STATUS_LOCAL,
+    )
+    .unwrap();
+    let fixture = fixture.back_up();
+    // Checked and found sound before the restore.
+    let listed = sessions::list_all_sessions(&fixture.db).unwrap();
+    assert_eq!(listed[0].integrity_status, integrity::STATUS_LOCAL);
+    // The backup changes an earlier event but keeps the newest one and
+    // the totals, so only checking the whole chain again finds it.
+    fixture.tamper(|_, conn| {
+        conn.execute(
+            "UPDATE session_events SET payload_json = '{}'
+                 WHERE session_id = ?1 AND sequence = 1",
+            [&session.id],
+        )
+        .unwrap();
+    });
+
+    fixture.restore().unwrap();
+    let restored = sessions::list_all_sessions(&fixture.db).unwrap();
+    assert_eq!(restored[0].integrity_status, integrity::STATUS_SUSPICIOUS);
+    fixture.finish();
+}
+
+#[test]
+fn a_restore_notes_itself_in_the_ledger_of_this_pc() {
+    let fixture = Fixture::new();
+    let device = fixture.context.device_id.clone();
+    let session = sessions::create_session(&fixture.db, &fixture.game_id, &device).unwrap();
+    sessions::end_session(
+        &fixture.db,
+        &session.id,
+        60_000,
+        60_000,
+        0,
+        integrity::STATUS_LOCAL,
+    )
+    .unwrap();
+    let fixture = fixture.back_up();
+    let before = fixture
+        .db
+        .with_conn(integrity::ledger::this_tail)
+        .unwrap()
+        .unwrap();
+
+    fixture.restore().unwrap();
+    let (entry_type, payload): (String, String) = fixture
+        .db
+        .with_conn(|conn| {
+            conn.query_row(
+                "SELECT entry_type, payload_json FROM ledger_entries
+                     ORDER BY sequence DESC LIMIT 1",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .map_err(crate::db::repo::map_db)
+        })
+        .unwrap();
+    assert_eq!(entry_type, "restored");
+    assert!(payload.contains(&format!("\"sequence\":{}", before.0)));
+    let restored = sessions::list_all_sessions(&fixture.db).unwrap();
+    assert_eq!(restored[0].integrity_status, integrity::STATUS_LOCAL);
+    fixture.finish();
+}
+
+#[test]
+fn a_restore_builds_the_slices_of_the_restored_history() {
+    let fixture = Fixture::new();
+    let device = fixture.context.device_id.clone();
+    let kept = sessions::create_session(&fixture.db, &fixture.game_id, &device).unwrap();
+    sessions::end_session(
+        &fixture.db,
+        &kept.id,
+        60_000,
+        60_000,
+        0,
+        integrity::STATUS_LOCAL,
+    )
+    .unwrap();
+    let fixture = fixture.back_up();
+    // Played after the backup, so the restore drops it and its slices.
+    let dropped = sessions::create_session(&fixture.db, &fixture.game_id, &device).unwrap();
+    sessions::end_session(
+        &fixture.db,
+        &dropped.id,
+        30_000,
+        30_000,
+        0,
+        integrity::STATUS_LOCAL,
+    )
+    .unwrap();
+
+    fixture.restore().unwrap();
+    let runtime: i64 = fixture
+        .db
+        .with_conn(|conn| {
+            conn.query_row(
+                "SELECT COALESCE(SUM(runtime_ms), 0) FROM play_slices",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(crate::db::repo::map_db)
+        })
+        .unwrap();
+    assert_eq!(runtime, 60_000);
+    fixture.finish();
+}
+
+#[test]
+fn manifest_paths_must_be_plain_names() {
+    let root = Path::new("backup");
+    assert!(resolve_manifest_file_path(root, "asset-cache/game/cover.png").is_ok());
+    for unsafe_path in [
+        "",
+        "../x",
+        "/etc/passwd",
+        "a/../../b",
+        "C:evil",
+        "C:/evil",
+        "\\\\host\\share",
+    ] {
+        assert!(
+            resolve_manifest_file_path(root, unsafe_path).is_err(),
+            "{unsafe_path}"
+        );
+    }
+    assert!(is_artwork_path("asset-cache/game/cover.png"));
+    assert!(!is_artwork_path("asset-cache/cover.png"));
+    assert!(!is_artwork_path("asset-cache/a/b/cover.png"));
+    assert!(!is_artwork_path("elsewhere/game/cover.png"));
+    assert!(!is_artwork_path("asset-cache/game/cover.thumb.jpg"));
+    assert!(!is_artwork_path("asset-cache/game/cover.tint.json"));
+}

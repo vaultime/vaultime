@@ -1,0 +1,220 @@
+// SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+use super::checks::open_staged_database;
+use super::snapshot::{restore_database_snapshot, rewrite_asset_cache_paths};
+use super::{LocalBackupManifest, PREVIOUS_CACHE_DIR, RESTORED_OPEN_SESSION_REASON};
+use crate::AppContext;
+use crate::assets::AssetManager;
+use crate::constants::{ASSET_CACHE_DIR, DATABASE_FILE};
+use crate::db::connection::Database;
+use crate::db::repo::{devices, sessions};
+use crate::error::{Result, VaultimeError};
+use crate::integrity;
+use log::warn;
+use std::collections::HashMap;
+use std::fs::{self};
+use std::path::Path;
+
+/// Stages the backup, checks it, then swaps the artwork cache and the
+/// database. A failed database swap puts the old cache back, and this PC
+/// stays the PC it was. Returns the PC this one continues as, if it took
+/// one over, which it only may with `take_over`.
+#[expect(clippy::too_many_arguments)]
+pub(super) fn restore_from_staging(
+    db: &Database,
+    asset_manager: &AssetManager,
+    app_context: &AppContext,
+    manifest: &LocalBackupManifest,
+    backup_dir: &Path,
+    staging_dir: &Path,
+    artwork: &[String],
+    take_over: bool,
+) -> Result<Option<integrity::ledger::Takeover>> {
+    let staged_assets = staging_dir.join(ASSET_CACHE_DIR);
+    create_dir(&staged_assets)?;
+    for relative_path in artwork {
+        let target = staging_dir.join(relative_path);
+        if let Some(parent) = target.parent() {
+            create_dir(parent)?;
+        }
+        fs::copy(backup_dir.join(relative_path), &target).map_err(|error| {
+            VaultimeError::Backup(format!("failed to stage {relative_path}: {error}"))
+        })?;
+    }
+
+    // Older backups are migrated on a copy first so their columns match ours.
+    let staged_db = staging_dir.join(DATABASE_FILE);
+    fs::copy(backup_dir.join(DATABASE_FILE), &staged_db).map_err(|error| {
+        VaultimeError::Backup(format!("failed to stage backup database: {error}"))
+    })?;
+
+    // Everything that can still fail runs on the staged copy, so swapping the
+    // artwork and the database is the last step.
+    let cache_dir = asset_manager.cache_dir();
+    let planned;
+    let mut taking_over = None;
+    {
+        let staged = open_staged_database(&staged_db)?;
+        // A fresh install continues as the PC whose backup it restores,
+        // unless the player declined it.
+        planned = if take_over {
+            staged.with_conn(|staged_conn| {
+                db.with_conn(|local| {
+                    integrity::ledger::plan_takeover(local, staged_conn, &manifest.source_device_id)
+                })
+            })?
+        } else {
+            None
+        };
+        if let Some(plan) = &planned {
+            taking_over = Some(integrity::ledger::TakingOver::begin(plan)?);
+        }
+        take_in_restored(db, &staged, manifest, taking_over.as_ref())?;
+        rewrite_asset_cache_paths(&staged, cache_dir)?;
+        // A backup made during play holds sessions that were still running.
+        // Nothing tracks this PC's own here, so they are closed like after a
+        // crash. Those of other PCs stay open until a merge brings their end,
+        // as only the PC that recorded a session may close it.
+        let this = integrity::ledger::this_device()?;
+        for session in sessions::get_active_sessions(&staged, &this)? {
+            sessions::recover_session(&staged, &session.id, RESTORED_OPEN_SESSION_REASON)?;
+        }
+        // The restored device list may not contain this PC yet.
+        devices::ensure_device(
+            &staged,
+            &this,
+            std::env::consts::OS,
+            &app_context.app_version,
+        )?;
+    }
+    if let Some(change) = taking_over.as_mut() {
+        change.write_files(&app_context.app_dir)?;
+    }
+
+    let previous_cache = staging_dir.join(PREVIOUS_CACHE_DIR);
+    let had_cache = cache_dir.exists();
+    if had_cache {
+        fs::rename(cache_dir, &previous_cache).map_err(|error| {
+            VaultimeError::Backup(format!("failed to set the current artwork aside: {error}"))
+        })?;
+    }
+    let put_back = || {
+        let _ = fs::remove_dir_all(cache_dir);
+        if had_cache {
+            let _ = fs::rename(&previous_cache, cache_dir);
+        }
+    };
+    if let Err(error) = fs::rename(&staged_assets, cache_dir) {
+        put_back();
+        return Err(VaultimeError::Backup(format!(
+            "failed to move the restored artwork in place: {error}"
+        )));
+    }
+    if let Err(error) = restore_database_snapshot(db, &staged_db) {
+        put_back();
+        return Err(error);
+    }
+    if let Some(change) = taking_over {
+        change.keep();
+    }
+    // Checks made before the keys taken over counted must not vouch either.
+    integrity::forget_checks();
+    // The restored history gets its slices now, so the stats are right before
+    // the restart. Should that fail, the next start builds them.
+    if let Err(error) = crate::playtime::slices::rebuild_all(db) {
+        warn!("play slices not rebuilt after the restore: {error}");
+    }
+    Ok(planned)
+}
+
+pub(super) fn create_dir(path: &Path) -> Result<()> {
+    fs::create_dir_all(path).map_err(|error| {
+        VaultimeError::Backup(format!(
+            "failed to create directory {}: {error}",
+            path.display()
+        ))
+    })
+}
+
+/// Notes the restore in this PC's ledger inside the staged copy and takes
+/// in the sessions that pass, see `integrity::adopt_sound_sessions`.
+fn take_in_restored(
+    db: &Database,
+    staged: &Database,
+    manifest: &LocalBackupManifest,
+    taking_over: Option<&integrity::ledger::TakingOver>,
+) -> Result<()> {
+    let ledger_before = db.with_conn(integrity::ledger::this_tail)?;
+    // What this PC vouched for before, so the restore can tell a backup of
+    // this history from one changed elsewhere. A ledger that fails its check
+    // vouches for nothing.
+    let own_broken =
+        db.with_conn(|conn| integrity::ledger::any_broken(conn, &integrity::ledger::own_keys()?))?;
+    let vouched_before = if own_broken {
+        HashMap::new()
+    } else {
+        db.with_conn(integrity::ledger::own_pins)?
+    };
+    // A ledger that never vouched for a session is a fresh start, the only
+    // time a backup from before ledgers is taken in as it is.
+    let fresh = !own_broken && vouched_before.is_empty();
+    let this = integrity::ledger::this_device()?;
+    let (trust, _) = staged.with_conn(|staged_conn| {
+        db.with_conn(|local| {
+            integrity::ledger::Trust::new(
+                local,
+                staged_conn,
+                &manifest.source_device_id,
+                false,
+                None,
+            )
+        })
+    })?;
+    let seen = db.with_conn(integrity::ledger::seen_pcs)?;
+    // This PC's ledger notes the restore and where it stood before. It
+    // takes in each session it does not cover yet that passes with the
+    // keys that count for the PC that recorded it, or that it vouched for
+    // before at this state. Others stay as they are and show Suspicious.
+    staged.with_transaction(|conn| {
+        let began = if fresh {
+            integrity::ledger::begin_if_empty(conn, "restored_backup_without_ledger")?
+        } else {
+            None
+        };
+        if let Some(change) = taking_over {
+            change.record(conn, &manifest.backup_id)?;
+        }
+        integrity::ledger::record_restored(conn, &manifest.backup_id, ledger_before)?;
+        if began.is_none() {
+            integrity::adopt_sound_sessions(
+                conn,
+                &trust,
+                &vouched_before,
+                "restore",
+                &manifest.backup_id,
+            )?;
+        }
+        // Trust this PC had stays, the restored ledger may not hold it. So do
+        // the PCs it has seen, so none of them counts as new again.
+        trust.record(conn, true)?;
+        integrity::ledger::keep_seen(conn, &seen)?;
+        // This PC's own games and sessions stay its own, also in a backup
+        // of a PC that merged them. Their links to games of that PC go.
+        // Links between games of this PC, like two installs of one game,
+        // stay, and so do links of other games to them.
+        conn.execute(
+            "DELETE FROM game_links
+             WHERE game_id IN (SELECT id FROM games WHERE origin_device_id = ?1)
+               AND linked_game_id NOT IN (SELECT id FROM games WHERE origin_device_id = ?1)",
+            [&this],
+        )?;
+        conn.execute(
+            "UPDATE games SET origin_device_id = NULL WHERE origin_device_id = ?1",
+            [&this],
+        )?;
+        conn.execute("UPDATE devices SET merged_at = NULL WHERE id = ?1", [&this])?;
+        devices::clean_names(conn)
+    })?;
+    Ok(())
+}
