@@ -367,7 +367,8 @@ App logs: `%LOCALAPPDATA%\com.vaultime.app\logs` on Windows and
   Its title in the entries takes its mark, both colors for two-colored art.
 - Logo: clock hands at five past eleven forming a V inside a rounded vault
   frame. The frame, the hands and the wordmark take the accent and the pivot
-  the text color, and icons sit on a graphite tile. The logo files show it
+  the text color, in a ring cut out of the hands that sets it apart even
+  from a grey accent, and icons sit on a graphite tile. The logo files show it
   as the app does where no game lends it a color, in the grey accent, and
   the website in its own accent. The wordmark is Mona Sans 700 at full width
   (`font-wordmark`), and `scripts/build-brand.py` outlines it for the logo

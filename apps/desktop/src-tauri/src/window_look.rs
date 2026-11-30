@@ -24,7 +24,8 @@ use crate::db::repo::settings;
 use crate::error::VaultimeError;
 
 /// The logo as `scripts/build-brand.py` writes it for the icons, on a
-/// graphite tile with a light pivot and a placeholder color for the accent.
+/// graphite tile with a light pivot in a gap of the tile and a placeholder
+/// color for the accent.
 const ICON_SVG: &str = include_str!("../../../../assets/vaultime-icon-accent.svg");
 /// The color of the frame and hands in that file, which the accent replaces.
 const ACCENT_PLACEHOLDER: &str = "#9D7CFF";
@@ -275,23 +276,26 @@ pub fn set_window_look(
 mod tests {
     use super::*;
 
-    /// The pixel at the logo's pivot, in the middle of the icon.
-    fn pivot(icon: &Image<'_>) -> [u8; 4] {
+    /// The pixel of the icon at a point of the 1024 wide logo file.
+    fn pixel(icon: &Image<'_>, x: usize, y: usize) -> [u8; 4] {
         let size = WINDOW_ICON_PX as usize;
-        // The pivot sits at 512, 520 of the 1024 wide logo file.
-        let (x, y) = (size / 2, size * 520 / 1024);
+        let (x, y) = (x * size / 1024, y * size / 1024);
         let start = (y * size + x) * 4;
         icon.rgba()[start..start + 4].try_into().unwrap()
     }
 
     #[test]
-    fn colors_the_frame_and_hands_and_keeps_the_pivot_light() {
+    fn colors_the_frame_and_hands_and_keeps_the_pivot_light_in_a_gap() {
         let icon = draw_icon("#f08a2c").unwrap();
         assert_eq!(
             (icon.width(), icon.height()),
             (WINDOW_ICON_PX, WINDOW_ICON_PX)
         );
-        assert_eq!(pivot(&icon), [0xf1, 0xf2, 0xf2, 0xff]);
+        // The pivot sits at 512, 520 of the logo file, and the gap around it
+        // shows the tile where the hand to one o'clock would run.
+        assert_eq!(pixel(&icon, 512, 520), [0xf1, 0xf2, 0xf2, 0xff]);
+        assert_eq!(pixel(&icon, 547, 459), [0x17, 0x18, 0x1a, 0xff]);
+        assert_eq!(pixel(&icon, 590, 385), [0xf0, 0x8a, 0x2c, 0xff]);
         let rgba = icon.rgba();
         let accent_pixels = rgba
             .as_chunks::<4>()

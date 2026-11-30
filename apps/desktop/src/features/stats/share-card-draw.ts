@@ -852,6 +852,13 @@ function drawLogoMark(ctx: CanvasRenderingContext2D, x: number, y: number, size:
   ctx.translate(x, y);
   ctx.scale(unit, unit);
   ctx.translate(-LOGO_VIEW.origin, -LOGO_VIEW.origin);
+  // The ring around the pivot stays out of the hands, as in the logo, and
+  // the card shows through it.
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(0, 0, 64, 64);
+  ctx.arc(32, 32.5, 5, 0, Math.PI * 2);
+  ctx.clip("evenodd");
   ctx.strokeStyle = ink;
   ctx.lineCap = "round";
   ctx.lineJoin = "round";
@@ -862,9 +869,10 @@ function drawLogoMark(ctx: CanvasRenderingContext2D, x: number, y: number, size:
   ctx.stroke(new Path2D("M25.5 21.3L32 32.5L41 17"));
   ctx.lineWidth = 4.5;
   ctx.stroke(new Path2D("M32 44.5v3.5"));
+  ctx.restore();
   ctx.fillStyle = pivot;
   ctx.beginPath();
-  ctx.arc(32, 32.5, 3.8, 0, Math.PI * 2);
+  ctx.arc(32, 32.5, 3.4, 0, Math.PI * 2);
   ctx.fill();
   ctx.restore();
 }

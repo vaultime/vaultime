@@ -46,8 +46,9 @@ FONT = ROOT / "apps/desktop/node_modules/@fontsource-variable/mona-sans/files/mo
 ASSETS = ROOT / "assets"
 
 # The logo as the app shows it where no game lends it a color: frame, hands
-# and wordmark in the grey accent of lib/theme.ts, the pivot in the text color,
-# and icons on a graphite tile. The first pair is dark mode, the second light.
+# and wordmark in the grey accent of lib/theme.ts, the pivot in the text color
+# in a gap that shows the ground, and icons on a graphite tile. The first pair
+# is dark mode, the second light.
 GRAPHITE = "#17181A"
 GREY = "#D1D1D1"
 NEUTRAL_LIGHT = "#F1F2F2"
@@ -67,6 +68,9 @@ FRAME_WIDTH = 3.5
 HANDS = "M25.5 21.3L32 32.5L41 17"
 TICK = "M32 44.5v3.5"
 PIVOT = (32, 32.5, 3.4)
+# The ring around the pivot cut out of the hands, so the pivot stands apart
+# from them even where the accent is a grey close to the text color.
+PIVOT_GAP = 1.6
 
 # The lockup follows the logo in the app, components/brand/Logo.tsx.
 LOGO_MARK_PX = 28
@@ -74,16 +78,22 @@ LOGO_TYPE_PX = 25
 LOGO_GAP_PX = 10
 LOGO_FRAME_WIDTH = 4.5
 LOGO_HAND_WIDTH = 6.5
-LOGO_PIVOT_RADIUS = 3.8
+LOGO_PIVOT_RADIUS = 3.4
 
 
 def mark(ink, pivot, frame_width=FRAME_WIDTH, hand_width=5.5, pivot_radius=PIVOT[2]):
     x, y, w, h, r = FRAME
     cx, cy, _ = PIVOT
     return (
+        '<mask id="pivot-gap" maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">'
+        '<rect width="64" height="64" fill="#fff"/>'
+        f'<circle cx="{cx}" cy="{cy}" r="{pivot_radius + PIVOT_GAP:g}" fill="#000"/>'
+        "</mask>"
+        '<g mask="url(#pivot-gap)">'
         f'<rect x="{x}" y="{y}" width="{w}" height="{h}" rx="{r}" fill="none" stroke="{ink}" stroke-width="{frame_width}"/>'
         f'<path d="{HANDS}" fill="none" stroke="{ink}" stroke-width="{hand_width}" stroke-linecap="round" stroke-linejoin="round"/>'
         f'<path d="{TICK}" fill="none" stroke="{ink}" stroke-width="{frame_width}" stroke-linecap="round"/>'
+        "</g>"
         f'<circle cx="{cx}" cy="{cy}" r="{pivot_radius}" fill="{pivot}"/>'
     )
 

@@ -50,7 +50,7 @@ a { color: inherit; }
 
 header { border-bottom: 1px solid var(--rule); }
 header .wrap { display: flex; align-items: center; justify-content: space-between; height: 72px; }
-/* As in the app: frame, hands and name in the accent, the pivot in the text color. */
+/* As in the app: frame, hands and name in the accent, the pivot in the text color, in a gap cut out of the hands. */
 .brand { display: flex; align-items: center; gap: 10px; color: var(--accent); text-decoration: none; }
 .brand .pivot { fill: var(--text); }
 .brand span { font-family: var(--display); font-stretch: 125%; font-weight: 700; font-size: 24px; letter-spacing: -0.03em; }
