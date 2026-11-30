@@ -28,11 +28,11 @@ export const PHONE_STATES = ["mock=fictional&android=1"];
 
 /**
  * Whether findings on phones fail, and on tablets, foldables and Chromebook
- * windows. The Android pages are the desktop shell until the shells of
- * Android step 3, so until then they only report.
+ * windows. Both do, as the desktop's do. A new pass may only report until
+ * its pages are ready.
  */
-export const PHONE_GATE = false;
-export const TABLET_GATE = false;
+export const PHONE_GATE = true;
+export const TABLET_GATE = true;
 
 /**
  * Text sizes of Android, from the smallest to twice the default. Each page

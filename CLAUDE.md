@@ -115,17 +115,17 @@ Frontend, from `apps/desktop`:
   than the window, a box that scrolls sideways, text off screen, cut off
   without an ellipsis, shortened in a control or over other text, edges a
   pixel or so apart, icons off the middle of their label, sentences about
-  play that wrap with room for more than 75 characters a line or, below
-  display size, fewer than 20, and by touch targets under 48 dp, measured
-  where a touch lands, and text the page sized under 11px. A deliberate case, like a row meant to scroll
-  sideways, carries
-  `data-layout-allow="<rule> -- <reason>"`. The popups of
-  `layout/popups.ts`, every dialog, menu and chart card, open from their
-  pages as a player opens them and are measured alone, at the sizes that
-  squeeze them most and one more in turn, and again at their end when they
-  scroll. A test fails for a file that draws more popups than that list
-  opens from it. Android findings only report until the shells of phones
-  and tablets land (`PHONE_GATE` and `TABLET_GATE` in `layout/pages.ts`).
+  play that wrap with room for more than 75 characters a line as drawn or,
+  below display size, fewer than 20 at the default text size, and by touch
+  targets under 48 dp, measured where a touch lands, and text the page sized
+  under 11px. A deliberate case, like a row meant to scroll sideways,
+  carries `data-layout-allow="<rule> -- <reason>"`, though never for the
+  length of a line. The popups of `layout/popups.ts`, every dialog, menu and
+  chart card, open from their pages as a player opens them and are measured
+  alone, at the sizes that squeeze them most and one more in turn, and again
+  at their end when they scroll. A test fails for a file that draws more
+  popups than that list opens from it. Android findings fail as the
+  desktop's do (`PHONE_GATE` and `TABLET_GATE` in `layout/pages.ts`).
   CI runs the Edge, WebKit and Android passes side by side, the Linux ones
   in the same image, whose tag a test keeps at the Playwright of
   `package-lock.json`, and keeps the reports with each finding boxed.
