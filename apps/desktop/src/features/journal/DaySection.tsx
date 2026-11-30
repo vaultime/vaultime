@@ -3,6 +3,7 @@
 
 import { memo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { CARD_WIDTH_PX, cardPosition } from "@/components/charts/play-card";
+import { EntryRow } from "@/components/layout/EntryRow";
 import { Cover } from "@/components/media/Cover";
 import { PhraseText } from "@/components/media/PhraseText";
 import { GameStatusIcon } from "@/components/status/GameStatusIcon";
@@ -366,41 +367,35 @@ export const DaySection = memo(function DaySection({
           const started = parseVaultimeDate(session.started_at_wall);
           const ended = session.ended_at_wall ? parseVaultimeDate(session.ended_at_wall) : null;
           return (
-            <article
+            <EntryRow
               key={`continued-${session.id}`}
               id={entryId(session.id, dayKey)}
               tabIndex={-1}
               {...linkProps(session.id)}
-              className="flex items-baseline gap-5 outline-none"
+              className="outline-none"
+              when={formatSpanOnDay(started, ended, day.start)}
+              whenStyle={linked === session.id ? { color: mark } : undefined}
+              lead={<EntryCover summary={byGame.get(session.game_id)} title={titleOf(session.game_id)} />}
             >
-              <span
-                className="w-[20ch] shrink-0 font-mono text-ui text-faint transition-colors"
-                style={linked === session.id ? { color: mark } : undefined}
-              >
-                {formatSpanOnDay(started, ended, day.start)}
-              </span>
-              <EntryCover summary={byGame.get(session.game_id)} title={titleOf(session.game_id)} />
-              <div className="min-w-0 flex-1">
-                <p className="font-prose text-story-sm leading-snug text-pretty text-soft">
-                  <PhraseText phrase={{ before: phrase.before, em: phrase.em }} emColor={mark} emFill={fillFor(session.game_id)} />
-                  {phrase.middle}
-                  {/* A link is a box of its own, so the stop after it is kept on its line. */}
-                  <span className="whitespace-nowrap">
-                    <JumpLink
-                      label={`${phrase.link}, where this session began`}
-                      onClick={() => onJump(session.id, dayOf(shares[0]))}
-                    >
-                      {phrase.link}
-                    </JumpLink>
-                    {!phrase.after && "."}
-                  </span>
-                  {phrase.after && `${phrase.after}.`}
-                </p>
-                <div className="mt-1 text-ui text-faint">
-                  <ContinuedAmounts share={share} stored={session} />
-                </div>
+              <p className="font-prose text-story-sm leading-snug text-pretty text-soft">
+                <PhraseText phrase={{ before: phrase.before, em: phrase.em }} emColor={mark} emFill={fillFor(session.game_id)} />
+                {phrase.middle}
+                {/* A link is a box of its own, so the stop after it is kept on its line. */}
+                <span className="whitespace-nowrap">
+                  <JumpLink
+                    label={`${phrase.link}, where this session began`}
+                    onClick={() => onJump(session.id, dayOf(shares[0]))}
+                  >
+                    {phrase.link}
+                  </JumpLink>
+                  {!phrase.after && "."}
+                </span>
+                {phrase.after && `${phrase.after}.`}
+              </p>
+              <div className="mt-1 text-ui text-faint">
+                <ContinuedAmounts share={share} stored={session} />
               </div>
-            </article>
+            </EntryRow>
           );
         })}
         {[
@@ -415,17 +410,19 @@ export const DaySection = memo(function DaySection({
             if (change) {
               const title = titleOf(change.game_id);
               return (
-                <article key={change.id} className="flex items-baseline gap-5">
-                  <span className="w-[20ch] shrink-0 font-mono text-ui text-faint">
-                    {formatClockTime(parseVaultimeDate(change.changed_at))}
-                  </span>
-                  <span className="flex w-9 shrink-0 justify-center">
-                    <GameStatusIcon status={change.status} className="size-4 translate-y-0.5 text-accent" />
-                  </span>
-                  <p className="font-prose min-w-0 flex-1 text-xl leading-snug">
+                <EntryRow
+                  key={change.id}
+                  when={formatClockTime(parseVaultimeDate(change.changed_at))}
+                  lead={
+                    <span className="flex w-9 shrink-0 justify-center">
+                      <GameStatusIcon status={change.status} className="size-4 translate-y-0.5 text-accent" />
+                    </span>
+                  }
+                >
+                  <p className="font-prose text-xl leading-snug">
                     <PhraseText phrase={statusSentence(change.status, title, change.played_before_ms)} />
                   </p>
-                </article>
+                </EntryRow>
               );
             }
             if (!session) return null;

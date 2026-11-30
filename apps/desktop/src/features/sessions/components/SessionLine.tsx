@@ -3,6 +3,7 @@
 
 import { useMemo, useState, type FormEvent, type ReactNode } from "react";
 import { Award, NotebookPen, Scissors } from "lucide-react";
+import { EntryRow } from "@/components/layout/EntryRow";
 import { PhraseText } from "@/components/media/PhraseText";
 import { IntegrityBadge } from "@/components/status/IntegrityBadge";
 import { Button } from "@/components/ui/button";
@@ -113,107 +114,105 @@ export function SessionLine({
   }
 
   return (
-    <article className={cn("group flex items-baseline gap-5", bordered && "border-b border-rule py-3.5")}>
-      <span
-        className="w-[20ch] shrink-0 font-mono text-ui text-faint transition-colors"
-        style={highlighted ? { color: titleColor ?? "var(--text)" } : undefined}
-      >
-        {when ?? formatSessionStart(session.started_at_wall)}
-      </span>
-      {cover}
-      <div className="min-w-0 flex-1">
-        <div className={cn("font-prose text-story leading-snug text-pretty", live && "text-accent")}>
-          <PhraseText phrase={line} emColor={titleColor} emFill={titleFill} />
-        </div>
-        <div className="mt-1 text-ui text-faint">
-          {sessionAmounts(session)}
-          {live ? " so far." : "."}
-          {amountsNote && <span> {amountsNote}</span>}
-          {session.set_aside_ms >= MINUTE_MS && (
-            <span> {formatHoursMinutes(session.set_aside_ms)} set aside while other games ran.</span>
-          )}
-          {elsewhere && (
-            <span>
-              {" "}
-              Played on {elsewhere}.{merged && ` Only ${elsewhere} can correct it.`}
+    <EntryRow
+      className={cn("group", bordered && "border-b border-rule py-3.5")}
+      when={when ?? formatSessionStart(session.started_at_wall)}
+      whenStyle={highlighted ? { color: titleColor ?? "var(--text)" } : undefined}
+      lead={cover}
+      aside={
+        <>
+          <IntegrityBadge status={session.integrity_status} checking={unchecked.has(session.id)} />
+          {!editing && (onSaveNote || correctable) && (
+            // Shown on pointing, or always where nothing points, as on a touch screen.
+            <span className="flex opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100 pointer-coarse:opacity-100">
+              {onSaveNote && (
+                <Button
+                  variant="ghost"
+                  size="icon-sm"
+                  aria-label={note ? "Edit the note" : "Add a note"}
+                  title={note ? "Edit the note" : "Add a note"}
+                  onClick={startEditing}
+                  className="text-faint"
+                >
+                  <NotebookPen className="size-3.5" />
+                </Button>
+              )}
+              {correctable && (
+                <Button
+                  variant="ghost"
+                  size="icon-sm"
+                  aria-label="Correct the time"
+                  title="Correct the time"
+                  onClick={() => setCorrecting(true)}
+                  className="text-faint"
+                >
+                  <Scissors className="size-3.5" />
+                </Button>
+              )}
             </span>
           )}
-          {through && <span> Played through {through}.</span>}
-          {session.still_running_on && (
-            <span>
-              {" "}
-              Still running on {session.still_running_on} when the backup was made, so it counts up to then. A later
-              merge brings the rest.
-            </span>
-          )}
-          {trustNote && <span className="text-soft"> {trustNote}</span>}
-        </div>
-        {record && (
-          <p className="mt-1.5 flex items-center gap-1.5 text-xs text-soft">
-            <Award className="size-3.5 shrink-0" style={{ color: titleColor }} aria-hidden="true" />
-            {record}
-          </p>
-        )}
-        {editing ? (
-          <form className="mt-2.5 flex flex-wrap items-center gap-2" onSubmit={(event) => void save(event)}>
-            <Input
-              value={draft}
-              onChange={(event) => setDraft(event.target.value)}
-              onKeyDown={(event) => {
-                if (event.key === "Escape") setEditing(false);
-              }}
-              maxLength={SESSION_NOTE_MAX_CHARS}
-              placeholder="A line about this session"
-              aria-label="Note on this session"
-              // eslint-disable-next-line jsx-a11y-x/no-autofocus -- the player just opened the field to write in it
-              autoFocus
-              className="h-9 max-w-[480px] min-w-0 flex-1"
-            />
-            <Button type="submit" size="sm" disabled={saving}>
-              Save
-            </Button>
-            <Button type="button" variant="ghost" size="sm" onClick={() => setEditing(false)}>
-              Cancel
-            </Button>
-            {error && <p className="w-full text-ui text-amber">{error}</p>}
-          </form>
-        ) : (
-          note && <p className="font-prose mt-1.5 text-lead leading-snug text-soft italic">“{note}”</p>
-        )}
-        {pictures}
+        </>
+      }
+    >
+      <div className={cn("font-prose text-story leading-snug text-pretty", live && "text-accent")}>
+        <PhraseText phrase={line} emColor={titleColor} emFill={titleFill} />
       </div>
-      {/* The tools show under the badge, in its column, so their place takes no room from the sentence. */}
-      <div className="flex shrink-0 flex-col items-end gap-1">
-        <IntegrityBadge status={session.integrity_status} checking={unchecked.has(session.id)} />
-        {!editing && (onSaveNote || correctable) && (
-          <span className="flex opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100">
-            {onSaveNote && (
-              <Button
-                variant="ghost"
-                size="icon-sm"
-                aria-label={note ? "Edit the note" : "Add a note"}
-                title={note ? "Edit the note" : "Add a note"}
-                onClick={startEditing}
-                className="text-faint"
-              >
-                <NotebookPen className="size-3.5" />
-              </Button>
-            )}
-            {correctable && (
-              <Button
-                variant="ghost"
-                size="icon-sm"
-                aria-label="Correct the time"
-                title="Correct the time"
-                onClick={() => setCorrecting(true)}
-                className="text-faint"
-              >
-                <Scissors className="size-3.5" />
-              </Button>
-            )}
+      <div className="mt-1 text-ui text-faint">
+        {sessionAmounts(session)}
+        {live ? " so far." : "."}
+        {amountsNote && <span> {amountsNote}</span>}
+        {session.set_aside_ms >= MINUTE_MS && (
+          <span> {formatHoursMinutes(session.set_aside_ms)} set aside while other games ran.</span>
+        )}
+        {elsewhere && (
+          <span>
+            {" "}
+            Played on {elsewhere}.{merged && ` Only ${elsewhere} can correct it.`}
           </span>
         )}
+        {through && <span> Played through {through}.</span>}
+        {session.still_running_on && (
+          <span>
+            {" "}
+            Still running on {session.still_running_on} when the backup was made, so it counts up to then. A later
+            merge brings the rest.
+          </span>
+        )}
+        {trustNote && <span className="text-soft"> {trustNote}</span>}
       </div>
+      {record && (
+        <p className="mt-1.5 flex items-center gap-1.5 text-xs text-soft">
+          <Award className="size-3.5 shrink-0" style={{ color: titleColor }} aria-hidden="true" />
+          {record}
+        </p>
+      )}
+      {editing ? (
+        <form className="mt-2.5 flex flex-wrap items-center gap-2" onSubmit={(event) => void save(event)}>
+          <Input
+            value={draft}
+            onChange={(event) => setDraft(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === "Escape") setEditing(false);
+            }}
+            maxLength={SESSION_NOTE_MAX_CHARS}
+            placeholder="A line about this session"
+            aria-label="Note on this session"
+            // eslint-disable-next-line jsx-a11y-x/no-autofocus -- the player just opened the field to write in it
+            autoFocus
+            className="h-9 max-w-[480px] min-w-0 flex-1"
+          />
+          <Button type="submit" size="sm" disabled={saving}>
+            Save
+          </Button>
+          <Button type="button" variant="ghost" size="sm" onClick={() => setEditing(false)}>
+            Cancel
+          </Button>
+          {error && <p className="w-full text-ui text-amber">{error}</p>}
+        </form>
+      ) : (
+        note && <p className="font-prose mt-1.5 text-lead leading-snug text-soft italic">“{note}”</p>
+      )}
+      {pictures}
       {onCorrected && correcting && (
         <CorrectSessionDialog
           session={session}
@@ -223,6 +222,6 @@ export function SessionLine({
           onCorrected={onCorrected}
         />
       )}
-    </article>
+    </EntryRow>
   );
 }

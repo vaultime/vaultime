@@ -376,7 +376,8 @@ App logs: `%LOCALAPPDATA%\com.vaultime.app\logs` on Windows and
 - Pages take their side margin from `--gutter` (`px-(--gutter)`), which the
   compact shell sets to Material's 16px.
 - In a narrow box a part of a page changes its shape, decided by the box,
-  not the window: the year's days become month calendars.
+  not the window: the year's days become month calendars, and rows of the
+  journal and of sessions (`EntryRow`) put the time over the sentence.
 - Write about play in plain sentences ("A long evening in Elden Ring"), not
   tables. Sessions read like a journal, with wording that varies from session
   to session but stays the same for each one.
