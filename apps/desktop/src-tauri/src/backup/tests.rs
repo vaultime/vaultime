@@ -534,6 +534,23 @@ fn keeps_the_look_of_this_pc() {
 }
 
 #[test]
+fn drops_where_the_usage_history_was_read_until() {
+    use crate::constants::USAGE_READ_UNTIL_SETTING;
+    let fixture = Fixture::new();
+    crate::db::repo::settings::set_setting(&fixture.db, USAGE_READ_UNTIL_SETTING, "100").unwrap();
+    let fixture = fixture.back_up();
+    crate::db::repo::settings::set_setting(&fixture.db, USAGE_READ_UNTIL_SETTING, "200").unwrap();
+
+    fixture.restore().unwrap();
+    // The next read goes back as far as Android keeps the history.
+    assert_eq!(
+        crate::db::repo::settings::get_setting(&fixture.db, USAGE_READ_UNTIL_SETTING).unwrap(),
+        None
+    );
+    fixture.finish();
+}
+
+#[test]
 fn a_pc_that_never_chose_a_look_takes_the_backups() {
     let fixture = Fixture::new();
     for (key, value) in [

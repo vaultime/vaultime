@@ -1,0 +1,356 @@
+// SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Recorded usage histories read into sessions, as a phone would hand them over.
+
+use super::events::testing::*;
+use super::*;
+use crate::constants::{ANDROID_SOURCE, USAGE_JOIN_GAP_MS, USAGE_READ_UNTIL_SETTING};
+use crate::db::connection::Database;
+use crate::db::models::{CreateGame, Session};
+use crate::db::repo::{devices, games, session_events, sessions, settings};
+use crate::integrity;
+
+const PHONE: &str = "phone";
+const GAME: &str = "com.example.game";
+const PUZZLE: &str = "com.example.puzzle";
+const CHAT: &str = "com.example.chat";
+const MINUTE: i64 = 60_000;
+/// 2026-11-30 20:00 UTC.
+const EVENING: i64 = 1_796_068_800_000;
+
+/// A phone with `packages` as its games. Returns the database and the game
+/// ids in the same order.
+fn phone_with(packages: &[&str]) -> (Database, Vec<String>) {
+    integrity::ledger::act_as(Some(&integrity::ledger::test_pc(PHONE)));
+    let db = Database::open_in_memory().unwrap();
+    devices::ensure_device(&db, PHONE, "android", "0.8.0").unwrap();
+    let ids = packages
+        .iter()
+        .map(|package| add_game(&db, package))
+        .collect();
+    (db, ids)
+}
+
+fn add_game(db: &Database, package: &str) -> String {
+    let game = games::create_game(
+        db,
+        &CreateGame {
+            title: package.into(),
+            executable_path: None,
+            install_folder: None,
+            launcher_source: Some(ANDROID_SOURCE.into()),
+        },
+    )
+    .unwrap();
+    games::set_launcher_id(db, &game.id, package).unwrap();
+    game.id
+}
+
+fn at(minutes: i64) -> i64 {
+    EVENING + minutes * MINUTE
+}
+
+fn wall(minutes: i64) -> String {
+    integrity::format_timestamp(chrono::DateTime::from_timestamp_millis(at(minutes)).unwrap())
+}
+
+fn read_at(db: &Database, events: &[RawUsageEvent], minutes: i64) -> UsageRead {
+    read(db, PHONE, events, at(minutes)).unwrap()
+}
+
+fn all_sessions(db: &Database) -> Vec<Session> {
+    let mut all = sessions::list_all_sessions(db).unwrap();
+    all.sort_by(|a, b| a.started_at_wall.cmp(&b.started_at_wall));
+    all
+}
+
+/// The events of a game's sessions, oldest first.
+fn events_of(db: &Database, game_id: &str) -> Vec<crate::db::models::SessionEvent> {
+    let mut events = session_events::list_events_for_game(db, game_id).unwrap();
+    events.sort_by(|a, b| (&a.session_id, a.sequence).cmp(&(&b.session_id, b.sequence)));
+    events
+}
+
+fn event_types(db: &Database, game_id: &str) -> Vec<String> {
+    events_of(db, game_id)
+        .into_iter()
+        .map(|event| event.event_type)
+        .collect()
+}
+
+/// The checks every session of this phone passes, and where its time landed.
+fn assert_sound(db: &Database, session: &Session) {
+    let problem = db
+        .with_conn(|conn| integrity::validate_session_history(conn, session))
+        .unwrap();
+    assert_eq!(problem, None, "{session:?}");
+    let placed: i64 = db
+        .with_conn(|conn| {
+            Ok(conn.query_row(
+                "SELECT COALESCE(SUM(runtime_ms), 0) FROM play_slices WHERE session_id = ?1",
+                [&session.id],
+                |row| row.get(0),
+            )?)
+        })
+        .unwrap();
+    assert_eq!(
+        placed, session.runtime_ms,
+        "every minute lands in a quarter hour"
+    );
+}
+
+#[test]
+fn an_evening_with_a_game_is_one_session_of_active_time() {
+    let (db, ids) = phone_with(&[GAME]);
+    let history = [resumed(at(2), GAME), paused(at(41), GAME)];
+    let read = read_at(&db, &history, 60);
+    assert_eq!(
+        read,
+        UsageRead {
+            sessions: 1,
+            read_until_ms: Some(at(60))
+        }
+    );
+
+    let [session] = &all_sessions(&db)[..] else {
+        panic!("one session");
+    };
+    assert_eq!(session.game_id, ids[0]);
+    assert_eq!(session.device_id, PHONE);
+    assert_eq!(session.started_at_wall, wall(2));
+    assert_eq!(session.ended_at_wall.as_deref(), Some(wall(41).as_str()));
+    assert_eq!(
+        (session.runtime_ms, session.active_ms, session.idle_ms),
+        (39 * MINUTE, 39 * MINUTE, 0)
+    );
+    assert_eq!(session.integrity_status, integrity::STATUS_LOCAL);
+    assert_eq!(event_types(&db, &ids[0]), ["started", "ended"]);
+    assert_sound(&db, session);
+
+    let started = &events_of(&db, &ids[0])[0];
+    let payload: serde_json::Value = serde_json::from_str(&started.payload_json).unwrap();
+    assert_eq!(payload["source"], USAGE_SOURCE);
+    assert_eq!(payload["package"], GAME);
+    assert_eq!(payload["read_at_wall"], wall(60));
+}
+
+#[test]
+fn the_screen_off_and_a_call_are_pauses_that_count_nowhere() {
+    let (db, ids) = phone_with(&[GAME]);
+    let history = [
+        resumed(at(2), GAME),
+        screen_off(at(41)),
+        paused(at(41), GAME),
+        resumed(at(47), GAME),
+        // A call takes the front for four minutes.
+        paused(at(75), GAME),
+        resumed(at(75), CHAT),
+        paused(at(79), CHAT),
+        resumed(at(79), GAME),
+        paused(at(118), GAME),
+    ];
+    read_at(&db, &history, 130);
+
+    let [session] = &all_sessions(&db)[..] else {
+        panic!("one session");
+    };
+    assert_eq!(session.started_at_wall, wall(2));
+    assert_eq!(session.ended_at_wall.as_deref(), Some(wall(118).as_str()));
+    assert_eq!(session.runtime_ms, (39 + 28 + 39) * MINUTE);
+    assert_eq!(
+        event_types(&db, &ids[0]),
+        [
+            "started",
+            "heartbeat",
+            "tracking_gap",
+            "heartbeat",
+            "tracking_gap",
+            "ended"
+        ]
+    );
+    assert_sound(&db, session);
+    // Nothing lands in the quarter hour of the screen off alone.
+    let spans: Vec<(i64, i64)> = db
+        .with_conn(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT span_start, span_end FROM play_spans WHERE session_id = ?1 ORDER BY span_start",
+            )?;
+            let rows = stmt
+                .query_map([&session.id], |row| Ok((row.get(0)?, row.get(1)?)))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            Ok(rows)
+        })
+        .unwrap();
+    assert_eq!(
+        spans,
+        [(at(2), at(41)), (at(47), at(75)), (at(79), at(118))]
+    );
+}
+
+#[test]
+fn stretches_just_under_the_join_gap_are_one_session_and_at_it_two() {
+    let gap = USAGE_JOIN_GAP_MS / MINUTE;
+    let (db, _) = phone_with(&[GAME]);
+    let under = [
+        resumed(at(0), GAME),
+        paused(at(10), GAME),
+        resumed(at(10) + USAGE_JOIN_GAP_MS - 1, GAME),
+        paused(at(30 + gap), GAME),
+    ];
+    read_at(&db, &under, 120);
+    assert_eq!(all_sessions(&db).len(), 1);
+
+    let (db, _) = phone_with(&[GAME]);
+    let at_gap = [
+        resumed(at(0), GAME),
+        paused(at(10), GAME),
+        resumed(at(10 + gap), GAME),
+        paused(at(30 + gap), GAME),
+    ];
+    read_at(&db, &at_gap, 120);
+    let two = all_sessions(&db);
+    assert_eq!(two.len(), 2);
+    for session in &two {
+        assert_sound(&db, session);
+    }
+}
+
+#[test]
+fn a_game_still_in_front_waits_and_is_never_cut_in_two() {
+    let (db, ids) = phone_with(&[GAME]);
+    let mut history = vec![
+        resumed(at(0), GAME),
+        paused(at(20), GAME),
+        resumed(at(25), GAME),
+    ];
+    let first = read_at(&db, &history, 40);
+    assert_eq!(
+        first,
+        UsageRead {
+            sessions: 0,
+            read_until_ms: Some(at(0))
+        }
+    );
+    assert!(all_sessions(&db).is_empty());
+
+    history.extend([paused(at(70), GAME)]);
+    // The next read hands over the history from where the first stopped.
+    let second = read_at(&db, &history, 90);
+    assert_eq!(
+        second,
+        UsageRead {
+            sessions: 1,
+            read_until_ms: Some(at(90))
+        }
+    );
+    let [session] = &all_sessions(&db)[..] else {
+        panic!("one session");
+    };
+    assert_eq!(session.runtime_ms, (20 + 45) * MINUTE);
+    assert_eq!(event_types(&db, &ids[0]).len(), 4);
+}
+
+#[test]
+fn a_session_that_just_ended_waits_until_nothing_can_join_it() {
+    let (db, _) = phone_with(&[GAME]);
+    let history = [resumed(at(0), GAME), paused(at(30), GAME)];
+    let soon = read_at(&db, &history, 35);
+    assert_eq!(
+        soon,
+        UsageRead {
+            sessions: 0,
+            read_until_ms: Some(at(0))
+        }
+    );
+
+    let later = read_at(&db, &history, 30 + USAGE_JOIN_GAP_MS / MINUTE);
+    assert_eq!(later.sessions, 1);
+    assert_eq!(all_sessions(&db).len(), 1);
+}
+
+#[test]
+fn a_game_added_later_counts_from_where_the_last_read_stopped() {
+    let (db, _) = phone_with(&[GAME]);
+    read_at(&db, &[resumed(at(0), PUZZLE), paused(at(20), PUZZLE)], 60);
+    assert_eq!(read_until(&db).unwrap(), Some(at(60)));
+
+    let id = add_game(&db, PUZZLE);
+    let history = [resumed(at(70), PUZZLE), paused(at(90), PUZZLE)];
+    read_at(&db, &history, 120);
+    let [session] = &all_sessions(&db)[..] else {
+        panic!("one session, the one after the last read");
+    };
+    assert_eq!(session.game_id, id);
+}
+
+#[test]
+fn history_before_the_last_read_and_after_now_is_left_alone() {
+    let (db, _) = phone_with(&[GAME]);
+    settings::set_setting(&db, USAGE_READ_UNTIL_SETTING, &at(50).to_string()).unwrap();
+    let history = [
+        // Read before.
+        resumed(at(0), GAME),
+        paused(at(40), GAME),
+        // Recorded after the moment of this read, as by a clock that moved.
+        resumed(at(200), GAME),
+        paused(at(230), GAME),
+    ];
+    let read = read_at(&db, &history, 120);
+    assert_eq!(
+        read,
+        UsageRead {
+            sessions: 0,
+            read_until_ms: Some(at(120))
+        }
+    );
+    assert!(all_sessions(&db).is_empty());
+}
+
+#[test]
+fn a_reboot_in_the_middle_of_play_ends_the_session_where_the_record_ends() {
+    let (db, _) = phone_with(&[GAME]);
+    let history = [
+        resumed(at(0), GAME),
+        resumed_activity(at(25), GAME, "Battle"),
+        startup(at(80)),
+    ];
+    read_at(&db, &history, 120);
+    let [session] = &all_sessions(&db)[..] else {
+        panic!("one session");
+    };
+    assert_eq!(session.runtime_ms, 25 * MINUTE);
+    assert_sound(&db, session);
+}
+
+#[test]
+fn play_across_midnight_is_one_session_on_both_days() {
+    let (db, _) = phone_with(&[GAME]);
+    // 23:30 to 00:40 in UTC, and in every other zone some hour.
+    let history = [resumed(at(210), GAME), paused(at(280), GAME)];
+    read_at(&db, &history, 300);
+    let [session] = &all_sessions(&db)[..] else {
+        panic!("one session");
+    };
+    assert_eq!(session.runtime_ms, 70 * MINUTE);
+    assert_sound(&db, session);
+}
+
+#[test]
+fn a_session_longer_than_a_pin_interval_passes_the_ledger_check() {
+    let (db, _) = phone_with(&[GAME]);
+    let history = [
+        resumed(at(0), GAME),
+        paused(at(90), GAME),
+        resumed(at(95), GAME),
+        paused(at(200), GAME),
+    ];
+    read_at(&db, &history, 260);
+    let [session] = &all_sessions(&db)[..] else {
+        panic!("one session");
+    };
+    assert_sound(&db, session);
+    let report = db.with_conn(integrity::ledger::report).unwrap();
+    assert!(!report.broken, "{report:?}");
+    assert_eq!((report.covered_sessions, report.missing_sessions), (1, 0));
+}

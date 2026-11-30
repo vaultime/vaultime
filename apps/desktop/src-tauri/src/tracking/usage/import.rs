@@ -1,0 +1,302 @@
+// SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Sessions from the stretches in front, written into the history.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+
+use chrono::DateTime;
+use log::info;
+use rusqlite::{Connection, OptionalExtension, params};
+use serde::Serialize;
+use serde_json::{Value, json};
+
+use super::events::RawUsageEvent;
+use super::stretches::{self, InFront};
+use crate::constants::{
+    ANDROID_SOURCE, CHECKPOINT_PIN_INTERVAL_SECS, USAGE_JOIN_GAP_MS, USAGE_READ_UNTIL_SETTING,
+};
+use crate::db::connection::Database;
+use crate::db::models::GameMetadata;
+use crate::db::repo::settings;
+use crate::error::{Result, VaultimeError};
+use crate::integrity::{self, STATUS_LOCAL};
+use crate::playtime::slices;
+
+/// What the start of a session read from the usage history names as its
+/// source.
+pub const USAGE_SOURCE: &str = "android_usage";
+
+/// What a read of the usage history did.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+pub struct UsageRead {
+    /// The sessions it wrote.
+    pub sessions: usize,
+    /// Where the next read starts, in milliseconds since 1970, None while
+    /// no read counted yet.
+    pub read_until_ms: Option<i64>,
+}
+
+/// Where the next read of the usage history starts, in milliseconds since
+/// 1970, None before the first.
+pub fn read_until(db: &Database) -> Result<Option<i64>> {
+    db.with_conn(read_until_in)
+}
+
+/// Writes the sessions of this device's phone games that `events` finish,
+/// with where the next read starts, in one transaction. `events` hold the
+/// usage history from where the last read stopped up to `now_ms`, in the
+/// order the phone recorded them, from one source or more, so the same
+/// event may come twice. A session is written once no later stretch can
+/// join it: its last stretch ended `USAGE_JOIN_GAP_MS` before `now_ms` and
+/// no stretch of its game is still open. The next read starts at the first
+/// stretch that waits, so none is cut in two.
+pub fn read(
+    db: &Database,
+    device_id: &str,
+    events: &[RawUsageEvent],
+    now_ms: i64,
+) -> Result<UsageRead> {
+    let read = db.with_transaction(|conn| {
+        let since = read_until_in(conn)?;
+        let games = phone_games(conn)?;
+        let tracked: HashSet<String> = games.keys().cloned().collect();
+        let mut events: Vec<RawUsageEvent> = events
+            .iter()
+            .filter(|event| {
+                since.is_none_or(|since| event.at_ms >= since)
+                    && event.at_ms <= now_ms
+                    && DateTime::from_timestamp_millis(event.at_ms).is_some()
+            })
+            .cloned()
+            .collect();
+        events.sort_by_key(|event| event.at_ms);
+
+        let (ready, waiting_from) = sessions_of(stretches::in_front(&events, &tracked), now_ms);
+        let mut written = 0;
+        for session in &ready {
+            let Some(game_id) = games.get(&session.package) else {
+                continue;
+            };
+            write_session(conn, game_id, device_id, session, now_ms)?;
+            written += 1;
+        }
+        let read_until_ms = since.map_or(waiting_from, |since| since.max(waiting_from));
+        settings::put_setting(conn, USAGE_READ_UNTIL_SETTING, &read_until_ms.to_string())?;
+        Ok(UsageRead {
+            sessions: written,
+            read_until_ms: Some(read_until_ms),
+        })
+    })?;
+    if read.sessions > 0 {
+        info!("wrote {} sessions from the usage history", read.sessions);
+    }
+    Ok(read)
+}
+
+fn read_until_in(conn: &Connection) -> Result<Option<i64>> {
+    let value: Option<String> = conn
+        .query_row(
+            "SELECT value FROM settings WHERE key = ?1",
+            [USAGE_READ_UNTIL_SETTING],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(value.and_then(|value| value.trim().parse().ok()))
+}
+
+/// The phone games by their package, the first one added where two name the
+/// same package.
+fn phone_games(conn: &Connection) -> Result<HashMap<String, String>> {
+    let mut stmt = conn.prepare(
+        "SELECT id, metadata_json FROM games
+             WHERE launcher_source = ?1 ORDER BY created_at, id",
+    )?;
+    let rows = stmt
+        .query_map([ANDROID_SOURCE], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut games = HashMap::new();
+    for (id, metadata) in rows {
+        let package = serde_json::from_str::<GameMetadata>(&metadata)
+            .ok()
+            .and_then(|metadata| metadata.launcher_id);
+        if let Some(package) = package.filter(|package| !package.is_empty()) {
+            games.entry(package).or_insert(id);
+        }
+    }
+    Ok(games)
+}
+
+/// The stretches of one game that make one session.
+#[derive(Debug, PartialEq, Eq)]
+struct PhoneSession {
+    package: String,
+    stretches: Vec<(i64, i64)>,
+}
+
+impl PhoneSession {
+    fn start_ms(&self) -> i64 {
+        self.stretches.first().map_or(0, |stretch| stretch.0)
+    }
+
+    fn end_ms(&self) -> i64 {
+        self.stretches.last().map_or(0, |stretch| stretch.1)
+    }
+}
+
+/// Joins the stretches of each game less than `USAGE_JOIN_GAP_MS` apart
+/// into sessions. Returns those no later stretch can join, and where the
+/// next read starts so the others are read whole again.
+fn sessions_of(in_front: InFront, now_ms: i64) -> (Vec<PhoneSession>, i64) {
+    let InFront { closed, open } = in_front;
+    let mut by_game: BTreeMap<String, Vec<(i64, i64)>> = BTreeMap::new();
+    for stretch in closed {
+        by_game
+            .entry(stretch.package)
+            .or_default()
+            .push((stretch.from_ms, stretch.to_ms));
+    }
+    let mut ready = Vec::new();
+    let mut waiting_from = open.values().copied().fold(now_ms, i64::min);
+    for (package, mut stretches) in by_game {
+        stretches.sort_unstable();
+        let mut sessions: Vec<Vec<(i64, i64)>> = Vec::new();
+        for stretch in stretches {
+            match sessions.last_mut() {
+                Some(session)
+                    if session
+                        .last()
+                        .is_some_and(|last| stretch.0 - last.1 < USAGE_JOIN_GAP_MS) =>
+                {
+                    session.push(stretch);
+                }
+                _ => sessions.push(vec![stretch]),
+            }
+        }
+        let still_open = open.get(&package).copied();
+        for stretches in sessions {
+            let session = PhoneSession {
+                package: package.clone(),
+                stretches,
+            };
+            let end = session.end_ms();
+            let joinable = now_ms - end < USAGE_JOIN_GAP_MS
+                || still_open.is_some_and(|from| from - end < USAGE_JOIN_GAP_MS);
+            if joinable {
+                waiting_from = waiting_from.min(session.start_ms());
+            } else {
+                ready.push(session);
+            }
+        }
+    }
+    (ready, waiting_from)
+}
+
+fn wall(ms: i64) -> Result<String> {
+    DateTime::from_timestamp_millis(ms)
+        .map(integrity::format_timestamp)
+        .ok_or_else(|| VaultimeError::Tracking(format!("a usage time out of range: {ms}")))
+}
+
+/// Writes `session` as the tracker would have: a start, a checkpoint at the
+/// end of each stretch, a gap that counts nowhere before each one after the
+/// first, and an end, all at their own times. A phone tells no app about
+/// touches, so all of it is active time.
+fn write_session(
+    conn: &Connection,
+    game_id: &str,
+    device_id: &str,
+    session: &PhoneSession,
+    now_ms: i64,
+) -> Result<()> {
+    let id = uuid::Uuid::new_v4().to_string();
+    let start_ms = session.start_ms();
+    let runtime_ms: i64 = session.stretches.iter().map(|(from, to)| to - from).sum();
+    let started_at_wall = wall(start_ms)?;
+    conn.execute(
+        "INSERT INTO sessions
+            (id, game_id, device_id, started_at_wall, ended_at_wall,
+             elapsed_monotonic_ms, active_ms, idle_ms, runtime_ms,
+             integrity_status, closed_cleanly)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6, 0, ?6, ?7, 1)",
+        params![
+            id,
+            game_id,
+            device_id,
+            started_at_wall,
+            wall(session.end_ms())?,
+            runtime_ms,
+            STATUS_LOCAL
+        ],
+    )?;
+
+    let mut start = json!({
+        "game_id": game_id,
+        "device_id": device_id,
+        "integrity_status": STATUS_LOCAL,
+        "source": USAGE_SOURCE,
+        "package": session.package,
+        "read_at_wall": wall(now_ms)?,
+    });
+    start[integrity::ledger::CHECKPOINT_PIN_FIELD] = json!(CHECKPOINT_PIN_INTERVAL_SECS);
+    append(conn, &id, "started", start_ms, 0, &start)?;
+
+    let mut counted = 0;
+    let mut previous_end = start_ms;
+    for (index, &(from, to)) in session.stretches.iter().enumerate() {
+        if index > 0 {
+            append(
+                conn,
+                &id,
+                "tracking_gap",
+                from,
+                counted,
+                &json!({ "wall_gap_ms": from - previous_end }),
+            )?;
+        }
+        counted += to - from;
+        previous_end = to;
+        if index + 1 == session.stretches.len() {
+            let end = json!({
+                "runtime_ms": counted,
+                "active_ms": counted,
+                "idle_ms": 0,
+                "integrity_status": STATUS_LOCAL,
+                "closed_cleanly": true,
+            });
+            append(conn, &id, "ended", to, counted, &end)?;
+        } else {
+            let checkpoint = json!({
+                "runtime_ms": counted,
+                "active_ms": counted,
+                "idle_ms": 0,
+                "wall_elapsed_ms": to - start_ms,
+                "drift_ms": 0,
+                "integrity_status": STATUS_LOCAL,
+            });
+            append(conn, &id, "heartbeat", to, counted, &checkpoint)?;
+        }
+    }
+    slices::rebuild_session_and_around(conn, &id)
+}
+
+fn append(
+    conn: &Connection,
+    session_id: &str,
+    event_type: &str,
+    at_ms: i64,
+    counted_ms: i64,
+    payload: &Value,
+) -> Result<()> {
+    integrity::append_session_event(
+        conn,
+        session_id,
+        event_type,
+        &wall(at_ms)?,
+        Some(counted_ms),
+        &payload.to_string(),
+    )
+}

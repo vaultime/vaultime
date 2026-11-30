@@ -7,7 +7,10 @@
 //! tested on every platform.
 
 mod events;
-#[cfg_attr(not(test), expect(dead_code, reason = "the importer comes next"))]
+mod import;
 mod stretches;
+#[cfg(test)]
+mod tests;
 
 pub use events::RawUsageEvent;
+pub use import::{USAGE_SOURCE, UsageRead, read, read_until};

@@ -269,10 +269,21 @@ pub const TITLE_WORD_MIN_CHARS: usize = 3;
 /// Launcher source of Steam games and of playtime read from Steam. Same as
 /// `STEAM_LAUNCHER` in `lib/constants.ts`.
 pub const STEAM_SOURCE: &str = "steam";
+/// Launcher source of the games of a phone, whose launcher id is the app's
+/// package name. Same as `ANDROID_LAUNCHER` in `lib/constants.ts`.
+pub const ANDROID_SOURCE: &str = "android";
+/// Stretches of one game in front of a phone less than this apart make one
+/// session.
+pub const USAGE_JOIN_GAP_MS: i64 = 10 * 60 * 1000;
 /// Stretches of one app in front of a phone less than this apart, like a
 /// move between two of its screens, are one stretch, the move counted as
 /// play.
 pub const USAGE_SEAMLESS_GAP_MS: i64 = 3_000;
+/// Setting with the time, in milliseconds since 1970, up to which this
+/// device read its usage history. A restore drops it, so the next read goes
+/// back as far as Android keeps the history and brings in what the restored
+/// sessions lack.
+pub const USAGE_READ_UNTIL_SETTING: &str = "usage_read_until";
 /// Longest window manager name read from the X server, in the 32-bit words
 /// X counts property lengths in.
 pub const WINDOW_MANAGER_NAME_MAX_WORDS: u32 = 255;
