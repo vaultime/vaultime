@@ -185,16 +185,31 @@ sleep "$back_wait"
 resumed=$(adb shell dumpsys activity activities | grep -m1 ResumedActivity | tr -d '\r') || true
 echo "after back: $resumed"
 [[ $resumed == *"$package"* ]] && { echo "back on the first page did not leave Vaultime"; status=1; }
-[ "$(adb shell pidof "$package" | tr -d '\r')" = "$pid" ] || { echo "Vaultime did not keep running after back"; status=1; }
+# Android may end an app in the background to free memory, which is no fault
+# of back. Any other end is, and Android says which it was.
+kept=true
+if [ "$(adb shell pidof "$package" | tr -d '\r')" != "$pid" ]; then
+  kept=false
+  ended=$(adb shell dumpsys activity exit-info "$package" | tr -d '\r' | grep -m1 -A1 " pid=$pid ") || true
+  echo "Vaultime ended in the background: $ended"
+  [[ $ended == *LOW_MEMORY* ]] || { echo "Vaultime did not keep running after back"; status=1; }
+fi
 # Starting the process or the activity anew would lose the page. Android
 # calls bringing the running activity back HOT, or UNKNOWN when nothing had
 # to start at all.
 launch=$(adb shell am start -W -n "$package/.MainActivity" | tr -d '\r')
-[[ $launch == *"LaunchState: COLD"* || $launch == *"LaunchState: WARM"* ]] && { echo "opening Vaultime again started it anew:"; echo "$launch"; status=1; }
+if $kept && [[ $launch == *"LaunchState: COLD"* || $launch == *"LaunchState: WARM"* ]]; then
+  echo "opening Vaultime again started it anew:"
+  echo "$launch"
+  status=1
+fi
 sleep "$back_wait"
 resumed=$(adb shell dumpsys activity activities | grep -m1 ResumedActivity | tr -d '\r') || true
 [[ $resumed == *"$package"* ]] || { echo "opening Vaultime again did not bring it to the front: $resumed"; status=1; }
-[ "$(adb shell pidof "$package" | tr -d '\r')" = "$pid" ] || { echo "Vaultime did not keep running when opened again"; status=1; }
+if $kept && [ "$(adb shell pidof "$package" | tr -d '\r')" != "$pid" ]; then
+  echo "Vaultime did not keep running when opened again"
+  status=1
+fi
 
 if [ "$status" -eq 0 ]; then echo "Vaultime started on Android"; fi
 exit "$status"
