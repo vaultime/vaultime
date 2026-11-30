@@ -8,6 +8,8 @@ export interface Size {
   name: string;
   width: number;
   height: number;
+  /** The text size of an Android phone, as `--os-text-scale` tells the page. */
+  textScale?: number;
 }
 
 /** The window presets of the core and the smallest free window, as `constants.rs` has them. */
@@ -19,21 +21,104 @@ export const DESKTOP_SIZES: Size[] = [
   { name: "extra large", width: 1920, height: 1200 },
 ];
 
-/** A small Android phone and a common one, in dp. */
-export const PHONE_SIZES: Size[] = [
-  { name: "small phone", width: 360, height: 780 },
-  { name: "phone", width: 412, height: 915 },
-];
-
 /** The sample data each page opens with. */
 export const DESKTOP_STATES = ["mock=fictional"];
 export const PHONE_STATES = ["mock=fictional&android=1"];
 
 /**
- * Whether findings on a phone fail. The phone pages are the desktop shell
- * until the phone layout of Android step 3, so until then they only report.
+ * Whether findings on phones fail, and on tablets, foldables and Chromebook
+ * windows. The Android pages are the desktop shell until the shells of
+ * Android step 3, so until then they only report.
  */
 export const PHONE_GATE = false;
+export const TABLET_GATE = false;
+
+/**
+ * Text sizes of Android, from the smallest to twice the default. Each page
+ * meets each of them at some size and each size at some page, rather than
+ * every size at every scale.
+ */
+export const TEXT_SCALES = [0.85, 1, 1.3, 1.5, 2];
+
+/** One pass over the Android app: its windows in dp and how they are used. */
+export interface AndroidPass {
+  name: string;
+  sizes: Size[];
+  /** Touch, or a mouse and keyboard as in a Chromebook window. */
+  touch: boolean;
+  /** Device pixels to a dp. */
+  deviceScale: number;
+  gate: boolean;
+  /** Measures the first size once more at the largest text, its worst case. */
+  worstCase: boolean;
+}
+
+/**
+ * Phones from the smallest window Android allows to the smallest display
+ * size and in landscape, tablets and foldables around the width classes of
+ * Material at 600 and 840 dp and in both orientations, and Chromebook
+ * windows wide and narrow.
+ */
+export const ANDROID_PASSES: AndroidPass[] = [
+  {
+    name: "phones",
+    touch: true,
+    deviceScale: 2.625,
+    gate: PHONE_GATE,
+    worstCase: true,
+    sizes: [
+      { name: "smallest phone", width: 320, height: 711 },
+      { name: "small phone", width: 360, height: 780 },
+      { name: "phone", width: 412, height: 915 },
+      { name: "phone at a small display size", width: 484, height: 1076 },
+      { name: "small phone in landscape", width: 780, height: 360 },
+      { name: "phone in landscape", width: 915, height: 412 },
+    ],
+  },
+  {
+    name: "tablets and foldables",
+    touch: true,
+    deviceScale: 2,
+    gate: TABLET_GATE,
+    worstCase: false,
+    sizes: [
+      { name: "just under medium", width: 599, height: 900 },
+      { name: "medium", width: 600, height: 900 },
+      { name: "square inner display", width: 802, height: 802 },
+      { name: "just under expanded", width: 839, height: 900 },
+      { name: "expanded", width: 840, height: 900 },
+      { name: "4:3 tablet upright", width: 768, height: 1024 },
+      { name: "4:3 tablet across", width: 1024, height: 768 },
+      { name: "tablet upright", width: 800, height: 1280 },
+      { name: "tablet across", width: 1280, height: 800 },
+    ],
+  },
+  {
+    name: "Chromebook windows",
+    touch: false,
+    deviceScale: 1.25,
+    gate: TABLET_GATE,
+    worstCase: false,
+    sizes: [
+      { name: "Chromebook window", width: 1600, height: 900 },
+      { name: "narrow window", width: 480, height: 640 },
+    ],
+  },
+];
+
+/**
+ * The sizes of a pass for the nth page, each at a text scale that turns with
+ * the page and the size, so every page meets every scale and every size
+ * meets every scale across the pages.
+ */
+export function withTextScales(pass: AndroidPass, n: number): Size[] {
+  const scaled = startingAt(pass.sizes, n).map((size) => ({
+    ...size,
+    textScale: TEXT_SCALES[(n + pass.sizes.indexOf(size)) % TEXT_SCALES.length],
+  }));
+  const largest = Math.max(...TEXT_SCALES);
+  return pass.worstCase ? [...scaled, { ...pass.sizes[0], textScale: largest }] : scaled;
+}
 
 /** The evening every sample page is opened on, so times and relative dates stay put. */
 const SAMPLE_TIME = "2026-11-28T20:14:00+01:00";
@@ -236,8 +321,14 @@ export async function checkPage(
         }
       });
       await page.setViewportSize({ width: size.width, height: size.height });
-      await settle(page);
     }
+    // The text size the Android app would set, or none.
+    await page.evaluate((scale) => {
+      const root = document.documentElement.style;
+      if (scale) root.setProperty("--os-text-scale", String(scale));
+      else root.removeProperty("--os-text-scale");
+    }, size.textScale ?? null);
+    if (size !== first || size.textScale) await settle(page);
     await checkSize(page, info, size, options);
   }
   expect.soft(errors, "errors the page logged").toEqual([]);
@@ -245,16 +336,23 @@ export async function checkPage(
 
 /** Probes the open page at the size it has. */
 async function checkSize(page: Page, info: TestInfo, size: Size, options: { phone: boolean; gate: boolean }) {
+  const label = size.textScale ? `${size.name}, text at ${Math.round(size.textScale * 100)}%` : size.name;
   const needed = await markScrollers(page);
   const steps = Math.min(needed, MAX_SCROLL_STEPS);
-  if (needed > steps) info.annotations.push({ type: "partly measured", description: `${size.name}: the first ${steps} of ${needed} screens` });
+  if (needed > steps) info.annotations.push({ type: "partly measured", description: `${label}: the first ${steps} of ${needed} screens` });
   const found = new Map<string, Finding>();
+  let shot = false;
   const measure = async (screen: string) => {
-    const { findings } = await page.evaluate(probe, { phone: options.phone });
+    const { findings } = await page.evaluate(probe, { phone: options.phone, textScale: size.textScale ?? 1 });
     const fresh = findings.filter((finding) => !found.has(describe(finding)));
     for (const finding of fresh) found.set(describe(finding), finding);
     const failing = fresh.filter((finding) => !finding.allowed);
-    if (failing.length) await info.attach(`${size.name}, ${screen}`, { body: await shotWithBoxes(page, failing), contentType: "image/png" });
+    // A pass that only reports keeps the first screen of each size, enough to see what it finds.
+    const shoot = options.gate || !shot;
+    if (failing.length && shoot) {
+      shot = true;
+      await info.attach(`${label}, ${screen}`, { body: await shotWithBoxes(page, failing), contentType: "image/png" });
+    }
   };
   for (let step = 0; step < steps; step++) {
     if (step > 0) await scrollAndSettle(page, "page", step);
@@ -267,10 +365,10 @@ async function checkSize(page: Page, info: TestInfo, size: Size, options: { phon
     await measure("other scroll areas at their end");
   }
   const all = [...found.values()];
-  await info.attach(`${size.name}, findings`, { body: JSON.stringify(all, null, 2), contentType: "application/json" });
+  await info.attach(`${label}, findings`, { body: JSON.stringify(all, null, 2), contentType: "application/json" });
   const failing = all.filter((finding) => !finding.allowed).map(describe);
-  if (options.gate) expect.soft(failing, `layout findings at ${size.name}, each with an exception or a fix`).toEqual([]);
-  else if (failing.length) info.annotations.push({ type: "reported", description: `${size.name}: ${failing.length} findings:\n${failing.join("\n")}` });
+  if (options.gate) expect.soft(failing, `layout findings at ${label}, each with an exception or a fix`).toEqual([]);
+  else if (failing.length) info.annotations.push({ type: "reported", description: `${label}: ${failing.length} findings:\n${failing.join("\n")}` });
 }
 
 /** The sizes starting at the nth, so each size is the first a page opens at for some page. */

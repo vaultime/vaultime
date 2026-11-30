@@ -3,15 +3,15 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 # Layout checks of every page with the sample data, in the engine each
-# platform ships: Edge on Windows for WebView2, and WebKit and Chromium in
-# phone mode on Linux for WebKitGTK and Android's WebView. On Windows the
+# platform ships: Edge on Windows for WebView2, and WebKit and Chromium on
+# Linux for WebKitGTK and Android's WebView. On Windows the
 # Linux passes run in the Linux image of the same Playwright, through Docker.
 #
 #   bash scripts/layout-check.sh [build | windows | linux] [playwright arguments]
 #
 # Without a first word it builds the sample UI and runs every pass this PC
 # can. CI runs build, then windows or linux. Arguments after the word go to
-# Playwright, like -g journal or --project=phone. The reports land in
+# Playwright, like -g journal or --project=android. The reports land in
 # apps/desktop/layout-report/windows and /linux.
 set -euo pipefail
 
@@ -59,7 +59,7 @@ case "${1:-}" in
         if docker info >/dev/null 2>&1; then
           linux "$@" || status=$?
         else
-          echo "Docker is not running, so the WebKit and phone passes were left out."
+          echo "Docker is not running, so the WebKit and Android passes were left out."
           status=1
         fi
         ;;

@@ -39,6 +39,8 @@ export interface Finding {
 export interface ProbeOptions {
   /** Checks the rules of a phone too: touch targets and the smallest text. */
   phone: boolean;
+  /** The text size of the phone, so small text counts at the size the page gave it. */
+  textScale?: number;
 }
 
 export interface ProbeResult {
@@ -339,7 +341,7 @@ export function probe(options: ProbeOptions): ProbeResult {
         if (!strip) add("offscreen-text", run.el, `"${run.text}"`, run.box);
       }
 
-      if (options.phone && size < TINY_TEXT_PX) add("tiny-text", run.el, `${size}px "${run.text}"`, run.box);
+      if (options.phone && size / (options.textScale ?? 1) < TINY_TEXT_PX) add("tiny-text", run.el, `${size}px "${run.text}"`, run.box);
     }
 
     // Text over text.

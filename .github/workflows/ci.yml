@@ -46,8 +46,8 @@ jobs:
         run: python3 ../../scripts/build-site.py
 
   # Every page measured in the engine each platform ships: Edge on Windows for
-  # WebView2, WebKit and Chromium in phone mode on Linux for WebKitGTK and
-  # Android's WebView. The report shows each finding boxed on the page.
+  # WebView2, WebKit and Chromium on Linux for WebKitGTK and Android's
+  # WebView. The report shows each finding boxed on the page.
   layout-windows:
     name: Layout (Windows)
     runs-on: windows-latest

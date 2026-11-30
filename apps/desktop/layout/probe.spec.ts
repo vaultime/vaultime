@@ -5,16 +5,16 @@ import { expect, test, type Page } from "@playwright/test";
 import { probe, type Finding, type Rule } from "./probe";
 
 /** What the probe finds on a page made of `body`. */
-async function probed(page: Page, body: string, phone = false): Promise<Finding[]> {
+async function probed(page: Page, body: string, phone = false, textScale = 1): Promise<Finding[]> {
   await page.setContent(
     `<!doctype html><html><head><style>body { margin: 0; font: 16px/1.4 sans-serif } p { margin: 0 }</style></head><body>${body}</body></html>`,
   );
-  return (await page.evaluate(probe, { phone })).findings;
+  return (await page.evaluate(probe, { phone, textScale })).findings;
 }
 
 /** The rules the probe finds broken on a page made of `body`, leaving out allowed findings. */
-async function broken(page: Page, body: string, phone = false): Promise<Rule[]> {
-  return (await probed(page, body, phone)).filter((finding) => !finding.allowed).map((finding) => finding.rule);
+async function broken(page: Page, body: string, phone = false, textScale = 1): Promise<Rule[]> {
+  return (await probed(page, body, phone, textScale)).filter((finding) => !finding.allowed).map((finding) => finding.rule);
 }
 
 /** Rows of a label and a value pushed to the right, by the given style of the value. */
@@ -111,6 +111,11 @@ test.describe("the probe", () => {
     expect(await broken(page, `<button style="width: 48px; height: 48px">+</button>`, true)).toEqual([]);
     expect(await broken(page, `<p style="font-size: 10px">Tiny</p>`, true)).toEqual(["tiny-text"]);
     expect(await broken(page, `<p style="font-size: 10px">Tiny</p>`)).toEqual([]);
+  });
+
+  test("judges small text by the size the page gave it, before the phone's text size", async ({ page }) => {
+    expect(await broken(page, `<p style="font-size: 9.35px">Fine</p>`, true, 0.85)).toEqual([]);
+    expect(await broken(page, `<p style="font-size: 20px">Tiny</p>`, true, 2)).toEqual(["tiny-text"]);
   });
 
   test("finds stacked text whose left edges nearly line up", async ({ page }) => {

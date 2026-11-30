@@ -5,13 +5,13 @@ import { defineConfig, type Project } from "@playwright/test";
 
 // Each pass runs in the engine a platform ships, on the system where it draws
 // text as players see it: Edge on Windows for WebView2, WebKit built for Linux
-// for WebKitGTK, and Chromium in phone mode for Android's WebView. Windows
+// for WebKitGTK, and Chromium for Android's WebView. Windows
 // WebKit leaves out tabular figures and Linux Chromium rounds glyphs to whole
 // pixels, so no pass runs anywhere else.
 const DESKTOP_PORT = 4318;
 const PHONE_PORT = 4319;
 const desktop = { testMatch: [/probe\.spec\.ts$/, /desktop\.spec\.ts$/], baseURL: `http://localhost:${DESKTOP_PORT}` };
-const phone = { testMatch: [/probe\.spec\.ts$/, /phone\.spec\.ts$/], baseURL: `http://localhost:${PHONE_PORT}` };
+const android = { testMatch: [/probe\.spec\.ts$/, /android\.spec\.ts$/], baseURL: `http://localhost:${PHONE_PORT}` };
 const windows: Project[] = [
   {
     name: "edge",
@@ -25,17 +25,11 @@ const linux: Project[] = [
     testMatch: desktop.testMatch,
     use: { browserName: "webkit", viewport: { width: 1280, height: 800 }, baseURL: desktop.baseURL },
   },
+  // Each pass of android.spec.ts sets touch and the device scale.
   {
-    name: "phone",
-    testMatch: phone.testMatch,
-    use: {
-      browserName: "chromium",
-      viewport: { width: 412, height: 915 },
-      deviceScaleFactor: 2.625,
-      isMobile: true,
-      hasTouch: true,
-      baseURL: phone.baseURL,
-    },
+    name: "android",
+    testMatch: android.testMatch,
+    use: { browserName: "chromium", viewport: { width: 412, height: 915 }, baseURL: android.baseURL },
   },
 ];
 // Runs here and in the Linux image share the folder, so each keeps its own results.
