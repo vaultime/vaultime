@@ -1,10 +1,11 @@
 // SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+//! The cloud sign-in and backup keys, kept in the system's credential store.
+
 use argon2::Argon2;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
-use keyring::Entry;
 use log::warn;
 
 use crate::constants::BACKUP_KEY_BYTES;
@@ -22,18 +23,21 @@ const CLOUD_SESSION_ACCOUNT: &str = "cloud-session";
 const CLOUD_BACKUP_KEY_ACCOUNT_PREFIX: &str = "cloud-backup-key:";
 const LEGACY_CLOUD_BACKUP_KEY_ACCOUNT: &str = "cloud-backup-key";
 
+#[cfg(not(test))]
+use keyring_store as store;
+#[cfg(test)]
+use memory_store as store;
+
 pub fn store_cloud_session(session_json: &str) -> Result<()> {
-    entry(CLOUD_SESSION_ACCOUNT)?
-        .set_password(session_json)
-        .map_err(map_keyring_error)
+    store::set(CLOUD_SESSION_ACCOUNT, session_json)
 }
 
 pub fn load_cloud_session() -> Result<Option<String>> {
-    load_password(entry(CLOUD_SESSION_ACCOUNT)?)
+    store::get(CLOUD_SESSION_ACCOUNT)
 }
 
 pub fn clear_cloud_session() -> Result<()> {
-    clear_keyring_entry(entry(CLOUD_SESSION_ACCOUNT)?)
+    store::delete(CLOUD_SESSION_ACCOUNT)
 }
 
 pub fn has_cloud_backup_key(account_id: &str) -> Result<bool> {
@@ -56,9 +60,7 @@ pub fn store_cloud_backup_key(
         ));
     }
     let encoded = STANDARD.encode(key);
-    entry(&backup_key_account(account_id))?
-        .set_password(&encoded)
-        .map_err(map_keyring_error)?;
+    store::set(&backup_key_account(account_id), &encoded)?;
     clear_legacy_backup_key();
     Ok(())
 }
@@ -88,7 +90,7 @@ pub fn find_cloud_backup_key(account_id: &str) -> Result<Option<[u8; BACKUP_KEY_
 }
 
 pub fn clear_cloud_backup_key(account_id: &str) -> Result<()> {
-    clear_keyring_entry(entry(&backup_key_account(account_id))?)?;
+    store::delete(&backup_key_account(account_id))?;
     clear_legacy_backup_key();
     Ok(())
 }
@@ -102,84 +104,187 @@ fn derive_cloud_backup_key(account_id: &str, passphrase: &str) -> Result<[u8; BA
     Ok(output)
 }
 
-fn entry(account: &str) -> Result<Entry> {
-    Entry::new(KEYRING_SERVICE, account)
-        .map_err(|error| VaultimeError::Cloud(format!("failed to access secure storage: {error}")))
-}
-
 fn backup_key_account(account_id: &str) -> String {
     format!("{CLOUD_BACKUP_KEY_ACCOUNT_PREFIX}{account_id}")
 }
 
 fn load_cloud_backup_key_encoded(account_id: &str) -> Result<Option<String>> {
-    if let Some(encoded) = load_password(entry(&backup_key_account(account_id))?)? {
+    if let Some(encoded) = store::get(&backup_key_account(account_id))? {
         return Ok(Some(encoded));
     }
 
-    load_password(entry(LEGACY_CLOUD_BACKUP_KEY_ACCOUNT)?)
+    store::get(LEGACY_CLOUD_BACKUP_KEY_ACCOUNT)
 }
 
 /// Older versions stored a single backup key for all accounts. Removing it is
 /// cleanup only, so a failure must not block the user.
 fn clear_legacy_backup_key() {
-    if let Err(error) = entry(LEGACY_CLOUD_BACKUP_KEY_ACCOUNT).and_then(clear_keyring_entry) {
+    if let Err(error) = store::delete(LEGACY_CLOUD_BACKUP_KEY_ACCOUNT) {
         warn!("failed to remove the legacy cloud backup key: {error}");
     }
 }
 
-fn load_password(entry: Entry) -> Result<Option<String>> {
-    match entry.get_password() {
-        Ok(value) => Ok(Some(value)),
-        Err(keyring::Error::NoEntry) => Ok(None),
-        Err(error) => Err(map_keyring_error(error)),
+/// The system's credential store: the Windows Credential Manager, or the
+/// Secret Service on Linux.
+mod keyring_store {
+    use keyring::Entry;
+
+    use crate::error::{Result, VaultimeError};
+
+    /// The ignored test writes to a service of its own, never to the app's.
+    const SERVICE: &str = if cfg!(test) {
+        "de.codfish.vaultime.test"
+    } else {
+        super::KEYRING_SERVICE
+    };
+
+    pub(super) fn get(account: &str) -> Result<Option<String>> {
+        match entry(account)?.get_password() {
+            Ok(value) => Ok(Some(value)),
+            Err(keyring::Error::NoEntry) => Ok(None),
+            Err(error) => Err(failed(error)),
+        }
+    }
+
+    pub(super) fn set(account: &str, value: &str) -> Result<()> {
+        entry(account)?.set_password(value).map_err(failed)
+    }
+
+    pub(super) fn delete(account: &str) -> Result<()> {
+        match entry(account)?.delete_credential() {
+            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+            Err(error) => Err(failed(error)),
+        }
+    }
+
+    fn entry(account: &str) -> Result<Entry> {
+        Entry::new(SERVICE, account).map_err(|error| {
+            VaultimeError::Cloud(format!("failed to access secure storage: {error}"))
+        })
+    }
+
+    fn failed(error: keyring::Error) -> VaultimeError {
+        VaultimeError::Cloud(format!("secure storage error: {error}"))
     }
 }
 
-fn clear_keyring_entry(entry: Entry) -> Result<()> {
-    match entry.delete_credential() {
-        Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
-        Err(error) => Err(map_keyring_error(error)),
-    }
-}
+/// Secrets of the test thread, so tests never touch the system's store.
+#[cfg(test)]
+mod memory_store {
+    use std::cell::RefCell;
+    use std::collections::HashMap;
 
-fn map_keyring_error(error: keyring::Error) -> VaultimeError {
-    VaultimeError::Cloud(format!("secure storage error: {error}"))
+    use crate::error::Result;
+
+    thread_local! {
+        static SECRETS: RefCell<HashMap<String, String>> = RefCell::default();
+    }
+
+    pub(super) fn get(account: &str) -> Result<Option<String>> {
+        Ok(SECRETS.with_borrow(|secrets| secrets.get(account).cloned()))
+    }
+
+    pub(super) fn set(account: &str, value: &str) -> Result<()> {
+        SECRETS.with_borrow_mut(|secrets| secrets.insert(account.into(), value.into()));
+        Ok(())
+    }
+
+    pub(super) fn delete(account: &str) -> Result<()> {
+        SECRETS.with_borrow_mut(|secrets| secrets.remove(account));
+        Ok(())
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{derive_cloud_backup_key, load_password};
-    use keyring::Entry;
+    use super::*;
+
+    const ACCOUNT: &str = "account-1";
+    const PASSPHRASE: &str = "correct horse battery staple";
 
     // Writes to the real OS credential store, so it only runs on request:
     // cargo test -- --ignored os_credential_store
     #[test]
     #[ignore = "touches the OS credential store"]
     fn os_credential_store_round_trip() {
-        let entry = Entry::new("de.codfish.vaultime.test", "round-trip").unwrap();
-        entry.set_password("secret-value").unwrap();
-
-        let reopened = Entry::new("de.codfish.vaultime.test", "round-trip").unwrap();
-        assert_eq!(reopened.get_password().unwrap(), "secret-value");
-
-        reopened.delete_credential().unwrap();
-        let gone = Entry::new("de.codfish.vaultime.test", "round-trip").unwrap();
-        assert_eq!(load_password(gone).unwrap(), None);
+        let account = "test-round-trip";
+        keyring_store::set(account, "secret-value").unwrap();
+        assert_eq!(
+            keyring_store::get(account).unwrap().as_deref(),
+            Some("secret-value")
+        );
+        keyring_store::delete(account).unwrap();
+        assert_eq!(keyring_store::get(account).unwrap(), None);
+        keyring_store::delete(account).unwrap();
     }
 
     #[cfg(debug_assertions)]
     #[test]
     fn development_builds_leave_the_installed_apps_entries_alone() {
-        assert_eq!(super::KEYRING_SERVICE, "de.codfish.vaultime.dev");
+        assert_eq!(KEYRING_SERVICE, "de.codfish.vaultime.dev");
     }
 
     // Existing cloud backups must stay decryptable across crate upgrades.
     #[test]
     fn backup_key_derivation_is_stable() {
-        let key = derive_cloud_backup_key("account-1", "correct horse battery staple").unwrap();
+        let key = derive_cloud_backup_key(ACCOUNT, PASSPHRASE).unwrap();
         assert_eq!(
             crate::hex::encode(&key),
             "b1b95eb48a327cdd6aeb2d20d560f2798763232685640fbe390ccbf5d8ecdcc9"
         );
+    }
+
+    #[test]
+    fn keeps_the_sign_in_until_it_is_cleared() {
+        assert_eq!(load_cloud_session().unwrap(), None);
+        store_cloud_session("{}").unwrap();
+        assert_eq!(load_cloud_session().unwrap().as_deref(), Some("{}"));
+        clear_cloud_session().unwrap();
+        clear_cloud_session().unwrap();
+        assert_eq!(load_cloud_session().unwrap(), None);
+    }
+
+    #[test]
+    fn keeps_a_backup_key_per_account() {
+        assert!(!has_cloud_backup_key(ACCOUNT).unwrap());
+        assert!(load_cloud_backup_key(ACCOUNT).is_err());
+        store_cloud_backup_key(ACCOUNT, PASSPHRASE, None).unwrap();
+        assert_eq!(
+            load_cloud_backup_key(ACCOUNT).unwrap(),
+            derive_cloud_backup_key(ACCOUNT, PASSPHRASE).unwrap()
+        );
+        assert_eq!(find_cloud_backup_key("account-2").unwrap(), None);
+
+        clear_cloud_backup_key(ACCOUNT).unwrap();
+        assert!(!has_cloud_backup_key(ACCOUNT).unwrap());
+    }
+
+    #[test]
+    fn refuses_a_passphrase_that_does_not_open_the_newest_backup() {
+        let key = derive_cloud_backup_key(ACCOUNT, PASSPHRASE).unwrap();
+        let check = crate::backup::crypto::key_check(&key).unwrap();
+        assert!(store_cloud_backup_key(ACCOUNT, "wrong passphrase", Some(&check)).is_err());
+        assert!(!has_cloud_backup_key(ACCOUNT).unwrap());
+        store_cloud_backup_key(ACCOUNT, PASSPHRASE, Some(&check)).unwrap();
+        assert_eq!(load_cloud_backup_key(ACCOUNT).unwrap(), key);
+    }
+
+    #[test]
+    fn reads_the_key_of_older_versions_until_a_new_one_is_stored() {
+        let old = [9_u8; BACKUP_KEY_BYTES];
+        store::set(LEGACY_CLOUD_BACKUP_KEY_ACCOUNT, &STANDARD.encode(old)).unwrap();
+        assert_eq!(load_cloud_backup_key(ACCOUNT).unwrap(), old);
+
+        store_cloud_backup_key(ACCOUNT, PASSPHRASE, None).unwrap();
+        assert_eq!(store::get(LEGACY_CLOUD_BACKUP_KEY_ACCOUNT).unwrap(), None);
+        assert_ne!(load_cloud_backup_key(ACCOUNT).unwrap(), old);
+    }
+
+    #[test]
+    fn a_damaged_stored_key_is_an_error() {
+        store::set(&backup_key_account(ACCOUNT), "not base64!").unwrap();
+        assert!(find_cloud_backup_key(ACCOUNT).is_err());
+        store::set(&backup_key_account(ACCOUNT), &STANDARD.encode([1_u8; 3])).unwrap();
+        assert!(find_cloud_backup_key(ACCOUNT).is_err());
     }
 }
