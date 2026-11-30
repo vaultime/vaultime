@@ -88,6 +88,23 @@ test.describe("the probe", () => {
     expect(await broken(page, through)).toContain("text-overlap");
   });
 
+  test("leaves a line alone that scrolls out from under a bar sticking to its scroll area", async ({ page }) => {
+    const lines = Array.from({ length: 12 }, (_, i) => `<p style="margin: 0; line-height: 20px">Line ${i} of what the dialog says</p>`).join("");
+    const footer = `<div style="position: sticky; bottom: 0; background: #222; padding: 4px"><button>Cancel</button></div>`;
+    expect(await broken(page, `<div style="height: 120px; overflow-y: auto">${lines}${footer}</div>`)).toEqual([]);
+  });
+
+  test("measures only what a box shows of a line it shortens", async ({ page }) => {
+    const shortened = `<p style="width: 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap">${"A long hint ".repeat(40)}</p>`;
+    expect(await broken(page, shortened)).toEqual([]);
+  });
+
+  test("takes a label as the touch target of the input it holds", async ({ page }) => {
+    const radio = `<label style="display: flex; align-items: center; gap: 8px; min-height: 48px; width: 200px"><input type="radio" name="how">Shorten it</label>`;
+    expect(await broken(page, radio, true)).toEqual([]);
+    expect(await broken(page, `<input type="radio" name="how" aria-label="Shorten it">`, true)).toEqual(["small-target"]);
+  });
+
   test("leaves text alone that its scroll area or a cover hides", async ({ page }) => {
     // A title cut by the bottom of its panel never reaches the bar below it.
     const panel = `<div style="height: 20px; overflow: auto; font-size: 40px; line-height: 1">Four hours</div>`;

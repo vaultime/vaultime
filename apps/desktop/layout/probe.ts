@@ -250,6 +250,21 @@ export function probe(options: ProbeOptions): ProbeResult {
     return alpha.trim().endsWith("%") ? parseFloat(alpha) / 100 : parseFloat(alpha);
   }
 
+  /** Whether what hides `el` at a point sits in a box that sticks to the edge of its scroll area. */
+  function hiddenBySticky(x: number, y: number, el: Element) {
+    for (const hit of document.elementsFromPoint(x, y)) {
+      if (hit === el || el.contains(hit) || hit.contains(el)) return false;
+      const style = css(hit);
+      if (alphaOf(style.backgroundColor) > COVER_OPACITY || style.backgroundImage !== "none") {
+        for (let node: Element | null = hit; node; node = node.parentElement) {
+          if (css(node).position === "sticky") return true;
+        }
+        return false;
+      }
+    }
+    return false;
+  }
+
   /**
    * Whether `el` is on top at a point: going down from the topmost box there,
    * `el` or its own boxes come before anything with a fill that hides it.
@@ -263,8 +278,21 @@ export function probe(options: ProbeOptions): ProbeResult {
     return false;
   }
 
-  /** Where a touch lands on a control: its box, and a box its ::after lays over it past its edges. */
+  /**
+   * Where a touch lands on a control: its box, and a box its ::after lays over
+   * it past its edges. An input takes touches on its label as well.
+   */
   function touchBox(el: Element): Rect {
+    const label = el instanceof HTMLInputElement ? (el.labels?.[0] ?? null) : null;
+    if (label) {
+      const own = el.getBoundingClientRect();
+      const named = label.getBoundingClientRect();
+      const left = Math.min(own.left, named.left);
+      const top = Math.min(own.top, named.top);
+      const right = Math.max(own.right, named.right);
+      const bottom = Math.max(own.bottom, named.bottom);
+      return { left, top, right, bottom, width: right - left, height: bottom - top };
+    }
     const r = el.getBoundingClientRect();
     const own = getComputedStyle(el);
     const after = getComputedStyle(el, "::after");
@@ -364,7 +392,11 @@ export function probe(options: ProbeOptions): ProbeResult {
       }
 
       // Past the window's edge, unless a strip that scrolls sideways holds it.
-      if (run.box.left < -1 || run.box.right > width + 1) {
+      // A box that hides what overflows shows only the part inside it.
+      const sides = sideClip?.getBoundingClientRect();
+      const shownLeft = sides ? Math.max(run.box.left, sides.left) : run.box.left;
+      const shownRight = sides ? Math.min(run.box.right, sides.right) : run.box.right;
+      if (shownLeft < -1 || shownRight > width + 1) {
         let strip = false;
         for (let node: Element | null = run.el; node && node !== document.body; node = node.parentElement) {
           if (scrollsSideways(node)) strip = true;
@@ -395,11 +427,16 @@ export function probe(options: ProbeOptions): ProbeResult {
       const ch = measuring.measureText("0".repeat(10)).width / 10;
       const room = block.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
       const scale = options.textScale ?? 1;
-      const measure = (room / ch) * scale;
+      // Too few a line is judged at the default text size, as a phone's large
+      // text takes room on purpose. Too many is judged as drawn, so a box sized
+      // in characters reads the same at any size.
+      const drawn = room / ch;
+      const measure = drawn * scale;
       const display = size / scale >= DISPLAY_PX;
-      if ((measure < MEASURE_MIN_CH && !display) || measure > MEASURE_MAX_CH) {
+      const tooFew = measure < MEASURE_MIN_CH && !display;
+      if (tooFew || drawn > MEASURE_MAX_CH) {
         const text = (block.textContent ?? "").trim().replace(/\s+/g, " ").slice(0, 40);
-        add("line-length", block, `room for ${Math.round(measure)} characters "${text}"`);
+        add("line-length", block, `room for ${Math.round(tooFew ? measure : drawn)} characters "${text}"`);
       }
     }
 
@@ -410,10 +447,17 @@ export function probe(options: ProbeOptions): ProbeResult {
         const a = onTop[i];
         const b = onTop[j];
         if (a.el === b.el || a.el.contains(b.el) || b.el.contains(a.el)) continue;
+        // A line that runs under a bar sticking to the edge of its scroll
+        // area, as under the footer of a tall dialog, scrolls out from under it.
         const over = a.shown.find((ra) =>
           b.shown.some((rb) => {
             const both = cut(ra, rb);
-            return both !== null && area(both) > OVERLAP_SHARE * Math.min(area(ra), area(rb));
+            if (both === null || area(both) <= OVERLAP_SHARE * Math.min(area(ra), area(rb))) return false;
+            const x = both.left + both.width / 2;
+            const y = both.top + both.height / 2;
+            const aTop = onTopAt(x, y, a.el);
+            if (aTop && onTopAt(x, y, b.el)) return true;
+            return !hiddenBySticky(x, y, aTop ? b.el : a.el);
           }),
         );
         if (over) add("text-overlap", a.el, `"${a.text}" over "${b.text}"`, over);
