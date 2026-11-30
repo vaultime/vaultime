@@ -42,7 +42,8 @@ export default defineConfig({
   forbidOnly: !!process.env.CI,
   workers: process.env.CI ? 4 : undefined,
   reporter: [["list"], ["html", { outputFolder: `layout-report/${run}`, open: "never" }]],
-  use: { locale: "en-US", timezoneId: "Europe/Berlin", reducedMotion: "reduce" },
+  // A click or a hover that cannot happen fails with its reason, well before the test's own time runs out.
+  use: { locale: "en-US", timezoneId: "Europe/Berlin", reducedMotion: "reduce", actionTimeout: 10_000 },
   projects: process.platform === "win32" ? windows : process.platform === "linux" ? linux : [],
   webServer: {
     command: `node layout/serve.mjs ${DESKTOP_PORT} ${PHONE_PORT}`,

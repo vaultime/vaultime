@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { expect, type Page, type TestInfo } from "@playwright/test";
+import { CARD_ROOT, POPUP_ROOT, type SamplePopup } from "./popups";
 import { probe, type Finding } from "./probe";
 
 export interface Size {
@@ -216,7 +217,7 @@ async function scrollAndSettle(page: Page, which: "page" | "other", step = 0) {
  * Opens a sample page still: a fixed clock, no motion, its text there, and
  * fonts, pictures and data in. Returns what it logged as errors.
  */
-async function openStill(page: Page, path: string, text: string) {
+async function openStill(page: Page, path: string, text: string, benign?: RegExp) {
   const errors: string[] = [];
   // Loads still on their way. Waiting for none beats waiting for the network
   // to stay silent, which costs half a second on every page.
@@ -224,7 +225,9 @@ async function openStill(page: Page, path: string, text: string) {
   page.on("request", () => loading++);
   page.on("requestfinished", () => loading--);
   page.on("requestfailed", () => loading--);
-  page.on("pageerror", (error) => errors.push(String(error)));
+  page.on("pageerror", (error) => {
+    if (!benign?.test(String(error))) errors.push(String(error));
+  });
   page.on("console", (message) => {
     // A failed load is named with its address below.
     if (message.type() === "error" && !message.text().startsWith("Failed to load resource")) errors.push(message.text());
@@ -369,6 +372,99 @@ async function checkSize(page: Page, info: TestInfo, size: Size, options: { phon
   const failing = all.filter((finding) => !finding.allowed).map(describe);
   if (options.gate) expect.soft(failing, `layout findings at ${label}, each with an exception or a fix`).toEqual([]);
   else if (failing.length) info.annotations.push({ type: "reported", description: `${label}: ${failing.length} findings:\n${failing.join("\n")}` });
+}
+
+/**
+ * Opens a popup from its page and probes it alone at each size, the rest of
+ * the page left to the checks of the pages.
+ */
+export async function checkPopup(
+  page: Page,
+  info: TestInfo,
+  popup: SamplePopup,
+  path: string,
+  sizes: Size[],
+  options: { phone: boolean; gate: boolean },
+) {
+  info.setTimeout(info.timeout * sizes.length);
+  const [first] = sizes;
+  const root = popup.placed === "pointer" ? CARD_ROOT : POPUP_ROOT;
+  await page.setViewportSize({ width: first.width, height: first.height });
+  // WebKit reports a size observer whose change moves a menu again in the
+  // same frame this way, though nothing went wrong.
+  const errors = await openStill(page, path, popup.text, /ResizeObserver loop/);
+  const measure = async (size: Size) => {
+    const { findings, texts } = await page.evaluate(probe, { phone: options.phone, textScale: size.textScale ?? 1, root });
+    return { texts, failing: findings.filter((finding) => !finding.allowed) };
+  };
+  for (const size of sizes) {
+    if (size !== first) await page.setViewportSize({ width: size.width, height: size.height });
+    await page.evaluate((scale) => {
+      const root = document.documentElement.style;
+      if (scale) root.setProperty("--os-text-scale", String(scale));
+      else root.removeProperty("--os-text-scale");
+    }, size.textScale ?? null);
+    // A dialog opens once and keeps to the middle of the window. A menu
+    // closes and a card leaves with the pointer, and each opens again where
+    // this size puts what opened it.
+    if (size !== first && popup.placed) {
+      if (popup.placed === "trigger") await page.keyboard.press("Escape");
+      else await page.mouse.move(0, 0);
+      await page.locator(root).first().waitFor({ state: "hidden" });
+    }
+    if (size === first || popup.placed) await popup.open(page);
+    // Some open by themselves once their page has loaded.
+    await page.locator(root).first().waitFor();
+    await page.evaluate(scrollPopup, { selector: root, end: false });
+    await settle(page);
+    const label = size.textScale ? `${size.name}, text at ${Math.round(size.textScale * 100)}%` : size.name;
+    const top = await measure(size);
+    expect.soft(top.texts, `${popup.name} open at ${label}`).toBeGreaterThan(0);
+    const views = [{ label, failing: top.failing }];
+    // A popup taller than the window is measured again at its end.
+    if (await page.evaluate(scrollPopup, { selector: root, end: true })) {
+      await settle(page);
+      views.push({ label: `${label}, at its end`, failing: (await measure(size)).failing });
+    }
+    for (const view of views) {
+      if (view.failing.length && (options.gate || size === first)) {
+        await info.attach(view.label, { body: await shotWithBoxes(page, view.failing), contentType: "image/png" });
+      }
+      const described = view.failing.map(describe);
+      if (options.gate) expect.soft(described, `layout findings of ${popup.name} at ${view.label}`).toEqual([]);
+      else if (described.length) {
+        info.annotations.push({ type: "reported", description: `${view.label}: ${described.length} findings:\n${described.join("\n")}` });
+      }
+    }
+  }
+  expect.soft(errors, "errors the page logged").toEqual([]);
+}
+
+/** Scrolls each box of the popup that scrolls to its start or its end, and says whether one does. */
+function scrollPopup({ selector, end }: { selector: string; end: boolean }) {
+  const scope = document.querySelector(selector);
+  if (!scope) return false;
+  let scrolls = false;
+  for (const box of [scope, ...scope.querySelectorAll("*")]) {
+    const { overflowY } = getComputedStyle(box);
+    if ((overflowY === "auto" || overflowY === "scroll") && box.scrollHeight > box.clientHeight + 1) {
+      box.scrollTop = end ? box.scrollHeight : 0;
+      scrolls = true;
+    }
+  }
+  return scrolls;
+}
+
+/**
+ * The sizes the nth popup is measured at: the ones named, which squeeze a
+ * popup most, and one of the others in turn, so every size meets popups. On
+ * a phone each takes a text scale in turn as well.
+ */
+export function popupSizes(sizes: Size[], squeezing: string[], n: number, scaled = false): Size[] {
+  const squeezed = squeezing.map((name) => sizes.find((size) => size.name === name)!);
+  const others = sizes.filter((size) => !squeezing.includes(size.name));
+  const picked = [...squeezed, others[n % others.length]];
+  return scaled ? picked.map((size, i) => ({ ...size, textScale: TEXT_SCALES[(n + i) % TEXT_SCALES.length] })) : picked;
 }
 
 /** The sizes starting at the nth, so each size is the first a page opens at for some page. */

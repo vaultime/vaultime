@@ -34,6 +34,7 @@ export function PlayCard({
   return (
     <div
       aria-hidden="true"
+      data-layout-popup
       style={{ width: CARD_WIDTH_PX, ...style }}
       className="pointer-events-none absolute z-20 rounded-xl border border-hairline bg-surface px-4 py-3 shadow-lg shadow-scrim/40"
     >

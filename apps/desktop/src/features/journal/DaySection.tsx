@@ -68,6 +68,7 @@ export function SessionCard({
   return (
     <div
       aria-hidden="true"
+      data-layout-popup
       style={{ width: CARD_WIDTH_PX, ...style }}
       className="pointer-events-none absolute z-20 rounded-xl border border-hairline bg-surface px-4 py-3 shadow-lg shadow-scrim/40"
     >
@@ -311,6 +312,7 @@ export const DaySection = memo(function DaySection({
                 .map((part) => (
                   <span
                     key={`hit-${part.session.id}-${part.place.left}`}
+                    data-layout-hover
                     className="absolute"
                     style={{
                       left: `${part.place.left}%`,

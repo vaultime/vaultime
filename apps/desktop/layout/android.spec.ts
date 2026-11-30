@@ -3,7 +3,17 @@
 
 import { expect, test } from "@playwright/test";
 import { SAMPLE_PAGES } from "../src/dev/sample-pages";
-import { ANDROID_PASSES, checkPage, PHONE_STATES, TEXT_SCALES, withState, withTextScales } from "./pages";
+import {
+  ANDROID_PASSES,
+  checkPage,
+  checkPopup,
+  PHONE_STATES,
+  popupSizes,
+  TEXT_SCALES,
+  withState,
+  withTextScales,
+} from "./pages";
+import { SAMPLE_POPUPS } from "./popups";
 
 for (const pass of ANDROID_PASSES) {
   test.describe(pass.name, () => {
@@ -18,6 +28,28 @@ for (const pass of ANDROID_PASSES) {
     });
   });
 }
+
+// The popups at the sizes and text scales of a phone, the narrowest and the
+// lowest window always. A tablet and a Chromebook window show them as a
+// desktop window does.
+const phones = ANDROID_PASSES.find((pass) => pass.name === "phones")!;
+const SQUEEZING = ["smallest phone", "small phone in landscape"];
+const phonePopups = SAMPLE_POPUPS.filter((popup) => popup.only !== "desktop");
+test.describe("popups on phones", () => {
+  test.use({ isMobile: true, hasTouch: true, deviceScaleFactor: phones.deviceScale });
+  phonePopups.forEach((popup, index) => {
+    test(`${popup.name} popup`, async ({ page }, info) => {
+      const sizes = popupSizes(phones.sizes, SQUEEZING, index, true);
+      await checkPopup(page, info, popup, withState(popup.path, PHONE_STATES[0]), sizes, { phone: true, gate: phones.gate });
+    });
+  });
+});
+
+test("popups on phones meet every size and every text scale", () => {
+  const measured = phonePopups.flatMap((_, index) => popupSizes(phones.sizes, SQUEEZING, index, true));
+  expect([...new Set(measured.map((size) => size.name))].sort()).toEqual(phones.sizes.map((size) => size.name).sort());
+  expect([...new Set(measured.map((size) => size.textScale))].sort()).toEqual([...TEXT_SCALES].sort());
+});
 
 test("every page meets every text scale, and so does every size of a pass with enough of them", () => {
   const all = [...TEXT_SCALES].sort();

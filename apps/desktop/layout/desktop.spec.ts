@@ -4,7 +4,8 @@
 import fs from "node:fs";
 import { expect, test } from "@playwright/test";
 import { SAMPLE_PAGES } from "../src/dev/sample-pages";
-import { checkPage, DESKTOP_SIZES, DESKTOP_STATES, startingAt, withState } from "./pages";
+import { checkPage, checkPopup, DESKTOP_SIZES, DESKTOP_STATES, popupSizes, startingAt, withState } from "./pages";
+import { POPUP_MARKS, POPUP_PARTS, SAMPLE_POPUPS } from "./popups";
 
 SAMPLE_PAGES.forEach(([path, text], index) => {
   for (const state of DESKTOP_STATES) {
@@ -13,6 +14,39 @@ SAMPLE_PAGES.forEach(([path, text], index) => {
       await checkPage(page, info, withState(path, state), text, sizes, { phone: false, gate: true });
     });
   }
+});
+
+// The smallest free window and the compact preset squeeze a dialog most.
+const SQUEEZING = ["free minimum", "compact"];
+const desktopPopups = SAMPLE_POPUPS.filter((popup) => popup.only !== "phone");
+
+desktopPopups.forEach((popup, index) => {
+  test(`${popup.name} popup`, async ({ page }, info) => {
+    const sizes = popupSizes(DESKTOP_SIZES, SQUEEZING, index);
+    await checkPopup(page, info, popup, withState(popup.path, DESKTOP_STATES[0]), sizes, { phone: false, gate: true });
+  });
+});
+
+test("every window size meets popups", () => {
+  const met = new Set(desktopPopups.flatMap((_, index) => popupSizes(DESKTOP_SIZES, SQUEEZING, index).map((size) => size.name)));
+  expect([...met].sort()).toEqual(DESKTOP_SIZES.map((size) => size.name).sort());
+});
+
+test("every dialog, menu and chart card has its popup opened above", () => {
+  const src = new URL("../src/", import.meta.url);
+  const files = (fs.readdirSync(src, { recursive: true }) as string[])
+    .map((file) => file.replaceAll("\\", "/"))
+    .filter((file) => file.endsWith(".tsx") && !file.endsWith(".test.tsx") && !file.startsWith("dev/"))
+    .filter((file) => !POPUP_PARTS.includes(file));
+  // Each file is opened at least as often as it draws a popup.
+  const short = files.flatMap((file) => {
+    const drawn = fs.readFileSync(new URL(file, src), "utf8").match(POPUP_MARKS)?.length ?? 0;
+    const opened = SAMPLE_POPUPS.filter((popup) => popup.sources.includes(file)).length;
+    return opened < drawn ? [`${file} draws ${drawn} and opens ${opened}`] : [];
+  });
+  expect(short).toEqual([]);
+  const named = [...SAMPLE_POPUPS.flatMap((popup) => popup.sources), ...POPUP_PARTS];
+  expect(named.filter((file) => !fs.existsSync(new URL(file, src)))).toEqual([]);
 });
 
 test("CI runs the Linux passes in the image of this Playwright", () => {

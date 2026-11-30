@@ -42,6 +42,8 @@ export interface ProbeOptions {
   phone: boolean;
   /** The text size of the phone, so small text counts at the size the page gave it. */
   textScale?: number;
+  /** Measures only what is inside the first element this selector finds, like an open popup. */
+  root?: string;
 }
 
 export interface ProbeResult {
@@ -260,6 +262,8 @@ export function probe(options: ProbeOptions): ProbeResult {
   }
 
   function measure(): ProbeResult {
+    const scope = options.root ? document.querySelector(options.root) : document.body;
+    if (!scope) return { findings, texts: 0 };
     // An exception names known rules and says why.
     for (const el of document.querySelectorAll(`[${ALLOW}]`)) {
       const value = el.getAttribute(ALLOW) ?? "";
@@ -273,12 +277,12 @@ export function probe(options: ProbeOptions): ProbeResult {
     // it is a strip meant to.
     const root = document.scrollingElement ?? document.documentElement;
     if (root.scrollWidth > root.clientWidth + 1) add("page-overflow", document.body, `${root.scrollWidth - root.clientWidth}px wider than the window`);
-    for (const el of document.body.querySelectorAll("*")) {
+    for (const el of [scope, ...scope.querySelectorAll("*")]) {
       if (scrollsSideways(el) && shown(el)) add("sideways-scroll", el, `${el.scrollWidth - el.clientWidth}px wider than it shows`);
     }
 
     const runs: Run[] = [];
-    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, {
+    const walker = document.createTreeWalker(scope, NodeFilter.SHOW_TEXT, {
       acceptNode: (node) => (node.textContent?.trim() ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT),
     });
     while (walker.nextNode()) {
@@ -552,7 +556,7 @@ export function probe(options: ProbeOptions): ProbeResult {
     }
 
     // Icons beside their label.
-    for (const icon of document.querySelectorAll("svg")) {
+    for (const icon of scope.querySelectorAll("svg")) {
       if (!shown(icon)) continue;
       const r = icon.getBoundingClientRect();
       if (r.width < ICON_MIN_PX || r.width > ICON_MAX_PX || r.height > ICON_MAX_PX) continue;
@@ -575,7 +579,7 @@ export function probe(options: ProbeOptions): ProbeResult {
 
     // Touch targets on a phone.
     if (options.phone) {
-      for (const el of document.querySelectorAll(TARGETS)) {
+      for (const el of scope.querySelectorAll(TARGETS)) {
         if (!shown(el)) continue;
         const r = el.getBoundingClientRect();
         if (r.width < TARGET_MIN_PX || r.height < TARGET_MIN_PX) {

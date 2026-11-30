@@ -21,11 +21,13 @@ cd "$root/apps/desktop"
 build() {
   VITE_MOCK_IPC=1 npx vite build --outDir dist-mock --logLevel warn
   TAURI_ENV_PLATFORM=android VITE_MOCK_IPC=1 npx vite build --outDir dist-mock-phone --logLevel warn
-  # The made-up covers and screenshots the sample library shows.
+  # The made-up covers and screenshots the sample library shows, and the
+  # notices of Settings, About, which only a Tauri run writes otherwise.
   for dist in dist-mock dist-mock-phone; do
     mkdir -p "$dist/covers" "$dist/shots"
     cp "$root"/assets/mock-covers/* "$dist/covers/"
     cp "$root"/assets/mock-screenshots/* "$dist/shots/"
+    node "$root/scripts/third-party-notices.mjs" --frontend "$dist/third-party-notices.txt" >/dev/null
   done
 }
 
