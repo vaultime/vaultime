@@ -284,13 +284,13 @@ function GamePage({ gameId }: { gameId: string }) {
           <GameHistory gameId={game.id} sessions={sessions} tint={tint} title={game.title} />
 
           <section aria-labelledby="sessions-title">
-            <div className="mb-1.5 flex items-baseline justify-between gap-4">
+            <div className="mb-1.5 flex flex-wrap items-baseline justify-between gap-x-4">
               <h2 id="sessions-title" className="font-display text-lg">
                 {showAll ? "Every session" : "Recent sessions"}
               </h2>
               {/* A game of another PC gets its sessions with each merge. */}
               {!game.origin_device_id && (
-                <div className="-mr-3.5 flex items-center">
+                <div className="-mr-3.5 ml-auto flex flex-wrap items-center justify-end">
                   {awayTimer.timer?.game_id === game.id ? (
                     <Button variant="ghost" size="sm" className="text-accent" onClick={awayTimer.stop}>
                       <Square className="size-3" fill="currentColor" />

@@ -193,27 +193,32 @@ export function GameGrid({
       )}
       <div className="mt-5 flex flex-wrap items-center justify-between gap-3">
         {statuses.length > 0 && (
-          <div role="group" aria-label="Show games by status" className="segmented">
-            {(["all", ...statuses] as const).map((key) => (
-              <button
-                key={key}
-                type="button"
-                aria-pressed={shownFilter === key}
-                onClick={() => setFilter(key)}
-                className="segment"
-              >
-                {key !== "all" && <GameStatusIcon status={key} className="size-3" />}
-                {key === "all" ? "All" : GAME_STATUS_LABELS[key]}
-                <span
-                  className={cn(
-                    "text-meta font-normal tabular-nums",
-                    shownFilter === key ? "text-soft" : "text-faint",
-                  )}
+          <div
+            className="max-w-full overflow-x-auto"
+            data-layout-allow="sideways-scroll -- the statuses scroll as a strip where they do not fit"
+          >
+            <div role="group" aria-label="Show games by status" className="segmented">
+              {(["all", ...statuses] as const).map((key) => (
+                <button
+                  key={key}
+                  type="button"
+                  aria-pressed={shownFilter === key}
+                  onClick={() => setFilter(key)}
+                  className="segment"
                 >
-                  {countOf(key)}
-                </span>
-              </button>
-            ))}
+                  {key !== "all" && <GameStatusIcon status={key} className="size-3" />}
+                  {key === "all" ? "All" : GAME_STATUS_LABELS[key]}
+                  <span
+                    className={cn(
+                      "text-meta font-normal tabular-nums",
+                      shownFilter === key ? "text-soft" : "text-faint",
+                    )}
+                  >
+                    {countOf(key)}
+                  </span>
+                </button>
+              ))}
+            </div>
           </div>
         )}
         <div className="ml-auto flex items-center gap-2">

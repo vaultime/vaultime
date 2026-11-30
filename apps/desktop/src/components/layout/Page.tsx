@@ -33,7 +33,8 @@ export function PageHeader({
           </p>
         )}
       </div>
-      {aside && <div className="flex shrink-0 gap-2.5">{aside}</div>}
+      {/* Its controls wrap only once it sits under the sentence, as wide as the page. */}
+      {aside && <div className="flex min-w-0 flex-wrap gap-2.5">{aside}</div>}
     </header>
   );
 }
@@ -85,14 +86,15 @@ export function PageRow({
 }) {
   const Label = htmlFor ? "label" : "div";
   return (
-    <div className="flex items-center justify-between gap-8 border-b border-rule py-4 first:pt-0 last:border-b-0">
-      <div className="min-w-0">
+    // The control goes under the label once beside it the label would get narrower than its basis.
+    <div className="flex flex-wrap items-center justify-between gap-x-8 gap-y-3 border-b border-rule py-4 first:pt-0 last:border-b-0">
+      <div className="min-w-0 flex-1 basis-[150px]">
         <Label htmlFor={htmlFor} className="text-row text-text">
           {label}
         </Label>
         {hint && <p className="mt-1 max-w-[520px] text-ui leading-relaxed text-faint">{hint}</p>}
       </div>
-      {children !== undefined && <div className="shrink-0 text-right">{children}</div>}
+      {children !== undefined && <div className="ml-auto shrink-0 text-right">{children}</div>}
     </div>
   );
 }

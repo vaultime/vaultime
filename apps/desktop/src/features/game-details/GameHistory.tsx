@@ -140,7 +140,7 @@ export function GameHistory({
         <h2 id="history-title" className="font-display text-lg">
           History
         </h2>
-        <div className="flex items-center gap-4">
+        <div className="ml-auto flex flex-wrap items-center justify-end gap-x-4 gap-y-2">
           {range !== "calendar" && <ActiveIdleLegend />}
           <div role="group" aria-label="Show history by" className="segmented">
             {(Object.keys(RANGES) as Range[]).map((key) => (
