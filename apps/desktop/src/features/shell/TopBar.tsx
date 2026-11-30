@@ -31,12 +31,12 @@ export function TopBar({ scrolled, onSearch }: { scrolled: boolean; onSearch: ()
       >
         <Search className="size-[15px] shrink-0" strokeWidth={1.8} />
         <span className="min-w-0 flex-1 truncate">Search games, pages and settings</span>
-        <kbd className="shrink-0 rounded-[5px] px-1.5 py-0.5 font-mono text-fine ring-1 ring-glint/12 ring-inset">
+        <kbd className="shrink-0 rounded-[5px] px-1.5 py-0.5 font-mono text-fine ring-1 ring-glint/12 ring-inset pointer-coarse:hidden">
           Ctrl K
         </kbd>
       </button>
       {/* As wide as the two buttons, so the search sits in the middle. */}
-      <span aria-hidden="true" className="w-[66px] shrink-0" />
+      <span aria-hidden="true" className="w-[66px] shrink-0 pointer-coarse:hidden" />
     </div>
   );
 }
@@ -59,7 +59,8 @@ function StepButton({
       title={label}
       disabled={disabled}
       onClick={onClick}
-      className="flex size-[30px] shrink-0 items-center justify-center rounded-full bg-scrim/40 text-soft transition-colors hover:text-text focus-visible:ring-2 focus-visible:ring-accent/60 focus-visible:outline-none disabled:text-faint/50"
+      // A touch screen goes back with the system's own gesture, so only a mouse gets the pair.
+      className="flex size-[30px] shrink-0 items-center justify-center rounded-full bg-scrim/40 text-soft transition-colors hover:text-text focus-visible:ring-2 focus-visible:ring-accent/60 focus-visible:outline-none disabled:text-faint/50 pointer-coarse:hidden"
     >
       {children}
     </button>
