@@ -6,9 +6,13 @@ import { describe, expect, it } from "vitest";
 import css from "../index.css?raw";
 import { cn, describeError, TEXT_SIZES } from "./utils";
 
+// Tailwind's own sizes, which the theme grows and tailwind-merge knows already.
+const TAILWIND_SIZES = ["xs", "sm", "base", "lg", "xl", "2xl"];
+
 describe("cn", () => {
   it("knows every text size of the theme", () => {
-    expect([...css.matchAll(/^\s*--text-([a-z-]+):/gm)].map((match) => match[1])).toEqual(TEXT_SIZES);
+    const sizes = [...css.matchAll(/^\s*--text-([a-z0-9-]+):/gm)].map((match) => match[1]);
+    expect(sizes.filter((size) => !TAILWIND_SIZES.includes(size))).toEqual(TEXT_SIZES);
   });
 
   it("keeps a text color beside a named size and lets the later size win", () => {

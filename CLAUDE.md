@@ -314,7 +314,10 @@ App logs: `%LOCALAPPDATA%\com.vaultime.app\logs` on Windows and
   spaced capitals. Sizes come from the named scale in `index.css`, like
   `text-ui` (13px) and `text-meta` (11.5px), beside Tailwind's `text-xs` to
   `text-2xl`, never pixel classes, and `TEXT_SIZES` in `lib/utils.ts` tells
-  `cn` the names. Only sizes bound to one drawing stay in pixels.
+  `cn` the names. Only sizes bound to one drawing stay in pixels. On a
+  phone they grow with its text size (`--body-growth`), sentences about
+  play and titles at half the rate (`--display-growth`), while spacing and
+  boxes keep their size.
 - Surfaces: panels (`panel`) and cards with a faint 1px inner line, hairline
   rules inside them, no glows. No live blurs in the app: art is blurred once
   into a canvas (`StillBlur`) and controls over the page take a fuller

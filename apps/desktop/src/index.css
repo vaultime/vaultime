@@ -175,6 +175,8 @@
   }
   body {
     @apply bg-background text-foreground;
+    /* Text without a size of its own grows on a phone as well. */
+    font-size: var(--text-base);
     margin: 0;
     min-height: 100vh;
     font-synthesis: none;
@@ -187,40 +189,58 @@
 }
 
 /*
- * Text sizes beside Tailwind's xs to 2xl. Each sets only the size, so the
- * line height comes from the parent or a leading class. Only sizes bound to
- * one drawing stay in pixels: the letters of tiny cover placeholders, the
- * wordmark and the big numbers of the year's story cards.
+ * How much text grows with the text size the player picked on a phone,
+ * which the Android app sets as --os-text-scale. Sentences about play and
+ * titles grow at half the rate, as Android grows large text less than
+ * small. On a desktop both stay 1.
+ */
+:root {
+  --body-growth: var(--os-text-scale, 1);
+  --display-growth: calc(1 + (var(--body-growth) - 1) * 0.5);
+}
+
+/*
+ * Text sizes beside Tailwind's xs to 2xl, which grow the same way. Each sets
+ * only the size, so the line height comes from the parent or a leading
+ * class. Only sizes bound to one drawing stay in pixels: the letters of tiny
+ * cover placeholders, the wordmark and the big numbers of the year's story
+ * cards.
  */
 @theme {
+  --text-xs: calc(0.75rem * var(--body-growth));
+  --text-sm: calc(0.875rem * var(--body-growth));
+  --text-base: calc(1rem * var(--body-growth));
+  --text-lg: calc(1.125rem * var(--body-growth));
+  --text-xl: calc(1.25rem * var(--display-growth));
+  --text-2xl: calc(1.5rem * var(--display-growth));
   /* Hours of charts and clocks. */
-  --text-tick: 10px;
+  --text-tick: calc(10px * var(--body-growth));
   /* Fine print and keyboard hints. */
-  --text-fine: 11px;
+  --text-fine: calc(11px * var(--body-growth));
   /* Counts, badges and meta lines. */
-  --text-meta: 11.5px;
+  --text-meta: calc(11.5px * var(--body-growth));
   /* Buttons, segments and small controls. */
-  --text-control: 12.5px;
+  --text-control: calc(12.5px * var(--body-growth));
   /* Interface text. */
-  --text-ui: 13px;
+  --text-ui: calc(13px * var(--body-growth));
   /* Entries of the rail and of lists, titles in the live bar. */
-  --text-nav: 13.5px;
+  --text-nav: calc(13.5px * var(--body-growth));
   /* Titles and values of rows. */
-  --text-row: 15px;
+  --text-row: calc(15px * var(--body-growth));
   /* The sentence under a title, values that stand out. */
-  --text-lead: 17px;
+  --text-lead: calc(17px * var(--body-growth));
   /* Quieter sentences about play, the clock of the live bar. */
-  --text-story-sm: 19px;
+  --text-story-sm: calc(19px * var(--display-growth));
   /* Sentences of the journal and its day titles. */
-  --text-story: 22px;
+  --text-story: calc(22px * var(--display-growth));
   /* Page titles. */
-  --text-title: 28px;
+  --text-title: calc(28px * var(--display-growth));
   /* The title of a year in games. */
-  --text-headline: 46px;
+  --text-headline: calc(46px * var(--display-growth));
   /* Hero titles in windows under 1280px. */
-  --text-hero-sm: 52px;
+  --text-hero-sm: calc(52px * var(--display-growth));
   /* Hero titles of Home and game pages. */
-  --text-hero: 66px;
+  --text-hero: calc(66px * var(--display-growth));
 }
 
 @theme inline {
