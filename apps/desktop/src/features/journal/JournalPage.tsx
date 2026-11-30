@@ -216,7 +216,7 @@ export function JournalPage() {
   if (!loaded) return null;
   if (weekError) {
     return (
-      <div className="px-8 pt-12 xl:px-14">
+      <div className="px-(--gutter) pt-12">
         <Notice tone="warning">The week could not be read: {weekError}</Notice>
       </div>
     );
@@ -313,7 +313,7 @@ export function JournalPage() {
         <PhraseText phrase={sentence} />
       </PageHeader>
 
-      <div className="px-8 xl:px-14">
+      <div className="px-(--gutter)">
         <WeekGames
           games={play.game_times}
           byGame={byGame}

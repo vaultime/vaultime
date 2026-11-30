@@ -27,7 +27,7 @@ export function TintedHeader({
     // It reaches up under the top bar, which floats over its colors.
     <section
       className={cn(
-        "relative isolate -mt-(--top-bar) overflow-hidden border-b px-8 pt-[calc(var(--top-bar)+2.5rem)] pb-9 xl:px-14",
+        "relative isolate -mt-(--top-bar) overflow-hidden border-b px-(--gutter) pt-[calc(var(--top-bar)+2.5rem)] pb-9",
         className,
       )}
       style={{

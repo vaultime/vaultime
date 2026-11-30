@@ -159,7 +159,7 @@ function GamePage({ gameId }: { gameId: string }) {
 
   if (!summary) {
     return (
-      <div className="px-8 pt-12 xl:px-14">
+      <div className="px-(--gutter) pt-12">
         <h1 className="font-display text-title">This game is not in your library</h1>
         <p className="mt-3 text-faint">It may have been deleted.</p>
         <Button variant="outline" className="mt-6" nativeButton={false} render={<Link to="/library" />}>
@@ -264,7 +264,7 @@ function GamePage({ gameId }: { gameId: string }) {
       </TintedHeader>
 
       <div className="grid xl:grid-cols-[minmax(0,1fr)_340px]">
-        <div className="flex min-w-0 flex-col gap-10 px-8 pt-8 xl:pr-10 xl:pl-14">
+        <div className="flex min-w-0 flex-col gap-10 px-(--gutter) pt-8 xl:pr-10">
           {(game.is_hidden || actionError) && (
             <div className="-mb-4 flex flex-col gap-3">
               {game.is_hidden && (
@@ -351,7 +351,7 @@ function GamePage({ gameId }: { gameId: string }) {
 
         <aside
           aria-label="Details"
-          className="flex flex-col gap-8 border-rule px-8 pt-10 xl:border-l xl:pt-8 xl:pr-14 xl:pl-8"
+          className="flex flex-col gap-8 border-rule px-(--gutter) pt-10 xl:border-l xl:pt-8 xl:pl-8"
         >
           <AsideSection title="Totals">
             {summary.earlier && <TotalRow label="In all" value={formatHoursMinutes(summary.totalMs)} />}

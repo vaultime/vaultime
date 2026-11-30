@@ -315,7 +315,7 @@ export function CloudPage() {
             : "Encrypted backups of your library on a server that you or a friend set up. Vaultime works fully without it."}
       </PageHeader>
 
-      <div className="px-8 xl:px-14">
+      <div className="px-(--gutter)">
         {errorMessage && (
           <Notice tone="warning" className="mt-6">
             {errorMessage}

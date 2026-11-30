@@ -200,6 +200,19 @@
 }
 
 /*
+ * The side margin of pages, wider in windows from 1280px. The compact shell
+ * sets 1rem, the margin Material gives a phone.
+ */
+:root {
+  --gutter: 2rem;
+}
+@media (width >= 80rem) {
+  :root {
+    --gutter: 3.5rem;
+  }
+}
+
+/*
  * Text sizes beside Tailwind's xs to 2xl, which grow the same way. Each sets
  * only the size, so the line height comes from the parent or a leading
  * class. Only sizes bound to one drawing stay in pixels: the letters of tiny

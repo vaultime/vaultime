@@ -245,7 +245,7 @@ export function SettingsPage() {
             : "Tracking is stopped. Restart Vaultime to start it again."}
       </PageHeader>
 
-      <div className="px-8 xl:px-14">
+      <div className="px-(--gutter)">
         {error && (
           <Notice tone="warning" className="mt-6">
             {error}

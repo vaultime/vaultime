@@ -24,7 +24,7 @@ export function Shelf({
   onShowAll: () => void;
 }) {
   return (
-    <section aria-labelledby="shelf-title" className="@container px-8 pt-8 xl:px-14">
+    <section aria-labelledby="shelf-title" className="@container px-(--gutter) pt-8">
       <div className="flex items-baseline justify-between">
         <h2 id="shelf-title" className="font-display text-lg">
           Continue playing

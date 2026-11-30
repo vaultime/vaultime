@@ -373,6 +373,8 @@ App logs: `%LOCALAPPDATA%\com.vaultime.app\logs` on Windows and
   pages are laid out for those sizes, down to 1024x640, and still work in a
   free window down to 900x600. The layout checks hold every page to that at
   each of those sizes.
+- Pages take their side margin from `--gutter` (`px-(--gutter)`), which the
+  compact shell sets to Material's 16px.
 - In a narrow box a part of a page changes its shape, decided by the box,
   not the window: the year's days become month calendars.
 - Write about play in plain sentences ("A long evening in Elden Ring"), not

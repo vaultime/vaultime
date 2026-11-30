@@ -61,7 +61,7 @@ export function HomePage() {
   // Nothing came in, which says nothing about whether there are games.
   if (error && summaries.length === 0) {
     return (
-      <div className="px-8 pt-12 xl:px-14">
+      <div className="px-(--gutter) pt-12">
         <h1 className="font-display text-title">Your library did not load</h1>
         <p role="alert" className="mt-3 max-w-[560px] text-amber">
           {error}
@@ -89,7 +89,7 @@ export function HomePage() {
       )}
 
       {error && (
-        <p role="alert" className="border-b border-rule px-8 py-3 text-sm text-amber xl:px-14">
+        <p role="alert" className="border-b border-rule px-(--gutter) py-3 text-sm text-amber">
           Could not load your library: {error}
         </p>
       )}

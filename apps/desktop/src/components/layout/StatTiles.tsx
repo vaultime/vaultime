@@ -39,7 +39,7 @@ export function Figures({ text }: { text: string }) {
 /** Four numbers in a row, separated by hairlines. */
 export function StatTiles({ label, tiles }: { label: string; tiles: StatTile[] }) {
   return (
-    <section aria-label={label} className="grid grid-cols-2 border-b border-rule px-8 lg:grid-cols-4 xl:px-14">
+    <section aria-label={label} className="grid grid-cols-2 border-b border-rule px-(--gutter) lg:grid-cols-4">
       {tiles.map((tile, index) => (
         <div key={tile.label} className={cn("min-w-0 border-rule py-6 pr-6", CELL_BORDERS[index])}>
           <div className="label-small">{tile.label}</div>

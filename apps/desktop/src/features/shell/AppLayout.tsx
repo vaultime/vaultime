@@ -90,7 +90,7 @@ export function AppLayout() {
       className={cn(
         "relative isolate grid h-screen grid-rows-[minmax(0,1fr)_auto] overflow-hidden bg-window text-text",
         compact
-          ? "grid-cols-[minmax(0,1fr)] [--top-bar:calc(56px+var(--inset-top,0px))]"
+          ? "grid-cols-[minmax(0,1fr)] [--gutter:1rem] [--top-bar:calc(56px+var(--inset-top,0px))]"
           : "grid-cols-[248px_minmax(0,1fr)] gap-2 p-2 2xl:grid-cols-[272px_minmax(0,1fr)]",
       )}
     >

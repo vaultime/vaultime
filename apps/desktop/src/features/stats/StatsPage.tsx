@@ -172,7 +172,7 @@ export function StatsPage() {
   if (!loaded) return null;
   if (playError) {
     return (
-      <div className="px-8 pt-12 xl:px-14">
+      <div className="px-(--gutter) pt-12">
         <Notice tone="warning">
           {view === "all" ? "Your play" : "The year"} could not be read: {playError}
         </Notice>
@@ -302,7 +302,7 @@ export function StatsPage() {
             ]}
           />
 
-          <div className="px-8 xl:px-14">
+          <div className="px-(--gutter)">
             {all ? (
               <PageSection title="Year by year" description={busiestYearSentence(all.years) ?? undefined}>
                 <PeriodBars columns={yearColumns(all)} label="Active and idle time for each year" labelOf={labelOf} />

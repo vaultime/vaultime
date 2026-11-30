@@ -23,7 +23,7 @@ export function PageHeader({
 }) {
   return (
     // The controls go under the sentence when beside it they would leave it too narrow.
-    <header className="flex flex-wrap items-end justify-between gap-x-10 gap-y-5 border-b border-rule px-8 pt-4 pb-7 xl:px-14">
+    <header className="flex flex-wrap items-end justify-between gap-x-10 gap-y-5 border-b border-rule px-(--gutter) pt-4 pb-7">
       <div className="min-w-0 flex-1 basis-[360px]">
         <div className="label-small">{overline}</div>
         <h1 className="font-display mt-1.5 text-title leading-[1.1]">{title}</h1>

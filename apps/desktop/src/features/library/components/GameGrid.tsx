@@ -127,7 +127,7 @@ export function GameGrid({
       ref={section}
       id="all-games"
       aria-labelledby="all-games-title"
-      className="scroll-mt-6 px-8 pt-6 xl:px-14"
+      className="scroll-mt-6 px-(--gutter) pt-6"
     >
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div className="flex items-baseline gap-3">
