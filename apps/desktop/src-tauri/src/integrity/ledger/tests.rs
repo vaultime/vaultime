@@ -1,0 +1,736 @@
+// SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+use super::*;
+use crate::constants::CHECKPOINT_PIN_INTERVAL_SECS;
+use crate::constants::{DEVICE_KEY_FILE, DEVICE_KEYS_FILE};
+use crate::db::connection::Database;
+use crate::db::models::CreateGame;
+use crate::db::repo::sessions::Checkpoint;
+use crate::db::repo::{devices, games, map_db, sessions};
+use crate::hex;
+use crate::integrity::{self, STATUS_LOCAL, STATUS_SUSPICIOUS};
+use ed25519_dalek::SigningKey;
+use rusqlite::Connection;
+use serde_json::json;
+use std::collections::HashSet;
+use std::fs;
+
+const DEVICE: &str = "device";
+
+fn setup() -> (Database, String) {
+    let db = Database::open_in_memory().unwrap();
+    devices::ensure_device(&db, DEVICE, "linux", "0.0.0").unwrap();
+    db.with_transaction(|conn| begin_if_empty(conn, "first_start"))
+        .unwrap();
+    let game = add_game(&db, "Game");
+    (db, game)
+}
+
+fn add_game(db: &Database, title: &str) -> String {
+    games::create_game(
+        db,
+        &CreateGame {
+            title: title.into(),
+            executable_path: Some(format!("/games/{title}")),
+            install_folder: None,
+            launcher_source: None,
+        },
+    )
+    .unwrap()
+    .id
+}
+
+/// A session of a minute with one checkpoint on the way.
+fn played(db: &Database, game: &str) -> String {
+    let session = sessions::create_session(db, game, DEVICE).unwrap();
+    let checkpoint = Checkpoint {
+        runtime_ms: 30_000,
+        active_ms: 30_000,
+        wall_elapsed_ms: 30_000,
+        ..Checkpoint::default()
+    };
+    sessions::record_checkpoint(
+        db,
+        &session.id,
+        &checkpoint,
+        STATUS_LOCAL,
+        chrono::Utc::now(),
+    )
+    .unwrap();
+    sessions::end_session(db, &session.id, 60_000, 60_000, 0, STATUS_LOCAL).unwrap();
+    session.id
+}
+
+fn listed(db: &Database, id: &str) -> crate::db::models::Session {
+    sessions::list_all_sessions(db)
+        .unwrap()
+        .into_iter()
+        .find(|session| session.id == id)
+        .unwrap()
+}
+
+/// Why the stored session fails its check, read from its row as stored,
+/// since the listing relabels a session it finds Suspicious.
+fn problem(db: &Database, id: &str) -> Option<String> {
+    db.with_conn(|conn| {
+        let session = conn.query_row(
+            "SELECT * FROM sessions WHERE id = ?1",
+            [id],
+            sessions::row_to_session,
+        )?;
+        integrity::validate_session_history(conn, &session)
+    })
+    .unwrap()
+}
+
+/// Changes the database the way another program could. The app's own
+/// connection does not raise the data version, so the checks are
+/// forgotten by hand.
+fn outside(db: &Database, statement: &str) {
+    db.with_conn(|conn| conn.execute_batch(statement).map_err(map_db))
+        .unwrap();
+    integrity::forget_checks();
+}
+
+fn ledger_report(db: &Database) -> LedgerReport {
+    db.with_conn(report).unwrap()
+}
+
+/// A checkpoint after `seconds` of active play.
+fn checkpoint_at(db: &Database, session: &str, seconds: i64) {
+    let ms = seconds * 1_000;
+    let checkpoint = Checkpoint {
+        runtime_ms: ms,
+        active_ms: ms,
+        wall_elapsed_ms: ms,
+        ..Checkpoint::default()
+    };
+    sessions::record_checkpoint(db, session, &checkpoint, STATUS_LOCAL, chrono::Utc::now())
+        .unwrap();
+}
+
+/// A session left open as by a crash, with a checkpoint every half
+/// minute up to `seconds`.
+fn crashed_after(db: &Database, game: &str, seconds: i64) -> String {
+    let session = sessions::create_session(db, game, DEVICE).unwrap();
+    for at in (30..=seconds).step_by(30) {
+        checkpoint_at(db, &session.id, at);
+    }
+    session.id
+}
+
+/// The event types the ledger pinned for a session, in order.
+fn pinned_types(db: &Database, session: &str) -> Vec<String> {
+    db.with_conn(|conn| {
+        let mut stmt = conn.prepare(
+            "SELECT json_extract(payload_json, '$.event_type') FROM ledger_entries
+                     WHERE session_id = ?1 AND entry_type = 'pinned' ORDER BY sequence",
+        )?;
+        let rows = stmt.query_map([session], |row| row.get(0))?;
+        rows.collect::<rusqlite::Result<_>>().map_err(map_db)
+    })
+    .unwrap()
+}
+
+const HOUR_MS: i64 = 3_600_000;
+
+#[test]
+fn pins_a_checkpoint_each_time_play_enters_a_new_interval() {
+    let (db, game) = setup();
+    let interval = CHECKPOINT_PIN_INTERVAL_SECS;
+    let session = crashed_after(&db, &game, 2 * interval + 60);
+    assert_eq!(
+        pinned_types(&db, &session),
+        ["started", "heartbeat", "heartbeat"]
+    );
+    assert_eq!(problem(&db, &session), None);
+}
+
+#[test]
+fn an_honest_crash_keeps_its_time_as_recovered() {
+    let (db, game) = setup();
+    let seconds = CHECKPOINT_PIN_INTERVAL_SECS + 120;
+    let session = crashed_after(&db, &game, seconds);
+    let recovered = sessions::recover_session(&db, &session, "startup_orphan_cleanup").unwrap();
+    assert_eq!(recovered.runtime_ms, seconds * 1_000);
+    assert_eq!(recovered.integrity_status, integrity::STATUS_RECOVERED);
+    assert_eq!(problem(&db, &session), None);
+}
+
+#[test]
+fn a_checkpoint_raised_after_a_crash_counts_one_interval_at_most() {
+    let (db, game) = setup();
+    let interval_ms = CHECKPOINT_PIN_INTERVAL_SECS * 1_000;
+    // Pinned at the first interval, then two more minutes unpinned.
+    let session = crashed_after(&db, &game, CHECKPOINT_PIN_INTERVAL_SECS + 120);
+    db.with_conn(|conn| {
+        raise_last_checkpoint(conn, &session, 100 * HOUR_MS);
+        Ok(())
+    })
+    .unwrap();
+    integrity::forget_checks();
+    assert_eq!(
+        problem(&db, &session).as_deref(),
+        Some("unpinned_time_too_long")
+    );
+
+    let recovered = sessions::recover_session(&db, &session, "startup_orphan_cleanup").unwrap();
+    assert_eq!(recovered.runtime_ms, 2 * interval_ms);
+    assert_eq!(recovered.active_ms, 2 * interval_ms);
+    assert_eq!(recovered.integrity_status, STATUS_SUSPICIOUS);
+    assert_eq!(listed(&db, &session).integrity_status, STATUS_SUSPICIOUS);
+    let counted: i64 = db
+        .with_conn(|conn| {
+            conn.query_row(
+                "SELECT COALESCE(SUM(runtime_ms), 0) FROM play_slices WHERE session_id = ?1",
+                [&session],
+                |row| row.get(0),
+            )
+            .map_err(map_db)
+        })
+        .unwrap();
+    assert_eq!(counted, 2 * interval_ms);
+}
+
+#[test]
+fn sessions_from_before_checkpoint_pins_keep_their_time() {
+    let (db, game) = setup();
+    // A start as versions before checkpoint pins wrote it.
+    let session = uuid::Uuid::new_v4().to_string();
+    db.with_transaction(|conn| {
+        let wall = integrity::now_timestamp();
+        conn.execute(
+            "INSERT INTO sessions (id, game_id, device_id, started_at_wall,
+                     elapsed_monotonic_ms, active_ms, idle_ms, runtime_ms,
+                     integrity_status, closed_cleanly)
+                 VALUES (?1, ?2, ?3, ?4, 0, 0, 0, 0, 'local', 0)",
+            rusqlite::params![session, game, DEVICE, wall],
+        )?;
+        integrity::append_session_event(
+            conn,
+            &session,
+            "started",
+            &wall,
+            Some(0),
+            &json!({ "game_id": game, "device_id": DEVICE, "integrity_status": "local" })
+                .to_string(),
+        )
+    })
+    .unwrap();
+    for at in (30..=CHECKPOINT_PIN_INTERVAL_SECS * 3).step_by(30) {
+        checkpoint_at(&db, &session, at);
+    }
+    assert_eq!(pinned_types(&db, &session), ["started"]);
+    let recovered = sessions::recover_session(&db, &session, "startup_orphan_cleanup").unwrap();
+    assert_eq!(
+        recovered.runtime_ms,
+        CHECKPOINT_PIN_INTERVAL_SECS * 3 * 1_000
+    );
+    assert_eq!(recovered.integrity_status, integrity::STATUS_RECOVERED);
+    assert_eq!(problem(&db, &session), None);
+}
+
+#[test]
+fn pins_every_event_of_a_session_but_its_checkpoints() {
+    let (db, game) = setup();
+    let session = played(&db, &game);
+    let pinned: Vec<String> = db
+        .with_conn(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT json_extract(payload_json, '$.event_type') FROM ledger_entries
+                         WHERE session_id = ?1 ORDER BY sequence",
+            )?;
+            let rows = stmt.query_map([&session], |row| row.get(0))?;
+            rows.collect::<rusqlite::Result<_>>().map_err(map_db)
+        })
+        .unwrap();
+    assert_eq!(pinned, ["started", "ended"]);
+    assert_eq!(listed(&db, &session).integrity_status, STATUS_LOCAL);
+    let report = ledger_report(&db);
+    assert!(!report.broken);
+    assert_eq!(report.covered_sessions, 1);
+    assert_eq!(report.missing_sessions, 0);
+}
+
+#[test]
+fn finds_a_session_rebuilt_with_a_sound_chain() {
+    let (db, game) = setup();
+    let session = played(&db, &game);
+    // A longer session written over the ended event, hashed like the
+    // tracker would, with the row to match.
+    db.with_conn(|conn| {
+            let (sequence, wall, previous): (i64, String, String) = conn
+                .query_row(
+                    "SELECT sequence, event_time_wall, hash_prev FROM session_events
+                     WHERE session_id = ?1 AND event_type = 'ended'",
+                    [&session],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                )?;
+            let payload = r#"{"runtime_ms":7200000,"active_ms":7200000,"idle_ms":0,"integrity_status":"local","closed_cleanly":true}"#;
+            let hash = integrity::compute_event_hash(
+                &session,
+                sequence,
+                "ended",
+                &wall,
+                Some(7_200_000),
+                payload,
+                Some(&previous),
+            );
+            conn.execute(
+                "UPDATE session_events SET payload_json = ?1, event_time_monotonic = 7200000,
+                     hash_self = ?2 WHERE session_id = ?3 AND sequence = ?4",
+                rusqlite::params![payload, hash, session, sequence],
+            )?;
+            conn.execute(
+                "UPDATE sessions SET runtime_ms = 7200000, elapsed_monotonic_ms = 7200000,
+                     active_ms = 7200000 WHERE id = ?1",
+                [&session],
+            )
+            .map_err(map_db)
+        })
+        .unwrap();
+    integrity::forget_checks();
+    assert_eq!(problem(&db, &session).as_deref(), Some("ledger_mismatch"));
+    assert_eq!(listed(&db, &session).integrity_status, STATUS_SUSPICIOUS);
+}
+
+#[test]
+fn a_session_no_ledger_knows_is_suspicious() {
+    let (db, game) = setup();
+    let slipped_in = played(&db, &game);
+    let kept = played(&db, &game);
+    outside(
+        &db,
+        &format!("DELETE FROM ledger_entries WHERE session_id = '{slipped_in}'"),
+    );
+    assert_eq!(problem(&db, &slipped_in).as_deref(), Some("not_in_ledger"));
+    // Taking entries out of the middle broke the ledger the later session
+    // relies on.
+    assert_eq!(problem(&db, &kept).as_deref(), Some("ledger_broken"));
+    assert!(ledger_report(&db).broken);
+}
+
+#[test]
+fn a_changed_entry_breaks_the_ledger() {
+    let (db, game) = setup();
+    let session = played(&db, &game);
+    outside(
+        &db,
+        "UPDATE ledger_entries SET payload_json = '{}' WHERE sequence = 1",
+    );
+    assert_eq!(problem(&db, &session).as_deref(), Some("ledger_broken"));
+}
+
+#[test]
+fn an_entry_hashed_again_still_needs_the_key() {
+    let (db, game) = setup();
+    let session = played(&db, &game);
+    let key_id = key_id().unwrap();
+    db.with_conn(|conn| {
+        let (sequence, entry_type, recorded_at, session_id, previous): (
+            i64,
+            String,
+            String,
+            Option<String>,
+            String,
+        ) = conn.query_row(
+            "SELECT sequence, entry_type, recorded_at, session_id, hash_prev
+                     FROM ledger_entries ORDER BY sequence DESC LIMIT 1",
+            [],
+            |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                ))
+            },
+        )?;
+        let payload = r#"{"sequence":1,"hash":"x"}"#;
+        let hash = entry_hash(
+            &key_id,
+            sequence,
+            &entry_type,
+            session_id.as_deref(),
+            &recorded_at,
+            payload,
+            Some(&previous),
+        );
+        conn.execute(
+            "UPDATE ledger_entries SET payload_json = ?1, hash_self = ?2 WHERE sequence = ?3",
+            rusqlite::params![payload, hash, sequence],
+        )
+        .map_err(map_db)
+    })
+    .unwrap();
+    integrity::forget_checks();
+    assert_eq!(problem(&db, &session).as_deref(), Some("ledger_broken"));
+}
+
+#[test]
+fn tells_removed_sessions_from_missing_ones() {
+    let (db, game) = setup();
+    let other = add_game(&db, "Other");
+    played(&db, &game);
+    let vanished = played(&db, &other);
+    games::delete_game(&db, &game).unwrap();
+    assert_eq!(ledger_report(&db).missing_sessions, 0);
+
+    outside(
+        &db,
+        &format!("DELETE FROM sessions WHERE id = '{vanished}'"),
+    );
+    let report = ledger_report(&db);
+    assert_eq!(report.missing_sessions, 1);
+    assert!(!report.broken);
+}
+
+#[test]
+fn a_damaged_key_file_is_set_aside_for_a_new_key() {
+    let dir = crate::test_support::scratch("key");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join(DEVICE_KEY_FILE), "not a key").unwrap();
+    load_key(&dir, "key-test").unwrap();
+    assert_eq!(
+        fs::read_to_string(dir.join(DEVICE_KEY_FILE).with_extension("damaged")).unwrap(),
+        "not a key"
+    );
+    let fresh = fs::read_to_string(dir.join(DEVICE_KEY_FILE)).unwrap();
+    assert_eq!(hex::decode(&fresh).map(|bytes| bytes.len()), Some(32));
+    let public = hex::encode(
+        SigningKey::from_bytes(&<[u8; 32]>::try_from(hex::decode(&fresh).unwrap()).unwrap())
+            .verifying_key()
+            .as_bytes(),
+    );
+    let listed = fs::read_to_string(dir.join(DEVICE_KEYS_FILE)).unwrap();
+    assert_eq!(listed.lines().collect::<Vec<_>>(), [public.as_str()]);
+    // Kept from then on.
+    load_key(&dir, "key-test").unwrap();
+    assert_eq!(
+        fs::read_to_string(dir.join(DEVICE_KEY_FILE)).unwrap(),
+        fresh
+    );
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn a_loaded_key_counts_the_keys_this_pc_signed_with_before() {
+    let dir = crate::test_support::scratch("key");
+    fs::create_dir_all(&dir).unwrap();
+    let earlier = hex::encode(test_pc("before").0.verifying_key().as_bytes());
+    fs::write(
+        dir.join(DEVICE_KEYS_FILE),
+        format!("{earlier}\nnot a key\n"),
+    )
+    .unwrap();
+
+    load_key(&dir, "this-pc").unwrap();
+    let current = key_id().unwrap();
+    assert_eq!(this_device().unwrap(), "this-pc");
+    assert_eq!(
+        own_keys().unwrap(),
+        HashSet::from([earlier.clone(), current.clone()])
+    );
+
+    // A takeover adds keys and a device id until it is undone.
+    let taken = hex::encode(test_pc("desktop").0.verifying_key().as_bytes());
+    let before = switch_identity("desktop", &HashSet::from([taken.clone()])).unwrap();
+    assert_eq!(this_device().unwrap(), "desktop");
+    assert!(own_keys().unwrap().contains(&taken));
+    restore_identity(before);
+    assert_eq!(this_device().unwrap(), "this-pc");
+    assert_eq!(own_keys().unwrap(), HashSet::from([earlier, current]));
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn absurd_values_turn_a_session_suspicious_without_a_panic() {
+    let (db, game) = setup();
+    let session = played(&db, &game);
+    // A pin at a place no chain reaches, signed with this PC's key.
+    db.with_conn(|conn| {
+        append(
+            conn,
+            ENTRY_PINNED,
+            Some(&session),
+            &json!({ "sequence": i64::MIN, "hash": "x" }),
+        )
+    })
+    .unwrap();
+    integrity::forget_checks();
+    assert_eq!(problem(&db, &session).as_deref(), Some("ledger_mismatch"));
+
+    // Time far past any session, written through the chain with the row
+    // to match.
+    let open = sessions::create_session(&db, &game, DEVICE).unwrap();
+    db.with_conn(|conn| {
+        integrity::append_session_event(
+            conn,
+            &open.id,
+            "heartbeat",
+            &integrity::now_timestamp(),
+            Some(i64::MAX),
+            &json!({
+                "runtime_ms": i64::MAX, "active_ms": i64::MAX, "idle_ms": 0,
+                "integrity_status": "local",
+            })
+            .to_string(),
+        )?;
+        conn.execute(
+            "UPDATE sessions SET runtime_ms = ?1, elapsed_monotonic_ms = ?1, active_ms = ?1
+                 WHERE id = ?2",
+            rusqlite::params![i64::MAX, open.id],
+        )?;
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(problem(&db, &open.id).as_deref(), Some("time_out_of_range"));
+    assert_eq!(listed(&db, &open.id).integrity_status, STATUS_SUSPICIOUS);
+}
+
+#[test]
+fn a_takeover_given_up_before_it_is_kept_leaves_this_pc_as_it_was() {
+    let pc = test_pc("before");
+    act_as(Some(&pc));
+    let dir = crate::test_support::scratch("takeover");
+    fs::create_dir_all(&dir).unwrap();
+    let id_file = dir.join(crate::constants::DEVICE_ID_FILE);
+    fs::write(&id_file, "before").unwrap();
+    let old_key = hex::encode(&[7; 32]);
+    let takeover = Takeover {
+        device_id: "after".into(),
+        name: None,
+        keys: HashSet::from([old_key.clone()]),
+    };
+    {
+        let mut change = TakingOver::begin(&takeover).unwrap();
+        change.write_files(&dir).unwrap();
+        assert_eq!(this_device().unwrap(), "after");
+        assert!(own_keys().unwrap().contains(&old_key));
+        assert_eq!(fs::read_to_string(&id_file).unwrap(), "after");
+    }
+    assert_eq!(this_device().unwrap(), "before");
+    assert!(!own_keys().unwrap().contains(&old_key));
+    assert_eq!(fs::read_to_string(&id_file).unwrap(), "before");
+    assert!(!dir.join(DEVICE_KEYS_FILE).exists());
+    act_as(None);
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn begins_with_the_sessions_it_finds() {
+    let (db, game) = setup();
+    let older = played(&db, &game);
+    // As before ledgers existed.
+    outside(&db, "DELETE FROM ledger_entries");
+    assert_eq!(problem(&db, &older).as_deref(), Some("not_in_ledger"));
+
+    let carried = db
+        .with_transaction(|conn| begin_if_empty(conn, "first_start"))
+        .unwrap();
+    integrity::forget_checks();
+    assert_eq!(carried, Some(1));
+    assert_eq!(problem(&db, &older), None);
+    let later = played(&db, &game);
+    assert_eq!(problem(&db, &later), None);
+    assert_eq!(
+        db.with_transaction(|conn| begin_if_empty(conn, "first_start"))
+            .unwrap(),
+        None
+    );
+}
+
+/// The ledgers as a check from every first entry sees them.
+fn checked_in_full(db: &Database) -> LedgerState {
+    db.with_conn(|conn| state_of(conn, &check_ledgers(conn)?))
+        .unwrap()
+}
+
+/// A check from every first entry, to carry on from.
+fn checked_now(db: &Database) -> Earlier {
+    db.with_conn(|conn| Ok((newest_entry(conn)?.unwrap(), check_ledgers(conn)?)))
+        .unwrap()
+}
+
+fn carried_on_from(db: &Database, earlier: Earlier) -> LedgerState {
+    db.with_conn(|conn| state_of(conn, &chains_now(conn, Some(earlier))?))
+        .unwrap()
+}
+
+#[test]
+fn a_check_carried_on_with_new_entries_agrees_with_a_full_one() {
+    let (db, game) = setup();
+    played(&db, &game);
+    let earlier = checked_now(&db);
+
+    // More play here, and the ledger of another PC begun in this file.
+    played(&db, &game);
+    let other = test_pc("other");
+    act_as(Some(&other));
+    played(&db, &game);
+    act_as(None);
+    let state = carried_on_from(&db, earlier);
+    assert_eq!(state, checked_in_full(&db));
+    assert!(state.broken.is_empty());
+    let other_key = hex::encode(other.0.verifying_key().as_bytes());
+    assert_eq!(
+        state.devices.get(&other_key).map(String::as_str),
+        Some("other")
+    );
+
+    // An entry signed with another key breaks the ledger, and the entries
+    // this PC writes after it never sign over it, so it stays broken.
+    let key_id = key_id().unwrap();
+    let earlier = checked_now(&db);
+    db.with_conn(|conn| {
+        let last = tail(conn, &key_id)?;
+        write_entry(
+            conn,
+            &other.0,
+            &key_id,
+            last,
+            ENTRY_PINNED,
+            None,
+            &json!({}),
+        )
+    })
+    .unwrap();
+    let state = carried_on_from(&db, earlier);
+    assert_eq!(state.broken, HashSet::from([key_id.clone()]));
+    assert_eq!(state, checked_in_full(&db));
+    let earlier = checked_now(&db);
+    played(&db, &game);
+    let state = carried_on_from(&db, earlier);
+    assert_eq!(state.broken, HashSet::from([key_id.clone()]));
+    assert_eq!(state, checked_in_full(&db));
+}
+
+#[test]
+fn an_entry_written_outside_vaultime_is_never_signed_over() {
+    let (db, game) = setup();
+    played(&db, &game);
+    let key_id = key_id().unwrap();
+    // A pin made up in the database, linked right, with a signature that
+    // is not this PC's.
+    let (forged, _) = test_pc("forger");
+    db.with_conn(|conn| {
+        let last = tail(conn, &key_id)?;
+        write_entry(conn, &forged, &key_id, last, ENTRY_PINNED, None, &json!({}))
+    })
+    .unwrap();
+    assert_eq!(checked_in_full(&db).broken, HashSet::from([key_id.clone()]));
+
+    // More play pins again, and the ledger still shows the change.
+    played(&db, &game);
+    played(&db, &game);
+    assert_eq!(checked_in_full(&db).broken, HashSet::from([key_id]));
+}
+
+#[test]
+fn a_gap_filled_later_checks_that_ledger_again() {
+    let (db, game) = setup();
+    played(&db, &game);
+    let key_id = key_id().unwrap();
+    let taken = db
+        .with_conn(|conn| {
+            let entry = conn.query_row(
+                &format!(
+                    "SELECT {ENTRY_COLUMNS} FROM ledger_entries
+                             WHERE key_id = ?1 AND sequence = 2"
+                ),
+                [&key_id],
+                ledger_row,
+            )?;
+            conn.execute(
+                "DELETE FROM ledger_entries WHERE key_id = ?1 AND sequence = 2",
+                [&key_id],
+            )?;
+            Ok(entry)
+        })
+        .unwrap();
+    assert!(checked_in_full(&db).broken.contains(&key_id));
+    let earlier = checked_now(&db);
+
+    // Put back, the entry lies past the newest row checked.
+    db.with_conn(|conn| {
+        conn.execute(
+            &format!(
+                "INSERT INTO ledger_entries ({ENTRY_COLUMNS})
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)"
+            ),
+            rusqlite::params![
+                taken.key_id,
+                taken.sequence,
+                taken.entry_type,
+                taken.session_id,
+                taken.recorded_at,
+                taken.payload_json,
+                taken.hash_prev,
+                taken.hash_self,
+                taken.signature
+            ],
+        )
+        .map_err(map_db)
+    })
+    .unwrap();
+    let state = carried_on_from(&db, earlier);
+    assert!(state.broken.is_empty());
+    assert_eq!(state, checked_in_full(&db));
+}
+
+#[test]
+fn a_check_is_not_carried_on_from_a_row_that_changed() {
+    let (db, game) = setup();
+    played(&db, &game);
+    let earlier = checked_now(&db);
+    // The newest row checked gives way to one that does not follow, under
+    // the same row number.
+    db.with_conn(|conn| {
+        conn.execute_batch(
+            "CREATE TEMP TABLE newest AS
+                     SELECT * FROM ledger_entries ORDER BY rowid DESC LIMIT 1;
+                 DELETE FROM ledger_entries
+                     WHERE rowid = (SELECT MAX(rowid) FROM ledger_entries);
+                 INSERT INTO ledger_entries
+                     SELECT key_id, sequence, entry_type, session_id, recorded_at,
+                            payload_json, hash_prev, 'changed', signature
+                     FROM newest;
+                 DROP TABLE newest;",
+        )
+        .map_err(map_db)
+    })
+    .unwrap();
+    let state = carried_on_from(&db, earlier);
+    assert!(state.broken.contains(&key_id().unwrap()));
+    assert_eq!(state, checked_in_full(&db));
+}
+
+#[test]
+fn an_old_entry_another_program_changed_shows_at_the_next_look() {
+    let dir = crate::test_support::scratch("ledger-outside");
+    fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("vaultime.db");
+    let db = Database::open(&path).unwrap();
+    devices::ensure_device(&db, DEVICE, "linux", "0.0.0").unwrap();
+    db.with_transaction(|conn| begin_if_empty(conn, "first_start"))
+        .unwrap();
+    let game = add_game(&db, "Game");
+    played(&db, &game);
+    assert!(db.with_conn(ledger_state).unwrap().broken.is_empty());
+
+    // Its hash left as it was, so only hashing the entry again finds it.
+    Connection::open(&path)
+        .unwrap()
+        .execute(
+            "UPDATE ledger_entries SET payload_json = '{}' WHERE sequence = 1",
+            [],
+        )
+        .unwrap();
+    played(&db, &game);
+    let state = db.with_conn(ledger_state).unwrap();
+    assert!(state.broken.contains(&key_id().unwrap()));
+    drop(db);
+    fs::remove_dir_all(&dir).ok();
+}

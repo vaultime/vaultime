@@ -1,0 +1,293 @@
+// SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+use super::checks::signed_payloads;
+use super::identity::{key_id, own_keys, restore_identity, switch_identity, this_device};
+use super::trust::{any_broken, claimed_keys};
+use super::{ENTRY_BEGAN, ENTRY_CARRIED, ENTRY_RESTORED, ENTRY_TOOK_OVER};
+use super::{append, ledger_error, tail};
+use crate::constants::DEVICE_KEYS_FILE;
+use crate::error::{Result, VaultimeError};
+use log::warn;
+use rusqlite::{Connection, OptionalExtension};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::collections::HashSet;
+use std::fs;
+use std::path::Path;
+
+/// Begins the ledger when it holds no entries at all, which is on the first
+/// start of a version with ledgers and after restoring a backup from before
+/// them. Every session gets a carried entry for its chain as it is now.
+/// Returns how many sessions it carried, or `None` when the ledger had begun.
+pub fn begin_if_empty(conn: &Connection, reason: &str) -> Result<Option<usize>> {
+    let any: Option<i64> = conn
+        .query_row("SELECT 1 FROM ledger_entries LIMIT 1", [], |row| row.get(0))
+        .optional()
+        .map_err(ledger_error)?;
+    if any.is_some() {
+        return Ok(None);
+    }
+    let tails: Vec<(String, i64, String)> = {
+        let mut stmt = conn
+            .prepare(
+                "SELECT e.session_id, e.sequence, e.hash_self
+                 FROM session_events e
+                 JOIN (SELECT session_id, MAX(sequence) AS newest
+                       FROM session_events GROUP BY session_id) n
+                   ON n.session_id = e.session_id AND n.newest = e.sequence
+                 WHERE e.hash_self IS NOT NULL
+                 ORDER BY e.session_id",
+            )
+            .map_err(ledger_error)?;
+        let rows = stmt
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+            .map_err(ledger_error)?;
+        rows.collect::<rusqlite::Result<_>>()
+            .map_err(ledger_error)?
+    };
+    append(
+        conn,
+        ENTRY_BEGAN,
+        None,
+        &json!({ "device_id": this_device()?, "reason": reason, "sessions": tails.len() }),
+    )?;
+    for (session_id, sequence, hash) in &tails {
+        append(
+            conn,
+            ENTRY_CARRIED,
+            Some(session_id),
+            &json!({ "sequence": sequence, "hash": hash }),
+        )?;
+    }
+    Ok(Some(tails.len()))
+}
+
+/// Notes that a backup replaced the history, with where this PC's ledger
+/// stood before, which the restored copy no longer holds.
+pub fn record_restored(
+    conn: &Connection,
+    backup_id: &str,
+    previous: Option<(i64, String)>,
+) -> Result<()> {
+    let previous = previous.map(|(sequence, hash)| json!({ "sequence": sequence, "hash": hash }));
+    append(
+        conn,
+        ENTRY_RESTORED,
+        None,
+        &json!({ "backup_id": backup_id, "previous": previous }),
+    )
+}
+
+/// Where this PC's ledger stands, for a restore to note.
+pub fn this_tail(conn: &Connection) -> Result<Option<(i64, String)>> {
+    tail(conn, &key_id()?)
+}
+
+/// Whether this PC is a fresh install with no history of its own: it holds
+/// no session at all and has merged no PC, and its ledger is sound and holds
+/// nothing but the entries that began it, signed with its own keys. Every
+/// restore and merge leaves an entry, so it was never restored or merged.
+pub(crate) fn fresh_install(conn: &Connection) -> Result<bool> {
+    let count = |sql: &str| -> Result<i64> {
+        conn.query_row(sql, [], |row| row.get(0))
+            .map_err(ledger_error)
+    };
+    if count("SELECT COUNT(*) FROM sessions")? > 0
+        || count("SELECT COUNT(*) FROM devices WHERE merged_at IS NOT NULL")? > 0
+    {
+        return Ok(false);
+    }
+    let mine = own_keys()?;
+    let entries: Vec<(String, String)> = {
+        let mut stmt = conn
+            .prepare("SELECT key_id, entry_type FROM ledger_entries")
+            .map_err(ledger_error)?;
+        let rows = stmt
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .map_err(ledger_error)?;
+        rows.collect::<rusqlite::Result<_>>()
+            .map_err(ledger_error)?
+    };
+    if entries
+        .iter()
+        .any(|(key, entry_type)| entry_type != ENTRY_BEGAN || !mine.contains(key))
+    {
+        return Ok(false);
+    }
+    Ok(!any_broken(conn, &mine)?)
+}
+
+/// A fresh install that restores a backup of a PC it is not continues as
+/// that PC: the backup's sessions of that PC are its own from then on, and
+/// the keys the backup's ledgers name for that PC count as its own beside
+/// its new key. This is the trust a fresh install gives any PC it has never
+/// seen, so a backup made up for it gains nothing more. A PC with history of
+/// its own never takes over, see `fresh_install`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Takeover {
+    pub device_id: String,
+    pub name: Option<String>,
+    #[serde(skip)]
+    pub(super) keys: HashSet<String>,
+}
+
+/// The takeover a restore of a backup of `source`, whose database is
+/// `staged`, would bring this PC in `local`. None unless this PC is a fresh
+/// install, `source` is another PC and the backup holds a sound ledger that
+/// names it.
+pub(crate) fn plan_takeover(
+    local: &Connection,
+    staged: &Connection,
+    source: &str,
+) -> Result<Option<Takeover>> {
+    if source == this_device()? || !fresh_install(local)? {
+        return Ok(None);
+    }
+    let keys = claimed_keys(staged, source)?;
+    if keys.is_empty() || any_broken(staged, &keys)? {
+        return Ok(None);
+    }
+    Ok(Some(Takeover {
+        device_id: source.to_owned(),
+        name: crate::db::repo::devices::clean_name_of(staged, source)?,
+        keys,
+    }))
+}
+
+/// A takeover under way. Dropped before `keep`, it puts this PC's identity
+/// and the files it wrote back as they were.
+pub(crate) struct TakingOver {
+    pub(super) takeover: Takeover,
+    pub(super) before: Option<(String, HashSet<String>)>,
+    pub(super) written: Vec<(std::path::PathBuf, Option<String>)>,
+}
+
+impl TakingOver {
+    /// Makes this PC continue as the PC `takeover` names from now on.
+    pub(crate) fn begin(takeover: &Takeover) -> Result<Self> {
+        let before = switch_identity(&takeover.device_id, &takeover.keys)?;
+        Ok(Self {
+            takeover: takeover.clone(),
+            before: Some(before),
+            written: Vec::new(),
+        })
+    }
+
+    /// Notes the takeover in this PC's ledger in `conn`, signed with its new
+    /// key, so it shows and can be checked.
+    pub(crate) fn record(&self, conn: &Connection, backup_id: &str) -> Result<()> {
+        let mut keys: Vec<&String> = self.takeover.keys.iter().collect();
+        keys.sort();
+        append(
+            conn,
+            ENTRY_TOOK_OVER,
+            None,
+            &json!({
+                "device_id": self.takeover.device_id,
+                "from_device": self.before.as_ref().map(|(device, _)| device),
+                "key_ids": keys,
+                "backup_id": backup_id,
+            }),
+        )
+    }
+
+    /// Writes the device id and the keys taken over next to the database,
+    /// so the next start continues as that PC. The key file stays as it is.
+    pub(crate) fn write_files(&mut self, app_dir: &Path) -> Result<()> {
+        let keys_path = app_dir.join(DEVICE_KEYS_FILE);
+        let listed = read_optional(&keys_path)?;
+        let mut keys = listed.clone().unwrap_or_default();
+        let mut new: Vec<&String> = self
+            .takeover
+            .keys
+            .iter()
+            .filter(|key| !keys.lines().any(|line| line.trim() == key.as_str()))
+            .collect();
+        new.sort();
+        for key in new {
+            if !keys.is_empty() && !keys.ends_with('\n') {
+                keys.push('\n');
+            }
+            keys.push_str(key);
+            keys.push('\n');
+        }
+        let id_path = app_dir.join(crate::constants::DEVICE_ID_FILE);
+        // The keys first: a start that finds them without the new id only
+        // counts more keys as its own.
+        for (path, contents) in [
+            (keys_path, keys),
+            (id_path, self.takeover.device_id.clone()),
+        ] {
+            let previous = read_optional(&path)?;
+            self.written.push((path.clone(), previous));
+            replace_file(&path, &contents).map_err(|error| {
+                VaultimeError::Integrity(format!("failed to write {}: {error}", path.display()))
+            })?;
+        }
+        Ok(())
+    }
+
+    /// Keeps the takeover.
+    pub(crate) fn keep(mut self) {
+        self.before = None;
+        self.written.clear();
+    }
+}
+
+impl Drop for TakingOver {
+    fn drop(&mut self) {
+        if let Some(before) = self.before.take() {
+            restore_identity(before);
+        }
+        for (path, previous) in self.written.drain(..).rev() {
+            let undone = match previous {
+                Some(contents) => replace_file(&path, &contents),
+                None => fs::remove_file(&path),
+            };
+            if let Err(error) = undone {
+                warn!("could not put {} back: {error}", path.display());
+            }
+        }
+    }
+}
+
+/// Writes a file next to `path` and moves it in place, so a crash leaves
+/// either the old contents or the new ones.
+fn replace_file(path: &Path, contents: &str) -> std::io::Result<()> {
+    let mut staged = path.as_os_str().to_owned();
+    staged.push(".new");
+    let staged = std::path::PathBuf::from(staged);
+    {
+        let mut file = fs::File::create(&staged)?;
+        std::io::Write::write_all(&mut file, contents.as_bytes())?;
+        file.sync_all()?;
+    }
+    fs::rename(&staged, path)
+}
+
+fn read_optional(path: &Path) -> Result<Option<String>> {
+    match fs::read_to_string(path) {
+        Ok(contents) => Ok(Some(contents)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(VaultimeError::Integrity(format!(
+            "failed to read {}: {error}",
+            path.display()
+        ))),
+    }
+}
+
+/// The keys this PC took over, as its own ledgers note them.
+pub(crate) fn taken_over_keys(conn: &Connection) -> Result<HashSet<String>> {
+    let mine = own_keys()?;
+    if any_broken(conn, &mine)? {
+        return Ok(HashSet::new());
+    }
+    Ok(signed_payloads(conn, ENTRY_TOOK_OVER, &mine)?
+        .iter()
+        .filter_map(|payload| payload.get("key_ids")?.as_array())
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(str::to_owned)
+        .collect())
+}

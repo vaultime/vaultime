@@ -1,0 +1,367 @@
+// SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+use super::checks::{ledger_state, trust_entries, trusted_by};
+use super::identity::{own_keys, this_device};
+use super::pins::{StoredPin, pin_matches, pin_point, pins_vouch_for_time, session_pins};
+use super::{ENTRY_PINNED, ENTRY_TRUSTED};
+use super::{append, ledger_error};
+use crate::db::models::{Session, SessionEvent};
+use crate::error::Result;
+use rusqlite::Connection;
+use serde_json::{Value, json};
+use std::collections::{HashMap, HashSet};
+
+/// Whose keys a session's pins count from: this PC's own, or a given set,
+/// like the keys of the PC a backup came from, to see a session the way that
+/// PC sees it.
+#[derive(Debug, Clone, Copy)]
+pub enum Viewpoint<'a> {
+    ThisPc,
+    Keys(&'a HashSet<String>),
+}
+
+/// The keys whose ledgers name `device_id` in their first entry. Anyone can
+/// start a ledger that names any PC, so these are claims, not proof.
+pub(crate) fn claimed_keys(conn: &Connection, device_id: &str) -> Result<HashSet<String>> {
+    Ok(ledger_state(conn)?
+        .devices
+        .into_iter()
+        .filter(|(_, device)| device == device_id)
+        .map(|(key, _)| key)
+        .collect())
+}
+
+/// Whether any of `keys` has a ledger that fails its check.
+pub(crate) fn any_broken(conn: &Connection, keys: &HashSet<String>) -> Result<bool> {
+    Ok(!ledger_state(conn)?.broken.is_disjoint(keys))
+}
+
+/// The keys of another PC that this PC's own ledgers trust.
+pub(crate) fn trusted_keys(conn: &Connection, device_id: &str) -> Result<HashSet<String>> {
+    let mine = own_keys()?;
+    if any_broken(conn, &mine)? {
+        return Ok(HashSet::new());
+    }
+    trusted_by(conn, &mine, device_id)
+}
+
+/// Every PC this PC's own ledgers trust keys of, with those keys.
+pub(crate) fn all_trusted(conn: &Connection) -> Result<HashMap<String, HashSet<String>>> {
+    let mine = own_keys()?;
+    if any_broken(conn, &mine)? {
+        return Ok(HashMap::new());
+    }
+    let mut trusted: HashMap<String, HashSet<String>> = HashMap::new();
+    for (device, key) in trust_entries(conn, &mine)? {
+        trusted.entry(device).or_default().insert(key);
+    }
+    Ok(trusted)
+}
+
+/// The PCs this PC has seen: those with sessions here and those merged.
+fn seen_devices(conn: &Connection) -> Result<HashSet<String>> {
+    let mut stmt = conn
+        .prepare_cached(
+            "SELECT device_id FROM sessions
+             UNION SELECT id FROM devices WHERE merged_at IS NOT NULL",
+        )
+        .map_err(ledger_error)?;
+    let rows = stmt
+        .query_map([], |row| row.get::<_, String>(0))
+        .map_err(ledger_error)?;
+    rows.collect::<rusqlite::Result<_>>().map_err(ledger_error)
+}
+
+/// A PC this PC has seen, as its row: id, platform, app version, name and
+/// when it was merged.
+pub(crate) type SeenPc = (String, String, String, Option<String>, Option<String>);
+
+/// The PCs other than this one that this PC has seen, see `seen_devices`.
+pub(crate) fn seen_pcs(conn: &Connection) -> Result<Vec<SeenPc>> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT id, platform, app_version, name, merged_at FROM devices
+             WHERE id != ?1
+               AND (merged_at IS NOT NULL OR id IN (SELECT device_id FROM sessions))",
+        )
+        .map_err(ledger_error)?;
+    let rows = stmt
+        .query_map([this_device()?], |row| {
+            Ok((
+                row.get(0)?,
+                row.get(1)?,
+                row.get(2)?,
+                row.get(3)?,
+                row.get(4)?,
+            ))
+        })
+        .map_err(ledger_error)?;
+    rows.collect::<rusqlite::Result<_>>().map_err(ledger_error)
+}
+
+/// Keeps `seen` PCs seen in `conn`, a database that may not know them, as
+/// after a restore of an older backup. Rows it has stay as they are, but a
+/// PC merged here stays merged, also when the backup is that PC's own, so
+/// its sessions are still corrected only there.
+pub(crate) fn keep_seen(conn: &Connection, seen: &[SeenPc]) -> Result<()> {
+    let now = crate::integrity::now_timestamp();
+    for (id, platform, app_version, name, merged_at) in seen {
+        conn.execute(
+            "INSERT OR IGNORE INTO devices (id, platform, app_version, name, merged_at)
+             VALUES (?1, ?2, ?3, ?4, COALESCE(?5, ?6))",
+            rusqlite::params![id, platform, app_version, name, merged_at, now],
+        )
+        .map_err(ledger_error)?;
+        conn.execute(
+            "UPDATE devices SET merged_at = ?2
+             WHERE id = ?1 AND merged_at IS NULL AND ?2 IS NOT NULL",
+            rusqlite::params![id, merged_at],
+        )
+        .map_err(ledger_error)?;
+    }
+    Ok(())
+}
+
+/// Whose pins count for each session of a backup taken in here. A session
+/// recorded on this PC counts only with this PC's own keys. One of a PC this
+/// PC trusts keys of counts with those keys alone. One of a PC seen without
+/// keys of its own, whose sessions came through another PC, counts with the
+/// keys of the backup's PC if this PC trusted that one before, as it took
+/// the session in after its own check. One of a PC never seen counts with
+/// the keys of the backup's PC. The backup's PC counts with the keys its ledgers
+/// name only when this PC has never seen it, the way any new PC is taken at
+/// its word, or when the player vouches for them. So a backup cannot bring a
+/// ledger of its own to vouch for sessions of PCs this PC knows, and one
+/// that claims to be this PC counts with this PC's keys alone.
+#[derive(Debug, Clone)]
+pub(crate) struct Trust {
+    pub(super) this: String,
+    pub(super) own: HashSet<String>,
+    pub(super) source: String,
+    pub(super) source_keys: HashSet<String>,
+    /// Whether this PC trusted keys of the backup's PC before.
+    pub(super) source_trusted: bool,
+    pub(super) first_merge: bool,
+    pub(super) known: HashMap<String, HashSet<String>>,
+    pub(super) seen: HashSet<String>,
+}
+
+impl Trust {
+    /// The trust for a backup of `source`, from what this PC's ledger in
+    /// `local` trusts and the keys the backup's ledgers in `staged` claim.
+    /// With `trust_new_keys`, the player vouches that new keys claiming that
+    /// PC are its own. Also returns whether the backup holds such new keys.
+    /// With `registered`, the keys that PC registered with the cloud server,
+    /// a first merge takes only those at their word and treats the others as
+    /// new keys.
+    pub(crate) fn new(
+        local: &Connection,
+        staged: &Connection,
+        source: &str,
+        trust_new_keys: bool,
+        registered: Option<&HashSet<String>>,
+    ) -> Result<(Self, bool)> {
+        let this = this_device()?;
+        let own = own_keys()?;
+        let known = all_trusted(local)?;
+        let seen = seen_devices(local)?;
+        let trusted = known.get(source).cloned().unwrap_or_default();
+        let first_merge = source != this && trusted.is_empty() && !seen.contains(source);
+        let claimed = claimed_keys(staged, source)?;
+        let (source_keys, unknown) = if source == this {
+            (own.clone(), false)
+        } else if first_merge {
+            match registered {
+                Some(registered) if !trust_new_keys => {
+                    let unknown = !claimed.is_subset(registered);
+                    (claimed.intersection(registered).cloned().collect(), unknown)
+                }
+                _ => (claimed, false),
+            }
+        } else {
+            // Once the player vouches for them, new keys are not unknown.
+            let unknown = !trust_new_keys && !claimed.is_subset(&trusted);
+            let mut keys = trusted.clone();
+            if trust_new_keys {
+                keys.extend(claimed);
+            }
+            (keys, unknown)
+        };
+        Ok((
+            Self {
+                source_trusted: !trusted.is_empty(),
+                this,
+                own,
+                source: source.to_owned(),
+                source_keys,
+                first_merge,
+                known,
+                seen,
+            },
+            unknown,
+        ))
+    }
+
+    /// The keys whose pins count for a session recorded on `device`.
+    pub(crate) fn keys_for(&self, device: &str) -> HashSet<String> {
+        if device == self.this {
+            return self.own.clone();
+        }
+        if device == self.source {
+            return self.source_keys.clone();
+        }
+        let trusted = self.known.get(device).cloned().unwrap_or_default();
+        if !trusted.is_empty() {
+            return trusted;
+        }
+        if !self.seen.contains(device) || self.source_trusted {
+            return self.source_keys.clone();
+        }
+        HashSet::new()
+    }
+
+    /// The keys of the backup's PC whose pins count.
+    pub(crate) fn source_keys(&self) -> &HashSet<String> {
+        &self.source_keys
+    }
+
+    /// Whether this PC has never seen the backup's PC, so its ledgers are
+    /// taken at their word.
+    pub(crate) fn first_merge(&self) -> bool {
+        self.first_merge
+    }
+
+    /// Records the trust in `conn`'s ledger: the backup's PC's keys, and on a
+    /// restore, everything this PC trusted before, which the restored ledger
+    /// may not hold.
+    pub(crate) fn record(&self, conn: &Connection, carry_known: bool) -> Result<()> {
+        if !self.source_keys.is_empty() && self.source != self.this {
+            trust_keys(conn, &self.source, &self.source_keys)?;
+        }
+        if carry_known {
+            let mut devices: Vec<&String> = self.known.keys().collect();
+            devices.sort();
+            for device in devices {
+                trust_keys(conn, device, &self.known[device])?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The pins this PC's own keys hold in `conn`, by session, so a restore can
+/// tell which sessions of a backup this PC vouched for before.
+pub(crate) fn own_pins(conn: &Connection) -> Result<HashMap<String, Vec<StoredPin>>> {
+    let mine = own_keys()?;
+    let mut stmt = conn
+        .prepare(
+            "SELECT key_id, session_id, entry_type, payload_json FROM ledger_entries
+             WHERE session_id IS NOT NULL AND entry_type IN ('pinned', 'carried', 'adopted')",
+        )
+        .map_err(ledger_error)?;
+    let rows = stmt
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+            ))
+        })
+        .map_err(ledger_error)?;
+    let mut pins: HashMap<String, Vec<StoredPin>> = HashMap::new();
+    for row in rows {
+        let (key, session, entry_type, payload) = row.map_err(ledger_error)?;
+        if mine.contains(&key) {
+            pins.entry(session)
+                .or_default()
+                .push((key, entry_type, payload));
+        }
+    }
+    Ok(pins)
+}
+
+/// Records in this PC's ledger that it trusts `keys` as keys of `device_id`,
+/// skipping the ones it trusts already.
+pub(crate) fn trust_keys(conn: &Connection, device_id: &str, keys: &HashSet<String>) -> Result<()> {
+    let known = trusted_keys(conn, device_id)?;
+    let mut new: Vec<&String> = keys.difference(&known).collect();
+    new.sort();
+    for key in new {
+        append(
+            conn,
+            ENTRY_TRUSTED,
+            None,
+            &json!({ "device_id": device_id, "key_id": key }),
+        )?;
+    }
+    Ok(())
+}
+
+/// Why a session's chain disagrees with the ledgers, if it does, seen from
+/// `viewpoint`. Only the pins of its keys count: each must match the chain,
+/// one must cover the session from its start or from when it was carried or
+/// taken in, a closed session's time must lie in a pinned part of its chain,
+/// and its time may run at most one pin interval past its newest pinned
+/// checkpoint. `events` are in order and checked.
+pub(crate) fn session_problem(
+    conn: &Connection,
+    session: &Session,
+    events: &[SessionEvent],
+    timing_events: &[&str],
+    viewpoint: Viewpoint,
+) -> Result<Option<&'static str>> {
+    let pins = session_pins(conn, &session.id)?;
+    if pins.is_empty() {
+        return Ok(Some("not_in_ledger"));
+    }
+    let state = ledger_state(conn)?;
+    let own;
+    let counted = match viewpoint {
+        Viewpoint::ThisPc => {
+            own = own_keys()?;
+            &own
+        }
+        Viewpoint::Keys(keys) => keys,
+    };
+    let counted_pins: Vec<StoredPin> = pins
+        .into_iter()
+        .filter(|(key, _, _)| counted.contains(key))
+        .collect();
+    let mut covered_from_start = false;
+    let mut newest_pinned = 0;
+    for (key_id, entry_type, payload_json) in &counted_pins {
+        if state.broken.contains(key_id) {
+            return Ok(Some("ledger_broken"));
+        }
+        let payload: Value = serde_json::from_str(payload_json).unwrap_or(Value::Null);
+        let Some((sequence, hash)) = pin_point(&payload) else {
+            return Ok(Some("ledger_mismatch"));
+        };
+        if !pin_matches(events, sequence, hash) {
+            return Ok(Some("ledger_mismatch"));
+        }
+        covered_from_start |= sequence == 1 || entry_type != ENTRY_PINNED;
+        newest_pinned = newest_pinned.max(sequence);
+    }
+    if !covered_from_start {
+        return Ok(Some("not_in_ledger"));
+    }
+    if session.ended_at_wall.is_some() {
+        let newest_timing = events
+            .iter()
+            .rev()
+            .find(|event| timing_events.contains(&event.event_type.as_str()));
+        if newest_timing.is_some_and(|event| event.sequence > newest_pinned) {
+            return Ok(Some("not_in_ledger"));
+        }
+    }
+    // Time past the newest pinned checkpoint counts up to one interval,
+    // also when a recovery or a correction restates it later.
+    let counters = [session.runtime_ms, session.active_ms, session.idle_ms];
+    if !pins_vouch_for_time(&counted_pins, events, counters) {
+        return Ok(Some("unpinned_time_too_long"));
+    }
+    Ok(None)
+}
