@@ -29,6 +29,12 @@ downloads.
 - Windows and Linux are both first-class. Every feature has to work on both
   and CI checks both.
 - macOS code paths may stay, but nothing builds or tests them.
+- The core also compiles for Android, which CI checks with clippy for
+  `aarch64-linux-android`. `boot` is the start every app shares, and the
+  desktop shell in `desktop.rs` adds the tracker, discovery, the tray, the
+  window and the login item on top. Code that only a desktop has, like the
+  tray, window sizes, dialogs, the updater and the login item, sits behind
+  `cfg(desktop)` with its crates and its capability in `desktop.json`.
 - Windows uses Win32 APIs for foreground and idle detection. Linux talks to
   the X server directly (x11rb, XWayland included) and reads GNOME's idle
   monitor over D-Bus on Wayland, with a CPU heuristic as the fallback.

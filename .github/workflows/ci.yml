@@ -122,6 +122,34 @@ jobs:
           VAULTIME_E2E_IMAGE: vaultime-e2e-server
         run: bash scripts/cloud-e2e.sh
 
+  # The core has to keep compiling for phones, where the desktop parts are
+  # left out. Nothing runs yet, the Android app comes later.
+  android:
+    name: Desktop core (Android)
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: apps/desktop/src-tauri
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - run: rustup toolchain install && rustup target add aarch64-linux-android
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: apps/desktop/src-tauri
+          save-if: ${{ github.ref_type != 'tag' }}
+      - run: mkdir -p ../dist
+      # With the NDK of the runner, for Android 10, the oldest the app will
+      # support.
+      - name: Clippy
+        run: |
+          bin="$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          test -d "$bin" || { echo "no Android NDK at $bin"; exit 1; }
+          export CC_aarch64_linux_android="$bin/aarch64-linux-android29-clang"
+          export CXX_aarch64_linux_android="$bin/aarch64-linux-android29-clang++"
+          export AR_aarch64_linux_android="$bin/llvm-ar"
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$CC_aarch64_linux_android"
+          cargo clippy --locked --target aarch64-linux-android --all-targets -- -D warnings
+
   api:
     name: Cloud API
     runs-on: ubuntu-24.04
