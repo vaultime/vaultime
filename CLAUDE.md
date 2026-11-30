@@ -120,9 +120,9 @@ Frontend, from `apps/desktop`:
   `data-layout-allow="<rule> -- <reason>"`. Android findings only report
   until the shells of phones and tablets land (`PHONE_GATE` and
   `TABLET_GATE` in `layout/pages.ts`).
-  CI runs both passes, the Linux one in the same image, whose tag a test
-  keeps at the Playwright of `package-lock.json`, and keeps the report with
-  each finding boxed.
+  CI runs the Edge, WebKit and Android passes side by side, the Linux ones
+  in the same image, whose tag a test keeps at the Playwright of
+  `package-lock.json`, and keeps the reports with each finding boxed.
 - `VITE_MOCK_IPC=1 npx vite build --outDir dist-mock`, then
   `npx vite preview --outDir dist-mock` shows the UI in a browser with sample
   data. `bash ../../scripts/ui-screenshots.sh <folder> [page ...]` captures
