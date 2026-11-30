@@ -160,7 +160,7 @@ function GamePage({ gameId }: { gameId: string }) {
   if (!summary) {
     return (
       <div className="px-8 pt-12 xl:px-14">
-        <h1 className="font-display text-[28px]">This game is not in your library</h1>
+        <h1 className="font-display text-title">This game is not in your library</h1>
         <p className="mt-3 text-faint">It may have been deleted.</p>
         <Button variant="outline" className="mt-6" nativeButton={false} render={<Link to="/library" />}>
           Back to the library
@@ -389,14 +389,14 @@ function GamePage({ gameId }: { gameId: string }) {
               <>
                 <div className="font-mono text-xs leading-relaxed break-all text-soft">{game.executable_path}</div>
                 {folderMatch && (
-                  <p className="mt-2 text-[13px] text-faint">
+                  <p className="mt-2 text-ui text-faint">
                     {MATCHED_BY[folderMatch]} By file name only when Windows hides the path or the game runs through
                     Wine.
                   </p>
                 )}
               </>
             ) : (
-              <p className="text-[13px] text-faint">
+              <p className="text-ui text-faint">
                 No program set, so this game is not tracked yet. Edit it to pick one.
               </p>
             )}

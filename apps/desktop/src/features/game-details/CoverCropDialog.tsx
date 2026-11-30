@@ -237,7 +237,7 @@ function CropEditor({
               </span>
             </p>
             {!source.from_original && (
-              <p className="mt-1 text-[13px] text-faint">The original file is gone or has changed.</p>
+              <p className="mt-1 text-ui text-faint">The original file is gone or has changed.</p>
             )}
           </section>
 
@@ -267,7 +267,7 @@ function CropEditor({
               </Button>
             </div>
             {soft && (
-              <p className="mt-2.5 text-[13px] text-faint">The image is small for this zoom, the cover may look soft.</p>
+              <p className="mt-2.5 text-ui text-faint">The image is small for this zoom, the cover may look soft.</p>
             )}
           </section>
 

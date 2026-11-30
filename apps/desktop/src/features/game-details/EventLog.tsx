@@ -22,13 +22,13 @@ export function EventLog({ events }: { events: SessionEvent[] }) {
         <span className="text-xs group-open:hidden">Show</span>
         <span className="hidden text-xs group-open:inline">Hide</span>
       </summary>
-      <p className="mt-3 text-[13px] text-faint">
+      <p className="mt-3 text-ui text-faint">
         Every session keeps a hash-linked log on this PC. It can reveal edits to the record, but it cannot
         prove there were none.
       </p>
       <ul className="mt-2">
         {shown.map((event) => (
-          <li key={event.id} className="flex items-baseline gap-5 border-b border-rule py-2.5 text-[13px]">
+          <li key={event.id} className="flex items-baseline gap-5 border-b border-rule py-2.5 text-ui">
             <span className="w-[20ch] shrink-0 font-mono text-faint">{formatSessionStart(event.event_time_wall)}</span>
             <span className="w-40 shrink-0 text-soft">{formatIntegrityEventType(event.event_type)}</span>
             <span className="min-w-0 flex-1 text-faint">{getIntegrityEventDetail(event)}</span>

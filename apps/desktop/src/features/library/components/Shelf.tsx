@@ -52,7 +52,7 @@ export function Shelf({
                 variant="card"
                 className="aspect-[3/4] w-full p-3.5 text-2xl transition-transform duration-300 group-hover:-translate-y-1"
               />
-              <span className="flex items-baseline justify-between gap-2 text-[13px] text-faint">
+              <span className="flex items-baseline justify-between gap-2 text-ui text-faint">
                 <span className={cn("truncate", playing.has(summary.game.id) && "text-violet")}>
                   {playing.has(summary.game.id)
                     ? "Playing now"

@@ -191,7 +191,7 @@ const HeatmapRows = memo(function HeatmapRows({
             <span
               key={week[0].getTime()}
               role="columnheader"
-              className="h-4 text-[10px] whitespace-nowrap text-faint tabular-nums"
+              className="h-4 text-tick whitespace-nowrap text-faint tabular-nums"
             >
               {/* Single letters where the weeks are too narrow for names. */}
               <span className="@max-[420px]:hidden">
@@ -208,7 +208,7 @@ const HeatmapRows = memo(function HeatmapRows({
         <div key={weekday} role="row" className="contents">
           {/* Out of the flow, so a label never makes its row taller than the days. */}
           <span role="rowheader" className="relative w-8">
-            <span className="absolute inset-y-0 left-0 flex items-center text-[10px] leading-none text-faint">
+            <span className="absolute inset-y-0 left-0 flex items-center text-tick leading-none text-faint">
               {label}
             </span>
           </span>

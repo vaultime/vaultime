@@ -38,10 +38,10 @@ export function BackupRow({
   const madeOn = whichPc(backupSource(backup), thisDeviceId);
   return (
     <div className="flex flex-wrap items-baseline gap-x-5 gap-y-2 border-b border-rule py-3.5 last:border-b-0">
-      <span className="w-[20ch] shrink-0 font-mono text-[13px] text-faint">{formatSessionStart(backup.uploaded_at)}</span>
+      <span className="w-[20ch] shrink-0 font-mono text-ui text-faint">{formatSessionStart(backup.uploaded_at)}</span>
       <div className="min-w-0 flex-1">
-        <div className="text-[15px]">{backup.label ?? "Backup"}</div>
-        <div className="mt-0.5 text-[13px] text-faint">
+        <div className="text-row">{backup.label ?? "Backup"}</div>
+        <div className="mt-0.5 text-ui text-faint">
           {[
             backup.metadata_json && plural(backup.metadata_json.games_count, "game"),
             backup.metadata_json && plural(backup.metadata_json.sessions_count, "session"),
@@ -109,7 +109,7 @@ export function RestoreBackupDialog({
 
         {target && (
           <div className="grid gap-3">
-            <p className="text-[15px]">
+            <p className="text-row">
               {target.label ?? "Backup"}, uploaded {formatTimestamp(target.uploaded_at)}
             </p>
             <p className="text-sm text-soft tabular-nums">
@@ -125,13 +125,13 @@ export function RestoreBackupDialog({
                 disabled={busy}
                 onCheckedChange={onTakeOverChange}
               >
-                <p className="text-[15px]">
+                <p className="text-row">
                   This PC has no history of its own yet, so it continues as the PC that made this backup, as long as
                   the backup&apos;s ledger is sound.
                 </p>
               </TakeoverChoice>
             )}
-            <p className="text-[13px] leading-relaxed text-faint">
+            <p className="text-ui leading-relaxed text-faint">
               The download is checked against its checksum first. Close running games before you restore. Vaultime
               asks for a restart afterwards so tracking picks up cleanly.
             </p>

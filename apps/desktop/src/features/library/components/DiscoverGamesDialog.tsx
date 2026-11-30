@@ -270,7 +270,7 @@ export function DiscoverGamesDialog({
           {seen.length > 0 && (
             <section aria-label="Seen running">
               <h3 className="label-small">Seen running</h3>
-              <p className="mt-1 text-[13px] text-faint">
+              <p className="mt-1 text-ui text-faint">
                 Programs from your game folders that ran in front for at least{" "}
                 {plural(SEEN_RUNNING_MIN_MS / MINUTE_MS, "minute")}. Vaultime notes no other program.
               </p>
@@ -284,9 +284,9 @@ export function DiscoverGamesDialog({
                           Ran {formatHoursMinutes(game.front_seconds * SECOND_MS)}
                         </span>
                       </span>
-                      <span className="block truncate font-mono text-[11px] text-faint">{game.executable_path}</span>
+                      <span className="block truncate font-mono text-fine text-faint">{game.executable_path}</span>
                       {game.same_game && (
-                        <span className="block truncate text-[13px] text-soft">
+                        <span className="block truncate text-ui text-soft">
                           Adds it as another copy of {game.same_game.title} {whereFrom(game.same_game.launcher_source)}
                         </span>
                       )}
@@ -376,7 +376,7 @@ export function DiscoverGamesDialog({
                               {added ? "In library" : sourceName(game.source)}
                             </span>
                           </span>
-                          <span className="block truncate font-mono text-[11px] text-faint">{game.executable_path}</span>
+                          <span className="block truncate font-mono text-fine text-faint">{game.executable_path}</span>
                         </span>
                       </button>
                       {!added && (
@@ -390,7 +390,7 @@ export function DiscoverGamesDialog({
                         </button>
                       )}
                       {same && (
-                        <label className="-mt-1.5 flex basis-full cursor-pointer items-center gap-2 pb-2.5 pl-9 text-[13px] text-soft">
+                        <label className="-mt-1.5 flex basis-full cursor-pointer items-center gap-2 pb-2.5 pl-9 text-ui text-soft">
                           <input
                             type="checkbox"
                             checked={!apart.has(game.executable_path)}

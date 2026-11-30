@@ -94,7 +94,7 @@ export function CoverPicker({
   return (
     <AsideSection title="Cover">
       {withPreview.length === 0 ? (
-        <p className="text-[13px] text-faint">
+        <p className="text-ui text-faint">
           {!CAN.useFiles
             ? "No artwork yet."
             : scannable
@@ -154,7 +154,7 @@ export function CoverPicker({
         )}
       </div>
       {error && (
-        <p role="alert" className="mt-2.5 text-[13px] text-amber">
+        <p role="alert" className="mt-2.5 text-ui text-amber">
           {error}
         </p>
       )}
@@ -191,12 +191,12 @@ function CoverGroup({
 }) {
   return (
     <div>
-      <div className="mb-2 flex items-baseline gap-2 text-[13px]">
+      <div className="mb-2 flex items-baseline gap-2 text-ui">
         <span className="text-soft">{title}</span>
         <span className="text-faint tabular-nums">{assets.length}</span>
       </div>
       {assets.length === 0 ? (
-        <p className="text-[13px] text-faint">{empty}</p>
+        <p className="text-ui text-faint">{empty}</p>
       ) : (
         <div className="flex flex-wrap gap-2.5">
           {assets.map((asset, index) => {
@@ -266,7 +266,7 @@ function DeleteCoverConfirm({
         if (event.key === "Escape") onKeep();
       }}
     >
-      <p className="text-[13px] leading-relaxed text-soft">
+      <p className="text-ui leading-relaxed text-soft">
         Delete this image from Vaultime? The file it came from stays where it is.
         {asset.is_preferred && " The next image becomes the cover."}
         {found && " Scan folder finds it again."}

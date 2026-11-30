@@ -29,7 +29,7 @@ export function EarlierSection({ earlier }: { earlier: EarlierPlaytime }) {
       {earlier.last_played_at && (
         <TotalRow label="Last played on Steam" value={formatCalendarDay(earlier.last_played_at)} />
       )}
-      <p className="mt-2.5 text-[13px] leading-relaxed text-faint">
+      <p className="mt-2.5 text-ui leading-relaxed text-faint">
         Steam counted {formatHoursMinutes(launcherMs)} by {formatCalendarDay(earlier.imported_at)}
         {earlier.tracked_before_ms > 0
           ? `, of which ${formatHoursMinutes(Math.min(earlier.tracked_before_ms, launcherMs))} were tracked here too and count once`
@@ -73,14 +73,14 @@ export function HourMarksSection({
           />
         </svg>
         <div className="min-w-0">
-          <div className="text-[15px]">{capitalize(markWords(next.mark))}</div>
-          <div className="text-[13px] text-faint tabular-nums">{formatHoursMinutes(next.leftMs)} to go</div>
+          <div className="text-row">{capitalize(markWords(next.mark))}</div>
+          <div className="text-ui text-faint tabular-nums">{formatHoursMinutes(next.leftMs)} to go</div>
         </div>
       </div>
       {reached.map(({ mark, session }) => (
         <div key={mark} className="flex items-baseline justify-between gap-4 border-b border-rule py-2.5">
           <span className="text-sm text-soft">{capitalize(markWords(mark))}</span>
-          <span className="text-[13px] text-faint">
+          <span className="text-ui text-faint">
             {session ? formatCalendarDay(session.started_at_wall) : "Before Vaultime"}
           </span>
         </div>
@@ -93,7 +93,7 @@ export function TotalRow({ label, value, accent = false }: { label: string; valu
   return (
     <div className="flex items-baseline justify-between border-b border-rule py-2.5">
       <span className="text-sm text-soft">{label}</span>
-      <span className={cn("text-[15px] tabular-nums", accent && "text-violet")}>{value}</span>
+      <span className={cn("text-row tabular-nums", accent && "text-violet")}>{value}</span>
     </div>
   );
 }

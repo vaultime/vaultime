@@ -17,7 +17,7 @@ import { describeError, logFailure } from "@/lib/utils";
 
 /** Why the last change in a row failed. */
 function RowError({ error }: { error: string | null }) {
-  return error ? <p className="mt-2 text-[12px] text-amber">{error}</p> : null;
+  return error ? <p className="mt-2 text-xs text-amber">{error}</p> : null;
 }
 
 /** Links a game to another, or with null back to itself, then reloads the library. */
@@ -76,8 +76,8 @@ export function StepsAsideRow({
     <div className="mt-4 border-t border-rule pt-4">
       <div className="flex items-start justify-between gap-4">
         <label htmlFor="steps-aside" className="min-w-0">
-          <span className="block text-[13px] text-text">Count only when no other game runs</span>
-          <span className="mt-1 block text-[12px] leading-relaxed text-faint">
+          <span className="block text-ui text-text">Count only when no other game runs</span>
+          <span className="mt-1 block text-xs leading-relaxed text-faint">
             For launchers and game clients. Its time beside another game is set aside, and switching this off brings
             that time back.
           </span>
@@ -85,7 +85,7 @@ export function StepsAsideRow({
         <Switch id="steps-aside" checked={on} onCheckedChange={onChange} />
       </div>
       {suggest && (
-        <p className="mt-2 text-[12px] leading-relaxed text-soft">
+        <p className="mt-2 text-xs leading-relaxed text-soft">
           Games started while it was open and ran beside it for {formatHoursMinutes(suggest.beside_ms)},{" "}
           {Math.round(suggest.share * 100)} % of its time. If it is a launcher, this stops that time from counting for it.
         </p>
@@ -104,11 +104,11 @@ export function ForeignGameRows({ game }: { game: Game }) {
 
   return (
     <div>
-      <p className="text-[13px] leading-relaxed text-faint">
+      <p className="text-ui leading-relaxed text-faint">
         Came with the sessions of {from}. Not tracked on this PC, its sessions come with each merge.
       </p>
       <div className="mt-3 flex items-center justify-between gap-3">
-        <span className="text-[13px] text-text">Counts as</span>
+        <span className="text-ui text-text">Counts as</span>
         <GameLinkPicker games={ours} value={null} onChange={(linked) => void link(game.id, linked)} />
       </div>
       <RowError error={error} />
@@ -143,14 +143,14 @@ export function LinkedGameRows({ gameId }: { gameId: string }) {
 
   return (
     <div className="mt-4 border-t border-rule pt-4">
-      <p className="text-[13px] text-text">Also counts</p>
+      <p className="text-ui text-text">Also counts</p>
       <ul className="mt-1">
         {installs.map((install) => {
           const name = `${install.title} ${whereFrom(install.launcher_source)}`;
           return (
             <li key={install.game_id} className="flex items-start gap-2 border-b border-rule py-2 last:border-b-0">
               <div className="min-w-0 flex-1">
-                <p className="text-[13px] text-soft">{name}</p>
+                <p className="text-ui text-soft">{name}</p>
                 <p className="mt-0.5 font-mono text-xs leading-relaxed break-all text-faint">
                   {install.executable_path ?? "No program set, so it is not tracked."}
                 </p>
@@ -180,7 +180,7 @@ export function LinkedGameRows({ gameId }: { gameId: string }) {
           const pc = pcName(devices, other.origin_device_id ?? "");
           return (
             <li key={other.game_id} className="flex items-start gap-2 border-b border-rule py-2 last:border-b-0">
-              <p className="min-w-0 flex-1 text-[13px] text-soft">
+              <p className="min-w-0 flex-1 text-ui text-soft">
                 Played on {pc} as “{other.title}”{other.launcher_source ? ` ${whereFrom(other.launcher_source)}` : ""}
               </p>
               {unlinkButton(other, `${other.title} on ${pc}`)}
@@ -188,7 +188,7 @@ export function LinkedGameRows({ gameId }: { gameId: string }) {
           );
         })}
       </ul>
-      <p className="mt-2 text-[12px] leading-relaxed text-faint">
+      <p className="mt-2 text-xs leading-relaxed text-faint">
         Each install keeps its own sessions and stays tracked. Unlinking brings it back as its own game with its own
         history.
       </p>
@@ -212,10 +212,10 @@ export function SameGameRow({ game, onLinked }: { game: Game; onLinked: (targetI
   return (
     <div className="mt-4 border-t border-rule pt-4">
       <div className="flex items-center justify-between gap-3">
-        <span className="text-[13px] text-text">Counts as</span>
+        <span className="text-ui text-text">Counts as</span>
         <GameLinkPicker games={targets} value={null} onChange={(targetId) => void linkTo(targetId)} />
       </div>
-      <p className="mt-2 text-[12px] leading-relaxed text-faint">
+      <p className="mt-2 text-xs leading-relaxed text-faint">
         For the same game installed twice, like through Steam and GOG. Both stay tracked and show as one game with
         one history.
       </p>

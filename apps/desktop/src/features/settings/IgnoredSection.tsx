@@ -42,7 +42,7 @@ export function IgnoredSection({ onError }: { onError: (message: string | null) 
         <PageRow
           key={program.path_key}
           label={program.title}
-          hint={<span className="font-mono text-[11px] break-all">{program.path}</span>}
+          hint={<span className="font-mono text-fine break-all">{program.path}</span>}
         >
           <Button variant="outline" size="sm" onClick={() => void allow(program)}>
             <Undo2 className="size-3.5" />

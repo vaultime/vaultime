@@ -26,9 +26,9 @@ export function PageHeader({
     <header className="flex flex-wrap items-end justify-between gap-x-10 gap-y-5 border-b border-rule px-8 pt-4 pb-7 xl:px-14">
       <div className="min-w-0 flex-1 basis-[360px]">
         <div className="label-small">{overline}</div>
-        <h1 className="font-display mt-1.5 text-[28px] leading-[1.1]">{title}</h1>
+        <h1 className="font-display mt-1.5 text-title leading-[1.1]">{title}</h1>
         {children && (
-          <p className="font-prose mt-2.5 max-w-[640px] text-[17px] leading-[1.45] text-pretty text-soft">
+          <p className="font-prose mt-2.5 max-w-[640px] text-lead leading-[1.45] text-pretty text-soft">
             {children}
           </p>
         )}
@@ -87,10 +87,10 @@ export function PageRow({
   return (
     <div className="flex items-center justify-between gap-8 border-b border-rule py-4 first:pt-0 last:border-b-0">
       <div className="min-w-0">
-        <Label htmlFor={htmlFor} className="text-[15px] text-text">
+        <Label htmlFor={htmlFor} className="text-row text-text">
           {label}
         </Label>
-        {hint && <p className="mt-1 max-w-[520px] text-[13px] leading-relaxed text-faint">{hint}</p>}
+        {hint && <p className="mt-1 max-w-[520px] text-ui leading-relaxed text-faint">{hint}</p>}
       </div>
       {children !== undefined && <div className="shrink-0 text-right">{children}</div>}
     </div>

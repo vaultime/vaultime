@@ -346,7 +346,7 @@ function CardPreview({
           ) : (
             <div className="max-w-[420px] text-center">
               <p className="font-display text-2xl leading-tight">Nothing to share for {year} yet</p>
-              <p className="font-prose mt-3 text-[19px] leading-snug text-soft">
+              <p className="font-prose mt-3 text-story-sm leading-snug text-soft">
                 Once you play, your year fills in here, day by day.
               </p>
             </div>
@@ -404,7 +404,7 @@ function SidePanel({
         <div className="sticky top-0 z-10 -mx-6 bg-surface px-6 pt-7 pb-2 short:pt-5">
           <div className="label-small">Stats, {year}</div>
         </div>
-        <DialogTitle className="text-[28px]">Share your year</DialogTitle>
+        <DialogTitle className="text-title">Share your year</DialogTitle>
         <DialogDescription className="mt-2">
           A picture of {year} in play, made on this PC. Nothing is uploaded.
         </DialogDescription>
@@ -437,10 +437,10 @@ function SidePanel({
                     {checked && <span className="size-2 rounded-full bg-violet" />}
                   </span>
                   <span className="min-w-0 flex-1">
-                    <span className="block text-[15px] text-text">{FORMAT_NAMES[id].label}</span>
-                    <span className="block text-[12px] text-faint">{FORMAT_NAMES[id].hint}</span>
+                    <span className="block text-row text-text">{FORMAT_NAMES[id].label}</span>
+                    <span className="block text-xs text-faint">{FORMAT_NAMES[id].hint}</span>
                   </span>
-                  <span className="shrink-0 text-[12px] text-faint tabular-nums">
+                  <span className="shrink-0 text-xs text-faint tabular-nums">
                     {width} × {height}
                   </span>
                 </button>
@@ -476,10 +476,10 @@ function SidePanel({
                     variant="tile"
                     className="h-8 w-6 rounded-[3px] text-[9px]"
                   />
-                  <span className={cn("min-w-0 flex-1 truncate text-[14px]", choice.left ? "text-faint" : "text-text")}>
+                  <span className={cn("min-w-0 flex-1 truncate text-sm", choice.left ? "text-faint" : "text-text")}>
                     {choice.title}
                   </span>
-                  <span className="shrink-0 text-[12px] text-faint tabular-nums">
+                  <span className="shrink-0 text-xs text-faint tabular-nums">
                     {choice.left ? "Left off" : formatHoursShort(choice.activeMs)}
                   </span>
                   <button
@@ -495,7 +495,7 @@ function SidePanel({
                 </li>
               ))}
             </ul>
-            <p className="mt-2 text-[12px] leading-relaxed text-faint">
+            <p className="mt-2 text-xs leading-relaxed text-faint">
               A game left off still counts in the hours, it just goes unnamed.
             </p>
           </fieldset>
@@ -518,7 +518,7 @@ function SidePanel({
               </button>
             ))}
           </RadioGroup>
-          <p className="mt-2 text-[12px] leading-relaxed text-faint">In your ground and accent colors.</p>
+          <p className="mt-2 text-xs leading-relaxed text-faint">In your ground and accent colors.</p>
         </fieldset>
           </>
         )}
@@ -555,8 +555,8 @@ function Toggle({
   return (
     <div className="flex items-center justify-between gap-4 border-b border-rule py-2.5 last:border-b-0">
       <label htmlFor={id} className="min-w-0 cursor-pointer">
-        <span className="block text-[14px] text-text">{label}</span>
-        {hint && <span className="block text-[12px] leading-snug text-pretty text-faint [overflow-wrap:anywhere]">{hint}</span>}
+        <span className="block text-sm text-text">{label}</span>
+        {hint && <span className="block text-xs leading-snug text-pretty text-faint [overflow-wrap:anywhere]">{hint}</span>}
       </label>
       <Switch id={id} checked={checked} onCheckedChange={onChange} />
     </div>

@@ -58,7 +58,7 @@ export function ScreenshotViewer({
         }}
       >
         <div className="flex min-h-9 items-center gap-3 pr-10 pl-2">
-          <DialogTitle className="min-w-0 truncate text-[15px] font-medium">{title}</DialogTitle>
+          <DialogTitle className="min-w-0 truncate text-row font-medium">{title}</DialogTitle>
           {shot && <span className="font-mono text-xs text-faint">{formatClockTime(new Date(shot.taken_at_ms))}</span>}
           {shots.length > 1 && (
             <>

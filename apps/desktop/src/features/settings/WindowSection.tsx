@@ -105,8 +105,8 @@ export function WindowSection() {
                   {checked && <span className="size-2 rounded-full bg-violet" />}
                 </span>
                 <span className="min-w-0 flex-1">
-                  <span className={cn("block text-[15px]", fits ? "text-text" : "text-faint")}>{NAMES[choice]}</span>
-                  {hint && <span className="mt-0.5 block text-[13px] leading-relaxed text-faint">{hint}</span>}
+                  <span className={cn("block text-row", fits ? "text-text" : "text-faint")}>{NAMES[choice]}</span>
+                  {hint && <span className="mt-0.5 block text-ui leading-relaxed text-faint">{hint}</span>}
                 </span>
                 <span
                   className={cn("shrink-0 text-sm tabular-nums", fits && choice !== "free" ? "text-soft" : "text-faint")}

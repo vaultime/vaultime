@@ -136,7 +136,7 @@ export function StoryCard({
           </button>
         ))}
       </div>
-      <div className="flex items-center justify-between px-5 pt-2.5 text-[12.5px] text-soft">
+      <div className="flex items-center justify-between px-5 pt-2.5 text-control text-soft">
         <span className="flex items-center gap-1.5 text-text">
           <LogoMark className="size-4" />
           <span className="font-wordmark text-[14px] leading-none">Vaultime</span>
@@ -179,7 +179,7 @@ function NumbersChapter({ story, animate }: ChapterProps) {
     <>
       <Eyebrow>Your year in numbers</Eyebrow>
       <Big value={story.playedMs} animate={animate} />
-      <p className="font-prose mt-1 text-[16px] text-soft">with a game running</p>
+      <p className="font-prose mt-1 text-base text-soft">with a game running</p>
       <Facts
         facts={[
           ["Days played", String(story.daysPlayed)],
@@ -202,7 +202,7 @@ function GameChapter({ story, game, animate }: ChapterProps) {
       <Eyebrow color={summary.tint.ink}>Your game of the year</Eyebrow>
       <Title>{summary.game.title}</Title>
       <Big value={top.activeMs} animate={animate} />
-      <p className="font-prose mt-1 text-[16px] leading-snug text-pretty text-soft">
+      <p className="font-prose mt-1 text-base leading-snug text-pretty text-soft">
         on {countWords(top.days, "day")}, {shareWords(top.share)} of your active play
       </p>
       <Facts
@@ -231,7 +231,7 @@ function TopChapter({ story, game, cover }: ChapterProps) {
           if (!summary) return null;
           return (
             <li key={entry.gameId} className="flex items-center gap-3">
-              <span className="w-3 shrink-0 text-[12px] text-faint tabular-nums">{rank + 1}</span>
+              <span className="w-3 shrink-0 text-xs text-faint tabular-nums">{rank + 1}</span>
               <Cover
                 title={summary.game.title}
                 src={cover(entry.gameId)}
@@ -240,8 +240,8 @@ function TopChapter({ story, game, cover }: ChapterProps) {
               />
               <div className="min-w-0 flex-1">
                 <div className="flex items-baseline justify-between gap-2">
-                  <span className="truncate text-[14px] font-medium">{summary.game.title}</span>
-                  <span className="shrink-0 text-[13px] text-soft tabular-nums">
+                  <span className="truncate text-sm font-medium">{summary.game.title}</span>
+                  <span className="shrink-0 text-ui text-soft tabular-nums">
                     {formatHoursShort(entry.activeMs)}
                   </span>
                 </div>
@@ -269,13 +269,13 @@ function LongestChapter({ story, game, animate }: ChapterProps) {
       <Eyebrow color={summary.tint.ink}>{chapterTitle("longest", story)}</Eyebrow>
       <Title>{summary.game.title}</Title>
       <Big value={longest.runtimeMs} animate={animate} format={formatHoursMinutes} />
-      <p className="mt-2 text-[14px] leading-snug text-soft">
+      <p className="mt-2 text-sm leading-snug text-soft">
         {formatDate(longest.start, { weekday: "long", day: "numeric", month: "long" })},{" "}
-        <span className="font-mono text-[13px]">{formatClockTime(longest.start)}</span> to{" "}
-        {longest.end ? <span className="font-mono text-[13px]">{formatClockTime(longest.end)}</span> : "now"}
+        <span className="font-mono text-ui">{formatClockTime(longest.start)}</span> to{" "}
+        {longest.end ? <span className="font-mono text-ui">{formatClockTime(longest.end)}</span> : "now"}
       </p>
       {longest.runtimeMs > 0 && (
-        <p className="mt-1 text-[13px] text-faint">
+        <p className="mt-1 text-ui text-faint">
           {Math.round((longest.activeMs / longest.runtimeMs) * 100)} % of it active
         </p>
       )}
@@ -300,7 +300,7 @@ function WeekChapter({ story, game, cover, animate }: ChapterProps) {
       <Eyebrow>The week you could not stop</Eyebrow>
       <Title>{weekTitle(week.start, story.year)}</Title>
       <Big value={week.playedMs} animate={animate} />
-      <p className="font-prose mt-1 text-[16px] text-soft">
+      <p className="font-prose mt-1 text-base text-soft">
         {week.daysPlayed >= DAYS_PER_WEEK ? "on every day of it" : `on ${countWords(week.daysPlayed, "day")}`}
       </p>
       <ul className="mt-4 flex flex-col gap-2.5 border-t border-glint/10 pt-4">
@@ -315,8 +315,8 @@ function WeekChapter({ story, game, cover, animate }: ChapterProps) {
                 variant="tile"
                 className="h-8 w-[22px] rounded-[3px] text-[7px]"
               />
-              <span className="min-w-0 flex-1 truncate text-[14px]">{summary.game.title}</span>
-              <span className="shrink-0 text-[13px] text-soft tabular-nums">{formatHoursShort(entry.activeMs)}</span>
+              <span className="min-w-0 flex-1 truncate text-sm">{summary.game.title}</span>
+              <span className="shrink-0 text-ui text-soft tabular-nums">{formatHoursShort(entry.activeMs)}</span>
             </li>
           );
         })}
@@ -346,12 +346,12 @@ function RhythmChapter({ story, stats }: ChapterProps) {
           />
         ))}
       </div>
-      <div aria-hidden="true" className="mt-1.5 flex justify-between font-mono text-[10.5px] text-faint">
+      <div aria-hidden="true" className="mt-1.5 flex justify-between font-mono text-tick text-faint">
         {Array.from({ length: HOURS_PER_DAY / JOURNAL_TICK_HOURS + 1 }, (_, tick) => (
           <span key={tick}>{String(tick * JOURNAL_TICK_HOURS).padStart(2, "0")}</span>
         ))}
       </div>
-      <p className="mt-3 text-[13px] text-soft">
+      <p className="mt-3 text-ui text-soft">
         Most often around <span className="font-mono">{formatClockTime(new Date(story.year, 0, 1, peak))}</span>
       </p>
     </>
@@ -372,10 +372,10 @@ function LaunchersChapter({ story }: ChapterProps) {
       <ul className="mt-5 flex flex-col gap-3">
         {story.launchers.map((entry) => (
           <li key={entry.launcher}>
-            <div className="flex items-center gap-2.5 text-[14px]">
+            <div className="flex items-center gap-2.5 text-sm">
               <LauncherMark launcher={entry.launcher} className="size-[15px] shrink-0 text-soft" />
               <span className="min-w-0 flex-1 truncate">{launcherTitle(entry.launcher)}</span>
-              <span className="shrink-0 text-[13px] text-soft tabular-nums">{Math.round(entry.share * 100)} %</span>
+              <span className="shrink-0 text-ui text-soft tabular-nums">{Math.round(entry.share * 100)} %</span>
             </div>
             <div className="mt-1.5 h-[3px] rounded-full bg-glint/10">
               <div className="h-full rounded-full bg-violet" style={{ width: `${entry.share * 100}%` }} />
@@ -408,21 +408,21 @@ function FinishedChapter({ story, game, cover }: ChapterProps) {
                 variant="tile"
                 className="aspect-[2/3] w-full rounded-[5px] text-[9px]"
               />
-              <div className="mt-1 truncate text-[11.5px] text-faint">
+              <div className="mt-1 truncate text-meta text-faint">
                 {formatDate(entry.at, { day: "numeric", month: "short" })}
               </div>
             </li>
           );
         })}
       </ul>
-      {more > 0 && <p className="mt-2 text-[12.5px] text-faint">and {countWords(more, "more game")}</p>}
+      {more > 0 && <p className="mt-2 text-control text-faint">and {countWords(more, "more game")}</p>}
     </>
   );
 }
 
 function Eyebrow({ color, children }: { color?: string; children: ReactNode }) {
   return (
-    <p className={cn("text-[13px] font-medium", !color && "text-violet-hover")} style={color ? { color } : undefined}>
+    <p className={cn("text-ui font-medium", !color && "text-violet-hover")} style={color ? { color } : undefined}>
       {children}
     </p>
   );
@@ -462,8 +462,8 @@ function Facts({ facts, columns }: { facts: [label: string, value: string][]; co
     >
       {facts.map(([label, value]) => (
         <div key={label} className="min-w-0">
-          <dt className="truncate text-[12px] text-faint">{label}</dt>
-          <dd className="mt-0.5 truncate text-[17px] font-semibold tabular-nums">
+          <dt className="truncate text-xs text-faint">{label}</dt>
+          <dd className="mt-0.5 truncate text-lead font-semibold tabular-nums">
             {/^\d/.test(value) ? <Figures text={value} /> : value}
           </dd>
         </div>

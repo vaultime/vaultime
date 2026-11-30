@@ -101,7 +101,7 @@ export function MergeDialog({
           <DialogDescription>{mergeHeadline(shown)}</DialogDescription>
         </DialogHeader>
         {notes.length > 0 && (
-          <ul className="flex flex-col gap-1.5 text-[13px] leading-relaxed text-soft">
+          <ul className="flex flex-col gap-1.5 text-ui leading-relaxed text-soft">
             {notes.map((note) => (
               <li key={note}>{note}</li>
             ))}
@@ -110,8 +110,8 @@ export function MergeDialog({
         {preview.unknown_keys && (
           <label htmlFor="trust-new-keys" className="flex items-start justify-between gap-4 border-t border-rule pt-3">
             <span className="min-w-0">
-              <span className="block text-[13px] text-text">This backup comes from my {sourceName(preview)}</span>
-              <span className="mt-1 block text-[12px] leading-relaxed text-faint">
+              <span className="block text-ui text-text">This backup comes from my {sourceName(preview)}</span>
+              <span className="mt-1 block text-xs leading-relaxed text-faint">
                 Only if you saved it there. Its key may be new here because its key file was lost or because its
                 sessions came through another PC before. That key then vouches for its sessions here, also for
                 those that came in Suspicious before.
@@ -134,15 +134,15 @@ export function MergeDialog({
               {preview.games.map((game) => (
                 <div key={game.game_id} className="flex items-center justify-between gap-4 border-b border-rule py-2.5">
                   <div className="min-w-0">
-                    <p className="truncate text-[14px] text-text">{game.title}</p>
-                    <p className="text-[12px] text-faint tabular-nums">
+                    <p className="truncate text-sm text-text">{game.title}</p>
+                    <p className="text-xs text-faint tabular-nums">
                       {plural(game.sessions, "session")}, {formatHoursMinutes(game.runtime_ms)}
                       {launcherName(game.launcher_source) && `, ${whereFrom(game.launcher_source)}`}
                     </p>
                   </div>
                   {game.counts_as ? (
                     // It follows the game it counts as there, whatever that one counts as here.
-                    <span className="max-w-64 shrink-0 truncate text-right text-[13px] text-faint">
+                    <span className="max-w-64 shrink-0 truncate text-right text-ui text-faint">
                       Same game as {game.counts_as_title ?? "another game"} there
                     </span>
                   ) : (
@@ -160,11 +160,11 @@ export function MergeDialog({
           </div>
         )}
         {!nothing && (
-          <p className="text-[12px] leading-relaxed text-faint">
+          <p className="text-xs leading-relaxed text-faint">
             Vaultime saves a backup of this PC first, so a restore can undo the merge.
           </p>
         )}
-        {error && <p className="text-[13px] text-amber">{error}</p>}
+        {error && <p className="text-ui text-amber">{error}</p>}
         <DialogFooter>
           <Button variant="ghost" disabled={merging} onClick={onClose}>
             {nothing ? "Close" : "Cancel"}

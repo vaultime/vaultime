@@ -41,13 +41,13 @@ export function WeekGames({
                 to={`/library/${time.game_id}`}
                 className="group block rounded-md focus-visible:ring-2 focus-visible:ring-violet/60 focus-visible:outline-none"
               >
-                <Cover title={title} src={summary?.cover} className="aspect-[2/3] w-full p-2 text-[11px]" />
+                <Cover title={title} src={summary?.cover} className="aspect-[2/3] w-full p-2 text-fine" />
                 <span
                   aria-hidden="true"
                   className="mt-2 block h-[3px] rounded-full"
                   style={{ width: `${share * 100}%`, background: fillOf(time.game_id) }}
                 />
-                <span className="mt-1.5 block truncate text-[13px] text-soft transition-colors group-hover:text-text">
+                <span className="mt-1.5 block truncate text-ui text-soft transition-colors group-hover:text-text">
                   {title}
                 </span>
                 <span className="block text-xs text-faint tabular-nums">{formatHoursMinutes(time.runtime_ms)}</span>
@@ -55,7 +55,7 @@ export function WeekGames({
             </li>
           );
         })}
-        {more > 0 && <li className="self-center pl-1 text-[13px] text-faint">and {numberWords(more)} more</li>}
+        {more > 0 && <li className="self-center pl-1 text-ui text-faint">and {numberWords(more)} more</li>}
       </ul>
       {longestDay && (
         <button
@@ -64,10 +64,10 @@ export function WeekGames({
           className="group shrink-0 cursor-pointer rounded-md border-l border-rule pl-8 text-left focus-visible:ring-2 focus-visible:ring-violet/60 focus-visible:outline-none"
         >
           <span className="label-small block">Longest day</span>
-          <span className="font-display mt-1.5 block text-[18px] transition-colors group-hover:text-violet">
+          <span className="font-display mt-1.5 block text-lg transition-colors group-hover:text-violet">
             {formatDate(parseVaultimeDate(longestDay.day), { weekday: "long" })}
           </span>
-          <span className="block text-[13px] text-faint tabular-nums">{formatHoursMinutes(longestDay.playedMs)}</span>
+          <span className="block text-ui text-faint tabular-nums">{formatHoursMinutes(longestDay.playedMs)}</span>
         </button>
       )}
     </div>

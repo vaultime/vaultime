@@ -70,7 +70,7 @@ export function SessionCard({
       style={{ width: CARD_WIDTH_PX, ...style }}
       className="pointer-events-none absolute z-20 rounded-xl border border-hairline bg-surface px-4 py-3 shadow-lg shadow-scrim/40"
     >
-      <div className="flex items-center gap-2.5 text-[13px]">
+      <div className="flex items-center gap-2.5 text-ui">
         <span className="size-2 shrink-0 rounded-full" style={{ background: mark }} />
         <span className="min-w-0 flex-1 truncate">{title}</span>
       </div>
@@ -83,14 +83,14 @@ export function SessionCard({
             {shares.map((share) => {
               const here = share.day === toDayKey(day);
               return (
-                <li key={share.day} className={cn("flex items-baseline gap-2.5 text-[13px]", !here && "text-faint")}>
+                <li key={share.day} className={cn("flex items-baseline gap-2.5 text-ui", !here && "text-faint")}>
                   <span className="min-w-0 flex-1 truncate">{dayName(share)}</span>
                   <span className="shrink-0 text-xs tabular-nums">{formatHoursMinutes(share.runtime_ms)}</span>
                 </li>
               );
             })}
           </ul>
-          <div className="mt-2 flex items-baseline gap-2.5 border-t border-rule pt-2 text-[13px] text-soft">
+          <div className="mt-2 flex items-baseline gap-2.5 border-t border-rule pt-2 text-ui text-soft">
             <span className="min-w-0 flex-1">{ended ? "In all" : "So far"}</span>
             <span className="shrink-0 text-xs tabular-nums">{formatHoursMinutes(session.runtime_ms)}</span>
           </div>
@@ -111,7 +111,7 @@ export function ContinuedAmounts({ share, stored }: { share: DayShare; stored: S
 /** A game's cover in the column between an entry's time and its sentence. */
 function EntryCover({ summary, title }: { summary: GameSummary | undefined; title: string }) {
   return (
-    <Cover title={title} src={summary?.cover} variant="tile" className="aspect-[2/3] w-9 self-start text-[15px]" />
+    <Cover title={title} src={summary?.cover} variant="tile" className="aspect-[2/3] w-9 self-start text-row" />
   );
 }
 
@@ -258,13 +258,13 @@ export const DaySection = memo(function DaySection({
       className="flex scroll-mt-6 flex-col gap-5 border-b border-rule py-7 outline-none xl:flex-row xl:gap-10"
     >
       <div className="flex shrink-0 items-baseline gap-4 xl:block xl:w-[210px] 2xl:w-[240px]">
-        <h2 className={cn("font-display text-[22px] leading-none transition-colors", flashed && "text-violet")}>
+        <h2 className={cn("font-display text-story leading-none transition-colors", flashed && "text-violet")}>
           {formatDate(day.start, { weekday: "long" })}
         </h2>
         <div className="text-xs text-faint xl:mt-1.5">
           {formatDate(day.start, { day: "numeric", month: "long" })}
         </div>
-        <div className="ml-auto text-[15px] font-medium text-soft tabular-nums xl:mt-3 xl:ml-0">{formatHoursMinutes(day.playedMs)}</div>
+        <div className="ml-auto text-row font-medium text-soft tabular-nums xl:mt-3 xl:ml-0">{formatHoursMinutes(day.playedMs)}</div>
       </div>
 
       <div className="flex min-w-0 flex-1 flex-col gap-3.5">
@@ -325,7 +325,7 @@ export const DaySection = memo(function DaySection({
                   />
                 ))}
             </div>
-            <div aria-hidden="true" className="mt-1.5 flex justify-between font-mono text-[10px] text-faint">
+            <div aria-hidden="true" className="mt-1.5 flex justify-between font-mono text-tick text-faint">
               {TICKS.map((hour) => (
                 <span key={hour}>{String(hour).padStart(2, "0")}</span>
               ))}
@@ -344,7 +344,7 @@ export const DaySection = memo(function DaySection({
           {day.groups.length > 0 && (
             <div className="mt-2.5 flex flex-col gap-1.5">
               {day.groups.map((group) => (
-                <p key={group.game_ids.join()} className="flex items-center gap-2.5 text-[13px] text-faint">
+                <p key={group.game_ids.join()} className="flex items-center gap-2.5 text-ui text-faint">
                   <span
                     aria-hidden="true"
                     className="h-2.5 w-6 shrink-0 rounded-full"
@@ -374,14 +374,14 @@ export const DaySection = memo(function DaySection({
               className="flex items-baseline gap-5 outline-none"
             >
               <span
-                className="w-[20ch] shrink-0 font-mono text-[13px] text-faint transition-colors"
+                className="w-[20ch] shrink-0 font-mono text-ui text-faint transition-colors"
                 style={linked === session.id ? { color: mark } : undefined}
               >
                 {formatSpanOnDay(started, ended, day.start)}
               </span>
               <EntryCover summary={byGame.get(session.game_id)} title={titleOf(session.game_id)} />
               <div className="min-w-0 flex-1">
-                <p className="font-prose text-[19px] leading-snug text-pretty text-soft">
+                <p className="font-prose text-story-sm leading-snug text-pretty text-soft">
                   <PhraseText phrase={{ before: phrase.before, em: phrase.em }} emColor={mark} emFill={fillFor(session.game_id)} />
                   {phrase.middle}
                   {/* A link is a box of its own, so the stop after it is kept on its line. */}
@@ -396,7 +396,7 @@ export const DaySection = memo(function DaySection({
                   </span>
                   {phrase.after && `${phrase.after}.`}
                 </p>
-                <div className="mt-1 text-[13px] text-faint">
+                <div className="mt-1 text-ui text-faint">
                   <ContinuedAmounts share={share} stored={session} />
                 </div>
               </div>
@@ -416,13 +416,13 @@ export const DaySection = memo(function DaySection({
               const title = titleOf(change.game_id);
               return (
                 <article key={change.id} className="flex items-baseline gap-5">
-                  <span className="w-[20ch] shrink-0 font-mono text-[13px] text-faint">
+                  <span className="w-[20ch] shrink-0 font-mono text-ui text-faint">
                     {formatClockTime(parseVaultimeDate(change.changed_at))}
                   </span>
                   <span className="flex w-9 shrink-0 justify-center">
                     <GameStatusIcon status={change.status} className="size-4 translate-y-0.5 text-violet" />
                   </span>
-                  <p className="font-prose min-w-0 flex-1 text-[20px] leading-snug">
+                  <p className="font-prose min-w-0 flex-1 text-xl leading-snug">
                     <PhraseText phrase={statusSentence(change.status, title, change.played_before_ms)} />
                   </p>
                 </article>

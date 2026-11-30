@@ -165,7 +165,7 @@ export function AddSessionDialog({
               />
               <span>
                 <span className="block text-sm text-text">Played through Steam</span>
-                <span className="block text-[13px] text-faint">
+                <span className="block text-ui text-faint">
                   On a Steam Deck or another PC with your Steam account. Steam counted this time too, so its playtime
                   import leaves it out.
                 </span>

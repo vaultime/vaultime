@@ -133,7 +133,7 @@ export function GameGrid({
         <div className="flex items-baseline gap-3">
           {launcher && <LauncherMark launcher={launcher} className="size-[22px] shrink-0 self-center text-soft" />}
           {favorites && <Heart className="size-[22px] shrink-0 self-center text-soft" fill="currentColor" strokeWidth={0} />}
-          <h1 id="all-games-title" className="font-display text-[28px] leading-[1.1]">
+          <h1 id="all-games-title" className="font-display text-title leading-[1.1]">
             {favorites ? "Favorites" : launcher ? launcherTitle(launcher) : "All games"}
           </h1>
           <span className="text-sm text-faint tabular-nums">{sorted.length}</span>
@@ -158,7 +158,7 @@ export function GameGrid({
               }}
               placeholder="Find a game"
               aria-label="Find a game"
-              className="h-[34px] w-[200px] rounded-lg border border-hairline bg-transparent pr-8 pl-8 text-[13px] text-text transition-colors outline-none placeholder:text-faint focus-visible:border-violet focus-visible:ring-2 focus-visible:ring-violet/30 [&::-webkit-search-cancel-button]:hidden"
+              className="h-[34px] w-[200px] rounded-lg border border-hairline bg-transparent pr-8 pl-8 text-ui text-text transition-colors outline-none placeholder:text-faint focus-visible:border-violet focus-visible:ring-2 focus-visible:ring-violet/30 [&::-webkit-search-cancel-button]:hidden"
             />
             {query && (
               <button
@@ -187,7 +187,7 @@ export function GameGrid({
         </div>
       </div>
       {launcher && (
-        <p className="mt-2 max-w-[600px] font-prose text-[17px] leading-[1.45] text-soft">
+        <p className="mt-2 max-w-[600px] font-prose text-lead leading-[1.45] text-soft">
           <PhraseText phrase={launcherSentence(summaries, launcher)} />
         </p>
       )}
@@ -206,7 +206,7 @@ export function GameGrid({
                 {key === "all" ? "All" : GAME_STATUS_LABELS[key]}
                 <span
                   className={cn(
-                    "text-[11.5px] font-normal tabular-nums",
+                    "text-meta font-normal tabular-nums",
                     shownFilter === key ? "text-soft" : "text-faint",
                   )}
                 >
@@ -220,7 +220,7 @@ export function GameGrid({
           <DropdownMenu>
             <DropdownMenuTrigger
               aria-label={`Group games, now ${shownGroup === "none" ? "not grouped" : `by ${GAME_GROUPS[shownGroup].toLowerCase()}`}`}
-              className="flex h-[34px] items-center gap-1.5 rounded-lg px-3 text-[12.5px] text-soft ring-1 ring-hairline transition-colors ring-inset hover:bg-glint/5 focus-visible:ring-2 focus-visible:ring-violet/60 focus-visible:outline-none data-popup-open:bg-glint/5"
+              className="flex h-[34px] items-center gap-1.5 rounded-lg px-3 text-control text-soft ring-1 ring-hairline transition-colors ring-inset hover:bg-glint/5 focus-visible:ring-2 focus-visible:ring-violet/60 focus-visible:outline-none data-popup-open:bg-glint/5"
             >
               <Rows3 className="size-3.5 text-faint" strokeWidth={1.8} />
               <span className={cn("font-medium", shownGroup === "none" ? "text-soft" : "text-text")}>
@@ -240,7 +240,7 @@ export function GameGrid({
           <DropdownMenu>
             <DropdownMenuTrigger
               aria-label={`Sort games, now ${GAME_SORTS[sort]}`}
-              className="flex h-[34px] items-center gap-1.5 rounded-lg px-3 text-[12.5px] text-soft ring-1 ring-hairline transition-colors ring-inset hover:bg-glint/5 focus-visible:ring-2 focus-visible:ring-violet/60 focus-visible:outline-none data-popup-open:bg-glint/5"
+              className="flex h-[34px] items-center gap-1.5 rounded-lg px-3 text-control text-soft ring-1 ring-hairline transition-colors ring-inset hover:bg-glint/5 focus-visible:ring-2 focus-visible:ring-violet/60 focus-visible:outline-none data-popup-open:bg-glint/5"
             >
               <ArrowDownUp className="size-3.5 text-faint" strokeWidth={1.8} />
               <span className="font-medium text-text">{GAME_SORTS[sort]}</span>
@@ -275,7 +275,7 @@ export function GameGrid({
                 <LauncherMark launcher={key} className="size-4 shrink-0 self-center text-soft" />
               )}
               {title}
-              <span className="font-sans text-[13px] font-normal text-faint tabular-nums">{games.length}</span>
+              <span className="font-sans text-ui font-normal text-faint tabular-nums">{games.length}</span>
             </h2>
           )}
           <ul className={cn("grid grid-cols-[repeat(auto-fill,minmax(150px,1fr))] gap-x-5 gap-y-7", title ? "mt-4" : "mt-6")}>

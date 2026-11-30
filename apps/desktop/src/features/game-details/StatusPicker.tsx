@@ -50,7 +50,7 @@ export function StatusPicker({
   return (
     <DropdownMenu>
       <DropdownMenuTrigger
-        className="inline-flex h-[34px] items-center gap-2 rounded-lg border px-3.5 text-[13px] font-medium transition-colors hover:bg-glint/5 focus-visible:ring-2 focus-visible:ring-violet/60 focus-visible:outline-none"
+        className="inline-flex h-[34px] items-center gap-2 rounded-lg border px-3.5 text-ui font-medium transition-colors hover:bg-glint/5 focus-visible:ring-2 focus-visible:ring-violet/60 focus-visible:outline-none"
         style={{ borderColor: tint.edge, color: tint.ink }}
       >
         {status ? <GameStatusIcon status={status} className="size-3.5" /> : <Plus className="size-3.5" />}

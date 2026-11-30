@@ -68,8 +68,8 @@ const ACCENT_NAMES: Record<AccentSwatch, string> = {
 function StackedRow({ label, hint, children }: { label: string; hint?: ReactNode; children: ReactNode }) {
   return (
     <div className="border-b border-rule py-5 first:pt-0 last:border-b-0">
-      <div className="text-[15px] text-text">{label}</div>
-      {hint && <p className="mt-1 max-w-[520px] text-[13px] leading-relaxed text-faint">{hint}</p>}
+      <div className="text-row text-text">{label}</div>
+      {hint && <p className="mt-1 max-w-[520px] text-ui leading-relaxed text-faint">{hint}</p>}
       <div className="mt-4">{children}</div>
     </div>
   );
@@ -175,7 +175,7 @@ export function AppearanceSection() {
                     <span className="size-1.5 rounded-full bg-violet" />
                   </span>
                 </span>
-                <span className={cn("text-[13px]", selected ? "text-text" : "text-faint group-hover:text-soft")}>
+                <span className={cn("text-ui", selected ? "text-text" : "text-faint group-hover:text-soft")}>
                   {GROUND_NAMES[ground]}
                 </span>
               </button>
@@ -250,7 +250,7 @@ export function AppearanceSection() {
               <Pipette className="pointer-events-none size-3.5 text-ink" strokeWidth={2} />
             )}
           </label>
-          {custom && <span className="ml-1 font-mono text-[13px] text-faint">{appearance.accent}</span>}
+          {custom && <span className="ml-1 font-mono text-ui text-faint">{appearance.accent}</span>}
         </div>
       </StackedRow>
 
@@ -283,7 +283,7 @@ export function AppearanceSection() {
                     aria-label={`Game that lights the other pages, ${pickedName}`}
                   >
                     {picked ? (
-                      <Cover title={picked.game.title} src={picked.cover} variant="tile" className="size-5 text-[10px]" />
+                      <Cover title={picked.game.title} src={picked.cover} variant="tile" className="size-5 text-tick" />
                     ) : (
                       <Gamepad2 className="size-3.5" />
                     )}
@@ -305,7 +305,7 @@ export function AppearanceSection() {
                 ))}
               </DropdownMenuContent>
             </DropdownMenu>
-            <span className="text-[13px] text-faint">Game pages show their own.</span>
+            <span className="text-ui text-faint">Game pages show their own.</span>
           </div>
         )}
 
@@ -383,7 +383,7 @@ export function AppearanceSection() {
         )}
 
         {error && (
-          <p role="alert" className="mt-3 text-[13px] text-amber">
+          <p role="alert" className="mt-3 text-ui text-amber">
             {error}
           </p>
         )}
@@ -397,10 +397,10 @@ function SliderRow({ label, value, hint, children }: { label: string; value: str
     <div>
       <div className="flex items-baseline justify-between gap-4">
         <span className="label-small">{label}</span>
-        <span className="text-[13px] text-soft tabular-nums">{value}</span>
+        <span className="text-ui text-soft tabular-nums">{value}</span>
       </div>
       <div className="mt-1.5">{children}</div>
-      <p className="mt-1 text-[12px] text-faint">{hint}</p>
+      <p className="mt-1 text-xs text-faint">{hint}</p>
     </div>
   );
 }

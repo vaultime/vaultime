@@ -372,7 +372,7 @@ export function StatsPage() {
                       <Cover title={titleOf(game.gameId)} src={covers[game.gameId] ?? null} variant="tile" className="size-9 text-lg" />
                       <div className="min-w-0">
                         <GameLink gameId={game.gameId} title={titleOf(game.gameId)} known={byGame.has(game.gameId)} />
-                        <div className="mt-0.5 text-[13px] text-faint">
+                        <div className="mt-0.5 text-ui text-faint">
                           Idle for {percent(game.idleMs, game.runtimeMs)} % of its {formatHoursShort(game.runtimeMs)}
                         </div>
                       </div>
@@ -389,9 +389,9 @@ export function StatsPage() {
 }
 
 function GameLink({ gameId, title, known }: { gameId: string; title: string; known: boolean }) {
-  if (!known) return <span className="block truncate text-[15px]">{title}</span>;
+  if (!known) return <span className="block truncate text-row">{title}</span>;
   return (
-    <Link to={`/library/${gameId}`} className="block truncate text-[15px] transition-colors hover:text-violet">
+    <Link to={`/library/${gameId}`} className="block truncate text-row transition-colors hover:text-violet">
       {title}
     </Link>
   );
@@ -443,7 +443,7 @@ function ShapeRows({ shapes }: { shapes: Record<SessionShape, number> }) {
           className="grid grid-cols-[150px_minmax(0,1fr)_48px] items-center gap-x-4 border-b border-rule py-3 last:border-b-0"
         >
           <div>
-            <div className="text-[15px]">{SHAPES[shape].label}</div>
+            <div className="text-row">{SHAPES[shape].label}</div>
             <div className="text-xs text-faint">{SHAPES[shape].range}</div>
           </div>
           <div className="h-1.5 rounded-full bg-violet/70" style={{ width: `${percent(shapes[shape], max)}%` }} />

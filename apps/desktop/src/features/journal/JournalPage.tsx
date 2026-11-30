@@ -289,7 +289,7 @@ export function JournalPage() {
               tabIndex={typingDay ? 0 : -1}
               className={
                 typingDay
-                  ? "h-9 rounded-md border border-rule bg-raised px-2 font-mono text-[13px] text-text"
+                  ? "h-9 rounded-md border border-rule bg-raised px-2 font-mono text-ui text-text"
                   : "sr-only"
               }
               min={earliest ? toDayKey(earliest) : undefined}

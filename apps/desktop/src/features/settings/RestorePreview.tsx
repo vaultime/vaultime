@@ -33,7 +33,7 @@ export function RestorePreview({
   const madeOn = whichPc(summary.source_device_id, thisDeviceId);
   return (
     <div className="mt-6 border-l-2 border-amber py-1 pl-5">
-      <p className="text-[15px]">
+      <p className="text-row">
         Backup from {formatLongDate(summary.created_at)}
         {madeOn && `, made on ${madeOn}`}.
       </p>
@@ -50,9 +50,9 @@ export function RestorePreview({
             disabled={busy}
             onCheckedChange={onTakeOverChange}
           >
-            <p className="text-[15px] leading-relaxed">
+            <p className="text-row leading-relaxed">
               {continuesAs(summary.continues_as)}{" "}
-              <span className="text-[13px] text-faint">
+              <span className="text-ui text-faint">
                 This PC has no history of its own yet, so it takes over the backup&apos;s PC: its sessions count as
                 this PC&apos;s own, and so do sessions it played after the backup that come in by merge, as long as
                 that PC checked them only with this PC&apos;s keys.
@@ -61,7 +61,7 @@ export function RestorePreview({
           </TakeoverChoice>
         </div>
       )}
-      <p className="mt-3 max-w-[560px] text-[13px] leading-relaxed text-faint">
+      <p className="mt-3 max-w-[560px] text-ui leading-relaxed text-faint">
         Restoring replaces the library, sessions, event logs and covers on this PC. Close running games first.
         Vaultime asks for a restart afterwards so tracking picks up cleanly.
       </p>

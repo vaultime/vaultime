@@ -115,17 +115,17 @@ export function SessionLine({
   return (
     <article className={cn("group flex items-baseline gap-5", bordered && "border-b border-rule py-3.5")}>
       <span
-        className="w-[20ch] shrink-0 font-mono text-[13px] text-faint transition-colors"
+        className="w-[20ch] shrink-0 font-mono text-ui text-faint transition-colors"
         style={highlighted ? { color: titleColor ?? "var(--text)" } : undefined}
       >
         {when ?? formatSessionStart(session.started_at_wall)}
       </span>
       {cover}
       <div className="min-w-0 flex-1">
-        <div className={cn("font-prose text-[22px] leading-snug text-pretty", live && "text-violet")}>
+        <div className={cn("font-prose text-story leading-snug text-pretty", live && "text-violet")}>
           <PhraseText phrase={line} emColor={titleColor} emFill={titleFill} />
         </div>
-        <div className="mt-1 text-[13px] text-faint">
+        <div className="mt-1 text-ui text-faint">
           {sessionAmounts(session)}
           {live ? " so far." : "."}
           {amountsNote && <span> {amountsNote}</span>}
@@ -175,10 +175,10 @@ export function SessionLine({
             <Button type="button" variant="ghost" size="sm" onClick={() => setEditing(false)}>
               Cancel
             </Button>
-            {error && <p className="w-full text-[13px] text-amber">{error}</p>}
+            {error && <p className="w-full text-ui text-amber">{error}</p>}
           </form>
         ) : (
-          note && <p className="font-prose mt-1.5 text-[17px] leading-snug text-soft italic">“{note}”</p>
+          note && <p className="font-prose mt-1.5 text-lead leading-snug text-soft italic">“{note}”</p>
         )}
         {pictures}
       </div>

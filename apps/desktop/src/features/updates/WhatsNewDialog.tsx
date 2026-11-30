@@ -48,7 +48,7 @@ export function WhatsNewDialog({ release, onClose }: { release: Release; onClose
                 key={summary.game.id}
                 title={summary.game.title}
                 src={summary.cover}
-                className="aspect-[3/4] w-[84px] shrink-0 p-2 text-[11px]"
+                className="aspect-[3/4] w-[84px] shrink-0 p-2 text-fine"
               />
             ))}
           </div>
@@ -68,14 +68,14 @@ export function WhatsNewDialog({ release, onClose }: { release: Release; onClose
                 {group.notes.map((note) => (
                   <li key={`${note.title}${note.text}`}>
                     {note.title && <p className="text-sm font-medium text-text">{note.title}</p>}
-                    <p className="text-[13px] leading-relaxed text-soft">{note.text}</p>
+                    <p className="text-ui leading-relaxed text-soft">{note.text}</p>
                   </li>
                 ))}
               </ul>
             </section>
           ))}
           {fixes > 0 && (
-            <p className="border-t border-rule py-4 text-[13px] text-soft">
+            <p className="border-t border-rule py-4 text-ui text-soft">
               And {fixes === 1 ? "one fix" : `${fixes} fixes`}, listed in the full changelog.
             </p>
           )}

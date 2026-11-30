@@ -134,8 +134,8 @@ function YearStory() {
           <Link to="/stats" className="label-small transition-colors hover:text-text">
             Year in games
           </Link>
-          <h1 className="font-display mt-1.5 text-[46px] leading-[1.02]">Your {year}</h1>
-          <p className="font-prose mt-3 text-[17px] leading-[1.45] text-pretty text-soft">{intro}</p>
+          <h1 className="font-display mt-1.5 text-headline leading-[1.02]">Your {year}</h1>
+          <p className="font-prose mt-3 text-lead leading-[1.45] text-pretty text-soft">{intro}</p>
           {story && chapters.length > 0 && (
             <>
               {/* eslint-disable-next-line jsx-a11y-x/no-noninteractive-element-interactions -- a click on the buttons of the story keeps the focus, see keepFocus */}
@@ -147,11 +147,11 @@ function YearStory() {
                       aria-current={index === at ? "step" : undefined}
                       onClick={() => go(index)}
                       className={cn(
-                        "flex h-9 w-full items-center gap-3 rounded-[7px] px-2.5 text-left text-[13.5px] transition-colors focus-visible:ring-2 focus-visible:ring-violet/60 focus-visible:outline-none",
+                        "flex h-9 w-full items-center gap-3 rounded-[7px] px-2.5 text-left text-nav transition-colors focus-visible:ring-2 focus-visible:ring-violet/60 focus-visible:outline-none",
                         index === at ? "bg-glint/8 text-text" : "text-soft hover:bg-glint/5 hover:text-text",
                       )}
                     >
-                      <span className="w-5 text-[12px] text-faint tabular-nums">
+                      <span className="w-5 text-xs text-faint tabular-nums">
                         {String(index + 1).padStart(2, "0")}
                       </span>
                       {chapterTitle(each, story)}
@@ -194,7 +194,7 @@ function YearStory() {
                 <ChevronRight className="size-[18px]" strokeWidth={1.8} />
               </StepButton>
             </div>
-            <p className="mt-4 text-[12.5px] text-faint">Space or the arrow keys move on.</p>
+            <p className="mt-4 text-control text-faint">Space or the arrow keys move on.</p>
           </div>
         )}
       </div>

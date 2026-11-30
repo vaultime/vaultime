@@ -53,11 +53,11 @@ export function LiveBar() {
             <Gamepad2 className="size-4" strokeWidth={1.6} />
           </span>
           <div className="flex min-w-0 flex-col leading-[1.35]">
-            <span className="truncate text-[13.5px] font-medium">Nothing running</span>
+            <span className="truncate text-nav font-medium">Nothing running</span>
             <span className="truncate text-xs text-faint">Start a game and it shows up here</span>
           </div>
         </div>
-        <span className="flex-1 text-center text-[12.5px] text-faint">
+        <span className="flex-1 text-center text-control text-faint">
           Today <span className="font-medium text-text tabular-nums">{formatHoursMinutes(todayMs)}</span>
         </span>
         <span className={cn(SIDE, "justify-end text-xs text-faint")}>
@@ -86,7 +86,7 @@ export function LiveBar() {
       <div className={SIDE}>
         <Cover title={title} src={covers[current.game_id]} variant="tile" className="h-12 w-[34px] rounded-[5px] text-lg" />
         <div className="flex min-w-0 flex-col leading-[1.35]">
-          <span className="truncate text-[13.5px] font-medium">
+          <span className="truncate text-nav font-medium">
             {title}
             {others > 0 && <span className="ml-2 text-xs font-normal text-faint">and {others} more</span>}
           </span>
@@ -105,7 +105,7 @@ export function LiveBar() {
 
       <div className="flex min-w-0 flex-1 flex-col items-center gap-1.5">
         <RunningClock runtimeMs={current.runtime_ms} since={countedAt[current.id]} maxRunOnMs={MAX_TICK_GAP_MS} />
-        <div className="flex items-center gap-2.5 text-[11.5px] text-faint tabular-nums">
+        <div className="flex items-center gap-2.5 text-meta text-faint tabular-nums">
           <span className="whitespace-nowrap">Active {formatHoursMinutes(current.active_ms)}</span>
           <span aria-hidden="true" className="block h-1 w-20 overflow-hidden rounded-full bg-idle lg:w-40 xl:w-60">
             <span className="block h-full rounded-full bg-violet" style={{ width: `${Math.round(activeShare * 100)}%` }} />
@@ -168,7 +168,7 @@ function TimedBar({ timer, onStop }: { timer: AwayTimer; onStop: () => void }) {
       <div className={SIDE}>
         <Cover title={title} src={covers[timer.game_id]} variant="tile" className="h-12 w-[34px] rounded-[5px] text-lg" />
         <div className="flex min-w-0 flex-col leading-[1.35]">
-          <span className="truncate text-[13.5px] font-medium">{title}</span>
+          <span className="truncate text-nav font-medium">{title}</span>
           <span className="flex items-center gap-2 text-xs text-faint">
             <Timer className="size-3 shrink-0 text-violet" strokeWidth={2} />
             <span className="truncate">Away from this PC since {since}</span>
@@ -177,7 +177,7 @@ function TimedBar({ timer, onStop }: { timer: AwayTimer; onStop: () => void }) {
       </div>
       <div className="flex min-w-0 flex-1 flex-col items-center gap-1.5">
         <RunningClock runtimeMs={0} since={started.getTime()} />
-        <span className="text-[11.5px] text-faint">Timed by you, saved as Manual</span>
+        <span className="text-meta text-faint">Timed by you, saved as Manual</span>
       </div>
       <div className={cn(SIDE, "justify-end")}>
         <Button variant="outline" size="sm" onClick={onStop}>
@@ -222,7 +222,7 @@ function RunningClock({
     <span
       className={cn(
         "font-mono leading-none tabular-nums",
-        small ? "text-xs" : "text-[19px] font-medium tracking-wide",
+        small ? "text-xs" : "text-story-sm font-medium tracking-wide",
       )}
       role="timer"
       aria-label={`Running for ${formatHoursMinutes(shownMs)}`}

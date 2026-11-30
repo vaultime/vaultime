@@ -166,7 +166,7 @@ export function CorrectSessionDialog({
                 />
                 <span>
                   <span className="block text-sm text-text">{label}</span>
-                  <span className="block text-[13px] text-faint">{hint}</span>
+                  <span className="block text-ui text-faint">{hint}</span>
                 </span>
               </label>
             ))}

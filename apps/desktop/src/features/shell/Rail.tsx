@@ -18,7 +18,7 @@ import { plural } from "@/lib/words";
 import { PLACES } from "./pages";
 
 const ROW =
-  "flex items-center gap-2.5 rounded-[7px] px-2 text-[13px] font-medium transition-colors focus-visible:ring-2 focus-visible:ring-violet/60 focus-visible:outline-none";
+  "flex items-center gap-2.5 rounded-[7px] px-2 text-ui font-medium transition-colors focus-visible:ring-2 focus-visible:ring-violet/60 focus-visible:outline-none";
 const ROW_IDLE = "text-soft hover:bg-glint/5 hover:text-text";
 const ROW_ON = "bg-glint/8 text-text";
 
@@ -59,7 +59,7 @@ export function Rail() {
             to={to}
             icon={<Icon className={PAGE_ICON} strokeWidth={1.75} />}
             active={location.pathname.startsWith(to)}
-            className="h-[34px] text-[13.5px]"
+            className="h-[34px] text-nav"
           >
             {label}
           </RailLink>
@@ -198,14 +198,14 @@ function RailLink({
         {icon}
       </span>
       <span className="min-w-0 flex-1 truncate">{children}</span>
-      {count !== undefined && <span className="text-[11.5px] font-normal text-faint tabular-nums">{count}</span>}
+      {count !== undefined && <span className="text-meta font-normal text-faint tabular-nums">{count}</span>}
     </Link>
   );
 }
 
 function RailLabel({ action, children }: { action?: ReactNode; children: ReactNode }) {
   return (
-    <div className="flex h-[26px] items-center justify-between pr-1 pl-2 text-[11.5px] font-medium text-faint">
+    <div className="flex h-[26px] items-center justify-between pr-1 pl-2 text-meta font-medium text-faint">
       {children}
       {action}
     </div>

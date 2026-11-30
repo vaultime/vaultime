@@ -48,7 +48,7 @@ export function WeekClock({ weekClock }: { weekClock: number[][] }) {
       ])}
       <span />
       {Array.from({ length: hours }, (_, hour) => (
-        <span key={`tick-${hour}`} className="mt-1 font-mono text-[10px] text-faint">
+        <span key={`tick-${hour}`} className="mt-1 font-mono text-tick text-faint">
           {hour % JOURNAL_TICK_HOURS === 0 ? String(hour).padStart(2, "0") : ""}
         </span>
       ))}

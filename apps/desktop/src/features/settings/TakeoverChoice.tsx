@@ -27,10 +27,10 @@ export function TakeoverChoice({
   return (
     <div className="grid max-w-[560px] gap-2">
       <label htmlFor={id} className="flex items-center justify-between gap-4">
-        <span className="min-w-0 text-[15px]">{setUpAgain(takeover)}</span>
+        <span className="min-w-0 text-row">{setUpAgain(takeover)}</span>
         <Switch id={id} checked={checked} disabled={disabled} onCheckedChange={onCheckedChange} />
       </label>
-      {checked ? children : <p className="text-[13px] leading-relaxed text-faint">{TAKEOVER_DECLINED}</p>}
+      {checked ? children : <p className="text-ui leading-relaxed text-faint">{TAKEOVER_DECLINED}</p>}
     </div>
   );
 }

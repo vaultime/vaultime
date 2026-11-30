@@ -129,7 +129,7 @@ export function EarlierPlaytimeSection({ onError }: { onError: (message: string)
                     className="flex items-baseline justify-between gap-4 border-b border-rule py-2.5 last:border-b-0"
                   >
                     <div className="min-w-0">
-                      <div className="truncate text-[15px]">{game.title}</div>
+                      <div className="truncate text-row">{game.title}</div>
                       <div className="text-xs text-faint">
                         Steam counted {formatHoursMinutes(game.launcher_minutes * MINUTE_MS)}
                         {game.tracked_before_ms > 0 && `, ${formatHoursMinutes(game.tracked_before_ms)} of it tracked here`}
