@@ -2,10 +2,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use super::files::sqlite_string_literal;
-use super::{DEVICE_SETTINGS, LOOK_SETTINGS};
 use crate::assets::is_plain_name;
-use crate::constants::{DATABASE_BUSY_TIMEOUT, PLAY_SLICES_VERSION_SETTING};
+use crate::constants::DATABASE_BUSY_TIMEOUT;
 use crate::db::connection::Database;
+use crate::db::roles::{self, Restore, Scope};
 use crate::error::{Result, VaultimeError};
 use crate::integrity;
 use crate::paths::file_name;
@@ -13,23 +13,6 @@ use log::warn;
 use rusqlite::Connection;
 use std::fmt::Write;
 use std::path::Path;
-
-/// Tables in foreign key order, parents first.
-const RESTORE_TABLES: &[&str] = &[
-    "devices",
-    "games",
-    "game_links",
-    "earlier_playtime",
-    "game_assets",
-    "game_status_changes",
-    "sessions",
-    "session_events",
-    "session_notes",
-    "settings",
-    "backup_snapshots",
-    "ignored_programs",
-    "ledger_entries",
-];
 
 /// Copies the database to `destination_path` as one consistent snapshot. A
 /// connection of its own reads it, so a long history does not hold up the
@@ -71,10 +54,12 @@ pub(super) fn export_database_snapshot(db: &Database, destination_path: &Path) -
 /// Clears what belongs to this PC alone from a snapshot, so no backup carries
 /// it. Secure delete overwrites the rows, as the file keeps their pages.
 fn leave_out_this_pc(snapshot: &Path) -> Result<()> {
+    let mut statements = String::from("PRAGMA secure_delete = ON;");
+    for table in roles::tables_left_out_of_backups() {
+        let _ = write!(statements, " DELETE FROM {table};");
+    }
     Connection::open(snapshot)
-        .and_then(|conn| {
-            conn.execute_batch("PRAGMA secure_delete = ON; DELETE FROM seen_programs;")
-        })
+        .and_then(|conn| conn.execute_batch(&statements))
         .map_err(|error| {
             VaultimeError::Backup(format!(
                 "failed to leave this PC's programs out of the backup: {error}"
@@ -128,7 +113,7 @@ pub(super) fn restore_database_snapshot(db: &Database, backup_db_path: &Path) ->
 /// older versions restore too.
 fn restore_statements(conn: &Connection) -> Result<String> {
     let mut statements = String::from("PRAGMA foreign_keys=OFF;\nBEGIN IMMEDIATE;\n");
-    let quoted = |keys: &mut dyn Iterator<Item = &&str>| {
+    let quoted = |keys: &mut dyn Iterator<Item = &str>| {
         keys.map(|key| format!("'{}'", sqlite_string_literal(key)))
             .collect::<Vec<_>>()
             .join(", ")
@@ -136,33 +121,32 @@ fn restore_statements(conn: &Connection) -> Result<String> {
     let chose_look: bool = conn.query_row(
         &format!(
             "SELECT EXISTS(SELECT 1 FROM main.settings WHERE key IN ({}))",
-            quoted(&mut LOOK_SETTINGS.iter())
+            quoted(&mut roles::settings_of(Scope::Look))
         ),
         [],
         |row| row.get(0),
     )?;
-    let kept_settings = quoted(
-        &mut DEVICE_SETTINGS
-            .iter()
-            .filter(|key| chose_look || !LOOK_SETTINGS.contains(key)),
-    );
+    let kept = || {
+        roles::settings_of(Scope::ThisPc)
+            .chain(roles::settings_of(Scope::Look).filter(move |_| chose_look))
+    };
+    let kept_settings = quoted(&mut kept());
+    let skipped_settings = quoted(&mut kept().chain(roles::settings_of(Scope::Rebuilt)));
     // Slices and stretches belong to the history they were built from. The
     // next start builds them for the restored one, since the version setting
     // goes too.
-    statements.push_str(
-        "DELETE FROM play_slices;
-DELETE FROM play_spans;
-",
-    );
-    for table in RESTORE_TABLES.iter().rev() {
-        let keep = if *table == "settings" {
+    for table in roles::tables_restored(Restore::Rebuilt) {
+        let _ = writeln!(statements, "DELETE FROM {table};");
+    }
+    for table in roles::tables_restored(Restore::Copied).rev() {
+        let keep = if table == "settings" {
             format!(" WHERE key NOT IN ({kept_settings})")
         } else {
             String::new()
         };
         let _ = writeln!(statements, "DELETE FROM {table}{keep};");
     }
-    for table in RESTORE_TABLES {
+    for table in roles::tables_restored(Restore::Copied) {
         let in_backup = table_columns(conn, "backup_restore", table)?;
         let columns: Vec<String> = table_columns(conn, "main", table)?
             .into_iter()
@@ -172,8 +156,8 @@ DELETE FROM play_spans;
             continue;
         }
         let columns = columns.join(", ");
-        let skip = if *table == "settings" {
-            format!(" WHERE key NOT IN ({kept_settings}, '{PLAY_SLICES_VERSION_SETTING}')")
+        let skip = if table == "settings" {
+            format!(" WHERE key NOT IN ({skipped_settings})")
         } else {
             String::new()
         };

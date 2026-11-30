@@ -10,7 +10,7 @@ use serde::Serialize;
 use tauri::State;
 
 use crate::AppContext;
-use crate::constants::{PAGE_SETTINGS, POLL_INTERVAL};
+use crate::constants::POLL_INTERVAL;
 use crate::db::connection::Database;
 use crate::db::models::Setting;
 use crate::db::repo::settings;
@@ -63,7 +63,7 @@ pub fn set_setting(
     key: String,
     value: String,
 ) -> Result<bool, VaultimeError> {
-    if !PAGE_SETTINGS.contains(&key.as_str()) {
+    if !crate::db::roles::page_may_set(&key) {
         return Err(VaultimeError::Invalid(format!(
             "the setting {key} cannot be changed from the app"
         )));

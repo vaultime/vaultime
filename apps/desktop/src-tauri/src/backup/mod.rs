@@ -26,13 +26,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::AppContext;
 use crate::assets::AssetManager;
-use crate::constants::{
-    APPEARANCE_ACCENT_SETTING, APPEARANCE_GAME_SETTING, APPEARANCE_GROUND_SETTING,
-    APPEARANCE_MODE_SETTING, ASSET_CACHE_DIR, AUTO_BACKUP_FOLDER_SETTING, AWAY_TIMER_SETTING,
-    BACKGROUND_BLUR_SETTING, BACKGROUND_DIM_SETTING, BACKGROUND_SOURCE_SETTING, BACKUP_VERSION,
-    CLOUD_BACKUP_SETTING, CLOUD_SERVER_SETTING, DATABASE_FILE, SYNC_FOLDER_SETTING,
-    WHATS_NEW_SEEN_SETTING, WINDOW_LOOK_SETTING, WINDOW_SIZE_SETTING,
-};
+use crate::constants::{ASSET_CACHE_DIR, BACKUP_VERSION, DATABASE_FILE};
 use crate::db::connection::Database;
 use crate::error::{Result, VaultimeError};
 use crate::integrity;
@@ -69,41 +63,6 @@ use snapshot::table_columns;
 
 const BACKUP_DIR_PREFIX: &str = "vaultime-backup";
 pub(crate) const BACKUP_MANIFEST_FILE: &str = "manifest.json";
-/// Settings that belong to this PC. A restore keeps the local values, so a
-/// backup cannot send the daily backups or their copies to a folder of its
-/// choosing, the
-/// look stays with the background picture, which backups leave out, the
-/// window keeps a size made for this screen, and cloud backup and its server
-/// stay as this PC's sign in has them.
-const DEVICE_SETTINGS: &[&str] = &[
-    AUTO_BACKUP_FOLDER_SETTING,
-    SYNC_FOLDER_SETTING,
-    CLOUD_BACKUP_SETTING,
-    CLOUD_SERVER_SETTING,
-    APPEARANCE_MODE_SETTING,
-    APPEARANCE_GROUND_SETTING,
-    APPEARANCE_ACCENT_SETTING,
-    BACKGROUND_DIM_SETTING,
-    BACKGROUND_BLUR_SETTING,
-    BACKGROUND_SOURCE_SETTING,
-    APPEARANCE_GAME_SETTING,
-    WINDOW_SIZE_SETTING,
-    WINDOW_LOOK_SETTING,
-    WHATS_NEW_SEEN_SETTING,
-    AWAY_TIMER_SETTING,
-];
-/// The settings of the look among them. A PC that never chose a look takes
-/// the backup's, so a new PC looks like the one it came from. The window
-/// colors follow from these once the page loads.
-const LOOK_SETTINGS: &[&str] = &[
-    APPEARANCE_MODE_SETTING,
-    APPEARANCE_GROUND_SETTING,
-    APPEARANCE_ACCENT_SETTING,
-    BACKGROUND_DIM_SETTING,
-    BACKGROUND_BLUR_SETTING,
-    BACKGROUND_SOURCE_SETTING,
-    APPEARANCE_GAME_SETTING,
-];
 /// Where a restore keeps the current artwork until the new one is in place.
 const PREVIOUS_CACHE_DIR: &str = "previous-asset-cache";
 /// Why sessions that a backup caught while they ran are closed after a restore.
@@ -338,7 +297,7 @@ pub(crate) fn take_device_settings(db: &Database, backup_path: &Path) -> Result<
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
     )
     .map_err(|error| VaultimeError::Backup(format!("failed to open the backup: {error}")))?;
-    for key in DEVICE_SETTINGS {
+    for key in crate::db::roles::settings_of_this_pc() {
         let value: Option<String> = conn
             .query_row("SELECT value FROM settings WHERE key = ?1", [key], |row| {
                 row.get(0)

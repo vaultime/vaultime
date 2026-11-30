@@ -2,6 +2,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use super::*;
+use crate::constants::{
+    APPEARANCE_ACCENT_SETTING, APPEARANCE_GROUND_SETTING, APPEARANCE_MODE_SETTING,
+    AUTO_BACKUP_FOLDER_SETTING, BACKGROUND_DIM_SETTING, WINDOW_SIZE_SETTING,
+};
 use crate::db::models::CreateGame;
 use crate::db::repo::{devices, game_assets, games, seen, sessions};
 

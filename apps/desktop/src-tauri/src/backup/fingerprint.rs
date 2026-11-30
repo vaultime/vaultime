@@ -17,21 +17,6 @@ use crate::db::connection::Database;
 use crate::error::{Result, VaultimeError};
 use crate::hex;
 
-/// Tables read otherwise or not at all: session events and ledger entries,
-/// which only grow and count by their newest rows, sessions, whose rows
-/// change only with one of those and count by their number, the quarter
-/// hours and play spans, which are a cache, the programs seen running, which
-/// no backup carries, and the history of backups, which each backup adds to.
-const READ_OTHERWISE: [&str; 7] = [
-    "session_events",
-    "ledger_entries",
-    "sessions",
-    "play_slices",
-    "play_spans",
-    "seen_programs",
-    "backup_snapshots",
-];
-
 /// What a backup of `db` and the artwork in `artwork_dir` would hold, as a
 /// hash: the newest session event and ledger entry, the number of sessions,
 /// every row of the other tables, settings without the time they were
@@ -69,7 +54,7 @@ fn hash_tables(conn: &Connection, hasher: &mut Sha256) -> Result<()> {
     ];
     for table in tables
         .iter()
-        .filter(|table| !READ_OTHERWISE.contains(&table.as_str()))
+        .filter(|table| crate::db::roles::fingerprint_reads_every_row(table))
     {
         // A setting written again with the same value is no change.
         // A merge notes the newest backup it took of each PC, also one that

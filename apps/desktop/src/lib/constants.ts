@@ -37,7 +37,7 @@ export const WEEKEND_DAYS_PER_WEEK = DAYS_PER_WEEK - WORKING_DAYS_PER_WEEK;
 /** Longest name a PC can have. Same as DEVICE_NAME_MAX_CHARS in constants.rs. */
 export const DEVICE_NAME_MAX_CHARS = 40;
 
-/** Keys of the settings table the page may change. Same as PAGE_SETTINGS in constants.rs. */
+/** Keys of the settings table the page may change. Same as the settings with `page` in db/roles.rs. */
 export const SETTING_KEYS = {
   /** Same as IDLE_THRESHOLD_SETTING in constants.rs. */
   idleThreshold: "idle_threshold_seconds",

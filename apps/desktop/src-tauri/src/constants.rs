@@ -494,30 +494,6 @@ pub const AUTO_BACKUP_FOLDER_SETTING: &str = "auto_backup_folder";
 /// Setting that turns automatic backups off with `false`. Same as
 /// `SETTING_KEYS.autoBackup` in `lib/constants.ts`.
 pub const AUTO_BACKUP_ENABLED_SETTING: &str = "auto_backup_enabled";
-/// The settings the page may change. The others, such as the artwork scan
-/// version, belong to the core. Same as `SETTING_KEYS` in `lib/constants.ts`.
-pub const PAGE_SETTINGS: &[&str] = &[
-    IDLE_THRESHOLD_SETTING,
-    BACKGROUND_ACTIVE_SETTING,
-    CLOSE_TO_TRAY_SETTING,
-    AUTO_BACKUP_ENABLED_SETTING,
-    AUTO_BACKUP_FOLDER_SETTING,
-    CLOUD_AUTO_BACKUP_SETTING,
-    CLOUD_BACKUP_SETTING,
-    CLOUD_SERVER_SETTING,
-    LIBRARY_SORT_SETTING,
-    LIBRARY_GROUP_SETTING,
-    AUTO_DISCOVER_SETTING,
-    JOURNAL_SCREENSHOTS_SETTING,
-    APPEARANCE_MODE_SETTING,
-    APPEARANCE_GROUND_SETTING,
-    APPEARANCE_ACCENT_SETTING,
-    BACKGROUND_DIM_SETTING,
-    BACKGROUND_BLUR_SETTING,
-    BACKGROUND_SOURCE_SETTING,
-    APPEARANCE_GAME_SETTING,
-    WHATS_NEW_SEEN_SETTING,
-];
 /// Folder name prefix of automatic backups, so pruning never touches others.
 pub const AUTO_BACKUP_PREFIX: &str = "vaultime-auto";
 /// Automatic backups kept, older ones are deleted. Same as `AUTO_BACKUP_KEEP`
