@@ -47,6 +47,7 @@ import { DAY_MS, DEVICE_NAME_MAX_CHARS, FOLDER_MATCH_LAUNCHERS, HOUR_MS, MINUTE_
 import { fillView, toCrop } from "@/lib/crop";
 import { DEMO } from "@/lib/demo";
 import { artOfImage } from "@/dev/mock-art";
+import { ASSETS, DEMO_FRAME_RADIUS_PX, iso, LEFT_OUT_OF_DEMO, now, params, scenario, signedIn, takeoverPreview } from "@/dev/mock/scenario";
 import {
   estimateGameTotals,
   estimateLauncherTimes,
@@ -89,62 +90,11 @@ import type {
   WindowSizeState,
 } from "@/lib/types";
 
-const now = Date.now();
-const iso = (ms: number) => new Date(ms).toISOString();
-
-/** The state of the demo: the made-up games, the bluish ground, no cloud. */
-const DEMO_STATE = "mock=fictional&ground=midnight&cloud=off";
-/** Corners of the demo's border, those of its frame on the website and of the screenshots. */
-const DEMO_FRAME_RADIUS_PX = 12;
-/** Commands the demo answers with nothing besides every plugin's, as they would reach the system. */
-const LEFT_OUT_OF_DEMO = new Set([
-  "open_artwork_file",
-  "export_sessions",
-  "save_share_image",
-  "export_local_backup",
-  "import_local_backup",
-  "upload_remote_backup",
-  "restore_remote_backup",
-  "restore_sync_backup",
-  "set_sync_folder",
-  "check_cloud_server",
-  "cloud_request",
-  "set_window_size",
-]);
-/** Where the covers and screenshots are served, beside the page. */
-const ASSETS = import.meta.env.BASE_URL;
-
-const params = new URLSearchParams(DEMO ? DEMO_STATE : window.location.search);
-
-if (DEMO) {
-  // In a frame of the same site, scrolling an element into view scrolls the
-  // website around it as well, so the demo scrolls only its own panels.
-  Element.prototype.scrollIntoView = function scrollWithinDemo(this: Element, arg?: boolean | ScrollIntoViewOptions) {
-    const options: ScrollIntoViewOptions = typeof arg === "object" ? arg : { block: arg === false ? "end" : "start" };
-    let panel = this.parentElement;
-    while (panel && !(panel.scrollHeight > panel.clientHeight && /auto|scroll/.test(getComputedStyle(panel).overflowY))) {
-      panel = panel.parentElement;
-    }
-    const box = this.getBoundingClientRect();
-    const view = panel?.getBoundingClientRect() ?? { top: 0, bottom: window.innerHeight, height: window.innerHeight };
-    const offsets: Record<ScrollLogicalPosition, number> = {
-      start: box.top - view.top,
-      center: box.top - view.top - (view.height - box.height) / 2,
-      end: box.bottom - view.bottom,
-      nearest: box.top < view.top ? box.top - view.top : box.bottom > view.bottom ? box.bottom - view.bottom : 0,
-    };
-    const top = offsets[options.block ?? "start"];
-    (panel ?? window).scrollBy({ top, behavior: options.behavior ?? "auto" });
-  };
-}
-const scenario = params.get("mock");
-const signedIn = params.get("cloud") === "1" || params.has("password");
 /** The server of the last sign-in, which the forms of ?signin and ?signup need. */
 let cloudServerSetting: string | null = ["server", "signin", "signup"].some((key) => params.has(key))
   ? "https://vaultime.example.com"
   : null;
 let cloudBackupSetting: string | null = params.has("cloudfresh") ? null : params.get("cloud") === "off" ? "false" : "true";
-const takeoverPreview = params.get("takeover") === "1";
 
 const MADE_UP_TITLES = ["Velvet Static", "Kessler Line", "Wild Ante", "Moss & Marrow", "Sundown Rally", "Lanternbrook", "Mournhollow"];
 // The demo shows the made-up games only.
