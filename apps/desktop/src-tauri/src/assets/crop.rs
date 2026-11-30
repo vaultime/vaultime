@@ -26,6 +26,7 @@ use crate::error::{Result, VaultimeError};
 
 /// An image opened in the crop dialog.
 #[derive(Debug, Clone, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct ArtworkSource {
     /// The image, scaled down for the dialog.
     pub preview_data_url: String,

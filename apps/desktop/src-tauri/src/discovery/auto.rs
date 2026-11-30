@@ -41,6 +41,7 @@ impl FoundGames {
 
 /// What the window may offer right now.
 #[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct NewGames {
     pub games: Vec<DiscoveredGame>,
     /// True when discovery showed the player games on this PC before, so

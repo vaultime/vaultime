@@ -174,6 +174,7 @@ pub fn preview_trim(db: &Database, session_id: &str, ended_at: &str) -> Result<T
 
 /// What a trim would leave of a session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct TrimPreview {
     pub runtime_ms: i64,
     pub active_ms: i64,

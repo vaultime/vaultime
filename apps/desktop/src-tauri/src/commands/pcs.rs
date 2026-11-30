@@ -58,6 +58,7 @@ pub fn merge_backup(
 
 /// This PC: its name and what the ledgers say about the history.
 #[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct ThisPc {
     pub device_id: String,
     pub name: String,

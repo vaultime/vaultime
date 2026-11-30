@@ -22,6 +22,7 @@ use crate::integrity;
 
 /// A library game and the playtime Steam counted for it.
 #[derive(Debug, Clone, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct EarlierCandidate {
     pub game_id: String,
     pub title: String,
@@ -33,6 +34,7 @@ pub struct EarlierCandidate {
 }
 
 #[derive(Debug, Clone, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct SteamPlaytimePreview {
     /// Whether a Steam install with playtime was found at all.
     pub found: bool,

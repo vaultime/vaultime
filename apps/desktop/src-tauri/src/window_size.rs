@@ -272,6 +272,7 @@ pub fn title_bar_allowance(linux: bool) -> f64 {
 
 /// A preset for Settings.
 #[derive(Debug, Clone, Serialize, PartialEq)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct WindowPresetView {
     pub name: &'static str,
     pub width: u32,
@@ -282,6 +283,7 @@ pub struct WindowPresetView {
 
 /// The window size choice and what the window does with it.
 #[derive(Debug, Clone, Serialize, PartialEq)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct WindowSizeState {
     /// The saved choice, a preset name or `free`.
     pub choice: &'static str,

@@ -40,6 +40,7 @@ pub struct TrayState {
 /// Where closing the window leaves Vaultime, for the settings page.
 #[derive(Debug, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "lowercase")]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub enum TrayStatus {
     /// In the tray.
     Shown,

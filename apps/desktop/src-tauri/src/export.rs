@@ -42,6 +42,7 @@ const CSV_COLUMNS: [&str; 13] = [
 
 #[derive(Debug, Clone, Copy, Deserialize)]
 #[serde(rename_all = "lowercase")]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub enum ExportFormat {
     Csv,
     Json,

@@ -15,6 +15,7 @@ use crate::integrity;
 
 /// The game timed and when the timer started.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct AwayTimer {
     pub game_id: String,
     pub started_at: String,

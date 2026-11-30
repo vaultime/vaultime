@@ -55,6 +55,7 @@ impl AssetManager {
 }
 
 #[derive(Debug, Clone, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct GameAssetView {
     pub id: String,
     pub game_id: String,

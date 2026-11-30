@@ -15,6 +15,7 @@ use crate::paths::path_key;
 
 /// A program discovery never offers and the tracker never counts.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct IgnoredProgram {
     pub path_key: String,
     pub path: String,

@@ -25,6 +25,7 @@ use crate::tracking::live::LiveSessions;
 /// Every session, each game's totals of them and the time each launcher's
 /// copies of a game recorded.
 #[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct SessionList {
     pub sessions: Vec<Session>,
     pub games: Vec<GameTotals>,
@@ -71,6 +72,7 @@ pub fn list_sessions(
 
 /// This PC's running sessions and today's play, for the live bar.
 #[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct ActiveSessions {
     pub sessions: Vec<Session>,
     /// Clock time with a game running today, as the journal counts it.

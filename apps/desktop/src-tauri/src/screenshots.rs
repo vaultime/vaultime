@@ -24,6 +24,7 @@ use crate::error::{Result, VaultimeError};
 
 /// A screenshot taken during a session.
 #[derive(Debug, Clone, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct Screenshot {
     pub app_id: String,
     /// File name in Steam's folder for the app, which `picture` takes.
@@ -38,6 +39,7 @@ pub struct Screenshot {
 
 /// The screenshots of one session, oldest first.
 #[derive(Debug, Clone, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct SessionScreenshots {
     pub session_id: String,
     /// Every screenshot taken in the session, of which `shots` holds the first.

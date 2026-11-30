@@ -16,6 +16,7 @@ use crate::constants::{
 
 /// A color by Oklch hue in degrees and chroma.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct ArtColor {
     pub hue: f64,
     pub chroma: f64,
@@ -24,6 +25,7 @@ pub struct ArtColor {
 /// What a game takes its colors from. The page turns it into a tint with
 /// `tintFromArt` in `lib/game-tint.ts`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct ArtTint {
     /// The main colors, the strongest first and at most two. Empty for
     /// black, white and grey art.

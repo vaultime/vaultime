@@ -104,6 +104,7 @@ pub(super) fn own_folder(game: &Game) -> Option<&str> {
 /// What the tracker makes of a game's install folder.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub enum FolderMatch {
     /// Only the game's program counts, as its launcher gives games no folder
     /// of their own, or the game names no folder or program, or is not

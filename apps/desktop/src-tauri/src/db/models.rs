@@ -96,6 +96,7 @@ pub struct CropRect {
 }
 
 #[derive(Debug, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export, rename = "CreateGameInput", optional_fields = nullable))]
 pub struct CreateGame {
     pub title: String,
     pub executable_path: Option<String>,
@@ -104,6 +105,7 @@ pub struct CreateGame {
 }
 
 #[derive(Debug, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export, rename = "UpdateGameInput", optional_fields = nullable))]
 pub struct UpdateGame {
     pub title: Option<String>,
     pub executable_path: Option<String>,

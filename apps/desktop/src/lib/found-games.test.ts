@@ -13,6 +13,7 @@ function found(title: string, alreadyAdded = false): DiscoveredGame {
     source: "steam",
     source_id: null,
     already_added: alreadyAdded,
+    same_game: null,
   };
 }
 

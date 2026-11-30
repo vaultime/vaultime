@@ -1,47 +1,70 @@
 // SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import type { ArtTint } from "@/lib/game-tint";
-
 // What the core sends, as cargo test writes it from the Rust types.
+import type { ActiveSessions } from "./bindings/ActiveSessions";
+import type { ArtworkSource } from "./bindings/ArtworkSource";
 import type { AutoMerge } from "./bindings/AutoMerge";
+import type { AwayTimer } from "./bindings/AwayTimer";
 import type { BackupSnapshot } from "./bindings/BackupSnapshot";
 import type { CloudBackupPayloadSummary } from "./bindings/CloudBackupPayloadSummary";
 import type { CloudBackupRestoreSummary } from "./bindings/CloudBackupRestoreSummary";
 import type { CloudPc } from "./bindings/CloudPc";
 import type { CloudReply } from "./bindings/CloudReply";
 import type { CloudServerInfo } from "./bindings/CloudServerInfo";
+import type { CreateGameInput } from "./bindings/CreateGameInput";
 import type { CropRect } from "./bindings/CropRect";
 import type { DayShare } from "./bindings/DayShare";
 import type { Device } from "./bindings/Device";
+import type { DiscoveredGame } from "./bindings/DiscoveredGame";
+import type { EarlierCandidate } from "./bindings/EarlierCandidate";
 import type { EarlierPlaytime } from "./bindings/EarlierPlaytime";
+import type { ExportFormat } from "./bindings/ExportFormat";
+import type { FolderMatch } from "./bindings/FolderMatch";
 import type { FolderPc } from "./bindings/FolderPc";
 import type { Game } from "./bindings/Game";
+import type { GameAssetView } from "./bindings/GameAssetView";
 import type { GameChoice } from "./bindings/GameChoice";
+import type { GameLink } from "./bindings/GameLink";
 import type { GameTime } from "./bindings/GameTime";
 import type { GameTotals } from "./bindings/GameTotals";
+import type { IgnoredProgram } from "./bindings/IgnoredProgram";
 import type { JournalDayPlay } from "./bindings/JournalDayPlay";
 import type { LauncherPlay } from "./bindings/LauncherPlay";
 import type { LauncherTime } from "./bindings/LauncherTime";
+import type { LedgerReport } from "./bindings/LedgerReport";
 import type { LocalBackupSummary } from "./bindings/LocalBackupSummary";
 import type { MergeConflict } from "./bindings/MergeConflict";
 import type { MergeGame } from "./bindings/MergeGame";
 import type { MergePreview } from "./bindings/MergePreview";
 import type { MergeSummary } from "./bindings/MergeSummary";
+import type { NewGames } from "./bindings/NewGames";
 import type { PcTakeover } from "./bindings/PcTakeover";
 import type { PlayBucket } from "./bindings/PlayBucket";
 import type { PlayRun } from "./bindings/PlayRun";
 import type { PlayTotal } from "./bindings/PlayTotal";
 import type { RecentPlay } from "./bindings/RecentPlay";
 import type { RunPiece } from "./bindings/RunPiece";
+import type { SameGame } from "./bindings/SameGame";
+import type { Screenshot } from "./bindings/Screenshot";
+import type { SeenGame } from "./bindings/SeenGame";
 import type { Session } from "./bindings/Session";
 import type { SessionEvent } from "./bindings/SessionEvent";
+import type { SessionList } from "./bindings/SessionList";
 import type { SessionNote } from "./bindings/SessionNote";
+import type { SessionScreenshots } from "./bindings/SessionScreenshots";
 import type { Setting } from "./bindings/Setting";
 import type { SideBySideGroup } from "./bindings/SideBySideGroup";
+import type { SteamPlaytimePreview } from "./bindings/SteamPlaytimePreview";
 import type { StepsAsideHint } from "./bindings/StepsAsideHint";
 import type { Streak } from "./bindings/Streak";
 import type { StripPart } from "./bindings/StripPart";
+import type { ThisPc } from "./bindings/ThisPc";
+import type { TrackingDiagnostics } from "./bindings/TrackingDiagnostics";
+import type { TrayStatus } from "./bindings/TrayStatus";
+import type { TrimPreview } from "./bindings/TrimPreview";
+import type { UpdateGameInput } from "./bindings/UpdateGameInput";
+import type { WindowLook } from "./bindings/WindowLook";
 import type { YearPlay } from "./bindings/YearPlay";
 import type { CloudBackupRecord as CloudBackupRecordRow } from "./bindings/CloudBackupRecord";
 import type { CloudBackupRestoreResult as CloudBackupRestoreResultRow } from "./bindings/CloudBackupRestoreResult";
@@ -49,7 +72,9 @@ import type { CloudBackupUploadResult as CloudBackupUploadResultRow } from "./bi
 import type { GameStatusChange as GameStatusChangeRow } from "./bindings/GameStatusChange";
 import type { JournalWeekPlay as JournalWeekPlayRow } from "./bindings/JournalWeekPlay";
 import type { WeekStatusChange as WeekStatusChangeRow } from "./bindings/WeekStatusChange";
-export type { AutoMerge, BackupSnapshot, CloudBackupPayloadSummary, CloudBackupRestoreSummary, CloudPc, CloudReply, CloudServerInfo, CropRect, DayShare, Device, EarlierPlaytime, FolderPc, Game, GameChoice, GameTime, GameTotals, JournalDayPlay, LauncherPlay, LauncherTime, LocalBackupSummary, MergeConflict, MergeGame, MergePreview, MergeSummary, PcTakeover, PlayBucket, PlayRun, PlayTotal, RecentPlay, RunPiece, Session, SessionEvent, SessionNote, Setting, SideBySideGroup, StepsAsideHint, Streak, StripPart, YearPlay };
+import type { WindowPresetView as WindowPresetViewRow } from "./bindings/WindowPresetView";
+import type { WindowSizeState as WindowSizeStateRow } from "./bindings/WindowSizeState";
+export type { ActiveSessions, ArtworkSource, AutoMerge, AwayTimer, BackupSnapshot, CloudBackupPayloadSummary, CloudBackupRestoreSummary, CloudPc, CloudReply, CloudServerInfo, CreateGameInput, CropRect, DayShare, Device, DiscoveredGame, EarlierCandidate, EarlierPlaytime, ExportFormat, FolderMatch, FolderPc, Game, GameAssetView, GameChoice, GameLink, GameTime, GameTotals, IgnoredProgram, JournalDayPlay, LauncherPlay, LauncherTime, LedgerReport, LocalBackupSummary, MergeConflict, MergeGame, MergePreview, MergeSummary, NewGames, PcTakeover, PlayBucket, PlayRun, PlayTotal, RecentPlay, RunPiece, SameGame, Screenshot, SeenGame, Session, SessionEvent, SessionList, SessionNote, SessionScreenshots, Setting, SideBySideGroup, SteamPlaytimePreview, StepsAsideHint, Streak, StripPart, ThisPc, TrackingDiagnostics, TrayStatus, TrimPreview, UpdateGameInput, WindowLook, YearPlay };
 
 /** The summary a backup on the server carries as its PC wrote it, so older ones lack newer fields. */
 export interface CloudBackupMetadata extends Omit<CloudBackupPayloadSummary, "artwork_bytes"> {
@@ -87,163 +112,20 @@ export interface WeekStatusChange extends Omit<WeekStatusChangeRow, "status"> {
   status: GameStatus;
 }
 
-/** Mirrors the Rust `CreateGame` struct. */
-export interface CreateGameInput {
-  title: string;
-  executable_path?: string | null;
-  install_folder?: string | null;
-  launcher_source?: string | null;
-}
-
-/** Mirrors the Rust `UpdateGame` struct. */
-export interface UpdateGameInput {
-  title?: string | null;
-  executable_path?: string | null;
-  install_folder?: string | null;
-  launcher_source?: string | null;
-  is_hidden?: boolean | null;
-}
-
-/** A program the player said is no game. Mirrors the Rust `IgnoredProgram`. */
-export interface IgnoredProgram {
-  path_key: string;
-  path: string;
-  title: string;
-  ignored_at: string;
-}
-
-/** What the ledgers say about the history as a whole. */
-export interface LedgerReport {
-  /** This PC's public key in hex, which names its ledger. */
-  key_id: string;
-  /** When this PC's ledger began, if it has. */
-  began_at: string | null;
-  /** Entries in this PC's ledger. */
-  entries: number;
-  /** Sessions that this PC's ledger covers. */
-  covered_sessions: number;
-  /** Sessions this PC's ledger names that are gone without a note that the player removed them. */
-  missing_sessions: number;
-  /** Whether this PC's ledger fails its check. */
-  broken: boolean;
-}
-
-/** A game that counts as another one: another install here, or a game of another PC. */
-export interface GameLink {
-  game_id: string;
-  /** Its own title, on its PC or for its install. */
-  title: string;
-  /** Null for another install on this PC. */
-  origin_device_id: string | null;
-  linked_game_id: string;
-  launcher_source: string | null;
-  executable_path: string | null;
-  install_folder: string | null;
-}
-
-/** This PC: its name and what the ledgers say about the history. */
-export interface ThisPc {
-  device_id: string;
-  name: string;
-  ledger: LedgerReport;
-  /** No history of its own yet, so restoring a backup of another PC can make it continue as that PC. */
-  fresh: boolean;
-}
-
-/** A Steam screenshot taken during a session. Mirrors the Rust `Screenshot` struct. */
-export interface Screenshot {
-  app_id: string;
-  /** File name in Steam's folder for the app, which `getSteamScreenshot` takes. */
-  file: string;
-  taken_at_ms: number;
-  width: number;
-  height: number;
-  /** Steam's small copy as a data URL. */
-  thumbnail: string | null;
-}
-
-/** The Steam screenshots of one session, oldest first. Mirrors the Rust `SessionScreenshots` struct. */
-export interface SessionScreenshots {
-  session_id: string;
-  /** Every screenshot taken in the session, of which `shots` holds the first. */
-  total: number;
-  shots: Screenshot[];
-}
-
-/** Every session, each game's totals of them and the time each launcher's copies of a game recorded. */
-export interface SessionList {
-  sessions: Session[];
-  games: GameTotals[];
-  launchers: LauncherTime[];
-  /** Sessions whose chain the core has not checked yet, with their stored status. */
-  unchecked: string[];
-}
-
-/** This PC's running sessions and today's play. Mirrors the Rust `ActiveSessions` struct. */
-export interface ActiveSessions {
-  sessions: Session[];
-  /** Clock time with a game running today, as the journal counts it. */
-  played_today_ms: number;
-  /** When the tracker counted each session's times, in Unix milliseconds, by session id. */
-  counted_at_ms: Record<string, number>;
-  /** The revision of the library, which the page reloads when it moved. */
-  revision: number;
-}
-
-/** What a trim would leave of a session. Mirrors the Rust `TrimPreview` struct. */
-export interface TrimPreview {
-  runtime_ms: number;
-  active_ms: number;
-  idle_ms: number;
-}
-
-/** Mirrors the Rust `ExportFormat` enum. */
-export type ExportFormat = "csv" | "json";
-
-/** A window size preset or `free`, see `WINDOW_PRESETS` in constants.rs. */
-export type WindowSizeChoice = "compact" | "standard" | "large" | "extra_large" | "free";
-
-/** Where closing the window leaves Vaultime: in the tray, minimized on a desktop without tray icons, or quit. */
-export type TrayStatus = "shown" | "hidden" | "none";
-
-/** Mirrors the Rust `WindowPresetView` struct. */
-export interface WindowPresetView {
+/** A window size preset, by the names the pages know. */
+export interface WindowPresetView extends Omit<WindowPresetViewRow, "name"> {
   name: Exclude<WindowSizeChoice, "free">;
-  width: number;
-  height: number;
-  /** Whether the window fits the screen it is on at this size. */
-  fits: boolean;
 }
 
-/** Mirrors the Rust `WindowLook` struct. Each color is `#rrggbb`. */
-export interface WindowLook {
-  /** The mode the player chose, which the title bar follows. */
-  theme: "dark" | "light" | "system";
-  /** Accent of the logo in the tray. */
-  iconAccent: string;
-  titleBar: string;
-  titleText: string;
-  border: string;
-}
-
-/** Mirrors the Rust `WindowSizeState` struct. */
-export interface WindowSizeState {
+/** The window size picked on this PC, by the names the pages know. */
+export interface WindowSizeState extends Omit<WindowSizeStateRow, "choice" | "applied" | "presets"> {
   choice: WindowSizeChoice;
-  /** What the window uses, a smaller preset or `free` when the choice does not fit this screen. */
   applied: WindowSizeChoice;
   presets: WindowPresetView[];
 }
 
-/** Runtime tracking capabilities reported by the core. */
-export interface TrackingDiagnostics {
-  platform: string;
-  running: boolean;
-  foreground_detection: string;
-  idle_detection: string;
-  controller_detection: string;
-  controllers_connected: number;
-  poll_interval_seconds: number;
-}
+/** A window size preset or `free`, see `WINDOW_PRESETS` in constants.rs. */
+export type WindowSizeChoice = "compact" | "standard" | "large" | "extra_large" | "free";
 
 /** Kinds of failure the core reports. Same as `VaultimeError::kind` in error.rs. */
 export type CoreErrorKind =
@@ -262,80 +144,6 @@ export type CoreErrorKind =
 export interface CoreError {
   kind: CoreErrorKind;
   message: string;
-}
-
-/** A program from the game folders that ran in front for a while, which Discover offers to add. */
-export interface SeenGame extends DiscoveredGame {
-  /** How long it had the foreground, over every run of Vaultime. */
-  front_seconds: number;
-}
-
-/** The timer running for play away from this PC. */
-export interface AwayTimer {
-  game_id: string;
-  started_at: string;
-}
-
-/** A game candidate found during auto-discovery. */
-export interface DiscoveredGame {
-  title: string;
-  executable_path: string;
-  install_folder: string | null;
-  source: string;
-  source_id: string | null;
-  already_added: boolean;
-  /** The library game it is most likely another install of. Adding it links the two unless this is cleared. */
-  same_game?: SameGame | null;
-}
-
-/** A library game a discovered game seems to be another install of. */
-export interface SameGame {
-  /** The game the library shows. */
-  game_id: string;
-  title: string;
-  /** The launcher of the install that matched. */
-  launcher_source: string | null;
-}
-
-/** Games the look at start found that the player was never shown. */
-export interface NewGames {
-  games: DiscoveredGame[];
-  /** True when discovery showed games on this PC before, so these are new since then. */
-  since_last: boolean;
-}
-
-/** An image opened in the crop dialog. */
-export interface ArtworkSource {
-  /** The image, scaled down for the dialog. */
-  preview_data_url: string;
-  /** What fills the cover where the image does not reach. */
-  backdrop_data_url: string;
-  /** Size of the full image in pixels. */
-  width: number;
-  height: number;
-  /** False when the original file is gone or changed and the cover in use stands in. */
-  from_original: boolean;
-  /** The crop in use, when it was cut from this same image. */
-  crop: CropRect | null;
-}
-
-/** Artwork entry with where the window loads it from. */
-export interface GameAssetView {
-  id: string;
-  game_id: string;
-  asset_type: string;
-  source: string;
-  file_path: string;
-  cache_path: string | null;
-  hash: string | null;
-  created_at: string;
-  /** The cached image from the app's art scheme, null without one. */
-  image_url: string | null;
-  /** Its thumbnail for tiles and lists, or the image where it is small. */
-  thumb_url: string | null;
-  /** The colors of the image, worked out for the covers of the library. */
-  tint: ArtTint | null;
-  is_preferred: boolean;
 }
 
 interface CloudAuthUser {
@@ -368,29 +176,6 @@ export interface CloudDevice {
 
 /** Where a game stands for the player. */
 export type GameStatus = "backlog" | "playing" | "finished" | "dropped";
-
-/**
- * What the tracker makes of a game's install folder: whether any game program
- * in it counts too, or not as it is a whole drive or share. Mirrors the Rust `FolderMatch`.
- */
-export type FolderMatch = "unused" | "counts" | "refused";
-
-/** A library game and the playtime Steam counted for it. */
-export interface EarlierCandidate {
-  game_id: string;
-  title: string;
-  launcher_minutes: number;
-  tracked_before_ms: number;
-  earlier_ms: number;
-  last_played_at: string | null;
-}
-
-export interface SteamPlaytimePreview {
-  /** Whether a Steam install with playtime was found at all. */
-  found: boolean;
-  account: string | null;
-  games: EarlierCandidate[];
-}
 
 /** Cloud space of the signed in account. */
 export interface CloudStorage {

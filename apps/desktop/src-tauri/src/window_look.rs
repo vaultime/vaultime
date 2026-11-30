@@ -32,6 +32,7 @@ const ACCENT_PLACEHOLDER: &str = "#9D7CFF";
 #[cfg_attr(not(windows), allow(dead_code, reason = "only Windows sets the mode"))]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub enum WindowTheme {
     Dark,
     Light,
@@ -42,6 +43,7 @@ pub enum WindowTheme {
 /// Colors of the window around the page, each as `#rrggbb`, and its mode.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct WindowLook {
     /// Accent of the logo. The logo has its own dark tile, so this is the
     /// accent of dark mode in either mode.

@@ -90,6 +90,7 @@ pub(crate) fn with_linked(conn: &rusqlite::Connection, game_id: &str) -> Result<
 /// A game linked to another game: a game of another PC, or another install
 /// of a game on this PC, like a copy from a second launcher.
 #[derive(Debug, Clone, serde::Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct GameLink {
     pub game_id: String,
     pub title: String,

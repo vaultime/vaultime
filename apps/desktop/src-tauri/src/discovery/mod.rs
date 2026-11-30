@@ -59,6 +59,7 @@ use crate::paths::path_key;
 /// A program from the game folders that ran in front long enough, as a
 /// candidate Discover offers, with how long it had the foreground.
 #[derive(Debug, Clone, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct SeenGame {
     #[serde(flatten)]
     pub candidate: DiscoveredGame,
@@ -117,6 +118,7 @@ fn seen_games_under(db: &Database, folders: &[String]) -> Result<Vec<SeenGame>> 
 
 /// A game candidate found during discovery. The user picks which ones to import.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct DiscoveredGame {
     pub title: String,
     pub executable_path: String,
@@ -161,6 +163,7 @@ impl DiscoveredGame {
 
 /// A library game a candidate seems to be another install of.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct SameGame {
     /// The game the library shows, which the candidate would count as.
     pub game_id: String,

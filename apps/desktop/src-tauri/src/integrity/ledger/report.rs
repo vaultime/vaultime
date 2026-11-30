@@ -12,6 +12,7 @@ use serde_json::json;
 
 /// What the ledgers say about the history as a whole.
 #[derive(Debug, Clone, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct LedgerReport {
     /// This PC's public key in hex, which names its ledger.
     pub key_id: String,
