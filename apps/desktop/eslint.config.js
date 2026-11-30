@@ -19,7 +19,7 @@ const DEMO_IMPORT = {
 }
 
 export default defineConfig([
-  globalIgnores(['dist', 'dist-mock', 'src-tauri/target']),
+  globalIgnores(['dist', 'dist-mock*', 'layout-results', 'layout-report', 'src-tauri/target']),
   {
     files: ['**/*.{ts,tsx}'],
     extends: [
@@ -35,6 +35,11 @@ export default defineConfig([
     },
     // A label may wrap its control beside a text in nested spans.
     rules: { 'jsx-a11y-x/label-has-associated-control': ['error', { depth: 3 }] },
+  },
+  // The layout checks run under Node and send the probe into the page.
+  {
+    files: ['playwright.config.ts', 'layout/**/*.ts'],
+    languageOptions: { globals: { ...globals.node, ...globals.browser } },
   },
   // Pages reach the system through lib/platform and the core through
   // lib/tauri, and ask lib/platform what the build can do, so the demo and a
