@@ -331,6 +331,9 @@ export const SESSION_NOTE_MAX_CHARS = 280;
 /** Launcher name of Steam. Same as STEAM_SOURCE in constants.rs. */
 export const STEAM_LAUNCHER = "steam";
 
+/** Launcher name of the games of a phone. Same as ANDROID_SOURCE in constants.rs. */
+export const ANDROID_LAUNCHER = "android";
+
 /** Longest session a player can add by hand, in hours. Same as MANUAL_SESSION_MAX in constants.rs. */
 export const MANUAL_SESSION_MAX_HOURS = 24;
 /** A session added by hand starts this long ago unless the player picks a time. */

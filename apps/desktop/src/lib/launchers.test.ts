@@ -25,6 +25,8 @@ describe("launchers", () => {
     expect(launcherTitle("someday")).toBe("someday");
     expect(launcherWhere("gog")).toBe("through GOG");
     expect(launcherWhere("folder_scan")).toBe("in games found in folders");
+    expect(launcherTitle("android")).toBe("Android");
+    expect(launcherWhere("android")).toBe("on Android");
     expect(launcherWhere(BY_HAND)).toBe("in games added by hand");
   });
 

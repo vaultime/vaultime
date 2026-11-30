@@ -4,6 +4,7 @@
 // The library groups games by where they came from: a launcher, the folder
 // scan, or by hand. A game counts for the launcher of every copy of it.
 
+import { ANDROID_LAUNCHER } from "@/lib/constants";
 import { compareTitles } from "@/lib/game-sort";
 import { FOLDER_SCAN, launcherName } from "@/lib/links";
 import type { EarlierPlaytime, Game, GameLink } from "@/lib/types";
@@ -23,10 +24,11 @@ export function launcherTitle(launcher: string): string {
   return launcherName(launcher) ?? launcher;
 }
 
-/** "through Steam", "in games found in folders" or "in games added by hand", for prose. */
+/** "through Steam", "on Android", "in games found in folders" or "in games added by hand", for prose. */
 export function launcherWhere(launcher: string): string {
   if (launcher === FOLDER_SCAN) return "in games found in folders";
   if (launcher === BY_HAND) return "in games added by hand";
+  if (launcher === ANDROID_LAUNCHER) return "on Android";
   return `through ${launcherTitle(launcher)}`;
 }
 

@@ -3,8 +3,9 @@
 
 // The sample library: its games and the sessions played over more than a year.
 
-import { DAY_MS, HOUR_MS, MINUTE_MS, SECOND_MS } from "@/lib/constants";
+import { ANDROID_LAUNCHER, DAY_MS, HOUR_MS, MINUTE_MS, SECOND_MS } from "@/lib/constants";
 import { DEMO } from "@/lib/demo";
+import { PHONE } from "@/lib/platform";
 import { ASSETS, iso, now, params, scenario } from "@/dev/mock/scenario";
 import type { CreateGameInput, Device, Game, GameLink, SameGame, Session, SessionScreenshots } from "@/lib/types";
 
@@ -19,13 +20,18 @@ const titles = DEMO
       : ["Elden Ring", "Hades II", "Balatro", "Hollow Knight", "Celeste", "Stardew Valley", "Outer Wilds"];
 export const coverFiles = scenario === "covers" || scenario === "fictional";
 
+// The last two games are played on a phone in a phone build and with `android=1`.
+const phoneGamesFrom = PHONE || params.get("android") === "1" ? 5 : titles.length;
+
 export const games: Game[] = titles.map((title, index) => ({
   id: `game-${index + 1}`,
   title,
-  executable_path: `C:\\Games\\${title}\\${title.replace(/\s/g, "")}.exe`,
-  install_folder: `C:\\Games\\${title}`,
-  launcher_source: index < 4 ? "steam" : index === 4 ? "epic" : "folder_scan",
-  metadata_json: "{}",
+  executable_path: index >= phoneGamesFrom ? null : `C:\\Games\\${title}\\${title.replace(/\s/g, "")}.exe`,
+  install_folder: index >= phoneGamesFrom ? null : `C:\\Games\\${title}`,
+  launcher_source:
+    index >= phoneGamesFrom ? ANDROID_LAUNCHER : index < 4 ? "steam" : index === 4 ? "epic" : "folder_scan",
+  metadata_json:
+    index >= phoneGamesFrom ? JSON.stringify({ launcher_id: `com.madeup.${title.toLowerCase().replace(/[^a-z]/g, "")}` }) : "{}",
   is_hidden: params.get("hidden") === "1" && title === "Celeste",
   created_at: iso(now - 90 * DAY_MS),
   updated_at: iso(now - 90 * DAY_MS),

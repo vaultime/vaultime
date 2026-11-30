@@ -6,11 +6,12 @@
 // core links them and shows their sessions as the game they count as. This
 // file names them.
 
-import { STEAM_LAUNCHER } from "@/lib/constants";
+import { ANDROID_LAUNCHER, STEAM_LAUNCHER } from "@/lib/constants";
 import type { Game, GameLink, Session } from "@/lib/types";
 
 /** What each launcher is called, by the source the core reports. */
 const LAUNCHER_NAMES: Record<string, string> = {
+  [ANDROID_LAUNCHER]: "Android",
   steam: "Steam",
   epic: "Epic Games",
   battlenet: "Battle.net",
