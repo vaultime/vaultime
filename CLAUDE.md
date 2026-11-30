@@ -340,7 +340,11 @@ App logs: `%LOCALAPPDATA%\com.vaultime.app\logs` on Windows and
   see-through fill, as a PC without a graphics chip works out a live blur
   again with every repaint. Controls share one system: buttons 34px high with
   8px corners and a faint fill, segmented choices (`segmented`, `segment`) and
-  square step buttons. A dialog sits in the middle of the window, and one
+  square step buttons. Under a coarse pointer each control takes a touch on
+  48px each way and keeps its drawn size, as a box its `::after` lays over it
+  reaches past its edges (`--touch-target`), so a control never clips its
+  content and shortens its text in a span inside. Fields and a slider's
+  track are 48px tall there. A dialog sits in the middle of the window, and one
   whose content grows, like Discover after a scan, takes `grows` and sits near
   the top, so it grows down instead of jumping. Its footer sticks to its foot,
   so the buttons stay in view. Colors come from the tokens in `index.css`,

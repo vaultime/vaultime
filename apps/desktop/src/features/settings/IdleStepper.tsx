@@ -84,7 +84,7 @@ export function IdleStepper({
             }
           }}
           style={{ width: `${Math.max(text.length, 2)}ch` }}
-          className="border-b border-hairline bg-transparent text-center text-lead text-text tabular-nums transition-colors outline-none hover:border-hairline-strong focus:border-accent"
+          className="border-b border-hairline bg-transparent text-center text-lead text-text tabular-nums transition-colors outline-none hover:border-hairline-strong focus:border-accent pointer-coarse:h-12 pointer-coarse:min-w-12"
         />
         <span aria-hidden="true" className="text-sm text-faint">
           min

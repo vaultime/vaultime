@@ -394,8 +394,9 @@ export function StatsPage() {
 function GameLink({ gameId, title, known }: { gameId: string; title: string; known: boolean }) {
   if (!known) return <span className="block truncate text-row">{title}</span>;
   return (
-    <Link to={`/library/${gameId}`} className="block truncate text-row transition-colors hover:text-accent">
-      {title}
+    // The title shortens inside, so the link keeps the box that takes a touch.
+    <Link to={`/library/${gameId}`} className="block text-row transition-colors hover:text-accent">
+      <span className="block truncate">{title}</span>
     </Link>
   );
 }

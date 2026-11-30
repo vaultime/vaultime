@@ -34,8 +34,9 @@ export function Slider({
       step={step}
       onValueChange={(next) => onChange(next)}
       className={cn("w-full touch-none select-none", className)}
+      data-layout-allow="small-target -- the whole track takes a touch, as tall as a touch target under a coarse pointer, and the thumb only shows where it is"
     >
-      <SliderPrimitive.Control className="flex h-6 w-full cursor-pointer items-center">
+      <SliderPrimitive.Control className="flex h-6 w-full cursor-pointer items-center pointer-coarse:h-12">
         <SliderPrimitive.Track className="relative h-[3px] w-full rounded-full bg-hairline">
           <SliderPrimitive.Indicator className="rounded-full bg-accent" />
           <SliderPrimitive.Thumb

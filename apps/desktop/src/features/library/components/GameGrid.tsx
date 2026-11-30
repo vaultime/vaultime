@@ -158,7 +158,7 @@ export function GameGrid({
               }}
               placeholder="Find a game"
               aria-label="Find a game"
-              className="h-[34px] w-[200px] rounded-lg border border-hairline bg-transparent pr-8 pl-8 text-ui text-text transition-colors outline-none placeholder:text-faint focus-visible:border-accent focus-visible:ring-2 focus-visible:ring-accent/30 [&::-webkit-search-cancel-button]:hidden"
+              className="h-[34px] w-[200px] rounded-lg border border-hairline pointer-coarse:h-12 bg-transparent pr-8 pl-8 text-ui text-text transition-colors outline-none placeholder:text-faint focus-visible:border-accent focus-visible:ring-2 focus-visible:ring-accent/30 [&::-webkit-search-cancel-button]:hidden"
             />
             {query && (
               <button

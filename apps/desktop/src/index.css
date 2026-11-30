@@ -189,12 +189,53 @@
 }
 
 /*
+ * Under a coarse pointer every control takes a touch on at least 48px each
+ * way, Android's touch target, and keeps the size it is drawn at: a box laid
+ * over it reaches past its edges where it is smaller. Zero specificity, so a
+ * control placed by a class keeps its place.
+ */
+@media (pointer: coarse) {
+  :where(
+      button,
+      a[href],
+      summary,
+      [role="button"],
+      [role="tab"],
+      [role="switch"],
+      [role="radio"],
+      [role="checkbox"],
+      [role="menuitem"],
+      [role="option"]
+    ) {
+    position: relative;
+  }
+  :where(
+      button,
+      a[href],
+      summary,
+      [role="button"],
+      [role="tab"],
+      [role="switch"],
+      [role="radio"],
+      [role="checkbox"],
+      [role="menuitem"],
+      [role="option"]
+    )::after {
+    content: "";
+    position: absolute;
+    inset: min(0px, calc((100% - var(--touch-target)) / 2));
+  }
+}
+
+/*
  * How much text grows with the text size the player picked on a phone,
  * which the Android app sets as --os-text-scale. Sentences about play and
  * titles grow at half the rate, as Android grows large text less than
  * small. On a desktop both stay 1.
  */
 :root {
+  /* The least a touch lands on, in each direction. Material and Android's 48 dp. */
+  --touch-target: 48px;
   --body-growth: var(--os-text-scale, 1);
   --display-growth: calc(1 + (var(--body-growth) - 1) * 0.5);
 }

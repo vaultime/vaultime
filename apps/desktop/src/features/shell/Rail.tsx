@@ -70,7 +70,8 @@ export function Rail() {
 
       <RailRule />
       {/* Fades out at the foot, so rows cut off by a short window read as more to scroll. */}
-      <div className="no-scrollbar -mx-1 flex min-h-0 flex-1 flex-col overflow-y-auto px-1 pb-3 [mask-image:linear-gradient(to_bottom,black_calc(100%_-_18px),transparent)]">
+      {/* It never scrolls sideways, though the box a small link lays over its edge to take a touch reaches past it. */}
+      <div className="no-scrollbar -mx-1 flex min-h-0 flex-1 flex-col overflow-x-hidden overflow-y-auto px-1 pb-3 [mask-image:linear-gradient(to_bottom,black_calc(100%_-_18px),transparent)]">
         <RailLabel
           action={
             <Link
