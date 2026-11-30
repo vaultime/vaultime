@@ -452,7 +452,7 @@ function GamePage({ gameId }: { gameId: string }) {
         game={deleting}
         onClose={() => setDeleting(null)}
         onDeleted={() => {
-          navigate("/library");
+          navigate("/library", { replace: true });
           refresh().catch(() => {});
         }}
       />
