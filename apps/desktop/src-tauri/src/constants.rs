@@ -284,6 +284,16 @@ pub const USAGE_SEAMLESS_GAP_MS: i64 = 3_000;
 /// back as far as Android keeps the history and brings in what the restored
 /// sessions lack.
 pub const USAGE_READ_UNTIL_SETTING: &str = "usage_read_until";
+/// Source of a cover made from an app's icon, which the cover picker lists
+/// with the images Vaultime found.
+pub const APP_ICON_SOURCE: &str = "app_icon";
+/// Width of the icon on a cover made from it, of `COVER_WIDTH_PX`.
+pub const ICON_COVER_ICON_PX: u32 = 344;
+/// Width the icon shrinks to before it fills the cover behind itself, so
+/// the background is a soft wash of its colors.
+pub const ICON_COVER_WASH_PX: u32 = 6;
+/// How much light the wash behind the icon of such a cover keeps, in percent.
+pub const ICON_COVER_DIM_PERCENT: u32 = 45;
 /// Longest window manager name read from the X server, in the 32-bit words
 /// X counts property lengths in.
 pub const WINDOW_MANAGER_NAME_MAX_WORDS: u32 = 255;

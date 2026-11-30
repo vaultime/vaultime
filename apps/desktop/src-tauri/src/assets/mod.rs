@@ -3,6 +3,7 @@
 
 //! Artwork scanning, thumbnail caching and cover selection.
 
+pub mod app_icon;
 pub mod art;
 pub mod crop;
 pub mod tint;
@@ -510,6 +511,27 @@ pub fn import_game_asset(
     source_path: &str,
     crop: Option<CropRect>,
 ) -> Result<Vec<GameAssetView>> {
+    add_cover(
+        db,
+        asset_manager,
+        game_id,
+        source_path,
+        crop,
+        PLAYER_ARTWORK_SOURCE,
+    )?;
+    list_game_assets(db, asset_manager, game_id)
+}
+
+/// `import_game_asset` for an image from `source`, like the player's own
+/// picture or an app's icon.
+pub(crate) fn add_cover(
+    db: &Database,
+    asset_manager: &AssetManager,
+    game_id: &str,
+    source_path: &str,
+    crop: Option<CropRect>,
+    source: &str,
+) -> Result<()> {
     let game = games::get_game(db, game_id)?;
     let path = Path::new(source_path);
     let bytes = read_artwork(path)?;
@@ -523,20 +545,25 @@ pub fn import_game_asset(
         .find(|asset| asset.hash.as_deref() == Some(hash.as_str()));
     let asset = match existing {
         // The same image from wherever the player picked it now.
-        Some(asset) => replace_cover(db, asset_manager, &asset, source_path, &cache_path)?,
+        Some(asset) => replace_cover(
+            db,
+            asset_manager,
+            &asset,
+            (source, source_path),
+            &cache_path,
+        )?,
         None => game_assets::create_asset(
             db,
             game_id,
             "cover",
-            PLAYER_ARTWORK_SOURCE,
+            source,
             source_path,
             Some(&cache_path),
             Some(&hash),
         )?,
     };
 
-    use_cover(db, &game, &asset.id, Some(crop))?;
-    list_game_assets(db, asset_manager, game_id)
+    use_cover(db, &game, &asset.id, Some(crop))
 }
 
 /// Deletes one of the game's images with its cached copy, never the file it
@@ -572,7 +599,13 @@ pub fn crop_game_asset(
     let (game, asset) = game_and_asset(db, game_id, asset_id)?;
     let (image, from_original) = asset_source(&asset)?;
     let cache_path = cache_cover(asset_manager, &game, &image, crop)?;
-    let asset = replace_cover(db, asset_manager, &asset, &asset.file_path, &cache_path)?;
+    let asset = replace_cover(
+        db,
+        asset_manager,
+        &asset,
+        (PLAYER_ARTWORK_SOURCE, &asset.file_path),
+        &cache_path,
+    )?;
     // A crop of the cached cover says nothing about the original file.
     use_cover(db, &game, &asset.id, from_original.then_some(crop))?;
     list_game_assets(db, asset_manager, game_id)
@@ -625,23 +658,17 @@ fn cache_cover(
     Ok(cache_path.to_string_lossy().to_string())
 }
 
-/// Points an asset at a new cover cut from `file_path` and removes its old
-/// cached file.
+/// Points an asset at a new cover cut from the file at the path, from the
+/// source with it, and removes its old cached file.
 fn replace_cover(
     db: &Database,
     asset_manager: &AssetManager,
     asset: &GameAsset,
-    file_path: &str,
+    (source, file_path): (&str, &str),
     cache_path: &str,
 ) -> Result<GameAsset> {
-    let replaced = game_assets::replace_asset_image(
-        db,
-        &asset.id,
-        "cover",
-        PLAYER_ARTWORK_SOURCE,
-        file_path,
-        cache_path,
-    )?;
+    let replaced =
+        game_assets::replace_asset_image(db, &asset.id, "cover", source, file_path, cache_path)?;
     if asset.cache_path.as_deref() != Some(cache_path) {
         cleanup_assets(asset_manager, std::slice::from_ref(asset));
     }
