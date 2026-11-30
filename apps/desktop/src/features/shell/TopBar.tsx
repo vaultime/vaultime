@@ -2,10 +2,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { useState, type ReactNode } from "react";
-import { useLocation, useNavigate, useNavigationType, type NavigationType } from "react-router";
+import { useLocation, useNavigate, useNavigationType } from "react-router";
 import { ChevronLeft, ChevronRight, Search } from "lucide-react";
-import { DEMO } from "@/lib/demo";
 import { cn } from "@/lib/utils";
+import { useHistoryPlace } from "./history";
 
 /** The bar over the top of the page: back and forward, and the search that opens the command palette. */
 export function TopBar({ scrolled, onSearch }: { scrolled: boolean; onSearch: () => void }) {
@@ -66,32 +66,11 @@ function StepButton({
   );
 }
 
-/** Whether going back or forward leads to a page, from the index the router keeps in the history state. */
-/** The pages the demo went through, as its router keeps its place to itself. */
-const demoPages: string[] = [];
-let demoPage = -1;
-
-/** Where the demo is in its pages, followed by the key of each page. */
-function demoIndex(key: string, type: NavigationType): number {
-  const known = demoPages.indexOf(key);
-  if (known >= 0) {
-    demoPage = known;
-  } else if (type === "REPLACE" && demoPage >= 0) {
-    demoPages[demoPage] = key;
-  } else {
-    demoPages.splice(demoPage + 1);
-    demoPages.push(key);
-    demoPage = demoPages.length - 1;
-  }
-  return demoPage;
-}
-
+/** Whether going back or forward leads to a page. */
 function useHistorySteps(): { back: boolean; forward: boolean } {
   const location = useLocation();
   const type = useNavigationType();
-  const index = DEMO
-    ? demoIndex(location.key, type)
-    : ((window.history.state as { idx?: number } | null)?.idx ?? 0);
+  const index = useHistoryPlace();
   const [seen, setSeen] = useState({ key: location.key, furthest: index });
   if (seen.key !== location.key) {
     // Opening a page drops the pages that were ahead.

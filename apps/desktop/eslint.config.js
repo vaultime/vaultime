@@ -51,7 +51,7 @@ export default defineConfig([
     rules: { 'no-restricted-imports': ['error', { patterns: [TAURI_IMPORTS, DEMO_IMPORT] }] },
   },
   {
-    files: ['src/main.tsx', 'src/features/shell/TopBar.tsx'],
+    files: ['src/main.tsx', 'src/features/shell/history.ts'],
     rules: { 'no-restricted-imports': ['error', { patterns: [TAURI_IMPORTS] }] },
   },
   {
