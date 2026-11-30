@@ -207,8 +207,8 @@ mod tests {
     use crate::db::models::CreateGame;
     use image::{ImageFormat, RgbImage};
 
-    fn temp_dir(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("vaultime-{name}-{}", uuid::Uuid::new_v4()));
+    fn temp_dir(name: &str) -> crate::test_support::Scratch {
+        let dir = crate::test_support::scratch(name);
         fs::create_dir_all(&dir).unwrap();
         dir
     }
@@ -228,7 +228,8 @@ mod tests {
 
     #[test]
     fn starts_without_a_picture() {
-        let store = BackgroundStore::new(temp_dir("background").join("appearance"));
+        let root = temp_dir("background");
+        let store = BackgroundStore::new(root.join("appearance"));
         assert_eq!(store.read().unwrap(), None);
         store.clear().unwrap();
     }

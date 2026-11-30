@@ -638,12 +638,14 @@ mod tests {
         db: Database,
         assets: AssetManager,
         me: (ed25519_dalek::SigningKey, String),
+        /// Last, so the database has closed when the folder goes.
+        _folder: crate::test_support::Scratch,
     }
 
     impl Pc {
         fn new(device: &str, name: &str) -> Self {
-            let app_dir = std::env::temp_dir()
-                .join(format!("vaultime-e2e-{device}-{}", uuid::Uuid::new_v4()));
+            let folder = crate::test_support::scratch(&format!("e2e-{device}"));
+            let app_dir = folder.to_path_buf();
             fs::create_dir_all(app_dir.join(crate::constants::ASSET_CACHE_DIR)).unwrap();
             let pc = Self {
                 db: Database::open(&app_dir.join(crate::constants::DATABASE_FILE)).unwrap(),
@@ -654,6 +656,7 @@ mod tests {
                     app_version: "0.6.0".into(),
                 },
                 me: ledger::test_pc(device),
+                _folder: folder,
             };
             pc.act();
             devices::ensure_device(&pc.db, device, "linux", "0.6.0").unwrap();
@@ -704,12 +707,6 @@ mod tests {
         fn merge_due(&self, cloud: &Cloud) -> Vec<AutoMerge> {
             self.act();
             merge_due_with(&self.db, &self.assets, &self.context, cloud).unwrap()
-        }
-    }
-
-    impl Drop for Pc {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.context.app_dir);
         }
     }
 

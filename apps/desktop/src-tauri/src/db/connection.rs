@@ -264,8 +264,7 @@ mod tests {
 
     #[test]
     fn a_write_of_another_program_moves_the_revision_at_the_next_look() {
-        let folder =
-            std::env::temp_dir().join(format!("vaultime-outside-{}", uuid::Uuid::new_v4()));
+        let folder = crate::test_support::scratch("outside");
         std::fs::create_dir_all(&folder).unwrap();
         let path = folder.join("vaultime.db");
         let db = Database::open(&path).unwrap();

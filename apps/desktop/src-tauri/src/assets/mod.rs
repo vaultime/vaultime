@@ -1170,8 +1170,7 @@ mod tests {
     }
 
     fn test_cache() -> AssetManager {
-        let dir =
-            std::env::temp_dir().join(format!("vaultime-asset-test-{}", uuid::Uuid::new_v4()));
+        let dir = crate::test_support::scratch_path("asset-test");
         fs::create_dir_all(&dir).unwrap();
         AssetManager::new(dir)
     }

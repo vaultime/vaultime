@@ -140,9 +140,8 @@ mod tests {
         "playTasks": []
     }"#;
 
-    fn folder_with(files: &[(&str, &str)]) -> std::path::PathBuf {
-        let folder =
-            std::env::temp_dir().join(format!("vaultime-gog-test-{}", uuid::Uuid::new_v4()));
+    fn folder_with(files: &[(&str, &str)]) -> crate::test_support::Scratch {
+        let folder = crate::test_support::scratch("gog-test");
         fs::create_dir_all(&folder).unwrap();
         for (name, content) in files {
             fs::write(folder.join(name), content).unwrap();

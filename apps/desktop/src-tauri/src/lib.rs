@@ -34,6 +34,8 @@ pub mod window_size;
 
 #[cfg(test)]
 mod perf;
+#[cfg(test)]
+mod test_support;
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -570,8 +572,7 @@ mod tests {
 
     #[test]
     fn device_id_is_created_once_and_kept() {
-        let dir =
-            std::env::temp_dir().join(format!("vaultime-device-test-{}", uuid::Uuid::new_v4()));
+        let dir = crate::test_support::scratch("device-test");
         fs::create_dir_all(&dir).unwrap();
 
         let fresh = device_id(&dir, false);

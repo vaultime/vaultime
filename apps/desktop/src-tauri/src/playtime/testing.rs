@@ -13,7 +13,7 @@ use crate::db::repo::{devices, games, sessions};
 use crate::integrity;
 use crate::playtime::slices::rebuild_session_and_around;
 
-pub const MINUTE: i64 = 60_000;
+pub(crate) use crate::test_support::MINUTE;
 
 /// What a session recorded at a moment, in minutes from its start.
 #[derive(Debug, Clone, Copy)]

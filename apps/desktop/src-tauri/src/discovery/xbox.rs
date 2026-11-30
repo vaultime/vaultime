@@ -166,9 +166,8 @@ mod tests {
 
     #[test]
     fn skips_the_launch_helper_for_the_game() {
-        let folder = std::env::temp_dir()
-            .join(format!("vaultime-xbox-test-{}", uuid::Uuid::new_v4()))
-            .join("Some Game");
+        let scratch = crate::test_support::scratch("xbox-test");
+        let folder = scratch.join("Some Game");
         let content = folder.join(CONTENT);
         fs::create_dir_all(&content).unwrap();
         let localized = CONFIG_XML.replace("Tom &amp; Jerry's Race", "ms-resource:Name");

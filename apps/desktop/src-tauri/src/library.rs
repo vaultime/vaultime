@@ -84,8 +84,8 @@ mod tests {
         set_steps_aside(&db, &client, true).unwrap();
         assert_eq!(runtime_of(&db, &client), 30 * MINUTE);
 
-        let cache = std::env::temp_dir().join(format!("vaultime-library-{}", uuid::Uuid::new_v4()));
-        assert!(delete_game(&db, &AssetManager::new(cache), &match_game).unwrap());
+        let cache = crate::test_support::scratch("library");
+        assert!(delete_game(&db, &AssetManager::new(cache.to_path_buf()), &match_game).unwrap());
         assert_eq!(runtime_of(&db, &client), 180 * MINUTE);
         assert!(games::get_game(&db, &match_game).is_err());
     }

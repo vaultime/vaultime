@@ -152,8 +152,7 @@ mod tests {
 
     #[test]
     fn lists_installed_games_with_their_native_programs() {
-        let root =
-            std::env::temp_dir().join(format!("vaultime-itch-test-{}", uuid::Uuid::new_v4()));
+        let root = crate::test_support::scratch("itch-test");
         let library = root.join("apps");
         let folder = library.join("some-game");
         fs::create_dir_all(&folder).unwrap();

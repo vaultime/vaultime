@@ -433,7 +433,7 @@ mod tests {
     use crate::db::repo::{devices, games, sessions};
 
     const DEVICE: &str = "test-device";
-    const MINUTE: i64 = 60_000;
+    use crate::test_support::MINUTE;
 
     fn setup() -> (Database, String) {
         let db = Database::open_in_memory().unwrap();

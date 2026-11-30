@@ -78,8 +78,7 @@ mod tests {
 
     #[test]
     fn lists_installed_games_with_their_programs() {
-        let root =
-            std::env::temp_dir().join(format!("vaultime-amazon-test-{}", uuid::Uuid::new_v4()));
+        let root = crate::test_support::scratch("amazon-test");
         let folder = root.join("Some Game");
         fs::create_dir_all(folder.join("Bin")).unwrap();
         fs::write(

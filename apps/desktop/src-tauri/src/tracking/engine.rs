@@ -1214,8 +1214,7 @@ mod tests {
     #[test]
     fn games_are_matched_as_one_by_one() {
         let db = Database::open_in_memory().unwrap();
-        let root =
-            std::env::temp_dir().join(format!("vaultime-match-test-{}", uuid::Uuid::new_v4()));
+        let root = crate::test_support::scratch("match-test");
         // Files that exist, so paths that differ tell games of the same name apart.
         let file = |rest: &str| {
             let path = root.join(rest);
@@ -1352,8 +1351,7 @@ mod tests {
 
     #[test]
     fn the_tracker_reads_what_a_database_tool_wrote() {
-        let folder =
-            std::env::temp_dir().join(format!("vaultime-tracker-{}", uuid::Uuid::new_v4()));
+        let folder = crate::test_support::scratch("tracker");
         std::fs::create_dir_all(&folder).unwrap();
         let path = folder.join("vaultime.db");
         let db = Database::open(&path).unwrap();
@@ -2386,7 +2384,7 @@ mod tests {
         let db = Database::open_in_memory().unwrap();
         // A folder of its own, as the temp folder itself is a mount point on
         // systems that keep it in memory.
-        let made = std::env::temp_dir().join(format!("vaultime-folder-{}", uuid::Uuid::new_v4()));
+        let made = crate::test_support::scratch("folder");
         std::fs::create_dir_all(&made).unwrap();
         let folder = made.to_string_lossy().into_owned();
         let drive = if cfg!(windows) { r"C:\" } else { "/" };

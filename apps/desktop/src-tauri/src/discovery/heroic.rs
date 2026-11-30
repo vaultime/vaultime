@@ -199,8 +199,7 @@ mod tests {
 
     #[test]
     fn reads_nile_installs_with_titles_and_fuel_programs() {
-        let root =
-            std::env::temp_dir().join(format!("vaultime-nile-test-{}", uuid::Uuid::new_v4()));
+        let root = crate::test_support::scratch("nile-test");
         let folder = root.join("SomeAmazonGame");
         fs::create_dir_all(folder.join("Bin")).unwrap();
         fs::write(

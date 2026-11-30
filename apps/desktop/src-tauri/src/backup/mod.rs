@@ -1330,8 +1330,7 @@ mod tests {
     fn a_backup_leaves_the_programs_seen_running_out() {
         let db = crate::playtime::testing::database();
         seen::add_front_time(&db, "C:/Games/Tunic/Tunic.exe", "Tunic", 900).unwrap();
-        let folder =
-            std::env::temp_dir().join(format!("vaultime-snapshot-{}", uuid::Uuid::new_v4()));
+        let folder = crate::test_support::scratch("snapshot");
         fs::create_dir_all(&folder).unwrap();
         let file = folder.join(DATABASE_FILE);
         export_database_snapshot(&db, &file).unwrap();
@@ -1444,8 +1443,7 @@ mod tests {
     /// A data folder of its own for a PC that acts as `test-device`.
     fn test_paths() -> AppContext {
         integrity::ledger::act_as(Some(&integrity::ledger::test_pc("test-device")));
-        let root =
-            std::env::temp_dir().join(format!("vaultime-backup-test-{}", uuid::Uuid::new_v4()));
+        let root = crate::test_support::scratch_path("backup-test");
         fs::create_dir_all(&root).unwrap();
         AppContext {
             app_dir: root,
@@ -1819,7 +1817,7 @@ mod tests {
 
     #[test]
     fn a_backup_takes_the_images_and_not_what_is_made_from_them() {
-        let root = std::env::temp_dir().join(format!("vaultime-artwork-{}", uuid::Uuid::new_v4()));
+        let root = crate::test_support::scratch("artwork");
         let game = root.join("cache").join("game");
         fs::create_dir_all(&game).unwrap();
         let image = "0f8fad5b-d9cb-469f-a165-70867728950e";

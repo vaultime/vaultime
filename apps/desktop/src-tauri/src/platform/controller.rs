@@ -575,8 +575,7 @@ mod tests {
 
         #[test]
         fn polls_controllers_and_leaves_keyboards_alone() {
-            let root = std::env::temp_dir()
-                .join(format!("vaultime-controller-test-{}", uuid::Uuid::new_v4()));
+            let root = crate::test_support::scratch("controller-test");
             let (sysfs, dev) = (root.join("sys"), root.join("dev"));
             fs::create_dir_all(&dev).unwrap();
             let press = event(TEST_EV_KEY, BTN_SOUTH as u16, 1);
@@ -620,8 +619,7 @@ mod tests {
 
         #[test]
         fn counts_stick_moves_past_the_noise() {
-            let path = std::env::temp_dir()
-                .join(format!("vaultime-controller-axis-{}", uuid::Uuid::new_v4()));
+            let path = crate::test_support::scratch("controller-axis");
             fs::write(
                 &path,
                 [

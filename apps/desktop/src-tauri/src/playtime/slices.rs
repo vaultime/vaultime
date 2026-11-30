@@ -1116,7 +1116,7 @@ mod tests {
 
     use super::*;
 
-    const MINUTE: i64 = 60_000;
+    use crate::test_support::MINUTE;
 
     fn at(hour: u32, minute: u32, second: u32) -> String {
         format!("2026-10-02T{hour:02}:{minute:02}:{second:02}.000Z")

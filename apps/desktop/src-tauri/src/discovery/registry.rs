@@ -861,8 +861,7 @@ mod tests {
 
     #[test]
     fn a_named_program_is_found_in_a_folder_inside_the_game() {
-        let root =
-            std::env::temp_dir().join(format!("vaultime-named-test-{}", uuid::Uuid::new_v4()));
+        let root = crate::test_support::scratch("named-test");
         fs::create_dir_all(root.join("bin")).unwrap();
         fs::write(root.join(r"bin\FarCry4.exe"), b"MZ").unwrap();
         fs::write(root.join("Uninstall.exe"), b"MZ").unwrap();

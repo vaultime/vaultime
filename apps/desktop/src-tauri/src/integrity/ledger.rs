@@ -2215,7 +2215,7 @@ mod tests {
 
     #[test]
     fn a_damaged_key_file_is_set_aside_for_a_new_key() {
-        let dir = std::env::temp_dir().join(format!("vaultime-key-{}", uuid::Uuid::new_v4()));
+        let dir = crate::test_support::scratch("key");
         fs::create_dir_all(&dir).unwrap();
         fs::write(dir.join(DEVICE_KEY_FILE), "not a key").unwrap();
         load_key(&dir, "key-test").unwrap();
@@ -2243,7 +2243,7 @@ mod tests {
 
     #[test]
     fn a_loaded_key_counts_the_keys_this_pc_signed_with_before() {
-        let dir = std::env::temp_dir().join(format!("vaultime-key-{}", uuid::Uuid::new_v4()));
+        let dir = crate::test_support::scratch("key");
         fs::create_dir_all(&dir).unwrap();
         let earlier = hex::encode(test_pc("before").0.verifying_key().as_bytes());
         fs::write(
@@ -2320,7 +2320,7 @@ mod tests {
     fn a_takeover_given_up_before_it_is_kept_leaves_this_pc_as_it_was() {
         let pc = test_pc("before");
         act_as(Some(&pc));
-        let dir = std::env::temp_dir().join(format!("vaultime-takeover-{}", uuid::Uuid::new_v4()));
+        let dir = crate::test_support::scratch("takeover");
         fs::create_dir_all(&dir).unwrap();
         let id_file = dir.join(crate::constants::DEVICE_ID_FILE);
         fs::write(&id_file, "before").unwrap();
@@ -2535,8 +2535,7 @@ mod tests {
 
     #[test]
     fn an_old_entry_another_program_changed_shows_at_the_next_look() {
-        let dir =
-            std::env::temp_dir().join(format!("vaultime-ledger-outside-{}", uuid::Uuid::new_v4()));
+        let dir = crate::test_support::scratch("ledger-outside");
         fs::create_dir_all(&dir).unwrap();
         let path = dir.join("vaultime.db");
         let db = Database::open(&path).unwrap();

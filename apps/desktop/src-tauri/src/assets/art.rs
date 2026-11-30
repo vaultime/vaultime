@@ -332,8 +332,8 @@ fn is_uuid(name: &str) -> bool {
 mod tests {
     use super::*;
 
-    fn cache_dir() -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("vaultime-art-{}", uuid::Uuid::new_v4()));
+    fn cache_dir() -> crate::test_support::Scratch {
+        let dir = crate::test_support::scratch("art");
         fs::create_dir_all(dir.join("game-1")).unwrap();
         dir
     }

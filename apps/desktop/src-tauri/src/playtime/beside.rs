@@ -207,7 +207,7 @@ pub fn steps_aside_hint(
 mod tests {
     use super::*;
 
-    const MINUTE: i64 = 60_000;
+    use crate::test_support::MINUTE;
 
     fn run(game: &str, start_minute: i64, minutes: i64) -> Run {
         Run {

@@ -398,7 +398,7 @@ mod tests {
 
     #[test]
     fn reads_the_playtime_of_the_account_that_signed_in_last() {
-        let root = std::env::temp_dir().join(format!("vaultime-steam-{}", uuid::Uuid::new_v4()));
+        let root = crate::test_support::scratch("steam");
         write(
             &root.join("config/loginusers.vdf"),
             "\"users\" { \"76561197960265729\" { \"PersonaName\" \"Old\" \"MostRecent\" \"0\" } \"76561197960265730\" { \"PersonaName\" \"Player\" \"MostRecent\" \"1\" } }",
@@ -441,8 +441,7 @@ mod tests {
 
     #[test]
     fn finds_the_app_id_and_the_cached_cover() {
-        let root =
-            std::env::temp_dir().join(format!("vaultime-steam-test-{}", uuid::Uuid::new_v4()));
+        let root = crate::test_support::scratch("steam-test");
         let steamapps = root.join("steamapps");
         let install = steamapps.join("common").join("Balatro");
         fs::create_dir_all(&install).unwrap();
@@ -535,7 +534,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_link_to_the_main_library_counts_once() {
-        let home = std::env::temp_dir().join(format!("vaultime-steam-{}", uuid::Uuid::new_v4()));
+        let home = crate::test_support::scratch("steam");
         let real = home.join(".local/share/Steam");
         fs::create_dir_all(real.join("steamapps")).unwrap();
         fs::write(

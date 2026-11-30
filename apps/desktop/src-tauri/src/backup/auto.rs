@@ -372,10 +372,10 @@ mod tests {
 
     #[test]
     fn backs_up_once_until_due_and_follows_the_settings() {
-        let root = std::env::temp_dir().join(format!("vaultime-auto-run-{}", uuid::Uuid::new_v4()));
+        let root = crate::test_support::scratch("auto-run");
         fs::create_dir_all(root.join("asset-cache")).unwrap();
         let context = AppContext {
-            app_dir: root.clone(),
+            app_dir: root.to_path_buf(),
             device_id: "test-device".into(),
             app_version: "0.1.0".into(),
         };
@@ -418,12 +418,11 @@ mod tests {
 
     #[test]
     fn a_day_without_changes_adds_no_backup() {
-        let root =
-            std::env::temp_dir().join(format!("vaultime-auto-same-{}", uuid::Uuid::new_v4()));
+        let root = crate::test_support::scratch("auto-same");
         let cache = root.join("asset-cache");
         fs::create_dir_all(&cache).unwrap();
         let context = AppContext {
-            app_dir: root.clone(),
+            app_dir: root.to_path_buf(),
             device_id: "test-device".into(),
             app_version: "0.1.0".into(),
         };
@@ -484,14 +483,13 @@ mod tests {
 
     #[test]
     fn unchanged_artwork_is_stored_once() {
-        let root =
-            std::env::temp_dir().join(format!("vaultime-auto-link-{}", uuid::Uuid::new_v4()));
+        let root = crate::test_support::scratch("auto-link");
         let cache = root.join("asset-cache");
         fs::create_dir_all(cache.join("game")).unwrap();
         fs::write(cache.join("game/cover.jpg"), b"cover").unwrap();
         fs::write(cache.join("game/banner.jpg"), b"banner").unwrap();
         let context = AppContext {
-            app_dir: root.clone(),
+            app_dir: root.to_path_buf(),
             device_id: "test-device".into(),
             app_version: "0.1.0".into(),
         };
@@ -530,8 +528,7 @@ mod tests {
 
     #[test]
     fn keeps_the_newest_and_never_touches_other_backups() {
-        let folder =
-            std::env::temp_dir().join(format!("vaultime-auto-test-{}", uuid::Uuid::new_v4()));
+        let folder = crate::test_support::scratch("auto-test");
         let me = Some("desktop");
         let oldest = backup(&folder, "vaultime-auto-20260901T010000Z", me);
         let middle = backup(&folder, "vaultime-auto-20260902T010000Z", me);
@@ -550,8 +547,7 @@ mod tests {
 
     #[test]
     fn backups_before_a_merge_leave_the_daily_ones_alone() {
-        let folder =
-            std::env::temp_dir().join(format!("vaultime-auto-merges-{}", uuid::Uuid::new_v4()));
+        let folder = crate::test_support::scratch("auto-merges");
         let me = Some("desktop");
         let daily = backup(&folder, "vaultime-auto-20260901T010000Z", me);
         for day in 2..=6 {
@@ -576,8 +572,7 @@ mod tests {
 
     #[test]
     fn pcs_sharing_a_folder_keep_their_own_backups() {
-        let folder =
-            std::env::temp_dir().join(format!("vaultime-auto-shared-{}", uuid::Uuid::new_v4()));
+        let folder = crate::test_support::scratch("auto-shared");
         let mine = backup(&folder, "vaultime-auto-20260901T010000Z", Some("desktop"));
         let theirs = backup(&folder, "vaultime-auto-20260902T010000Z", Some("laptop"));
         let stamp = Utc::now().format("%Y%m%dT%H%M%S%.3fZ");

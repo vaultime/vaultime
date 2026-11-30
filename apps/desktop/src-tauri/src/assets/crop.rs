@@ -659,7 +659,7 @@ mod tests {
 
     #[test]
     fn svg_never_reads_other_files() {
-        let dir = std::env::temp_dir().join(format!("vaultime-crop-{}", uuid::Uuid::new_v4()));
+        let dir = crate::test_support::scratch("crop");
         std::fs::create_dir_all(&dir).unwrap();
         let outside = dir.join("other.svg");
         std::fs::write(

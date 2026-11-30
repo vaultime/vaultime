@@ -283,7 +283,7 @@ mod tests {
     const DEVICE: &str = "test-device";
     const HOUR_MS: i64 = 3_600_000;
 
-    fn setup() -> (Database, String, std::path::PathBuf) {
+    fn setup() -> (Database, String, crate::test_support::Scratch) {
         let db = Database::open_in_memory().unwrap();
         devices::ensure_device(&db, DEVICE, "windows", "0.1.0").unwrap();
         let game = games::create_game(
@@ -296,7 +296,7 @@ mod tests {
             },
         )
         .unwrap();
-        let dir = std::env::temp_dir().join(format!("vaultime-export-{}", uuid::Uuid::new_v4()));
+        let dir = crate::test_support::scratch("export");
         fs::create_dir_all(&dir).unwrap();
         (db, game.id, dir)
     }

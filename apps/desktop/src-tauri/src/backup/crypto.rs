@@ -326,12 +326,11 @@ fn io(error: std::io::Error) -> VaultimeError {
 mod tests {
     use super::*;
     use std::fs;
-    use std::path::PathBuf;
 
     const KEY: [u8; BACKUP_KEY_BYTES] = [7_u8; BACKUP_KEY_BYTES];
 
-    fn scratch() -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("vaultime-crypto-{}", uuid::Uuid::new_v4()));
+    fn scratch() -> crate::test_support::Scratch {
+        let dir = crate::test_support::scratch("crypto");
         fs::create_dir_all(&dir).unwrap();
         dir
     }

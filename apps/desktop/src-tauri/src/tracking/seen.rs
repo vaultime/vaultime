@@ -143,7 +143,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_game_folder_behind_a_link_counts_where_it_leads() {
-        let dir = std::env::temp_dir().join(format!("vaultime-seen-{}", uuid::Uuid::new_v4()));
+        let dir = crate::test_support::scratch("seen");
         let real = dir.join("real");
         std::fs::create_dir_all(&real).unwrap();
         let link = dir.join("link");

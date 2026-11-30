@@ -197,9 +197,8 @@ mod tests {
 
     #[test]
     fn finds_the_game_behind_an_anti_cheat_launcher() {
-        let folder = std::env::temp_dir()
-            .join(format!("vaultime-ea-test-{}", uuid::Uuid::new_v4()))
-            .join("Apex");
+        let scratch = crate::test_support::scratch("ea-test");
+        let folder = scratch.join("Apex");
         fs::create_dir_all(folder.join("__Installer")).unwrap();
         let xml = INSTALLER_XML.replace(r"Bin\Game.exe", "EasyAntiCheat_launcher.exe");
         fs::write(folder.join(INSTALLER_DATA), xml).unwrap();

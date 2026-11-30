@@ -260,9 +260,8 @@ mod tests {
 
     use super::*;
 
-    fn folder() -> PathBuf {
-        let folder =
-            std::env::temp_dir().join(format!("vaultime-shortcut-test-{}", uuid::Uuid::new_v4()));
+    fn folder() -> crate::test_support::Scratch {
+        let folder = crate::test_support::scratch("shortcut-test");
         fs::create_dir_all(&folder).unwrap();
         folder
     }
@@ -339,7 +338,8 @@ mod tests {
     #[test]
     fn shortcuts_showing_an_old_icon_get_their_programs_icon_back() {
         let _com = Com::start();
-        let root = short_path(&folder());
+        let scratch = folder();
+        let root = short_path(&scratch);
         let (programs, pins, appearance) = (
             root.join("Programs"),
             root.join("Pins"),

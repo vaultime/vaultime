@@ -53,8 +53,8 @@ mod tests {
         STANDARD.encode(bytes)
     }
 
-    fn folder() -> std::path::PathBuf {
-        let dir = std::env::temp_dir().join(format!("vaultime-share-{}", uuid::Uuid::new_v4()));
+    fn folder() -> crate::test_support::Scratch {
+        let dir = crate::test_support::scratch("share");
         fs::create_dir_all(&dir).unwrap();
         dir
     }

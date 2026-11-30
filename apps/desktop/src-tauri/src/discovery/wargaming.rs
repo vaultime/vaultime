@@ -153,7 +153,7 @@ mod tests {
 
     #[test]
     fn finds_installed_games_from_the_apps_folder() {
-        let root = std::env::temp_dir().join(format!("vaultime-wgc-test-{}", uuid::Uuid::new_v4()));
+        let root = crate::test_support::scratch("wgc-test");
         let apps = root.join("apps");
         let tanks = root.join("World_of_Tanks_EU");
         let ships = root.join("World_of_Warships");

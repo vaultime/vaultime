@@ -67,8 +67,7 @@ mod tests {
 
     #[test]
     fn removes_every_size_once_and_leaves_other_icons() {
-        let root =
-            std::env::temp_dir().join(format!("vaultime-launcher-test-{}", uuid::Uuid::new_v4()));
+        let root = crate::test_support::scratch("launcher-test");
         let theme = root.join("hicolor");
         assert!(!remove_icons(&theme));
         for (size, scale) in LAUNCHER_ICON_SIZES {

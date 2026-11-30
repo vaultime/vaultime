@@ -976,12 +976,18 @@ mod tests {
     }
 
     /// A PC with its own data folder, database and artwork.
-    fn pc(name: &str) -> (PathBuf, AppContext, Database, AssetManager) {
-        let root =
-            std::env::temp_dir().join(format!("vaultime-e2e-{name}-{}", uuid::Uuid::new_v4()));
+    fn pc(
+        name: &str,
+    ) -> (
+        crate::test_support::Scratch,
+        AppContext,
+        Database,
+        AssetManager,
+    ) {
+        let root = crate::test_support::scratch(&format!("e2e-{name}"));
         fs::create_dir_all(root.join("asset-cache")).unwrap();
         let context = AppContext {
-            app_dir: root.clone(),
+            app_dir: root.to_path_buf(),
             device_id: format!("{name}-device"),
             app_version: "0.1.0".into(),
         };

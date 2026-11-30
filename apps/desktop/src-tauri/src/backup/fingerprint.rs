@@ -179,8 +179,7 @@ mod tests {
     fn follows_what_a_backup_holds_and_nothing_else() {
         let db = Database::open_in_memory().unwrap();
         devices::ensure_device(&db, "pc", "linux", "0.1.0").unwrap();
-        let artwork =
-            std::env::temp_dir().join(format!("vaultime-fingerprint-{}", uuid::Uuid::new_v4()));
+        let artwork = crate::test_support::scratch("fingerprint");
         fs::create_dir_all(&artwork).unwrap();
         let game = games::create_game(
             &db,

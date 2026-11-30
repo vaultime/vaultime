@@ -23,8 +23,9 @@ use crate::db::repo::{devices, games, map_db};
 use crate::error::Result;
 use crate::integrity::{self, STATUS_LOCAL, ledger};
 use crate::playtime::slices;
+use crate::test_support::Scratch;
 
-pub(crate) const MINUTE: i64 = 60_000;
+pub(crate) use crate::test_support::MINUTE;
 
 /// One PC with a library, a ledger and a key of its own.
 pub(crate) struct Pc {
@@ -32,12 +33,14 @@ pub(crate) struct Pc {
     pub(crate) db: Database,
     pub(crate) assets: AssetManager,
     pub(crate) me: (SigningKey, String),
+    /// Last, so the database has closed when the folder goes.
+    _folder: Scratch,
 }
 
 impl Pc {
     pub(crate) fn new(device: &str) -> Self {
-        let app_dir =
-            std::env::temp_dir().join(format!("vaultime-merge-{device}-{}", uuid::Uuid::new_v4()));
+        let folder = crate::test_support::scratch(&format!("merge-{device}"));
+        let app_dir = folder.to_path_buf();
         fs::create_dir_all(&app_dir).unwrap();
         let pc = Self {
             db: Database::open(&app_dir.join(DATABASE_FILE)).unwrap(),
@@ -48,6 +51,7 @@ impl Pc {
                 app_version: "0.4.0".into(),
             },
             me: ledger::test_pc(device),
+            _folder: folder,
         };
         pc.act();
         devices::ensure_device(&pc.db, device, "linux", "0.4.0").unwrap();
@@ -219,6 +223,5 @@ impl Pc {
 impl Drop for Pc {
     fn drop(&mut self) {
         ledger::act_as(None);
-        fs::remove_dir_all(&self.context.app_dir).ok();
     }
 }

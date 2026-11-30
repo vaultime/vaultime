@@ -1061,7 +1061,7 @@ mod tests {
     use crate::playtime::slices::rebuild_session_and_around;
     use crate::playtime::testing;
 
-    const MINUTE: i64 = 60_000;
+    use crate::test_support::MINUTE;
 
     fn date(text: &str) -> NaiveDate {
         NaiveDate::parse_from_str(text, "%Y-%m-%d").unwrap()

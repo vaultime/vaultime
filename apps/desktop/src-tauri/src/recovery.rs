@@ -277,7 +277,7 @@ mod tests {
     use super::*;
 
     fn folder() -> PathBuf {
-        let root = std::env::temp_dir().join(format!("vaultime-recovery-{}", uuid::Uuid::new_v4()));
+        let root = crate::test_support::scratch_path("recovery");
         fs::create_dir_all(&root).unwrap();
         root
     }

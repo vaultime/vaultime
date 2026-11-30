@@ -808,9 +808,8 @@ mod tests {
     }
 
     /// Two folders with a file of the same name, in a fresh temp folder.
-    fn same_named_games() -> (std::path::PathBuf, String, String) {
-        let root =
-            std::env::temp_dir().join(format!("vaultime-match-test-{}", uuid::Uuid::new_v4()));
+    fn same_named_games() -> (crate::test_support::Scratch, String, String) {
+        let root = crate::test_support::scratch("match-test");
         let first = root.join("first").join("game");
         let second = root.join("second").join("game");
         for path in [&first, &second] {
@@ -961,7 +960,7 @@ mod tests {
     fn the_root_of_a_volume_is_a_mount_point_and_a_folder_on_it_is_not() {
         let drive = std::env::var("SystemDrive").unwrap();
         assert!(is_mount_point(&format!(r"{drive}\")));
-        let folder = std::env::temp_dir().join(format!("vaultime-mount-{}", uuid::Uuid::new_v4()));
+        let folder = crate::test_support::scratch("mount");
         std::fs::create_dir(&folder).unwrap();
         let resolved = std::fs::canonicalize(&folder).unwrap();
         assert!(!is_mount_point(strip_verbatim_prefix(
@@ -977,7 +976,7 @@ mod tests {
     fn a_drive_mounted_at_a_folder_is_no_install_folder() {
         // /proc is a file system of its own, as a drive mounted at a folder is.
         assert!(!runs_from_folder(&running("/proc/self/exe"), "/proc"));
-        let folder = std::env::temp_dir().join(format!("vaultime-mount-{}", uuid::Uuid::new_v4()));
+        let folder = crate::test_support::scratch("mount");
         std::fs::create_dir(&folder).unwrap();
         let game = running(&format!("{}/game", folder.display()));
         assert!(runs_from_folder(&game, &folder.to_string_lossy()));
@@ -1066,9 +1065,8 @@ mod tests {
     }
 
     /// Files under a fresh temp folder, made so links and names resolve.
-    fn files(names: &[&str]) -> (std::path::PathBuf, Vec<String>) {
-        let root =
-            std::env::temp_dir().join(format!("vaultime-index-test-{}", uuid::Uuid::new_v4()));
+    fn files(names: &[&str]) -> (crate::test_support::Scratch, Vec<String>) {
+        let root = crate::test_support::scratch("index-test");
         let paths = names
             .iter()
             .map(|name| {

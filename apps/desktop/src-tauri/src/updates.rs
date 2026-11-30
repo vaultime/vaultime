@@ -27,8 +27,7 @@ mod tests {
 
     #[test]
     fn a_package_names_what_brings_its_updates() {
-        let prefix =
-            std::env::temp_dir().join(format!("vaultime-updates-test-{}", uuid::Uuid::new_v4()));
+        let prefix = crate::test_support::scratch("updates-test");
         let program = prefix.join("bin").join("vaultime");
         assert_eq!(managed_by(&program), None);
 

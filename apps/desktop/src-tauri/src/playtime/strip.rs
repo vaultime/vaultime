@@ -262,7 +262,7 @@ pub fn side_by_side(runs: &[PlayRun]) -> Vec<SideBySideGroup> {
 mod tests {
     use super::*;
 
-    const MINUTE: i64 = 60_000;
+    use crate::test_support::MINUTE;
 
     /// A part of `game` from `hour:minute` for `minutes`, on a day from 0.
     fn part(game: &str, hour: i64, minute: i64, minutes: i64) -> StripPart {

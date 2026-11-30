@@ -605,7 +605,7 @@ mod tests {
     #[test]
     fn offers_the_programs_seen_running_that_are_no_game_yet() {
         let db = Database::open_in_memory().unwrap();
-        let folder = std::env::temp_dir().join(format!("vaultime-seen-{}", uuid::Uuid::new_v4()));
+        let folder = crate::test_support::scratch("seen");
         let program = |name: &str| {
             let path = folder.join(name).join(format!("{name}.exe"));
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -822,8 +822,8 @@ mod tests {
     #[test]
     fn imports_new_candidates_with_their_launcher_id_and_link() {
         let db = Database::open_in_memory().unwrap();
-        let cache = std::env::temp_dir().join(format!("vaultime-import-{}", uuid::Uuid::new_v4()));
-        let assets = AssetManager::new(cache.clone());
+        let cache = crate::test_support::scratch("import");
+        let assets = AssetManager::new(cache.to_path_buf());
         let steam = games::create_game(
             &db,
             &CreateGame {
@@ -900,8 +900,8 @@ mod tests {
 
     /// A game folder with executables of the given sizes, in a fresh temp folder.
     #[cfg(windows)]
-    fn game_folder(files: &[(&str, u64)]) -> PathBuf {
-        let root = std::env::temp_dir().join(format!("vaultime-exe-test-{}", uuid::Uuid::new_v4()));
+    fn game_folder(files: &[(&str, u64)]) -> crate::test_support::Scratch {
+        let root = crate::test_support::scratch("exe-test");
         for (path, size) in files {
             let path = root.join(path);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -1013,7 +1013,7 @@ mod tests {
     fn picks_the_linux_program_over_libraries_and_data() {
         use std::os::unix::fs::PermissionsExt;
 
-        let root = std::env::temp_dir().join(format!("vaultime-exe-test-{}", uuid::Uuid::new_v4()));
+        let root = crate::test_support::scratch("exe-test");
         std::fs::create_dir_all(&root).unwrap();
         let write = |name: &str, size: u64, mode: u32| {
             let path = root.join(name);

@@ -53,7 +53,7 @@ mod tests {
 
     #[test]
     fn space_is_given_back_only_when_much_of_the_file_is_unused() {
-        let dir = std::env::temp_dir().join(format!("vaultime-upkeep-{}", uuid::Uuid::new_v4()));
+        let dir = crate::test_support::scratch("upkeep");
         std::fs::create_dir_all(&dir).unwrap();
         let db = Database::open(&dir.join("vaultime.db")).unwrap();
         let rows = VACUUM_MIN_FREE_BYTES / 1_000 * 2;

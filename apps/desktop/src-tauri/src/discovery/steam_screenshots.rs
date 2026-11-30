@@ -152,9 +152,8 @@ mod tests {
 }
 "#;
 
-    fn steam_root() -> PathBuf {
-        let root =
-            std::env::temp_dir().join(format!("vaultime-shots-test-{}", uuid::Uuid::new_v4()));
+    fn steam_root() -> crate::test_support::Scratch {
+        let root = crate::test_support::scratch("shots-test");
         let account = root.join("userdata").join("101").join(SCREENSHOTS_APP);
         let thumbnails = account.join("remote/632360/screenshots/thumbnails");
         fs::create_dir_all(&thumbnails).unwrap();
