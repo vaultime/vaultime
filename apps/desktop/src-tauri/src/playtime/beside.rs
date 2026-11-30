@@ -13,7 +13,7 @@ use crate::constants::{
     STEPS_ASIDE_HINT_MIN_MS, STEPS_ASIDE_HINT_MIN_OPENED_FIRST_SHARE, STEPS_ASIDE_HINT_MIN_SHARE,
 };
 use crate::db::connection::Database;
-use crate::db::repo::{games, map_db};
+use crate::db::repo::games;
 use crate::error::Result;
 use crate::playtime::slices::{STEPS_ASIDE, steps_aside, wall_ms};
 
@@ -53,24 +53,19 @@ fn runs(db: &Database, this_device: &str, now_ms: i64) -> Result<Vec<Run>> {
     let links = games::links(db)?;
     db.with_conn(|conn| {
         let stepping: HashSet<String> = {
-            let mut stmt = conn
-                .prepare_cached(&format!("SELECT id FROM games WHERE {STEPS_ASIDE}"))
-                .map_err(map_db)?;
-            let rows = stmt.query_map([], |row| row.get(0)).map_err(map_db)?;
-            rows.collect::<rusqlite::Result<_>>().map_err(map_db)?
+            let mut stmt =
+                conn.prepare_cached(&format!("SELECT id FROM games WHERE {STEPS_ASIDE}"))?;
+            let rows = stmt.query_map([], |row| row.get(0))?;
+            rows.collect::<rusqlite::Result<_>>()?
         };
-        let mut last_event = conn
-            .prepare_cached(
-                "SELECT event_time_wall FROM session_events
+        let mut last_event = conn.prepare_cached(
+            "SELECT event_time_wall FROM session_events
                  WHERE session_id = ?1 ORDER BY sequence DESC LIMIT 1",
-            )
-            .map_err(map_db)?;
-        let mut stmt = conn
-            .prepare_cached(
-                "SELECT id, game_id, device_id, started_at_wall, ended_at_wall FROM sessions
+        )?;
+        let mut stmt = conn.prepare_cached(
+            "SELECT id, game_id, device_id, started_at_wall, ended_at_wall FROM sessions
                  WHERE ended_at_wall IS NULL OR runtime_ms > 0",
-            )
-            .map_err(map_db)?;
+        )?;
         let rows = stmt
             .query_map([], |row| {
                 Ok((
@@ -80,10 +75,8 @@ fn runs(db: &Database, this_device: &str, now_ms: i64) -> Result<Vec<Run>> {
                     row.get::<_, String>(3)?,
                     row.get::<_, Option<String>>(4)?,
                 ))
-            })
-            .map_err(map_db)?
-            .collect::<rusqlite::Result<Vec<_>>>()
-            .map_err(map_db)?;
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
         let mut runs = Vec::with_capacity(rows.len());
         for (id, game_id, device_id, start, end) in rows {
             let Some(start_ms) = wall_ms(&start) else {
@@ -94,8 +87,7 @@ fn runs(db: &Database, this_device: &str, now_ms: i64) -> Result<Vec<Run>> {
                 None if device_id == this_device => now_ms,
                 None => last_event
                     .query_row([&id], |row| row.get::<_, String>(0))
-                    .optional()
-                    .map_err(map_db)?
+                    .optional()?
                     .as_deref()
                     .and_then(wall_ms)
                     .unwrap_or(start_ms),

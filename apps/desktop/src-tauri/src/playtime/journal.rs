@@ -14,8 +14,8 @@ use crate::constants::{DAYS_PER_WEEK, SESSION_SPREAD_MAX_MS};
 use crate::db::connection::Database;
 use crate::db::models::Session;
 use crate::db::repo::annotations::{STATUS_NONE, list_status_changes};
+use crate::db::repo::games;
 use crate::db::repo::sessions::row_to_session;
-use crate::db::repo::{games, map_db};
 use crate::earlier::shown_earlier_playtime;
 use crate::error::Result;
 use crate::integrity;
@@ -181,10 +181,8 @@ fn session_counts(conn: &Connection, session: &Session, steps_aside: bool) -> Re
     let kept: i64 = conn
         .prepare_cached(
             "SELECT COALESCE(SUM(runtime_ms), 0) FROM play_slices WHERE session_id = ?1",
-        )
-        .map_err(map_db)?
-        .query_row([&session.id], |row| row.get(0))
-        .map_err(map_db)?;
+        )?
+        .query_row([&session.id], |row| row.get(0))?;
     Ok(kept > 0)
 }
 
@@ -202,34 +200,26 @@ fn placed_between(
     // checked on the clock. The end picks the sessions, as the weeks looked
     // at are mostly recent, and the start would pick nearly all of them.
     let margin = TimeDelta::days(1).num_milliseconds();
-    let mut stmt = conn
-        .prepare_cached(
-            "SELECT * FROM sessions INDEXED BY idx_sessions_ended_at
+    let mut stmt = conn.prepare_cached(
+        "SELECT * FROM sessions INDEXED BY idx_sessions_ended_at
              WHERE started_at_wall < ?2 AND (ended_at_wall IS NULL OR ended_at_wall >= ?1)
              ORDER BY started_at_wall, id",
-        )
-        .map_err(map_db)?;
+    )?;
     let stored = stmt
         .query_map(
             params![format_ms(from_ms - margin), format_ms(to_ms + margin)],
             row_to_session,
-        )
-        .map_err(map_db)?
-        .collect::<rusqlite::Result<Vec<_>>>()
-        .map_err(map_db)?;
+        )?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
     let stepping: HashSet<String> = {
-        let mut stmt = conn
-            .prepare_cached(&format!("SELECT id FROM games WHERE {STEPS_ASIDE}"))
-            .map_err(map_db)?;
-        let rows = stmt.query_map([], |row| row.get(0)).map_err(map_db)?;
-        rows.collect::<rusqlite::Result<_>>().map_err(map_db)?
+        let mut stmt = conn.prepare_cached(&format!("SELECT id FROM games WHERE {STEPS_ASIDE}"))?;
+        let rows = stmt.query_map([], |row| row.get(0))?;
+        rows.collect::<rusqlite::Result<_>>()?
     };
-    let mut last_event = conn
-        .prepare_cached(
-            "SELECT event_time_wall FROM session_events
+    let mut last_event = conn.prepare_cached(
+        "SELECT event_time_wall FROM session_events
              WHERE session_id = ?1 ORDER BY sequence DESC LIMIT 1",
-        )
-        .map_err(map_db)?;
+    )?;
     let mut placed = Vec::new();
     for mut session in stored {
         live.apply(&mut session);
@@ -242,8 +232,7 @@ fn placed_between(
             None if running_here => now_ms,
             None => last_event
                 .query_row([&session.id], |row| row.get::<_, String>(0))
-                .optional()
-                .map_err(map_db)?
+                .optional()?
                 .as_deref()
                 .and_then(wall_ms)
                 .unwrap_or(start_ms),
@@ -302,29 +291,25 @@ fn stored_spans(conn: &Connection, ids: &[&str]) -> Result<HashMap<String, Vec<S
     if ids.is_empty() {
         return Ok(stored);
     }
-    let mut stmt = conn
-        .prepare_cached(
-            "SELECT session_id, span_start, span_end, runtime_ms, active_ms, idle_ms
+    let mut stmt = conn.prepare_cached(
+        "SELECT session_id, span_start, span_end, runtime_ms, active_ms, idle_ms
              FROM play_spans WHERE session_id IN (SELECT value FROM json_each(?1))
              ORDER BY session_id, span_start",
-        )
-        .map_err(map_db)?;
-    let rows = stmt
-        .query_map([serde_json::to_string(ids).unwrap_or_default()], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                Span {
-                    start_ms: row.get(1)?,
-                    end_ms: row.get(2)?,
-                    runtime_ms: row.get(3)?,
-                    active_ms: row.get(4)?,
-                    idle_ms: row.get(5)?,
-                },
-            ))
-        })
-        .map_err(map_db)?;
+    )?;
+    let rows = stmt.query_map([serde_json::to_string(ids).unwrap_or_default()], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            Span {
+                start_ms: row.get(1)?,
+                end_ms: row.get(2)?,
+                runtime_ms: row.get(3)?,
+                active_ms: row.get(4)?,
+                idle_ms: row.get(5)?,
+            },
+        ))
+    })?;
     for row in rows {
-        let (id, span) = row.map_err(map_db)?;
+        let (id, span) = row?;
         stored.entry(id).or_default().push(span);
     }
     Ok(stored)
@@ -651,7 +636,7 @@ mod tests {
                  VALUES (?1, ?2, ?3, ?4)",
                 params![format!("{game_id}-{at}"), game_id, status, at],
             )
-            .map_err(map_db)
+            .map_err(Into::into)
         })
         .unwrap();
     }

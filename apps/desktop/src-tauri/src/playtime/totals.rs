@@ -80,15 +80,12 @@ pub(crate) fn open_sessions(
     conn: &rusqlite::Connection,
     game_id: Option<&str>,
 ) -> Result<Vec<Session>> {
-    let mut stmt = conn
-        .prepare_cached(
-            "SELECT * FROM sessions
+    let mut stmt = conn.prepare_cached(
+        "SELECT * FROM sessions
              WHERE ended_at_wall IS NULL AND (?1 IS NULL OR game_id = ?1
                  OR game_id IN (SELECT game_id FROM game_links WHERE linked_game_id = ?1))",
-        )
-        .map_err(map_db)?;
-    stmt.query_map([game_id], row_to_session)
-        .map_err(map_db)?
+    )?;
+    stmt.query_map([game_id], row_to_session)?
         .collect::<rusqlite::Result<Vec<_>>>()
         .map_err(map_db)
 }
@@ -136,8 +133,7 @@ pub(crate) fn placed_until(
             "SELECT event_time_wall FROM session_events
              WHERE session_id = ?1 ORDER BY sequence DESC LIMIT 1",
         )
-        .and_then(|mut stmt| stmt.query_row([&session.id], |row| row.get(0)).optional())
-        .map_err(map_db)?;
+        .and_then(|mut stmt| stmt.query_row([&session.id], |row| row.get(0)).optional())?;
     Ok(last
         .as_deref()
         .and_then(wall_ms)
@@ -197,9 +193,7 @@ fn range_rows<T>(
         Some(game) => stmt.query_map(params![from_ms, to_ms, game], row),
         None => stmt.query_map(params![from_ms, to_ms], row),
     };
-    rows.map_err(map_db)?
-        .collect::<rusqlite::Result<_>>()
-        .map_err(map_db)
+    rows?.collect::<rusqlite::Result<_>>().map_err(map_db)
 }
 
 /// The slices of the quarter hours from `from_ms` up to `to_ms`, and with
@@ -218,15 +212,13 @@ fn range_play(
     with_spans: bool,
 ) -> Result<RangePlay> {
     db.with_transaction(|conn| {
-        let mut stmt = conn
-            .prepare_cached(&range_sql(
-                "play_slices",
-                "play_slices.slice_start, play_slices.runtime_ms, play_slices.active_ms,
+        let mut stmt = conn.prepare_cached(&range_sql(
+            "play_slices",
+            "play_slices.slice_start, play_slices.runtime_ms, play_slices.active_ms,
                  play_slices.idle_ms",
-                "play_slices.slice_start >= ?1 AND play_slices.slice_start < ?2",
-                game_id.is_some(),
-            ))
-            .map_err(map_db)?;
+            "play_slices.slice_start >= ?1 AND play_slices.slice_start < ?2",
+            game_id.is_some(),
+        ))?;
         let mut slices: Vec<(String, Slice)> =
             range_rows(&mut stmt, (from_ms, to_ms), game_id, |row| {
                 Ok((
@@ -242,15 +234,13 @@ fn range_play(
         let shown = |game: String| links.get(&game).cloned().unwrap_or(game);
         let mut spans = Vec::new();
         if with_spans {
-            let mut stmt = conn
-                .prepare_cached(&range_sql(
-                    "play_spans",
-                    "play_spans.span_start, play_spans.span_end, play_spans.runtime_ms,
+            let mut stmt = conn.prepare_cached(&range_sql(
+                "play_spans",
+                "play_spans.span_start, play_spans.span_end, play_spans.runtime_ms,
                      play_spans.active_ms, play_spans.idle_ms",
-                    "play_spans.span_end >= ?1 AND play_spans.span_start < ?2",
-                    game_id.is_some(),
-                ))
-                .map_err(map_db)?;
+                "play_spans.span_end >= ?1 AND play_spans.span_start < ?2",
+                game_id.is_some(),
+            ))?;
             let rows = range_rows(&mut stmt, (from_ms, to_ms), game_id, |row| {
                 Ok((
                     row.get::<_, String>(0)?,
@@ -425,11 +415,10 @@ pub fn fill_set_aside(
 ) -> Result<()> {
     db.with_transaction(|conn| {
         let stepping: HashSet<String> = {
-            let mut stmt = conn
-                .prepare_cached(&format!("SELECT id FROM games WHERE {STEPS_ASIDE}"))
-                .map_err(map_db)?;
-            let rows = stmt.query_map([], |row| row.get(0)).map_err(map_db)?;
-            rows.collect::<rusqlite::Result<_>>().map_err(map_db)?
+            let mut stmt =
+                conn.prepare_cached(&format!("SELECT id FROM games WHERE {STEPS_ASIDE}"))?;
+            let rows = stmt.query_map([], |row| row.get(0))?;
+            rows.collect::<rusqlite::Result<_>>()?
         };
         if stepping.is_empty() {
             return Ok(());
@@ -440,23 +429,19 @@ pub fn fill_set_aside(
             .iter()
             .any(|session| session.ended_at_wall.is_some() && stepping.contains(&session.game_id));
         let counted: HashMap<String, [i64; 3]> = if any_closed {
-            let mut stmt = conn
-                .prepare_cached(&format!(
-                    "SELECT play_slices.session_id, SUM(play_slices.runtime_ms),
+            let mut stmt = conn.prepare_cached(&format!(
+                "SELECT play_slices.session_id, SUM(play_slices.runtime_ms),
                             SUM(play_slices.active_ms), SUM(play_slices.idle_ms)
                      FROM play_slices
                      JOIN sessions ON sessions.id = play_slices.session_id
                      JOIN games ON games.id = sessions.game_id
                      WHERE {STEPS_ASIDE}
                      GROUP BY play_slices.session_id"
-                ))
-                .map_err(map_db)?;
-            let rows = stmt
-                .query_map([], |row| {
-                    Ok((row.get(0)?, [row.get(1)?, row.get(2)?, row.get(3)?]))
-                })
-                .map_err(map_db)?;
-            rows.collect::<rusqlite::Result<_>>().map_err(map_db)?
+            ))?;
+            let rows = stmt.query_map([], |row| {
+                Ok((row.get(0)?, [row.get(1)?, row.get(2)?, row.get(3)?]))
+            })?;
+            rows.collect::<rusqlite::Result<_>>()?
         } else {
             HashMap::new()
         };
@@ -610,9 +595,8 @@ fn once_at_a_time(
 /// Stored slices in quarter hours that copies of one shown game fill past
 /// their length, each with its session and its shown game.
 fn stored_shared_slices(conn: &rusqlite::Connection) -> Result<Vec<(String, String, Slice)>> {
-    let mut stmt = conn
-        .prepare_cached(
-            "WITH placed AS (
+    let mut stmt = conn.prepare_cached(
+        "WITH placed AS (
                  SELECT play_slices.session_id, play_slices.slice_start, play_slices.runtime_ms,
                         play_slices.active_ms, play_slices.idle_ms,
                         COALESCE(game_links.linked_game_id, sessions.game_id) AS game
@@ -626,22 +610,19 @@ fn stored_shared_slices(conn: &rusqlite::Connection) -> Result<Vec<(String, Stri
              SELECT placed.session_id, placed.game, placed.slice_start, placed.runtime_ms,
                     placed.active_ms, placed.idle_ms
              FROM placed JOIN shared USING (game, slice_start)",
-        )
-        .map_err(map_db)?;
-    let rows = stmt
-        .query_map([PLAY_SLICE_MS], |row| {
-            Ok((
-                row.get(0)?,
-                row.get(1)?,
-                Slice {
-                    start_ms: row.get(2)?,
-                    runtime_ms: row.get(3)?,
-                    active_ms: row.get(4)?,
-                    idle_ms: row.get(5)?,
-                },
-            ))
-        })
-        .map_err(map_db)?;
+    )?;
+    let rows = stmt.query_map([PLAY_SLICE_MS], |row| {
+        Ok((
+            row.get(0)?,
+            row.get(1)?,
+            Slice {
+                start_ms: row.get(2)?,
+                runtime_ms: row.get(3)?,
+                active_ms: row.get(4)?,
+                idle_ms: row.get(5)?,
+            },
+        ))
+    })?;
     rows.collect::<rusqlite::Result<_>>().map_err(map_db)
 }
 
@@ -667,28 +648,24 @@ fn stored_slices_since(
     from_ms: i64,
 ) -> Result<Vec<(String, Slice)>> {
     let ids = serde_json::to_string(game_ids).unwrap_or_default();
-    let mut stmt = conn
-        .prepare_cached(
-            "SELECT play_slices.session_id, play_slices.slice_start, play_slices.runtime_ms,
+    let mut stmt = conn.prepare_cached(
+        "SELECT play_slices.session_id, play_slices.slice_start, play_slices.runtime_ms,
                     play_slices.active_ms, play_slices.idle_ms
              FROM play_slices JOIN sessions ON sessions.id = play_slices.session_id
              WHERE play_slices.slice_start >= ?1
                AND sessions.game_id IN (SELECT value FROM json_each(?2))",
-        )
-        .map_err(map_db)?;
-    let rows = stmt
-        .query_map(params![from_ms, ids], |row| {
-            Ok((
-                row.get(0)?,
-                Slice {
-                    start_ms: row.get(1)?,
-                    runtime_ms: row.get(2)?,
-                    active_ms: row.get(3)?,
-                    idle_ms: row.get(4)?,
-                },
-            ))
-        })
-        .map_err(map_db)?;
+    )?;
+    let rows = stmt.query_map(params![from_ms, ids], |row| {
+        Ok((
+            row.get(0)?,
+            Slice {
+                start_ms: row.get(1)?,
+                runtime_ms: row.get(2)?,
+                active_ms: row.get(3)?,
+                idle_ms: row.get(4)?,
+            },
+        ))
+    })?;
     rows.collect::<rusqlite::Result<_>>().map_err(map_db)
 }
 
@@ -696,13 +673,9 @@ fn stored_slices_since(
 /// each with the games that count as that game, the shown one first.
 fn running_beside_copies(conn: &rusqlite::Connection) -> Result<Vec<(Session, Vec<String>)>> {
     let open = {
-        let mut stmt = conn
-            .prepare_cached("SELECT * FROM sessions WHERE ended_at_wall IS NULL")
-            .map_err(map_db)?;
-        stmt.query_map([], row_to_session)
-            .map_err(map_db)?
-            .collect::<rusqlite::Result<Vec<_>>>()
-            .map_err(map_db)?
+        let mut stmt = conn.prepare_cached("SELECT * FROM sessions WHERE ended_at_wall IS NULL")?;
+        stmt.query_map([], row_to_session)?
+            .collect::<rusqlite::Result<Vec<_>>>()?
     };
     let mut beside = Vec::new();
     for session in open {
@@ -718,8 +691,7 @@ fn running_beside_copies(conn: &rusqlite::Connection) -> Result<Vec<(Session, Ve
                 stmt.query_row(params![session.id, ids, session.started_at_wall], |row| {
                     row.get(0)
                 })
-            })
-            .map_err(map_db)?;
+            })?;
         if other {
             beside.push((session, set));
         }
@@ -1180,8 +1152,7 @@ mod tests {
                          elapsed_monotonic_ms = ?2, active_ms = ?2, closed_cleanly = 1
                      WHERE id = ?3",
                 params![integrity::format_timestamp(end), runtime, session.id],
-            )
-            .map_err(map_db)?;
+            )?;
             rebuild_session_and_around(conn, &session.id)
         })
         .unwrap();

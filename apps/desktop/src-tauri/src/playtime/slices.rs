@@ -124,21 +124,17 @@ impl TimedEvent for StoredEvent {
 
 /// The events of a session as far as placing time reads them, oldest first.
 pub(crate) fn placing_events(conn: &Connection, session_id: &str) -> Result<Vec<StoredEvent>> {
-    let mut stmt = conn
-        .prepare_cached(
-            "SELECT event_type, event_time_wall, payload_json FROM session_events
+    let mut stmt = conn.prepare_cached(
+        "SELECT event_type, event_time_wall, payload_json FROM session_events
              WHERE session_id = ?1 ORDER BY sequence ASC",
-        )
-        .map_err(map_db)?;
-    let rows = stmt
-        .query_map([session_id], |row| {
-            Ok(StoredEvent {
-                event_type: row.get(0)?,
-                event_time_wall: row.get(1)?,
-                payload_json: row.get(2)?,
-            })
+    )?;
+    let rows = stmt.query_map([session_id], |row| {
+        Ok(StoredEvent {
+            event_type: row.get(0)?,
+            event_time_wall: row.get(1)?,
+            payload_json: row.get(2)?,
         })
-        .map_err(map_db)?;
+    })?;
     rows.collect::<rusqlite::Result<_>>().map_err(map_db)
 }
 
@@ -666,19 +662,15 @@ impl LongestBeside {
 
 /// `Reach` of the sessions on `device` that `aside_stretches` reads.
 fn reach_on(conn: &Connection, device: &str) -> Result<Option<Reach>> {
-    let mut stmt = conn
-        .prepare_cached(&format!(
-            "SELECT sessions.started_at_wall, sessions.ended_at_wall
+    let mut stmt = conn.prepare_cached(&format!(
+        "SELECT sessions.started_at_wall, sessions.ended_at_wall
              FROM sessions JOIN games ON games.id = sessions.game_id
              WHERE sessions.device_id = ?1 AND NOT ({STEPS_ASIDE})
                AND (sessions.ended_at_wall IS NULL OR sessions.runtime_ms > 0)"
-        ))
-        .map_err(map_db)?;
-    let rows = stmt
-        .query_map([device], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
-        })
-        .map_err(map_db)?;
+    ))?;
+    let rows = stmt.query_map([device], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
+    })?;
     let stored = |text: &str| {
         wall_ms(text).filter(|ms| {
             DateTime::from_timestamp_millis(*ms)
@@ -687,7 +679,7 @@ fn reach_on(conn: &Connection, device: &str) -> Result<Option<Reach>> {
     };
     let mut reach = Reach::default();
     for row in rows {
-        let (start, end) = row.map_err(map_db)?;
+        let (start, end) = row?;
         let Some(start_ms) = stored(&start) else {
             return Ok(None);
         };
@@ -737,8 +729,7 @@ fn aside_stretches_within(
                 [id],
                 |row| row.get(0),
             )
-            .optional()
-            .map_err(map_db)?;
+            .optional()?;
         Ok(last.as_deref().and_then(wall_ms).unwrap_or(start))
     };
     let end = match session.ended_at_wall.as_deref().and_then(wall_ms) {
@@ -756,9 +747,8 @@ fn aside_stretches_within(
     };
     // The PC is left out of the index choice, so the bounds on the start
     // pick the sessions.
-    let mut stmt = conn
-        .prepare_cached(&format!(
-            "SELECT sessions.id, sessions.started_at_wall, sessions.ended_at_wall
+    let mut stmt = conn.prepare_cached(&format!(
+        "SELECT sessions.id, sessions.started_at_wall, sessions.ended_at_wall
              FROM sessions JOIN games ON games.id = sessions.game_id
              WHERE sessions.game_id != ?1 AND NOT ({STEPS_ASIDE})
                AND +sessions.device_id = ?4
@@ -766,33 +756,30 @@ fn aside_stretches_within(
                AND sessions.started_at_wall >= ?5 AND sessions.started_at_wall < ?3
                AND (sessions.ended_at_wall IS NULL OR sessions.ended_at_wall > ?2)
              ORDER BY sessions.started_at_wall"
-        ))
-        .map_err(map_db)?;
+    ))?;
     let format = |ms: i64| {
         chrono::DateTime::from_timestamp_millis(ms)
             .map_or_else(String::new, integrity::format_timestamp)
     };
-    let rows = stmt
-        .query_map(
-            params![
-                session.game_id,
-                format(start),
-                format(end),
-                session.device_id,
-                earliest.map_or_else(String::new, format)
-            ],
-            |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, Option<String>>(2)?,
-                ))
-            },
-        )
-        .map_err(map_db)?;
+    let rows = stmt.query_map(
+        params![
+            session.game_id,
+            format(start),
+            format(end),
+            session.device_id,
+            earliest.map_or_else(String::new, format)
+        ],
+        |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, Option<String>>(2)?,
+            ))
+        },
+    )?;
     let mut stretches: Vec<(i64, i64)> = Vec::new();
     for row in rows {
-        let (other_id, other_start, other_end) = row.map_err(map_db)?;
+        let (other_id, other_start, other_end) = row?;
         let Some(other_start) = wall_ms(&other_start) else {
             continue;
         };
@@ -823,17 +810,13 @@ fn aside_sessions_around(
     // Read from the games that step aside, which are few, through the index
     // of their sessions, so neither the PC nor the times pick a read of every
     // session there.
-    let mut stmt = conn
-        .prepare_cached(&format!(
-            "SELECT sessions.id FROM games CROSS JOIN sessions ON sessions.game_id = games.id
+    let mut stmt = conn.prepare_cached(&format!(
+        "SELECT sessions.id FROM games CROSS JOIN sessions ON sessions.game_id = games.id
              WHERE {STEPS_ASIDE} AND +sessions.device_id = ?3
                AND sessions.ended_at_wall IS NOT NULL
                AND sessions.started_at_wall < ?2 AND sessions.ended_at_wall > ?1"
-        ))
-        .map_err(map_db)?;
-    let rows = stmt
-        .query_map([from, to, device], |row| row.get(0))
-        .map_err(map_db)?;
+    ))?;
+    let rows = stmt.query_map([from, to, device], |row| row.get(0))?;
     rows.collect::<rusqlite::Result<_>>().map_err(map_db)
 }
 
@@ -884,8 +867,7 @@ pub(crate) fn mark_stale(conn: &Connection) -> Result<()> {
             [PLAY_SLICES_VERSION_SETTING],
             |row| row.get(0),
         )
-        .optional()
-        .map_err(map_db)?;
+        .optional()?;
     let current = built.as_deref() == Some(PLAY_SLICES_VERSION.to_string().as_str());
     settings::put_setting(
         conn,
@@ -944,8 +926,7 @@ pub fn rebuild_merged(db: &Database, ids: &[String]) -> Result<()> {
                 PLAY_SLICES_VERSION.to_string(),
                 MERGE_PENDING
             ],
-        )
-        .map_err(map_db)?;
+        )?;
         Ok(())
     })
 }
@@ -961,19 +942,15 @@ pub fn spans_beside(db: &Database, game_id: &str) -> Result<Vec<(String, String,
             if steps_aside(conn, &id)? {
                 continue;
             }
-            let mut stmt = conn
-                .prepare_cached(
-                    "SELECT started_at_wall, COALESCE(ended_at_wall, ?2), device_id FROM sessions
+            let mut stmt = conn.prepare_cached(
+                "SELECT started_at_wall, COALESCE(ended_at_wall, ?2), device_id FROM sessions
                      WHERE game_id = ?1",
-                )
-                .map_err(map_db)?;
-            let rows = stmt
-                .query_map(params![id, integrity::now_timestamp()], |row| {
-                    Ok((row.get(0)?, row.get(1)?, row.get(2)?))
-                })
-                .map_err(map_db)?;
+            )?;
+            let rows = stmt.query_map(params![id, integrity::now_timestamp()], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            })?;
             for row in rows {
-                spans.push(row.map_err(map_db)?);
+                spans.push(row?);
             }
         }
         Ok(spans)
@@ -1019,12 +996,9 @@ fn rebuild_session_within(
         conn.execute(
             &format!("DELETE FROM {table} WHERE session_id = ?1"),
             [session_id],
-        )
-        .map_err(map_db)?;
+        )?;
     }
-    let session = stored_session(conn, session_id)
-        .optional()
-        .map_err(map_db)?;
+    let session = stored_session(conn, session_id).optional()?;
     let Some(session) = session.filter(|session| session.ended_at_wall.is_some()) else {
         return Ok(());
     };
@@ -1036,40 +1010,32 @@ fn rebuild_session_within(
         longest,
     )?;
     let spans = spans_of(&session, &events, None, &aside);
-    let mut insert_span = conn
-        .prepare_cached(
-            "INSERT INTO play_spans (session_id, span_start, span_end, runtime_ms, active_ms, idle_ms)
+    let mut insert_span = conn.prepare_cached(
+        "INSERT INTO play_spans (session_id, span_start, span_end, runtime_ms, active_ms, idle_ms)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-        )
-        .map_err(map_db)?;
+    )?;
     for span in &spans {
-        insert_span
-            .execute(params![
-                session_id,
-                span.start_ms,
-                span.end_ms,
-                span.runtime_ms,
-                span.active_ms,
-                span.idle_ms
-            ])
-            .map_err(map_db)?;
+        insert_span.execute(params![
+            session_id,
+            span.start_ms,
+            span.end_ms,
+            span.runtime_ms,
+            span.active_ms,
+            span.idle_ms
+        ])?;
     }
-    let mut insert = conn
-        .prepare_cached(
-            "INSERT INTO play_slices (session_id, slice_start, runtime_ms, active_ms, idle_ms)
+    let mut insert = conn.prepare_cached(
+        "INSERT INTO play_slices (session_id, slice_start, runtime_ms, active_ms, idle_ms)
              VALUES (?1, ?2, ?3, ?4, ?5)",
-        )
-        .map_err(map_db)?;
+    )?;
     for slice in slices_from(&spans) {
-        insert
-            .execute(params![
-                session_id,
-                slice.start_ms,
-                slice.runtime_ms,
-                slice.active_ms,
-                slice.idle_ms
-            ])
-            .map_err(map_db)?;
+        insert.execute(params![
+            session_id,
+            slice.start_ms,
+            slice.runtime_ms,
+            slice.active_ms,
+            slice.idle_ms
+        ])?;
     }
     Ok(())
 }
@@ -1081,19 +1047,15 @@ pub fn rebuild_for_game(db: &Database, game_id: &str) -> Result<()> {
     db.with_transaction(|conn| {
         let mut spans: Vec<(String, String, String, String)> = Vec::new();
         for id in crate::db::repo::games::with_linked(conn, game_id)? {
-            let mut stmt = conn
-                .prepare_cached(
-                    "SELECT id, started_at_wall, ended_at_wall, device_id FROM sessions
+            let mut stmt = conn.prepare_cached(
+                "SELECT id, started_at_wall, ended_at_wall, device_id FROM sessions
                      WHERE game_id = ?1 AND ended_at_wall IS NOT NULL",
-                )
-                .map_err(map_db)?;
-            let rows = stmt
-                .query_map([&id], |row| {
-                    Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
-                })
-                .map_err(map_db)?;
+            )?;
+            let rows = stmt.query_map([&id], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+            })?;
             for row in rows {
-                spans.push(row.map_err(map_db)?);
+                spans.push(row?);
             }
         }
         // A launcher session around several of them is built once.
@@ -1117,14 +1079,12 @@ pub fn rebuild_for_game(db: &Database, game_id: &str) -> Result<()> {
 /// sessions it went through.
 pub fn rebuild_all(db: &Database) -> Result<usize> {
     db.with_transaction(|conn| {
-        conn.execute_batch("DELETE FROM play_slices; DELETE FROM play_spans;")
-            .map_err(map_db)?;
+        conn.execute_batch("DELETE FROM play_slices; DELETE FROM play_spans;")?;
         let ids: Vec<String> = {
-            let mut stmt = conn
-                .prepare("SELECT id FROM sessions WHERE ended_at_wall IS NOT NULL")
-                .map_err(map_db)?;
-            let rows = stmt.query_map([], |row| row.get(0)).map_err(map_db)?;
-            rows.collect::<rusqlite::Result<_>>().map_err(map_db)?
+            let mut stmt =
+                conn.prepare("SELECT id FROM sessions WHERE ended_at_wall IS NOT NULL")?;
+            let rows = stmt.query_map([], |row| row.get(0))?;
+            rows.collect::<rusqlite::Result<_>>()?
         };
         let mut longest = LongestBeside::default();
         for id in &ids {
@@ -1135,8 +1095,7 @@ pub fn rebuild_all(db: &Database) -> Result<usize> {
              VALUES (?1, ?2, datetime('now'))
              ON CONFLICT(key) DO UPDATE SET value = ?2, updated_at = datetime('now')",
             params![PLAY_SLICES_VERSION_SETTING, PLAY_SLICES_VERSION.to_string()],
-        )
-        .map_err(map_db)?;
+        )?;
         Ok(ids.len())
     })
 }

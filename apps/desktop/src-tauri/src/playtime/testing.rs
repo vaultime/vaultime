@@ -9,7 +9,7 @@ use rusqlite::params;
 
 use crate::db::connection::Database;
 use crate::db::models::CreateGame;
-use crate::db::repo::{devices, games, map_db, sessions};
+use crate::db::repo::{devices, games, sessions};
 use crate::integrity;
 use crate::playtime::slices::rebuild_session_and_around;
 
@@ -106,8 +106,7 @@ pub fn recorded(db: &Database, game_id: &str, device: &str, start: &str, marks: 
                 (runtime - active) * MINUTE,
                 session.id
             ],
-        )
-        .map_err(map_db)?;
+        )?;
         rebuild_session_and_around(conn, &session.id)
     })
     .unwrap();

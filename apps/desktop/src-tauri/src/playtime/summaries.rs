@@ -154,18 +154,14 @@ fn stored_days_with_play<Tz: TimeZone>(
     from_ms: i64,
 ) -> Result<BTreeSet<NaiveDate>> {
     db.with_conn(|conn| {
-        let mut stmt = conn
-            .prepare_cached(
-                "SELECT DISTINCT slice_start FROM play_slices
+        let mut stmt = conn.prepare_cached(
+            "SELECT DISTINCT slice_start FROM play_slices
                  WHERE slice_start >= ?1 AND runtime_ms > 0",
-            )
-            .map_err(map_db)?;
-        let rows = stmt
-            .query_map([from_ms], |row| row.get::<_, i64>(0))
-            .map_err(map_db)?;
+        )?;
+        let rows = stmt.query_map([from_ms], |row| row.get::<_, i64>(0))?;
         let mut days = BTreeSet::new();
         for row in rows {
-            days.extend(local_day(tz, row.map_err(map_db)?));
+            days.extend(local_day(tz, row?));
         }
         Ok(days)
     })
@@ -346,15 +342,12 @@ fn started_sessions<Tz: TimeZone>(
     // Past every stored time, which all start with a four digit year.
     let to_wall = to.map_or_else(|| "~".to_owned(), wall_of);
     let mut started: Vec<Session> = db.with_conn(|conn| {
-        let mut stmt = conn
-            .prepare_cached(
-                "SELECT * FROM sessions
+        let mut stmt = conn.prepare_cached(
+            "SELECT * FROM sessions
                  WHERE started_at_wall >= ?1 AND started_at_wall < ?2
                    AND (ended_at_wall IS NULL OR runtime_ms > 0)",
-            )
-            .map_err(map_db)?;
-        stmt.query_map(params![from_wall, to_wall], row_to_session)
-            .map_err(map_db)?
+        )?;
+        stmt.query_map(params![from_wall, to_wall], row_to_session)?
             .collect::<rusqlite::Result<Vec<_>>>()
             .map_err(map_db)
     })?;
@@ -801,8 +794,7 @@ mod tests {
                 "UPDATE sessions SET runtime_ms = ?1, elapsed_monotonic_ms = ?1, active_ms = ?1
                  WHERE id = ?2",
                 params![runtime, session.id],
-            )
-            .map_err(map_db)?;
+            )?;
             Ok(())
         })
         .unwrap();
