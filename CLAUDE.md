@@ -63,7 +63,8 @@ packaging/android/  Android build image, APK build and emulator smoke test
 packaging/aur/      PKGBUILD of the vaultime-bin AUR package, made from the deb
 packaging/winget/   winget manifests of the latest release
 scripts/            Dev helpers: Linux checks, packaging, cloud round trip, site
-                    deploy, release upload, logo, UI screenshots, social preview
+                    deploy, release upload, logo, UI screenshots, layout
+                    checks, social preview
 assets/             Brand assets, the README screenshots and the social preview
 LICENSES/           The text of every license in use
 REUSE.toml          Licenses of the files without SPDX lines
@@ -89,7 +90,23 @@ Frontend, from `apps/desktop`:
   `vi.resetModules()`, as `cloud-api.test.ts` does. A new page goes into
   `features/shell/pages.tsx`, which routes, the rail and the palette read.
   `App.test.tsx` opens every route on the sample data of `dev/mock-ipc.ts`,
-  fails on any logged error and fails for a route it does not open.
+  fails on any logged error and fails for a route that `dev/sample-pages.ts`
+  leaves out, the list the layout checks measure too.
+- `bash ../../scripts/layout-check.sh` runs the layout checks in `layout/`:
+  every sample page, measured screen by screen by `layout/probe.ts` at the
+  smallest free window and each preset in Edge on Windows and in WebKit, and
+  at two phone sizes in Chromium's phone mode. Each engine runs where it
+  draws text as the app does, so the Linux passes run in Playwright's image
+  through Docker. The probe finds a page wider than the window, a box that
+  scrolls sideways, text off screen, cut off without an ellipsis, shortened
+  in a control or over other text, edges a pixel or so apart and icons off
+  the middle of their label, and on a phone targets under 48 dp and text
+  under 11px. A deliberate case, like a row meant to scroll sideways,
+  carries `data-layout-allow="<rule> -- <reason>"`. Phone findings only
+  report until the phone layout lands (`PHONE_GATE` in `layout/pages.ts`).
+  CI runs both passes, the Linux one in the same image, whose tag a test
+  keeps at the Playwright of `package-lock.json`, and keeps the report with
+  each finding boxed.
 - `VITE_MOCK_IPC=1 npx vite build --outDir dist-mock`, then
   `npx vite preview --outDir dist-mock` shows the UI in a browser with sample
   data. `bash ../../scripts/ui-screenshots.sh <folder> [page ...]` captures
@@ -325,7 +342,8 @@ App logs: `%LOCALAPPDATA%\com.vaultime.app\logs` on Windows and
   takes a wash of the running game's colors.
 - The window opens at a fixed preset size unless the player picks Free, so
   pages are laid out for those sizes, down to 1024x640, and still work in a
-  free window down to 900x600.
+  free window down to 900x600. The layout checks hold every page to that at
+  each of those sizes.
 - Write about play in plain sentences ("A long evening in Elden Ring"), not
   tables. Sessions read like a journal, with wording that varies from session
   to session but stays the same for each one.

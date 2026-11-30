@@ -45,6 +45,68 @@ jobs:
       - name: Website
         run: python3 ../../scripts/build-site.py
 
+  # Every page measured in the engine each platform ships: Edge on Windows for
+  # WebView2, WebKit and Chromium in phone mode on Linux for WebKitGTK and
+  # Android's WebView. The report shows each finding boxed on the page.
+  layout-windows:
+    name: Layout (Windows)
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+        working-directory: apps/desktop
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: apps/desktop/package-lock.json
+      - run: npm ci
+      - name: Sample UI
+        run: bash ../../scripts/layout-check.sh build
+      - name: Layout checks
+        run: bash ../../scripts/layout-check.sh windows
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: always()
+        with:
+          name: layout-windows
+          path: apps/desktop/layout-report/windows
+          if-no-files-found: ignore
+          retention-days: 14
+
+  # In the image scripts/layout-check.sh uses here, so a pass here is a pass
+  # there. A layout test keeps its tag at the Playwright of package-lock.json.
+  layout-linux:
+    name: Layout (Linux)
+    runs-on: ubuntu-24.04
+    container:
+      image: mcr.microsoft.com/playwright:v1.65.1-noble
+      options: --ipc=host
+    defaults:
+      run:
+        shell: bash
+        working-directory: apps/desktop
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: apps/desktop/package-lock.json
+      - run: npm ci
+      - name: Sample UI
+        run: bash ../../scripts/layout-check.sh build
+      - name: Layout checks
+        run: bash ../../scripts/layout-check.sh linux
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: always()
+        with:
+          name: layout-linux
+          path: apps/desktop/layout-report/linux
+          if-no-files-found: ignore
+          retention-days: 14
+
   desktop:
     name: Desktop core (${{ matrix.platform }})
     strategy:

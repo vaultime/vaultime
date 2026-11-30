@@ -19,6 +19,13 @@ for (const size of DESKTOP_SIZES) {
   });
 }
 
+test("CI runs the Linux passes in the image of this Playwright", () => {
+  const ci = fs.readFileSync(new URL("../../../.github/workflows/ci.yml", import.meta.url), "utf8");
+  const lock = JSON.parse(fs.readFileSync(new URL("../package-lock.json", import.meta.url), "utf8"));
+  const version = lock.packages["node_modules/@playwright/test"].version;
+  expect(ci).toContain(`image: mcr.microsoft.com/playwright:v${version}-noble`);
+});
+
 test("the sizes are the window presets and the smallest free window of the core", () => {
   const constants = fs.readFileSync(new URL("../src-tauri/src/constants.rs", import.meta.url), "utf8");
   const presets = [...constants.matchAll(/\("(\w+)", (\d+), (\d+)\)/g)].map(([, , width, height]) => `${width}x${height}`);
