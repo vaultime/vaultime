@@ -54,13 +54,14 @@ export function PlayBars({
   const point = shown ? points[shown.index] : null;
 
   return (
-    <figure className="flex flex-col gap-2.5">
+    <figure className="@container flex flex-col gap-2.5">
       <div ref={frame} className="relative">
         <ol
           aria-label={label}
           onMouseLeave={() => setShown(null)}
           className={cn(
-            "relative flex h-[132px] items-end gap-2.5 border-b border-hairline",
+            // The gaps narrow first, so thirty bars keep a width on a phone.
+            "relative flex h-[132px] items-end gap-0.5 border-b border-hairline @min-[400px]:gap-1 @min-[560px]:gap-2.5",
             axis === "all" && "justify-center",
           )}
         >
