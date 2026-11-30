@@ -18,20 +18,25 @@ import java.util.Locale
 /** The tag of what Vaultime logs from Kotlin, which the smoke test reads. */
 internal const val LOG_TAG = "Vaultime"
 
+// WebView's text zoom that leaves fonts at the size the page gives them.
+private const val FULL_SIZE_PERCENT = 100
+
 /**
  * Keeps the page clear of the system bars, the cutout and the keyboard, and
  * tells it about the screen around it, as `env()` would in a browser, with
  * CSS variables on its root: `--inset-top`, `--inset-right`,
  * `--inset-bottom` and `--inset-left` for bars over the page,
  * `--gesture-left`, `--gesture-right` and `--gesture-bottom` for the strips
- * where a swipe means back or home, and `--keyboard` for the height of the
- * keyboard, which the page already sits above, so it can make room. Values
- * are CSS pixels.
+ * where a swipe means back or home, `--keyboard` for the height of the
+ * keyboard, which the page already sits above, so it can make room, all in
+ * CSS pixels, and `--os-text-scale` for the text size the player picked.
  *
  * WebView reports bars to `env(safe-area-inset-*)` only from version 140
  * and the keyboard only from 139, and never the gesture strips, so the
  * activity moves the page out from under the bars and the keyboard itself,
- * as a desktop window would. The page then sees no bars over it.
+ * as a desktop window would. The page then sees no bars over it. WebView
+ * would also grow every font by the text size and leave the boxes around
+ * them as they are, so the page grows its text itself instead.
  */
 class PageEnvironment(private val activity: Activity, private val webView: WebView) {
   private var margins = Insets.NONE
@@ -41,6 +46,7 @@ class PageEnvironment(private val activity: Activity, private val webView: WebVi
   private var told = true
 
   fun attach() {
+    webView.settings.textZoom = FULL_SIZE_PERCENT
     ViewCompat.setOnApplyWindowInsetsListener(webView) { view, insets ->
       val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
       val keyboard = insets.getInsets(WindowInsetsCompat.Type.ime())
@@ -57,14 +63,15 @@ class PageEnvironment(private val activity: Activity, private val webView: WebVi
       }
       send(
         linkedMapOf(
-          "--inset-top" to 0,
-          "--inset-right" to 0,
-          "--inset-bottom" to 0,
-          "--inset-left" to 0,
-          "--gesture-left" to maxOf(gestures.left - next.left, 0),
-          "--gesture-right" to maxOf(gestures.right - next.right, 0),
-          "--gesture-bottom" to maxOf(gestures.bottom - next.bottom, 0),
-          "--keyboard" to if (typing) keyboard.bottom else 0,
+          "--inset-top" to cssPx(0),
+          "--inset-right" to cssPx(0),
+          "--inset-bottom" to cssPx(0),
+          "--inset-left" to cssPx(0),
+          "--gesture-left" to cssPx(maxOf(gestures.left - next.left, 0)),
+          "--gesture-right" to cssPx(maxOf(gestures.right - next.right, 0)),
+          "--gesture-bottom" to cssPx(maxOf(gestures.bottom - next.bottom, 0)),
+          "--keyboard" to cssPx(if (typing) keyboard.bottom else 0),
+          "--os-text-scale" to String.format(Locale.ROOT, "%.2f", activity.resources.configuration.fontScale),
         ),
       )
       // Zeroed rather than consumed, so WebView keeps no padding of its own
@@ -78,7 +85,7 @@ class PageEnvironment(private val activity: Activity, private val webView: WebVi
     }
   }
 
-  /** Asks again after the screen changed, such as its density. */
+  /** Asks again after the screen changed, such as its density or text size. */
   fun refresh() {
     told = false
     ViewCompat.requestApplyInsets(webView)
@@ -88,9 +95,7 @@ class PageEnvironment(private val activity: Activity, private val webView: WebVi
    * Sets the values on the page shown now and on every page loaded later,
    * before its own scripts run. Says in the log whether the page took them.
    */
-  private fun send(values: Map<String, Int>) {
-    val density = activity.resources.displayMetrics.density
-    val css = values.map { (name, px) -> name to String.format(Locale.ROOT, "%.2fpx", px / density) }
+  private fun send(css: Map<String, String>) {
     val script = buildString {
       append("(() => { const root = document.documentElement; if (!root) return false; ")
       for ((name, value) in css) append("root.style.setProperty('$name', '$value'); ")
@@ -104,9 +109,12 @@ class PageEnvironment(private val activity: Activity, private val webView: WebVi
     }
     sent = script
     val margin = "margins ${margins.left} ${margins.top} ${margins.right} ${margins.bottom}"
-    val summary = css.joinToString(", ") { (name, value) -> "$name $value" }
+    val summary = css.entries.joinToString(", ") { (name, value) -> "$name $value" }
     webView.evaluateJavascript(script) { took -> Log.i(LOG_TAG, "page environment $margin, $summary, the page took it: $took") }
   }
+
+  /** Device pixels as CSS pixels. */
+  private fun cssPx(px: Int) = String.format(Locale.ROOT, "%.2fpx", px / activity.resources.displayMetrics.density)
 
   /** Sets the values again on a page that just loaded, for WebViews without start scripts. */
   fun pageChanged() {

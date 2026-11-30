@@ -44,7 +44,8 @@ downloads.
   clear of the system bars, the cutout and the keyboard itself, as WebView
   reports them only from version 140, and tells the page the rest as CSS
   variables on its root, set before its scripts run: `--gesture-*` for the
-  strips where a swipe means back or home and `--keyboard`
+  strips where a swipe means back or home, `--keyboard` and
+  `--os-text-scale`, as WebView's own text zoom is off
   (`PageEnvironment.kt`). The bars take the window tone of the page through
   `set_window_look`, as the title bar does on a desktop. The smoke test
   checks that the page hears them and colors the bars.

@@ -5,9 +5,10 @@
 # Installs the APK on the running emulator or phone, gives it usage access,
 # starts Vaultime and checks that the core opened its data, asked the usage
 # plugin and nothing crashed, that the library colors the bars, that the
-# page hears where the bars are when the screen turns, and that back on the
-# first page leaves it running. Saves what the screen shows at the start to
-# the second argument, and the library beside it with -home in its name.
+# page hears where the bars are when the screen turns and of a larger text
+# size, and that back on the first page leaves it running. Saves what the
+# screen shows at the start to the second argument, and the library beside
+# it with -home and with -large-text in its name.
 #
 #   packaging/android/smoke-test.sh <apk> [screenshot.png]
 set -euo pipefail
@@ -15,6 +16,7 @@ set -euo pipefail
 apk=${1:?usage: smoke-test.sh <apk> [screenshot.png]}
 shot=${2:-vaultime-android.png}
 home_shot=${shot%.png}-home.png
+large_text_shot=${shot%.png}-large-text.png
 package=com.vaultime.app
 # How long the core may take to register the device, in seconds.
 start_budget=90
@@ -26,8 +28,9 @@ grant_tries=10
 idle_budget=120
 # How long Android may take to show the home screen after back, in seconds.
 back_wait=3
-# How long the page may take to hear of a turned screen, in seconds.
-turn_wait=3
+# How long the page may take to hear of a turned screen or a new text
+# size, in seconds.
+change_wait=3
 # How long the library may take to color the bars, in seconds.
 look_budget=30
 # How often to look for what to tap while WebView builds its accessibility tree.
@@ -155,12 +158,24 @@ fi
 adb logcat -c
 change accelerometer_rotation 0
 change user_rotation 1
-sleep "$turn_wait"
+sleep "$change_wait"
 turned=$(adb logcat -d)
 restore
 grep "page environment" <<<"$turned" | tail -n 1 || true
 grep -q "the page took it: true" <<<"$turned" || { echo "the page did not hear where the bars are after turning"; status=1; }
 [ "$(adb shell pidof "$package" | tr -d '\r')" = "$pid" ] || { echo "Vaultime did not keep running when the screen turned"; status=1; }
+
+# The page grows its text with the text size the player picks, without a
+# restart.
+adb logcat -c
+change font_scale 2.0
+sleep "$change_wait"
+scaled=$(adb logcat -d)
+adb exec-out screencap -p > "$large_text_shot"
+restore
+grep "page environment" <<<"$scaled" | tail -n 1 || true
+grep -q -- "--os-text-scale 2.00, the page took it: true" <<<"$scaled" || { echo "the page did not hear of the larger text"; status=1; }
+[ "$(adb shell pidof "$package" | tr -d '\r')" = "$pid" ] || { echo "Vaultime did not keep running when the text grew"; status=1; }
 
 # Back on the first page belongs to Android, which sends the app to the
 # background and plays its back to home animation. The app keeps running, so
