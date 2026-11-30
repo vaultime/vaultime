@@ -26,7 +26,9 @@ Thumbs.db
 .env.*.local
 
 # Tauri
-apps/desktop/src-tauri/gen/
+apps/desktop/src-tauri/gen/*
+# The Android project, which the Tauri CLI writes once.
+!apps/desktop/src-tauri/gen/android/
 apps/desktop/src-tauri/.cargo/config.toml
 # Where ts-rs writes when cargo runs outside apps/desktop, which misses
 # its settings in apps/desktop/.cargo.

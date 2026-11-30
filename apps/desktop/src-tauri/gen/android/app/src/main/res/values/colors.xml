@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck -->
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<resources>
+    <!-- The graphite tile of the icons, GRAPHITE in scripts/build-brand.py. -->
+    <color name="ic_launcher_background">#FF17181A</color>
+    <!-- The window tone of the default look in src/index.css, until the page paints. -->
+    <color name="window">#FF080809</color>
+</resources>

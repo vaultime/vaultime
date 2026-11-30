@@ -40,11 +40,32 @@ path = [
 SPDX-FileCopyrightText = "2026 Dominik Schwimmbeck"
 SPDX-License-Identifier = "AGPL-3.0-or-later"
 
+# The Android project as the Tauri CLI writes it from its templates, with
+# small changes under the same terms. Files added here carry their own lines.
+[[annotations]]
+path = "apps/desktop/src-tauri/gen/android/**"
+SPDX-FileCopyrightText = [
+  "2019-2026 The Tauri Programme within The Commons Conservancy",
+  "2026 Dominik Schwimmbeck",
+]
+SPDX-License-Identifier = "Apache-2.0 OR MIT"
+
+# The Gradle wrapper.
+[[annotations]]
+path = [
+  "apps/desktop/src-tauri/gen/android/gradlew",
+  "apps/desktop/src-tauri/gen/android/gradlew.bat",
+  "apps/desktop/src-tauri/gen/android/gradle/wrapper/*",
+]
+SPDX-FileCopyrightText = "2015-2026 the original authors of Gradle"
+SPDX-License-Identifier = "Apache-2.0"
+
 # The free software licenses do not cover the name and the logo.
 [[annotations]]
 path = [
   "assets/vaultime-*",
   "apps/desktop/src-tauri/icons/*",
+  "apps/desktop/src-tauri/gen/android/app/src/main/res/mipmap-*/*.png",
 ]
 SPDX-FileCopyrightText = "2026 Dominik Schwimmbeck"
 SPDX-License-Identifier = "LicenseRef-Vaultime-Brand"
