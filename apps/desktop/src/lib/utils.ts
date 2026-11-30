@@ -2,9 +2,29 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { clsx, type ClassValue } from "clsx"
-import { twMerge } from "tailwind-merge"
+import { extendTailwindMerge } from "tailwind-merge"
 import { warn } from "@/lib/platform"
 import type { CoreError } from "@/lib/types"
+
+/** The named text sizes of index.css, so `cn` tells them from text colors. */
+export const TEXT_SIZES = [
+  "tick",
+  "fine",
+  "meta",
+  "control",
+  "ui",
+  "nav",
+  "row",
+  "lead",
+  "story-sm",
+  "story",
+  "title",
+  "headline",
+  "hero-sm",
+  "hero",
+]
+
+const twMerge = extendTailwindMerge({ extend: { theme: { text: TEXT_SIZES } } })
 
 export function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs))

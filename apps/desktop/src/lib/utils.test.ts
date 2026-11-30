@@ -3,7 +3,19 @@
 
 import { describe, expect, it } from "vitest";
 
-import { describeError } from "./utils";
+import css from "../index.css?raw";
+import { cn, describeError, TEXT_SIZES } from "./utils";
+
+describe("cn", () => {
+  it("knows every text size of the theme", () => {
+    expect([...css.matchAll(/^\s*--text-([a-z-]+):/gm)].map((match) => match[1])).toEqual(TEXT_SIZES);
+  });
+
+  it("keeps a text color beside a named size and lets the later size win", () => {
+    expect(cn("text-faint text-meta")).toBe("text-faint text-meta");
+    expect(cn("text-sm text-faint", "text-nav")).toBe("text-faint text-nav");
+  });
+});
 
 describe("errors", () => {
   it("read the message of the core's errors, of thrown errors and of plain values", () => {

@@ -112,7 +112,7 @@
   height: 28px;
   padding: 0 10px;
   border-radius: 6px;
-  font-size: 12.5px;
+  font-size: var(--text-control);
   font-weight: 500;
   white-space: nowrap;
   color: var(--soft);
@@ -137,7 +137,7 @@
 
 /* Small labels in sentence case above values and sections. */
 @utility label-small {
-  font-size: 0.75rem;
+  font-size: var(--text-xs);
   font-weight: 500;
   color: var(--faint);
 }
@@ -184,6 +184,43 @@
     scrollbar-color: var(--hairline-strong) transparent;
     scrollbar-width: thin;
   }
+}
+
+/*
+ * Text sizes beside Tailwind's xs to 2xl. Each sets only the size, so the
+ * line height comes from the parent or a leading class. Only sizes bound to
+ * one drawing stay in pixels: the letters of tiny cover placeholders, the
+ * wordmark and the big numbers of the year's story cards.
+ */
+@theme {
+  /* Hours of charts and clocks. */
+  --text-tick: 10px;
+  /* Fine print and keyboard hints. */
+  --text-fine: 11px;
+  /* Counts, badges and meta lines. */
+  --text-meta: 11.5px;
+  /* Buttons, segments and small controls. */
+  --text-control: 12.5px;
+  /* Interface text. */
+  --text-ui: 13px;
+  /* Entries of the rail and of lists, titles in the live bar. */
+  --text-nav: 13.5px;
+  /* Titles and values of rows. */
+  --text-row: 15px;
+  /* The sentence under a title, values that stand out. */
+  --text-lead: 17px;
+  /* Quieter sentences about play, the clock of the live bar. */
+  --text-story-sm: 19px;
+  /* Sentences of the journal and its day titles. */
+  --text-story: 22px;
+  /* Page titles. */
+  --text-title: 28px;
+  /* The title of a year in games. */
+  --text-headline: 46px;
+  /* Hero titles in windows under 1280px. */
+  --text-hero-sm: 52px;
+  /* Hero titles of Home and game pages. */
+  --text-hero: 66px;
 }
 
 @theme inline {

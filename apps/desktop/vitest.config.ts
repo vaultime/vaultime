@@ -25,6 +25,8 @@ export default defineConfig({
   resolve: viteConfig.resolve,
   test: {
     isolate: false,
+    // Styles stay out of tests, but a test may read a stylesheet as text.
+    css: { include: [/\.css\?raw$/] },
     projects: [
       ...TIME_ZONES.map((zone) => ({
         extends: true,

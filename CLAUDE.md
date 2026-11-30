@@ -271,7 +271,10 @@ App logs: `%LOCALAPPDATA%\com.vaultime.app\logs` on Windows and
   and the units smaller in big numbers. Geist Mono only for running clocks,
   times of day, chart hours, codes and paths. Durations read "4h 05m", "142h"
   and "40m". Labels are small and in sentence case (`label-small`), never
-  spaced capitals.
+  spaced capitals. Sizes come from the named scale in `index.css`, like
+  `text-ui` (13px) and `text-meta` (11.5px), beside Tailwind's `text-xs` to
+  `text-2xl`, never pixel classes, and `TEXT_SIZES` in `lib/utils.ts` tells
+  `cn` the names. Only sizes bound to one drawing stay in pixels.
 - Surfaces: panels (`panel`) and cards with a faint 1px inner line, hairline
   rules inside them, no glows. No live blurs in the app: art is blurred once
   into a canvas (`StillBlur`) and controls over the page take a fuller
