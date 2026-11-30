@@ -19,3 +19,5 @@ pub mod pcs;
 pub mod playtime;
 pub mod sessions;
 pub mod sync_folder;
+#[cfg(desktop)]
+pub mod window;

@@ -1,16 +1,16 @@
 // SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The app itself: its version, settings, window and what the tracker detects.
+//! The app itself: its version, settings and what the tracker detects.
 
 use std::path::Path;
 use std::sync::Arc;
 
 use serde::Serialize;
-use tauri::{AppHandle, Manager, State};
+use tauri::State;
 
 use crate::AppContext;
-use crate::constants::{PAGE_SETTINGS, POLL_INTERVAL, WINDOW_SIZE_SETTING};
+use crate::constants::{PAGE_SETTINGS, POLL_INTERVAL};
 use crate::db::connection::Database;
 use crate::db::models::Setting;
 use crate::db::repo::settings;
@@ -19,7 +19,6 @@ use crate::integrity::ledger;
 use crate::platform::activity::{foreground_detection_strategy, idle_detection_strategy};
 use crate::platform::controller;
 use crate::tracking::engine::TrackingEngine;
-use crate::window_size::{self, WindowSizeState};
 
 #[tauri::command]
 pub fn get_app_version(app_context: State<'_, AppContext>) -> Result<String, VaultimeError> {
@@ -82,46 +81,6 @@ pub struct TrackingDiagnostics {
     pub controller_detection: String,
     pub controllers_connected: usize,
     pub poll_interval_seconds: u64,
-}
-
-/// Where closing the window leaves Vaultime: in the tray, minimized on a
-/// desktop that shows no tray icons, or quit without a tray.
-#[tauri::command]
-pub fn tray_status(tray: State<'_, crate::tray::TrayState>) -> crate::tray::TrayStatus {
-    tray.status()
-}
-
-fn main_window(app: &AppHandle) -> Result<tauri::WebviewWindow, VaultimeError> {
-    app.get_webview_window("main")
-        .ok_or_else(|| VaultimeError::Invalid("the Vaultime window is not open".into()))
-}
-
-/// The window size picked on this PC and which presets fit its screen.
-#[tauri::command]
-pub fn get_window_size(
-    app: AppHandle,
-    db: State<'_, Arc<Database>>,
-) -> Result<WindowSizeState, VaultimeError> {
-    Ok(window_size::state(
-        &main_window(&app)?,
-        window_size::saved_choice(&db),
-    ))
-}
-
-/// Saves a window size for this PC and gives the window that size right away.
-#[tauri::command]
-pub fn set_window_size(
-    app: AppHandle,
-    db: State<'_, Arc<Database>>,
-    choice: String,
-) -> Result<WindowSizeState, VaultimeError> {
-    if !window_size::is_choice(&choice) {
-        return Err(VaultimeError::Invalid(format!(
-            "{choice} is not a window size"
-        )));
-    }
-    settings::set_setting(&db, WINDOW_SIZE_SETTING, &choice)?;
-    Ok(window_size::apply(&main_window(&app)?, &choice, false))
 }
 
 #[tauri::command(async)]

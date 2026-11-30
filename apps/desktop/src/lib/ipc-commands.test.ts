@@ -7,8 +7,12 @@ import core from "../../src-tauri/src/lib.rs?raw";
 import wrappers from "./tauri.ts?raw";
 
 function handled(source: string): string[] {
-  const start = source.indexOf("generate_handler![");
-  const list = source.slice(start, source.indexOf("]", start));
+  const marker = "generate_handler![";
+  // Without attributes like #[cfg(desktop)], whose brackets end no list.
+  const rest = source
+    .slice(source.indexOf(marker) + marker.length)
+    .replace(/#\[[^\]]*\]/g, "");
+  const list = rest.slice(0, rest.indexOf("]"));
   return list
     .split(",")
     .map((entry) => entry.trim().split("::").pop() ?? "")

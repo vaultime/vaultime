@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use log::info;
 use rfd::{MessageButtons, MessageDialog, MessageDialogResult, MessageLevel};
-use tauri::{Emitter, Manager};
+use tauri::{Emitter, Manager, WindowEvent};
 
 use crate::assets::{self, AssetManager};
 use crate::boot;
@@ -23,8 +23,45 @@ const DIALOG_TITLE: &str = "Vaultime";
 const RESTORE: &str = "Restore the backup";
 const QUIT: &str = "Quit";
 
+/// The app with the plugins and window events of the desktop, logging
+/// with `log` from right after the single instance check.
+pub(crate) fn builder(log: tauri::plugin::TauriPlugin<tauri::Wry>) -> tauri::Builder<tauri::Wry> {
+    tauri::Builder::default()
+        // Must be registered first. A second instance would track every game twice.
+        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+            // A login item that starts a second time stays out of sight, as
+            // the first start does.
+            if !args.iter().any(|arg| arg == tray::MINIMIZED_ARG) {
+                tray::show_main_window(app);
+            }
+        }))
+        .plugin(log)
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(
+            tauri_plugin_autostart::Builder::new()
+                .arg(tray::MINIMIZED_ARG)
+                .build(),
+        )
+        .setup(setup)
+        .on_window_event(|window, event| {
+            if window.label() != "main" {
+                return;
+            }
+            match event {
+                WindowEvent::CloseRequested { api, .. }
+                    if tray::close_to_tray(window.app_handle()) =>
+                {
+                    api.prevent_close();
+                    tray::put_main_window_away(window.app_handle());
+                }
+                WindowEvent::Resized(_) => window_size::on_main_resized(window.app_handle()),
+                _ => {}
+            }
+        })
+}
+
 /// Opens the core, starts tracking and creates the tray.
-pub(crate) fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
+fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     boot::log_panics();
     let app_dir = app.path().app_data_dir().unwrap_or_else(|error| {
         fatal(&format!("Vaultime could not find its data folder. {error}"))

@@ -10,6 +10,7 @@ pub mod boot;
 pub mod commands;
 pub mod constants;
 pub mod db;
+#[cfg(desktop)]
 mod desktop;
 pub mod discovery;
 pub mod earlier;
@@ -30,9 +31,12 @@ pub mod share;
 #[cfg(windows)]
 pub mod shortcut_icon;
 pub mod tracking;
+#[cfg(desktop)]
 pub mod tray;
 pub mod updates;
+#[cfg(desktop)]
 pub mod window_look;
+#[cfg(desktop)]
 pub mod window_size;
 
 #[cfg(test)]
@@ -43,7 +47,7 @@ mod test_support;
 use std::path::PathBuf;
 
 use log::LevelFilter;
-use tauri::{Manager, RunEvent, WindowEvent};
+use tauri::{Manager, RunEvent};
 use tauri_plugin_log::{RotationStrategy, Target, TargetKind};
 
 use assets::AssetManager;
@@ -58,26 +62,15 @@ pub struct AppContext {
 }
 
 pub fn run() {
-    tauri::Builder::default()
-        // Must be registered first. A second instance would track every game twice.
-        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
-            // A login item that starts a second time stays out of sight, as
-            // the first start does.
-            if !args.iter().any(|arg| arg == tray::MINIMIZED_ARG) {
-                tray::show_main_window(app);
-            }
-        }))
-        .plugin(log_plugin())
+    #[cfg(desktop)]
+    let builder = desktop::builder(log_plugin());
+    // Phones get their shell with the Android app.
+    #[cfg(mobile)]
+    let builder = tauri::Builder::default().plugin(log_plugin());
+    builder
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
-        .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
-        .plugin(
-            tauri_plugin_autostart::Builder::new()
-                .arg(tray::MINIMIZED_ARG)
-                .build(),
-        )
-        .setup(desktop::setup)
         // Cached artwork, served from the disk instead of sent as text.
         .register_asynchronous_uri_scheme_protocol(ART_SCHEME, |context, request, responder| {
             let app = context.app_handle().clone();
@@ -86,21 +79,6 @@ pub fn run() {
                 let cache_dir = assets.as_ref().map(|assets| assets.cache_dir());
                 responder.respond(assets::art::respond(cache_dir, request.uri().path()));
             });
-        })
-        .on_window_event(|window, event| {
-            if window.label() != "main" {
-                return;
-            }
-            match event {
-                WindowEvent::CloseRequested { api, .. }
-                    if tray::close_to_tray(window.app_handle()) =>
-                {
-                    api.prevent_close();
-                    tray::put_main_window_away(window.app_handle());
-                }
-                WindowEvent::Resized(_) => window_size::on_main_resized(window.app_handle()),
-                _ => {}
-            }
         })
         .invoke_handler(command_handler())
         .build(tauri::generate_context!())
@@ -209,9 +187,12 @@ fn command_handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'sta
         commands::app::list_settings,
         commands::app::set_setting,
         commands::app::get_tracking_diagnostics,
-        commands::app::tray_status,
-        commands::app::get_window_size,
-        commands::app::set_window_size,
+        #[cfg(desktop)]
+        commands::window::tray_status,
+        #[cfg(desktop)]
+        commands::window::get_window_size,
+        #[cfg(desktop)]
+        commands::window::set_window_size,
         commands::discovery::discover_games,
         commands::discovery::discover_steam_games,
         commands::discovery::discover_launcher_games,
@@ -242,6 +223,7 @@ fn command_handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'sta
         appearance::set_background_image,
         appearance::set_background_from_game,
         appearance::clear_background_image,
+        #[cfg(desktop)]
         window_look::set_window_look,
     ]
 }

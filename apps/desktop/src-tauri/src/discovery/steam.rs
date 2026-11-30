@@ -152,6 +152,7 @@ pub(crate) fn find_steam_root() -> Option<PathBuf> {
 }
 
 fn steam_root_candidates() -> Vec<PathBuf> {
+    #[cfg_attr(mobile, allow(unused_mut, reason = "phones have no Steam"))]
     let mut candidates = Vec::new();
 
     #[cfg(windows)]

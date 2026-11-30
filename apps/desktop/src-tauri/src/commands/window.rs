@@ -1,0 +1,54 @@
+// SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The window and the tray of the desktop app.
+
+use std::sync::Arc;
+
+use tauri::{AppHandle, Manager, State};
+
+use crate::constants::WINDOW_SIZE_SETTING;
+use crate::db::connection::Database;
+use crate::db::repo::settings;
+use crate::error::VaultimeError;
+use crate::window_size::{self, WindowSizeState};
+
+/// Where closing the window leaves Vaultime: in the tray, minimized on a
+/// desktop that shows no tray icons, or quit without a tray.
+#[tauri::command]
+pub fn tray_status(tray: State<'_, crate::tray::TrayState>) -> crate::tray::TrayStatus {
+    tray.status()
+}
+
+fn main_window(app: &AppHandle) -> Result<tauri::WebviewWindow, VaultimeError> {
+    app.get_webview_window("main")
+        .ok_or_else(|| VaultimeError::Invalid("the Vaultime window is not open".into()))
+}
+
+/// The window size picked on this PC and which presets fit its screen.
+#[tauri::command]
+pub fn get_window_size(
+    app: AppHandle,
+    db: State<'_, Arc<Database>>,
+) -> Result<WindowSizeState, VaultimeError> {
+    Ok(window_size::state(
+        &main_window(&app)?,
+        window_size::saved_choice(&db),
+    ))
+}
+
+/// Saves a window size for this PC and gives the window that size right away.
+#[tauri::command]
+pub fn set_window_size(
+    app: AppHandle,
+    db: State<'_, Arc<Database>>,
+    choice: String,
+) -> Result<WindowSizeState, VaultimeError> {
+    if !window_size::is_choice(&choice) {
+        return Err(VaultimeError::Invalid(format!(
+            "{choice} is not a window size"
+        )));
+    }
+    settings::set_setting(&db, WINDOW_SIZE_SETTING, &choice)?;
+    Ok(window_size::apply(&main_window(&app)?, &choice, false))
+}

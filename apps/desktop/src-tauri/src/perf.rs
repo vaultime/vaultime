@@ -381,6 +381,7 @@ fn poll_timings(
         let running = sessions::get_active_sessions(db, "device").unwrap();
         format!("{} running", running.len())
     });
+    #[cfg(desktop)]
     timed("tray status", &mut || {
         let (_, running) = crate::tray::status_lines(db, live, "device", Utc::now()).unwrap();
         format!("{} running", running.len())
