@@ -1,0 +1,396 @@
+// SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+use super::plan::event_hashes;
+use super::table_columns;
+use super::{Plan, Planned, SOURCE, Staged, Take};
+use crate::assets::{AssetManager, is_plain_name};
+use crate::constants::ASSET_CACHE_DIR;
+use crate::db::connection::Database;
+use crate::db::repo::map_db;
+use crate::error::{Result, VaultimeError};
+use crate::integrity::{self, ledger};
+use crate::platform::process::file_name;
+use crate::playtime::slices;
+use log::warn;
+use rusqlite::{Connection, Transaction, TransactionBehavior, params};
+use std::collections::HashSet;
+use std::fs;
+use std::path::Path;
+
+/// Runs `copy` in one transaction with the staged backup at `path`
+/// attached.
+pub(super) fn copy_from<T>(
+    db: &Database,
+    path: &Path,
+    copy: impl FnOnce(&Connection) -> Result<T>,
+) -> Result<T> {
+    db.with_conn(|conn| {
+        attach(conn, path)?;
+        // Rolled back when dropped unless committed, also when the commit fails.
+        let written = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)
+            .map_err(map_db)
+            .and_then(|transaction| {
+                let copied = copy(&transaction)?;
+                transaction.commit()?;
+                Ok(copied)
+            });
+        let detached = conn
+            .execute_batch(&format!("DETACH DATABASE {SOURCE}"))
+            .map_err(map_db);
+        let copied = written?;
+        detached?;
+        Ok(copied)
+    })
+}
+
+pub(super) fn attach(conn: &Connection, path: &Path) -> Result<()> {
+    conn.execute(
+        &format!("ATTACH DATABASE ?1 AS {SOURCE}"),
+        [path.to_string_lossy()],
+    )?;
+    Ok(())
+}
+
+/// `INSERT` of the given columns of `table` from the attached backup.
+fn copy_statement(conn: &Connection, table: &str, conflict: &str, filter: &str) -> Result<String> {
+    let columns = table_columns(conn, "main", table)?.join(", ");
+    Ok(format!(
+        "INSERT {conflict} INTO main.{table} ({columns})
+         SELECT {columns} FROM {SOURCE}.{table} WHERE {filter}"
+    ))
+}
+
+/// A list of ids as the JSON array the copy statements read with
+/// `json_each`.
+fn json_list<'a>(ids: impl IntoIterator<Item = &'a str>) -> String {
+    serde_json::to_string(&ids.into_iter().collect::<Vec<_>>()).unwrap_or_else(|_| "[]".into())
+}
+
+/// Matches an id against the JSON list in the first parameter.
+const IN_LIST: &str = "IN (SELECT value FROM json_each(?1))";
+
+/// Why a merge stops when the copy does not match what was checked.
+const READ_DIFFERENTLY: &str =
+    "this backup reads differently from one moment to the next, so nothing was merged";
+
+/// Stops the merge unless a copy wrote exactly the rows the plan expects.
+fn expect_rows(written: usize, expected: usize) -> Result<()> {
+    if written == expected {
+        Ok(())
+    } else {
+        Err(VaultimeError::Backup(READ_DIFFERENTLY.into()))
+    }
+}
+
+/// Copies everything the plan takes in, inside the open transaction, and
+/// vouches for the sessions that passed. Returns the artwork rows it copied,
+/// as game id and file name.
+pub(super) fn copy_in(
+    conn: &Connection,
+    plan: &Plan,
+    links: &[(String, String)],
+    source: &str,
+    backup_id: &str,
+    asset_manager: &AssetManager,
+) -> Result<Vec<(String, String)>> {
+    // The plan was made before the safety backup, so nothing here may have
+    // changed since: no session that comes in was removed meanwhile, and
+    // the ones vouched for now are as they were checked.
+    for planned in &plan.sessions {
+        let changed = match planned.take {
+            Take::New => ledger::removed_here(conn, &planned.session.id)?,
+            Take::Vouch => event_hashes(conn, &planned.session.id)? != planned.hashes,
+            Take::Grown { .. } => false,
+        };
+        if changed {
+            return Err(VaultimeError::Invalid(
+                "Sessions here changed while merging, so nothing was merged. Try again.".into(),
+            ));
+        }
+    }
+    // Until the merged sessions have their quarter hours, the next start
+    // builds every slice again. Sessions only vouched for keep theirs.
+    if plan
+        .sessions
+        .iter()
+        .any(|planned| !matches!(planned.take, Take::Vouch))
+    {
+        slices::mark_stale(conn)?;
+    }
+    // This PC is never merged into itself, also when its own sessions come
+    // back after it was set up again.
+    let this = ledger::this_device()?;
+    let devices: HashSet<&str> = plan
+        .sessions
+        .iter()
+        .map(|planned| planned.session.device_id.as_str())
+        .filter(|device| *device != this)
+        .collect();
+    copy_devices(conn, &json_list(devices), source)?;
+    // From now on, only these keys count for that PC.
+    plan.trust.record(conn, false)?;
+    copy_games(conn, plan, links, source)?;
+    copy_sessions(conn, plan)?;
+    copy_annotations(conn)?;
+    // What came in has to be what was checked, event by event.
+    for planned in &plan.sessions {
+        if event_hashes(conn, &planned.session.id)? != planned.hashes {
+            return Err(VaultimeError::Backup(READ_DIFFERENTLY.into()));
+        }
+    }
+    let linked: HashSet<&str> = links.iter().map(|(game, _)| game.as_str()).collect();
+    let copied = copy_artwork_rows(
+        conn,
+        &json_list(
+            plan.new_games
+                .iter()
+                .map(String::as_str)
+                .filter(|game| !linked.contains(game)),
+        ),
+        asset_manager,
+    )?;
+    // This PC vouches only for sessions that passed, at the event checked.
+    for planned in plan.sessions.iter().filter(|planned| planned.vouched) {
+        let (Some(sequence), Some(Some(hash))) = (
+            i64::try_from(planned.hashes.len()).ok(),
+            planned.hashes.last(),
+        ) else {
+            continue;
+        };
+        ledger::adopt(
+            conn,
+            &planned.session.id,
+            sequence,
+            hash,
+            source,
+            "merge",
+            backup_id,
+        )?;
+    }
+    Ok(copied)
+}
+
+/// The PCs of the sessions, marked as merged, so only they may change their
+/// sessions. The backup's PC keeps the name it gave itself.
+fn copy_devices(conn: &Connection, devices: &str, source: &str) -> Result<()> {
+    conn.execute(
+        &copy_statement(conn, "devices", "OR IGNORE", &format!("id {IN_LIST}"))?,
+        [devices],
+    )?;
+    conn.execute(
+        &format!("UPDATE main.devices SET merged_at = ?2 WHERE id {IN_LIST}"),
+        params![devices, integrity::now_timestamp()],
+    )?;
+    conn.execute(
+        &format!(
+            "UPDATE main.devices SET name = (SELECT name FROM {SOURCE}.devices WHERE id = ?1)
+             WHERE id = ?1 AND (SELECT name FROM {SOURCE}.devices WHERE id = ?1) IS NOT NULL"
+        ),
+        [source],
+    )?;
+    // A name is cleaned as a rename here would clean it.
+    crate::db::repo::devices::clean_names(conn)
+}
+
+/// Games that come along, never tracked here, their status changes and the
+/// links the player chose.
+fn copy_games(
+    conn: &Connection,
+    plan: &Plan,
+    links: &[(String, String)],
+    source: &str,
+) -> Result<()> {
+    let games = json_list(plan.new_games.iter().map(String::as_str));
+    let written = conn.execute(
+        &copy_statement(conn, "games", "", &format!("id {IN_LIST}"))?,
+        [&games],
+    )?;
+    expect_rows(written, plan.new_games.len())?;
+    // Games of this PC's own sessions, which come along after it was set up
+    // again, are its own once more. Any other game stays out of the tracker,
+    // whatever PC its row names.
+    let this = ledger::this_device()?;
+    let own_games = json_list(
+        plan.sessions
+            .iter()
+            .filter(|planned| planned.session.device_id == this)
+            .map(|planned| planned.session.game_id.as_str()),
+    );
+    conn.execute(
+        &format!(
+            "UPDATE main.games SET origin_device_id = CASE
+                 WHEN origin_device_id = ?3 AND id IN (SELECT value FROM json_each(?4)) THEN NULL
+                 WHEN origin_device_id IS NULL OR origin_device_id = ?3 THEN ?2
+                 ELSE origin_device_id END
+             WHERE id {IN_LIST}"
+        ),
+        params![games, source, this, own_games],
+    )?;
+    for (game, local) in links {
+        conn.execute(
+            "INSERT INTO main.game_links (game_id, linked_game_id) VALUES (?1, ?2)",
+            params![game, local],
+        )?;
+    }
+    Ok(())
+}
+
+/// Status changes and notes of every game and session here, also those that
+/// came in before, so the newest on any PC wins. Status changes add up to a
+/// history, of notes the one written last stays.
+pub(super) fn copy_annotations(conn: &Connection) -> Result<()> {
+    conn.execute(
+        &copy_statement(
+            conn,
+            "game_status_changes",
+            "OR IGNORE",
+            "game_id IN (SELECT id FROM main.games)",
+        )?,
+        [],
+    )?;
+    conn.execute(
+        &format!(
+            "INSERT INTO main.session_notes (session_id, note, updated_at)
+             SELECT session_id, note, updated_at FROM {SOURCE}.session_notes
+             WHERE session_id IN (SELECT id FROM main.sessions)
+             ON CONFLICT(session_id) DO UPDATE SET note = excluded.note,
+                 updated_at = excluded.updated_at
+             WHERE excluded.updated_at > main.session_notes.updated_at"
+        ),
+        [],
+    )?;
+    Ok(())
+}
+
+/// Sessions and their events as they are, and the missing events of
+/// sessions that grew.
+fn copy_sessions(conn: &Connection, plan: &Plan) -> Result<()> {
+    let new: Vec<&Planned> = plan
+        .sessions
+        .iter()
+        .filter(|planned| matches!(planned.take, Take::New))
+        .collect();
+    let new_ids = json_list(new.iter().map(|planned| planned.session.id.as_str()));
+    let written = conn.execute(
+        &copy_statement(conn, "sessions", "", &format!("id {IN_LIST}"))?,
+        [&new_ids],
+    )?;
+    expect_rows(written, new.len())?;
+    let written = conn.execute(
+        &copy_statement(conn, "session_events", "", &format!("session_id {IN_LIST}"))?,
+        [&new_ids],
+    )?;
+    expect_rows(
+        written,
+        new.iter().map(|planned| planned.hashes.len()).sum(),
+    )?;
+    let session_columns = table_columns(conn, "main", "sessions")?.join(", ");
+    let copy_newer_events = copy_statement(
+        conn,
+        "session_events",
+        "",
+        "session_id = ?1 AND sequence >= ?2",
+    )?;
+    let update_session = format!(
+        "UPDATE main.sessions SET ({session_columns}) =
+             (SELECT {session_columns} FROM {SOURCE}.sessions WHERE id = ?1)
+         WHERE id = ?1"
+    );
+    for planned in &plan.sessions {
+        let Take::Grown { from_sequence } = planned.take else {
+            continue;
+        };
+        let written = conn.execute(
+            &copy_newer_events,
+            params![planned.session.id, from_sequence],
+        )?;
+        let kept = usize::try_from(from_sequence - 1).unwrap_or(usize::MAX);
+        expect_rows(written, planned.hashes.len().saturating_sub(kept))?;
+        let written = conn.execute(&update_session, [&planned.session.id])?;
+        expect_rows(written, 1)?;
+    }
+    Ok(())
+}
+
+/// Artwork rows of games that stay on their own, pointed at this PC's cache.
+/// Returns each row's game id and file name, for the files to follow.
+fn copy_artwork_rows(
+    conn: &Connection,
+    games: &str,
+    asset_manager: &AssetManager,
+) -> Result<Vec<(String, String)>> {
+    conn.execute(
+        &copy_statement(
+            conn,
+            "game_assets",
+            "OR IGNORE",
+            &format!("game_id {IN_LIST}"),
+        )?,
+        [games],
+    )?;
+    let rows = {
+        let mut stmt = conn.prepare(&format!(
+            "SELECT id, game_id, cache_path FROM main.game_assets
+                 WHERE cache_path IS NOT NULL AND game_id {IN_LIST}"
+        ))?;
+        stmt.query_map([games], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?
+    };
+    let mut copied = Vec::new();
+    for (asset_id, game_id, old_path) in rows {
+        let name = file_name(&old_path)
+            .filter(|name| is_plain_name(name) && is_plain_name(&game_id))
+            .map(str::to_owned);
+        let next_path = name.as_ref().map(|name| {
+            asset_manager
+                .cache_dir()
+                .join(&game_id)
+                .join(name)
+                .to_string_lossy()
+                .into_owned()
+        });
+        conn.execute(
+            "UPDATE main.game_assets SET cache_path = ?1 WHERE id = ?2",
+            params![next_path, asset_id],
+        )?;
+        if let Some(name) = name {
+            copied.push((game_id, name));
+        }
+    }
+    Ok(copied)
+}
+
+/// Copies the artwork files of games that came along. A file that fails to
+/// copy only leaves its game without the picture.
+pub(super) fn copy_artwork(
+    staged: &Staged,
+    asset_manager: &AssetManager,
+    copied: &[(String, String)],
+) {
+    let listed: HashSet<&str> = staged.artwork.iter().map(String::as_str).collect();
+    for (game_id, name) in copied {
+        let relative = format!("{ASSET_CACHE_DIR}/{game_id}/{name}");
+        if !listed.contains(relative.as_str()) {
+            continue;
+        }
+        let target_dir = asset_manager.cache_dir().join(game_id);
+        let target = target_dir.join(name);
+        // Its row is in already, so a cover read meanwhile must never find
+        // half the image and keep a thumbnail and colors made from it.
+        let passing = target.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
+        let copied = fs::create_dir_all(&target_dir)
+            .and_then(|()| fs::copy(staged.backup_dir.join(&relative), &passing))
+            .and_then(|_| fs::rename(&passing, &target));
+        if let Err(error) = copied {
+            let _ = fs::remove_file(&passing);
+            warn!("artwork {relative} not merged: {error}");
+        }
+    }
+}

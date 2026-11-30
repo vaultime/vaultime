@@ -1,0 +1,447 @@
+// SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Merging the sessions of another PC from one of its backups.
+//!
+//! Sessions come over byte for byte, rows and events as that PC wrote them.
+//! Nothing is hashed, pointed or signed again, since the game and the PC a
+//! session belongs to are part of its hashed history. Before this PC takes a
+//! session in, it checks it the way the other PC sees it, inside the backup
+//! and against that PC's ledger. Only then does this PC's own ledger vouch
+//! for it. A session that fails comes in unvouched and shows Suspicious, as
+//! it does there, so nothing is laundered. A session still running there
+//! waits for the next merge. Sessions of this PC are never taken from a
+//! backup, sessions removed here never come back, and a session that grew
+//! there replaces the copy here only when that copy is the start of it.
+//! Games that come along are never tracked here. Each can be linked to a
+//! game of this PC, which it then counts as. A game that counts as another
+//! one on its PC, like a second install there, follows that game here.
+//!
+//! The other PC's keys are the ones its ledgers name. This PC trusts them
+//! when it has never seen that PC, the way any new PC is taken at its word,
+//! and records that in its own ledger. Later, a key that newly claims to be
+//! that PC counts only once the player vouches for it, so a backup changed
+//! elsewhere cannot bring a ledger of its own to vouch for made up sessions.
+//! See `ledger::Trust` for whose keys count for which session. A backup
+//! holds only the database parts this version creates, so the copy takes
+//! exactly the rows its check saw.
+
+use std::collections::{HashMap, HashSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use chrono::{DateTime, Utc};
+use log::warn;
+#[cfg(test)]
+use rusqlite::Connection;
+#[cfg(test)]
+use rusqlite::params;
+use serde::{Deserialize, Serialize};
+
+use super::{
+    LocalBackupManifest, auto, cleanup_staging_dir, create_dir, ensure_schema_supported,
+    load_and_validate_manifest, open_staged_database, resolve_backup_dir, table_columns,
+};
+use crate::AppContext;
+use crate::assets::AssetManager;
+use crate::constants::{DATABASE_FILE, MERGED_BACKUPS_SETTING};
+use crate::db::connection::Database;
+use crate::db::models::Session;
+#[cfg(test)]
+use crate::db::repo::games;
+#[cfg(test)]
+use crate::db::repo::map_db;
+#[cfg(test)]
+use crate::db::repo::sessions::row_to_session;
+use crate::db::repo::settings;
+use crate::error::{Result, VaultimeError};
+#[cfg(test)]
+use crate::integrity;
+use crate::integrity::ledger;
+use crate::playtime::slices;
+
+mod copy;
+mod linking;
+mod plan;
+
+use copy::copy_annotations;
+use copy::copy_artwork;
+use copy::copy_from;
+use copy::copy_in;
+use linking::chosen_links;
+use plan::plan;
+
+/// The schema name a backup is attached under while it is copied.
+const SOURCE: &str = "merge_source";
+
+/// A game that comes with the merged sessions.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct MergeGame {
+    pub game_id: String,
+    pub title: String,
+    pub launcher_source: Option<String>,
+    /// Sessions of it that come in.
+    pub sessions: usize,
+    pub runtime_ms: i64,
+    /// The game of this PC it most likely is.
+    pub suggested_game_id: Option<String>,
+    /// Why: `launcher` for the same launcher and launcher id, `title` for
+    /// the same title.
+    pub suggested_because: Option<String>,
+    /// The game it counts as on its PC, like the Steam copy for a copy from
+    /// another launcher there, when that game comes along too or is here
+    /// already. It then counts as whatever that game counts as here, and
+    /// needs no choice of its own.
+    pub counts_as: Option<String>,
+    pub counts_as_title: Option<String>,
+}
+
+/// A session that stays as it is here.
+#[derive(Debug, Clone, Serialize)]
+pub struct MergeConflict {
+    pub session_id: String,
+    pub game_title: String,
+    pub started_at_wall: String,
+    /// `changed_on_both` when both copies went on differently,
+    /// `update_fails_check` when the copy in the backup grew but fails its
+    /// check.
+    pub reason: String,
+}
+
+/// What a merge would bring in, without changing anything.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct MergePreview {
+    pub backup_path: String,
+    pub backup_created_at: String,
+    pub device_id: String,
+    pub device_name: Option<String>,
+    /// Sessions that are not here yet.
+    pub new_sessions: usize,
+    /// Sessions here that went on there.
+    pub grown_sessions: usize,
+    pub already_here: usize,
+    /// Sessions that went on further here than in the backup.
+    pub newer_here: usize,
+    pub removed_here: usize,
+    pub running_there: usize,
+    /// Sessions that come in without this PC vouching for them, as they fail
+    /// their check there too. They show Suspicious.
+    pub failing: usize,
+    /// Whether the backup holds a ledger that claims to be its PC but signs
+    /// with a key this PC does not trust for it. Its pins count only when
+    /// the player vouches for them.
+    pub unknown_keys: bool,
+    /// Whether this PC has never seen the backup's PC, so its ledgers are
+    /// taken at their word.
+    pub first_merge: bool,
+    /// Sessions here that came in unvouched before and pass their check
+    /// now, so this PC vouches for them.
+    pub vouched_now: usize,
+    /// Sessions this PC recorded before it was set up again that fail their
+    /// check there, so they stay out.
+    pub own_failing: usize,
+    /// Sessions added by hand here that overlap sessions that come in. They
+    /// may be the same play.
+    pub overlapping_manual: usize,
+    pub conflicts: Vec<MergeConflict>,
+    pub games: Vec<MergeGame>,
+}
+
+/// What the player chose for a game that comes along.
+#[derive(Debug, Clone, Deserialize)]
+pub struct GameChoice {
+    pub game_id: String,
+    /// The game of this PC it counts as, or none to keep it on its own.
+    pub linked_game_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct MergeSummary {
+    pub device_id: String,
+    pub device_name: Option<String>,
+    pub sessions_added: usize,
+    pub sessions_grown: usize,
+    /// Sessions here this PC vouches for now.
+    pub sessions_vouched: usize,
+    pub failing: usize,
+    pub games_added: usize,
+    pub games_linked: usize,
+    /// The backup saved just before, which a restore can go back to.
+    pub safety_backup_path: Option<String>,
+}
+
+enum Take {
+    New,
+    Grown {
+        from_sequence: i64,
+    },
+    /// Here already as it is there, and vouched for now.
+    Vouch,
+}
+
+/// The hash of each event of a session, in order.
+type Hashes = Vec<Option<String>>;
+
+/// A session in the backup with the hash of each of its events.
+type Candidate = (Session, Hashes);
+
+/// The sessions to take in, and those that stay as they are here with why.
+type Sorted = (Vec<(Session, Take, Hashes)>, Vec<(Session, &'static str)>);
+
+struct Planned {
+    session: Session,
+    take: Take,
+    vouched: bool,
+    /// The events its check saw. What is copied in has to match them.
+    hashes: Hashes,
+}
+
+struct Plan {
+    preview: MergePreview,
+    sessions: Vec<Planned>,
+    new_games: HashSet<String>,
+    trust: ledger::Trust,
+}
+
+/// A backup copied into a folder of this app and opened there, migrated to
+/// this version's schema. The backup itself stays untouched.
+struct Staged {
+    dir: PathBuf,
+    db: Option<Database>,
+    db_path: PathBuf,
+    backup_dir: PathBuf,
+    manifest: LocalBackupManifest,
+    artwork: Vec<String>,
+}
+
+impl Staged {
+    fn open(app_context: &AppContext, backup_path: &Path) -> Result<Self> {
+        let backup_dir = resolve_backup_dir(backup_path)?;
+        let (manifest, artwork) = load_and_validate_manifest(&backup_dir)?;
+        ensure_schema_supported(&manifest.schema_migrations)?;
+        let dir = app_context
+            .app_dir
+            .join(format!(".merge-{}", uuid::Uuid::new_v4()));
+        create_dir(&dir)?;
+        let db_path = dir.join(DATABASE_FILE);
+        // The folder goes again when this is dropped, also after a failure.
+        let mut staged = Self {
+            dir,
+            db: None,
+            db_path,
+            backup_dir,
+            manifest,
+            artwork,
+        };
+        fs::copy(staged.backup_dir.join(DATABASE_FILE), &staged.db_path).map_err(|error| {
+            VaultimeError::Backup(format!("failed to stage the backup database: {error}"))
+        })?;
+        staged.db = Some(open_staged_database(&staged.db_path)?);
+        Ok(staged)
+    }
+
+    fn db(&self) -> Result<&Database> {
+        self.db
+            .as_ref()
+            .ok_or_else(|| VaultimeError::Backup("the staged backup is closed".into()))
+    }
+
+    fn close(&mut self) {
+        self.db = None;
+    }
+}
+
+impl Drop for Staged {
+    fn drop(&mut self) {
+        self.db = None;
+        cleanup_staging_dir(&self.dir);
+    }
+}
+
+/// What merging the backup at `backup_path` would bring in.
+pub fn preview(
+    db: &Database,
+    app_context: &AppContext,
+    backup_path: &Path,
+    trust_new_keys: bool,
+) -> Result<MergePreview> {
+    let staged = Staged::open(app_context, backup_path)?;
+    Ok(plan(db, &staged, trust_new_keys, None)?.preview)
+}
+
+/// `preview` for a backup from the cloud. `registered` are the keys its PC
+/// registered with the server, the only ones a first merge takes at their
+/// word.
+pub(crate) fn preview_from_cloud(
+    db: &Database,
+    app_context: &AppContext,
+    backup_path: &Path,
+    trust_new_keys: bool,
+    registered: &HashSet<String>,
+) -> Result<MergePreview> {
+    let staged = Staged::open(app_context, backup_path)?;
+    Ok(plan(db, &staged, trust_new_keys, Some(registered))?.preview)
+}
+
+/// Merges the backup at `backup_path`, with the player's choice for each
+/// game that comes along. With `trust_new_keys`, the player vouches that new
+/// keys claiming the backup's PC are its own. Saves a backup of this PC
+/// first.
+pub fn apply(
+    db: &Database,
+    asset_manager: &AssetManager,
+    app_context: &AppContext,
+    backup_path: &Path,
+    choices: &[GameChoice],
+    trust_new_keys: bool,
+) -> Result<MergeSummary> {
+    apply_checked(
+        db,
+        asset_manager,
+        app_context,
+        backup_path,
+        choices,
+        trust_new_keys,
+        None,
+    )
+}
+
+/// `apply` for a backup from the cloud, with the keys its PC registered as
+/// in `preview_from_cloud`.
+pub(crate) fn apply_from_cloud(
+    db: &Database,
+    asset_manager: &AssetManager,
+    app_context: &AppContext,
+    backup_path: &Path,
+    choices: &[GameChoice],
+    trust_new_keys: bool,
+    registered: &HashSet<String>,
+) -> Result<MergeSummary> {
+    apply_checked(
+        db,
+        asset_manager,
+        app_context,
+        backup_path,
+        choices,
+        trust_new_keys,
+        Some(registered),
+    )
+}
+
+fn apply_checked(
+    db: &Database,
+    asset_manager: &AssetManager,
+    app_context: &AppContext,
+    backup_path: &Path,
+    choices: &[GameChoice],
+    trust_new_keys: bool,
+    registered: Option<&HashSet<String>>,
+) -> Result<MergeSummary> {
+    let mut staged = Staged::open(app_context, backup_path)?;
+    let plan = plan(db, &staged, trust_new_keys, registered)?;
+    let links = chosen_links(db, &plan, choices)?;
+    let source = staged.manifest.source_device_id.clone();
+    let mut summary = MergeSummary {
+        device_id: source.clone(),
+        device_name: plan.preview.device_name.clone(),
+        sessions_added: 0,
+        sessions_grown: 0,
+        sessions_vouched: 0,
+        failing: plan
+            .sessions
+            .iter()
+            .filter(|planned| !planned.vouched)
+            .count(),
+        games_added: plan.new_games.len(),
+        games_linked: links.len(),
+        safety_backup_path: None,
+    };
+    // The staged copy is attached for copying, so its own connection closes.
+    if plan.sessions.is_empty() {
+        staged.close();
+        copy_from(db, &staged.db_path, copy_annotations)?;
+        // A first merge that brings no session leaves the PC unmerged, so
+        // its next backup waits for the player instead of coming in by
+        // itself with keys nobody looked at.
+        if !plan.trust.first_merge() {
+            remember_merged(db, &source, &staged.manifest.created_at);
+        }
+        return Ok(summary);
+    }
+    summary.safety_backup_path =
+        Some(auto::back_up_before_merge(db, asset_manager, app_context)?.backup_path);
+
+    staged.close();
+    let copied_assets = copy_from(db, &staged.db_path, |conn| {
+        copy_in(
+            conn,
+            &plan,
+            &links,
+            &source,
+            &staged.manifest.backup_id,
+            asset_manager,
+        )
+    })?;
+    // Checks remembered for the sessions that grew or were vouched for go by
+    // themselves, as these gained events or ledger entries.
+    remember_merged(db, &source, &staged.manifest.created_at);
+    copy_artwork(&staged, asset_manager, &copied_assets);
+    // Quarter hours are a cache, worked out in small batches after the copy.
+    let merged: Vec<String> = plan
+        .sessions
+        .iter()
+        .filter(|planned| !matches!(planned.take, Take::Vouch))
+        .map(|planned| planned.session.id.clone())
+        .collect();
+    // The merge is done. Should this fail, the next start builds every slice.
+    if let Err(error) = slices::rebuild_merged(db, &merged) {
+        warn!("play slices not rebuilt after the merge: {error}");
+    }
+
+    for planned in &plan.sessions {
+        match planned.take {
+            Take::New => summary.sessions_added += 1,
+            Take::Grown { .. } => summary.sessions_grown += 1,
+            Take::Vouch => summary.sessions_vouched += 1,
+        }
+    }
+    Ok(summary)
+}
+
+/// When the newest backup of each PC that was merged here was made, by PC.
+pub(crate) fn last_merged(db: &Database) -> HashMap<String, String> {
+    settings::get_setting(db, MERGED_BACKUPS_SETTING)
+        .ok()
+        .flatten()
+        .and_then(|stored| serde_json::from_str(&stored).ok())
+        .unwrap_or_default()
+}
+
+/// A time a server or a manifest gave, comparable whatever its digits.
+/// Anything unreadable comes first.
+pub(crate) fn instant(text: &str) -> Option<DateTime<Utc>> {
+    DateTime::parse_from_rfc3339(text)
+        .ok()
+        .map(|time| time.with_timezone(&Utc))
+}
+
+/// Notes that the backup of `device_id` made at `created_at` was merged, so
+/// automatic merges wait for a newer one. The merge itself is done, so a
+/// failure here only costs a merge that brings nothing.
+fn remember_merged(db: &Database, device_id: &str, created_at: &str) {
+    let mut merged = last_merged(db);
+    if merged
+        .get(device_id)
+        .is_some_and(|known| instant(known) >= instant(created_at))
+    {
+        return;
+    }
+    merged.insert(device_id.to_owned(), created_at.to_owned());
+    let stored = serde_json::to_string(&merged).unwrap_or_default();
+    if let Err(error) = settings::set_setting(db, MERGED_BACKUPS_SETTING, &stored) {
+        warn!("could not note the merged backup of {device_id}: {error}");
+    }
+}
+
+#[cfg(test)]
+mod tests;

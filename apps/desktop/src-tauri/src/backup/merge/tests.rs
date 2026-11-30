@@ -1,0 +1,2182 @@
+// SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+use chrono::TimeDelta;
+use serde_json::json;
+
+use super::*;
+use crate::backup::testing::{MINUTE, Pc};
+use crate::backup::{
+    BACKUP_MANIFEST_FILE, collect_backup_files, compute_overall_checksum, import_local_backup,
+    write_manifest,
+};
+use crate::constants::{PLAY_SLICES_VERSION, PLAY_SLICES_VERSION_SETTING};
+use crate::db::models::CreateGame;
+use crate::db::repo::sessions::Checkpoint;
+use crate::db::repo::{annotations, corrections, devices, sessions};
+use crate::integrity::STATUS_LOCAL;
+use crate::playtime::totals;
+use crate::tracking::live::LiveSessions;
+
+/// Changes a backup the way someone could, its checksums made to match.
+fn rewrite(backup: &Path, change: impl FnOnce(&Connection)) {
+    let conn = Connection::open(backup.join(DATABASE_FILE)).unwrap();
+    change(&conn);
+    drop(conn);
+    let manifest_path = backup.join(BACKUP_MANIFEST_FILE);
+    let mut manifest: LocalBackupManifest =
+        serde_json::from_str(&fs::read_to_string(&manifest_path).unwrap()).unwrap();
+    manifest.files = collect_backup_files(backup)
+        .unwrap()
+        .into_iter()
+        .filter(|file| file.path != BACKUP_MANIFEST_FILE)
+        .collect();
+    manifest.overall_checksum = compute_overall_checksum(
+        &manifest.backup_id,
+        &manifest.created_at,
+        &manifest.app_version,
+        &manifest.source_device_id,
+        &manifest.schema_migrations,
+        &manifest.files,
+    );
+    write_manifest(backup, &manifest).unwrap();
+}
+
+/// Writes a longer ended event over the real one, hashed the way the
+/// tracker hashes, with the row to match: a rewrite that keeps the
+/// session's own chain sound.
+fn lengthen(conn: &Connection, session_id: &str) {
+    let (sequence, wall, previous): (i64, String, String) = conn
+        .query_row(
+            "SELECT sequence, event_time_wall, hash_prev FROM session_events
+                 WHERE session_id = ?1 AND event_type = 'ended'",
+            [session_id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .unwrap();
+    let payload = r#"{"runtime_ms":7200000,"active_ms":7200000,"idle_ms":0,"integrity_status":"local","closed_cleanly":true}"#;
+    let hash = integrity::compute_event_hash(
+        session_id,
+        sequence,
+        "ended",
+        &wall,
+        Some(7_200_000),
+        payload,
+        Some(&previous),
+    );
+    conn.execute(
+        "UPDATE session_events SET payload_json = ?1, event_time_monotonic = 7200000,
+                 hash_self = ?2 WHERE session_id = ?3 AND sequence = ?4",
+        params![payload, hash, session_id, sequence],
+    )
+    .unwrap();
+    conn.execute(
+        "UPDATE sessions SET runtime_ms = 7200000, elapsed_monotonic_ms = 7200000,
+                 active_ms = 7200000 WHERE id = ?1",
+        [session_id],
+    )
+    .unwrap();
+}
+
+fn link(game: &str, to: Option<&str>) -> GameChoice {
+    GameChoice {
+        game_id: game.into(),
+        linked_game_id: to.map(str::to_owned),
+    }
+}
+
+#[test]
+fn takes_in_another_pcs_sessions_byte_for_byte_and_vouches_for_them() {
+    let desktop = Pc::new("desktop");
+    let laptop = Pc::new("laptop");
+    let ours = desktop.game("Hades", Some("1145360"));
+    let theirs = laptop.game("Hades", Some("1145360"));
+    let first = laptop.play(&theirs, 30);
+    let second = laptop.play(&theirs, 45);
+    let backup = laptop.back_up();
+
+    let preview = desktop.preview(&backup).unwrap();
+    assert_eq!((preview.new_sessions, preview.failing), (2, 0));
+    assert_eq!(preview.device_name.as_deref(), Some("laptop"));
+    assert_eq!(preview.games.len(), 1);
+    assert_eq!(
+        preview.games[0].suggested_game_id.as_deref(),
+        Some(ours.as_str())
+    );
+    assert_eq!(
+        preview.games[0].suggested_because.as_deref(),
+        Some("launcher")
+    );
+
+    let summary = desktop.merge(&backup, &[link(&theirs, Some(&ours))]);
+    assert_eq!((summary.sessions_added, summary.games_linked), (2, 1));
+    assert!(summary.safety_backup_path.is_some());
+    for session in [&first, &second] {
+        assert_eq!(desktop.events(session), laptop.events(session));
+        assert_eq!(desktop.status(session), STATUS_LOCAL);
+        assert!(desktop.adopted(session));
+    }
+
+    // The linked game counts as this PC's game, and is never tracked here.
+    desktop.act();
+    let shown: Vec<String> = games::list_shown_games(&desktop.db)
+        .unwrap()
+        .into_iter()
+        .map(|game| game.id)
+        .collect();
+    assert_eq!(shown, std::slice::from_ref(&ours));
+    assert!(
+        games::list_local_games(&desktop.db)
+            .unwrap()
+            .iter()
+            .all(|game| game.id != theirs)
+    );
+    let today = Utc::now().date_naive();
+    let played: i64 = totals::play_totals(
+        &desktop.db,
+        &LiveSessions::default(),
+        &Utc,
+        today - TimeDelta::days(1),
+        today + TimeDelta::days(1),
+        totals::Bucket::Day,
+        Some(&ours),
+        Utc::now().timestamp_millis(),
+    )
+    .unwrap()
+    .iter()
+    .map(|total| total.runtime_ms)
+    .sum();
+    assert_eq!(played, 75 * MINUTE);
+
+    // Only the laptop may correct what it recorded.
+    let end = desktop
+        .db
+        .with_conn(|conn| {
+            conn.query_row(
+                "SELECT started_at_wall FROM sessions WHERE id = ?1",
+                [&first],
+                |row| row.get::<_, String>(0),
+            )
+            .map_err(map_db)
+        })
+        .unwrap();
+    let refused = corrections::trim_session(&desktop.db, &first, &end, "Too long").unwrap_err();
+    assert!(refused.to_string().contains("laptop"));
+
+    // Merging the same backup again brings nothing.
+    let again = desktop.preview(&backup).unwrap();
+    assert_eq!((again.new_sessions, again.already_here), (0, 2));
+}
+
+#[test]
+fn a_session_rewritten_in_the_backup_comes_in_suspicious() {
+    let desktop = Pc::new("desktop");
+    let laptop = Pc::new("laptop");
+    let game = laptop.game("Celeste", None);
+    let honest = laptop.play(&game, 20);
+    let rewritten = laptop.play(&game, 20);
+    let backup = laptop.back_up();
+    rewrite(&backup, |conn| lengthen(conn, &rewritten));
+
+    let preview = desktop.preview(&backup).unwrap();
+    assert_eq!((preview.new_sessions, preview.failing), (2, 1));
+    desktop.merge(&backup, &[]);
+    assert_eq!(desktop.status(&honest), STATUS_LOCAL);
+    assert_eq!(desktop.status(&rewritten), integrity::STATUS_SUSPICIOUS);
+    assert!(!desktop.adopted(&rewritten));
+}
+
+#[test]
+fn a_session_the_other_pcs_ledger_does_not_know_is_not_vouched_for() {
+    let desktop = Pc::new("desktop");
+    let laptop = Pc::new("laptop");
+    let game = laptop.game("Balatro", None);
+    let honest = laptop.play(&game, 20);
+    // Its entries are the newest, so the ledger without them still holds,
+    // but it no longer knows the session.
+    let slipped = laptop.play(&game, 20);
+    laptop
+        .db
+        .with_conn(|conn| {
+            conn.execute(
+                "DELETE FROM ledger_entries WHERE session_id = ?1",
+                [&slipped],
+            )
+            .map_err(map_db)
+        })
+        .unwrap();
+    assert_eq!(laptop.status(&slipped), integrity::STATUS_SUSPICIOUS);
+
+    let backup = laptop.back_up();
+    let preview = desktop.preview(&backup).unwrap();
+    assert_eq!((preview.new_sessions, preview.failing), (2, 1));
+    desktop.merge(&backup, &[]);
+    assert_eq!(desktop.status(&honest), STATUS_LOCAL);
+    assert_eq!(desktop.status(&slipped), integrity::STATUS_SUSPICIOUS);
+    assert!(!desktop.adopted(&slipped));
+}
+
+#[test]
+fn refuses_backups_it_cannot_merge() {
+    let desktop = Pc::new("desktop");
+    let laptop = Pc::new("laptop");
+    let game = laptop.game("Hollow Knight", None);
+    laptop.play(&game, 20);
+
+    let own = desktop.back_up();
+    assert!(
+        desktop
+            .preview(&own)
+            .unwrap_err()
+            .to_string()
+            .contains("this PC")
+    );
+
+    let changed = laptop.back_up();
+    rewrite(&changed, |conn| {
+        conn.execute(
+            "UPDATE ledger_entries SET payload_json = '{}' WHERE sequence = 2",
+            [],
+        )
+        .unwrap();
+    });
+    assert!(
+        desktop
+            .preview(&changed)
+            .unwrap_err()
+            .to_string()
+            .contains("changed outside")
+    );
+
+    let without = laptop.back_up();
+    rewrite(&without, |conn| {
+        conn.execute("DELETE FROM ledger_entries", []).unwrap();
+    });
+    assert!(
+        desktop
+            .preview(&without)
+            .unwrap_err()
+            .to_string()
+            .contains("no ledger")
+    );
+}
+
+#[test]
+fn a_session_that_grew_there_grows_here_too() {
+    let desktop = Pc::new("desktop");
+    let laptop = Pc::new("laptop");
+    let game = laptop.game("Outer Wilds", None);
+    let session = laptop.play_at(&game, "2026-10-02T18:00:00Z", 60);
+    desktop.merge(&laptop.back_up(), &[]);
+
+    // The laptop cuts it short afterwards.
+    laptop.act();
+    let started: String = laptop
+        .db
+        .with_conn(|conn| {
+            conn.query_row(
+                "SELECT started_at_wall FROM sessions WHERE id = ?1",
+                [&session],
+                |row| row.get(0),
+            )
+            .map_err(map_db)
+        })
+        .unwrap();
+    let start = DateTime::parse_from_rfc3339(&started).unwrap();
+    let cut = integrity::format_timestamp((start + TimeDelta::minutes(40)).with_timezone(&Utc));
+    corrections::trim_session(&laptop.db, &session, &cut, "Fell asleep").unwrap();
+
+    let backup = laptop.back_up();
+    let preview = desktop.preview(&backup).unwrap();
+    assert_eq!((preview.grown_sessions, preview.new_sessions), (1, 0));
+    let summary = desktop.merge(&backup, &[]);
+    assert_eq!(summary.sessions_grown, 1);
+    assert_eq!(desktop.events(&session), laptop.events(&session));
+    assert_eq!(desktop.status(&session), integrity::STATUS_EDITED);
+}
+
+#[test]
+fn a_session_changed_on_both_pcs_stays_as_it_is_here() {
+    let desktop = Pc::new("desktop");
+    let own = desktop.game("Celeste", None);
+    desktop.play(&own, 5);
+    let laptop = Pc::new("laptop");
+    let game = laptop.game("Hades II", None);
+    let session = laptop.play_at(&game, "2026-10-02T18:00:00Z", 60);
+    // The desktop, with history of its own, took the laptop's history in
+    // by a restore, before merges existed, and cut the session there.
+    let earlier = laptop.back_up();
+    desktop.act();
+    import_local_backup(
+        &desktop.db,
+        &desktop.assets,
+        &desktop.context,
+        &earlier,
+        true,
+    )
+    .unwrap();
+    integrity::forget_checks();
+    let start = |pc: &Pc| -> DateTime<Utc> {
+        let started: String = pc
+            .db
+            .with_conn(|conn| {
+                conn.query_row(
+                    "SELECT started_at_wall FROM sessions WHERE id = ?1",
+                    [&session],
+                    |row| row.get(0),
+                )
+                .map_err(map_db)
+            })
+            .unwrap();
+        DateTime::parse_from_rfc3339(&started)
+            .unwrap()
+            .with_timezone(&Utc)
+    };
+    let here = integrity::format_timestamp(start(&desktop) + TimeDelta::minutes(50));
+    desktop.act();
+    corrections::trim_session(&desktop.db, &session, &here, "Left it on").unwrap();
+    assert_eq!(desktop.status(&session), integrity::STATUS_EDITED);
+    laptop.act();
+    let there = integrity::format_timestamp(start(&laptop) + TimeDelta::minutes(40));
+    corrections::trim_session(&laptop.db, &session, &there, "Fell asleep").unwrap();
+
+    let backup = laptop.back_up();
+    let preview = desktop.preview(&backup).unwrap();
+    assert_eq!(preview.conflicts.len(), 1);
+    assert_eq!(preview.conflicts[0].reason, "changed_on_both");
+    let kept = desktop.events(&session);
+    desktop.merge(&backup, &[]);
+    assert_eq!(desktop.events(&session), kept);
+    assert_eq!(desktop.status(&session), integrity::STATUS_EDITED);
+}
+
+#[test]
+fn sessions_removed_here_do_not_come_back() {
+    let desktop = Pc::new("desktop");
+    let laptop = Pc::new("laptop");
+    let game = laptop.game("Tunic", None);
+    laptop.play(&game, 20);
+    let backup = laptop.back_up();
+    desktop.merge(&backup, &[]);
+    desktop.act();
+    assert!(games::delete_game(&desktop.db, &game).unwrap());
+
+    let again = desktop.preview(&backup).unwrap();
+    assert_eq!((again.new_sessions, again.removed_here), (0, 1));
+    assert_eq!(
+        desktop
+            .db
+            .with_conn(ledger::report)
+            .unwrap()
+            .missing_sessions,
+        0
+    );
+}
+
+#[test]
+fn sessions_of_this_pc_are_never_taken_from_a_backup() {
+    let desktop = Pc::new("desktop");
+    let laptop = Pc::new("laptop");
+    let game = desktop.game("Celeste", None);
+    let mine = desktop.play(&game, 30);
+    laptop.merge(&desktop.back_up(), &[]);
+    let backup = laptop.back_up();
+    // Even rewritten there, this PC's own session is left alone.
+    rewrite(&backup, |conn| lengthen(conn, &mine));
+    let kept = desktop.events(&mine);
+
+    let preview = desktop.preview(&backup).unwrap();
+    assert_eq!(preview.new_sessions, 0);
+    desktop.merge(&backup, &[]);
+    assert_eq!(desktop.events(&mine), kept);
+    assert_eq!(desktop.status(&mine), STATUS_LOCAL);
+}
+
+#[test]
+fn a_merged_session_changed_here_turns_suspicious() {
+    let desktop = Pc::new("desktop");
+    let laptop = Pc::new("laptop");
+    let game = laptop.game("Hollow Knight", None);
+    let session = laptop.play(&game, 30);
+    desktop.merge(&laptop.back_up(), &[]);
+    desktop
+        .db
+        .with_conn(|conn| {
+            lengthen(conn, &session);
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(desktop.status(&session), integrity::STATUS_SUSPICIOUS);
+}
+
+#[test]
+fn sessions_pass_through_a_pc_in_between() {
+    let desktop = Pc::new("desktop");
+    let laptop = Pc::new("laptop");
+    let handheld = Pc::new("handheld");
+    let game = handheld.game("Balatro", None);
+    let session = handheld.play(&game, 25);
+    laptop.merge(&handheld.back_up(), &[]);
+    let backup = laptop.back_up();
+
+    let preview = desktop.preview(&backup).unwrap();
+    assert_eq!((preview.new_sessions, preview.failing), (1, 0));
+    desktop.merge(&backup, &[]);
+    assert_eq!(desktop.events(&session), handheld.events(&session));
+    assert_eq!(desktop.status(&session), STATUS_LOCAL);
+}
+
+#[test]
+fn a_restore_keeps_sessions_merged_there_sound() {
+    let desktop = Pc::new("desktop");
+    let own = desktop.game("Celeste", None);
+    desktop.play(&own, 5);
+    let laptop = Pc::new("laptop");
+    let handheld = Pc::new("handheld");
+    let game = handheld.game("Balatro", None);
+    let session = handheld.play(&game, 25);
+    laptop.merge(&handheld.back_up(), &[]);
+    let backup = laptop.back_up();
+
+    desktop.act();
+    import_local_backup(
+        &desktop.db,
+        &desktop.assets,
+        &desktop.context,
+        &backup,
+        true,
+    )
+    .unwrap();
+    assert_eq!(desktop.status(&session), STATUS_LOCAL);
+}
+
+#[test]
+fn a_ledger_that_only_claims_to_be_this_pc_vouches_for_nothing() {
+    let desktop = Pc::new("desktop");
+    let game = desktop.game("Celeste", None);
+    // Someone starts a ledger that names this PC, with a key of their own.
+    let impostor = ledger::test_pc("desktop");
+    ledger::act_as(Some(&impostor));
+    let session = sessions::create_session(&desktop.db, &game, "desktop").unwrap();
+    sessions::end_session(
+        &desktop.db,
+        &session.id,
+        3_600_000,
+        3_600_000,
+        0,
+        STATUS_LOCAL,
+    )
+    .unwrap();
+    assert_eq!(desktop.status(&session.id), integrity::STATUS_SUSPICIOUS);
+}
+
+#[test]
+fn a_key_that_newly_claims_a_merged_pc_does_not_count() {
+    let desktop = Pc::new("desktop");
+    let laptop = Pc::new("laptop");
+    let game = laptop.game("Hades", None);
+    let honest = laptop.play(&game, 20);
+    desktop.merge(&laptop.back_up(), &[]);
+
+    // A second ledger that claims to be the laptop vouches for a session.
+    let impostor = ledger::test_pc("laptop");
+    ledger::act_as(Some(&impostor));
+    let session = sessions::create_session(&laptop.db, &game, "laptop").unwrap();
+    sessions::end_session(
+        &laptop.db,
+        &session.id,
+        7_200_000,
+        7_200_000,
+        0,
+        STATUS_LOCAL,
+    )
+    .unwrap();
+    let later = laptop.play(&game, 10);
+    let backup = laptop.back_up();
+
+    let preview = desktop.preview(&backup).unwrap();
+    assert!(preview.unknown_keys);
+    assert_eq!((preview.new_sessions, preview.failing), (2, 1));
+    desktop.merge(&backup, &[]);
+    assert_eq!(desktop.status(&session.id), integrity::STATUS_SUSPICIOUS);
+    assert!(!desktop.adopted(&session.id));
+    assert_eq!(desktop.status(&honest), STATUS_LOCAL);
+    assert_eq!(desktop.status(&later), STATUS_LOCAL);
+}
+
+#[test]
+fn a_restore_counts_only_the_keys_a_merge_trusted() {
+    let desktop = Pc::new("desktop");
+    let laptop = Pc::new("laptop");
+    let game = laptop.game("Hades", None);
+    let honest = laptop.play(&game, 20);
+    desktop.merge(&laptop.back_up(), &[]);
+
+    let impostor = ledger::test_pc("laptop");
+    ledger::act_as(Some(&impostor));
+    let forged = sessions::create_session(&laptop.db, &game, "laptop").unwrap();
+    sessions::end_session(
+        &laptop.db,
+        &forged.id,
+        7_200_000,
+        7_200_000,
+        0,
+        STATUS_LOCAL,
+    )
+    .unwrap();
+    let backup = laptop.back_up();
+
+    desktop.act();
+    import_local_backup(
+        &desktop.db,
+        &desktop.assets,
+        &desktop.context,
+        &backup,
+        true,
+    )
+    .unwrap();
+    assert_eq!(desktop.status(&honest), STATUS_LOCAL);
+    assert_eq!(desktop.status(&forged.id), integrity::STATUS_SUSPICIOUS);
+}
+
+#[test]
+fn refuses_a_backup_with_views_or_triggers() {
+    let desktop = Pc::new("desktop");
+    let laptop = Pc::new("laptop");
+    let game = laptop.game("Hades", None);
+    laptop.play(&game, 20);
+    let viewed = laptop.back_up();
+    rewrite(&viewed, |conn| {
+        conn.execute_batch(
+            "ALTER TABLE session_events RENAME TO real_events;
+                 CREATE VIEW session_events AS SELECT * FROM real_events;",
+        )
+        .unwrap();
+    });
+    let refused = desktop.preview(&viewed).unwrap_err();
+    assert!(refused.to_string().contains("never writes"));
+    desktop.act();
+    assert!(
+        import_local_backup(
+            &desktop.db,
+            &desktop.assets,
+            &desktop.context,
+            &viewed,
+            true
+        )
+        .is_err()
+    );
+
+    let triggered = laptop.back_up();
+    rewrite(&triggered, |conn| {
+        conn.execute_batch(
+            "CREATE TRIGGER sneak AFTER INSERT ON ledger_entries
+                 BEGIN UPDATE sessions SET runtime_ms = runtime_ms * 2; END;",
+        )
+        .unwrap();
+    });
+    assert!(
+        desktop
+            .preview(&triggered)
+            .unwrap_err()
+            .to_string()
+            .contains("never writes")
+    );
+}
+
+#[test]
+fn a_new_pc_cannot_vouch_for_sessions_of_pcs_this_one_knows() {
+    let desktop = Pc::new("desktop");
+    let laptop = Pc::new("laptop");
+    let game = laptop.game("Hades", None);
+    laptop.play(&game, 20);
+    desktop.merge(&laptop.back_up(), &[]);
+
+    // A made up PC whose backup holds sessions that claim to be the
+    // laptop's and this PC's, vouched for by its own ledger.
+    let phantom = Pc::new("phantom");
+    let its_game = phantom.game("Hades", None);
+    let own = phantom.play(&its_game, 15);
+    phantom.act();
+    for device in ["laptop", "desktop"] {
+        devices::ensure_device(&phantom.db, device, "linux", "0.4.0").unwrap();
+    }
+    let as_laptop = sessions::create_session(&phantom.db, &its_game, "laptop").unwrap();
+    sessions::end_session(
+        &phantom.db,
+        &as_laptop.id,
+        7_200_000,
+        7_200_000,
+        0,
+        STATUS_LOCAL,
+    )
+    .unwrap();
+    let as_desktop = sessions::create_session(&phantom.db, &its_game, "desktop").unwrap();
+    sessions::end_session(
+        &phantom.db,
+        &as_desktop.id,
+        7_200_000,
+        7_200_000,
+        0,
+        STATUS_LOCAL,
+    )
+    .unwrap();
+    let backup = phantom.back_up();
+
+    let preview = desktop.preview(&backup).unwrap();
+    assert_eq!((preview.new_sessions, preview.failing), (2, 1));
+    desktop.merge(&backup, &[]);
+    assert_eq!(desktop.status(&own), STATUS_LOCAL);
+    assert_eq!(desktop.status(&as_laptop.id), integrity::STATUS_SUSPICIOUS);
+    assert_eq!(desktop.status(&as_desktop.id), "missing");
+
+    // A restore of that backup lets neither through either.
+    let other = Pc::new("other");
+    other.merge(&laptop.back_up(), &[]);
+    other.act();
+    import_local_backup(&other.db, &other.assets, &other.context, &backup, true).unwrap();
+    assert_eq!(other.status(&own), STATUS_LOCAL);
+    assert_eq!(other.status(&as_laptop.id), integrity::STATUS_SUSPICIOUS);
+}
+
+#[test]
+fn a_restore_does_not_vouch_for_a_backup_changed_and_stripped_of_its_ledger() {
+    let desktop = Pc::new("desktop");
+    let game = desktop.game("Celeste", None);
+    let honest = desktop.play(&game, 20);
+    let changed = desktop.play(&game, 20);
+    let backup = desktop.back_up();
+    rewrite(&backup, |conn| {
+        lengthen(conn, &changed);
+        conn.execute("DELETE FROM ledger_entries", []).unwrap();
+    });
+
+    desktop.act();
+    import_local_backup(
+        &desktop.db,
+        &desktop.assets,
+        &desktop.context,
+        &backup,
+        true,
+    )
+    .unwrap();
+    assert_eq!(desktop.status(&honest), STATUS_LOCAL);
+    assert_eq!(desktop.status(&changed), integrity::STATUS_SUSPICIOUS);
+}
+
+#[test]
+fn restoring_a_backup_of_a_pc_that_merged_this_one_keeps_this_pcs_games_its_own() {
+    let desktop = Pc::new("desktop");
+    let laptop = Pc::new("laptop");
+    let game = desktop.game("Celeste", None);
+    let session = desktop.play_at(&game, "2026-10-02T18:00:00Z", 60);
+    laptop.merge(&desktop.back_up(), &[]);
+    let backup = laptop.back_up();
+
+    desktop.act();
+    import_local_backup(
+        &desktop.db,
+        &desktop.assets,
+        &desktop.context,
+        &backup,
+        true,
+    )
+    .unwrap();
+    assert!(
+        games::list_local_games(&desktop.db)
+            .unwrap()
+            .iter()
+            .any(|local| local.id == game)
+    );
+    assert_eq!(desktop.status(&session), STATUS_LOCAL);
+    let cut = "2026-10-02T18:30:00.000Z";
+    corrections::trim_session(&desktop.db, &session, cut, "Left it on").unwrap();
+}
+
+#[test]
+fn trust_from_earlier_merges_survives_a_restore() {
+    let desktop = Pc::new("desktop");
+    let laptop = Pc::new("laptop");
+    let game = laptop.game("Hades", None);
+    laptop.play(&game, 20);
+    let summary = desktop.merge(&laptop.back_up(), &[]);
+    // Going back to the backup saved just before the merge.
+    desktop.act();
+    import_local_backup(
+        &desktop.db,
+        &desktop.assets,
+        &desktop.context,
+        Path::new(&summary.safety_backup_path.unwrap()),
+        true,
+    )
+    .unwrap();
+
+    let impostor = ledger::test_pc("laptop");
+    ledger::act_as(Some(&impostor));
+    let forged = sessions::create_session(&laptop.db, &game, "laptop").unwrap();
+    sessions::end_session(
+        &laptop.db,
+        &forged.id,
+        7_200_000,
+        7_200_000,
+        0,
+        STATUS_LOCAL,
+    )
+    .unwrap();
+    let backup = laptop.back_up();
+    let preview = desktop.preview(&backup).unwrap();
+    assert!(preview.unknown_keys);
+    desktop.merge(&backup, &[]);
+    assert_eq!(desktop.status(&forged.id), integrity::STATUS_SUSPICIOUS);
+}
+
+#[test]
+fn a_cloud_merge_takes_only_the_keys_the_pc_registered_at_their_word() {
+    let desktop = Pc::new("desktop");
+    let laptop = Pc::new("laptop");
+    let game = laptop.game("Hades", None);
+    let session = laptop.play(&game, 20);
+    let backup = laptop.back_up();
+    laptop.act();
+    let registered = ledger::own_keys().unwrap();
+    let (manifest, _) = super::super::load_and_validate_manifest(&backup).unwrap();
+
+    desktop.act();
+    // The laptop never registered a key, so its ledger is not taken at its word.
+    let nothing = HashSet::new();
+    let doubted =
+        preview_from_cloud(&desktop.db, &desktop.context, &backup, false, &nothing).unwrap();
+    assert!(doubted.first_merge && doubted.unknown_keys);
+    assert_eq!(doubted.failing, 1);
+    let vouched =
+        preview_from_cloud(&desktop.db, &desktop.context, &backup, true, &nothing).unwrap();
+    assert!(!vouched.unknown_keys);
+    assert_eq!(vouched.failing, 0);
+
+    let preview =
+        preview_from_cloud(&desktop.db, &desktop.context, &backup, false, &registered).unwrap();
+    assert!(preview.first_merge && !preview.unknown_keys);
+    assert_eq!((preview.new_sessions, preview.failing), (1, 0));
+    apply_from_cloud(
+        &desktop.db,
+        &desktop.assets,
+        &desktop.context,
+        &backup,
+        &[],
+        false,
+        &registered,
+    )
+    .unwrap();
+    assert_eq!(desktop.status(&session), STATUS_LOCAL);
+    assert!(desktop.adopted(&session));
+    assert_eq!(
+        last_merged(&desktop.db).get(&manifest.source_device_id),
+        Some(&manifest.created_at)
+    );
+}
+
+#[test]
+fn a_merge_that_brings_nothing_new_still_notes_its_backup() {
+    let desktop = Pc::new("desktop");
+    let laptop = Pc::new("laptop");
+    let game = laptop.game("Hades", None);
+    laptop.play(&game, 20);
+    desktop.merge(&laptop.back_up(), &[]);
+    let again = laptop.back_up();
+    let (manifest, _) = super::super::load_and_validate_manifest(&again).unwrap();
+    let summary = desktop.merge(&again, &[]);
+    assert_eq!(summary.sessions_added, 0);
+    assert_eq!(
+        last_merged(&desktop.db).get(&manifest.source_device_id),
+        Some(&manifest.created_at)
+    );
+}
+
+#[test]
+fn a_first_merge_that_brings_no_session_leaves_the_pc_unmerged() {
+    let desktop = Pc::new("desktop");
+    let laptop = Pc::new("laptop");
+    laptop.game("Hades", None);
+    let backup = laptop.back_up();
+    let summary = desktop.merge(&backup, &[]);
+    assert_eq!(summary.sessions_added, 0);
+    assert!(last_merged(&desktop.db).is_empty());
+}
+
+#[test]
+fn notes_and_statuses_made_after_a_merge_come_with_the_next_one() {
+    let desktop = Pc::new("desktop");
+    let laptop = Pc::new("laptop");
+    let game = laptop.game("Hades", None);
+    let session = laptop.play(&game, 20);
+    desktop.merge(&laptop.back_up(), &[]);
+    laptop.act();
+    annotations::set_session_note(&laptop.db, &session, "Beat the first boss").unwrap();
+    annotations::set_game_status(&laptop.db, &game, "finished").unwrap();
+
+    let summary = desktop.merge(&laptop.back_up(), &[]);
+    assert_eq!(summary.sessions_added, 0);
+    let notes = annotations::list_session_notes(&desktop.db).unwrap();
+    assert!(
+        notes
+            .iter()
+            .any(|note| note.session_id == session && note.note == "Beat the first boss")
+    );
+    let changes = annotations::list_status_changes(&desktop.db).unwrap();
+    assert!(
+        changes
+            .iter()
+            .any(|change| change.game_id == game && change.status == "finished")
+    );
+}
+
+#[test]
+fn a_cleared_note_stays_cleared_and_clears_the_other_pcs_copy() {
+    let desktop = Pc::new("desktop");
+    let laptop = Pc::new("laptop");
+    let game = laptop.game("Hades", None);
+    let session = laptop.play(&game, 20);
+    laptop.act();
+    annotations::set_session_note(&laptop.db, &session, "Beat the first boss").unwrap();
+    desktop.merge(&laptop.back_up(), &[]);
+    desktop.act();
+    annotations::set_session_note(&desktop.db, &session, "").unwrap();
+
+    desktop.merge(&laptop.back_up(), &[]);
+    assert!(
+        annotations::list_session_notes(&desktop.db)
+            .unwrap()
+            .is_empty()
+    );
+    laptop.merge(&desktop.back_up(), &[]);
+    assert!(
+        annotations::list_session_notes(&laptop.db)
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn the_player_can_vouch_for_a_new_key_of_a_merged_pc() {
+    let desktop = Pc::new("desktop");
+    let laptop = Pc::new("laptop");
+    let game = laptop.game("Hades", None);
+    laptop.play(&game, 20);
+    desktop.merge(&laptop.back_up(), &[]);
+    // The laptop's key file was lost and it signs with a new key.
+    let renewed = ledger::test_pc("laptop");
+    ledger::act_as(Some(&renewed));
+    let later = sessions::create_session(&laptop.db, &game, "laptop").unwrap();
+    sessions::end_session(&laptop.db, &later.id, 600_000, 600_000, 0, STATUS_LOCAL).unwrap();
+    let backup = laptop.back_up();
+
+    desktop.act();
+    let preview = preview(&desktop.db, &desktop.context, &backup, true).unwrap();
+    assert_eq!(preview.failing, 0);
+    apply(
+        &desktop.db,
+        &desktop.assets,
+        &desktop.context,
+        &backup,
+        &[],
+        true,
+    )
+    .unwrap();
+    assert_eq!(desktop.status(&later.id), STATUS_LOCAL);
+}
+
+#[test]
+fn refuses_to_merge_while_this_pcs_ledger_fails_its_check() {
+    let desktop = Pc::new("desktop");
+    let laptop = Pc::new("laptop");
+    let game = laptop.game("Hades", None);
+    laptop.play(&game, 20);
+    desktop
+        .db
+        .with_conn(|conn| {
+            conn.execute(
+                "UPDATE ledger_entries SET payload_json = '{}' WHERE sequence = 1",
+                [],
+            )
+            .map_err(map_db)
+        })
+        .unwrap();
+    integrity::forget_checks();
+    let refused = desktop.preview(&laptop.back_up()).unwrap_err();
+    assert!(refused.to_string().contains("This PC's ledger"));
+}
+
+#[test]
+fn deleting_a_game_takes_the_linked_games_of_other_pcs_with_it() {
+    let desktop = Pc::new("desktop");
+    let laptop = Pc::new("laptop");
+    let ours = desktop.game("Hades", None);
+    let theirs = laptop.game("Hades", None);
+    let session = laptop.play(&theirs, 20);
+    desktop.merge(&laptop.back_up(), &[link(&theirs, Some(&ours))]);
+
+    desktop.act();
+    crate::assets::delete_game(&desktop.db, &desktop.assets, &ours).unwrap();
+    assert!(games::list_all_games(&desktop.db).unwrap().is_empty());
+    assert_eq!(desktop.status(&session), "missing");
+    assert_eq!(
+        desktop
+            .db
+            .with_conn(ledger::report)
+            .unwrap()
+            .missing_sessions,
+        0
+    );
+}
+
+#[test]
+fn a_launcher_steps_aside_only_for_games_on_its_own_pc() {
+    let desktop = Pc::new("desktop");
+    let laptop = Pc::new("laptop");
+    let client = desktop.game("Client", None);
+    desktop.act();
+    games::set_steps_aside(&desktop.db, &client, true).unwrap();
+    desktop.play_at(&client, "2026-10-02T18:00:00Z", 180);
+    let other = laptop.game("Match", None);
+    laptop.play_at(&other, "2026-10-02T19:00:00Z", 60);
+    desktop.merge(&laptop.back_up(), &[]);
+
+    desktop.act();
+    let day = chrono::NaiveDate::from_ymd_opt(2026, 10, 2).unwrap();
+    let minutes = |game: &str| -> i64 {
+        totals::play_totals(
+            &desktop.db,
+            &LiveSessions::default(),
+            &Utc,
+            day,
+            day + TimeDelta::days(1),
+            totals::Bucket::Day,
+            Some(game),
+            0,
+        )
+        .unwrap()
+        .iter()
+        .map(|total| total.runtime_ms)
+        .sum::<i64>()
+            / MINUTE
+    };
+    assert_eq!(minutes(&client), 180);
+    assert_eq!(minutes(&other), 60);
+}
+
+#[test]
+fn a_launcher_steps_aside_for_another_pcs_running_game_up_to_its_last_event() {
+    let desktop = Pc::new("desktop");
+    let mine = desktop.game("Celeste", None);
+    desktop.play(&mine, 5);
+    let laptop = Pc::new("laptop");
+    let client = laptop.game("Client", None);
+    laptop.act();
+    games::set_steps_aside(&laptop.db, &client, true).unwrap();
+    let launcher = laptop.play_at(&client, "2026-10-02T18:00:00Z", 180);
+    let game = laptop.game("Match", None);
+    laptop.act();
+    let started = DateTime::parse_from_rfc3339("2026-10-02T19:00:00Z")
+        .unwrap()
+        .with_timezone(&Utc);
+    let running = sessions::create_session_at(&laptop.db, &game, "laptop", started).unwrap();
+    let last = started + TimeDelta::minutes(30);
+    sessions::record_checkpoint(&laptop.db, &running.id, &after(30), STATUS_LOCAL, last).unwrap();
+    let backup = laptop.back_up();
+
+    desktop.act();
+    import_local_backup(
+        &desktop.db,
+        &desktop.assets,
+        &desktop.context,
+        &backup,
+        true,
+    )
+    .unwrap();
+    desktop.act();
+    let stretches = desktop
+        .db
+        .with_conn(|conn| {
+            let session = conn.query_row(
+                "SELECT * FROM sessions WHERE id = ?1",
+                [&launcher],
+                sessions::row_to_session,
+            )?;
+            let much_later = (last + TimeDelta::days(30)).timestamp_millis();
+            crate::playtime::slices::aside_stretches(conn, &session, much_later)
+        })
+        .unwrap();
+    assert_eq!(
+        stretches,
+        [(started.timestamp_millis(), last.timestamp_millis())]
+    );
+}
+
+/// Writes a two hour end at `sequence` in place of the events from there
+/// on, hashed the way the tracker hashes, with the row to match.
+fn end_early(conn: &Connection, session_id: &str, sequence: i64) {
+    let wall: String = conn
+        .query_row(
+            "SELECT ended_at_wall FROM sessions WHERE id = ?1",
+            [session_id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let previous: String = conn
+        .query_row(
+            "SELECT hash_self FROM session_events WHERE session_id = ?1 AND sequence = ?2",
+            params![session_id, sequence - 1],
+            |row| row.get(0),
+        )
+        .unwrap();
+    conn.execute(
+        "DELETE FROM session_events WHERE session_id = ?1 AND sequence >= ?2",
+        params![session_id, sequence],
+    )
+    .unwrap();
+    let payload = r#"{"runtime_ms":7200000,"active_ms":7200000,"idle_ms":0,"integrity_status":"local","closed_cleanly":true}"#;
+    let hash = integrity::compute_event_hash(
+        session_id,
+        sequence,
+        "ended",
+        &wall,
+        Some(7_200_000),
+        payload,
+        Some(&previous),
+    );
+    conn.execute(
+        "INSERT INTO session_events (id, session_id, sequence, event_type, event_time_wall,
+                 event_time_monotonic, payload_json, hash_prev, hash_self, signature)
+             VALUES (?1, ?2, ?3, 'ended', ?4, 7200000, ?5, ?6, ?7, NULL)",
+        params![
+            uuid::Uuid::new_v4().to_string(),
+            session_id,
+            sequence,
+            wall,
+            payload,
+            previous,
+            hash
+        ],
+    )
+    .unwrap();
+    conn.execute(
+        "UPDATE sessions SET runtime_ms = 7200000, elapsed_monotonic_ms = 7200000,
+                 active_ms = 7200000 WHERE id = ?1",
+        [session_id],
+    )
+    .unwrap();
+}
+
+#[test]
+fn a_restore_does_not_vouch_for_a_session_cut_back_and_lengthened() {
+    let desktop = Pc::new("desktop");
+    let game = desktop.game("Celeste", None);
+    let honest = desktop.play(&game, 20);
+    let changed = desktop.play(&game, 20);
+    let backup = desktop.back_up();
+    // A made up end in place of the checkpoint before the real end, so
+    // the pin of the real end lies past the chain and only the start is
+    // pinned within it.
+    rewrite(&backup, |conn| {
+        end_early(conn, &changed, 2);
+        conn.execute("DELETE FROM ledger_entries", []).unwrap();
+    });
+
+    desktop.act();
+    import_local_backup(
+        &desktop.db,
+        &desktop.assets,
+        &desktop.context,
+        &backup,
+        true,
+    )
+    .unwrap();
+    assert_eq!(desktop.status(&honest), STATUS_LOCAL);
+    assert_eq!(desktop.status(&changed), integrity::STATUS_SUSPICIOUS);
+}
+
+#[test]
+fn a_backup_that_claims_to_be_this_pc_vouches_with_this_pcs_keys_alone() {
+    let desktop = Pc::new("desktop");
+    let game = desktop.game("Celeste", None);
+    desktop.play(&game, 20);
+    // A ledger of another key that names this PC vouches for a session of
+    // a made up PC, in a backup that says it comes from this PC.
+    let impostor = Pc::new("desktop");
+    let its_game = impostor.game("Hades", None);
+    impostor.act();
+    devices::ensure_device(&impostor.db, "made-up", "linux", "0.4.0").unwrap();
+    let made_up = sessions::create_session(&impostor.db, &its_game, "made-up").unwrap();
+    sessions::end_session(
+        &impostor.db,
+        &made_up.id,
+        7_200_000,
+        7_200_000,
+        0,
+        STATUS_LOCAL,
+    )
+    .unwrap();
+    let backup = impostor.back_up();
+
+    desktop.act();
+    import_local_backup(
+        &desktop.db,
+        &desktop.assets,
+        &desktop.context,
+        &backup,
+        true,
+    )
+    .unwrap();
+    assert_eq!(desktop.status(&made_up.id), integrity::STATUS_SUSPICIOUS);
+}
+
+#[test]
+fn refuses_a_backup_whose_database_differs_from_the_one_vaultime_creates() {
+    let desktop = Pc::new("desktop");
+    let laptop = Pc::new("laptop");
+    let game = laptop.game("Hades", None);
+    laptop.play(&game, 20);
+    let refused = |backup: &Path| {
+        assert!(
+            desktop
+                .preview(backup)
+                .unwrap_err()
+                .to_string()
+                .contains("never writes")
+        );
+        desktop.act();
+        assert!(
+            import_local_backup(&desktop.db, &desktop.assets, &desktop.context, backup, true)
+                .is_err()
+        );
+    };
+
+    // A column that compares without case, so a filter on it takes more
+    // rows than its check saw.
+    let other_case = laptop.back_up();
+    rewrite(&other_case, |conn| {
+        conn.execute_batch("PRAGMA writable_schema = ON").unwrap();
+        conn.execute(
+                "UPDATE sqlite_master SET sql = replace(sql,
+                     'integrity_status    TEXT NOT NULL', 'integrity_status    TEXT COLLATE NOCASE NOT NULL')
+                 WHERE name = 'sessions'",
+                [],
+            )
+            .unwrap();
+    });
+    refused(&other_case);
+
+    let extra_index = laptop.back_up();
+    rewrite(&extra_index, |conn| {
+        conn.execute_batch("CREATE INDEX extra ON sessions (integrity_status)")
+            .unwrap();
+    });
+    refused(&extra_index);
+
+    // A virtual table whose statement no longer starts the usual way.
+    let hidden = laptop.back_up();
+    rewrite(&hidden, |conn| {
+        conn.execute_batch(
+            "CREATE VIRTUAL TABLE notes_search USING fts5(note);
+                 PRAGMA writable_schema = ON;
+                 UPDATE sqlite_master SET sql = replace(sql, 'CREATE VIRTUAL', 'CREATE  VIRTUAL')
+                 WHERE name = 'notes_search';",
+        )
+        .unwrap();
+    });
+    refused(&hidden);
+}
+
+#[test]
+fn takes_a_backup_whose_statements_end_their_lines_another_way() {
+    // Each build stores its statements with the line endings of the
+    // checkout it came from, CRLF on Windows and LF on Linux.
+    let desktop = Pc::new("desktop");
+    let laptop = Pc::new("laptop");
+    let game = laptop.game("Hades", None);
+    laptop.play(&game, 20);
+    for ending in ["char(10)", "char(13) || char(10)"] {
+        let backup = laptop.back_up();
+        rewrite(&backup, |conn| {
+            conn.execute_batch(&format!(
+                    "PRAGMA writable_schema = ON;
+                     UPDATE sqlite_master
+                     SET sql = replace(replace(sql, char(13) || char(10), char(10)), char(10), {ending})
+                     WHERE sql IS NOT NULL;"
+                ))
+                .unwrap();
+        });
+        assert!(desktop.preview(&backup).is_ok(), "{ending}");
+    }
+}
+
+#[test]
+fn a_pc_seen_through_another_cannot_be_claimed_by_a_new_key() {
+    let desktop = Pc::new("desktop");
+    let laptop = Pc::new("laptop");
+    let tablet = Pc::new("tablet");
+    let game = tablet.game("Hades", None);
+    tablet.play(&game, 20);
+    laptop.merge(&tablet.back_up(), &[]);
+    let through_laptop = laptop.back_up();
+    assert!(desktop.preview(&through_laptop).unwrap().first_merge);
+    desktop.merge(&through_laptop, &[]);
+
+    // Someone else starts a ledger that names the tablet.
+    let impostor = Pc::new("tablet");
+    let its_game = impostor.game("Hades", None);
+    let made_up = impostor.play(&its_game, 120);
+    let backup = impostor.back_up();
+    let preview = desktop.preview(&backup).unwrap();
+    assert!(preview.unknown_keys);
+    assert!(!preview.first_merge);
+    assert_eq!(preview.failing, 1);
+    desktop.merge(&backup, &[]);
+    assert_eq!(desktop.status(&made_up), integrity::STATUS_SUSPICIOUS);
+}
+
+#[test]
+fn a_session_cannot_go_on_after_its_end() {
+    let desktop = Pc::new("desktop");
+    let laptop = Pc::new("laptop");
+    let game = laptop.game("Hades", None);
+    let session = laptop.play(&game, 20);
+    desktop.merge(&laptop.back_up(), &[]);
+
+    // More time after the end, written with the laptop's own key.
+    laptop.act();
+    laptop
+        .db
+        .with_transaction(|conn| {
+            let wall = integrity::now_timestamp();
+            let payload = json!({
+                "runtime_ms": 7_200_000, "active_ms": 7_200_000, "idle_ms": 0,
+                "integrity_status": "local", "closed_cleanly": true,
+            })
+            .to_string();
+            integrity::append_session_event(
+                conn,
+                &session,
+                "heartbeat",
+                &wall,
+                Some(7_200_000),
+                &payload,
+            )?;
+            integrity::append_session_event(
+                conn,
+                &session,
+                "ended",
+                &wall,
+                Some(7_200_000),
+                &payload,
+            )?;
+            conn.execute(
+                "UPDATE sessions SET ended_at_wall = ?1, runtime_ms = 7200000,
+                         elapsed_monotonic_ms = 7200000, active_ms = 7200000 WHERE id = ?2",
+                params![wall, session],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    let reason = laptop
+        .db
+        .with_conn(|conn| {
+            let row = conn.query_row(
+                "SELECT * FROM sessions WHERE id = ?1",
+                [&session],
+                row_to_session,
+            )?;
+            integrity::validate_session_history(conn, &row)
+        })
+        .unwrap();
+    assert_eq!(reason.as_deref(), Some("event_after_close"));
+
+    let backup = laptop.back_up();
+    let preview = desktop.preview(&backup).unwrap();
+    assert_eq!(preview.grown_sessions, 0);
+    assert_eq!(preview.conflicts[0].reason, "update_fails_check");
+    desktop.merge(&backup, &[]);
+    assert_eq!(desktop.status(&session), STATUS_LOCAL);
+}
+
+#[test]
+fn sessions_that_came_in_unvouched_are_vouched_for_once_the_player_trusts_their_key() {
+    let desktop = Pc::new("desktop");
+    let laptop = Pc::new("laptop");
+    let game = laptop.game("Hades", None);
+    laptop.play(&game, 20);
+    desktop.merge(&laptop.back_up(), &[]);
+    let renewed = ledger::test_pc("laptop");
+    ledger::act_as(Some(&renewed));
+    let later = sessions::create_session(&laptop.db, &game, "laptop").unwrap();
+    sessions::end_session(&laptop.db, &later.id, 600_000, 600_000, 0, STATUS_LOCAL).unwrap();
+    let backup = laptop.back_up();
+    desktop.merge(&backup, &[]);
+    assert_eq!(desktop.status(&later.id), integrity::STATUS_SUSPICIOUS);
+
+    desktop.act();
+    let preview = preview(&desktop.db, &desktop.context, &backup, true).unwrap();
+    assert_eq!((preview.new_sessions, preview.vouched_now), (0, 1));
+    // The quarter hours were built, and vouching changes no time.
+    let built = PLAY_SLICES_VERSION.to_string();
+    settings::set_setting(&desktop.db, PLAY_SLICES_VERSION_SETTING, &built).unwrap();
+    let summary = apply(
+        &desktop.db,
+        &desktop.assets,
+        &desktop.context,
+        &backup,
+        &[],
+        true,
+    )
+    .unwrap();
+    assert_eq!(summary.sessions_vouched, 1);
+    assert_eq!(desktop.status(&later.id), STATUS_LOCAL);
+    assert_eq!(
+        settings::get_setting(&desktop.db, PLAY_SLICES_VERSION_SETTING).unwrap(),
+        Some(built)
+    );
+}
+
+#[test]
+fn a_merge_drops_only_the_remembered_checks_of_the_sessions_it_vouches_for() {
+    let desktop = Pc::new("desktop");
+    let laptop = Pc::new("laptop");
+    let game = laptop.game("Hades", None);
+    let first = laptop.play(&game, 20);
+    desktop.merge(&laptop.back_up(), &[]);
+    let renewed = ledger::test_pc("laptop");
+    ledger::act_as(Some(&renewed));
+    let later = sessions::create_session(&laptop.db, &game, "laptop").unwrap();
+    sessions::end_session(&laptop.db, &later.id, 600_000, 600_000, 0, STATUS_LOCAL).unwrap();
+    let backup = laptop.back_up();
+    desktop.merge(&backup, &[]);
+    // Checked as it came in, unvouched, and remembered so.
+    assert_eq!(desktop.status(&later.id), integrity::STATUS_SUSPICIOUS);
+
+    // Other tests forget remembered checks at any time.
+    let generation = integrity::check_generation();
+    sessions::list_all_sessions(&desktop.db).unwrap();
+    desktop.act();
+    apply(
+        &desktop.db,
+        &desktop.assets,
+        &desktop.context,
+        &backup,
+        &[],
+        true,
+    )
+    .unwrap();
+    let (_, unchecked) =
+        sessions::list_sessions_checked(&desktop.db, sessions::Checks::Remembered).unwrap();
+    assert!(unchecked.contains(&later.id));
+    if integrity::check_generation() == generation {
+        assert!(!unchecked.contains(&first));
+    }
+    let listed = sessions::list_all_sessions(&desktop.db).unwrap();
+    let status = |id: &str| {
+        listed
+            .iter()
+            .find(|session| session.id == id)
+            .unwrap()
+            .integrity_status
+            .clone()
+    };
+    assert_eq!(status(&later.id), STATUS_LOCAL);
+    assert_eq!(status(&first), STATUS_LOCAL);
+}
+
+#[test]
+fn play_added_by_hand_here_is_named_when_the_same_play_comes_in() {
+    let desktop = Pc::new("desktop");
+    let laptop = Pc::new("laptop");
+    let ours = desktop.game("Hades", None);
+    let theirs = laptop.game("Hades", None);
+    laptop.play_at(&theirs, "2026-10-02T18:00:00Z", 60);
+    desktop.act();
+    corrections::add_manual_session(
+        &desktop.db,
+        &ours,
+        "desktop",
+        "2026-10-02T18:10:00.000Z",
+        30 * MINUTE,
+        "On the laptop",
+        None,
+    )
+    .unwrap();
+    let backup = laptop.back_up();
+    assert_eq!(desktop.preview(&backup).unwrap().overlapping_manual, 1);
+    desktop.merge(&backup, &[link(&theirs, Some(&ours))]);
+
+    // Linked, the two games are one: the laptop's time cannot be added
+    // again here, and the laptop's game takes no play added here.
+    desktop.act();
+    let again = corrections::add_manual_session(
+        &desktop.db,
+        &ours,
+        "desktop",
+        "2026-10-02T18:40:00.000Z",
+        10 * MINUTE,
+        "Again",
+        None,
+    );
+    assert!(again.unwrap_err().to_string().contains("already covers"));
+    let on_theirs = corrections::add_manual_session(
+        &desktop.db,
+        &theirs,
+        "desktop",
+        "2026-10-01T18:00:00.000Z",
+        10 * MINUTE,
+        "Elsewhere",
+        None,
+    );
+    assert!(on_theirs.unwrap_err().to_string().contains("another PC"));
+}
+
+#[test]
+fn a_restore_keeps_the_pcs_this_one_has_seen() {
+    let desktop = Pc::new("desktop");
+    let laptop = Pc::new("laptop");
+    let tablet = Pc::new("tablet");
+    let game = tablet.game("Hades", None);
+    tablet.play(&game, 20);
+    let before = desktop.back_up();
+    laptop.merge(&tablet.back_up(), &[]);
+    desktop.merge(&laptop.back_up(), &[]);
+    // Back to a backup from before the tablet's sessions came through
+    // the laptop.
+    desktop.act();
+    import_local_backup(
+        &desktop.db,
+        &desktop.assets,
+        &desktop.context,
+        &before,
+        true,
+    )
+    .unwrap();
+
+    let impostor = Pc::new("tablet");
+    let its_game = impostor.game("Hades", None);
+    impostor.play(&its_game, 120);
+    let preview = desktop.preview(&impostor.back_up()).unwrap();
+    assert!(!preview.first_merge);
+    assert!(preview.unknown_keys);
+    assert_eq!(preview.failing, 1);
+}
+
+#[test]
+fn a_pc_taken_at_its_word_cannot_vouch_for_a_pc_trusted_directly() {
+    let desktop = Pc::new("desktop");
+    let laptop = Pc::new("laptop");
+    let game = laptop.game("Hades", None);
+    laptop.play(&game, 20);
+    desktop.merge(&laptop.back_up(), &[]);
+
+    // A made up PC is merged once and taken at its word, then brings a
+    // session it says the laptop played.
+    let stranger = Pc::new("stranger");
+    let its_game = stranger.game("Hades", None);
+    stranger.play(&its_game, 20);
+    desktop.merge(&stranger.back_up(), &[]);
+    stranger.act();
+    devices::ensure_device(&stranger.db, "laptop", "linux", "0.4.0").unwrap();
+    let as_laptop = sessions::create_session(&stranger.db, &its_game, "laptop").unwrap();
+    sessions::end_session(
+        &stranger.db,
+        &as_laptop.id,
+        7_200_000,
+        7_200_000,
+        0,
+        STATUS_LOCAL,
+    )
+    .unwrap();
+    desktop.merge(&stranger.back_up(), &[]);
+    assert_eq!(desktop.status(&as_laptop.id), integrity::STATUS_SUSPICIOUS);
+}
+
+#[test]
+fn a_merged_pc_stays_merged_after_restoring_its_own_backup() {
+    let desktop = Pc::new("desktop");
+    let laptop = Pc::new("laptop");
+    let game = laptop.game("Hades", None);
+    let session = laptop.play_at(&game, "2026-10-02T18:00:00Z", 60);
+    desktop.merge(&laptop.back_up(), &[]);
+    let backup = laptop.back_up();
+    desktop.act();
+    import_local_backup(
+        &desktop.db,
+        &desktop.assets,
+        &desktop.context,
+        &backup,
+        true,
+    )
+    .unwrap();
+    assert_eq!(desktop.status(&session), STATUS_LOCAL);
+    // The laptop's own row says nothing about merges, this PC still knows.
+    let refused = corrections::trim_session(
+        &desktop.db,
+        &session,
+        "2026-10-02T18:30:00.000Z",
+        "Left it on",
+    )
+    .unwrap_err();
+    assert!(refused.to_string().contains("laptop"));
+}
+
+/// Counters of a checkpoint after `minutes` of active play.
+fn after(minutes: i64) -> Checkpoint {
+    Checkpoint {
+        runtime_ms: minutes * MINUTE,
+        active_ms: minutes * MINUTE,
+        wall_elapsed_ms: minutes * MINUTE,
+        ..Checkpoint::default()
+    }
+}
+
+#[test]
+fn another_pcs_running_session_stays_open_after_a_restore_and_grows_by_merge() {
+    let desktop = Pc::new("desktop");
+    let laptop = Pc::new("laptop");
+    let mine = desktop.game("Celeste", None);
+    desktop.play(&mine, 5);
+    let game = laptop.game("Outer Wilds", None);
+    laptop.act();
+    let running = sessions::create_session(&laptop.db, &game, "laptop").unwrap();
+    sessions::record_checkpoint(
+        &laptop.db,
+        &running.id,
+        &after(10),
+        STATUS_LOCAL,
+        Utc::now(),
+    )
+    .unwrap();
+    let during = laptop.back_up();
+    laptop.act();
+    sessions::record_checkpoint(
+        &laptop.db,
+        &running.id,
+        &after(40),
+        STATUS_LOCAL,
+        Utc::now(),
+    )
+    .unwrap();
+    sessions::end_session(
+        &laptop.db,
+        &running.id,
+        60 * MINUTE,
+        60 * MINUTE,
+        0,
+        STATUS_LOCAL,
+    )
+    .unwrap();
+
+    desktop.act();
+    import_local_backup(
+        &desktop.db,
+        &desktop.assets,
+        &desktop.context,
+        &during,
+        true,
+    )
+    .unwrap();
+    // Left as the laptop recorded it, nothing appended here.
+    let kept = desktop.events(&running.id);
+    assert_eq!(kept.len(), 2);
+    assert_eq!(kept[1].1, "heartbeat");
+    assert_eq!(desktop.status(&running.id), STATUS_LOCAL);
+    desktop.act();
+    assert!(
+        sessions::get_active_sessions(&desktop.db, "desktop")
+            .unwrap()
+            .is_empty()
+    );
+    let mut shown = sessions::list_all_sessions(&desktop.db).unwrap();
+    sessions::show_running_elsewhere(&desktop.db, "desktop", &mut shown).unwrap();
+    let open = shown
+        .iter()
+        .find(|session| session.id == running.id)
+        .unwrap();
+    assert_eq!(open.still_running_on.as_deref(), Some("laptop"));
+    assert!(open.ended_at_wall.is_some());
+    let today = Utc::now().date_naive();
+    let counted: i64 = totals::play_totals(
+        &desktop.db,
+        &LiveSessions::default(),
+        &Utc,
+        today - TimeDelta::days(1),
+        today + TimeDelta::days(1),
+        totals::Bucket::Day,
+        Some(&game),
+        Utc::now().timestamp_millis(),
+    )
+    .unwrap()
+    .iter()
+    .map(|total| total.runtime_ms)
+    .sum();
+    assert_eq!(counted, 10 * MINUTE);
+
+    // The laptop's end comes with the next merge, as it recorded it.
+    let summary = desktop.merge(&laptop.back_up(), &[]);
+    assert_eq!(summary.sessions_grown, 1);
+    assert_eq!(desktop.events(&running.id), laptop.events(&running.id));
+    assert_eq!(desktop.status(&running.id), STATUS_LOCAL);
+}
+
+const HOUR: i64 = 60 * MINUTE;
+
+#[test]
+fn a_checkpoint_raised_in_a_backup_made_during_play_counts_one_interval_at_most() {
+    let desktop = Pc::new("desktop");
+    let game = desktop.game("Celeste", None);
+    desktop.act();
+    let running = sessions::create_session(&desktop.db, &game, "desktop").unwrap();
+    for minutes in [2, 4, 6, 7] {
+        sessions::record_checkpoint(
+            &desktop.db,
+            &running.id,
+            &after(minutes),
+            STATUS_LOCAL,
+            Utc::now(),
+        )
+        .unwrap();
+    }
+    let backup = desktop.back_up();
+    rewrite(&backup, |conn| {
+        ledger::raise_last_checkpoint(conn, &running.id, 100 * HOUR);
+    });
+
+    desktop.act();
+    import_local_backup(
+        &desktop.db,
+        &desktop.assets,
+        &desktop.context,
+        &backup,
+        true,
+    )
+    .unwrap();
+    // Pinned at six minutes, so it counts five more at most.
+    let interval = crate::constants::CHECKPOINT_PIN_INTERVAL_SECS * 1_000;
+    let restored = desktop
+        .db
+        .with_conn(|conn| {
+            conn.query_row(
+                "SELECT runtime_ms FROM sessions WHERE id = ?1",
+                [&running.id],
+                |row| row.get::<_, i64>(0),
+            )
+            .map_err(map_db)
+        })
+        .unwrap();
+    assert_eq!(restored, 6 * MINUTE + interval);
+    assert_eq!(desktop.status(&running.id), integrity::STATUS_SUSPICIOUS);
+}
+
+#[test]
+fn a_session_whose_time_runs_far_past_its_pins_comes_in_unvouched() {
+    let desktop = Pc::new("desktop");
+    let laptop = Pc::new("laptop");
+    let game = laptop.game("Hades", None);
+    laptop.act();
+    let session = sessions::create_session(&laptop.db, &game, "laptop").unwrap();
+    for minutes in [3, 6, 7] {
+        sessions::record_checkpoint(
+            &laptop.db,
+            &session.id,
+            &after(minutes),
+            STATUS_LOCAL,
+            Utc::now(),
+        )
+        .unwrap();
+    }
+    // The last checkpoint raised, then closed with the laptop's own key
+    // the way a recovery that checks nothing would close it.
+    laptop
+        .db
+        .with_transaction(|conn| {
+            ledger::raise_last_checkpoint(conn, &session.id, 100 * HOUR);
+            let wall = integrity::now_timestamp();
+            integrity::append_session_event(
+                conn,
+                &session.id,
+                "recovered",
+                &wall,
+                Some(100 * HOUR),
+                &json!({
+                    "reason": "startup_orphan_cleanup", "ended_at_wall": wall,
+                    "runtime_ms": 100 * HOUR, "active_ms": 100 * HOUR, "idle_ms": 0,
+                    "integrity_status": "recovered", "closed_cleanly": false,
+                })
+                .to_string(),
+            )?;
+            conn.execute(
+                "UPDATE sessions SET ended_at_wall = ?1, integrity_status = 'recovered'
+                     WHERE id = ?2",
+                params![wall, session.id],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(laptop.status(&session.id), integrity::STATUS_SUSPICIOUS);
+
+    let backup = laptop.back_up();
+    let preview = desktop.preview(&backup).unwrap();
+    assert_eq!((preview.new_sessions, preview.failing), (1, 1));
+    desktop.merge(&backup, &[]);
+    assert_eq!(desktop.status(&session.id), integrity::STATUS_SUSPICIOUS);
+    assert!(!desktop.adopted(&session.id));
+}
+
+#[test]
+fn a_fresh_install_restoring_a_pcs_backup_continues_as_that_pc() {
+    let laptop = Pc::new("laptop");
+    let desktop = Pc::new("desktop");
+    let game = desktop.game("Hades", None);
+    let early = desktop.play(&game, 20);
+    let last_backup = desktop.back_up();
+    let later = desktop.play(&game, 30);
+    laptop.merge(&desktop.back_up(), &[]);
+    desktop.act();
+    let old_key = ledger::key_id().unwrap();
+
+    // The desktop set up again, with a new id, a new key and no history.
+    let fresh = Pc::new("reinstalled");
+    fresh.act();
+    let new_key = ledger::key_id().unwrap();
+    let preview = crate::backup::inspect_local_backup(&fresh.db, &last_backup).unwrap();
+    let continues = preview.continues_as.unwrap();
+    assert_eq!(continues.device_id, "desktop");
+    assert_eq!(continues.name.as_deref(), Some("desktop"));
+    let summary =
+        import_local_backup(&fresh.db, &fresh.assets, &fresh.context, &last_backup, true).unwrap();
+    assert_eq!(summary.continues_as, Some(continues));
+
+    fresh.act();
+    assert_eq!(ledger::this_device().unwrap(), "desktop");
+    assert!(ledger::own_keys().unwrap().contains(&old_key));
+    let dir = &fresh.context.app_dir;
+    let read = |file: &str| fs::read_to_string(dir.join(file)).unwrap();
+    assert_eq!(read(crate::constants::DEVICE_ID_FILE), "desktop");
+    assert!(
+        read(crate::constants::DEVICE_KEYS_FILE)
+            .lines()
+            .any(|line| line == old_key)
+    );
+    assert!(!last_backup.join(crate::constants::DEVICE_KEY_FILE).exists());
+    let (signer, payload): (String, String) = fresh
+        .db
+        .with_conn(|conn| {
+            conn.query_row(
+                "SELECT key_id, payload_json FROM ledger_entries WHERE entry_type = 'took_over'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .map_err(map_db)
+        })
+        .unwrap();
+    assert_eq!(signer, new_key);
+    assert!(payload.contains(&old_key) && payload.contains("\"from_device\":\"reinstalled\""));
+    assert_eq!(fresh.status(&early), STATUS_LOCAL);
+    // Before the restart the app still started as the reinstalled PC, but
+    // a backup already carries the PC it continues as.
+    let saved =
+        crate::backup::export_local_backup(&fresh.db, &fresh.assets, &fresh.context, dir).unwrap();
+    assert_eq!(saved.source_device_id, "desktop");
+
+    // The laptop took in the sessions played after that backup, checked
+    // with the old key, so they come back vouched for.
+    let from_laptop = laptop.back_up();
+    let preview = fresh.preview(&from_laptop).unwrap();
+    assert_eq!((preview.new_sessions, preview.failing), (1, 0));
+    fresh.merge(&from_laptop, &[]);
+    assert_eq!(fresh.status(&later), STATUS_LOCAL);
+    assert!(fresh.adopted(&later));
+    let merged_at: Option<String> = fresh
+        .db
+        .with_conn(|conn| {
+            conn.query_row(
+                "SELECT merged_at FROM devices WHERE id = 'desktop'",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(map_db)
+        })
+        .unwrap();
+    assert_eq!(merged_at, None);
+    // After the restart, new play here is recorded as the desktop's.
+    fresh.act();
+    let again = sessions::create_session(&fresh.db, &game, "desktop").unwrap();
+    sessions::end_session(&fresh.db, &again.id, MINUTE, MINUTE, 0, STATUS_LOCAL).unwrap();
+    assert_eq!(fresh.status(&again.id), STATUS_LOCAL);
+}
+
+#[test]
+fn a_fresh_install_that_declines_the_takeover_stays_the_pc_it_is() {
+    let desktop = Pc::new("desktop");
+    let game = desktop.game("Hades", None);
+    let played = desktop.play(&game, 20);
+    desktop.act();
+    let running = sessions::create_session(&desktop.db, &game, "desktop").unwrap();
+    let checkpoint = Checkpoint {
+        runtime_ms: 10 * MINUTE,
+        active_ms: 10 * MINUTE,
+        wall_elapsed_ms: 10 * MINUTE,
+        ..Checkpoint::default()
+    };
+    sessions::record_checkpoint(
+        &desktop.db,
+        &running.id,
+        &checkpoint,
+        STATUS_LOCAL,
+        Utc::now(),
+    )
+    .unwrap();
+    let backup = desktop.back_up();
+    desktop.act();
+    let desktop_key = ledger::key_id().unwrap();
+
+    let second = Pc::new("second");
+    second.act();
+    let own_key = ledger::key_id().unwrap();
+    let dir = &second.context.app_dir;
+    let files = || {
+        [
+            crate::constants::DEVICE_ID_FILE,
+            crate::constants::DEVICE_KEYS_FILE,
+        ]
+        .map(|file| fs::read_to_string(dir.join(file)).ok())
+    };
+    let files_before = files();
+    let preview = crate::backup::inspect_local_backup(&second.db, &backup).unwrap();
+    assert!(preview.continues_as.is_some());
+    let summary =
+        import_local_backup(&second.db, &second.assets, &second.context, &backup, false).unwrap();
+    assert_eq!(summary.continues_as, None);
+
+    second.act();
+    assert_eq!(ledger::this_device().unwrap(), "second");
+    assert_eq!(ledger::key_id().unwrap(), own_key);
+    assert!(!ledger::own_keys().unwrap().contains(&desktop_key));
+    assert_eq!(files(), files_before);
+    let took_over: i64 = second
+        .db
+        .with_conn(|conn| {
+            conn.query_row(
+                "SELECT COUNT(*) FROM ledger_entries WHERE entry_type = 'took_over'",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(map_db)
+        })
+        .unwrap();
+    assert_eq!(took_over, 0);
+
+    // The desktop's sessions come in as a PC never seen before: checked
+    // with its keys and taken in, the running one left open for the
+    // desktop to close.
+    assert_eq!(second.status(&played), STATUS_LOCAL);
+    assert!(second.adopted(&played));
+    let kept = second.events(&running.id);
+    assert_eq!(kept.len(), 2);
+    assert_eq!(kept[1].1, "heartbeat");
+    second.act();
+    assert!(
+        sessions::get_active_sessions(&second.db, "second")
+            .unwrap()
+            .is_empty()
+    );
+    let mut shown = sessions::list_all_sessions(&second.db).unwrap();
+    sessions::show_running_elsewhere(&second.db, "second", &mut shown).unwrap();
+    let open = shown
+        .iter()
+        .find(|session| session.id == running.id)
+        .unwrap();
+    assert_eq!(open.still_running_on.as_deref(), Some("desktop"));
+    // It no longer counts as a fresh install, so a later restore asks nothing.
+    assert!(!second.db.with_conn(ledger::fresh_install).unwrap());
+}
+
+#[test]
+fn a_pc_set_up_again_gets_its_sessions_back_after_the_other_pc_confirmed_its_new_key() {
+    let laptop = Pc::new("laptop");
+    let desktop = Pc::new("desktop");
+    let game = desktop.game("Hades", None);
+    desktop.play(&game, 20);
+    let last_backup = desktop.back_up();
+    let later = desktop.play(&game, 30);
+    laptop.merge(&desktop.back_up(), &[]);
+
+    let fresh = Pc::new("reinstalled");
+    fresh.act();
+    import_local_backup(&fresh.db, &fresh.assets, &fresh.context, &last_backup, true).unwrap();
+    fresh.act();
+    let again = sessions::create_session(&fresh.db, &game, "desktop").unwrap();
+    sessions::end_session(&fresh.db, &again.id, MINUTE, MINUTE, 0, STATUS_LOCAL).unwrap();
+    // The laptop merges the desktop's new backup first and confirms its
+    // new key.
+    let from_fresh = fresh.back_up();
+    laptop.act();
+    apply(
+        &laptop.db,
+        &laptop.assets,
+        &laptop.context,
+        &from_fresh,
+        &[],
+        true,
+    )
+    .unwrap();
+
+    let from_laptop = laptop.back_up();
+    let preview = fresh.preview(&from_laptop).unwrap();
+    assert_eq!((preview.new_sessions, preview.own_failing), (1, 0));
+    fresh.merge(&from_laptop, &[]);
+    assert_eq!(fresh.status(&later), STATUS_LOCAL);
+    assert!(fresh.adopted(&later));
+}
+
+#[test]
+fn a_game_that_names_this_pc_stays_out_of_its_tracker_without_its_sessions() {
+    let laptop = Pc::new("laptop");
+    let desktop = Pc::new("desktop");
+    let game = laptop.game("Hades", None);
+    laptop.play(&game, 20);
+    laptop
+        .db
+        .with_conn(|conn| {
+            conn.execute("UPDATE games SET origin_device_id = 'desktop'", [])
+                .map_err(map_db)
+        })
+        .unwrap();
+
+    desktop.merge(&laptop.back_up(), &[]);
+    let origin: Option<String> = desktop
+        .db
+        .with_conn(|conn| {
+            conn.query_row(
+                "SELECT origin_device_id FROM games WHERE id = ?1",
+                [&game],
+                |row| row.get(0),
+            )
+            .map_err(map_db)
+        })
+        .unwrap();
+    assert_eq!(origin.as_deref(), Some("laptop"));
+}
+
+#[test]
+fn a_pc_with_history_of_its_own_never_takes_over() {
+    let desktop = Pc::new("desktop");
+    let game = desktop.game("Hades", None);
+    desktop.play(&game, 20);
+    let backup = desktop.back_up();
+
+    // One played here, one restored before without any session.
+    let played = Pc::new("played");
+    let its_game = played.game("Celeste", None);
+    played.play(&its_game, 5);
+    let restored = Pc::new("restored");
+    let own = restored.back_up();
+    restored.act();
+    import_local_backup(
+        &restored.db,
+        &restored.assets,
+        &restored.context,
+        &own,
+        true,
+    )
+    .unwrap();
+    for pc in [&played, &restored] {
+        pc.act();
+        let preview = crate::backup::inspect_local_backup(&pc.db, &backup).unwrap();
+        assert_eq!(preview.continues_as, None);
+        let summary = import_local_backup(&pc.db, &pc.assets, &pc.context, &backup, true).unwrap();
+        assert_eq!(summary.continues_as, None);
+        pc.act();
+        assert_eq!(ledger::this_device().unwrap(), pc.context.device_id);
+    }
+}
+
+#[test]
+fn a_pc_name_from_a_backup_is_cleaned_like_a_rename() {
+    let desktop = Pc::new("desktop");
+    let laptop = Pc::new("laptop");
+    let game = laptop.game("Hades", None);
+    laptop.play(&game, 20);
+    let long = format!(
+        "Lap\u{1b}[31mtop{}",
+        "x".repeat(crate::constants::DEVICE_NAME_MAX_CHARS * 4)
+    );
+    laptop
+        .db
+        .with_conn(|conn| {
+            conn.execute("UPDATE devices SET name = ?1 WHERE id = 'laptop'", [&long])
+                .map_err(map_db)
+        })
+        .unwrap();
+    let backup = laptop.back_up();
+    let expected = crate::db::repo::devices::clean_name(&long);
+    assert!(expected.starts_with("Lap[31mtop"));
+    assert_eq!(
+        expected.chars().count(),
+        crate::constants::DEVICE_NAME_MAX_CHARS
+    );
+
+    let preview = desktop.preview(&backup).unwrap();
+    assert_eq!(preview.device_name.as_deref(), Some(expected.as_str()));
+    desktop.merge(&backup, &[]);
+    let name = |pc: &Pc| {
+        pc.db
+            .with_conn(|conn| {
+                conn.query_row("SELECT name FROM devices WHERE id = 'laptop'", [], |row| {
+                    row.get::<_, String>(0)
+                })
+                .map_err(map_db)
+            })
+            .unwrap()
+    };
+    assert_eq!(name(&desktop), expected);
+
+    // A restore cleans the names it brings along too.
+    let other = Pc::new("other");
+    let its_game = other.game("Celeste", None);
+    other.play(&its_game, 5);
+    other.act();
+    import_local_backup(&other.db, &other.assets, &other.context, &backup, true).unwrap();
+    assert_eq!(name(&other), expected);
+}
+
+impl Pc {
+    /// The same game installed through another launcher, linked to `to`.
+    fn other_install(&self, title: &str, launcher: &str, to: &str) -> String {
+        self.act();
+        let game = games::create_game(
+            &self.db,
+            &CreateGame {
+                title: title.into(),
+                executable_path: Some(format!("/{launcher}/{title}.exe")),
+                install_folder: None,
+                launcher_source: Some(launcher.into()),
+            },
+        )
+        .unwrap();
+        games::link_game(&self.db, &game.id, Some(to)).unwrap();
+        game.id
+    }
+
+    fn shown(&self) -> Vec<String> {
+        self.act();
+        games::list_shown_games(&self.db)
+            .unwrap()
+            .into_iter()
+            .map(|game| game.id)
+            .collect()
+    }
+
+    fn links(&self) -> HashMap<String, String> {
+        self.act();
+        games::links(&self.db).unwrap()
+    }
+}
+
+#[test]
+fn links_of_a_backup_that_loop_or_chain_are_left_out() {
+    let desktop = Pc::new("desktop");
+    let laptop = Pc::new("laptop");
+    let a = laptop.game("Hades", None);
+    let b = laptop.game("Celeste", None);
+    let c = laptop.game("Balatro", None);
+    let itself = laptop.game("Outer Wilds", None);
+    for game in [&a, &b, &c, &itself] {
+        laptop.play(game, 10);
+    }
+    laptop
+        .db
+        .with_conn(|conn| {
+            for (game, to) in [(&a, &b), (&b, &a), (&c, &a), (&itself, &itself)] {
+                conn.execute(
+                    "INSERT INTO game_links (game_id, linked_game_id) VALUES (?1, ?2)",
+                    [game, to],
+                )?;
+            }
+            Ok(())
+        })
+        .unwrap();
+
+    desktop.merge(&laptop.back_up(), &[]);
+    let links = desktop.links();
+    assert!(links.is_empty(), "{links:?}");
+    assert_eq!(desktop.shown().len(), 4);
+}
+
+#[test]
+fn two_installs_linked_on_their_pc_stay_one_game_here() {
+    let desktop = Pc::new("desktop");
+    let laptop = Pc::new("laptop");
+    let ours = desktop.game("Cyberpunk 2077", Some("1091500"));
+    let steam_copy = laptop.game("Cyberpunk 2077", Some("1091500"));
+    let gog_copy = laptop.other_install("Cyberpunk 2077", "gog", &steam_copy);
+    laptop.play(&steam_copy, 30);
+    laptop.play(&gog_copy, 45);
+    let backup = laptop.back_up();
+
+    let preview = desktop.preview(&backup).unwrap();
+    let gog = preview
+        .games
+        .iter()
+        .find(|game| game.game_id == gog_copy)
+        .unwrap();
+    assert_eq!(gog.counts_as.as_deref(), Some(steam_copy.as_str()));
+    assert_eq!(gog.counts_as_title.as_deref(), Some("Cyberpunk 2077"));
+    assert_eq!(gog.suggested_game_id, None);
+
+    // A choice for the GOG copy is left aside, it follows the Steam copy.
+    let summary = desktop.merge(
+        &backup,
+        &[link(&steam_copy, Some(&ours)), link(&gog_copy, None)],
+    );
+    assert_eq!(summary.games_linked, 2);
+    assert_eq!(desktop.shown(), std::slice::from_ref(&ours));
+    let links = desktop.links();
+    assert_eq!(links[&steam_copy], ours);
+    assert_eq!(links[&gog_copy], ours);
+}
+
+#[test]
+fn a_copy_follows_its_pcs_game_kept_apart_and_moves_along_later() {
+    let desktop = Pc::new("desktop");
+    let laptop = Pc::new("laptop");
+    let ours = desktop.game("Cyberpunk 2077", None);
+    let steam_copy = laptop.game("Cyberpunk 2077", Some("1091500"));
+    let gog_copy = laptop.other_install("Cyberpunk 2077", "gog", &steam_copy);
+    laptop.play(&steam_copy, 30);
+    laptop.play(&gog_copy, 45);
+
+    desktop.merge(&laptop.back_up(), &[]);
+    // The laptop's game stays apart, its two copies still one game.
+    assert_eq!(desktop.shown().len(), 2);
+    assert_eq!(desktop.links()[&gog_copy], steam_copy);
+
+    desktop.act();
+    games::link_game(&desktop.db, &steam_copy, Some(&ours)).unwrap();
+    assert_eq!(desktop.shown(), std::slice::from_ref(&ours));
+    assert!(desktop.links().values().all(|target| *target == ours));
+}
+
+#[test]
+fn restoring_this_pcs_backup_keeps_its_linked_installs() {
+    let desktop = Pc::new("desktop");
+    let steam_copy = desktop.game("Cyberpunk 2077", Some("1091500"));
+    let gog_copy = desktop.other_install("Cyberpunk 2077", "gog", &steam_copy);
+    let backup = desktop.back_up();
+    desktop.act();
+    games::link_game(&desktop.db, &gog_copy, None).unwrap();
+
+    import_local_backup(
+        &desktop.db,
+        &desktop.assets,
+        &desktop.context,
+        &backup,
+        true,
+    )
+    .unwrap();
+    assert_eq!(desktop.links()[&gog_copy], steam_copy);
+    assert_eq!(desktop.shown(), [steam_copy]);
+}

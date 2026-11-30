@@ -1,0 +1,316 @@
+// SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+use super::linking::games_coming;
+use super::{Candidate, Hashes, MergeConflict, MergePreview, Plan, Planned, Sorted, Staged, Take};
+use crate::db::connection::Database;
+use crate::db::models::Session;
+use crate::db::repo::map_db;
+use crate::db::repo::sessions::{row_to_session, stored_session};
+use crate::error::{Result, VaultimeError};
+use crate::integrity::{self, ledger};
+use rusqlite::{Connection, OptionalExtension, params};
+use std::collections::HashSet;
+
+/// Refuses backups that cannot be merged, then sorts every session in it.
+pub(super) fn plan(
+    db: &Database,
+    staged: &Staged,
+    trust_new_keys: bool,
+    registered: Option<&HashSet<String>>,
+) -> Result<Plan> {
+    let source = staged.manifest.source_device_id.clone();
+    let staged_db = staged.db()?;
+    // Trust recorded in a ledger that fails its check cannot be relied on.
+    if db.with_conn(|conn| ledger::any_broken(conn, &ledger::own_keys()?))? {
+        return Err(VaultimeError::Invalid(
+            "This PC's ledger was changed outside Vaultime, so it cannot vouch for sessions of another PC now.".into(),
+        ));
+    }
+    let (trust, unknown_keys) = staged_db.with_conn(|staged_conn| {
+        db.with_conn(|local| {
+            ledger::Trust::new(local, staged_conn, &source, trust_new_keys, registered)
+        })
+    })?;
+    // Sessions this PC recorded before it was set up again and took over its
+    // old keys may come back, when the backup's PC took them in after
+    // checking them with keys this PC counts as its own and none other. That
+    // PC may have confirmed this PC's new key already.
+    let taken_over = db.with_conn(ledger::taken_over_keys)?;
+    let this = ledger::this_device()?;
+    let own_keys = ledger::own_keys()?;
+    let checked_with_taken_over = !taken_over.is_empty()
+        && staged_db.with_conn(|conn| {
+            let theirs = ledger::trusted_by(conn, trust.source_keys(), &this)?;
+            Ok(!theirs.is_empty() && theirs.is_subset(&own_keys))
+        })?;
+    let (device_name, candidates) =
+        read_candidates(staged_db, &source, &trust, checked_with_taken_over)?;
+    let mut preview = MergePreview {
+        backup_path: staged.backup_dir.to_string_lossy().into_owned(),
+        backup_created_at: staged.manifest.created_at.clone(),
+        device_id: source.clone(),
+        device_name,
+        new_sessions: 0,
+        grown_sessions: 0,
+        already_here: 0,
+        newer_here: 0,
+        removed_here: 0,
+        running_there: 0,
+        failing: 0,
+        unknown_keys,
+        first_merge: trust.first_merge(),
+        vouched_now: 0,
+        own_failing: 0,
+        overlapping_manual: 0,
+        conflicts: Vec::new(),
+        games: Vec::new(),
+    };
+    let (wanted, staying) = sort_candidates(db, candidates, &mut preview)?;
+    let sessions = check_candidates(staged_db, &trust, wanted, staying, &mut preview)?;
+    let (games, new_games) = games_coming(db, staged_db, &sessions)?;
+    preview.games = games;
+    preview.overlapping_manual = overlapping_manual(db, &sessions)?;
+    Ok(Plan {
+        preview,
+        sessions,
+        new_games,
+        trust,
+    })
+}
+
+/// The sessions of other PCs in the backup, each with its event hashes, and
+/// the name of the backup's PC. With `with_own`, also the sessions of this
+/// PC, see `plan`. Read on the backup alone, so the tracker is not held up.
+fn read_candidates(
+    staged: &Database,
+    source: &str,
+    trust: &ledger::Trust,
+    with_own: bool,
+) -> Result<(Option<String>, Vec<Candidate>)> {
+    let this = ledger::this_device()?;
+    staged.with_conn(|conn| {
+        refuse_unmergeable(conn, source, &this, trust.source_keys())?;
+        let device_name = crate::db::repo::devices::clean_name_of(conn, source)?;
+        let mut stmt = conn.prepare(
+            "SELECT * FROM sessions WHERE device_id != ?1 OR ?2 ORDER BY started_at_wall",
+        )?;
+        let sessions = stmt
+            .query_map(params![this, with_own], row_to_session)?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut candidates = Vec::with_capacity(sessions.len());
+        for session in sessions {
+            let hashes = event_hashes(conn, &session.id)?;
+            candidates.push((session, hashes));
+        }
+        Ok((device_name, candidates))
+    })
+}
+
+/// How each session stands against this PC's copy: the ones to take in or to
+/// vouch for now, and the ones that stay as they are here.
+fn sort_candidates(
+    db: &Database,
+    candidates: Vec<Candidate>,
+    preview: &mut MergePreview,
+) -> Result<Sorted> {
+    let mut wanted = Vec::new();
+    let mut staying = Vec::new();
+    let this = ledger::this_device()?;
+    db.with_conn(|conn| {
+        for (session, theirs) in candidates {
+            let ours = event_hashes(conn, &session.id)?;
+            // This PC's own copy of its session always stays as it is.
+            if session.device_id == this && !ours.is_empty() {
+                continue;
+            }
+            if session.ended_at_wall.is_none() {
+                preview.running_there += 1;
+                continue;
+            }
+            if ledger::removed_here(conn, &session.id)? {
+                preview.removed_here += 1;
+                continue;
+            }
+            if ours.is_empty() {
+                wanted.push((session, Take::New, theirs));
+            } else if ours == theirs {
+                if unvouched_here(conn, &session.id)? {
+                    wanted.push((session, Take::Vouch, theirs));
+                } else {
+                    preview.already_here += 1;
+                }
+            } else if theirs.starts_with(&ours) {
+                let from_sequence = i64::try_from(ours.len()).unwrap_or(i64::MAX) + 1;
+                wanted.push((session, Take::Grown { from_sequence }, theirs));
+            } else if ours.starts_with(&theirs) {
+                preview.newer_here += 1;
+            } else {
+                staying.push((session, "changed_on_both"));
+            }
+        }
+        Ok(())
+    })?;
+    Ok((wanted, staying))
+}
+
+/// Whether this PC's copy of a session is sound but no pin of this PC
+/// vouches for it, as after a merge whose keys it did not trust yet.
+fn unvouched_here(conn: &Connection, session_id: &str) -> Result<bool> {
+    let session = stored_session(conn, session_id).optional()?;
+    Ok(match session {
+        Some(session) => {
+            integrity::validate_session_history(conn, &session)?.as_deref() == Some("not_in_ledger")
+        }
+        None => false,
+    })
+}
+
+/// Sessions added by hand here that overlap a session that comes in.
+pub(super) fn overlapping_manual(db: &Database, sessions: &[Planned]) -> Result<usize> {
+    let manual: Vec<(String, String)> = db.with_conn(|conn| {
+        let mut stmt = conn.prepare(
+            "SELECT started_at_wall, ended_at_wall FROM sessions
+                 WHERE integrity_status = ?1 AND ended_at_wall IS NOT NULL AND runtime_ms > 0",
+        )?;
+        let rows = stmt.query_map([integrity::STATUS_MANUAL], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })?;
+        rows.collect::<rusqlite::Result<_>>().map_err(map_db)
+    })?;
+    Ok(manual
+        .iter()
+        .filter(|(start, end)| {
+            sessions.iter().any(|planned| {
+                !matches!(planned.take, Take::Vouch)
+                    && planned.session.started_at_wall < *end
+                    && planned
+                        .session
+                        .ended_at_wall
+                        .as_ref()
+                        .is_some_and(|their_end| their_end > start)
+            })
+        })
+        .count())
+}
+
+/// Checks each session that would come in with the keys that count for
+/// the PC that recorded it. A new one that fails still comes in, unvouched.
+/// A grown one that fails leaves the copy here as it is, and one here
+/// already that fails stays unvouched.
+fn check_candidates(
+    staged: &Database,
+    trust: &ledger::Trust,
+    wanted: Vec<(Session, Take, Hashes)>,
+    staying: Vec<(Session, &'static str)>,
+    preview: &mut MergePreview,
+) -> Result<Vec<Planned>> {
+    let mut sessions = Vec::with_capacity(wanted.len());
+    staged.with_conn(|conn| {
+        let mut stmt = conn.prepare_cached("SELECT title FROM games WHERE id = ?1")?;
+        let mut conflict = |session: Session, reason: &str| -> Result<MergeConflict> {
+            Ok(MergeConflict {
+                game_title: stmt
+                    .query_row([&session.game_id], |row| row.get(0))
+                    .optional()?
+                    .unwrap_or_default(),
+                session_id: session.id,
+                started_at_wall: session.started_at_wall,
+                reason: reason.into(),
+            })
+        };
+        for (session, reason) in staying {
+            preview.conflicts.push(conflict(session, reason)?);
+        }
+        let this = ledger::this_device()?;
+        for (session, take, hashes) in wanted {
+            // A session this PC recorded before it was set up again counts
+            // with the backup's PC's pins, as that PC checked it with the
+            // keys this PC took over, and comes in only when it passes.
+            let own = session.device_id == this;
+            let keys = if own {
+                trust.source_keys().clone()
+            } else {
+                trust.keys_for(&session.device_id)
+            };
+            let vouched = integrity::validate_session_history_from(
+                conn,
+                &session,
+                ledger::Viewpoint::Keys(&keys),
+            )?
+            .is_none();
+            if own && !vouched {
+                preview.own_failing += 1;
+                continue;
+            }
+            match take {
+                Take::Grown { .. } if !vouched => {
+                    preview
+                        .conflicts
+                        .push(conflict(session, "update_fails_check")?);
+                    continue;
+                }
+                Take::Grown { .. } => preview.grown_sessions += 1,
+                Take::New => {
+                    preview.new_sessions += 1;
+                    preview.failing += usize::from(!vouched);
+                }
+                Take::Vouch if !vouched => {
+                    preview.already_here += 1;
+                    continue;
+                }
+                Take::Vouch => preview.vouched_now += 1,
+            }
+            sessions.push(Planned {
+                session,
+                take,
+                vouched,
+                hashes,
+            });
+        }
+        Ok(())
+    })?;
+    Ok(sessions)
+}
+
+/// Refuses a backup of this PC, of a PC that keeps no ledger, and one whose
+/// trusted ledger fails its check.
+fn refuse_unmergeable(
+    staged: &Connection,
+    source: &str,
+    this: &str,
+    trusted: &HashSet<String>,
+) -> Result<()> {
+    let claimed = ledger::claimed_keys(staged, source)?;
+    if source == this {
+        let ours = ledger::own_keys()?;
+        return Err(VaultimeError::Invalid(
+            if !claimed.is_empty() && claimed.is_disjoint(&ours) {
+                "This backup comes from a PC that uses the same id as this one, so their sessions cannot be told apart."
+            } else {
+                "This backup comes from this PC. Restore it to go back to it."
+            }
+            .into(),
+        ));
+    }
+    if claimed.is_empty() {
+        return Err(VaultimeError::Invalid(
+            "The PC this backup comes from keeps no ledger yet. Update Vaultime there and save a new backup.".into(),
+        ));
+    }
+    if ledger::any_broken(staged, trusted)? {
+        return Err(VaultimeError::Invalid(
+            "The ledger in this backup was changed outside Vaultime, so nothing can be merged from it.".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// The hash of each event of a session, in order.
+pub(super) fn event_hashes(conn: &Connection, session_id: &str) -> Result<Hashes> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT hash_self FROM session_events WHERE session_id = ?1 ORDER BY sequence",
+    )?;
+    let rows = stmt.query_map([session_id], |row| row.get(0))?;
+    rows.collect::<rusqlite::Result<_>>().map_err(map_db)
+}
