@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use log::info;
+use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, Runtime};
 
 use crate::AppContext;
@@ -125,6 +126,38 @@ pub fn boot(app_dir: PathBuf, ask: impl FnOnce(&str, &Path) -> bool) -> Result<C
         appearance_dir,
         first_start,
         restored,
+    })
+}
+
+/// What the page says about the start in a shell without message boxes of
+/// its own, like a phone.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+pub enum StartNotice {
+    /// The database did not open, and starting from the newest automatic
+    /// backup would fix it.
+    Asks { question: String },
+    /// Vaultime cannot start, for this reason.
+    Stopped { message: String },
+    /// Vaultime started from an automatic backup.
+    Restored { note: String },
+}
+
+/// Starts as `boot` does for a shell whose page asks the player. Without
+/// `restore` a database that does not open makes it ask, with `restore` the
+/// start goes on from the newest automatic backup.
+pub fn boot_asking_in_page(app_dir: PathBuf, restore: bool) -> Result<Core, StartNotice> {
+    let mut question = String::new();
+    let started = boot(app_dir, |reason, backup| {
+        if !restore {
+            question = recovery::restore_question(reason, backup);
+        }
+        restore
+    });
+    started.map_err(|stop| match stop {
+        Stop::Declined => StartNotice::Asks { question },
+        Stop::Fatal(message) => StartNotice::Stopped { message },
     })
 }
 
@@ -301,6 +334,53 @@ mod tests {
             device.key_id,
             "the key stays"
         );
+    }
+
+    #[test]
+    fn a_start_that_asks_in_the_page_restores_only_once_told_to() {
+        let dir = crate::test_support::scratch("boot-asks");
+        let first = boot(dir.to_path_buf(), |_, _| unreachable!()).unwrap();
+        crate::db::repo::settings::set_setting(
+            &first.database,
+            crate::constants::WINDOW_SIZE_SETTING,
+            "large",
+        )
+        .unwrap();
+        backup::auto::back_up_now(&first.database, &first.assets(), &first.context).unwrap();
+        drop(first);
+        fs::write(dir.join(DATABASE_FILE), "this is no database").unwrap();
+
+        let Err(StartNotice::Asks { question }) = boot_asking_in_page(dir.to_path_buf(), false)
+        else {
+            panic!("a damaged database asks first");
+        };
+        assert!(question.contains("not a database"), "{question}");
+        assert_eq!(
+            fs::read_to_string(dir.join(DATABASE_FILE)).unwrap(),
+            "this is no database",
+            "nothing changes before the player agrees"
+        );
+
+        let restored = boot_asking_in_page(dir.to_path_buf(), true).unwrap();
+        assert!(restored.restored.is_some());
+        assert_eq!(
+            crate::db::repo::settings::get_setting(
+                &restored.database,
+                crate::constants::WINDOW_SIZE_SETTING
+            )
+            .unwrap()
+            .as_deref(),
+            Some("large")
+        );
+        drop(restored);
+
+        // Without a backup to start from there is nothing to ask.
+        fs::remove_dir_all(dir.join(crate::constants::AUTO_BACKUP_DIR)).unwrap();
+        fs::write(dir.join(DATABASE_FILE), "this is no database").unwrap();
+        assert!(matches!(
+            boot_asking_in_page(dir.to_path_buf(), false),
+            Err(StartNotice::Stopped { .. })
+        ));
     }
 
     #[test]
