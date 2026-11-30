@@ -80,12 +80,12 @@ export function CorrectSessionDialog({
   }, [open, endIso, session.id]);
   // A correction works on the session as recorded, with time it set aside
   // for other games, which pages leave out.
-  const aside = session.set_aside_ms ?? 0;
+  const aside = session.set_aside_ms;
   const recorded = session.runtime_ms + aside;
   const kept = mode === "discard" ? { runtime_ms: 0, active_ms: 0 } : preview?.end === endIso ? preview : null;
   const previewFailed = mode === "trim" && !kept && previewError?.end === endIso ? previewError.message : null;
   const counts = kept?.runtime_ms ?? recorded;
-  const activeAfter = kept?.active_ms ?? session.active_ms + (session.set_aside_active_ms ?? 0);
+  const activeAfter = kept?.active_ms ?? session.active_ms + session.set_aside_active_ms;
   const day = (date: Date) => formatDate(date, { weekday: "long", day: "numeric", month: "long" });
   const sameDay = day(start) === day(end);
 

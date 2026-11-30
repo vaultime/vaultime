@@ -82,8 +82,19 @@ jobs:
         run: cargo fmt --check
       - name: Clippy
         run: cargo clippy --locked --all-targets -- -D warnings
+      # Cleared first, so a file no type writes any more shows as removed.
+      - name: Clear generated types
+        if: runner.os == 'Linux'
+        run: rm -rf ../src/lib/bindings
       - name: Test
         run: cargo test --locked
+      # The tests write the TypeScript types of what the core sends, which
+      # have to be committed as written.
+      - name: Generated types
+        if: runner.os == 'Linux'
+        run: |
+          stale=$(git status --porcelain -- ../src/lib/bindings)
+          test -z "$stale" || { echo "$stale"; echo "commit what cargo test wrote to src/lib/bindings"; exit 1; }
       # The cloud round trip of scripts/cloud-e2e.sh, for every release and
       # whenever the server, the backups or the ledger changed. It reuses the
       # tests built above.

@@ -24,6 +24,9 @@ export function session(start: string, minutes: number, overrides: Partial<Sessi
     runtime_ms: runtime,
     integrity_status: "local",
     closed_cleanly: true,
+    set_aside_ms: 0,
+    set_aside_active_ms: 0,
+    set_aside_idle_ms: 0,
     ...overrides,
   };
   return {

@@ -99,7 +99,11 @@ Rust, from `apps/desktop/src-tauri` or `apps/api`:
 
 - `cargo fmt`
 - `cargo clippy --all-targets -- -D warnings`
-- `cargo test`
+- `cargo test`, which in `src-tauri` also writes the TypeScript types of
+  what the core sends to `src/lib/bindings` with ts-rs, from the Rust types
+  marked `#[cfg_attr(test, derive(ts_rs::TS), ts(export))]`. `lib/types.ts`
+  re-exports them, commit them as written, CI checks it. A type the pages
+  narrow, like a status, extends the generated one there.
 
 From a Windows machine, with Docker:
 

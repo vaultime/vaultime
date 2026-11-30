@@ -179,11 +179,17 @@ const coverFiles_ = new Map(
 );
 
 /** A session as stored, before the core works out what counts of it. */
-type Recorded = Omit<Session, "counted_runtime_ms" | "counted_active_ms" | "counted_idle_ms">;
+type Recorded = Omit<
+  Session,
+  "counted_runtime_ms" | "counted_active_ms" | "counted_idle_ms" | "set_aside_ms" | "set_aside_active_ms" | "set_aside_idle_ms"
+>;
 
 /** A session as the core sends it. Nothing steps aside here, so all of it counts. */
 function counted(session: Recorded): Session {
   return {
+    set_aside_ms: 0,
+    set_aside_active_ms: 0,
+    set_aside_idle_ms: 0,
     ...session,
     counted_runtime_ms: session.runtime_ms,
     counted_active_ms: session.active_ms,

@@ -16,6 +16,8 @@ path = [
   "apps/desktop/src-tauri/*.json",
   "apps/desktop/src-tauri/capabilities/*.json",
   "apps/desktop/src-tauri/Cargo.lock",
+  # Written by cargo test from the Rust types.
+  "apps/desktop/src/lib/bindings/*.ts",
   "assets/mock-covers/*.jpg",
   "assets/mock-screenshots/*.jpg",
   "assets/screenshots/*.webp",

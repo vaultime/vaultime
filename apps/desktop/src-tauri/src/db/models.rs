@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct Game {
     pub id: String,
     pub title: String,
@@ -18,14 +19,15 @@ pub struct Game {
     pub is_hidden: bool,
     pub created_at: String,
     pub updated_at: String,
-    /// The PC this game came from with merged sessions. None for the games
-    /// of this PC, the only ones the tracker watches.
+    /// The PC this game came from with merged sessions. Empty for the
+    /// games of this PC, the only ones the tracker watches.
     pub origin_device_id: Option<String>,
 }
 
 /// A game's status from a moment on: `backlog`, `playing`, `finished`,
 /// `dropped`, or `none` when it was cleared.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct GameStatusChange {
     pub id: String,
     pub game_id: String,
@@ -35,6 +37,7 @@ pub struct GameStatusChange {
 
 /// A short note the player wrote on a session.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct SessionNote {
     pub session_id: String,
     pub note: String,
@@ -43,6 +46,7 @@ pub struct SessionNote {
 
 /// Playtime from before Vaultime, imported from a launcher.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct EarlierPlaytime {
     pub game_id: String,
     /// Where it came from, `steam`.
@@ -83,6 +87,7 @@ pub struct GameMetadata {
 /// The part of an image that becomes a cover, in fractions of the image width
 /// and height. It reaches past the edges when the image was zoomed out to fit.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct CropRect {
     pub x: f64,
     pub y: f64,
@@ -120,6 +125,7 @@ pub struct GameAsset {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct Session {
     pub id: String,
     pub game_id: String,
@@ -127,6 +133,9 @@ pub struct Session {
     pub started_at_wall: String,
     pub ended_at_wall: Option<String>,
     pub elapsed_monotonic_ms: i64,
+    /// Active, idle and runtime reach the pages without the time set
+    /// aside, which the `set_aside` times hold, so the record has both
+    /// added up.
     pub active_ms: i64,
     pub idle_ms: i64,
     pub runtime_ms: i64,
@@ -145,10 +154,13 @@ pub struct Session {
     /// game cannot be played twice at once, so that time counts once, shared
     /// between the copies. Worked out from the play slices, never stored.
     #[serde(default, skip_serializing)]
+    #[cfg_attr(test, ts(skip))]
     pub copy_overlap_ms: i64,
     #[serde(default, skip_serializing)]
+    #[cfg_attr(test, ts(skip))]
     pub copy_overlap_active_ms: i64,
     #[serde(default, skip_serializing)]
+    #[cfg_attr(test, ts(skip))]
     pub copy_overlap_idle_ms: i64,
     /// Runtime, active and idle time the session adds to totals: without the
     /// time set aside, and with the time it shares with another copy of its
@@ -162,15 +174,19 @@ pub struct Session {
     /// The game the session was recorded with, when it is shown as the game
     /// that one is linked to. Never stored, the session keeps its own game.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub recorded_game_id: Option<String>,
     /// The PC whose session was still running when the backup it came with
-    /// was made, for a session shown up to its last event. Never stored, the
-    /// session stays open until a merge brings its end.
+    /// was made, for a session shown up to its last event, which
+    /// `ended_at_wall` then holds. Never stored, the session stays open
+    /// until a merge brings its end.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub still_running_on: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct SessionEvent {
     pub id: String,
     pub session_id: String,
@@ -185,6 +201,7 @@ pub struct SessionEvent {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct Device {
     pub id: String,
     pub platform: String,
@@ -194,11 +211,13 @@ pub struct Device {
     pub registered_at: String,
     /// What the player calls the PC. It starts as the PC's own name.
     pub name: Option<String>,
-    /// When sessions of this PC were last merged here.
+    /// When sessions of this PC were last merged here. Such sessions can
+    /// only be corrected there.
     pub merged_at: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct Setting {
     pub key: String,
     pub value: String,
@@ -206,6 +225,7 @@ pub struct Setting {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct BackupSnapshot {
     pub id: String,
     pub created_at: String,

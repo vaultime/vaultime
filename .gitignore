@@ -28,6 +28,9 @@ Thumbs.db
 # Tauri
 apps/desktop/src-tauri/gen/
 apps/desktop/src-tauri/.cargo/config.toml
+# Where ts-rs writes when cargo runs outside apps/desktop, which misses
+# its settings in apps/desktop/.cargo.
+apps/desktop/src-tauri/bindings/
 
 # Local planning scratchpad
 PLAN.md

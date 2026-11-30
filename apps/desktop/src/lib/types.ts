@@ -3,19 +3,22 @@
 
 import type { ArtTint } from "@/lib/game-tint";
 
-/** Mirrors the Rust `Game` struct. */
-export interface Game {
-  id: string;
-  title: string;
-  executable_path: string | null;
-  install_folder: string | null;
-  launcher_source: string | null;
-  metadata_json: string;
-  is_hidden: boolean;
-  created_at: string;
-  updated_at: string;
-  /** The PC this game came from with merged sessions. Null for this PC's games, the only ones tracked here. */
-  origin_device_id: string | null;
+// What the core sends, as cargo test writes it from the Rust types.
+import type { BackupSnapshot } from "./bindings/BackupSnapshot";
+import type { CropRect } from "./bindings/CropRect";
+import type { Device } from "./bindings/Device";
+import type { EarlierPlaytime } from "./bindings/EarlierPlaytime";
+import type { Game } from "./bindings/Game";
+import type { Session } from "./bindings/Session";
+import type { SessionEvent } from "./bindings/SessionEvent";
+import type { SessionNote } from "./bindings/SessionNote";
+import type { Setting } from "./bindings/Setting";
+export type { BackupSnapshot, CropRect, Device, EarlierPlaytime, Game, Session, SessionEvent, SessionNote, Setting };
+import type { GameStatusChange as GameStatusChangeRow } from "./bindings/GameStatusChange";
+
+/** A game's status from a moment on, with the statuses the core writes. */
+export interface GameStatusChange extends Omit<GameStatusChangeRow, "status"> {
+  status: GameStatus | "none";
 }
 
 /** Mirrors the Rust `CreateGame` struct. */
@@ -57,18 +60,6 @@ export interface LedgerReport {
   missing_sessions: number;
   /** Whether this PC's ledger fails its check. */
   broken: boolean;
-}
-
-/** A PC this database knows. */
-export interface Device {
-  id: string;
-  platform: string;
-  app_version: string;
-  key_id: string | null;
-  registered_at: string;
-  name: string | null;
-  /** When sessions of this PC were last merged here. Such sessions can only be corrected there. */
-  merged_at: string | null;
 }
 
 /** A game that counts as another one: another install here, or a game of another PC. */
@@ -437,41 +428,6 @@ export interface StepsAsideHint {
   share: number;
 }
 
-/** Mirrors the Rust `Session` struct. */
-export interface Session {
-  id: string;
-  game_id: string;
-  device_id: string;
-  started_at_wall: string;
-  ended_at_wall: string | null;
-  elapsed_monotonic_ms: number;
-  /** Without the time set aside, which `set_aside_ms` holds, so the record has both added up. */
-  active_ms: number;
-  idle_ms: number;
-  runtime_ms: number;
-  integrity_status: string;
-  closed_cleanly: boolean;
-  /** Runtime set aside because the game steps aside for other games. The core works it out. */
-  set_aside_ms?: number;
-  set_aside_active_ms?: number;
-  set_aside_idle_ms?: number;
-  /**
-   * What the session adds to totals: its time, with the time another copy of
-   * the same game ran through as well, like a linked install, counted once.
-   * The core works it out.
-   */
-  counted_runtime_ms: number;
-  counted_active_ms: number;
-  counted_idle_ms: number;
-  /** The game that recorded it, when that game is linked to the one in `game_id`. */
-  recorded_game_id?: string;
-  /**
-   * The PC whose session was still running when the backup it came with was made. The core then
-   * shows it up to its last event in `ended_at_wall`, though it stays open until a merge brings its end.
-   */
-  still_running_on?: string;
-}
-
 /** What a trim would leave of a session. Mirrors the Rust `TrimPreview` struct. */
 export interface TrimPreview {
   runtime_ms: number;
@@ -481,37 +437,6 @@ export interface TrimPreview {
 
 /** Mirrors the Rust `ExportFormat` enum. */
 export type ExportFormat = "csv" | "json";
-
-/** Mirrors the Rust `SessionEvent` struct. */
-export interface SessionEvent {
-  id: string;
-  session_id: string;
-  sequence: number;
-  event_type: string;
-  event_time_wall: string;
-  event_time_monotonic: number | null;
-  payload_json: string;
-  hash_prev: string | null;
-  hash_self: string | null;
-  signature: string | null;
-}
-
-/** Mirrors the Rust `BackupSnapshot` struct. */
-export interface BackupSnapshot {
-  id: string;
-  created_at: string;
-  source_device_id: string | null;
-  checksum: string;
-  remote_path: string | null;
-  restore_point_label: string | null;
-}
-
-/** Mirrors the Rust `Setting` struct. */
-export interface Setting {
-  key: string;
-  value: string;
-  updated_at: string;
-}
 
 /** A window size preset or `free`, see `WINDOW_PRESETS` in constants.rs. */
 export type WindowSizeChoice = "compact" | "standard" | "large" | "extra_large" | "free";
@@ -635,14 +560,6 @@ export interface NewGames {
   since_last: boolean;
 }
 
-/** Part of an image that becomes a cover, in shares of its width and height. */
-export interface CropRect {
-  x: number;
-  y: number;
-  width: number;
-  height: number;
-}
-
 /** An image opened in the crop dialog. */
 export interface ArtworkSource {
   /** The image, scaled down for the dialog. */
@@ -749,36 +666,6 @@ export type GameStatus = "backlog" | "playing" | "finished" | "dropped";
  * in it counts too, or not as it is a whole drive or share. Mirrors the Rust `FolderMatch`.
  */
 export type FolderMatch = "unused" | "counts" | "refused";
-
-/** A game's status from a moment on. "none" clears it. */
-export interface GameStatusChange {
-  id: string;
-  game_id: string;
-  status: GameStatus | "none";
-  changed_at: string;
-}
-
-/** A short note the player wrote on a session. */
-export interface SessionNote {
-  session_id: string;
-  note: string;
-  updated_at: string;
-}
-
-/** Playtime a game had before Vaultime, read once from a launcher. */
-export interface EarlierPlaytime {
-  game_id: string;
-  /** "steam". */
-  source: string;
-  /** The launcher's total at the import. */
-  launcher_minutes: number;
-  /** Runtime Vaultime had tracked for the game before the import. */
-  tracked_before_ms: number;
-  /** The launcher's total without the part Vaultime had tracked. */
-  earlier_ms: number;
-  last_played_at: string | null;
-  imported_at: string;
-}
 
 /** A library game and the playtime Steam counted for it. */
 export interface EarlierCandidate {
