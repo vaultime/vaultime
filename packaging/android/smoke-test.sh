@@ -18,8 +18,7 @@ shot=${2:-vaultime-android.png}
 home_shot=${shot%.png}-home.png
 large_text_shot=${shot%.png}-large-text.png
 package=com.vaultime.app
-# Started as the launcher starts it. Android sends only such a task to the
-# background on back from its first page, and finishes any other.
+# Starts it by its name, where the launcher's icon cannot be tapped.
 launcher=(-a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n "$package/.MainActivity")
 # How long the core may take to register the device, in seconds.
 start_budget=90
@@ -84,6 +83,27 @@ tap_text() {
   return 1
 }
 
+# Opens Vaultime by its icon, on the home screen or in the list of all apps
+# that a swipe up opens. Android keeps a task in the background on back only
+# when the home screen started it, which no adb command can be.
+open_from_launcher() {
+  local size width height
+  adb shell input keyevent KEYCODE_HOME
+  sleep 1
+  tap_text Vaultime && return 0
+  size=$(adb shell wm size | tr -d '\r' | tail -n 1)
+  size=${size##* }
+  width=${size%x*}
+  height=${size#*x}
+  adb shell input swipe $((width / 2)) $((height * 9 / 10)) $((width / 2)) $((height / 5)) 300
+  sleep 1
+  tap_text Vaultime && return 0
+  # Further down the list, which runs in alphabetical order.
+  adb shell input swipe $((width / 2)) $((height * 4 / 5)) $((width / 2)) $((height / 4)) 300
+  sleep 1
+  tap_text Vaultime
+}
+
 adb wait-for-device
 adb install -r "$apk"
 # A fresh emulator still works through its boot and install broadcasts,
@@ -104,7 +124,11 @@ for _ in $(seq "$grant_tries"); do
 done
 $granted || echo "usage access did not stay on"
 adb logcat -c
-adb shell am start -W "${launcher[@]}"
+from_home=true
+if ! open_from_launcher; then
+  from_home=false
+  adb shell am start -W "${launcher[@]}"
+fi
 
 # The log is read whole before grep looks at it, as grep -q stops reading
 # early and pipefail would count the cut-off writer as a miss.
@@ -125,6 +149,7 @@ grep -iE "vaultime_lib|tauri|panicked|FATAL" <<<"$log" | tail -n 60 || true
 grep "page environment" <<<"$log" || true
 echo "usage access as Android has it: $(adb shell appops get "$package" GET_USAGE_STATS | tr -d '\r')"
 status=0
+$from_home || { echo "the launcher's icon of Vaultime could not be tapped"; status=1; }
 $started || { echo "the core did not start"; status=1; }
 # The core asked the Kotlin side of the usage plugin.
 grep -q "usage access is on" <<<"$log" || { echo "the usage plugin did not answer"; status=1; }
@@ -198,15 +223,16 @@ if [ "$(adb shell pidof "$package" | tr -d '\r')" != "$pid" ]; then
   [[ $ended == *LOW_MEMORY* ]] || { echo "Vaultime did not keep running after back"; status=1; }
 fi
 # Starting the process or the activity anew would lose the page. Android
-# calls bringing the running activity back HOT, or UNKNOWN when nothing had
-# to start at all.
-launch=$(adb shell am start -W "${launcher[@]}" | tr -d '\r')
-if $kept && [[ $launch == *"LaunchState: COLD"* || $launch == *"LaunchState: WARM"* ]]; then
-  echo "opening Vaultime again started it anew:"
-  echo "$launch"
+# notes each start of an activity as displayed, but not bringing a running
+# one back.
+adb logcat -c
+open_from_launcher || { echo "the launcher's icon of Vaultime could not be tapped again"; status=1; }
+sleep "$back_wait"
+launch=$(adb logcat -d | grep "Displayed $package/" || true)
+if $kept && [ -n "$launch" ]; then
+  echo "opening Vaultime again started it anew: $launch"
   status=1
 fi
-sleep "$back_wait"
 resumed=$(adb shell dumpsys activity activities | grep -m1 ResumedActivity | tr -d '\r') || true
 [[ $resumed == *"$package"* ]] || { echo "opening Vaultime again did not bring it to the front: $resumed"; status=1; }
 if $kept && [ "$(adb shell pidof "$package" | tr -d '\r')" != "$pid" ]; then
