@@ -3,10 +3,12 @@
 
 package com.vaultime.app
 
+import android.Manifest
 import android.app.AppOpsManager
 import android.app.usage.UsageEvents
 import android.app.usage.UsageStatsManager
 import android.content.Context
+import android.content.pm.PackageManager
 import android.os.Process
 import org.json.JSONObject
 
@@ -21,7 +23,11 @@ object UsageHistory {
   // The screen and the phone's own events, whichever app they name.
   private val SYSTEM_KINDS = setOf(16, 26, 27)
 
-  /** Whether the player gave Vaultime usage access in Android's settings. */
+  /**
+   * Whether the player gave Vaultime usage access in Android's settings,
+   * by the rule Android's usage service itself follows: the op decides,
+   * and while it is left at its default the permission does.
+   */
   fun hasAccess(context: Context): Boolean {
     val ops = context.getSystemService(Context.APP_OPS_SERVICE) as AppOpsManager
     val mode = ops.unsafeCheckOpNoThrow(
@@ -29,6 +35,9 @@ object UsageHistory {
       Process.myUid(),
       context.packageName,
     )
+    if (mode == AppOpsManager.MODE_DEFAULT) {
+      return context.checkSelfPermission(Manifest.permission.PACKAGE_USAGE_STATS) == PackageManager.PERMISSION_GRANTED
+    }
     return mode == AppOpsManager.MODE_ALLOWED
   }
 
