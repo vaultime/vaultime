@@ -17,11 +17,30 @@ package=com.vaultime.app
 start_budget=90
 # How long the page may take to paint after that, in seconds.
 paint_wait=8
+# How often to give usage access until Android keeps it.
+grant_tries=10
+# How long the broadcasts after boot and install may take, in seconds.
+idle_budget=120
 
 adb wait-for-device
 adb install -r "$apk"
-# Usage access, as the player turns it on in Android's settings.
-adb shell appops set "$package" GET_USAGE_STATS allow
+# A fresh emulator still works through its boot and install broadcasts,
+# which may reset the app's ops, so usage access is given once they are
+# through: the permission, and the op for the app and its user id, as the
+# player turns it on in Android's settings.
+timeout "$idle_budget" adb shell am wait-for-broadcast-idle >/dev/null || true
+adb shell pm grant "$package" android.permission.PACKAGE_USAGE_STATS || true
+granted=false
+for _ in $(seq "$grant_tries"); do
+  adb shell appops set "$package" GET_USAGE_STATS allow
+  adb shell appops set --uid "$package" GET_USAGE_STATS allow
+  if [[ $(adb shell appops get "$package" GET_USAGE_STATS) == *allow* ]]; then
+    granted=true
+    break
+  fi
+  sleep 1
+done
+$granted || echo "usage access did not stay on"
 adb logcat -c
 adb shell am start -W -n "$package/.MainActivity"
 
@@ -40,7 +59,8 @@ sleep "$paint_wait"
 adb exec-out screencap -p > "$shot"
 
 log=$(adb logcat -d)
-grep -iE "vaultime|tauri|panicked|FATAL" <<<"$log" | tail -n 60 || true
+grep -iE "vaultime_lib|tauri|panicked|FATAL" <<<"$log" | tail -n 60 || true
+echo "usage access as Android has it: $(adb shell appops get "$package" GET_USAGE_STATS | tr -d '\r')"
 status=0
 $started || { echo "the core did not start"; status=1; }
 # The core asked the Kotlin side of the usage plugin.
