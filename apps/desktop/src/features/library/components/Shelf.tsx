@@ -9,7 +9,7 @@ import { formatHoursShort } from "@/lib/time";
 import { cn } from "@/lib/utils";
 
 // Only as many covers as fit in one row. The columns grow with the page.
-const VISIBLE = ["", "", "", "", "hidden @4xl:flex", "hidden @5xl:flex", "hidden @6xl:flex"];
+const VISIBLE = ["", "", "", "hidden @lg:flex", "hidden @4xl:flex", "hidden @5xl:flex", "hidden @6xl:flex"];
 
 /** The games played recently, one row of covers. */
 export function Shelf({
@@ -37,7 +37,7 @@ export function Shelf({
           All {totalCount} games
         </button>
       </div>
-      <ul className="mt-5 grid grid-cols-4 gap-5 @4xl:grid-cols-5 @5xl:grid-cols-6 @6xl:grid-cols-7">
+      <ul className="mt-5 grid grid-cols-3 gap-4 @lg:grid-cols-4 @lg:gap-5 @4xl:grid-cols-5 @5xl:grid-cols-6 @6xl:grid-cols-7">
         {games.slice(0, VISIBLE.length).map((summary, index) => (
           <li key={summary.game.id} className={cn("flex", VISIBLE[index])}>
             <Link
@@ -52,7 +52,8 @@ export function Shelf({
                 variant="card"
                 className="aspect-[3/4] w-full p-3.5 text-2xl transition-transform duration-300 group-hover:-translate-y-1"
               />
-              <span className="flex items-baseline justify-between gap-2 text-ui text-faint">
+              {/* When and how long on two lines where the cover is narrow. */}
+              <span className="flex flex-col gap-x-2 text-ui text-faint @lg:flex-row @lg:items-baseline @lg:justify-between">
                 <span className={cn("truncate", playing.has(summary.game.id) && "text-accent")}>
                   {playing.has(summary.game.id)
                     ? "Playing now"
