@@ -29,51 +29,56 @@ export function WeekGames({
   const most = shown[0].runtime_ms;
   const more = games.length - shown.length;
   return (
-    <div className="flex items-start gap-8 border-b border-rule pt-7 pb-6">
-      <ul
-        aria-label="Games this week"
-        className="flex min-w-0 flex-1 gap-4 overflow-x-auto pb-1"
-        data-layout-allow="sideways-scroll -- a busy week's games scroll in one row"
-      >
-        {shown.map((time) => {
-          const summary = byGame.get(time.game_id);
-          const title = summary?.game.title ?? "";
-          const share = most > 0 ? Math.max(JOURNAL_WEEK_BAR_MIN_SHARE, time.runtime_ms / most) : 1;
-          return (
-            <li key={time.game_id} className="w-[88px] shrink-0">
-              <Link
-                to={`/library/${time.game_id}`}
-                className="group block rounded-md focus-visible:ring-2 focus-visible:ring-accent/60 focus-visible:outline-none"
-              >
-                <Cover title={title} src={summary?.cover} className="aspect-[2/3] w-full p-2 text-fine" />
-                <span
-                  aria-hidden="true"
-                  className="mt-2 block h-[3px] rounded-full"
-                  style={{ width: `${share * 100}%`, background: fillOf(time.game_id) }}
-                />
-                <span className="mt-1.5 block truncate text-ui text-soft transition-colors group-hover:text-text">
-                  {title}
-                </span>
-                <span className="block text-xs text-faint tabular-nums">{formatHoursMinutes(time.runtime_ms)}</span>
-              </Link>
-            </li>
-          );
-        })}
-        {more > 0 && <li className="self-center pl-1 text-ui text-faint">and {numberWords(more)} more</li>}
-      </ul>
-      {longestDay && (
-        <button
-          type="button"
-          onClick={() => onDay(longestDay.day)}
-          className="group shrink-0 cursor-pointer rounded-md border-l border-rule pl-8 text-left focus-visible:ring-2 focus-visible:ring-accent/60 focus-visible:outline-none"
+    // In a narrow box the covers take the width and the longest day goes under them.
+    <div className="@container border-b border-rule pt-7 pb-6">
+      <div className="flex flex-col gap-4 @min-[480px]:flex-row @min-[480px]:items-start @min-[480px]:gap-8">
+        <ul
+          aria-label="Games this week"
+          className="flex min-w-0 flex-1 gap-4 overflow-x-auto pb-1"
+          data-layout-allow="sideways-scroll -- a busy week's games scroll in one row"
         >
-          <span className="label-small block">Longest day</span>
-          <span className="font-display mt-1.5 block text-lg transition-colors group-hover:text-accent">
-            {formatDate(parseVaultimeDate(longestDay.day), { weekday: "long" })}
-          </span>
-          <span className="block text-ui text-faint tabular-nums">{formatHoursMinutes(longestDay.playedMs)}</span>
-        </button>
-      )}
+          {shown.map((time) => {
+            const summary = byGame.get(time.game_id);
+            const title = summary?.game.title ?? "";
+            const share = most > 0 ? Math.max(JOURNAL_WEEK_BAR_MIN_SHARE, time.runtime_ms / most) : 1;
+            return (
+              <li key={time.game_id} className="w-[88px] shrink-0">
+                <Link
+                  to={`/library/${time.game_id}`}
+                  className="group block rounded-md focus-visible:ring-2 focus-visible:ring-accent/60 focus-visible:outline-none"
+                >
+                  <Cover title={title} src={summary?.cover} className="aspect-[2/3] w-full p-2 text-fine" />
+                  <span
+                    aria-hidden="true"
+                    className="mt-2 block h-[3px] rounded-full"
+                    style={{ width: `${share * 100}%`, background: fillOf(time.game_id) }}
+                  />
+                  <span className="mt-1.5 block truncate text-ui text-soft transition-colors group-hover:text-text">
+                    {title}
+                  </span>
+                  <span className="block text-xs text-faint tabular-nums">{formatHoursMinutes(time.runtime_ms)}</span>
+                </Link>
+              </li>
+            );
+          })}
+          {more > 0 && <li className="self-center pl-1 text-ui text-faint">and {numberWords(more)} more</li>}
+        </ul>
+        {longestDay && (
+          <button
+            type="button"
+            onClick={() => onDay(longestDay.day)}
+            className="group flex shrink-0 cursor-pointer items-baseline gap-3 rounded-md border-t border-rule pt-4 text-left focus-visible:ring-2 focus-visible:ring-accent/60 focus-visible:outline-none @min-[480px]:block @min-[480px]:border-t-0 @min-[480px]:border-l @min-[480px]:pt-0 @min-[480px]:pl-8"
+          >
+            <span className="label-small block">Longest day</span>
+            <span className="font-display block text-lg transition-colors group-hover:text-accent @min-[480px]:mt-1.5">
+              {formatDate(parseVaultimeDate(longestDay.day), { weekday: "long" })}
+            </span>
+            <span className="ml-auto block text-ui text-faint tabular-nums @min-[480px]:ml-0">
+              {formatHoursMinutes(longestDay.playedMs)}
+            </span>
+          </button>
+        )}
+      </div>
     </div>
   );
 }
