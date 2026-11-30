@@ -7,7 +7,7 @@ import { Notice, PageRow, PageSection } from "@/components/layout/Page";
 import { Button } from "@/components/ui/button";
 import { useCloudSession } from "@/features/cloud/cloud-context";
 import { useLibrary } from "@/features/library/library-context";
-import { DEVICE, openFileDialog } from "@/lib/platform";
+import { CAN, DEVICE, openFileDialog } from "@/lib/platform";
 import * as api from "@/lib/tauri";
 import { formatLongDate } from "@/lib/time";
 import type { CloudPc, GameChoice, MergePreview, MergeSummary } from "@/lib/types";
@@ -135,15 +135,23 @@ export function OtherPcsSection({ onError }: { onError: (message: string | null)
           );
         })}
       {cloudReady && cloudError && <Notice tone="warning">The cloud backups of other {DEVICE}s could not be read: {cloudError}</Notice>}
-      <PageRow
-        label={`Merge a backup of another ${DEVICE}`}
-        hint={`Pick a backup made on the other ${DEVICE} to see what comes in.`}
-      >
-        <Button variant="outline" size="sm" disabled={busy !== null} onClick={() => void pickBackup()}>
-          <Laptop className="size-3.5" />
-          {busy === "file" ? "Reading…" : "Pick a backup"}
-        </Button>
-      </PageRow>
+      {CAN.useFiles ? (
+        <PageRow
+          label={`Merge a backup of another ${DEVICE}`}
+          hint={`Pick a backup made on the other ${DEVICE} to see what comes in.`}
+        >
+          <Button variant="outline" size="sm" disabled={busy !== null} onClick={() => void pickBackup()}>
+            <Laptop className="size-3.5" />
+            {busy === "file" ? "Reading…" : "Pick a backup"}
+          </Button>
+        </PageRow>
+      ) : (
+        !cloudReady && (
+          <p className="text-sm text-faint">
+            Backups of your other {DEVICE}s come in from the cloud, once cloud backup is on.
+          </p>
+        )
+      )}
       {message && <Notice>{message}</Notice>}
       {pending && (
         <MergeDialog

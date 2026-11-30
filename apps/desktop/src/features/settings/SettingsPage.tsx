@@ -400,7 +400,7 @@ export function SettingsPage() {
           />
         )}
 
-        {CAN.meetOtherPcs && (
+        {CAN.meetOtherPcs && CAN.useFiles && (
           <SyncFolderSection onError={setError} onRestartRequired={() => setRestartRequired(true)} />
         )}
 
