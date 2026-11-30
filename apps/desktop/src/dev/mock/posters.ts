@@ -3,6 +3,15 @@
 
 // Posters drawn in the spirit of the sample games, their covers with ?posters=1.
 
+import { canvas, shownAt } from "@/dev/mock/art";
+import { allGames } from "@/dev/mock/library";
+import { iso, now, params } from "@/dev/mock/scenario";
+import type { GameAssetView } from "@/lib/types";
+
+// ?posters=1 gives every game a drawn poster as its cover, so screenshots
+// show artwork without third-party covers.
+const showPosters = params.get("posters") === "1";
+
 interface PosterRidge {
   color: string;
   base: number;
@@ -26,7 +35,7 @@ interface PosterStyle {
   planets?: boolean;
 }
 
-export const POSTER_STYLES: Record<string, PosterStyle> = {
+const POSTER_STYLES: Record<string, PosterStyle> = {
   "Elden Ring": {
     sky: ["#07060a", "#231b0c", "#4d3a12"],
     glow: [300, 330, 360, "rgba(255, 190, 80, 0.5)"],
@@ -110,3 +119,160 @@ export const POSTER_STYLES: Record<string, PosterStyle> = {
     planets: true,
   },
 };
+
+/** A poster in the spirit of the game, drawn for ?posters=1. */
+function drawPoster(title: string, index: number): string {
+  const style = POSTER_STYLES[title] ?? POSTER_STYLES["Elden Ring"];
+  const { element, context } = canvas(600, 900);
+  let state = 97 + index * 131;
+  const next = () => {
+    state = (state * 16807) % 2147483647;
+    return state / 2147483647;
+  };
+  const sky = context.createLinearGradient(0, 0, 0, 900);
+  style.sky.forEach((color, stop) => sky.addColorStop(stop / (style.sky.length - 1), color));
+  context.fillStyle = sky;
+  context.fillRect(0, 0, 600, 900);
+  for (let star = 0; star < style.stars; star += 1) {
+    context.fillStyle = `rgba(255, 255, 255, ${0.25 + next() * 0.6})`;
+    context.beginPath();
+    context.arc(next() * 600, next() * 620, 0.6 + next() * 1.6, 0, Math.PI * 2);
+    context.fill();
+  }
+  const [glowX, glowY, glowRadius, glowColor] = style.glow;
+  const glow = context.createRadialGradient(glowX, glowY, 0, glowX, glowY, glowRadius);
+  glow.addColorStop(0, glowColor);
+  glow.addColorStop(1, "rgba(0, 0, 0, 0)");
+  context.fillStyle = glow;
+  context.fillRect(0, 0, 600, 900);
+  if (style.disc) {
+    const [x, y, radius, color] = style.disc;
+    context.fillStyle = color;
+    context.beginPath();
+    context.arc(x, y, radius, 0, Math.PI * 2);
+    context.fill();
+  }
+  if (style.ring) {
+    const [x, y, radius, color] = style.ring;
+    context.strokeStyle = color;
+    context.lineWidth = 7;
+    context.beginPath();
+    context.arc(x, y, radius, 0, Math.PI * 2);
+    context.stroke();
+    context.lineWidth = 3;
+    context.beginPath();
+    context.moveTo(x, y + radius);
+    context.lineTo(x, 640);
+    context.stroke();
+  }
+  if (style.planets) {
+    for (const [x, y, radius, color] of [
+      [470, 170, 34, "#5fb3a8"],
+      [130, 300, 18, "#c9a46b"],
+      [520, 420, 12, "#8d7cd6"],
+    ] as const) {
+      context.fillStyle = color;
+      context.beginPath();
+      context.arc(x, y, radius, 0, Math.PI * 2);
+      context.fill();
+    }
+  }
+  if (style.cards) {
+    for (const [x, y, angle, color] of [
+      [190, 360, -0.32, "#f3e6d0"],
+      [300, 330, 0, "#ffffff"],
+      [410, 360, 0.32, "#f3e6d0"],
+    ] as const) {
+      context.save();
+      context.translate(x, y);
+      context.rotate(angle);
+      context.fillStyle = color;
+      context.beginPath();
+      context.roundRect(-70, -100, 140, 200, 14);
+      context.fill();
+      context.fillStyle = "#c8243a";
+      context.font = "400 64px Impact, sans-serif";
+      context.textAlign = "center";
+      context.fillText(x === 300 ? "A" : "7", 0, 22);
+      context.restore();
+    }
+  }
+  if (style.peak) {
+    const [x, y, color] = style.peak;
+    context.fillStyle = color;
+    context.beginPath();
+    context.moveTo(-40, 800);
+    context.lineTo(x - 60, y + 140);
+    context.lineTo(x, y);
+    context.lineTo(x + 50, y + 90);
+    context.lineTo(x + 90, y + 70);
+    context.lineTo(660, 760);
+    context.fill();
+    context.fillStyle = "rgba(255, 236, 245, 0.85)";
+    context.beginPath();
+    context.moveTo(x - 30, y + 70);
+    context.lineTo(x, y);
+    context.lineTo(x + 50, y + 90);
+    context.lineTo(x + 20, y + 75);
+    context.lineTo(x - 5, y + 95);
+    context.fill();
+  }
+  for (const ridge of style.ridges) {
+    context.fillStyle = ridge.color;
+    context.beginPath();
+    context.moveTo(0, 900);
+    const points = Array.from({ length: ridge.steps + 1 }, (_, step) => [
+      (step / ridge.steps) * 600,
+      ridge.base - next() * ridge.height,
+    ]);
+    context.lineTo(points[0][0], points[0][1]);
+    points.slice(1).forEach(([x, y], step) => {
+      const [previousX, previousY] = points[step];
+      if (ridge.smooth) context.quadraticCurveTo(previousX + (x - previousX) / 2, previousY, x, y);
+      else context.lineTo(x, y);
+    });
+    context.lineTo(600, 900);
+    context.fill();
+  }
+  const shade = context.createLinearGradient(0, 600, 0, 900);
+  shade.addColorStop(0, "rgba(0, 0, 0, 0)");
+  shade.addColorStop(1, "rgba(0, 0, 0, 0.55)");
+  context.fillStyle = shade;
+  context.fillRect(0, 600, 600, 300);
+  context.fillStyle = style.ink;
+  context.font = style.font;
+  context.textAlign = "center";
+  context.letterSpacing = "4px";
+  context.shadowColor = "rgba(0, 0, 0, 0.45)";
+  context.shadowBlur = 18;
+  const lineHeight = parseInt(style.font.split(" ")[1], 10) * 1.05;
+  style.lines.forEach((line, row) => {
+    context.fillText(line, 300, 820 - (style.lines.length - 1 - row) * lineHeight);
+  });
+  return element.toDataURL("image/jpeg", 0.9);
+}
+
+const posterAssets = new Map<string, GameAssetView>();
+
+export function posterAsset(gameId: string): GameAssetView[] {
+  const index = allGames.findIndex((game) => game.id === gameId);
+  if (!showPosters || index < 0) return [];
+  let asset = posterAssets.get(gameId);
+  if (!asset) {
+    asset = {
+      id: `poster-${gameId}`,
+      game_id: gameId,
+      asset_type: "cover",
+      source: "scanned_local",
+      file_path: `C:/Games/${allGames[index].title}/poster.jpg`,
+      cache_path: null,
+      hash: null,
+      created_at: iso(now),
+      ...shownAt(drawPoster(allGames[index].title, index)),
+      tint: null,
+      is_preferred: true,
+    };
+    posterAssets.set(gameId, asset);
+  }
+  return [asset];
+}
