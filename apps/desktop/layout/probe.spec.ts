@@ -45,6 +45,59 @@ test.describe("the probe", () => {
     expect(await broken(page, strip)).toEqual([]);
   });
 
+  test("finds text cut off without an ellipsis or a clamp", async ({ page }) => {
+    const box = "width: 80px; overflow: hidden; white-space: nowrap";
+    expect(await broken(page, `<div style="${box}">A label that does not fit</div>`)).toEqual(["clipped-text"]);
+    expect(await broken(page, `<div style="${box}; text-overflow: ellipsis">A title that may shorten</div>`)).toEqual([]);
+    const clamp = "width: 120px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden";
+    expect(await broken(page, `<div style="${clamp}">${"A story that runs on. ".repeat(8)}</div>`)).toEqual([]);
+  });
+
+  test("judges each side by how the box treats it", async ({ page }) => {
+    // Lines below the fold of a box that scrolls up and down can be reached.
+    const menu = (line: string) =>
+      `<div style="width: 160px; height: 60px; overflow-x: hidden; overflow-y: auto">${line}${"<p>Another item</p>".repeat(6)}</div>`;
+    expect(await broken(page, menu(""))).toEqual([]);
+    expect(await broken(page, menu(`<p style="white-space: nowrap">An item far too long for the menu</p>`))).toEqual(["clipped-text"]);
+    // A tight line is shorter than its text box, which cuts no ink.
+    const tight = `<button style="overflow: hidden; white-space: nowrap; text-overflow: ellipsis; line-height: 1">Edit</button>`;
+    expect(await broken(page, tight)).toEqual([]);
+  });
+
+  test("finds a control whose text is shortened", async ({ page }) => {
+    const shortened = "width: 80px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis";
+    expect(await broken(page, `<button style="${shortened}">Read the journal now</button>`)).toEqual(["truncated-control"]);
+    expect(await broken(page, `<a href="#" style="display: block; ${shortened}">A game with a long name</a>`)).toEqual([]);
+  });
+
+  test("finds text over text", async ({ page }) => {
+    const at = "position: absolute; top: 10px; left: 10px";
+    expect(await broken(page, `<p style="${at}">Four hours</p><p style="${at}">01:24:11</p>`)).toContain("text-overlap");
+    // A filled chip over the middle of a title leaves its ends showing.
+    const chip = `<p style="${at}">A rather long session title here</p><span style="position: absolute; top: 8px; left: 110px; background: #333; color: #fff; padding: 2px 6px">Local</span>`;
+    expect(await broken(page, chip)).toContain("text-overlap");
+    // Text that lets the pointer through still counts where it is drawn.
+    const card = `<div style="position: absolute; inset: 0; background: white"></div>`;
+    const through = `${card}<p style="${at}; pointer-events: none">A label</p><p style="${at}">Another</p>`;
+    expect(await broken(page, through)).toContain("text-overlap");
+  });
+
+  test("leaves text alone that its scroll area or a cover hides", async ({ page }) => {
+    // A title cut by the bottom of its panel never reaches the bar below it.
+    const panel = `<div style="height: 20px; overflow: auto; font-size: 40px; line-height: 1">Four hours</div>`;
+    const bar = `<p style="position: absolute; top: 24px; left: 0">01:24:11</p>`;
+    expect(await broken(page, panel + bar)).toEqual([]);
+    const cover = (fill: string) => `<div style="position: absolute; inset: 0; background: ${fill}"><p>A dialog</p></div>`;
+    expect(await broken(page, `<p>Behind it</p>${cover("white")}`)).toEqual([]);
+    expect(await broken(page, `<p>Behind it</p>${cover("oklch(0.2 0.01 300 / 0.9)")}`)).toEqual([]);
+    // A fill that faint lets the text below show through.
+    expect(await broken(page, `<p>Behind it</p>${cover("oklch(0.2 0.01 300 / 0.2)")}`)).toEqual(["text-overlap"]);
+    // A panel's inner line drawn over its content covers nothing.
+    const ring = `<style>.ring { position: relative; height: 200px } .ring::after { content: ""; position: absolute; inset: 0; pointer-events: none; box-shadow: inset 0 0 0 1px #888 }</style>`;
+    const topBar = `<div style="position: absolute; inset: 0 0 auto; height: 40px; background: white"><p>A bar</p></div>`;
+    expect(await broken(page, `${ring}<div class="ring"><p style="position: absolute; top: 10px">Behind it</p>${topBar}</div>`)).toEqual([]);
+  });
+
   test("checks touch targets and the smallest text on a phone only", async ({ page }) => {
     const small = `<button style="width: 30px; height: 30px">+</button>`;
     expect(await broken(page, small, true)).toEqual(["small-target"]);
