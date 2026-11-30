@@ -32,6 +32,7 @@ use crate::tracking::live::LiveSessions;
 
 /// Days in a row with play.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct Streak {
     pub days: i64,
     /// "2026-03-01".
@@ -42,6 +43,7 @@ pub struct Streak {
 /// A year of play for the stats page, or all of it. "The year" below means
 /// whichever the page asked for.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct YearPlay {
     /// Each game's time per day.
     pub days: Vec<PlayTotal>,
@@ -73,6 +75,7 @@ pub struct YearPlay {
 
 /// The last few days of play, for the library.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct RecentPlay {
     /// Clock time with a game running, games side by side counted once.
     pub played_ms: i64,

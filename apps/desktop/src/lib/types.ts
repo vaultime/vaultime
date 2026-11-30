@@ -6,19 +6,47 @@ import type { ArtTint } from "@/lib/game-tint";
 // What the core sends, as cargo test writes it from the Rust types.
 import type { BackupSnapshot } from "./bindings/BackupSnapshot";
 import type { CropRect } from "./bindings/CropRect";
+import type { DayShare } from "./bindings/DayShare";
 import type { Device } from "./bindings/Device";
 import type { EarlierPlaytime } from "./bindings/EarlierPlaytime";
 import type { Game } from "./bindings/Game";
+import type { GameTime } from "./bindings/GameTime";
+import type { GameTotals } from "./bindings/GameTotals";
+import type { JournalDayPlay } from "./bindings/JournalDayPlay";
+import type { LauncherPlay } from "./bindings/LauncherPlay";
+import type { LauncherTime } from "./bindings/LauncherTime";
+import type { PlayBucket } from "./bindings/PlayBucket";
+import type { PlayRun } from "./bindings/PlayRun";
+import type { PlayTotal } from "./bindings/PlayTotal";
+import type { RecentPlay } from "./bindings/RecentPlay";
+import type { RunPiece } from "./bindings/RunPiece";
 import type { Session } from "./bindings/Session";
 import type { SessionEvent } from "./bindings/SessionEvent";
 import type { SessionNote } from "./bindings/SessionNote";
 import type { Setting } from "./bindings/Setting";
-export type { BackupSnapshot, CropRect, Device, EarlierPlaytime, Game, Session, SessionEvent, SessionNote, Setting };
+import type { SideBySideGroup } from "./bindings/SideBySideGroup";
+import type { StepsAsideHint } from "./bindings/StepsAsideHint";
+import type { Streak } from "./bindings/Streak";
+import type { StripPart } from "./bindings/StripPart";
+import type { YearPlay } from "./bindings/YearPlay";
 import type { GameStatusChange as GameStatusChangeRow } from "./bindings/GameStatusChange";
+import type { JournalWeekPlay as JournalWeekPlayRow } from "./bindings/JournalWeekPlay";
+import type { WeekStatusChange as WeekStatusChangeRow } from "./bindings/WeekStatusChange";
+export type { BackupSnapshot, CropRect, DayShare, Device, EarlierPlaytime, Game, GameTime, GameTotals, JournalDayPlay, LauncherPlay, LauncherTime, PlayBucket, PlayRun, PlayTotal, RecentPlay, RunPiece, Session, SessionEvent, SessionNote, Setting, SideBySideGroup, StepsAsideHint, Streak, StripPart, YearPlay };
 
 /** A game's status from a moment on, with the statuses the core writes. */
 export interface GameStatusChange extends Omit<GameStatusChangeRow, "status"> {
   status: GameStatus | "none";
+}
+
+/** The week of the journal, with the statuses the core writes. */
+export interface JournalWeekPlay extends Omit<JournalWeekPlayRow, "status_changes"> {
+  status_changes: WeekStatusChange[];
+}
+
+/** A status a game took in the week, with the statuses the core writes. */
+export interface WeekStatusChange extends Omit<WeekStatusChangeRow, "status"> {
+  status: GameStatus;
 }
 
 /** Mirrors the Rust `CreateGame` struct. */
@@ -162,30 +190,6 @@ export interface PcTakeover {
   name: string | null;
 }
 
-/** What one play total covers, in local time. */
-export type PlayBucket = "day" | "month" | "year" | "hour_of_week";
-
-/** A game's time in one bucket, worked out by the core from quarter hour slices. */
-export interface PlayTotal {
-  /**
-   * "2026-10-02" for a day, "2026-10" for a month, "2026" for a year, and
-   * "weekday-hour" with Monday as 0 for an hour of the week.
-   */
-  bucket: string;
-  game_id: string;
-  runtime_ms: number;
-  active_ms: number;
-  idle_ms: number;
-}
-
-/** A game's time over some days. Mirrors the Rust `GameTime` struct. */
-export interface GameTime {
-  game_id: string;
-  runtime_ms: number;
-  active_ms: number;
-  idle_ms: number;
-}
-
 /** A Steam screenshot taken during a session. Mirrors the Rust `Screenshot` struct. */
 export interface Screenshot {
   app_id: string;
@@ -206,185 +210,6 @@ export interface SessionScreenshots {
   shots: Screenshot[];
 }
 
-/** The part of a session that ran on one local day. Mirrors the Rust `DayShare` struct. */
-export interface DayShare {
-  /** "2026-10-05". */
-  day: string;
-  /** Where the part starts and ends on the clock, inside the day, in epoch milliseconds. */
-  start_ms: number;
-  end_ms: number;
-  /** The session's time that counts on this day, from where it happened. */
-  runtime_ms: number;
-  /** The session counted time on an earlier day. */
-  from_before: boolean;
-  /** The session counts time on a later day. */
-  into_next: boolean;
-}
-
-/** A session's part on a day's strip. Mirrors the Rust `StripPart` struct. */
-export interface StripPart {
-  session_id: string;
-  game_id: string;
-  start_ms: number;
-  end_ms: number;
-  /** The session ran in from the day before. */
-  open_start: boolean;
-  /** The session runs on past midnight. */
-  open_end: boolean;
-}
-
-/** A part of a run in which the same games ran. Mirrors the Rust `RunPiece` struct. */
-export interface RunPiece {
-  start_ms: number;
-  end_ms: number;
-  /** In the order the games joined the run, so a game keeps its place while others come and go. */
-  game_ids: string[];
-  /** The first start and last end of the parts running in it. */
-  sessions_start_ms: number;
-  sessions_end_ms: number;
-}
-
-/** Parts that overlap on the clock, with no gap in between. Mirrors the Rust `PlayRun` struct. */
-export interface PlayRun {
-  start_ms: number;
-  end_ms: number;
-  /** From start to end, split where a game joins or leaves. */
-  pieces: RunPiece[];
-}
-
-/** Games that ran side by side. Mirrors the Rust `SideBySideGroup` struct. */
-export interface SideBySideGroup {
-  /** In the order the games joined. */
-  game_ids: string[];
-  /** The game in every stretch, when more than two games are in the group. */
-  alongside: string | null;
-  /** Clock time with at least two of the games running. */
-  ms: number;
-  /** The most games running at the same time. */
-  most_at_once: number;
-}
-
-/** One day of the journal. Mirrors the Rust `JournalDay` struct. */
-export interface JournalDayPlay {
-  /** "2026-10-05". */
-  day: string;
-  /** Clock time with a game running, games side by side counted once. */
-  played_ms: number;
-  /** Sessions that started on this day, in the order they started. */
-  session_ids: string[];
-  /** Every session's parts on the strip, in the order they began. */
-  parts: StripPart[];
-  runs: PlayRun[];
-  side_by_side: SideBySideGroup[];
-}
-
-/** A week of the journal, worked out by the core. Mirrors the Rust `JournalWeek` struct. */
-export interface JournalWeekPlay {
-  /** Days with play or with sessions that started on them, newest first. */
-  days: JournalDayPlay[];
-  /** Each session with time in the week, cut at local midnights, by session id. */
-  shares: Record<string, DayShare[]>;
-  /** Games that played in the week, in the order they first showed up. */
-  games: string[];
-  /** Clock time with a game running, games side by side counted once. */
-  played_ms: number;
-  /** Each game's time in the week, the most first. */
-  game_times: GameTime[];
-  sessions_count: number;
-  days_played: number;
-  /** "2026-10-07", the day with the most time played. */
-  longest_day: string | null;
-  /** Sessions that began before the week and ran on into it. */
-  carried_over: number;
-  /** Statuses given in the week, oldest first, without cleared ones. */
-  status_changes: WeekStatusChange[];
-}
-
-/** A status given in a journal week. Mirrors the Rust `WeekStatusChange` struct. */
-export interface WeekStatusChange {
-  id: string;
-  /** The game shown. */
-  game_id: string;
-  status: GameStatus;
-  changed_at: string;
-  /** The game's counted time up to the change, with its playtime from before Vaultime. */
-  played_before_ms: number;
-}
-
-/** Days in a row with play. Mirrors the Rust `Streak` struct. */
-export interface Streak {
-  days: number;
-  /** "2026-03-01". */
-  start: string;
-  end: string;
-}
-
-/** A year of play for the stats page. Mirrors the Rust `YearPlay` struct. */
-export interface YearPlay {
-  /** Each game's time per day. */
-  days: PlayTotal[];
-  /** Each game's time per hour of the week. */
-  hours: PlayTotal[];
-  /** Clock time with a game running, games side by side counted once. */
-  played_ms: number;
-  /** The same by local day, "2026-10-05", as the journal's days count it. Days without play are left out. */
-  played: Record<string, number>;
-  days_played: number;
-  longest_streak: Streak | null;
-  /** Days in a row with play up to today, or up to yesterday while today has none yet. */
-  current_streak: number;
-  /** Sessions with play that started in the year. */
-  sessions_count: number;
-  /** The same by the game each counts as. */
-  sessions_by_game: Record<string, number>;
-  /** The same by length: quick looks, short, plain, long and marathons. */
-  session_lengths: [number, number, number, number, number];
-  /** The longest session that started in the year. */
-  longest_session_id: string | null;
-  /** Each launcher's time in the year, by the copy that recorded it, the most first. */
-  launchers: LauncherPlay[];
-}
-
-/** The time one launcher's copies played in a stretch of days. Mirrors the Rust `LauncherPlay` struct. */
-export interface LauncherPlay {
-  /** Where the copies came from as their game names it, like "steam" or "folder_scan", null for a game added by hand. */
-  launcher: string | null;
-  /** Time that counts, a stretch two copies shared counted once. */
-  runtime_ms: number;
-}
-
-/** One game's totals, every install that counts as it included. Mirrors the Rust `GameTotals` struct. */
-export interface GameTotals {
-  game_id: string;
-  /** Time that counts, a stretch two installs shared counted once. */
-  runtime_ms: number;
-  active_ms: number;
-  idle_ms: number;
-  /** Sessions with play. One whose time was all taken out is none. */
-  sessions_count: number;
-  /** The runtime of the longest session. */
-  longest_session_ms: number;
-  first_played_at: string | null;
-  /** When the newest play ended, now while the game runs here. */
-  last_played_at: string | null;
-  suspicious_count: number;
-  recovered_count: number;
-  /** Suspicious sessions of the recent days asked for. */
-  recent_suspicious_count: number;
-  /** Recovered sessions of the recent days asked for. */
-  recent_recovered_count: number;
-}
-
-/** The time one launcher's copies of a game recorded. Mirrors the Rust `LauncherTime` struct. */
-export interface LauncherTime {
-  /** The game shown, which installs linked to it count as. */
-  game_id: string;
-  /** Where the copies came from as their game names it, like "steam" or "folder_scan", null for a game added by hand. */
-  launcher: string | null;
-  /** Time that counts, a stretch two copies shared counted once. */
-  runtime_ms: number;
-}
-
 /** Every session, each game's totals of them and the time each launcher's copies of a game recorded. */
 export interface SessionList {
   sessions: Session[];
@@ -392,21 +217,6 @@ export interface SessionList {
   launchers: LauncherTime[];
   /** Sessions whose chain the core has not checked yet, with their stored status. */
   unchecked: string[];
-}
-
-/** The last few days of play. Mirrors the Rust `RecentPlay` struct. */
-export interface RecentPlay {
-  /** Clock time with a game running, games side by side counted once. */
-  played_ms: number;
-  runtime_ms: number;
-  active_ms: number;
-  /** Sessions that started in those days. */
-  sessions_count: number;
-  /** Days with play. */
-  days_count: number;
-  /** Each game's time, the most first. */
-  games: GameTime[];
-  longest_session_id: string | null;
 }
 
 /** This PC's running sessions and today's play. Mirrors the Rust `ActiveSessions` struct. */
@@ -418,14 +228,6 @@ export interface ActiveSessions {
   counted_at_ms: Record<string, number>;
   /** The revision of the library, which the page reloads when it moved. */
   revision: number;
-}
-
-/** Why a game's page suggests stepping aside. Mirrors the Rust `StepsAsideHint` struct. */
-export interface StepsAsideHint {
-  /** How long other games ran beside it. */
-  beside_ms: number;
-  /** Which share of its time on the clock that was. */
-  share: number;
 }
 
 /** What a trim would leave of a session. Mirrors the Rust `TrimPreview` struct. */

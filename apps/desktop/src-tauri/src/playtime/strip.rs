@@ -11,6 +11,7 @@ use serde::Serialize;
 
 /// A session's part on a day, where it ran on the clock.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct StripPart {
     pub session_id: String,
     /// The game it counts as.
@@ -26,6 +27,7 @@ pub struct StripPart {
 
 /// A part of a run in which the same games ran.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct RunPiece {
     pub start_ms: i64,
     pub end_ms: i64,
@@ -39,6 +41,7 @@ pub struct RunPiece {
 
 /// Parts that overlap on the clock, with no gap in between.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct PlayRun {
     pub start_ms: i64,
     pub end_ms: i64,
@@ -49,6 +52,7 @@ pub struct PlayRun {
 /// Games that ran side by side with each other, or with a game they both ran
 /// beside.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct SideBySideGroup {
     /// In the order the games joined.
     pub game_ids: Vec<String>,

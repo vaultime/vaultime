@@ -28,6 +28,7 @@ use crate::tracking::live::LiveSessions;
 
 /// The part of a session that ran on one local day.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct DayShare {
     /// "2026-10-05".
     pub day: String,
@@ -45,6 +46,7 @@ pub struct DayShare {
 
 /// A game's time over some days.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct GameTime {
     pub game_id: String,
     pub runtime_ms: i64,
@@ -54,6 +56,7 @@ pub struct GameTime {
 
 /// A status the player gave a game in the week.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct WeekStatusChange {
     pub id: String,
     /// The game shown.
@@ -67,6 +70,7 @@ pub struct WeekStatusChange {
 
 /// One day of the journal.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export, rename = "JournalDayPlay"))]
 pub struct JournalDay {
     /// "2026-10-05".
     pub day: String,
@@ -82,6 +86,7 @@ pub struct JournalDay {
 
 /// A week of the journal.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export, rename = "JournalWeekPlay"))]
 pub struct JournalWeek {
     /// Days with play or with sessions that started on them, newest first.
     pub days: Vec<JournalDay>,

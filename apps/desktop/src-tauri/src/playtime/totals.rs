@@ -26,6 +26,7 @@ use crate::tracking::live::{LiveCounters, LiveSessions};
 /// What one total covers, in local time.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export, rename = "PlayBucket"))]
 pub enum Bucket {
     Day,
     Month,
@@ -36,6 +37,7 @@ pub enum Bucket {
 
 /// A game's time in one bucket.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct PlayTotal {
     /// "2026-10-02" for a day, "2026-10" for a month, "2026" for a year, and
     /// the weekday from Monday as 0 and the hour for an hour of the week,
@@ -868,6 +870,7 @@ pub fn play_totals<Tz: TimeZone>(
 
 /// The time one launcher's copies played in a stretch of days.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct LauncherPlay {
     /// Where the copies came from as their game names it, like `steam` or
     /// `folder_scan`, none for a game added by hand.

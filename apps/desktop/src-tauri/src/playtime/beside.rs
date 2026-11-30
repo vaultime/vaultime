@@ -19,6 +19,7 @@ use crate::playtime::slices::{STEPS_ASIDE, steps_aside, wall_ms};
 
 /// Why a game's page suggests stepping aside.
 #[derive(Debug, Clone, PartialEq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct StepsAsideHint {
     /// How long other games ran beside it.
     pub beside_ms: i64,

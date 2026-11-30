@@ -15,6 +15,7 @@ use crate::integrity::{STATUS_RECOVERED, STATUS_SUSPICIOUS, format_timestamp};
 
 /// One game's totals.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct GameTotals {
     /// The game shown, which installs linked to it count as.
     pub game_id: String,
@@ -98,6 +99,7 @@ pub fn game_totals(
 
 /// The time one launcher's copies of a game recorded.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct LauncherTime {
     /// The game shown, which installs linked to it count as.
     pub game_id: String,
