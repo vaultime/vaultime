@@ -19,6 +19,13 @@ The app icons come from vaultime-icon-source.svg. From apps/desktop, run
 32x32.png, 128x128.png, 128x128@2x.png, icon.png, icon.ico and icon.icns into
 src-tauri/icons. The favicon of docs/site is tile_svg(64).
 
+The Android launcher icon is adaptive: launchers draw the mark of
+vaultime-icon-foreground.svg on GRAPHITE and cut it to their own shape. Run
+`npx tauri icon` the same way on vaultime-icon-foreground.svg and copy its
+android/mipmap-*/ic_launcher_foreground.png, and from the run on
+vaultime-icon-source.svg android/mipmap-*/ic_launcher.png and
+ic_launcher_round.png, into src-tauri/gen/android/app/src/main/res.
+
 The app draws the tray icon from vaultime-icon-accent.svg, its frame and
 hands in the accent in use instead of the placeholder violet, like the logo in
 the app.
@@ -46,6 +53,9 @@ GREY = "#D1D1D1"
 NEUTRAL_LIGHT = "#F1F2F2"
 GREY_ON_LIGHT = "#2E2E2E"
 TEXT_ON_LIGHT = "#151618"
+# Puts the corners of the frame inside the circle of 66 of the 108 dp of an
+# adaptive icon, which every launcher shape keeps.
+ADAPTIVE_MARGIN = 0.245
 # The app swaps this color for the accent in use when it draws its icons.
 ACCENT_PLACEHOLDER = "#9D7CFF"
 
@@ -95,6 +105,16 @@ def tile_svg(size, margin=0.06, rounded=True, ink=GREY, pivot=NEUTRAL_LIGHT, til
         f'<svg xmlns="http://www.w3.org/2000/svg" width="{size}" height="{size}" viewBox="0 0 {size} {size}">'
         f'<rect width="{size}" height="{size}" rx="{radius:.1f}" fill="{tile}"/>'
         f'<g transform="translate({offset:.1f} {offset:.1f}) scale({scale:.4f})">{mark(ink, pivot)}</g>'
+        "</svg>\n"
+    )
+
+
+def foreground_svg(size, margin=ADAPTIVE_MARGIN):
+    """The mark alone, for the foreground of an adaptive icon."""
+    scale, offset = framed(size, margin)
+    return (
+        f'<svg xmlns="http://www.w3.org/2000/svg" width="{size}" height="{size}" viewBox="0 0 {size} {size}">'
+        f'<g transform="translate({offset:.1f} {offset:.1f}) scale({scale:.4f})">{mark(GREY, NEUTRAL_LIGHT)}</g>'
         "</svg>\n"
     )
 
@@ -156,6 +176,7 @@ def main():
     ASSETS.mkdir(exist_ok=True)
     (ASSETS / "vaultime-icon-source.svg").write_text(tile_svg(1024), encoding="utf8")
     (ASSETS / "vaultime-avatar.svg").write_text(tile_svg(1024, rounded=False), encoding="utf8")
+    (ASSETS / "vaultime-icon-foreground.svg").write_text(foreground_svg(1024), encoding="utf8")
     (ASSETS / "vaultime-icon-accent.svg").write_text(tile_svg(1024, ink=ACCENT_PLACEHOLDER), encoding="utf8")
     (ASSETS / "vaultime-lockup-light.svg").write_text(lockup_svg(GREY, NEUTRAL_LIGHT), encoding="utf8")
     (ASSETS / "vaultime-lockup-dark.svg").write_text(lockup_svg(GREY_ON_LIGHT, TEXT_ON_LIGHT), encoding="utf8")
