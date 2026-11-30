@@ -1,12 +1,30 @@
 // SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { useMemo, useState, type KeyboardEvent } from "react";
+import { useMemo, useState, type ComponentType, type KeyboardEvent } from "react";
 import { matchPath, useLocation, useNavigate } from "react-router";
 import { Dialog as DialogPrimitive } from "@base-ui/react/dialog";
-import { ArrowLeft, Search } from "lucide-react";
+import {
+  ArrowLeft,
+  Eye,
+  EyeOff,
+  FileJson,
+  FileSpreadsheet,
+  HardDriveDownload,
+  Heart,
+  HeartOff,
+  Hourglass,
+  Plus,
+  RefreshCw,
+  Search,
+  Settings2,
+  Share,
+  Sparkles,
+  X,
+} from "lucide-react";
 import { LauncherMark } from "@/components/brand/LauncherMark";
 import { Cover } from "@/components/media/Cover";
+import { GameStatusIcon } from "@/components/status/GameStatusIcon";
 import { useCloudSession } from "@/features/cloud/cloud-context";
 import { useLibrary } from "@/features/library/library-context";
 import { useUpdates } from "@/features/updates/update-context";
@@ -38,17 +56,19 @@ interface Command {
   cover?: { title: string; src: string | null };
   /** The launcher whose mark stands in for a cover. */
   launcher?: string;
+  /** The icon in its tile, where it has no cover or launcher. */
+  icon?: ComponentType<{ className?: string }>;
 }
 
 const FIXED: Command[] = [
-  ...PLACES.map(({ id, label, hint, to, cloud }) => ({ id, label, hint, kind: "Page" as const, to, cloud })),
-  { id: "action-add", label: "Add a game", hint: "Pick its program by hand", kind: "Action", to: "/library?add=1", needs: "useFiles" },
-  { id: "action-discover", label: "Discover games", hint: "Scan Steam and the folders of other launchers", kind: "Action", to: "/library?discover=1" },
-  { id: "action-share-year", label: "Share your year", hint: "A picture of your year in play to post", kind: "Action", to: "/stats?share=1" },
-  { id: "action-backup", label: "Save a backup", hint: "Pick a folder and save everything now", kind: "Action", to: "/settings?do=backup#local-backups", needs: "useFiles" },
-  { id: "action-export-csv", label: "Export as CSV", hint: "Every session for a spreadsheet", kind: "Action", to: "/settings?do=export-csv#export", needs: "useFiles" },
-  { id: "action-whats-new", label: "What's new", hint: "The changes in this version of Vaultime", kind: "Action", to: "/settings?do=whats-new#about", needs: "goOnline" },
-  { id: "action-export-json", label: "Export as JSON", hint: "Sessions, games, statuses and earlier playtime", kind: "Action", to: "/settings?do=export-json#export", needs: "useFiles" },
+  ...PLACES.map(({ id, label, hint, to, cloud, icon }) => ({ id, label, hint, kind: "Page" as const, to, cloud, icon })),
+  { id: "action-add", icon: Plus, label: "Add a game", hint: "Pick its program by hand", kind: "Action", to: "/library?add=1", needs: "useFiles" },
+  { id: "action-discover", icon: Search, label: "Discover games", hint: "Scan Steam and the folders of other launchers", kind: "Action", to: "/library?discover=1" },
+  { id: "action-share-year", icon: Share, label: "Share your year", hint: "A picture of your year in play to post", kind: "Action", to: "/stats?share=1" },
+  { id: "action-backup", icon: HardDriveDownload, label: "Save a backup", hint: "Pick a folder and save everything now", kind: "Action", to: "/settings?do=backup#local-backups", needs: "useFiles" },
+  { id: "action-export-csv", icon: FileSpreadsheet, label: "Export as CSV", hint: "Every session for a spreadsheet", kind: "Action", to: "/settings?do=export-csv#export", needs: "useFiles" },
+  { id: "action-whats-new", icon: Sparkles, label: "What's new", hint: "The changes in this version of Vaultime", kind: "Action", to: "/settings?do=whats-new#about", needs: "goOnline" },
+  { id: "action-export-json", icon: FileJson, label: "Export as JSON", hint: "Sessions, games, statuses and earlier playtime", kind: "Action", to: "/settings?do=export-json#export", needs: "useFiles" },
   { id: "setting-idle", label: "Idle time", hint: "When time stops counting as active", kind: "Setting", to: "/settings#tracking" },
   { id: "setting-this-pc", label: "This PC", hint: "Its name and the ledger of its sessions", kind: "Setting", to: "/settings#this-pc", needs: "meetOtherPcs" },
   { id: "setting-other-pcs", label: "Other PCs", hint: "Merge the sessions of another PC from its backup", kind: "Setting", to: "/settings#other-pcs", needs: "meetOtherPcs" },
@@ -125,6 +145,7 @@ export function CommandPalette({
         label: "Check for updates",
         hint: "Look for a new version of Vaultime now",
         kind: "Action",
+        icon: RefreshCw,
         to: "/settings#about",
         run: updates.check,
       });
@@ -137,6 +158,7 @@ export function CommandPalette({
         label: favorite ? `Remove ${game.title} from favorites` : `Add ${game.title} to favorites`,
         hint: "Favorites have their own row in the library",
         kind: "Action",
+        icon: favorite ? HeartOff : Heart,
         run: () => setFavorite(game.id, !favorite),
       });
       for (const next of GAME_STATUSES.filter((entry) => entry !== status)) {
@@ -145,6 +167,7 @@ export function CommandPalette({
           label: `Mark ${game.title} as ${GAME_STATUS_LABELS[next].toLowerCase()}`,
           hint: "Its status in the library and the journal",
           kind: "Action",
+          icon: ({ className }) => <GameStatusIcon status={next} className={className} />,
           run: () => setStatus(game.id, next),
         });
       }
@@ -154,6 +177,7 @@ export function CommandPalette({
           label: `Clear the status of ${game.title}`,
           hint: "No status in the library",
           kind: "Action",
+          icon: X,
           run: () => setStatus(game.id, "none"),
         });
       }
@@ -162,6 +186,7 @@ export function CommandPalette({
         label: game.is_hidden ? `Show ${game.title} in the library` : `Hide ${game.title}`,
         hint: "Still tracked either way",
         kind: "Action",
+        icon: game.is_hidden ? Eye : EyeOff,
         run: () => api.updateGame(game.id, { is_hidden: !game.is_hidden }).then(refresh),
       });
       const stepping = stepsAside(game);
@@ -170,6 +195,7 @@ export function CommandPalette({
         label: stepping ? `Count ${game.title} always` : `Count ${game.title} only when no other game runs`,
         hint: stepping ? "Its time beside other games counts again" : "For launchers and game clients",
         kind: "Action",
+        icon: Hourglass,
         run: () => api.setGameStepsAside(game.id, !stepping).then(refresh),
       });
     }
@@ -307,6 +333,7 @@ export function CommandPalette({
                     <LauncherMark launcher={command.launcher} className="size-4" />
                   </span>
                 )}
+                {!command.cover && !command.launcher && <CommandIcon command={command} />}
                 <span className="flex min-w-0 flex-1 flex-col gap-0.5">
                   <span className="truncate text-sm text-text">{command.label}</span>
                   <span className="truncate text-xs text-faint">{command.hint}</span>
@@ -318,5 +345,16 @@ export function CommandPalette({
         </DialogPrimitive.Popup>
       </DialogPrimitive.Portal>
     </DialogPrimitive.Root>
+  );
+}
+
+/** The tile of a page, an action or a setting, in the place a game has its cover. */
+function CommandIcon({ command }: { command: Command }) {
+  // Settings share the cog. Any other command names its own icon.
+  const Icon = command.icon ?? (command.kind === "Setting" ? Settings2 : null);
+  return (
+    <span className="flex size-8 shrink-0 items-center justify-center rounded-md bg-glint/6 text-soft">
+      {Icon && <Icon className="size-4" />}
+    </span>
   );
 }
