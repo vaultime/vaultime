@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use super::registry::{InstalledProgram, installed_programs};
 use super::xml::{read_text, texts};
 use super::{DiscoveredGame, find_main_executable, metadata, scanner};
-use crate::platform::process::path_key;
+use crate::paths::path_key;
 
 const PUBLISHER: &str = "Electronic Arts";
 const LAUNCHERS: &[&str] = &["EA app", "Origin"];

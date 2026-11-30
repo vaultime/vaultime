@@ -11,6 +11,8 @@ use std::path::{Component, Path};
 use sysinfo::UpdateKind;
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
 
+use crate::paths::{file_name, path_key};
+
 /// A snapshot of a running process relevant for game matching.
 #[derive(Debug, Clone)]
 pub struct RunningProcess {
@@ -732,36 +734,8 @@ fn same_file(exe: &str, game_executable: &str) -> bool {
         .is_ok_and(|game| paths_equal(&exe.to_string_lossy(), &game.to_string_lossy()))
 }
 
-/// Last path segment, splitting on both separators so Windows paths parse on any OS.
-pub(crate) fn file_name(path: &str) -> Option<&str> {
-    path.rsplit(['/', '\\']).find(|segment| !segment.is_empty())
-}
-
 fn paths_equal(a: &str, b: &str) -> bool {
     path_key(a) == path_key(b)
-}
-
-/// Comparison key for executable paths. On Windows it ignores case and the
-/// `\\?\` resolved paths start with, and collapses separators, so
-/// `C:/Games//x.exe` equals `c:\games\X.EXE`, and `\\?\UNC\nas\games\x.exe`
-/// the `\\nas\games\x.exe` a program on a mapped drive runs as.
-#[cfg(windows)]
-pub fn path_key(path: &str) -> String {
-    let path = path
-        .strip_prefix(r"\\?\UNC\")
-        .or_else(|| path.strip_prefix(r"\\?\"))
-        .unwrap_or(path);
-    path.split(['/', '\\'])
-        .filter(|segment| !segment.is_empty())
-        .collect::<Vec<_>>()
-        .join("\\")
-        .to_lowercase()
-}
-
-/// Comparison key for executable paths. Unix paths are compared as is.
-#[cfg(not(windows))]
-pub fn path_key(path: &str) -> String {
-    path.to_owned()
 }
 
 /// Ignores case like `path_key`, without allocating.

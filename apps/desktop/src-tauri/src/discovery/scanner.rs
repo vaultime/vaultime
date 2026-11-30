@@ -12,7 +12,7 @@ use walkdir::WalkDir;
 use crate::constants::DISCOVERY_SCAN_DEPTH;
 use crate::db::connection::Database;
 use crate::error::Result;
-use crate::platform::process::path_key;
+use crate::paths::path_key;
 
 use super::{DiscoveredGame, is_executable, library_executables, metadata};
 

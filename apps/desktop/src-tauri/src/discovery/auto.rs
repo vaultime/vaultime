@@ -16,7 +16,7 @@ use crate::constants::{AUTO_DISCOVER_SETTING, AUTO_DISCOVERY_DELAY, FOUND_GAMES_
 use crate::db::connection::Database;
 use crate::db::repo::{games, ignored, offered, settings};
 use crate::error::Result;
-use crate::platform::process::path_key;
+use crate::paths::path_key;
 
 use super::DiscoveredGame;
 

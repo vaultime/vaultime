@@ -54,7 +54,7 @@ use crate::db::connection::Database;
 use crate::db::models::{CreateGame, Game};
 use crate::db::repo::{games, seen, settings};
 use crate::error::Result;
-use crate::platform::process::path_key;
+use crate::paths::path_key;
 
 /// A program from the game folders that ran in front long enough, as a
 /// candidate Discover offers, with how long it had the foreground.

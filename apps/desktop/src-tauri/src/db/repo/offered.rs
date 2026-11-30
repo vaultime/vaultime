@@ -8,7 +8,7 @@ use std::collections::HashSet;
 use crate::db::connection::Database;
 use crate::db::repo::map_db;
 use crate::error::Result;
-use crate::platform::process::path_key;
+use crate::paths::path_key;
 
 /// The path keys of every program shown so far.
 pub fn keys(db: &Database) -> Result<HashSet<String>> {

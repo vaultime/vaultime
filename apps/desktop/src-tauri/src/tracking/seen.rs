@@ -22,8 +22,9 @@ use crate::db::models::Game;
 use crate::db::repo::seen;
 use crate::discovery::metadata::{infer_title, is_likely_game_executable};
 use crate::discovery::scanner::default_scan_paths;
+use crate::paths::path_key;
 use crate::platform::activity::ActivitySnapshot;
-use crate::platform::process::{RunningProcess, path_key};
+use crate::platform::process::RunningProcess;
 
 #[derive(Default)]
 pub struct SeenPrograms {

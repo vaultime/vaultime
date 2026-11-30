@@ -22,7 +22,7 @@ use windows::Win32::UI::Shell::{
 use windows::core::{GUID, HSTRING, Interface, PCWSTR};
 
 use crate::constants::{SHORTCUT_PATH_UNITS, SHORTCUT_SEARCH_DEPTH};
-use crate::platform::process::path_key;
+use crate::paths::path_key;
 
 /// How the icon files of earlier versions start their names.
 const ICON_PREFIX: &str = "shortcut-icon-";

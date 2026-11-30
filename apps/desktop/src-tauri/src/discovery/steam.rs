@@ -16,7 +16,7 @@ use log::info;
 use crate::constants::STEAM_SOURCE;
 use crate::db::connection::Database;
 use crate::error::Result;
-use crate::platform::process::path_key;
+use crate::paths::path_key;
 
 use super::vdf::{self, Vdf};
 use super::{DiscoveredGame, find_main_executable, library_executables, look_up_all};

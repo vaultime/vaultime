@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use super::xml::{attribute, elements, read_text, texts};
 use super::{DiscoveredGame, find_main_executable};
 use crate::constants::WARGAMING_APPS_DEPTH;
-use crate::platform::process::path_key;
+use crate::paths::path_key;
 
 const APPS_FOLDER: &str = r"Wargaming.net\GameCenter\apps";
 const GAME_INFO: &str = "game_info.xml";

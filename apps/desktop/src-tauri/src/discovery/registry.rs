@@ -15,7 +15,7 @@ use windows_registry::{CURRENT_USER, Key, LOCAL_MACHINE};
 
 use super::{DiscoveredGame, battlenet, find_main_executable, look_up_all, metadata, ubisoft};
 use crate::constants::{EXECUTABLE_SCAN_DEPTH, REGISTRY_SEARCH_DEPTH};
-use crate::platform::process::path_key;
+use crate::paths::path_key;
 
 /// One entry of the Windows list of installed programs.
 #[derive(Debug, Default, Clone)]

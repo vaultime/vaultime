@@ -10,7 +10,7 @@ use serde::Serialize;
 use crate::db::connection::Database;
 use crate::db::repo::map_db;
 use crate::error::Result;
-use crate::platform::process::path_key;
+use crate::paths::path_key;
 
 /// A program Discover offers because the player ran it from a game folder.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

@@ -10,7 +10,7 @@ use crate::db::connection::Database;
 use crate::db::repo::map_db;
 use crate::error::{Result, VaultimeError};
 use crate::integrity::{self, ledger};
-use crate::platform::process::file_name;
+use crate::paths::file_name;
 use crate::playtime::slices;
 use log::warn;
 use rusqlite::{Connection, Transaction, TransactionBehavior, params};

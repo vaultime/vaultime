@@ -12,7 +12,7 @@ use crate::db::models::{CreateGame, Game, GameMetadata, UpdateGame};
 use crate::db::repo::map_db;
 use crate::error::{Result, VaultimeError};
 use crate::integrity;
-use crate::platform::process::path_key;
+use crate::paths::path_key;
 
 fn row_to_game(row: &Row) -> rusqlite::Result<Game> {
     Ok(Game {

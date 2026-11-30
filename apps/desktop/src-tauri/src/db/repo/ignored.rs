@@ -11,7 +11,7 @@ use serde::Serialize;
 use crate::db::connection::Database;
 use crate::db::repo::map_db;
 use crate::error::{Result, VaultimeError};
-use crate::platform::process::path_key;
+use crate::paths::path_key;
 
 /// A program discovery never offers and the tracker never counts.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

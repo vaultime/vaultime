@@ -8,7 +8,7 @@ use crate::constants::{DATABASE_BUSY_TIMEOUT, PLAY_SLICES_VERSION_SETTING};
 use crate::db::connection::Database;
 use crate::error::{Result, VaultimeError};
 use crate::integrity;
-use crate::platform::process::file_name;
+use crate::paths::file_name;
 use log::warn;
 use rusqlite::Connection;
 use std::fmt::Write;

@@ -18,6 +18,7 @@ pub mod integrity;
 #[cfg(target_os = "linux")]
 pub mod launcher_icon;
 pub mod library;
+pub mod paths;
 pub mod platform;
 pub mod playtime;
 pub mod recovery;
