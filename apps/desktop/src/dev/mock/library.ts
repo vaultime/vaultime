@@ -5,8 +5,8 @@
 
 import { DAY_MS, HOUR_MS, MINUTE_MS, SECOND_MS } from "@/lib/constants";
 import { DEMO } from "@/lib/demo";
-import { iso, now, params, scenario } from "@/dev/mock/scenario";
-import type { Game, Session } from "@/lib/types";
+import { ASSETS, iso, now, params, scenario } from "@/dev/mock/scenario";
+import type { CreateGameInput, Device, Game, GameLink, SameGame, Session, SessionScreenshots } from "@/lib/types";
 
 const MADE_UP_TITLES = ["Velvet Static", "Kessler Line", "Wild Ante", "Moss & Marrow", "Sundown Rally", "Lanternbrook", "Mournhollow"];
 // The demo shows the made-up games only.
@@ -204,7 +204,7 @@ const recentJump = sessions.findLast((session) => session.game_id === games[2].i
 if (recentJump) recentJump.integrity_status = "suspicious";
 
 const liveRuntime = 84 * MINUTE_MS + 10 * SECOND_MS;
-export const live: Recorded = {
+const live: Recorded = {
   id: "session-live",
   game_id: games[0].id,
   device_id: "preview",
@@ -218,7 +218,234 @@ export const live: Recorded = {
   closed_cleanly: false,
 };
 // ?away=alone: only the timer for play away runs, nothing on this PC.
-export const nothingRunning = scenario === "empty" || scenario === "unplayed" || params.get("away") === "alone";
+const nothingRunning = scenario === "empty" || scenario === "unplayed" || params.get("away") === "alone";
 const played = scenario === "empty" || scenario === "unplayed" ? [] : nothingRunning ? sessions : [live, ...sessions];
 export const allSessions = played.sort((a, b) => b.started_at_wall.localeCompare(a.started_at_wall));
 export const allGames = scenario === "empty" ? [] : games;
+
+export const devices: Device[] = [
+  {
+    id: "preview",
+    platform: "windows",
+    app_version: "0.3.0",
+    key_id: null,
+    registered_at: iso(now - 400 * DAY_MS),
+    name: "Desktop",
+    merged_at: null,
+  },
+];
+export let gameLinks: GameLink[] = [];
+/** Replaces the links, for the commands, which cannot assign an imported binding. */
+export function setGameLinks(links: GameLink[]) {
+  gameLinks = links;
+}
+
+// ?pcs=1 adds sessions merged from a laptop: some of a game linked to Hades II
+// here, one game that came along on its own, and one that failed its check.
+if (params.get("pcs") === "1") {
+  devices.push({
+    id: "laptop",
+    platform: "windows",
+    app_version: "0.3.0",
+    key_id: null,
+    registered_at: iso(now - 200 * DAY_MS),
+    name: "Laptop",
+    merged_at: iso(now - 2 * DAY_MS),
+  });
+  games.push({
+    id: "laptop-sun-haven",
+    title: "Sun Haven",
+    executable_path: "D:\\Games\\Sun Haven\\Sun Haven.exe",
+    install_folder: "D:\\Games\\Sun Haven",
+    launcher_source: "steam",
+    metadata_json: "{}",
+    is_hidden: false,
+    created_at: iso(now - 30 * DAY_MS),
+    updated_at: iso(now - 30 * DAY_MS),
+    origin_device_id: "laptop",
+  });
+  gameLinks = [
+    {
+      game_id: "laptop-hades",
+      title: "Hades II",
+      origin_device_id: "laptop",
+      linked_game_id: "game-2",
+      launcher_source: "steam",
+      executable_path: "D:\\Games\\Hades II\\Hades2.exe",
+      install_folder: "D:\\Games\\Hades II",
+    },
+  ];
+  const laptopPlay = (daysAgo: number, hour: number, minutes: number, gameId: string, status = "local") => {
+    const start = now - daysAgo * DAY_MS - (now % DAY_MS) + hour * HOUR_MS;
+    allSessions.push({
+      id: `laptop-${daysAgo}-${hour}`,
+      game_id: gameId,
+      device_id: "laptop",
+      started_at_wall: iso(start),
+      ended_at_wall: iso(start + minutes * MINUTE_MS),
+      elapsed_monotonic_ms: minutes * MINUTE_MS,
+      active_ms: Math.round(minutes * MINUTE_MS * 0.9),
+      idle_ms: Math.round(minutes * MINUTE_MS * 0.1),
+      runtime_ms: minutes * MINUTE_MS,
+      integrity_status: status,
+      closed_cleanly: true,
+    });
+  };
+  laptopPlay(2, 21, 75, "game-2");
+  laptopPlay(3, 22, 50, "laptop-sun-haven");
+  laptopPlay(5, 20, 95, "laptop-sun-haven", "suspicious");
+  allSessions.sort((a, b) => b.started_at_wall.localeCompare(a.started_at_wall));
+}
+
+// The fourth game is installed through GOG as well and linked to its Steam
+// copy, so its page lists both installs and some sessions came through GOG.
+if (scenario !== "empty") {
+  const steamCopy = games[3];
+  const gogFolder = `C:\\GOG Games\\${steamCopy.title}`;
+  const gogCopy: Game = {
+    ...steamCopy,
+    id: `${steamCopy.id}-gog`,
+    executable_path: `${gogFolder}\\${steamCopy.title.replace(/\s/g, "")}.exe`,
+    install_folder: gogFolder,
+    launcher_source: "gog",
+  };
+  games.push(gogCopy);
+  gameLinks.push({
+    game_id: gogCopy.id,
+    title: gogCopy.title,
+    origin_device_id: null,
+    linked_game_id: steamCopy.id,
+    launcher_source: gogCopy.launcher_source,
+    executable_path: gogCopy.executable_path,
+    install_folder: gogCopy.install_folder,
+  });
+  allSessions
+    .filter((session) => session.game_id === steamCopy.id)
+    .forEach((session, index) => {
+      if (index % 3 === 0) session.game_id = gogCopy.id;
+    });
+}
+
+/** Made-up screenshots of Velvet Static, for its newest finished session among those asked about. */
+const MOCK_SCREENSHOTS = ["velvetstatic-market.jpg", "velvetstatic-rooftop.jpg", "velvetstatic-club.jpg"];
+
+export function mockScreenshots(sessionIds: string[]): SessionScreenshots[] {
+  if (scenario !== "fictional") return [];
+  const asked = new Set(sessionIds);
+  const [newest] = shownSessions().filter(
+    (session) => asked.has(session.id) && session.ended_at_wall && session.game_id === games[0].id,
+  );
+  if (!newest?.ended_at_wall) return [];
+  const start = Date.parse(newest.started_at_wall);
+  const span = Date.parse(newest.ended_at_wall) - start;
+  const shots = MOCK_SCREENSHOTS.map((file, index) => ({
+    app_id: "1000001",
+    file,
+    taken_at_ms: start + Math.round((span * (index + 1)) / (MOCK_SCREENSHOTS.length + 1)),
+    width: 1280,
+    height: 720,
+    thumbnail: `${ASSETS}shots/${file}`,
+  }));
+  return [{ session_id: newest.id, total: shots.length, shots }];
+}
+
+/** Sessions as the core lists them: a linked game's as the game it counts as. */
+export function shownSessions(): Session[] {
+  return allSessions.map((session) => {
+    const linked = gameLinks.find((link) => link.game_id === session.game_id)?.linked_game_id;
+    return counted(linked ? { ...session, game_id: linked, recorded_game_id: session.game_id } : session);
+  });
+}
+
+/** A game added by hand or from Discover, kept until a reload. */
+export function addGame(input: CreateGameInput): Game {
+  const game: Game = {
+    id: `added-${allGames.length + 1}`,
+    title: input.title,
+    executable_path: input.executable_path ?? null,
+    install_folder: input.install_folder ?? null,
+    launcher_source: input.launcher_source ?? null,
+    metadata_json: "{}",
+    is_hidden: false,
+    created_at: iso(Date.now()),
+    updated_at: iso(Date.now()),
+    origin_device_id: null,
+  };
+  allGames.push(game);
+  return game;
+}
+
+/** What a session keeps when it ends at `endedAt`, its times shared out evenly over its span. */
+export function trimmed(sessionId: string, endedAt: string) {
+  const session = sessionsNow().find((each) => each.id === sessionId);
+  if (!session) return { runtime_ms: 0, active_ms: 0, idle_ms: 0 };
+  const start = new Date(session.started_at_wall).getTime();
+  const end = session.ended_at_wall ? new Date(session.ended_at_wall).getTime() : Date.now();
+  const share = end > start ? Math.min(1, Math.max(0, (new Date(endedAt).getTime() - start) / (end - start))) : 1;
+  return {
+    runtime_ms: Math.round(session.runtime_ms * share),
+    active_ms: Math.round(session.active_ms * share),
+    idle_ms: Math.round(session.idle_ms * share),
+  };
+}
+
+/** Every session, the running ones counted on to the moment asked. */
+export function sessionsNow(): Session[] {
+  const ticking = new Map(runningNow().map((session) => [session.id, session]));
+  return shownSessions().map((session) => ticking.get(session.id) ?? session);
+}
+
+export const running = nothingRunning ? [] : [live];
+
+/** The running sessions, counted on like a running game, so every poll brings new values as in the app. */
+export function runningNow(): Session[] {
+  const ran = Date.now() - now;
+  return running.map((session) =>
+    counted({
+      ...session,
+      elapsed_monotonic_ms: session.elapsed_monotonic_ms + ran,
+      runtime_ms: session.runtime_ms + ran,
+      active_ms: session.active_ms + ran,
+    }),
+  );
+}
+
+/** A result of the discovery scan, for the discover dialog. */
+export function discovered(title: string, path: string, source: string, alreadyAdded = false, sameGame: SameGame | null = null) {
+  const installFolder = source === "folder_scan" ? null : path.slice(0, path.lastIndexOf("/"));
+  return {
+    title,
+    executable_path: path,
+    install_folder: installFolder,
+    source,
+    source_id: null,
+    already_added: alreadyAdded,
+    same_game: sameGame,
+  };
+}
+
+/** Games the look at start found, offered once with ?autodiscover=1 or ?autodiscover=first. */
+export const autoDiscover = params.get("autodiscover");
+export const foundAtStart = [
+  discovered("Alan Wake 2", "C:/Epic Games/AlanWake2/AlanWake2.exe", "epic"),
+  discovered("Diablo IV", "D:/BlizzardLibrary/Diablo IV/Diablo IV.exe", "battlenet"),
+  discovered("Slay the Spire 2", "C:/Steam/steamapps/common/Slay the Spire 2/SlayTheSpire2.exe", "steam"),
+];
+
+/**
+ * The revision of the sample library, which moves when a session starts or
+ * ends. Pages reload after their own changes.
+ */
+let revision = 0;
+let runningKey = "";
+export function libraryRevision(): number {
+  const key = runningNow()
+    .map((session) => session.id)
+    .sort()
+    .join(",");
+  if (key !== runningKey) {
+    runningKey = key;
+    revision += 1;
+  }
+  return revision;
+}
