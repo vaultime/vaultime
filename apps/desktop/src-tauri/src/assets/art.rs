@@ -100,11 +100,11 @@ impl Cached {
     }
 }
 
-/// The address of a file of the art scheme. The webview of Windows serves
-/// custom schemes over http on a host of their name, the others under the
-/// scheme itself.
+/// The address of a file of the art scheme. The webviews of Windows and
+/// Android serve custom schemes over http on a host of their name, the
+/// others under the scheme itself.
 fn art_url(folder: &str, file: &str) -> String {
-    if cfg!(windows) {
+    if cfg!(any(windows, target_os = "android")) {
         format!("http://{ART_SCHEME}.localhost/{folder}/{file}")
     } else {
         format!("{ART_SCHEME}://localhost/{folder}/{file}")
