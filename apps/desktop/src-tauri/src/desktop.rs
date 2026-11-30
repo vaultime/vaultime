@@ -1,0 +1,243 @@
+// SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The desktop app on top of the core: the tracker, discovery, the tray,
+//! the window and the login item.
+
+use std::sync::Arc;
+
+use log::info;
+use rfd::{MessageButtons, MessageDialog, MessageDialogResult, MessageLevel};
+use tauri::{Emitter, Manager};
+
+use crate::assets::{self, AssetManager};
+use crate::boot;
+use crate::constants::LIBRARY_CHANGED_EVENT;
+use crate::db::connection::Database;
+use crate::recovery::{self, Stop};
+use crate::tracking::engine::TrackingEngine;
+use crate::tracking::live::LiveSessions;
+use crate::{discovery, tray, window_look, window_size};
+
+const DIALOG_TITLE: &str = "Vaultime";
+const RESTORE: &str = "Restore the backup";
+const QUIT: &str = "Quit";
+
+/// Opens the core, starts tracking and creates the tray.
+pub(crate) fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
+    boot::log_panics();
+    let app_dir = app.path().app_data_dir().unwrap_or_else(|error| {
+        fatal(&format!("Vaultime could not find its data folder. {error}"))
+    });
+    let core = boot::boot(app_dir, ask_to_restore).unwrap_or_else(|stop| match stop {
+        Stop::Declined => std::process::exit(1),
+        Stop::Fatal(message) => fatal(&message),
+    });
+    if let Some(note) = &core.restored {
+        tell(note);
+    }
+    let database = Arc::clone(&core.database);
+    app.manage(window_look::WindowLookState::load(&database));
+
+    let live = Arc::new(LiveSessions::default());
+    let engine = TrackingEngine::start(
+        Arc::clone(&database),
+        core.context.device_id.clone(),
+        Arc::clone(&live),
+    );
+    boot::start_automatic_backups(Arc::clone(&database), core.assets(), core.context.clone());
+    start_backfills(app.handle().clone(), Arc::clone(&database), core.assets());
+
+    app.manage(discovery::auto::FoundGames::default());
+    discovery::auto::start(app.handle().clone(), Arc::clone(&database));
+
+    // Earlier versions colored the shortcuts, and the launcher on Linux, in
+    // the accent. Development builds never touched them.
+    if !cfg!(debug_assertions) {
+        #[cfg(windows)]
+        crate::shortcut_icon::restore(core.appearance_dir.clone());
+        #[cfg(target_os = "linux")]
+        crate::launcher_icon::restore();
+    }
+
+    let first_start = core.first_start;
+    core.manage(app.handle());
+    app.manage(engine);
+    app.manage(live);
+
+    // New installs start with the system, so the first game of the day counts.
+    // Later starts point a login item at this executable, so it never keeps
+    // starting an older copy. Development builds leave the login items alone.
+    if !cfg!(debug_assertions) {
+        if first_start {
+            enable_autostart(app.handle());
+        } else {
+            refresh_autostart(app.handle());
+        }
+    }
+
+    // The window starts hidden and a login item leaves it out of sight.
+    // Opening Vaultime again shows the window of this instance.
+    // It takes its size while still hidden, so it never shows at another one.
+    app.manage(tray::create(app.handle()));
+    window_look::show_stored(app.handle());
+    window_size::fit_main_window(app.handle(), true);
+    if std::env::args().any(|arg| arg == tray::MINIMIZED_ARG) {
+        tray::start_minimized(app.handle());
+    } else {
+        tray::show_main_window(app.handle());
+    }
+    // Last, as the window takes its size from the database.
+    boot::start_upkeep(app.handle().clone(), database);
+
+    Ok(())
+}
+
+/// Says why Vaultime cannot start and quits. Nothing runs yet at this point,
+/// so quitting leaves nothing half done.
+fn fatal(message: &str) -> ! {
+    log::error!("{message}");
+    MessageDialog::new()
+        .set_level(MessageLevel::Error)
+        .set_title(DIALOG_TITLE)
+        .set_description(message)
+        .set_buttons(MessageButtons::Ok)
+        .show();
+    std::process::exit(1);
+}
+
+fn tell(note: &str) {
+    MessageDialog::new()
+        .set_level(MessageLevel::Info)
+        .set_title(DIALOG_TITLE)
+        .set_description(note)
+        .set_buttons(MessageButtons::Ok)
+        .show();
+}
+
+/// Asks whether to start from `backup`. True when the player agreed.
+fn ask_to_restore(reason: &str, backup: &std::path::Path) -> bool {
+    let answer = MessageDialog::new()
+        .set_level(MessageLevel::Warning)
+        .set_title(DIALOG_TITLE)
+        .set_description(recovery::restore_question(reason, backup))
+        .set_buttons(MessageButtons::OkCancelCustom(RESTORE.into(), QUIT.into()))
+        .show();
+    // Linux answers Ok for the first of two custom buttons.
+    match answer {
+        MessageDialogResult::Ok => true,
+        MessageDialogResult::Custom(label) => label == RESTORE,
+        _ => false,
+    }
+}
+
+/// Work left from older versions and the artwork cache sweep, once per start
+/// on a thread of its own. Existing Steam games pick up Steam's covers
+/// without a manual scan.
+fn start_backfills(app: tauri::AppHandle, database: Arc<Database>, assets: AssetManager) {
+    let spawned = std::thread::Builder::new()
+        .name("vaultime-backfill".into())
+        .spawn(move || {
+            match assets::backfill_steam_covers(&database, &assets) {
+                Ok(0) => {}
+                Ok(count) => {
+                    info!("scanned {count} Steam games for their covers");
+                    let _ = app.emit(LIBRARY_CHANGED_EVENT, ());
+                }
+                Err(error) => log::warn!("artwork backfill failed: {error}"),
+            }
+            match discovery::backfill_launcher_ids(&database) {
+                Ok(0) => {}
+                Ok(count) => info!("stored the launcher ids of {count} games"),
+                Err(error) => log::warn!("launcher id backfill failed: {error}"),
+            }
+            match assets::sweep_cache(&database, &assets) {
+                Ok(0) => {}
+                Ok(count) => info!("removed {count} cached images no game uses"),
+                Err(error) => log::warn!("artwork cache sweep failed: {error}"),
+            }
+        });
+    if let Err(error) = spawned {
+        log::warn!("could not start the backfills: {error}");
+    }
+}
+
+fn enable_autostart(app: &tauri::AppHandle) {
+    use tauri_plugin_autostart::ManagerExt;
+
+    match app.autolaunch().enable() {
+        Ok(()) => info!("new install, starts with the system from now on"),
+        Err(error) => log::warn!("could not turn on starting with the system: {error}"),
+    }
+}
+
+/// The login item stores the path of the executable that enabled it, which an
+/// install to another folder leaves pointing at the old one.
+fn refresh_autostart(app: &tauri::AppHandle) {
+    use tauri_plugin_autostart::ManagerExt;
+
+    let autolaunch = app.autolaunch();
+    if !autolaunch.is_enabled().unwrap_or(false) || turned_off_by_desktop(app) {
+        return;
+    }
+    if let Err(error) = autolaunch.enable() {
+        log::warn!("could not update the login item: {error}");
+    }
+}
+
+/// Whether the desktop turned the login item off inside its file, which a
+/// rewrite would undo. On Linux the item counts as on while its file exists.
+#[cfg(target_os = "linux")]
+fn turned_off_by_desktop(app: &tauri::AppHandle) -> bool {
+    let Some(home) = dirs::home_dir() else {
+        return false;
+    };
+    let entry = home
+        .join(".config")
+        .join("autostart")
+        .join(format!("{}.desktop", app.package_info().name));
+    std::fs::read_to_string(entry).is_ok_and(|entry| desktop_entry_off(&entry))
+}
+
+#[cfg(not(target_os = "linux"))]
+fn turned_off_by_desktop(_app: &tauri::AppHandle) -> bool {
+    false
+}
+
+/// Whether a desktop entry is switched off: with `Hidden`, as XFCE and KDE
+/// do, or with a desktop's own `X-...-Autostart-enabled`, as GNOME,
+/// Cinnamon and MATE do.
+#[cfg(any(target_os = "linux", test))]
+fn desktop_entry_off(entry: &str) -> bool {
+    entry.lines().any(|line| {
+        let Some((key, value)) = line.split_once('=') else {
+            return false;
+        };
+        let (key, value) = (key.trim(), value.trim());
+        (key == "Hidden" && value.eq_ignore_ascii_case("true"))
+            || (key.starts_with("X-")
+                && key.ends_with("-Autostart-enabled")
+                && value.eq_ignore_ascii_case("false"))
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tells_a_login_item_the_desktop_turned_off() {
+        let entry = "[Desktop Entry]\nType=Application\nName=Vaultime\nExec=/usr/bin/vaultime --minimized\n";
+        assert!(!desktop_entry_off(entry));
+        for off in [
+            "Hidden=true",
+            "X-GNOME-Autostart-enabled=false",
+            "X-MATE-Autostart-enabled = False",
+        ] {
+            assert!(desktop_entry_off(&format!("{entry}{off}\n")), "{off}");
+        }
+        assert!(!desktop_entry_off(&format!(
+            "{entry}X-GNOME-Autostart-enabled=true\nHidden=false\n"
+        )));
+    }
+}

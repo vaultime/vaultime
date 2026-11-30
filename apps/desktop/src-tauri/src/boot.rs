@@ -1,0 +1,273 @@
+// SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The start every Vaultime shares, whatever it runs on: the data folder,
+//! this device's id and ledger key, the database, and the work that keeps
+//! them in shape.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use log::info;
+use tauri::{AppHandle, Emitter, Manager, Runtime};
+
+use crate::AppContext;
+use crate::appearance::BackgroundStore;
+use crate::assets::AssetManager;
+use crate::constants::{
+    APPEARANCE_DIR, ASSET_CACHE_DIR, AUTO_BACKUP_CHECK_INTERVAL, AUTO_BACKUP_INTERVAL,
+    DATABASE_FILE, DEVICE_ID_FILE, LIBRARY_CHANGED_EVENT,
+};
+use crate::db::connection::Database;
+use crate::db::repo::devices;
+use crate::recovery::{self, Stop};
+use crate::{backup, db, integrity, playtime};
+
+/// What the start opened, for the shell that runs on top of it.
+pub struct Core {
+    pub context: AppContext,
+    pub database: Arc<Database>,
+    pub asset_cache_dir: PathBuf,
+    pub appearance_dir: PathBuf,
+    /// No database was there before this start.
+    pub first_start: bool,
+    /// What to tell the player after a start from an automatic backup.
+    pub restored: Option<String>,
+}
+
+impl Core {
+    pub fn assets(&self) -> AssetManager {
+        AssetManager::new(self.asset_cache_dir.clone())
+    }
+
+    /// Hands the database, the artwork, the backgrounds and the context to
+    /// the commands.
+    pub fn manage<R: Runtime>(self, app: &AppHandle<R>) {
+        app.manage(self.context);
+        app.manage(self.database);
+        app.manage(AssetManager::new(self.asset_cache_dir));
+        app.manage(BackgroundStore::new(self.appearance_dir));
+    }
+}
+
+/// Opens the data folder at `app_dir`: removes what an interrupted backup
+/// left, loads this device's id and ledger key, opens the database and
+/// registers the device in it. `ask` decides on a start from a backup when
+/// the database does not open, as in `recovery::open_database`.
+pub fn boot(app_dir: PathBuf, ask: impl FnOnce(&str, &Path) -> bool) -> Result<Core, Stop> {
+    let asset_cache_dir = app_dir.join(ASSET_CACHE_DIR);
+    let appearance_dir = app_dir.join(APPEARANCE_DIR);
+    fs::create_dir_all(&asset_cache_dir).map_err(|error| {
+        Stop::Fatal(format!(
+            "Vaultime could not create its data folder {}. {error}",
+            asset_cache_dir.display()
+        ))
+    })?;
+
+    backup::sweep(&app_dir);
+    let db_path = app_dir.join(DATABASE_FILE);
+    let first_start = !db_path.exists();
+    let device_id = device_id(&app_dir, !first_start);
+    // Before the database opens, as a restore at start checks sessions with it.
+    integrity::ledger::load_key(&app_dir, &device_id).map_err(|error| {
+        Stop::Fatal(format!(
+            "Vaultime could not load the key of this PC's ledger. {}",
+            error.user_message()
+        ))
+    })?;
+    let platform = std::env::consts::OS.to_string();
+    let version = env!("CARGO_PKG_VERSION").to_string();
+    let context = AppContext {
+        app_dir,
+        device_id: device_id.clone(),
+        app_version: version.clone(),
+    };
+    let (database, restored) = recovery::open_database(
+        &context,
+        &AssetManager::new(asset_cache_dir.clone()),
+        &db_path,
+        ask,
+    )?;
+    let database = Arc::new(database);
+
+    let started = devices::ensure_device(&database, &device_id, &platform, &version)
+        .and_then(|_| integrity::ledger::key_id())
+        .and_then(|key_id| {
+            let pc_name = hostname::get().map_or_else(
+                |_| platform.clone(),
+                |name| name.to_string_lossy().into_owned(),
+            );
+            devices::describe_this_device(&database, &device_id, &key_id, &pc_name)
+        });
+    if let Err(error) = started {
+        let mut message = format!(
+            "Vaultime could not register this PC in its database. {}",
+            error.user_message()
+        );
+        // The note of a start from a backup says where the old database went.
+        if let Some(note) = &restored {
+            message = format!("{message}\n\n{note}");
+        }
+        return Err(Stop::Fatal(message));
+    }
+    info!("device registered: {device_id} ({platform} v{version})");
+    match database.with_transaction(|conn| integrity::ledger::begin_if_empty(conn, "first_start")) {
+        Ok(Some(count)) => info!("the ledger of this PC began with {count} sessions"),
+        Ok(None) => {}
+        Err(error) => log::warn!("the ledger of this PC did not begin: {error}"),
+    }
+
+    Ok(Core {
+        context,
+        database,
+        asset_cache_dir,
+        appearance_dir,
+        first_start,
+        restored,
+    })
+}
+
+/// Writes panics to the log file as well. Release builds on Windows have no
+/// console, where the default hook prints them.
+pub fn log_panics() {
+    let default_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let thread = std::thread::current();
+        log::error!("thread {} {info}", thread.name().unwrap_or("unnamed"));
+        default_hook(info);
+    }));
+}
+
+/// Upkeep that can take seconds, on a thread of its own so the window shows
+/// right away: the play slices once their counting changed, as after an
+/// update, then the space of deleted rows given back. Each holds the
+/// database while it runs, so the tracker and the pages wait for it and
+/// never meet half of it.
+pub fn start_upkeep<R: Runtime>(app: AppHandle<R>, database: Arc<Database>) {
+    let spawned = std::thread::Builder::new()
+        .name("vaultime-upkeep".into())
+        .spawn(move || {
+            match playtime::slices::ensure_current(&database) {
+                Ok(0) => {}
+                Ok(count) => {
+                    info!("worked out the play slices of {count} sessions");
+                    let _ = app.emit(LIBRARY_CHANGED_EVENT, ());
+                }
+                Err(error) => log::warn!("play slices not built: {error}"),
+            }
+            if let Err(error) = db::upkeep::reclaim_space(&database) {
+                log::warn!("database space not given back: {error}");
+            }
+        });
+    if let Err(error) = spawned {
+        log::warn!("could not start the upkeep: {error}");
+    }
+}
+
+/// Checks every `AUTO_BACKUP_CHECK_INTERVAL` whether the daily automatic
+/// backup is due.
+pub fn start_automatic_backups(database: Arc<Database>, assets: AssetManager, context: AppContext) {
+    let spawned = std::thread::Builder::new()
+        .name("vaultime-auto-backup".into())
+        .spawn(move || {
+            loop {
+                if let Err(error) =
+                    backup::auto::back_up_if_due(&database, &assets, &context, AUTO_BACKUP_INTERVAL)
+                {
+                    log::warn!("automatic backup failed: {error}");
+                }
+                if let Err(error) = db::upkeep::optimize(&database) {
+                    log::warn!("database statistics not refreshed: {error}");
+                }
+                std::thread::sleep(AUTO_BACKUP_CHECK_INTERVAL);
+            }
+        });
+    if let Err(error) = spawned {
+        log::warn!("could not start automatic backups: {error}");
+    }
+}
+
+/// Quitting saves the day's play, unless the last backup is recent.
+pub fn back_up_on_quit<R: Runtime>(app: &AppHandle<R>) {
+    let (Some(database), Some(assets), Some(context)) = (
+        app.try_state::<Arc<Database>>(),
+        app.try_state::<AssetManager>(),
+        app.try_state::<AppContext>(),
+    ) else {
+        return;
+    };
+    if let Err(error) = backup::auto::back_up_on_quit(&database, &assets, &context) {
+        log::warn!("automatic backup on quit failed: {error}");
+    }
+}
+
+/// Identifier for this PC, kept in a file next to the database. A backup
+/// restored from another PC therefore never brings that PC's id along, and a
+/// new hostname does not make a new device. Installs from before the file
+/// keep their hostname, which their sessions already use.
+fn device_id(app_dir: &Path, existing_install: bool) -> String {
+    let path = app_dir.join(DEVICE_ID_FILE);
+    if let Ok(saved) = fs::read_to_string(&path)
+        && !saved.trim().is_empty()
+    {
+        return saved.trim().to_owned();
+    }
+
+    let id = existing_install
+        .then(|| hostname::get().ok())
+        .flatten()
+        .map_or_else(
+            || uuid::Uuid::new_v4().to_string(),
+            |name| name.to_string_lossy().into_owned(),
+        );
+    if let Err(error) = fs::write(&path, &id) {
+        log::warn!("could not save the device id: {error}");
+    }
+    id
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn opens_a_fresh_data_folder_and_the_same_one_again() {
+        let dir = crate::test_support::scratch("boot");
+        let first = boot(dir.to_path_buf(), |_, _| unreachable!()).unwrap();
+        assert!(first.first_start && first.restored.is_none());
+        assert!(first.asset_cache_dir.is_dir());
+        let device_id = first.context.device_id.clone();
+        let device = devices::get_device(&first.database, &device_id).unwrap();
+        assert_eq!(device.platform, std::env::consts::OS);
+        assert_eq!(device.app_version, env!("CARGO_PKG_VERSION"));
+        assert_eq!(device.key_id, Some(integrity::ledger::key_id().unwrap()));
+        drop(first);
+
+        let again = boot(dir.to_path_buf(), |_, _| unreachable!()).unwrap();
+        assert!(!again.first_start);
+        assert_eq!(again.context.device_id, device_id);
+        assert_eq!(
+            devices::get_device(&again.database, &device_id)
+                .unwrap()
+                .key_id,
+            device.key_id,
+            "the key stays"
+        );
+    }
+
+    #[test]
+    fn device_id_is_created_once_and_kept() {
+        let dir = crate::test_support::scratch("device-test");
+        fs::create_dir_all(&dir).unwrap();
+
+        let fresh = device_id(&dir, false);
+        assert!(uuid::Uuid::parse_str(&fresh).is_ok());
+        assert_eq!(device_id(&dir, true), fresh);
+
+        fs::remove_file(dir.join(DEVICE_ID_FILE)).unwrap();
+        let existing = device_id(&dir, true);
+        assert_eq!(existing, hostname::get().unwrap().to_string_lossy());
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
