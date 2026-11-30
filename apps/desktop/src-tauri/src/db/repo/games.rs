@@ -172,7 +172,7 @@ pub(crate) fn link_in(
     };
     if origin.is_some() && origin != this {
         return Err(VaultimeError::Invalid(
-            "A game can only count as a game of this PC.".into(),
+            concat!("A game can only count as a game of this ", device!(), ".").into(),
         ));
     }
     if shown_id(conn, linked)? != linked {

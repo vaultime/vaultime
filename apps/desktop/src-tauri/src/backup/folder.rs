@@ -123,7 +123,7 @@ fn root_in(picked: &Path) -> PathBuf {
 fn pc_folder(root: &Path, device_id: &str) -> Result<PathBuf> {
     if !is_plain_name(device_id) {
         return Err(VaultimeError::Invalid(
-            "Not a PC of the sync folder.".into(),
+            concat!("Not a ", device!(), " of the sync folder.").into(),
         ));
     }
     Ok(root.join(device_id))
@@ -337,7 +337,7 @@ pub fn list_pcs(db: &Database) -> Result<Vec<FolderPc>> {
 fn staging_folder(app_context: &AppContext, device_id: &str) -> Result<PathBuf> {
     if !is_plain_name(device_id) {
         return Err(VaultimeError::Invalid(
-            "Not a PC of the sync folder.".into(),
+            concat!("Not a ", device!(), " of the sync folder.").into(),
         ));
     }
     Ok(app_context.app_dir.join(SYNC_STAGING_DIR).join(device_id))
@@ -386,18 +386,30 @@ fn staged(
                 copy(&stored, &target)?;
             }
         }
-        load_and_validate_manifest(&staged).map(|_| ()).map_err(|_| {
-            let other_version = read_manifest(&staged)
-                .is_ok_and(|manifest| !(1..=BACKUP_VERSION).contains(&manifest.backup_version));
-            VaultimeError::Invalid(
-                if other_version {
-                    "The newest backup of that PC comes from a Vaultime this one cannot read. Update Vaultime on this PC."
-                } else {
-                    "The newest backup of that PC is not whole in the sync folder yet. It may still be syncing."
-                }
-                .into(),
-            )
-        })
+        load_and_validate_manifest(&staged)
+            .map(|_| ())
+            .map_err(|_| {
+                let other_version = read_manifest(&staged)
+                    .is_ok_and(|manifest| !(1..=BACKUP_VERSION).contains(&manifest.backup_version));
+                VaultimeError::Invalid(
+                    if other_version {
+                        concat!(
+                            "The newest backup of that ",
+                            device!(),
+                            " comes from a Vaultime this one cannot read. Update Vaultime on this ",
+                            device!(),
+                            "."
+                        )
+                    } else {
+                        concat!(
+                            "The newest backup of that ",
+                            device!(),
+                            " is not whole in the sync folder yet. It may still be syncing."
+                        )
+                    }
+                    .into(),
+                )
+            })
     })();
     if let Err(error) = put_together {
         cleanup_staging_dir(&folder);

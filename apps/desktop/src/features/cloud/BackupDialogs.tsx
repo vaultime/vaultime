@@ -17,6 +17,7 @@ import { formatSessionStart } from "@/lib/time";
 import type { CloudBackupRecord } from "@/lib/types";
 import { plural, whichPc } from "@/lib/words";
 import { backupSize, backupSource, formatTimestamp } from "./backups";
+import { DEVICE } from "@/lib/platform";
 
 /** One backup on the server, with buttons to restore or delete it. */
 export function BackupRow({
@@ -104,7 +105,7 @@ export function RestoreBackupDialog({
       <DialogContent className="sm:max-w-lg">
         <DialogHeader>
           <DialogTitle>Restore this backup?</DialogTitle>
-          <DialogDescription>It replaces the library, sessions, event logs and covers on this PC.</DialogDescription>
+          <DialogDescription>It replaces the library, sessions, event logs and covers on this {DEVICE}.</DialogDescription>
         </DialogHeader>
 
         {target && (
@@ -126,7 +127,7 @@ export function RestoreBackupDialog({
                 onCheckedChange={onTakeOverChange}
               >
                 <p className="text-row">
-                  This PC has no history of its own yet, so it continues as the PC that made this backup, as long as
+                  This {DEVICE} has no history of its own yet, so it continues as the {DEVICE} that made this backup, as long as
                   the backup&apos;s ledger is sound.
                 </p>
               </TakeoverChoice>
@@ -173,7 +174,7 @@ export function DeleteBackupDialog({
           <DialogTitle>Delete this backup?</DialogTitle>
           <DialogDescription>
             {target?.label ?? "The backup"}, {target ? backupSize(target) : ""}, is removed from the server. Nothing on
-            this PC changes.
+            this {DEVICE} changes.
           </DialogDescription>
         </DialogHeader>
 

@@ -320,7 +320,13 @@ const KEY_CHECK_FIELD: &str = "key_check";
 pub(crate) const PC_NAME_FIELD: &str = "pc_name";
 /// Field of a backup's metadata that names its PC.
 pub(crate) const SOURCE_PC_FIELD: &str = "source_device_id";
-const WRONG_PASSPHRASE: &str = "The backup passphrase on this PC does not open your cloud backups. Change it on the Cloud page, under This PC.";
+const WRONG_PASSPHRASE: &str = concat!(
+    "The backup passphrase on this ",
+    device!(),
+    " does not open your cloud backups. Change it on the Cloud page, under This ",
+    device!(),
+    "."
+);
 
 /// Downloads the complete cloud backup `backup_id` into `staging_dir`,
 /// checks and decrypts it and puts its artwork in place. Returns its record
@@ -472,7 +478,7 @@ pub(crate) fn checked_base_url(raw: &str) -> Result<String> {
         Ok(base_url.to_string())
     } else {
         Err(VaultimeError::Cloud(
-            "Vaultime reaches servers over https only. Plain http works only for a server on this PC.".into(),
+            concat!("Vaultime reaches servers over https only. Plain http works only for a server on this ", device!(), ".").into(),
         ))
     }
 }

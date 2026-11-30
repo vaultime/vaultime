@@ -12,7 +12,7 @@ import { Switch } from "@/components/ui/switch";
 import { useAppearance } from "@/features/appearance/appearance-context";
 import { useLibrary } from "@/features/library/library-context";
 import { HOUR_MS, SHARE_COPIED_NOTE_MS, SHARE_FORMATS, SHARE_TOP_GAMES } from "@/lib/constants";
-import { CAN, saveFileDialog } from "@/lib/platform";
+import { CAN, DEVICE, saveFileDialog } from "@/lib/platform";
 import { radioTabIndex } from "@/lib/radio-group";
 import {
   buildShareCard,
@@ -406,7 +406,7 @@ function SidePanel({
         </div>
         <DialogTitle className="text-title">Share your year</DialogTitle>
         <DialogDescription className="mt-2">
-          A picture of {year} in play, made on this PC. Nothing is uploaded.
+          A picture of {year} in play, made on this {DEVICE}. Nothing is uploaded.
         </DialogDescription>
 
         {!empty && (
@@ -456,7 +456,7 @@ function SidePanel({
             <Toggle id="share-calendar" label="Calendar of the year" checked={showCalendar} onChange={setShowCalendar} />
             <Toggle
               id="share-pc"
-              label="Name of this PC"
+              label={`Name of this ${DEVICE}`}
               hint={pcName ?? undefined}
               checked={showPcName}
               onChange={setShowPcName}

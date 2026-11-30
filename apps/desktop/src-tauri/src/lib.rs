@@ -3,6 +3,22 @@
 
 //! Tauri application setup and command registration.
 
+/// What messages call a device that keeps playtime: a PC on a desktop, and a
+/// device on Android, which may be a phone, a tablet or a Chromebook. The
+/// pages say the same with `DEVICE` in `lib/platform.ts`.
+#[cfg(not(target_os = "android"))]
+macro_rules! device {
+    () => {
+        "PC"
+    };
+}
+#[cfg(target_os = "android")]
+macro_rules! device {
+    () => {
+        "device"
+    };
+}
+
 pub mod appearance;
 pub mod assets;
 pub mod backup;

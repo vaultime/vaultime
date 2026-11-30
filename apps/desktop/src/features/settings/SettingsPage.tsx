@@ -29,7 +29,7 @@ import {
   IDLE_SAVE_DELAY_MS,
   VAULTIME_URL,
 } from "@/lib/constants";
-import { autostartEnabled, CAN, disableAutostart, enableAutostart, openUrl, relaunch } from "@/lib/platform";
+import { autostartEnabled, CAN, DEVICE, disableAutostart, enableAutostart, openUrl, relaunch } from "@/lib/platform";
 import { SETTINGS, type SettingSpec } from "@/lib/settings";
 import * as api from "@/lib/tauri";
 import type { BackupSnapshot, TrackingDiagnostics, TrayStatus } from "@/lib/types";
@@ -241,7 +241,7 @@ export function SettingsPage() {
         {!CAN.trackLive
           ? "Your play leaves this phone only in the backups you make."
           : diagnostics?.running
-            ? `Tracking runs on ${platform}${pollSeconds ? `, checking every ${numberWords(pollSeconds)} seconds` : ""}. Your play leaves this PC only in the backups you make.`
+            ? `Tracking runs on ${platform}${pollSeconds ? `, checking every ${numberWords(pollSeconds)} seconds` : ""}. Your play leaves this ${DEVICE} only in the backups you make.`
             : "Tracking is stopped. Restart Vaultime to start it again."}
       </PageHeader>
 

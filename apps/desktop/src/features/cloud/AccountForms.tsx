@@ -20,6 +20,7 @@ import {
   repeatProblem,
   signupCodeProblem,
 } from "@/features/cloud/credentials";
+import { DEVICE } from "@/lib/platform";
 
 const FORM_CLASS = "grid max-w-[520px] gap-4";
 
@@ -175,7 +176,7 @@ export function UnlockBackupsForm({ onDone }: { onDone: (message: string) => voi
       onSubmit={(event) =>
         form.submit(event, async () => {
           await setBackupPassphrase(passphrase);
-          onDone("Backup passphrase unlocked for this PC.");
+          onDone(`Backup passphrase unlocked for this ${DEVICE}.`);
         })
       }
     >
@@ -211,7 +212,7 @@ export function UnlockBackupsForm({ onDone }: { onDone: (message: string) => voi
       <div>
         <Button type="submit" disabled={form.busy}>
           {form.busy && <Loader2 className="size-4 animate-spin" />}
-          {form.busy ? "Unlocking" : "Unlock backups on this PC"}
+          {form.busy ? "Unlocking" : `Unlock backups on this ${DEVICE}`}
         </Button>
       </div>
     </form>

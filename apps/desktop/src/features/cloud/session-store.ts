@@ -16,6 +16,7 @@ import {
 import { compareTimes } from "@/lib/time";
 import type { CloudAuthSession, CloudBackupRecord } from "@/lib/types";
 import { logFailure } from "@/lib/utils";
+import { DEVICE } from "@/lib/platform";
 
 /** The saved session, and whether the system keyring could be read at all. */
 export async function loadPersistedSession(): Promise<{ session: CloudAuthSession | null; keyringRead: boolean }> {
@@ -121,7 +122,7 @@ export async function ensureBackupKeyForSession(
   const ready = await hasCloudBackupKeySecure(session.user.id);
   if (!ready) {
     throw new Error(
-      "Set or unlock your backup passphrase on this PC before using cloud backups.",
+      `Set or unlock your backup passphrase on this ${DEVICE} before using cloud backups.`,
     );
   }
 }

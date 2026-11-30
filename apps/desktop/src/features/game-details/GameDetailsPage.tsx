@@ -36,6 +36,7 @@ import { AsideSection, EarlierSection, HourMarksSection, TotalRow } from "./Asid
 import { CoverPicker } from "./CoverPicker";
 import { EventLog } from "./EventLog";
 import { ForeignGameRows, LinkedGameRows, SameGameRow, StepsAsideRow } from "./TrackingRows";
+import { DEVICE } from "@/lib/platform";
 
 /** How the tracker recognizes the game, by what it makes of its install folder. */
 const MATCHED_BY: Record<FolderMatch, string> = {
@@ -302,7 +303,7 @@ function GamePage({ gameId }: { gameId: string }) {
                         variant="ghost"
                         size="sm"
                         className="text-faint"
-                        title="For play away from this PC, like on a console or a Steam Deck"
+                        title={`For play away from this ${DEVICE}, like on a console or a Steam Deck`}
                         onClick={() =>
                           awayTimer.start(game.id).catch((startError) => setActionError(describeError(startError)))
                         }

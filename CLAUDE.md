@@ -37,9 +37,11 @@ downloads.
   dialogs, the updater and the login item, sits behind `cfg(desktop)` with
   its crates and its capability in `desktop.json`. The pages know a phone
   build by `PHONE` in `lib/platform.ts`, from the platform the Tauri CLI
-  builds for, and `CAN` leaves out what a phone cannot do. CI checks the
-  core with clippy for `aarch64-linux-android`, builds the APK and starts it
-  in the emulator.
+  builds for, and `CAN` leaves out what a phone cannot do. The pages call
+  the device they run on `DEVICE` and the core's messages `device!()`, a PC
+  on a desktop and a device on Android, and a test fails for a page that
+  says PC itself. CI checks the core with clippy for
+  `aarch64-linux-android`, builds the APK and starts it in the emulator.
 - The Android window draws edge to edge, but its activity keeps the page
   clear of the system bars, the cutout and the keyboard itself, as WebView
   reports them only from version 140, and tells the page the rest as CSS

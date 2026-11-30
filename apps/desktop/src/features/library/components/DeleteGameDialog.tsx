@@ -17,6 +17,7 @@ import { linkedGoToo, programsOf } from "@/lib/links";
 import * as api from "@/lib/tauri";
 import { describeError } from "@/lib/utils";
 import type { Game } from "@/lib/types";
+import { DEVICE } from "@/lib/platform";
 
 interface DeleteGameDialogProps {
   game: Game | null;
@@ -69,7 +70,7 @@ export function DeleteGameDialog({ game, onClose, onDeleted }: DeleteGameDialogP
           <DialogTitle>Delete this game?</DialogTitle>
           <DialogDescription>
             <strong className="font-medium text-text">{game?.title}</strong> and all of its sessions are
-            removed from this PC. {linkedGoToo(linkedCount)} Backups you made earlier keep them.
+            removed from this {DEVICE}. {linkedGoToo(linkedCount)} Backups you made earlier keep them.
           </DialogDescription>
         </DialogHeader>
         {programs.length > 0 && (

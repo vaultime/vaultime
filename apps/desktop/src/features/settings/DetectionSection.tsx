@@ -3,6 +3,7 @@
 
 import { PageRow, PageSection } from "@/components/layout/Page";
 import type { TrackingDiagnostics } from "@/lib/types";
+import { DEVICE } from "@/lib/platform";
 
 const FOREGROUND: Record<string, { title: string; description: string }> = {
   win32_api: { title: "Windows foreground window", description: "Read straight from Windows." },
@@ -45,7 +46,7 @@ export function DetectionSection({
   const pollSeconds = diagnostics?.poll_interval_seconds;
 
   return (
-    <PageSection title="Detection" description="How Vaultime tracks play on this PC.">
+    <PageSection title="Detection" description={`How Vaultime tracks play on this ${DEVICE}.`}>
       <PageRow label="System">{platform}</PageRow>
       <PageRow label="Tracking">
         <span className="flex items-center gap-2">

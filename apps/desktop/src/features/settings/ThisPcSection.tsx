@@ -11,6 +11,7 @@ import * as api from "@/lib/tauri";
 import { formatCalendarDay } from "@/lib/time";
 import type { ThisPc } from "@/lib/types";
 import { describeError, logFailure } from "@/lib/utils";
+import { DEVICE } from "@/lib/platform";
 
 /** The name of this PC and what its ledger vouches for. */
 export function ThisPcSection({ onError }: { onError: (message: string | null) => void }) {
@@ -53,8 +54,8 @@ export function ThisPcSection({ onError }: { onError: (message: string | null) =
   if (!pc) return null;
   const sound = !pc.ledger.broken && pc.ledger.missing_sessions === 0;
   return (
-    <PageSection title="This PC" description="Helps you notice sessions changed or removed outside Vaultime.">
-      <PageRow label="Name" htmlFor="pc-name" hint="How this PC shows up on your other PCs.">
+    <PageSection title={`This ${DEVICE}`} description="Helps you notice sessions changed or removed outside Vaultime.">
+      <PageRow label="Name" htmlFor="pc-name" hint={`How this ${DEVICE} shows up on your other ${DEVICE}s.`}>
         <Input
           id="pc-name"
           className="w-56"

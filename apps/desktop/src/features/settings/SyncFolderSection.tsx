@@ -13,7 +13,7 @@ import { useSyncFolder } from "@/features/settings/sync-folder-context";
 import { useFinishRestore } from "@/features/settings/use-finish-restore";
 import { SYNC_BACKUP_KEEP } from "@/lib/constants";
 import { backupHint } from "@/lib/merge";
-import { openFileDialog } from "@/lib/platform";
+import { DEVICE, openFileDialog } from "@/lib/platform";
 import { SETTINGS } from "@/lib/settings";
 import * as api from "@/lib/tauri";
 import { formatLongDate } from "@/lib/time";
@@ -92,8 +92,8 @@ export function SyncFolderSection({
       // A PC that played nothing yet copies nothing, so a new one can restore first.
       setMessage(
         found.some((pc) => pc.this_pc)
-          ? "A backup of this PC is in the folder now. Choose the same folder on your other PCs."
-          : "Once you play, a backup of this PC goes into the folder. Choose the same folder on your other PCs.",
+          ? `A backup of this ${DEVICE} is in the folder now. Choose the same folder on your other ${DEVICE}s.`
+          : `Once you play, a backup of this ${DEVICE} goes into the folder. Choose the same folder on your other ${DEVICE}s.`,
       );
     });
 
@@ -102,7 +102,7 @@ export function SyncFolderSection({
       await api.setSyncFolder(null);
       setFolder(null);
       setPcs([]);
-      setMessage("The backups stay in the folder. New ones stay on this PC.");
+      setMessage(`The backups stay in the folder. New ones stay on this ${DEVICE}.`);
     });
 
   const merge = (pc: FolderPc) =>
@@ -129,7 +129,7 @@ export function SyncFolderSection({
     });
 
   return (
-    <PageSection title="Sync folder" description="Your PCs share backups and play through a folder that syncs.">
+    <PageSection title="Sync folder" description={`Your ${DEVICE}s share backups and play through a folder that syncs.`}>
       <PageRow
         label={
           <>
@@ -137,7 +137,7 @@ export function SyncFolderSection({
             <span className="mt-1 block font-mono text-xs break-all text-soft">{folder ?? "Not set"}</span>
           </>
         }
-        hint="Choose the same folder on every PC."
+        hint={`Choose the same folder on every ${DEVICE}.`}
       >
         <span className="flex gap-2">
           <Button variant="outline" size="sm" onClick={choose} disabled={busy !== null}>
@@ -153,7 +153,7 @@ export function SyncFolderSection({
       </PageRow>
       {folder && !autoBackup && (
         <Notice tone="warning" className="mt-4">
-          Automatic backups are off, so no new backup of this PC reaches the folder.
+          Automatic backups are off, so no new backup of this {DEVICE} reaches the folder.
         </Notice>
       )}
       {pcs.map((pc) => {
@@ -164,7 +164,7 @@ export function SyncFolderSection({
         return (
           <PageRow
             key={pc.device_id}
-            label={pc.this_pc ? `${pc.name ?? "This PC"}, this PC` : (pc.name ?? "Another PC")}
+            label={pc.this_pc ? `${pc.name ?? `This ${DEVICE}`}, this ${DEVICE}` : (pc.name ?? `Another ${DEVICE}`)}
             hint={pcHint(pc, waits)}
           >
             <span className="flex gap-2">

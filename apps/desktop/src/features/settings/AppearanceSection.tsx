@@ -20,7 +20,7 @@ import {
   BACKGROUND_DIM_PERCENT,
   GAME_ACCENT,
 } from "@/lib/constants";
-import { CAN, openFileDialog } from "@/lib/platform";
+import { CAN, DEVICE, openFileDialog } from "@/lib/platform";
 import { radioTabIndex } from "@/lib/radio-group";
 import {
   ACCENT_SWATCH_IDS,
@@ -127,9 +127,9 @@ export function AppearanceSection() {
   return (
     <PageSection
       title="Appearance"
-      description="How Vaultime looks on this PC."
+      description={`How Vaultime looks on this ${DEVICE}.`}
     >
-      <StackedRow label="Mode" hint="System follows your PC.">
+      <StackedRow label="Mode" hint={`System follows your ${DEVICE}.`}>
         <RadioGroup aria-label="Mode" className="segmented">
           {MODES.map((option, index) => (
             <button

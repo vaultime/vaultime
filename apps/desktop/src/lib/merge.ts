@@ -4,10 +4,11 @@
 import { formatLongDate } from "@/lib/time";
 import type { AutoMerge, CloudPc, MergePreview, MergeSummary } from "@/lib/types";
 import { capitalize, plural } from "@/lib/words";
+import { DEVICE } from "@/lib/platform";
 
 /** Why an automatic merge left a PC's newest backup for the player. */
 const WAITING: Record<Exclude<AutoMerge["outcome"], "merged">, string> = {
-  new_key: "Its newest backup brings a key this PC does not know yet, so it waits for you.",
+  new_key: `Its newest backup brings a key this ${DEVICE} does not know yet, so it waits for you.`,
   failing: "Its newest backup has sessions that fail their check, so it waits for you.",
   error: "Its newest backup did not come in by itself yet. If that lasts, merge it to see why.",
 };
@@ -62,7 +63,7 @@ export function mergeNotes(preview: MergePreview, { fromCloud = false } = {}): s
     notes.push(
       fromCloud
         ? `Vaultime has not seen ${from} before, so it takes its ledger at its word for the keys ${from} registered with the cloud.`
-        : `Vaultime has not seen ${from} before, so it takes its ledger at its word, as it does for any new PC.`,
+        : `Vaultime has not seen ${from} before, so it takes its ledger at its word, as it does for any new ${DEVICE}.`,
     );
   }
   if (preview.failing > 0) {
@@ -73,14 +74,14 @@ export function mergeNotes(preview: MergePreview, { fromCloud = false } = {}): s
   if (preview.own_failing > 0) {
     const one = preview.own_failing === 1;
     notes.push(
-      `${plural(preview.own_failing, "session")} this PC played before it was set up again ${one ? "fails its" : "fail their"} check there, so ${one ? "it stays" : "they stay"} out.`,
+      `${plural(preview.own_failing, "session")} this ${DEVICE} played before it was set up again ${one ? "fails its" : "fail their"} check there, so ${one ? "it stays" : "they stay"} out.`,
     );
   }
   if (preview.unknown_keys) {
     notes.push(
       fromCloud && preview.first_merge
         ? `${from} signs with a key it never registered with the cloud, so that key vouches for nothing here unless you say so below.`
-        : `${from} signs with a key this PC does not trust for it, so that key vouches for nothing here unless you say so below.`,
+        : `${from} signs with a key this ${DEVICE} does not trust for it, so that key vouches for nothing here unless you say so below.`,
     );
   }
   if (preview.overlapping_manual > 0) {
@@ -91,7 +92,7 @@ export function mergeNotes(preview: MergePreview, { fromCloud = false } = {}): s
   }
   const changed = preview.conflicts.filter((conflict) => conflict.reason === "changed_on_both").length;
   if (changed > 0) {
-    notes.push(`${plural(changed, "session")} went on differently on both PCs and ${changed === 1 ? "stays" : "stay"} as here.`);
+    notes.push(`${plural(changed, "session")} went on differently on both ${DEVICE}s and ${changed === 1 ? "stays" : "stay"} as here.`);
   }
   const failingUpdates = preview.conflicts.length - changed;
   if (failingUpdates > 0) {
@@ -117,7 +118,7 @@ export function mergeDone(summary: MergeSummary): string {
   const sessions = summary.sessions_added + summary.sessions_grown;
   const vouched =
     summary.sessions_vouched > 0
-      ? `This PC vouches for ${plural(summary.sessions_vouched, "more session")} of ${from} now.`
+      ? `This ${DEVICE} vouches for ${plural(summary.sessions_vouched, "more session")} of ${from} now.`
       : null;
   if (sessions === 0) return vouched ?? `Nothing new came from ${from}.`;
   const merged = `Merged ${plural(sessions, "session")} from ${from}.`;

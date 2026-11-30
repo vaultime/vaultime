@@ -26,6 +26,7 @@ import {
 import * as api from "@/lib/tauri";
 import { formatHoursMinutes, fromLocalInput, parseVaultimeDate, toLocalInput } from "@/lib/time";
 import { describeError } from "@/lib/utils";
+import { DEVICE } from "@/lib/platform";
 
 /** The whole minutes from `from` to `now` as hours and minutes, at most the longest session. */
 function timedLength(from: string, now: number): { hours: string; minutes: string } {
@@ -105,7 +106,7 @@ export function AddSessionDialog({
             <DialogTitle>{timedFrom ? "Save the timed play" : "Add a session"}</DialogTitle>
             <DialogDescription>
               {timedFrom
-                ? `Play of ${gameTitle} away from this PC. Change the length if the timer ran on after you stopped playing. It counts as active time and is labeled Manual.`
+                ? `Play of ${gameTitle} away from this ${DEVICE}. Change the length if the timer ran on after you stopped playing. It counts as active time and is labeled Manual.`
                 : `Play of ${gameTitle} that Vaultime did not see. It counts as active time and is labeled Manual.`}
             </DialogDescription>
           </DialogHeader>

@@ -12,7 +12,7 @@ import { ServerForm } from "@/features/cloud/ServerForm";
 import { useCloudSession } from "@/features/cloud/cloud-context";
 import { useLibrary } from "@/features/library/library-context";
 import { useFinishRestore } from "@/features/settings/use-finish-restore";
-import { relaunch } from "@/lib/platform";
+import { DEVICE, relaunch } from "@/lib/platform";
 import type { CloudBackupRecord, CloudStorage } from "@/lib/types";
 import { getThisPc } from "@/lib/tauri";
 import { describeError } from "@/lib/utils";
@@ -159,7 +159,7 @@ export function CloudPage() {
     try {
       const registered = await registerCurrentDevice();
       if (registered) {
-        setStatusMessage(`This PC is registered as ${registered.device_name}.`);
+        setStatusMessage(`This ${DEVICE} is registered as ${registered.device_name}.`);
       }
     } catch (error) {
       setErrorMessage(describeError(error));
@@ -310,8 +310,8 @@ export function CloudPage() {
           ? "Looking for a saved session."
           : session
             ? backupKeyReady
-              ? "Backups are encrypted on this PC before they leave it. The server never sees your passphrase."
-              : "Unlock backups on this PC with your backup passphrase to start."
+              ? `Backups are encrypted on this ${DEVICE} before they leave it. The server never sees your passphrase.`
+              : `Unlock backups on this ${DEVICE} with your backup passphrase to start.`
             : "Encrypted backups of your library on a server that you or a friend set up. Vaultime works fully without it."}
       </PageHeader>
 
@@ -355,7 +355,7 @@ export function CloudPage() {
             {server?.signups_open && (
               <PageSection
                 title="Create an account"
-                description="The backup passphrase encrypts your backups and never leaves this PC, so keep it somewhere safe."
+                description={`The backup passphrase encrypts your backups and never leaves this ${DEVICE}, so keep it somewhere safe.`}
               >
                 <SignUpForm server={server.address} codeRequired={server.signup_code_required} onDone={showDone} />
               </PageSection>
@@ -372,7 +372,7 @@ export function CloudPage() {
               <PageRow
                 label="Back up every day"
                 htmlFor="cloud-auto-backup"
-                hint="While this PC is signed in and its backups are unlocked."
+                hint={`While this ${DEVICE} is signed in and its backups are unlocked.`}
               >
                 <Switch
                   id="cloud-auto-backup"
@@ -439,7 +439,7 @@ export function CloudPage() {
               </div>
             </PageSection>
 
-            <PageSection title="This PC" description="The server links every backup to the PC that made it.">
+            <PageSection title={`This ${DEVICE}`} description={`The server links every backup to the ${DEVICE} that made it.`}>
               {device ? (
                 <>
                   <PageRow label="Name">{device.device_name}</PageRow>
@@ -450,7 +450,7 @@ export function CloudPage() {
                   </PageRow>
                 </>
               ) : (
-                <p className="text-sm text-faint">This PC is not registered yet.</p>
+                <p className="text-sm text-faint">This {DEVICE} is not registered yet.</p>
               )}
               <PageRow
                 label="Backup passphrase"
@@ -479,7 +479,7 @@ export function CloudPage() {
               </PageRow>
               {deviceError && (
                 <Notice tone="warning" className="mt-4">
-                  Registering this PC failed: {deviceError}
+                  Registering this {DEVICE} failed: {deviceError}
                 </Notice>
               )}
               <Button variant="outline" size="sm" className="mt-4" onClick={handleRegisterDevice} disabled={deviceBusy}>
@@ -516,7 +516,7 @@ export function CloudPage() {
         )}
 
         <PageSection title="Protection">
-          <PageRow label="Encryption" hint="With your backup passphrase, before the backup leaves this PC.">
+          <PageRow label="Encryption" hint={`With your backup passphrase, before the backup leaves this ${DEVICE}.`}>
             XChaCha20-Poly1305
           </PageRow>
           <PageRow label="Checksums" hint="The server checks every upload before it accepts it.">
@@ -530,7 +530,7 @@ export function CloudPage() {
         onOpenChange={setPasswordDialogOpen}
         onChanged={() => {
           setErrorMessage(null);
-          setStatusMessage("Password changed. Your other PCs are signed out.");
+          setStatusMessage(`Password changed. Your other ${DEVICE}s are signed out.`);
         }}
       />
 

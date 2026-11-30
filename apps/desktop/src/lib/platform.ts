@@ -13,6 +13,12 @@ import { DEMO } from "./demo";
 /** A build for a phone, as the Tauri CLI makes it for Android. */
 export const PHONE = import.meta.env.TAURI_ENV_PLATFORM === "android";
 
+/**
+ * What the pages call a device that keeps playtime: a PC on a desktop, and a
+ * device on Android, which may be a phone, a tablet or a Chromebook.
+ */
+export const DEVICE = PHONE ? "device" : "PC";
+
 /** What a build of the app can do. A page shows a control only when the build can do what it needs. */
 export interface Capabilities {
   /** Pick and save files and folders with the system's dialogs. */

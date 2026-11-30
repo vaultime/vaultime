@@ -18,6 +18,7 @@ import { PasswordInput } from "@/components/ui/password-input";
 import { useCheckedForm } from "@/features/cloud/checked-form";
 import { useCloudSession } from "@/features/cloud/cloud-context";
 import { PASSWORD_HINT, enteredPasswordProblem, newPasswordProblem, repeatProblem } from "@/features/cloud/credentials";
+import { DEVICE } from "@/lib/platform";
 
 export function ChangePasswordDialog({
   open,
@@ -34,7 +35,7 @@ export function ChangePasswordDialog({
         <DialogHeader>
           <DialogTitle>Change password</DialogTitle>
           <DialogDescription>
-            Your other PCs are signed out and need the new password. The backup passphrase stays the same.
+            Your other {DEVICE}s are signed out and need the new password. The backup passphrase stays the same.
           </DialogDescription>
         </DialogHeader>
         {/* The content unmounts when the dialog closes, so every opening starts empty. */}

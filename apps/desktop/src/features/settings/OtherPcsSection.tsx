@@ -7,7 +7,7 @@ import { Notice, PageRow, PageSection } from "@/components/layout/Page";
 import { Button } from "@/components/ui/button";
 import { useCloudSession } from "@/features/cloud/cloud-context";
 import { useLibrary } from "@/features/library/library-context";
-import { openFileDialog } from "@/lib/platform";
+import { DEVICE, openFileDialog } from "@/lib/platform";
 import * as api from "@/lib/tauri";
 import { formatLongDate } from "@/lib/time";
 import type { CloudPc, GameChoice, MergePreview, MergeSummary } from "@/lib/types";
@@ -68,7 +68,7 @@ export function OtherPcsSection({ onError }: { onError: (message: string | null)
   async function pickBackup() {
     onError(null);
     setMessage(null);
-    const selected = await openFileDialog({ multiple: false, directory: true, title: "Pick a backup of another PC" });
+    const selected = await openFileDialog({ multiple: false, directory: true, title: `Pick a backup of another ${DEVICE}` });
     if (typeof selected !== "string") return;
     setBusy("file");
     try {
@@ -104,7 +104,7 @@ export function OtherPcsSection({ onError }: { onError: (message: string | null)
   }
 
   return (
-    <PageSection title="Other PCs" description="Bring in play from another PC's backup.">
+    <PageSection title={`Other ${DEVICE}s`} description={`Bring in play from another ${DEVICE}'s backup.`}>
       {others.map(({ device, sessions: count }) => (
         <PageRow
           key={device.id}
@@ -119,7 +119,7 @@ export function OtherPcsSection({ onError }: { onError: (message: string | null)
           const waiting = cloud.waitingMerges.find((merge) => merge.device_id === pc.device_id);
           const offer = !pc.merged_before || waiting !== undefined || pc.newer;
           return (
-            <PageRow key={pc.device_id} label={`${pc.name ?? "Another PC"} in the cloud`} hint={backupHint(pc, waiting)}>
+            <PageRow key={pc.device_id} label={`${pc.name ?? `Another ${DEVICE}`} in the cloud`} hint={backupHint(pc, waiting)}>
               {offer && (
                 <Button
                   variant="outline"
@@ -134,10 +134,10 @@ export function OtherPcsSection({ onError }: { onError: (message: string | null)
             </PageRow>
           );
         })}
-      {cloudReady && cloudError && <Notice tone="warning">The cloud backups of other PCs could not be read: {cloudError}</Notice>}
+      {cloudReady && cloudError && <Notice tone="warning">The cloud backups of other {DEVICE}s could not be read: {cloudError}</Notice>}
       <PageRow
-        label="Merge a backup of another PC"
-        hint="Pick a backup made on the other PC to see what comes in."
+        label={`Merge a backup of another ${DEVICE}`}
+        hint={`Pick a backup made on the other ${DEVICE} to see what comes in.`}
       >
         <Button variant="outline" size="sm" disabled={busy !== null} onClick={() => void pickBackup()}>
           <Laptop className="size-3.5" />

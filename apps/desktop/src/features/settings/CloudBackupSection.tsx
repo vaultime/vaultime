@@ -8,6 +8,7 @@ import { useCloudSession } from "@/features/cloud/cloud-context";
 import { useSettings } from "@/features/settings/settings-context";
 import { SETTINGS } from "@/lib/settings";
 import { describeError } from "@/lib/utils";
+import { DEVICE } from "@/lib/platform";
 
 /** Whether this PC uses cloud backup, which brings the Cloud page into the menu. */
 export function CloudBackupSection({ onError }: { onError: (message: string | null) => void }) {
@@ -32,7 +33,7 @@ export function CloudBackupSection({ onError }: { onError: (message: string | nu
         hint={
           signedIn ? (
             <>
-              This PC is signed in. Sign out on the{" "}
+              This {DEVICE} is signed in. Sign out on the{" "}
               <Link to="/cloud" className="underline underline-offset-2 hover:text-soft">
                 Cloud page
               </Link>{" "}

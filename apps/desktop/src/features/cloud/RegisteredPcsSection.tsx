@@ -9,6 +9,7 @@ import { describeError } from "@/lib/utils";
 import { platformName } from "@/lib/words";
 import { formatTimestamp } from "./backups";
 import { useCloudSession } from "./cloud-context";
+import { DEVICE } from "@/lib/platform";
 
 /** Every PC that signed in with the account, and removing the ones gone. */
 export function RegisteredPcsSection({ onError }: { onError: (message: string | null) => void }) {
@@ -49,13 +50,13 @@ export function RegisteredPcsSection({ onError }: { onError: (message: string | 
   if (!devices || devices.length === 0) return null;
   return (
     <PageSection
-      title="Registered PCs"
-      description="Every PC that signed in with this account. Removing one frees its place, and its backups stay. A PC still in use registers again when it next signs in."
+      title={`Registered ${DEVICE}s`}
+      description={`Every ${DEVICE} that signed in with this account. Removing one frees its place, and its backups stay. A ${DEVICE} still in use registers again when it next signs in.`}
     >
       {devices.map((each) => (
         <PageRow
           key={each.id}
-          label={each.id === thisPc ? `${each.device_name}, this PC` : each.device_name}
+          label={each.id === thisPc ? `${each.device_name}, this ${DEVICE}` : each.device_name}
           hint={`${platformName(each.platform)}, Vaultime ${each.app_version}, last seen ${formatTimestamp(each.last_seen_at)}.`}
         >
           {each.id !== thisPc && (

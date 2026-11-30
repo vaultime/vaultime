@@ -6,7 +6,7 @@ import { Crop, ImagePlus, Loader2, RefreshCw, Trash2, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { CoverCropDialog, type CropTarget } from "@/features/game-details/CoverCropDialog";
 import { ARTWORK_DIALOG_EXTENSIONS, PLAYER_ARTWORK_SOURCE } from "@/lib/constants";
-import { CAN, openFileDialog } from "@/lib/platform";
+import { CAN, DEVICE, openFileDialog } from "@/lib/platform";
 import * as api from "@/lib/tauri";
 import type { GameAssetView } from "@/lib/types";
 import { cn, describeError } from "@/lib/utils";
@@ -114,7 +114,7 @@ export function CoverPicker({
             onDelete={setDeleting}
           />
           <CoverGroup
-            title={scannable ? "Found on this PC" : "Came with its sessions"}
+            title={scannable ? `Found on this ${DEVICE}` : "Came with its sessions"}
             empty={scannable ? "Nothing found. Scan the folder to look again." : "None came along."}
             noun="found image"
             assets={found}

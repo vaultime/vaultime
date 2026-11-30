@@ -24,7 +24,7 @@ pub(super) fn plan(
     // Trust recorded in a ledger that fails its check cannot be relied on.
     if db.with_conn(|conn| ledger::any_broken(conn, &ledger::own_keys()?))? {
         return Err(VaultimeError::Invalid(
-            "This PC's ledger was changed outside Vaultime, so it cannot vouch for sessions of another PC now.".into(),
+            concat!("This ", device!(), "'s ledger was changed outside Vaultime, so it cannot vouch for sessions of another ", device!(), " now.").into(),
         ));
     }
     let (trust, unknown_keys) = staged_db.with_conn(|staged_conn| {
@@ -286,9 +286,17 @@ fn refuse_unmergeable(
         let ours = ledger::own_keys()?;
         return Err(VaultimeError::Invalid(
             if !claimed.is_empty() && claimed.is_disjoint(&ours) {
-                "This backup comes from a PC that uses the same id as this one, so their sessions cannot be told apart."
+                concat!(
+                    "This backup comes from a ",
+                    device!(),
+                    " that uses the same id as this one, so their sessions cannot be told apart."
+                )
             } else {
-                "This backup comes from this PC. Restore it to go back to it."
+                concat!(
+                    "This backup comes from this ",
+                    device!(),
+                    ". Restore it to go back to it."
+                )
             }
             .into(),
         ));

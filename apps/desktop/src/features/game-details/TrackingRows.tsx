@@ -14,6 +14,7 @@ import * as api from "@/lib/tauri";
 import { formatHoursMinutes } from "@/lib/time";
 import type { Game, GameLink, Session, StepsAsideHint } from "@/lib/types";
 import { describeError, logFailure } from "@/lib/utils";
+import { DEVICE } from "@/lib/platform";
 
 /** Why the last change in a row failed. */
 function RowError({ error }: { error: string | null }) {
@@ -105,7 +106,7 @@ export function ForeignGameRows({ game }: { game: Game }) {
   return (
     <div>
       <p className="text-ui leading-relaxed text-faint">
-        Came with the sessions of {from}. Not tracked on this PC, its sessions come with each merge.
+        Came with the sessions of {from}. Not tracked on this {DEVICE}, its sessions come with each merge.
       </p>
       <div className="mt-3 flex items-center justify-between gap-3">
         <span className="text-ui text-text">Counts as</span>

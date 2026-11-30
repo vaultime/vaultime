@@ -38,3 +38,44 @@ describe("what a build can do", () => {
     );
   });
 });
+
+// Lines that mean a PC on every device: the PC a session slept on, the
+// platform of a game, a PC with a Steam account, the log and a setting of
+// tracking, which only a desktop shows.
+const A_PC_ANYWHERE = ["the PC slept", 'pc: "PC"', "another PC with your Steam account", "logFailure(", "while you use the PC"];
+const COMMENT = /^\s*(\/\/|\*|\/\*|\{\/\*)/;
+
+describe("the word for a device that keeps playtime", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it("is PC on a desktop and device on Android", async () => {
+    for (const [platform, word] of [
+      ["windows", "PC"],
+      ["linux", "PC"],
+      ["android", "device"],
+    ]) {
+      vi.resetModules();
+      vi.stubEnv("TAURI_ENV_PLATFORM", platform);
+      expect((await import("./platform")).DEVICE).toBe(word);
+    }
+  });
+
+  it("is what the pages say, never PC itself", () => {
+    const sources = import.meta.glob<string>(["../**/*.{ts,tsx}", "!../**/*.test.*", "!../dev/**", "!./platform.ts"], {
+      query: "?raw",
+      import: "default",
+      eager: true,
+    });
+    const said = Object.entries(sources).flatMap(([file, text]) =>
+      text
+        .split("\n")
+        .filter((line) => /\bPCs?\b/.test(line) && !COMMENT.test(line))
+        .filter((line) => !A_PC_ANYWHERE.some((marker) => line.includes(marker)))
+        .map((line) => `${file}: ${line.trim()}`),
+    );
+    expect(Object.keys(sources).length).toBeGreaterThan(100);
+    expect(said).toEqual([]);
+  });
+});

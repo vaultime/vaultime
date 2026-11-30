@@ -20,6 +20,7 @@ import { formatCalendarDay, formatHoursMinutes } from "@/lib/time";
 import type { SteamPlaytimePreview } from "@/lib/types";
 import { describeError } from "@/lib/utils";
 import { numberWords } from "@/lib/words";
+import { DEVICE } from "@/lib/platform";
 
 /** Imports the playtime Steam counted before Vaultime, with a look at it first. */
 export function EarlierPlaytimeSection({ onError }: { onError: (message: string) => void }) {
@@ -82,7 +83,7 @@ export function EarlierPlaytimeSection({ onError }: { onError: (message: string)
         hint={
           imported.length > 0
             ? `${formatHoursMinutes(importedMs)} for ${numberWords(imported.length)} game${imported.length === 1 ? "" : "s"}${importedAt ? `, read on ${formatCalendarDay(importedAt)}` : ""}.`
-            : "Read from Steam on this PC. Nothing counts twice."
+            : `Read from Steam on this ${DEVICE}. Nothing counts twice.`
         }
       >
         <span className="flex gap-2">
@@ -108,7 +109,7 @@ export function EarlierPlaytimeSection({ onError }: { onError: (message: string)
               {preview === null
                 ? "Reading Steam's playtime."
                 : !preview.found
-                  ? "No Steam install with playtime was found on this PC."
+                  ? `No Steam install with playtime was found on this ${DEVICE}.`
                   : preview.games.length === 0
                     ? "Steam counted playtime, but none of it belongs to a game in your library. Discover your Steam games first."
                     : `${preview.account ? `From the Steam account ${preview.account}. ` : ""}Adds ${formatHoursMinutes(addsMs)} to ${numberWords(adds.length)} game${adds.length === 1 ? "" : "s"}.`}

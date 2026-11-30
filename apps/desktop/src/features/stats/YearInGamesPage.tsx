@@ -17,6 +17,7 @@ import { amountWords, capitalize, countWords } from "@/lib/words";
 import { chapterTitle, yearStory, type YearChapter } from "@/lib/year-story";
 import { ShareYearDialog } from "./ShareYearDialog";
 import { StoryCard } from "./YearChapters";
+import { DEVICE } from "@/lib/platform";
 
 /** A click on the story's own buttons leaves focus where it was, so Space moves on after it as the hint says. */
 function keepFocus(event: MouseEvent) {
@@ -120,7 +121,7 @@ function YearStory() {
   // Under a minute of play tells no chapter.
   const intro =
     story && span && chapters.length > 0
-      ? `${capitalize(amountWords(story.playedMs))} ${span}. Made on this PC, nothing is uploaded.`
+      ? `${capitalize(amountWords(story.playedMs))} ${span}. Made on this ${DEVICE}, nothing is uploaded.`
       : error
         ? "Your year did not load."
         : current

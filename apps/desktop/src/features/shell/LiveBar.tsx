@@ -20,6 +20,7 @@ import { formatCalendarDay, formatClock, formatClockTime, formatHoursMinutes, pa
 import { usePageVisible } from "@/lib/use-page-visible";
 import type { AwayTimer } from "@/lib/types";
 import { cn } from "@/lib/utils";
+import { DEVICE } from "@/lib/platform";
 
 /** "45s", "5m", "1m 30s": the idle time with the seconds Settings may add to the minutes. */
 function idleTimeText(seconds: number): string {
@@ -171,7 +172,7 @@ function TimedBar({ timer, onStop }: { timer: AwayTimer; onStop: () => void }) {
           <span className="truncate text-nav font-medium">{title}</span>
           <span className="flex items-center gap-2 text-xs text-faint">
             <Timer className="size-3 shrink-0 text-accent" strokeWidth={2} />
-            <span className="truncate">Away from this PC since {since}</span>
+            <span className="truncate">Away from this {DEVICE} since {since}</span>
           </span>
         </div>
       </div>

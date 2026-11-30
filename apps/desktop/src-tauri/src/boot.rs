@@ -73,7 +73,11 @@ pub fn boot(app_dir: PathBuf, ask: impl FnOnce(&str, &Path) -> bool) -> Result<C
     // Before the database opens, as a restore at start checks sessions with it.
     integrity::ledger::load_key(&app_dir, &device_id).map_err(|error| {
         Stop::Fatal(format!(
-            "Vaultime could not load the key of this PC's ledger. {}",
+            concat!(
+                "Vaultime could not load the key of this ",
+                device!(),
+                "'s ledger. {}"
+            ),
             error.user_message()
         ))
     })?;
@@ -103,7 +107,11 @@ pub fn boot(app_dir: PathBuf, ask: impl FnOnce(&str, &Path) -> bool) -> Result<C
         });
     if let Err(error) = started {
         let mut message = format!(
-            "Vaultime could not register this PC in its database. {}",
+            concat!(
+                "Vaultime could not register this ",
+                device!(),
+                " in its database. {}"
+            ),
             error.user_message()
         );
         // The note of a start from a backup says where the old database went.

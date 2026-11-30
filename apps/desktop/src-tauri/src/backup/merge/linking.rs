@@ -135,7 +135,12 @@ pub(super) fn chosen_links(
         }
         if !plan.new_games.contains(&choice.game_id) || !ours.contains(linked) {
             return Err(VaultimeError::Invalid(
-                "A game can only be linked to a game of this PC.".into(),
+                concat!(
+                    "A game can only be linked to a game of this ",
+                    device!(),
+                    "."
+                )
+                .into(),
             ));
         }
         chosen.insert(&choice.game_id, linked);

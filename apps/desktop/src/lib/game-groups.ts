@@ -12,6 +12,7 @@ import { GAME_STATUS_LABELS, GAME_STATUSES } from "@/lib/game-status";
 import { launcherCounts, launcherTitle } from "@/lib/launchers";
 import { parseVaultimeDate } from "@/lib/time";
 import type { Device, Game, GameLink, GameStatus } from "@/lib/types";
+import { DEVICE } from "@/lib/platform";
 
 export const GAME_GROUPS = {
   none: "None",
@@ -93,7 +94,7 @@ export function groupGames<T extends Groupable>(games: T[], group: GameGroup, co
     if (group === "launcher") return launcherTitle(key);
     if (group === "status") return key === NO_STATUS ? "No status" : GAME_STATUS_LABELS[key as GameStatus];
     if (group === "played") return [...PLAYED, NOT_PLAYED].find((entry) => entry.key === key)?.title ?? key;
-    return key === here ? "This PC" : pcName(context.devices, key);
+    return key === here ? `This ${DEVICE}` : pcName(context.devices, key);
   };
   const order: string[] =
     group === "launcher"

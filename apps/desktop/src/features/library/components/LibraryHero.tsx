@@ -15,7 +15,7 @@ import { LastPlayed } from "@/features/library/components/LastPlayed";
 import type { GameSummary } from "@/features/library/library-context";
 import { BRAND_TINT } from "@/lib/game-tint";
 import { nextMark } from "@/lib/milestones";
-import { CAN } from "@/lib/platform";
+import { CAN, DEVICE } from "@/lib/platform";
 import { libraryPlaytime } from "@/lib/sentences";
 import { numberWords } from "@/lib/words";
 
@@ -33,7 +33,7 @@ export function LibraryHero(props: HeroProps) {
         <TintedTitle tint={BRAND_TINT} text="Start your library" />
         <TintedSentence tint={BRAND_TINT}>
           Find the games your launchers installed, or add any game by hand. Vaultime keeps time for
-          everything you play, on this PC.
+          everything you play, on this {DEVICE}.
         </TintedSentence>
         <div className="mt-7 flex flex-wrap gap-3">
           <TintedButton tint={BRAND_TINT} solid onClick={props.onDiscover}>

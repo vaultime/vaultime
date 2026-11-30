@@ -55,7 +55,13 @@ pub fn start(db: &Database, game_id: &str, device_id: &str) -> Result<AwayTimer>
         .is_some_and(|origin| origin != device_id)
     {
         return Err(VaultimeError::Invalid(
-            "play of another PC's game is timed on that PC".into(),
+            concat!(
+                "play of another ",
+                device!(),
+                "'s game is timed on that ",
+                device!()
+            )
+            .into(),
         ));
     }
     let timer = AwayTimer {

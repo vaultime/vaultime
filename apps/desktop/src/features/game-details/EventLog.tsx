@@ -5,6 +5,7 @@ import { EVENT_LOG_LIMIT } from "@/lib/constants";
 import { formatIntegrityEventType, getIntegrityEventDetail } from "@/lib/integrity";
 import { compareTimes, formatSessionStart } from "@/lib/time";
 import type { SessionEvent } from "@/lib/types";
+import { DEVICE } from "@/lib/platform";
 
 /** The notable local events, which the core picks, for anyone who wants to check the record. */
 export function EventLog({ events }: { events: SessionEvent[] }) {
@@ -23,7 +24,7 @@ export function EventLog({ events }: { events: SessionEvent[] }) {
         <span className="hidden text-xs group-open:inline">Hide</span>
       </summary>
       <p className="mt-3 text-ui text-faint">
-        Every session keeps a hash-linked log on this PC. It can reveal edits to the record, but it cannot
+        Every session keeps a hash-linked log on this {DEVICE}. It can reveal edits to the record, but it cannot
         prove there were none.
       </p>
       {/* In a narrow box the time and the kind share a line over the detail. */}

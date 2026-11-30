@@ -9,6 +9,7 @@ import { continuesAs } from "@/lib/devices";
 import { formatLongDate } from "@/lib/time";
 import type { LocalBackupSummary } from "@/lib/types";
 import { plural, whichPc } from "@/lib/words";
+import { DEVICE } from "@/lib/platform";
 
 /** A backup about to be restored: what it holds, whether this PC takes over its PC, and the restore. */
 export function RestorePreview({
@@ -53,16 +54,16 @@ export function RestorePreview({
             <p className="text-row leading-relaxed">
               {continuesAs(summary.continues_as)}{" "}
               <span className="text-ui text-faint">
-                This PC has no history of its own yet, so it takes over the backup&apos;s PC: its sessions count as
-                this PC&apos;s own, and so do sessions it played after the backup that come in by merge, as long as
-                that PC checked them only with this PC&apos;s keys.
+                This {DEVICE} has no history of its own yet, so it takes over the backup&apos;s {DEVICE}: its sessions count as
+                this {DEVICE}&apos;s own, and so do sessions it played after the backup that come in by merge, as long as
+                that {DEVICE} checked them only with this {DEVICE}&apos;s keys.
               </span>
             </p>
           </TakeoverChoice>
         </div>
       )}
       <p className="mt-3 max-w-[560px] text-ui leading-relaxed text-faint">
-        Restoring replaces the library, sessions, event logs and covers on this PC. Close running games first.
+        Restoring replaces the library, sessions, event logs and covers on this {DEVICE}. Close running games first.
         Vaultime asks for a restart afterwards so tracking picks up cleanly.
       </p>
       <div className="mt-4 flex items-center gap-4">

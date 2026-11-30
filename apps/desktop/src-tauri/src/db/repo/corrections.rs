@@ -306,8 +306,14 @@ fn check_free_for_play(
         .flatten();
     if origin.is_some_and(|origin| origin != device_id) {
         return Err(VaultimeError::Invalid(
-            "play of another PC's game is added on that PC or to the game here it is linked to"
-                .into(),
+            concat!(
+                "play of another ",
+                device!(),
+                "'s game is added on that ",
+                device!(),
+                " or to the game here it is linked to"
+            )
+            .into(),
         ));
     }
     let same_game = serde_json::to_string(&games::linked_set(conn, game_id)?)
