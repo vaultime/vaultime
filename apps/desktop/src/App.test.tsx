@@ -6,6 +6,7 @@ import { matchPath, MemoryRouter } from "react-router";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { App } from "@/App";
 import { AppProviders } from "@/AppProviders";
+import { SAMPLE_PAGES } from "@/dev/sample-pages";
 import { PLACES, ROUTES } from "@/features/shell/pages";
 
 // Pages and the sample data draw art on canvases, which happy-dom leaves
@@ -53,18 +54,6 @@ function open(path: string) {
   );
 }
 
-/** A page of each route, with a text it shows. */
-const OPENED: [string, string][] = [
-  ["/home", "Active share"],
-  ["/library", "All games"],
-  ["/library/game-2", "Sessions"],
-  ["/journal", "Journal"],
-  ["/stats", "Longest streak"],
-  ["/stats/year", "^Your \\d{4}$"],
-  ["/settings", "Tracking"],
-  ["/cloud", "Cloud"],
-];
-
 const routeOf = (path: string) => ROUTES.find((route) => matchPath(`/${route.path}`, path.split("?")[0]));
 
 describe("the list of pages", () => {
@@ -74,13 +63,13 @@ describe("the list of pages", () => {
   });
 
   it("has every route opened below", () => {
-    const opened = new Set(OPENED.map(([path]) => routeOf(path)));
+    const opened = new Set(SAMPLE_PAGES.map(([path]) => routeOf(path)));
     expect(ROUTES.filter((route) => !opened.has(route)).map((route) => route.path)).toEqual([]);
   });
 });
 
 describe("every page", () => {
-  it.each(OPENED)("%s renders with the sample data", { timeout: 20_000 }, async (path, text) => {
+  it.each(SAMPLE_PAGES)("%s renders with the sample data", { timeout: 20_000 }, async (path, text) => {
     const errors = vi.spyOn(console, "error");
     open(path);
     expect((await screen.findAllByText(new RegExp(text), undefined, { timeout: 8000 })).length).toBeGreaterThan(0);

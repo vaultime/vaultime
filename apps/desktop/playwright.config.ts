@@ -8,17 +8,34 @@ import { defineConfig, type Project } from "@playwright/test";
 // for WebKitGTK, and Chromium in phone mode for Android's WebView. Windows
 // WebKit leaves out tabular figures and Linux Chromium rounds glyphs to whole
 // pixels, so no pass runs anywhere else.
-const desktop = [/probe\.spec\.ts$/, /desktop\.spec\.ts$/];
-const phone = [/probe\.spec\.ts$/, /phone\.spec\.ts$/];
+const DESKTOP_PORT = 4318;
+const PHONE_PORT = 4319;
+const desktop = { testMatch: [/probe\.spec\.ts$/, /desktop\.spec\.ts$/], baseURL: `http://localhost:${DESKTOP_PORT}` };
+const phone = { testMatch: [/probe\.spec\.ts$/, /phone\.spec\.ts$/], baseURL: `http://localhost:${PHONE_PORT}` };
 const windows: Project[] = [
-  { name: "edge", testMatch: desktop, use: { browserName: "chromium", channel: "msedge", viewport: { width: 1280, height: 800 } } },
+  {
+    name: "edge",
+    testMatch: desktop.testMatch,
+    use: { browserName: "chromium", channel: "msedge", viewport: { width: 1280, height: 800 }, baseURL: desktop.baseURL },
+  },
 ];
 const linux: Project[] = [
-  { name: "webkit", testMatch: desktop, use: { browserName: "webkit", viewport: { width: 1280, height: 800 } } },
+  {
+    name: "webkit",
+    testMatch: desktop.testMatch,
+    use: { browserName: "webkit", viewport: { width: 1280, height: 800 }, baseURL: desktop.baseURL },
+  },
   {
     name: "phone",
-    testMatch: phone,
-    use: { browserName: "chromium", viewport: { width: 412, height: 915 }, deviceScaleFactor: 2.625, isMobile: true, hasTouch: true },
+    testMatch: phone.testMatch,
+    use: {
+      browserName: "chromium",
+      viewport: { width: 412, height: 915 },
+      deviceScaleFactor: 2.625,
+      isMobile: true,
+      hasTouch: true,
+      baseURL: phone.baseURL,
+    },
   },
 ];
 // Runs here and in the Linux image share the folder, so each keeps its own results.
@@ -33,4 +50,9 @@ export default defineConfig({
   reporter: [["list"], ["html", { outputFolder: `layout-report/${run}`, open: "never" }]],
   use: { locale: "en-US", timezoneId: "Europe/Berlin", reducedMotion: "reduce" },
   projects: process.platform === "win32" ? windows : process.platform === "linux" ? linux : [],
+  webServer: {
+    command: `node layout/serve.mjs ${DESKTOP_PORT} ${PHONE_PORT}`,
+    url: desktop.baseURL,
+    reuseExistingServer: !process.env.CI,
+  },
 });

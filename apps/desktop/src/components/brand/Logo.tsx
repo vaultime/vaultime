@@ -33,7 +33,12 @@ export function Logo({ className }: { className?: string }) {
   return (
     <span className={cn("inline-flex items-center gap-2 text-accent transition-colors duration-500", className)}>
       <LogoMark className="size-[22px] shrink-0" pivotClassName="fill-text" />
-      <span className="font-wordmark text-[19.5px] leading-none">Vaultime</span>
+      <span
+        className="font-wordmark text-[19.5px] leading-none"
+        data-layout-allow="near-miss -- the mark is wider than the icons beside the labels and lines up with them, so the word starts a little after the labels"
+      >
+        Vaultime
+      </span>
     </span>
   );
 }

@@ -30,7 +30,11 @@ export function WeekGames({
   const more = games.length - shown.length;
   return (
     <div className="flex items-start gap-8 border-b border-rule pt-7 pb-6">
-      <ul aria-label="Games this week" className="flex min-w-0 flex-1 gap-4 overflow-x-auto pb-1">
+      <ul
+        aria-label="Games this week"
+        className="flex min-w-0 flex-1 gap-4 overflow-x-auto pb-1"
+        data-layout-allow="sideways-scroll -- a busy week's games scroll in one row"
+      >
         {shown.map((time) => {
           const summary = byGame.get(time.game_id);
           const title = summary?.game.title ?? "";

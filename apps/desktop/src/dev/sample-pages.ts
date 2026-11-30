@@ -1,0 +1,18 @@
+// SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+/**
+ * A page of each route with the sample data, and a text it shows. The page
+ * tests open each one and fail for a route left out, and the layout checks
+ * measure each one.
+ */
+export const SAMPLE_PAGES: [string, string][] = [
+  ["/home", "Active share"],
+  ["/library", "All games"],
+  ["/library/game-2", "Sessions"],
+  ["/journal", "Journal"],
+  ["/stats", "Longest streak"],
+  ["/stats/year", "^Your \\d{4}$"],
+  ["/settings", "Tracking"],
+  ["/cloud", "Cloud"],
+];
