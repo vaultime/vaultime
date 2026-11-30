@@ -14,7 +14,7 @@ use tauri::{AppHandle, Emitter, Manager, Runtime};
 
 use crate::AppContext;
 use crate::appearance::BackgroundStore;
-use crate::assets::AssetManager;
+use crate::assets::{self, AssetManager};
 use crate::constants::{
     APPEARANCE_DIR, ASSET_CACHE_DIR, AUTO_BACKUP_CHECK_INTERVAL, AUTO_BACKUP_INTERVAL,
     DATABASE_FILE, DEVICE_ID_FILE, LIBRARY_CHANGED_EVENT,
@@ -185,6 +185,53 @@ pub fn start_automatic_backups(database: Arc<Database>, assets: AssetManager, co
         });
     if let Err(error) = spawned {
         log::warn!("could not start automatic backups: {error}");
+    }
+}
+
+/// Work left from older versions and the artwork cache sweep, once per start
+/// on a thread of its own. On a desktop, existing Steam games pick up
+/// Steam's covers without a manual scan. One after the other, so the sweep
+/// never meets a cover a backfill is still saving.
+pub fn start_backfills<R: Runtime>(
+    #[cfg_attr(
+        mobile,
+        expect(unused_variables, reason = "phones have no launcher to read")
+    )]
+    app: AppHandle<R>,
+    database: Arc<Database>,
+    assets: AssetManager,
+) {
+    let spawned = std::thread::Builder::new()
+        .name("vaultime-backfill".into())
+        .spawn(move || {
+            #[cfg(desktop)]
+            desktop_backfills(&app, &database, &assets);
+            match assets::sweep_cache(&database, &assets) {
+                Ok(0) => {}
+                Ok(count) => info!("removed {count} cached images no game uses"),
+                Err(error) => log::warn!("artwork cache sweep failed: {error}"),
+            }
+        });
+    if let Err(error) = spawned {
+        log::warn!("could not start the backfills: {error}");
+    }
+}
+
+/// The backfills of what PC launchers know.
+#[cfg(desktop)]
+fn desktop_backfills<R: Runtime>(app: &AppHandle<R>, database: &Database, assets: &AssetManager) {
+    match assets::backfill_steam_covers(database, assets) {
+        Ok(0) => {}
+        Ok(count) => {
+            info!("scanned {count} Steam games for their covers");
+            let _ = app.emit(LIBRARY_CHANGED_EVENT, ());
+        }
+        Err(error) => log::warn!("artwork backfill failed: {error}"),
+    }
+    match crate::discovery::backfill_launcher_ids(database) {
+        Ok(0) => {}
+        Ok(count) => info!("stored the launcher ids of {count} games"),
+        Err(error) => log::warn!("launcher id backfill failed: {error}"),
     }
 }
 

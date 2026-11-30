@@ -8,12 +8,9 @@ use std::sync::Arc;
 
 use log::info;
 use rfd::{MessageButtons, MessageDialog, MessageDialogResult, MessageLevel};
-use tauri::{Emitter, Manager, WindowEvent};
+use tauri::{Manager, WindowEvent};
 
-use crate::assets::{self, AssetManager};
 use crate::boot;
-use crate::constants::LIBRARY_CHANGED_EVENT;
-use crate::db::connection::Database;
 use crate::recovery::{self, Stop};
 use crate::tracking::engine::TrackingEngine;
 use crate::tracking::live::LiveSessions;
@@ -83,7 +80,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         Arc::clone(&live),
     );
     boot::start_automatic_backups(Arc::clone(&database), core.assets(), core.context.clone());
-    start_backfills(app.handle().clone(), Arc::clone(&database), core.assets());
+    boot::start_backfills(app.handle().clone(), Arc::clone(&database), core.assets());
 
     app.manage(discovery::auto::FoundGames::default());
     discovery::auto::start(app.handle().clone(), Arc::clone(&database));
@@ -165,37 +162,6 @@ fn ask_to_restore(reason: &str, backup: &std::path::Path) -> bool {
         MessageDialogResult::Ok => true,
         MessageDialogResult::Custom(label) => label == RESTORE,
         _ => false,
-    }
-}
-
-/// Work left from older versions and the artwork cache sweep, once per start
-/// on a thread of its own. Existing Steam games pick up Steam's covers
-/// without a manual scan.
-fn start_backfills(app: tauri::AppHandle, database: Arc<Database>, assets: AssetManager) {
-    let spawned = std::thread::Builder::new()
-        .name("vaultime-backfill".into())
-        .spawn(move || {
-            match assets::backfill_steam_covers(&database, &assets) {
-                Ok(0) => {}
-                Ok(count) => {
-                    info!("scanned {count} Steam games for their covers");
-                    let _ = app.emit(LIBRARY_CHANGED_EVENT, ());
-                }
-                Err(error) => log::warn!("artwork backfill failed: {error}"),
-            }
-            match discovery::backfill_launcher_ids(&database) {
-                Ok(0) => {}
-                Ok(count) => info!("stored the launcher ids of {count} games"),
-                Err(error) => log::warn!("launcher id backfill failed: {error}"),
-            }
-            match assets::sweep_cache(&database, &assets) {
-                Ok(0) => {}
-                Ok(count) => info!("removed {count} cached images no game uses"),
-                Err(error) => log::warn!("artwork cache sweep failed: {error}"),
-            }
-        });
-    if let Err(error) = spawned {
-        log::warn!("could not start the backfills: {error}");
     }
 }
 
