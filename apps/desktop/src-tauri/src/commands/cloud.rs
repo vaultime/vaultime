@@ -12,7 +12,7 @@ use crate::AppContext;
 use crate::assets::AssetManager;
 use crate::backup::cloud_merge::{AutoMerge, CloudPc};
 use crate::backup::merge::{GameChoice, MergePreview, MergeSummary};
-use crate::backup::remote::{RemoteBackupRestoreResult, RemoteBackupUploadResult};
+use crate::backup::remote::{Cloud, RemoteBackupRestoreResult, RemoteBackupUploadResult};
 use crate::backup::server::{Reply, ServerInfo};
 use crate::backup::{self};
 use crate::constants::{BACKUP_KEY_BYTES, LIBRARY_CHANGED_EVENT};
@@ -150,12 +150,9 @@ pub async fn list_cloud_pcs(
     account_id: String,
 ) -> Result<Vec<CloudPc>, VaultimeError> {
     on_blocking_pool(move || {
-        backup::cloud_merge::list_cloud_pcs(
-            &app.state::<Arc<Database>>(),
-            &api_base_url,
-            &access_token,
-            &account_id,
-        )
+        with_cloud(&api_base_url, &access_token, &account_id, |cloud| {
+            backup::cloud_merge::list_cloud_pcs(&app.state::<Arc<Database>>(), cloud)
+        })
     })
     .await
 }
@@ -171,15 +168,15 @@ pub async fn preview_cloud_merge(
     trust_new_keys: bool,
 ) -> Result<MergePreview, VaultimeError> {
     on_blocking_pool(move || {
-        backup::cloud_merge::preview_cloud_merge(
-            &app.state::<Arc<Database>>(),
-            &app.state::<AppContext>(),
-            &api_base_url,
-            &access_token,
-            &account_id,
-            &backup_id,
-            trust_new_keys,
-        )
+        with_cloud(&api_base_url, &access_token, &account_id, |cloud| {
+            backup::cloud_merge::preview_cloud_merge(
+                &app.state::<Arc<Database>>(),
+                &app.state::<AppContext>(),
+                cloud,
+                &backup_id,
+                trust_new_keys,
+            )
+        })
     })
     .await
 }
@@ -196,17 +193,17 @@ pub async fn merge_cloud_backup(
     trust_new_keys: bool,
 ) -> Result<MergeSummary, VaultimeError> {
     on_blocking_pool(move || {
-        backup::cloud_merge::merge_cloud_backup(
-            &app.state::<Arc<Database>>(),
-            &app.state::<AssetManager>(),
-            &app.state::<AppContext>(),
-            &api_base_url,
-            &access_token,
-            &account_id,
-            &backup_id,
-            &choices,
-            trust_new_keys,
-        )
+        with_cloud(&api_base_url, &access_token, &account_id, |cloud| {
+            backup::cloud_merge::merge_cloud_backup(
+                &app.state::<Arc<Database>>(),
+                &app.state::<AssetManager>(),
+                &app.state::<AppContext>(),
+                cloud,
+                &backup_id,
+                &choices,
+                trust_new_keys,
+            )
+        })
     })
     .await
 }
@@ -232,14 +229,14 @@ pub async fn merge_due_cloud_backups(
     account_id: String,
 ) -> Result<Vec<AutoMerge>, VaultimeError> {
     on_blocking_pool(move || {
-        let done = backup::cloud_merge::merge_due_cloud_backups(
-            &app.state::<Arc<Database>>(),
-            &app.state::<AssetManager>(),
-            &app.state::<AppContext>(),
-            &api_base_url,
-            &access_token,
-            &account_id,
-        )?;
+        let done = with_cloud(&api_base_url, &access_token, &account_id, |cloud| {
+            backup::cloud_merge::merge_due_cloud_backups(
+                &app.state::<Arc<Database>>(),
+                &app.state::<AssetManager>(),
+                &app.state::<AppContext>(),
+                cloud,
+            )
+        })?;
         if done
             .iter()
             .any(|merge| merge.sessions_added + merge.sessions_grown > 0)
@@ -249,6 +246,21 @@ pub async fn merge_due_cloud_backups(
         Ok(done)
     })
     .await
+}
+
+/// Runs `work` with the account's backup key from the credential store.
+fn with_cloud<T>(
+    api_base_url: &str,
+    access_token: &str,
+    account_id: &str,
+    work: impl FnOnce(&Cloud) -> Result<T, VaultimeError>,
+) -> Result<T, VaultimeError> {
+    let key = secure_storage::load_cloud_backup_key(account_id)?;
+    work(&Cloud {
+        api_base_url,
+        access_token,
+        key: &key,
+    })
 }
 
 /// Runs cloud work and the OS credential store on the blocking pool.
@@ -274,16 +286,16 @@ pub async fn upload_remote_backup(
 ) -> Result<RemoteBackupUploadResult, VaultimeError> {
     on_blocking_pool(move || {
         let db = app.state::<Arc<Database>>();
-        let result = backup::remote::upload_remote_backup(
-            &db,
-            &app.state::<AssetManager>(),
-            &app.state::<AppContext>(),
-            &api_base_url,
-            &access_token,
-            &account_id,
-            client_device_id.as_deref(),
-            label.as_deref(),
-        )?;
+        let result = with_cloud(&api_base_url, &access_token, &account_id, |cloud| {
+            backup::remote::upload_remote_backup(
+                &db,
+                &app.state::<AssetManager>(),
+                &app.state::<AppContext>(),
+                cloud,
+                client_device_id.as_deref(),
+                label.as_deref(),
+            )
+        })?;
 
         record_snapshot(
             &db,
@@ -311,17 +323,17 @@ pub async fn restore_remote_backup(
         let db = app.state::<Arc<Database>>();
         let device_id = app.state::<AppContext>().device_id.clone();
         let engine = app.state::<TrackingEngine>();
-        let result = engine.while_paused(&db, &device_id, || {
-            backup::remote::restore_remote_backup(
-                &db,
-                &app.state::<AssetManager>(),
-                &app.state::<AppContext>(),
-                &api_base_url,
-                &access_token,
-                &account_id,
-                &backup_id,
-                take_over,
-            )
+        let result = with_cloud(&api_base_url, &access_token, &account_id, |cloud| {
+            engine.while_paused(&db, &device_id, || {
+                backup::remote::restore_remote_backup(
+                    &db,
+                    &app.state::<AssetManager>(),
+                    &app.state::<AppContext>(),
+                    cloud,
+                    &backup_id,
+                    take_over,
+                )
+            })
         })?;
 
         record_snapshot(

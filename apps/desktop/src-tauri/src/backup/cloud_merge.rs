@@ -21,7 +21,9 @@ use log::{info, warn};
 use serde::Serialize;
 
 use super::merge::{self, GameChoice, MergePreview, MergeSummary, instant};
-use super::remote::{self, CLOUD_STAGING_DIR, PC_NAME_FIELD, RemoteBackupRecord, SOURCE_PC_FIELD};
+use super::remote::{
+    self, CLOUD_STAGING_DIR, Cloud, PC_NAME_FIELD, RemoteBackupRecord, SOURCE_PC_FIELD,
+};
 use super::{cleanup_staging_dir, crypto, load_and_validate_manifest};
 use crate::AppContext;
 use crate::assets::AssetManager;
@@ -31,7 +33,6 @@ use crate::db::models::Device;
 use crate::db::repo::devices;
 use crate::error::{Result, VaultimeError};
 use crate::integrity::ledger;
-use crate::secure_storage;
 
 /// The launcher match that links a new game of an automatic merge.
 const SAME_LAUNCHER: &str = "launcher";
@@ -80,15 +81,9 @@ pub struct AutoMerge {
 }
 
 /// The newest cloud backup of every other PC of the account.
-pub fn list_cloud_pcs(
-    db: &Database,
-    api_base_url: &str,
-    access_token: &str,
-    account_id: &str,
-) -> Result<Vec<CloudPc>> {
-    let key = secure_storage::load_cloud_backup_key(account_id)?;
-    let backups = remote::list_backups(api_base_url, access_token)?;
-    cloud_pcs(db, &backups, &key)
+pub fn list_cloud_pcs(db: &Database, cloud: &Cloud) -> Result<Vec<CloudPc>> {
+    let backups = remote::list_backups(cloud.api_base_url, cloud.access_token)?;
+    cloud_pcs(db, &backups, cloud.key)
 }
 
 /// `list_cloud_pcs` from the backup records.
@@ -144,34 +139,9 @@ fn cloud_pcs(
     Ok(pcs)
 }
 
-/// Where the account's backups are and the key that opens them.
-pub(crate) struct Cloud<'a> {
-    pub(crate) api_base_url: &'a str,
-    pub(crate) access_token: &'a str,
-    pub(crate) key: &'a [u8; BACKUP_KEY_BYTES],
-}
-
 /// What merging the cloud backup `backup_id` would bring in. The backup
 /// stays downloaded until it is merged or discarded.
 pub fn preview_cloud_merge(
-    db: &Database,
-    app_context: &AppContext,
-    api_base_url: &str,
-    access_token: &str,
-    account_id: &str,
-    backup_id: &str,
-    trust_new_keys: bool,
-) -> Result<MergePreview> {
-    let key = secure_storage::load_cloud_backup_key(account_id)?;
-    let cloud = Cloud {
-        api_base_url,
-        access_token,
-        key: &key,
-    };
-    preview_with(db, app_context, &cloud, backup_id, trust_new_keys)
-}
-
-fn preview_with(
     db: &Database,
     app_context: &AppContext,
     cloud: &Cloud,
@@ -186,36 +156,7 @@ fn preview_with(
 
 /// Merges the cloud backup `backup_id` with the player's choices, as
 /// `merge::apply` does, and lets the downloaded copy go.
-#[expect(clippy::too_many_arguments)]
 pub fn merge_cloud_backup(
-    db: &Database,
-    asset_manager: &AssetManager,
-    app_context: &AppContext,
-    api_base_url: &str,
-    access_token: &str,
-    account_id: &str,
-    backup_id: &str,
-    choices: &[GameChoice],
-    trust_new_keys: bool,
-) -> Result<MergeSummary> {
-    let key = secure_storage::load_cloud_backup_key(account_id)?;
-    let cloud = Cloud {
-        api_base_url,
-        access_token,
-        key: &key,
-    };
-    merge_with(
-        db,
-        asset_manager,
-        app_context,
-        &cloud,
-        backup_id,
-        choices,
-        trust_new_keys,
-    )
-}
-
-fn merge_with(
     db: &Database,
     asset_manager: &AssetManager,
     app_context: &AppContext,
@@ -258,23 +199,6 @@ fn discard(app_context: &AppContext, backup_id: &str) {
 /// one, as far as it needs no choice of the player. Returns what it did,
 /// with the backups that still wait for the player.
 pub fn merge_due_cloud_backups(
-    db: &Database,
-    asset_manager: &AssetManager,
-    app_context: &AppContext,
-    api_base_url: &str,
-    access_token: &str,
-    account_id: &str,
-) -> Result<Vec<AutoMerge>> {
-    let key = secure_storage::load_cloud_backup_key(account_id)?;
-    let cloud = Cloud {
-        api_base_url,
-        access_token,
-        key: &key,
-    };
-    merge_due_with(db, asset_manager, app_context, &cloud)
-}
-
-fn merge_due_with(
     db: &Database,
     asset_manager: &AssetManager,
     app_context: &AppContext,
@@ -691,22 +615,13 @@ mod tests {
 
         fn upload(&self, cloud: &Cloud) -> remote::RemoteBackupUploadResult {
             self.act();
-            remote::upload_with_key(
-                &self.db,
-                &self.assets,
-                &self.context,
-                cloud.api_base_url,
-                cloud.access_token,
-                cloud.key,
-                None,
-                None,
-            )
-            .unwrap()
+            remote::upload_remote_backup(&self.db, &self.assets, &self.context, cloud, None, None)
+                .unwrap()
         }
 
         fn merge_due(&self, cloud: &Cloud) -> Vec<AutoMerge> {
             self.act();
-            merge_due_with(&self.db, &self.assets, &self.context, cloud).unwrap()
+            merge_due_cloud_backups(&self.db, &self.assets, &self.context, cloud).unwrap()
         }
     }
 
@@ -761,10 +676,11 @@ mod tests {
         assert_eq!(pc.name.as_deref(), Some("Laptop"));
         assert!(!pc.merged_before && pc.newer);
         let preview =
-            preview_with(&desktop.db, &desktop.context, &cloud, &pc.backup_id, false).unwrap();
+            preview_cloud_merge(&desktop.db, &desktop.context, &cloud, &pc.backup_id, false)
+                .unwrap();
         assert!(preview.first_merge && !preview.unknown_keys);
         assert_eq!((preview.new_sessions, preview.failing), (1, 0));
-        let merged = merge_with(
+        let merged = merge_cloud_backup(
             &desktop.db,
             &desktop.assets,
             &desktop.context,
@@ -826,7 +742,7 @@ mod tests {
         assert_eq!(desktop.merge_due(cloud), done);
 
         // Merged by hand, it waits no more.
-        merge_with(
+        merge_cloud_backup(
             &desktop.db,
             &desktop.assets,
             &desktop.context,

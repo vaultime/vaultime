@@ -35,7 +35,6 @@ use crate::db::connection::Database;
 use crate::db::repo::devices;
 use crate::error::{Result, VaultimeError};
 use crate::integrity::ledger;
-use crate::secure_storage;
 
 /// Where cloud transfers stage their files, and cloud backups wait between
 /// their merge preview and their merge.
@@ -150,6 +149,15 @@ struct ArtworkFile {
     bytes: u64,
 }
 
+/// Where the account's backups are and the key that opens them. The
+/// caller loads the key, so backups never reach the credential store.
+#[derive(Clone, Copy)]
+pub struct Cloud<'a> {
+    pub api_base_url: &'a str,
+    pub access_token: &'a str,
+    pub key: &'a [u8; BACKUP_KEY_BYTES],
+}
+
 /// The API a signed in PC talks to.
 struct Api<'a> {
     client: Client,
@@ -157,41 +165,19 @@ struct Api<'a> {
     access_token: &'a str,
 }
 
-#[expect(clippy::too_many_arguments)]
 pub fn upload_remote_backup(
     db: &Database,
     asset_manager: &AssetManager,
     app_context: &AppContext,
-    api_base_url: &str,
-    access_token: &str,
-    account_id: &str,
+    cloud: &Cloud,
     client_device_id: Option<&str>,
     label: Option<&str>,
 ) -> Result<RemoteBackupUploadResult> {
-    let backup_key = secure_storage::load_cloud_backup_key(account_id)?;
-    upload_with_key(
-        db,
-        asset_manager,
-        app_context,
+    let Cloud {
         api_base_url,
         access_token,
-        &backup_key,
-        client_device_id,
-        label,
-    )
-}
-
-#[expect(clippy::too_many_arguments)]
-pub(crate) fn upload_with_key(
-    db: &Database,
-    asset_manager: &AssetManager,
-    app_context: &AppContext,
-    api_base_url: &str,
-    access_token: &str,
-    backup_key: &[u8; BACKUP_KEY_BYTES],
-    client_device_id: Option<&str>,
-    label: Option<&str>,
-) -> Result<RemoteBackupUploadResult> {
+        key: backup_key,
+    } = *cloud;
     let staging_dir = create_staging_dir(&app_context.app_dir, "upload")?;
 
     let result = (|| {
@@ -268,41 +254,19 @@ pub(crate) fn upload_with_key(
 }
 
 /// Restores a cloud backup. `take_over` works as in `import_local_backup`.
-#[expect(clippy::too_many_arguments)]
 pub fn restore_remote_backup(
     db: &Database,
     asset_manager: &AssetManager,
     app_context: &AppContext,
-    api_base_url: &str,
-    access_token: &str,
-    account_id: &str,
+    cloud: &Cloud,
     backup_id: &str,
     take_over: bool,
 ) -> Result<RemoteBackupRestoreResult> {
-    let backup_key = secure_storage::load_cloud_backup_key(account_id)?;
-    restore_with_key(
-        db,
-        asset_manager,
-        app_context,
+    let Cloud {
         api_base_url,
         access_token,
-        &backup_key,
-        backup_id,
-        take_over,
-    )
-}
-
-#[expect(clippy::too_many_arguments)]
-fn restore_with_key(
-    db: &Database,
-    asset_manager: &AssetManager,
-    app_context: &AppContext,
-    api_base_url: &str,
-    access_token: &str,
-    backup_key: &[u8; BACKUP_KEY_BYTES],
-    backup_id: &str,
-    take_over: bool,
-) -> Result<RemoteBackupRestoreResult> {
+        key: backup_key,
+    } = *cloud;
     let staging_dir = create_staging_dir(&app_context.app_dir, "restore")?;
 
     let result = (|| {
@@ -1020,14 +984,18 @@ mod tests {
     fn artwork_is_uploaded_once_and_restores() {
         let api = std::env::var("VAULTIME_E2E_API").unwrap();
         let token = std::env::var("VAULTIME_E2E_TOKEN").unwrap();
-        let key = [3_u8; BACKUP_KEY_BYTES];
+        let cloud = Cloud {
+            api_base_url: &api,
+            access_token: &token,
+            key: &[3_u8; BACKUP_KEY_BYTES],
+        };
         let (root, context, db, assets) = pc("source");
         fs::create_dir_all(artwork(&root, "one")).unwrap();
         fs::create_dir_all(artwork(&root, "two")).unwrap();
         fs::write(artwork(&root, "one/cover.jpg"), b"cover-a").unwrap();
         fs::write(artwork(&root, "one/banner.jpg"), b"shared").unwrap();
         fs::write(artwork(&root, "two/banner.jpg"), b"shared").unwrap();
-        let upload = || upload_with_key(&db, &assets, &context, &api, &token, &key, None, None);
+        let upload = || upload_remote_backup(&db, &assets, &context, &cloud, None, None);
 
         let first = upload().unwrap();
         assert_eq!(first.artwork_uploaded, 2, "the shared image goes up once");
@@ -1047,13 +1015,11 @@ mod tests {
         );
 
         let (other_root, other_context, other_db, other_assets) = pc("restore");
-        restore_with_key(
+        restore_remote_backup(
             &other_db,
             &other_assets,
             &other_context,
-            &api,
-            &token,
-            &key,
+            &cloud,
             &third.backup.id,
             true,
         )
@@ -1070,13 +1036,14 @@ mod tests {
             );
         }
 
-        let wrong_key = restore_with_key(
+        let wrong_key = restore_remote_backup(
             &other_db,
             &other_assets,
             &other_context,
-            &api,
-            &token,
-            &[4_u8; BACKUP_KEY_BYTES],
+            &Cloud {
+                key: &[4_u8; BACKUP_KEY_BYTES],
+                ..cloud
+            },
             &third.backup.id,
             true,
         );
