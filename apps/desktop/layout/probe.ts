@@ -11,6 +11,8 @@ export type Rule =
   | "text-overlap"
   | "small-target"
   | "tiny-text"
+  | "near-miss"
+  | "off-center"
   | "bad-allow";
 
 /** A box in window pixels. */
@@ -67,6 +69,26 @@ export function probe(options: ProbeOptions): ProbeResult {
   // Android asks for touch targets of 48 dp.
   const TARGET_MIN_PX = 48;
   const TINY_TEXT_PX = 11;
+  // Edges this far apart look like they were meant to line up and missed.
+  const NEAR_MISS_MIN_PX = 0.5;
+  const NEAR_MISS_MAX_PX = 3;
+  // Blocks at most this far apart, one above the other, are neighbors.
+  const STACK_GAP_PX = 48;
+  // Rects this close in height are on one line.
+  const LINE_PX = 2;
+  // Items of one row at most this far apart, whose centers miss each other.
+  const ROW_GAP_PX = 32;
+  const ROW_MIN_OFF_PX = 1;
+  const ROW_MAX_OFF_PX = 4;
+  // Icons of this size beside a label at most this far to their right.
+  const ICON_MIN_PX = 6;
+  const ICON_MAX_PX = 40;
+  const ICON_GAP_PX = 16;
+  const ICON_ROW_PX = 8;
+  const ICON_MIN_OFF_PX = 1.5;
+  const ICON_MAX_OFF_PX = 6;
+  // How far out a block's alignment is looked for through wrappers it fills.
+  const ANCHOR_DEPTH = 4;
   const ALLOW = "data-layout-allow";
   const RULES: Rule[] = [
     "page-overflow",
@@ -77,7 +99,10 @@ export function probe(options: ProbeOptions): ProbeResult {
     "text-overlap",
     "small-target",
     "tiny-text",
+    "near-miss",
+    "off-center",
   ];
+  const GROUPS = ".panel,[data-slot=card],[data-slot=dialog-content],section,aside,nav,header,footer,dialog";
   const CONTROLS = "button,[role=button],[role=tab],[role=menuitem],[role=menuitemradio],[role=option],[role=radio]";
   const TARGETS =
     "button,a[href],input,select,textarea,[role=button],[role=tab],[role=switch],[role=radio],[role=checkbox],[role=menuitem],[role=option]";
@@ -96,6 +121,8 @@ export function probe(options: ProbeOptions): ProbeResult {
     rects: Rect[];
     /** The parts of the rects its scroll areas and the window show. */
     shown: Rect[];
+    /** Whether all of it shows, so its edges and middle can be judged. */
+    whole: boolean;
     box: Rect;
     onTop: boolean;
   }
@@ -255,7 +282,8 @@ export function probe(options: ProbeOptions): ProbeResult {
       const frame = windowOf(el);
       const text = (node.textContent ?? "").trim().replace(/\s+/g, " ").slice(0, 60);
       const visible = rects.map((r) => cut(r, frame)).filter((r): r is Rect => r !== null);
-      runs.push({ el, text, rects, shown: visible, box, onTop: false });
+      const whole = visible.length === rects.length && visible.every((r, i) => area(rects[i]) - area(r) < 1);
+      runs.push({ el, text, rects, shown: visible, whole, box, onTop: false });
     }
 
     // Text under a dialog, a bar over the page or outside its scroll area is
@@ -328,6 +356,181 @@ export function probe(options: ProbeOptions): ProbeResult {
           }),
         );
         if (over) add("text-overlap", a.el, `"${a.text}" over "${b.text}"`, over);
+      }
+    }
+
+    /** The nearest box around `el` that is not inline. */
+    function blockOf(el: Element) {
+      for (let node: Element | null = el; node && node !== document.body; node = node.parentElement) {
+        const display = css(node).display;
+        if (display !== "inline" && display !== "contents") return node;
+      }
+      return el;
+    }
+
+    /** The typed object model keeps an auto margin as "auto", where computed styles give pixels. */
+    function autoMargin(el: Element, side: "left" | "right") {
+      const typed = (el as Element & { computedStyleMap?: () => { get(property: string): unknown } }).computedStyleMap?.();
+      return !!typed && String(typed.get(`margin-${side}`)) === "auto";
+    }
+
+    /**
+     * Which edge a block keeps, from how its layout places it: its text
+     * alignment, auto margins, a grid cell's justification, a column of flex
+     * items' alignment, or in a row of flex items the justification or a
+     * growing item before it. A block that fills a wrapper keeps the edge the
+     * wrapper keeps.
+     */
+    function anchorOf(block: Element, depth = 0): "left" | "right" | "center" {
+      const style = css(block);
+      if (style.textAlign === "right" || style.textAlign === "end") return "right";
+      if (style.textAlign === "center") return "center";
+      const parent = block.parentElement;
+      if (!parent) return "left";
+      const ps = css(parent);
+      const left = autoMargin(block, "left");
+      const right = autoMargin(block, "right");
+      if (left && right) return "center";
+      if (left) return "right";
+      if (ps.display.includes("grid")) {
+        const justify = /^(auto|normal)$/.test(style.justifySelf) ? ps.justifyItems : style.justifySelf;
+        if (/(end|right)/.test(justify)) return "right";
+        if (/center/.test(justify)) return "center";
+      }
+      if (ps.display.includes("flex") && ps.flexDirection.startsWith("column")) {
+        const align = /^(auto|normal)$/.test(style.alignSelf) ? ps.alignItems : style.alignSelf;
+        if (/(end|right)/.test(align)) return "right";
+        if (/center/.test(align)) return "center";
+      }
+      if (ps.display.includes("flex") && !ps.flexDirection.startsWith("column")) {
+        const items = [...parent.children].filter((item) => css(item).display !== "none" && css(item).position !== "absolute");
+        const at = items.indexOf(block);
+        if (/(flex-end|end|right)/.test(ps.justifyContent)) return "right";
+        if (ps.justifyContent === "center") return "center";
+        if (ps.justifyContent === "space-between" && items.length > 1 && at === items.length - 1) return "right";
+        if (items.slice(0, at).some((item) => autoMargin(item, "left") || parseFloat(css(item).flexGrow) > 0)) return "right";
+      }
+      const inner = parent.clientWidth - parseFloat(ps.paddingLeft) - parseFloat(ps.paddingRight);
+      const fills = Math.abs(block.getBoundingClientRect().width - inner) < 1;
+      if (fills && depth < ANCHOR_DEPTH && parent !== document.body) return anchorOf(parent, depth + 1);
+      return "left";
+    }
+
+    // Stacked text whose edges nearly line up, and items of a row whose
+    // centers nearly meet, within one panel. A block is judged by all its text,
+    // so "142" and "h" in two spans end where the "h" ends, and only blocks
+    // that show whole are judged, as a line cut by its scroll area has its
+    // middle moved.
+    interface Leaf {
+      block: Element;
+      /** The first line, across every run of text in the block. */
+      first: Rect;
+      /** Where the last line ends, and the block's bottom. */
+      lastRight: number;
+      bottom: number;
+      size: number;
+      family: string;
+      text: string;
+      group: Element;
+      anchor: "left" | "right" | "center";
+    }
+    const byBlock = new Map<Element, Run[]>();
+    for (const run of onTop) {
+      const block = blockOf(run.el);
+      byBlock.set(block, [...(byBlock.get(block) ?? []), run]);
+    }
+    const leaves: Leaf[] = [];
+    for (const [block, blockRuns] of byBlock) {
+      if (blockRuns.some((run) => !run.whole)) continue;
+      const rects = blockRuns.flatMap((run) => run.shown);
+      const top = Math.min(...rects.map((r) => r.top));
+      const bottom = Math.max(...rects.map((r) => r.bottom));
+      const firstLine = rects.filter((r) => r.top - top < LINE_PX);
+      const lastLine = rects.filter((r) => bottom - r.bottom < LINE_PX);
+      const first = {
+        left: Math.min(...firstLine.map((r) => r.left)),
+        right: Math.max(...firstLine.map((r) => r.right)),
+        top,
+        bottom: Math.max(...firstLine.map((r) => r.bottom)),
+        width: 0,
+        height: 0,
+      };
+      first.width = first.right - first.left;
+      first.height = first.bottom - first.top;
+      const style = css(blockRuns[0].el);
+      leaves.push({
+        block,
+        first,
+        lastRight: Math.max(...lastLine.map((r) => r.right)),
+        bottom,
+        size: parseFloat(style.fontSize),
+        family: style.fontFamily,
+        text: blockRuns.map((run) => run.text).join(" ").slice(0, 60),
+        group: block.closest(GROUPS) ?? document.body,
+        anchor: anchorOf(block),
+      });
+    }
+    const groups = new Map<Element, number>();
+    const reported = new Set<string>();
+    for (let i = 0; i < leaves.length; i++) {
+      for (let j = i + 1; j < leaves.length; j++) {
+        const a = leaves[i];
+        const b = leaves[j];
+        if (a.group !== b.group) continue;
+        const union = (right: number) => {
+          const left = Math.min(a.first.left, b.first.left);
+          const upper = Math.min(a.first.top, b.first.top);
+          const lower = Math.max(a.bottom, b.bottom);
+          return { left, top: upper, right, bottom: lower, width: right - left, height: lower - upper };
+        };
+
+        const stacked = a.bottom <= b.first.top + 1 || b.bottom <= a.first.top + 1;
+        const gap = Math.max(a.first.top, b.first.top) - Math.min(a.bottom, b.bottom);
+        if (stacked && gap < STACK_GAP_PX && a.anchor === b.anchor && a.anchor !== "center") {
+          const edge = (leaf: Leaf) => (a.anchor === "right" ? leaf.lastRight : leaf.first.left);
+          const off = Math.abs(edge(a) - edge(b));
+          // One finding for each pair of edges in a group, whichever block comes first.
+          if (!groups.has(a.group)) groups.set(a.group, groups.size);
+          const edges = [edge(a), edge(b)].map(Math.round).sort((x, y) => x - y);
+          const key = `${groups.get(a.group)}:${a.anchor}:${edges.join(":")}`;
+          if (off > NEAR_MISS_MIN_PX && off <= NEAR_MISS_MAX_PX && !reported.has(key)) {
+            reported.add(key);
+            const detail = `${a.anchor} edges ${off.toFixed(1)}px apart: "${a.text}" / "${b.text}"`;
+            add("near-miss", a.block, detail, union(Math.max(a.lastRight, b.lastRight, a.first.right, b.first.right)), b.block);
+          }
+        }
+
+        const shared = Math.min(a.first.bottom, b.first.bottom) - Math.max(a.first.top, b.first.top);
+        const sameRow = shared > Math.min(a.first.height, b.first.height) / 2;
+        const apart = Math.max(a.first.left, b.first.left) - Math.min(a.first.right, b.first.right);
+        const off = Math.abs((a.first.top + a.first.bottom) / 2 - (b.first.top + b.first.bottom) / 2);
+        const sameType = a.size === b.size && a.family === b.family;
+        if (sameRow && sameType && apart >= 0 && apart < ROW_GAP_PX && off > ROW_MIN_OFF_PX && off <= ROW_MAX_OFF_PX) {
+          const detail = `centers ${off.toFixed(1)}px apart: "${a.text}" / "${b.text}"`;
+          add("off-center", a.block, detail, union(Math.max(a.first.right, b.first.right)), b.block);
+        }
+      }
+    }
+
+    // Icons beside their label.
+    for (const icon of document.querySelectorAll("svg")) {
+      if (!shown(icon)) continue;
+      const r = icon.getBoundingClientRect();
+      if (r.width < ICON_MIN_PX || r.width > ICON_MAX_PX || r.height > ICON_MAX_PX) continue;
+      if (area(r) - area(cut(r, windowOf(icon)) ?? { ...r, width: 0, height: 0 }) >= 1) continue;
+      const middle = (r.top + r.bottom) / 2;
+      let label: { run: Run; rect: Rect; gap: number } | null = null;
+      for (const run of onTop) {
+        const rect = run.shown[0];
+        if (!rect || !run.whole) continue;
+        const gap = rect.left - r.right;
+        if (gap < 0 || gap > ICON_GAP_PX || Math.abs((rect.top + rect.bottom) / 2 - middle) > ICON_ROW_PX) continue;
+        if (!label || gap < label.gap) label = { run, rect, gap };
+      }
+      if (!label) continue;
+      const off = Math.abs((label.rect.top + label.rect.bottom) / 2 - middle);
+      if (off > ICON_MIN_OFF_PX && off <= ICON_MAX_OFF_PX) {
+        add("off-center", icon, `icon ${off.toFixed(1)}px off the middle of "${label.run.text}"`, undefined, label.run.el);
       }
     }
 

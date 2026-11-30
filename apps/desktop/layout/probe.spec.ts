@@ -17,6 +17,12 @@ async function broken(page: Page, body: string, phone = false): Promise<Rule[]> 
   return (await probed(page, body, phone)).filter((finding) => !finding.allowed).map((finding) => finding.rule);
 }
 
+/** Rows of a label and a value pushed to the right, by the given style of the value. */
+const valueRows = (values: string[], style: (index: number) => string, label = "flex: 1") =>
+  `<div style="width: 300px">${values
+    .map((value, index) => `<div style="display: flex"><span style="${label}">Label ${index}</span><span style="${style(index)}">${value}</span></div>`)
+    .join("")}</div>`;
+
 test.describe("the probe", () => {
   test("finds a page wider than the window", async ({ page }) => {
     expect(await broken(page, `<div style="width: 3000px">Wide</div>`)).toContain("page-overflow");
@@ -105,6 +111,50 @@ test.describe("the probe", () => {
     expect(await broken(page, `<button style="width: 48px; height: 48px">+</button>`, true)).toEqual([]);
     expect(await broken(page, `<p style="font-size: 10px">Tiny</p>`, true)).toEqual(["tiny-text"]);
     expect(await broken(page, `<p style="font-size: 10px">Tiny</p>`)).toEqual([]);
+  });
+
+  test("finds stacked text whose left edges nearly line up", async ({ page }) => {
+    const stack = (shift: number) => `<p>Library</p><p style="padding-left: ${shift}px">All games</p>`;
+    expect(await broken(page, stack(2))).toEqual(["near-miss"]);
+    expect(await broken(page, stack(0))).toEqual([]);
+    expect(await broken(page, stack(12))).toEqual([]);
+  });
+
+  test("lines up text pushed to the right by its right edge", async ({ page }) => {
+    const values = ["7", "1984", "12"];
+    expect(await broken(page, valueRows(values, () => ""))).toEqual([]);
+    expect(await broken(page, valueRows(values, () => "margin-left: auto", ""))).toEqual([]);
+    expect(await broken(page, valueRows(values, (index) => (index === 1 ? "padding-right: 2px" : "")))).toEqual(["near-miss"]);
+    // A value with its unit in a span of its own ends where the unit ends.
+    const split = ["<span>142</span><span>h</span>", "<span>7</span><span>h</span>"];
+    expect(await broken(page, valueRows(split, () => ""))).toEqual([]);
+    // A wrapper the value fills keeps the edge it is pushed to.
+    const wrapped = `<div style="width: 300px">${["142h", "7h"]
+      .map((value) => `<div style="display: flex"><span style="flex: 1">Label</span><div><div><span style="display: block">${value}</span></div></div></div>`)
+      .join("")}</div>`;
+    expect(await broken(page, wrapped)).toEqual([]);
+  });
+
+  test("leaves centered text out of the edge checks", async ({ page }) => {
+    const column = `<div style="display: flex; flex-direction: column; align-items: center"><span>Short</span><span>A longer line</span></div>`;
+    expect(await broken(page, column)).toEqual([]);
+    const centered = `<p style="width: 120px; margin: 0 auto">A card</p><p style="width: 124px; margin: 0 auto">Another card</p>`;
+    expect(await broken(page, centered)).toEqual([]);
+  });
+
+  test("finds an icon or a row item off the middle", async ({ page }) => {
+    const icon = (shift: number) =>
+      `<div style="display: flex; align-items: center; gap: 8px"><svg width="16" height="16" style="position: relative; top: ${shift}px"><rect width="16" height="16"/></svg><span>Journal</span></div>`;
+    expect(await broken(page, icon(4))).toEqual(["off-center"]);
+    expect(await broken(page, icon(0))).toEqual([]);
+    // Cut by the bottom of its scroll area, the label's middle moves up.
+    expect(await broken(page, `<div style="height: 30px; overflow: auto"><div style="height: 20px"></div>${icon(0)}</div>`)).toEqual([]);
+    const row = (shift: number, font = "") =>
+      `<div style="display: flex; gap: 8px"><span>14h 39m</span><span style="position: relative; top: ${shift}px; ${font}">this week</span></div>`;
+    expect(await broken(page, row(3))).toEqual(["off-center"]);
+    expect(await broken(page, row(0))).toEqual([]);
+    // Two typefaces at one size sit on a baseline, not on their middles.
+    expect(await broken(page, row(3, "font-family: serif"))).toEqual([]);
   });
 
   test("takes exceptions with a reason and refuses them without", async ({ page }) => {
