@@ -128,7 +128,7 @@ export function TintedSentence({
 }) {
   return (
     <p
-      className={cn("font-prose mt-3.5 max-w-[560px] text-lead leading-[1.45] text-pretty", className)}
+      className={cn("font-prose mt-3.5 max-w-[calc(560px*var(--body-growth))] text-lead leading-[1.45] text-pretty", className)}
       style={{ color: tint.soft }}
     >
       {children}

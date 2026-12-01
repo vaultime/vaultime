@@ -49,7 +49,7 @@ export function StatTiles({ label, tiles }: { label: string; tiles: StatTile[] }
             <div className="label-small">{tile.label}</div>
             <div
               className={cn(
-                "mt-2 text-[clamp(22px,2.2vw,28px)] font-semibold tracking-[-0.01em] tabular-nums",
+                "mt-2 text-[clamp(calc(22px*var(--display-growth)),calc(2.2vw*var(--display-growth)),calc(28px*var(--display-growth)))] font-semibold tracking-[-0.01em] tabular-nums",
                 tile.accent && "text-accent",
               )}
             >

@@ -88,11 +88,11 @@ export function PageRow({
   return (
     // The control goes under the label once beside it the label would get narrower than its basis.
     <div className="flex flex-wrap items-center justify-between gap-x-8 gap-y-3 border-b border-rule py-4 first:pt-0 last:border-b-0">
-      <div className="min-w-0 flex-1 basis-[150px]">
+      <div className="min-w-0 flex-1 basis-[calc(150px*var(--body-growth))]">
         <Label htmlFor={htmlFor} className="text-row text-text">
           {label}
         </Label>
-        {hint && <p className="mt-1 max-w-[520px] text-ui leading-relaxed text-faint">{hint}</p>}
+        {hint && <p className="mt-1 max-w-[calc(520px*var(--body-growth))] text-ui leading-relaxed text-faint">{hint}</p>}
       </div>
       {/* A long word breaks where no line could hold it, as a cipher's name at a phone's largest text. */}
       {children !== undefined && <div className="ml-auto max-w-full shrink-0 text-right [overflow-wrap:anywhere]">{children}</div>}

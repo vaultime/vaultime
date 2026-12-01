@@ -78,15 +78,15 @@ export function PeriodBars({
           />
         )}
       </div>
-      <figcaption aria-hidden="true" className="flex gap-2.5 text-fine text-faint tabular-nums">
+      <figcaption aria-hidden="true" className="@container flex gap-2.5 text-fine text-faint tabular-nums">
         {columns.map(({ short, narrow, long }, index) => (
           <span
             key={long}
             className={cn("min-w-0 flex-1 text-center", index === busiest && totals[index] > 0 && "text-text")}
           >
-            {/* Twelve short names need about 360px. */}
-            <span className={cn(narrow && "@max-[360px]:hidden")}>{short}</span>
-            {narrow && <span className="hidden @max-[360px]:inline">{narrow}</span>}
+            {/* Twelve short names need about 360px at the default text size, 32.75em of their own. */}
+            <span className={cn(narrow && "@max-[32.75em]:hidden")}>{short}</span>
+            {narrow && <span className="hidden @max-[32.75em]:inline">{narrow}</span>}
           </span>
         ))}
       </figcaption>
