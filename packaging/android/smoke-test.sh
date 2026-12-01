@@ -42,6 +42,23 @@ change_wait=3
 look_budget=30
 # How often to look for what to tap while WebView builds its accessibility tree.
 tap_tries=5
+# How often to run an adb call that lost the emulator.
+adb_tries=3
+
+# adb loses the emulator for a moment now and then and answers 255, which
+# ended the check without a word. Such a call runs again once the device is
+# back, and a last failure names the call.
+adb() {
+  local code
+  for _ in $(seq "$adb_tries"); do
+    command adb "$@" && return 0
+    code=$?
+    [ "$code" -eq 255 ] || return "$code"
+    timeout "$idle_budget" adb wait-for-device || true
+  done
+  echo "adb lost the emulator: adb $*" >&2
+  return 255
+}
 
 # Puts a system setting back as it was, unset included.
 put_back() {
@@ -152,9 +169,8 @@ adb install -r "$apk"
 # through: the permission, and the op for the app and its user id, as the
 # player turns it on in Android's settings.
 timeout "$idle_budget" adb shell am wait-for-broadcast-idle >/dev/null || true
-# An adb call right after the install fails now and then, which ended the
-# test with 255 and no word, so each try may fail and the next asks again.
-timeout "$idle_budget" adb wait-for-device || { echo "the emulator went away"; exit 1; }
+# Right after the install a call may not take yet, so each try may fail and
+# the next asks again.
 adb shell pm grant "$package" android.permission.PACKAGE_USAGE_STATS || true
 granted=false
 for _ in $(seq "$grant_tries"); do
@@ -167,8 +183,7 @@ for _ in $(seq "$grant_tries"); do
   sleep 1
 done
 $granted || echo "usage access did not stay on"
-timeout "$idle_budget" adb wait-for-device || { echo "the emulator went away"; exit 1; }
-adb logcat -c || true
+adb logcat -c
 from_home=true
 if ! open_from_launcher; then
   from_home=false
