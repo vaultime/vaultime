@@ -383,7 +383,7 @@ export function DiscoverGamesDialog({
                           type="button"
                           onClick={() => void ignore(game)}
                           title="Never suggest it again and never track it."
-                          className="shrink-0 rounded-full px-2.5 py-1 text-xs text-faint opacity-0 transition-opacity group-hover:opacity-100 hover:text-text focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-accent/60 focus-visible:outline-none"
+                          className="shrink-0 rounded-full px-2.5 py-1 text-xs text-faint opacity-0 transition-opacity group-hover:opacity-100 hover:text-text focus-visible:opacity-100 pointer-coarse:opacity-100 focus-visible:ring-2 focus-visible:ring-accent/60 focus-visible:outline-none"
                         >
                           Not a game
                         </button>

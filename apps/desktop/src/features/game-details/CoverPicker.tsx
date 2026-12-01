@@ -224,7 +224,7 @@ function CoverGroup({
                   onClick={() => onDelete(asset.id)}
                   aria-label={`Delete ${name}`}
                   className={cn(
-                    "absolute -top-1.5 -right-1.5 flex size-5 items-center justify-center rounded-full border border-hairline-strong bg-surface text-soft opacity-0 transition group-hover:opacity-100 hover:text-destructive focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-accent/70 focus-visible:outline-none",
+                    "absolute -top-1.5 -right-1.5 flex size-5 items-center justify-center rounded-full border border-hairline-strong bg-surface text-soft opacity-0 transition group-hover:opacity-100 hover:text-destructive focus-visible:opacity-100 pointer-coarse:opacity-100 focus-visible:ring-2 focus-visible:ring-accent/70 focus-visible:outline-none",
                     marked && "border-destructive text-destructive opacity-100",
                   )}
                 >
