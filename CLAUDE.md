@@ -265,6 +265,8 @@ App logs: `%LOCALAPPDATA%\com.vaultime.app\logs` on Windows and
   only its own keys count, so every session there needs a pin of one of
   them: from its start, from when the ledger began, or from being taken in.
   Write session events only through `append_session_event`, which pins them.
+  Every restore gives the PC a new key, whose ledger begins with the old
+  key's signed handover, and keeps the old one in `device-key-previous`.
 - Sessions of another PC come in by merge, byte for byte, never hashed,
   pointed or signed again, as their game and PC are hashed in the start
   event. A session is taken in, with an `adopted` entry, only after it passes

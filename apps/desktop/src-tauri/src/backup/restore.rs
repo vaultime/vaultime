@@ -54,6 +54,12 @@ pub(super) fn restore_from_staging(
     let cache_dir = asset_manager.cache_dir();
     let planned;
     let mut taking_over = None;
+    // Where this PC's ledger stood, before a new key starts a new chain.
+    let ledger_before = db.with_conn(integrity::ledger::this_tail)?;
+    let mut new_key = NewKeyStep {
+        before: ledger_before,
+        key: None,
+    };
     {
         let staged = open_staged_database(&staged_db)?;
         // A fresh install continues as the PC whose backup it restores,
@@ -70,7 +76,7 @@ pub(super) fn restore_from_staging(
         if let Some(plan) = &planned {
             taking_over = Some(integrity::ledger::TakingOver::begin(plan)?);
         }
-        take_in_restored(db, &staged, manifest, taking_over.as_ref())?;
+        take_in_restored(db, &staged, manifest, taking_over.as_ref(), &mut new_key)?;
         rewrite_asset_cache_paths(&staged, cache_dir)?;
         // A backup made during play holds sessions that were still running.
         // Nothing tracks this PC's own here, so they are closed like after a
@@ -90,6 +96,9 @@ pub(super) fn restore_from_staging(
     }
     if let Some(change) = taking_over.as_mut() {
         change.write_files(&app_context.app_dir)?;
+    }
+    if let Some(key) = new_key.key.as_mut() {
+        key.write_files(&app_context.app_dir)?;
     }
 
     let previous_cache = staging_dir.join(PREVIOUS_CACHE_DIR);
@@ -118,6 +127,9 @@ pub(super) fn restore_from_staging(
     if let Some(change) = taking_over {
         change.keep();
     }
+    if let Some(key) = new_key.key {
+        key.keep();
+    }
     // Checks made before the keys taken over counted must not vouch either.
     integrity::forget_checks();
     // The restored history gets its slices now, so the stats are right before
@@ -137,15 +149,25 @@ pub(super) fn create_dir(path: &Path) -> Result<()> {
     })
 }
 
+/// Where this PC's ledger stood before the restore, and the new key the
+/// restore starts once that is known.
+struct NewKeyStep {
+    before: Option<(i64, String)>,
+    key: Option<integrity::ledger::NewKey>,
+}
+
 /// Notes the restore in this PC's ledger inside the staged copy and takes
-/// in the sessions that pass, see `integrity::adopt_sound_sessions`.
+/// in the sessions that pass, see `integrity::adopt_sound_sessions`. Every
+/// restore gives this PC a new key, handed over by the old one, so its
+/// ledger begins a new chain instead of stepping back on the old one.
 fn take_in_restored(
     db: &Database,
     staged: &Database,
     manifest: &LocalBackupManifest,
     taking_over: Option<&integrity::ledger::TakingOver>,
+    new_key: &mut NewKeyStep,
 ) -> Result<()> {
-    let ledger_before = db.with_conn(integrity::ledger::this_tail)?;
+    let ledger_before = new_key.before.clone();
     // What this PC vouched for before, so the restore can tell a backup of
     // this history from one changed elsewhere. A ledger that fails its check
     // vouches for nothing.
@@ -172,6 +194,8 @@ fn take_in_restored(
         })
     })?;
     let seen = db.with_conn(integrity::ledger::seen_pcs)?;
+    let key = new_key.key.insert(integrity::ledger::NewKey::begin()?);
+    let handover = key.handover(&this)?;
     // This PC's ledger notes the restore and where it stood before. It
     // takes in each session it does not cover yet that passes with the
     // keys that count for the PC that recorded it, or that it vouched for
@@ -182,6 +206,9 @@ fn take_in_restored(
         } else {
             None
         };
+        if began.is_none() {
+            integrity::ledger::begin_new_key(conn, &handover, "restore")?;
+        }
         if let Some(change) = taking_over {
             change.record(conn, &manifest.backup_id)?;
         }

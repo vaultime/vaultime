@@ -1772,7 +1772,10 @@ fn a_fresh_install_restoring_a_pcs_backup_continues_as_that_pc() {
             .map_err(map_db)
         })
         .unwrap();
-    assert_eq!(signer, new_key);
+    // The restore gave the PC a key of its own beside the one it had.
+    assert_eq!(signer, ledger::key_id().unwrap());
+    assert_ne!(signer, new_key);
+    assert!(ledger::own_keys().unwrap().contains(&new_key));
     assert!(payload.contains(&old_key) && payload.contains("\"from_device\":\"reinstalled\""));
     assert_eq!(fresh.status(&early), STATUS_LOCAL);
     // Before the restart the app still started as the reinstalled PC, but
@@ -1837,14 +1840,8 @@ fn a_fresh_install_that_declines_the_takeover_stays_the_pc_it_is() {
     second.act();
     let own_key = ledger::key_id().unwrap();
     let dir = &second.context.app_dir;
-    let files = || {
-        [
-            crate::constants::DEVICE_ID_FILE,
-            crate::constants::DEVICE_KEYS_FILE,
-        ]
-        .map(|file| fs::read_to_string(dir.join(file)).ok())
-    };
-    let files_before = files();
+    let read = |file: &str| fs::read_to_string(dir.join(file)).ok();
+    let id_before = read(crate::constants::DEVICE_ID_FILE);
     let preview = crate::backup::inspect_local_backup(&second.db, &backup).unwrap();
     assert!(preview.continues_as.is_some());
     let summary =
@@ -1853,9 +1850,18 @@ fn a_fresh_install_that_declines_the_takeover_stays_the_pc_it_is() {
 
     second.act();
     assert_eq!(ledger::this_device().unwrap(), "second");
-    assert_eq!(ledger::key_id().unwrap(), own_key);
+    // Its own new key, as after every restore, and none of the desktop's.
+    let new_key = ledger::key_id().unwrap();
+    assert_ne!(new_key, own_key);
+    assert!(ledger::own_keys().unwrap().contains(&own_key));
     assert!(!ledger::own_keys().unwrap().contains(&desktop_key));
-    assert_eq!(files(), files_before);
+    assert_eq!(read(crate::constants::DEVICE_ID_FILE), id_before);
+    let listed = read(crate::constants::DEVICE_KEYS_FILE).unwrap();
+    let mut listed: Vec<&str> = listed.lines().collect();
+    listed.sort_unstable();
+    let mut expected = [own_key.as_str(), new_key.as_str()];
+    expected.sort_unstable();
+    assert_eq!(listed, expected);
     let took_over: i64 = second
         .db
         .with_conn(|conn| {

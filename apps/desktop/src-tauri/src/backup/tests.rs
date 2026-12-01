@@ -710,22 +710,36 @@ fn a_restore_notes_itself_in_the_ledger_of_this_pc() {
         .with_conn(integrity::ledger::this_tail)
         .unwrap()
         .unwrap();
+    let old_key = integrity::ledger::key_id().unwrap();
 
     fixture.restore().unwrap();
-    let (entry_type, payload): (String, String) = fixture
+    // A new key begins a new chain, handed over by the old one, so the
+    // restored copy of the old chain never steps back from what it signed.
+    let new_key = integrity::ledger::key_id().unwrap();
+    assert_ne!(new_key, old_key);
+    assert!(integrity::ledger::own_keys().unwrap().contains(&old_key));
+    let entries: Vec<(String, String)> = fixture
         .db
         .with_conn(|conn| {
-            conn.query_row(
+            conn.prepare(
                 "SELECT entry_type, payload_json FROM ledger_entries
-                     ORDER BY sequence DESC LIMIT 1",
-                [],
-                |row| Ok((row.get(0)?, row.get(1)?)),
+                     WHERE key_id = ?1 ORDER BY sequence",
             )
+            .and_then(|mut stmt| {
+                stmt.query_map([&new_key], |row| Ok((row.get(0)?, row.get(1)?)))?
+                    .collect()
+            })
             .map_err(crate::db::repo::map_db)
         })
         .unwrap();
-    assert_eq!(entry_type, "restored");
-    assert!(payload.contains(&format!("\"sequence\":{}", before.0)));
+    let kinds: Vec<&str> = entries.iter().map(|(kind, _)| kind.as_str()).collect();
+    assert_eq!(kinds, ["began", "restored"]);
+    assert!(
+        entries[0]
+            .1
+            .contains(&format!("\"handed_over_by\":\"{old_key}\""))
+    );
+    assert!(entries[1].1.contains(&format!("\"sequence\":{}", before.0)));
     let restored = sessions::list_all_sessions(&fixture.db).unwrap();
     assert_eq!(restored[0].integrity_status, integrity::STATUS_LOCAL);
     fixture.finish();

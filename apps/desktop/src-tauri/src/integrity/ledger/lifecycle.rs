@@ -63,6 +63,27 @@ pub fn begin_if_empty(conn: &Connection, reason: &str) -> Result<Option<usize>> 
     Ok(Some(tails.len()))
 }
 
+/// Begins the ledger of a new key of this PC with the old key's handover,
+/// so other PCs that trust the old key take the new one without asking.
+pub(crate) fn begin_new_key(
+    conn: &Connection,
+    (old_key, handover): &(String, String),
+    reason: &str,
+) -> Result<()> {
+    append(
+        conn,
+        ENTRY_BEGAN,
+        None,
+        &json!({
+            "device_id": this_device()?,
+            "reason": reason,
+            "sessions": 0,
+            "handed_over_by": old_key,
+            "handover": handover,
+        }),
+    )
+}
+
 /// Notes that a backup replaced the history, with where this PC's ledger
 /// stood before, which the restored copy no longer holds.
 pub fn record_restored(

@@ -179,6 +179,10 @@ pub const DEVICE_KEY_FILE: &str = "device-key";
 /// File next to the key that lists every public key this PC has signed
 /// with, so its older entries still count as its own after a new key.
 pub const DEVICE_KEYS_FILE: &str = "device-keys";
+/// File next to the key with the seeds of this PC's earlier keys, which a
+/// restore replaced, so the one the cloud server knows can hand over to the
+/// current key. Backups leave it out.
+pub const DEVICE_KEY_PREVIOUS_FILE: &str = "device-key-previous";
 /// Databases whose ledger check is remembered at once: the app's own and a
 /// backup being merged or restored.
 pub const LEDGER_CHECKS_REMEMBERED: usize = 4;

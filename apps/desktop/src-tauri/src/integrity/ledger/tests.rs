@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::constants::CHECKPOINT_PIN_INTERVAL_SECS;
-use crate::constants::{DEVICE_KEY_FILE, DEVICE_KEYS_FILE};
+use crate::constants::{DEVICE_KEY_FILE, DEVICE_KEY_PREVIOUS_FILE, DEVICE_KEYS_FILE};
 use crate::db::connection::Database;
 use crate::db::models::CreateGame;
 use crate::db::repo::sessions::Checkpoint;
@@ -442,6 +442,45 @@ fn a_loaded_key_counts_the_keys_this_pc_signed_with_before() {
     restore_identity(before);
     assert_eq!(this_device().unwrap(), "this-pc");
     assert_eq!(own_keys().unwrap(), HashSet::from([earlier, current]));
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn a_new_key_keeps_the_old_one_to_hand_over_or_puts_it_back() {
+    let dir = crate::test_support::scratch("new-key");
+    fs::create_dir_all(&dir).unwrap();
+    load_key(&dir, "this-pc").unwrap();
+    let old = key_id().unwrap();
+    let read = |file: &str| fs::read_to_string(dir.join(file)).ok();
+    let files = || [DEVICE_KEY_FILE, DEVICE_KEYS_FILE, DEVICE_KEY_PREVIOUS_FILE].map(&read);
+    let before = files();
+
+    // Given up before it is kept, as when a restore fails.
+    {
+        let mut key = NewKey::begin().unwrap();
+        assert_ne!(key_id().unwrap(), old);
+        key.write_files(&dir).unwrap();
+        assert_ne!(files(), before);
+    }
+    assert_eq!(key_id().unwrap(), old);
+    assert_eq!(files(), before);
+
+    let mut key = NewKey::begin().unwrap();
+    let new = key_id().unwrap();
+    let (by, signature) = key.handover("this-pc").unwrap();
+    assert_eq!(by, old);
+    assert!(signed_by(
+        &old,
+        &identity::handover_message("this-pc", &new),
+        &signature
+    ));
+    key.write_files(&dir).unwrap();
+    key.keep();
+    // The next start signs with the new key.
+    load_key(&dir, "this-pc").unwrap();
+    assert_eq!(key_id().unwrap(), new);
+    assert_eq!(own_keys().unwrap(), HashSet::from([old.clone(), new]));
+    act_as(None);
     fs::remove_dir_all(&dir).ok();
 }
 

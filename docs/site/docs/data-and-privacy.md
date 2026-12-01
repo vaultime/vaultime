@@ -23,8 +23,8 @@ Inside the data folder:
 `appearance`
 : The background picture, if you set one.
 
-`device-id`, `device-key`, `device-keys`
-: This PC's random id, the key that signs its ledger and the list of keys it has signed with. See [The ledger and integrity](ledger.md).
+`device-id`, `device-key`, `device-key-previous`, `device-keys`
+: This PC's random id, the key that signs its ledger, the keys that restores replaced and the list of keys it has signed with. See [The ledger and integrity](ledger.md).
 
 Leave these files alone while Vaultime runs. Editing the database by hand is exactly what the [trust labels](trust-labels.md) are there to notice.
 

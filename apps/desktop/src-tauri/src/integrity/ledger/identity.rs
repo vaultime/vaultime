@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use crate::constants::{DEVICE_KEY_FILE, DEVICE_KEYS_FILE};
+use crate::constants::{DEVICE_KEY_FILE, DEVICE_KEY_PREVIOUS_FILE, DEVICE_KEYS_FILE};
 use crate::error::{Result, VaultimeError};
 use crate::hex;
 use ed25519_dalek::SigningKey;
@@ -10,7 +10,7 @@ use log::warn;
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 #[cfg(test)]
 use std::sync::OnceLock;
 #[cfg(not(test))]
@@ -25,6 +25,8 @@ pub(super) struct Identity {
     /// Keys it counts as its own besides the current one: the ones it signed
     /// with before and the ones it took over.
     pub(super) own: HashSet<String>,
+    /// Earlier keys whose private halves it keeps for a handover.
+    pub(super) previous: Vec<SigningKey>,
 }
 
 /// This PC's identity, from when its key is loaded.
@@ -75,8 +77,44 @@ pub fn load_key(app_dir: &Path, device_id: &str) -> Result<()> {
         key,
         device: device_id.to_owned(),
         own,
+        previous: read_previous(app_dir)?,
     });
     Ok(())
+}
+
+/// The earlier keys kept next to the key file, a seed in hex a line.
+fn read_previous(app_dir: &Path) -> Result<Vec<SigningKey>> {
+    let listed = read_optional(&app_dir.join(DEVICE_KEY_PREVIOUS_FILE))?.unwrap_or_default();
+    Ok(listed
+        .lines()
+        .filter_map(|line| hex::decode(line.trim()))
+        .filter_map(|bytes| <[u8; 32]>::try_from(bytes).ok())
+        .map(|seed| SigningKey::from_bytes(&seed))
+        .collect())
+}
+
+fn read_optional(path: &Path) -> Result<Option<String>> {
+    match fs::read_to_string(path) {
+        Ok(contents) => Ok(Some(contents)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(VaultimeError::Integrity(format!(
+            "failed to read {}: {error}",
+            path.display()
+        ))),
+    }
+}
+
+/// Replaces a file only this user may read, so a crash leaves either the
+/// old contents or the new ones.
+fn replace_private(path: &Path, contents: &str) -> Result<()> {
+    let mut staged = path.as_os_str().to_owned();
+    staged.push(".new");
+    let staged = PathBuf::from(staged);
+    let _ = fs::remove_file(&staged);
+    write_private(&staged, contents)?;
+    fs::rename(&staged, path).map_err(|error| {
+        VaultimeError::Integrity(format!("failed to write {}: {error}", path.display()))
+    })
 }
 
 /// Adds the public half of `key` to the list of keys this PC has signed
@@ -181,6 +219,7 @@ fn with_identity<T>(f: impl FnOnce(&mut Identity) -> T) -> Result<T> {
                 key,
                 device,
                 own: HashSet::new(),
+                previous: Vec::new(),
             });
         Ok(f(identity))
     })
@@ -228,6 +267,117 @@ pub(crate) fn sign(message: &[u8]) -> Result<(String, String)> {
         hex::encode(key.verifying_key().as_bytes()),
         hex::encode(&key.sign(message).to_bytes()),
     ))
+}
+
+/// What an earlier key signs to hand `device`'s ledger over to `new_key`.
+pub(super) fn handover_message(device: &str, new_key: &str) -> String {
+    format!("vaultime ledger handover v1\n{device}\n{new_key}")
+}
+
+/// A new key for this PC, which every restore starts, so its ledger begins a
+/// new chain where the restored copy of the old one would step back. The old
+/// key stays one of its own and is kept to hand over to the new one. Dropped
+/// before `keep`, it puts the key and its files back as they were.
+pub(crate) struct NewKey {
+    before: Option<(SigningKey, HashSet<String>)>,
+    written: Vec<(PathBuf, Option<String>)>,
+}
+
+impl NewKey {
+    /// Makes this PC sign with a new key from now on.
+    pub(crate) fn begin() -> Result<Self> {
+        let new = SigningKey::from_bytes(&random_seed()?);
+        let before = with_identity(|identity| {
+            let old = std::mem::replace(&mut identity.key, new);
+            let own = identity.own.clone();
+            identity
+                .own
+                .insert(hex::encode(old.verifying_key().as_bytes()));
+            identity.previous.push(old.clone());
+            (old, own)
+        })?;
+        Ok(Self {
+            before: Some(before),
+            written: Vec::new(),
+        })
+    }
+
+    /// The old key's id and its signature that hands `device`'s ledger over
+    /// to the new key, for the new ledger's first entry.
+    pub(crate) fn handover(&self, device: &str) -> Result<(String, String)> {
+        use ed25519_dalek::Signer;
+        let (old, _) = self
+            .before
+            .as_ref()
+            .ok_or_else(|| VaultimeError::Integrity("the new key is kept already".into()))?;
+        let message = handover_message(device, &key_id()?);
+        Ok((
+            hex::encode(old.verifying_key().as_bytes()),
+            hex::encode(&old.sign(message.as_bytes()).to_bytes()),
+        ))
+    }
+
+    /// Writes the new key next to the database and keeps the old one's seed,
+    /// so the next start signs with the new key and can still hand over.
+    pub(crate) fn write_files(&mut self, app_dir: &Path) -> Result<()> {
+        let old = self
+            .before
+            .as_ref()
+            .map(|(old, _)| old.clone())
+            .ok_or_else(|| VaultimeError::Integrity("the new key is kept already".into()))?;
+        let new = identity()?.0;
+        // The old seed first: a start that finds the new key finds it kept.
+        let previous_path = app_dir.join(DEVICE_KEY_PREVIOUS_FILE);
+        let listed = read_optional(&previous_path)?;
+        let mut previous = listed.clone().unwrap_or_default();
+        if !previous.is_empty() && !previous.ends_with('\n') {
+            previous.push('\n');
+        }
+        previous.push_str(&hex::encode(&old.to_bytes()));
+        previous.push('\n');
+        self.written.push((previous_path.clone(), listed));
+        replace_private(&previous_path, &previous)?;
+        let keys_path = app_dir.join(DEVICE_KEYS_FILE);
+        self.written
+            .push((keys_path.clone(), read_optional(&keys_path)?));
+        remember_own_key(app_dir, &old)?;
+        remember_own_key(app_dir, &new)?;
+        let key_path = app_dir.join(DEVICE_KEY_FILE);
+        self.written
+            .push((key_path.clone(), read_optional(&key_path)?));
+        replace_private(&key_path, &hex::encode(&new.to_bytes()))
+    }
+
+    /// Keeps the new key.
+    pub(crate) fn keep(mut self) {
+        self.before = None;
+        self.written.clear();
+    }
+}
+
+impl Drop for NewKey {
+    fn drop(&mut self) {
+        if let Some((old, own)) = self.before.take() {
+            let _ = with_identity(|identity| {
+                identity
+                    .previous
+                    .retain(|key| key.verifying_key() != old.verifying_key());
+                identity.key = old;
+                identity.own = own;
+            });
+        }
+        for (path, previous) in self.written.drain(..).rev() {
+            let undone = match previous {
+                Some(contents) => replace_private(&path, &contents),
+                None => fs::remove_file(&path).map_err(|error| {
+                    VaultimeError::Integrity(format!("{}: {error}", path.display()))
+                }),
+            };
+            if let Err(error) = undone {
+                warn!("could not put {} back: {error}", path.display());
+            }
+        }
+    }
 }
 
 /// This PC's public key in hex, which names its ledger.

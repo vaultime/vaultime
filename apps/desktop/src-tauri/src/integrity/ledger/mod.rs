@@ -57,6 +57,7 @@ use checks::signed_by;
 #[cfg(test)]
 use checks::state_of;
 pub(crate) use checks::trusted_by;
+pub(crate) use identity::NewKey;
 #[cfg(test)]
 pub(crate) use identity::act_as;
 use identity::identity;
@@ -74,6 +75,7 @@ pub use identity::this_device;
 pub use lifecycle::Takeover;
 pub(crate) use lifecycle::TakingOver;
 pub use lifecycle::begin_if_empty;
+pub(crate) use lifecycle::begin_new_key;
 #[cfg(test)]
 pub(crate) use lifecycle::fresh_install;
 pub(crate) use lifecycle::holds;
