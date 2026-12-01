@@ -75,6 +75,8 @@ export function probe(options: ProbeOptions): ProbeResult {
   const TARGET_MIN_PX = 48;
   // Layout keeps fractions of a pixel, so a box made 48px wide may measure a hair under.
   const TARGET_SLACK_PX = 0.5;
+  // How far inside its edges a control is tested for touches a neighbor takes.
+  const TOUCH_PROBE_INSET_PX = 3;
   const TINY_TEXT_PX = 11;
   // Sentences about play that wrap read best with room for this many
   // characters on a line, counted at the size the page gave them. Display
@@ -256,8 +258,9 @@ export function probe(options: ProbeOptions): ProbeResult {
       if (hit === el || el.contains(hit) || hit.contains(el)) return false;
       const style = css(hit);
       if (alphaOf(style.backgroundColor) > COVER_OPACITY || style.backgroundImage !== "none") {
+        // Lines inside that bar overlap where they stand.
         for (let node: Element | null = hit; node; node = node.parentElement) {
-          if (css(node).position === "sticky") return true;
+          if (css(node).position === "sticky") return !node.contains(el);
         }
         return false;
       }
@@ -278,33 +281,118 @@ export function probe(options: ProbeOptions): ProbeResult {
     return false;
   }
 
+  const box = (left: number, top: number, right: number, bottom: number): Rect => ({
+    left,
+    top,
+    right,
+    bottom,
+    width: Math.max(0, right - left),
+    height: Math.max(0, bottom - top),
+  });
+
+  /**
+   * A box as far as the boxes around it let it show: one that hides what
+   * overflows cuts it at its edge, one that scrolls at the ends of what it
+   * scrolls through. Boxes outside one that scrolls cut only what it shows,
+   * which scrolling moves, so each direction stops at the first that scrolls.
+   */
+  function clipped(el: Element, r: Rect): Rect {
+    let { left, top, right, bottom } = r;
+    let across = false;
+    let down = false;
+    for (let node = el.parentElement; node && !(across && down); node = node.parentElement) {
+      const style = css(node);
+      const edge = node.getBoundingClientRect();
+      const x = edge.left + node.clientLeft;
+      const y = edge.top + node.clientTop;
+      if (!across && style.overflowX !== "visible") {
+        across = style.overflowX === "auto" || style.overflowX === "scroll";
+        const start = across ? x - node.scrollLeft : x;
+        left = Math.max(left, start);
+        right = Math.min(right, start + (across ? node.scrollWidth : node.clientWidth));
+      }
+      if (!down && style.overflowY !== "visible") {
+        down = style.overflowY === "auto" || style.overflowY === "scroll";
+        const start = down ? y - node.scrollTop : y;
+        top = Math.max(top, start);
+        bottom = Math.min(bottom, start + (down ? node.scrollHeight : node.clientHeight));
+      }
+    }
+    return box(left, top, right, bottom);
+  }
+
   /**
    * Where a touch lands on a control: its box, and a box its ::after lays over
-   * it past its edges. An input takes touches on its label as well.
+   * it past its edges, as far as the boxes around it let that show. An input
+   * takes touches on its label as well.
    */
   function touchBox(el: Element): Rect {
-    const label = el instanceof HTMLInputElement ? (el.labels?.[0] ?? null) : null;
+    const label = holder(el);
     if (label) {
       const own = el.getBoundingClientRect();
-      const named = label.getBoundingClientRect();
-      const left = Math.min(own.left, named.left);
-      const top = Math.min(own.top, named.top);
-      const right = Math.max(own.right, named.right);
-      const bottom = Math.max(own.bottom, named.bottom);
-      return { left, top, right, bottom, width: right - left, height: bottom - top };
+      const named = touchBox(label);
+      return box(
+        Math.min(own.left, named.left),
+        Math.min(own.top, named.top),
+        Math.max(own.right, named.right),
+        Math.max(own.bottom, named.bottom),
+      );
     }
     const r = el.getBoundingClientRect();
     const own = getComputedStyle(el);
     const after = getComputedStyle(el, "::after");
     // A control that clips its content clips that box too.
     const clips = own.overflowX !== "visible" || own.overflowY !== "visible";
-    if (after.content === "none" || after.position !== "absolute" || own.position === "static" || clips) return r;
+    if (after.content === "none" || after.position !== "absolute" || own.position === "static" || clips) return clipped(el, r);
     const past = (value: string) => Math.max(0, -(parseFloat(value) || 0));
-    const left = r.left - past(after.left);
-    const top = r.top - past(after.top);
-    const right = r.right + past(after.right);
-    const bottom = r.bottom + past(after.bottom);
-    return { left, top, right, bottom, width: right - left, height: bottom - top };
+    return clipped(el, box(r.left - past(after.left), r.top - past(after.top), r.right + past(after.right), r.bottom + past(after.bottom)));
+  }
+
+  /** The label that holds an input, as around a swatch, which takes the input's touches. */
+  function holder(el: Element): HTMLLabelElement | null {
+    if (!(el instanceof HTMLInputElement)) return null;
+    return [...(el.labels ?? [])].find((label) => label.contains(el)) ?? null;
+  }
+
+  /** Whether a point lies in a bar laid over the page that holds `el`, such as a top bar that sticks. */
+  function inBar(el: Element, x: number, y: number) {
+    for (let node: Element | null = el; node; node = node.parentElement) {
+      const position = css(node).position;
+      if (position !== "sticky" && position !== "fixed") continue;
+      const r = node.getBoundingClientRect();
+      if (x >= r.left && x <= r.right && y >= r.top && y <= r.bottom) return true;
+    }
+    return false;
+  }
+
+  /**
+   * Another control whose box laid past its edges takes touches on this one's
+   * own box, as a row's box over the foot of the row above, else null. Under
+   * a bar laid over the page, the bar takes them anyway.
+   */
+  function takenBy(el: Element): Element | null {
+    // Only where it can show: inside the box it scrolls in, not past its edge.
+    let scroller: Element | null = el.parentElement;
+    while (scroller && !/auto|scroll/.test(css(scroller).overflowY + css(scroller).overflowX)) scroller = scroller.parentElement;
+    const r = el.getBoundingClientRect();
+    const inset = Math.min(TOUCH_PROBE_INSET_PX, r.width / 2, r.height / 2);
+    const points = [
+      [r.left + r.width / 2, r.top + r.height / 2],
+      [r.left + r.width / 2, r.top + inset],
+      [r.left + r.width / 2, r.bottom - inset],
+      [r.left + inset, r.top + r.height / 2],
+      [r.right - inset, r.top + r.height / 2],
+    ];
+    for (const [x, y] of points) {
+      if (x < 0 || y < 0 || x > innerWidth || y > innerHeight) continue;
+      const owner = document.elementFromPoint(x, y)?.closest(`${TARGETS},label`);
+      if (!owner || owner === el || owner.contains(el) || el.contains(owner) || owner === holder(el)) continue;
+      if (scroller && !scroller.contains(owner)) continue;
+      if (inBar(owner, x, y)) continue;
+      const theirs = owner.getBoundingClientRect();
+      if (x < theirs.left || x > theirs.right || y < theirs.top || y > theirs.bottom) return owner;
+    }
+    return null;
   }
 
   function measure(): ProbeResult {
@@ -640,15 +728,29 @@ export function probe(options: ProbeOptions): ProbeResult {
     }
 
     // Touch targets on a phone, where a touch lands: a control's own box,
-    // grown by a box its ::after lays over it unless the control clips it.
+    // grown by a box its ::after lays over it unless the control clips it. An
+    // input hidden behind a swatch is judged by its label. Hit tests here see
+    // the boxes laid over controls, so a neighbor's box over this control's
+    // own counts as well.
     if (options.phone) {
-      for (const el of scope.querySelectorAll(TARGETS)) {
-        if (!shown(el)) continue;
-        const r = touchBox(el);
-        if (r.width + TARGET_SLACK_PX < TARGET_MIN_PX || r.height + TARGET_SLACK_PX < TARGET_MIN_PX) {
-          const label = (el.getAttribute("aria-label") ?? el.textContent ?? "").trim().slice(0, 30);
-          add("small-target", el, `${Math.round(r.width)}x${Math.round(r.height)} "${label}"`);
+      everyBox.disabled = true;
+      try {
+        for (const el of scope.querySelectorAll(TARGETS)) {
+          const label = holder(el);
+          if (!shown(el) && !(label && shown(label))) continue;
+          const name = (el.getAttribute("aria-label") ?? el.textContent ?? label?.textContent ?? "").trim().slice(0, 30);
+          const r = touchBox(el);
+          if (r.width + TARGET_SLACK_PX < TARGET_MIN_PX || r.height + TARGET_SLACK_PX < TARGET_MIN_PX) {
+            add("small-target", el, `${Math.round(r.width)}x${Math.round(r.height)} "${name}"`);
+          }
+          const taker = shown(el) ? takenBy(el) : null;
+          if (taker) {
+            const theirs = (taker.getAttribute("aria-label") ?? taker.textContent ?? "").trim().slice(0, 30);
+            add("small-target", el, `"${theirs}" takes touches on "${name}"`);
+          }
         }
+      } finally {
+        everyBox.disabled = false;
       }
     }
 

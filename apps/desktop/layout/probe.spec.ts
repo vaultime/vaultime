@@ -92,6 +92,10 @@ test.describe("the probe", () => {
     const lines = Array.from({ length: 12 }, (_, i) => `<p style="margin: 0; line-height: 20px">Line ${i} of what the dialog says</p>`).join("");
     const footer = `<div style="position: sticky; bottom: 0; background: #222; padding: 4px"><button>Cancel</button></div>`;
     expect(await broken(page, `<div style="height: 120px; overflow-y: auto">${lines}${footer}</div>`)).toEqual([]);
+    // Lines inside the bar itself still overlap.
+    const at = "position: absolute; top: 4px; left: 4px";
+    const crowded = `<div style="position: sticky; top: 0; height: 40px; background: #222"><p style="${at}">A title here</p><p style="${at}">2026</p></div>`;
+    expect(await broken(page, `<div style="height: 120px; overflow-y: auto">${crowded}${lines}</div>`)).toContain("text-overlap");
   });
 
   test("measures only what a box shows of a line it shortens", async ({ page }) => {
@@ -134,6 +138,16 @@ test.describe("the probe", () => {
     ]);
     // And it covers no text beside it.
     expect(await broken(page, `${reach}<p style="display: flex"><button class="reach" style="width: 30px; height: 30px">+</button>Beside</p>`, true)).toEqual([]);
+    // A box around it that hides what overflows cuts that box at its edge.
+    const cut = `<div style="overflow: hidden; margin: 40px; width: 200px"><button class="reach" style="width: 30px; height: 30px; margin: 0">+</button></div>`;
+    expect(await broken(page, `${reach}${cut}`, true)).toEqual(["small-target"]);
+    // Rows that stand close lose the foot of each to the box of the next.
+    const rows = `<div style="margin: 40px">${["One", "Two", "Three"].map((row) => `<button class="reach" style="display: block; width: 200px; height: 30px; margin: 0">${row}</button>`).join("")}</div>`;
+    expect(await broken(page, `${reach}${rows}`, true)).toEqual(["small-target", "small-target"]);
+    // An input hidden behind a swatch takes touches on its label.
+    const swatch = `<label class="reach" style="display: inline-block; width: 30px; height: 30px; background: teal"><input type="color" aria-label="Your color" style="position: absolute; opacity: 0; width: 1px; height: 1px"></label>`;
+    expect(await broken(page, `${reach}${swatch}`, true)).toEqual([]);
+    expect(await broken(page, swatch, true)).toEqual(["small-target"]);
     expect(await broken(page, `<p style="font-size: 10px">Tiny</p>`, true)).toEqual(["tiny-text"]);
     expect(await broken(page, `<p style="font-size: 10px">Tiny</p>`)).toEqual([]);
   });
