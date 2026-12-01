@@ -25,6 +25,8 @@ export interface Capabilities {
   useFiles: boolean;
   /** Open links, reach a cloud server and read what's new. */
   goOnline: boolean;
+  /** Back up to a Vaultime server and keep the sign-in in the system's keystore. */
+  cloudBackup: boolean;
   /** This PC's ledger, other PCs' backups and the sync folder. */
   meetOtherPcs: boolean;
   /** Watch the programs of this PC: ignored programs and Steam's earlier playtime. */
@@ -47,12 +49,14 @@ export interface Capabilities {
  * The desktop app does it all. The demo on the website stays in its page and
  * leaves nothing behind. A phone has no tray, window sizes or programs to
  * watch, colors its bars where a desktop colors its title bar, sees no game
- * run, updates through its store app and opens files only through the share
- * sheet, which it does not have yet.
+ * run, updates through its store app, opens files only through the share
+ * sheet and backs up to a server only through Android's keystore and
+ * certificates, which it does not have yet.
  */
 export const CAN: Capabilities = {
   useFiles: !DEMO && !PHONE,
   goOnline: !DEMO,
+  cloudBackup: !DEMO && !PHONE,
   meetOtherPcs: !DEMO,
   watchPrograms: !DEMO && !PHONE,
   runInBackground: !DEMO && !PHONE,

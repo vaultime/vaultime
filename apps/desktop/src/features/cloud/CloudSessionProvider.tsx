@@ -3,6 +3,7 @@
 
 import { useEffect, useEffectEvent, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
 import { CLOUD_AUTO_BACKUP_CHECK_MS } from "@/lib/constants";
+import { CAN } from "@/lib/platform";
 import { SETTINGS } from "@/lib/settings";
 import { useSettings } from "@/features/settings/settings-context";
 import { CloudSessionContext, type CloudSessionContextValue } from "./cloud-context";
@@ -15,8 +16,9 @@ export function CloudSessionProvider({ children }: { children: ReactNode }) {
     () => new CloudStore({ save, server: get(SETTINGS.cloudServer), autoBackup: get(SETTINGS.cloudAutoBackup) }),
   );
   const state = useSyncExternalStore(store.subscribe, store.getState);
-  // Unset on PCs from before the switch, until the first start decides.
-  const cloudBackup = get(SETTINGS.cloudBackup);
+  // Unset on PCs from before the switch, until the first start decides. A
+  // build without cloud backup never looks for a saved session.
+  const cloudBackup = CAN.cloudBackup ? get(SETTINGS.cloudBackup) : false;
   const enabled = cloudBackup === true;
   // Turned off, there is no saved session to look for.
   const initializing = cloudBackup !== false && state.bootstrapping;

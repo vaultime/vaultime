@@ -339,6 +339,7 @@ export function SettingsPage() {
 
         {CAN.sizeWindow && <WindowSection />}
 
+        {CAN.watchPrograms && (
         <PageSection title="Journal">
           <PageRow
             label="Show Steam screenshots"
@@ -354,6 +355,7 @@ export function SettingsPage() {
             />
           </PageRow>
         </PageSection>
+        )}
 
         {hidden.length > 0 && (
           <PageSection title="Hidden games" description="Still tracked and counted, just left out of the library.">
@@ -406,7 +408,7 @@ export function SettingsPage() {
           <SyncFolderSection onError={setError} onRestartRequired={() => setRestartRequired(true)} />
         )}
 
-        {CAN.goOnline && <CloudBackupSection onError={setError} />}
+        {CAN.cloudBackup && <CloudBackupSection onError={setError} />}
 
         {CAN.useFiles && (
           <ExportSection start={intent === "export-csv" ? "csv" : intent === "export-json" ? "json" : null} />
