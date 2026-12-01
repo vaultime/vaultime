@@ -69,19 +69,34 @@ Cloud backup is off on a new install, and the menu has no Cloud page. Turn on **
 
 ### Signing up
 
-On the Cloud page, type the address of the server under **Your server** and pick **Connect**. Vaultime checks that a Vaultime server answers there, remembers it for this PC and says whether it takes new accounts and whether they need a sign-up code. **Create an account** asks for your email, a password and a backup passphrase, and for the sign-up code on a server that has one. Whoever runs the server gives you the code. The password signs you in. The passphrase encrypts your backups and is at least 12 characters long.
+On the Cloud page, type the address of the server under **Your server** and pick **Connect**. Vaultime checks that a Vaultime server answers there, remembers it for this PC and says whether it takes new accounts and whether they need a sign-up code. **Create an account** asks for a username and a password of at least 15 characters, and for the sign-up code on a server that has one. Whoever runs the server gives you the code. A few words in a row make a password that is long and easy to remember.
+
+Vaultime then shows your recovery key once. Copy it or save it as a file, keep it where only you can reach it, and tick that you did. With it you can set a new password when you forget yours.
 
 > [!CAUTION]
-> Keep the backup passphrase safe. Nobody can recover it for you, and without it a cloud backup cannot be restored. Your local backups do not depend on it.
+> Your password and your recovery key are the only ways into your cloud backups. Nobody can reset them for you, whoever runs the server included. Your local backups depend on neither.
+
+### Signing in
+
+On another PC, connect to the same server and sign in with your username and password. The PC opens your account's key with the password, so it reads your backups at once. An account made before Vaultime 0.8 signs in with its email address.
+
+**Forgot your password?** under Sign in sets a new password with your recovery key. **New recovery key** under Account replaces the recovery key from a PC that is signed in, as when the saved one is lost. The old one stops working, and Vaultime shows the new one once.
+
+### Moving from 0.7
+
+A PC still signed in with Vaultime 0.7 shows **Move your account** on the Cloud page. Choose a new password of at least 15 characters. Your backup passphrase works too if it is that long. The backups you made with 0.7 stay readable, as the PC takes the key of your backup passphrase along into the account. A PC where the passphrase was never entered asks for it when the account has backups. Vaultime then shows your recovery key, and your other PCs sign in with the new password. **Sign out instead** forgets the sign-in of 0.7 on this PC and with it the key of your backup passphrase, after it asks. The account and its backups stay on the server, and another PC still signed in with 0.7 can move it.
 
 ### How it works
 
-- Backups are encrypted on your PC with your passphrase before they are uploaded, so the server only stores data it cannot read.
-- Once unlocked, a key made from the passphrase stays in your system's keychain with your sign-in, so daily backups run without asking. The passphrase itself is not kept.
-- **Back up every day** uploads a backup of this PC once a day while you are signed in, whatever your other PCs upload. **Back up now** uploads one right away.
+- Backups are encrypted on your PC with your account's key before they are uploaded, so the server only stores data it cannot read.
+- Your password never leaves your PC. Vaultime stretches it with Argon2id into a key that signs you in and a key that opens your account's key. The server keeps only a hash of the first and your account's key locked with the second.
+- The sign-in and the account's key stay in your system's keychain, so daily backups run without asking.
+- **Back up every day** uploads a backup of this PC once a day while you are signed in, once something changed since the last one, whatever your other PCs upload. **Back up now** uploads one right away.
 - Artwork is stored once per account, so unchanged covers are not uploaded again.
 - **Restore** on a backup works like a local restore, after you confirm.
-- **Registered PCs** lists every PC that signed in with your account, by the name you gave it. A PC whose name this PC cannot open shows as Vaultime Windows Desktop or Vaultime Linux Desktop: one without a backup passphrase or with another one, one on a version or a server before 0.7, and every PC while this one has no passphrase yet. **Remove** frees the place of a PC you no longer use, and its backups stay. A PC still in use registers again when it next signs in.
+- **Your PCs** lists every PC signed in to your account, by the name you gave it. A PC from a version before 0.7 shows as Vaultime Windows Desktop or Vaultime Linux Desktop. **Remove** signs out a PC you no longer use and frees its place, and its backups stay.
+- **Change password** asks for the current password and a new one. **Sign out my other PCs** is on by default, so a password that got out stops working everywhere else. Your backups stay as they are.
+- When another copy of Vaultime backs up as this PC, as after you copied its data folder to a new PC, the server turns this PC's backups away and the Cloud page says so. **This is the PC I use** takes its place back, and from then on the server turns the other copy away.
 
 ### Space and rotation
 
@@ -89,4 +104,4 @@ Every account on a server gets the same space, by default 1 GiB for backups and 
 
 ### What the server sees
 
-Your email address, the platform and app version of each PC you back up from and when it registered and last signed in, and for each backup when it was made, how large it is and how many games, sessions and images it holds. It also sees the encrypted size of each image, and the public keys each PC signs its [ledger](ledger.md) with, so a merge from the cloud can check them. The name you gave a PC goes with its registration and its backups, encrypted with your passphrase. The server cannot read your games, sessions, artwork or PC names. The [privacy policy](../../legal/privacy-policy.md) has the details.
+Your username, the platform and app version of each PC you back up from and when it registered and last signed in, and for each backup when it was made, how large it is and how many games, sessions and images it holds. It also sees the encrypted size of each image, the public keys each PC signs its [ledger](ledger.md) with and the newest ledger entry each backup holds, so a merge from the cloud can check them and an older copy cannot pass as the newest. The name you gave a PC goes with its registration and its backups, encrypted with your account's key. Your password never reaches the server, and the server cannot read your games, sessions, artwork or PC names. The [privacy policy](../../legal/privacy-policy.md) has the details.

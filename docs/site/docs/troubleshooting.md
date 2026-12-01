@@ -74,9 +74,13 @@ Check the address for typing errors and that the server runs. Vaultime reaches s
 
 The sign-in is kept in the system keyring. If an error mentions secure storage, install and start a keyring service such as GNOME Keyring or KWallet.
 
-### I forgot my backup passphrase
+### I forgot my password
 
-It cannot be recovered, and cloud backups made with it cannot be restored. Your local history and local backups do not depend on it.
+Pick **Forgot your password?** under Sign in on the Cloud page and set a new one with your recovery key. Without the recovery key nobody can open your cloud backups, whoever runs the server included. Your local history and local backups depend on neither.
+
+### I forgot the backup passphrase of 0.7
+
+Moving an account of 0.7 asks for it only on a PC where it was never entered. Move the account from a PC of yours that had it entered instead. If none did, the backups made with 0.7 cannot be opened: pick **Sign out instead** and create a new account.
 
 ### A backup comes from a newer Vaultime
 

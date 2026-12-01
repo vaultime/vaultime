@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Cloud backup
+
+- **One password, which never leaves your PC.** Cloud backup no longer asks for a separate backup passphrase. Your password, at least 15 characters, opens your backups on every PC that signs in with it, and Vaultime stretches it on your PC, so the server never sees it. Accounts take a username instead of an email address, and an account made before signs in with its email.
+- **A recovery key.** A new account gets a recovery key, shown once to copy or save as a file. It sets a new password when you forget yours. A signed-in PC can make a new one, and the old one stops working.
+- **Moving from 0.7.** A PC still signed in with 0.7 moves the account with a new password, and backups made with 0.7 stay readable. Your other PCs then sign in with the new password. Update the server first.
+- **Sign out the other PCs.** Changing the password signs your other PCs out unless you turn that off, and **Remove** under Your PCs signs one out.
+- **A copy of a PC is noticed.** When another copy of Vaultime backs up as this PC, as after copying its data folder, the server turns this one away and the Cloud page asks which one you use. A restore gives this PC a new key that its old one hands over to, and a merge from the cloud refuses a backup older than one it merged before.
+- **The daily backup waits for a change.** A day with nothing new uploads no backup.
+
 ### Backups
 
 - **Backups of a newer Vaultime.** A backup, a sync folder or a cloud backup from a PC with a newer Vaultime came in only once this PC had every update that one had, even an update that only made lookups faster. From this version on, such backups come in, and only a backup whose data this Vaultime cannot read waits for the update.

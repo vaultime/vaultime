@@ -35,12 +35,12 @@ To take no more than a set number of accounts, add `VAULTIME_MAX_ACCOUNTS=4` wit
 
 Without a code, anyone who reaches the server can create an account, and the server warns about that when it starts. Addresses with https are listed publicly as soon as they get a certificate, so a server is found even if you never share its address. Set `VAULTIME_OPEN_SIGNUPS` to `false` and run `docker compose up -d` again to take no new accounts at all. The Cloud page then says that the server takes no new accounts, and everyone who has one keeps signing in.
 
-Each account encrypts its backups with its own passphrase. You cannot read your friends' backups, and they cannot read yours.
+Each account encrypts its backups with its own key, which only the account's PCs open with its password. You cannot read your friends' backups, and they cannot read yours.
 
 To lock an account, run this in the folder of the server. Set it back to `active` to let the account in again.
 
 ```
-docker compose exec db psql -U vaultime -c "UPDATE cloud_accounts SET access_state = 'locked' WHERE email = 'friend@example.com'"
+docker compose exec db psql -U vaultime -c "UPDATE cloud_accounts SET access_state = 'locked' WHERE username = 'friend'"
 ```
 
 ## Limits
@@ -66,4 +66,4 @@ The server does not run as root. The volumes in `compose.yaml` need nothing, but
 
 ## What the server sees
 
-The server and whoever runs it see what [Backups](backups.md#what-the-server-sees) lists: email addresses, the PCs of each account and the size and counts of each backup, never games, sessions or artwork.
+The server and whoever runs it see what [Backups](backups.md#what-the-server-sees) lists: usernames, the PCs of each account and the size and counts of each backup, never games, sessions or artwork.
