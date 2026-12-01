@@ -151,7 +151,7 @@ pub async fn list_cloud_pcs(
 ) -> Result<Vec<CloudPc>, VaultimeError> {
     on_blocking_pool(move || {
         with_cloud(&api_base_url, &access_token, &account_id, |cloud| {
-            backup::cloud_merge::list_cloud_pcs(&app.state::<Arc<Database>>(), cloud)
+            pcs(&app, cloud)
         })
     })
     .await
@@ -169,13 +169,7 @@ pub async fn preview_cloud_merge(
 ) -> Result<MergePreview, VaultimeError> {
     on_blocking_pool(move || {
         with_cloud(&api_base_url, &access_token, &account_id, |cloud| {
-            backup::cloud_merge::preview_cloud_merge(
-                &app.state::<Arc<Database>>(),
-                &app.state::<AppContext>(),
-                cloud,
-                &backup_id,
-                trust_new_keys,
-            )
+            preview(&app, cloud, &backup_id, trust_new_keys)
         })
     })
     .await
@@ -194,15 +188,7 @@ pub async fn merge_cloud_backup(
 ) -> Result<MergeSummary, VaultimeError> {
     on_blocking_pool(move || {
         with_cloud(&api_base_url, &access_token, &account_id, |cloud| {
-            backup::cloud_merge::merge_cloud_backup(
-                &app.state::<Arc<Database>>(),
-                &app.state::<AssetManager>(),
-                &app.state::<AppContext>(),
-                cloud,
-                &backup_id,
-                &choices,
-                trust_new_keys,
-            )
+            merge(&app, cloud, &backup_id, &choices, trust_new_keys)
         })
     })
     .await
@@ -229,21 +215,9 @@ pub async fn merge_due_cloud_backups(
     account_id: String,
 ) -> Result<Vec<AutoMerge>, VaultimeError> {
     on_blocking_pool(move || {
-        let done = with_cloud(&api_base_url, &access_token, &account_id, |cloud| {
-            backup::cloud_merge::merge_due_cloud_backups(
-                &app.state::<Arc<Database>>(),
-                &app.state::<AssetManager>(),
-                &app.state::<AppContext>(),
-                cloud,
-            )
-        })?;
-        if done
-            .iter()
-            .any(|merge| merge.sessions_added + merge.sessions_grown > 0)
-        {
-            let _ = app.emit(LIBRARY_CHANGED_EVENT, ());
-        }
-        Ok(done)
+        with_cloud(&api_base_url, &access_token, &account_id, |cloud| {
+            merge_due(&app, cloud)
+        })
     })
     .await
 }
@@ -285,27 +259,9 @@ pub async fn upload_remote_backup(
     label: Option<String>,
 ) -> Result<RemoteBackupUploadResult, VaultimeError> {
     on_blocking_pool(move || {
-        let db = app.state::<Arc<Database>>();
-        let result = with_cloud(&api_base_url, &access_token, &account_id, |cloud| {
-            backup::remote::upload_remote_backup(
-                &db,
-                &app.state::<AssetManager>(),
-                &app.state::<AppContext>(),
-                cloud,
-                client_device_id.as_deref(),
-                label.as_deref(),
-            )
-        })?;
-
-        record_snapshot(
-            &db,
-            &result.payload_summary.source_device_id,
-            &result.payload_summary.overall_checksum,
-            &result.backup.storage_key,
-            "Cloud backup",
-        );
-
-        Ok(result)
+        with_cloud(&api_base_url, &access_token, &account_id, |cloud| {
+            upload(&app, cloud, client_device_id.as_deref(), label.as_deref())
+        })
     })
     .await
 }
@@ -320,33 +276,119 @@ pub async fn restore_remote_backup(
     take_over: bool,
 ) -> Result<RemoteBackupRestoreResult, VaultimeError> {
     on_blocking_pool(move || {
-        let db = app.state::<Arc<Database>>();
-        let device_id = app.state::<AppContext>().device_id.clone();
-        let engine = app.state::<TrackingEngine>();
-        let result = with_cloud(&api_base_url, &access_token, &account_id, |cloud| {
-            engine.while_paused(&db, &device_id, || {
-                backup::remote::restore_remote_backup(
-                    &db,
-                    &app.state::<AssetManager>(),
-                    &app.state::<AppContext>(),
-                    cloud,
-                    &backup_id,
-                    take_over,
-                )
-            })
-        })?;
-
-        record_snapshot(
-            &db,
-            &result.restored_summary.source_device_id,
-            &result.restored_summary.overall_checksum,
-            &result.backup.storage_key,
-            "Cloud restore",
-        );
-
-        Ok(result)
+        with_cloud(&api_base_url, &access_token, &account_id, |cloud| {
+            restore(&app, cloud, &backup_id, take_over)
+        })
     })
     .await
+}
+
+fn pcs(app: &AppHandle, cloud: &Cloud) -> Result<Vec<CloudPc>, VaultimeError> {
+    backup::cloud_merge::list_cloud_pcs(&app.state::<Arc<Database>>(), cloud)
+}
+
+fn preview(
+    app: &AppHandle,
+    cloud: &Cloud,
+    backup_id: &str,
+    trust_new_keys: bool,
+) -> Result<MergePreview, VaultimeError> {
+    backup::cloud_merge::preview_cloud_merge(
+        &app.state::<Arc<Database>>(),
+        &app.state::<AppContext>(),
+        cloud,
+        backup_id,
+        trust_new_keys,
+    )
+}
+
+fn merge(
+    app: &AppHandle,
+    cloud: &Cloud,
+    backup_id: &str,
+    choices: &[GameChoice],
+    trust_new_keys: bool,
+) -> Result<MergeSummary, VaultimeError> {
+    backup::cloud_merge::merge_cloud_backup(
+        &app.state::<Arc<Database>>(),
+        &app.state::<AssetManager>(),
+        &app.state::<AppContext>(),
+        cloud,
+        backup_id,
+        choices,
+        trust_new_keys,
+    )
+}
+
+fn merge_due(app: &AppHandle, cloud: &Cloud) -> Result<Vec<AutoMerge>, VaultimeError> {
+    let done = backup::cloud_merge::merge_due_cloud_backups(
+        &app.state::<Arc<Database>>(),
+        &app.state::<AssetManager>(),
+        &app.state::<AppContext>(),
+        cloud,
+    )?;
+    if done
+        .iter()
+        .any(|merge| merge.sessions_added + merge.sessions_grown > 0)
+    {
+        let _ = app.emit(LIBRARY_CHANGED_EVENT, ());
+    }
+    Ok(done)
+}
+
+fn upload(
+    app: &AppHandle,
+    cloud: &Cloud,
+    client_device_id: Option<&str>,
+    label: Option<&str>,
+) -> Result<RemoteBackupUploadResult, VaultimeError> {
+    let db = app.state::<Arc<Database>>();
+    let result = backup::remote::upload_remote_backup(
+        &db,
+        &app.state::<AssetManager>(),
+        &app.state::<AppContext>(),
+        cloud,
+        client_device_id,
+        label,
+    )?;
+    record_snapshot(
+        &db,
+        &result.payload_summary.source_device_id,
+        &result.payload_summary.overall_checksum,
+        &result.backup.storage_key,
+        "Cloud backup",
+    );
+    Ok(result)
+}
+
+fn restore(
+    app: &AppHandle,
+    cloud: &Cloud,
+    backup_id: &str,
+    take_over: bool,
+) -> Result<RemoteBackupRestoreResult, VaultimeError> {
+    let db = app.state::<Arc<Database>>();
+    let device_id = app.state::<AppContext>().device_id.clone();
+    let result = app
+        .state::<TrackingEngine>()
+        .while_paused(&db, &device_id, || {
+            backup::remote::restore_remote_backup(
+                &db,
+                &app.state::<AssetManager>(),
+                &app.state::<AppContext>(),
+                cloud,
+                backup_id,
+                take_over,
+            )
+        })?;
+    record_snapshot(
+        &db,
+        &result.restored_summary.source_device_id,
+        &result.restored_summary.overall_checksum,
+        &result.backup.storage_key,
+        "Cloud restore",
+    );
+    Ok(result)
 }
 
 #[cfg(test)]
