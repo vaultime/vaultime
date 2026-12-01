@@ -7,14 +7,30 @@
 use std::net::SocketAddr;
 
 use axum::Json;
+use axum::body::Bytes;
 use axum::extract::{ConnectInfo, State};
-use axum::http::HeaderMap;
+use axum::http::{HeaderMap, StatusCode};
+use uuid::Uuid;
 
+use super::auth::{
+    NO_NEW_ACCOUNTS, below_account_cap, insert_refresh_token, lock_sign_ups, user_agent,
+};
+use super::devices::{NewDevice, upsert};
 use crate::AppState;
+use crate::auth::{
+    DeviceSession, check_signup_code, create_device_access_token, generate_refresh_token,
+    hash_refresh_token, refresh_token_expiry,
+};
 use crate::error::{AppError, AppResult};
-use crate::keys::{KdfSettings, sign_in_name};
+use crate::keys::{
+    KdfSettings, LoginKind, check_key_id, check_wrap, login_hash, new_username, sign_in_name,
+    signing_key, verify_sign_up,
+};
 use crate::limits::client_key;
-use crate::models::KdfSettingsRequest;
+use crate::models::{AccountResponse, KdfSettingsRequest, NewAccountRequest, SessionResponse};
+
+/// The header that carries the signature of a request the account signs.
+pub const SIGNATURE_HEADER: &str = "vaultime-signature";
 
 /// How the app has to stretch the password of an account before it signs
 /// in. A name of no account, or of one from 0.7, gets made-up settings that
@@ -47,6 +63,123 @@ pub async fn kdf_settings(
     })))
 }
 
+/// Makes an account from 0.8 on with the keys its app made, registers its
+/// first device and signs that device in. The account's signing key signs
+/// the request, so the server keeps only a key the app holds.
+pub async fn sign_up(
+    State(state): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> AppResult<(StatusCode, Json<SessionResponse>)> {
+    if !state
+        .limits
+        .auth_by_client
+        .allow(&client_key(peer, &headers))
+    {
+        return Err(AppError::too_many_requests());
+    }
+    if !state.config.open_signups {
+        return Err(AppError::forbidden(NO_NEW_ACCOUNTS));
+    }
+    let payload: NewAccountRequest = serde_json::from_slice(&body).map_err(|error| {
+        AppError::bad_request(format!("the request is not an account: {error}"))
+    })?;
+    if let Some(digest) = &state.config.signup_code_digest {
+        check_signup_code(digest, payload.signup_code.as_deref())?;
+    }
+    let username = new_username(&payload.username)?;
+    payload.kdf.check()?;
+    let hashes = (
+        login_hash(&LoginKind::Password, &payload.login_key)?,
+        login_hash(&LoginKind::Recovery, &payload.recovery_login_key)?,
+    );
+    check_wrap("password_wrap", &payload.password_wrap)?;
+    check_wrap("recovery_wrap", &payload.recovery_wrap)?;
+    check_key_id(&payload.key_id)?;
+    let key = signing_key(&payload.signing_key)?;
+    let device = NewDevice::of(&payload.device)?;
+    let signature = headers
+        .get(SIGNATURE_HEADER)
+        .and_then(|value| value.to_str().ok());
+    verify_sign_up(&key, &body, signature)?;
+
+    let mut tx = state.db.begin().await?;
+    lock_sign_ups(&mut tx).await?;
+    if !below_account_cap(&mut *tx, state.config.max_accounts).await? {
+        return Err(AppError::forbidden(NO_NEW_ACCOUNTS));
+    }
+    let taken = sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS(SELECT 1 FROM cloud_accounts WHERE username = $1)",
+    )
+    .bind(&username)
+    .fetch_one(&mut *tx)
+    .await?;
+    if taken {
+        return Err(AppError::conflict("that username is taken"));
+    }
+    let account_id = sqlx::query_scalar::<_, Uuid>(
+        "INSERT INTO cloud_accounts (username, last_login_at) VALUES ($1, NOW()) RETURNING id",
+    )
+    .bind(&username)
+    .fetch_one(&mut *tx)
+    .await?;
+    sqlx::query(
+        "INSERT INTO cloud_account_keys (account_id, kdf_salt, kdf_memory_kib, kdf_passes,
+             kdf_lanes, login_hash, recovery_hash, password_wrap, recovery_wrap, key_id,
+             signing_key)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
+    )
+    .bind(account_id)
+    .bind(&payload.kdf.salt)
+    .bind(payload.kdf.memory_kib)
+    .bind(payload.kdf.passes)
+    .bind(payload.kdf.lanes)
+    .bind(&hashes.0)
+    .bind(&hashes.1)
+    .bind(&payload.password_wrap)
+    .bind(&payload.recovery_wrap)
+    .bind(payload.key_id.to_ascii_lowercase())
+    .bind(payload.signing_key.to_ascii_lowercase())
+    .execute(&mut *tx)
+    .await?;
+    let device = upsert(&mut tx, account_id, device).await?;
+    let session = DeviceSession {
+        account_id,
+        device_id: device.id,
+        family_id: Uuid::new_v4(),
+    };
+    let refresh_token = generate_refresh_token()?;
+    let refresh_expires_at = refresh_token_expiry();
+    insert_refresh_token(
+        &mut *tx,
+        account_id,
+        session.family_id,
+        &hash_refresh_token(&refresh_token, &state.config.refresh_token_pepper),
+        user_agent(&headers),
+        refresh_expires_at,
+        Some(device.id),
+    )
+    .await?;
+    tx.commit().await?;
+
+    let (access_token, expires_at) = create_device_access_token(&state.config, &session)?;
+    Ok((
+        StatusCode::CREATED,
+        Json(SessionResponse {
+            access_token,
+            refresh_token,
+            expires_at,
+            refresh_expires_at,
+            account: AccountResponse {
+                id: account_id,
+                username,
+            },
+            device,
+        }),
+    ))
+}
+
 #[cfg(all(test, feature = "db-tests"))]
 mod tests {
     use axum::http::{Method, StatusCode};
@@ -54,7 +187,101 @@ mod tests {
     use sqlx::PgPool;
 
     use crate::constants::DEFAULT_KDF_MEMORY_KIB;
-    use crate::testing::Server;
+    use crate::testing::{NewAccount, Server, error_of};
+
+    #[sqlx::test]
+    async fn an_account_signs_up_with_its_keys_and_a_device_session(db: PgPool) {
+        let server = Server::new(db.clone());
+        let anna = NewAccount::new("Anna");
+        let (status, answer) = server
+            .sign_up_with_keys(&anna, anna.signature_of_body())
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{answer}");
+        assert_eq!(answer["account"]["username"], "anna");
+        assert_eq!(answer["device"]["client_device_id"], "pc-anna");
+        let access = answer["access_token"].as_str().unwrap().to_owned();
+        let (status, devices) = server
+            .send(Method::GET, "/v2/devices", Some(&access), None)
+            .await;
+        assert_eq!(status, StatusCode::OK, "{devices}");
+        assert_eq!(devices.as_array().unwrap().len(), 1);
+
+        // The server keeps how the password was stretched, never the password.
+        let (_, settings) = server
+            .send(
+                Method::POST,
+                "/v2/auth/params",
+                None,
+                Some(json!({ "username": "ANNA" })),
+            )
+            .await;
+        assert_eq!(settings["salt"], anna.body()["kdf"]["salt"]);
+        let has_password: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM cloud_account_passwords p
+             JOIN cloud_accounts a ON a.id = p.account_id WHERE a.username = 'anna')",
+        )
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        assert!(!has_password);
+
+        // A session of 0.7 is no session of a device, and the other way round.
+        let old = server.sign_up("player@example.com").await;
+        let (status, _) = server
+            .send(Method::GET, "/v2/devices", Some(&old.access), None)
+            .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        let (status, _) = server
+            .send(Method::GET, "/v1/devices", Some(&access), None)
+            .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+        // Removing the device ends its session at once.
+        sqlx::query("DELETE FROM cloud_devices")
+            .execute(&db)
+            .await
+            .unwrap();
+        let (status, _) = server
+            .send(Method::GET, "/v2/devices", Some(&access), None)
+            .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+    }
+
+    #[sqlx::test]
+    async fn a_sign_up_needs_its_own_signature_sound_keys_and_a_free_name(db: PgPool) {
+        let server = Server::new(db);
+        let anna = NewAccount::new("anna");
+        let (status, answer) = server.sign_up_with_keys(&anna, "00".repeat(64)).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{answer}");
+        assert_eq!(
+            error_of(&answer).1,
+            "the request is not signed by the account"
+        );
+
+        let mut weak = NewAccount::new("ben");
+        weak.edit(|body| body["kdf"]["memory_kib"] = json!(DEFAULT_KDF_MEMORY_KIB / 2));
+        let (status, answer) = server
+            .sign_up_with_keys(&weak, weak.signature_of_body())
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{answer}");
+
+        let odd = NewAccount::new("anna@example.com");
+        let (status, _) = server
+            .sign_up_with_keys(&odd, odd.signature_of_body())
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "a new username has no @");
+
+        let (status, _) = server
+            .sign_up_with_keys(&anna, anna.signature_of_body())
+            .await;
+        assert_eq!(status, StatusCode::CREATED);
+        let again = NewAccount::new("ANNA");
+        let (status, answer) = server
+            .sign_up_with_keys(&again, again.signature_of_body())
+            .await;
+        assert_eq!(status, StatusCode::CONFLICT, "{answer}");
+        assert_eq!(error_of(&answer).1, "that username is taken");
+    }
 
     #[sqlx::test]
     async fn every_name_gets_settings_and_an_account_its_own(db: PgPool) {

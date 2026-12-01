@@ -7,6 +7,8 @@ use serde_json::Value;
 use sqlx::FromRow;
 use uuid::Uuid;
 
+use crate::keys::KdfSettings;
+
 #[derive(Debug, Deserialize)]
 pub struct SignUpRequest {
     pub email: String,
@@ -23,6 +25,38 @@ pub struct LoginRequest {
 
 #[derive(Debug, Deserialize)]
 pub struct KdfSettingsRequest {
+    pub username: String,
+}
+
+/// A new account from 0.8 on, with the keys its app made and its first device.
+#[derive(Debug, Deserialize)]
+pub struct NewAccountRequest {
+    pub username: String,
+    pub signup_code: Option<String>,
+    pub kdf: KdfSettings,
+    pub login_key: String,
+    pub recovery_login_key: String,
+    pub password_wrap: String,
+    pub recovery_wrap: String,
+    pub key_id: String,
+    pub signing_key: String,
+    pub device: RegisterDeviceRequest,
+}
+
+/// A session that belongs to one device.
+#[derive(Debug, Serialize)]
+pub struct SessionResponse {
+    pub access_token: String,
+    pub refresh_token: String,
+    pub expires_at: DateTime<Utc>,
+    pub refresh_expires_at: DateTime<Utc>,
+    pub account: AccountResponse,
+    pub device: DeviceResponse,
+}
+
+#[derive(Debug, Serialize)]
+pub struct AccountResponse {
+    pub id: Uuid,
     pub username: String,
 }
 

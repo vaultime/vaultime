@@ -46,6 +46,23 @@ pub const DEFAULT_KDF_MEMORY_KIB: i32 = 64 * 1024;
 pub const DEFAULT_KDF_PASSES: i32 = 3;
 /// Lanes of Argon2id. Same as in the desktop core.
 pub const DEFAULT_KDF_LANES: i32 = 4;
+/// Most memory the server lets an account's stretching take, in KiB, so an
+/// app on a phone can still sign in.
+pub const MAX_KDF_MEMORY_KIB: i32 = 1024 * 1024;
+/// Most passes the server lets an account's stretching take.
+pub const MAX_KDF_PASSES: i32 = 16;
+/// Most lanes the server lets an account's stretching take.
+pub const MAX_KDF_LANES: i32 = 16;
+/// Bytes of a login key the app derives from the password or the recovery key.
+pub const LOGIN_KEY_BYTES: usize = 32;
+/// Bytes of the id an account key is known by.
+pub const KEY_ID_BYTES: usize = 16;
+/// Longest wrapped account key, in hex characters. A wrap of today is 144.
+pub const MAX_WRAP_HEX_CHARS: usize = 512;
+/// Fewest characters in a new username.
+pub const USERNAME_MIN_CHARS: usize = 3;
+/// Most characters in a new username.
+pub const USERNAME_MAX_CHARS: usize = 64;
 /// Whether the server takes new accounts when `VAULTIME_OPEN_SIGNUPS` is
 /// unset. Closed, so a server only opens on purpose.
 pub const DEFAULT_OPEN_SIGNUPS: bool = false;

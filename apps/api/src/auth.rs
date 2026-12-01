@@ -30,12 +30,27 @@ pub struct AuthenticatedAccount {
     pub account_id: Uuid,
 }
 
+/// A session from 0.8 on, which belongs to one device of the account.
+#[derive(Debug, Clone)]
+pub struct DeviceSession {
+    pub account_id: Uuid,
+    pub device_id: Uuid,
+    pub family_id: Uuid,
+}
+
+/// Sessions of 0.7 name the account's email, sessions from 0.8 on the
+/// refresh token family and the device instead.
 #[derive(Debug, Serialize, Deserialize)]
 struct AccessClaims {
     sub: String,
-    email: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    email: Option<String>,
     exp: usize,
     iat: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sid: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    did: Option<Uuid>,
 }
 
 pub fn normalize_email(raw: &str) -> AppResult<String> {
@@ -154,14 +169,41 @@ pub fn create_access_token(
     let expires_at = issued_at + Duration::minutes(ACCESS_TOKEN_TTL_MINUTES);
     let claims = AccessClaims {
         sub: account_id.to_string(),
-        email: email.to_string(),
+        email: Some(email.to_string()),
         exp: unix_seconds(expires_at),
         iat: unix_seconds(issued_at),
+        sid: None,
+        did: None,
     };
+    sign_claims(config, &claims, expires_at)
+}
 
+/// An access token of a session that belongs to one device.
+pub fn create_device_access_token(
+    config: &Config,
+    session: &DeviceSession,
+) -> AppResult<(String, DateTime<Utc>)> {
+    let issued_at = Utc::now();
+    let expires_at = issued_at + Duration::minutes(ACCESS_TOKEN_TTL_MINUTES);
+    let claims = AccessClaims {
+        sub: session.account_id.to_string(),
+        email: None,
+        exp: unix_seconds(expires_at),
+        iat: unix_seconds(issued_at),
+        sid: Some(session.family_id),
+        did: Some(session.device_id),
+    };
+    sign_claims(config, &claims, expires_at)
+}
+
+fn sign_claims(
+    config: &Config,
+    claims: &AccessClaims,
+    expires_at: DateTime<Utc>,
+) -> AppResult<(String, DateTime<Utc>)> {
     let token = encode(
         &Header::default(),
-        &claims,
+        claims,
         &EncodingKey::from_secret(config.access_token_secret.as_bytes()),
     )
     .map_err(|error| AppError::internal(format!("failed to sign access token: {error}")))?;
@@ -169,8 +211,18 @@ pub fn create_access_token(
     Ok((token, expires_at))
 }
 
-/// Checks the HS256 signature and expiry and returns the account id from `sub`.
+/// Checks the HS256 signature and expiry and returns the account id from
+/// `sub`, for a session of 0.7.
 pub fn decode_access_token(config: &Config, token: &str) -> AppResult<Uuid> {
+    let claims = decode_claims(config, token)?;
+    if claims.sid.is_some() {
+        return Err(AppError::unauthorized("access token is invalid or expired"));
+    }
+    Uuid::parse_str(&claims.sub)
+        .map_err(|_| AppError::unauthorized("access token is invalid or expired"))
+}
+
+fn decode_claims(config: &Config, token: &str) -> AppResult<AccessClaims> {
     let rejected = || AppError::unauthorized("access token is invalid or expired");
 
     let decoded = decode::<AccessClaims>(
@@ -182,8 +234,55 @@ pub fn decode_access_token(config: &Config, token: &str) -> AppResult<Uuid> {
         tracing::debug!(error = %error, "rejected access token");
         rejected()
     })?;
+    Ok(decoded.claims)
+}
 
-    Uuid::parse_str(&decoded.claims.sub).map_err(|_| rejected())
+fn bearer_token(parts: &Parts) -> AppResult<&str> {
+    parts
+        .headers
+        .get(header::AUTHORIZATION)
+        .ok_or_else(|| AppError::unauthorized("missing Authorization header"))?
+        .to_str()
+        .map_err(|_| AppError::unauthorized("invalid Authorization header"))?
+        .strip_prefix("Bearer ")
+        .ok_or_else(|| AppError::unauthorized("expected Bearer token"))
+}
+
+/// A valid token is not enough. The device must still belong to the account
+/// and its session must not have ended, so removing a device or signing it
+/// out takes effect on its next request.
+impl FromRequestParts<AppState> for DeviceSession {
+    type Rejection = AppError;
+
+    async fn from_request_parts(parts: &mut Parts, state: &AppState) -> AppResult<Self> {
+        let rejected = || AppError::unauthorized("access token is invalid or expired");
+        let claims = decode_claims(&state.config, bearer_token(parts)?)?;
+        let session = Self {
+            account_id: Uuid::parse_str(&claims.sub).map_err(|_| rejected())?,
+            device_id: claims.did.ok_or_else(rejected)?,
+            family_id: claims.sid.ok_or_else(rejected)?,
+        };
+        let access_state = sqlx::query_scalar::<_, String>(
+            "SELECT a.access_state FROM cloud_accounts a
+             WHERE a.id = $1
+               AND EXISTS (SELECT 1 FROM cloud_devices d WHERE d.id = $2 AND d.account_id = a.id)
+               AND EXISTS (
+                   SELECT 1 FROM cloud_refresh_tokens t
+                   WHERE t.family_id = $3 AND t.device_id = $2
+                     AND t.revoked_at IS NULL AND t.expires_at > NOW()
+               )",
+        )
+        .bind(session.account_id)
+        .bind(session.device_id)
+        .bind(session.family_id)
+        .fetch_optional(&state.db)
+        .await?
+        .ok_or_else(rejected)?;
+        if access_state != "active" {
+            return Err(AppError::forbidden("this account is locked"));
+        }
+        Ok(session)
+    }
 }
 
 pub fn refresh_token_expiry() -> DateTime<Utc> {
@@ -200,18 +299,7 @@ impl FromRequestParts<AppState> for AuthenticatedAccount {
     type Rejection = AppError;
 
     async fn from_request_parts(parts: &mut Parts, state: &AppState) -> AppResult<Self> {
-        let auth_value = parts
-            .headers
-            .get(header::AUTHORIZATION)
-            .ok_or_else(|| AppError::unauthorized("missing Authorization header"))?
-            .to_str()
-            .map_err(|_| AppError::unauthorized("invalid Authorization header"))?;
-
-        let token = auth_value
-            .strip_prefix("Bearer ")
-            .ok_or_else(|| AppError::unauthorized("expected Bearer token"))?;
-
-        let account_id = decode_access_token(&state.config, token)?;
+        let account_id = decode_access_token(&state.config, bearer_token(parts)?)?;
 
         let access_state = sqlx::query_scalar::<_, String>(
             "SELECT access_state FROM cloud_accounts WHERE id = $1",
@@ -256,9 +344,11 @@ mod tests {
     fn pinned_claims() -> AccessClaims {
         AccessClaims {
             sub: PINNED_ACCOUNT_ID.into(),
-            email: "player@example.com".into(),
+            email: Some("player@example.com".into()),
             exp: 4_102_444_800,
             iat: 1_767_225_600,
+            sid: None,
+            did: None,
         }
     }
 
@@ -330,6 +420,25 @@ mod tests {
         let header = jsonwebtoken::decode_header(&token).unwrap();
         assert_eq!(header.alg, jsonwebtoken::Algorithm::HS256);
         assert_eq!(decode_access_token(&config, &token).unwrap(), account_id);
+    }
+
+    #[test]
+    fn a_device_token_names_its_session_and_is_no_old_token() {
+        let config = test_config();
+        let session = DeviceSession {
+            account_id: Uuid::new_v4(),
+            device_id: Uuid::new_v4(),
+            family_id: Uuid::new_v4(),
+        };
+        let (token, _) = create_device_access_token(&config, &session).unwrap();
+        let claims = decode_claims(&config, &token).unwrap();
+        assert_eq!(claims.sid, Some(session.family_id));
+        assert_eq!(claims.did, Some(session.device_id));
+        assert_eq!(claims.email, None);
+        assert!(matches!(
+            decode_access_token(&config, &token),
+            Err(AppError::Unauthorized(_))
+        ));
     }
 
     #[test]

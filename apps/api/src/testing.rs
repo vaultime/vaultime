@@ -13,7 +13,9 @@ use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::extract::connect_info::MockConnectInfo;
 use axum::http::{Method, Request, StatusCode, header};
+use ed25519_dalek::{Signer, SigningKey};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 use tower::ServiceExt;
 use uuid::Uuid;
@@ -51,6 +53,53 @@ impl Session {
             access: token("access_token"),
             refresh: token("refresh_token"),
         }
+    }
+}
+
+/// The keys an app of 0.8 would make for a new account. They only have the
+/// right form, the server cannot tell them from real ones.
+pub struct NewAccount {
+    pub signer: SigningKey,
+    body: Value,
+}
+
+impl NewAccount {
+    pub fn new(username: &str) -> Self {
+        let seed: [u8; 32] = Sha256::digest(username.to_lowercase().as_bytes()).into();
+        let signer = SigningKey::from_bytes(&seed);
+        let body = json!({
+            "username": username,
+            "kdf": { "salt": hex::encode(&seed[..16]), "memory_kib": 65536, "passes": 3, "lanes": 4 },
+            "login_key": hex::encode(Sha256::digest([seed.as_slice(), b"login"].concat())),
+            "recovery_login_key": hex::encode(Sha256::digest([seed.as_slice(), b"recovery"].concat())),
+            "password_wrap": "aa".repeat(72),
+            "recovery_wrap": "bb".repeat(72),
+            "key_id": hex::encode(&seed[16..]),
+            "signing_key": hex::encode(signer.verifying_key().to_bytes()),
+            "device": {
+                "client_device_id": format!("pc-{}", username.to_lowercase()),
+                "device_name": "Vaultime Windows Desktop",
+                "platform": "windows",
+                "app_version": "0.8.0",
+                "sealed_name": "00ff",
+            },
+        });
+        Self { signer, body }
+    }
+
+    pub fn body(&self) -> &Value {
+        &self.body
+    }
+
+    pub fn edit(&mut self, change: impl FnOnce(&mut Value)) {
+        change(&mut self.body);
+    }
+
+    /// The signature of the sign-up as the app would make it.
+    pub fn signature_of_body(&self) -> String {
+        let digest = hex::encode(Sha256::digest(self.body.to_string().as_bytes()));
+        let message = format!("vaultime signup v1\n{digest}");
+        hex::encode(self.signer.sign(message.as_bytes()).to_bytes())
     }
 }
 
@@ -152,6 +201,30 @@ impl Server {
             .await;
         assert_eq!(status, StatusCode::CREATED, "{answer}");
         Session::of(&answer)
+    }
+
+    /// Signs up an account of 0.8 with `signature` in its header.
+    pub async fn sign_up_with_keys(
+        &self,
+        account: &NewAccount,
+        signature: String,
+    ) -> (StatusCode, Value) {
+        let request = Request::builder()
+            .method(Method::POST)
+            .uri("/v2/auth/signup")
+            .header(header::CONTENT_TYPE, "application/json")
+            .header("vaultime-signature", signature)
+            .body(Body::from(account.body.to_string()))
+            .unwrap();
+        let response = self.router.clone().oneshot(request).await.unwrap();
+        let status = response.status();
+        let bytes = to_bytes(response.into_body(), MAX_ANSWER_BYTES)
+            .await
+            .unwrap();
+        (
+            status,
+            serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+        )
     }
 
     pub async fn refresh(&self, refresh_token: &str) -> (StatusCode, Value) {

@@ -8,7 +8,7 @@ use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
 use crate::AppState;
-use crate::auth::AuthenticatedAccount;
+use crate::auth::{AuthenticatedAccount, DeviceSession};
 use crate::constants::{MAX_DEVICE_FIELD_CHARS, MAX_DEVICES_PER_ACCOUNT, MAX_SEALED_NAME_CHARS};
 use crate::error::{AppError, AppResult};
 use crate::models::{DeviceResponse, RegisterDeviceRequest};
@@ -123,6 +123,14 @@ pub async fn list(
     State(state): State<AppState>,
 ) -> AppResult<Json<Vec<DeviceResponse>>> {
     rows_of(&state, auth.account_id).await
+}
+
+/// The devices of the account, for a device signed in from 0.8 on.
+pub async fn list_for_device(
+    session: DeviceSession,
+    State(state): State<AppState>,
+) -> AppResult<Json<Vec<DeviceResponse>>> {
+    rows_of(&state, session.account_id).await
 }
 
 async fn rows_of(state: &AppState, account_id: Uuid) -> AppResult<Json<Vec<DeviceResponse>>> {

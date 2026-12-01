@@ -4,20 +4,22 @@
 //! What the server knows of an account's keys from Vaultime 0.8 on: how the
 //! app stretches the password, never the password itself.
 
+use ed25519_dalek::{Signature, VerifyingKey};
 use hmac::{Hmac, KeyInit, Mac};
-use serde::Serialize;
-use sha2::Sha256;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use sqlx::FromRow;
 
 use crate::constants::{
-    DEFAULT_KDF_LANES, DEFAULT_KDF_MEMORY_KIB, DEFAULT_KDF_PASSES, KDF_SALT_BYTES,
-    SIGN_IN_NAME_MAX_CHARS,
+    DEFAULT_KDF_LANES, DEFAULT_KDF_MEMORY_KIB, DEFAULT_KDF_PASSES, KDF_SALT_BYTES, KEY_ID_BYTES,
+    LOGIN_KEY_BYTES, MAX_KDF_LANES, MAX_KDF_MEMORY_KIB, MAX_KDF_PASSES, MAX_WRAP_HEX_CHARS,
+    SIGN_IN_NAME_MAX_CHARS, USERNAME_MAX_CHARS, USERNAME_MIN_CHARS,
 };
 use crate::error::{AppError, AppResult};
 
 /// How the app stretches a password with Argon2id, which it needs before it
 /// can sign in.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, FromRow)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, FromRow)]
 pub struct KdfSettings {
     #[sqlx(rename = "kdf_salt")]
     pub salt: String,
@@ -45,6 +47,107 @@ impl KdfSettings {
             lanes: DEFAULT_KDF_LANES,
         }
     }
+
+    /// Refuses settings weaker than the app's own, so a server cannot be
+    /// told to keep a password that is cheap to guess, and ones so large an
+    /// app on a phone could not run them.
+    pub fn check(&self) -> AppResult<()> {
+        hex_bytes("kdf salt", &self.salt, KDF_SALT_BYTES)?;
+        let within = (DEFAULT_KDF_MEMORY_KIB..=MAX_KDF_MEMORY_KIB).contains(&self.memory_kib)
+            && (DEFAULT_KDF_PASSES..=MAX_KDF_PASSES).contains(&self.passes)
+            && (1..=MAX_KDF_LANES).contains(&self.lanes);
+        if !within {
+            return Err(AppError::bad_request(
+                "the password is stretched with settings this server does not take",
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// What a login key is a hash of, so a login key and a recovery login key
+/// never match each other's hash.
+pub enum LoginKind {
+    Password,
+    Recovery,
+}
+
+/// How the server keeps a login key the app derived. The app stretched the
+/// password already, and the wrapped account key in the same row allows the
+/// same guessing, so a slow hash or a pepper here would add nothing.
+pub fn login_hash(kind: &LoginKind, login_key: &str) -> AppResult<String> {
+    let bytes = hex_bytes("login key", login_key, LOGIN_KEY_BYTES)?;
+    let mut hasher = Sha256::new();
+    hasher.update(match kind {
+        LoginKind::Password => b"vaultime login v1\n".as_slice(),
+        LoginKind::Recovery => b"vaultime recovery login v1\n".as_slice(),
+    });
+    hasher.update(&bytes);
+    Ok(hex::encode(hasher.finalize()))
+}
+
+/// A username for a new account: letters, digits, dots, dashes and
+/// underscores, lowercase.
+pub fn new_username(raw: &str) -> AppResult<String> {
+    let name = raw.trim().to_ascii_lowercase();
+    let length = name.chars().count();
+    let allowed = name
+        .bytes()
+        .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'_'));
+    if !(USERNAME_MIN_CHARS..=USERNAME_MAX_CHARS).contains(&length) || !allowed {
+        return Err(AppError::bad_request(format!(
+            "a username has {USERNAME_MIN_CHARS} to {USERNAME_MAX_CHARS} letters, digits, dots, dashes or underscores"
+        )));
+    }
+    Ok(name)
+}
+
+/// Checks a wrapped key's form. Only the app can open it.
+pub fn check_wrap(field: &str, wrap: &str) -> AppResult<()> {
+    if wrap.is_empty() || wrap.len() > MAX_WRAP_HEX_CHARS || hex::decode(wrap).is_err() {
+        return Err(AppError::bad_request(format!(
+            "{field} is not a wrapped key"
+        )));
+    }
+    Ok(())
+}
+
+/// Checks a key id's form.
+pub fn check_key_id(key_id: &str) -> AppResult<()> {
+    hex_bytes("key id", key_id, KEY_ID_BYTES).map(drop)
+}
+
+/// The public half of an account's signing key.
+pub fn signing_key(hex_key: &str) -> AppResult<VerifyingKey> {
+    let bytes: [u8; 32] = hex_bytes("signing key", hex_key, 32)?
+        .try_into()
+        .map_err(|_| AppError::bad_request("signing key is not a key"))?;
+    VerifyingKey::from_bytes(&bytes).map_err(|_| AppError::bad_request("signing key is not a key"))
+}
+
+/// Checks that the new account's signing key signed its own sign-up, so the
+/// key the server keeps is one the app holds.
+pub fn verify_sign_up(key: &VerifyingKey, body: &[u8], signature: Option<&str>) -> AppResult<()> {
+    let mut message = b"vaultime signup v1\n".to_vec();
+    message.extend_from_slice(hex::encode(Sha256::digest(body)).as_bytes());
+    verify(key, &message, signature)
+}
+
+fn verify(key: &VerifyingKey, message: &[u8], signature: Option<&str>) -> AppResult<()> {
+    let refused = || AppError::forbidden("the request is not signed by the account");
+    let bytes: [u8; 64] = signature
+        .and_then(|value| hex::decode(value.trim()).ok())
+        .and_then(|bytes| bytes.try_into().ok())
+        .ok_or_else(refused)?;
+    key.verify_strict(message, &Signature::from_bytes(&bytes))
+        .map_err(|_| refused())
+}
+
+fn hex_bytes(field: &str, value: &str, length: usize) -> AppResult<Vec<u8>> {
+    hex::decode(value)
+        .ok()
+        .filter(|bytes| bytes.len() == length)
+        .ok_or_else(|| AppError::bad_request(format!("{field} must be {length} bytes as hex")))
 }
 
 /// A name typed to sign in, as accounts are looked up. Names of 0.7 were
@@ -75,6 +178,75 @@ mod tests {
             first.salt,
             KdfSettings::made_up("anna", "other-secret").salt
         );
+    }
+
+    #[test]
+    fn settings_below_the_apps_own_are_refused() {
+        let made_up = KdfSettings::made_up("anna", "secret");
+        assert!(made_up.check().is_ok());
+        for weaker in [
+            KdfSettings {
+                memory_kib: DEFAULT_KDF_MEMORY_KIB - 1,
+                ..made_up.clone()
+            },
+            KdfSettings {
+                passes: DEFAULT_KDF_PASSES - 1,
+                ..made_up.clone()
+            },
+            KdfSettings {
+                lanes: 0,
+                ..made_up.clone()
+            },
+            KdfSettings {
+                memory_kib: MAX_KDF_MEMORY_KIB + 1,
+                ..made_up.clone()
+            },
+            KdfSettings {
+                salt: "00ff".into(),
+                ..made_up.clone()
+            },
+        ] {
+            assert!(weaker.check().is_err(), "{weaker:?}");
+        }
+    }
+
+    #[test]
+    fn login_keys_hash_apart_by_kind() {
+        let key = "ab".repeat(LOGIN_KEY_BYTES);
+        let password = login_hash(&LoginKind::Password, &key).unwrap();
+        assert_eq!(password.len(), 64);
+        assert_ne!(password, login_hash(&LoginKind::Recovery, &key).unwrap());
+        assert!(login_hash(&LoginKind::Password, "abcd").is_err());
+    }
+
+    #[test]
+    fn new_usernames_keep_to_a_few_characters() {
+        assert_eq!(new_username(" Anna.B_2-x ").unwrap(), "anna.b_2-x");
+        for refused in [
+            "ab",
+            "anna b",
+            "anna@example.com",
+            "änna",
+            &"a".repeat(USERNAME_MAX_CHARS + 1),
+        ] {
+            assert!(new_username(refused).is_err(), "{refused:?}");
+        }
+    }
+
+    #[test]
+    fn only_the_accounts_key_signs_its_sign_up() {
+        use ed25519_dalek::{Signer, SigningKey};
+        let signer = SigningKey::from_bytes(&[7; 32]);
+        let body = br#"{"username":"anna"}"#;
+        let mut message = b"vaultime signup v1\n".to_vec();
+        message.extend_from_slice(hex::encode(Sha256::digest(body)).as_bytes());
+        let signature = hex::encode(signer.sign(&message).to_bytes());
+        let key = signing_key(&hex::encode(signer.verifying_key().to_bytes())).unwrap();
+        assert!(verify_sign_up(&key, body, Some(&signature)).is_ok());
+        assert!(verify_sign_up(&key, br#"{"username":"ben"}"#, Some(&signature)).is_err());
+        assert!(verify_sign_up(&key, body, None).is_err());
+        let other = SigningKey::from_bytes(&[8; 32]).verifying_key();
+        assert!(verify_sign_up(&other, body, Some(&signature)).is_err());
     }
 
     #[test]
