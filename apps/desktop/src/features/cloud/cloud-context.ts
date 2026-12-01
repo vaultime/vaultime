@@ -4,6 +4,7 @@
 import { createContext, useContext } from "react";
 import type {
   AutoMerge,
+  ClaimStatus,
   CloudAccount,
   CloudBackupRecord,
   CloudBackupRestoreResult,
@@ -13,9 +14,11 @@ import type {
   CloudServerInfo,
   CloudStorage,
   GameChoice,
+  LinkStatus,
   MergePreview,
   MergeSummary,
   OldAccount,
+  OpenedLink,
 } from "@/lib/types";
 import type { HomeNetwork, ShownRecoveryKey, UntrustedServer } from "./cloud-store";
 
@@ -62,6 +65,16 @@ export interface CloudSessionContextValue {
   signOut: () => Promise<void>;
   /** Tells the server this PC's name again, as after a rename. */
   describeDevice: () => Promise<void>;
+  /** On a PC, opens a link for a phone to join this account, with the QR code that shows it. */
+  openLink: () => Promise<OpenedLink>;
+  linkStatus: () => Promise<LinkStatus>;
+  /** Lets in the phone that asks, once the player saw the same digits on both. */
+  approveLink: () => Promise<void>;
+  closeLink: () => Promise<void>;
+  /** On a phone, joins the account of the code read last. Returns the digits its PC shows too. */
+  joinLink: (server: string) => Promise<string>;
+  /** On a phone, asks for the sign-in its PC let it in with. */
+  claimLink: () => Promise<ClaimStatus>;
   /** Every device signed in to the account. */
   listDevices: () => Promise<CloudDevice[]>;
   removeDevice: (deviceId: string) => Promise<void>;

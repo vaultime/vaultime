@@ -9,11 +9,15 @@ import {
   checkCloudServer,
   cloudAccount,
   cloudBackUpIfDue,
+  cloudClaimLink,
+  cloudJoinLink,
   cloudMergeDue,
   mayReachServer,
   openAppSettings,
 } from "@/lib/tauri";
 import type { CloudAccount } from "@/lib/types";
+import { describeError } from "@/lib/utils";
+import { useCloudSession } from "./cloud-context";
 import { CloudSessionProvider } from "./CloudSessionProvider";
 import { HomeNetworkNotice } from "./HomeNetworkNotice";
 import { ServerForm } from "./ServerForm";
@@ -27,6 +31,8 @@ vi.mock("@/lib/tauri", () => ({
   checkCloudServer: vi.fn(),
   cloudAccount: vi.fn(),
   cloudBackUpIfDue: vi.fn(async () => null),
+  cloudClaimLink: vi.fn(),
+  cloudJoinLink: vi.fn(),
   cloudMergeDue: vi.fn(async () => []),
   cloudOldAccount: vi.fn(async () => null),
   isDevelopmentBuild: vi.fn(async () => false),
@@ -52,7 +58,46 @@ beforeEach(() => {
   vi.mocked(cloudMergeDue).mockClear();
 });
 
+/** Joins by code and claims the sign-in, as the dialog of the Cloud page does. */
+function Joiner({ heard }: { heard: string[] }) {
+  const { account, claimLink, joinLink } = useCloudSession();
+  const said = (result: string) => heard.push(result);
+  return (
+    <>
+      <button onClick={() => void joinLink(HOME.server).then(said, (error: unknown) => said(describeError(error)))}>
+        Join
+      </button>
+      <button onClick={() => void claimLink().then(said)}>Claim</button>
+      <p>{account ? `Signed in as ${account.username}` : "Signed out"}</p>
+    </>
+  );
+}
+
 describe("a phone and its server at home", () => {
+  it("joins by code only once the player allowed the server, and reads the account it joined", async () => {
+    vi.mocked(cloudAccount).mockResolvedValueOnce(null).mockResolvedValue(HOME);
+    vi.mocked(allowServer).mockResolvedValueOnce(false).mockResolvedValue(true);
+    vi.mocked(cloudJoinLink).mockResolvedValue("482915");
+    vi.mocked(cloudClaimLink).mockResolvedValue("joined");
+    const heard: string[] = [];
+    start(<Joiner heard={heard} />);
+    await screen.findByText("Signed out");
+
+    fireEvent.click(screen.getByRole("button", { name: "Join" }));
+    await waitFor(() => expect(heard).toHaveLength(1));
+    expect(heard[0]).toMatch(/Nearby devices/);
+    expect(cloudJoinLink).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("button", { name: "Join" }));
+    await waitFor(() => expect(heard).toHaveLength(2));
+    expect(heard[1]).toBe("482915");
+    expect(allowServer).toHaveBeenLastCalledWith(HOME.server);
+
+    fireEvent.click(screen.getByRole("button", { name: "Claim" }));
+    expect(await screen.findByText("Signed in as player")).toBeTruthy();
+    expect(heard[2]).toBe("joined");
+  });
+
   it("asks on Connect and offers Android's settings once refused, before it reaches out", async () => {
     vi.mocked(cloudAccount).mockResolvedValue(null);
     vi.mocked(allowServer).mockResolvedValue(false);

@@ -11,17 +11,23 @@ import {
   allowServer,
   checkCloudServer,
   cloudAccount,
+  cloudApproveLink,
   cloudBackUpIfDue,
   cloudBackups,
   cloudChangePassword,
+  cloudClaimLink,
+  cloudCloseLink,
   cloudDeleteBackup,
   cloudDescribeDevice,
   cloudDevices,
+  cloudJoinLink,
+  cloudLinkStatus,
   cloudMerge,
   cloudMergeDue,
   cloudMoveOldAccount,
   cloudNewRecoveryKey,
   cloudOldAccount,
+  cloudOpenLink,
   cloudPcs,
   cloudPreviewMerge,
   cloudReclaimPc,
@@ -395,6 +401,31 @@ export class CloudStore {
 
   /** Tells the server this PC's name again, as after a rename. */
   readonly describeDevice = async () => this.signedIn(cloudDescribeDevice);
+
+  /** On a PC, opens a link for a phone to join this account. */
+  readonly openLink = async () => this.signedIn(cloudOpenLink);
+
+  readonly linkStatus = async () => this.signedIn(cloudLinkStatus);
+
+  readonly approveLink = async () => this.signedIn(cloudApproveLink);
+
+  readonly closeLink = async () => cloudCloseLink();
+
+  /**
+   * On a phone, joins the account of the code it read once the player
+   * allowed the network at home for a server there. Returns the digits.
+   */
+  readonly joinLink = async (server: string) => {
+    if (!(await this.reachable(server, true))) throw new Error(HOME_NETWORK_REFUSED);
+    return cloudJoinLink();
+  };
+
+  /** On a phone, asks for the sign-in its PC let it in with, and reads the account once it came. */
+  readonly claimLink = async () => {
+    const status = await cloudClaimLink();
+    if (status === "joined") await this.signedInAnew();
+    return status;
+  };
 
   readonly listDevices = async () => this.signedIn(cloudDevices);
 
