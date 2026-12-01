@@ -885,6 +885,69 @@ fn the_player_can_vouch_for_a_new_key_of_a_merged_pc() {
     assert_eq!(desktop.status(&later.id), STATUS_LOCAL);
 }
 
+/// `pc` goes back to one of its own backups, which gives it a new key.
+fn restore_own(pc: &Pc, backup: &Path) {
+    pc.act();
+    import_local_backup(&pc.db, &pc.assets, &pc.context, backup, true).unwrap();
+}
+
+#[test]
+fn a_pc_that_restored_its_backups_keeps_the_trust_of_the_pcs_it_merged_with() {
+    let desktop = Pc::new("desktop");
+    let laptop = Pc::new("laptop");
+    let game = laptop.game("Hades", None);
+    laptop.play(&game, 20);
+    desktop.merge(&laptop.back_up(), &[]);
+
+    // Two restores, each handing over to a new key, before the desktop sees
+    // the laptop again.
+    restore_own(&laptop, &laptop.back_up());
+    let after_one = laptop.play(&game, 10);
+    restore_own(&laptop, &laptop.back_up());
+    let after_two = laptop.play(&game, 5);
+
+    let backup = laptop.back_up();
+    let preview = desktop.preview(&backup).unwrap();
+    assert!(!preview.unknown_keys);
+    assert_eq!((preview.new_sessions, preview.failing), (2, 0));
+    desktop.merge(&backup, &[]);
+    assert_eq!(desktop.status(&after_one), STATUS_LOCAL);
+    assert_eq!(desktop.status(&after_two), STATUS_LOCAL);
+    assert!(desktop.adopted(&after_two));
+}
+
+#[test]
+fn a_key_that_claims_a_handover_it_was_not_given_does_not_count() {
+    let desktop = Pc::new("desktop");
+    let laptop = Pc::new("laptop");
+    let game = laptop.game("Hades", None);
+    laptop.play(&game, 20);
+    desktop.merge(&laptop.back_up(), &[]);
+
+    // A real handover signature of the laptop's key, made for another key,
+    // copied into the first entry of a ledger that claims to be the laptop.
+    laptop.act();
+    let other = ledger::test_pc("laptop").0;
+    let other = crate::hex::encode(other.verifying_key().as_bytes());
+    let handover =
+        ledger::sign(format!("vaultime ledger handover v1\nlaptop\n{other}").as_bytes()).unwrap();
+    let impostor = ledger::test_pc("laptop");
+    ledger::act_as(Some(&impostor));
+    laptop
+        .db
+        .with_transaction(|conn| ledger::begin_new_key(conn, &handover, "restore"))
+        .unwrap();
+    let forged = sessions::create_session(&laptop.db, &game, "laptop").unwrap();
+    sessions::end_session(&laptop.db, &forged.id, 600_000, 600_000, 0, STATUS_LOCAL).unwrap();
+    let backup = laptop.back_up();
+
+    let preview = desktop.preview(&backup).unwrap();
+    assert!(preview.unknown_keys);
+    assert_eq!((preview.new_sessions, preview.failing), (1, 1));
+    desktop.merge(&backup, &[]);
+    assert_eq!(desktop.status(&forged.id), integrity::STATUS_SUSPICIOUS);
+}
+
 #[test]
 fn refuses_to_merge_while_this_pcs_ledger_fails_its_check() {
     let desktop = Pc::new("desktop");

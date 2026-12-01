@@ -43,6 +43,8 @@ When a PC signs with a new key, for example after its key file was lost, its new
 
 Only confirm when you know the backup really comes from that PC.
 
+A restore gives a PC a new key as well, but there its old key hands over to the new one. PCs that trusted the old key take the new one without asking.
+
 ## Running sessions
 
 A session that was still running on the other PC when its backup was made does not come in with a merge. It waits for a later backup, once it has ended there.

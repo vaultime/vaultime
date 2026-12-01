@@ -84,6 +84,9 @@ pub(super) struct LedgerRow {
 pub(super) struct LedgerState {
     pub(super) broken: HashSet<String>,
     pub(super) devices: HashMap<String, String>,
+    /// The earlier key and its signature that handed over to each key whose
+    /// sound ledger begins with a handover.
+    pub(super) handovers: HashMap<String, (String, String)>,
 }
 
 /// One key's ledger as checked up to its newest entry.
@@ -98,6 +101,8 @@ pub(super) struct KeyChain {
     pub(super) signed: bool,
     /// The PC its first entry names.
     pub(super) device: Option<String>,
+    /// The earlier key and signature its first entry carries, if any.
+    pub(super) handover: Option<(String, String)>,
 }
 
 /// `chain` with one more entry, whose signature is checked once it is known
@@ -118,16 +123,25 @@ fn step(chain: Option<KeyChain>, entry: &LedgerRow) -> KeyChain {
     let follows = entry.sequence == expected_sequence
         && entry.hash_prev.as_deref() == previous
         && entry.hash_self == expected_hash;
-    let named = (entry.sequence == 1 && entry.entry_type == ENTRY_BEGAN)
+    let first = (entry.sequence == 1 && entry.entry_type == ENTRY_BEGAN)
         .then(|| serde_json::from_str::<Value>(&entry.payload_json).ok())
-        .flatten()
+        .flatten();
+    let named = first
+        .as_ref()
         .and_then(|payload| Some(payload.get("device_id")?.as_str()?.to_owned()));
+    let handover = first.as_ref().and_then(|payload| {
+        Some((
+            payload.get("handed_over_by")?.as_str()?.to_owned(),
+            payload.get("handover")?.as_str()?.to_owned(),
+        ))
+    });
     let linked = follows && chain.as_ref().is_none_or(|chain| chain.linked);
     KeyChain {
         sequence: entry.sequence,
         hash: entry.hash_self.clone(),
         linked,
         signed: false,
+        handover: handover.or_else(|| chain.as_ref().and_then(|chain| chain.handover.clone())),
         device: named.or_else(|| chain.and_then(|chain| chain.device)),
     }
 }
@@ -255,6 +269,8 @@ pub(super) fn state_of(
     for (key_id, chain) in chains {
         if !(chain.linked && chain.signed) {
             state.broken.insert(key_id.clone());
+        } else if let Some(handover) = &chain.handover {
+            state.handovers.insert(key_id.clone(), handover.clone());
         }
         if let Some(device) = &chain.device {
             state.devices.insert(key_id.clone(), device.clone());

@@ -275,7 +275,8 @@ App logs: `%LOCALAPPDATA%\com.vaultime.app\logs` on Windows and
   claims to be this PC, the keys trusted for a PC (those alone), for a PC
   seen without keys of its own those of the backup's PC if that one was
   trusted before, and the backup's keys for PCs never seen. Keys of a PC never seen are trusted on its first merge and
-  recorded with `trusted` entries. Any other new key counts only when the
+  recorded with `trusted` entries. A key that a trusted key of the backup's
+  PC handed over to in a sound ledger counts as well. Any other new key counts only when the
   player confirms it, which also vouches for its sessions that came in
   unvouched. From the cloud, a first merge counts only the keys that PC
   registered with the server, which keeps every key it was given, and the

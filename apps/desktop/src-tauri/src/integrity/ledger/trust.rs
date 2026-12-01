@@ -5,7 +5,7 @@ use super::checks::{ledger_state, trust_entries, trusted_by};
 use super::identity::{own_keys, this_device};
 use super::pins::{StoredPin, pin_matches, pin_point, pins_vouch_for_time, session_pins};
 use super::{ENTRY_PINNED, ENTRY_TRUSTED};
-use super::{append, ledger_error};
+use super::{append, ledger_error, signed_by};
 use crate::db::models::{Session, SessionEvent};
 use crate::error::Result;
 use rusqlite::Connection;
@@ -19,6 +19,44 @@ use std::collections::{HashMap, HashSet};
 pub enum Viewpoint<'a> {
     ThisPc,
     Keys(&'a HashSet<String>),
+}
+
+/// `trusted`, the keys this PC trusts for `device`, with the keys they handed
+/// over to in the ledgers of `conn`: a sound ledger that begins naming
+/// `device`, handed over by a trusted key with a good signature, as after a
+/// restore of that PC, and so on along a line of restores.
+fn handed_over(
+    conn: &Connection,
+    device: &str,
+    trusted: &HashSet<String>,
+) -> Result<HashSet<String>> {
+    let state = ledger_state(conn)?;
+    let mut keys = trusted.clone();
+    loop {
+        let more: Vec<String> = state
+            .handovers
+            .iter()
+            .filter(|(new, (old, signature))| {
+                !keys.contains(*new)
+                    && keys.contains(old)
+                    && state.devices.get(*new).is_some_and(|named| named == device)
+                    && handover_signed(old, device, new, signature)
+            })
+            .map(|(new, _)| new.clone())
+            .collect();
+        if more.is_empty() {
+            return Ok(keys);
+        }
+        keys.extend(more);
+    }
+}
+
+fn handover_signed(old: &str, device: &str, new: &str, signature: &str) -> bool {
+    signed_by(
+        old,
+        &super::identity::handover_message(device, new),
+        signature,
+    )
 }
 
 /// The keys whose ledgers name `device_id` in their first entry. Anyone can
@@ -166,7 +204,11 @@ impl Trust {
         let own = own_keys()?;
         let known = all_trusted(local)?;
         let seen = seen_devices(local)?;
-        let trusted = known.get(source).cloned().unwrap_or_default();
+        // Only the backup's own PC brings its ledgers along.
+        let trusted = match known.get(source) {
+            Some(trusted) => handed_over(staged, source, trusted)?,
+            None => HashSet::new(),
+        };
         let first_merge = source != this && trusted.is_empty() && !seen.contains(source);
         let claimed = claimed_keys(staged, source)?;
         let (source_keys, unknown) = if source == this {
