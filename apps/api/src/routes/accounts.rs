@@ -13,7 +13,8 @@ use axum::http::{HeaderMap, StatusCode};
 use uuid::Uuid;
 
 use super::auth::{
-    NO_NEW_ACCOUNTS, below_account_cap, insert_refresh_token, lock_sign_ups, user_agent,
+    NO_NEW_ACCOUNTS, SessionKind, below_account_cap, insert_refresh_token, lock_sign_ups, rotate,
+    user_agent,
 };
 use super::devices::{NewDevice, upsert};
 use crate::AppState;
@@ -27,7 +28,10 @@ use crate::keys::{
     signing_key, verify_sign_up,
 };
 use crate::limits::client_key;
-use crate::models::{AccountResponse, KdfSettingsRequest, NewAccountRequest, SessionResponse};
+use crate::models::{
+    AccountResponse, KdfSettingsRequest, NewAccountRequest, RefreshRequest, SessionResponse,
+    TokensResponse,
+};
 
 /// The header that carries the signature of a request the account signs.
 pub const SIGNATURE_HEADER: &str = "vaultime-signature";
@@ -180,6 +184,43 @@ pub async fn sign_up(
     ))
 }
 
+/// Renews the session of a device.
+pub async fn refresh(
+    State(state): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Json(payload): Json<RefreshRequest>,
+) -> AppResult<Json<TokensResponse>> {
+    if !state
+        .limits
+        .auth_by_client
+        .allow(&client_key(peer, &headers))
+    {
+        return Err(AppError::too_many_requests());
+    }
+    let rotated = rotate(
+        &state,
+        &payload.refresh_token,
+        user_agent(&headers),
+        SessionKind::Device,
+    )
+    .await?;
+    let session = DeviceSession {
+        account_id: rotated.account_id,
+        device_id: rotated
+            .device_id
+            .ok_or_else(|| AppError::unauthorized("refresh token is invalid or expired"))?,
+        family_id: rotated.family_id,
+    };
+    let (access_token, expires_at) = create_device_access_token(&state.config, &session)?;
+    Ok(Json(TokensResponse {
+        access_token,
+        refresh_token: rotated.refresh_token,
+        expires_at,
+        refresh_expires_at: rotated.refresh_expires_at,
+    }))
+}
+
 #[cfg(all(test, feature = "db-tests"))]
 mod tests {
     use axum::http::{Method, StatusCode};
@@ -281,6 +322,48 @@ mod tests {
             .await;
         assert_eq!(status, StatusCode::CONFLICT, "{answer}");
         assert_eq!(error_of(&answer).1, "that username is taken");
+    }
+
+    #[sqlx::test]
+    async fn a_device_session_renews_only_as_one(db: PgPool) {
+        let server = Server::new(db);
+        let anna = NewAccount::new("anna");
+        let (_, session) = server
+            .sign_up_with_keys(&anna, anna.signature_of_body())
+            .await;
+        // Never as a session of 0.7.
+        let refresh = session["refresh_token"].as_str().unwrap();
+        let (status, _) = server.refresh(refresh).await;
+        assert_eq!(
+            status,
+            StatusCode::UNAUTHORIZED,
+            "the route of 0.7 refuses it"
+        );
+        let (status, renewed) = server
+            .send(
+                Method::POST,
+                "/v2/auth/refresh",
+                None,
+                Some(json!({ "refresh_token": refresh })),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{renewed}");
+        let access = renewed["access_token"].as_str().unwrap();
+        let (status, _) = server
+            .send(Method::GET, "/v2/devices", Some(access), None)
+            .await;
+        assert_eq!(status, StatusCode::OK);
+
+        let old = server.sign_up("player@example.com").await;
+        let (status, _) = server
+            .send(
+                Method::POST,
+                "/v2/auth/refresh",
+                None,
+                Some(json!({ "refresh_token": old.refresh })),
+            )
+            .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
     }
 
     #[sqlx::test]

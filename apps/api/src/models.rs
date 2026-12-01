@@ -43,6 +43,15 @@ pub struct NewAccountRequest {
     pub device: RegisterDeviceRequest,
 }
 
+/// New tokens of a session that belongs to a device.
+#[derive(Debug, Serialize)]
+pub struct TokensResponse {
+    pub access_token: String,
+    pub refresh_token: String,
+    pub expires_at: DateTime<Utc>,
+    pub refresh_expires_at: DateTime<Utc>,
+}
+
 /// A session that belongs to one device.
 #[derive(Debug, Serialize)]
 pub struct SessionResponse {
@@ -197,6 +206,7 @@ pub struct RefreshTokenAccountRow {
     pub account_id: Uuid,
     pub username: String,
     pub access_state: String,
+    pub device_id: Option<Uuid>,
 }
 
 #[derive(Debug, Serialize)]

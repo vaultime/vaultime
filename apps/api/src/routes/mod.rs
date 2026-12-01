@@ -39,6 +39,8 @@ pub(crate) fn router(state: AppState) -> Router {
         .route("/v1/auth/password", post(auth::change_password))
         .route("/v2/auth/params", post(accounts::kdf_settings))
         .route("/v2/auth/signup", post(accounts::sign_up))
+        .route("/v2/auth/refresh", post(accounts::refresh))
+        .route("/v2/auth/logout", post(auth::logout))
         .route("/v2/devices", get(devices::list_for_device))
         .route("/v1/devices", get(devices::list))
         .route("/v1/devices/register", post(devices::register))

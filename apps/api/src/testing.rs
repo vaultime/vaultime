@@ -209,13 +209,34 @@ impl Server {
         account: &NewAccount,
         signature: String,
     ) -> (StatusCode, Value) {
-        let request = Request::builder()
-            .method(Method::POST)
-            .uri("/v2/auth/signup")
+        self.send_signed(
+            Method::POST,
+            "/v2/auth/signup",
+            None,
+            &account.body,
+            signature,
+        )
+        .await
+    }
+
+    /// A JSON request with `signature` in its signature header.
+    pub async fn send_signed(
+        &self,
+        method: Method,
+        path: &str,
+        token: Option<&str>,
+        body: &Value,
+        signature: String,
+    ) -> (StatusCode, Value) {
+        let mut request = Request::builder()
+            .method(method)
+            .uri(path)
             .header(header::CONTENT_TYPE, "application/json")
-            .header("vaultime-signature", signature)
-            .body(Body::from(account.body.to_string()))
-            .unwrap();
+            .header("vaultime-signature", signature);
+        if let Some(token) = token {
+            request = request.header(header::AUTHORIZATION, format!("Bearer {token}"));
+        }
+        let request = request.body(Body::from(body.to_string())).unwrap();
         let response = self.router.clone().oneshot(request).await.unwrap();
         let status = response.status();
         let bytes = to_bytes(response.into_body(), MAX_ANSWER_BYTES)

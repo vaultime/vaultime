@@ -190,8 +190,50 @@ pub async fn refresh(
     if !state.limits.auth_by_client.allow(&client) {
         return Err(AppError::too_many_requests());
     }
+    let rotated = rotate(
+        &state,
+        &payload.refresh_token,
+        user_agent(&headers),
+        SessionKind::Legacy,
+    )
+    .await?;
+    Ok(Json(auth_response(
+        &state,
+        rotated.account_id,
+        &rotated.username,
+        rotated.refresh_token,
+        rotated.refresh_expires_at,
+    )?))
+}
+
+/// Which sessions a refresh renews.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum SessionKind {
+    /// Sessions of 0.7, which have no device.
+    Legacy,
+    /// Sessions from 0.8 on, which belong to a device.
+    Device,
+}
+
+/// A refresh token that replaced the one presented.
+pub(super) struct Rotated {
+    pub account_id: Uuid,
+    pub username: String,
+    pub family_id: Uuid,
+    pub device_id: Option<Uuid>,
+    pub refresh_token: String,
+    pub refresh_expires_at: DateTime<Utc>,
+}
+
+/// Replaces a refresh token with a new one of its family.
+pub(super) async fn rotate(
+    state: &AppState,
+    presented: &str,
+    user_agent: Option<&str>,
+    kind: SessionKind,
+) -> AppResult<Rotated> {
     let pepper = &state.config.refresh_token_pepper;
-    let presented_hash = hash_refresh_token(&payload.refresh_token, pepper);
+    let presented_hash = hash_refresh_token(presented, pepper);
     let refresh_token = generate_refresh_token()?;
     let refresh_expires_at = refresh_token_expiry();
 
@@ -200,7 +242,7 @@ pub async fn refresh(
     let row = sqlx::query_as::<_, RefreshTokenAccountRow>(
         r#"
         SELECT t.id, t.family_id, t.revoked_at, t.replaced_at, t.account_id,
-               a.username, a.access_state
+               a.username, a.access_state, t.device_id
         FROM cloud_refresh_tokens t
         JOIN cloud_accounts a ON a.id = t.account_id
         WHERE t.token_hash = $1
@@ -212,6 +254,12 @@ pub async fn refresh(
     .fetch_optional(&mut *tx)
     .await?
     .ok_or_else(|| AppError::unauthorized("refresh token is invalid or expired"))?;
+    // A session of the other kind is refused before anything changes.
+    if row.device_id.is_some() != (kind == SessionKind::Device) {
+        return Err(AppError::unauthorized(
+            "refresh token is invalid or expired",
+        ));
+    }
 
     // A token that a refresh replaced came back, so someone else holds a copy
     // of this session. Ending the whole family locks both out. Right after
@@ -291,21 +339,22 @@ pub async fn refresh(
         row.account_id,
         row.family_id,
         &hash_refresh_token(&refresh_token, pepper),
-        user_agent(&headers),
+        user_agent,
         refresh_expires_at,
-        None,
+        row.device_id,
     )
     .await?;
 
     tx.commit().await?;
 
-    Ok(Json(auth_response(
-        &state,
-        row.account_id,
-        &row.username,
+    Ok(Rotated {
+        account_id: row.account_id,
+        username: row.username,
+        family_id: row.family_id,
+        device_id: row.device_id,
         refresh_token,
         refresh_expires_at,
-    )?))
+    })
 }
 
 pub async fn logout(
