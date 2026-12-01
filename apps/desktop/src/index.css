@@ -352,6 +352,9 @@
   --color-sky: var(--sky);
   --color-scrim: var(--scrim);
   --color-glint: var(--glint);
+  /* A QR code stays dark on light in every look, as scanners read it so. */
+  --color-code-light: #ffffff;
+  --color-code-dark: #000000;
 
   /* shadcn roles used by the ui primitives, mapped onto the palette. */
   --color-ring: var(--ring);
