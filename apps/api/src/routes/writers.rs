@@ -8,6 +8,9 @@
 //! history. The keys that wrote a PC's ledger here are the ones readers
 //! trust for it.
 //!
+//! A new key, as a restore makes one, starts a chain of its own and takes
+//! over once the old key signs a handover from the newest entry.
+//!
 //! A backup moves the entry when the server creates it, before its content
 //! arrives, so the newest entry may belong to a backup whose upload broke
 //! off. Its PC finds that entry in its own ledger and continues from it.
@@ -20,7 +23,7 @@ use uuid::Uuid;
 use super::devices::lock_account;
 use crate::AppState;
 use crate::auth::DeviceSession;
-use crate::constants::{MAX_DEVICE_FIELD_CHARS, MAX_DEVICES_PER_ACCOUNT};
+use crate::constants::{MAX_DEVICE_FIELD_CHARS, MAX_DEVICES_PER_ACCOUNT, MAX_LEDGER_KEYS_PER_PC};
 use crate::error::{AppError, AppResult};
 use crate::keys::{public_key, verify_signed};
 use crate::models::{LedgerMoveRequest, WriterResponse};
@@ -133,15 +136,32 @@ pub(super) async fn advance(
         }
         Some((current_key, sequence, hash)) => {
             let current_head = Entry { sequence, hash };
-            if current_key != writer_key || base.as_ref() != Some(&current_head) {
+            if base.as_ref() != Some(&current_head) {
                 return Err(moved());
             }
-            if head.sequence < current_head.sequence
-                || (head.sequence == current_head.sequence && head != current_head)
-            {
-                return Err(AppError::bad_request(
-                    "the backup's ledger is behind the entry it continues",
-                ));
+            if current_key == writer_key {
+                if head.sequence < current_head.sequence
+                    || (head.sequence == current_head.sequence && head != current_head)
+                {
+                    return Err(AppError::bad_request(
+                        "the backup's ledger is behind the entry it continues",
+                    ));
+                }
+            } else {
+                let Some(handover) = request.handover_signature.as_deref() else {
+                    return Err(moved());
+                };
+                let message = format!(
+                    "vaultime handover v1\n{account_id}\n{pc}\n{}\n{writer_key}",
+                    Entry::named(Some(&current_head)),
+                );
+                verify_signed(
+                    &public_key("writer_key", &current_key)?,
+                    message.as_bytes(),
+                    handover,
+                    "the handover is not signed by the PC's writer key",
+                )?;
+                make_room_for_key(tx, account_id, pc, &writer_key).await?;
             }
         }
     }
@@ -179,6 +199,30 @@ pub(super) async fn advance(
     })
 }
 
+/// Refuses a new key for a PC that has as many as it may keep.
+async fn make_room_for_key(
+    tx: &mut Transaction<'_, Postgres>,
+    account_id: Uuid,
+    pc: &str,
+    key: &str,
+) -> AppResult<()> {
+    let (known, kept) = sqlx::query_as::<_, (bool, i64)>(
+        "SELECT BOOL_OR(public_key = $3) IS TRUE, COUNT(*) FROM cloud_ledger_keys
+         WHERE account_id = $1 AND ledger_device_id = $2",
+    )
+    .bind(account_id)
+    .bind(pc)
+    .bind(key)
+    .fetch_one(&mut **tx)
+    .await?;
+    if !known && kept >= MAX_LEDGER_KEYS_PER_PC {
+        return Err(AppError::conflict(format!(
+            "a PC can register up to {MAX_LEDGER_KEYS_PER_PC} keys"
+        )));
+    }
+    Ok(())
+}
+
 /// The writer of every PC of the account and the newest entry it brought.
 pub async fn list(
     session: DeviceSession,
@@ -212,6 +256,7 @@ mod db_tests {
     use sqlx::PgPool;
     use uuid::Uuid;
 
+    use crate::constants::MAX_LEDGER_KEYS_PER_PC;
     use crate::testing::{NewAccount, Server, error_of};
 
     const PC: &str = "pc-anna";
@@ -222,6 +267,20 @@ mod db_tests {
 
     fn hash(sequence: i64) -> String {
         hex::encode(Sha256::digest(sequence.to_string().as_bytes()))
+    }
+
+    fn public(key: &SigningKey) -> String {
+        hex::encode(key.verifying_key().to_bytes())
+    }
+
+    /// `old`'s consent to `new` writing `PC` from the entry `base` on.
+    fn handover(account_id: Uuid, old: &SigningKey, base: i64, new: &SigningKey) -> String {
+        let message = format!(
+            "vaultime handover v1\n{account_id}\n{PC}\n{base}:{}\n{}",
+            hash(base),
+            public(new)
+        );
+        hex::encode(old.sign(message.as_bytes()).to_bytes())
     }
 
     fn checksum(content: &[u8]) -> String {
@@ -389,6 +448,62 @@ mod db_tests {
             StatusCode::CONFLICT
         );
         assert_eq!(pc.back_up(&writer, Some(5), 5).await.0, StatusCode::CREATED);
+    }
+
+    #[sqlx::test]
+    async fn a_restored_pc_writes_with_a_new_key_once_its_old_key_hands_over(db: PgPool) {
+        let server = Server::with(db, |config| {
+            config.min_backup_interval_secs = 0;
+            config.max_pending_backups_per_account = 10;
+        });
+        let anna = NewAccount::new("anna");
+        let pc = Device::of(&server, server.sign_up_device(&anna).await.access).await;
+        let (old, new) = (key("old"), key("new"));
+        assert_eq!(pc.back_up(&old, None, 3).await.0, StatusCode::CREATED);
+
+        // The new key starts its own chain, from the old key's newest entry.
+        let handed_over = |signer: &SigningKey, base: i64| {
+            let mut body = backup(pc.account, &new, Some(3), 1, b"1");
+            body["handover_signature"] = json!(handover(pc.account, signer, base, &new));
+            body
+        };
+        assert_eq!(
+            pc.create(handed_over(&key("stranger"), 3)).await.0,
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            pc.create(handed_over(&old, 2)).await.0,
+            StatusCode::FORBIDDEN
+        );
+        let (status, answer) = pc.create(handed_over(&old, 3)).await;
+        assert_eq!(status, StatusCode::CREATED, "{answer}");
+        let writers = pc.get("/v2/writers").await;
+        assert_eq!(writers[0]["writer_key"], public(&new));
+        assert_eq!(writers[0]["head_sequence"], 1);
+        let keys = pc.get("/v2/ledger-keys").await;
+        assert_eq!(keys[0]["public_keys"], json!([public(&old), public(&new)]));
+
+        // The old install, should it still run, is refused from then on.
+        assert_eq!(pc.back_up(&old, Some(3), 4).await.0, StatusCode::CONFLICT);
+        assert_eq!(pc.back_up(&new, Some(1), 2).await.0, StatusCode::CREATED);
+
+        // A PC keeps a limited number of keys.
+        sqlx::query(
+            "INSERT INTO cloud_ledger_keys (account_id, ledger_device_id, public_key)
+             SELECT $1, $2, md5(n::text) || md5(n::text) FROM generate_series(3, $3) AS n",
+        )
+        .bind(pc.account)
+        .bind(PC)
+        .bind(MAX_LEDGER_KEYS_PER_PC)
+        .execute(&server.db)
+        .await
+        .unwrap();
+        let third = key("third");
+        let mut body = backup(pc.account, &third, Some(2), 1, b"1");
+        body["handover_signature"] = json!(handover(pc.account, &new, 2, &third));
+        let (status, answer) = pc.create(body).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{answer}");
+        assert_eq!(error_of(&answer).0, "conflict");
     }
 
     #[sqlx::test]

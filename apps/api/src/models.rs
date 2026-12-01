@@ -230,6 +230,9 @@ pub struct LedgerMoveRequest {
     pub head_sequence: i64,
     pub head_hash: String,
     pub writer_signature: String,
+    /// The current writer key's consent to `writer_key` taking over, as when
+    /// a restore gave the PC a new key.
+    pub handover_signature: Option<String>,
 }
 
 /// The key that writes a PC's ledger and the newest entry it brought.
