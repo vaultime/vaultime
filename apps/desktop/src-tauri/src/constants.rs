@@ -634,6 +634,34 @@ pub const MAX_ARTWORK_IDS_PER_REQUEST: usize = 10_000;
 
 /// Bytes of an account key and of the keys made from it.
 pub const ACCOUNT_KEY_BYTES: usize = 32;
+/// Random bytes in the salt a password is stretched with. Same as
+/// `KDF_SALT_BYTES` in the API's `constants.rs`.
+pub const KDF_SALT_BYTES: usize = 16;
+/// Memory of Argon2id for a new password and the least taken from a server,
+/// RFC 9106's second recommended setting. Same as `DEFAULT_KDF_MEMORY_KIB`
+/// in the API's `constants.rs`.
+pub const DEFAULT_KDF_MEMORY_KIB: u32 = 64 * 1024;
+/// Passes of Argon2id over that memory, also the least taken. Same as
+/// `DEFAULT_KDF_PASSES` in the API's `constants.rs`.
+pub const DEFAULT_KDF_PASSES: u32 = 3;
+/// Lanes of Argon2id for a new password. Same as `DEFAULT_KDF_LANES` in
+/// the API's `constants.rs`.
+pub const DEFAULT_KDF_LANES: u32 = 4;
+/// Most memory of Argon2id taken from a server. Same as
+/// `MAX_KDF_MEMORY_KIB` in the API's `constants.rs`.
+pub const MAX_KDF_MEMORY_KIB: u32 = 1024 * 1024;
+/// Most passes taken from a server. Same as `MAX_KDF_PASSES` in the API's
+/// `constants.rs`.
+pub const MAX_KDF_PASSES: u32 = 16;
+/// Most lanes taken from a server. Same as `MAX_KDF_LANES` in the API's
+/// `constants.rs`.
+pub const MAX_KDF_LANES: u32 = 16;
+/// Bytes of a stretched password, split into the login key and the key
+/// that opens the account key.
+pub const KDF_OUTPUT_BYTES: usize = 64;
+/// Bytes of a login key. Same as `LOGIN_KEY_BYTES` in the API's
+/// `constants.rs`.
+pub const LOGIN_KEY_BYTES: usize = 32;
 /// Bytes of an account key's id. Same as `KEY_ID_BYTES` in the API's
 /// `constants.rs`.
 pub const KEY_ID_BYTES: usize = 16;

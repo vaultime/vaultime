@@ -1,23 +1,145 @@
 // SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The keys of a cloud account. The account key is random and every key
-//! that encrypts, names, seals or signs for the account is made from it.
+//! The keys of a cloud account. This device stretches the password and
+//! splits the result into a login key, which the server keeps a hash of,
+//! and a key that opens the account key. The account key is random and is
+//! stored on the server only wrapped, so nothing the server holds opens a
+//! backup.
 
+use argon2::{Algorithm, Argon2, Params, Version};
+use chacha20poly1305::aead::{Aead, Payload};
+use chacha20poly1305::{KeyInit, XChaCha20Poly1305, XNonce};
 use ed25519_dalek::SigningKey;
 use hkdf::Hkdf;
 use hmac::{Hmac, Mac};
+use serde::{Deserialize, Serialize};
 use sha2::Sha256;
 
-use crate::constants::{ACCOUNT_KEY_BYTES, KEY_ID_BYTES};
+use crate::constants::{
+    ACCOUNT_KEY_BYTES, DEFAULT_KDF_LANES, DEFAULT_KDF_MEMORY_KIB, DEFAULT_KDF_PASSES,
+    KDF_OUTPUT_BYTES, KDF_SALT_BYTES, KEY_ID_BYTES, LOGIN_KEY_BYTES, MAX_KDF_LANES,
+    MAX_KDF_MEMORY_KIB, MAX_KDF_PASSES,
+};
 use crate::error::{Result, VaultimeError};
 use crate::hex;
 
+const LOGIN_KEY_INFO: &[u8] = b"vaultime login key v1";
+const KEY_ENCRYPTION_INFO: &[u8] = b"vaultime key encryption v1";
 const KEY_ID_LABEL: &[u8] = b"vaultime key id v1";
 const SIGNING_INFO: &[u8] = b"vaultime account signing v1";
 const BACKUP_INFO: &[u8] = b"vaultime backup encryption v1";
 const ARTWORK_INFO: &[u8] = b"vaultime artwork id v1";
 const NAMES_INFO: &[u8] = b"vaultime sealed names v1";
+/// First byte of a wrapped account key, for the format of what follows.
+const WRAP_VERSION: u8 = 1;
+const WRAP_NONCE_BYTES: usize = 24;
+
+/// How a password is stretched with Argon2id. The server hands out the
+/// settings of an account before sign-in, so they are checked here: weaker
+/// ones would make the password cheap to guess, much larger ones would stall
+/// a phone.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KdfSettings {
+    pub salt: [u8; KDF_SALT_BYTES],
+    pub memory_kib: u32,
+    pub passes: u32,
+    pub lanes: u32,
+}
+
+/// The settings as the server sends and keeps them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KdfWire {
+    pub salt: String,
+    pub memory_kib: u32,
+    pub passes: u32,
+    pub lanes: u32,
+}
+
+impl KdfSettings {
+    /// The settings of a new password, with a new salt.
+    pub fn new() -> Result<Self> {
+        Ok(Self {
+            salt: random()?,
+            memory_kib: DEFAULT_KDF_MEMORY_KIB,
+            passes: DEFAULT_KDF_PASSES,
+            lanes: DEFAULT_KDF_LANES,
+        })
+    }
+
+    pub fn from_wire(wire: &KdfWire) -> Result<Self> {
+        let refused = || {
+            VaultimeError::Cloud(
+                "the server asks to stretch the password in a way Vaultime does not take".into(),
+            )
+        };
+        let salt = hex::decode(&wire.salt)
+            .and_then(|bytes| <[u8; KDF_SALT_BYTES]>::try_from(bytes).ok())
+            .ok_or_else(refused)?;
+        let within = (DEFAULT_KDF_MEMORY_KIB..=MAX_KDF_MEMORY_KIB).contains(&wire.memory_kib)
+            && (DEFAULT_KDF_PASSES..=MAX_KDF_PASSES).contains(&wire.passes)
+            && (1..=MAX_KDF_LANES).contains(&wire.lanes);
+        if !within {
+            return Err(refused());
+        }
+        Ok(Self {
+            salt,
+            memory_kib: wire.memory_kib,
+            passes: wire.passes,
+            lanes: wire.lanes,
+        })
+    }
+
+    pub fn wire(&self) -> KdfWire {
+        KdfWire {
+            salt: hex::encode(&self.salt),
+            memory_kib: self.memory_kib,
+            passes: self.passes,
+            lanes: self.lanes,
+        }
+    }
+
+    /// What a password wrap is bound to, so a wrap made under other settings
+    /// does not open and lowering them later gains nothing.
+    fn bound(&self) -> String {
+        format!(
+            "password\n{}\n{}\n{}\n{}",
+            hex::encode(&self.salt),
+            self.memory_kib,
+            self.passes,
+            self.lanes
+        )
+    }
+}
+
+/// The two keys one password gives.
+pub struct PasswordKeys {
+    /// Goes to the server, which keeps only a hash of it.
+    pub login_key: [u8; LOGIN_KEY_BYTES],
+    /// Stays here and opens the account key.
+    key_encryption: [u8; ACCOUNT_KEY_BYTES],
+}
+
+/// Stretches `password` once, which takes a moment on purpose.
+pub fn stretch(password: &str, settings: &KdfSettings) -> Result<PasswordKeys> {
+    let params = Params::new(
+        settings.memory_kib,
+        settings.passes,
+        settings.lanes,
+        Some(KDF_OUTPUT_BYTES),
+    )
+    .map_err(|error| VaultimeError::Cloud(format!("invalid stretch settings: {error}")))?;
+    let mut stretched = [0_u8; KDF_OUTPUT_BYTES];
+    Argon2::new(Algorithm::Argon2id, Version::V0x13, params)
+        .hash_password_into(password.as_bytes(), &settings.salt, &mut stretched)
+        .map_err(|error| {
+            VaultimeError::Cloud(format!("failed to stretch the password: {error}"))
+        })?;
+    Ok(PasswordKeys {
+        login_key: expand(&stretched, LOGIN_KEY_INFO),
+        key_encryption: expand(&stretched, KEY_ENCRYPTION_INFO),
+    })
+}
 
 /// The random key of an account and, for an account that began in 0.7, the
 /// backup key of its passphrase, which opens the backups made before.
@@ -25,6 +147,26 @@ const NAMES_INFO: &[u8] = b"vaultime sealed names v1";
 pub struct AccountKey {
     key: [u8; ACCOUNT_KEY_BYTES],
     legacy: Option<[u8; ACCOUNT_KEY_BYTES]>,
+}
+
+/// The kind of key a wrap is opened with.
+enum Wrapper<'a> {
+    Password(&'a PasswordKeys, &'a KdfSettings),
+}
+
+impl Wrapper<'_> {
+    fn key(&self) -> [u8; ACCOUNT_KEY_BYTES] {
+        match self {
+            Self::Password(keys, _) => keys.key_encryption,
+        }
+    }
+
+    fn aad(&self) -> Vec<u8> {
+        let bound = match self {
+            Self::Password(_, settings) => settings.bound(),
+        };
+        format!("vaultime wrap v1\n{bound}").into_bytes()
+    }
 }
 
 impl AccountKey {
@@ -78,6 +220,25 @@ impl AccountKey {
         self.legacy.as_ref()
     }
 
+    pub fn wrap_with_password(
+        &self,
+        keys: &PasswordKeys,
+        settings: &KdfSettings,
+    ) -> Result<String> {
+        self.wrap(&Wrapper::Password(keys, settings))
+    }
+
+    /// The account key in a password wrap, checked against the key id the
+    /// server names. None when the password is not the one that wrapped it.
+    pub fn open_password_wrap(
+        wrap: &str,
+        keys: &PasswordKeys,
+        settings: &KdfSettings,
+        key_id: &str,
+    ) -> Option<Self> {
+        Self::open(wrap, &Wrapper::Password(keys, settings), key_id)
+    }
+
     /// The key as the credential store keeps it.
     pub fn stored(&self) -> String {
         hex::encode(&self.plain())
@@ -85,6 +246,42 @@ impl AccountKey {
 
     pub fn from_stored(text: &str) -> Option<Self> {
         Self::from_plain(&hex::decode(text.trim())?)
+    }
+
+    fn wrap(&self, wrapper: &Wrapper) -> Result<String> {
+        let nonce: [u8; WRAP_NONCE_BYTES] = random()?;
+        let sealed = XChaCha20Poly1305::new(&wrapper.key().into())
+            .encrypt(
+                &XNonce::from(nonce),
+                Payload {
+                    msg: &self.plain(),
+                    aad: &wrapper.aad(),
+                },
+            )
+            .map_err(|error| VaultimeError::Cloud(format!("failed to wrap the key: {error}")))?;
+        Ok(hex::encode(
+            &[&[WRAP_VERSION][..], &nonce, &sealed].concat(),
+        ))
+    }
+
+    fn open(wrap: &str, wrapper: &Wrapper, key_id: &str) -> Option<Self> {
+        let bytes = hex::decode(wrap)?;
+        let (&version, rest) = bytes.split_first()?;
+        if version != WRAP_VERSION {
+            return None;
+        }
+        let (nonce, sealed) = rest.split_at_checked(WRAP_NONCE_BYTES)?;
+        let plain = XChaCha20Poly1305::new(&wrapper.key().into())
+            .decrypt(
+                &XNonce::from(<[u8; WRAP_NONCE_BYTES]>::try_from(nonce).ok()?),
+                Payload {
+                    msg: sealed,
+                    aad: &wrapper.aad(),
+                },
+            )
+            .ok()?;
+        let key = Self::from_plain(&plain)?;
+        (key.key_id().eq_ignore_ascii_case(key_id)).then_some(key)
     }
 
     fn plain(&self) -> Vec<u8> {
@@ -129,10 +326,23 @@ fn random<const N: usize>() -> Result<[u8; N]> {
 mod tests {
     use super::*;
 
+    /// Settings with the default cost and a fixed salt.
+    fn settings() -> KdfSettings {
+        KdfSettings {
+            salt: [3; KDF_SALT_BYTES],
+            ..KdfSettings::new().unwrap()
+        }
+    }
+
     // Accounts made today must open with every later version. The HKDF and
     // HMAC values were checked against Python's standard library.
     #[test]
-    fn an_account_key_gives_the_same_keys_in_every_version() {
+    fn a_password_gives_the_same_keys_in_every_version() {
+        let keys = stretch("correct horse battery staple", &settings()).unwrap();
+        assert_eq!(
+            hex::encode(&keys.login_key),
+            "1109f0c004bcaef54a38a3abc0c5d1065e0431ae5614addebb03bb9d59e7c0f7"
+        );
         let account = AccountKey {
             key: [9; ACCOUNT_KEY_BYTES],
             legacy: None,
@@ -149,15 +359,38 @@ mod tests {
     }
 
     #[test]
-    fn the_stored_key_carries_the_key_of_0_7_along() {
+    fn the_password_wrap_opens_only_with_that_password_and_those_settings() {
+        let settings = settings();
+        let keys = stretch("correct horse battery staple", &settings).unwrap();
+        let account = AccountKey::new().unwrap();
+        let wrap = account.wrap_with_password(&keys, &settings).unwrap();
+        let id = account.key_id();
+        assert!(
+            AccountKey::open_password_wrap(&wrap, &keys, &settings, &id) == Some(account.clone())
+        );
+
+        let wrong = stretch("correct horse battery stapler", &settings).unwrap();
+        assert!(AccountKey::open_password_wrap(&wrap, &wrong, &settings, &id).is_none());
+        let lowered = KdfSettings {
+            passes: settings.passes + 1,
+            ..settings.clone()
+        };
+        assert!(AccountKey::open_password_wrap(&wrap, &keys, &lowered, &id).is_none());
+        let other = AccountKey::new().unwrap().key_id();
+        assert!(AccountKey::open_password_wrap(&wrap, &keys, &settings, &other).is_none());
+    }
+
+    #[test]
+    fn the_password_wrap_carries_the_key_of_0_7_along() {
+        let settings = settings();
+        let keys = stretch("correct horse battery staple", &settings).unwrap();
         let account = AccountKey::keeping([5; ACCOUNT_KEY_BYTES]).unwrap();
-        let stored = AccountKey::from_stored(&account.stored()).unwrap();
-        assert_eq!(stored.legacy(), Some(&[5; ACCOUNT_KEY_BYTES]));
-        assert!(stored == account);
-        let new = AccountKey::new().unwrap();
-        assert!(AccountKey::from_stored(&new.stored()) == Some(new));
+        let wrap = account.wrap_with_password(&keys, &settings).unwrap();
+        let opened =
+            AccountKey::open_password_wrap(&wrap, &keys, &settings, &account.key_id()).unwrap();
+        assert_eq!(opened.legacy(), Some(&[5; ACCOUNT_KEY_BYTES]));
+        assert!(AccountKey::from_stored(&opened.stored()) == Some(opened));
         assert!(AccountKey::from_stored("00ff").is_none());
-        assert!(AccountKey::from_stored(&"00".repeat(ACCOUNT_KEY_BYTES + 1)).is_none());
     }
 
     #[test]
@@ -171,6 +404,40 @@ mod tests {
         ];
         for (index, key) in keys.iter().enumerate() {
             assert!(!keys[index + 1..].contains(key));
+        }
+    }
+
+    #[test]
+    fn settings_from_the_server_keep_to_the_floor_and_the_cap() {
+        let good = settings().wire();
+        assert_eq!(KdfSettings::from_wire(&good).unwrap(), settings());
+        for weaker in [
+            KdfWire {
+                memory_kib: DEFAULT_KDF_MEMORY_KIB - 1,
+                ..good.clone()
+            },
+            KdfWire {
+                passes: DEFAULT_KDF_PASSES - 1,
+                ..good.clone()
+            },
+            KdfWire {
+                lanes: 0,
+                ..good.clone()
+            },
+            KdfWire {
+                memory_kib: MAX_KDF_MEMORY_KIB + 1,
+                ..good.clone()
+            },
+            KdfWire {
+                salt: "00".into(),
+                ..good.clone()
+            },
+            KdfWire {
+                salt: "zz".repeat(KDF_SALT_BYTES),
+                ..good.clone()
+            },
+        ] {
+            assert!(KdfSettings::from_wire(&weaker).is_err(), "{weaker:?}");
         }
     }
 }

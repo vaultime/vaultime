@@ -102,8 +102,15 @@ unnecessary_wraps = "allow"
 cast_possible_truncation = "allow"
 cast_possible_wrap = "allow"
 
-# Tests and `tauri dev` decode, scale and draw artwork too, which takes many
-# seconds unoptimized. Only these crates build optimized there.
+# Tests and `tauri dev` decode, scale and draw artwork too, and stretch
+# passwords, which takes many seconds unoptimized. Only these crates build
+# optimized there.
+[profile.dev.package.argon2]
+opt-level = 3
+
+[profile.dev.package.blake2]
+opt-level = 3
+
 [profile.dev.package.image]
 opt-level = 3
 
