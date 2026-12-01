@@ -157,6 +157,8 @@ fn command_handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'sta
         commands::account::cloud_recover,
         commands::account::cloud_change_password,
         commands::account::cloud_new_recovery_key,
+        commands::account::cloud_old_account,
+        commands::account::cloud_move_old_account,
         commands::account::cloud_sign_out,
         commands::cloud::seal_pc_name,
         commands::cloud::open_pc_names,

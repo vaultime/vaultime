@@ -763,6 +763,96 @@ mod tests {
         ledger::act_as(None);
     }
 
+    /// An account of 0.7 with a backup in the format of 0.7 moves to the
+    /// keys of 0.8 from the install still signed in to it. Its old sign-in
+    /// stops working, and another PC merges the old backup through its own
+    /// sign-in, as the old backup key came along.
+    #[test]
+    #[ignore = "needs a running API with open sign-ups, set VAULTIME_E2E_API"]
+    fn an_old_account_moves_and_its_old_backup_still_merges() {
+        use crate::cloud::account::{self, ThisDevice};
+        use crate::cloud::session::Online;
+        use crate::secure_storage;
+
+        let api = std::env::var("VAULTIME_E2E_API").unwrap();
+        let http = reqwest::blocking::Client::new();
+        let email = format!("old-{}@example.com", uuid::Uuid::new_v4().simple());
+        let old: serde_json::Value = http
+            .post(format!("{api}/v1/auth/signup"))
+            .json(&json!({ "email": email, "password": "an old password 1" }))
+            .send()
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .unwrap();
+        let account_id = old["user"]["id"].as_str().unwrap().to_owned();
+        let mut kept = old.clone();
+        kept["server"] = json!(api);
+        secure_storage::store_cloud_session(&kept.to_string()).unwrap();
+        secure_storage::store_cloud_backup_key(&account_id, "an old passphrase", None).unwrap();
+        let legacy = secure_storage::load_cloud_backup_key(&account_id).unwrap();
+
+        let laptop = Pc::new("laptop-old-e2e", "Laptop");
+        laptop.act();
+        let game = crate::db::repo::games::create_game(
+            &laptop.db,
+            &crate::db::models::CreateGame {
+                title: "Celeste".into(),
+                executable_path: Some("/games/Celeste.exe".into()),
+                install_folder: None,
+                launcher_source: None,
+            },
+        )
+        .unwrap()
+        .id;
+        let played = laptop.play(&game);
+        let token = old["access_token"].as_str().unwrap();
+        let uploaded = laptop.upload(&Cloud::Token {
+            api_base_url: &api,
+            access_token: token,
+            key: &legacy,
+        });
+        assert_ne!(uploaded.payload_summary.encryption, crypto::SCHEME_BOUND);
+
+        let device = ThisDevice {
+            client_device_id: "laptop-old-e2e".into(),
+            name: Some("Laptop".into()),
+        };
+        let recovery = account::move_old_account("a new password for the move", &device).unwrap();
+        assert!(crate::cloud::keys::RecoveryKey::parse(&recovery).is_some());
+        assert_eq!(account::old_account().unwrap(), None);
+        let refused = http
+            .post(format!("{api}/v1/auth/refresh"))
+            .json(&json!({ "refresh_token": old["refresh_token"] }))
+            .send()
+            .unwrap();
+        assert_eq!(refused.status(), reqwest::StatusCode::UNAUTHORIZED);
+
+        let online = Online::open().unwrap();
+        let cloud = Cloud::Device(&online);
+        let desktop = Pc::new("desktop-old-e2e", "Desktop");
+        let merged = merge_cloud_backup(
+            &desktop.db,
+            &desktop.assets,
+            &desktop.context,
+            &cloud,
+            &uploaded.backup.id,
+            &[],
+            true,
+        )
+        .unwrap();
+        assert_eq!(merged.sessions_added, 1);
+        assert!(
+            crate::db::repo::sessions::list_all_sessions(&desktop.db)
+                .unwrap()
+                .iter()
+                .any(|session| session.id == played)
+        );
+        drop(laptop);
+        ledger::act_as(None);
+    }
+
     /// The same through device sign-ins of a new account on that API: bound
     /// backups, the server's ledger of each PC, and a copy of a PC that goes
     /// on writing as it turned away.

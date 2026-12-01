@@ -115,6 +115,23 @@ pub async fn cloud_new_recovery_key() -> Result<String, VaultimeError> {
     on_blocking_pool(account::new_recovery_key).await
 }
 
+/// The account of an older Vaultime this install is still signed in to,
+/// which can move to the sign-in of this version.
+#[tauri::command]
+pub async fn cloud_old_account() -> Result<Option<account::OldAccount>, VaultimeError> {
+    on_blocking_pool(account::old_account).await
+}
+
+/// Moves that account with a new password. Returns the recovery key, which
+/// the page shows once.
+#[tauri::command]
+pub async fn cloud_move_old_account(
+    app: AppHandle,
+    new_password: String,
+) -> Result<String, VaultimeError> {
+    on_blocking_pool(move || account::move_old_account(&new_password, &this_device(&app))).await
+}
+
 #[tauri::command]
 pub async fn cloud_sign_out() -> Result<(), VaultimeError> {
     on_blocking_pool(account::sign_out).await

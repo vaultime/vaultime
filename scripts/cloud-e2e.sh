@@ -164,6 +164,13 @@ if ! VAULTIME_E2E_API="$url" \
   docker logs "$api" 2>&1 | tail -"$log_tail_lines"
   exit 1
 fi
+echo "== an old account moves"
+if ! VAULTIME_E2E_API="$url" \
+  cargo test --lib an_old_account_moves_and_its_old_backup_still_merges -- --ignored --nocapture; then
+  echo "== API log"
+  docker logs "$api" 2>&1 | tail -"$log_tail_lines"
+  exit 1
+fi
 register_keys() { curl -s -o /dev/null -w '%{http_code}' -X POST "$url/v1/ledger-keys" \
   -H "authorization: Bearer $token" -H "content-type: application/json" -d "$1"; }
 [ "$(register_keys '{"ledger_device_id":"pc","public_keys":["not-a-key"]}')" = 400 ] \
