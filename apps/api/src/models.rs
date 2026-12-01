@@ -60,6 +60,23 @@ pub struct SignInResponse {
     pub key_id: String,
 }
 
+/// A sign-in with the recovery key, when the password is forgotten.
+#[derive(Debug, Deserialize)]
+pub struct RecoverRequest {
+    pub username: String,
+    pub recovery_login_key: String,
+}
+
+/// What a right recovery login key gets: the account key wrapped by the
+/// recovery key and a challenge that may only set a new password.
+#[derive(Debug, Serialize)]
+pub struct RecoveryResponse {
+    pub account_id: Uuid,
+    pub challenge: String,
+    pub recovery_wrap: String,
+    pub key_id: String,
+}
+
 /// A new password: how it is stretched, its login key and the account key
 /// it wraps.
 #[derive(Debug, Deserialize)]

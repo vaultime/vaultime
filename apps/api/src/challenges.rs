@@ -24,6 +24,8 @@ pub const SIGNATURE_HEADER: &str = "vaultime-signature";
 pub enum Purpose {
     /// Registering the device after the password was right.
     SignIn,
+    /// Setting a new password after the recovery key was right.
+    Recovery,
     /// A change a signed-in device makes to the account.
     Change,
 }
@@ -32,6 +34,7 @@ impl Purpose {
     fn as_str(self) -> &'static str {
         match self {
             Self::SignIn => "sign_in",
+            Self::Recovery => "recovery",
             Self::Change => "change",
         }
     }

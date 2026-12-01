@@ -44,6 +44,11 @@ pub(crate) fn router(state: AppState) -> Router {
         .route("/v2/auth/refresh", post(accounts::refresh))
         .route("/v2/auth/logout", post(auth::logout))
         .route("/v2/devices/register", post(accounts::register_device))
+        .route("/v2/auth/recover", post(recovery::recover))
+        .route(
+            "/v2/auth/recover/password",
+            post(recovery::recovered_password),
+        )
         .route("/v2/account/challenge", get(recovery::challenge))
         .route("/v2/account/password", post(recovery::new_password))
         .route("/v2/account/recovery", post(recovery::new_recovery_key))

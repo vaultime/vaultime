@@ -1,12 +1,15 @@
 // SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! A new password and a new recovery key from a signed-in device. Every change is signed by the account's signing key,
+//! A new password, with the recovery key or from a signed-in device, and a
+//! new recovery key. Every change is signed by the account's signing key,
 //! which only an app that opened the account key holds.
+
+use std::net::SocketAddr;
 
 use axum::Json;
 use axum::body::Bytes;
-use axum::extract::State;
+use axum::extract::{ConnectInfo, State};
 use axum::http::{HeaderMap, Method, StatusCode, Uri};
 use serde::de::DeserializeOwned;
 use sqlx::{Postgres, Transaction};
@@ -16,8 +19,11 @@ use crate::AppState;
 use crate::auth::DeviceSession;
 use crate::challenges::{Purpose, issue, signed_by_account};
 use crate::error::{AppError, AppResult};
-use crate::keys::{LoginKind, check_wrap, login_hash};
-use crate::models::{ChallengeResponse, NewPasswordRequest, NewRecoveryKeyRequest};
+use crate::keys::{LoginKind, check_wrap, login_hash, same_hash, sign_in_name};
+use crate::limits::client_key;
+use crate::models::{
+    ChallengeResponse, NewPasswordRequest, NewRecoveryKeyRequest, RecoverRequest, RecoveryResponse,
+};
 
 /// A challenge for a change the device is about to sign.
 pub async fn challenge(
@@ -26,6 +32,76 @@ pub async fn challenge(
 ) -> AppResult<Json<ChallengeResponse>> {
     let challenge = issue(&state.db, session.account_id, Purpose::Change).await?;
     Ok(Json(ChallengeResponse { challenge }))
+}
+
+/// Checks a recovery login key. A right one gets the account key wrapped by
+/// the recovery key and a challenge that may only set a new password. The
+/// key is random and long, so it never waits after wrong tries like a
+/// password does, and a forgotten password never locks the owner out.
+pub async fn recover(
+    State(state): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Json(payload): Json<RecoverRequest>,
+) -> AppResult<Json<RecoveryResponse>> {
+    let name = sign_in_name(&payload.username)?;
+    let client = client_key(peer, &headers);
+    let name_and_client = format!("{name} {client}");
+    let limits = &state.limits;
+    if !limits.auth_by_client.allow(&client)
+        || limits
+            .failures_by_email_and_client
+            .blocked(&name_and_client)
+    {
+        return Err(AppError::too_many_requests());
+    }
+    let presented = login_hash(&LoginKind::Recovery, &payload.recovery_login_key)?;
+    let row = sqlx::query_as::<_, (Uuid, String, String, String)>(
+        "SELECT a.id, k.recovery_hash, k.recovery_wrap, k.key_id
+         FROM cloud_accounts a
+         JOIN cloud_account_keys k ON k.account_id = a.id
+         WHERE a.username = $1 AND a.access_state = 'active'",
+    )
+    .bind(&name)
+    .fetch_optional(&state.db)
+    .await?;
+    let Some((account_id, _, recovery_wrap, key_id)) =
+        row.filter(|row| same_hash(&row.1, &presented))
+    else {
+        limits.failures_by_email_and_client.record(&name_and_client);
+        return Err(AppError::unauthorized("invalid username or recovery key"));
+    };
+    let challenge = issue(&state.db, account_id, Purpose::Recovery).await?;
+    Ok(Json(RecoveryResponse {
+        account_id,
+        challenge,
+        recovery_wrap,
+        key_id,
+    }))
+}
+
+/// Sets a new password with the recovery key, signed over the recovery's
+/// challenge. Every session may be ended with it.
+pub async fn recovered_password(
+    State(state): State<AppState>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> AppResult<StatusCode> {
+    let payload: NewPasswordRequest = parse(&body)?;
+    let mut tx = state.db.begin().await?;
+    let account_id = signed_by_account(
+        &mut tx,
+        &headers,
+        (method.as_str(), uri.path()),
+        &body,
+        Purpose::Recovery,
+    )
+    .await?;
+    set_password(&mut tx, account_id, &payload, None).await?;
+    tx.commit().await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// Sets a new password from a signed-in device. The device's own session
@@ -158,7 +234,7 @@ mod tests {
     use serde_json::{Value, json};
     use sqlx::PgPool;
 
-    use crate::testing::{NewAccount, Server};
+    use crate::testing::{NewAccount, Server, error_of};
 
     /// What the app sends for a new password made from `seed`.
     fn new_password(seed: &str, sign_out_others: bool) -> (Value, String) {
@@ -181,6 +257,95 @@ mod tests {
             account,
             session["access_token"].as_str().unwrap().to_owned(),
         )
+    }
+
+    #[sqlx::test]
+    async fn the_recovery_key_sets_a_new_password_and_may_end_every_session(db: PgPool) {
+        let server = Server::new(db);
+        let (anna, access) = signed_up(&server, "anna").await;
+        let (status, answer) = server
+            .send(
+                Method::POST,
+                "/v2/auth/recover",
+                None,
+                Some(
+                    json!({ "username": "anna", "recovery_login_key": anna.recovery_login_key() }),
+                ),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        assert_eq!(answer["recovery_wrap"], anna.body()["recovery_wrap"]);
+        let challenge = answer["challenge"].as_str().unwrap();
+
+        // The recovery's challenge sets a password and nothing else.
+        let phone = json!({ "client_device_id": "phone", "device_name": "Phone", "platform": "android", "app_version": "0.8.0" });
+        let wrong_use = anna.sign_change(challenge, "POST", "/v2/devices/register", &phone);
+        let (status, _) = server
+            .send_signed(
+                Method::POST,
+                "/v2/devices/register",
+                None,
+                &phone,
+                wrong_use,
+            )
+            .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        let (_, answer) = server
+            .send(
+                Method::POST,
+                "/v2/auth/recover",
+                None,
+                Some(
+                    json!({ "username": "anna", "recovery_login_key": anna.recovery_login_key() }),
+                ),
+            )
+            .await;
+        let challenge = answer["challenge"].as_str().unwrap();
+        let (body, login_key) = new_password("anna again", true);
+        let signature = anna.sign_change(challenge, "POST", "/v2/auth/recover/password", &body);
+        let (status, answer) = server
+            .send_signed(
+                Method::POST,
+                "/v2/auth/recover/password",
+                None,
+                &body,
+                signature,
+            )
+            .await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{answer}");
+
+        let (status, _) = server.log_in("anna", &anna.login_key()).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "the old password is gone");
+        let (status, _) = server.log_in("anna", &login_key).await;
+        assert_eq!(status, StatusCode::OK);
+        let (status, _) = server
+            .send(Method::GET, "/v2/devices", Some(&access), None)
+            .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "every session ended");
+    }
+
+    #[sqlx::test]
+    async fn a_wrong_recovery_key_fails_like_an_unknown_name_and_never_waits(db: PgPool) {
+        let server = Server::new(db.clone());
+        signed_up(&server, "anna").await;
+        let wrong = NewAccount::new("ben").recovery_login_key();
+        for name in ["anna", "nobody"] {
+            let (status, answer) = server
+                .send(
+                    Method::POST,
+                    "/v2/auth/recover",
+                    None,
+                    Some(json!({ "username": name, "recovery_login_key": wrong })),
+                )
+                .await;
+            assert_eq!(status, StatusCode::UNAUTHORIZED, "{answer}");
+            assert_eq!(error_of(&answer).1, "invalid username or recovery key");
+        }
+        let counted: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM cloud_sign_in_failures")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        assert_eq!(counted, 0);
     }
 
     #[sqlx::test]
@@ -253,13 +418,29 @@ mod tests {
             )
             .await;
         assert_eq!(status, StatusCode::NO_CONTENT, "{answer}");
-        let stored: String = sqlx::query_scalar(
-            "SELECT k.recovery_wrap FROM cloud_account_keys k
-             JOIN cloud_accounts a ON a.id = k.account_id WHERE a.username = 'anna'",
-        )
-        .fetch_one(&server.db)
-        .await
-        .unwrap();
-        assert_eq!(stored, "dd".repeat(72));
+        let recover = |key: String| json!({ "username": "anna", "recovery_login_key": key });
+        let (status, _) = server
+            .send(
+                Method::POST,
+                "/v2/auth/recover",
+                None,
+                Some(recover(anna.recovery_login_key())),
+            )
+            .await;
+        assert_eq!(
+            status,
+            StatusCode::UNAUTHORIZED,
+            "the old recovery key is gone"
+        );
+        let (status, answer) = server
+            .send(
+                Method::POST,
+                "/v2/auth/recover",
+                None,
+                Some(recover(fresh.recovery_login_key())),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(answer["recovery_wrap"], "dd".repeat(72));
     }
 }
