@@ -23,15 +23,12 @@ import { DEVICE } from "@/lib/platform";
 export function BackupRow({
   backup,
   thisDeviceId,
-  canRestore,
   busy,
   onRestore,
   onDelete,
 }: {
   backup: CloudBackupRecord;
   thisDeviceId: string | null;
-  /** The backups are unlocked on this PC. */
-  canRestore: boolean;
   busy: boolean;
   onRestore: () => void;
   onDelete: () => void;
@@ -59,7 +56,7 @@ export function BackupRow({
           variant="ghost"
           size="sm"
           onClick={onRestore}
-          disabled={busy || backup.status !== "complete" || !canRestore}
+          disabled={busy || backup.status !== "complete"}
         >
           <ArchiveRestore className="size-3.5" />
           Restore

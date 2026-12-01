@@ -4,19 +4,22 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { CloudSessionContext, type CloudSessionContextValue } from "@/features/cloud/cloud-context";
-import { SignUpForm } from "./AccountForms";
+import { RecoverForm, SignInForm, SignUpForm } from "./AccountForms";
 
-const PASSWORD = "correct horse battery";
-const PASSPHRASE = "a long backup passphrase";
+const PASSWORD = "four words in a row";
+const SERVER = "https://sync.example.com";
+const KEY = "7KQ2-M9XT-RAH4-WP3N-ZD8B-VC6F-EJ1G";
 
-function renderForm(codeRequired: boolean) {
-  const signUp = vi.fn(async (_server: string, email: string) => ({ user: { email } }));
+function withCloud(cloud: Partial<CloudSessionContextValue>, form: React.ReactNode) {
   render(
-    <CloudSessionContext.Provider value={{ signUp } as unknown as CloudSessionContextValue}>
-      <SignUpForm server="https://sync.example.com" codeRequired={codeRequired} onDone={vi.fn()} />
-    </CloudSessionContext.Provider>,
+    <CloudSessionContext.Provider value={cloud as unknown as CloudSessionContextValue}>{form}</CloudSessionContext.Provider>,
   );
-  return signUp;
+}
+
+function renderSignUp(codeRequired: boolean) {
+  const signUp = vi.fn(async () => {});
+  withCloud({ signUp }, <SignUpForm server={SERVER} codeRequired={codeRequired} onDone={vi.fn()} />);
+  return { signUp };
 }
 
 function fill(label: string, value: string) {
@@ -24,34 +27,68 @@ function fill(label: string, value: string) {
 }
 
 function fillAccount() {
-  fill("Email", "friend@example.com");
+  fill("Username", " Anna ");
   fill("Password", PASSWORD);
-  fill("Backup passphrase", PASSPHRASE);
-  fill("Backup passphrase again", PASSPHRASE);
+  fill("Password again", PASSWORD);
 }
 
 describe("SignUpForm", () => {
   it("asks for the sign-up code a server needs and sends it along", async () => {
-    const signUp = renderForm(true);
+    const { signUp } = renderSignUp(true);
     fillAccount();
     fireEvent.click(screen.getByRole("button", { name: "Create account" }));
     expect(await screen.findByText("Enter the sign-up code.")).toBeTruthy();
     expect(signUp).not.toHaveBeenCalled();
 
-    fill("Sign-up code", "river-lantern-42");
+    fill("Sign-up code", " river-lantern-42 ");
     fireEvent.click(screen.getByRole("button", { name: "Create account" }));
-    await waitFor(() =>
-      expect(signUp).toHaveBeenCalledWith("https://sync.example.com", "friend@example.com", PASSWORD, PASSPHRASE, "river-lantern-42"),
-    );
+    await waitFor(() => expect(signUp).toHaveBeenCalledWith(SERVER, " Anna ", PASSWORD, "river-lantern-42"));
   });
 
   it("shows no code field for a server without codes", async () => {
-    const signUp = renderForm(false);
+    const { signUp } = renderSignUp(false);
     expect(screen.queryByLabelText("Sign-up code")).toBeNull();
     fillAccount();
     fireEvent.click(screen.getByRole("button", { name: "Create account" }));
-    await waitFor(() =>
-      expect(signUp).toHaveBeenCalledWith("https://sync.example.com", "friend@example.com", PASSWORD, PASSPHRASE, null),
-    );
+    await waitFor(() => expect(signUp).toHaveBeenCalledWith(SERVER, " Anna ", PASSWORD, null));
+  });
+
+  it("asks for a password the core takes before it sends anything", async () => {
+    const { signUp } = renderSignUp(false);
+    fill("Username", "anna");
+    fill("Password", "short");
+    fill("Password again", "short");
+    fireEvent.click(screen.getByRole("button", { name: "Create account" }));
+    expect(await screen.findByText("Use at least 15 characters. This one has 5.")).toBeTruthy();
+    expect(signUp).not.toHaveBeenCalled();
+  });
+});
+
+describe("SignInForm", () => {
+  it("signs in with a username and shows what the core refused", async () => {
+    const signIn = vi.fn(async () => {
+      throw { kind: "invalid", message: "the username or password is wrong." };
+    });
+    withCloud({ signIn }, <SignInForm server={SERVER} onDone={vi.fn()} />);
+    fill("Username", "anna@example.com");
+    fill("Password", "an old password");
+    fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+    expect(await screen.findByText("The username or password is wrong.")).toBeTruthy();
+    expect(signIn).toHaveBeenCalledWith(SERVER, "anna@example.com", "an old password");
+  });
+});
+
+describe("RecoverForm", () => {
+  it("sets a new password with the recovery key", async () => {
+    const recover = vi.fn(async () => {});
+    const onDone = vi.fn();
+    withCloud({ recover }, <RecoverForm server={SERVER} onDone={onDone} />);
+    fill("Username", "anna");
+    fill("Recovery key", KEY.toLowerCase());
+    fill("New password", PASSWORD);
+    fill("New password again", PASSWORD);
+    fireEvent.click(screen.getByRole("button", { name: "Set the new password" }));
+    await waitFor(() => expect(recover).toHaveBeenCalledWith(SERVER, "anna", KEY.toLowerCase(), PASSWORD));
+    expect(onDone).toHaveBeenCalledWith("New password set. Signed in as anna.");
   });
 });

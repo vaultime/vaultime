@@ -7,16 +7,18 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { SettingsContext } from "@/features/settings/settings-context";
 import {
   checkCloudServer,
-  clearCloudBackupKeySecure,
-  clearCloudSessionSecure,
-  cloudRequest,
+  cloudAccount,
+  cloudBackUpIfDue,
+  cloudBackups,
+  cloudMergeDue,
+  cloudOldAccount,
+  cloudReclaimPc,
+  cloudSignIn,
+  cloudSignOut,
+  cloudSignUp,
   isDevelopmentBuild,
-  loadCloudSessionSecure,
-  mergeDueCloudBackups,
-  sealPcName,
-  uploadRemoteBackup,
 } from "@/lib/tauri";
-import type { CloudServerInfo } from "@/lib/types";
+import type { CloudAccount, CloudServerInfo } from "@/lib/types";
 import { useCloudSession, type CloudSessionContextValue } from "./cloud-context";
 import { CloudSessionProvider } from "./CloudSessionProvider";
 import { ServerForm } from "./ServerForm";
@@ -26,100 +28,182 @@ vi.mock("@tauri-apps/plugin-log", () => ({ info: vi.fn(async () => {}), warn: vi
 vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: vi.fn() }));
 vi.mock("@/lib/tauri", () => ({
   checkCloudServer: vi.fn(),
-  clearCloudBackupKeySecure: vi.fn(async () => true),
-  clearCloudSessionSecure: vi.fn(async () => true),
-  cloudRequest: vi.fn(),
-  getAppVersion: vi.fn(async () => "0.5.0"),
-  getPlatform: vi.fn(async () => "linux"),
-  getBackupDeviceId: vi.fn(async () => "this-pc"),
+  cloudAccount: vi.fn(),
+  cloudBackUpIfDue: vi.fn(async () => null),
+  cloudBackups: vi.fn(async () => []),
+  cloudMergeDue: vi.fn(async () => []),
+  cloudOldAccount: vi.fn(async () => null),
+  cloudReclaimPc: vi.fn(async () => {}),
+  cloudSignIn: vi.fn(async () => {}),
+  cloudSignOut: vi.fn(async () => {}),
+  cloudSignUp: vi.fn(),
   isDevelopmentBuild: vi.fn(async () => false),
-  mergeDueCloudBackups: vi.fn(async () => []),
-  hasCloudBackupKeySecure: vi.fn(async () => true),
-  loadCloudSessionSecure: vi.fn(),
-  openPcNames: vi.fn(async (_account: string, sealed: (string | null)[]) =>
-    sealed.map((each) => (each === SEALED_DESK ? "Desk" : null)),
-  ),
-  restoreRemoteBackup: vi.fn(),
-  sealPcName: vi.fn(async () => SEALED_DESK),
-  storeCloudBackupKeySecure: vi.fn(async () => true),
-  storeCloudSessionSecure: vi.fn(async () => true),
-  uploadRemoteBackup: vi.fn(),
 }));
 
-/** This PC's name, Desk, as its backup key seals it. */
-const SEALED_DESK = "5ea1ed";
+const ACCOUNT: CloudAccount = { server: "https://vaultime.example.com", username: "player", account_id: "account-1" };
+const MOVED = { kind: "writer_moved", message: "another Vaultime now backs up as this PC." };
 
-const SESSION = JSON.stringify({
-  access_token: "access",
-  refresh_token: "refresh",
-  expires_at: "2099-01-01T00:00:00.000Z",
-  refresh_expires_at: "2099-01-01T00:00:00.000Z",
-  user: { id: "account-1", email: "player@example.com" },
-  server: "https://vaultime.example.com",
-});
-
-/** The provider on a PC from before the cloud switch, whose settings hold none. */
-function start(values: Record<string, string> = {}, read = true) {
+/** The provider, with `children` beside it, on a PC whose settings hold `values`. */
+function start(values: Record<string, string> = {}, read = true, children: React.ReactNode = <span />) {
   const save = vi.fn(async () => {});
   render(
     <SettingsContext.Provider value={fakeSettings(values, { read, store: save })}>
-      <CloudSessionProvider>
-        <span />
-      </CloudSessionProvider>
+      <CloudSessionProvider>{children}</CloudSessionProvider>
     </SettingsContext.Provider>,
   );
   return save;
 }
 
-const HOUR_MS = 60 * 60 * 1000;
-
-/** A complete backup of `pc`, uploaded `hoursAgo`. */
-function backupOf(pc: string, hoursAgo: number) {
-  return {
-    id: `${pc}-${hoursAgo}`,
-    label: null,
-    storage_key: "key",
-    checksum: "sum",
-    size_bytes: 1,
-    backup_created_at: new Date(Date.now() - hoursAgo * HOUR_MS).toISOString(),
-    uploaded_at: new Date(Date.now() - hoursAgo * HOUR_MS).toISOString(),
-    status: "complete",
-    client_device_id: null,
-    metadata_json: { source_device_id: pc },
-  };
+/** What the pages see of the cloud, kept up to date. */
+function watch() {
+  const seen: { current: CloudSessionContextValue | null } = { current: null };
+  function Watch() {
+    seen.current = useCloudSession();
+    return null;
+  }
+  return { seen, element: <Watch /> };
 }
 
-/** A server that lists `backups`, renews the session and registers any PC. */
-function server(backups: unknown[]) {
-  return async (_server: string, _method: string, path: string) => {
-    const body =
-      path === "/v1/backups"
-        ? backups
-        : path === "/v1/auth/refresh"
-          ? JSON.parse(SESSION)
-          : { id: "device", client_device_id: "client", device_name: "PC", platform: "windows", app_version: "0.5.0" };
-    return { kind: "answer" as const, status: 200, body };
-  };
-}
+beforeEach(() => {
+  vi.mocked(cloudAccount).mockReset().mockResolvedValue(ACCOUNT);
+  vi.mocked(cloudOldAccount).mockReset().mockResolvedValue(null);
+  vi.mocked(cloudBackUpIfDue).mockReset().mockResolvedValue(null);
+  vi.mocked(cloudMergeDue).mockReset().mockResolvedValue([]);
+});
 
 describe("the daily cloud backup", () => {
-  beforeEach(() => {
-    vi.mocked(loadCloudSessionSecure).mockResolvedValue(SESSION);
-    vi.mocked(uploadRemoteBackup).mockReset();
-    vi.mocked(mergeDueCloudBackups).mockClear();
+  it("asks the core once signed in and merges what is due", async () => {
+    start({ cloud_backup: "true" });
+    await waitFor(() => expect(cloudMergeDue).toHaveBeenCalled());
+    expect(cloudBackUpIfDue).toHaveBeenCalled();
   });
 
-  it("uploads when this PC's newest backup is a day old, whatever another PC uploaded", async () => {
-    vi.mocked(cloudRequest).mockImplementation(server([backupOf("laptop", 1), backupOf("this-pc", 30)]));
-    start({ cloud_backup: "true" });
-    await waitFor(() => expect(uploadRemoteBackup).toHaveBeenCalled());
+  it("asks nothing while it is off, and only merges", async () => {
+    start({ cloud_backup: "true", cloud_auto_backup_enabled: "false" });
+    await waitFor(() => expect(cloudMergeDue).toHaveBeenCalled());
+    expect(cloudBackUpIfDue).not.toHaveBeenCalled();
   });
 
-  it("waits while this PC uploaded within the day, and merges what is due", async () => {
-    vi.mocked(cloudRequest).mockImplementation(server([backupOf("laptop", 30), backupOf("this-pc", 2)]));
+  it("asks nothing while signed out", async () => {
+    vi.mocked(cloudAccount).mockResolvedValue(null);
     start({ cloud_backup: "true" });
-    await waitFor(() => expect(mergeDueCloudBackups).toHaveBeenCalled());
-    expect(uploadRemoteBackup).not.toHaveBeenCalled();
+    await waitFor(() => expect(cloudAccount).toHaveBeenCalled());
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(cloudMergeDue).not.toHaveBeenCalled();
+  });
+
+  it("forgets that another install backed up as this PC once the daily backup goes through", async () => {
+    vi.mocked(cloudBackUpIfDue).mockRejectedValueOnce(MOVED);
+    const { seen, element } = watch();
+    start({ cloud_backup: "true" }, true, element);
+    await waitFor(() => expect(seen.current?.writerMoved).not.toBeNull());
+    vi.mocked(cloudBackUpIfDue).mockResolvedValueOnce({} as never);
+    // Turning the daily backup on checks at once.
+    await act(async () => {
+      await seen.current!.setAutoBackup(false);
+      await seen.current!.setAutoBackup(true);
+    });
+    await waitFor(() => expect(seen.current?.writerMoved).toBeNull());
+  });
+
+  it("waits for the player when another install backs up as this PC, until they take its place back", async () => {
+    vi.mocked(cloudBackUpIfDue).mockRejectedValue(MOVED);
+    const { seen, element } = watch();
+    start({ cloud_backup: "true" }, true, element);
+    await waitFor(() => expect(seen.current?.writerMoved).toBe("Another Vaultime now backs up as this PC."));
+    expect(seen.current?.autoBackupError).toBe("Another Vaultime now backs up as this PC.");
+
+    await act(async () => seen.current!.reclaimPc());
+    expect(cloudReclaimPc).toHaveBeenCalledOnce();
+    expect(seen.current?.writerMoved).toBeNull();
+  });
+
+  it("shows this PC signed out once the server ended its sign-in", async () => {
+    const { seen, element } = watch();
+    start({ cloud_backup: "true" }, true, element);
+    await waitFor(() => expect(seen.current?.account).toEqual(ACCOUNT));
+    vi.mocked(cloudBackups).mockRejectedValueOnce({ kind: "signed_out", message: "sign in again." });
+    vi.mocked(cloudAccount).mockResolvedValue(null);
+    await act(async () => {
+      await seen.current!.listBackups().catch(() => {});
+    });
+    await waitFor(() => expect(seen.current?.account).toBeNull());
+  });
+});
+
+describe("signing in and out", () => {
+  it("reads the account the core kept and forgets what the sign-in before left", async () => {
+    vi.mocked(cloudAccount).mockResolvedValueOnce(null);
+    vi.mocked(cloudBackUpIfDue).mockRejectedValueOnce(MOVED);
+    const { seen, element } = watch();
+    start({ cloud_backup: "true" }, true, element);
+    await waitFor(() => expect(seen.current?.initializing).toBe(false));
+    expect(seen.current?.account).toBeNull();
+
+    await act(async () => seen.current!.signIn(ACCOUNT.server, "player", "four words in a row"));
+    expect(cloudSignIn).toHaveBeenCalledWith(ACCOUNT.server, "player", "four words in a row");
+    expect(seen.current?.account).toEqual(ACCOUNT);
+
+    await act(async () => seen.current!.signOut());
+    expect(cloudSignOut).toHaveBeenCalledOnce();
+    expect(seen.current?.account).toBeNull();
+    expect(seen.current?.writerMoved).toBeNull();
+  });
+});
+
+describe("the recovery key", () => {
+  it("stays in view over any page until the player says they saved it", async () => {
+    vi.mocked(cloudAccount).mockResolvedValueOnce(null);
+    vi.mocked(cloudSignUp).mockResolvedValueOnce("7KQ2-M9XT-RAH4-WP3N-ZD8B-VC6F-EJ1G");
+    const { seen, element } = watch();
+    start({ cloud_backup: "true" }, true, element);
+    await waitFor(() => expect(seen.current?.initializing).toBe(false));
+    await act(async () => seen.current!.signUp(ACCOUNT.server, "player", "four words in a row", null));
+    const dialog = await screen.findByRole("dialog");
+    expect(dialog.textContent).toContain("7KQ2-M9XT-RAH4-WP3N-ZD8B-VC6F-EJ1G");
+    fireEvent.click(screen.getByRole("checkbox"));
+    fireEvent.click(screen.getByRole("button", { name: "Done" }));
+    await waitFor(() => expect(seen.current?.recoveryKey).toBeNull());
+  });
+
+  it("shows even when reading the new sign-in fails, as the account exists", async () => {
+    vi.mocked(cloudAccount).mockResolvedValueOnce(null);
+    vi.mocked(cloudSignUp).mockResolvedValueOnce("7KQ2-M9XT-RAH4-WP3N-ZD8B-VC6F-EJ1G");
+    const { seen, element } = watch();
+    start({ cloud_backup: "true" }, true, element);
+    await waitFor(() => expect(seen.current?.initializing).toBe(false));
+    vi.mocked(cloudAccount).mockRejectedValueOnce({ kind: "cloud", message: "the credential store is locked" });
+    await act(async () => {
+      await seen.current!.signUp(ACCOUNT.server, "player", "four words in a row", null).catch(() => {});
+    });
+    expect(seen.current?.recoveryKey?.key).toBe("7KQ2-M9XT-RAH4-WP3N-ZD8B-VC6F-EJ1G");
+  });
+});
+
+describe("answers about an account no longer shown", () => {
+  it("are dropped after signing out", async () => {
+    let answer: (merges: never[]) => void = () => {};
+    vi.mocked(cloudMergeDue).mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+    vi.mocked(cloudBackUpIfDue).mockRejectedValueOnce(MOVED);
+    const { seen, element } = watch();
+    start({ cloud_backup: "true" }, true, element);
+    await waitFor(() => expect(cloudMergeDue).toHaveBeenCalled());
+    await act(async () => seen.current!.signOut());
+    expect(seen.current?.writerMoved).toBeNull();
+    await act(async () => answer([]));
+    expect(seen.current?.writerMoved).toBeNull();
+    expect(seen.current?.autoBackupError).toBeNull();
+  });
+
+  it("never replace a sign-in that finished while the kept one was read", async () => {
+    let kept: (account: CloudAccount | null) => void = () => {};
+    vi.mocked(cloudAccount).mockReturnValueOnce(new Promise((resolve) => (kept = resolve)));
+    const { seen, element } = watch();
+    start({ cloud_backup: "true" }, true, element);
+    await act(async () => seen.current!.signIn(ACCOUNT.server, "player", "four words in a row"));
+    expect(seen.current?.account).toEqual(ACCOUNT);
+    await act(async () => kept(null));
+    expect(seen.current?.account).toEqual(ACCOUNT);
   });
 });
 
@@ -128,17 +212,14 @@ describe("the server of the Cloud page", () => {
   const second: CloudServerInfo = { address: "https://second.example.com", signups_open: true, signup_code_required: false };
 
   /** A signed out PC that connected to `first` before. */
-  function startSignedOut() {
-    vi.mocked(loadCloudSessionSecure).mockResolvedValue(null);
-    const save = vi.fn(async () => {});
-    render(
-      <SettingsContext.Provider value={fakeSettings({ cloud_backup: "true", cloud_server: first.address }, { store: save })}>
-        <CloudSessionProvider>
-          <ServerForm />
-        </CloudSessionProvider>
-      </SettingsContext.Provider>,
-    );
-    return save;
+  function startSignedOut(children: React.ReactNode = null) {
+    vi.mocked(cloudAccount).mockResolvedValue(null);
+    return start({ cloud_backup: "true", cloud_server: first.address }, true, (
+      <>
+        <ServerForm />
+        {children}
+      </>
+    ));
   }
 
   function connectTo(address: string) {
@@ -178,32 +259,20 @@ describe("the server of the Cloud page", () => {
     vi.mocked(checkCloudServer)
       .mockResolvedValueOnce(first)
       .mockResolvedValueOnce({ ...first, signup_code_required: true });
-    vi.mocked(cloudRequest).mockResolvedValue({
-      kind: "answer",
-      status: 403,
-      body: { error: { code: "forbidden", message: "this server needs a sign-up code" } },
-    });
+    vi.mocked(cloudSignUp).mockRejectedValue({ kind: "cloud", message: "this server needs a sign-up code" });
     function SignUp() {
       const { signUp } = useCloudSession();
       const [error, setError] = useState("");
       return (
         <>
-          <button onClick={() => signUp(first.address, "friend@example.com", "password", "passphrase").catch(setError)}>
+          <button onClick={() => signUp(first.address, "friend", "four words in a row", null).catch(setError)}>
             Sign up
           </button>
           {error && <p>Refused</p>}
         </>
       );
     }
-    vi.mocked(loadCloudSessionSecure).mockResolvedValue(null);
-    render(
-      <SettingsContext.Provider value={fakeSettings({ cloud_backup: "true", cloud_server: first.address })}>
-        <CloudSessionProvider>
-          <ServerForm />
-          <SignUp />
-        </CloudSessionProvider>
-      </SettingsContext.Provider>,
-    );
+    startSignedOut(<SignUp />);
     expect(await screen.findByText("It takes new accounts.")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Sign up" }));
     expect(await screen.findByText("Refused")).toBeTruthy();
@@ -213,189 +282,54 @@ describe("the server of the Cloud page", () => {
 });
 
 describe("deciding cloud backup on a PC from before the switch", () => {
-  beforeEach(() => {
-    vi.mocked(loadCloudSessionSecure).mockReset();
-    // The server stays out of reach, a renewal fails without a word.
-    vi.mocked(cloudRequest).mockResolvedValue({ kind: "unreachable" });
-  });
-
   it("keeps it on while this PC is signed in", async () => {
-    vi.mocked(loadCloudSessionSecure).mockResolvedValue(SESSION);
     const save = start();
     await waitFor(() => expect(save).toHaveBeenCalledWith("cloud_backup", "true"));
   });
 
-  it("forgets a sign-in to the hosted server, which names no server, with its backup key", async () => {
-    const hosted = JSON.parse(SESSION) as Record<string, unknown>;
-    delete hosted.server;
-    vi.mocked(loadCloudSessionSecure).mockResolvedValue(JSON.stringify(hosted));
-    vi.mocked(clearCloudSessionSecure).mockClear();
-    vi.mocked(clearCloudBackupKeySecure).mockClear();
+  it("keeps it on while this PC is signed in with 0.7, so the account can move", async () => {
+    vi.mocked(cloudAccount).mockResolvedValue(null);
+    vi.mocked(cloudOldAccount).mockResolvedValue({ server: ACCOUNT.server, username: "player@example.com", has_backup_key: true });
     const save = start();
-    await waitFor(() => expect(save).toHaveBeenCalledWith("cloud_backup", "false"));
-    expect(clearCloudSessionSecure).toHaveBeenCalled();
-    expect(clearCloudBackupKeySecure).toHaveBeenCalledWith("account-1");
+    await waitFor(() => expect(save).toHaveBeenCalledWith("cloud_backup", "true"));
   });
 
-  it("turns it off when the keyring holds no sign-in", async () => {
-    vi.mocked(loadCloudSessionSecure).mockResolvedValue(null);
+  it("turns it off when the credential store holds no sign-in", async () => {
+    vi.mocked(cloudAccount).mockResolvedValue(null);
     const save = start();
     await waitFor(() => expect(save).toHaveBeenCalledWith("cloud_backup", "false"));
   });
 
-  it("decides nothing while the keyring cannot be read", async () => {
-    vi.mocked(loadCloudSessionSecure).mockRejectedValue(new Error("the keyring is locked"));
+  it("decides nothing while the credential store cannot be read", async () => {
+    vi.mocked(cloudAccount).mockRejectedValue({ kind: "cloud", message: "the credential store is locked" });
     const save = start();
-    await waitFor(() => expect(loadCloudSessionSecure).toHaveBeenCalled());
+    await waitFor(() => expect(cloudAccount).toHaveBeenCalled());
     await new Promise((resolve) => setTimeout(resolve, 50));
     expect(save).not.toHaveBeenCalled();
   });
 
   it("decides nothing when the settings could not be read", async () => {
-    vi.mocked(loadCloudSessionSecure).mockResolvedValue(null);
+    vi.mocked(cloudAccount).mockResolvedValue(null);
     const save = start({}, false);
-    await waitFor(() => expect(loadCloudSessionSecure).toHaveBeenCalled());
+    await waitFor(() => expect(cloudAccount).toHaveBeenCalled());
     await new Promise((resolve) => setTimeout(resolve, 50));
     expect(save).not.toHaveBeenCalled();
   });
 
-  it("decides nothing in a development build, whose keyring holds a sign-in of its own", async () => {
+  it("decides nothing in a development build, which keeps a sign-in of its own", async () => {
     vi.mocked(isDevelopmentBuild).mockResolvedValueOnce(true);
-    vi.mocked(loadCloudSessionSecure).mockResolvedValue(null);
+    vi.mocked(cloudAccount).mockResolvedValue(null);
     const save = start();
-    await waitFor(() => expect(loadCloudSessionSecure).toHaveBeenCalled());
+    await waitFor(() => expect(cloudAccount).toHaveBeenCalled());
     await new Promise((resolve) => setTimeout(resolve, 50));
     expect(save).not.toHaveBeenCalled();
   });
 
-  it("never reads the keyring while it is off", async () => {
-    vi.mocked(loadCloudSessionSecure).mockResolvedValue(SESSION);
+  it("never reads the sign-in while it is off", async () => {
     const save = start({ cloud_backup: "false" });
     await new Promise((resolve) => setTimeout(resolve, 50));
-    expect(loadCloudSessionSecure).not.toHaveBeenCalled();
+    expect(cloudAccount).not.toHaveBeenCalled();
     expect(save).not.toHaveBeenCalled();
-  });
-});
-
-describe("the names of registered PCs", () => {
-  function Names() {
-    const { device, listDevices } = useCloudSession();
-    const [listed, setListed] = useState("");
-    return (
-      <>
-        <p>{device ? `Registered as ${device.device_name}` : "Not registered"}</p>
-        <button
-          type="button"
-          onClick={() => void listDevices().then((devices) => setListed(devices.map((each) => each.device_name).join(", ")))}
-        >
-          List
-        </button>
-        <p>{listed}</p>
-      </>
-    );
-  }
-
-  it("registers this PC's name sealed and shows the names this PC's key opens", async () => {
-    // Earlier tests register too, so only the calls of this one count.
-    vi.mocked(cloudRequest).mockClear();
-    vi.mocked(sealPcName).mockClear();
-    vi.mocked(loadCloudSessionSecure).mockResolvedValue(SESSION);
-    const thisPc = { id: "desk", client_device_id: "client", device_name: "Vaultime Windows Desktop", platform: "windows", app_version: "0.7.0" };
-    const others = { ...thisPc, id: "deck", device_name: "Vaultime Linux Desktop", platform: "linux", sealed_name: "0ther" };
-    vi.mocked(cloudRequest).mockImplementation(async (_server, _method, path) => {
-      const body =
-        path === "/v1/auth/refresh"
-          ? JSON.parse(SESSION)
-          : path === "/v1/devices"
-            ? [{ ...thisPc, sealed_name: SEALED_DESK }, others]
-            : { ...thisPc, sealed_name: SEALED_DESK };
-      return { kind: "answer" as const, status: 200, body };
-    });
-    render(
-      <SettingsContext.Provider value={fakeSettings({ cloud_backup: "true", cloud_auto_backup_enabled: "false" })}>
-        <CloudSessionProvider>
-          <Names />
-        </CloudSessionProvider>
-      </SettingsContext.Provider>,
-    );
-
-    expect(await screen.findByText("Registered as Desk")).toBeTruthy();
-    expect(sealPcName).toHaveBeenCalledWith("account-1");
-    const registration = vi.mocked(cloudRequest).mock.calls.find(([, , path]) => path === "/v1/devices/register");
-    // The plain label names the system the core runs on.
-    expect(registration?.[3]).toMatchObject({
-      device_name: "Vaultime Linux Desktop",
-      platform: "linux",
-      sealed_name: SEALED_DESK,
-    });
-    // Another PC's name that this PC's key does not open keeps its label.
-    fireEvent.click(screen.getByRole("button", { name: "List" }));
-    expect(await screen.findByText("Desk, Vaultime Linux Desktop")).toBeTruthy();
-  });
-});
-
-describe("registering this PC", () => {
-  const registrations = () => vi.mocked(cloudRequest).mock.calls.filter(([, , path]) => path === "/v1/devices/register");
-  const desk = { id: "desk", client_device_id: "client", device_name: "Desk", platform: "linux", app_version: "0.7.0" };
-
-  function Controls() {
-    const { device, initializing, login, logout } = useCloudSession();
-    return (
-      <>
-        <p>{initializing ? "Starting" : device ? `Registered as ${device.device_name}` : "No device"}</p>
-        <button type="button" onClick={() => void logout()}>
-          Sign out
-        </button>
-        <button type="button" onClick={() => void login("https://vaultime.example.com", "player@example.com", "secret")}>
-          Sign in
-        </button>
-      </>
-    );
-  }
-
-  function renderControls() {
-    render(
-      <SettingsContext.Provider value={fakeSettings({ cloud_backup: "true", cloud_auto_backup_enabled: "false" })}>
-        <CloudSessionProvider>
-          <Controls />
-        </CloudSessionProvider>
-      </SettingsContext.Provider>,
-    );
-  }
-
-  beforeEach(() => {
-    vi.mocked(cloudRequest).mockReset();
-    vi.mocked(loadCloudSessionSecure).mockResolvedValue(SESSION);
-  });
-
-  it("happens once when signing in again after the server was out of reach at start", async () => {
-    vi.mocked(cloudRequest).mockImplementation(async (_server, _method, path) =>
-      path === "/v1/auth/refresh"
-        ? { kind: "unreachable" as const }
-        : { kind: "answer" as const, status: 200, body: path === "/v1/auth/login" ? JSON.parse(SESSION) : desk },
-    );
-    renderControls();
-    expect(await screen.findByText("No device")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Sign out" }));
-    fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
-    expect(await screen.findByText("Registered as Desk")).toBeTruthy();
-    expect(registrations()).toHaveLength(1);
-  });
-
-  it("shows nothing of an answer that comes after signing out", async () => {
-    let answer: (reply: Awaited<ReturnType<typeof cloudRequest>>) => void = () => {};
-    vi.mocked(cloudRequest).mockImplementation((_server, _method, path) =>
-      path === "/v1/devices/register"
-        ? new Promise((resolve) => {
-            answer = resolve;
-          })
-        : Promise.resolve({ kind: "answer" as const, status: 200, body: JSON.parse(SESSION) }),
-    );
-    renderControls();
-    await waitFor(() => expect(registrations()).toHaveLength(1));
-    fireEvent.click(screen.getByRole("button", { name: "Sign out" }));
-    await act(async () => answer({ kind: "answer", status: 200, body: desk }));
-    expect(screen.getByText("No device")).toBeTruthy();
   });
 });
 
@@ -428,7 +362,7 @@ describe("its value", () => {
     await act(async () => first.setAutoBackup(false));
     const changed = seen.at(-1)!;
     expect(changed).not.toBe(first);
-    expect(changed.login).toBe(first.login);
+    expect(changed.signIn).toBe(first.signIn);
     expect(changed.listBackups).toBe(first.listBackups);
   });
 });

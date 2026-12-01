@@ -62,8 +62,13 @@ function DialogContent({
   className,
   children,
   grows = false,
+  closable = true,
   ...props
-}: DialogPrimitive.Popup.Props & { grows?: boolean }) {
+}: DialogPrimitive.Popup.Props & {
+  grows?: boolean
+  /** Without the close button, for a dialog that closes only from its own buttons. */
+  closable?: boolean
+}) {
   return (
     <DialogPortal>
       <DialogOverlay />
@@ -77,19 +82,21 @@ function DialogContent({
         {...props}
       >
         {children}
-        <DialogPrimitive.Close
-          data-slot="dialog-close"
-          render={
-            <Button
-              variant="ghost"
-              className="absolute top-3 right-3"
-              size="icon-sm"
-            />
-          }
-        >
-          <XIcon />
-          <span className="sr-only">Close</span>
-        </DialogPrimitive.Close>
+        {closable && (
+          <DialogPrimitive.Close
+            data-slot="dialog-close"
+            render={
+              <Button
+                variant="ghost"
+                className="absolute top-3 right-3"
+                size="icon-sm"
+              />
+            }
+          >
+            <XIcon />
+            <span className="sr-only">Close</span>
+          </DialogPrimitive.Close>
+        )}
       </DialogPrimitive.Popup>
     </DialogPortal>
   )

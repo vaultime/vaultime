@@ -13,9 +13,12 @@
 // ?palette=1 opens the command palette. ?hidden=1 hides Celeste from the
 // library. ?cloud=1 signs in to a fake cloud
 // account, and ?password=open|wrong|short|mismatch|ok drives the change
-// password dialog on the cloud page. Signed out, ?signin=empty|wrong|ok and
-// ?signup=empty|short|closed|code|wrongcode|ok fill and send the forms of the
-// cloud page, code and wrongcode on a server that asks for a sign-up code.
+// password dialog on the cloud page. Signed out, ?signin=empty|wrong|ok,
+// ?recover=open|wrong|ok and ?signup=empty|short|closed|code|wrongcode|ok
+// fill and send the forms of the cloud page, code and wrongcode on a server
+// that asks for a sign-up code. ?oldaccount=1 signs this PC in with 0.7,
+// ?oldaccount=nokey without its backup key, so the account moves. ?moved=1
+// lets another install back up as this PC.
 // ?server=1 remembers the mock server, so a signed out page connects to it,
 // and ?server=missing makes every address fail its check.
 // ?cover=add|adjust opens the cover crop dialog on a game page. ?sidebyside=1
@@ -54,7 +57,6 @@ import {
   now,
   params,
   scenario,
-  signedIn,
   takeoverPreview,
 } from "@/dev/mock/scenario";
 import { mockPhone } from "@/dev/mock/phone";
@@ -79,7 +81,7 @@ import {
   trimmed,
 } from "@/dev/mock/library";
 import { addManual, correct, events, mergePreview, sessionNotes, steamPreview, toEarlier } from "@/dev/mock/history";
-import { cloudBackup, cloudSession, MOCK_SEALED, mockCloud, mockCodeRequired } from "@/dev/mock/cloud";
+import { cloudBackup, cloudIpc, mockCodeRequired } from "@/dev/mock/cloud";
 import { type MockArt, mockArt, sampleArt } from "@/dev/mock/art";
 import { deletedAssets, gameAssets, pickedCovers, preferredAssets, preferredCovers, saveCover } from "@/dev/mock/covers";
 import { appearanceIpc, appearanceValues, cloudBackupSetting, cloudServerSetting } from "@/dev/mock/appearance";
@@ -271,6 +273,8 @@ mockIPC((cmd, payload) => {
   const args = (payload ?? {}) as Record<string, unknown>;
   const appearanceAnswer = appearanceIpc(cmd, args);
   if (appearanceAnswer !== undefined) return appearanceAnswer;
+  const cloudAnswer = cloudIpc(cmd, args);
+  if (cloudAnswer !== undefined) return cloudAnswer;
   switch (cmd) {
     case "get_app_version":
       return "0.7.1";
@@ -345,7 +349,7 @@ mockIPC((cmd, payload) => {
       return laptopBackup(true, false);
     case "import_local_backup":
       return laptopBackup(Boolean(args.takeOver), true);
-    case "restore_remote_backup": {
+    case "cloud_restore": {
       const summary = laptopBackup(Boolean(args.takeOver), true);
       return { backup: cloudBackup(String(args.backupId), "Backup", 2, 7, 52), restored_summary: summary };
     }
@@ -363,11 +367,11 @@ mockIPC((cmd, payload) => {
         games_linked: 1,
         safety_backup_path: "C:\\Users\\you\\AppData\\Roaming\\com.vaultime.app\\backups\\vaultime-auto-20261003T150000Z",
       };
-    case "list_cloud_pcs":
+    case "cloud_pcs":
       return cloudPcs;
-    case "preview_cloud_merge":
+    case "cloud_preview_merge":
       return { ...mergePreview, device_id: "deck", device_name: "Steam Deck", first_merge: true };
-    case "merge_cloud_backup":
+    case "cloud_merge":
       cloudPcs = cloudPcs.map((pc) => (pc.backup_id === args.backupId ? { ...pc, merged_before: true, newer: false } : pc));
       return {
         device_id: "deck",
@@ -383,7 +387,7 @@ mockIPC((cmd, payload) => {
     case "discard_cloud_merge":
       return null;
     // ?waiting=1: the laptop's newer backup brings a new key and waits.
-    case "merge_due_cloud_backups":
+    case "cloud_merge_due":
       return params.has("waiting")
         ? [{ device_id: "laptop", name: "Laptop", backup_id: cloudPcs[0].backup_id, outcome: "new_key", sessions_added: 0, sessions_grown: 0 }]
         : [];
@@ -558,14 +562,6 @@ mockIPC((cmd, payload) => {
       ];
     case "get_tracking_diagnostics":
       return { platform: "windows", running: true, foreground_detection: "win32_api", idle_detection: "win32_api", controller_detection: "xinput_hid", controllers_connected: 1, poll_interval_seconds: 5 };
-    case "load_cloud_session_secure":
-      return signedIn ? JSON.stringify(cloudSession()) : null;
-    case "seal_pc_name":
-      return `${MOCK_SEALED}${thisPc.name}`;
-    case "open_pc_names":
-      return (args.sealed as (string | null)[]).map((sealed) =>
-        sealed?.startsWith(MOCK_SEALED) ? sealed.slice(MOCK_SEALED.length) : null,
-      );
     case "check_cloud_server": {
       if (params.get("server") === "missing") throw { kind: "cloud", message: "no Vaultime server answers at that address." };
       const typed = String(args.address).trim().replace(/\/+$/, "");
@@ -575,12 +571,6 @@ mockIPC((cmd, payload) => {
         signup_code_required: mockCodeRequired,
       };
     }
-    case "cloud_request":
-      return params.get("offline") === "1"
-        ? { kind: "unreachable" }
-        : { kind: "answer", ...mockCloud(String(args.method), String(args.path), (args.body ?? {}) as Record<string, string>) };
-    case "has_cloud_backup_key_secure":
-      return signedIn;
     case "tray_status":
       return "shown";
     case "get_window_size":
@@ -794,15 +784,10 @@ mockIPC((cmd, payload) => {
         source_device_id: thisPc.device_id,
         backup_path: `${String(args.destinationDir)}\\vaultime-backup-20261117T180000Z`,
       };
-    case "upload_remote_backup": {
+    case "cloud_upload": {
       const backup = cloudBackup("backup-3", String(args.label ?? "Backup"), 0, allGames.length, allSessions.length);
       return { backup, payload_summary: backup.metadata_json, artwork_uploaded: 0 };
     }
-    case "store_cloud_session_secure":
-    case "clear_cloud_session_secure":
-    case "store_cloud_backup_key_secure":
-    case "clear_cloud_backup_key_secure":
-      return true;
     default:
       // Everything else answers with an empty result.
       return cmd.startsWith("list_") || cmd.startsWith("get_") ? [] : null;

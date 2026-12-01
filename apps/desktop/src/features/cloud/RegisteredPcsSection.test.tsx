@@ -7,8 +7,9 @@ import type { CloudDevice } from "@/lib/types";
 import { CloudSessionContext, type CloudSessionContextValue } from "./cloud-context";
 import { RegisteredPcsSection } from "./RegisteredPcsSection";
 
-function pc(id: string, name: string): CloudDevice {
+function pc(id: string, name: string, thisDevice = false): CloudDevice {
   return {
+    this_device: thisDevice,
     id,
     client_device_id: `client-${id}`,
     device_name: name,
@@ -19,12 +20,12 @@ function pc(id: string, name: string): CloudDevice {
   };
 }
 
-describe("the registered PCs", () => {
+describe("the PCs signed in to the account", () => {
   it("lists every PC and removes the others, never this one", async () => {
     const removeDevice = vi.fn(async () => {});
     const cloud = {
-      device: pc("this", "Desktop"),
-      listDevices: vi.fn(async () => [pc("this", "Desktop"), pc("old", "Old laptop")]),
+      account: { server: "https://vaultime.example.com", username: "player", account_id: "account-1" },
+      listDevices: vi.fn(async () => [pc("this", "Desktop", true), pc("old", "Old laptop")]),
       removeDevice,
     } as unknown as CloudSessionContextValue;
     render(

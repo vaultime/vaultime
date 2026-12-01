@@ -7,7 +7,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { LibraryContext } from "@/features/library/library-context";
 import { SettingsContext } from "@/features/settings/settings-context";
 import { getThisPc } from "@/lib/tauri";
-import type { CloudAuthSession, CloudBackupRecord, CloudBackupRestoreResult, ThisPc } from "@/lib/types";
+import type { CloudAccount, CloudBackupRecord, CloudBackupRestoreResult, OldAccount, ThisPc } from "@/lib/types";
 import { CloudSessionContext, type CloudSessionContextValue } from "./cloud-context";
 import { CloudPage } from "./CloudPage";
 import { fakeSettings } from "@/test/settings";
@@ -16,14 +16,7 @@ vi.mock("@tauri-apps/plugin-log", () => ({ warn: vi.fn(async () => {}) }));
 vi.mock("@tauri-apps/plugin-process", () => ({ relaunch: vi.fn(async () => {}) }));
 vi.mock("@/lib/tauri", () => ({ getThisPc: vi.fn() }));
 
-const SESSION = {
-  access_token: "access",
-  refresh_token: "refresh",
-  expires_at: "2099-01-01T00:00:00.000Z",
-  refresh_expires_at: "2099-01-01T00:00:00.000Z",
-  user: { id: "account-1", email: "player@example.com" },
-  server: "https://vaultime.example.com",
-} as unknown as CloudAuthSession;
+const ACCOUNT: CloudAccount = { server: "https://vaultime.example.com", username: "player", account_id: "account-1" };
 
 /** A backup on the server, made on `source` or on a PC it does not name. */
 function cloudBackup(source: string | null): CloudBackupRecord {
@@ -60,8 +53,12 @@ function restored(continuesAs: { device_id: string; name: string | null } | null
   };
 }
 
-/** The Cloud page of a signed in PC whose server holds `backup`. */
-function renderPage(backup: CloudBackupRecord, result: CloudBackupRestoreResult) {
+/** The Cloud page of a signed in PC whose server holds `backup`, with `change` to the cloud. */
+function renderPage(
+  backup: CloudBackupRecord,
+  result: CloudBackupRestoreResult,
+  change: Partial<CloudSessionContextValue> = {},
+) {
   const refresh = vi.fn(async () => {});
   const restoreRemoteBackup = vi.fn(async () => result);
   const cloud = {
@@ -69,12 +66,11 @@ function renderPage(backup: CloudBackupRecord, result: CloudBackupRestoreResult)
     server: null,
     connectServer: vi.fn(),
     forgetServer: vi.fn(),
+    reconnectServer: vi.fn(),
     initializing: false,
-    session: SESSION,
-    device: null,
-    deviceError: null,
-    connectionError: null,
-    backupKeyReady: true,
+    account: ACCOUNT,
+    oldAccount: null,
+    writerMoved: null,
     autoBackup: true,
     autoBackupError: null,
     setAutoBackup: vi.fn(),
@@ -83,6 +79,7 @@ function renderPage(backup: CloudBackupRecord, result: CloudBackupRestoreResult)
     removeDevice: vi.fn(async () => {}),
     getStorage: vi.fn(async () => ({ backup_bytes: 0, artwork_bytes: 0, limit_bytes: 1 })),
     restoreRemoteBackup,
+    ...change,
   } as unknown as CloudSessionContextValue;
   const library = { refresh, thisDeviceId: "this-pc" } as unknown as NonNullable<ContextType<typeof LibraryContext>>;
   render(
@@ -154,5 +151,69 @@ describe("restoring a cloud backup", () => {
     const { restoreRemoteBackup } = renderPage(cloudBackup("laptop"), restored(null));
     expect(await restoreTheBackup()).not.toContain("set up again");
     await waitFor(() => expect(restoreRemoteBackup).toHaveBeenCalledWith("backup-1", false));
+  });
+});
+
+describe("the account on the Cloud page", () => {
+  it("takes this PC's place back once another install backs up as it", async () => {
+    const reclaimPc = vi.fn(async () => {});
+    renderPage(cloudBackup("this-pc"), restored(null), {
+      writerMoved: "Another Vaultime now backs up as this PC.",
+      reclaimPc,
+    });
+    fireEvent.click(await screen.findByRole("button", { name: "This is the PC I use" }));
+    expect(await screen.findByText("This PC backs up as itself again.")).toBeTruthy();
+    expect(reclaimPc).toHaveBeenCalledOnce();
+  });
+
+  it("asks the core for a new recovery key, which the provider shows", async () => {
+    const newRecoveryKey = vi.fn(async () => {});
+    renderPage(cloudBackup("this-pc"), restored(null), { newRecoveryKey });
+    fireEvent.click(await screen.findByRole("button", { name: "New recovery key" }));
+    await waitFor(() => expect(newRecoveryKey).toHaveBeenCalledOnce());
+  });
+
+  const oldAccount: OldAccount = { server: "https://vaultime.example.com", username: "player@example.com", has_backup_key: false };
+
+  it("moves an account of 0.7 with a new password and its backup passphrase", async () => {
+    const moveOldAccount = vi.fn(async () => {});
+    renderPage(cloudBackup("this-pc"), restored(null), { account: null, oldAccount, moveOldAccount });
+    expect(screen.queryByText("Your server")).toBeNull();
+    const password = "four words in a row";
+    fireEvent.change(screen.getByLabelText("New password"), { target: { value: password } });
+    fireEvent.change(screen.getByLabelText("New password again"), { target: { value: password } });
+    fireEvent.change(screen.getByLabelText("Backup passphrase"), { target: { value: " my old passphrase " } });
+    fireEvent.click(screen.getByRole("button", { name: "Move the account" }));
+    await waitFor(() => expect(moveOldAccount).toHaveBeenCalledWith(password, "my old passphrase"));
+    expect(await screen.findByText("Signed in as player@example.com.")).toBeTruthy();
+  });
+
+  it("signs out of an account of 0.7 only once the player hears what it forgets", async () => {
+    const signOut = vi.fn(async () => {});
+    renderPage(cloudBackup("this-pc"), restored(null), { account: null, oldAccount, signOut });
+    fireEvent.click(screen.getByRole("button", { name: "Sign out instead" }));
+    expect(screen.getByText(/forgets the sign-in of the older Vaultime/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Keep it" }));
+    expect(signOut).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("button", { name: "Sign out instead" }));
+    fireEvent.click(screen.getByRole("button", { name: "Sign out" }));
+    expect(await screen.findByText("Signed out of cloud backup.")).toBeTruthy();
+    expect(signOut).toHaveBeenCalledOnce();
+  });
+
+  it("shows the cached backups only while the server is out of reach", async () => {
+    window.localStorage.clear();
+    const listBackups = vi
+      .fn()
+      .mockResolvedValueOnce([cloudBackup("this-pc")])
+      .mockRejectedValueOnce({ kind: "signed_out", message: "sign in again." })
+      .mockRejectedValueOnce({ kind: "offline", message: "the server is out of reach." });
+    renderPage(cloudBackup("this-pc"), restored(null), { listBackups });
+    expect(await screen.findByText("Before the reinstall")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Reload" }));
+    expect(await screen.findByText("Sign in again.")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Reload" }));
+    expect(await screen.findByText(/not reachable. Showing the cloud backups it listed last time/)).toBeTruthy();
   });
 });

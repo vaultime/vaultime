@@ -1,35 +1,41 @@
 // SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { MIN_BACKUP_PASSPHRASE_CHARS, MIN_CLOUD_PASSWORD_CHARS } from "@/lib/constants";
+import {
+  MIN_CLOUD_PASSWORD_CHARS,
+  MIN_CLOUD_PASSWORD_DISTINCT_CHARS,
+  USERNAME_MAX_CHARS,
+  USERNAME_MIN_CHARS,
+} from "@/lib/constants";
 
-/** Characters the way the API counts them, so an emoji counts once. */
+/** Characters the way the core counts them, so an emoji counts once. */
 function countChars(value: string) {
   return [...value].length;
 }
 
-export const PASSWORD_HINT = `At least ${MIN_CLOUD_PASSWORD_CHARS} characters.`;
-export const BACKUP_PASSPHRASE_HINT = `At least ${MIN_BACKUP_PASSPHRASE_CHARS} characters. Vaultime cannot recover it for you.`;
+export const PASSWORD_HINT = `At least ${MIN_CLOUD_PASSWORD_CHARS} characters. A few words in a row are easy to remember. The server never sees it.`;
+export const USERNAME_HINT = `${USERNAME_MIN_CHARS} to ${USERNAME_MAX_CHARS} letters, digits, dots, dashes or underscores.`;
 
 export function signupCodeProblem(code: string): string | null {
   return code.trim() ? null : "Enter the sign-up code.";
 }
 
-/** The body of a sign-up, with the code only for a server that asks for one. */
-export function signUpRequest(email: string, password: string, signupCode?: string | null) {
-  const code = signupCode?.trim();
-  return { email, password, ...(code ? { signup_code: code } : {}) };
-}
-
-export function emailProblem(email: string): string | null {
-  const trimmed = email.trim();
+/** For the username of a new account, as the server takes it. */
+export function usernameProblem(username: string): string | null {
+  const trimmed = username.trim();
   if (!trimmed) {
-    return "Enter your email address.";
+    return "Choose a username.";
   }
-  if (!trimmed.includes("@")) {
-    return "An email address needs an @.";
+  const count = countChars(trimmed);
+  if (count < USERNAME_MIN_CHARS || count > USERNAME_MAX_CHARS || !/^[A-Za-z0-9._-]+$/.test(trimmed)) {
+    return `Use ${USERNAME_HINT.charAt(0).toLowerCase()}${USERNAME_HINT.slice(1)}`;
   }
   return null;
+}
+
+/** For the username of an account there already is, which only has to be there. */
+export function enteredUsernameProblem(username: string): string | null {
+  return username.trim() ? null : "Enter your username.";
 }
 
 /** For the password of a sign in, which only has to be there. */
@@ -37,7 +43,7 @@ export function enteredPasswordProblem(password: string, what = "password"): str
   return password ? null : `Enter your ${what}.`;
 }
 
-/** For a password the player chooses now. */
+/** For a password the player chooses now, as the core checks it. */
 export function newPasswordProblem(password: string): string | null {
   if (!password) {
     return "Choose a password.";
@@ -46,22 +52,13 @@ export function newPasswordProblem(password: string): string | null {
   if (count < MIN_CLOUD_PASSWORD_CHARS) {
     return `Use at least ${MIN_CLOUD_PASSWORD_CHARS} characters. This one has ${count}.`;
   }
-  return null;
-}
-
-/** Spaces at either end do not count, the app trims them before deriving the key. */
-export function backupPassphraseProblem(passphrase: string): string | null {
-  const count = countChars(passphrase.trim());
-  if (count === 0) {
-    return "Choose a backup passphrase.";
-  }
-  if (count < MIN_BACKUP_PASSPHRASE_CHARS) {
-    return `Use at least ${MIN_BACKUP_PASSPHRASE_CHARS} characters. This one has ${count}.`;
+  if (new Set(password).size < MIN_CLOUD_PASSWORD_DISTINCT_CHARS) {
+    return "This password repeats too few characters. Use more different ones.";
   }
   return null;
 }
 
-/** For the second entry of a password or passphrase, `what` names the first. */
+/** For the second entry of a password, `what` names the first. */
 export function repeatProblem(first: string, again: string, what: string): string | null {
   if (!again) {
     return `Enter the ${what} again.`;

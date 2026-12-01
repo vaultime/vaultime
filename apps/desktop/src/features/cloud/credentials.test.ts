@@ -3,61 +3,53 @@
 
 import { describe, expect, it } from "vitest";
 import {
-  backupPassphraseProblem,
-  emailProblem,
   enteredPasswordProblem,
+  enteredUsernameProblem,
   firstProblem,
   newPasswordProblem,
   repeatProblem,
-  signUpRequest,
   signupCodeProblem,
+  usernameProblem,
 } from "@/features/cloud/credentials";
 
 describe("sign-up codes", () => {
-  it("asks for a code that is missing and sends one only when given", () => {
+  it("asks for a code that is missing", () => {
     expect(signupCodeProblem("  ")).toBe("Enter the sign-up code.");
     expect(signupCodeProblem("river-lantern-42")).toBeNull();
-    expect(signUpRequest("a@b.c", "pw", " river-lantern-42 ")).toEqual({
-      email: "a@b.c",
-      password: "pw",
-      signup_code: "river-lantern-42",
-    });
-    // An older server ignores the field, but a server without codes never gets it.
-    expect(signUpRequest("a@b.c", "pw", null)).toEqual({ email: "a@b.c", password: "pw" });
-    expect(signUpRequest("a@b.c", "pw", "  ")).toEqual({ email: "a@b.c", password: "pw" });
   });
 });
 
-describe("emailProblem", () => {
-  it("asks for an address that is missing or has no @", () => {
-    expect(emailProblem("   ")).toBe("Enter your email address.");
-    expect(emailProblem("player.example.com")).toBe("An email address needs an @.");
-    expect(emailProblem(" player@example.com ")).toBeNull();
+describe("usernameProblem", () => {
+  it("takes what the server takes for a new account", () => {
+    expect(usernameProblem("   ")).toBe("Choose a username.");
+    expect(usernameProblem("ab")).toBe("Use 3 to 64 letters, digits, dots, dashes or underscores.");
+    expect(usernameProblem("a".repeat(65))).not.toBeNull();
+    expect(usernameProblem("anna@example.com")).not.toBeNull();
+    expect(usernameProblem("anna maria")).not.toBeNull();
+    expect(usernameProblem(" Anna.M-2_x ")).toBeNull();
+  });
+
+  it("asks only for a name of an account there already is, as older ones are emails", () => {
+    expect(enteredUsernameProblem(" ")).toBe("Enter your username.");
+    expect(enteredUsernameProblem("anna@example.com")).toBeNull();
   });
 });
 
 describe("newPasswordProblem", () => {
   it("says how many characters are missing", () => {
     expect(newPasswordProblem("")).toBe("Choose a password.");
-    expect(newPasswordProblem("short")).toBe("Use at least 10 characters. This one has 5.");
-    expect(newPasswordProblem("long enough")).toBeNull();
+    expect(newPasswordProblem("short")).toBe("Use at least 15 characters. This one has 5.");
+    expect(newPasswordProblem("four words in a row")).toBeNull();
   });
 
-  it("counts characters like the server, an emoji once", () => {
-    expect(newPasswordProblem("🎮🎮🎮🎮🎮")).toBe("Use at least 10 characters. This one has 5.");
-    expect(newPasswordProblem("🎮".repeat(10))).toBeNull();
+  it("counts characters like the core, an emoji once", () => {
+    expect(newPasswordProblem("🎮a🎲bcdefghijkl")).toBe("Use at least 15 characters. This one has 14.");
+    expect(newPasswordProblem("🎮a🎲bcdefghijklm")).toBeNull();
   });
 
-  it("keeps spaces, the server does not trim passwords", () => {
-    expect(newPasswordProblem("     abcde")).toBeNull();
-  });
-});
-
-describe("backupPassphraseProblem", () => {
-  it("ignores spaces at the ends, the key is derived from the trimmed passphrase", () => {
-    expect(backupPassphraseProblem("   ")).toBe("Choose a backup passphrase.");
-    expect(backupPassphraseProblem("  eleven char  ")).toBe("Use at least 12 characters. This one has 11.");
-    expect(backupPassphraseProblem("twelve chars")).toBeNull();
+  it("refuses a long password made of a few characters, as the core does", () => {
+    expect(newPasswordProblem("abab".repeat(5))).toBe("This password repeats too few characters. Use more different ones.");
+    expect(newPasswordProblem("abcde".repeat(3))).toBeNull();
   });
 });
 
@@ -81,7 +73,7 @@ describe("single checks", () => {
 
 describe("firstProblem", () => {
   it("names the first field in order that has a problem", () => {
-    expect(firstProblem({ email: null, password: "Enter your password.", again: "Enter it again." })).toBe("password");
-    expect(firstProblem({ email: null, password: null })).toBeNull();
+    expect(firstProblem({ username: null, password: "Enter your password.", again: "Enter it again." })).toBe("password");
+    expect(firstProblem({ username: null, password: null })).toBeNull();
   });
 });

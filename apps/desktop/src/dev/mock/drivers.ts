@@ -5,7 +5,7 @@
 // the URL parameters ask.
 
 import { params } from "@/dev/mock/scenario";
-import { MOCK_CLOUD_PASSWORD, MOCK_SIGNUP_CODE, mockCodeRequired } from "@/dev/mock/cloud";
+import { MOCK_CLOUD_PASSWORD, MOCK_RECOVERY_KEY, MOCK_SIGNUP_CODE, mockCodeRequired } from "@/dev/mock/cloud";
 
 /** Types into a React controlled input. */
 function typeInto(id: string, value: string) {
@@ -40,7 +40,7 @@ const signInStep = params.get("signin");
 if (signInStep) {
   setTimeout(() => {
     if (signInStep !== "empty") {
-      typeInto("cloud-login-email", "player@example.com");
+      typeInto("cloud-login-username", "player");
       typeInto("cloud-login-password", signInStep === "wrong" ? "not my password" : MOCK_CLOUD_PASSWORD);
     }
   }, 800);
@@ -50,18 +50,32 @@ if (signInStep) {
 const signUpStep = params.get("signup");
 if (signUpStep) {
   setTimeout(() => {
-    document.getElementById("cloud-signup-email")?.scrollIntoView();
+    document.getElementById("cloud-signup-username")?.scrollIntoView();
     if (signUpStep !== "empty") {
       if (mockCodeRequired) {
         typeInto("cloud-signup-code", signUpStep === "code" ? MOCK_SIGNUP_CODE : "guess-1234");
       }
-      typeInto("cloud-signup-email", "player@example.com");
-      typeInto("cloud-signup-password", signUpStep === "short" ? "short" : MOCK_CLOUD_PASSWORD);
-      typeInto("cloud-signup-backup-passphrase", "a long backup passphrase");
-      typeInto("cloud-signup-backup-passphrase-confirm", signUpStep === "short" ? "a long backup" : "a long backup passphrase");
+      const password = signUpStep === "short" ? "short" : MOCK_CLOUD_PASSWORD;
+      typeInto("cloud-signup-username", "player");
+      typeInto("cloud-signup-password", password);
+      typeInto("cloud-signup-password-confirm", password);
     }
   }, 800);
   setTimeout(() => clickButton("Create account"), 1200);
+}
+
+const recoverStep = params.get("recover");
+if (recoverStep) {
+  setTimeout(() => clickButton("Forgot your password?"), 800);
+  if (recoverStep !== "open") {
+    setTimeout(() => {
+      typeInto("cloud-recover-username", "player");
+      typeInto("cloud-recover-key", recoverStep === "wrong" ? "AAAA-BBBB-CCCC-DDDD-EEEE-FFFF-GGGG" : MOCK_RECOVERY_KEY);
+      typeInto("cloud-recover-password", "a brand new passphrase");
+      typeInto("cloud-recover-password-confirm", "a brand new passphrase");
+    }, 1200);
+    setTimeout(() => clickButton("Set the new password"), 1600);
+  }
 }
 
 // ?scan=1 presses "Start the scan" in the discover dialog, open it with ?discover=1.

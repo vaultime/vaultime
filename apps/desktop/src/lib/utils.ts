@@ -4,7 +4,7 @@
 import { clsx, type ClassValue } from "clsx"
 import { extendTailwindMerge } from "tailwind-merge"
 import { warn } from "@/lib/platform"
-import type { CoreError } from "@/lib/types"
+import type { CoreError, CoreErrorKind } from "@/lib/types"
 
 /** The named text sizes of index.css, so `cn` tells them from text colors. */
 export const TEXT_SIZES = [
@@ -38,6 +38,11 @@ function isCoreError(error: unknown): error is CoreError {
     "message" in error &&
     typeof error.message === "string"
   );
+}
+
+/** The kind of a failed command of the core, null for any other error. */
+export function coreErrorKind(error: unknown): CoreErrorKind | null {
+  return isCoreError(error) ? error.kind : null;
 }
 
 /** The message of an error, or the value itself as text, starting with a capital. */

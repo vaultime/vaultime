@@ -12,9 +12,10 @@ import { DEVICE } from "@/lib/platform";
 
 /** Whether this PC uses cloud backup, which brings the Cloud page into the menu. */
 export function CloudBackupSection({ onError }: { onError: (message: string | null) => void }) {
-  const { enabled, session } = useCloudSession();
+  const { enabled, account, oldAccount } = useCloudSession();
   const { save } = useSettings();
-  const signedIn = session !== null;
+  // An account of 0.7 waiting to move keeps the Cloud page, where it moves.
+  const signedIn = account !== null || oldAccount !== null;
 
   async function change(next: boolean) {
     try {

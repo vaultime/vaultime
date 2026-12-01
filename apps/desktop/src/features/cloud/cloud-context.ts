@@ -4,7 +4,7 @@
 import { createContext, useContext } from "react";
 import type {
   AutoMerge,
-  CloudAuthSession,
+  CloudAccount,
   CloudBackupRecord,
   CloudBackupRestoreResult,
   CloudBackupUploadResult,
@@ -15,7 +15,9 @@ import type {
   GameChoice,
   MergePreview,
   MergeSummary,
+  OldAccount,
 } from "@/lib/types";
+import type { ShownRecoveryKey } from "./cloud-store";
 
 export interface CloudSessionContextValue {
   /** Whether this PC uses cloud backup, which brings the Cloud page. Off on new installs. */
@@ -29,38 +31,34 @@ export interface CloudSessionContextValue {
   /** Connects to the server of the last sign-in, once per run. A failure only goes to the log. */
   reconnectServer: () => void;
   initializing: boolean;
-  session: CloudAuthSession | null;
-  device: CloudDevice | null;
-  deviceError: string | null;
-  /** Why the saved session could not be renewed at start, until the next renewal works. */
-  connectionError: string | null;
-  backupKeyReady: boolean;
+  /** The account this PC is signed in to. The core keeps the sign-in and the keys. */
+  account: CloudAccount | null;
+  /** An account of 0.7 this PC is still signed in to, which moves with a new password. */
+  oldAccount: OldAccount | null;
+  /** Why the server refused this PC's backup as another install backs up as it, until one works. */
+  writerMoved: string | null;
   /** Whether a signed in PC uploads a backup once a day. */
   autoBackup: boolean;
   /** Why the last automatic backup failed, until one succeeds. */
   autoBackupError: string | null;
   setAutoBackup: (enabled: boolean) => Promise<void>;
-  login: (
-    server: string,
-    email: string,
-    password: string,
-    backupPassphrase?: string | null,
-  ) => Promise<CloudAuthSession>;
-  signUp: (
-    server: string,
-    email: string,
-    password: string,
-    backupPassphrase: string,
-    /** Only for a server that asks for one. */
-    signupCode?: string | null,
-  ) => Promise<CloudAuthSession>;
-  setBackupPassphrase: (passphrase: string) => Promise<void>;
-  forgetBackupPassphrase: () => Promise<void>;
-  changePassword: (currentPassword: string, newPassword: string) => Promise<void>;
-  logout: () => Promise<void>;
-  refreshSession: () => Promise<CloudAuthSession | null>;
-  registerCurrentDevice: () => Promise<CloudDevice | null>;
-  /** Every PC that signed in with the account. */
+  signIn: (server: string, username: string, password: string) => Promise<void>;
+  /** Makes the account and shows its recovery key. `signupCode` only for a server that asks for one. */
+  signUp: (server: string, username: string, password: string, signupCode: string | null) => Promise<void>;
+  /** Sets a new password with the recovery key and signs this PC in. */
+  recover: (server: string, username: string, recoveryKey: string, newPassword: string) => Promise<void>;
+  /** Moves the account of 0.7 with a new password and shows its recovery key. */
+  moveOldAccount: (newPassword: string, oldPassphrase: string | null) => Promise<void>;
+  changePassword: (current: string, next: string, signOutOthers: boolean) => Promise<void>;
+  /** Replaces the recovery key and shows the new one. */
+  newRecoveryKey: () => Promise<void>;
+  /** A new recovery key, shown until the player says they saved it. */
+  recoveryKey: ShownRecoveryKey | null;
+  dismissRecoveryKey: () => void;
+  signOut: () => Promise<void>;
+  /** Tells the server this PC's name again, as after a rename. */
+  describeDevice: () => Promise<void>;
+  /** Every device signed in to the account. */
   listDevices: () => Promise<CloudDevice[]>;
   removeDevice: (deviceId: string) => Promise<void>;
   listBackups: () => Promise<CloudBackupRecord[]>;
@@ -76,6 +74,8 @@ export interface CloudSessionContextValue {
   discardCloudMerge: (backupId: string) => Promise<void>;
   /** Newer backups of PCs merged before that did not come in by themselves, as they need the player. */
   waitingMerges: AutoMerge[];
+  /** Takes this PC's place back from another install that backs up as it. */
+  reclaimPc: () => Promise<void>;
 }
 
 export const CloudSessionContext = createContext<CloudSessionContextValue | null>(null);

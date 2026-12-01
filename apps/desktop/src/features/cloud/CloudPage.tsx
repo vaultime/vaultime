@@ -2,11 +2,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { useEffect, useEffectEvent, useState } from "react";
-import { HardDriveUpload, KeyRound, Loader2, LogOut, RefreshCw, RotateCcw } from "lucide-react";
+import { HardDriveUpload, KeyRound, Loader2, LogOut, RefreshCw, RotateCcw, ShieldCheck } from "lucide-react";
 import { Notice, PageHeader, PageRow, PageSection } from "@/components/layout/Page";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
-import { SignInForm, SignUpForm, UnlockBackupsForm } from "@/features/cloud/AccountForms";
+import { MoveAccountForm, RecoverForm, SignInForm, SignUpForm } from "@/features/cloud/AccountForms";
 import { ChangePasswordDialog } from "@/features/cloud/ChangePasswordDialog";
 import { ServerForm } from "@/features/cloud/ServerForm";
 import { useCloudSession } from "@/features/cloud/cloud-context";
@@ -15,14 +15,12 @@ import { useFinishRestore } from "@/features/settings/use-finish-restore";
 import { DEVICE, relaunch } from "@/lib/platform";
 import type { CloudBackupRecord, CloudStorage } from "@/lib/types";
 import { getThisPc } from "@/lib/tauri";
-import { describeError } from "@/lib/utils";
-import { platformName } from "@/lib/words";
+import { coreErrorKind, describeError } from "@/lib/utils";
 import { BackupRow, DeleteBackupDialog, RestoreBackupDialog } from "./BackupDialogs";
 import {
   backupSource,
   formatServerAddress,
   formatByteSize,
-  formatTimestamp,
   loadCachedBackups,
   persistCachedBackups,
 } from "./backups";
@@ -30,32 +28,28 @@ import { RegisteredPcsSection } from "./RegisteredPcsSection";
 
 export function CloudPage() {
   const {
+    account,
     autoBackup,
     autoBackupError,
-    backupKeyReady,
     deleteBackup,
-    connectionError,
-    device,
-    deviceError,
-    forgetBackupPassphrase,
+    getStorage,
     initializing,
     listBackups,
-    getStorage,
-    logout,
-    refreshSession,
-    registerCurrentDevice,
+    newRecoveryKey,
+    oldAccount,
+    reclaimPc,
     restoreRemoteBackup,
     server,
-    session,
     setAutoBackup,
+    signOut,
     uploadRemoteBackup,
+    writerMoved,
   } = useCloudSession();
   const { thisDeviceId: deviceId } = useLibrary();
   const finishRestore = useFinishRestore();
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [authBusy, setAuthBusy] = useState(false);
-  const [deviceBusy, setDeviceBusy] = useState(false);
   const [backupsLoading, setBackupsLoading] = useState(false);
   const [storage, setStorage] = useState<CloudStorage | null>(null);
   const [remoteBackupBusy, setRemoteBackupBusy] = useState(false);
@@ -66,6 +60,7 @@ export function CloudPage() {
   const [deleteTarget, setDeleteTarget] = useState<CloudBackupRecord | null>(null);
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
   const [restartRequired, setRestartRequired] = useState(false);
+  const [recovering, setRecovering] = useState(false);
   // A PC without history of its own continues as the PC of the backup it
   // restores. Null while the restore dialog still asks the core.
   const [freshInstall, setFreshInstall] = useState<boolean | null>(false);
@@ -89,7 +84,8 @@ export function CloudPage() {
         persistCachedBackups(accountId, backups);
       })
       .catch((error: unknown) => {
-        const cached = loadCachedBackups(accountId);
+        // A sign-in that ran out or a refusal says so instead.
+        const cached = coreErrorKind(error) === "offline" ? loadCachedBackups(accountId) : null;
         if (cached) {
           setRemoteBackups(cached);
           setStatusMessage(
@@ -112,7 +108,7 @@ export function CloudPage() {
   });
 
   // Reset during render when the account changes so one account never shows another's backups.
-  const accountId = session?.user.id ?? null;
+  const accountId = account?.account_id ?? null;
   const [backupsAccountId, setBackupsAccountId] = useState<string | null>(null);
   if (backupsAccountId !== accountId) {
     setBackupsAccountId(accountId);
@@ -132,18 +128,14 @@ export function CloudPage() {
     setStatusMessage(message);
   }
 
-  async function handleRefreshSession() {
+  /** Runs an action of the Account section, which shows what it did or why it failed. */
+  async function accountAction(action: () => Promise<string | null>) {
     setAuthBusy(true);
     setErrorMessage(null);
     setStatusMessage(null);
-
     try {
-      const refreshed = await refreshSession();
-      if (!refreshed) {
-        setStatusMessage("Cloud session expired. Sign in again.");
-        return;
-      }
-      setStatusMessage("Cloud session refreshed.");
+      const done = await action();
+      if (done) setStatusMessage(done);
     } catch (error) {
       setErrorMessage(describeError(error));
     } finally {
@@ -151,45 +143,32 @@ export function CloudPage() {
     }
   }
 
-  async function handleRegisterDevice() {
-    setDeviceBusy(true);
-    setErrorMessage(null);
-    setStatusMessage(null);
+  const handleSignOut = () =>
+    accountAction(async () => {
+      await signOut();
+      setRecovering(false);
+      return "Signed out of cloud backup.";
+    });
 
-    try {
-      const registered = await registerCurrentDevice();
-      if (registered) {
-        setStatusMessage(`This ${DEVICE} is registered as ${registered.device_name}.`);
-      }
-    } catch (error) {
-      setErrorMessage(describeError(error));
-    } finally {
-      setDeviceBusy(false);
-    }
-  }
+  const handleNewRecoveryKey = () =>
+    accountAction(async () => {
+      await newRecoveryKey();
+      return null;
+    });
 
-  async function handleLogout() {
-    setAuthBusy(true);
-    setErrorMessage(null);
-    setStatusMessage(null);
-
-    try {
-      await logout();
-      setStatusMessage("Signed out of cloud backup.");
-    } catch (error) {
-      setErrorMessage(describeError(error));
-    } finally {
-      setAuthBusy(false);
-    }
-  }
+  const handleReclaim = () =>
+    accountAction(async () => {
+      await reclaimPc();
+      return `This ${DEVICE} backs up as itself again.`;
+    });
 
   async function handleReloadBackups() {
-    if (!session) {
+    if (!accountId) {
       return;
     }
 
     setErrorMessage(null);
-    await fetchBackups(session.user.id);
+    await fetchBackups(accountId);
   }
 
   async function handleCreateRemoteBackup() {
@@ -204,8 +183,8 @@ export function CloudPage() {
           result.backup,
           ...current.filter((backup) => backup.id !== result.backup.id),
         ];
-        if (session) {
-          persistCachedBackups(session.user.id, next);
+        if (accountId) {
+          persistCachedBackups(accountId, next);
         }
         return next;
       });
@@ -220,8 +199,8 @@ export function CloudPage() {
     }
 
     // Past the backup limit or the space, the server removed the oldest ones.
-    if (session) {
-      await fetchBackups(session.user.id);
+    if (accountId) {
+      await fetchBackups(accountId);
     }
   }
 
@@ -250,7 +229,7 @@ export function CloudPage() {
   }
 
   async function handleDeleteRemoteBackup() {
-    if (!deleteTarget || !session) {
+    if (!deleteTarget || !accountId) {
       return;
     }
 
@@ -263,7 +242,7 @@ export function CloudPage() {
       await deleteBackup(target.id);
       setRemoteBackups((current) => {
         const next = current.filter((backup) => backup.id !== target.id);
-        persistCachedBackups(session.user.id, next);
+        persistCachedBackups(accountId, next);
         return next;
       });
       setStatusMessage("Cloud backup deleted.");
@@ -274,7 +253,7 @@ export function CloudPage() {
       setRemoteBackupBusy(false);
     }
 
-    await fetchBackups(session.user.id);
+    await fetchBackups(accountId);
   }
 
   async function handleRestart() {
@@ -302,16 +281,11 @@ export function CloudPage() {
 
   return (
     <div className="pb-16">
-      <PageHeader
-        overline={session ? `Signed in as ${session.user.email}` : "Optional"}
-        title="Cloud"
-      >
+      <PageHeader overline={account ? `Signed in as ${account.username}` : "Optional"} title="Cloud">
         {initializing
-          ? "Looking for a saved session."
-          : session
-            ? backupKeyReady
-              ? `Backups are encrypted on this ${DEVICE} before they leave it. The server never sees your passphrase.`
-              : `Unlock backups on this ${DEVICE} with your backup passphrase to start.`
+          ? "Looking for a saved sign-in."
+          : account
+            ? `Backups are encrypted on this ${DEVICE} before they leave it. The server never sees your password or the keys that open them.`
             : "Encrypted backups of your library on a server that you or a friend set up. Vaultime works fully without it."}
       </PageHeader>
 
@@ -322,9 +296,14 @@ export function CloudPage() {
           </Notice>
         )}
         {statusMessage && <Notice className="mt-6">{statusMessage}</Notice>}
-        {connectionError && !errorMessage && (
+        {account && writerMoved && (
           <Notice tone="warning" className="mt-6">
-            {connectionError} Vaultime tries again with the next cloud action.
+            Another Vaultime now backs up as this {DEVICE}, so the server turned this one away. If this is the one
+            you use, take its place back.
+            <Button size="sm" onClick={() => void handleReclaim()} disabled={authBusy}>
+              <ShieldCheck className="size-3.5" />
+              This is the {DEVICE} I use
+            </Button>
           </Notice>
         )}
         {restartRequired && (
@@ -337,7 +316,14 @@ export function CloudPage() {
           </Notice>
         )}
 
-        {!session ? (
+        {!account && oldAccount ? (
+          <PageSection
+            title="Move your account"
+            description={`This ${DEVICE} is signed in to ${oldAccount.username} on ${formatServerAddress(oldAccount.server)} with an older Vaultime. Choose a new password to keep the account and its backups. Your other ${DEVICE}s then sign in with it.`}
+          >
+            <MoveAccountForm oldAccount={oldAccount} onDone={showDone} />
+          </PageSection>
+        ) : !account ? (
           <>
             <PageSection
               title="Your server"
@@ -346,16 +332,30 @@ export function CloudPage() {
               <ServerForm />
             </PageSection>
 
-            {server && (
-              <PageSection title="Sign in" description="With an account you already have on this server.">
-                <SignInForm server={server.address} onDone={showDone} />
-              </PageSection>
-            )}
+            {server &&
+              (recovering ? (
+                <PageSection
+                  title="Set a new password"
+                  description="With the recovery key Vaultime showed when you made the account. Your backups stay as they are."
+                >
+                  <RecoverForm server={server.address} onDone={showDone} />
+                  <Button variant="ghost" size="sm" className="mt-4" onClick={() => setRecovering(false)}>
+                    Back to sign in
+                  </Button>
+                </PageSection>
+              ) : (
+                <PageSection title="Sign in" description="With an account you already have on this server.">
+                  <SignInForm server={server.address} onDone={showDone} />
+                  <Button variant="ghost" size="sm" className="mt-4" onClick={() => setRecovering(true)}>
+                    Forgot your password?
+                  </Button>
+                </PageSection>
+              ))}
 
-            {server?.signups_open && (
+            {server?.signups_open && !recovering && (
               <PageSection
                 title="Create an account"
-                description={`The backup passphrase encrypts your backups and never leaves this ${DEVICE}, so keep it somewhere safe.`}
+                description="Your password opens your backups, so only your own devices can read them. Vaultime then shows a recovery key to keep."
               >
                 <SignUpForm server={server.address} codeRequired={server.signup_code_required} onDone={showDone} />
               </PageSection>
@@ -367,12 +367,10 @@ export function CloudPage() {
               title="Backups"
               description="Kept on the server for this account. Past the backup limit, or when the space is full, a new backup replaces the oldest ones."
             >
-              {!backupKeyReady && <UnlockBackupsForm onDone={showDone} />}
-
               <PageRow
                 label="Back up every day"
                 htmlFor="cloud-auto-backup"
-                hint={`While this ${DEVICE} is signed in and its backups are unlocked.`}
+                hint={`While this ${DEVICE} is signed in, once something changed.`}
               >
                 <Switch
                   id="cloud-auto-backup"
@@ -382,7 +380,7 @@ export function CloudPage() {
                   }
                 />
               </PageRow>
-              {autoBackup && autoBackupError && (
+              {autoBackup && autoBackupError && !writerMoved && (
                 <Notice tone="warning" className="my-4">
                   The last daily backup failed: {autoBackupError}
                 </Notice>
@@ -401,7 +399,7 @@ export function CloudPage() {
               )}
 
               <div className="mt-6 flex flex-wrap gap-3">
-                <Button onClick={() => void handleCreateRemoteBackup()} disabled={remoteBackupBusy || !backupKeyReady}>
+                <Button onClick={() => void handleCreateRemoteBackup()} disabled={remoteBackupBusy}>
                   {remoteBackupBusy ? <Loader2 className="size-4 animate-spin" /> : <HardDriveUpload className="size-4" />}
                   Back up now
                 </Button>
@@ -429,7 +427,6 @@ export function CloudPage() {
                       key={backup.id}
                       backup={backup}
                       thisDeviceId={deviceId}
-                      canRestore={backupKeyReady}
                       busy={remoteBackupBusy}
                       onRestore={() => openRestoreDialog(backup)}
                       onDelete={() => openDeleteDialog(backup)}
@@ -439,84 +436,36 @@ export function CloudPage() {
               </div>
             </PageSection>
 
-            <PageSection title={`This ${DEVICE}`} description={`The server links every backup to the ${DEVICE} that made it.`}>
-              {device ? (
-                <>
-                  <PageRow label="Name">{device.device_name}</PageRow>
-                  <PageRow label="System">{platformName(device.platform)}</PageRow>
-                  <PageRow label="Last seen">{formatTimestamp(device.last_seen_at)}</PageRow>
-                  <PageRow label="Device id">
-                    <span className="font-mono text-xs text-faint">{device.client_device_id}</span>
-                  </PageRow>
-                </>
-              ) : (
-                <p className="text-sm text-faint">This {DEVICE} is not registered yet.</p>
-              )}
-              <PageRow
-                label="Backup passphrase"
-                hint={
-                  backupKeyReady
-                    ? "Change it only if these backups were made with another passphrase."
-                    : "Enter it above to unlock the backups."
-                }
-              >
-                <span className="flex items-center gap-3">
-                  <span className={backupKeyReady ? "text-soft" : "text-amber"}>
-                    {backupKeyReady ? "Unlocked, kept in the system keychain" : "Locked"}
-                  </span>
-                  {backupKeyReady && (
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      onClick={() =>
-                        forgetBackupPassphrase().catch((error: unknown) => setErrorMessage(describeError(error)))
-                      }
-                    >
-                      Change
-                    </Button>
-                  )}
-                </span>
-              </PageRow>
-              {deviceError && (
-                <Notice tone="warning" className="mt-4">
-                  Registering this {DEVICE} failed: {deviceError}
-                </Notice>
-              )}
-              <Button variant="outline" size="sm" className="mt-4" onClick={handleRegisterDevice} disabled={deviceBusy}>
-                {deviceBusy ? <Loader2 className="size-3.5 animate-spin" /> : <RefreshCw className="size-3.5" />}
-                Register again
-              </Button>
-            </PageSection>
-
             <RegisteredPcsSection onError={setErrorMessage} />
 
             <PageSection title="Account">
-              <PageRow label="Email">{session.user.email}</PageRow>
+              <PageRow label="Username">{account.username}</PageRow>
               <PageRow label="Server">
-                <span className="font-mono text-sm">{formatServerAddress(session.server)}</span>
+                <span className="font-mono text-sm">{formatServerAddress(account.server)}</span>
               </PageRow>
-              <PageRow label="Signed in until">{formatTimestamp(session.refresh_expires_at)}</PageRow>
               <div className="mt-4 flex flex-wrap gap-2">
-                <Button variant="outline" size="sm" onClick={handleRefreshSession} disabled={authBusy}>
-                  {authBusy ? <Loader2 className="size-3.5 animate-spin" /> : <RefreshCw className="size-3.5" />}
-                  Renew session
-                </Button>
                 <Button variant="outline" size="sm" onClick={() => setPasswordDialogOpen(true)} disabled={authBusy}>
                   <KeyRound className="size-3.5" />
                   Change password
                 </Button>
-                <Button variant="ghost" size="sm" onClick={handleLogout} disabled={authBusy}>
+                <Button variant="outline" size="sm" onClick={() => void handleNewRecoveryKey()} disabled={authBusy}>
+                  <ShieldCheck className="size-3.5" />
+                  New recovery key
+                </Button>
+                <Button variant="ghost" size="sm" onClick={() => void handleSignOut()} disabled={authBusy}>
                   <LogOut className="size-3.5" />
                   Sign out
                 </Button>
               </div>
             </PageSection>
-
           </>
         )}
 
         <PageSection title="Protection">
-          <PageRow label="Encryption" hint={`With your backup passphrase, before the backup leaves this ${DEVICE}.`}>
+          <PageRow label="Password" hint={`Stretched on this ${DEVICE}, so the server never sees it.`}>
+            Argon2id
+          </PageRow>
+          <PageRow label="Encryption" hint={`With your account's key, before the backup leaves this ${DEVICE}.`}>
             XChaCha20-Poly1305
           </PageRow>
           <PageRow label="Checksums" hint="The server checks every upload before it accepts it.">
@@ -528,10 +477,9 @@ export function CloudPage() {
       <ChangePasswordDialog
         open={passwordDialogOpen}
         onOpenChange={setPasswordDialogOpen}
-        onChanged={() => {
-          setErrorMessage(null);
-          setStatusMessage(`Password changed. Your other ${DEVICE}s are signed out.`);
-        }}
+        onChanged={(signedOutOthers) =>
+          showDone(signedOutOthers ? `Password changed. Your other ${DEVICE}s are signed out.` : "Password changed.")
+        }
       />
 
       <RestoreBackupDialog

@@ -681,7 +681,7 @@ pub const RECOVERY_KEY_BYTES: usize = 16;
 /// so only the app checks it. The page checks the same.
 pub const MIN_PASSWORD_CHARS: usize = 15;
 /// Least different characters of a new cloud password, which keeps out
-/// long ones made of one short run.
+/// long ones made of one short run. The page checks the same.
 pub const MIN_PASSWORD_DISTINCT_CHARS: usize = 5;
 /// The sign-in a server has to speak, from its health check. Same as
 /// `SIGN_IN_VERSION` in the API's `constants.rs`.

@@ -3,7 +3,7 @@
 
 import { useState } from "react";
 import { Loader2 } from "lucide-react";
-import { Notice } from "@/components/layout/Page";
+import { Notice, PageRow } from "@/components/layout/Page";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -15,6 +15,7 @@ import {
 } from "@/components/ui/dialog";
 import { Field } from "@/components/ui/field";
 import { PasswordInput } from "@/components/ui/password-input";
+import { Switch } from "@/components/ui/switch";
 import { useCheckedForm } from "@/features/cloud/checked-form";
 import { useCloudSession } from "@/features/cloud/cloud-context";
 import { PASSWORD_HINT, enteredPasswordProblem, newPasswordProblem, repeatProblem } from "@/features/cloud/credentials";
@@ -27,7 +28,8 @@ export function ChangePasswordDialog({
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  onChanged: () => void;
+  /** With whether the other devices were signed out. */
+  onChanged: (signedOutOthers: boolean) => void;
 }) {
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -35,15 +37,15 @@ export function ChangePasswordDialog({
         <DialogHeader>
           <DialogTitle>Change password</DialogTitle>
           <DialogDescription>
-            Your other {DEVICE}s are signed out and need the new password. The backup passphrase stays the same.
+            Your backups stay as they are. The new password opens them on every {DEVICE} that signs in with it.
           </DialogDescription>
         </DialogHeader>
         {/* The content unmounts when the dialog closes, so every opening starts empty. */}
         <ChangePasswordForm
           onCancel={() => onOpenChange(false)}
-          onChanged={() => {
+          onChanged={(signedOutOthers) => {
             onOpenChange(false);
-            onChanged();
+            onChanged(signedOutOthers);
           }}
         />
       </DialogContent>
@@ -51,11 +53,19 @@ export function ChangePasswordDialog({
   );
 }
 
-function ChangePasswordForm({ onCancel, onChanged }: { onCancel: () => void; onChanged: () => void }) {
+function ChangePasswordForm({
+  onCancel,
+  onChanged,
+}: {
+  onCancel: () => void;
+  onChanged: (signedOutOthers: boolean) => void;
+}) {
   const { changePassword } = useCloudSession();
   const [currentPassword, setCurrentPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
   const [newPasswordAgain, setNewPasswordAgain] = useState("");
+  // On by default, as a password usually changes because the old one got out.
+  const [signOutOthers, setSignOutOthers] = useState(true);
   const form = useCheckedForm({
     "cloud-current-password": enteredPasswordProblem(currentPassword, "current password"),
     "cloud-new-password": newPasswordProblem(newPassword),
@@ -67,8 +77,8 @@ function ChangePasswordForm({ onCancel, onChanged }: { onCancel: () => void; onC
       className="grid gap-4"
       onSubmit={(event) =>
         form.submit(event, async () => {
-          await changePassword(currentPassword, newPassword);
-          onChanged();
+          await changePassword(currentPassword, newPassword, signOutOthers);
+          onChanged(signOutOthers);
         })
       }
     >
@@ -101,6 +111,13 @@ function ChangePasswordForm({ onCancel, onChanged }: { onCancel: () => void; onC
           onChange={(event) => setNewPasswordAgain(event.target.value)}
         />
       </Field>
+      <PageRow
+        label={`Sign out my other ${DEVICE}s`}
+        htmlFor="cloud-sign-out-others"
+        hint="They sign in again with the new password."
+      >
+        <Switch id="cloud-sign-out-others" checked={signOutOthers} onCheckedChange={setSignOutOthers} />
+      </PageRow>
 
       {form.error && <Notice tone="warning">{form.error}</Notice>}
 

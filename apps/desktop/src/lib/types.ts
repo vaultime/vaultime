@@ -10,6 +10,7 @@ import type { BackupSnapshot } from "./bindings/BackupSnapshot";
 import type { CloudBackupPayloadSummary } from "./bindings/CloudBackupPayloadSummary";
 import type { CloudBackupRestoreSummary } from "./bindings/CloudBackupRestoreSummary";
 import type { CloudAccount } from "./bindings/CloudAccount";
+import type { CloudDevice } from "./bindings/CloudDevice";
 import type { CloudPc } from "./bindings/CloudPc";
 import type { CloudReply } from "./bindings/CloudReply";
 import type { CloudServerInfo } from "./bindings/CloudServerInfo";
@@ -80,7 +81,7 @@ import type { JournalWeekPlay as JournalWeekPlayRow } from "./bindings/JournalWe
 import type { WeekStatusChange as WeekStatusChangeRow } from "./bindings/WeekStatusChange";
 import type { WindowPresetView as WindowPresetViewRow } from "./bindings/WindowPresetView";
 import type { WindowSizeState as WindowSizeStateRow } from "./bindings/WindowSizeState";
-export type { ActiveSessions, ArtworkSource, AutoMerge, AwayTimer, BackupSnapshot, CloudBackupPayloadSummary, CloudBackupRestoreSummary, CloudAccount, CloudPc, CloudReply, CloudServerInfo, CloudStorage, CreateGameInput, CropRect, DayShare, Device, DiscoveredGame, EarlierCandidate, EarlierPlaytime, ExportFormat, FolderMatch, FolderPc, Game, GameAssetView, GameChoice, GameLink, GameTime, GameTotals, IgnoredProgram, JournalDayPlay, LauncherPlay, LauncherTime, LedgerReport, LocalBackupSummary, MergeConflict, MergeGame, MergePreview, MergeSummary, NewGames, OldAccount, PcTakeover, PhoneApp, PlayBucket, PlayRun, PlayTotal, RecentPlay, RunPiece, SameGame, Screenshot, SeenGame, Session, SessionEvent, SessionList, SessionNote, SessionScreenshots, Setting, SideBySideGroup, StartNotice, SteamPlaytimePreview, StepsAsideHint, Streak, StripPart, ThisPc, TrackingDiagnostics, TrayStatus, TrimPreview, UpdateGameInput, UsageRead, WindowLook, YearPlay };
+export type { ActiveSessions, ArtworkSource, AutoMerge, AwayTimer, BackupSnapshot, CloudBackupPayloadSummary, CloudBackupRestoreSummary, CloudAccount, CloudDevice, CloudPc, CloudReply, CloudServerInfo, CloudStorage, CreateGameInput, CropRect, DayShare, Device, DiscoveredGame, EarlierCandidate, EarlierPlaytime, ExportFormat, FolderMatch, FolderPc, Game, GameAssetView, GameChoice, GameLink, GameTime, GameTotals, IgnoredProgram, JournalDayPlay, LauncherPlay, LauncherTime, LedgerReport, LocalBackupSummary, MergeConflict, MergeGame, MergePreview, MergeSummary, NewGames, OldAccount, PcTakeover, PhoneApp, PlayBucket, PlayRun, PlayTotal, RecentPlay, RunPiece, SameGame, Screenshot, SeenGame, Session, SessionEvent, SessionList, SessionNote, SessionScreenshots, Setting, SideBySideGroup, StartNotice, SteamPlaytimePreview, StepsAsideHint, Streak, StripPart, ThisPc, TrackingDiagnostics, TrayStatus, TrimPreview, UpdateGameInput, UsageRead, WindowLook, YearPlay };
 
 /** The summary a backup on the server carries as its PC wrote it, so older ones lack newer fields. */
 export interface CloudBackupMetadata extends Omit<CloudBackupPayloadSummary, "artwork_bytes"> {
@@ -169,20 +170,6 @@ export interface CloudAuthSession {
   server: string;
 }
 
-export interface CloudDevice {
-  id: string;
-  client_device_id: string;
-  /** The name the PC gave itself, its own sealed one once opened, else a label of its platform. */
-  device_name: string;
-  platform: string;
-  app_version: string;
-  /** The PC's name sealed with the backup key. Servers and apps before 0.7 keep none. */
-  sealed_name?: string | null;
-  registered_at: string;
-  last_seen_at: string;
-  /** Whether it is this device, as the core lists the devices. */
-  this_device?: boolean;
-}
 
 /** Where a game stands for the player. */
 export type GameStatus = "backlog" | "playing" | "finished" | "dropped";

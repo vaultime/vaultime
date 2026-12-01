@@ -69,9 +69,11 @@ pub const CHALLENGE_BYTES: usize = 32;
 pub const MAX_OPEN_CHALLENGES_PER_ACCOUNT: i64 = 16;
 /// How long a challenge may be used, in seconds.
 pub const CHALLENGE_TTL_SECS: i64 = 5 * 60;
-/// Fewest characters in a new username.
+/// Fewest characters in a new username. The desktop pages check the same
+/// in their `constants.ts`.
 pub const USERNAME_MIN_CHARS: usize = 3;
-/// Most characters in a new username.
+/// Most characters in a new username. The desktop pages check the same in
+/// their `constants.ts`.
 pub const USERNAME_MAX_CHARS: usize = 64;
 /// Whether the server takes new accounts when `VAULTIME_OPEN_SIGNUPS` is
 /// unset. Closed, so a server only opens on purpose.

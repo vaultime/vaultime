@@ -188,6 +188,14 @@ export const SAMPLE_POPUPS: SamplePopup[] = [
     only: "desktop",
   },
   {
+    name: "the recovery key",
+    path: "/cloud?cloud=1",
+    text: "Cloud",
+    sources: ["features/cloud/RecoveryKeyDialog.tsx"],
+    open: click(/^New recovery key$/),
+    only: "desktop",
+  },
+  {
     name: "a day of the year",
     path: "/stats",
     text: "Longest streak",

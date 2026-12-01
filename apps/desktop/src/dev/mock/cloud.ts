@@ -1,28 +1,40 @@
 // SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// The cloud server of the preview, with one account and its PCs and backups.
+// The cloud of the preview, as the core answers for it: one account on a
+// server, with its PCs and backups.
 
-import { DAY_MS, HOUR_MS, MINUTE_MS } from "@/lib/constants";
-import { iso, now, params, takeoverPreview } from "@/dev/mock/scenario";
-import type { CloudAuthSession, CloudBackupRecord, CloudDevice } from "@/lib/types";
+import { DAY_MS, HOUR_MS } from "@/lib/constants";
+import { iso, now, params, signedIn, takeoverPreview } from "@/dev/mock/scenario";
+import type { CloudAccount, CloudBackupRecord, CloudDevice, OldAccount } from "@/lib/types";
 
 export const MOCK_CLOUD_PASSWORD = "correct horse battery";
 export const MOCK_SIGNUP_CODE = "river-lantern-42";
+export const MOCK_RECOVERY_KEY = "7KQ2-M9XT-RAH4-WP3N-ZD8B-VC6F-EJ1G";
 /** Whether the mock server asks for a sign-up code. */
 export const mockCodeRequired = ["code", "wrongcode"].includes(params.get("signup") ?? "");
 /** The server of the mock account. */
 const MOCK_CLOUD_SERVER = "https://vaultime.example.com";
+const offline = params.get("offline") === "1";
 
-export function cloudSession(): CloudAuthSession {
-  return {
-    access_token: "preview",
-    refresh_token: "preview",
-    expires_at: iso(now + 15 * MINUTE_MS),
-    refresh_expires_at: iso(now + 30 * DAY_MS),
-    user: { id: "account-1", email: "player@example.com" },
-    server: MOCK_CLOUD_SERVER,
-  };
+let account: CloudAccount | null = signedIn ? signedInAs("player") : null;
+// ?oldaccount=1 signs this PC in with 0.7, ?oldaccount=nokey without its backup key.
+let oldAccount: OldAccount | null = params.has("oldaccount")
+  ? { server: MOCK_CLOUD_SERVER, username: "player@example.com", has_backup_key: params.get("oldaccount") !== "nokey" }
+  : null;
+// ?moved=1: another install backs up as this PC, until it takes its place back.
+let writerMoved = params.get("moved") === "1";
+
+function signedInAs(username: string): CloudAccount {
+  return { server: MOCK_CLOUD_SERVER, username: username.trim().toLowerCase(), account_id: "account-1" };
+}
+
+function refused(kind: string, message: string): never {
+  throw { kind, message };
+}
+
+function reachable() {
+  if (offline) refused("offline", "the cloud server is out of reach.");
 }
 
 export function cloudBackup(id: string, label: string, daysAgo: number, games: number, sessionCount: number): CloudBackupRecord {
@@ -57,71 +69,99 @@ export function cloudBackup(id: string, label: string, daysAgo: number, games: n
   };
 }
 
-/** How the preview seals a PC name, which only its own mock opens. */
-export const MOCK_SEALED = "sealed:";
-
 const cloudDevice: CloudDevice = {
   id: "device-1",
   client_device_id: "preview",
-  device_name: "Vaultime Windows Desktop",
+  device_name: "Desktop",
   platform: "windows",
   app_version: "0.1.0",
-  sealed_name: `${MOCK_SEALED}Desktop`,
   registered_at: iso(now - 40 * DAY_MS),
   last_seen_at: iso(now),
+  this_device: true,
 };
-
-function cloudReply(status: number, body: unknown) {
-  return { status, body };
-}
 
 /** The PCs of the mock account: this one, the laptop, and two from earlier tests whose app sealed no name. */
 let mockDevices: CloudDevice[] = [
   cloudDevice,
-  { ...cloudDevice, id: "device-laptop", client_device_id: "laptop", sealed_name: `${MOCK_SEALED}Laptop`, last_seen_at: iso(now - 9 * HOUR_MS) },
-  { ...cloudDevice, id: "device-test-1", client_device_id: "test-1", sealed_name: null, app_version: "0.5.0", last_seen_at: iso(now - 30 * HOUR_MS) },
-  { ...cloudDevice, id: "device-test-2", client_device_id: "test-2", sealed_name: null, app_version: "0.5.0", last_seen_at: iso(now - 29 * HOUR_MS) },
+  { ...cloudDevice, id: "device-laptop", client_device_id: "laptop", device_name: "Laptop", this_device: false, last_seen_at: iso(now - 9 * HOUR_MS) },
+  { ...cloudDevice, id: "device-test-1", client_device_id: "test-1", device_name: "Vaultime Windows Desktop", this_device: false, app_version: "0.5.0", last_seen_at: iso(now - 30 * HOUR_MS) },
+  { ...cloudDevice, id: "device-test-2", client_device_id: "test-2", device_name: "Vaultime Windows Desktop", this_device: false, app_version: "0.5.0", last_seen_at: iso(now - 29 * HOUR_MS) },
 ];
 
-/** Answers the cloud API as a server would, so the preview never reaches one. */
-export function mockCloud(method: string, path: string, body: Record<string, string>): { status: number; body: unknown } {
-  switch (path) {
-    case "/v1/auth/refresh":
-      return cloudReply(200, cloudSession());
-    case "/v1/auth/login":
-      if (body.password !== MOCK_CLOUD_PASSWORD) {
-        return cloudReply(401, { error: { code: "unauthorized", message: "invalid email or password" } });
+/** The recovery key as the core reads it, without dashes and in any case. */
+function sameKey(typed: unknown) {
+  const plain = (key: string) => key.replace(/[-\s]/g, "").toUpperCase();
+  return plain(String(typed)) === plain(MOCK_RECOVERY_KEY);
+}
+
+/** Answers the account and data commands of the cloud as the core would, undefined for any other. */
+export function cloudIpc(cmd: string, args: Record<string, unknown>): unknown {
+  switch (cmd) {
+    case "cloud_account":
+      return account;
+    case "cloud_old_account":
+      return oldAccount;
+    case "cloud_sign_in":
+      reachable();
+      if (args.password !== MOCK_CLOUD_PASSWORD) refused("invalid", "the username or password is wrong.");
+      account = signedInAs(String(args.username));
+      return null;
+    case "cloud_sign_up":
+      reachable();
+      if (params.get("signup") === "closed") refused("cloud", "this server takes no new accounts");
+      if (mockCodeRequired && args.signupCode !== MOCK_SIGNUP_CODE) refused("cloud", "the sign-up code is not right");
+      account = signedInAs(String(args.username));
+      return MOCK_RECOVERY_KEY;
+    case "cloud_recover":
+      reachable();
+      if (!sameKey(args.recoveryKey)) refused("invalid", "the username or the recovery key is wrong.");
+      account = signedInAs(String(args.username));
+      return null;
+    case "cloud_move_old_account":
+      reachable();
+      if (!oldAccount) refused("signed_out", "the sign-in of the older Vaultime on this PC no longer works.");
+      if (!oldAccount.has_backup_key && !args.oldPassphrase) {
+        refused("invalid", "this account has backups from the older Vaultime. Enter the backup passphrase you used for them, so they move along.");
       }
-      return cloudReply(200, cloudSession());
-    case "/v1/auth/signup":
-      if (params.get("signup") === "closed") {
-        return cloudReply(403, { error: { code: "forbidden", message: "this server takes no new accounts" } });
-      }
-      if (mockCodeRequired && body.signup_code !== MOCK_SIGNUP_CODE) {
-        return cloudReply(403, { error: { code: "forbidden", message: "the sign-up code is not right" } });
-      }
-      return cloudReply(201, cloudSession());
-    case "/v1/auth/password":
-      if (body.current_password !== MOCK_CLOUD_PASSWORD) {
-        return cloudReply(403, { error: { code: "forbidden", message: "the current password is wrong" } });
-      }
-      if ((body.new_password ?? "").length < 10) {
-        return cloudReply(400, { error: { code: "bad_request", message: "password must be at least 10 characters long" } });
-      }
-      return cloudReply(200, cloudSession());
-    case "/v1/devices/register":
-      return cloudReply(200, cloudDevice);
-    case "/v1/devices":
-      return cloudReply(200, mockDevices);
-    case "/v1/backups":
-      return cloudReply(200, [cloudBackup("backup-2", "Before the reinstall", 2, 7, 38), cloudBackup("backup-1", "Backup", 16, 6, 24)]);
-    case "/v1/storage":
-      return cloudReply(200, { backup_bytes: 480_000, artwork_bytes: 8_700_000, limit_bytes: 2048 * 1024 * 1024 });
+      account = signedInAs(oldAccount.username);
+      oldAccount = null;
+      return MOCK_RECOVERY_KEY;
+    case "cloud_change_password":
+      reachable();
+      if (args.current !== MOCK_CLOUD_PASSWORD) refused("invalid", "the current password is wrong.");
+      return null;
+    case "cloud_new_recovery_key":
+      reachable();
+      return MOCK_RECOVERY_KEY;
+    case "cloud_save_recovery_key":
+      return String(args.path);
+    case "cloud_sign_out":
+      account = null;
+      oldAccount = null;
+      return null;
+    case "cloud_describe_device":
+      return null;
+    case "cloud_devices":
+      reachable();
+      return mockDevices;
+    case "cloud_remove_device":
+      mockDevices = mockDevices.filter((each) => each.id !== args.deviceId);
+      return null;
+    case "cloud_backups":
+      reachable();
+      return [cloudBackup("backup-2", "Before the reinstall", 2, 7, 38), cloudBackup("backup-1", "Backup", 16, 6, 24)];
+    case "cloud_storage":
+      reachable();
+      return { backup_bytes: 480_000, artwork_bytes: 8_700_000, limit_bytes: 2048 * 1024 * 1024 };
+    case "cloud_delete_backup":
+      return null;
+    case "cloud_back_up_if_due":
+      if (writerMoved) refused("writer_moved", "another Vaultime now backs up as this PC. If this is the one you use, take its place back on the Cloud page.");
+      return null;
+    case "cloud_reclaim_pc":
+      writerMoved = false;
+      return null;
     default:
-      if (path.startsWith("/v1/devices/") && method === "DELETE") {
-        mockDevices = mockDevices.filter((each) => each.id !== path.slice("/v1/devices/".length));
-        return cloudReply(204, "");
-      }
-      return cloudReply(404, { error: { code: "not_found", message: "not found" } });
+      return undefined;
   }
 }

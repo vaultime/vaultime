@@ -20,12 +20,12 @@ export const LEFT_OUT_OF_DEMO = new Set([
   "save_share_image",
   "export_local_backup",
   "import_local_backup",
-  "upload_remote_backup",
-  "restore_remote_backup",
+  "cloud_upload",
+  "cloud_restore",
+  "cloud_save_recovery_key",
   "restore_sync_backup",
   "set_sync_folder",
   "check_cloud_server",
-  "cloud_request",
   "set_window_size",
 ]);
 /** Where the covers and screenshots are served, beside the page. */

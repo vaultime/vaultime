@@ -35,7 +35,7 @@ export function OtherPcsSection({ onError }: { onError: (message: string | null)
   const [message, setMessage] = useState<string | null>(null);
   const [cloudPcs, setCloudPcs] = useState<CloudPc[] | null>(null);
   const [cloudError, setCloudError] = useState<string | null>(null);
-  const cloudReady = cloud.enabled && cloud.session !== null && cloud.backupKeyReady;
+  const cloudReady = cloud.enabled && cloud.account !== null;
 
   const others = useMemo(() => {
     const counts = new Map<string, number>();

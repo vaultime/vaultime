@@ -99,13 +99,19 @@ export const COPYRIGHT_NOTICE = "© 2026 Dominik Schwimmbeck";
 export const TOKEN_REFRESH_MARGIN_MS = MINUTE_MS;
 /** Age of the newest cloud backup at which the daily automatic one is due. */
 export const CLOUD_AUTO_BACKUP_INTERVAL_MS = DAY_MS;
-/** How often a signed in app checks whether the daily cloud backup is due. */
-export const CLOUD_AUTO_BACKUP_CHECK_MS = HOUR_MS;
-
 /** Shortest backup passphrase the app accepts. */
 export const MIN_BACKUP_PASSPHRASE_CHARS = 12;
-/** Shortest cloud account password. Same as `MIN_PASSWORD_CHARS` in `apps/api/src/constants.rs`. */
-export const MIN_CLOUD_PASSWORD_CHARS = 10;
+/** How often a signed in app asks the core whether the daily cloud backup is due. */
+export const CLOUD_AUTO_BACKUP_CHECK_MS = HOUR_MS;
+
+/** Shortest new cloud password. Same as `MIN_PASSWORD_CHARS` in `src-tauri/src/constants.rs`. */
+export const MIN_CLOUD_PASSWORD_CHARS = 15;
+/** Least different characters of a new cloud password. Same as `MIN_PASSWORD_DISTINCT_CHARS` in `src-tauri/src/constants.rs`. */
+export const MIN_CLOUD_PASSWORD_DISTINCT_CHARS = 5;
+/** Shortest username of a new account. Same as `USERNAME_MIN_CHARS` in `apps/api/src/constants.rs`. */
+export const USERNAME_MIN_CHARS = 3;
+/** Longest username of a new account. Same as `USERNAME_MAX_CHARS` in `apps/api/src/constants.rs`. */
+export const USERNAME_MAX_CHARS = 64;
 
 /** Step between byte units, B to KiB to MiB. */
 export const BYTES_PER_KIB = 1_024;

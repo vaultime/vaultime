@@ -17,7 +17,7 @@ import { DEVICE } from "@/lib/platform";
 export function ThisPcSection({ onError }: { onError: (message: string | null) => void }) {
   const [pc, setPc] = useState<ThisPc | null>(null);
   const [name, setName] = useState("");
-  const { session, registerCurrentDevice } = useCloudSession();
+  const { account, describeDevice } = useCloudSession();
 
   useEffect(() => {
     let cancelled = false;
@@ -45,7 +45,7 @@ export function ThisPcSection({ onError }: { onError: (message: string | null) =
       setPc(next);
       setName(next.name);
       // The cloud server keeps the name sealed, so it gets the new one.
-      if (session) registerCurrentDevice().catch(logFailure("sending this PC's new name to the cloud server"));
+      if (account) describeDevice().catch(logFailure("sending this PC's new name to the cloud server"));
     } catch (error) {
       onError(describeError(error));
     }
