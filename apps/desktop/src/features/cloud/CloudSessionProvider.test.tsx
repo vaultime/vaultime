@@ -17,6 +17,7 @@ import {
   cloudSignOut,
   cloudSignUp,
   isDevelopmentBuild,
+  trustServerCertificate,
 } from "@/lib/tauri";
 import type { CloudAccount, CloudServerInfo } from "@/lib/types";
 import { useCloudSession, type CloudSessionContextValue } from "./cloud-context";
@@ -38,6 +39,7 @@ vi.mock("@/lib/tauri", () => ({
   cloudSignOut: vi.fn(async () => {}),
   cloudSignUp: vi.fn(),
   isDevelopmentBuild: vi.fn(async () => false),
+  trustServerCertificate: vi.fn(async () => {}),
 }));
 
 const ACCOUNT: CloudAccount = { server: "https://vaultime.example.com", username: "player", account_id: "account-1" };
@@ -238,6 +240,36 @@ describe("the server of the Cloud page", () => {
     await new Promise((resolve) => setTimeout(resolve, 50));
     expect(screen.getByLabelText("Server address")).toBeTruthy();
     expect(checkCloudServer).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows a server's own certificate by its fingerprint and connects once it is trusted", async () => {
+    const fingerprint = Array.from({ length: 32 }, () => "AB").join(":");
+    vi.mocked(checkCloudServer)
+      .mockRejectedValueOnce(new Error("no answer"))
+      .mockRejectedValueOnce({ kind: "untrusted_certificate", message: "This server answers with a certificate of its own.", fingerprint })
+      .mockResolvedValueOnce(second);
+    startSignedOut();
+    connectTo("192.168.1.20:8080");
+    fireEvent.click(await screen.findByRole("button", { name: "Trust this certificate" }));
+    expect(screen.getByText(fingerprint)).toBeTruthy();
+    expect(await screen.findByText("second.example.com")).toBeTruthy();
+    expect(trustServerCertificate).toHaveBeenCalledWith("192.168.1.20:8080", fingerprint);
+    expect(checkCloudServer).toHaveBeenLastCalledWith("192.168.1.20:8080");
+  });
+
+  it("shows a certificate only beside the address that answered with it", async () => {
+    const fingerprint = Array.from({ length: 32 }, () => "CD").join(":");
+    vi.mocked(checkCloudServer)
+      .mockRejectedValueOnce(new Error("no answer"))
+      .mockRejectedValueOnce({ kind: "untrusted_certificate", message: "This server answers with a certificate of its own.", fingerprint });
+    startSignedOut();
+    connectTo(" 192.168.1.20:8080 ");
+    expect(await screen.findByText(fingerprint)).toBeTruthy();
+    expect(checkCloudServer).toHaveBeenLastCalledWith("192.168.1.20:8080");
+
+    fireEvent.change(screen.getByLabelText("Server address"), { target: { value: "192.168.1.21:8080" } });
+    expect(screen.queryByText(fingerprint)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Trust this certificate" })).toBeNull();
   });
 
   it("keeps the newer server when an older check answers late", async () => {

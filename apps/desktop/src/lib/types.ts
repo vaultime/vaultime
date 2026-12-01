@@ -144,6 +144,7 @@ export type CoreErrorKind =
   | "offline"
   | "signed_out"
   | "writer_moved"
+  | "untrusted_certificate"
   | "not_found"
   | "busy"
   | "invalid";
@@ -152,6 +153,8 @@ export type CoreErrorKind =
 export interface CoreError {
   kind: CoreErrorKind;
   message: string;
+  /** For `untrusted_certificate`, the server's own certificate for the player to compare. */
+  fingerprint?: string;
 }
 
 /** Where a game stands for the player. */

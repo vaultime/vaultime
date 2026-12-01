@@ -59,6 +59,8 @@ export function CloudSessionProvider({ children }: { children: ReactNode }) {
       connectServer: store.connectServer,
       forgetServer: store.forgetServer,
       reconnectServer: store.reconnectServer,
+      untrusted: state.untrusted,
+      trustServer: store.trustServer,
       initializing,
       account: state.account,
       oldAccount: state.oldAccount,

@@ -235,11 +235,17 @@ App logs: `%LOCALAPPDATA%\com.vaultime.app\logs` on Windows and
   `VAULTIME_SIGNUP_CODE`. There are no invites, roles or admins.
 - The app reaches a cloud server only through the core, over https or over
   plain http to a server on the same PC, so the window's content security
-  policy names no outside address. On Android the core checks certificates
-  with Android's own checks and keeps the sign-in in a store sealed by the
-  Keystore, both set up in `phone/android.rs`, and Gradle takes the Kotlin
-  half of the checks at the version `Cargo.lock` names. Android 17 lets a
-  connection into the network at home only time out until the player allows
+  policy names no outside address. A server at home may answer over https
+  with a certificate of its own (`VAULTIME_OWN_CERTIFICATE`), which a device
+  trusts only after the player compared its fingerprint, and then that one
+  certificate for that address, kept in the credential store
+  (`cloud/certificate.rs`). Only a refusal for an unknown issuer offers it,
+  never one for an expired or misnamed certificate. On Android the core
+  checks certificates with Android's own checks and keeps the sign-in in a
+  store sealed by the Keystore, both set up in `phone/android.rs`, and
+  Gradle takes the Kotlin half of the checks at the version `Cargo.lock`
+  names. Android 17 lets a connection into the network at home only time
+  out until the player allows
   Nearby devices, so a phone asks on Connect for a server there
   (`cloud/home.rs`), and while it may not, its checks wait and the Cloud
   page asks. A phone syncs while Vaultime is in front: at once each time it

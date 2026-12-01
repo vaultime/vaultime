@@ -17,7 +17,7 @@ import type {
   MergeSummary,
   OldAccount,
 } from "@/lib/types";
-import type { HomeNetwork, ShownRecoveryKey } from "./cloud-store";
+import type { HomeNetwork, ShownRecoveryKey, UntrustedServer } from "./cloud-store";
 
 export interface CloudSessionContextValue {
   /** Whether this PC uses cloud backup, which brings the Cloud page. Off on new installs. */
@@ -28,6 +28,10 @@ export interface CloudSessionContextValue {
   connectServer: (address: string) => Promise<CloudServerInfo>;
   /** Lets the player pick another server. */
   forgetServer: () => void;
+  /** The server of the last Connect, when it showed a certificate of its own. */
+  untrusted: UntrustedServer | null;
+  /** Trusts the certificate the last Connect showed, then connects again. */
+  trustServer: () => Promise<void>;
   /** Connects to the server of the last sign-in, once per run. A failure only goes to the log. */
   reconnectServer: () => void;
   initializing: boolean;

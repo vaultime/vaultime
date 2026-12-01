@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { useState, type FormEvent } from "react";
+import { useState, type SyntheticEvent } from "react";
 import { firstProblem } from "@/features/cloud/credentials";
 import { describeError } from "@/lib/utils";
 
@@ -15,7 +15,7 @@ export function useCheckedForm<Id extends string>(problems: Record<Id, string | 
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  async function submit(event: FormEvent<HTMLFormElement>, action: () => Promise<void>) {
+  async function submit(event: SyntheticEvent, action: () => Promise<void>) {
     event.preventDefault();
     setChecked(true);
     setError(null);

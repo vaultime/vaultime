@@ -36,9 +36,10 @@ import {
   discardCloudMerge as discardCloudMergeCommand,
   isDevelopmentBuild,
   mayReachServer,
+  trustServerCertificate,
 } from "@/lib/tauri";
 import type { AutoMerge, CloudAccount, CloudServerInfo, GameChoice, OldAccount } from "@/lib/types";
-import { coreErrorKind, describeError, logFailure } from "@/lib/utils";
+import { coreErrorKind, describeError, logFailure, refusedFingerprint } from "@/lib/utils";
 
 /**
  * Why a phone cannot reach its server at home, which Android 17 lets only
@@ -48,6 +49,13 @@ export type HomeNetwork = "ask" | "refused";
 
 /** The error of a call to a server at home that Android would let only time out. */
 const HOME_NETWORK_REFUSED = "Android keeps Vaultime from your server at home until you allow Nearby devices for it.";
+
+/** A server whose own certificate the player may trust once they compared its fingerprint. */
+export interface UntrustedServer {
+  /** As the player typed it. */
+  address: string;
+  fingerprint: string;
+}
 
 /** A recovery key to show once, and whether it replaced the account's earlier one. */
 export interface ShownRecoveryKey {
@@ -77,6 +85,8 @@ export interface CloudState {
   recoveryKey: ShownRecoveryKey | null;
   /** On a phone, why its server at home is out of reach, until it is in reach. */
   homeNetwork: HomeNetwork | null;
+  /** The server of the last Connect, when it showed a certificate of its own. */
+  untrusted: UntrustedServer | null;
 }
 
 /** The settings the cloud starts from and saves to. */
@@ -115,6 +125,7 @@ export class CloudStore {
       waitingMerges: [],
       recoveryKey: null,
       homeNetwork: null,
+      untrusted: null,
     };
   }
 
@@ -267,13 +278,25 @@ export class CloudStore {
   private async checkServer(address: string, ask: boolean) {
     const check = ++this.serverChecks;
     if (!(await this.reachable(address, ask))) throw new Error(HOME_NETWORK_REFUSED);
-    const found = await checkCloudServer(address);
+    const found = await checkCloudServer(address).catch((error: unknown) => {
+      const fingerprint = refusedFingerprint(error);
+      if (check === this.serverChecks) this.set({ untrusted: fingerprint ? { address, fingerprint } : null });
+      throw error;
+    });
     if (check === this.serverChecks) {
-      this.set({ server: found });
+      this.set({ server: found, untrusted: null });
       await this.save(SETTINGS.cloudServer, found.address);
       this.savedServer = found.address;
     }
     return found;
+  };
+
+  /** Trusts the certificate the last Connect showed, then connects again. */
+  readonly trustServer = async () => {
+    const untrusted = this.state.untrusted;
+    if (!untrusted) return;
+    await trustServerCertificate(untrusted.address, untrusted.fingerprint);
+    await this.connectServer(untrusted.address);
   };
 
   /** Lets the player pick another server. */

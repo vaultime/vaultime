@@ -14,7 +14,7 @@ Cloud backup runs on a Vaultime server that you set up, for yourself or for you 
 
 1. Download [compose.yaml](https://github.com/vaultime/vaultime/blob/main/deploy/server/compose.yaml) and [.env.example](https://github.com/vaultime/vaultime/blob/main/deploy/server/.env.example) into a folder of their own on the machine.
 2. Copy `.env.example` to `.env`. Set `VAULTIME_DOMAIN` to the address, fill in each of the three secrets with a random value of its own, made with `openssl rand -hex 32`, and pick a sign-up code for `VAULTIME_SIGNUP_CODE`, at least 8 characters, such as three words of your choice.
-3. Start the server in one of the two ways below.
+3. Start the server in one of the three ways below.
 4. In Vaultime, turn on **Use cloud backup** under Settings, Cloud backup. On the Cloud page, type the address under **Your server**, pick **Connect** and create your account with the sign-up code.
 
 ### On a machine of its own
@@ -24,6 +24,12 @@ With ports 80 and 443 free and the address pointing at the machine, run `docker 
 ### Behind a reverse proxy
 
 Behind a reverse proxy you already run, such as the one of your NAS, run `docker compose up -d` and point the proxy at `http://127.0.0.1:8080`. `VAULTIME_PORT` in `.env` picks another port. On a NAS, its container app takes the two files as a project, and its reverse proxy with a certificate gives the server its https address.
+
+### At home, without an address of its own
+
+A server only your home network reaches has no address a certificate authority signs. Set `VAULTIME_OWN_CERTIFICATE=true` and `VAULTIME_LISTEN=0.0.0.0` in `.env`, set `VAULTIME_DOMAIN` to the machine's address with the port, such as `192.168.1.20:8080`, and run `docker compose up -d`. The server then answers over https itself, with a certificate it makes once and keeps with the backups. `docker compose logs server` shows the certificate's fingerprint.
+
+When you pick **Connect**, Vaultime shows the fingerprint of the certificate the server answered with. Pick **Trust this certificate** only if it is the same as the one in the log. Each device asks once, and from then on it trusts that one certificate for that address and no other. A phone first asks for Nearby devices, which Android needs before an app reaches a device at home. If you delete the certificate's folder, the server makes a new one, and every device has to sign out and connect again to trust it.
 
 ## Accounts for friends
 

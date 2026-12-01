@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { useEffect, useEffectEvent, useState } from "react";
-import { ExternalLink, Loader2, Server } from "lucide-react";
+import { ExternalLink, Loader2, Server, ShieldCheck } from "lucide-react";
 import { Notice, PageRow } from "@/components/layout/Page";
 import { Button } from "@/components/ui/button";
 import { Field } from "@/components/ui/field";
@@ -51,9 +51,11 @@ export function ServerForm() {
 }
 
 function AddressForm({ saved }: { saved: string }) {
-  const { connectServer, reconnectServer, homeNetwork } = useCloudSession();
+  const { connectServer, reconnectServer, homeNetwork, untrusted, trustServer } = useCloudSession();
   const [address, setAddress] = useState(saved);
   const form = useCheckedForm({ "cloud-server": address.trim() ? null : "Enter the address of the server." });
+  // The certificate belongs to the address that showed it, not one typed since.
+  const refused = untrusted?.address === address.trim() ? untrusted : null;
 
   // The server of the last sign-in comes back by itself. When it does not
   // answer, Connect says why.
@@ -67,7 +69,7 @@ function AddressForm({ saved }: { saved: string }) {
       className="grid max-w-[520px] gap-4"
       onSubmit={(event) =>
         form.submit(event, async () => {
-          await connectServer(address);
+          await connectServer(address.trim());
         })
       }
     >
@@ -88,7 +90,28 @@ function AddressForm({ saved }: { saved: string }) {
         />
       </Field>
       {/* Connect asks for the network at home itself, so only a refusal shows. */}
-      {homeNetwork === "refused" ? <HomeNetworkNotice /> : form.error && <Notice tone="warning">{form.error}</Notice>}
+      {homeNetwork === "refused" ? (
+        <HomeNetworkNotice />
+      ) : refused ? (
+        <Notice tone="warning">
+          <span>
+            This server answers with a certificate of its own. Trust it only if this fingerprint is the one your
+            server shows in its log.
+            <span className="mt-2 block font-mono text-meta text-text [overflow-wrap:anywhere]">{refused.fingerprint}</span>
+          </span>
+          <Button
+            type="button"
+            size="sm"
+            disabled={form.busy}
+            onClick={(event) => form.submit(event, trustServer)}
+          >
+            <ShieldCheck className="size-3.5" />
+            Trust this certificate
+          </Button>
+        </Notice>
+      ) : (
+        form.error && <Notice tone="warning">{form.error}</Notice>
+      )}
       <div className="flex flex-wrap gap-2">
         <Button type="submit" disabled={form.busy}>
           {form.busy ? <Loader2 className="size-4 animate-spin" /> : <Server className="size-4" />}
