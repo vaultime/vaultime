@@ -157,6 +157,13 @@ if ! VAULTIME_E2E_API="$url" VAULTIME_E2E_TOKEN="$token" \
   docker logs "$api" 2>&1 | tail -"$log_tail_lines"
   exit 1
 fi
+echo "== two PCs merge through device sign-ins"
+if ! VAULTIME_E2E_API="$url" \
+  cargo test --lib two_pcs_merge_through_device_sign_ins -- --ignored --nocapture; then
+  echo "== API log"
+  docker logs "$api" 2>&1 | tail -"$log_tail_lines"
+  exit 1
+fi
 register_keys() { curl -s -o /dev/null -w '%{http_code}' -X POST "$url/v1/ledger-keys" \
   -H "authorization: Bearer $token" -H "content-type: application/json" -d "$1"; }
 [ "$(register_keys '{"ledger_device_id":"pc","public_keys":["not-a-key"]}')" = 400 ] \

@@ -594,6 +594,31 @@ mod tests {
             ledger::act_as(Some(&self.me));
         }
 
+        /// A copy of this PC with its key, in a folder of its own, as when
+        /// its data folder was copied to another computer.
+        fn copy(&self, folder: &str) -> Self {
+            let folder = crate::test_support::scratch(&format!("e2e-{folder}"));
+            let app_dir = folder.to_path_buf();
+            fs::create_dir_all(app_dir.join(crate::constants::ASSET_CACHE_DIR)).unwrap();
+            let db_path = app_dir.join(crate::constants::DATABASE_FILE);
+            self.db
+                .with_conn(|conn| {
+                    conn.execute("VACUUM INTO ?1", [db_path.to_string_lossy()])?;
+                    Ok(())
+                })
+                .unwrap();
+            Self {
+                db: Database::open(&db_path).unwrap(),
+                assets: AssetManager::new(app_dir.join(crate::constants::ASSET_CACHE_DIR)),
+                context: AppContext {
+                    app_dir,
+                    ..self.context.clone()
+                },
+                me: self.me.clone(),
+                _folder: folder,
+            }
+        }
+
         fn play(&self, game: &str) -> String {
             self.act();
             let session =
@@ -716,6 +741,95 @@ mod tests {
         assert!(kept.iter().any(|backup| backup.id == newest.backup.id));
 
         a_new_key_waits_for_the_player(&mut laptop, &desktop, &cloud, &hades);
+        ledger::act_as(None);
+    }
+
+    /// The same through device sign-ins of a new account on that API: bound
+    /// backups, the server's ledger of each PC, and a copy of a PC that goes
+    /// on writing as it turned away.
+    #[test]
+    #[ignore = "needs a running API with open sign-ups, set VAULTIME_E2E_API"]
+    fn two_pcs_merge_through_device_sign_ins() {
+        let api = std::env::var("VAULTIME_E2E_API").unwrap();
+        let name = format!("e2e-{}", &uuid::Uuid::new_v4().simple().to_string()[..12]);
+        let device = crate::cloud::account::ThisDevice {
+            client_device_id: format!("{name}-install"),
+            name: Some("Laptop".into()),
+        };
+        let recovery =
+            crate::cloud::account::sign_up(&api, &name, "e2e password, long enough", None, &device)
+                .unwrap();
+        assert!(crate::cloud::keys::RecoveryKey::parse(&recovery).is_some());
+        let online = crate::cloud::session::Online::open().unwrap();
+        let cloud = Cloud::Device(&online);
+        let laptop = Pc::new("laptop-device-e2e", "Laptop");
+        let desktop = Pc::new("desktop-device-e2e", "Desktop");
+        laptop.act();
+        let hades = crate::db::repo::games::create_game(
+            &laptop.db,
+            &crate::db::models::CreateGame {
+                title: "Hades".into(),
+                executable_path: Some("/games/Hades.exe".into()),
+                install_folder: None,
+                launcher_source: None,
+            },
+        )
+        .unwrap()
+        .id;
+        let first = laptop.play(&hades);
+        let uploaded = laptop.upload(&cloud);
+        assert_eq!(uploaded.payload_summary.encryption, crypto::SCHEME_BOUND);
+
+        // The server holds the laptop's key as the writer of its ledger.
+        laptop.act();
+        let key = ledger::key_id().unwrap();
+        assert_eq!(uploaded.backup.writer_key.as_deref(), Some(key.as_str()));
+        assert!(uploaded.backup.head_sequence.is_some());
+        let registered = remote::registered_keys(&cloud).unwrap();
+        assert_eq!(registered["laptop-device-e2e"], HashSet::from([key]));
+
+        desktop.act();
+        let listed = remote::list_backups(&cloud).unwrap();
+        let pcs = cloud_pcs(&desktop.db, &listed, &remote::names_key(&cloud)).unwrap();
+        let pc = pcs
+            .iter()
+            .find(|pc| pc.device_id == "laptop-device-e2e")
+            .unwrap();
+        assert_eq!(pc.name.as_deref(), Some("Laptop"));
+        let merged = merge_cloud_backup(
+            &desktop.db,
+            &desktop.assets,
+            &desktop.context,
+            &cloud,
+            &pc.backup_id,
+            &[],
+            false,
+        )
+        .unwrap();
+        assert_eq!(merged.sessions_added, 1);
+        let copy = laptop.copy("copy-device-e2e");
+
+        // The laptop's next backup continues its ledger and comes in by itself.
+        let second = laptop.play(&hades);
+        laptop.upload(&cloud);
+        let done = desktop.merge_due(&cloud);
+        assert_eq!(done.len(), 1, "{done:?}");
+        assert_eq!((done[0].outcome, done[0].sessions_added), ("merged", 1));
+        let here: Vec<String> = crate::db::repo::sessions::list_all_sessions(&desktop.db)
+            .unwrap()
+            .into_iter()
+            .map(|session| session.id)
+            .collect();
+        assert!(here.contains(&first) && here.contains(&second));
+
+        // The copy's ledger forked from the laptop's, so the server, which
+        // holds the laptop's newest entry, turns it away.
+        copy.play(&hades);
+        let refused =
+            remote::upload_remote_backup(&copy.db, &copy.assets, &copy.context, &cloud, None, None)
+                .unwrap_err();
+        assert_eq!(refused.kind(), "writer_moved", "{refused}");
+        drop(laptop);
         ledger::act_as(None);
     }
 
