@@ -26,6 +26,9 @@ pub struct Config {
     pub open_signups: bool,
     /// The digest of the code new accounts need, when the operator set one.
     pub signup_code_digest: Option<[u8; 32]>,
+    /// Accounts past which the server takes no new ones, when the operator
+    /// set a number.
+    pub max_accounts: Option<i64>,
     pub max_backup_bytes: i64,
     /// Backups and artwork of one account together.
     pub max_account_bytes: i64,
@@ -49,6 +52,10 @@ impl Config {
             refresh_token_pepper: env_secret("VAULTIME_REFRESH_TOKEN_PEPPER")?,
             open_signups: env_bool("VAULTIME_OPEN_SIGNUPS", DEFAULT_OPEN_SIGNUPS)?,
             signup_code_digest: env_signup_code("VAULTIME_SIGNUP_CODE")?,
+            max_accounts: parse_max_accounts(
+                "VAULTIME_MAX_ACCOUNTS",
+                env::var("VAULTIME_MAX_ACCOUNTS"),
+            )?,
             max_backup_bytes: env_i64("VAULTIME_MAX_BACKUP_BYTES", DEFAULT_MAX_BACKUP_BYTES, 1)?,
             max_account_bytes: env_i64("VAULTIME_MAX_ACCOUNT_BYTES", DEFAULT_MAX_ACCOUNT_BYTES, 1)?,
             max_pending_backups_per_account: env_i64(
@@ -123,6 +130,28 @@ fn parse_signup_code(name: &str, code: &str) -> Result<Option<[u8; 32]>, AppErro
     Ok(Some(signup_code_digest(code)))
 }
 
+/// Unset or empty means no cap. A cap counts the accounts that exist, so
+/// zero would close the server and is refused like any number below one.
+fn parse_max_accounts(
+    name: &str,
+    value: Result<String, env::VarError>,
+) -> Result<Option<i64>, AppError> {
+    let value = match value {
+        Ok(value) if value.trim().is_empty() => return Ok(None),
+        Ok(value) => value,
+        Err(env::VarError::NotPresent) => return Ok(None),
+        Err(env::VarError::NotUnicode(_)) => {
+            return Err(AppError::configuration(format!("invalid env var {name}")));
+        }
+    };
+    match value.trim().parse::<i64>() {
+        Ok(max) if max >= 1 => Ok(Some(max)),
+        _ => Err(AppError::configuration(format!(
+            "{name} must be a number of accounts, at least 1"
+        ))),
+    }
+}
+
 fn env_i64(name: &str, default: i64, min: i64) -> Result<i64, AppError> {
     let value = match env::var(name) {
         Ok(value) => value
@@ -177,6 +206,7 @@ impl Config {
             refresh_token_pepper: "test-pepper".into(),
             open_signups: false,
             signup_code_digest: None,
+            max_accounts: None,
             max_backup_bytes: 1024,
             max_account_bytes: 4096,
             max_pending_backups_per_account: 1,
@@ -226,6 +256,22 @@ mod tests {
             parse_signup_code(name, &"c".repeat(MIN_SIGNUP_CODE_CHARS - 1)),
             Err(AppError::Configuration(message)) if message.starts_with(name)
         ));
+    }
+
+    #[test]
+    fn the_account_cap_is_optional_and_at_least_one() {
+        let name = "VAULTIME_MAX_ACCOUNTS";
+        let cap =
+            |value: Result<&str, env::VarError>| parse_max_accounts(name, value.map(str::to_owned));
+        assert_eq!(cap(Err(env::VarError::NotPresent)).unwrap(), None);
+        assert_eq!(cap(Ok("")).unwrap(), None);
+        assert_eq!(cap(Ok(" 3 ")).unwrap(), Some(3));
+        for invalid in ["0", "-2", "three", "2.5"] {
+            assert!(
+                matches!(cap(Ok(invalid)), Err(AppError::Configuration(message)) if message.starts_with(name)),
+                "{invalid:?} was taken"
+            );
+        }
     }
 
     #[test]

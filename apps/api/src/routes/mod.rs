@@ -70,10 +70,19 @@ pub(crate) fn router(state: AppState) -> Router {
 }
 
 async fn health(State(state): State<AppState>) -> Json<HealthResponse> {
+    // A database that does not answer says nothing about the cap, and a
+    // sign-up checks it again anyway.
+    let below_cap = state.config.open_signups
+        && auth::below_account_cap(&state.db, state.config.max_accounts)
+            .await
+            .unwrap_or_else(|error| {
+                tracing::warn!(error = %error, "could not count the accounts");
+                true
+            });
     Json(HealthResponse {
         status: "ok",
         service: "vaultime-api",
-        signups_open: state.config.open_signups,
+        signups_open: below_cap,
         signup_code_required: state.config.signup_code_digest.is_some(),
     })
 }

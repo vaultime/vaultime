@@ -23,6 +23,23 @@ use crate::models::{
     LogoutRequest, LogoutResponse, RefreshRequest, RefreshTokenAccountRow, SignUpRequest,
 };
 
+/// Why a sign-up is turned away while the server takes no new accounts.
+const NO_NEW_ACCOUNTS: &str = "this server takes no new accounts";
+
+/// Whether the server still takes accounts under the operator's cap.
+pub(super) async fn below_account_cap<'e>(
+    executor: impl PgExecutor<'e>,
+    cap: Option<i64>,
+) -> AppResult<bool> {
+    let Some(cap) = cap else {
+        return Ok(true);
+    };
+    let accounts = sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM cloud_accounts")
+        .fetch_one(executor)
+        .await?;
+    Ok(accounts < cap)
+}
+
 pub async fn sign_up(
     State(state): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -36,13 +53,16 @@ pub async fn sign_up(
     // Before any lookup or hash, so a closed server tells nothing about its
     // accounts and spends no work.
     if !state.config.open_signups {
-        return Err(AppError::forbidden("this server takes no new accounts"));
+        return Err(AppError::forbidden(NO_NEW_ACCOUNTS));
     }
     if let Some(digest) = &state.config.signup_code_digest {
         check_signup_code(digest, payload.signup_code.as_deref())?;
     }
     let email = normalize_email(&payload.email)?;
     check_password_length(&payload.password)?;
+    if !below_account_cap(&state.db, state.config.max_accounts).await? {
+        return Err(AppError::forbidden(NO_NEW_ACCOUNTS));
+    }
 
     let email_taken = sqlx::query_scalar::<_, bool>(
         "SELECT EXISTS(SELECT 1 FROM cloud_accounts WHERE username = $1)",
@@ -61,6 +81,13 @@ pub async fn sign_up(
 
     // The hash ran before, so the transaction holds its connection only briefly.
     let mut tx = state.db.begin().await?;
+    // One sign-up at a time, so two at once cannot both take the last place.
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('accounts', 0))")
+        .execute(&mut *tx)
+        .await?;
+    if !below_account_cap(&mut *tx, state.config.max_accounts).await? {
+        return Err(AppError::forbidden(NO_NEW_ACCOUNTS));
+    }
     let account_id = sqlx::query_scalar::<_, Uuid>(
         "INSERT INTO cloud_accounts (username, last_login_at) VALUES ($1, NOW()) RETURNING id",
     )
@@ -488,6 +515,42 @@ mod tests {
             assert_eq!(status, StatusCode::UNAUTHORIZED, "{answer}");
             assert_eq!(error_of(&answer).1, "invalid email or password");
         }
+    }
+
+    #[sqlx::test]
+    async fn the_account_cap_closes_sign_ups_once_reached(db: PgPool) {
+        let server = Server::with(db, |config| config.max_accounts = Some(2));
+        let (_, health) = server.send(Method::GET, "/healthz", None, None).await;
+        assert_eq!(health["signups_open"], true);
+        server.sign_up("first@example.com").await;
+        server.sign_up("second@example.com").await;
+
+        let (status, answer) = server
+            .send(
+                Method::POST,
+                "/v1/auth/signup",
+                None,
+                Some(json!({ "email": "third@example.com", "password": PASSWORD })),
+            )
+            .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{answer}");
+        assert_eq!(error_of(&answer).1, "this server takes no new accounts");
+        let (_, health) = server.send(Method::GET, "/healthz", None, None).await;
+        assert_eq!(health["signups_open"], false);
+
+        let (status, answer) = server
+            .send(
+                Method::POST,
+                "/v1/auth/login",
+                None,
+                Some(json!({ "email": "second@example.com", "password": PASSWORD })),
+            )
+            .await;
+        assert_eq!(
+            status,
+            StatusCode::OK,
+            "accounts that exist keep signing in: {answer}"
+        );
     }
 
     #[sqlx::test]

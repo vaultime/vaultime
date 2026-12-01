@@ -31,6 +31,8 @@ Send a friend the address of the server and the sign-up code. While `VAULTIME_OP
 
 The code has to match exactly, capitals included. Use letters, digits, dashes and spaces, as Docker Compose reads `$` and `#` in `.env` itself. The server reads the code only from `.env`, never logs it and tells the Cloud page only that it needs one. Wrong codes count toward the limit of sign-up and sign-in requests per address, which keeps guessing slow, so pick words that are not easy to guess.
 
+To take no more than a set number of accounts, add `VAULTIME_MAX_ACCOUNTS=4` with your number to `.env` and run `docker compose up -d` again. Once that many accounts exist, the server takes no new ones even with the right code, and the Cloud page says so. Accounts that exist keep working.
+
 Without a code, anyone who reaches the server can create an account, and the server warns about that when it starts. Addresses with https are listed publicly as soon as they get a certificate, so a server is found even if you never share its address. Set `VAULTIME_OPEN_SIGNUPS` to `false` and run `docker compose up -d` again to take no new accounts at all. The Cloud page then says that the server takes no new accounts, and everyone who has one keeps signing in.
 
 Each account encrypts its backups with its own passphrase. You cannot read your friends' backups, and they cannot read yours.

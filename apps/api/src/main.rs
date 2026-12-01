@@ -64,6 +64,9 @@ async fn main() -> Result<(), AppError> {
             (true, false) => "open to anyone",
         }
     );
+    if let (true, Some(max)) = (state.config.open_signups, state.config.max_accounts) {
+        info!("the server takes up to {max} accounts");
+    }
     if state.config.open_signups && !code_set {
         warn!(
             "anyone who reaches this server can create an account, set VAULTIME_SIGNUP_CODE to let in only people who know it"

@@ -11,6 +11,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Backups of a newer Vaultime.** A backup, a sync folder or a cloud backup from a PC with a newer Vaultime came in only once this PC had every update that one had, even an update that only made lookups faster. From this version on, such backups come in, and only a backup whose data this Vaultime cannot read waits for the update.
 
+### Your own server
+
+- **A cap on accounts.** `VAULTIME_MAX_ACCOUNTS` sets how many accounts a server keeps. Once they exist, it takes no new ones, even from someone who has the sign-up code, and accounts that exist keep working.
+
 ### Tracking
 
 - **Steam, PlayStation and other controllers count on Windows.** Vaultime read only Xbox controllers there, so play on a Steam Controller, a DualSense or another controller counted as idle, above all while Steam Input ran it. It now also reads gamepads, joysticks and wheels as they describe themselves to Windows, and Steam, PlayStation and Switch controllers in the reports Steam switches them to. Their motion sensors do not count, so one lying on the desk stays idle.
