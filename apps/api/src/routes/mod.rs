@@ -57,6 +57,7 @@ pub(crate) fn router(state: AppState) -> Router {
         .route("/v2/account/password", post(recovery::new_password))
         .route("/v2/account/recovery", post(recovery::new_recovery_key))
         .route("/v2/devices", get(devices::list_for_device))
+        .route("/v2/devices/current", post(devices::describe_current))
         .route("/v2/devices/{device_id}", delete(devices::remove_signed))
         .route("/v2/ledger-keys", get(ledger_keys::list::<DeviceSession>))
         .route(

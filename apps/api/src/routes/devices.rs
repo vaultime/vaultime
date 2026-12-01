@@ -174,6 +174,42 @@ pub async fn remove_signed(
     remove_row(&state.db, session.account_id, device_id).await
 }
 
+/// Updates the name, system and version of the device a session belongs
+/// to, as after a rename or an update, a change the account signs. Its id
+/// stays.
+pub async fn describe_current(
+    session: DeviceSession,
+    State(state): State<AppState>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> AppResult<StatusCode> {
+    let request: RegisterDeviceRequest = serde_json::from_slice(&body)
+        .map_err(|error| AppError::bad_request(format!("the request is not a device: {error}")))?;
+    let device = NewDevice::of(&request)?;
+    signed_by_session(&state.db, &session, &headers, (&method, &uri), &body).await?;
+    let updated = sqlx::query(
+        "UPDATE cloud_devices
+         SET device_name = $1, platform = $2, app_version = $3, sealed_name = $4,
+             last_seen_at = NOW()
+         WHERE id = $5 AND account_id = $6",
+    )
+    .bind(device.device_name)
+    .bind(device.platform)
+    .bind(device.app_version)
+    .bind(device.sealed_name)
+    .bind(session.device_id)
+    .bind(session.account_id)
+    .execute(&state.db)
+    .await?
+    .rows_affected();
+    if updated == 0 {
+        return Err(AppError::not_found("device not found"));
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
 async fn remove_row(db: &PgPool, account_id: Uuid, device_id: Uuid) -> AppResult<StatusCode> {
     let removed = sqlx::query("DELETE FROM cloud_devices WHERE id = $1 AND account_id = $2")
         .bind(device_id)
@@ -353,6 +389,45 @@ mod db_tests {
         plain_name["sealed_name"] = json!("Desk upstairs");
         let (status, _) = register(&server, &token, plain_name).await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+
+    #[sqlx::test]
+    async fn a_device_renames_itself_with_a_signed_change(db: PgPool) {
+        let server = Server::new(db);
+        let anna = NewAccount::new("anna");
+        let pc = server.sign_up_device(&anna).await;
+        let renamed = json!({
+            "client_device_id": "ignored", "device_name": "Vaultime Linux Desktop",
+            "platform": "linux", "app_version": "0.8.1", "sealed_name": "aa55",
+        });
+        let (status, _) = server
+            .send(
+                Method::POST,
+                "/v2/devices/current",
+                Some(&pc.access),
+                Some(renamed.clone()),
+            )
+            .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        let (status, answer) = server
+            .change(
+                &anna,
+                &pc.access,
+                Method::POST,
+                "/v2/devices/current",
+                &renamed,
+            )
+            .await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{answer}");
+        let (_, list) = server
+            .send(Method::GET, "/v2/devices", Some(&pc.access), None)
+            .await;
+        let row = &list.as_array().unwrap()[0];
+        assert_eq!(
+            (&row["sealed_name"], &row["app_version"], &row["platform"]),
+            (&json!("aa55"), &json!("0.8.1"), &json!("linux"))
+        );
+        assert_ne!(row["client_device_id"], "ignored");
     }
 
     #[sqlx::test]
