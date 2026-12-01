@@ -23,6 +23,7 @@ pub mod appearance;
 pub mod assets;
 pub mod backup;
 pub mod boot;
+pub mod cloud;
 pub mod color;
 pub mod commands;
 pub mod constants;

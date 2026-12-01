@@ -630,6 +630,14 @@ pub const WEBSITE_URL: &str = "https://vaultime.codfishcloud.de";
 /// `MAX_BLOB_IDS_PER_REQUEST` in the API's `constants.rs`.
 pub const MAX_ARTWORK_IDS_PER_REQUEST: usize = 10_000;
 
+// Cloud accounts
+
+/// Bytes of an account key and of the keys made from it.
+pub const ACCOUNT_KEY_BYTES: usize = 32;
+/// Bytes of an account key's id. Same as `KEY_ID_BYTES` in the API's
+/// `constants.rs`.
+pub const KEY_ID_BYTES: usize = 16;
+
 // Appearance
 
 /// Setting with dark, light or the system's mode. Same as

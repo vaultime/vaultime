@@ -30,6 +30,7 @@ chrono = "0.4"
 dirs = "7"
 ed25519-dalek = "3"
 getrandom = "0.4"
+hkdf = "0.13"
 hmac = "0.13"
 hostname = "0.4"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "bmp", "ico", "gif", "tiff", "tga", "qoi", "pnm"] }
