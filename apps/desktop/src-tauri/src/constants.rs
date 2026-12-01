@@ -667,6 +667,8 @@ pub const LOGIN_KEY_BYTES: usize = 32;
 pub const KEY_ID_BYTES: usize = 16;
 /// Random bytes of a recovery key.
 pub const RECOVERY_KEY_BYTES: usize = 16;
+/// A cloud token that runs out sooner than this is renewed before a request.
+pub const TOKEN_RENEWAL_MARGIN_SECS: i64 = 60;
 
 // Appearance
 

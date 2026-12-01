@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The cloud sign-in and backup keys, kept in the system's credential store.
+//! The cloud sign-in and keys, kept in the system's credential store.
 
 use argon2::Argon2;
 use base64::Engine;
@@ -20,6 +20,9 @@ const KEYRING_SERVICE: &str = if cfg!(debug_assertions) {
 };
 const CLOUD_SESSION_ACCOUNT: &str = "cloud-session";
 const CLOUD_BACKUP_KEY_ACCOUNT_PREFIX: &str = "cloud-backup-key:";
+/// The sign-in from 0.8 on, which the core keeps instead of the page.
+const ACCOUNT_SESSION_ACCOUNT: &str = "cloud-account";
+const ACCOUNT_KEY_ACCOUNT_PREFIX: &str = "cloud-account-key:";
 
 #[cfg(not(test))]
 use keyring_store as store;
@@ -36,6 +39,30 @@ pub fn load_cloud_session() -> Result<Option<String>> {
 
 pub fn clear_cloud_session() -> Result<()> {
     store::delete(CLOUD_SESSION_ACCOUNT)
+}
+
+pub fn store_account_session(json: &str) -> Result<()> {
+    store::set(ACCOUNT_SESSION_ACCOUNT, json)
+}
+
+pub fn load_account_session() -> Result<Option<String>> {
+    store::get(ACCOUNT_SESSION_ACCOUNT)
+}
+
+pub fn clear_account_session() -> Result<()> {
+    store::delete(ACCOUNT_SESSION_ACCOUNT)
+}
+
+pub fn store_account_key(account_id: &str, stored: &str) -> Result<()> {
+    store::set(&format!("{ACCOUNT_KEY_ACCOUNT_PREFIX}{account_id}"), stored)
+}
+
+pub fn load_account_key(account_id: &str) -> Result<Option<String>> {
+    store::get(&format!("{ACCOUNT_KEY_ACCOUNT_PREFIX}{account_id}"))
+}
+
+pub fn clear_account_key(account_id: &str) -> Result<()> {
+    store::delete(&format!("{ACCOUNT_KEY_ACCOUNT_PREFIX}{account_id}"))
 }
 
 pub fn has_cloud_backup_key(account_id: &str) -> Result<bool> {
