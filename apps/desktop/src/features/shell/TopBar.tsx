@@ -1,12 +1,12 @@
 // SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { useState, type ReactNode } from "react";
-import { useLocation, useNavigate, useNavigationType } from "react-router";
+import type { ReactNode } from "react";
+import { useNavigate } from "react-router";
 import { ChevronLeft, ChevronRight, Search } from "lucide-react";
 import { PHONE } from "@/lib/platform";
 import { cn } from "@/lib/utils";
-import { useHistoryPlace } from "./history";
+import { useFurthestPlace, useHistoryPlace } from "./history";
 
 /** The bar over the top of the page: back and forward, and the search that opens the command palette. */
 export function TopBar({ scrolled, onSearch }: { scrolled: boolean; onSearch: () => void }) {
@@ -77,13 +77,7 @@ function StepButton({
 
 /** Whether going back or forward leads to a page. */
 function useHistorySteps(): { back: boolean; forward: boolean } {
-  const location = useLocation();
-  const type = useNavigationType();
   const index = useHistoryPlace();
-  const [seen, setSeen] = useState({ key: location.key, furthest: index });
-  if (seen.key !== location.key) {
-    // Opening a page drops the pages that were ahead.
-    setSeen({ key: location.key, furthest: type === "PUSH" ? index : Math.max(seen.furthest, index) });
-  }
-  return { back: index > 0, forward: index < seen.furthest };
+  const furthest = useFurthestPlace();
+  return { back: index > 0, forward: index < furthest };
 }

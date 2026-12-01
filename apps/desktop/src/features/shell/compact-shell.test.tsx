@@ -1,13 +1,15 @@
 // SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import { useEffect } from "react";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { BrowserRouter } from "react-router";
+import { BrowserRouter, useNavigate } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ENVIRONMENT_EVENT } from "@/lib/page-environment";
 import { COMPACT_QUERY, MEDIUM_QUERY, useCompactWindow, useWindowClass } from "@/lib/window-class";
 import { CompactFrame } from "@/test/compact-frame";
 import { press, pressButton, where } from "@/test/compact-steps";
+import { useFurthestPlace, useTabPlaces } from "./history";
 import { isTabPage, notePlace, parentOf, tabOf, tabPlace } from "./tabs";
 
 /** Opens the frame at a path, as the first entry of the history, in place of any open before. */
@@ -213,6 +215,43 @@ describe("the app bar", () => {
     below.mockReturnValue({ bottom: 40 } as DOMRect);
     await scroll();
     expect(bar.textContent).toContain("Page /journal");
+  });
+});
+
+describe("the reach of the history", () => {
+  it("stays known to a bar that was away, as the shell follows every page", () => {
+    window.history.replaceState(null, "", "/home");
+    let go: ReturnType<typeof useNavigate> = () => {};
+    function Shell({ bar }: { bar: boolean }) {
+      useTabPlaces();
+      const navigate = useNavigate();
+      useEffect(() => {
+        go = navigate;
+      });
+      return bar ? <Bar /> : null;
+    }
+    function Bar() {
+      return <output aria-label="Furthest">{useFurthestPlace()}</output>;
+    }
+    const { rerender } = render(
+      <BrowserRouter>
+        <Shell bar={false} />
+      </BrowserRouter>,
+    );
+    act(() => void go("/journal"));
+    act(() => void go("/stats"));
+    back();
+    rerender(
+      <BrowserRouter>
+        <Shell bar />
+      </BrowserRouter>,
+    );
+    expect(screen.getByRole("status", { name: "Furthest" }).textContent).toBe("2");
+    // Opening a page drops what was ahead.
+    back();
+    act(() => void go("/library"));
+    expect(screen.getByRole("status", { name: "Furthest" }).textContent).toBe("1");
+    cleanup();
   });
 });
 

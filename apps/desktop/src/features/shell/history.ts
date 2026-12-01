@@ -37,12 +37,36 @@ export function useHistoryPlace(): number {
   return DEMO ? demoIndex(key, type) : ((window.history.state as { idx?: number } | null)?.idx ?? 0);
 }
 
+/** The furthest place forward the history holds, as of the page with this key. */
+let reach = { key: "", furthest: 0 };
+
+/** Moves the reach on to the page with `key`, once for each page. */
+function reachOf(key: string, type: NavigationType, place: number): number {
+  if (reach.key !== key) reach = { key, furthest: type === "PUSH" ? place : Math.max(reach.furthest, place) };
+  return reach.furthest;
+}
+
 /**
- * Notes each page at its place in the history, for the tabs to go back to.
- * The shell calls it, as its bars come and go with the window.
+ * How far forward the history reaches: opening a page drops the pages that
+ * were ahead, going back or forward keeps them. Asked again for the same page
+ * it changes nothing, and the shell asks on every page, so a bar that was
+ * away while the window was compact still knows.
+ */
+export function useFurthestPlace(): number {
+  const { key } = useLocation();
+  const type = useNavigationType();
+  const place = useHistoryPlace();
+  return reachOf(key, type, place);
+}
+
+/**
+ * Notes each page at its place in the history, for the tabs to go back to,
+ * and how far forward the history reaches. The shell calls it, as its bars
+ * come and go with the window.
  */
 export function useTabPlaces() {
   const location = useLocation();
   const place = useHistoryPlace();
+  useFurthestPlace();
   useEffect(() => notePlace(location, place), [location, place]);
 }
