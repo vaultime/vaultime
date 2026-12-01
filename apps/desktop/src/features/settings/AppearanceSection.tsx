@@ -300,15 +300,15 @@ export function AppearanceSection() {
                   </Button>
                 }
               />
-              <DropdownMenuContent align="start" className="w-64">
+              <DropdownMenuContent align="start" className="w-[calc(16rem*var(--body-growth))]">
                 <DropdownMenuItem onClick={() => change({ game: null })}>
                   <Gamepad2 className="size-4" />
                   <span>Playing or played last</span>
                 </DropdownMenuItem>
                 {withArt.map((summary) => (
                   <DropdownMenuItem key={summary.game.id} onClick={() => change({ game: summary.game.id })}>
-                    <Cover title={summary.game.title} src={summary.cover} variant="tile" className="size-7 text-xs" />
-                    <span className="truncate">{summary.game.title}</span>
+                    <Cover title={summary.game.title} src={summary.cover} variant="tile" className="size-7 shrink-0 text-xs" />
+                    <span className="min-w-0 [overflow-wrap:anywhere]">{summary.game.title}</span>
                   </DropdownMenuItem>
                 ))}
               </DropdownMenuContent>
@@ -342,14 +342,14 @@ export function AppearanceSection() {
                     </Button>
                   }
                 />
-                <DropdownMenuContent align="start" className="w-64">
+                <DropdownMenuContent align="start" className="w-[calc(16rem*var(--body-growth))]">
                   {withArt.map((summary) => (
                     <DropdownMenuItem
                       key={summary.game.id}
                       onClick={() => void run(() => pickGameBackground(summary.game.id))}
                     >
-                      <Cover title={summary.game.title} src={summary.cover} variant="tile" className="size-7 text-xs" />
-                      <span className="truncate">{summary.game.title}</span>
+                      <Cover title={summary.game.title} src={summary.cover} variant="tile" className="size-7 shrink-0 text-xs" />
+                      <span className="min-w-0 [overflow-wrap:anywhere]">{summary.game.title}</span>
                     </DropdownMenuItem>
                   ))}
                 </DropdownMenuContent>
