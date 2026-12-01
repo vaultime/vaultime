@@ -34,7 +34,7 @@ We do not run a cloud backup service. Cloud backup works with a Vaultime server 
 - **Backups.** An archive of your local data that is encrypted on your device before upload. The key comes from your backup passphrase, which never leaves your device, so the server cannot read the archive. Next to it the server keeps unencrypted metadata: a label, size, checksum, timestamps, the app version, your device ID and the number of games, sessions and artwork files. The name you gave the device is stored with it encrypted with your key, so the server cannot read it.
 - **Artwork.** Every image is encrypted on your device the same way and uploaded once, then shared by all backups that contain it. The server knows how many images you store, their encrypted sizes and which backups use them. Each image is named by a code made from the image and your key, so the server cannot read an image or match it with anyone else's. Its size stays visible, and covers of well known games have well known sizes, so a size can hint at a game.
 
-The server does not store IP addresses in its database. To slow down password guessing it counts requests per IP address and failed sign-ins per email address in its memory, holds them only as hashes and never writes them to disk.
+The server does not store IP addresses in its database. To slow down password guessing it counts requests per IP address in its memory, holds them only as hashes and never writes them to disk. Wrong passwords in a row are counted per account name in its database, kept as a hash of the name with the time of the last one, and forgotten after a right password or a day without another.
 
 ## 3. Data We Do Not Collect
 

@@ -49,6 +49,7 @@ async fn run(state: &AppState) -> AppResult<()> {
         }
     }
 
+    crate::failures::prune(&state.db).await?;
     // Revoked tokens stay until they expire, so a copy that comes back is recognized.
     sqlx::query("DELETE FROM cloud_refresh_tokens WHERE expires_at < NOW()")
         .execute(&state.db)

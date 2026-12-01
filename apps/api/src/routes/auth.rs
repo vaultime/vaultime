@@ -17,6 +17,7 @@ use crate::auth::{
     refresh_token_expiry, run_hash, verify_against_dummy, verify_password,
 };
 use crate::error::{AppError, AppResult};
+use crate::failures;
 use crate::limits::client_key;
 use crate::models::{
     AccountPasswordRow, AuthResponse, AuthUserResponse, ChangePasswordRequest, LoginRequest,
@@ -119,20 +120,21 @@ pub async fn login(
     let email_and_client = format!("{email} {client}");
     let limits = &state.limits;
     if !limits.auth_by_client.allow(&client)
-        || limits.failures_by_email.blocked(&email)
         || limits
             .failures_by_email_and_client
             .blocked(&email_and_client)
     {
         return Err(AppError::too_many_requests());
     }
+    let failures_key = failures::name_key(&email);
+    failures::check(&state.db, &failures_key).await?;
     // Only failures count, so signing in often never locks anyone out.
-    let invalid_credentials = || {
-        limits.failures_by_email.record(&email);
+    let invalid_credentials = || async {
         limits
             .failures_by_email_and_client
             .record(&email_and_client);
-        AppError::unauthorized("invalid email or password")
+        failures::record(&state.db, &failures_key).await?;
+        Ok::<_, AppError>(AppError::unauthorized("invalid email or password"))
     };
 
     let row = sqlx::query_as::<_, AccountPasswordRow>(
@@ -149,14 +151,15 @@ pub async fn login(
     let password = payload.password;
     let Some(row) = row else {
         run_hash(&state, move || verify_against_dummy(&password)).await?;
-        return Err(invalid_credentials());
+        return Err(invalid_credentials().await?);
     };
 
     // The password is checked first so the access state is only revealed to the owner.
     let stored_hash = row.password_hash.clone();
     if !run_hash(&state, move || verify_password(&password, &stored_hash)).await? {
-        return Err(invalid_credentials());
+        return Err(invalid_credentials().await?);
     }
+    failures::forget(&state.db, &failures_key).await?;
     if row.access_state != "active" {
         return Err(AppError::forbidden("this account is locked"));
     }
@@ -551,6 +554,64 @@ mod tests {
             StatusCode::OK,
             "accounts that exist keep signing in: {answer}"
         );
+    }
+
+    #[sqlx::test]
+    async fn wrong_passwords_make_a_name_wait_across_restarts(db: PgPool) {
+        let login = |email: &str, password: &str| json!({ "email": email, "password": password });
+        let server = Server::new(db.clone());
+        server.sign_up("player@example.com").await;
+        for email in ["player@example.com", "nobody@example.com"] {
+            for _ in 0..crate::constants::SIGN_IN_FAILURES_BEFORE_WAIT {
+                let (status, _) = server
+                    .send(
+                        Method::POST,
+                        "/v1/auth/login",
+                        None,
+                        Some(login(email, "wrong horse battery")),
+                    )
+                    .await;
+                assert_eq!(status, StatusCode::UNAUTHORIZED);
+            }
+        }
+
+        // A server started anew keeps the wait, names of no account alike.
+        let restarted = Server::new(db.clone());
+        for email in ["player@example.com", "nobody@example.com"] {
+            let (status, answer) = restarted
+                .send(
+                    Method::POST,
+                    "/v1/auth/login",
+                    None,
+                    Some(login(email, PASSWORD)),
+                )
+                .await;
+            assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{answer}");
+            assert_eq!(
+                error_of(&answer).1,
+                "too many wrong passwords for this account. Try again in 1 minute."
+            );
+        }
+
+        // Once the wait is over, the right password signs in and the count is gone.
+        sqlx::query("UPDATE cloud_sign_in_failures SET retry_after = NOW() - INTERVAL '1 second'")
+            .execute(&db)
+            .await
+            .unwrap();
+        let (status, answer) = restarted
+            .send(
+                Method::POST,
+                "/v1/auth/login",
+                None,
+                Some(login("player@example.com", PASSWORD)),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        let kept: Vec<String> = sqlx::query_scalar("SELECT name_hash FROM cloud_sign_in_failures")
+            .fetch_all(&db)
+            .await
+            .unwrap();
+        assert_eq!(kept, [crate::failures::name_key("nobody@example.com")]);
     }
 
     #[sqlx::test]

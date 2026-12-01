@@ -49,9 +49,7 @@ pub const RATE_WINDOW_SECS: u64 = 10 * 60;
 /// Sign-up, sign-in, refresh and password requests one client address may
 /// make per window. The app refreshes about four times an hour.
 pub const AUTH_REQUESTS_PER_WINDOW_PER_CLIENT: u32 = 60;
-/// Failed sign-ins per email address and window, from anywhere.
-pub const LOGIN_FAILURES_PER_WINDOW_PER_EMAIL: u32 = 30;
-/// Failed sign-ins per email address and window from one client address.
+/// Failed sign-ins per account name and window from one client address.
 pub const LOGIN_FAILURES_PER_WINDOW_PER_EMAIL_AND_CLIENT: u32 = 10;
 /// Keys a rate limiter tracks at most, so a flood of addresses cannot fill the memory.
 pub const RATE_LIMIT_MAX_KEYS: usize = 100_000;
@@ -88,6 +86,20 @@ pub const MAX_LEDGER_KEYS_PER_PC: i64 = 64;
 /// How often the server removes stale uploads, unused artwork and expired
 /// sessions, in seconds.
 pub const MAINTENANCE_INTERVAL_SECS: u64 = 60 * 60;
+
+// Sign-in failures
+//
+// Kept in the database per account name. See `failures.rs`.
+
+/// Wrong passwords in a row for one account name before each further try waits.
+pub const SIGN_IN_FAILURES_BEFORE_WAIT: i32 = 10;
+/// The first wait after that many, in seconds. Each further wrong password doubles it.
+pub const SIGN_IN_FIRST_WAIT_SECS: i64 = 60;
+/// The longest wait between two tries, in seconds, which keeps an account to
+/// a few dozen guesses a day.
+pub const SIGN_IN_LONGEST_WAIT_SECS: i64 = 60 * 60;
+/// How long a count of wrong passwords that nobody adds to is kept, in seconds.
+pub const SIGN_IN_FAILURES_FORGOTTEN_SECS: i64 = 24 * 60 * 60;
 
 // Backup limits
 //

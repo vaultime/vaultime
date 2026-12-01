@@ -5,6 +5,7 @@ mod auth;
 mod config;
 mod constants;
 mod error;
+mod failures;
 mod limits;
 mod models;
 mod routes;
@@ -186,6 +187,10 @@ mod tests {
         (
             10,
             "13a19cb862adb82a38df86c245ff4c3b3965790e7bba0ec3c4a3b0a2e1272ceb35a6901667f153428aaa7009ed8866af",
+        ),
+        (
+            11,
+            "8322d39439d8a0437ecd6a37c1767b728c077e9c10b7309a8974988986e63f56f0bf3ea9621b77eea91fc27fab0cf81f",
         ),
     ];
 

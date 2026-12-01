@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Your own server
 
 - **A cap on accounts.** `VAULTIME_MAX_ACCOUNTS` sets how many accounts a server keeps. Once they exist, it takes no new ones, even from someone who has the sign-up code, and accounts that exist keep working.
+- **Guessing stays slow after a restart.** After ten wrong passwords in a row for an account, each further try waits twice as long as the last, up to an hour. The server keeps that count in its database as a hash of the name, so restarting it no longer resets the wait, and a right password or a day without another forgets it.
 
 ### Tracking
 
