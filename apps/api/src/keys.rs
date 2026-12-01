@@ -119,10 +119,16 @@ pub fn check_key_id(key_id: &str) -> AppResult<()> {
 
 /// The public half of an account's signing key.
 pub fn signing_key(hex_key: &str) -> AppResult<VerifyingKey> {
-    let bytes: [u8; 32] = hex_bytes("signing key", hex_key, 32)?
+    public_key("signing key", hex_key)
+}
+
+/// An Ed25519 public key as hex, `field` naming it in the error.
+pub fn public_key(field: &str, hex_key: &str) -> AppResult<VerifyingKey> {
+    let not_a_key = || AppError::bad_request(format!("{field} is not a key"));
+    let bytes: [u8; 32] = hex_bytes(field, hex_key, 32)?
         .try_into()
-        .map_err(|_| AppError::bad_request("signing key is not a key"))?;
-    VerifyingKey::from_bytes(&bytes).map_err(|_| AppError::bad_request("signing key is not a key"))
+        .map_err(|_| not_a_key())?;
+    VerifyingKey::from_bytes(&bytes).map_err(|_| not_a_key())
 }
 
 /// Checks that the new account's signing key signed its own sign-up, so the
@@ -160,9 +166,24 @@ pub fn same_hash(stored: &str, presented: &str) -> bool {
 }
 
 fn verify(key: &VerifyingKey, message: &[u8], signature: Option<&str>) -> AppResult<()> {
-    let refused = || AppError::forbidden("the request is not signed by the account");
-    let bytes: [u8; 64] = signature
-        .and_then(|value| hex::decode(value.trim()).ok())
+    verify_signed(
+        key,
+        message,
+        signature.unwrap_or_default(),
+        "the request is not signed by the account",
+    )
+}
+
+/// Checks `key`'s signature over `message`, refusing with `refusal`.
+pub fn verify_signed(
+    key: &VerifyingKey,
+    message: &[u8],
+    signature: &str,
+    refusal: &str,
+) -> AppResult<()> {
+    let refused = || AppError::forbidden(refusal);
+    let bytes: [u8; 64] = hex::decode(signature.trim())
+        .ok()
         .and_then(|bytes| bytes.try_into().ok())
         .ok_or_else(refused)?;
     key.verify_strict(message, &Signature::from_bytes(&bytes))

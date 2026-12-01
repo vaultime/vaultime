@@ -12,10 +12,12 @@ use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri};
 use axum::response::Response;
 use chrono::{DateTime, Duration, Utc};
 use futures_util::TryStreamExt;
+use serde_json::Value;
 use sha2::{Digest, Sha256};
-use sqlx::AssertSqlSafe;
+use sqlx::{AssertSqlSafe, Postgres, Transaction};
 use tokio::fs::{self, File};
 use tokio::io::{AsyncWriteExt, BufWriter};
+use tokio::sync::OwnedMutexGuard;
 use tokio_util::io::ReaderStream;
 use uuid::Uuid;
 
@@ -65,27 +67,8 @@ pub async fn create_backup(
     State(state): State<AppState>,
     Json(payload): Json<CreateBackupRequest>,
 ) -> AppResult<(StatusCode, Json<BackupRecordResponse>)> {
-    let checksum = payload.checksum.trim();
-    if checksum.is_empty() {
-        return Err(AppError::bad_request("checksum is required"));
-    }
-    if !is_sha256_hex(checksum) {
-        return Err(AppError::bad_request(
-            "checksum must be a 64-character SHA-256 hex digest",
-        ));
-    }
-
-    let blob_ids = validate_blob_ids(&payload.blob_ids)?;
-
-    let metadata_json = payload.metadata_json.unwrap_or_default();
-    let source_pc = metadata_json
-        .get(SOURCE_PC_FIELD)
-        .and_then(serde_json::Value::as_str)
-        .map(str::to_owned);
-
-    let _upload = state.limits.uploads.lock(auth.account_id).await?;
-    prune_stale_pending_backups(&state, auth.account_id).await?;
-    enforce_backup_limits(&state, auth.account_id, source_pc.as_deref()).await?;
+    let backup = NewBackup::of(&payload)?;
+    let _upload = start_upload(&state, auth.account_id, backup.source_pc.as_deref()).await?;
 
     let client_device_id = payload
         .client_device_id
@@ -108,16 +91,78 @@ pub async fn create_backup(
         }
     };
 
-    let backup_id = Uuid::new_v4();
-    let storage_key = format!("{}/{backup_id}.vaultime.enc", auth.account_id);
-    let label = payload
-        .label
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty());
-
-    // The backup and its references to artwork appear together or not at all.
     let mut transaction = state.db.begin().await?;
+    let row = insert_backup(&mut transaction, auth.account_id, device_id, backup).await?;
+    transaction.commit().await?;
+
+    Ok((StatusCode::CREATED, Json(row)))
+}
+
+/// The fields of a new backup, checked.
+struct NewBackup {
+    label: Option<String>,
+    checksum: String,
+    backup_created_at: DateTime<Utc>,
+    metadata_json: Value,
+    source_pc: Option<String>,
+    blob_ids: Vec<String>,
+}
+
+impl NewBackup {
+    fn of(payload: &CreateBackupRequest) -> AppResult<Self> {
+        let checksum = payload.checksum.trim();
+        if checksum.is_empty() {
+            return Err(AppError::bad_request("checksum is required"));
+        }
+        if !is_sha256_hex(checksum) {
+            return Err(AppError::bad_request(
+                "checksum must be a 64-character SHA-256 hex digest",
+            ));
+        }
+        let metadata_json = payload.metadata_json.clone().unwrap_or_default();
+        let source_pc = metadata_json
+            .get(SOURCE_PC_FIELD)
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        Ok(Self {
+            label: payload
+                .label
+                .as_deref()
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .map(str::to_owned),
+            checksum: checksum.to_owned(),
+            backup_created_at: payload.backup_created_at,
+            metadata_json,
+            source_pc,
+            blob_ids: validate_blob_ids(&payload.blob_ids)?,
+        })
+    }
+}
+
+/// Takes the account's upload lock once a new backup of `source_pc` may
+/// start.
+async fn start_upload(
+    state: &AppState,
+    account_id: Uuid,
+    source_pc: Option<&str>,
+) -> AppResult<OwnedMutexGuard<()>> {
+    let upload = state.limits.uploads.lock(account_id).await?;
+    prune_stale_pending_backups(state, account_id).await?;
+    enforce_backup_limits(state, account_id, source_pc).await?;
+    Ok(upload)
+}
+
+/// Adds a backup that waits for its content. The backup and its references
+/// to artwork appear together or not at all.
+async fn insert_backup(
+    transaction: &mut Transaction<'_, Postgres>,
+    account_id: Uuid,
+    device_id: Option<Uuid>,
+    backup: NewBackup,
+) -> AppResult<BackupRecordResponse> {
+    let backup_id = Uuid::new_v4();
+    let storage_key = format!("{account_id}/{backup_id}.vaultime.enc");
     let row = sqlx::query_as::<_, BackupRecordResponse>(AssertSqlSafe(format!(
         "WITH b AS (
              INSERT INTO cloud_backups (
@@ -138,19 +183,17 @@ pub async fn create_backup(
          {BACKUP_RECORD_SELECT}"
     )))
     .bind(backup_id)
-    .bind(auth.account_id)
+    .bind(account_id)
     .bind(device_id)
-    .bind(label)
+    .bind(backup.label)
     .bind(storage_key)
-    .bind(checksum)
-    .bind(payload.backup_created_at)
-    .bind(metadata_json)
-    .fetch_one(&mut *transaction)
+    .bind(backup.checksum)
+    .bind(backup.backup_created_at)
+    .bind(backup.metadata_json)
+    .fetch_one(&mut **transaction)
     .await?;
-    attach_blobs(&mut transaction, auth.account_id, backup_id, &blob_ids).await?;
-    transaction.commit().await?;
-
-    Ok((StatusCode::CREATED, Json(row)))
+    attach_blobs(transaction, account_id, backup_id, &backup.blob_ids).await?;
+    Ok(row)
 }
 
 pub async fn upload_backup_content<A: AccountSession>(
