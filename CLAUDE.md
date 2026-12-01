@@ -46,7 +46,8 @@ downloads.
   clear of the system bars, the cutout and the keyboard itself, as WebView
   reports them only from version 140, and tells the page the rest as CSS
   variables on its root, set before its scripts run: `--gesture-*` for the
-  strips where a swipe means back or home, `--keyboard`, `--window-*` for
+  strips where a swipe means back or home, which sliders keep clear of,
+  `--keyboard`, `--window-*` for
   its size without the keyboard, which picks the shell, so typing never
   changes it (`lib/page-environment.ts`), `--os-contrast` for the contrast
   Android 14 and later ask for, and `--os-text-scale`, as

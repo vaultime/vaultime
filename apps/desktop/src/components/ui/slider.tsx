@@ -33,7 +33,11 @@ export function Slider({
       max={max}
       step={step}
       onValueChange={(next) => onChange(next)}
-      className={cn("w-full touch-none select-none", className)}
+      // Clear of the strips at a phone's edges where a swipe means back, so a thumb at its end drags.
+      className={cn(
+        "w-full touch-none select-none ps-[max(0px,calc(var(--gesture-left,0px)_-_var(--gutter)))] pe-[max(0px,calc(var(--gesture-right,0px)_-_var(--gutter)))]",
+        className,
+      )}
       data-layout-allow="small-target -- the whole track takes a touch, as tall as a touch target under a coarse pointer, and the thumb only shows where it is"
     >
       <SliderPrimitive.Control className="flex h-6 w-full cursor-pointer items-center pointer-coarse:h-12">
