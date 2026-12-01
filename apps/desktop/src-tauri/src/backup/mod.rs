@@ -13,6 +13,7 @@ pub mod remote;
 pub mod server;
 #[cfg(test)]
 pub(crate) mod testing;
+pub mod writer;
 
 use std::fs::{self};
 use std::io::ErrorKind;
