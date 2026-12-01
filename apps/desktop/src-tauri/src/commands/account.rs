@@ -115,6 +115,12 @@ pub async fn cloud_new_recovery_key() -> Result<String, VaultimeError> {
     on_blocking_pool(account::new_recovery_key).await
 }
 
+/// Tells the server this device's name and version again, as after a rename.
+#[tauri::command]
+pub async fn cloud_describe_device(app: AppHandle) -> Result<(), VaultimeError> {
+    on_blocking_pool(move || account::describe(&this_device(&app))).await
+}
+
 /// The account of an older Vaultime this install is still signed in to,
 /// which can move to the sign-in of this version.
 #[tauri::command]

@@ -400,6 +400,19 @@ pub fn change_password(current: &str, new: &str, sign_out_others: bool) -> Resul
         .map_err(Refusal::into_error)
 }
 
+/// Tells the server this device's name, system and version again, as after
+/// a rename or an update.
+pub fn describe(device: &ThisDevice) -> Result<()> {
+    let online = Online::open()?;
+    online
+        .change::<()>(
+            Method::POST,
+            "/v2/devices/current",
+            Some(&device.body(&online.key)?),
+        )?
+        .map_err(Refusal::into_error)
+}
+
 /// Replaces the recovery key. Returns the new one to show once.
 pub fn new_recovery_key() -> Result<String> {
     let online = Online::open()?;
@@ -797,6 +810,33 @@ mod tests {
             &key.key_id(),
         );
         assert!(opened == Some(key));
+    }
+
+    #[test]
+    fn a_renamed_device_sends_its_sealed_name_in_a_signed_change() {
+        let key = AccountKey::new().unwrap();
+        let (address, served) = serve(vec![
+            ("200 OK", r#"{"challenge":"c4"}"#.into()),
+            ("204 No Content", String::new()),
+        ]);
+        signed_in(&address, &key);
+        describe(&device()).unwrap();
+
+        let requests = served.join().unwrap();
+        assert!(requests[1].head.starts_with("POST /v2/devices/current "));
+        assert!(
+            requests[1]
+                .header("vaultime-signature")
+                .is_some_and(|signature| signature.starts_with("c4."))
+        );
+        let sealed = requests[1].json()["sealed_name"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        assert_eq!(
+            crate::backup::crypto::open_pc_name(&sealed, &key.names_key()).as_deref(),
+            device().name.as_deref()
+        );
     }
 
     #[test]
