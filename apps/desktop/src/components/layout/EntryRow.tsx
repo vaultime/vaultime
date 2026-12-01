@@ -30,7 +30,8 @@ export function EntryRow({
   children: ReactNode;
 } & Omit<ComponentProps<"article">, "children">) {
   return (
-    <div className="@container">
+    // Its breakpoints follow a phone's larger text but never drop below their width at the default size.
+    <div className="@container text-[max(1rem,var(--text-base))]">
       <article
         {...article}
         className={cn(
@@ -40,7 +41,8 @@ export function EntryRow({
       >
         <span
           style={whenStyle}
-          className="col-span-2 font-mono text-ui text-faint transition-colors @min-[30em]:w-[20ch] @min-[30em]:shrink-0"
+          // Breaks where it must, as beside the badge and the tools at a phone's largest text.
+          className="col-span-2 font-mono text-ui text-faint transition-colors [overflow-wrap:anywhere] @min-[30em]:w-[20ch] @min-[30em]:shrink-0"
         >
           {when}
         </span>

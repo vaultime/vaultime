@@ -117,7 +117,11 @@ export function StoryCard({
             "linear-gradient(to bottom, color-mix(in oklab, var(--surface) 35%, transparent) 0%, transparent 22%, color-mix(in oklab, var(--surface) 80%, transparent) 50%, var(--surface) 74%)",
         }}
       />
-      <div className="flex gap-1 px-3.5 pt-3">
+      {/* On a touch screen the bars only show where the story is, too close to tap apart. The list of chapters moves it. */}
+      <div
+        className="flex gap-1 px-3.5 pt-3 pointer-coarse:pointer-events-none"
+        data-layout-allow="small-target -- on a touch screen the bars only show where the story is, and the list of chapters beside the card moves it"
+      >
         {Array.from({ length: count }, (_, step) => (
           <button
             key={step}

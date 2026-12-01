@@ -150,7 +150,7 @@ function YearStory() {
                       aria-current={index === at ? "step" : undefined}
                       onClick={() => go(index)}
                       className={cn(
-                        "flex min-h-9 w-full items-center gap-3 rounded-[7px] px-2.5 py-1.5 text-left text-nav transition-colors focus-visible:ring-2 focus-visible:ring-accent/60 focus-visible:outline-none",
+                        "flex min-h-9 w-full items-center gap-3 rounded-[7px] px-2.5 py-1.5 text-left text-nav transition-colors pointer-coarse:min-h-12 focus-visible:ring-2 focus-visible:ring-accent/60 focus-visible:outline-none",
                         index === at ? "bg-glint/8 text-text" : "text-soft hover:bg-glint/5 hover:text-text",
                       )}
                     >

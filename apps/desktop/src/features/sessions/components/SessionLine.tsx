@@ -132,7 +132,7 @@ export function SessionLine({
                   aria-label={note ? "Edit the note" : "Add a note"}
                   title={note ? "Edit the note" : "Add a note"}
                   onClick={startEditing}
-                  className="text-faint"
+                  className="text-faint pointer-coarse:size-12"
                 >
                   <NotebookPen className="size-3.5" />
                 </Button>
@@ -144,7 +144,7 @@ export function SessionLine({
                   aria-label="Correct the time"
                   title="Correct the time"
                   onClick={() => setCorrecting(true)}
-                  className="text-faint"
+                  className="text-faint pointer-coarse:size-12"
                 >
                   <Scissors className="size-3.5" />
                 </Button>

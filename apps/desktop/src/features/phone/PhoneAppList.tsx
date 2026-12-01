@@ -37,7 +37,7 @@ export function PhoneAppList({
               disabled={app.in_library}
               aria-pressed={on}
               onClick={() => onToggle(app.package)}
-              className="flex w-full items-center gap-3 px-1 py-3 text-left focus-visible:bg-raised focus-visible:outline-none disabled:opacity-60"
+              className="flex w-full items-center gap-3 px-1 py-3 text-left focus-visible:bg-raised focus-visible:outline-none disabled:opacity-60 pointer-coarse:min-h-12"
             >
               <span
                 aria-hidden="true"

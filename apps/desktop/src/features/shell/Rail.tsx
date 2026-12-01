@@ -19,8 +19,9 @@ import { cn } from "@/lib/utils";
 import { plural } from "@/lib/words";
 import { PLACES } from "./pages";
 
+// As tall as a touch on a touch screen, so a row's touches never reach the row above.
 const ROW =
-  "flex items-center gap-2.5 rounded-[7px] px-2 text-ui font-medium transition-colors focus-visible:ring-2 focus-visible:ring-accent/60 focus-visible:outline-none";
+  "flex items-center gap-2.5 rounded-[7px] px-2 text-ui font-medium transition-colors focus-visible:ring-2 focus-visible:ring-accent/60 focus-visible:outline-none pointer-coarse:min-h-12";
 const ROW_IDLE = "text-soft hover:bg-glint/5 hover:text-text";
 const ROW_ON = "bg-glint/8 text-text";
 
@@ -78,7 +79,7 @@ export function Rail() {
               to="/library?discover=1"
               aria-label={seenGames > 0 ? `Discover games, ${plural(seenGames, "game")} seen running` : "Discover games"}
               title={seenGames > 0 ? `Discover games, ${plural(seenGames, "game")} seen running` : "Discover games"}
-              className="relative flex size-6 items-center justify-center rounded-md text-faint transition-colors hover:bg-glint/5 hover:text-text focus-visible:ring-2 focus-visible:ring-accent/60 focus-visible:outline-none"
+              className="relative flex size-6 items-center justify-center rounded-md text-faint transition-colors hover:bg-glint/5 hover:text-text focus-visible:ring-2 focus-visible:ring-accent/60 focus-visible:outline-none pointer-coarse:size-12"
             >
               <Plus className="size-4" strokeWidth={1.8} />
               {seenGames > 0 && <span aria-hidden="true" className="absolute top-0.5 right-0.5 size-1.5 rounded-full bg-accent" />}
@@ -213,7 +214,7 @@ function RailLink({
 
 function RailLabel({ action, children }: { action?: ReactNode; children: ReactNode }) {
   return (
-    <div className="flex min-h-[26px] items-center justify-between pr-1 pl-2 text-meta font-medium text-faint">
+    <div className="flex min-h-[26px] shrink-0 items-center justify-between pr-1 pl-2 text-meta font-medium text-faint">
       {children}
       {action}
     </div>
@@ -232,7 +233,7 @@ function FootLink({ to, label, children }: { to: string; label: string; children
       title={label}
       className={({ isActive }) =>
         cn(
-          "flex size-7 shrink-0 items-center justify-center rounded-[7px] transition-colors focus-visible:ring-2 focus-visible:ring-accent/60 focus-visible:outline-none",
+          "flex size-7 shrink-0 items-center justify-center rounded-[7px] transition-colors focus-visible:ring-2 focus-visible:ring-accent/60 focus-visible:outline-none pointer-coarse:size-12",
           isActive ? "bg-glint/8 text-text" : "text-faint hover:bg-glint/5 hover:text-text",
         )
       }
