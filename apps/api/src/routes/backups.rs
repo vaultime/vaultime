@@ -24,7 +24,7 @@ use super::blobs::{
     validate_blob_ids,
 };
 use crate::AppState;
-use crate::auth::AuthenticatedAccount;
+use crate::auth::{AccountSession, AuthenticatedAccount};
 use crate::constants::{
     BYTES_PER_MIB, DOWNLOAD_CHUNK_BYTES, SECS_PER_MINUTE, UPLOAD_IDLE_SECS,
     UPLOAD_WRITE_BUFFER_BYTES,
@@ -43,8 +43,8 @@ const BACKUP_RECORD_SELECT: &str = "
     LEFT JOIN cloud_devices d ON d.id = b.device_id
 ";
 
-pub async fn list_backups(
-    auth: AuthenticatedAccount,
+pub async fn list_backups<A: AccountSession>(
+    auth: A,
     State(state): State<AppState>,
 ) -> AppResult<Json<Vec<BackupRecordResponse>>> {
     let rows = sqlx::query_as::<_, BackupRecordResponse>(AssertSqlSafe(format!(
@@ -52,7 +52,7 @@ pub async fn list_backups(
          {BACKUP_RECORD_SELECT}
          ORDER BY b.uploaded_at DESC"
     )))
-    .bind(auth.account_id)
+    .bind(auth.account_id())
     .fetch_all(&state.db)
     .await?;
 
@@ -152,14 +152,14 @@ pub async fn create_backup(
     Ok((StatusCode::CREATED, Json(row)))
 }
 
-pub async fn upload_backup_content(
-    auth: AuthenticatedAccount,
+pub async fn upload_backup_content<A: AccountSession>(
+    auth: A,
     State(state): State<AppState>,
     AxumPath(backup_id): AxumPath<Uuid>,
     request: Request,
 ) -> AppResult<Json<BackupRecordResponse>> {
-    let _upload = state.limits.uploads.lock(auth.account_id).await?;
-    let backup = find_backup(&state, auth.account_id, backup_id).await?;
+    let _upload = state.limits.uploads.lock(auth.account_id()).await?;
+    let backup = find_backup(&state, auth.account_id(), backup_id).await?;
     if backup.status == "complete" {
         return Err(AppError::conflict(
             "backup content has already been uploaded",
@@ -174,13 +174,13 @@ pub async fn upload_backup_content(
     }
 
     let max_backup_bytes = state.config.max_backup_bytes;
-    let room = upload_room(&state, auth.account_id).await?;
+    let room = upload_room(&state, auth.account_id()).await?;
     let limit = room.clamp(0, max_backup_bytes);
     let received = receive_body(request.into_body(), &temp_path, limit).await;
     let (size_bytes, actual_checksum) = match received {
         Ok(Some(received)) => received,
         Ok(None) => {
-            remove_backup(&state, auth.account_id, backup_id, &backup.storage_key).await?;
+            remove_backup(&state, auth.account_id(), backup_id, &backup.storage_key).await?;
             if limit < max_backup_bytes {
                 return Err(storage_full(state.config.max_account_bytes));
             }
@@ -198,7 +198,7 @@ pub async fn upload_backup_content(
     };
 
     if !actual_checksum.eq_ignore_ascii_case(&backup.checksum) {
-        remove_backup(&state, auth.account_id, backup_id, &backup.storage_key).await?;
+        remove_backup(&state, auth.account_id(), backup_id, &backup.storage_key).await?;
         return Err(AppError::bad_request(
             "uploaded backup checksum does not match declared checksum",
         ));
@@ -219,7 +219,7 @@ pub async fn upload_backup_content(
     )))
     .bind(size_bytes)
     .bind(backup_id)
-    .bind(auth.account_id)
+    .bind(auth.account_id())
     .fetch_optional(&state.db)
     .await?;
 
@@ -232,43 +232,45 @@ pub async fn upload_backup_content(
     // A backup that does not fit beside what rotation never removes goes
     // again before anything old is rotated out, so a failed upload never
     // costs an old backup.
-    match fits_beside_what_stays(&state, auth.account_id, backup_id).await {
+    match fits_beside_what_stays(&state, auth.account_id(), backup_id).await {
         Ok(true) => {}
         Ok(false) => {
-            remove_backup(&state, auth.account_id, backup_id, &backup.storage_key).await?;
+            remove_backup(&state, auth.account_id(), backup_id, &backup.storage_key).await?;
             return Err(storage_full(state.config.max_account_bytes));
         }
         Err(error) => {
-            tracing::error!(account_id = %auth.account_id, error = %error, "size check failed");
+            tracing::error!(account_id = %auth.account_id(), error = %error, "size check failed");
         }
     }
-    if let Err(error) = rotate_complete_backups(&state, auth.account_id, backup_id).await {
-        tracing::error!(account_id = %auth.account_id, error = %error, "backup rotation failed");
+    if let Err(error) = rotate_complete_backups(&state, auth.account_id(), backup_id).await {
+        tracing::error!(account_id = %auth.account_id(), error = %error, "backup rotation failed");
     }
-    if let Err(error) = make_room(&state, auth.account_id, backup_id).await {
-        tracing::error!(account_id = %auth.account_id, error = %error, "making room failed");
+    if let Err(error) = make_room(&state, auth.account_id(), backup_id).await {
+        tracing::error!(account_id = %auth.account_id(), error = %error, "making room failed");
     }
-    if let Err(error) = collect_unreferenced_blobs(&state, auth.account_id).await {
-        tracing::error!(account_id = %auth.account_id, error = %error, "artwork cleanup failed");
+    if let Err(error) = collect_unreferenced_blobs(&state, auth.account_id()).await {
+        tracing::error!(account_id = %auth.account_id(), error = %error, "artwork cleanup failed");
     }
 
     Ok(Json(row))
 }
 
-pub async fn get_backup(
-    auth: AuthenticatedAccount,
+pub async fn get_backup<A: AccountSession>(
+    auth: A,
     State(state): State<AppState>,
     AxumPath(backup_id): AxumPath<Uuid>,
 ) -> AppResult<Json<BackupRecordResponse>> {
-    Ok(Json(find_backup(&state, auth.account_id, backup_id).await?))
+    Ok(Json(
+        find_backup(&state, auth.account_id(), backup_id).await?,
+    ))
 }
 
-pub async fn download_backup(
-    auth: AuthenticatedAccount,
+pub async fn download_backup<A: AccountSession>(
+    auth: A,
     State(state): State<AppState>,
     AxumPath(backup_id): AxumPath<Uuid>,
 ) -> AppResult<Response> {
-    let backup = find_backup(&state, auth.account_id, backup_id).await?;
+    let backup = find_backup(&state, auth.account_id(), backup_id).await?;
     if backup.status != "complete" {
         return Err(AppError::conflict(
             "backup content is not ready for download",

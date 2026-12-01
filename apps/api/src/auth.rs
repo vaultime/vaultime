@@ -38,6 +38,24 @@ pub struct DeviceSession {
     pub family_id: Uuid,
 }
 
+/// The account of a signed-in caller, for the routes apps of 0.7 and of 0.8
+/// share until 0.7 is gone.
+pub trait AccountSession: FromRequestParts<AppState, Rejection = AppError> + Send {
+    fn account_id(&self) -> Uuid;
+}
+
+impl AccountSession for AuthenticatedAccount {
+    fn account_id(&self) -> Uuid {
+        self.account_id
+    }
+}
+
+impl AccountSession for DeviceSession {
+    fn account_id(&self) -> Uuid {
+        self.account_id
+    }
+}
+
 /// Sessions of 0.7 name the account's email, sessions from 0.8 on the
 /// refresh token family and the device instead.
 #[derive(Debug, Serialize, Deserialize)]

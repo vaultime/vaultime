@@ -18,13 +18,13 @@ use uuid::Uuid;
 
 use super::backups::{is_sha256_hex, receive_body, remove_file_if_present, stored_file_response};
 use crate::AppState;
-use crate::auth::AuthenticatedAccount;
+use crate::auth::AccountSession;
 use crate::constants::{BYTES_PER_GIB, BYTES_PER_MIB, MAX_BLOB_IDS_PER_REQUEST};
 use crate::error::{AppError, AppResult};
 use crate::models::{MissingBlobsRequest, MissingBlobsResponse, StorageResponse};
 
-pub async fn missing_blobs(
-    auth: AuthenticatedAccount,
+pub async fn missing_blobs<A: AccountSession>(
+    auth: A,
     State(state): State<AppState>,
     Json(payload): Json<MissingBlobsRequest>,
 ) -> AppResult<Json<MissingBlobsResponse>> {
@@ -32,7 +32,7 @@ pub async fn missing_blobs(
     let present: HashSet<String> = sqlx::query_scalar::<_, String>(
         "SELECT id FROM cloud_blobs WHERE account_id = $1 AND id = ANY($2)",
     )
-    .bind(auth.account_id)
+    .bind(auth.account_id())
     .bind(&ids)
     .fetch_all(&state.db)
     .await?
@@ -44,20 +44,20 @@ pub async fn missing_blobs(
     }))
 }
 
-pub async fn upload_blob(
-    auth: AuthenticatedAccount,
+pub async fn upload_blob<A: AccountSession>(
+    auth: A,
     State(state): State<AppState>,
     AxumPath(blob_id): AxumPath<String>,
     request: Request,
 ) -> AppResult<StatusCode> {
     let blob_id = validate_blob_id(&blob_id)?;
-    let _upload = state.limits.uploads.lock(auth.account_id).await?;
-    if blob_exists(&state, auth.account_id, &blob_id).await? {
+    let _upload = state.limits.uploads.lock(auth.account_id()).await?;
+    if blob_exists(&state, auth.account_id(), &blob_id).await? {
         return Ok(StatusCode::OK);
     }
 
     // The declared length turns a hopeless upload away before it starts.
-    let room = upload_room(&state, auth.account_id).await?;
+    let room = upload_room(&state, auth.account_id()).await?;
     let declared = request
         .headers()
         .get(CONTENT_LENGTH)
@@ -70,7 +70,7 @@ pub async fn upload_blob(
         return Err(storage_full(state.config.max_account_bytes));
     }
 
-    let storage_key = format!("{}/blobs/{blob_id}.{}", auth.account_id, Uuid::new_v4());
+    let storage_key = format!("{}/blobs/{blob_id}.{}", auth.account_id(), Uuid::new_v4());
     let final_path = state.config.backup_root.join(&storage_key);
     let temp_path = state.config.backup_root.join(format!("{storage_key}.part"));
     if let Some(parent) = final_path.parent() {
@@ -103,7 +103,7 @@ pub async fn upload_blob(
          VALUES ($1, $2, $3, $4)
          ON CONFLICT (account_id, id) DO NOTHING",
     )
-    .bind(auth.account_id)
+    .bind(auth.account_id())
     .bind(&blob_id)
     .bind(&storage_key)
     .bind(size_bytes)
@@ -119,8 +119,8 @@ pub async fn upload_blob(
     Ok(StatusCode::CREATED)
 }
 
-pub async fn download_blob(
-    auth: AuthenticatedAccount,
+pub async fn download_blob<A: AccountSession>(
+    auth: A,
     State(state): State<AppState>,
     AxumPath(blob_id): AxumPath<String>,
 ) -> AppResult<Response> {
@@ -128,7 +128,7 @@ pub async fn download_blob(
     let (storage_key, size_bytes) = sqlx::query_as::<_, (String, i64)>(
         "SELECT storage_key, size_bytes FROM cloud_blobs WHERE account_id = $1 AND id = $2",
     )
-    .bind(auth.account_id)
+    .bind(auth.account_id())
     .bind(&blob_id)
     .fetch_optional(&state.db)
     .await?
@@ -142,11 +142,11 @@ pub async fn download_blob(
     .await
 }
 
-pub async fn storage(
-    auth: AuthenticatedAccount,
+pub async fn storage<A: AccountSession>(
+    auth: A,
     State(state): State<AppState>,
 ) -> AppResult<Json<StorageResponse>> {
-    let (backup_bytes, artwork_bytes) = usage_parts(&state, auth.account_id).await?;
+    let (backup_bytes, artwork_bytes) = usage_parts(&state, auth.account_id()).await?;
     Ok(Json(StorageResponse {
         backup_bytes,
         artwork_bytes,
@@ -353,7 +353,7 @@ mod db_tests {
     use serde_json::{Value, json};
     use sqlx::PgPool;
 
-    use crate::testing::{Server, error_of};
+    use crate::testing::{NewAccount, Server, error_of};
 
     fn id(index: u8) -> String {
         format!("{index:02x}").repeat(32)
@@ -485,5 +485,56 @@ mod db_tests {
             .await;
         assert_eq!(status, StatusCode::NOT_FOUND);
         assert_eq!(missing(&server, &other, &[id(4)]).await, json!([id(4)]));
+    }
+
+    #[sqlx::test]
+    async fn devices_of_0_8_share_their_account_artwork_and_keys(db: PgPool) {
+        let server = Server::new(db);
+        let anna = NewAccount::new("anna");
+        let pc = server.sign_up_device(&anna).await;
+        let phone = server.add_device(&anna, "phone-anna").await;
+        let cover = id(1);
+        let path = format!("/v2/blobs/{cover}");
+        let octets = "application/octet-stream";
+        let (status, _) = server
+            .raw(
+                Method::PUT,
+                &path,
+                Some(&pc.access),
+                octets,
+                b"sealed".to_vec(),
+            )
+            .await;
+        assert_eq!(status, StatusCode::CREATED);
+
+        let (status, answer) = server
+            .send(
+                Method::POST,
+                "/v2/blobs/missing",
+                Some(&phone.access),
+                Some(json!({ "ids": [cover, id(2)] })),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        assert_eq!(answer["missing"], json!([id(2)]));
+        let (status, bytes) = server
+            .raw(Method::GET, &path, Some(&phone.access), octets, Vec::new())
+            .await;
+        assert_eq!(
+            (status, bytes.as_slice()),
+            (StatusCode::OK, b"sealed".as_slice())
+        );
+        let (_, storage) = server
+            .send(Method::GET, "/v2/storage", Some(&phone.access), None)
+            .await;
+        assert_eq!(storage["artwork_bytes"], 6);
+        let (status, keys) = server
+            .send(Method::GET, "/v2/ledger-keys", Some(&phone.access), None)
+            .await;
+        assert_eq!((status, keys), (StatusCode::OK, json!([])));
+        let (status, list) = server
+            .send(Method::GET, "/v2/backups", Some(&phone.access), None)
+            .await;
+        assert_eq!((status, list), (StatusCode::OK, json!([])));
     }
 }

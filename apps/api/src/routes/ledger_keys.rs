@@ -12,7 +12,7 @@ use axum::extract::State;
 use axum::http::StatusCode;
 
 use crate::AppState;
-use crate::auth::AuthenticatedAccount;
+use crate::auth::{AccountSession, AuthenticatedAccount};
 use crate::constants::{
     LEDGER_KEY_HEX_CHARS, MAX_DEVICE_FIELD_CHARS, MAX_DEVICES_PER_ACCOUNT, MAX_LEDGER_KEYS_PER_PC,
 };
@@ -85,8 +85,8 @@ pub async fn register(
 }
 
 /// Every PC of the account with the keys it registered, the oldest first.
-pub async fn list(
-    auth: AuthenticatedAccount,
+pub async fn list<A: AccountSession>(
+    auth: A,
     State(state): State<AppState>,
 ) -> AppResult<Json<Vec<LedgerKeysResponse>>> {
     let rows = sqlx::query_as::<_, LedgerKeysResponse>(
@@ -97,7 +97,7 @@ pub async fn list(
          GROUP BY ledger_device_id
          ORDER BY ledger_device_id",
     )
-    .bind(auth.account_id)
+    .bind(auth.account_id())
     .fetch_all(&state.db)
     .await?;
     Ok(Json(rows))

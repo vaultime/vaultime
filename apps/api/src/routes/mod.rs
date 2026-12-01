@@ -20,6 +20,7 @@ use axum::{Json, Router, extract::State};
 use tower_http::trace::TraceLayer;
 
 use crate::AppState;
+use crate::auth::{AuthenticatedAccount, DeviceSession};
 use crate::models::HealthResponse;
 
 /// The routes as a service that hands each request its peer address, which
@@ -53,35 +54,58 @@ pub(crate) fn router(state: AppState) -> Router {
         .route("/v2/account/password", post(recovery::new_password))
         .route("/v2/account/recovery", post(recovery::new_recovery_key))
         .route("/v2/devices", get(devices::list_for_device))
+        .route("/v2/ledger-keys", get(ledger_keys::list::<DeviceSession>))
+        .route("/v2/backups", get(backups::list_backups::<DeviceSession>))
+        .route(
+            "/v2/backups/{backup_id}",
+            get(backups::get_backup::<DeviceSession>),
+        )
+        .route(
+            "/v2/backups/{backup_id}/download",
+            get(backups::download_backup::<DeviceSession>),
+        )
+        .route(
+            "/v2/blobs/missing",
+            post(blobs::missing_blobs::<DeviceSession>),
+        )
+        .route(
+            "/v2/blobs/{blob_id}",
+            get(blobs::download_blob::<DeviceSession>).put(blobs::upload_blob::<DeviceSession>),
+        )
+        .route("/v2/storage", get(blobs::storage::<DeviceSession>))
         .route("/v1/devices", get(devices::list))
         .route("/v1/devices/register", post(devices::register))
         .route("/v1/devices/{device_id}", delete(devices::remove))
         .route(
             "/v1/ledger-keys",
-            get(ledger_keys::list).post(ledger_keys::register),
+            get(ledger_keys::list::<AuthenticatedAccount>).post(ledger_keys::register),
         )
         .route(
             "/v1/backups",
-            get(backups::list_backups).post(backups::create_backup),
+            get(backups::list_backups::<AuthenticatedAccount>).post(backups::create_backup),
         )
         .route(
             "/v1/backups/{backup_id}",
-            get(backups::get_backup).delete(backups::delete_backup),
+            get(backups::get_backup::<AuthenticatedAccount>).delete(backups::delete_backup),
         )
         .route(
             "/v1/backups/{backup_id}/content",
-            put(backups::upload_backup_content),
+            put(backups::upload_backup_content::<AuthenticatedAccount>),
         )
         .route(
             "/v1/backups/{backup_id}/download",
-            get(backups::download_backup),
+            get(backups::download_backup::<AuthenticatedAccount>),
         )
-        .route("/v1/blobs/missing", post(blobs::missing_blobs))
+        .route(
+            "/v1/blobs/missing",
+            post(blobs::missing_blobs::<AuthenticatedAccount>),
+        )
         .route(
             "/v1/blobs/{blob_id}",
-            get(blobs::download_blob).put(blobs::upload_blob),
+            get(blobs::download_blob::<AuthenticatedAccount>)
+                .put(blobs::upload_blob::<AuthenticatedAccount>),
         )
-        .route("/v1/storage", get(blobs::storage))
+        .route("/v1/storage", get(blobs::storage::<AuthenticatedAccount>))
         .layer(TraceLayer::new_for_http())
         .with_state(state)
 }

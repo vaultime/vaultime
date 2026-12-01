@@ -103,6 +103,10 @@ impl NewAccount {
         self.body["recovery_login_key"].as_str().unwrap().to_owned()
     }
 
+    pub fn username(&self) -> &str {
+        self.body["username"].as_str().unwrap()
+    }
+
     /// The header of a request signed over `challenge`, as the app makes it.
     pub fn sign_change(&self, challenge: &str, method: &str, path: &str, body: &Value) -> String {
         let digest = hex::encode(Sha256::digest(body.to_string().as_bytes()));
@@ -233,6 +237,38 @@ impl Server {
             signature,
         )
         .await
+    }
+
+    /// Signs up `account` and returns the session of its first device.
+    pub async fn sign_up_device(&self, account: &NewAccount) -> Session {
+        let (status, answer) = self
+            .sign_up_with_keys(account, account.signature_of_body())
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{answer}");
+        Session::of(&answer)
+    }
+
+    /// Signs `account` in on one more device, `client_device_id`.
+    pub async fn add_device(&self, account: &NewAccount, client_device_id: &str) -> Session {
+        let (status, answer) = self.log_in(account.username(), &account.login_key()).await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        let device = json!({
+            "client_device_id": client_device_id, "device_name": "Vaultime Android",
+            "platform": "android", "app_version": "0.8.0",
+        });
+        let challenge = answer["challenge"].as_str().unwrap();
+        let signature = account.sign_change(challenge, "POST", "/v2/devices/register", &device);
+        let (status, answer) = self
+            .send_signed(
+                Method::POST,
+                "/v2/devices/register",
+                None,
+                &device,
+                signature,
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        Session::of(&answer)
     }
 
     pub async fn log_in(&self, username: &str, login_key: &str) -> (StatusCode, Value) {
