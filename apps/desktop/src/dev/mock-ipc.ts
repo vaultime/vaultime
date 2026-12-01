@@ -514,6 +514,7 @@ mockIPC((cmd, payload) => {
     case "allow_server":
       return true;
     case "open_app_settings":
+    case "trust_server_certificate":
       return null;
     case "list_phone_apps":
       return mockPhone.apps();

@@ -33,6 +33,9 @@ small_grace_secs=2
 closed_api=vaultime-e2e-api-closed
 closed_port=19007
 signup_code=e2e-sign-up-code
+# A fourth API that answers over https with a certificate of its own.
+tls_api=vaultime-e2e-api-tls
+tls_port=19008
 # The port the server listens on in its image.
 api_port=8080
 # Random bytes in each test secret, as deploy/server/.env.example asks for.
@@ -46,7 +49,7 @@ python=$(command -v python3 || command -v python)
 
 # Removing with -v takes the /data volume of each API along.
 cleanup() {
-  docker rm -f -v "$api" "$small_api" "$closed_api" "$db" >/dev/null 2>&1 || true
+  docker rm -f -v "$api" "$small_api" "$closed_api" "$tls_api" "$db" >/dev/null 2>&1 || true
   docker network rm "$network" >/dev/null 2>&1 || true
   [ -n "$prebuilt" ] || docker image rm "$image" >/dev/null 2>&1 || true
 }
@@ -74,8 +77,13 @@ field() { "$python" -c "import json, sys; print(json.load(sys.stdin)['$1'])"; }
 # Further arguments go to docker run. Every API takes backups without a pause
 # between them and cleans up unused artwork at once.
 start_api() {
-  local name=$1 host_port=$2
+  local name=$1 host_port=$2 health=(curl -fsS)
   shift 2
+  # One with its own certificate answers over https, which curl takes on trust here.
+  case " $* " in
+    *VAULTIME_OWN_CERTIFICATE=true*) health+=(-k "https://127.0.0.1:$host_port/healthz") ;;
+    *) health+=("http://127.0.0.1:$host_port/healthz") ;;
+  esac
   MSYS_NO_PATHCONV=1 docker run -d --name "$name" --network "$network" \
     -p "127.0.0.1:$host_port:$api_port" \
     -e VAULTIME_DATABASE_URL="postgres://vaultime:e2e@$db:5432/vaultime" \
@@ -84,8 +92,15 @@ start_api() {
     -e VAULTIME_MIN_BACKUP_INTERVAL_SECONDS=0 \
     -e VAULTIME_STALE_PENDING_BACKUP_SECONDS=0 \
     "$@" "$image" >/dev/null
+  await_api "$name" "${health[@]}"
+}
+
+# Waits until the API in container $1 passes the health check that follows.
+await_api() {
+  local name=$1
+  shift
   for _ in $(seq 1 "$health_wait_secs"); do
-    curl -fsS "http://127.0.0.1:$host_port/healthz" >/dev/null 2>&1 && return 0
+    "$@" >/dev/null 2>&1 && return 0
     sleep 1
   done
   docker logs "$name" 2>&1 | tail -"$log_tail_lines"
@@ -171,6 +186,20 @@ if ! VAULTIME_E2E_API="$url" \
   docker logs "$api" 2>&1 | tail -"$log_tail_lines"
   exit 1
 fi
+echo "== a server with its own certificate"
+start_api "$tls_api" "$tls_port" -e VAULTIME_OWN_CERTIFICATE=true
+fingerprint=$(docker logs "$tls_api" 2>&1 | grep -oE "([0-9A-F]{2}:){31}[0-9A-F]{2}" | head -n 1)
+[ -n "$fingerprint" ] || { echo "the API with its own certificate logged no fingerprint"; exit 1; }
+if ! VAULTIME_E2E_API="https://127.0.0.1:$tls_port" VAULTIME_E2E_FINGERPRINT="$fingerprint" \
+  cargo test --lib trusted_by_the_fingerprint_in_its_log -- --ignored --nocapture; then
+  echo "== API log"
+  docker logs "$tls_api" 2>&1 | tail -"$log_tail_lines"
+  exit 1
+fi
+docker restart "$tls_api" >/dev/null
+await_api "$tls_api" curl -fsSk "https://127.0.0.1:$tls_port/healthz"
+[ "$(docker logs "$tls_api" 2>&1 | grep -oE "([0-9A-F]{2}:){31}[0-9A-F]{2}" | sort -u)" = "$fingerprint" ] \
+  || { echo "the API made a new certificate when it started again"; exit 1; }
 register_keys() { curl -s -o /dev/null -w '%{http_code}' -X POST "$url/v1/ledger-keys" \
   -H "authorization: Bearer $token" -H "content-type: application/json" -d "$1"; }
 [ "$(register_keys '{"ledger_device_id":"pc","public_keys":["not-a-key"]}')" = 400 ] \

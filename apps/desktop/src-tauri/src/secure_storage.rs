@@ -23,6 +23,9 @@ const CLOUD_BACKUP_KEY_ACCOUNT_PREFIX: &str = "cloud-backup-key:";
 /// The sign-in from 0.8 on, which the core keeps instead of the page.
 const ACCOUNT_SESSION_ACCOUNT: &str = "cloud-account";
 const ACCOUNT_KEY_ACCOUNT_PREFIX: &str = "cloud-account-key:";
+/// The fingerprint of a server's own certificate the player trusted, by
+/// its address. It stays with this device, as backups leave the store out.
+const SERVER_CERTIFICATE_ACCOUNT_PREFIX: &str = "cloud-server-certificate:";
 
 #[cfg(not(test))]
 use keyring_store as store;
@@ -59,6 +62,17 @@ pub fn store_account_key(account_id: &str, stored: &str) -> Result<()> {
 
 pub fn load_account_key(account_id: &str) -> Result<Option<String>> {
     store::get(&format!("{ACCOUNT_KEY_ACCOUNT_PREFIX}{account_id}"))
+}
+
+pub fn store_server_certificate(address: &str, fingerprint: &str) -> Result<()> {
+    store::set(
+        &format!("{SERVER_CERTIFICATE_ACCOUNT_PREFIX}{address}"),
+        fingerprint,
+    )
+}
+
+pub fn load_server_certificate(address: &str) -> Result<Option<String>> {
+    store::get(&format!("{SERVER_CERTIFICATE_ACCOUNT_PREFIX}{address}"))
 }
 
 pub fn clear_account_key(account_id: &str) -> Result<()> {

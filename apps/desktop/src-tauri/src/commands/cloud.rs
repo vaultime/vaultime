@@ -31,6 +31,16 @@ pub async fn check_cloud_server(address: String) -> Result<ServerInfo, VaultimeE
     on_blocking_pool(move || backup::server::check(&address)).await
 }
 
+/// Trusts the server's own certificate with `fingerprint` for the address
+/// the player typed, once they compared it with the one the server shows.
+#[tauri::command]
+pub async fn trust_server_certificate(
+    address: String,
+    fingerprint: String,
+) -> Result<(), VaultimeError> {
+    on_blocking_pool(move || crate::cloud::certificate::trust(&address, &fingerprint)).await
+}
+
 /// Lets go of a cloud backup downloaded for a merge that did not happen. It
 /// waits for a merge that holds the downloaded copies.
 #[tauri::command]

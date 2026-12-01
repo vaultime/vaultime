@@ -1,9 +1,10 @@
 // SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The checks of a cloud server's certificate, the system's own. A refused
-//! certificate of an unknown issuer is kept, so the page can show its
-//! fingerprint.
+//! The checks of a cloud server's certificate: the system's own, and for a
+//! server at home with a certificate of its own, the one certificate the
+//! player trusted by its fingerprint. A refused certificate of an unknown
+//! issuer is kept, so the page can show its fingerprint and ask.
 
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -12,7 +13,10 @@ use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use rustls::{CertificateError, ClientConfig, DigitallySignedStruct, SignatureScheme};
 use sha2::{Digest, Sha256};
 
+use crate::backup::remote::checked_base_url;
+use crate::backup::server::typed_address;
 use crate::error::{Result, VaultimeError};
+use crate::secure_storage;
 
 /// The certificate the checks of one client refused, for the error of the
 /// request that failed.
@@ -30,8 +34,18 @@ impl Refused {
     }
 }
 
-/// TLS for a cloud server, with the system's checks.
-pub fn tls() -> Result<(ClientConfig, Refused)> {
+/// TLS for the server at `address`, a checked base address, with the
+/// certificate the player trusted for it, if any. A store that cannot be
+/// read leaves only the system's checks, so most servers still answer.
+pub fn tls_for(address: &str) -> Result<(ClientConfig, Refused)> {
+    let pin = secure_storage::load_server_certificate(address).unwrap_or_else(|error| {
+        log::warn!("the trusted certificate of {address} could not be read: {error}");
+        None
+    });
+    pinned(pin)
+}
+
+fn pinned(pin: Option<String>) -> Result<(ClientConfig, Refused)> {
     #[cfg(target_os = "android")]
     if !crate::phone::android::certificate_checks_ready() {
         return Err(VaultimeError::Cloud(
@@ -42,8 +56,9 @@ pub fn tls() -> Result<(ClientConfig, Refused)> {
     let system = rustls_platform_verifier::Verifier::new(Arc::clone(&provider))
         .map_err(|error| failed(&error))?;
     let refused = Refused::default();
-    let verifier = Checked {
+    let verifier = Pinned {
         system,
+        pin,
         refused: refused.clone(),
     };
     let mut config = ClientConfig::builder_with_provider(provider)
@@ -73,12 +88,13 @@ pub fn fingerprint(cert: &CertificateDer<'_>) -> String {
 }
 
 #[derive(Debug)]
-struct Checked {
+struct Pinned {
     system: rustls_platform_verifier::Verifier,
+    pin: Option<String>,
     refused: Refused,
 }
 
-impl ServerCertVerifier for Checked {
+impl ServerCertVerifier for Pinned {
     fn verify_server_cert(
         &self,
         end_entity: &CertificateDer<'_>,
@@ -87,6 +103,12 @@ impl ServerCertVerifier for Checked {
         ocsp_response: &[u8],
         now: UnixTime,
     ) -> std::result::Result<ServerCertVerified, rustls::Error> {
+        let print = fingerprint(end_entity);
+        // The very certificate the player compared, so no name or issuer
+        // needs to vouch for it. The handshake still proves its key.
+        if self.pin.as_deref() == Some(print.as_str()) {
+            return Ok(ServerCertVerified::assertion());
+        }
         let checked = self.system.verify_server_cert(
             end_entity,
             intermediates,
@@ -94,14 +116,15 @@ impl ServerCertVerifier for Checked {
             ocsp_response,
             now,
         );
-        // A certificate no authority vouches for, as a server's own is. An
-        // expired or misnamed one of a public server is no such case.
+        // Only a certificate no authority vouches for, as a server's own
+        // is, may be trusted by its fingerprint. An expired or misnamed one
+        // of a public server stays refused.
         if let Err(rustls::Error::InvalidCertificate(CertificateError::UnknownIssuer)) = checked {
             *self
                 .refused
                 .0
                 .lock()
-                .unwrap_or_else(PoisonError::into_inner) = Some(fingerprint(end_entity));
+                .unwrap_or_else(PoisonError::into_inner) = Some(print);
         }
         checked
     }
@@ -127,6 +150,24 @@ impl ServerCertVerifier for Checked {
     fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
         self.system.supported_verify_schemes()
     }
+}
+
+/// Trusts the certificate with `fingerprint` for the server at `address`,
+/// as the player typed it, once they compared it with the one the server
+/// shows.
+pub fn trust(address: &str, fingerprint: &str) -> Result<()> {
+    let address = checked_base_url(&typed_address(address))?;
+    let fingerprint = fingerprint.trim().to_ascii_uppercase();
+    let well_formed = fingerprint.len() == Sha256::output_size() * 3 - 1
+        && fingerprint
+            .split(':')
+            .all(|pair| pair.len() == 2 && pair.chars().all(|digit| digit.is_ascii_hexdigit()));
+    if !well_formed {
+        return Err(VaultimeError::Invalid(
+            "That is not a certificate's fingerprint.".into(),
+        ));
+    }
+    secure_storage::store_server_certificate(&address, &fingerprint)
 }
 
 #[cfg(test)]
@@ -159,12 +200,60 @@ mod tests {
     }
 
     #[test]
-    fn a_server_of_its_own_is_refused_by_its_fingerprint() {
-        // It waits for a request that never comes through.
-        let (address, fingerprint, _) = serve_tls(vec![health()]);
+    fn a_server_of_its_own_is_refused_until_its_fingerprint_is_trusted() {
+        let (address, fingerprint, served) = serve_tls(vec![health(), health()]);
         assert_eq!(
             refused(&address),
-            [Some(fingerprint.clone()), Some(fingerprint)]
+            [Some(fingerprint.clone()), Some(fingerprint.clone())]
         );
+        // Another certificate's fingerprint changes nothing.
+        let (_, other, _) = serve_tls(Vec::new());
+        trust(&address, &other).unwrap();
+        assert!(refused(&address).iter().all(Option::is_some));
+
+        trust(&address, &fingerprint.to_ascii_lowercase()).unwrap();
+        assert_eq!(refused(&address), [None, None]);
+        assert_eq!(served.join().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn a_certificate_is_trusted_at_the_address_that_showed_it_alone() {
+        let (address, fingerprint, served) = serve_tls(vec![health(), health()]);
+        // As the player typed it, without https.
+        trust(address.trim_start_matches("https://"), &fingerprint).unwrap();
+        let other_name = address.replace("127.0.0.1", "localhost");
+        assert_eq!(
+            refused(&other_name),
+            [Some(fingerprint.clone()), Some(fingerprint.clone())]
+        );
+        assert_eq!(refused(&address), [None, None]);
+        assert_eq!(served.join().unwrap().len(), 2);
+    }
+
+    #[test]
+    #[ignore = "needs a running API with its own certificate, set VAULTIME_E2E_API and VAULTIME_E2E_FINGERPRINT"]
+    fn a_real_server_is_trusted_by_the_fingerprint_in_its_log() {
+        let api = std::env::var("VAULTIME_E2E_API").unwrap();
+        let logged = std::env::var("VAULTIME_E2E_FINGERPRINT").unwrap();
+        assert_eq!(refused(&api), [Some(logged.clone()), Some(logged.clone())]);
+        trust(&api, &logged).unwrap();
+        assert_eq!(refused(&api), [None, None]);
+    }
+
+    #[test]
+    fn only_a_fingerprint_is_trusted() {
+        let pairs = |pair: &str, count| vec![pair; count].join(":");
+        for wrong in [
+            String::new(),
+            "AB:CD".into(),
+            pairs("AB", 33),
+            pairs("ZZ", 32),
+        ] {
+            assert!(
+                trust("https://192.168.1.20:8080", &wrong).is_err(),
+                "{wrong}"
+            );
+        }
+        assert!(trust("https://192.168.1.20:8080", &pairs("ab", 32)).is_ok());
     }
 }

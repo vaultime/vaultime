@@ -110,6 +110,14 @@ export async function mergeBackup(path: string, choices: GameChoice[], trustNewK
   return invoke<MergeSummary>("merge_backup", { path, choices, trustNewKeys });
 }
 
+/**
+ * Trusts the server's own certificate with `fingerprint` for the address
+ * the player typed, once they compared it with the one the server shows.
+ */
+export async function trustServerCertificate(address: string, fingerprint: string): Promise<void> {
+  return invoke<void>("trust_server_certificate", { address, fingerprint });
+}
+
 /** Checks that a Vaultime server answers at the address the player typed. */
 export async function checkCloudServer(address: string): Promise<CloudServerInfo> {
   return invoke<CloudServerInfo>("check_cloud_server", { address });

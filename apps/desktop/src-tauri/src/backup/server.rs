@@ -45,7 +45,7 @@ pub fn check(address: &str) -> Result<ServerInfo> {
     let address = checked_base_url(&typed_address(address))?;
     let not_vaultime =
         || VaultimeError::Cloud("no Vaultime server answers at that address.".into());
-    let (tls, refused) = certificate::tls()?;
+    let (tls, refused) = certificate::tls_for(&address)?;
     let response = client(tls)?
         .get(format!("{address}/healthz"))
         .send()

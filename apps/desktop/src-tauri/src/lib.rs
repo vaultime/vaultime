@@ -144,6 +144,7 @@ fn command_handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'sta
         commands::pcs::preview_merge,
         commands::pcs::merge_backup,
         commands::cloud::check_cloud_server,
+        commands::cloud::trust_server_certificate,
         commands::account::cloud_account,
         commands::account::cloud_sign_up,
         commands::account::cloud_sign_in,

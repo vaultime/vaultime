@@ -93,7 +93,7 @@ pub type Answer<T> = std::result::Result<T, Refusal>;
 impl Server {
     pub fn new(address: &str) -> Result<Self> {
         let address = checked_base_url(address)?;
-        let (tls, refused) = certificate::tls()?;
+        let (tls, refused) = certificate::tls_for(&address)?;
         let http = Client::builder()
             .tls_backend_preconfigured(tls)
             .timeout(CLOUD_REQUEST_TIMEOUT)
