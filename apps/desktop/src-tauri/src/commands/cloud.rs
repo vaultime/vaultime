@@ -15,188 +15,20 @@ use crate::backup::merge::{GameChoice, MergePreview, MergeSummary};
 use crate::backup::remote::{
     Cloud, CloudStorage, RemoteBackupRecord, RemoteBackupRestoreResult, RemoteBackupUploadResult,
 };
-use crate::backup::server::{Reply, ServerInfo};
+use crate::backup::server::ServerInfo;
 use crate::backup::{self};
 use crate::cloud::devices::CloudDevice;
 use crate::cloud::session::Online;
 use crate::cloud::{self};
-use crate::constants::{BACKUP_KEY_BYTES, LIBRARY_CHANGED_EVENT};
+use crate::constants::LIBRARY_CHANGED_EVENT;
 use crate::db::connection::Database;
-use crate::db::repo::devices;
 use crate::error::VaultimeError;
-use crate::secure_storage;
 use crate::tracking::engine::TrackingEngine;
-
-#[tauri::command]
-pub async fn load_cloud_session_secure() -> Result<Option<String>, VaultimeError> {
-    on_blocking_pool(secure_storage::load_cloud_session).await
-}
-
-#[tauri::command]
-pub async fn store_cloud_session_secure(session_json: String) -> Result<bool, VaultimeError> {
-    on_blocking_pool(move || secure_storage::store_cloud_session(&session_json)).await?;
-    Ok(true)
-}
-
-#[tauri::command]
-pub async fn clear_cloud_session_secure() -> Result<bool, VaultimeError> {
-    on_blocking_pool(secure_storage::clear_cloud_session).await?;
-    Ok(true)
-}
-
-#[tauri::command]
-pub async fn has_cloud_backup_key_secure(account_id: String) -> Result<bool, VaultimeError> {
-    on_blocking_pool(move || secure_storage::has_cloud_backup_key(&account_id)).await
-}
-
-/// Derives the key from the passphrase, which takes a while on purpose.
-#[tauri::command]
-pub async fn store_cloud_backup_key_secure(
-    account_id: String,
-    passphrase: String,
-    expected_key_check: Option<String>,
-) -> Result<bool, VaultimeError> {
-    on_blocking_pool(move || {
-        secure_storage::store_cloud_backup_key(
-            &account_id,
-            &passphrase,
-            expected_key_check.as_deref(),
-        )
-    })
-    .await?;
-    Ok(true)
-}
-
-#[tauri::command]
-pub async fn clear_cloud_backup_key_secure(account_id: String) -> Result<bool, VaultimeError> {
-    on_blocking_pool(move || secure_storage::clear_cloud_backup_key(&account_id)).await?;
-    Ok(true)
-}
-
-/// This PC's name sealed with the account's backup key, for its registration
-/// with the server, which cannot read it. None without a key or a name.
-#[tauri::command]
-pub async fn seal_pc_name(
-    app: AppHandle,
-    account_id: String,
-) -> Result<Option<String>, VaultimeError> {
-    on_blocking_pool(move || {
-        let Some(key) = secure_storage::find_cloud_backup_key(&account_id)? else {
-            return Ok(None);
-        };
-        // The PC the ledger names, as for backups, which a takeover changes
-        // before the app restarts.
-        let this_pc = crate::integrity::ledger::this_device()
-            .unwrap_or_else(|_| app.state::<AppContext>().device_id.clone());
-        let name = devices::get_device(&app.state::<Arc<Database>>(), &this_pc)?.name;
-        name.map(|name| backup::crypto::seal_pc_name(&name, &key))
-            .transpose()
-    })
-    .await
-}
-
-/// The PC names `seal_pc_name` sealed, cleaned like a rename. Each is None
-/// where none came or the account's backup key on this PC does not open it.
-#[tauri::command]
-pub async fn open_pc_names(
-    account_id: String,
-    sealed: Vec<Option<String>>,
-) -> Result<Vec<Option<String>>, VaultimeError> {
-    on_blocking_pool(move || {
-        let key = secure_storage::find_cloud_backup_key(&account_id)?;
-        Ok(open_names(sealed, key.as_ref()))
-    })
-    .await
-}
-
-fn open_names(
-    sealed: Vec<Option<String>>,
-    key: Option<&[u8; BACKUP_KEY_BYTES]>,
-) -> Vec<Option<String>> {
-    sealed
-        .into_iter()
-        .map(|text| backup::crypto::open_pc_name(&text?, key?))
-        .collect()
-}
 
 /// Checks that a Vaultime server answers at the address the player typed.
 #[tauri::command]
 pub async fn check_cloud_server(address: String) -> Result<ServerInfo, VaultimeError> {
     on_blocking_pool(move || backup::server::check(&address)).await
-}
-
-/// Sends one JSON request of the page to the player's cloud server.
-#[tauri::command]
-pub async fn cloud_request(
-    server: String,
-    method: String,
-    path: String,
-    body: Option<serde_json::Value>,
-    access_token: Option<String>,
-) -> Result<Reply, VaultimeError> {
-    on_blocking_pool(move || {
-        backup::server::request(
-            &server,
-            &method,
-            &path,
-            body.as_ref(),
-            access_token.as_deref(),
-        )
-    })
-    .await
-}
-
-/// The newest cloud backup of every other PC of the account.
-#[tauri::command]
-pub async fn list_cloud_pcs(
-    app: AppHandle,
-    api_base_url: String,
-    access_token: String,
-    account_id: String,
-) -> Result<Vec<CloudPc>, VaultimeError> {
-    on_blocking_pool(move || {
-        with_cloud(&api_base_url, &access_token, &account_id, |cloud| {
-            pcs(&app, cloud)
-        })
-    })
-    .await
-}
-
-/// What merging another PC's cloud backup would bring in.
-#[tauri::command]
-pub async fn preview_cloud_merge(
-    app: AppHandle,
-    api_base_url: String,
-    access_token: String,
-    account_id: String,
-    backup_id: String,
-    trust_new_keys: bool,
-) -> Result<MergePreview, VaultimeError> {
-    on_blocking_pool(move || {
-        with_cloud(&api_base_url, &access_token, &account_id, |cloud| {
-            preview(&app, cloud, &backup_id, trust_new_keys)
-        })
-    })
-    .await
-}
-
-/// Merges another PC's cloud backup with the player's choice for each game.
-#[tauri::command]
-pub async fn merge_cloud_backup(
-    app: AppHandle,
-    api_base_url: String,
-    access_token: String,
-    account_id: String,
-    backup_id: String,
-    choices: Vec<GameChoice>,
-    trust_new_keys: bool,
-) -> Result<MergeSummary, VaultimeError> {
-    on_blocking_pool(move || {
-        with_cloud(&api_base_url, &access_token, &account_id, |cloud| {
-            merge(&app, cloud, &backup_id, &choices, trust_new_keys)
-        })
-    })
-    .await
 }
 
 /// Lets go of a cloud backup downloaded for a merge that did not happen. It
@@ -210,38 +42,6 @@ pub async fn discard_cloud_merge(app: AppHandle, backup_id: String) -> Result<()
     .await
 }
 
-/// Merges the newer backups of the PCs merged here before, as far as they
-/// need no choice of the player.
-#[tauri::command]
-pub async fn merge_due_cloud_backups(
-    app: AppHandle,
-    api_base_url: String,
-    access_token: String,
-    account_id: String,
-) -> Result<Vec<AutoMerge>, VaultimeError> {
-    on_blocking_pool(move || {
-        with_cloud(&api_base_url, &access_token, &account_id, |cloud| {
-            merge_due(&app, cloud)
-        })
-    })
-    .await
-}
-
-/// Runs `work` with the account's backup key from the credential store.
-fn with_cloud<T>(
-    api_base_url: &str,
-    access_token: &str,
-    account_id: &str,
-    work: impl FnOnce(&Cloud) -> Result<T, VaultimeError>,
-) -> Result<T, VaultimeError> {
-    let key = secure_storage::load_cloud_backup_key(account_id)?;
-    work(&Cloud::Token {
-        api_base_url,
-        access_token,
-        key: &key,
-    })
-}
-
 /// Runs cloud work and the OS credential store on the blocking pool.
 /// reqwest's blocking client must not run on the async runtime, where debug
 /// builds panic and release builds hold up a worker for the whole transfer.
@@ -252,40 +52,6 @@ pub(super) async fn on_blocking_pool<T: Send + 'static>(
     tauri::async_runtime::spawn_blocking(work)
         .await
         .map_err(|error| VaultimeError::Cloud(format!("the cloud task stopped: {error}")))?
-}
-
-#[tauri::command]
-pub async fn upload_remote_backup(
-    app: AppHandle,
-    api_base_url: String,
-    access_token: String,
-    account_id: String,
-    client_device_id: Option<String>,
-    label: Option<String>,
-) -> Result<RemoteBackupUploadResult, VaultimeError> {
-    on_blocking_pool(move || {
-        with_cloud(&api_base_url, &access_token, &account_id, |cloud| {
-            upload(&app, cloud, client_device_id.as_deref(), label.as_deref())
-        })
-    })
-    .await
-}
-
-#[tauri::command]
-pub async fn restore_remote_backup(
-    app: AppHandle,
-    api_base_url: String,
-    access_token: String,
-    account_id: String,
-    backup_id: String,
-    take_over: bool,
-) -> Result<RemoteBackupRestoreResult, VaultimeError> {
-    on_blocking_pool(move || {
-        with_cloud(&api_base_url, &access_token, &account_id, |cloud| {
-            restore(&app, cloud, &backup_id, take_over)
-        })
-    })
-    .await
 }
 
 /// The account's backups, through this device's sign-in.
@@ -320,7 +86,7 @@ pub async fn cloud_upload(
     app: AppHandle,
     label: Option<String>,
 ) -> Result<RemoteBackupUploadResult, VaultimeError> {
-    on_blocking_pool(move || signed_in(|cloud| upload(&app, cloud, None, label.as_deref()))).await
+    on_blocking_pool(move || signed_in(|cloud| upload(&app, cloud, label.as_deref()))).await
 }
 
 #[tauri::command]
@@ -463,7 +229,6 @@ fn merge_due(app: &AppHandle, cloud: &Cloud) -> Result<Vec<AutoMerge>, VaultimeE
 fn upload(
     app: &AppHandle,
     cloud: &Cloud,
-    client_device_id: Option<&str>,
     label: Option<&str>,
 ) -> Result<RemoteBackupUploadResult, VaultimeError> {
     let db = app.state::<Arc<Database>>();
@@ -472,7 +237,7 @@ fn upload(
         &app.state::<AssetManager>(),
         &app.state::<AppContext>(),
         cloud,
-        client_device_id,
+        None,
         label,
     )?;
     note_upload(&db, &result);
@@ -518,35 +283,4 @@ fn restore(
         "Cloud restore",
     );
     Ok(result)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::backup::crypto::seal_text;
-
-    #[test]
-    fn sealed_pc_names_open_with_the_backup_key_only_and_come_cleaned() {
-        let key = [7_u8; BACKUP_KEY_BYTES];
-        let sealed = vec![
-            Some(seal_text("Laptop", &key).unwrap()),
-            Some(seal_text(" Deck\u{7}", &key).unwrap()),
-            Some(seal_text("\u{1b}", &key).unwrap()),
-            Some(seal_text("Laptop", &[8_u8; BACKUP_KEY_BYTES]).unwrap()),
-            Some("not sealed".into()),
-            None,
-        ];
-        assert_eq!(
-            open_names(sealed.clone(), Some(&key)),
-            [
-                Some("Laptop".into()),
-                Some("Deck".into()),
-                None,
-                None,
-                None,
-                None
-            ]
-        );
-        assert_eq!(open_names(sealed, None), vec![None; 6]);
-    }
 }

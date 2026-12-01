@@ -13,7 +13,6 @@ import type {
   CloudBackupUploadResult,
   CloudDevice,
   CloudPc,
-  CloudReply,
   CloudServerInfo,
   CloudStorage,
   FolderPc,
@@ -131,11 +130,6 @@ export async function cloudOldAccount(): Promise<OldAccount | null> {
   return invoke<OldAccount | null>("cloud_old_account");
 }
 
-/** Why a new password would be easy to guess, if it would. */
-export async function cloudPasswordProblem(password: string): Promise<string | null> {
-  return invoke<string | null>("cloud_password_problem", { password });
-}
-
 /** Makes an account and signs this PC in. Returns the recovery key, which the page shows once. */
 export async function cloudSignUp(
   server: string,
@@ -233,74 +227,14 @@ export async function cloudMerge(backupId: string, choices: GameChoice[], trustN
   return invoke<MergeSummary>("cloud_merge", { backupId, choices, trustNewKeys });
 }
 
-/** Merges the newer backups of the PCs merged here before, as far as they need no choice of the player. */
-export async function cloudMergeDue(): Promise<AutoMerge[]> {
-  return invoke<AutoMerge[]>("cloud_merge_due");
-}
-
-/** This PC's name sealed with the account's backup key, null without a key. */
-export async function sealPcName(accountId: string): Promise<string | null> {
-  return invoke<string | null>("seal_pc_name", { accountId });
-}
-
-/** The PC names `sealPcName` sealed, null where this PC's backup key does not open one. */
-export async function openPcNames(accountId: string, sealed: (string | null)[]): Promise<(string | null)[]> {
-  return invoke<(string | null)[]>("open_pc_names", { accountId, sealed });
-}
-
-/** Sends one JSON request to the player's cloud server through the core. */
-export async function cloudRequest(
-  server: string,
-  method: "GET" | "POST" | "DELETE",
-  path: string,
-  body: unknown,
-  accessToken: string | undefined,
-): Promise<CloudReply> {
-  return invoke<CloudReply>("cloud_request", { server, method, path, body: body ?? null, accessToken: accessToken ?? null });
-}
-
-/** The newest cloud backup of every other PC of the account. */
-export async function listCloudPcs(apiBaseUrl: string, accessToken: string, accountId: string): Promise<CloudPc[]> {
-  return invoke<CloudPc[]>("list_cloud_pcs", { apiBaseUrl, accessToken, accountId });
-}
-
-/** What merging another PC's cloud backup would bring in. The backup stays downloaded until merged or discarded. */
-export async function previewCloudMerge(
-  apiBaseUrl: string,
-  accessToken: string,
-  accountId: string,
-  backupId: string,
-  trustNewKeys: boolean,
-): Promise<MergePreview> {
-  return invoke<MergePreview>("preview_cloud_merge", { apiBaseUrl, accessToken, accountId, backupId, trustNewKeys });
-}
-
-export async function mergeCloudBackup(
-  apiBaseUrl: string,
-  accessToken: string,
-  accountId: string,
-  backupId: string,
-  choices: GameChoice[],
-  trustNewKeys: boolean,
-): Promise<MergeSummary> {
-  return invoke<MergeSummary>("merge_cloud_backup", {
-    apiBaseUrl,
-    accessToken,
-    accountId,
-    backupId,
-    choices,
-    trustNewKeys,
-  });
-}
-
 /** Lets go of a cloud backup downloaded for a merge that did not happen. */
 export async function discardCloudMerge(backupId: string): Promise<void> {
   return invoke<void>("discard_cloud_merge", { backupId });
 }
 
 /** Merges the newer backups of the PCs merged here before, as far as they need no choice of the player. */
-export async function mergeDueCloudBackups(apiBaseUrl: string, accessToken: string, accountId: string): Promise<AutoMerge[]> {
-  return invoke<AutoMerge[]>("merge_due_cloud_backups", { apiBaseUrl, accessToken, accountId });
+export async function cloudMergeDue(): Promise<AutoMerge[]> {
+  return invoke<AutoMerge[]>("cloud_merge_due");
 }
 
 export async function getAppVersion(): Promise<string> {
@@ -345,45 +279,6 @@ export async function listPhoneApps(): Promise<PhoneApp[]> {
 /** On a phone, adds the picked apps as games, each with its icon as cover. */
 export async function addPhoneGames(apps: Pick<PhoneApp, "package" | "label">[]): Promise<Game[]> {
   return invoke<Game[]>("add_phone_games", { apps });
-}
-
-export async function loadCloudSessionSecure(): Promise<string | null> {
-  return invoke<string | null>("load_cloud_session_secure");
-}
-
-export async function hasCloudBackupKeySecure(
-  accountId: string,
-): Promise<boolean> {
-  return invoke<boolean>("has_cloud_backup_key_secure", { accountId });
-}
-
-export async function storeCloudSessionSecure(
-  sessionJson: string,
-): Promise<boolean> {
-  return invoke<boolean>("store_cloud_session_secure", { sessionJson });
-}
-
-export async function clearCloudSessionSecure(): Promise<boolean> {
-  return invoke<boolean>("clear_cloud_session_secure");
-}
-
-/** Refuses a passphrase whose key does not match `expectedKeyCheck`, the key check of the newest cloud backup. */
-export async function storeCloudBackupKeySecure(
-  accountId: string,
-  passphrase: string,
-  expectedKeyCheck: string | null,
-): Promise<boolean> {
-  return invoke<boolean>("store_cloud_backup_key_secure", {
-    accountId,
-    passphrase,
-    expectedKeyCheck,
-  });
-}
-
-export async function clearCloudBackupKeySecure(
-  accountId: string,
-): Promise<boolean> {
-  return invoke<boolean>("clear_cloud_backup_key_secure", { accountId });
 }
 
 export async function listGames(): Promise<Game[]> {
@@ -733,38 +628,6 @@ export async function inspectSyncBackup(deviceId: string): Promise<LocalBackupSu
 /** Restores the sync folder backup the inspection showed. With `takeOver`, a fresh install continues as its PC. */
 export async function restoreSyncBackup(deviceId: string, takeOver: boolean): Promise<LocalBackupSummary> {
   return invoke<LocalBackupSummary>("restore_sync_backup", { deviceId, takeOver });
-}
-
-export async function uploadRemoteBackup(
-  apiBaseUrl: string,
-  accessToken: string,
-  accountId: string,
-  clientDeviceId?: string | null,
-  label?: string | null,
-): Promise<CloudBackupUploadResult> {
-  return invoke<CloudBackupUploadResult>("upload_remote_backup", {
-    apiBaseUrl,
-    accessToken,
-    accountId,
-    clientDeviceId,
-    label,
-  });
-}
-
-export async function restoreRemoteBackup(
-  apiBaseUrl: string,
-  accessToken: string,
-  accountId: string,
-  backupId: string,
-  takeOver: boolean,
-): Promise<CloudBackupRestoreResult> {
-  return invoke<CloudBackupRestoreResult>("restore_remote_backup", {
-    apiBaseUrl,
-    accessToken,
-    accountId,
-    backupId,
-    takeOver,
-  });
 }
 
 export async function listSettings(): Promise<Setting[]> {

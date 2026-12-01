@@ -95,12 +95,6 @@ export const VAULTIME_URL = "https://vaultime.codfishcloud.de";
 /** Copyright notice in the rail and in Settings, the holder of the SPDX headers. */
 export const COPYRIGHT_NOTICE = "© 2026 Dominik Schwimmbeck";
 
-/** Refresh the access token when it expires within this window. */
-export const TOKEN_REFRESH_MARGIN_MS = MINUTE_MS;
-/** Age of the newest cloud backup at which the daily automatic one is due. */
-export const CLOUD_AUTO_BACKUP_INTERVAL_MS = DAY_MS;
-/** Shortest backup passphrase the app accepts. */
-export const MIN_BACKUP_PASSPHRASE_CHARS = 12;
 /** How often a signed in app asks the core whether the daily cloud backup is due. */
 export const CLOUD_AUTO_BACKUP_CHECK_MS = HOUR_MS;
 
@@ -119,14 +113,8 @@ export const BYTES_PER_KIB = 1_024;
 /** Sizes below this many units get one decimal, "4.2 MiB" but "42 MiB". */
 export const SIZE_ONE_DECIMAL_BELOW = 10;
 
-/** Browser storage key of the cloud session saved by older builds, read once and removed. */
-export const CLOUD_SESSION_STORAGE_KEY = "vaultime.cloud.session";
-/** Browser storage key of the id this PC registers with the cloud server. */
-export const CLOUD_DEVICE_ID_STORAGE_KEY = "vaultime.cloud.device-id";
 /** Browser storage key prefix of the last backup list per account, shown while the server is not reachable. */
 export const CLOUD_BACKUPS_CACHE_KEY_PREFIX = "vaultime.cloud.backups.";
-/** Random characters in a device id when the webview cannot make a UUID. */
-export const FALLBACK_DEVICE_ID_CHARS = 10;
 
 // Library and charts
 

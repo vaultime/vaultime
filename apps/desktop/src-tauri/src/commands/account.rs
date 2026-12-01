@@ -41,12 +41,6 @@ pub async fn cloud_account() -> Result<Option<CloudAccount>, VaultimeError> {
     .await
 }
 
-/// Why a new password would be easy to guess, if it would.
-#[tauri::command]
-pub fn cloud_password_problem(password: String) -> Option<String> {
-    account::new_password_problem(&password)
-}
-
 /// Makes an account on `server` and signs this device in. Returns the
 /// recovery key, which the page shows once.
 #[tauri::command]
