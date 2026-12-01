@@ -122,18 +122,18 @@ impl Server {
     /// Sends `request` and reads its JSON answer. The outer error is a
     /// request that never got an answer.
     pub fn send<T: DeserializeOwned>(&self, request: RequestBuilder) -> Result<Answer<T>> {
+        read_answer(self.exchange(request)?)
+    }
+
+    /// Sends `request` and hands back the answer as it comes, as for a
+    /// download.
+    pub fn exchange(&self, request: RequestBuilder) -> Result<Answer<Response>> {
         let response = request.send().map_err(unreachable)?;
-        if !response.status().is_success() {
-            return Ok(Err(Refusal::of(response)));
+        if response.status().is_success() {
+            Ok(Ok(response))
+        } else {
+            Ok(Err(Refusal::of(response)))
         }
-        let body = response.bytes().map_err(unreachable)?;
-        // Answers without a body read as JSON null.
-        let body: &[u8] = if body.is_empty() { b"null" } else { &body };
-        serde_json::from_slice(body).map(Ok).map_err(|error| {
-            VaultimeError::Cloud(format!(
-                "the cloud server's answer is not readable: {error}"
-            ))
-        })
     }
 
     /// Sends a JSON `body` and reads the answer, failing on a refusal.
@@ -194,6 +194,25 @@ impl Server {
             .body(bytes);
         self.send(request)
     }
+}
+
+/// The JSON of an answer that is not a refusal.
+pub fn read_answer<T: DeserializeOwned>(answer: Answer<Response>) -> Result<Answer<T>> {
+    match answer {
+        Ok(response) => read(response).map(Ok),
+        Err(refusal) => Ok(Err(refusal)),
+    }
+}
+
+/// The JSON of an answer. Answers without a body read as JSON null.
+pub fn read<T: DeserializeOwned>(response: Response) -> Result<T> {
+    let body = response.bytes().map_err(unreachable)?;
+    let body: &[u8] = if body.is_empty() { b"null" } else { &body };
+    serde_json::from_slice(body).map_err(|error| {
+        VaultimeError::Cloud(format!(
+            "the cloud server's answer is not readable: {error}"
+        ))
+    })
 }
 
 /// The header of a change signed over `challenge`, as the server checks it:

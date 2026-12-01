@@ -9,13 +9,13 @@
 use std::sync::{Mutex, PoisonError};
 
 use chrono::{DateTime, TimeDelta, Utc};
-use reqwest::blocking::RequestBuilder;
+use reqwest::blocking::{RequestBuilder, Response};
 use reqwest::{Method, StatusCode};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use super::client::{Answer, Refusal, Server};
+use super::client::{Answer, Refusal, Server, read_answer};
 use super::keys::AccountKey;
 use crate::constants::TOKEN_RENEWAL_MARGIN_SECS;
 use crate::error::{Result, VaultimeError};
@@ -126,11 +126,20 @@ impl Online {
         &self,
         build: impl Fn(&Server, &str) -> RequestBuilder,
     ) -> Result<Answer<T>> {
-        let answer = self.server.send(build(&self.server, &self.token()))?;
+        read_answer(self.exchange(|server, token| Ok(build(server, token)))?)
+    }
+
+    /// The same for an answer read as it comes, like a download, or a
+    /// request `build` may fail to make, like the upload of a file.
+    pub fn exchange(
+        &self,
+        build: impl Fn(&Server, &str) -> Result<RequestBuilder>,
+    ) -> Result<Answer<Response>> {
+        let answer = self.server.exchange(build(&self.server, &self.token())?)?;
         match answer {
             Err(refusal) if refusal.status == StatusCode::UNAUTHORIZED => {
                 self.renew()?;
-                self.server.send(build(&self.server, &self.token()))
+                self.server.exchange(build(&self.server, &self.token())?)
             }
             answer => Ok(answer),
         }
