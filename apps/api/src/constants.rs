@@ -36,15 +36,14 @@ pub const SIGN_IN_NAME_MAX_CHARS: usize = 254;
 
 // Keys of accounts from 0.8 on
 
-/// Random bytes in the salt the app stretches a password with. Same as
-/// `KDF_SALT_BYTES` in the desktop core's `constants.rs`.
+/// Random bytes in the salt the app stretches a password with.
 pub const KDF_SALT_BYTES: usize = 16;
 /// Memory of Argon2id when the app stretches a password, in KiB, RFC 9106's
-/// second recommended setting. Same as in the desktop core's `constants.rs`.
+/// second recommended setting.
 pub const DEFAULT_KDF_MEMORY_KIB: i32 = 64 * 1024;
-/// Passes of Argon2id over that memory. Same as in the desktop core.
+/// Passes of Argon2id over that memory.
 pub const DEFAULT_KDF_PASSES: i32 = 3;
-/// Lanes of Argon2id. Same as in the desktop core.
+/// Lanes of Argon2id.
 pub const DEFAULT_KDF_LANES: i32 = 4;
 /// Most memory the server lets an account's stretching take, in KiB, so an
 /// app on a phone can still sign in.

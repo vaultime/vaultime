@@ -485,6 +485,18 @@ mod tests {
     }
 
     #[sqlx::test]
+    async fn a_full_server_takes_no_new_account_of_0_8(db: PgPool) {
+        let server = Server::with(db, |config| config.max_accounts = Some(1));
+        server.sign_up_device(&NewAccount::new("anna")).await;
+        let ben = NewAccount::new("ben");
+        let (status, answer) = server
+            .sign_up_with_keys(&ben, ben.signature_of_body())
+            .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{answer}");
+        assert_eq!(error_of(&answer).1, "this server takes no new accounts");
+    }
+
+    #[sqlx::test]
     async fn a_wrong_login_key_and_an_unknown_name_fail_alike_and_count(db: PgPool) {
         let server = Server::new(db.clone());
         let anna = NewAccount::new("anna");
