@@ -256,6 +256,8 @@ jobs:
         with:
           workspaces: apps/desktop/src-tauri
           save-if: ${{ github.ref_type != 'tag' }}
+          # The emulator check can fail after a good build, which stays kept.
+          cache-on-failure: true
           # Written by the build scripts of tauri, wry and the app, which build
           # again when these change. Kept with the build, the build Gradle asks
           # for after the first one finds nothing to do.
