@@ -10,6 +10,7 @@ export type Rule =
   | "truncated-control"
   | "text-overlap"
   | "small-target"
+  | "hover-only"
   | "tiny-text"
   | "near-miss"
   | "off-center"
@@ -115,6 +116,7 @@ export function probe(options: ProbeOptions): ProbeResult {
     "truncated-control",
     "text-overlap",
     "small-target",
+    "hover-only",
     "tiny-text",
     "near-miss",
     "off-center",
@@ -346,6 +348,40 @@ export function probe(options: ProbeOptions): ProbeResult {
     if (after.content === "none" || after.position !== "absolute" || own.position === "static" || clips) return clipped(el, r);
     const past = (value: string) => Math.max(0, -(parseFloat(value) || 0));
     return clipped(el, box(r.left - past(after.left), r.top - past(after.top), r.right + past(after.right), r.bottom + past(after.bottom)));
+  }
+
+  /**
+   * Whether a control takes touches where it shows nothing of itself, its
+   * icon or text faded out until a pointer hovers it, which a touch screen
+   * never does. A bare field laid clear over a swatch shows the swatch.
+   */
+  function hoverOnly(el: Element) {
+    if (css(el).visibility !== "visible" || css(el).pointerEvents === "none") return false;
+    if (!el.textContent?.trim() && !el.querySelector("svg,img")) return false;
+    let faded = false;
+    for (let node: Element | null = el; node; node = node.parentElement) {
+      const style = css(node);
+      if (style.display === "none" || node.hasAttribute("inert")) return false;
+      if (parseFloat(style.opacity) < SHOWN_OPACITY) faded = true;
+    }
+    const r = el.getBoundingClientRect();
+    return faded && r.width > 1 && r.height > 1 && r.right > 0 && r.left < innerWidth;
+  }
+
+  /** Whether a control that shows draws nothing inside it, its icon and text all faded out until hover. */
+  function showsNothing(el: Element) {
+    const marks: Element[] = [...el.querySelectorAll("svg,img")];
+    const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      if (node.textContent?.trim() && node.parentElement && shown(node.parentElement)) marks.push(node.parentElement);
+    }
+    const faded = (mark: Element) => {
+      for (let node: Element | null = mark; node && node !== el; node = node.parentElement) {
+        if (parseFloat(css(node).opacity) < SHOWN_OPACITY) return true;
+      }
+      return false;
+    };
+    return marks.length > 0 && marks.every(faded);
   }
 
   /** The label that holds an input, as around a swatch, which takes the input's touches. */
@@ -727,7 +763,8 @@ export function probe(options: ProbeOptions): ProbeResult {
       }
     }
 
-    // Touch targets on a phone, where a touch lands: a control's own box,
+    // Touch targets on a phone, and controls there that show only on hover,
+    // where a touch lands: a control's own box,
     // grown by a box its ::after lays over it unless the control clips it. An
     // input hidden behind a swatch is judged by its label. Hit tests here see
     // the boxes laid over controls, so a neighbor's box over this control's
@@ -737,8 +774,12 @@ export function probe(options: ProbeOptions): ProbeResult {
       try {
         for (const el of scope.querySelectorAll(TARGETS)) {
           const label = holder(el);
-          if (!shown(el) && !(label && shown(label))) continue;
           const name = (el.getAttribute("aria-label") ?? el.textContent ?? label?.textContent ?? "").trim().slice(0, 30);
+          if (!shown(el) && !(label && shown(label))) {
+            if (!label && hoverOnly(el)) add("hover-only", el, `"${name}" takes touches but shows only on hover`);
+            continue;
+          }
+          if (shown(el) && showsNothing(el)) add("hover-only", el, `"${name}" shows its icon and text only on hover`);
           const r = touchBox(el);
           if (r.width + TARGET_SLACK_PX < TARGET_MIN_PX || r.height + TARGET_SLACK_PX < TARGET_MIN_PX) {
             add("small-target", el, `${Math.round(r.width)}x${Math.round(r.height)} "${name}"`);

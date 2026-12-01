@@ -106,6 +106,22 @@ test.describe("the probe", () => {
     expect(await broken(page, shortened)).toEqual([]);
   });
 
+  test("finds a control on a touch screen that shows only on hover", async ({ page }) => {
+    const menu = `<button aria-label="More" style="opacity: 0; width: 48px; height: 48px"><svg width="16" height="16"></svg></button>`;
+    expect(await broken(page, menu, true)).toEqual(["hover-only"]);
+    expect(await broken(page, menu)).toEqual([]);
+    // A clear field over a swatch shows the swatch, and a control that lets touches through takes none.
+    const swatch = `<label style="position: relative; display: block; width: 48px; height: 48px; background: teal"><input type="color" aria-label="Color" style="position: absolute; inset: 0; opacity: 0"></label>`;
+    expect(await broken(page, swatch, true)).toEqual([]);
+    expect(await broken(page, menu.replace("opacity: 0", "opacity: 0; pointer-events: none"), true)).toEqual([]);
+    // A control that shows, but whose icon waits for the pointer.
+    const icon = `<button aria-label="More" style="width: 48px; height: 48px; border: 1px solid gray"><svg width="16" height="16" style="opacity: 0"></svg></button>`;
+    expect(await broken(page, icon, true)).toEqual(["hover-only"]);
+    // Text kept for screen readers with a visible icon beside it is fine.
+    const labelled = `<button style="width: 48px; height: 48px"><svg width="16" height="16"></svg><span style="opacity: 0">More</span></button>`;
+    expect(await broken(page, labelled, true)).toEqual([]);
+  });
+
   test("takes a label as the touch target of the input it holds", async ({ page }) => {
     const radio = `<label style="display: flex; align-items: center; gap: 8px; min-height: 48px; width: 200px"><input type="radio" name="how">Shorten it</label>`;
     expect(await broken(page, radio, true)).toEqual([]);
