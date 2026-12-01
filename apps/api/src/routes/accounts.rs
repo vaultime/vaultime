@@ -21,15 +21,15 @@ use super::auth::{
 use super::devices::{NewDevice, upsert};
 use crate::AppState;
 use crate::auth::{
-    DeviceSession, check_signup_code, create_device_access_token, generate_refresh_token,
-    hash_refresh_token, refresh_token_expiry,
+    AuthenticatedAccount, DeviceSession, check_signup_code, create_device_access_token,
+    generate_refresh_token, hash_refresh_token, refresh_token_expiry,
 };
 use crate::challenges::{Purpose, SIGNATURE_HEADER, issue, signed_by_account};
 use crate::error::{AppError, AppResult};
 use crate::failures;
 use crate::keys::{
     KdfSettings, LoginKind, check_key_id, check_wrap, login_hash, new_username, same_hash,
-    sign_in_name, signing_key, verify_sign_up,
+    sign_in_name, signing_key, verify_sign_up, verify_upgrade,
 };
 use crate::limits::client_key;
 use crate::models::{
@@ -128,6 +128,51 @@ pub async fn sign_up(
     let session = open_session(&mut tx, &state, &headers, account, device).await?;
     tx.commit().await?;
     Ok((StatusCode::CREATED, Json(session)))
+}
+
+/// Moves an account of 0.7 to the keys its signed-in app made, once. The
+/// account keeps its name and backups. Its password and every session of
+/// 0.7 end, and the app's device gets a session of 0.8.
+pub async fn upgrade(
+    account: AuthenticatedAccount,
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> AppResult<Json<SessionResponse>> {
+    let payload: AccountKeysRequest = serde_json::from_slice(&body)
+        .map_err(|error| AppError::bad_request(format!("the request is not keys: {error}")))?;
+    let keys = NewKeys::of(&payload)?;
+    let signature = headers
+        .get(SIGNATURE_HEADER)
+        .and_then(|value| value.to_str().ok());
+    verify_upgrade(&keys.signing_key, &body, signature)?;
+
+    let mut tx = state.db.begin().await?;
+    let username = sqlx::query_scalar::<_, String>(
+        "UPDATE cloud_accounts SET last_login_at = NOW() WHERE id = $1 RETURNING username",
+    )
+    .bind(account.account_id)
+    .fetch_one(&mut *tx)
+    .await?;
+    let device = keys.store(&mut tx, account.account_id).await?;
+    sqlx::query("DELETE FROM cloud_account_passwords WHERE account_id = $1")
+        .bind(account.account_id)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query(
+        "UPDATE cloud_refresh_tokens SET revoked_at = NOW()
+         WHERE account_id = $1 AND revoked_at IS NULL",
+    )
+    .bind(account.account_id)
+    .execute(&mut *tx)
+    .await?;
+    let account = AccountResponse {
+        id: account.account_id,
+        username,
+    };
+    let session = open_session(&mut tx, &state, &headers, account, device).await?;
+    tx.commit().await?;
+    Ok(Json(session))
 }
 
 /// The keys an app of 0.8 made for an account, checked.
@@ -367,7 +412,7 @@ mod tests {
         SIGN_IN_FAILURES_BEFORE_WAIT,
     };
     use crate::failures;
-    use crate::testing::{NewAccount, Server, error_of};
+    use crate::testing::{NewAccount, PASSWORD, Server, error_of};
 
     #[sqlx::test]
     async fn a_device_signs_in_with_the_login_key_and_its_signed_registration(db: PgPool) {
@@ -505,6 +550,64 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(left, 0);
+    }
+
+    #[sqlx::test]
+    async fn a_signed_in_app_of_0_7_moves_its_account_once(db: PgPool) {
+        let server = Server::new(db);
+        let desk = server.sign_up("anna@example.com").await;
+        let login = json!({ "email": "anna@example.com", "password": PASSWORD });
+        let (status, laptop) = server
+            .send(Method::POST, "/v1/auth/login", None, Some(login.clone()))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{laptop}");
+        let keys = NewAccount::new("anna@example.com");
+        let upgrade = |signature: String| {
+            let (server, token, body) = (&server, desk.access.clone(), keys.body().clone());
+            async move {
+                server
+                    .send_signed(
+                        Method::POST,
+                        "/v2/auth/upgrade",
+                        Some(&token),
+                        &body,
+                        signature,
+                    )
+                    .await
+            }
+        };
+
+        // Only the new keys' signature of a move counts, not of a sign-up.
+        let (status, _) = upgrade(keys.signature_of_body()).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        let (status, session) = upgrade(keys.signature_as("vaultime upgrade v1")).await;
+        assert_eq!(status, StatusCode::OK, "{session}");
+        assert_eq!(session["account"]["username"], "anna@example.com");
+        let access = session["access_token"].as_str().unwrap();
+        let (status, _) = server
+            .send(Method::GET, "/v2/backups", Some(access), None)
+            .await;
+        assert_eq!(status, StatusCode::OK);
+
+        // Every session of 0.7 and the old password end, the new keys sign in.
+        let (status, answer) = server
+            .send(Method::GET, "/v1/backups", Some(&desk.access), None)
+            .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        assert!(error_of(&answer).1.starts_with("this account moved"));
+        let laptop_refresh = laptop["refresh_token"].as_str().unwrap();
+        assert_eq!(
+            server.refresh(laptop_refresh).await.0,
+            StatusCode::UNAUTHORIZED
+        );
+        let (status, _) = server
+            .send(Method::POST, "/v1/auth/login", None, Some(login))
+            .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        let (status, _) = server.log_in("anna@example.com", &keys.login_key()).await;
+        assert_eq!(status, StatusCode::OK);
+        let (status, _) = upgrade(keys.signature_as("vaultime upgrade v1")).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
     }
 
     #[sqlx::test]

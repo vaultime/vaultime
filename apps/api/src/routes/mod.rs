@@ -46,6 +46,7 @@ pub(crate) fn router(state: AppState) -> Router {
         .route("/v2/auth/refresh", post(accounts::refresh))
         .route("/v2/auth/logout", post(auth::logout))
         .route("/v2/devices/register", post(accounts::register_device))
+        .route("/v2/auth/upgrade", post(accounts::upgrade))
         .route("/v2/auth/recover", post(recovery::recover))
         .route(
             "/v2/auth/recover/password",

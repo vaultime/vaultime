@@ -122,8 +122,13 @@ impl NewAccount {
 
     /// The signature of the sign-up as the app would make it.
     pub fn signature_of_body(&self) -> String {
+        self.signature_as("vaultime signup v1")
+    }
+
+    /// The new keys' signature of the body under `label`.
+    pub fn signature_as(&self, label: &str) -> String {
         let digest = hex::encode(Sha256::digest(self.body.to_string().as_bytes()));
-        let message = format!("vaultime signup v1\n{digest}");
+        let message = format!("{label}\n{digest}");
         hex::encode(self.signer.sign(message.as_bytes()).to_bytes())
     }
 }

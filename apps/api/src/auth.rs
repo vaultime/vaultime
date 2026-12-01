@@ -312,21 +312,28 @@ fn unix_seconds(value: DateTime<Utc>) -> usize {
 }
 
 /// A valid token is not enough. The account must still exist and be active, so revoking access
-/// takes effect before the token expires.
+/// takes effect before the token expires. An account that moved to 0.8 takes no session of 0.7.
 impl FromRequestParts<AppState> for AuthenticatedAccount {
     type Rejection = AppError;
 
     async fn from_request_parts(parts: &mut Parts, state: &AppState) -> AppResult<Self> {
         let account_id = decode_access_token(&state.config, bearer_token(parts)?)?;
 
-        let access_state = sqlx::query_scalar::<_, String>(
-            "SELECT access_state FROM cloud_accounts WHERE id = $1",
+        let (access_state, moved) = sqlx::query_as::<_, (String, bool)>(
+            "SELECT a.access_state,
+                    EXISTS(SELECT 1 FROM cloud_account_keys k WHERE k.account_id = a.id)
+             FROM cloud_accounts a WHERE a.id = $1",
         )
         .bind(account_id)
         .fetch_optional(&state.db)
         .await?
         .ok_or_else(|| AppError::unauthorized("access token is invalid or expired"))?;
 
+        if moved {
+            return Err(AppError::unauthorized(
+                "this account moved to a newer Vaultime. Update the app and sign in again.",
+            ));
+        }
         if access_state != "active" {
             return Err(AppError::forbidden("this account is locked"));
         }

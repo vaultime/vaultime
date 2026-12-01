@@ -134,9 +134,23 @@ pub fn public_key(field: &str, hex_key: &str) -> AppResult<VerifyingKey> {
 /// Checks that the new account's signing key signed its own sign-up, so the
 /// key the server keeps is one the app holds.
 pub fn verify_sign_up(key: &VerifyingKey, body: &[u8], signature: Option<&str>) -> AppResult<()> {
-    let mut message = b"vaultime signup v1\n".to_vec();
-    message.extend_from_slice(hex::encode(Sha256::digest(body)).as_bytes());
-    verify(key, &message, signature)
+    verify_body(key, "vaultime signup v1", body, signature)
+}
+
+/// Checks that the keys an app of 0.7 made for its account signed the move,
+/// as a sign-up signs itself.
+pub fn verify_upgrade(key: &VerifyingKey, body: &[u8], signature: Option<&str>) -> AppResult<()> {
+    verify_body(key, "vaultime upgrade v1", body, signature)
+}
+
+fn verify_body(
+    key: &VerifyingKey,
+    label: &str,
+    body: &[u8],
+    signature: Option<&str>,
+) -> AppResult<()> {
+    let message = format!("{label}\n{}", hex::encode(Sha256::digest(body)));
+    verify(key, message.as_bytes(), signature)
 }
 
 /// Checks the account's signature over a request it makes with one of its
