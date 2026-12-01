@@ -10,6 +10,8 @@ use axum::Json;
 use axum::body::Bytes;
 use axum::extract::{ConnectInfo, State};
 use axum::http::{HeaderMap, Method, StatusCode, Uri};
+use ed25519_dalek::VerifyingKey;
+use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
 use super::auth::{
@@ -31,8 +33,8 @@ use crate::keys::{
 };
 use crate::limits::client_key;
 use crate::models::{
-    AccountResponse, KdfSettingsRequest, LoginKeyRequest, NewAccountRequest, RefreshRequest,
-    RegisterDeviceRequest, SessionResponse, SignInResponse, TokensResponse,
+    AccountKeysRequest, AccountResponse, KdfSettingsRequest, LoginKeyRequest, NewAccountRequest,
+    RefreshRequest, RegisterDeviceRequest, SessionResponse, SignInResponse, TokensResponse,
 };
 
 /// How the app has to stretch the password of an account before it signs
@@ -92,20 +94,11 @@ pub async fn sign_up(
         check_signup_code(digest, payload.signup_code.as_deref())?;
     }
     let username = new_username(&payload.username)?;
-    payload.kdf.check()?;
-    let hashes = (
-        login_hash(&LoginKind::Password, &payload.login_key)?,
-        login_hash(&LoginKind::Recovery, &payload.recovery_login_key)?,
-    );
-    check_wrap("password_wrap", &payload.password_wrap)?;
-    check_wrap("recovery_wrap", &payload.recovery_wrap)?;
-    check_key_id(&payload.key_id)?;
-    let key = signing_key(&payload.signing_key)?;
-    let device = NewDevice::of(&payload.device)?;
+    let keys = NewKeys::of(&payload.keys)?;
     let signature = headers
         .get(SIGNATURE_HEADER)
         .and_then(|value| value.to_str().ok());
-    verify_sign_up(&key, &body, signature)?;
+    verify_sign_up(&keys.signing_key, &body, signature)?;
 
     let mut tx = state.db.begin().await?;
     lock_sign_ups(&mut tx).await?;
@@ -127,60 +120,114 @@ pub async fn sign_up(
     .bind(&username)
     .fetch_one(&mut *tx)
     .await?;
-    sqlx::query(
-        "INSERT INTO cloud_account_keys (account_id, kdf_salt, kdf_memory_kib, kdf_passes,
-             kdf_lanes, login_hash, recovery_hash, password_wrap, recovery_wrap, key_id,
-             signing_key)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
-    )
-    .bind(account_id)
-    .bind(&payload.kdf.salt)
-    .bind(payload.kdf.memory_kib)
-    .bind(payload.kdf.passes)
-    .bind(payload.kdf.lanes)
-    .bind(&hashes.0)
-    .bind(&hashes.1)
-    .bind(&payload.password_wrap)
-    .bind(&payload.recovery_wrap)
-    .bind(payload.key_id.to_ascii_lowercase())
-    .bind(payload.signing_key.to_ascii_lowercase())
-    .execute(&mut *tx)
-    .await?;
-    let device = upsert(&mut tx, account_id, device).await?;
+    let device = keys.store(&mut tx, account_id).await?;
+    let account = AccountResponse {
+        id: account_id,
+        username,
+    };
+    let session = open_session(&mut tx, &state, &headers, account, device).await?;
+    tx.commit().await?;
+    Ok((StatusCode::CREATED, Json(session)))
+}
+
+/// The keys an app of 0.8 made for an account, checked.
+struct NewKeys<'a> {
+    request: &'a AccountKeysRequest,
+    login_hash: String,
+    recovery_hash: String,
+    signing_key: VerifyingKey,
+    device: NewDevice,
+}
+
+impl<'a> NewKeys<'a> {
+    fn of(request: &'a AccountKeysRequest) -> AppResult<Self> {
+        request.kdf.check()?;
+        let password = login_hash(&LoginKind::Password, &request.login_key)?;
+        let recovery = login_hash(&LoginKind::Recovery, &request.recovery_login_key)?;
+        check_wrap("password_wrap", &request.password_wrap)?;
+        check_wrap("recovery_wrap", &request.recovery_wrap)?;
+        check_key_id(&request.key_id)?;
+        Ok(Self {
+            request,
+            login_hash: password,
+            recovery_hash: recovery,
+            signing_key: signing_key(&request.signing_key)?,
+            device: NewDevice::of(&request.device)?,
+        })
+    }
+
+    /// Stores the keys of an account that has none and hands back its
+    /// device. Fails when the account has keys already.
+    async fn store(
+        self,
+        tx: &mut Transaction<'_, Postgres>,
+        account_id: Uuid,
+    ) -> AppResult<NewDevice> {
+        let request = self.request;
+        let stored = sqlx::query(
+            "INSERT INTO cloud_account_keys (account_id, kdf_salt, kdf_memory_kib, kdf_passes,
+                 kdf_lanes, login_hash, recovery_hash, password_wrap, recovery_wrap, key_id,
+                 signing_key)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+             ON CONFLICT (account_id) DO NOTHING",
+        )
+        .bind(account_id)
+        .bind(&request.kdf.salt)
+        .bind(request.kdf.memory_kib)
+        .bind(request.kdf.passes)
+        .bind(request.kdf.lanes)
+        .bind(&self.login_hash)
+        .bind(&self.recovery_hash)
+        .bind(&request.password_wrap)
+        .bind(&request.recovery_wrap)
+        .bind(request.key_id.to_ascii_lowercase())
+        .bind(request.signing_key.to_ascii_lowercase())
+        .execute(&mut **tx)
+        .await?
+        .rows_affected();
+        if stored == 0 {
+            return Err(AppError::conflict("this account has its keys already"));
+        }
+        Ok(self.device)
+    }
+}
+
+/// Registers `device` and opens a session of it inside `tx`. Its tokens
+/// work once `tx` commits.
+async fn open_session(
+    tx: &mut Transaction<'_, Postgres>,
+    state: &AppState,
+    headers: &HeaderMap,
+    account: AccountResponse,
+    device: NewDevice,
+) -> AppResult<SessionResponse> {
+    let device = upsert(tx, account.id, device).await?;
     let session = DeviceSession {
-        account_id,
+        account_id: account.id,
         device_id: device.id,
         family_id: Uuid::new_v4(),
     };
     let refresh_token = generate_refresh_token()?;
     let refresh_expires_at = refresh_token_expiry();
     insert_refresh_token(
-        &mut *tx,
-        account_id,
+        &mut **tx,
+        account.id,
         session.family_id,
         &hash_refresh_token(&refresh_token, &state.config.refresh_token_pepper),
-        user_agent(&headers),
+        user_agent(headers),
         refresh_expires_at,
         Some(device.id),
     )
     .await?;
-    tx.commit().await?;
-
     let (access_token, expires_at) = create_device_access_token(&state.config, &session)?;
-    Ok((
-        StatusCode::CREATED,
-        Json(SessionResponse {
-            access_token,
-            refresh_token,
-            expires_at,
-            refresh_expires_at,
-            account: AccountResponse {
-                id: account_id,
-                username,
-            },
-            device,
-        }),
-    ))
+    Ok(SessionResponse {
+        access_token,
+        refresh_token,
+        expires_at,
+        refresh_expires_at,
+        account,
+        device,
+    })
 }
 
 /// Checks a login key. A right one gets the wrapped account key and a
@@ -261,37 +308,13 @@ pub async fn register_device(
     .bind(account_id)
     .fetch_one(&mut *tx)
     .await?;
-    let device = upsert(&mut tx, account_id, device).await?;
-    let session = DeviceSession {
-        account_id,
-        device_id: device.id,
-        family_id: Uuid::new_v4(),
+    let account = AccountResponse {
+        id: account_id,
+        username,
     };
-    let refresh_token = generate_refresh_token()?;
-    let refresh_expires_at = refresh_token_expiry();
-    insert_refresh_token(
-        &mut *tx,
-        account_id,
-        session.family_id,
-        &hash_refresh_token(&refresh_token, &state.config.refresh_token_pepper),
-        user_agent(&headers),
-        refresh_expires_at,
-        Some(device.id),
-    )
-    .await?;
+    let session = open_session(&mut tx, &state, &headers, account, device).await?;
     tx.commit().await?;
-    let (access_token, expires_at) = create_device_access_token(&state.config, &session)?;
-    Ok(Json(SessionResponse {
-        access_token,
-        refresh_token,
-        expires_at,
-        refresh_expires_at,
-        account: AccountResponse {
-            id: account_id,
-            username,
-        },
-        device,
-    }))
+    Ok(Json(session))
 }
 
 /// Renews the session of a device.

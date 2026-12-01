@@ -33,6 +33,13 @@ pub struct KdfSettingsRequest {
 pub struct NewAccountRequest {
     pub username: String,
     pub signup_code: Option<String>,
+    #[serde(flatten)]
+    pub keys: AccountKeysRequest,
+}
+
+/// The keys an app of 0.8 made for an account, and its first device.
+#[derive(Debug, Deserialize)]
+pub struct AccountKeysRequest {
     pub kdf: KdfSettings,
     pub login_key: String,
     pub recovery_login_key: String,
