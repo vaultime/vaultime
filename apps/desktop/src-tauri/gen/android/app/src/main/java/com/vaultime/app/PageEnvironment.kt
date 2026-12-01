@@ -50,10 +50,13 @@ class PageEnvironment(private val activity: Activity, private val webView: WebVi
   private var startScript: ScriptHandler? = null
   // Set when the screen changed, so the page is told even what it knew.
   private var told = true
+  private val webViewVersion by lazy { WebViewCompat.getCurrentWebViewPackage(activity)?.versionName ?: "unknown" }
   // Made only from Android 14 on, which has the listener.
   private var contrastChanged: Any? = null
 
   fun attach() {
+    // Once for each page the activity makes, which the smoke test reads.
+    Log.i(LOG_TAG, "page environment attached")
     webView.settings.textZoom = FULL_SIZE_PERCENT
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
       val listener = UiModeManager.ContrastChangeListener { refresh() }
@@ -90,8 +93,8 @@ class PageEnvironment(private val activity: Activity, private val webView: WebVi
           "--gesture-right" to cssPx(maxOf(gestures.right - next.right, 0)),
           "--gesture-bottom" to cssPx(maxOf(gestures.bottom - next.bottom, 0)),
           "--keyboard" to cssPx(if (typing) keyboard.bottom else 0),
-          "--window-width" to cssPx(maxOf(window.width - bars.left - bars.right, 0)),
-          "--window-height" to cssPx(maxOf(window.height - bars.top - bars.bottom, 0)),
+          "--window-width" to cssPx(maxOf(windowWidth() - bars.left - bars.right, 0)),
+          "--window-height" to cssPx(maxOf(windowHeight() - bars.top - bars.bottom, 0)),
           "--os-contrast" to String.format(Locale.ROOT, "%.2f", contrast()),
           "--os-text-scale" to String.format(Locale.ROOT, "%.2f", activity.resources.configuration.fontScale),
         ),
@@ -114,6 +117,15 @@ class PageEnvironment(private val activity: Activity, private val webView: WebVi
       contrastChanged = null
     }
   }
+
+  // The window's size as of the insets that come with it. From Android 11 on
+  // the window knows it before its views are laid out again, as after
+  // turning or unfolding.
+  private fun windowWidth(): Int =
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) activity.windowManager.currentWindowMetrics.bounds.width() else activity.window.decorView.width
+
+  private fun windowHeight(): Int =
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) activity.windowManager.currentWindowMetrics.bounds.height() else activity.window.decorView.height
 
   /** The contrast the player asked for from Android 14 on, which runs from -1 to 1, as 0 to 1. */
   private fun contrast(): Float {
@@ -144,7 +156,7 @@ class PageEnvironment(private val activity: Activity, private val webView: WebVi
       startScript = WebViewCompat.addDocumentStartJavaScript(webView, script, setOf("*"))
     }
     sent = script
-    val margin = "margins ${margins.left} ${margins.top} ${margins.right} ${margins.bottom}"
+    val margin = "WebView $webViewVersion, margins ${margins.left} ${margins.top} ${margins.right} ${margins.bottom}"
     val summary = css.entries.joinToString(", ") { (name, value) -> "$name $value" }
     webView.evaluateJavascript(script) { took -> Log.i(LOG_TAG, "page environment $margin, $summary, the page took it: $took") }
   }
