@@ -203,9 +203,9 @@ export async function cloudCloseLink(): Promise<void> {
   return invoke<void>("cloud_close_link");
 }
 
-/** Reads a code the camera saw and says which account it joins. */
-export async function cloudReadLink(text: string): Promise<LinkPreview> {
-  return invoke<LinkPreview>("cloud_read_link", { text });
+/** Reads a code in a grey frame of the camera as base64, `width` bytes a row. Null while it shows none. */
+export async function cloudScanCode(luma: string, width: number): Promise<LinkPreview | null> {
+  return invoke<LinkPreview | null>("cloud_scan_code", { luma, width });
 }
 
 /** Joins with the code read last. Returns the digits the PC shows too. */

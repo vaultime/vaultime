@@ -16,6 +16,7 @@ use chacha20poly1305::aead::{Aead, Payload};
 use chacha20poly1305::{KeyInit, XChaCha20Poly1305, XNonce};
 use chrono::{DateTime, Utc};
 use hkdf::Hkdf;
+use qrcode::{Color, EcLevel, QrCode};
 use reqwest::{Method, StatusCode, Url};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -27,7 +28,7 @@ use super::client::{Refusal, Server, read as read_json};
 use super::keys::AccountKey;
 use super::session::{self, Online};
 use crate::backup::crypto::seal_pc_name;
-use crate::constants::LINK_CODE_DIGITS;
+use crate::constants::{LINK_CODE_DIGITS, MAX_SCAN_FRAME_PIXELS};
 use crate::error::{Result, VaultimeError};
 use crate::hex;
 use crate::secure_storage;
@@ -307,6 +308,8 @@ pub type Trust<'a> = &'a mut dyn FnMut(&str, &HashSet<String>) -> Result<()>;
 #[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct OpenedLink {
     pub text: String,
+    /// The modules of its QR code, a row each, `1` for a dark one.
+    pub rows: Vec<String>,
     #[cfg_attr(test, ts(type = "string"))]
     pub expires_at: DateTime<Utc>,
 }
@@ -401,6 +404,7 @@ pub fn open(online: &Online) -> Result<OpenedLink> {
         pin,
     };
     let text = code.text();
+    let rows = qr_rows(&text)?;
     let id = link_id(&token(&secret));
     let reply: OpenedReply = online.call(Method::POST, "/v2/links", Some(&json!({ "id": id })))?;
     *opened() = Some(Opened {
@@ -412,8 +416,21 @@ pub fn open(online: &Online) -> Result<OpenedLink> {
     });
     Ok(OpenedLink {
         text,
+        rows,
         expires_at: reply.expires_at,
     })
+}
+
+/// The modules of the QR code that shows `text`, a row each.
+fn qr_rows(text: &str) -> Result<Vec<String>> {
+    let code = QrCode::with_error_correction_level(text.as_bytes(), EcLevel::M)
+        .map_err(|error| VaultimeError::Cloud(format!("failed to draw the code: {error}")))?;
+    let dark = |color: &Color| if *color == Color::Dark { '1' } else { '0' };
+    Ok(code
+        .to_colors()
+        .chunks(code.width())
+        .map(|row| row.iter().map(dark).collect())
+        .collect())
 }
 
 /// How the link this PC opened is going. Once a phone joined, `known` says
@@ -631,6 +648,35 @@ pub fn read(text: &str) -> Result<LinkPreview> {
     Ok(preview)
 }
 
+/// Reads a code of Vaultime in a grey camera frame, `width` bytes a row,
+/// `None` while it shows none.
+pub fn read_frame(width: usize, luma: &[u8]) -> Result<Option<LinkPreview>> {
+    if width == 0 || !luma.len().is_multiple_of(width) || luma.len() > MAX_SCAN_FRAME_PIXELS {
+        return Err(VaultimeError::Invalid(
+            "The camera sent a picture of no size Vaultime reads.".into(),
+        ));
+    }
+    let height = luma.len() / width;
+    let mut image =
+        rqrr::PreparedImage::prepare_from_greyscale(width, height, |x, y| luma[y * width + x]);
+    let mut foreign = false;
+    for grid in image.detect_grids() {
+        let Ok((_, text)) = grid.decode() else {
+            continue;
+        };
+        if LinkCode::parse(&text).is_some() {
+            return read(&text).map(Some);
+        }
+        foreign = true;
+    }
+    if foreign {
+        return Err(VaultimeError::Invalid(
+            "That is no code of Vaultime.".into(),
+        ));
+    }
+    Ok(None)
+}
+
 /// Joins with the code read last, as the device `me` named `name`, and
 /// returns the digits to show. A retry sends what it sent before.
 pub fn join(me: &OwnLedger, name: &str) -> Result<String> {
@@ -757,17 +803,17 @@ fn refuse_while_signed_in() -> Result<()> {
 }
 
 fn no_code() -> VaultimeError {
-    VaultimeError::Invalid("Scan the code on the PC first.".into())
+    VaultimeError::Invalid("Scan the code on your computer first.".into())
 }
 
 fn refused_link(refusal: Refusal) -> VaultimeError {
     match refusal.status {
         StatusCode::NOT_FOUND => {
-            VaultimeError::Invalid("This code ended. Show a new one on the PC.".into())
+            VaultimeError::Invalid("This code ended. Show a new one on your computer.".into())
         }
-        StatusCode::CONFLICT => {
-            VaultimeError::Invalid("Another phone used this code. Show a new one on the PC.".into())
-        }
+        StatusCode::CONFLICT => VaultimeError::Invalid(
+            "Another phone used this code. Show a new one on your computer.".into(),
+        ),
         _ => refusal.into_error(),
     }
 }
@@ -863,6 +909,45 @@ mod tests {
         assert_eq!(elsewhere.open_grant(&sealed), None);
         let other_secret = Agreement::new(&phone, &pc_key, &[8; KEY_BYTES], heard).unwrap();
         assert_eq!(other_secret.open_grant(&sealed), None);
+    }
+
+    /// `rows` drawn black on white, four pixels a module, with the quiet
+    /// zone QR codes ask for.
+    fn drawn(rows: &[String]) -> (usize, Vec<u8>) {
+        let (scale, quiet) = (4, 4);
+        let size = (rows.len() + 2 * quiet) * scale;
+        let mut luma = vec![u8::MAX; size * size];
+        for (y, row) in rows.iter().enumerate() {
+            for (x, module) in row.chars().enumerate() {
+                if module == '1' {
+                    for dy in 0..scale {
+                        let start = ((y + quiet) * scale + dy) * size + (x + quiet) * scale;
+                        luma[start..start + scale].fill(0);
+                    }
+                }
+            }
+        }
+        (size, luma)
+    }
+
+    #[test]
+    fn the_code_a_pc_shows_reads_back_from_a_camera_frame() {
+        let code = code(Some(&pin_text(&[7; KEY_BYTES])));
+        let rows = qr_rows(&code.text()).unwrap();
+        assert!(rows.iter().all(|row| row.len() == rows.len()));
+        let (width, luma) = drawn(&rows);
+        let preview = read_frame(width, &luma).unwrap().unwrap();
+        assert_eq!(
+            (preview.server.as_str(), preview.username.as_str()),
+            (code.server.as_str(), code.username.as_str())
+        );
+
+        let blank = vec![u8::MAX; width * width];
+        assert!(read_frame(width, &blank).unwrap().is_none());
+        let (width, luma) = drawn(&qr_rows("https://example.com").unwrap());
+        assert!(read_frame(width, &luma).is_err());
+        assert!(read_frame(width + 1, &luma).is_err());
+        assert!(read_frame(0, &luma).is_err());
     }
 
     #[test]

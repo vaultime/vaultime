@@ -3,4 +3,8 @@
 /**
  * The link a PC opened and the text its QR code shows.
  */
-export type OpenedLink = { text: string, expires_at: string, };
+export type OpenedLink = { text: string, 
+/**
+ * The modules of its QR code, a row each, `1` for a dark one.
+ */
+rows: Array<string>, expires_at: string, };

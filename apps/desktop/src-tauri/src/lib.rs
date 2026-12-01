@@ -160,7 +160,7 @@ fn command_handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'sta
         commands::link::cloud_link_status,
         commands::link::cloud_approve_link,
         commands::link::cloud_close_link,
-        commands::link::cloud_read_link,
+        commands::link::cloud_scan_code,
         commands::link::cloud_join_link,
         commands::link::cloud_claim_link,
         commands::games::list_games,

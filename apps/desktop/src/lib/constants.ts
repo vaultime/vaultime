@@ -104,6 +104,9 @@ export const PHONE_CLOUD_CHECK_MS = 15 * MINUTE_MS;
 /** Age of a phone's newest cloud backup at which another is due. Same as PHONE_CLOUD_BACKUP_INTERVAL_SECS in the core. */
 export const PHONE_CLOUD_BACKUP_INTERVAL_MS = 20 * MINUTE_MS;
 
+/** Width a camera frame is scaled to before the core reads it. Below MAX_SCAN_FRAME_PIXELS in the core. */
+export const SCAN_FRAME_WIDTH_PX = 720;
+
 /** Shortest new cloud password. Same as `MIN_PASSWORD_CHARS` in `src-tauri/src/constants.rs`. */
 export const MIN_CLOUD_PASSWORD_CHARS = 15;
 /** Least different characters of a new cloud password. Same as `MIN_PASSWORD_DISTINCT_CHARS` in `src-tauri/src/constants.rs`. */

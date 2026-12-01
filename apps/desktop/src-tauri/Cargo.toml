@@ -36,11 +36,13 @@ hostname = "0.4"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "bmp", "ico", "gif", "tiff", "tga", "qoi", "pnm"] }
 keyring-core = "1"
 log = "0.4"
+qrcode = { version = "0.15", default-features = false }
 resvg = { version = "0.50", default-features = false }
 reqwest = { version = "0.13", features = ["blocking", "json"] }
 # The same as reqwest uses, for the checks of a server's own certificate.
 rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "std", "tls12"] }
 rustls-platform-verifier = "0.7"
+rqrr = { version = "0.11", default-features = false }
 rusqlite = { version = "0.43", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }

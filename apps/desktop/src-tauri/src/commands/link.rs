@@ -8,6 +8,8 @@
 
 use std::sync::Arc;
 
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
 use tauri::{AppHandle, Manager};
 
 use super::cloud::on_blocking_pool;
@@ -57,10 +59,21 @@ pub async fn cloud_close_link() -> Result<(), VaultimeError> {
     .await
 }
 
-/// Reads the code the phone's camera saw and says which account it joins.
+/// Reads a code in a frame of the camera, grey bytes a row after another,
+/// `width` a row, as base64, which Android's IPC carries as text alone.
+/// `None` while it shows none.
 #[tauri::command]
-pub async fn cloud_read_link(text: String) -> Result<LinkPreview, VaultimeError> {
-    on_blocking_pool(move || link::read(&text)).await
+pub async fn cloud_scan_code(
+    luma: String,
+    width: usize,
+) -> Result<Option<LinkPreview>, VaultimeError> {
+    on_blocking_pool(move || {
+        let luma = STANDARD
+            .decode(luma)
+            .map_err(|_| VaultimeError::Invalid("The camera sent no picture.".into()))?;
+        link::read_frame(width, &luma)
+    })
+    .await
 }
 
 /// Joins with the code read last and returns the digits the PC shows too.

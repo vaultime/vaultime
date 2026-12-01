@@ -694,6 +694,9 @@ pub const TOKEN_RENEWAL_MARGIN_SECS: i64 = 60;
 /// Digits both screens show when a phone joins by QR code, for the player
 /// to compare.
 pub const LINK_CODE_DIGITS: u32 = 6;
+/// The largest camera frame a phone reads a QR code in, in pixels. A frame
+/// of the page is smaller, see `SCAN_FRAME_WIDTH_PX` in `constants.ts`.
+pub const MAX_SCAN_FRAME_PIXELS: usize = 4_000_000;
 
 // Appearance
 
