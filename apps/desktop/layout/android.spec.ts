@@ -71,6 +71,26 @@ test.describe("popups on phones", () => {
   });
 });
 
+// The popups on tablets and foldables, by touch at their text scales, where
+// the shell turns medium and in the window the keyboard makes lowest always.
+const tablets = ANDROID_PASSES.find((pass) => pass.name === "tablets and foldables")!;
+const TABLET_SQUEEZING = ["medium", "tablet across with the keyboard up"];
+test.describe("popups on tablets", () => {
+  test.use({ isMobile: true, hasTouch: true, deviceScaleFactor: tablets.deviceScale });
+  phonePopups.forEach((popup, index) => {
+    test(`${popup.name} popup`, async ({ page }, info) => {
+      const sizes = popupSizes(tablets.sizes, TABLET_SQUEEZING, index, true);
+      await checkPopup(page, info, popup, withState(popup.path, PHONE_STATES[0]), sizes, { phone: true, gate: tablets.gate });
+    });
+  });
+});
+
+test("popups on tablets meet every size and every text scale", () => {
+  const measured = phonePopups.flatMap((_, index) => popupSizes(tablets.sizes, TABLET_SQUEEZING, index, true));
+  expect([...new Set(measured.map((size) => size.name))].sort()).toEqual(tablets.sizes.map((size) => size.name).sort());
+  expect([...new Set(measured.map((size) => size.textScale))].sort()).toEqual([...TEXT_SCALES].sort());
+});
+
 test("popups on phones meet every size and every text scale", () => {
   const measured = phonePopups.flatMap((_, index) => popupSizes(phones.sizes, SQUEEZING, index, true));
   expect([...new Set(measured.map((size) => size.name))].sort()).toEqual(phones.sizes.map((size) => size.name).sort());
