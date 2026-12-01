@@ -7,11 +7,15 @@ import type {
   ArtworkSource,
   AutoMerge,
   BackupSnapshot,
+  CloudAccount,
+  CloudBackupRecord,
   CloudBackupRestoreResult,
   CloudBackupUploadResult,
+  CloudDevice,
   CloudPc,
   CloudReply,
   CloudServerInfo,
+  CloudStorage,
   FolderPc,
   AwayTimer,
   SeenGame,
@@ -34,6 +38,7 @@ import type {
   MergePreview,
   MergeSummary,
   NewGames,
+  OldAccount,
   PhoneApp,
   PlayBucket,
   PlayTotal,
@@ -109,6 +114,123 @@ export async function mergeBackup(path: string, choices: GameChoice[], trustNewK
 /** Checks that a Vaultime server answers at the address the player typed. */
 export async function checkCloudServer(address: string): Promise<CloudServerInfo> {
   return invoke<CloudServerInfo>("check_cloud_server", { address });
+}
+
+/** The account this PC is signed in to, if any. */
+export async function cloudAccount(): Promise<CloudAccount | null> {
+  return invoke<CloudAccount | null>("cloud_account");
+}
+
+/** An account of 0.7 this PC is still signed in to, which moves with a new password. */
+export async function cloudOldAccount(): Promise<OldAccount | null> {
+  return invoke<OldAccount | null>("cloud_old_account");
+}
+
+/** Why a new password would be easy to guess, if it would. */
+export async function cloudPasswordProblem(password: string): Promise<string | null> {
+  return invoke<string | null>("cloud_password_problem", { password });
+}
+
+/** Makes an account and signs this PC in. Returns the recovery key, which the page shows once. */
+export async function cloudSignUp(
+  server: string,
+  username: string,
+  password: string,
+  signupCode: string | null,
+): Promise<string> {
+  return invoke<string>("cloud_sign_up", { server, username, password, signupCode });
+}
+
+export async function cloudSignIn(server: string, username: string, password: string): Promise<void> {
+  return invoke<void>("cloud_sign_in", { server, username, password });
+}
+
+/** Sets a new password with the recovery key and signs this PC in. */
+export async function cloudRecover(server: string, username: string, recoveryKey: string, newPassword: string): Promise<void> {
+  return invoke<void>("cloud_recover", { server, username, recoveryKey, newPassword });
+}
+
+/** Moves the account of 0.7 with a new password. */
+export async function cloudMoveOldAccount(newPassword: string): Promise<string> {
+  return invoke<string>("cloud_move_old_account", { newPassword });
+}
+
+export async function cloudChangePassword(current: string, next: string, signOutOthers: boolean): Promise<void> {
+  return invoke<void>("cloud_change_password", { current, new: next, signOutOthers });
+}
+
+/** Replaces the recovery key. Returns the new one, which the page shows once. */
+export async function cloudNewRecoveryKey(): Promise<string> {
+  return invoke<string>("cloud_new_recovery_key");
+}
+
+export async function cloudSignOut(): Promise<void> {
+  return invoke<void>("cloud_sign_out");
+}
+
+/** Tells the server this PC's name and version again, as after a rename. */
+export async function cloudDescribeDevice(): Promise<void> {
+  return invoke<void>("cloud_describe_device");
+}
+
+/** Every device signed in to the account. */
+export async function cloudDevices(): Promise<CloudDevice[]> {
+  return invoke<CloudDevice[]>("cloud_devices");
+}
+
+/** Signs another device of the account out. */
+export async function cloudRemoveDevice(deviceId: string): Promise<void> {
+  return invoke<void>("cloud_remove_device", { deviceId });
+}
+
+export async function cloudBackups(): Promise<CloudBackupRecord[]> {
+  return invoke<CloudBackupRecord[]>("cloud_backups");
+}
+
+export async function cloudDeleteBackup(backupId: string): Promise<void> {
+  return invoke<void>("cloud_delete_backup", { backupId });
+}
+
+export async function cloudStorage(): Promise<CloudStorage> {
+  return invoke<CloudStorage>("cloud_storage");
+}
+
+export async function cloudUpload(label: string | null): Promise<CloudBackupUploadResult> {
+  return invoke<CloudBackupUploadResult>("cloud_upload", { label });
+}
+
+/** With `takeOver`, a fresh install continues as the PC that made the backup. */
+export async function cloudRestore(backupId: string, takeOver: boolean): Promise<CloudBackupRestoreResult> {
+  return invoke<CloudBackupRestoreResult>("cloud_restore", { backupId, takeOver });
+}
+
+/** Uploads the daily backup when it is on, due and something changed. */
+export async function cloudBackUpIfDue(): Promise<CloudBackupUploadResult | null> {
+  return invoke<CloudBackupUploadResult | null>("cloud_back_up_if_due");
+}
+
+/** Takes this PC's place back from another install that backs up as it. */
+export async function cloudReclaimPc(): Promise<void> {
+  return invoke<void>("cloud_reclaim_pc");
+}
+
+/** The newest cloud backup of every other PC of the account. */
+export async function cloudPcs(): Promise<CloudPc[]> {
+  return invoke<CloudPc[]>("cloud_pcs");
+}
+
+/** What merging another PC's cloud backup would bring in. The backup stays downloaded until merged or discarded. */
+export async function cloudPreviewMerge(backupId: string, trustNewKeys: boolean): Promise<MergePreview> {
+  return invoke<MergePreview>("cloud_preview_merge", { backupId, trustNewKeys });
+}
+
+export async function cloudMerge(backupId: string, choices: GameChoice[], trustNewKeys: boolean): Promise<MergeSummary> {
+  return invoke<MergeSummary>("cloud_merge", { backupId, choices, trustNewKeys });
+}
+
+/** Merges the newer backups of the PCs merged here before, as far as they need no choice of the player. */
+export async function cloudMergeDue(): Promise<AutoMerge[]> {
+  return invoke<AutoMerge[]>("cloud_merge_due");
 }
 
 /** This PC's name sealed with the account's backup key, null without a key. */

@@ -9,9 +9,11 @@ import type { AwayTimer } from "./bindings/AwayTimer";
 import type { BackupSnapshot } from "./bindings/BackupSnapshot";
 import type { CloudBackupPayloadSummary } from "./bindings/CloudBackupPayloadSummary";
 import type { CloudBackupRestoreSummary } from "./bindings/CloudBackupRestoreSummary";
+import type { CloudAccount } from "./bindings/CloudAccount";
 import type { CloudPc } from "./bindings/CloudPc";
 import type { CloudReply } from "./bindings/CloudReply";
 import type { CloudServerInfo } from "./bindings/CloudServerInfo";
+import type { CloudStorage } from "./bindings/CloudStorage";
 import type { CreateGameInput } from "./bindings/CreateGameInput";
 import type { CropRect } from "./bindings/CropRect";
 import type { DayShare } from "./bindings/DayShare";
@@ -39,6 +41,7 @@ import type { MergeGame } from "./bindings/MergeGame";
 import type { MergePreview } from "./bindings/MergePreview";
 import type { MergeSummary } from "./bindings/MergeSummary";
 import type { NewGames } from "./bindings/NewGames";
+import type { OldAccount } from "./bindings/OldAccount";
 import type { PcTakeover } from "./bindings/PcTakeover";
 import type { PhoneApp } from "./bindings/PhoneApp";
 import type { PlayBucket } from "./bindings/PlayBucket";
@@ -77,7 +80,7 @@ import type { JournalWeekPlay as JournalWeekPlayRow } from "./bindings/JournalWe
 import type { WeekStatusChange as WeekStatusChangeRow } from "./bindings/WeekStatusChange";
 import type { WindowPresetView as WindowPresetViewRow } from "./bindings/WindowPresetView";
 import type { WindowSizeState as WindowSizeStateRow } from "./bindings/WindowSizeState";
-export type { ActiveSessions, ArtworkSource, AutoMerge, AwayTimer, BackupSnapshot, CloudBackupPayloadSummary, CloudBackupRestoreSummary, CloudPc, CloudReply, CloudServerInfo, CreateGameInput, CropRect, DayShare, Device, DiscoveredGame, EarlierCandidate, EarlierPlaytime, ExportFormat, FolderMatch, FolderPc, Game, GameAssetView, GameChoice, GameLink, GameTime, GameTotals, IgnoredProgram, JournalDayPlay, LauncherPlay, LauncherTime, LedgerReport, LocalBackupSummary, MergeConflict, MergeGame, MergePreview, MergeSummary, NewGames, PcTakeover, PhoneApp, PlayBucket, PlayRun, PlayTotal, RecentPlay, RunPiece, SameGame, Screenshot, SeenGame, Session, SessionEvent, SessionList, SessionNote, SessionScreenshots, Setting, SideBySideGroup, StartNotice, SteamPlaytimePreview, StepsAsideHint, Streak, StripPart, ThisPc, TrackingDiagnostics, TrayStatus, TrimPreview, UpdateGameInput, UsageRead, WindowLook, YearPlay };
+export type { ActiveSessions, ArtworkSource, AutoMerge, AwayTimer, BackupSnapshot, CloudBackupPayloadSummary, CloudBackupRestoreSummary, CloudAccount, CloudPc, CloudReply, CloudServerInfo, CloudStorage, CreateGameInput, CropRect, DayShare, Device, DiscoveredGame, EarlierCandidate, EarlierPlaytime, ExportFormat, FolderMatch, FolderPc, Game, GameAssetView, GameChoice, GameLink, GameTime, GameTotals, IgnoredProgram, JournalDayPlay, LauncherPlay, LauncherTime, LedgerReport, LocalBackupSummary, MergeConflict, MergeGame, MergePreview, MergeSummary, NewGames, OldAccount, PcTakeover, PhoneApp, PlayBucket, PlayRun, PlayTotal, RecentPlay, RunPiece, SameGame, Screenshot, SeenGame, Session, SessionEvent, SessionList, SessionNote, SessionScreenshots, Setting, SideBySideGroup, StartNotice, SteamPlaytimePreview, StepsAsideHint, Streak, StripPart, ThisPc, TrackingDiagnostics, TrayStatus, TrimPreview, UpdateGameInput, UsageRead, WindowLook, YearPlay };
 
 /** The summary a backup on the server carries as its PC wrote it, so older ones lack newer fields. */
 export interface CloudBackupMetadata extends Omit<CloudBackupPayloadSummary, "artwork_bytes"> {
@@ -177,15 +180,11 @@ export interface CloudDevice {
   sealed_name?: string | null;
   registered_at: string;
   last_seen_at: string;
+  /** Whether it is this device, as the core lists the devices. */
+  this_device?: boolean;
 }
 
 /** Where a game stands for the player. */
 export type GameStatus = "backlog" | "playing" | "finished" | "dropped";
 
-/** Cloud space of the signed in account. */
-export interface CloudStorage {
-  backup_bytes: number;
-  artwork_bytes: number;
-  limit_bytes: number;
-}
 
