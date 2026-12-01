@@ -128,7 +128,8 @@ Frontend, from `apps/desktop`:
   play that wrap with room for more than 75 characters a line as drawn or,
   below display size, fewer than 20 at the default text size, and by touch
   targets under 48 dp, measured where a touch lands, controls that show
-  only on hover, and text the page sized under 11px, and in a window from
+  only on hover, and text smaller than fine print at the phone's text size,
+  so text that does not grow with it, and in a window from
   840 pixels wide fields and buttons wider than a sheet, 640 pixels. A
   deliberate case, like a row meant to scroll sideways, carries
   `data-layout-allow="<rule> -- <reason>"`, though never for the length of
