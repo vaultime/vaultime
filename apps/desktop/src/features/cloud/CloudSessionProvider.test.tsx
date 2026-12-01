@@ -120,6 +120,26 @@ describe("the daily cloud backup", () => {
     expect(seen.current?.writerMoved).toBeNull();
   });
 
+  it("runs one check at a time, which a check meanwhile joins", async () => {
+    let finish = () => {};
+    vi.mocked(cloudMergeDue).mockImplementationOnce(() => new Promise((resolve) => (finish = () => resolve([]))));
+    const { seen, element } = watch();
+    start({ cloud_backup: "true" }, true, element);
+    await waitFor(() => expect(cloudMergeDue).toHaveBeenCalledOnce());
+    // Turning the daily backup off and on checks at once each time.
+    await act(async () => {
+      await seen.current!.setAutoBackup(false);
+      await seen.current!.setAutoBackup(true);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    });
+    expect(cloudBackUpIfDue).toHaveBeenCalledOnce();
+    expect(cloudMergeDue).toHaveBeenCalledOnce();
+
+    await act(async () => finish());
+    await act(async () => seen.current!.setAutoBackup(false));
+    await waitFor(() => expect(cloudMergeDue).toHaveBeenCalledTimes(2));
+  });
+
   it("shows this PC signed out once the server ended its sign-in", async () => {
     const { seen, element } = watch();
     start({ cloud_backup: "true" }, true, element);

@@ -106,6 +106,8 @@ export class CloudStore {
   // Counts server checks, so one that finishes after a newer one or a change
   // of server is dropped.
   private serverChecks = 0;
+  /** The cloud check that runs, which a timer or the page joins. */
+  private cloudCheck: Promise<void> | null = null;
   // Counts sign-ins and sign-outs, so an answer about the account before is dropped.
   private generation = 0;
   private reconnected = false;
@@ -210,7 +212,14 @@ export class CloudStore {
    * Uploads the daily backup when it is due and something changed, which the
    * core decides. Then the newer backups of PCs merged here before come in.
    */
-  readonly checkCloud = async () => {
+  readonly checkCloud = () => {
+    this.cloudCheck ??= this.runCloudCheck().finally(() => {
+      this.cloudCheck = null;
+    });
+    return this.cloudCheck;
+  };
+
+  private async runCloudCheck() {
     const generation = this.generation;
     // The Cloud page asks the player, so nothing fails meanwhile.
     if (!(await this.reachable(this.state.account?.server, false).catch(() => true))) return;
@@ -236,7 +245,7 @@ export class CloudStore {
     } catch (error) {
       void warn(`automatic merge from the cloud failed: ${describeError(error)}`);
     }
-  };
+  }
 
   readonly setAutoBackup = async (enabled: boolean) => {
     this.set({ autoBackup: enabled });
