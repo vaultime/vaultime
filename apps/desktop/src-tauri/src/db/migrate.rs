@@ -192,19 +192,46 @@ mod tests {
         assert_eq!(files, known_migrations().collect::<Vec<_>>());
     }
 
-    /// Whether a migration writes rows, which may change what they mean.
+    /// Whether a migration writes rows, which may change what they mean. Any
+    /// word that writes counts, so a statement behind WITH or in a trigger
+    /// does too, and a foreign key's ON DELETE asks no more than the table
+    /// change it comes with.
     fn writes_rows(sql: &str) -> bool {
-        let code: String = sql
-            .lines()
+        let mut code = String::new();
+        let mut rest = sql;
+        while let Some(start) = rest.find("/*") {
+            code.push_str(&rest[..start]);
+            let comment = &rest[start..];
+            rest = comment.find("*/").map_or("", |end| &comment[end + 2..]);
+        }
+        code.push_str(rest);
+        code.lines()
             .map(|line| line.split("--").next().unwrap_or_default())
-            .collect::<Vec<_>>()
-            .join("\n")
-            .to_uppercase();
-        code.split(';').any(|statement| {
-            ["INSERT", "UPDATE", "DELETE", "REPLACE"]
-                .iter()
-                .any(|verb| statement.trim_start().starts_with(verb))
-        })
+            .flat_map(|line| line.split(|c: char| !c.is_ascii_alphanumeric() && c != '_'))
+            .any(|word| {
+                ["INSERT", "UPDATE", "DELETE", "REPLACE"]
+                    .iter()
+                    .any(|verb| word.eq_ignore_ascii_case(verb))
+            })
+    }
+
+    #[test]
+    fn a_migration_that_writes_rows_is_known_however_it_starts() {
+        assert!(writes_rows(
+            "WITH stale AS (SELECT key FROM settings) DELETE FROM settings WHERE key IN stale;"
+        ));
+        assert!(writes_rows(
+            "/* fix the ends */ UPDATE sessions SET ended_at = NULL;"
+        ));
+        assert!(writes_rows(
+            "insert into settings (key, value) values ('a', 'b');"
+        ));
+        assert!(!writes_rows(
+            "CREATE INDEX by_change ON sessions (updated_at); -- delete it later"
+        ));
+        assert!(!writes_rows(
+            "/* insert none */ CREATE INDEX by_game ON sessions (game_id);"
+        ));
     }
 
     /// An older Vaultime reads backups of a newer one with the same backup
