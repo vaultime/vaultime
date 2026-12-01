@@ -1,0 +1,239 @@
+// SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+import { useEffect, useEffectEvent, useRef, useState } from "react";
+import { Check, Loader2, QrCode as QrCodeIcon, RotateCcw } from "lucide-react";
+import { Notice } from "@/components/layout/Page";
+import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogClose,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { LINK_POLL_MS } from "@/lib/constants";
+import { DEVICE } from "@/lib/platform";
+import { protectWindow } from "@/lib/tauri";
+import type { LinkEnd, LinkStatus, OpenedLink } from "@/lib/types";
+import { describeError } from "@/lib/utils";
+import { useCloudSession } from "./cloud-context";
+import { LinkDigits } from "./LinkDigits";
+import { QrCode } from "./QrCode";
+
+const ENDED: Record<LinkEnd, string> = {
+  expired: "The code ran out before a phone joined with it.",
+  second_phone: "A second phone used the code, so it no longer works.",
+  unreadable: "The phone sent something Vaultime could not read.",
+  known_device: `The phone named this ${DEVICE} or a device your account knows by other keys, so Vaultime turned it away.`,
+};
+
+/** States of a link the page keeps asking the core about. */
+const LIVE = new Set<LinkStatus["state"]>(["waiting", "asking", "letting_in"]);
+
+/**
+ * Shows a QR code a phone joins this PC's account with. The code shows only
+ * after a click, and the window stays out of screenshots and shared screens
+ * while it shows. The phone gets in only once the player saw the same digits
+ * on both and let it in here.
+ */
+export function PhoneLinkDialog({
+  open,
+  onOpenChange,
+  onJoined,
+}: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  onJoined: () => void;
+}) {
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent>
+        {/* The content unmounts when the dialog closes, which ends its link. */}
+        {open && <PhoneLinkContent onClose={() => onOpenChange(false)} onJoined={onJoined} />}
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function PhoneLinkContent({ onClose, onJoined }: { onClose: () => void; onJoined: () => void }) {
+  const { openLink, linkStatus, approveLink, closeLink } = useCloudSession();
+  const [link, setLink] = useState<OpenedLink | null>(null);
+  const [status, setStatus] = useState<LinkStatus | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  // A link the server may still hold, which closing the dialog ends.
+  const linkOpen = useRef(false);
+  const state = status?.state ?? (link ? "waiting" : null);
+  const live = state !== null && LIVE.has(state);
+  const showingCode = state === "waiting";
+
+  function endLink() {
+    if (linkOpen.current) void closeLink().catch(() => {});
+    linkOpen.current = false;
+  }
+  const endOnClose = useEffectEvent(endLink);
+  useEffect(() => () => endOnClose(), []);
+
+  useEffect(() => {
+    if (!showingCode) return;
+    void protectWindow(true).catch(() => {});
+    return () => void protectWindow(false).catch(() => {});
+  }, [showingCode]);
+
+  const heard = useEffectEvent((next: LinkStatus) => {
+    setStatus(next);
+    if (next.state === "joined" || next.state === "ended") linkOpen.current = false;
+    if (next.state === "joined") onJoined();
+  });
+  useEffect(() => {
+    if (!live) return;
+    let stopped = false;
+    let timer = 0;
+    const poll = async () => {
+      try {
+        const next = await linkStatus();
+        if (stopped) return;
+        setError(null);
+        heard(next);
+        if (!LIVE.has(next.state)) return;
+      } catch (pollError) {
+        if (!stopped) setError(describeError(pollError));
+      }
+      if (!stopped) timer = window.setTimeout(() => void poll(), LINK_POLL_MS);
+    };
+    timer = window.setTimeout(() => void poll(), LINK_POLL_MS);
+    return () => {
+      stopped = true;
+      window.clearTimeout(timer);
+    };
+  }, [live, linkStatus]);
+
+  async function act(work: () => Promise<void>) {
+    setBusy(true);
+    setError(null);
+    try {
+      await work();
+    } catch (actError) {
+      setError(describeError(actError));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const showCode = () =>
+    act(async () => {
+      setStatus(null);
+      setLink(null);
+      const opened = await openLink();
+      linkOpen.current = true;
+      setLink(opened);
+    });
+
+  const letIn = (name: string) =>
+    act(async () => {
+      await approveLink();
+      setStatus({ state: "letting_in", name });
+    });
+
+  const turnAway = () =>
+    act(async () => {
+      endLink();
+      onClose();
+    });
+
+  const problem = error && <Notice tone="warning">{error}</Notice>;
+
+  if (status?.state === "asking") {
+    const name = status.name || "the phone";
+    return (
+      <>
+        <DialogHeader>
+          <DialogTitle>Let {name} in?</DialogTitle>
+          <DialogDescription>
+            Only if your phone shows these digits. It then gets the key to your backups and backs up as a device of its
+            own.
+          </DialogDescription>
+        </DialogHeader>
+        <LinkDigits digits={status.digits} />
+        {problem}
+        <DialogFooter>
+          <Button variant="ghost" onClick={() => void turnAway()} disabled={busy}>
+            Turn it away
+          </Button>
+          <Button onClick={() => void letIn(status.name)} disabled={busy}>
+            <Check className="size-4" />
+            Let it in
+          </Button>
+        </DialogFooter>
+      </>
+    );
+  }
+
+  if (status?.state === "letting_in" || status?.state === "joined") {
+    const name = status.name || "Your phone";
+    const joined = status.state === "joined";
+    return (
+      <>
+        <DialogHeader>
+          <DialogTitle>{joined ? `${name} joined` : `Letting ${status.name || "the phone"} in`}</DialogTitle>
+          <DialogDescription>
+            {joined
+              ? `It backs up as a device of its own, and its play comes in like that of your ${DEVICE}s.`
+              : "Waiting for the phone to sign in."}
+          </DialogDescription>
+        </DialogHeader>
+        {!joined && (
+          <p className="flex items-center gap-2 text-sm text-faint">
+            <Loader2 className="size-4 animate-spin" />
+            Signing in
+          </p>
+        )}
+        {problem}
+        <DialogFooter>
+          {joined ? (
+            <Button onClick={onClose}>Done</Button>
+          ) : (
+            <DialogClose render={<Button variant="ghost" />}>Cancel</DialogClose>
+          )}
+        </DialogFooter>
+      </>
+    );
+  }
+
+  return (
+    <>
+      <DialogHeader>
+        <DialogTitle>Add a phone</DialogTitle>
+        <DialogDescription>
+          {status?.state === "ended"
+            ? ENDED[status.reason]
+            : link
+              ? "Scan this code with Vaultime on your phone. It works for one phone and only for a few minutes."
+              : "Your phone joins this account without a password and backs up as a device of its own. On the phone, open Cloud in Vaultime and tap Scan a code."}
+        </DialogDescription>
+      </DialogHeader>
+      {showingCode && link && (
+        <QrCode rows={link.rows} label="Code for your phone" className="mx-auto w-full max-w-64" />
+      )}
+      {problem}
+      <DialogFooter>
+        <DialogClose render={<Button variant="ghost" />}>Cancel</DialogClose>
+        {!showingCode && (
+          <Button onClick={() => void showCode()} disabled={busy}>
+            {busy ? (
+              <Loader2 className="size-4 animate-spin" />
+            ) : status ? (
+              <RotateCcw className="size-4" />
+            ) : (
+              <QrCodeIcon className="size-4" />
+            )}
+            {status ? "Show a new code" : "Show the code"}
+          </Button>
+        )}
+      </DialogFooter>
+    </>
+  );
+}

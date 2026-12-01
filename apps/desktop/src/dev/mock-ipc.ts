@@ -18,7 +18,8 @@
 // fill and send the forms of the cloud page, code and wrongcode on a server
 // that asks for a sign-up code. ?oldaccount=1 signs this PC in with 0.7,
 // ?oldaccount=nokey without its backup key, so the account moves. ?moved=1
-// lets another install back up as this PC.
+// lets another install back up as this PC. ?link=asking lets a phone ask to
+// join once the code for it shows.
 // ?server=1 remembers the mock server, so a signed out page connects to it,
 // and ?server=missing makes every address fail its check.
 // ?cover=add|adjust opens the cover crop dialog on a game page. ?sidebyside=1

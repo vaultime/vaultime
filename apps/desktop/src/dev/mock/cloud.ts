@@ -4,7 +4,7 @@
 // The cloud of the preview, as the core answers for it: one account on a
 // server, with its PCs and backups.
 
-import { DAY_MS, HOUR_MS } from "@/lib/constants";
+import { DAY_MS, HOUR_MS, MINUTE_MS } from "@/lib/constants";
 import { iso, now, params, signedIn, takeoverPreview } from "@/dev/mock/scenario";
 import type { CloudAccount, CloudBackupRecord, CloudDevice, OldAccount } from "@/lib/types";
 
@@ -88,6 +88,28 @@ let mockDevices: CloudDevice[] = [
   { ...cloudDevice, id: "device-test-2", client_device_id: "test-2", device_name: "Vaultime Windows Desktop", this_device: false, app_version: "0.5.0", last_seen_at: iso(now - 29 * HOUR_MS) },
 ];
 
+// ?link=asking lets a phone ask to join once the code for it shows.
+const linkAsks = params.get("link") === "asking";
+let phoneLetIn = false;
+const MOCK_PHONE = "Pixel 9";
+const MOCK_LINK_DIGITS = "482915";
+
+/** The modules of a sample QR code: its three finder squares and a scatter of others. */
+function sampleQrRows(): string[] {
+  const size = 29;
+  const finder = 7;
+  const dark = (x: number, y: number) => {
+    for (const [left, top] of [[0, 0], [size - finder, 0], [0, size - finder]]) {
+      if (x >= left && x < left + finder && y >= top && y < top + finder) {
+        const ring = Math.max(Math.abs(x - left - 3), Math.abs(y - top - 3));
+        return ring !== 2;
+      }
+    }
+    return (x * 7 + y * 13 + x * y) % 5 < 2;
+  };
+  return Array.from({ length: size }, (_, y) => Array.from({ length: size }, (_, x) => (dark(x, y) ? "1" : "0")).join(""));
+}
+
 /** The recovery key as the core reads it, without dashes and in any case. */
 function sameKey(typed: unknown) {
   const plain = (key: string) => key.replace(/[-\s]/g, "").toUpperCase();
@@ -160,6 +182,22 @@ export function cloudIpc(cmd: string, args: Record<string, unknown>): unknown {
       return null;
     case "cloud_reclaim_pc":
       writerMoved = false;
+      return null;
+    case "cloud_open_link":
+      reachable();
+      phoneLetIn = false;
+      return { text: "vaultime-link:1?preview", rows: sampleQrRows(), expires_at: iso(now + 5 * MINUTE_MS) };
+    case "cloud_link_status":
+      if (phoneLetIn) return { state: "joined", name: MOCK_PHONE };
+      return linkAsks ? { state: "asking", name: MOCK_PHONE, digits: MOCK_LINK_DIGITS } : { state: "waiting" };
+    case "cloud_approve_link":
+      phoneLetIn = true;
+      mockDevices = [
+        ...mockDevices,
+        { ...cloudDevice, id: "device-phone", client_device_id: "phone", device_name: MOCK_PHONE, platform: "android", this_device: false },
+      ];
+      return null;
+    case "cloud_close_link":
       return null;
     default:
       return undefined;

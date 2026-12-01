@@ -192,6 +192,30 @@ export const SAMPLE_POPUPS: SamplePopup[] = [
     open: click(/^New recovery key$/),
   },
   {
+    name: "the code for a phone",
+    path: "/cloud?cloud=1",
+    text: "Your devices",
+    sources: ["features/cloud/PhoneLinkDialog.tsx"],
+    open: async (page) => {
+      await click(/^Add a phone$/)(page);
+      await click(/^Show the code$/)(page);
+      await page.getByRole("img", { name: "Code for your phone" }).waitFor();
+    },
+    only: "desktop",
+  },
+  {
+    name: "a phone asks to join",
+    path: "/cloud?cloud=1&link=asking",
+    text: "Your devices",
+    sources: ["features/cloud/PhoneLinkDialog.tsx"],
+    open: async (page) => {
+      await click(/^Add a phone$/)(page);
+      await click(/^Show the code$/)(page);
+      await page.getByRole("button", { name: "Let it in" }).waitFor();
+    },
+    only: "desktop",
+  },
+  {
     name: "a day of the year",
     path: "/stats",
     text: "Longest streak",

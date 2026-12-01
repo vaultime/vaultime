@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { useEffect, useState } from "react";
+import { Smartphone } from "lucide-react";
 import { PageRow, PageSection } from "@/components/layout/Page";
 import { Button } from "@/components/ui/button";
 import type { CloudDevice } from "@/lib/types";
@@ -9,13 +10,17 @@ import { describeError } from "@/lib/utils";
 import { platformName } from "@/lib/words";
 import { formatTimestamp } from "./backups";
 import { useCloudSession } from "./cloud-context";
-import { DEVICE } from "@/lib/platform";
+import { DEVICE, PHONE } from "@/lib/platform";
+import { PhoneLinkDialog } from "./PhoneLinkDialog";
 
 /** Every PC signed in to the account, and signing out the ones gone. */
 export function RegisteredPcsSection({ onError }: { onError: (message: string | null) => void }) {
   const { account, listDevices, removeDevice } = useCloudSession();
   const [devices, setDevices] = useState<CloudDevice[] | null>(null);
   const [removing, setRemoving] = useState<string | null>(null);
+  const [adding, setAdding] = useState(false);
+  // Counts phones that joined, so the list is read again.
+  const [joined, setJoined] = useState(0);
 
   // Read again for another account.
   const accountId = account?.account_id ?? null;
@@ -31,7 +36,7 @@ export function RegisteredPcsSection({ onError }: { onError: (message: string | 
     return () => {
       cancelled = true;
     };
-  }, [accountId, listDevices, onError]);
+  }, [accountId, joined, listDevices, onError]);
 
   async function remove(id: string) {
     onError(null);
@@ -49,8 +54,8 @@ export function RegisteredPcsSection({ onError }: { onError: (message: string | 
   if (!devices || devices.length === 0) return null;
   return (
     <PageSection
-      title={`Your ${DEVICE}s`}
-      description={`Every ${DEVICE} signed in to this account. Removing one signs it out and frees its place, and its backups stay.`}
+      title="Your devices"
+      description="Every device signed in to this account. Removing one signs it out and frees its place, and its backups stay."
     >
       {devices.map((each) => (
         <PageRow
@@ -65,6 +70,15 @@ export function RegisteredPcsSection({ onError }: { onError: (message: string | 
           )}
         </PageRow>
       ))}
+      {!PHONE && (
+        <>
+          <Button variant="outline" size="sm" className="mt-4" onClick={() => setAdding(true)}>
+            <Smartphone className="size-3.5" />
+            Add a phone
+          </Button>
+          <PhoneLinkDialog open={adding} onOpenChange={setAdding} onJoined={() => setJoined((count) => count + 1)} />
+        </>
+      )}
     </PageSection>
   );
 }
