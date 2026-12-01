@@ -5,6 +5,7 @@
 //! sign-in and the account key in the OS credential store. The page only
 //! passes what the player typed and never holds a token or a key.
 
+use std::path::Path;
 use std::sync::Arc;
 
 use serde::Serialize;
@@ -113,6 +114,20 @@ pub async fn cloud_change_password(
 #[tauri::command]
 pub async fn cloud_new_recovery_key() -> Result<String, VaultimeError> {
     on_blocking_pool(account::new_recovery_key).await
+}
+
+/// Saves the recovery key the page shows to a text file the player picked.
+/// Returns where it went.
+#[tauri::command]
+pub async fn cloud_save_recovery_key(
+    path: String,
+    recovery_key: String,
+) -> Result<String, VaultimeError> {
+    on_blocking_pool(move || {
+        account::save_recovery_key(Path::new(&path), &recovery_key)
+            .map(|path| path.display().to_string())
+    })
+    .await
 }
 
 /// Tells the server this device's name and version again, as after a rename.

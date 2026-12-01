@@ -6,6 +6,10 @@
 //! credential store, and the page learns only whether it worked. Every
 //! change the server keeps is signed with the account key.
 
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
 use chrono::{DateTime, Utc};
 use reqwest::{Method, StatusCode};
 use serde::{Deserialize, Serialize};
@@ -505,6 +509,47 @@ pub fn sign_out() -> Result<()> {
         }
     }
     session::forget()
+}
+
+/// Writes `recovery_key` to `path`, a text file, as a short note that
+/// names the account, for the player to keep. Returns where it went, with
+/// the extension a save dialog on Linux leaves off.
+pub fn save_recovery_key(path: &Path, recovery_key: &str) -> Result<PathBuf> {
+    let path = match path.extension().and_then(|extension| extension.to_str()) {
+        None => path.with_extension("txt"),
+        Some(extension) if extension.eq_ignore_ascii_case("txt") => path.to_path_buf(),
+        Some(_) => {
+            return Err(VaultimeError::Invalid(
+                "the recovery key can only be saved as a .txt file".into(),
+            ));
+        }
+    };
+    let key = RecoveryKey::parse(recovery_key)
+        .ok_or_else(|| VaultimeError::Invalid("this is not a recovery key".into()))?;
+    let account = session::kept()
+        .ok()
+        .flatten()
+        .map(|kept| format!("Account: {} on {}\n", kept.username, kept.server))
+        .unwrap_or_default();
+    let note = format!(
+        "Vaultime recovery key\n\n{account}Recovery key: {}\n\n\
+         It sets a new password for the account if you forget yours.\n\
+         Keep it where only you can reach it.\n",
+        key.display()
+    );
+    write_private(&path, note.as_bytes()).map_err(|error| {
+        VaultimeError::Invalid(format!("could not save the recovery key: {error}"))
+    })?;
+    Ok(path)
+}
+
+/// Writes a file that only its owner may read, where the system knows owners.
+fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    options.open(path)?.write_all(bytes)
 }
 
 /// Asks the server for the account's settings and its sign-in with the
@@ -1077,6 +1122,48 @@ mod tests {
         assert_eq!(served.join().unwrap().len(), 1);
         assert_eq!(old_account().unwrap(), None);
         assert_eq!(session::kept().unwrap(), None);
+    }
+
+    #[test]
+    fn the_recovery_key_is_saved_as_a_note_that_names_the_account() {
+        let dir = crate::test_support::scratch("recovery-note");
+        fs::create_dir_all(&dir).unwrap();
+        let key = RecoveryKey::new().unwrap().display();
+        assert!(save_recovery_key(&dir.join("key.exe"), &key).is_err());
+        assert!(save_recovery_key(&dir.join("key.txt"), "not a key").is_err());
+        assert_eq!(
+            save_recovery_key(&dir.join("typed without one"), &key).unwrap(),
+            dir.join("typed without one.txt")
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(dir.join("typed without one.txt"))
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+
+        let stored = Stored {
+            server: "https://vaultime.example.com".into(),
+            account_id: "account-1".into(),
+            username: "anna".into(),
+            device_id: "device-1".into(),
+            access_token: "access".into(),
+            refresh_token: "refresh".into(),
+            expires_at: Utc::now(),
+            refresh_expires_at: Utc::now(),
+        };
+        session::keep(&stored, &AccountKey::new().unwrap()).unwrap();
+        let path = dir.join("Vaultime recovery key.TXT");
+        assert_eq!(save_recovery_key(&path, &key.to_lowercase()).unwrap(), path);
+        let note = fs::read_to_string(&path).unwrap();
+        assert!(
+            note.contains("Account: anna on https://vaultime.example.com"),
+            "{note}"
+        );
+        assert!(note.contains(&format!("Recovery key: {key}\n")), "{note}");
     }
 
     #[test]

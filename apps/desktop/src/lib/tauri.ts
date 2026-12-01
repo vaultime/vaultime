@@ -116,6 +116,11 @@ export async function checkCloudServer(address: string): Promise<CloudServerInfo
   return invoke<CloudServerInfo>("check_cloud_server", { address });
 }
 
+/** Saves a recovery key the page shows to a text file the player picked. Returns where it went. */
+export async function cloudSaveRecoveryKey(path: string, recoveryKey: string): Promise<string> {
+  return invoke<string>("cloud_save_recovery_key", { path, recoveryKey });
+}
+
 /** The account this PC is signed in to, if any. */
 export async function cloudAccount(): Promise<CloudAccount | null> {
   return invoke<CloudAccount | null>("cloud_account");
