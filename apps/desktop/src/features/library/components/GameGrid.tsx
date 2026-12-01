@@ -349,8 +349,7 @@ function GameTile({
           {(recentSuspiciousCount > 0 || recentRecoveredCount > 0) && (
             <Badge
               variant={recentSuspiciousCount > 0 ? "amber" : "sky"}
-              className="absolute top-2 left-2 bg-ink/85"
-              data-layout-allow="near-miss -- the badge sits on the cover, apart from the lines under it"
+              className="absolute top-3 left-3 bg-ink/85"
               title={
                 recentSuspiciousCount > 0
                   ? `${plural(recentSuspiciousCount, "session")} with a clock jump or a record changed outside Vaultime in the last ${TRUST_BADGE_RECENT_DAYS} days`
