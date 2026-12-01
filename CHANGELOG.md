@@ -38,6 +38,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Made for touch screens too.** On a touch screen without a mouse, like a tablet without its keyboard, every control takes a whole fingertip, rows and fields grow to match, and the tools that showed only under the mouse, like a game's menu or removing a cover, show there as well.
 - **More contrast when your system asks for it.** Where your system asks apps for more contrast, faint text and lines move closer to the color of the text, and the panels hide the art behind them.
 - **The middle of the logo stands apart.** The pin of the clock hands now sits in a small ring cut out of them, so it shows even where the accent is a grey close to white, in the app, its icons and the tray.
+- **Legacy Games has its mark.** Games from Legacy Games show its mark wherever Vaultime names their launcher, instead of a plain shop.
 - **The taskbar and the shortcuts keep the Vaultime logo.** They no longer take your accent, as Windows and Linux desktops show them from the installed files and often kept an old color. Shortcuts and the Linux app menu that wore an accent get the installed logo back. The tray icon still takes the accent.
 
 ### Fixes
