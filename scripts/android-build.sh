@@ -20,8 +20,10 @@ mkdir -p "$out"
 # The sources are copied into the container so the Windows node_modules and
 # build folders stay untouched. Gradle and cargo keep their caches in volumes.
 # The build scripts of tauri, wry and the app write the files listed in kept
-# and build again when they change, so they keep their times from the last
-# build, and the build Gradle asks for after the first finds nothing to do.
+# and build again when most of them change, so they keep their times from the
+# last build, and the build Gradle asks for after the first finds nothing to
+# do. A build that runs no script still has them, like the keep rules without
+# which R8 strips what the core calls.
 docker run --rm \
   --mount "type=bind,source=$repo,target=/src,readonly" \
   --mount "type=bind,source=$out,target=/out" \
@@ -39,8 +41,10 @@ docker run --rm \
       --exclude=apps/desktop/src-tauri/gen/android/app/build \
       --exclude=apps/desktop/src-tauri/gen/android/.gradle -cf - . | tar -C /build -xf -
     gen=/build/apps/desktop/src-tauri/gen/android
-    kept="tauri.settings.gradle app/tauri.build.gradle.kts app/src/main/java/com/vaultime/app/generated"
-    cp -a /kept/. "$gen/"
+    kept="tauri.settings.gradle app/tauri.build.gradle.kts app/proguard-tauri.pro app/src/main/java/com/vaultime/app/generated"
+    # Only a full set goes back. Without one the build scripts run and write
+    # it all anew, which a set kept by an older list needs.
+    if (cd /kept && ls -d $kept >/dev/null 2>&1); then cp -a /kept/. "$gen/"; fi
     if ! bash /build/packaging/android/build.sh "$@" >/tmp/android-build.log 2>&1; then
       tail -n 60 /tmp/android-build.log
       exit 1
