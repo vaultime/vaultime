@@ -9,7 +9,7 @@ use std::net::SocketAddr;
 use axum::Json;
 use axum::body::Bytes;
 use axum::extract::{ConnectInfo, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::{HeaderMap, Method, StatusCode, Uri};
 use uuid::Uuid;
 
 use super::auth::{
@@ -22,19 +22,18 @@ use crate::auth::{
     DeviceSession, check_signup_code, create_device_access_token, generate_refresh_token,
     hash_refresh_token, refresh_token_expiry,
 };
+use crate::challenges::{Purpose, SIGNATURE_HEADER, issue, signed_by_account};
 use crate::error::{AppError, AppResult};
+use crate::failures;
 use crate::keys::{
-    KdfSettings, LoginKind, check_key_id, check_wrap, login_hash, new_username, sign_in_name,
-    signing_key, verify_sign_up,
+    KdfSettings, LoginKind, check_key_id, check_wrap, login_hash, new_username, same_hash,
+    sign_in_name, signing_key, verify_sign_up,
 };
 use crate::limits::client_key;
 use crate::models::{
-    AccountResponse, KdfSettingsRequest, NewAccountRequest, RefreshRequest, SessionResponse,
-    TokensResponse,
+    AccountResponse, KdfSettingsRequest, LoginKeyRequest, NewAccountRequest, RefreshRequest,
+    RegisterDeviceRequest, SessionResponse, SignInResponse, TokensResponse,
 };
-
-/// The header that carries the signature of a request the account signs.
-pub const SIGNATURE_HEADER: &str = "vaultime-signature";
 
 /// How the app has to stretch the password of an account before it signs
 /// in. A name of no account, or of one from 0.7, gets made-up settings that
@@ -184,6 +183,120 @@ pub async fn sign_up(
     ))
 }
 
+/// Checks a login key. A right one gets the wrapped account key and a
+/// challenge the app signs to register its device, which only an app that
+/// opened the account key can do.
+pub async fn login(
+    State(state): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Json(payload): Json<LoginKeyRequest>,
+) -> AppResult<Json<SignInResponse>> {
+    let name = sign_in_name(&payload.username)?;
+    let client = client_key(peer, &headers);
+    let name_and_client = format!("{name} {client}");
+    let limits = &state.limits;
+    if !limits.auth_by_client.allow(&client)
+        || limits
+            .failures_by_email_and_client
+            .blocked(&name_and_client)
+    {
+        return Err(AppError::too_many_requests());
+    }
+    let failures_key = failures::name_key(&name);
+    failures::check(&state.db, &failures_key).await?;
+    let presented = login_hash(&LoginKind::Password, &payload.login_key)?;
+
+    let row = sqlx::query_as::<_, (Uuid, String, String, String, String)>(
+        "SELECT a.id, a.access_state, k.login_hash, k.password_wrap, k.key_id
+         FROM cloud_accounts a
+         JOIN cloud_account_keys k ON k.account_id = a.id
+         WHERE a.username = $1",
+    )
+    .bind(&name)
+    .fetch_optional(&state.db)
+    .await?;
+    // An account of 0.7 has no keys and fails like a name of no account.
+    let Some((account_id, access_state, _, password_wrap, key_id)) =
+        row.filter(|row| same_hash(&row.2, &presented))
+    else {
+        limits.failures_by_email_and_client.record(&name_and_client);
+        failures::record(&state.db, &failures_key).await?;
+        return Err(AppError::unauthorized("invalid username or password"));
+    };
+    failures::forget(&state.db, &failures_key).await?;
+    if access_state != "active" {
+        return Err(AppError::forbidden("this account is locked"));
+    }
+    let challenge = issue(&state.db, account_id, Purpose::SignIn).await?;
+    Ok(Json(SignInResponse {
+        account_id,
+        challenge,
+        password_wrap,
+        key_id,
+    }))
+}
+
+/// Registers the device of a sign-in, signed over the sign-in's challenge,
+/// and gives it a session of its own.
+pub async fn register_device(
+    State(state): State<AppState>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> AppResult<Json<SessionResponse>> {
+    let payload: RegisterDeviceRequest = serde_json::from_slice(&body)
+        .map_err(|error| AppError::bad_request(format!("the request is not a device: {error}")))?;
+    let device = NewDevice::of(&payload)?;
+    let mut tx = state.db.begin().await?;
+    let account_id = signed_by_account(
+        &mut tx,
+        &headers,
+        (method.as_str(), uri.path()),
+        &body,
+        Purpose::SignIn,
+    )
+    .await?;
+    let username = sqlx::query_scalar::<_, String>(
+        "UPDATE cloud_accounts SET last_login_at = NOW() WHERE id = $1 RETURNING username",
+    )
+    .bind(account_id)
+    .fetch_one(&mut *tx)
+    .await?;
+    let device = upsert(&mut tx, account_id, device).await?;
+    let session = DeviceSession {
+        account_id,
+        device_id: device.id,
+        family_id: Uuid::new_v4(),
+    };
+    let refresh_token = generate_refresh_token()?;
+    let refresh_expires_at = refresh_token_expiry();
+    insert_refresh_token(
+        &mut *tx,
+        account_id,
+        session.family_id,
+        &hash_refresh_token(&refresh_token, &state.config.refresh_token_pepper),
+        user_agent(&headers),
+        refresh_expires_at,
+        Some(device.id),
+    )
+    .await?;
+    tx.commit().await?;
+    let (access_token, expires_at) = create_device_access_token(&state.config, &session)?;
+    Ok(Json(SessionResponse {
+        access_token,
+        refresh_token,
+        expires_at,
+        refresh_expires_at,
+        account: AccountResponse {
+            id: account_id,
+            username,
+        },
+        device,
+    }))
+}
+
 /// Renews the session of a device.
 pub async fn refresh(
     State(state): State<AppState>,
@@ -229,6 +342,90 @@ mod tests {
 
     use crate::constants::DEFAULT_KDF_MEMORY_KIB;
     use crate::testing::{NewAccount, Server, error_of};
+
+    #[sqlx::test]
+    async fn a_device_signs_in_with_the_login_key_and_its_signed_registration(db: PgPool) {
+        let server = Server::new(db.clone());
+        let anna = NewAccount::new("anna");
+        server
+            .sign_up_with_keys(&anna, anna.signature_of_body())
+            .await;
+
+        let (status, answer) = server.log_in(" Anna ", &anna.login_key()).await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        assert_eq!(answer["password_wrap"], anna.body()["password_wrap"]);
+        let challenge = answer["challenge"].as_str().unwrap().to_owned();
+        let phone = json!({
+            "client_device_id": "phone-anna", "device_name": "Vaultime Android",
+            "platform": "android", "app_version": "0.8.0",
+        });
+        let signature = anna.sign_change(&challenge, "POST", "/v2/devices/register", &phone);
+        let (status, session) = server
+            .send_signed(
+                Method::POST,
+                "/v2/devices/register",
+                None,
+                &phone,
+                signature.clone(),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{session}");
+        assert_eq!(session["account"]["username"], "anna");
+        let access = session["access_token"].as_str().unwrap().to_owned();
+        let (_, devices) = server
+            .send(Method::GET, "/v2/devices", Some(&access), None)
+            .await;
+        assert_eq!(devices.as_array().unwrap().len(), 2);
+
+        // A challenge works once.
+        let (status, _) = server
+            .send_signed(
+                Method::POST,
+                "/v2/devices/register",
+                None,
+                &phone,
+                signature,
+            )
+            .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+
+        // Only the account key signs: a login key alone registers nothing.
+        let (_, answer) = server.log_in("anna", &anna.login_key()).await;
+        let challenge = answer["challenge"].as_str().unwrap();
+        let stranger = NewAccount::new("mallory");
+        let forged = stranger.sign_change(challenge, "POST", "/v2/devices/register", &phone);
+        let (status, _) = server
+            .send_signed(Method::POST, "/v2/devices/register", None, &phone, forged)
+            .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+    }
+
+    #[sqlx::test]
+    async fn a_wrong_login_key_and_an_unknown_name_fail_alike_and_count(db: PgPool) {
+        let server = Server::new(db.clone());
+        let anna = NewAccount::new("anna");
+        server
+            .sign_up_with_keys(&anna, anna.signature_of_body())
+            .await;
+        server.sign_up("player@example.com").await;
+        let wrong = NewAccount::new("ben").login_key();
+        for (name, key) in [
+            ("anna", wrong.clone()),
+            ("nobody", wrong.clone()),
+            ("player@example.com", wrong),
+        ] {
+            let (status, answer) = server.log_in(name, &key).await;
+            assert_eq!(status, StatusCode::UNAUTHORIZED, "{name}: {answer}");
+            assert_eq!(error_of(&answer).1, "invalid username or password");
+        }
+        let counted: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM cloud_sign_in_failures")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        assert_eq!(counted, 3);
+        let (status, _) = server.log_in("anna", &anna.login_key()).await;
+        assert_eq!(status, StatusCode::OK);
+    }
 
     #[sqlx::test]
     async fn an_account_signs_up_with_its_keys_and_a_device_session(db: PgPool) {

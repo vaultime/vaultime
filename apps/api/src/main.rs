@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 mod auth;
+mod challenges;
 mod config;
 mod constants;
 mod error;
@@ -196,6 +197,10 @@ mod tests {
         (
             12,
             "c42ea1436c56596c84837a33c60674d3ae5c46e6488f3aa8d335b07a48cca904e2e41f27075faa21979ca9180e9667ce",
+        ),
+        (
+            13,
+            "3431bb43a3fbecf24df6c8312d09e25ae7571f6b8570e47036849758be2827f0256b84f8ff794e84cea625e4c057a9f2",
         ),
     ];
 

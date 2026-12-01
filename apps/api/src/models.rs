@@ -43,6 +43,23 @@ pub struct NewAccountRequest {
     pub device: RegisterDeviceRequest,
 }
 
+/// A sign-in of an account from 0.8 on.
+#[derive(Debug, Deserialize)]
+pub struct LoginKeyRequest {
+    pub username: String,
+    pub login_key: String,
+}
+
+/// What a right login key gets: the wrapped account key, which only the
+/// app opens, and a challenge to sign the device's registration with.
+#[derive(Debug, Serialize)]
+pub struct SignInResponse {
+    pub account_id: Uuid,
+    pub challenge: String,
+    pub password_wrap: String,
+    pub key_id: String,
+}
+
 /// New tokens of a session that belongs to a device.
 #[derive(Debug, Serialize)]
 pub struct TokensResponse {

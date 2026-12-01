@@ -59,6 +59,10 @@ pub const LOGIN_KEY_BYTES: usize = 32;
 pub const KEY_ID_BYTES: usize = 16;
 /// Longest wrapped account key, in hex characters. A wrap of today is 144.
 pub const MAX_WRAP_HEX_CHARS: usize = 512;
+/// Random bytes in a challenge the account's signing key signs.
+pub const CHALLENGE_BYTES: usize = 32;
+/// How long a challenge may be used, in seconds.
+pub const CHALLENGE_TTL_SECS: i64 = 5 * 60;
 /// Fewest characters in a new username.
 pub const USERNAME_MIN_CHARS: usize = 3;
 /// Most characters in a new username.

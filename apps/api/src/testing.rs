@@ -95,6 +95,18 @@ impl NewAccount {
         change(&mut self.body);
     }
 
+    pub fn login_key(&self) -> String {
+        self.body["login_key"].as_str().unwrap().to_owned()
+    }
+
+    /// The header of a request signed over `challenge`, as the app makes it.
+    pub fn sign_change(&self, challenge: &str, method: &str, path: &str, body: &Value) -> String {
+        let digest = hex::encode(Sha256::digest(body.to_string().as_bytes()));
+        let message = format!("vaultime change v1\n{challenge}\n{method} {path}\n{digest}");
+        let signature = hex::encode(self.signer.sign(message.as_bytes()).to_bytes());
+        format!("{challenge}.{signature}")
+    }
+
     /// The signature of the sign-up as the app would make it.
     pub fn signature_of_body(&self) -> String {
         let digest = hex::encode(Sha256::digest(self.body.to_string().as_bytes()));
@@ -217,6 +229,12 @@ impl Server {
             signature,
         )
         .await
+    }
+
+    pub async fn log_in(&self, username: &str, login_key: &str) -> (StatusCode, Value) {
+        let body = json!({ "username": username, "login_key": login_key });
+        self.send(Method::POST, "/v2/auth/login", None, Some(body))
+            .await
     }
 
     /// A JSON request with `signature` in its signature header.

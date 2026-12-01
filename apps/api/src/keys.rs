@@ -133,6 +133,32 @@ pub fn verify_sign_up(key: &VerifyingKey, body: &[u8], signature: Option<&str>) 
     verify(key, &message, signature)
 }
 
+/// Checks the account's signature over a request it makes with one of its
+/// challenges: the method, the path and the body.
+pub fn verify_change(
+    key: &VerifyingKey,
+    challenge: &str,
+    (method, path): (&str, &str),
+    body: &[u8],
+    signature: &str,
+) -> AppResult<()> {
+    let message = format!(
+        "vaultime change v1\n{challenge}\n{method} {path}\n{}",
+        hex::encode(Sha256::digest(body))
+    );
+    verify(key, message.as_bytes(), Some(signature))
+}
+
+/// Compares two hashes in a time that does not depend on where they differ.
+pub fn same_hash(stored: &str, presented: &str) -> bool {
+    stored.len() == presented.len()
+        && stored
+            .bytes()
+            .zip(presented.bytes())
+            .fold(0_u8, |differs, (a, b)| differs | (a ^ b))
+            == 0
+}
+
 fn verify(key: &VerifyingKey, message: &[u8], signature: Option<&str>) -> AppResult<()> {
     let refused = || AppError::forbidden("the request is not signed by the account");
     let bytes: [u8; 64] = signature
@@ -247,6 +273,40 @@ mod tests {
         assert!(verify_sign_up(&key, body, None).is_err());
         let other = SigningKey::from_bytes(&[8; 32]).verifying_key();
         assert!(verify_sign_up(&other, body, Some(&signature)).is_err());
+    }
+
+    #[test]
+    fn a_change_is_signed_over_its_challenge_method_path_and_body() {
+        use ed25519_dalek::{Signer, SigningKey};
+        let signer = SigningKey::from_bytes(&[9; 32]);
+        let key = signer.verifying_key();
+        let body = br#"{"device_name":"Desk"}"#;
+        let message = format!(
+            "vaultime change v1\nc0ffee\nPOST /v2/devices/register\n{}",
+            hex::encode(Sha256::digest(body))
+        );
+        let signature = hex::encode(signer.sign(message.as_bytes()).to_bytes());
+        let request = ("POST", "/v2/devices/register");
+        assert!(verify_change(&key, "c0ffee", request, body, &signature).is_ok());
+        assert!(verify_change(&key, "c0ffef", request, body, &signature).is_err());
+        assert!(
+            verify_change(
+                &key,
+                "c0ffee",
+                ("DELETE", "/v2/devices/register"),
+                body,
+                &signature
+            )
+            .is_err()
+        );
+        assert!(verify_change(&key, "c0ffee", request, b"{}", &signature).is_err());
+    }
+
+    #[test]
+    fn hashes_compare_whole() {
+        assert!(same_hash("abcd", "abcd"));
+        assert!(!same_hash("abcd", "abce"));
+        assert!(!same_hash("abcd", "abc"));
     }
 
     #[test]

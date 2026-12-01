@@ -1,0 +1,99 @@
+// SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! One-time challenges an account's signing key signs, so only an app that
+//! holds the account key can register a device or change the account. A
+//! login key alone, as a proxy's log might hold it, is not enough.
+
+use axum::http::HeaderMap;
+use chrono::{Duration, Utc};
+use sha2::{Digest, Sha256};
+use sqlx::{PgExecutor, Postgres, Transaction};
+use uuid::Uuid;
+
+use crate::auth::random_bytes;
+use crate::constants::{CHALLENGE_BYTES, CHALLENGE_TTL_SECS};
+use crate::error::{AppError, AppResult};
+use crate::keys::{signing_key, verify_change};
+
+/// The header that carries a challenge and the account's signature over a request.
+pub const SIGNATURE_HEADER: &str = "vaultime-signature";
+
+/// What a challenge may be used for.
+#[derive(Clone, Copy)]
+pub enum Purpose {
+    /// Registering the device after the password was right.
+    SignIn,
+}
+
+impl Purpose {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::SignIn => "sign_in",
+        }
+    }
+}
+
+/// Hands out a challenge for the account, good once and for a few minutes.
+pub async fn issue<'e>(
+    db: impl PgExecutor<'e>,
+    account_id: Uuid,
+    purpose: Purpose,
+) -> AppResult<String> {
+    let challenge = hex::encode(random_bytes::<CHALLENGE_BYTES>()?);
+    sqlx::query(
+        "INSERT INTO cloud_challenges (challenge_hash, account_id, purpose, expires_at)
+         VALUES ($1, $2, $3, $4)",
+    )
+    .bind(digest(&challenge))
+    .bind(account_id)
+    .bind(purpose.as_str())
+    .bind(Utc::now() + Duration::seconds(CHALLENGE_TTL_SECS))
+    .execute(db)
+    .await?;
+    Ok(challenge)
+}
+
+/// Checks that the account's signing key signed this request over one of
+/// its challenges, and uses that challenge up. Returns the account.
+pub async fn signed_by_account(
+    tx: &mut Transaction<'_, Postgres>,
+    headers: &HeaderMap,
+    request: (&str, &str),
+    body: &[u8],
+    purpose: Purpose,
+) -> AppResult<Uuid> {
+    let refused = || AppError::forbidden("the request is not signed by the account");
+    let (challenge, signature) = headers
+        .get(SIGNATURE_HEADER)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.split_once('.'))
+        .ok_or_else(refused)?;
+    // Used up even when the signature fails, so a challenge is never guessed at.
+    let (account_id, key) = sqlx::query_as::<_, (Uuid, String)>(
+        "DELETE FROM cloud_challenges c
+         USING cloud_account_keys k
+         WHERE c.challenge_hash = $1 AND c.purpose = $2 AND c.expires_at > NOW()
+           AND k.account_id = c.account_id
+         RETURNING c.account_id, k.signing_key",
+    )
+    .bind(digest(challenge))
+    .bind(purpose.as_str())
+    .fetch_optional(&mut **tx)
+    .await?
+    .ok_or_else(refused)?;
+    verify_change(&signing_key(&key)?, challenge, request, body, signature)?;
+    Ok(account_id)
+}
+
+/// Drops challenges nobody used in time.
+pub async fn prune<'e>(db: impl PgExecutor<'e>) -> AppResult<()> {
+    sqlx::query("DELETE FROM cloud_challenges WHERE expires_at < NOW()")
+        .execute(db)
+        .await?;
+    Ok(())
+}
+
+fn digest(challenge: &str) -> String {
+    hex::encode(Sha256::digest(challenge.as_bytes()))
+}
