@@ -13,29 +13,63 @@ use crate::constants::{MAX_DEVICE_FIELD_CHARS, MAX_DEVICES_PER_ACCOUNT, MAX_SEAL
 use crate::error::{AppError, AppResult};
 use crate::models::{DeviceResponse, RegisterDeviceRequest};
 
+/// A device as it registers, its fields checked.
+pub(super) struct NewDevice {
+    client_device_id: String,
+    device_name: String,
+    platform: String,
+    app_version: String,
+    sealed_name: Option<String>,
+}
+
+impl NewDevice {
+    pub(super) fn of(payload: &RegisterDeviceRequest) -> AppResult<Self> {
+        Ok(Self {
+            client_device_id: trim_required(&payload.client_device_id, "client_device_id")?,
+            device_name: trim_required(&payload.device_name, "device_name")?,
+            platform: trim_required(&payload.platform, "platform")?,
+            app_version: trim_required(&payload.app_version, "app_version")?,
+            sealed_name: sealed_hex(payload.sealed_name.as_deref(), "sealed_name")?,
+        })
+    }
+}
+
 pub async fn register(
     auth: AuthenticatedAccount,
     State(state): State<AppState>,
     Json(payload): Json<RegisterDeviceRequest>,
 ) -> AppResult<Json<DeviceResponse>> {
-    let client_device_id = trim_required(&payload.client_device_id, "client_device_id")?;
-    let device_name = trim_required(&payload.device_name, "device_name")?;
-    let platform = trim_required(&payload.platform, "platform")?;
-    let app_version = trim_required(&payload.app_version, "app_version")?;
-    let sealed_name = sealed_hex(payload.sealed_name.as_deref(), "sealed_name")?;
+    let device = NewDevice::of(&payload)?;
+    let mut tx = state.db.begin().await?;
+    let row = upsert(&mut tx, auth.account_id, device).await?;
+    tx.commit().await?;
+    Ok(Json(row))
+}
 
+/// Registers a device of the account or updates the one with the same id.
+pub(super) async fn upsert(
+    tx: &mut Transaction<'_, Postgres>,
+    account_id: Uuid,
+    device: NewDevice,
+) -> AppResult<DeviceResponse> {
+    let NewDevice {
+        client_device_id,
+        device_name,
+        platform,
+        app_version,
+        sealed_name,
+    } = device;
     // One registration at a time per account, so two at once cannot both
     // take the last free place.
-    let mut tx = state.db.begin().await?;
-    lock_account(&mut tx, "devices", auth.account_id).await?;
+    lock_account(tx, "devices", account_id).await?;
     let (known, devices) = sqlx::query_as::<_, (bool, i64)>(
         "SELECT
              EXISTS(SELECT 1 FROM cloud_devices WHERE account_id = $1 AND client_device_id = $2),
              (SELECT COUNT(*) FROM cloud_devices WHERE account_id = $1)",
     )
-    .bind(auth.account_id)
+    .bind(account_id)
     .bind(&client_device_id)
-    .fetch_one(&mut *tx)
+    .fetch_one(&mut **tx)
     .await?;
     if !known && devices >= MAX_DEVICES_PER_ACCOUNT {
         return Err(AppError::conflict(format!(
@@ -72,17 +106,15 @@ pub async fn register(
             last_seen_at
         "#,
     )
-    .bind(auth.account_id)
+    .bind(account_id)
     .bind(client_device_id)
     .bind(device_name)
     .bind(platform)
     .bind(app_version)
     .bind(sealed_name)
-    .fetch_one(&mut *tx)
+    .fetch_one(&mut **tx)
     .await?;
-    tx.commit().await?;
-
-    Ok(Json(row))
+    Ok(row)
 }
 
 /// The devices of the account, the one seen last first.
@@ -90,6 +122,10 @@ pub async fn list(
     auth: AuthenticatedAccount,
     State(state): State<AppState>,
 ) -> AppResult<Json<Vec<DeviceResponse>>> {
+    rows_of(&state, auth.account_id).await
+}
+
+async fn rows_of(state: &AppState, account_id: Uuid) -> AppResult<Json<Vec<DeviceResponse>>> {
     let rows = sqlx::query_as::<_, DeviceResponse>(
         "SELECT id, client_device_id, device_name, platform, app_version, sealed_name,
              registered_at, last_seen_at
@@ -97,7 +133,7 @@ pub async fn list(
          WHERE account_id = $1
          ORDER BY last_seen_at DESC, id",
     )
-    .bind(auth.account_id)
+    .bind(account_id)
     .fetch_all(&state.db)
     .await?;
     Ok(Json(rows))

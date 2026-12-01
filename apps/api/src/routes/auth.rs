@@ -25,7 +25,16 @@ use crate::models::{
 };
 
 /// Why a sign-up is turned away while the server takes no new accounts.
-const NO_NEW_ACCOUNTS: &str = "this server takes no new accounts";
+pub(super) const NO_NEW_ACCOUNTS: &str = "this server takes no new accounts";
+
+/// Holds back other sign-ups until `tx` ends, so two at once cannot both
+/// take the last place under the cap.
+pub(super) async fn lock_sign_ups(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>) -> AppResult<()> {
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('accounts', 0))")
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
+}
 
 /// Whether the server still takes accounts under the operator's cap.
 pub(super) async fn below_account_cap<'e>(
@@ -82,10 +91,7 @@ pub async fn sign_up(
 
     // The hash ran before, so the transaction holds its connection only briefly.
     let mut tx = state.db.begin().await?;
-    // One sign-up at a time, so two at once cannot both take the last place.
-    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('accounts', 0))")
-        .execute(&mut *tx)
-        .await?;
+    lock_sign_ups(&mut tx).await?;
     if !below_account_cap(&mut *tx, state.config.max_accounts).await? {
         return Err(AppError::forbidden(NO_NEW_ACCOUNTS));
     }
@@ -287,6 +293,7 @@ pub async fn refresh(
         &hash_refresh_token(&refresh_token, pepper),
         user_agent(&headers),
         refresh_expires_at,
+        None,
     )
     .await?;
 
@@ -389,6 +396,7 @@ pub async fn change_password(
         &hash_refresh_token(&refresh_token, &state.config.refresh_token_pepper),
         user_agent(&headers),
         refresh_expires_at,
+        None,
     )
     .await?;
 
@@ -419,6 +427,7 @@ async fn issue_session(
         &hash_refresh_token(&refresh_token, &state.config.refresh_token_pepper),
         user_agent,
         refresh_expires_at,
+        None,
     )
     .await?;
 
@@ -447,18 +456,20 @@ fn auth_response(
     })
 }
 
-async fn insert_refresh_token<'e>(
+/// Sessions of 0.7 have no device.
+pub(super) async fn insert_refresh_token<'e>(
     executor: impl PgExecutor<'e>,
     account_id: Uuid,
     family_id: Uuid,
     token_hash: &str,
     user_agent: Option<&str>,
     expires_at: DateTime<Utc>,
+    device_id: Option<Uuid>,
 ) -> AppResult<()> {
     sqlx::query(
         r#"
-        INSERT INTO cloud_refresh_tokens (account_id, family_id, token_hash, user_agent, expires_at)
-        VALUES ($1, $2, $3, $4, $5)
+        INSERT INTO cloud_refresh_tokens (account_id, family_id, token_hash, user_agent, expires_at, device_id)
+        VALUES ($1, $2, $3, $4, $5, $6)
         "#,
     )
     .bind(account_id)
@@ -466,13 +477,14 @@ async fn insert_refresh_token<'e>(
     .bind(token_hash)
     .bind(user_agent)
     .bind(expires_at)
+    .bind(device_id)
     .execute(executor)
     .await?;
 
     Ok(())
 }
 
-fn user_agent(headers: &HeaderMap) -> Option<&str> {
+pub(super) fn user_agent(headers: &HeaderMap) -> Option<&str> {
     headers
         .get(header::USER_AGENT)
         .and_then(|value| value.to_str().ok())
