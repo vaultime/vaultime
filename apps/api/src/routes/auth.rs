@@ -127,19 +127,16 @@ pub async fn login(
     let limits = &state.limits;
     if !limits.auth_by_client.allow(&client)
         || limits
-            .failures_by_email_and_client
+            .failures_by_name_and_client
             .blocked(&email_and_client)
     {
         return Err(AppError::too_many_requests());
     }
     let failures_key = failures::name_key(&email);
-    failures::check(&state.db, &failures_key).await?;
-    // Only failures count, so signing in often never locks anyone out.
+    failures::attempt(&state.db, &failures_key).await?;
+    // Only failures count here, a right password forgets the stored count.
     let invalid_credentials = || async {
-        limits
-            .failures_by_email_and_client
-            .record(&email_and_client);
-        failures::record(&state.db, &failures_key).await?;
+        limits.failures_by_name_and_client.record(&email_and_client);
         Ok::<_, AppError>(AppError::unauthorized("invalid email or password"))
     };
 
@@ -623,17 +620,24 @@ mod tests {
         let server = Server::new(db.clone());
         server.sign_up("player@example.com").await;
         for email in ["player@example.com", "nobody@example.com"] {
-            for _ in 0..crate::constants::SIGN_IN_FAILURES_BEFORE_WAIT {
-                let (status, _) = server
-                    .send(
-                        Method::POST,
-                        "/v1/auth/login",
-                        None,
-                        Some(login(email, "wrong horse battery")),
-                    )
-                    .await;
-                assert_eq!(status, StatusCode::UNAUTHORIZED);
-            }
+            sqlx::query(
+                "INSERT INTO cloud_sign_in_failures (name_hash, failures, last_failed_at)
+                 VALUES ($1, $2, NOW())",
+            )
+            .bind(crate::failures::name_key(email))
+            .bind(crate::constants::SIGN_IN_FAILURES_BEFORE_WAIT - 1)
+            .execute(&db)
+            .await
+            .unwrap();
+            let (status, _) = server
+                .send(
+                    Method::POST,
+                    "/v1/auth/login",
+                    None,
+                    Some(login(email, "wrong horse battery")),
+                )
+                .await;
+            assert_eq!(status, StatusCode::UNAUTHORIZED);
         }
 
         // A server started anew keeps the wait, names of no account alike.

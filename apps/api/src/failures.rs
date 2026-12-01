@@ -1,14 +1,14 @@
 // SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! Wrong passwords in a row per account name, kept in the database. After
+//! Sign-in tries in a row per account name, kept in the database. After
 //! `SIGN_IN_FAILURES_BEFORE_WAIT` of them each further try waits twice as
 //! long as the last, so guessing stays slow across restarts. A right
-//! password forgets the count.
+//! password or recovery key forgets the count.
 
-use chrono::{Duration, Utc};
+use chrono::{DateTime, Duration, Utc};
 use sha2::{Digest, Sha256};
-use sqlx::PgExecutor;
+use sqlx::{PgExecutor, PgPool};
 
 use crate::constants::{
     SIGN_IN_FAILURES_BEFORE_WAIT, SIGN_IN_FAILURES_FORGOTTEN_SECS, SIGN_IN_FIRST_WAIT_SECS,
@@ -25,44 +25,46 @@ pub fn name_key(name: &str) -> String {
     hex::encode(hasher.finalize())
 }
 
-/// Refuses a sign-in while the name waits after too many wrong passwords.
-pub async fn check<'e>(db: impl PgExecutor<'e>, key: &str) -> AppResult<()> {
-    let retry_after = sqlx::query_scalar::<_, Option<chrono::DateTime<Utc>>>(
-        "SELECT retry_after FROM cloud_sign_in_failures WHERE name_hash = $1",
-    )
-    .bind(key)
-    .fetch_optional(db)
-    .await?
-    .flatten();
-    match retry_after {
-        Some(at) if at > Utc::now() => Err(waiting((at - Utc::now()).num_seconds())),
-        _ => Ok(()),
-    }
-}
-
-/// Counts a wrong password and sets the wait once there were enough.
-pub async fn record<'e>(db: impl PgExecutor<'e> + Copy, key: &str) -> AppResult<()> {
-    let failures = sqlx::query_scalar::<_, i32>(
+/// Counts a try before its password is checked, and refuses it while the
+/// name waits. The count is taken under the row's lock, so tries sent at
+/// once cannot all pass before the wait starts.
+pub async fn attempt(db: &PgPool, key: &str) -> AppResult<()> {
+    let mut tx = db.begin().await?;
+    sqlx::query(
         "INSERT INTO cloud_sign_in_failures (name_hash, failures, last_failed_at)
-         VALUES ($1, 1, NOW())
-         ON CONFLICT (name_hash) DO UPDATE
-         SET failures = cloud_sign_in_failures.failures + 1, last_failed_at = NOW()
-         RETURNING failures",
+         VALUES ($1, 0, NOW())
+         ON CONFLICT (name_hash) DO NOTHING",
     )
     .bind(key)
-    .fetch_one(db)
+    .execute(&mut *tx)
     .await?;
-    if let Some(wait) = wait_secs(failures) {
-        sqlx::query("UPDATE cloud_sign_in_failures SET retry_after = $2 WHERE name_hash = $1")
-            .bind(key)
-            .bind(Utc::now() + Duration::seconds(wait))
-            .execute(db)
-            .await?;
+    let (failures, retry_after) = sqlx::query_as::<_, (i32, Option<DateTime<Utc>>)>(
+        "SELECT failures, retry_after FROM cloud_sign_in_failures
+         WHERE name_hash = $1 FOR UPDATE",
+    )
+    .bind(key)
+    .fetch_one(&mut *tx)
+    .await?;
+    let now = Utc::now();
+    if let Some(at) = retry_after.filter(|at| *at > now) {
+        return Err(waiting((at - now).num_seconds()));
     }
+    let failures = failures.saturating_add(1);
+    sqlx::query(
+        "UPDATE cloud_sign_in_failures
+         SET failures = $2, last_failed_at = NOW(), retry_after = $3
+         WHERE name_hash = $1",
+    )
+    .bind(key)
+    .bind(failures)
+    .bind(wait_secs(failures).map(|wait| now + Duration::seconds(wait)))
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
     Ok(())
 }
 
-/// Forgets the count after a right password.
+/// Forgets the count after a right password or recovery key.
 pub async fn forget<'e>(db: impl PgExecutor<'e>, key: &str) -> AppResult<()> {
     sqlx::query("DELETE FROM cloud_sign_in_failures WHERE name_hash = $1")
         .bind(key)
@@ -80,7 +82,7 @@ pub async fn prune<'e>(db: impl PgExecutor<'e>) -> AppResult<()> {
     Ok(())
 }
 
-/// The wait after `failures` wrong passwords in a row, None before the first.
+/// The wait after `failures` tries in a row, None before the first.
 fn wait_secs(failures: i32) -> Option<i64> {
     let past = failures - SIGN_IN_FAILURES_BEFORE_WAIT;
     if past < 0 {

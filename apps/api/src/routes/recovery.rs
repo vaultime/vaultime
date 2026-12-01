@@ -19,6 +19,7 @@ use crate::AppState;
 use crate::auth::DeviceSession;
 use crate::challenges::{Purpose, issue, signed_by_account, signed_by_session};
 use crate::error::{AppError, AppResult};
+use crate::failures;
 use crate::keys::{LoginKind, check_wrap, login_hash, same_hash, sign_in_name};
 use crate::limits::client_key;
 use crate::models::{
@@ -49,9 +50,7 @@ pub async fn recover(
     let name_and_client = format!("{name} {client}");
     let limits = &state.limits;
     if !limits.auth_by_client.allow(&client)
-        || limits
-            .failures_by_email_and_client
-            .blocked(&name_and_client)
+        || limits.failures_by_name_and_client.blocked(&name_and_client)
     {
         return Err(AppError::too_many_requests());
     }
@@ -68,9 +67,10 @@ pub async fn recover(
     let Some((account_id, _, recovery_wrap, key_id)) =
         row.filter(|row| same_hash(&row.1, &presented))
     else {
-        limits.failures_by_email_and_client.record(&name_and_client);
+        limits.failures_by_name_and_client.record(&name_and_client);
         return Err(AppError::unauthorized("invalid username or recovery key"));
     };
+    failures::forget(&state.db, &failures::name_key(&name)).await?;
     let challenge = issue(&state.db, account_id, Purpose::Recovery).await?;
     Ok(Json(RecoveryResponse {
         account_id,

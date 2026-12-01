@@ -197,14 +197,12 @@ pub async fn login(
     let name_and_client = format!("{name} {client}");
     let limits = &state.limits;
     if !limits.auth_by_client.allow(&client)
-        || limits
-            .failures_by_email_and_client
-            .blocked(&name_and_client)
+        || limits.failures_by_name_and_client.blocked(&name_and_client)
     {
         return Err(AppError::too_many_requests());
     }
     let failures_key = failures::name_key(&name);
-    failures::check(&state.db, &failures_key).await?;
+    failures::attempt(&state.db, &failures_key).await?;
     let presented = login_hash(&LoginKind::Password, &payload.login_key)?;
 
     let row = sqlx::query_as::<_, (Uuid, String, String, String, String)>(
@@ -220,8 +218,7 @@ pub async fn login(
     let Some((account_id, access_state, _, password_wrap, key_id)) =
         row.filter(|row| same_hash(&row.2, &presented))
     else {
-        limits.failures_by_email_and_client.record(&name_and_client);
-        failures::record(&state.db, &failures_key).await?;
+        limits.failures_by_name_and_client.record(&name_and_client);
         return Err(AppError::unauthorized("invalid username or password"));
     };
     failures::forget(&state.db, &failures_key).await?;
@@ -340,7 +337,13 @@ mod tests {
     use serde_json::json;
     use sqlx::PgPool;
 
-    use crate::constants::DEFAULT_KDF_MEMORY_KIB;
+    use futures_util::future::join_all;
+
+    use crate::constants::{
+        DEFAULT_KDF_MEMORY_KIB, LOGIN_FAILURES_PER_WINDOW_PER_NAME_AND_CLIENT,
+        SIGN_IN_FAILURES_BEFORE_WAIT,
+    };
+    use crate::failures;
     use crate::testing::{NewAccount, Server, error_of};
 
     #[sqlx::test]
@@ -410,6 +413,75 @@ mod tests {
             )
             .await;
         assert_eq!(status, StatusCode::FORBIDDEN);
+    }
+
+    #[sqlx::test]
+    async fn tries_sent_at_once_share_the_wait_and_one_client_never_starts_it(db: PgPool) {
+        let server = Server::new(db.clone());
+        let anna = NewAccount::new("anna");
+        server.sign_up_device(&anna).await;
+        let login = |key: &str| json!({ "username": "anna", "login_key": key });
+        let wrong = "00".repeat(32);
+
+        // One address alone is held up long before the name waits.
+        for _ in 0..LOGIN_FAILURES_PER_WINDOW_PER_NAME_AND_CLIENT {
+            let (status, _) = server
+                .send_from("10.0.0.1", Method::POST, "/v2/auth/login", login(&wrong))
+                .await;
+            assert_eq!(status, StatusCode::UNAUTHORIZED);
+        }
+        let (status, _) = server
+            .send_from("10.0.0.1", Method::POST, "/v2/auth/login", login(&wrong))
+            .await;
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+        let (status, _) = server
+            .send_from(
+                "10.0.0.2",
+                Method::POST,
+                "/v2/auth/login",
+                login(&anna.login_key()),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK);
+
+        // Near the wait, tries sent at once from many addresses get one place.
+        sqlx::query(
+            "INSERT INTO cloud_sign_in_failures (name_hash, failures, last_failed_at)
+             VALUES ($1, $2, NOW())",
+        )
+        .bind(failures::name_key("anna"))
+        .bind(SIGN_IN_FAILURES_BEFORE_WAIT - 1)
+        .execute(&db)
+        .await
+        .unwrap();
+        let tries = (0..12).map(|client| {
+            let (server, body) = (&server, login(&wrong));
+            async move {
+                let client = format!("10.0.1.{client}");
+                server
+                    .send_from(&client, Method::POST, "/v2/auth/login", body)
+                    .await
+                    .0
+            }
+        });
+        let mut statuses = join_all(tries).await;
+        statuses.sort();
+        let mut expected = vec![StatusCode::TOO_MANY_REQUESTS; 11];
+        expected.insert(0, StatusCode::UNAUTHORIZED);
+        assert_eq!(statuses, expected);
+
+        // The right recovery key forgets the count.
+        let recover =
+            json!({ "username": "anna", "recovery_login_key": anna.recovery_login_key() });
+        let (status, _) = server
+            .send_from("10.0.0.3", Method::POST, "/v2/auth/recover", recover)
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        let left: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM cloud_sign_in_failures")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        assert_eq!(left, 0);
     }
 
     #[sqlx::test]
