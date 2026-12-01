@@ -665,6 +665,8 @@ pub const LOGIN_KEY_BYTES: usize = 32;
 /// Bytes of an account key's id. Same as `KEY_ID_BYTES` in the API's
 /// `constants.rs`.
 pub const KEY_ID_BYTES: usize = 16;
+/// Random bytes of a recovery key.
+pub const RECOVERY_KEY_BYTES: usize = 16;
 
 // Appearance
 

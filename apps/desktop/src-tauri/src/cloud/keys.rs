@@ -4,8 +4,8 @@
 //! The keys of a cloud account. This device stretches the password and
 //! splits the result into a login key, which the server keeps a hash of,
 //! and a key that opens the account key. The account key is random and is
-//! stored on the server only wrapped, so nothing the server holds opens a
-//! backup.
+//! stored on the server only wrapped, once by the password and once by the
+//! recovery key, so nothing the server holds opens a backup.
 
 use argon2::{Algorithm, Argon2, Params, Version};
 use chacha20poly1305::aead::{Aead, Payload};
@@ -14,26 +14,37 @@ use ed25519_dalek::SigningKey;
 use hkdf::Hkdf;
 use hmac::{Hmac, Mac};
 use serde::{Deserialize, Serialize};
-use sha2::Sha256;
+use sha2::{Digest, Sha256};
 
 use crate::constants::{
     ACCOUNT_KEY_BYTES, DEFAULT_KDF_LANES, DEFAULT_KDF_MEMORY_KIB, DEFAULT_KDF_PASSES,
     KDF_OUTPUT_BYTES, KDF_SALT_BYTES, KEY_ID_BYTES, LOGIN_KEY_BYTES, MAX_KDF_LANES,
-    MAX_KDF_MEMORY_KIB, MAX_KDF_PASSES,
+    MAX_KDF_MEMORY_KIB, MAX_KDF_PASSES, RECOVERY_KEY_BYTES,
 };
 use crate::error::{Result, VaultimeError};
 use crate::hex;
 
 const LOGIN_KEY_INFO: &[u8] = b"vaultime login key v1";
 const KEY_ENCRYPTION_INFO: &[u8] = b"vaultime key encryption v1";
+const RECOVERY_LOGIN_INFO: &[u8] = b"vaultime recovery login v1";
+const RECOVERY_KEY_ENCRYPTION_INFO: &[u8] = b"vaultime recovery key encryption v1";
 const KEY_ID_LABEL: &[u8] = b"vaultime key id v1";
 const SIGNING_INFO: &[u8] = b"vaultime account signing v1";
 const BACKUP_INFO: &[u8] = b"vaultime backup encryption v1";
 const ARTWORK_INFO: &[u8] = b"vaultime artwork id v1";
 const NAMES_INFO: &[u8] = b"vaultime sealed names v1";
+const RECOVERY_CHECK_LABEL: &[u8] = b"vaultime recovery check v1";
 /// First byte of a wrapped account key, for the format of what follows.
 const WRAP_VERSION: u8 = 1;
 const WRAP_NONCE_BYTES: usize = 24;
+/// Crockford's base32, which leaves out I, L, O and U.
+const BASE32: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+const BASE32_BITS: u32 = 5;
+/// Characters of a recovery key's 128 bits, the first of which holds three.
+const RECOVERY_DATA_CHARS: usize = 26;
+/// Characters of the check that catches a typo before the server is asked.
+const RECOVERY_CHECK_CHARS: usize = 2;
+const RECOVERY_GROUP_CHARS: usize = 4;
 
 /// How a password is stretched with Argon2id. The server hands out the
 /// settings of an account before sign-in, so they are checked here: weaker
@@ -141,6 +152,82 @@ pub fn stretch(password: &str, settings: &KdfSettings) -> Result<PasswordKeys> {
     })
 }
 
+/// The key that sets a new password when the old one is forgotten: 128
+/// random bits the player keeps on paper or in a file.
+#[derive(Clone, PartialEq, Eq)]
+pub struct RecoveryKey([u8; RECOVERY_KEY_BYTES]);
+
+impl RecoveryKey {
+    pub fn new() -> Result<Self> {
+        Ok(Self(random()?))
+    }
+
+    /// The key as typed: Crockford's base32 in groups, either case, where O
+    /// reads as 0 and I and L as 1. None when it is not one or a character
+    /// is wrong.
+    pub fn parse(typed: &str) -> Option<Self> {
+        let chars: Vec<u8> = typed
+            .bytes()
+            .filter(|byte| !matches!(byte, b'-' | b' ' | b'\t' | b'\n' | b'\r'))
+            .map(|byte| match byte.to_ascii_uppercase() {
+                b'O' => b'0',
+                b'I' | b'L' => b'1',
+                other => other,
+            })
+            .collect();
+        if chars.len() != RECOVERY_DATA_CHARS + RECOVERY_CHECK_CHARS {
+            return None;
+        }
+        let digit = |char: &u8| BASE32.iter().position(|each| each == char);
+        let mut value = 0_u128;
+        for char in &chars[..RECOVERY_DATA_CHARS] {
+            let digit = u128::try_from(digit(char)?).ok()?;
+            value = value.checked_mul(1 << BASE32_BITS)?.checked_add(digit)?;
+        }
+        let key = Self(value.to_be_bytes());
+        (key.check() == chars[RECOVERY_DATA_CHARS..]).then_some(key)
+    }
+
+    /// The key to show once, in groups of four.
+    pub fn display(&self) -> String {
+        let mut value = u128::from_be_bytes(self.0);
+        let mut data = [0_u8; RECOVERY_DATA_CHARS];
+        for char in data.iter_mut().rev() {
+            *char = BASE32[usize::try_from(value % 32).unwrap_or_default()];
+            value /= 32;
+        }
+        let chars: Vec<u8> = data.iter().copied().chain(self.check()).collect();
+        chars
+            .chunks(RECOVERY_GROUP_CHARS)
+            .map(|group| String::from_utf8_lossy(group).into_owned())
+            .collect::<Vec<_>>()
+            .join("-")
+    }
+
+    pub fn login_key(&self) -> [u8; LOGIN_KEY_BYTES] {
+        expand(&self.0, RECOVERY_LOGIN_INFO)
+    }
+
+    fn key_encryption(&self) -> [u8; ACCOUNT_KEY_BYTES] {
+        expand(&self.0, RECOVERY_KEY_ENCRYPTION_INFO)
+    }
+
+    fn check(&self) -> Vec<u8> {
+        let digest = Sha256::new()
+            .chain_update(RECOVERY_CHECK_LABEL)
+            .chain_update(self.0)
+            .finalize();
+        let bits = u32::from(u16::from_be_bytes([digest[0], digest[1]]));
+        (0..RECOVERY_CHECK_CHARS)
+            .map(|index| {
+                let shift =
+                    BASE32_BITS * u32::try_from(RECOVERY_CHECK_CHARS - 1 - index).unwrap_or(0);
+                BASE32[usize::try_from((bits >> shift) & 0x1f).unwrap_or_default()]
+            })
+            .collect()
+    }
+}
+
 /// The random key of an account and, for an account that began in 0.7, the
 /// backup key of its passphrase, which opens the backups made before.
 #[derive(Clone, PartialEq, Eq)]
@@ -152,18 +239,21 @@ pub struct AccountKey {
 /// The kind of key a wrap is opened with.
 enum Wrapper<'a> {
     Password(&'a PasswordKeys, &'a KdfSettings),
+    Recovery(&'a RecoveryKey),
 }
 
 impl Wrapper<'_> {
     fn key(&self) -> [u8; ACCOUNT_KEY_BYTES] {
         match self {
             Self::Password(keys, _) => keys.key_encryption,
+            Self::Recovery(key) => key.key_encryption(),
         }
     }
 
     fn aad(&self) -> Vec<u8> {
         let bound = match self {
             Self::Password(_, settings) => settings.bound(),
+            Self::Recovery(_) => "recovery".to_owned(),
         };
         format!("vaultime wrap v1\n{bound}").into_bytes()
     }
@@ -228,6 +318,10 @@ impl AccountKey {
         self.wrap(&Wrapper::Password(keys, settings))
     }
 
+    pub fn wrap_with_recovery(&self, recovery: &RecoveryKey) -> Result<String> {
+        self.wrap(&Wrapper::Recovery(recovery))
+    }
+
     /// The account key in a password wrap, checked against the key id the
     /// server names. None when the password is not the one that wrapped it.
     pub fn open_password_wrap(
@@ -237,6 +331,10 @@ impl AccountKey {
         key_id: &str,
     ) -> Option<Self> {
         Self::open(wrap, &Wrapper::Password(keys, settings), key_id)
+    }
+
+    pub fn open_recovery_wrap(wrap: &str, recovery: &RecoveryKey, key_id: &str) -> Option<Self> {
+        Self::open(wrap, &Wrapper::Recovery(recovery), key_id)
     }
 
     /// The key as the credential store keeps it.
@@ -378,16 +476,16 @@ mod tests {
         assert!(AccountKey::open_password_wrap(&wrap, &keys, &lowered, &id).is_none());
         let other = AccountKey::new().unwrap().key_id();
         assert!(AccountKey::open_password_wrap(&wrap, &keys, &settings, &other).is_none());
+        let recovery = RecoveryKey::new().unwrap();
+        assert!(AccountKey::open_recovery_wrap(&wrap, &recovery, &id).is_none());
     }
 
     #[test]
-    fn the_password_wrap_carries_the_key_of_0_7_along() {
-        let settings = settings();
-        let keys = stretch("correct horse battery staple", &settings).unwrap();
+    fn the_recovery_wrap_carries_the_key_of_0_7_along() {
         let account = AccountKey::keeping([5; ACCOUNT_KEY_BYTES]).unwrap();
-        let wrap = account.wrap_with_password(&keys, &settings).unwrap();
-        let opened =
-            AccountKey::open_password_wrap(&wrap, &keys, &settings, &account.key_id()).unwrap();
+        let recovery = RecoveryKey::new().unwrap();
+        let wrap = account.wrap_with_recovery(&recovery).unwrap();
+        let opened = AccountKey::open_recovery_wrap(&wrap, &recovery, &account.key_id()).unwrap();
         assert_eq!(opened.legacy(), Some(&[5; ACCOUNT_KEY_BYTES]));
         assert!(AccountKey::from_stored(&opened.stored()) == Some(opened));
         assert!(AccountKey::from_stored("00ff").is_none());
@@ -405,6 +503,38 @@ mod tests {
         for (index, key) in keys.iter().enumerate() {
             assert!(!keys[index + 1..].contains(key));
         }
+    }
+
+    #[test]
+    fn a_recovery_key_reads_back_however_it_is_typed() {
+        let key = RecoveryKey::new().unwrap();
+        let shown = key.display();
+        assert_eq!(shown.len(), 34, "{shown}");
+        assert_eq!(shown.split('-').count(), 7, "{shown}");
+        assert!(RecoveryKey::parse(&shown) == Some(key.clone()));
+        let typed = shown
+            .to_lowercase()
+            .replace('-', " ")
+            .replace('0', "o")
+            .replace('1', "l");
+        assert!(RecoveryKey::parse(&typed) == Some(key.clone()));
+        assert!(RecoveryKey::parse(&format!(" {} ", shown.replace('-', ""))) == Some(key));
+    }
+
+    #[test]
+    fn a_mistyped_recovery_key_is_caught_here() {
+        let shown = RecoveryKey::new().unwrap().display();
+        let mut chars: Vec<char> = shown.chars().collect();
+        chars[5] = if chars[5] == 'A' { 'B' } else { 'A' };
+        let typo: String = chars.into_iter().collect();
+        assert!(RecoveryKey::parse(&typo).is_none());
+        assert!(RecoveryKey::parse(&shown[..shown.len() - 1]).is_none());
+        assert!(RecoveryKey::parse(&format!("{shown}A")).is_none());
+        assert!(
+            RecoveryKey::parse("ZZZZ-ZZZZ-ZZZZ-ZZZZ-ZZZZ-ZZZZ-ZZZZ").is_none(),
+            "over 128 bits"
+        );
+        assert!(RecoveryKey::parse("UUUU-UUUU-UUUU-UUUU-UUUU-UUUU-UUUU").is_none());
     }
 
     #[test]
