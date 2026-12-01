@@ -29,7 +29,7 @@ describe("the narrow rail", () => {
       "Library",
       "Settings",
     ]);
-    expect(within(rail).getByRole("link", { name: "Library" }).getAttribute("aria-current")).toBe("page");
+    expect(within(rail).getByRole("link", { name: "Library" }).getAttribute("aria-current")).toBe("true");
     expect(within(rail).getByRole("link", { name: "Home" }).getAttribute("aria-current")).toBeNull();
   });
 

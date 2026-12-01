@@ -103,7 +103,11 @@ export function AppLayout() {
       <Backdrop />
       <GameInFrontReporter />
       {PHONE && <UsageReads />}
-      {windowClass === "medium" ? <NarrowRail /> : windowClass === "expanded" && <Rail />}
+      {windowClass === "medium" ? (
+        <NarrowRail onReselect={() => scroller.current?.scrollTo({ top: 0 })} />
+      ) : (
+        windowClass === "expanded" && <Rail onReselect={() => scroller.current?.scrollTo({ top: 0 })} />
+      )}
       <div className={cn("flex min-h-0 flex-col", !compact && "panel")}>
         {/* Above the scroller, where a tinted header reaching up under the top bar cannot cover it. */}
         <UpdateBanner />

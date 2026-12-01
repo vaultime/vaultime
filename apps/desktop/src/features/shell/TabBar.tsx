@@ -1,13 +1,12 @@
 // SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import type { ComponentType } from "react";
-import { Link, useLocation, useNavigate } from "react-router";
+import type { ComponentType, ReactNode } from "react";
+import { Link } from "react-router";
 import { useKeyboardUp } from "@/lib/page-environment";
 import { cn } from "@/lib/utils";
-import { useHistoryPlace } from "./history";
 import { PLACES, TABS } from "./pages";
-import { isTabPage, tabOf, tabPlace } from "./tabs";
+import { useTabLink } from "./tab-link";
 
 /**
  * The tabs at the foot of the compact shell. A tab goes back to its page
@@ -17,13 +16,7 @@ import { isTabPage, tabOf, tabPlace } from "./tabs";
  * give their room to what the player types.
  */
 export function TabBar({ onReselect }: { onReselect: () => void }) {
-  const location = useLocation();
-  const navigate = useNavigate();
-  const here = useHistoryPlace();
   const typing = useKeyboardUp();
-  const current = tabOf(location.pathname);
-  const onTabPage = isTabPage(location);
-
   if (typing) return null;
   return (
     <nav
@@ -32,36 +25,42 @@ export function TabBar({ onReselect }: { onReselect: () => void }) {
     >
       {TABS.map(({ place, label }) => {
         const tab = PLACES.find((each) => each.id === place);
-        if (!tab) return null;
-        const Icon = tab.icon;
-        const active = current === tab.to;
         return (
-          <Link
-            key={place}
-            to={tab.to}
-            replace={active || (onTabPage && current !== "/home")}
-            aria-current={active ? "page" : undefined}
-            onClick={(event) => {
-              if (active && onTabPage) {
-                event.preventDefault();
-                onReselect();
-                return;
-              }
-              const at = tabPlace(tab.to);
-              if (at !== undefined && at < here) {
-                event.preventDefault();
-                void navigate(at - here);
-              }
-            }}
-            // Four labels share the bar, so at a phone's largest text on its smallest
-            // screen a label shrinks to its quarter, Journal taking 3.5em, rather than being cut.
-            className="group flex min-h-16 min-w-0 flex-1 flex-col items-center justify-center gap-1 py-2 text-[max(var(--text-fine),min(var(--text-meta),6.8cqw))] font-medium text-soft focus-visible:outline-none"
-          >
-            <TabFace icon={Icon} label={label} active={active} />
-          </Link>
+          tab && (
+            <TabLink
+              key={place}
+              to={tab.to}
+              onReselect={onReselect}
+              // Four labels share the bar, so at a phone's largest text on its smallest
+              // screen a label shrinks to its quarter, Journal taking 3.5em, rather than being cut.
+              className="group flex min-h-16 min-w-0 flex-1 flex-col items-center justify-center gap-1 py-2 text-[max(var(--text-fine),min(var(--text-meta),6.8cqw))] font-medium text-soft focus-visible:outline-none"
+            >
+              {(active) => <TabFace icon={tab.icon} label={label} active={active} />}
+            </TabLink>
+          )
         );
       })}
     </nav>
+  );
+}
+
+/** A link to the page of a tab, as `useTabLink` leads it. */
+export function TabLink({
+  to,
+  onReselect,
+  className,
+  children,
+}: {
+  to: string;
+  onReselect?: () => void;
+  className?: string;
+  children: (active: boolean) => ReactNode;
+}) {
+  const { active, ariaCurrent, replace, onClick } = useTabLink(to, onReselect);
+  return (
+    <Link to={to} replace={replace} aria-current={ariaCurrent} onClick={onClick} className={className}>
+      {children(active)}
+    </Link>
   );
 }
 

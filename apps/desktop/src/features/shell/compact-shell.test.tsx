@@ -76,7 +76,8 @@ describe("the tab bar", () => {
     expect(screen.getByRole("link", { name: "Home" }).getAttribute("aria-current")).toBe("page");
     press("Library");
     press("Open a game");
-    expect(screen.getByRole("link", { name: "Library" }).getAttribute("aria-current")).toBe("page");
+    // The page of a game is not the tab's own page, only opened from it.
+    expect(screen.getByRole("link", { name: "Library" }).getAttribute("aria-current")).toBe("true");
     expect(screen.getByRole("link", { name: "Home" }).getAttribute("aria-current")).toBeNull();
   });
 

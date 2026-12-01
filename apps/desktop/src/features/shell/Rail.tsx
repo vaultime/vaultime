@@ -17,7 +17,8 @@ import { launcherCounts, launcherTitle } from "@/lib/launchers";
 import { PHONE } from "@/lib/platform";
 import { cn } from "@/lib/utils";
 import { plural } from "@/lib/words";
-import { PLACES } from "./pages";
+import { PLACES, TABS } from "./pages";
+import { useTabLink } from "./tab-link";
 
 // As tall as a touch on a touch screen, so a row's touches never reach the row above.
 const ROW =
@@ -30,7 +31,7 @@ const PAGE_ICON = "size-[17px]";
 const MARK_ICON = "size-[15px]";
 
 /** The pages, the library by launcher and the games played last, on the left of every page. */
-export function Rail() {
+export function Rail({ onReselect }: { onReselect?: () => void }) {
   const { games, visible: summaries } = useLibrary();
   const seenGames = useSeenGamesCount();
   const playing = usePlaying();
@@ -60,6 +61,8 @@ export function Rail() {
           <RailLink
             key={id}
             to={to}
+            tab={isTab(id)}
+            onReselect={onReselect}
             icon={<Icon className={PAGE_ICON} strokeWidth={1.75} />}
             active={location.pathname.startsWith(to)}
             className="min-h-[34px] text-nav"
@@ -93,6 +96,8 @@ export function Rail() {
             <RailLink
               key={id}
               to={to}
+              tab={isTab(id)}
+            onReselect={onReselect}
               icon={<Icon className={PAGE_ICON} strokeWidth={1.75} />}
               count={views[id]?.count}
               active={views[id]?.active ?? false}
@@ -174,8 +179,17 @@ export function Rail() {
   );
 }
 
+/**
+ * Whether a place is one of the tabs, which a phone's rail leads to as its
+ * tabs do, so its back goes the same way in every shell. A desktop's rail
+ * keeps every step for its back and forward buttons.
+ */
+const isTab = (id: string) => PHONE && TABS.some((tab) => tab.place === id);
+
 function RailLink({
   to,
+  tab = false,
+  onReselect,
   icon,
   count,
   active,
@@ -183,6 +197,10 @@ function RailLink({
   children,
 }: {
   to: string;
+  /** Leads to its page as a tab does. */
+  tab?: boolean;
+  /** Scrolls the page of its tab to the top, when it is in front. */
+  onReselect?: () => void;
   /** Drawn in the current color, which follows the row. */
   icon: ReactNode;
   count?: number;
@@ -191,9 +209,12 @@ function RailLink({
   className?: string;
   children: ReactNode;
 }) {
+  const asTab = useTabLink(to, onReselect);
   return (
     <Link
       to={to}
+      replace={tab && asTab.replace}
+      onClick={tab ? asTab.onClick : undefined}
       aria-current={active ? "page" : undefined}
       className={cn(ROW, "group min-h-8", active ? ROW_ON : ROW_IDLE, className)}
     >
