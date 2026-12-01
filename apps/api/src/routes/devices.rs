@@ -2,13 +2,15 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 use axum::Json;
+use axum::body::Bytes;
 use axum::extract::{Path, State};
-use axum::http::StatusCode;
-use sqlx::{Postgres, Transaction};
+use axum::http::{HeaderMap, Method, StatusCode, Uri};
+use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
 use crate::AppState;
 use crate::auth::{AuthenticatedAccount, DeviceSession};
+use crate::challenges::signed_by_session;
 use crate::constants::{MAX_DEVICE_FIELD_CHARS, MAX_DEVICES_PER_ACCOUNT, MAX_SEALED_NAME_CHARS};
 use crate::error::{AppError, AppResult};
 use crate::models::{DeviceResponse, RegisterDeviceRequest};
@@ -154,10 +156,29 @@ pub async fn remove(
     State(state): State<AppState>,
     Path(device_id): Path<Uuid>,
 ) -> AppResult<StatusCode> {
+    remove_row(&state.db, auth.account_id, device_id).await
+}
+
+/// Removes a device at a request the account signed. Its sessions end with
+/// it, so it has to sign in again to reach the account.
+pub async fn remove_signed(
+    session: DeviceSession,
+    State(state): State<AppState>,
+    Path(device_id): Path<Uuid>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> AppResult<StatusCode> {
+    signed_by_session(&state.db, &session, &headers, (&method, &uri), &body).await?;
+    remove_row(&state.db, session.account_id, device_id).await
+}
+
+async fn remove_row(db: &PgPool, account_id: Uuid, device_id: Uuid) -> AppResult<StatusCode> {
     let removed = sqlx::query("DELETE FROM cloud_devices WHERE id = $1 AND account_id = $2")
         .bind(device_id)
-        .bind(auth.account_id)
-        .execute(&state.db)
+        .bind(account_id)
+        .execute(db)
         .await?
         .rows_affected();
     if removed == 0 {
@@ -234,7 +255,7 @@ mod db_tests {
     use sqlx::PgPool;
 
     use crate::constants::MAX_DEVICES_PER_ACCOUNT;
-    use crate::testing::{Server, error_of};
+    use crate::testing::{NewAccount, Server, error_of};
 
     fn device(id: &str, name: &str) -> Value {
         json!({
@@ -332,5 +353,43 @@ mod db_tests {
         plain_name["sealed_name"] = json!("Desk upstairs");
         let (status, _) = register(&server, &token, plain_name).await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+
+    #[sqlx::test]
+    async fn a_removed_device_is_signed_out_on_its_next_request(db: PgPool) {
+        let server = Server::new(db);
+        let anna = NewAccount::new("anna");
+        let pc = server.sign_up_device(&anna).await;
+        let phone = server.add_device(&anna, "phone-anna").await;
+        let (_, list) = server
+            .send(Method::GET, "/v2/devices", Some(&pc.access), None)
+            .await;
+        let phone_id = list
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["client_device_id"] == "phone-anna");
+        let path = format!("/v2/devices/{}", phone_id.unwrap()["id"].as_str().unwrap());
+
+        let (status, _) = server
+            .send(Method::DELETE, &path, Some(&pc.access), None)
+            .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        let (status, answer) = server.delete_signed(&anna, &pc.access, &path).await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{answer}");
+        let (status, _) = server
+            .send(Method::GET, "/v2/devices", Some(&phone.access), None)
+            .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        let renew = json!({ "refresh_token": phone.refresh });
+        let (status, _) = server
+            .send(Method::POST, "/v2/auth/refresh", None, Some(renew))
+            .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        let (status, list) = server
+            .send(Method::GET, "/v2/devices", Some(&pc.access), None)
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(list.as_array().unwrap().len(), 1);
     }
 }

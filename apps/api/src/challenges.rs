@@ -5,13 +5,13 @@
 //! holds the account key can register a device or change the account. A
 //! login key alone, as a proxy's log might hold it, is not enough.
 
-use axum::http::HeaderMap;
+use axum::http::{HeaderMap, Method, Uri};
 use chrono::{Duration, Utc};
 use sha2::{Digest, Sha256};
 use sqlx::{PgExecutor, PgPool};
 use uuid::Uuid;
 
-use crate::auth::random_bytes;
+use crate::auth::{DeviceSession, random_bytes};
 use crate::constants::{CHALLENGE_BYTES, CHALLENGE_TTL_SECS};
 use crate::error::{AppError, AppResult};
 use crate::keys::{signing_key, verify_change};
@@ -91,6 +91,31 @@ pub async fn signed_by_account(
     .ok_or_else(refused)?;
     verify_change(&signing_key(&key)?, challenge, request, body, signature)?;
     Ok(account_id)
+}
+
+/// Checks a change a signed-in device signed over one of its account's
+/// challenges, so a token alone changes nothing.
+pub async fn signed_by_session(
+    db: &PgPool,
+    session: &DeviceSession,
+    headers: &HeaderMap,
+    (method, uri): (&Method, &Uri),
+    body: &[u8],
+) -> AppResult<()> {
+    let account_id = signed_by_account(
+        db,
+        headers,
+        (method.as_str(), uri.path()),
+        body,
+        Purpose::Change,
+    )
+    .await?;
+    if account_id != session.account_id {
+        return Err(AppError::forbidden(
+            "the request is not signed by the account",
+        ));
+    }
+    Ok(())
 }
 
 /// Drops challenges nobody used in time.

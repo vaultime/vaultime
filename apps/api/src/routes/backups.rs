@@ -5,10 +5,10 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use axum::Json;
-use axum::body::Body;
+use axum::body::{Body, Bytes};
 use axum::extract::{Path as AxumPath, Request, State};
 use axum::http::header::{CACHE_CONTROL, CONTENT_LENGTH, CONTENT_TYPE};
-use axum::http::{HeaderValue, StatusCode};
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri};
 use axum::response::Response;
 use chrono::{DateTime, Duration, Utc};
 use futures_util::TryStreamExt;
@@ -24,7 +24,8 @@ use super::blobs::{
     validate_blob_ids,
 };
 use crate::AppState;
-use crate::auth::{AccountSession, AuthenticatedAccount};
+use crate::auth::{AccountSession, AuthenticatedAccount, DeviceSession};
+use crate::challenges::signed_by_session;
 use crate::constants::{
     BYTES_PER_MIB, DOWNLOAD_CHUNK_BYTES, SECS_PER_MINUTE, UPLOAD_IDLE_SECS,
     UPLOAD_WRITE_BUFFER_BYTES,
@@ -316,10 +317,28 @@ pub async fn delete_backup(
     State(state): State<AppState>,
     AxumPath(backup_id): AxumPath<Uuid>,
 ) -> AppResult<StatusCode> {
-    let backup = find_backup(&state, auth.account_id, backup_id).await?;
-    remove_backup(&state, auth.account_id, backup.id, &backup.storage_key).await?;
-    if let Err(error) = collect_unreferenced_blobs(&state, auth.account_id).await {
-        tracing::error!(account_id = %auth.account_id, error = %error, "artwork cleanup failed");
+    drop_backup(&state, auth.account_id, backup_id).await
+}
+
+/// Deletes a backup at a request the account signed.
+pub async fn delete_signed_backup(
+    session: DeviceSession,
+    State(state): State<AppState>,
+    AxumPath(backup_id): AxumPath<Uuid>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> AppResult<StatusCode> {
+    signed_by_session(&state.db, &session, &headers, (&method, &uri), &body).await?;
+    drop_backup(&state, session.account_id, backup_id).await
+}
+
+async fn drop_backup(state: &AppState, account_id: Uuid, backup_id: Uuid) -> AppResult<StatusCode> {
+    let backup = find_backup(state, account_id, backup_id).await?;
+    remove_backup(state, account_id, backup.id, &backup.storage_key).await?;
+    if let Err(error) = collect_unreferenced_blobs(state, account_id).await {
+        tracing::error!(%account_id, error = %error, "artwork cleanup failed");
     }
 
     Ok(StatusCode::NO_CONTENT)
@@ -706,8 +725,9 @@ mod db_tests {
     use serde_json::{Value, json};
     use sha2::{Digest, Sha256};
     use sqlx::PgPool;
+    use uuid::Uuid;
 
-    use crate::testing::{Server, error_of};
+    use crate::testing::{NewAccount, Server, error_of};
 
     fn checksum(content: &[u8]) -> String {
         hex::encode(Sha256::digest(content))
@@ -947,5 +967,68 @@ mod db_tests {
         assert_eq!(list, json!([]));
         let (status, _) = server.send(Method::GET, &path, Some(&owner), None).await;
         assert_eq!(status, StatusCode::OK);
+    }
+
+    /// A finished backup of the account `username`, as the uploads of 0.8
+    /// will leave one.
+    async fn stored_backup(server: &Server, username: &str) -> String {
+        let id = Uuid::new_v4();
+        sqlx::query(
+            "INSERT INTO cloud_backups (id, account_id, storage_key, checksum, size_bytes,
+                 backup_created_at)
+             SELECT $1, id, id::text || '/' || $1::text || '.vaultime.enc', $2, 0, NOW()
+             FROM cloud_accounts WHERE username = $3",
+        )
+        .bind(id)
+        .bind(checksum(b""))
+        .bind(username)
+        .execute(&server.db)
+        .await
+        .unwrap();
+        id.to_string()
+    }
+
+    #[sqlx::test]
+    async fn a_device_reads_backups_and_deletes_only_what_the_account_signs(db: PgPool) {
+        let server = Server::new(db);
+        let anna = NewAccount::new("anna");
+        let pc = server.sign_up_device(&anna).await;
+        let backup = stored_backup(&server, "anna").await;
+        let (status, list) = server
+            .send(Method::GET, "/v2/backups", Some(&pc.access), None)
+            .await;
+        assert_eq!(status, StatusCode::OK, "{list}");
+        assert_eq!(ids(&list), [backup.as_str()]);
+        let path = format!("/v2/backups/{backup}");
+        let (status, _) = server
+            .send(Method::GET, &path, Some(&pc.access), None)
+            .await;
+        assert_eq!(status, StatusCode::OK);
+
+        // A token alone deletes nothing, and neither does another account's key.
+        let (status, _) = server
+            .send(Method::DELETE, &path, Some(&pc.access), None)
+            .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        let mallory = NewAccount::new("mallory");
+        let (status, _) = server.delete_signed(&mallory, &pc.access, &path).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        let (status, answer) = server.delete_signed(&anna, &pc.access, &path).await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{answer}");
+        let (_, list) = server
+            .send(Method::GET, "/v2/backups", Some(&pc.access), None)
+            .await;
+        assert_eq!(list, json!([]));
+
+        // Sessions of 0.7 and of 0.8 each keep to their own routes.
+        let old = server.sign_up("old@example.com").await;
+        let (status, _) = server
+            .send(Method::GET, "/v2/backups", Some(&old.access), None)
+            .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        let (status, _) = server
+            .send(Method::GET, "/v1/backups", Some(&pc.access), None)
+            .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
     }
 }

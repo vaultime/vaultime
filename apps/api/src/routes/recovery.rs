@@ -12,12 +12,12 @@ use axum::body::Bytes;
 use axum::extract::{ConnectInfo, State};
 use axum::http::{HeaderMap, Method, StatusCode, Uri};
 use serde::de::DeserializeOwned;
-use sqlx::{PgPool, Postgres, Transaction};
+use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
 use crate::AppState;
 use crate::auth::DeviceSession;
-use crate::challenges::{Purpose, issue, signed_by_account};
+use crate::challenges::{Purpose, issue, signed_by_account, signed_by_session};
 use crate::error::{AppError, AppResult};
 use crate::keys::{LoginKind, check_wrap, login_hash, same_hash, sign_in_name};
 use crate::limits::client_key;
@@ -153,31 +153,6 @@ pub async fn new_recovery_key(
     .execute(&state.db)
     .await?;
     Ok(StatusCode::NO_CONTENT)
-}
-
-/// Checks a change a signed-in device signed over one of its account's
-/// challenges.
-async fn signed_by_session(
-    db: &PgPool,
-    session: &DeviceSession,
-    headers: &HeaderMap,
-    (method, uri): (&Method, &Uri),
-    body: &[u8],
-) -> AppResult<()> {
-    let account_id = signed_by_account(
-        db,
-        headers,
-        (method.as_str(), uri.path()),
-        body,
-        Purpose::Change,
-    )
-    .await?;
-    if account_id != session.account_id {
-        return Err(AppError::forbidden(
-            "the request is not signed by the account",
-        ));
-    }
-    Ok(())
 }
 
 /// Stores how the new password is stretched, its login key and the account

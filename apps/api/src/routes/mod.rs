@@ -54,11 +54,12 @@ pub(crate) fn router(state: AppState) -> Router {
         .route("/v2/account/password", post(recovery::new_password))
         .route("/v2/account/recovery", post(recovery::new_recovery_key))
         .route("/v2/devices", get(devices::list_for_device))
+        .route("/v2/devices/{device_id}", delete(devices::remove_signed))
         .route("/v2/ledger-keys", get(ledger_keys::list::<DeviceSession>))
         .route("/v2/backups", get(backups::list_backups::<DeviceSession>))
         .route(
             "/v2/backups/{backup_id}",
-            get(backups::get_backup::<DeviceSession>),
+            get(backups::get_backup::<DeviceSession>).delete(backups::delete_signed_backup),
         )
         .route(
             "/v2/backups/{backup_id}/download",
