@@ -60,6 +60,30 @@ pub struct SignInResponse {
     pub key_id: String,
 }
 
+/// A new password: how it is stretched, its login key and the account key
+/// it wraps.
+#[derive(Debug, Deserialize)]
+pub struct NewPasswordRequest {
+    pub kdf: KdfSettings,
+    pub login_key: String,
+    pub password_wrap: String,
+    /// Ends every other session of the account.
+    pub sign_out_others: bool,
+}
+
+/// A new recovery key for the account.
+#[derive(Debug, Deserialize)]
+pub struct NewRecoveryKeyRequest {
+    pub recovery_login_key: String,
+    pub recovery_wrap: String,
+}
+
+/// A challenge for the account's signing key to sign.
+#[derive(Debug, Serialize)]
+pub struct ChallengeResponse {
+    pub challenge: String,
+}
+
 /// New tokens of a session that belongs to a device.
 #[derive(Debug, Serialize)]
 pub struct TokensResponse {

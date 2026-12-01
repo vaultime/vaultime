@@ -99,6 +99,10 @@ impl NewAccount {
         self.body["login_key"].as_str().unwrap().to_owned()
     }
 
+    pub fn recovery_login_key(&self) -> String {
+        self.body["recovery_login_key"].as_str().unwrap().to_owned()
+    }
+
     /// The header of a request signed over `challenge`, as the app makes it.
     pub fn sign_change(&self, challenge: &str, method: &str, path: &str, body: &Value) -> String {
         let digest = hex::encode(Sha256::digest(body.to_string().as_bytes()));
