@@ -305,6 +305,7 @@ pub struct HealthResponse {
     pub service: &'static str,
     pub signups_open: bool,
     pub signup_code_required: bool,
+    pub sign_in: u32,
 }
 
 #[derive(Debug, FromRow)]
