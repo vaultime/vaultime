@@ -152,6 +152,15 @@ describe("the tab bar", () => {
     expect(where()).toBe("/home at 1");
   });
 
+  it("gives way to the keyboard while it is up", () => {
+    open("/journal");
+    tell({ "--keyboard": "300.00px" });
+    expect(screen.queryByRole("navigation", { name: "Main" })).toBeNull();
+    tell({ "--keyboard": "0.00px" });
+    expect(screen.getByRole("link", { name: "Journal" }).getAttribute("aria-current")).toBe("page");
+    tell({ "--keyboard": "" });
+  });
+
   it("scrolls the page of its tab back to the top rather than opening it again", () => {
     const onReselect = vi.fn();
     open("/journal", { onReselect });

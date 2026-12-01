@@ -3,6 +3,7 @@
 
 import type { ComponentType } from "react";
 import { Link, useLocation, useNavigate } from "react-router";
+import { useKeyboardUp } from "@/lib/page-environment";
 import { cn } from "@/lib/utils";
 import { useHistoryPlace } from "./history";
 import { PLACES, TABS } from "./pages";
@@ -12,15 +13,18 @@ import { isTabPage, tabOf, tabPlace } from "./tabs";
  * The tabs at the foot of the compact shell. A tab goes back to its page
  * where the history holds it, else opens it in place of another tab's page
  * or of a page of its own, so Home stays one step back. The tab of the page
- * in front scrolls it back to its top.
+ * in front scrolls it back to its top. While the keyboard is up the tabs
+ * give their room to what the player types.
  */
 export function TabBar({ onReselect }: { onReselect: () => void }) {
   const location = useLocation();
   const navigate = useNavigate();
   const here = useHistoryPlace();
+  const typing = useKeyboardUp();
   const current = tabOf(location.pathname);
   const onTabPage = isTabPage(location);
 
+  if (typing) return null;
   return (
     <nav
       aria-label="Main"
