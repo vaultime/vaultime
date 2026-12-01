@@ -256,6 +256,13 @@ jobs:
         with:
           workspaces: apps/desktop/src-tauri
           save-if: ${{ github.ref_type != 'tag' }}
+          # Written by the build scripts of tauri, wry and the app, which build
+          # again when these change. Kept with the build, the build Gradle asks
+          # for after the first one finds nothing to do.
+          cache-directories: |
+            apps/desktop/src-tauri/gen/android/app/src/main/java/com/vaultime/app/generated
+            apps/desktop/src-tauri/gen/android/tauri.settings.gradle
+            apps/desktop/src-tauri/gen/android/app/tauri.build.gradle.kts
       # Keeps Gradle and its plugins, as Maven Central turns busy shared
       # runners away. The basic provider is the open source one, and it
       # saves only from main.
