@@ -245,7 +245,7 @@ export function StatsPage() {
                   <GalleryVerticalEnd strokeWidth={1.8} />
                   Year in games
                 </Button>
-                {CAN.useFiles && (
+                {CAN.shareImages && (
                   <Button variant="outline" className="mr-1" onClick={() => setSharing(true)}>
                     <Share strokeWidth={1.8} />
                     Share your year
@@ -265,7 +265,7 @@ export function StatsPage() {
         <PhraseText phrase={sentence} />
       </PageHeader>
 
-      {yearShown && CAN.useFiles && (
+      {yearShown && CAN.shareImages && (
         <ShareYearDialog open={sharing} onOpenChange={setSharing} stats={yearShown} now={shownAt} />
       )}
 

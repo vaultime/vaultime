@@ -43,15 +43,19 @@ export interface Capabilities {
   colorWindow: boolean;
   /** Track games while they run, which the demo shows with its sample data. */
   trackLive: boolean;
+  /** Make a picture of the year to share, which the demo shows without saving it. */
+  shareImages: boolean;
+  /** Read Steam's folders, like its screenshots, of which the demo has sample ones. */
+  readSteam: boolean;
 }
 
 /**
  * The desktop app does it all. The demo on the website stays in its page and
  * leaves nothing behind. A phone has no tray, window sizes or programs to
  * watch, colors its bars where a desktop colors its title bar, sees no game
- * run, updates through its store app, opens files only through the share
- * sheet and backs up to a server only through Android's keystore and
- * certificates, which it does not have yet.
+ * run, has no Steam, updates through its store app, shares pictures and opens
+ * files only through the share sheet and backs up to a server only through
+ * Android's keystore and certificates, which it does not have yet.
  */
 export const CAN: Capabilities = {
   useFiles: !DEMO && !PHONE,
@@ -65,6 +69,8 @@ export const CAN: Capabilities = {
   keepLocalData: !DEMO,
   colorWindow: !DEMO,
   trackLive: !PHONE,
+  shareImages: !PHONE,
+  readSteam: !PHONE,
 };
 
 export { onBackButtonPress } from "@tauri-apps/api/app";

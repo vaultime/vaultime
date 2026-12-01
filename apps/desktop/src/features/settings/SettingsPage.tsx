@@ -339,7 +339,7 @@ export function SettingsPage() {
 
         {CAN.sizeWindow && <WindowSection />}
 
-        {CAN.watchPrograms && (
+        {CAN.readSteam && (
         <PageSection title="Journal">
           <PageRow
             label="Show Steam screenshots"

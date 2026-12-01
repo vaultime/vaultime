@@ -162,7 +162,7 @@ function YearStory() {
                   </li>
                 ))}
               </ol>
-              {CAN.useFiles && (
+              {CAN.shareImages && (
                 <Button variant="outline" className="mt-6" onClick={() => setSharing(true)}>
                   <Share strokeWidth={1.8} />
                   Share your year

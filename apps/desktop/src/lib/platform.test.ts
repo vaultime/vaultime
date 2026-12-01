@@ -25,16 +25,26 @@ describe("what a build can do", () => {
 
   it("is nothing that leaves the page in the demo", async () => {
     const can = await capabilities(true);
-    expect(Object.keys(can).filter((name) => can[name as keyof typeof can])).toEqual(["trackLive"]);
+    expect(Object.keys(can).filter((name) => can[name as keyof typeof can]).sort()).toEqual(["readSteam", "shareImages", "trackLive"]);
   });
 
-  it("leaves out the tray, window sizes, programs, live tracking, updates, files and cloud backup on a phone", async () => {
+  it("leaves out the tray, window sizes, programs, Steam, live tracking, updates, files, sharing and cloud backup on a phone", async () => {
     const can = await capabilities(false, "android");
     const left = Object.entries(can)
       .filter(([, yes]) => !yes)
       .map(([name]) => name);
     expect(left.sort()).toEqual(
-      ["cloudBackup", "runInBackground", "sizeWindow", "trackLive", "updateItself", "useFiles", "watchPrograms"].sort(),
+      [
+        "cloudBackup",
+        "readSteam",
+        "runInBackground",
+        "shareImages",
+        "sizeWindow",
+        "trackLive",
+        "updateItself",
+        "useFiles",
+        "watchPrograms",
+      ].sort(),
     );
   });
 });
