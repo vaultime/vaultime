@@ -5,10 +5,10 @@
 # Installs the APK on the running emulator or phone, gives it usage access,
 # starts Vaultime and checks that the core opened its data, asked the usage
 # plugin and nothing crashed, that the library colors the bars, that the
-# page hears where the bars are when the screen turns and of a larger text
-# size, and that back on the first page leaves it running. Saves what the
-# screen shows at the start to the second argument, and the library beside
-# it with -home and with -large-text in its name.
+# page hears where the bars are and its size when the screen turns and of a
+# larger text size, and that back on the first page leaves it running.
+# Saves what the screen shows at the start to the second argument, and the
+# library beside it with -home and with -large-text in its name.
 #
 #   packaging/android/smoke-test.sh <apk> [screenshot.png]
 set -euo pipefail
@@ -191,6 +191,10 @@ turned=$(adb logcat -d)
 restore
 grep "page environment" <<<"$turned" | tail -n 1 || true
 grep -q "the page took it: true" <<<"$turned" || { echo "the page did not hear where the bars are after turning"; status=1; }
+# Its size without the keyboard, which picks the shell, is now wider than high.
+read -r turned_width turned_height <<<"$(grep -oE -- '--window-(width|height) [0-9.]+' <<<"$turned" | tail -n 2 | awk '{ print $2 }' | tr '\n' ' ')"
+awk -v width="${turned_width:-0}" -v height="${turned_height:-0}" 'BEGIN { exit !(width > height && height > 0) }' ||
+  { echo "the page did not hear the size of the turned window"; status=1; }
 [ "$(adb shell pidof "$package" | tr -d '\r')" = "$pid" ] || { echo "Vaultime did not keep running when the screen turned"; status=1; }
 
 # The page grows its text with the text size the player picks, without a

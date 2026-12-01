@@ -46,9 +46,12 @@ downloads.
   clear of the system bars, the cutout and the keyboard itself, as WebView
   reports them only from version 140, and tells the page the rest as CSS
   variables on its root, set before its scripts run: `--gesture-*` for the
-  strips where a swipe means back or home, `--keyboard` and
-  `--os-text-scale`, as WebView's own text zoom is off
-  (`PageEnvironment.kt`). The bars take the window tone of the page through
+  strips where a swipe means back or home, `--keyboard`, `--window-*` for
+  its size without the keyboard, which picks the shell, so typing never
+  changes it (`lib/page-environment.ts`), and `--os-text-scale`, as
+  WebView's own text zoom is off (`PageEnvironment.kt`). The layout checks
+  tell a phone and a tablet the keyboard the same way. The bars take the
+  window tone of the page through
   `set_window_look`, as the title bar does on a desktop. The smoke test
   checks that the page hears them and colors the bars.
 - Windows uses Win32 APIs for foreground and idle detection. Linux talks to

@@ -4,6 +4,7 @@
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { BrowserRouter } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ENVIRONMENT_EVENT } from "@/lib/page-environment";
 import { COMPACT_QUERY, MEDIUM_QUERY, useCompactWindow, useWindowClass } from "@/lib/window-class";
 import { CompactFrame } from "@/test/compact-frame";
 import { press, pressButton, where } from "@/test/compact-steps";
@@ -21,6 +22,18 @@ function open(path: string, props: Parameters<typeof CompactFrame>[0] = {}) {
 }
 
 const back = () => act(() => window.history.back());
+
+/** Sets what the Android app tells the page, as it does, an empty value removing it. */
+function tell(values: Record<string, string>) {
+  const root = document.documentElement.style;
+  for (const [name, value] of Object.entries(values)) {
+    if (value) root.setProperty(name, value);
+    else root.removeProperty(name);
+  }
+  act(() => {
+    window.dispatchEvent(new Event(ENVIRONMENT_EVENT));
+  });
+}
 const page = (pathname: string, search = "") => ({ pathname, search, hash: "" });
 
 describe("tabs", () => {
@@ -229,6 +242,26 @@ describe("the window class", () => {
 
   it("names a window narrower than a phone held upright or lower than one held across", () => {
     expect(COMPACT_QUERY).toBe("(max-width: 599px), (max-height: 479px)");
+  });
+
+  it("reads the size Android tells without the keyboard, so typing keeps the shell", () => {
+    function Class() {
+      return <p>{useWindowClass()}</p>;
+    }
+    // A tablet held across, which the keyboard made lower than a phone held across.
+    matches = true;
+    render(<Class />);
+    tell({ "--window-width": "1280.00px", "--window-height": "800.00px" });
+    expect(screen.getByText("expanded")).toBeTruthy();
+    tell({ "--window-width": "800.00px", "--window-height": "1232.00px" });
+    expect(screen.getByText("medium")).toBeTruthy();
+    tell({ "--window-width": "915.00px", "--window-height": "412.00px" });
+    expect(screen.getByText("compact")).toBeTruthy();
+    // Before the window is laid out it tells no size, and the window's own decides.
+    matches = false;
+    tell({ "--window-width": "0.00px", "--window-height": "0.00px" });
+    expect(screen.getByText("expanded")).toBeTruthy();
+    tell({ "--window-width": "", "--window-height": "" });
   });
 
   it("takes a window too narrow for the desktop's shell as medium, unless it is compact", () => {

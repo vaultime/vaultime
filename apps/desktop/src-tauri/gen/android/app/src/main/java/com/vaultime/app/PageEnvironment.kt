@@ -28,8 +28,11 @@ private const val FULL_SIZE_PERCENT = 100
  * `--inset-bottom` and `--inset-left` for bars over the page,
  * `--gesture-left`, `--gesture-right` and `--gesture-bottom` for the strips
  * where a swipe means back or home, `--keyboard` for the height of the
- * keyboard, which the page already sits above, so it can make room, all in
+ * keyboard, which the page already sits above, so it can make room,
+ * `--window-width` and `--window-height` for the size of the page without
+ * the keyboard, which picks its shell, so typing never changes it, all in
  * CSS pixels, and `--os-text-scale` for the text size the player picked.
+ * Fires `page-environment` on the window after each change.
  *
  * WebView reports bars to `env(safe-area-inset-*)` only from version 140
  * and the keyboard only from 139, and never the gesture strips, so the
@@ -47,6 +50,12 @@ class PageEnvironment(private val activity: Activity, private val webView: WebVi
 
   fun attach() {
     webView.settings.textZoom = FULL_SIZE_PERCENT
+    val window = activity.window.decorView
+    // A window that changes size with the same bars, as in split screen,
+    // brings no new insets of its own.
+    window.addOnLayoutChangeListener { _, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
+      if (right - left != oldRight - oldLeft || bottom - top != oldBottom - oldTop) ViewCompat.requestApplyInsets(webView)
+    }
     ViewCompat.setOnApplyWindowInsetsListener(webView) { view, insets ->
       val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
       val keyboard = insets.getInsets(WindowInsetsCompat.Type.ime())
@@ -71,6 +80,8 @@ class PageEnvironment(private val activity: Activity, private val webView: WebVi
           "--gesture-right" to cssPx(maxOf(gestures.right - next.right, 0)),
           "--gesture-bottom" to cssPx(maxOf(gestures.bottom - next.bottom, 0)),
           "--keyboard" to cssPx(if (typing) keyboard.bottom else 0),
+          "--window-width" to cssPx(maxOf(window.width - bars.left - bars.right, 0)),
+          "--window-height" to cssPx(maxOf(window.height - bars.top - bars.bottom, 0)),
           "--os-text-scale" to String.format(Locale.ROOT, "%.2f", activity.resources.configuration.fontScale),
         ),
       )
@@ -99,7 +110,7 @@ class PageEnvironment(private val activity: Activity, private val webView: WebVi
     val script = buildString {
       append("(() => { const root = document.documentElement; if (!root) return false; ")
       for ((name, value) in css) append("root.style.setProperty('$name', '$value'); ")
-      append("return true; })()")
+      append("window.dispatchEvent(new Event('page-environment')); return true; })()")
     }
     if (script == sent && told) return
     told = true
