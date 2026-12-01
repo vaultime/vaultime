@@ -208,7 +208,8 @@
  * way, Android's touch target, and keeps the size it is drawn at: a box laid
  * over it reaches past its edges where it is smaller. In the base layer, so a
  * control a class places otherwise keeps its place, and a label takes the
- * touches of the input it holds, which may be hidden behind a swatch.
+ * touches of a check box, a radio or a color it holds, which may be hidden
+ * behind a swatch. A text field takes its own, so a touch places the caret.
  */
 @layer base {
   @media (pointer: coarse) {
@@ -216,7 +217,7 @@
         button,
         a[href],
         summary,
-        label:has(input),
+        label:has(:is(input[type="checkbox"], input[type="radio"], input[type="color"])),
         [role="button"],
         [role="tab"],
         [role="switch"],
@@ -231,7 +232,7 @@
         button,
         a[href],
         summary,
-        label:has(input),
+        label:has(:is(input[type="checkbox"], input[type="radio"], input[type="color"])),
         [role="button"],
         [role="tab"],
         [role="switch"],
