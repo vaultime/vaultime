@@ -75,22 +75,23 @@ pub(super) fn plain_label_for(platform: &str) -> &'static str {
 }
 
 #[derive(Deserialize)]
-struct SessionReply {
+pub(super) struct SessionReply {
     #[serde(flatten)]
     tokens: Tokens,
-    account: AccountReply,
-    device: DeviceReply,
+    pub(super) account: AccountReply,
+    pub(super) device: DeviceReply,
 }
 
 #[derive(Deserialize)]
-struct AccountReply {
-    id: String,
-    username: String,
+pub(super) struct AccountReply {
+    pub(super) id: String,
+    pub(super) username: String,
 }
 
 #[derive(Deserialize)]
-struct DeviceReply {
+pub(super) struct DeviceReply {
     id: String,
+    pub(super) client_device_id: String,
 }
 
 #[derive(Deserialize)]
@@ -620,7 +621,7 @@ fn register(server: &Server, challenge: &str, key: &AccountKey, device: &ThisDev
     keep_session(server, reply, key)
 }
 
-fn keep_session(server: &Server, reply: SessionReply, key: &AccountKey) -> Result<()> {
+pub(super) fn keep_session(server: &Server, reply: SessionReply, key: &AccountKey) -> Result<()> {
     let stored = Stored {
         server: server.address().to_owned(),
         account_id: reply.account.id,
@@ -665,7 +666,7 @@ mod tests {
             "expires_at": Utc::now() + TimeDelta::minutes(15),
             "refresh_expires_at": Utc::now() + TimeDelta::days(30),
             "account": { "id": "account-1", "username": username },
-            "device": { "id": "device-1" },
+            "device": { "id": "device-1", "client_device_id": "install-1" },
         })
         .to_string()
     }

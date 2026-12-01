@@ -45,7 +45,9 @@ pub fn tls_for(address: &str) -> Result<(ClientConfig, Refused)> {
     pinned(pin)
 }
 
-fn pinned(pin: Option<String>) -> Result<(ClientConfig, Refused)> {
+/// TLS with the system's checks and, if any, the certificate of `pin`, as
+/// a QR code passes it on before the player trusts it for good.
+pub fn pinned(pin: Option<String>) -> Result<(ClientConfig, Refused)> {
     #[cfg(target_os = "android")]
     if !crate::phone::android::certificate_checks_ready() {
         return Err(VaultimeError::Cloud(

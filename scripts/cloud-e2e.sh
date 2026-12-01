@@ -33,7 +33,8 @@ small_grace_secs=2
 closed_api=vaultime-e2e-api-closed
 closed_port=19007
 signup_code=e2e-sign-up-code
-# A fourth API that answers over https with a certificate of its own.
+# A fourth API that answers over https with a certificate of its own, where
+# a phone joins an account by QR code.
 tls_api=vaultime-e2e-api-tls
 tls_port=19008
 # The port the server listens on in its image.
@@ -187,11 +188,18 @@ if ! VAULTIME_E2E_API="$url" \
   exit 1
 fi
 echo "== a server with its own certificate"
-start_api "$tls_api" "$tls_port" -e VAULTIME_OWN_CERTIFICATE=true
+start_api "$tls_api" "$tls_port" -e VAULTIME_OWN_CERTIFICATE=true -e VAULTIME_OPEN_SIGNUPS=true
 fingerprint=$(docker logs "$tls_api" 2>&1 | grep -oE "([0-9A-F]{2}:){31}[0-9A-F]{2}" | head -n 1)
 [ -n "$fingerprint" ] || { echo "the API with its own certificate logged no fingerprint"; exit 1; }
 if ! VAULTIME_E2E_API="https://127.0.0.1:$tls_port" VAULTIME_E2E_FINGERPRINT="$fingerprint" \
   cargo test --lib trusted_by_the_fingerprint_in_its_log -- --ignored --nocapture; then
+  echo "== API log"
+  docker logs "$tls_api" 2>&1 | tail -"$log_tail_lines"
+  exit 1
+fi
+echo "== a phone joins by QR code"
+if ! VAULTIME_E2E_API="https://127.0.0.1:$tls_port" VAULTIME_E2E_FINGERPRINT="$fingerprint" \
+  cargo test --lib a_phone_joins_by_qr_code_through_a_real_server -- --ignored --nocapture; then
   echo "== API log"
   docker logs "$tls_api" 2>&1 | tail -"$log_tail_lines"
   exit 1

@@ -22,9 +22,10 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use x25519_dalek::{PublicKey, StaticSecret};
 
-use super::account::plain_label_for;
-use super::client::Refusal;
-use super::session::Online;
+use super::account::{SessionReply, keep_session, plain_label_for};
+use super::client::{Refusal, Server, read as read_json};
+use super::keys::AccountKey;
+use super::session::{self, Online};
 use crate::backup::crypto::seal_pc_name;
 use crate::constants::LINK_CODE_DIGITS;
 use crate::error::{Result, VaultimeError};
@@ -567,6 +568,210 @@ fn end_on_server(online: &Online, id: &str) {
     }
 }
 
+/// What a phone shows of a code before it joins.
+#[derive(Debug, Clone, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+pub struct LinkPreview {
+    pub server: String,
+    pub username: String,
+}
+
+/// How a phone's claim of its sign-in went.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+pub enum ClaimStatus {
+    /// The PC did not let it in yet.
+    Waiting,
+    /// It is signed in to the account.
+    Joined,
+    /// The link ended.
+    Ended,
+}
+
+/// A code this phone read, then joined with.
+enum PhoneLink {
+    Read { code: LinkCode, text: String },
+    Joined(Box<Joining>),
+}
+
+struct Joining {
+    code: LinkCode,
+    /// What it sent, sent the same again on a retry.
+    body: Value,
+    claim: [u8; KEY_BYTES],
+    agreement: Agreement,
+}
+
+static JOINING: Mutex<Option<PhoneLink>> = Mutex::new(None);
+
+fn joining() -> MutexGuard<'static, Option<PhoneLink>> {
+    JOINING.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+#[derive(Deserialize)]
+struct Claimed {
+    session: SessionReply,
+    grant: String,
+}
+
+/// Reads the code a phone's camera saw, to show which account it joins.
+pub fn read(text: &str) -> Result<LinkPreview> {
+    refuse_while_signed_in()?;
+    let code = LinkCode::parse(text)
+        .ok_or_else(|| VaultimeError::Invalid("That is no code of Vaultime.".into()))?;
+    let preview = LinkPreview {
+        server: code.server.clone(),
+        username: code.username.clone(),
+    };
+    *joining() = Some(PhoneLink::Read {
+        code,
+        text: text.trim().to_owned(),
+    });
+    Ok(preview)
+}
+
+/// Joins with the code read last, as the device `me` named `name`, and
+/// returns the digits to show. A retry sends what it sent before.
+pub fn join(me: &OwnLedger, name: &str) -> Result<String> {
+    refuse_while_signed_in()?;
+    let mut guard = joining();
+    let joining = match guard.take() {
+        Some(PhoneLink::Read { code, text }) => Box::new(start_join(code, &text, me, name)?),
+        Some(PhoneLink::Joined(joining)) => joining,
+        None => return Err(no_code()),
+    };
+    let digits = joining.agreement.digits.clone();
+    let (address, pin, body) = (
+        joining.code.server.clone(),
+        joining.code.pin.clone(),
+        joining.body.clone(),
+    );
+    *guard = Some(PhoneLink::Joined(joining));
+    let server = Server::with_pin(&address, pin)?;
+    let request = server
+        .request(Method::POST, "/v2/links/join", None)
+        .json(&body);
+    match server.send::<Value>(request)? {
+        Ok(_) => Ok(digits),
+        Err(refusal) => {
+            *guard = None;
+            Err(refused_link(refusal))
+        }
+    }
+}
+
+fn start_join(code: LinkCode, text: &str, me: &OwnLedger, name: &str) -> Result<Joining> {
+    let (own, phone_key) = one_time_key()?;
+    let claim = random()?;
+    let request = PhoneRequest {
+        ephemeral: encode_key(&phone_key),
+        device_id: me.device_id.clone(),
+        ledger_keys: me.sorted_keys(),
+        claim_hash: hex::encode(&Sha256::digest(claim)),
+        name: name.to_owned(),
+        platform: std::env::consts::OS.to_owned(),
+        app_version: env!("CARGO_PKG_VERSION").to_owned(),
+    };
+    let raw = serde_json::to_vec(&request)
+        .map_err(|error| VaultimeError::Cloud(format!("failed to write the request: {error}")))?;
+    let agreement = Agreement::new(
+        &own,
+        &code.pc_key,
+        &code.secret,
+        transcript(text, &phone_key, &raw),
+    )?;
+    let body = json!({
+        "token": hex::encode(&token(&code.secret)),
+        "request": seal_request(text, &code.secret, &raw)?,
+    });
+    Ok(Joining {
+        code,
+        body,
+        claim,
+        agreement,
+    })
+}
+
+/// Asks for the sign-in the PC let this phone in with. Once it comes, it
+/// checks that it is the account of the code and this device, keeps it and
+/// records with `trust` the keys of the PC that let it in.
+pub fn claim(me: &OwnLedger, trust: Trust<'_>) -> Result<ClaimStatus> {
+    let mut guard = joining();
+    let Some(PhoneLink::Joined(joining)) = guard.as_ref() else {
+        return Err(no_code());
+    };
+    let server = Server::with_pin(&joining.code.server, joining.code.pin.clone())?;
+    let body = json!({ "token": joining.body["token"], "claim": hex::encode(&joining.claim) });
+    let response = match server.exchange(
+        server
+            .request(Method::POST, "/v2/links/claim", None)
+            .json(&body),
+    )? {
+        Err(refusal) if refusal.status == StatusCode::NOT_FOUND => {
+            *guard = None;
+            return Ok(ClaimStatus::Ended);
+        }
+        Err(refusal) => return Err(refusal.into_error()),
+        Ok(response) if response.status() == StatusCode::ACCEPTED => {
+            return Ok(ClaimStatus::Waiting);
+        }
+        Ok(response) => response,
+    };
+    let claimed: Claimed = read_json(response)?;
+    let foreign = || VaultimeError::Cloud("the server answered with another account.".into());
+    let grant = joining
+        .agreement
+        .open_grant(&claimed.grant)
+        .ok_or_else(foreign)?;
+    let key = AccountKey::from_stored(&grant.account_key)
+        .filter(|key| key.key_id() == joining.code.key_id)
+        .ok_or_else(foreign)?;
+    let session = &claimed.session;
+    if session.account.id != joining.code.account_id
+        || session.account.username != joining.code.username
+        || session.device.client_device_id != me.device_id
+        || grant.device_id == me.device_id
+    {
+        return Err(foreign());
+    }
+    if let Some(pin) = &joining.code.pin {
+        secure_storage::store_server_certificate(&joining.code.server, pin)?;
+    }
+    trust(
+        &grant.device_id,
+        &grant.ledger_keys.iter().cloned().collect(),
+    )?;
+    keep_session(&server, claimed.session, &key)?;
+    *guard = None;
+    Ok(ClaimStatus::Joined)
+}
+
+fn refuse_while_signed_in() -> Result<()> {
+    if session::kept()?.is_some() {
+        return Err(VaultimeError::Invalid(
+            "This device is signed in already. Sign out first to join another account.".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn no_code() -> VaultimeError {
+    VaultimeError::Invalid("Scan the code on the PC first.".into())
+}
+
+fn refused_link(refusal: Refusal) -> VaultimeError {
+    match refusal.status {
+        StatusCode::NOT_FOUND => {
+            VaultimeError::Invalid("This code ended. Show a new one on the PC.".into())
+        }
+        StatusCode::CONFLICT => {
+            VaultimeError::Invalid("Another phone used this code. Show a new one on the PC.".into())
+        }
+        _ => refusal.into_error(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -665,5 +870,134 @@ mod tests {
         let (pc, _) = one_time_key().unwrap();
         let heard = transcript("code", &[0; KEY_BYTES], b"request");
         assert!(Agreement::new(&pc, &[0; KEY_BYTES], &[9; KEY_BYTES], heard).is_err());
+    }
+
+    /// The keys a phone trusts once the PC let it in.
+    fn claim_until_joined(phone: &OwnLedger) -> Vec<(String, HashSet<String>)> {
+        let mut trusted = Vec::new();
+        loop {
+            let mut record = |device: &str, keys: &HashSet<String>| {
+                trusted.push((device.to_owned(), keys.clone()));
+                Ok(())
+            };
+            match claim(phone, &mut record).unwrap() {
+                ClaimStatus::Waiting => std::thread::sleep(std::time::Duration::from_millis(200)),
+                ClaimStatus::Joined => return trusted,
+                ClaimStatus::Ended => panic!("the link ended"),
+            }
+        }
+    }
+
+    /// A PC signed in to a server with its own certificate shows a code, a
+    /// phone on another thread, with a credential store of its own, joins
+    /// with it, and both see the same digits. Once the PC lets it in, the
+    /// phone keeps a sign-in to the same account and the certificate, and
+    /// each trusts the other's ledger keys. A second phone with the same
+    /// code is turned away.
+    #[test]
+    #[ignore = "needs a running API with its own certificate and open sign-ups, set VAULTIME_E2E_API and VAULTIME_E2E_FINGERPRINT"]
+    fn a_phone_joins_by_qr_code_through_a_real_server() {
+        use std::thread::{sleep, spawn};
+        use std::time::Duration;
+
+        use crate::cloud::account::{ThisDevice, sign_up};
+        use crate::cloud::certificate;
+        use crate::cloud::devices;
+
+        let api = std::env::var("VAULTIME_E2E_API").unwrap();
+        let fingerprint = std::env::var("VAULTIME_E2E_FINGERPRINT").unwrap();
+        let name = format!("link-{}", &uuid::Uuid::new_v4().simple().to_string()[..12]);
+        let pause = || sleep(Duration::from_millis(200));
+        let own = |device: &str, key: &str| OwnLedger {
+            device_id: format!("{name}-{device}"),
+            keys: HashSet::from([key.repeat(64)]),
+        };
+
+        certificate::trust(&api, &fingerprint).unwrap();
+        let pc = own("pc", "a");
+        let device = ThisDevice {
+            client_device_id: pc.device_id.clone(),
+            name: Some("Desktop".into()),
+        };
+        sign_up(&api, &name, "e2e password, long enough", None, &device).unwrap();
+        let online = Online::open().unwrap();
+        let opened = open(&online).unwrap();
+
+        let text = opened.text.clone();
+        let phone = own("phone", "b");
+        let phone_id = phone.device_id.clone();
+        let joined = spawn(move || {
+            let preview = read(&text).unwrap();
+            let digits = join(&phone, "Pixel").unwrap();
+            let trusted = claim_until_joined(&phone);
+            let kept = session::kept().unwrap().unwrap();
+            let pin = secure_storage::load_server_certificate(&kept.server).unwrap();
+            (preview, digits, trusted, kept, pin)
+        });
+
+        let known = |_: &str| Ok(Some(HashSet::new()));
+        let mut trusted = Vec::new();
+        let mut poll = || {
+            let mut record = |device: &str, keys: &HashSet<String>| {
+                trusted.push((device.to_owned(), keys.clone()));
+                Ok(())
+            };
+            status(&online, &pc, &known, &mut record).unwrap()
+        };
+        let asking = loop {
+            match poll() {
+                LinkStatus::Waiting => pause(),
+                asking => break asking,
+            }
+        };
+        approve(&online, &pc).unwrap();
+        loop {
+            match poll() {
+                LinkStatus::LettingIn { .. } => pause(),
+                LinkStatus::Joined { name } => break assert_eq!(name, "Pixel"),
+                other => panic!("{other:?}"),
+            }
+        }
+        let (preview, digits, phone_trusted, kept, pin) = joined.join().unwrap();
+
+        let text = opened.text.clone();
+        let third = own("second", "c");
+        let second = spawn(move || {
+            read(&text).unwrap();
+            join(&third, "Tablet").unwrap_err().to_string()
+        });
+        assert!(second.join().unwrap().contains("Another phone"));
+        assert_eq!(
+            poll(),
+            LinkStatus::Ended {
+                reason: LinkEnd::Expired
+            }
+        );
+
+        assert_eq!(
+            asking,
+            LinkStatus::Asking {
+                name: "Pixel".into(),
+                digits
+            }
+        );
+        assert_eq!(preview.server, online.server.address());
+        assert_eq!(preview.username, name);
+        assert_eq!(
+            trusted,
+            [(phone_id.clone(), HashSet::from(["b".repeat(64)]))]
+        );
+        assert_eq!(
+            phone_trusted,
+            [(pc.device_id.clone(), HashSet::from(["a".repeat(64)]))]
+        );
+        assert_eq!(kept.account_id, online.account_id);
+        assert_eq!(pin, Some(fingerprint));
+        let listed = devices::list(&online).unwrap();
+        let joined = listed
+            .iter()
+            .find(|device| device.client_device_id == phone_id)
+            .unwrap();
+        assert_eq!(joined.device_name, "Pixel");
     }
 }

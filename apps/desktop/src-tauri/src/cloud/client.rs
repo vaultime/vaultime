@@ -94,6 +94,18 @@ impl Server {
     pub fn new(address: &str) -> Result<Self> {
         let address = checked_base_url(address)?;
         let (tls, refused) = certificate::tls_for(&address)?;
+        Self::with_tls(address, tls, refused)
+    }
+
+    /// The server at `address`, trusting the certificate of `pin` for these
+    /// requests only.
+    pub fn with_pin(address: &str, pin: Option<String>) -> Result<Self> {
+        let address = checked_base_url(address)?;
+        let (tls, refused) = certificate::pinned(pin)?;
+        Self::with_tls(address, tls, refused)
+    }
+
+    fn with_tls(address: String, tls: rustls::ClientConfig, refused: Refused) -> Result<Self> {
         let http = Client::builder()
             .tls_backend_preconfigured(tls)
             .timeout(CLOUD_REQUEST_TIMEOUT)
