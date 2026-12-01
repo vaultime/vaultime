@@ -12,7 +12,7 @@ use serde_json::json;
 
 use super::client::{Answer, Refusal, Server};
 use super::keys::{AccountKey, KdfSettings, KdfWire, PasswordKeys, RecoveryKey, stretch};
-use super::session::{self, Stored, Tokens};
+use super::session::{self, Online, Stored, Tokens};
 use crate::backup::crypto::seal_pc_name;
 use crate::constants::{MIN_PASSWORD_CHARS, MIN_PASSWORD_DISTINCT_CHARS};
 use crate::error::{Result, VaultimeError};
@@ -86,6 +86,13 @@ struct DeviceReply {
 struct SignInReply {
     challenge: String,
     password_wrap: String,
+    key_id: String,
+}
+
+#[derive(Deserialize)]
+struct RecoveryReply {
+    challenge: String,
+    recovery_wrap: String,
     key_id: String,
 }
 
@@ -176,6 +183,89 @@ pub fn sign_in(address: &str, username: &str, password: &str, device: &ThisDevic
     let key = AccountKey::open_password_wrap(&reply.password_wrap, &keys, &settings, &reply.key_id)
         .ok_or_else(foreign_key)?;
     register(&server, &reply.challenge, &key, device)
+}
+
+/// Sets a new password with the recovery key and signs this device in with
+/// it. The other devices stay signed in.
+pub fn recover(
+    address: &str,
+    username: &str,
+    recovery_key: &str,
+    new_password: &str,
+    device: &ThisDevice,
+) -> Result<()> {
+    let recovery = RecoveryKey::parse(recovery_key).ok_or_else(|| {
+        VaultimeError::Invalid(
+            "this is not the recovery key. Check each group of four characters.".into(),
+        )
+    })?;
+    let server = Server::new(address)?;
+    let answer: Answer<RecoveryReply> = server.send(
+        server
+            .request(Method::POST, "/v2/auth/recover", None)
+            .json(&json!({
+                "username": username.trim(),
+                "recovery_login_key": hex::encode(&recovery.login_key()),
+            })),
+    )?;
+    let reply = answer.map_err(|refusal| {
+        if refusal.status == StatusCode::UNAUTHORIZED {
+            VaultimeError::Invalid("the username or the recovery key is wrong.".into())
+        } else {
+            refusal.into_error()
+        }
+    })?;
+    let key = AccountKey::open_recovery_wrap(&reply.recovery_wrap, &recovery, &reply.key_id)
+        .ok_or_else(foreign_key)?;
+    let body = NewPassword::of(new_password, &key, false)?;
+    let _: () = server
+        .signed(
+            Method::POST,
+            "/v2/auth/recover/password",
+            None,
+            Some(&body),
+            (&reply.challenge, &key.signing_key()),
+        )?
+        .map_err(Refusal::into_error)?;
+    sign_in(address, username, new_password, device)
+}
+
+/// Sets a new password from this signed-in device, after the current one is
+/// checked with the server. With `sign_out_others`, every other device
+/// signs in again.
+pub fn change_password(current: &str, new: &str, sign_out_others: bool) -> Result<()> {
+    let online = Online::open()?;
+    let username = online.tokens().username;
+    let (reply, keys, settings) =
+        log_in(&online.server, &username, current).map_err(|error| match error {
+            VaultimeError::Invalid(_) => {
+                VaultimeError::Invalid("the current password is wrong.".into())
+            }
+            other => other,
+        })?;
+    if AccountKey::open_password_wrap(&reply.password_wrap, &keys, &settings, &reply.key_id)
+        .is_none_or(|opened| opened != online.key)
+    {
+        return Err(foreign_key());
+    }
+    let body = NewPassword::of(new, &online.key, sign_out_others)?;
+    online
+        .change::<()>(Method::POST, "/v2/account/password", Some(&body))?
+        .map_err(Refusal::into_error)
+}
+
+/// Replaces the recovery key. Returns the new one to show once.
+pub fn new_recovery_key() -> Result<String> {
+    let online = Online::open()?;
+    let recovery = RecoveryKey::new()?;
+    let body = json!({
+        "recovery_login_key": hex::encode(&recovery.login_key()),
+        "recovery_wrap": online.key.wrap_with_recovery(&recovery)?,
+    });
+    online
+        .change::<()>(Method::POST, "/v2/account/recovery", Some(&body))?
+        .map_err(Refusal::into_error)?;
+    Ok(recovery.display())
 }
 
 /// Signs this device out and forgets its keys. The server ends the session
@@ -270,6 +360,7 @@ fn foreign_key() -> VaultimeError {
 mod tests {
     use chrono::{TimeDelta, Utc};
     use ed25519_dalek::{Signature, Verifier, VerifyingKey};
+    use serde_json::Value;
     use sha2::{Digest, Sha256};
 
     use super::super::fake::serve;
@@ -407,6 +498,159 @@ mod tests {
             assert_eq!(error.kind(), "invalid");
             assert_eq!(error.to_string().contains("0.7"), hint, "{error}");
         }
+    }
+
+    /// Checks that a new password body opens to `key` with `password`.
+    fn opens_with(body: &Value, password: &str, key: &AccountKey) {
+        let wire: KdfWire = serde_json::from_value(body["kdf"].clone()).unwrap();
+        let settings = KdfSettings::from_wire(&wire).unwrap();
+        let keys = stretch(password, &settings).unwrap();
+        assert_eq!(body["login_key"], hex::encode(&keys.login_key));
+        let opened = AccountKey::open_password_wrap(
+            body["password_wrap"].as_str().unwrap(),
+            &keys,
+            &settings,
+            &key.key_id(),
+        );
+        assert!(opened.as_ref() == Some(key));
+    }
+
+    fn signed_in(address: &str, key: &AccountKey) {
+        let stored = Stored {
+            server: address.into(),
+            account_id: "account-1".into(),
+            username: "anna".into(),
+            device_id: "device-1".into(),
+            access_token: "access".into(),
+            refresh_token: "refresh".into(),
+            expires_at: Utc::now() + TimeDelta::minutes(15),
+            refresh_expires_at: Utc::now() + TimeDelta::days(30),
+        };
+        session::keep(&stored, key).unwrap();
+    }
+
+    #[test]
+    fn the_recovery_key_sets_a_new_password_signed_over_its_challenge() {
+        let key = AccountKey::new().unwrap();
+        let recovery = RecoveryKey::new().unwrap();
+        let reply = json!({
+            "account_id": "account-1",
+            "challenge": "r1",
+            "recovery_wrap": key.wrap_with_recovery(&recovery).unwrap(),
+            "key_id": key.key_id(),
+        });
+        // The sign-in after it ends at a server that went away meanwhile.
+        let (address, served) = serve(vec![
+            ("200 OK", reply.to_string()),
+            ("204 No Content", String::new()),
+            ("503 Service Unavailable", String::new()),
+        ]);
+        let typed = recovery.display().to_lowercase();
+        let new = "a whole new password, long";
+        assert!(recover(&address, "anna", &typed, new, &device()).is_err());
+
+        let requests = served.join().unwrap();
+        assert_eq!(
+            requests[0].json()["recovery_login_key"],
+            hex::encode(&recovery.login_key())
+        );
+        let body = requests[1].json();
+        assert_eq!(body["sign_out_others"], false);
+        opens_with(&body, new, &key);
+        let (challenge, signature) = requests[1]
+            .header("vaultime-signature")
+            .unwrap()
+            .split_once('.')
+            .unwrap();
+        assert_eq!(challenge, "r1");
+        verify(
+            &hex::encode(key.signing_key().verifying_key().as_bytes()),
+            &format!(
+                "vaultime change v1\nr1\nPOST /v2/auth/recover/password\n{}",
+                digest(&requests[1].body)
+            ),
+            signature,
+        );
+    }
+
+    #[test]
+    fn a_mistyped_recovery_key_never_reaches_the_server() {
+        let error = recover(
+            "http://127.0.0.1:9",
+            "anna",
+            "AAAA-BBBB",
+            PASSWORD,
+            &device(),
+        )
+        .unwrap_err();
+        assert_eq!(error.kind(), "invalid");
+    }
+
+    #[test]
+    fn a_new_password_needs_the_current_one_and_keeps_the_account_key() {
+        let key = AccountKey::new().unwrap();
+        let settings = KdfSettings::new().unwrap();
+        let keys = stretch(PASSWORD, &settings).unwrap();
+        let login = json!({
+            "account_id": "account-1",
+            "challenge": "s1",
+            "password_wrap": key.wrap_with_password(&keys, &settings).unwrap(),
+            "key_id": key.key_id(),
+        });
+        let wire = serde_json::to_string(&settings.wire()).unwrap();
+        let (address, served) = serve(vec![
+            ("200 OK", wire.clone()),
+            ("200 OK", login.to_string()),
+            ("200 OK", r#"{"challenge":"c2"}"#.into()),
+            ("204 No Content", String::new()),
+            ("200 OK", wire),
+            (
+                "401 Unauthorized",
+                r#"{"error":{"message":"invalid username or password"}}"#.into(),
+            ),
+        ]);
+        signed_in(&address, &key);
+        let new = "a whole new password, long";
+        change_password(PASSWORD, new, true).unwrap();
+        let error = change_password("not the password at all", new, true).unwrap_err();
+        assert!(error.to_string().contains("current password"), "{error}");
+
+        let requests = served.join().unwrap();
+        assert_eq!(requests[1].json()["username"], "anna");
+        let body = requests[3].json();
+        assert_eq!(body["sign_out_others"], true);
+        opens_with(&body, new, &key);
+        assert!(
+            requests[3]
+                .header("vaultime-signature")
+                .unwrap()
+                .starts_with("c2.")
+        );
+    }
+
+    #[test]
+    fn a_new_recovery_key_opens_the_wrap_the_server_keeps() {
+        let key = AccountKey::new().unwrap();
+        let (address, served) = serve(vec![
+            ("200 OK", r#"{"challenge":"c3"}"#.into()),
+            ("204 No Content", String::new()),
+        ]);
+        signed_in(&address, &key);
+        let shown = new_recovery_key().unwrap();
+        let recovery = RecoveryKey::parse(&shown).unwrap();
+
+        let requests = served.join().unwrap();
+        let body = requests[1].json();
+        assert_eq!(
+            body["recovery_login_key"],
+            hex::encode(&recovery.login_key())
+        );
+        let opened = AccountKey::open_recovery_wrap(
+            body["recovery_wrap"].as_str().unwrap(),
+            &recovery,
+            &key.key_id(),
+        );
+        assert!(opened == Some(key));
     }
 
     #[test]
