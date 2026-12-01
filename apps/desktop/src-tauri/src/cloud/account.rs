@@ -60,7 +60,12 @@ impl ThisDevice {
 
 /// What the server shows for a device whose name the reader cannot open.
 fn plain_label() -> &'static str {
-    match std::env::consts::OS {
+    plain_label_for(std::env::consts::OS)
+}
+
+/// The same for a device of `platform`, as a phone that joins by QR code.
+pub(super) fn plain_label_for(platform: &str) -> &'static str {
+    match platform {
         "windows" => "Vaultime Windows Desktop",
         "linux" => "Vaultime Linux Desktop",
         "macos" => "Vaultime macOS Desktop",

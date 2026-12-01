@@ -7,21 +7,29 @@
 //! that relays them, and both screens show the same digits, which the player
 //! compares before the PC lets the phone in.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use chacha20poly1305::aead::{Aead, Payload};
 use chacha20poly1305::{KeyInit, XChaCha20Poly1305, XNonce};
+use chrono::{DateTime, Utc};
 use hkdf::Hkdf;
-use reqwest::Url;
+use reqwest::{Method, StatusCode, Url};
 use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use x25519_dalek::{PublicKey, StaticSecret};
 
+use super::account::plain_label_for;
+use super::client::Refusal;
+use super::session::Online;
+use crate::backup::crypto::seal_pc_name;
 use crate::constants::LINK_CODE_DIGITS;
 use crate::error::{Result, VaultimeError};
 use crate::hex;
+use crate::secure_storage;
 
 /// The start of a link's QR code, with the version of the exchange.
 const SCHEME: &str = "vaultime-link";
@@ -149,7 +157,7 @@ pub fn seal_request(text: &str, secret: &[u8; KEY_BYTES], request: &[u8]) -> Res
 }
 
 pub fn open_request(text: &str, secret: &[u8; KEY_BYTES], sealed: &str) -> Option<Vec<u8>> {
-    open(&request_key(secret), sealed, &request_aad(text))
+    unseal(&request_key(secret), sealed, &request_aad(text))
 }
 
 fn request_key(secret: &[u8; KEY_BYTES]) -> [u8; KEY_BYTES] {
@@ -211,7 +219,7 @@ impl Agreement {
     }
 
     pub fn open_grant(&self, sealed: &str) -> Option<Grant> {
-        serde_json::from_slice(&open(&self.seal_key, sealed, &self.grant_aad())?).ok()
+        serde_json::from_slice(&unseal(&self.seal_key, sealed, &self.grant_aad())?).ok()
     }
 
     fn grant_aad(&self) -> Vec<u8> {
@@ -262,7 +270,7 @@ fn seal(key: &[u8; KEY_BYTES], plain: &[u8], aad: &[u8]) -> Result<String> {
     Ok(hex::encode(&[nonce.as_slice(), &sealed].concat()))
 }
 
-fn open(key: &[u8; KEY_BYTES], sealed: &str, aad: &[u8]) -> Option<Vec<u8>> {
+fn unseal(key: &[u8; KEY_BYTES], sealed: &str, aad: &[u8]) -> Option<Vec<u8>> {
     let bytes = hex::decode(sealed)?;
     let (nonce, sealed) = bytes.split_at_checked(NONCE_BYTES)?;
     XChaCha20Poly1305::new(key.into())
@@ -271,6 +279,292 @@ fn open(key: &[u8; KEY_BYTES], sealed: &str, aad: &[u8]) -> Option<Vec<u8>> {
             Payload { msg: sealed, aad },
         )
         .ok()
+}
+
+/// This device in its own ledger: the id its backups name and its keys.
+pub struct OwnLedger {
+    pub device_id: String,
+    pub keys: HashSet<String>,
+}
+
+impl OwnLedger {
+    fn sorted_keys(&self) -> Vec<String> {
+        let mut keys: Vec<String> = self.keys.iter().cloned().collect();
+        keys.sort();
+        keys
+    }
+}
+
+/// The keys this device trusts for another device, `None` for one it has
+/// seen without trusting any.
+pub type Known<'a> = &'a dyn Fn(&str) -> Result<Option<HashSet<String>>>;
+/// Records that this device trusts `keys` as keys of the device `device_id`.
+pub type Trust<'a> = &'a mut dyn FnMut(&str, &HashSet<String>) -> Result<()>;
+
+/// The link a PC opened and the text its QR code shows.
+#[derive(Debug, Clone, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+pub struct OpenedLink {
+    pub text: String,
+    #[cfg_attr(test, ts(type = "string"))]
+    pub expires_at: DateTime<Utc>,
+}
+
+/// How the link a PC opened is going.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+pub enum LinkStatus {
+    /// No phone joined yet.
+    Waiting,
+    /// A phone asks to join, and shows these digits.
+    Asking {
+        name: String,
+        digits: String,
+    },
+    /// The PC let it in, and it collects its sign-in.
+    LettingIn {
+        name: String,
+    },
+    Joined {
+        name: String,
+    },
+    Ended {
+        reason: LinkEnd,
+    },
+}
+
+/// Why a link ended before a phone joined.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+pub enum LinkEnd {
+    /// It ran out of time, or the PC closed it.
+    Expired,
+    /// A second phone used the code.
+    SecondPhone,
+    /// The phone's request could not be read.
+    Unreadable,
+    /// The phone named this PC or a device this PC knows by other keys.
+    KnownDevice,
+}
+
+/// The link this PC opened, until it ends.
+struct Opened {
+    code: LinkCode,
+    text: String,
+    own: StaticSecret,
+    id: String,
+    joined: Option<(PhoneRequest, Agreement)>,
+}
+
+static OPENED: Mutex<Option<Opened>> = Mutex::new(None);
+
+fn opened() -> MutexGuard<'static, Option<Opened>> {
+    OPENED.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+#[derive(Deserialize)]
+struct OpenedReply {
+    expires_at: DateTime<Utc>,
+}
+
+#[derive(Deserialize)]
+struct LinkReply {
+    state: String,
+    request: Option<String>,
+}
+
+/// Opens a link for a phone to join the account `online` is signed in to,
+/// ending any other this PC opened.
+pub fn open(online: &Online) -> Result<OpenedLink> {
+    let address = online.server.address();
+    if !address.starts_with("https://") {
+        return Err(VaultimeError::Invalid(
+            "A phone joins only a server reached over https.".into(),
+        ));
+    }
+    let pin = secure_storage::load_server_certificate(address).unwrap_or_else(|error| {
+        log::warn!("the trusted certificate of {address} could not be read: {error}");
+        None
+    });
+    let secret = random()?;
+    let (own, pc_key) = one_time_key()?;
+    let code = LinkCode {
+        server: address.to_owned(),
+        account_id: online.account_id.clone(),
+        username: online.tokens().username,
+        key_id: online.key.key_id(),
+        pc_key,
+        secret,
+        pin,
+    };
+    let text = code.text();
+    let id = link_id(&token(&secret));
+    let reply: OpenedReply = online.call(Method::POST, "/v2/links", Some(&json!({ "id": id })))?;
+    *opened() = Some(Opened {
+        code,
+        text: text.clone(),
+        own,
+        id,
+        joined: None,
+    });
+    Ok(OpenedLink {
+        text,
+        expires_at: reply.expires_at,
+    })
+}
+
+/// How the link this PC opened is going. Once a phone joined, `known` says
+/// which keys this PC trusts for the device it names, and once it got its
+/// sign-in, `trust` records its keys.
+pub fn status(
+    online: &Online,
+    own: &OwnLedger,
+    known: Known<'_>,
+    trust: Trust<'_>,
+) -> Result<LinkStatus> {
+    let mut guard = opened();
+    let Some(link) = guard.as_mut() else {
+        return Ok(ended(LinkEnd::Expired));
+    };
+    let path = format!("/v2/links/{}", link.id);
+    let reply = match online
+        .send::<LinkReply>(|server, token| server.request(Method::GET, &path, Some(token)))?
+    {
+        Ok(reply) => reply,
+        Err(refusal) if refusal.status == StatusCode::NOT_FOUND => {
+            *guard = None;
+            return Ok(ended(LinkEnd::Expired));
+        }
+        Err(refusal) => return Err(refusal.into_error()),
+    };
+    let name = link
+        .joined
+        .as_ref()
+        .map(|(request, _)| request.name.clone())
+        .unwrap_or_default();
+    match reply.state.as_str() {
+        "waiting" => Ok(LinkStatus::Waiting),
+        "joined" => {
+            if link.joined.is_none() {
+                match read_request(link, reply.request.as_deref(), own, known)? {
+                    Ok(joined) => link.joined = Some(joined),
+                    Err(reason) => {
+                        end_on_server(online, &link.id);
+                        *guard = None;
+                        return Ok(ended(reason));
+                    }
+                }
+            }
+            let (request, agreement) = link.joined.as_ref().expect("read above");
+            Ok(LinkStatus::Asking {
+                name: request.name.clone(),
+                digits: agreement.digits.clone(),
+            })
+        }
+        "approved" => Ok(LinkStatus::LettingIn { name }),
+        "claimed" => {
+            if let Some((request, _)) = &link.joined {
+                trust(
+                    &request.device_id,
+                    &request.ledger_keys.iter().cloned().collect(),
+                )?;
+            }
+            *guard = None;
+            Ok(LinkStatus::Joined { name })
+        }
+        _ => {
+            *guard = None;
+            Ok(ended(LinkEnd::SecondPhone))
+        }
+    }
+}
+
+fn ended(reason: LinkEnd) -> LinkStatus {
+    LinkStatus::Ended { reason }
+}
+
+/// The request of the phone that joined, with what both agree on, or why
+/// this PC does not let it ask.
+fn read_request(
+    link: &Opened,
+    sealed: Option<&str>,
+    own: &OwnLedger,
+    known: Known<'_>,
+) -> Result<std::result::Result<(PhoneRequest, Agreement), LinkEnd>> {
+    let Some(raw) = sealed.and_then(|sealed| open_request(&link.text, &link.code.secret, sealed))
+    else {
+        return Ok(Err(LinkEnd::Unreadable));
+    };
+    let Some((request, phone_key)) = serde_json::from_slice::<PhoneRequest>(&raw)
+        .ok()
+        .and_then(|request| Some((decode_key(&request.ephemeral)?, request)))
+        .map(|(key, request)| (request, key))
+    else {
+        return Ok(Err(LinkEnd::Unreadable));
+    };
+    // A phone never takes the place of this PC or of a device known by
+    // other keys, which would merge its play as theirs.
+    let offered: HashSet<String> = request.ledger_keys.iter().cloned().collect();
+    let known = known(&request.device_id)?;
+    if request.device_id == own.device_id || !known.is_some_and(|keys| keys.is_subset(&offered)) {
+        return Ok(Err(LinkEnd::KnownDevice));
+    }
+    let heard = transcript(&link.text, &phone_key, &raw);
+    match Agreement::new(&link.own, &phone_key, &link.code.secret, heard) {
+        Ok(agreement) => Ok(Ok((request, agreement))),
+        Err(_) => Ok(Err(LinkEnd::Unreadable)),
+    }
+}
+
+/// Lets in the phone that asks, sealing the account key to it.
+pub fn approve(online: &Online, own: &OwnLedger) -> Result<()> {
+    let guard = opened();
+    let (link, (request, agreement)) = guard
+        .as_ref()
+        .and_then(|link| Some((link, link.joined.as_ref()?)))
+        .ok_or_else(|| VaultimeError::Invalid("No phone waits to be let in.".into()))?;
+    let grant = Grant {
+        account_key: online.key.stored(),
+        device_id: own.device_id.clone(),
+        ledger_keys: own.sorted_keys(),
+    };
+    let body = json!({
+        "device": {
+            "client_device_id": request.device_id,
+            "device_name": plain_label_for(&request.platform),
+            "platform": request.platform,
+            "app_version": request.app_version,
+            "sealed_name": (!request.name.is_empty())
+                .then(|| seal_pc_name(&request.name, &online.key.names_key()))
+                .transpose()?,
+        },
+        "claim_hash": request.claim_hash,
+        "grant": agreement.seal_grant(&grant)?,
+    });
+    let path = format!("/v2/links/{}/approve", link.id);
+    online
+        .change::<Value>(Method::POST, &path, Some(&body))?
+        .map_err(Refusal::into_error)?;
+    Ok(())
+}
+
+/// Ends the link this PC opened, as when the player closes the code or
+/// denies the phone.
+pub fn close(online: &Online) {
+    if let Some(link) = opened().take() {
+        end_on_server(online, &link.id);
+    }
+}
+
+fn end_on_server(online: &Online, id: &str) {
+    let path = format!("/v2/links/{id}");
+    let ended =
+        online.send::<Value>(|server, token| server.request(Method::DELETE, &path, Some(token)));
+    if let Err(error) = ended {
+        log::warn!("the link could not be ended on the server: {error}");
+    }
 }
 
 #[cfg(test)]
