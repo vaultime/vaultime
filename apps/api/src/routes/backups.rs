@@ -25,6 +25,7 @@ use super::blobs::{
     attach_blobs, collect_unreferenced_blobs, kept_usage, storage_full, upload_room,
     validate_blob_ids,
 };
+use super::writers::{self, Head};
 use crate::AppState;
 use crate::auth::{AccountSession, AuthenticatedAccount, DeviceSession};
 use crate::challenges::signed_by_session;
@@ -33,7 +34,7 @@ use crate::constants::{
     UPLOAD_WRITE_BUFFER_BYTES,
 };
 use crate::error::{AppError, AppResult};
-use crate::models::{BackupRecordResponse, CreateBackupRequest};
+use crate::models::{BackupRecordResponse, CreateBackupRequest, CreateDeviceBackupRequest};
 
 /// The field of a backup's metadata that names the PC it is of.
 const SOURCE_PC_FIELD: &str = "source_device_id";
@@ -41,7 +42,8 @@ const SOURCE_PC_FIELD: &str = "source_device_id";
 /// Turns `b`, a CTE of `cloud_backups` rows, into `BackupRecordResponse` rows.
 const BACKUP_RECORD_SELECT: &str = "
     SELECT b.id, b.label, b.storage_key, b.checksum, b.size_bytes, b.backup_created_at,
-           b.uploaded_at, b.status, d.client_device_id, b.metadata_json
+           b.uploaded_at, b.status, d.client_device_id, b.metadata_json,
+           b.writer_key, b.head_sequence, b.head_hash
     FROM b
     LEFT JOIN cloud_devices d ON d.id = b.device_id
 ";
@@ -92,7 +94,43 @@ pub async fn create_backup(
     };
 
     let mut transaction = state.db.begin().await?;
-    let row = insert_backup(&mut transaction, auth.account_id, device_id, backup).await?;
+    let row = insert_backup(&mut transaction, auth.account_id, device_id, backup, None).await?;
+    transaction.commit().await?;
+
+    Ok((StatusCode::CREATED, Json(row)))
+}
+
+/// A backup of a device signed in from 0.8 on. It moves its PC's ledger to
+/// the entry it brings, together with the backup's creation.
+pub async fn create_device_backup(
+    session: DeviceSession,
+    State(state): State<AppState>,
+    Json(payload): Json<CreateDeviceBackupRequest>,
+) -> AppResult<(StatusCode, Json<BackupRecordResponse>)> {
+    let backup = NewBackup::of(&payload.backup)?;
+    if backup.source_pc.as_deref() != Some(payload.ledger.ledger_device_id.trim()) {
+        return Err(AppError::bad_request(format!(
+            "metadata_json.{SOURCE_PC_FIELD} must name the PC of the ledger"
+        )));
+    }
+    let _upload = start_upload(&state, session.account_id, backup.source_pc.as_deref()).await?;
+
+    let mut transaction = state.db.begin().await?;
+    let head = writers::advance(
+        &mut transaction,
+        session.account_id,
+        &payload.ledger,
+        &backup.checksum,
+    )
+    .await?;
+    let row = insert_backup(
+        &mut transaction,
+        session.account_id,
+        Some(session.device_id),
+        backup,
+        Some(head),
+    )
+    .await?;
     transaction.commit().await?;
 
     Ok((StatusCode::CREATED, Json(row)))
@@ -160,9 +198,14 @@ async fn insert_backup(
     account_id: Uuid,
     device_id: Option<Uuid>,
     backup: NewBackup,
+    head: Option<Head>,
 ) -> AppResult<BackupRecordResponse> {
     let backup_id = Uuid::new_v4();
     let storage_key = format!("{account_id}/{backup_id}.vaultime.enc");
+    let (writer_key, head_sequence, head_hash) = match head {
+        Some(head) => (Some(head.writer_key), Some(head.sequence), Some(head.hash)),
+        None => (None, None, None),
+    };
     let row = sqlx::query_as::<_, BackupRecordResponse>(AssertSqlSafe(format!(
         "WITH b AS (
              INSERT INTO cloud_backups (
@@ -175,9 +218,12 @@ async fn insert_backup(
                  size_bytes,
                  backup_created_at,
                  status,
-                 metadata_json
+                 metadata_json,
+                 writer_key,
+                 head_sequence,
+                 head_hash
              )
-             VALUES ($1, $2, $3, $4, $5, $6, 0, $7, 'pending', $8)
+             VALUES ($1, $2, $3, $4, $5, $6, 0, $7, 'pending', $8, $9, $10, $11)
              RETURNING *
          )
          {BACKUP_RECORD_SELECT}"
@@ -190,6 +236,9 @@ async fn insert_backup(
     .bind(backup.checksum)
     .bind(backup.backup_created_at)
     .bind(backup.metadata_json)
+    .bind(writer_key)
+    .bind(head_sequence)
+    .bind(head_hash)
     .fetch_one(&mut **transaction)
     .await?;
     attach_blobs(transaction, account_id, backup_id, &backup.blob_ids).await?;

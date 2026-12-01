@@ -208,6 +208,30 @@ pub struct CreateBackupRequest {
     pub blob_ids: Vec<String>,
 }
 
+/// A backup from 0.8 on and how it moves its PC's ledger, which the server
+/// does together with it.
+#[derive(Debug, Deserialize)]
+pub struct CreateDeviceBackupRequest {
+    #[serde(flatten)]
+    pub backup: CreateBackupRequest,
+    #[serde(flatten)]
+    pub ledger: LedgerMoveRequest,
+}
+
+/// How a backup brings its PC's ledger from the entry the server holds,
+/// `base`, none for the PC's first backup, to `head`, signed by the key that
+/// writes it.
+#[derive(Debug, Deserialize)]
+pub struct LedgerMoveRequest {
+    pub ledger_device_id: String,
+    pub writer_key: String,
+    pub base_sequence: Option<i64>,
+    pub base_hash: Option<String>,
+    pub head_sequence: i64,
+    pub head_hash: String,
+    pub writer_signature: String,
+}
+
 #[derive(Debug, Deserialize)]
 pub struct MissingBlobsRequest {
     pub ids: Vec<String>,
@@ -237,6 +261,13 @@ pub struct BackupRecordResponse {
     pub status: String,
     pub client_device_id: Option<String>,
     pub metadata_json: Option<Value>,
+    /// Where the backup brought its PC's ledger, from 0.8 on.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub writer_key: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub head_sequence: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub head_hash: Option<String>,
 }
 
 #[derive(Debug, Serialize)]

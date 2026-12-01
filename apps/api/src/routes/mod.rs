@@ -9,6 +9,7 @@ mod devices;
 mod ledger_keys;
 mod maintenance;
 mod recovery;
+mod writers;
 
 pub use maintenance::spawn_maintenance;
 
@@ -56,7 +57,14 @@ pub(crate) fn router(state: AppState) -> Router {
         .route("/v2/devices", get(devices::list_for_device))
         .route("/v2/devices/{device_id}", delete(devices::remove_signed))
         .route("/v2/ledger-keys", get(ledger_keys::list::<DeviceSession>))
-        .route("/v2/backups", get(backups::list_backups::<DeviceSession>))
+        .route(
+            "/v2/backups",
+            get(backups::list_backups::<DeviceSession>).post(backups::create_device_backup),
+        )
+        .route(
+            "/v2/backups/{backup_id}/content",
+            put(backups::upload_backup_content::<DeviceSession>),
+        )
         .route(
             "/v2/backups/{backup_id}",
             get(backups::get_backup::<DeviceSession>).delete(backups::delete_signed_backup),
