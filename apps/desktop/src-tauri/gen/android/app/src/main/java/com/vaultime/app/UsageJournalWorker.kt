@@ -68,7 +68,7 @@ class UsageJournalWorker(context: Context, params: WorkerParameters) : Worker(co
       // inlined into the app's older bytecode.
       val request = PeriodicWorkRequest.Builder(UsageJournalWorker::class.java, 1, TimeUnit.DAYS).build()
       WorkManager.getInstance(context)
-        .enqueueUniquePeriodicWork(WORK_NAME, ExistingPeriodicWorkPolicy.KEEP, request)
+        .enqueueUniquePeriodicWork(WORK_NAME, ExistingPeriodicWorkPolicy.UPDATE, request)
     }
   }
 }
