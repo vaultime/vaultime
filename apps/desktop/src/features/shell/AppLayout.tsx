@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
-import { NavigationType, Outlet, useLocation, useNavigationType, useSearchParams } from "react-router";
+import { useEffect, useRef, useState } from "react";
+import { Outlet, useSearchParams } from "react-router";
 import { Backdrop } from "@/features/appearance/Backdrop";
 import { useShowGameInFront } from "@/features/appearance/game-in-front";
 import { DiscoverGamesDialog } from "@/features/library/components/DiscoverGamesDialog";
@@ -21,29 +21,10 @@ import { useTabPlaces } from "./history";
 import { CompactTimerBar, LiveBar } from "./LiveBar";
 import { NarrowRail } from "./NarrowRail";
 import { Rail } from "./Rail";
+import { ScrollPlaces } from "./ScrollPlaces";
 import { TabBar } from "./TabBar";
 import { TopBar } from "./TopBar";
 import { UpdateBanner } from "./UpdateBanner";
-
-/**
- * Every page shares one scroller, so a new page starts at its top, while a
- * link to a part of a page and a dialog opened over it keep the place. It
- * sits before the page, so its effect runs before one a page scrolls with.
- */
-function ScrollToTop({ scroller }: { scroller: RefObject<HTMLElement | null> }) {
-  const { key, pathname, search, hash } = useLocation();
-  const navigationType = useNavigationType();
-  const shown = useRef({ pathname, search });
-  useLayoutEffect(() => {
-    const before = shown.current;
-    shown.current = { pathname, search };
-    const samePage = before.pathname === pathname;
-    const dialog = samePage && [before.search, search].some((each) => otherDialogOpen(new URLSearchParams(each), false));
-    if (hash || dialog || (samePage && navigationType !== NavigationType.Push)) return;
-    scroller.current?.scrollTo({ top: 0 });
-  }, [key, pathname, search, hash, navigationType, scroller]);
-  return null;
-}
 
 /** Tells the look which games are in front, apart from the shell, which a slider drag then leaves alone. */
 function GameInFrontReporter() {
@@ -125,7 +106,7 @@ export function AppLayout() {
           ) : (
             <TopBar scrolled={scrolled} onSearch={() => setPaletteOpen(true)} />
           )}
-          <ScrollToTop scroller={scroller} />
+          <ScrollPlaces scroller={scroller} />
           <Outlet />
         </main>
       </div>

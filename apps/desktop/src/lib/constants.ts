@@ -593,6 +593,8 @@ export const BACKGROUND_CONTRAST_LIGHTNESS = 0.5;
 export const BACKGROUND_CONTRAST_DIM_PER_LIGHTNESS = 50;
 /** Opacity of tinted headers in front of a background picture, in percent. */
 export const BACKGROUND_HEADER_OPACITY_PERCENT = 30;
+/** How long back waits at most for a page to grow to where it was left, before it settles for less. */
+export const SCROLL_RESTORE_MS = 600;
 /** Opacity of the panels in front of a background picture, in percent. */
 export const BACKGROUND_PANEL_OPACITY_PERCENT = 62;
 /** Share of the way faint and soft text move to the color of text at the most contrast a system asks for. */
