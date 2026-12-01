@@ -22,7 +22,16 @@ function onBack({ canGoBack }: { canGoBack: boolean }) {
  */
 function listen() {
   if (layers.length > 0 && !listening) {
-    listening = onBackButtonPress(onBack).then((listener) => () => listener.unregister());
+    const asked: Promise<() => Promise<void>> = onBackButtonPress(onBack).then(
+      (listener) => () => listener.unregister(),
+      // Android keeps back, and the next layer to open asks again, unless a
+      // newer request already took its place.
+      () => {
+        if (listening === asked) listening = null;
+        return async () => {};
+      },
+    );
+    listening = asked;
   } else if (layers.length === 0 && listening) {
     const stop = listening;
     listening = null;

@@ -8,17 +8,31 @@ type Handler = (event: { canGoBack: boolean }) => void;
 
 let handlers: Handler[] = [];
 const unregister = vi.fn(async () => {});
+let refuse = false;
+/** Registrations the core has not answered yet, while `hold` is set. */
+let hold = false;
+const waiting: { answer: () => void; refuse: () => void }[] = [];
+
+function listener(handler: Handler) {
+  handlers.push(handler);
+  return {
+    unregister: async () => {
+      handlers = handlers.filter((each) => each !== handler);
+      await unregister();
+    },
+  };
+}
 
 vi.mock("./platform", () => ({
   PHONE: true,
   onBackButtonPress: vi.fn(async (handler: Handler) => {
-    handlers.push(handler);
-    return {
-      unregister: async () => {
-        handlers = handlers.filter((each) => each !== handler);
-        await unregister();
-      },
-    };
+    if (refuse) throw new Error("the core is busy");
+    if (hold) {
+      return new Promise<ReturnType<typeof listener>>((resolve, reject) =>
+        waiting.push({ answer: () => resolve(listener(handler)), refuse: () => reject(new Error("the core is busy")) }),
+      );
+    }
+    return listener(handler);
   }),
 }));
 
@@ -112,6 +126,43 @@ describe("back on Android", () => {
     await settle();
     expect(handlers).toHaveLength(0);
     cleanup();
+  });
+
+  it("asks again for back with the next layer when the core refused it", async () => {
+    refuse = true;
+    const first = renderHook(() => useBackCloses(true, () => {}));
+    await settle();
+    expect(handlers).toHaveLength(0);
+    first.unmount();
+    await settle();
+    refuse = false;
+    const close = vi.fn();
+    const next = renderHook(() => useBackCloses(true, close));
+    await settle();
+    back();
+    expect(close).toHaveBeenCalledOnce();
+    next.unmount();
+    await settle();
+  });
+
+  it("keeps a newer registration in charge when an older one is refused late", async () => {
+    hold = true;
+    const first = renderHook(() => useBackCloses(true, () => {}));
+    first.unmount();
+    const close = vi.fn();
+    const next = renderHook(() => useBackCloses(true, close));
+    hold = false;
+    await act(async () => {
+      waiting[0].refuse();
+      waiting[1].answer();
+    });
+    await settle();
+    back();
+    expect(close).toHaveBeenCalledOnce();
+    next.unmount();
+    await settle();
+    expect(handlers).toHaveLength(0);
+    waiting.length = 0;
   });
 
   it("goes back a page when back comes after the last layer closed but before Android heard", async () => {

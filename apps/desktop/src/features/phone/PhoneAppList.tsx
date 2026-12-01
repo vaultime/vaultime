@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { Check, Loader2 } from "lucide-react";
+import { DEVICE } from "@/lib/platform";
 import type { PhoneApp } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
@@ -19,12 +20,12 @@ export function PhoneAppList({
     return (
       <p className="flex items-center gap-2 py-6 text-ui text-soft">
         <Loader2 className="size-4 animate-spin" />
-        Looking at the apps on this phone
+        Looking at the apps on this {DEVICE}
       </p>
     );
   }
   if (apps.length === 0) {
-    return <p className="py-6 text-ui text-soft">No app on this phone calls itself a game.</p>;
+    return <p className="py-6 text-ui text-soft">No app on this {DEVICE} calls itself a game.</p>;
   }
   return (
     <ul className="divide-y divide-rule">

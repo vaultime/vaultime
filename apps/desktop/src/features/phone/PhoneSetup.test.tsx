@@ -16,7 +16,7 @@ vi.mock("@/lib/tauri", () => ({
   addPhoneGames: vi.fn(),
   readUsage: vi.fn(),
 }));
-vi.mock("@/lib/platform", () => ({ warn: vi.fn(() => Promise.resolve()) }));
+vi.mock("@/lib/platform", () => ({ DEVICE: "device", warn: vi.fn(() => Promise.resolve()) }));
 
 const mocked = vi.mocked(api);
 

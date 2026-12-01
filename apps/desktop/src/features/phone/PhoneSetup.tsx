@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button";
 import { PhoneAppList } from "@/features/phone/PhoneAppList";
 import { usePhoneApps } from "@/features/phone/use-phone-apps";
 import { ANDROID_LAUNCHER } from "@/lib/constants";
+import { DEVICE } from "@/lib/platform";
 import * as api from "@/lib/tauri";
 import { describeError, logFailure } from "@/lib/utils";
 import { plural } from "@/lib/words";
@@ -91,7 +92,7 @@ function AccessStep({ onStep }: { onStep: (step: Step) => void }) {
       </h1>
       <p className="mt-4 font-prose text-lead text-soft">
         Android keeps a record of which app was in front and when. Vaultime reads it for the games you pick, writes your
-        sessions from it and keeps them on this phone. It keeps nothing about other apps.
+        sessions from it and keeps them on this {DEVICE}. It keeps nothing about other apps.
       </p>
       <p className="mt-3 text-ui text-faint">
         Android calls this usage access. Turn it on for Vaultime on the page that opens, then come back.

@@ -20,10 +20,11 @@ function CountedUntil({ ms }: { ms: number }) {
  */
 export function ReadStatus({ className }: { className?: string }) {
   const { access, countedUntilMs } = useUsageStatus();
-  if (access === null) return null;
+  // A read may count play although the check of the access failed.
+  if (access === null && countedUntilMs === null) return null;
   return (
     <div className={cn("flex flex-wrap items-center gap-x-4 gap-y-2 text-ui text-soft", className)}>
-      {access ? (
+      {access !== false ? (
         <p className="min-w-0 flex-1">
           {countedUntilMs === null ? (
             `Vaultime reads play on this ${DEVICE} from Android's usage history each time you open it.`

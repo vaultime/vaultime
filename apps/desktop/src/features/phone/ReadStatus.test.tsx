@@ -35,6 +35,14 @@ describe("the read status", () => {
     expect(screen.getByText(/^Counted up to/).textContent).toBe("Counted up to 20:14");
   });
 
+  it("says up to when play is counted though the check of the access failed", () => {
+    vi.useFakeTimers({ now: new Date(2026, 10, 28, 21, 0) });
+    act(() => noteUsage({ access: null, countedUntilMs: EVENING }));
+    render(<ReadStatus />);
+    expect(screen.getByText(/is counted up to/).textContent).toContain("20:14");
+    expect(screen.queryByRole("button", { name: "Allow usage access" })).toBeNull();
+  });
+
   it("says when nothing was counted yet", () => {
     act(() => noteUsage({ access: true, countedUntilMs: null }));
     render(<ReadStatusLine />);
