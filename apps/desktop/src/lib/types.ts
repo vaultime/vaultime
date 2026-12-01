@@ -139,6 +139,8 @@ export type CoreErrorKind =
   | "asset"
   | "cloud"
   | "offline"
+  | "signed_out"
+  | "writer_moved"
   | "not_found"
   | "busy"
   | "invalid";

@@ -1,0 +1,413 @@
+// SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Requests to the Vaultime server the player runs. Every change to the
+//! account carries a signature of the account key over a challenge the
+//! server handed out once, the request's path and its body.
+
+use ed25519_dalek::{Signer, SigningKey};
+use log::warn;
+use reqwest::blocking::{Client, RequestBuilder, Response};
+use reqwest::header::CONTENT_TYPE;
+use reqwest::{Method, StatusCode};
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+use crate::backup::remote::{USER_AGENT, checked_base_url};
+use crate::constants::CLOUD_REQUEST_TIMEOUT;
+use crate::error::{Result, VaultimeError};
+use crate::hex;
+
+/// Header of a signed request. Same as `SIGNATURE_HEADER` in the API.
+const SIGNATURE_HEADER: &str = "vaultime-signature";
+/// Error code of the server when another install now writes as this PC.
+const WRITER_MOVED: &str = "writer_moved";
+
+/// A server at one address.
+pub struct Server {
+    http: Client,
+    address: String,
+}
+
+/// The server's error envelope.
+#[derive(Deserialize)]
+struct Envelope {
+    error: Problem,
+}
+
+#[derive(Deserialize)]
+struct Problem {
+    #[serde(default)]
+    code: Option<String>,
+    message: String,
+}
+
+/// What the server answered to a request that failed.
+#[derive(Debug)]
+pub struct Refusal {
+    pub status: StatusCode,
+    pub code: Option<String>,
+    pub message: String,
+}
+
+impl Refusal {
+    fn of(response: Response) -> Self {
+        let status = response.status();
+        let body = response.text().unwrap_or_default();
+        let (code, message) = match serde_json::from_str::<Envelope>(&body) {
+            Ok(envelope) => (envelope.error.code, envelope.error.message),
+            // A proxy in front of a server that is down answers with a page.
+            Err(_) if !body.trim().is_empty() && !body.trim().starts_with('<') => {
+                (None, body.trim().to_owned())
+            }
+            Err(_) => (
+                None,
+                format!("the cloud server answered with error {}", status.as_u16()),
+            ),
+        };
+        Self {
+            status,
+            code,
+            message,
+        }
+    }
+
+    /// The error the page gets for it.
+    pub fn into_error(self) -> VaultimeError {
+        if self.status == StatusCode::UNAUTHORIZED {
+            VaultimeError::SignedOut(self.message)
+        } else if self.code.as_deref() == Some(WRITER_MOVED) {
+            VaultimeError::WriterMoved(self.message)
+        } else {
+            VaultimeError::Cloud(self.message)
+        }
+    }
+}
+
+/// An answer, or the server's refusal.
+pub type Answer<T> = std::result::Result<T, Refusal>;
+
+impl Server {
+    pub fn new(address: &str) -> Result<Self> {
+        let http = Client::builder()
+            .timeout(CLOUD_REQUEST_TIMEOUT)
+            // The API never redirects, and a redirect would take a token or
+            // a login key elsewhere.
+            .redirect(reqwest::redirect::Policy::none())
+            .user_agent(USER_AGENT)
+            .build()
+            .map_err(|error| {
+                VaultimeError::Cloud(format!("failed to build HTTP client: {error}"))
+            })?;
+        Ok(Self {
+            http,
+            address: checked_base_url(address)?,
+        })
+    }
+
+    pub fn address(&self) -> &str {
+        &self.address
+    }
+
+    /// A request to `path` of the API, with the token of a session if any.
+    pub fn request(&self, method: Method, path: &str, token: Option<&str>) -> RequestBuilder {
+        let request = self.http.request(method, format!("{}{path}", self.address));
+        match token {
+            Some(token) => request.bearer_auth(token),
+            None => request,
+        }
+    }
+
+    /// Sends `request` and reads its JSON answer. The outer error is a
+    /// request that never got an answer.
+    pub fn send<T: DeserializeOwned>(&self, request: RequestBuilder) -> Result<Answer<T>> {
+        let response = request.send().map_err(unreachable)?;
+        if !response.status().is_success() {
+            return Ok(Err(Refusal::of(response)));
+        }
+        let body = response.bytes().map_err(unreachable)?;
+        // Answers without a body read as JSON null.
+        let body: &[u8] = if body.is_empty() { b"null" } else { &body };
+        serde_json::from_slice(body).map(Ok).map_err(|error| {
+            VaultimeError::Cloud(format!(
+                "the cloud server's answer is not readable: {error}"
+            ))
+        })
+    }
+
+    /// Sends a JSON `body` and reads the answer, failing on a refusal.
+    pub fn call<T: DeserializeOwned>(
+        &self,
+        method: Method,
+        path: &str,
+        token: Option<&str>,
+        body: Option<&impl Serialize>,
+    ) -> Result<T> {
+        let mut request = self.request(method, path, token);
+        if let Some(body) = body {
+            request = request.json(body);
+        }
+        self.send(request)?.map_err(Refusal::into_error)
+    }
+
+    /// Sends `body` signed by `signer` over `challenge`, as an account change.
+    pub fn signed<T: DeserializeOwned>(
+        &self,
+        method: Method,
+        path: &str,
+        token: Option<&str>,
+        body: Option<&impl Serialize>,
+        (challenge, signer): (&str, &SigningKey),
+    ) -> Result<Answer<T>> {
+        let bytes = match body {
+            Some(body) => serde_json::to_vec(body).map_err(|error| {
+                VaultimeError::Cloud(format!("failed to write a request: {error}"))
+            })?,
+            None => Vec::new(),
+        };
+        let signature = change_signature(signer, challenge, method.as_str(), path, &bytes);
+        let mut request = self
+            .request(method, path, token)
+            .header(SIGNATURE_HEADER, signature);
+        if body.is_some() {
+            request = request.header(CONTENT_TYPE, "application/json").body(bytes);
+        }
+        self.send(request)
+    }
+
+    /// Sends a body the new keys of an account sign under `label`, as a
+    /// sign-up or the move of an account of 0.7 does.
+    pub fn self_signed<T: DeserializeOwned>(
+        &self,
+        path: &str,
+        token: Option<&str>,
+        body: &impl Serialize,
+        (label, signer): (&str, &SigningKey),
+    ) -> Result<Answer<T>> {
+        let bytes = serde_json::to_vec(body)
+            .map_err(|error| VaultimeError::Cloud(format!("failed to write a request: {error}")))?;
+        let request = self
+            .request(Method::POST, path, token)
+            .header(SIGNATURE_HEADER, body_signature(signer, label, &bytes))
+            .header(CONTENT_TYPE, "application/json")
+            .body(bytes);
+        self.send(request)
+    }
+}
+
+/// The header of a change signed over `challenge`, as the server checks it:
+/// the method, the API path without the server's own prefix, and the body.
+pub fn change_signature(
+    signer: &SigningKey,
+    challenge: &str,
+    method: &str,
+    path: &str,
+    body: &[u8],
+) -> String {
+    let message = format!(
+        "vaultime change v1\n{challenge}\n{method} {path}\n{}",
+        hex::encode(&Sha256::digest(body))
+    );
+    format!(
+        "{challenge}.{}",
+        hex::encode(&signer.sign(message.as_bytes()).to_bytes())
+    )
+}
+
+/// The signature of a body under `label`.
+pub fn body_signature(signer: &SigningKey, label: &str, body: &[u8]) -> String {
+    let message = format!("{label}\n{}", hex::encode(&Sha256::digest(body)));
+    hex::encode(&signer.sign(message.as_bytes()).to_bytes())
+}
+
+/// A request that got no answer at all.
+pub fn unreachable(error: reqwest::Error) -> VaultimeError {
+    if error.is_timeout() {
+        warn!("the cloud server took too long: {error}");
+        return VaultimeError::Cloud(
+            "the cloud server took too long to answer. Try again later.".into(),
+        );
+    }
+    warn!("no answer from the cloud server: {error}");
+    VaultimeError::Offline("could not reach the cloud server. Check your connection.".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::thread;
+
+    use ed25519_dalek::{Signature, Verifier};
+    use serde_json::{Value, json};
+
+    use super::*;
+
+    /// A server on this PC that answers one request and hands it back.
+    fn answer_once(status: &str, body: &'static str) -> (String, thread::JoinHandle<String>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = format!("http://{}", listener.local_addr().unwrap());
+        let status = status.to_string();
+        let served = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = Vec::new();
+            let mut buffer = [0; 4096];
+            loop {
+                let read = stream.read(&mut buffer).unwrap();
+                request.extend_from_slice(&buffer[..read]);
+                let text = String::from_utf8_lossy(&request).to_ascii_lowercase();
+                if let Some(end) = text.find("\r\n\r\n") {
+                    let length = text
+                        .lines()
+                        .find_map(|line| line.strip_prefix("content-length: "))
+                        .map_or(0, |length| length.trim().parse::<usize>().unwrap());
+                    if request.len() >= end + 4 + length {
+                        break;
+                    }
+                }
+            }
+            write!(
+                stream,
+                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+            String::from_utf8_lossy(&request).into_owned()
+        });
+        (address, served)
+    }
+
+    #[test]
+    fn a_change_is_signed_as_the_server_checks_it() {
+        let (address, handed) = answer_once("204 No Content", "");
+        let server = Server::new(&format!("{address}/")).unwrap();
+        let signer = SigningKey::from_bytes(&[4; 32]);
+        let body = json!({ "sign_out_others": true });
+        let answer: Answer<Value> = server
+            .signed(
+                Method::POST,
+                "/v2/account/password",
+                Some("token"),
+                Some(&body),
+                ("ab12", &signer),
+            )
+            .unwrap();
+        assert_eq!(answer.unwrap(), Value::Null);
+
+        let sent = handed.join().unwrap();
+        assert!(sent.starts_with("POST /v2/account/password "), "{sent}");
+        let header = sent
+            .lines()
+            .find_map(|line| line.strip_prefix("vaultime-signature: "))
+            .unwrap();
+        let (challenge, signature) = header.split_once('.').unwrap();
+        assert_eq!(challenge, "ab12");
+        let sent_body = sent.split("\r\n\r\n").nth(1).unwrap();
+        let message = format!(
+            "vaultime change v1\nab12\nPOST /v2/account/password\n{}",
+            hex::encode(&Sha256::digest(sent_body.as_bytes()))
+        );
+        let signature =
+            Signature::from_slice(&hex::decode(signature).unwrap()).expect("a signature");
+        signer
+            .verifying_key()
+            .verify(message.as_bytes(), &signature)
+            .unwrap();
+    }
+
+    #[test]
+    fn a_server_below_a_prefix_gets_the_path_of_its_api_signed() {
+        let (address, handed) = answer_once("200 OK", r#"{"challenge":"c0"}"#);
+        // A proxy that serves the API below /vaultime hands the server /v2/...
+        let server = Server::new(&format!("{address}/vaultime")).unwrap();
+        let signer = SigningKey::from_bytes(&[4; 32]);
+        let _: Answer<Value> = server
+            .signed(
+                Method::DELETE,
+                "/v2/devices/7",
+                Some("token"),
+                None::<&Value>,
+                ("c1", &signer),
+            )
+            .unwrap();
+        let sent = handed.join().unwrap();
+        assert!(sent.starts_with("DELETE /vaultime/v2/devices/7 "), "{sent}");
+        let header = sent
+            .lines()
+            .find_map(|line| line.strip_prefix("vaultime-signature: "))
+            .unwrap();
+        assert_eq!(
+            header,
+            change_signature(&signer, "c1", "DELETE", "/v2/devices/7", b"")
+        );
+    }
+
+    #[test]
+    fn refusals_tell_a_sign_out_and_a_moved_writer_apart() {
+        let cases = [
+            (
+                "401 Unauthorized",
+                r#"{"error":{"code":"unauthorized","message":"this device was removed"}}"#,
+                "signed_out",
+            ),
+            (
+                "409 Conflict",
+                r#"{"error":{"code":"writer_moved","message":"another install writes as this PC"}}"#,
+                "writer_moved",
+            ),
+            ("502 Bad Gateway", "<html>down</html>", "cloud"),
+        ];
+        for (status, body, kind) in cases {
+            let (address, _served) = answer_once(status, body);
+            let error = Server::new(&address)
+                .unwrap()
+                .call::<Value>(Method::GET, "/v2/storage", Some("token"), None::<&Value>)
+                .unwrap_err();
+            assert_eq!(error.kind(), kind, "{status}");
+            if kind == "cloud" {
+                assert!(error.to_string().contains("error 502"), "{error}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_self_signed_body_carries_only_the_signature() {
+        let (address, served) = answer_once("201 Created", "{}");
+        let signer = SigningKey::from_bytes(&[6; 32]);
+        let body = json!({ "username": "anna" });
+        let _: Answer<Value> = Server::new(&address)
+            .unwrap()
+            .self_signed(
+                "/v2/auth/signup",
+                None,
+                &body,
+                ("vaultime signup v1", &signer),
+            )
+            .unwrap();
+        let sent = served.join().unwrap();
+        let header = sent
+            .lines()
+            .find_map(|line| line.strip_prefix("vaultime-signature: "))
+            .unwrap();
+        let sent_body = sent.split("\r\n\r\n").nth(1).unwrap();
+        assert_eq!(
+            header,
+            body_signature(&signer, "vaultime signup v1", sent_body.as_bytes())
+        );
+        assert!(!sent.to_ascii_lowercase().contains("authorization:"));
+    }
+
+    #[test]
+    fn a_server_that_hangs_up_is_offline() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = format!("http://{}", listener.local_addr().unwrap());
+        let served = thread::spawn(move || drop(listener.accept().unwrap()));
+        let error = Server::new(&address)
+            .unwrap()
+            .call::<Value>(Method::GET, "/v2/storage", None, None::<&Value>)
+            .unwrap_err();
+        served.join().unwrap();
+        assert_eq!(error.kind(), "offline");
+    }
+}

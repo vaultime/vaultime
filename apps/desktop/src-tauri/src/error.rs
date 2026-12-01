@@ -20,6 +20,10 @@ pub enum VaultimeError {
     Cloud(String),
     /// The cloud server could not be reached at all.
     Offline(String),
+    /// The server ended this device's sign-in, so it signs in again.
+    SignedOut(String),
+    /// Another install now backs up as this PC.
+    WriterMoved(String),
     /// What the page asked about is gone, like a game deleted meanwhile.
     NotFound(String),
     /// Another program holds the database for longer than a connection waits.
@@ -38,6 +42,8 @@ impl fmt::Display for VaultimeError {
             Self::Asset(msg) => write!(f, "asset error: {msg}"),
             Self::Cloud(msg) => write!(f, "cloud error: {msg}"),
             Self::Offline(msg) => write!(f, "offline: {msg}"),
+            Self::SignedOut(msg) => write!(f, "signed out: {msg}"),
+            Self::WriterMoved(msg) => write!(f, "writer moved: {msg}"),
             Self::NotFound(msg) => write!(f, "not found: {msg}"),
             Self::Busy(msg) => write!(f, "busy: {msg}"),
             Self::Invalid(msg) => write!(f, "{msg}"),
@@ -59,6 +65,8 @@ impl VaultimeError {
             Self::Asset(_) => "asset",
             Self::Cloud(_) => "cloud",
             Self::Offline(_) => "offline",
+            Self::SignedOut(_) => "signed_out",
+            Self::WriterMoved(_) => "writer_moved",
             Self::NotFound(_) => "not_found",
             Self::Busy(_) => "busy",
             Self::Invalid(_) => "invalid",
@@ -75,6 +83,8 @@ impl VaultimeError {
         | Self::Asset(message)
         | Self::Cloud(message)
         | Self::Offline(message)
+        | Self::SignedOut(message)
+        | Self::WriterMoved(message)
         | Self::NotFound(message)
         | Self::Busy(message)
         | Self::Invalid(message)) = self;
