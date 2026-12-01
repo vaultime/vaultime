@@ -62,8 +62,7 @@ export function OtherPcsSection({ onError }: { onError: (message: string | null)
     return () => {
       cancelled = true;
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- the provider makes the function anew on every render
-  }, [cloudReady, sessions]);
+  }, [cloudReady, sessions, listCloudPcs]);
 
   async function pickBackup() {
     onError(null);

@@ -31,8 +31,7 @@ export function RegisteredPcsSection({ onError }: { onError: (message: string | 
     return () => {
       cancelled = true;
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- the provider makes its functions anew on every render
-  }, [accountId]);
+  }, [accountId, listDevices, onError]);
 
   async function remove(id: string) {
     onError(null);
