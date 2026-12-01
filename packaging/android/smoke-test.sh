@@ -4,9 +4,9 @@
 
 # Installs the APK on the running emulator or phone, gives it usage access,
 # starts Vaultime and checks that the core opened its data, asked the usage
-# plugin and nothing crashed, that the library colors the bars, that the
-# page lies below the status bar and hears where the bars are and its size
-# when the screen turns, of a larger text size and of a larger display size,
+# plugin and nothing crashed, that Android's own backup leaves it out, that
+# the library colors the bars, that the page lies below the status bar and
+# hears where the bars are and its size when the screen turns, of a larger text size and of a larger display size,
 # each without starting the page anew, that back closes the search first,
 # and that back on the first page leaves it running.
 # Saves what the screen shows at the start to the second argument, and the
@@ -202,6 +202,9 @@ margin_top=$(grep -oE "margins [0-9]+ [0-9]+" <<<"$log" | tail -n 1 | awk '{ pri
 [ "${margin_top:-0}" -gt 0 ] || { echo "the page lies under the status bar"; status=1; }
 pid=$(adb shell pidof "$package" | tr -d '\r') || true
 [ -n "$pid" ] || { echo "Vaultime is not running"; status=1; }
+# Android's own backup leaves it out, so a new phone never signs as this one.
+flags=$(adb shell dumpsys package "$package" | tr -d '\r' | grep -m1 -E "^ +flags=\[") || true
+[[ -n "$flags" && "$flags" != *ALLOW_BACKUP* ]] || { echo "Android may back Vaultime up: ${flags:-no flags}"; status=1; }
 
 # A fresh install asks for games first. Put off, it opens the library, whose
 # look colors the bars.

@@ -19,7 +19,12 @@
         </intent>
     </queries>
 
+    <!-- Android's own backup and its transfer to a new phone leave Vaultime
+         out, as the device key must never reach another phone. -->
     <application
+        android:allowBackup="false"
+        android:dataExtractionRules="@xml/data_extraction_rules"
+        android:fullBackupContent="@xml/backup_rules"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher_round"
         android:label="@string/app_name"
