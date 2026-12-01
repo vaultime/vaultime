@@ -612,6 +612,21 @@ fn register_writer(online: &Online, pc: &str, key: &str, head: (i64, &str)) -> R
         .map_err(Refusal::into_error)
 }
 
+/// Takes this PC's place back from another install that now backs up as it,
+/// once the player says this is the one they use: the account lets this
+/// PC's key write its ledger on from the newest entry it holds.
+pub fn reclaim_pc(db: &Database, online: &Online) -> Result<()> {
+    let head = db
+        .with_conn(ledger::this_tail)?
+        .ok_or_else(|| VaultimeError::Integrity("the ledger of this PC is empty".into()))?;
+    register_writer(
+        online,
+        &ledger::this_device()?,
+        &ledger::key_id()?,
+        (head.0, &head.1),
+    )
+}
+
 /// Restores a cloud backup. `take_over` works as in `import_local_backup`.
 pub fn restore_remote_backup(
     db: &Database,
@@ -1175,6 +1190,50 @@ mod tests {
         assert!(artwork_target(root, "vaultime.db").is_err());
         assert!(artwork_target(root, "/etc/passwd").is_err());
         assert!(artwork_target(root, "asset-cache/game/../../x").is_err());
+    }
+
+    #[test]
+    fn this_pc_takes_its_place_back_from_its_newest_ledger_entry() {
+        use crate::cloud::fake::serve;
+        use crate::cloud::keys::AccountKey;
+        use crate::cloud::session::{self, Stored};
+        use chrono::{TimeDelta, Utc};
+
+        ledger::act_as(Some(&ledger::test_pc("desk")));
+        let db = crate::playtime::testing::database();
+        db.with_transaction(|conn| ledger::begin_if_empty(conn, "first_start"))
+            .unwrap();
+        let (address, served) = serve(vec![
+            ("200 OK", r#"{"challenge":"c1"}"#.into()),
+            ("200 OK", "{}".into()),
+        ]);
+        let stored = Stored {
+            server: address,
+            account_id: "account-1".into(),
+            username: "anna".into(),
+            device_id: "this-row".into(),
+            access_token: "access".into(),
+            refresh_token: "refresh".into(),
+            expires_at: Utc::now() + TimeDelta::minutes(15),
+            refresh_expires_at: Utc::now() + TimeDelta::days(30),
+        };
+        session::keep(&stored, &AccountKey::new().unwrap()).unwrap();
+        reclaim_pc(&db, &Online::open().unwrap()).unwrap();
+
+        let requests = served.join().unwrap();
+        assert!(requests[1].head.starts_with("POST /v2/writers "));
+        assert!(requests[1].header("vaultime-signature").is_some());
+        let tail = db.with_conn(ledger::this_tail).unwrap().unwrap();
+        assert_eq!(
+            requests[1].json(),
+            json!({
+                "ledger_device_id": "desk",
+                "writer_key": ledger::key_id().unwrap(),
+                "head_sequence": tail.0,
+                "head_hash": tail.1,
+            })
+        );
+        ledger::act_as(None);
     }
 
     /// A PC with its own data folder, database and artwork.

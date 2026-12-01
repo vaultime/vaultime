@@ -9,6 +9,6 @@ pub mod account;
 pub mod client;
 pub mod devices;
 #[cfg(test)]
-mod fake;
+pub(crate) mod fake;
 pub mod keys;
 pub mod session;

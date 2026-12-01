@@ -370,6 +370,16 @@ pub async fn cloud_merge_due(app: AppHandle) -> Result<Vec<AutoMerge>, VaultimeE
     on_blocking_pool(move || signed_in(|cloud| merge_due(&app, cloud))).await
 }
 
+/// Takes this PC's place back on the server from another install that now
+/// backs up as it, once the player says this is the one they use.
+#[tauri::command]
+pub async fn cloud_reclaim_pc(app: AppHandle) -> Result<(), VaultimeError> {
+    on_blocking_pool(move || {
+        backup::remote::reclaim_pc(&app.state::<Arc<Database>>(), &Online::open()?)
+    })
+    .await
+}
+
 /// Runs `work` through this device's sign-in.
 fn signed_in<T>(work: impl FnOnce(&Cloud) -> Result<T, VaultimeError>) -> Result<T, VaultimeError> {
     work(&Cloud::Device(&Online::open()?))
@@ -443,14 +453,19 @@ fn upload(
         client_device_id,
         label,
     )?;
+    note_upload(&db, &result);
+    Ok(result)
+}
+
+/// Adds an upload to the history of backups.
+fn note_upload(db: &Database, result: &RemoteBackupUploadResult) {
     record_snapshot(
-        &db,
+        db,
         &result.payload_summary.source_device_id,
         &result.payload_summary.overall_checksum,
         &result.backup.storage_key,
         "Cloud backup",
     );
-    Ok(result)
 }
 
 fn restore(
