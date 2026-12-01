@@ -35,35 +35,43 @@ export function BackupRow({
 }) {
   const madeOn = whichPc(backupSource(backup), thisDeviceId);
   return (
-    <div className="flex flex-wrap items-baseline gap-x-5 gap-y-2 border-b border-rule py-3.5 last:border-b-0">
-      <span className="w-[20ch] shrink-0 font-mono text-ui text-faint">{formatSessionStart(backup.uploaded_at)}</span>
-      <div className="min-w-0 flex-1">
-        <div className="text-row">{backup.label ?? "Backup"}</div>
-        <div className="mt-0.5 text-ui text-faint">
-          {[
-            backup.metadata_json && plural(backup.metadata_json.games_count, "game"),
-            backup.metadata_json && plural(backup.metadata_json.sessions_count, "session"),
-            backupSize(backup),
-            madeOn && `made on ${madeOn}`,
-          ]
-            .filter(Boolean)
-            .join(", ")}
+    // Under 30em, which grows with a phone's text, the time and the buttons
+    // go on a line over the backup, so its name keeps room to read.
+    <div className="@container border-b border-rule py-3.5 text-[max(1rem,var(--text-base))] last:border-b-0">
+      <div className="grid grid-cols-[minmax(0,1fr)_auto] items-baseline gap-x-3 gap-y-2 @min-[30em]:flex @min-[30em]:gap-5">
+        <span className="font-mono text-ui text-faint [overflow-wrap:anywhere] @min-[30em]:w-[20ch] @min-[30em]:shrink-0">
+          {formatSessionStart(backup.uploaded_at)}
+        </span>
+        <div className="col-span-2 row-start-2 min-w-0 @min-[30em]:flex-1">
+          <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
+            <span className="text-row">{backup.label ?? "Backup"}</span>
+            {backup.status !== "complete" && <Badge variant="amber">Not finished</Badge>}
+          </div>
+          <div className="mt-0.5 text-ui text-faint">
+            {[
+              backup.metadata_json && plural(backup.metadata_json.games_count, "game"),
+              backup.metadata_json && plural(backup.metadata_json.sessions_count, "session"),
+              backupSize(backup),
+              madeOn && `made on ${madeOn}`,
+            ]
+              .filter(Boolean)
+              .join(", ")}
+          </div>
         </div>
-      </div>
-      {backup.status !== "complete" && <Badge variant="amber">Not finished</Badge>}
-      <div className="flex gap-1">
-        <Button
-          variant="ghost"
-          size="sm"
-          onClick={onRestore}
-          disabled={busy || backup.status !== "complete"}
-        >
-          <ArchiveRestore className="size-3.5" />
-          Restore
-        </Button>
-        <Button variant="ghost" size="sm" aria-label={`Delete ${backup.label ?? "backup"}`} onClick={onDelete} disabled={busy}>
-          <Trash2 className="size-3.5" />
-        </Button>
+        <div className="col-start-2 row-start-1 flex gap-1 justify-self-end @min-[30em]:shrink-0">
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={onRestore}
+            disabled={busy || backup.status !== "complete"}
+          >
+            <ArchiveRestore className="size-3.5" />
+            Restore
+          </Button>
+          <Button variant="ghost" size="sm" aria-label={`Delete ${backup.label ?? "backup"}`} onClick={onDelete} disabled={busy}>
+            <Trash2 className="size-3.5" />
+          </Button>
+        </div>
       </div>
     </div>
   );

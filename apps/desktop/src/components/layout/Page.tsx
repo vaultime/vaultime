@@ -87,7 +87,8 @@ export function PageRow({
   const Label = htmlFor ? "label" : "div";
   return (
     // The control goes under the label once beside it the label would get narrower than its basis.
-    <div className="flex flex-wrap items-center justify-between gap-x-8 gap-y-3 border-b border-rule py-4 first:pt-0 last:border-b-0">
+    // In a grid, as in a dialog, the row narrows past that basis too.
+    <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-8 gap-y-3 border-b border-rule py-4 first:pt-0 last:border-b-0">
       <div className="min-w-0 flex-1 basis-[calc(150px*var(--body-growth))]">
         <Label htmlFor={htmlFor} className="text-row text-text">
           {label}

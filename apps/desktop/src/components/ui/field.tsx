@@ -24,7 +24,8 @@ export function Field({
   const messageId = message ? `${id}-message` : undefined;
   return (
     <FieldContext value={{ messageId, invalid: Boolean(problem) }}>
-      <div className="grid gap-1.5">
+      {/* Narrower than a field's own width, as at a phone's largest text, the field narrows too. */}
+      <div className="grid min-w-0 gap-1.5">
         <Label htmlFor={id}>{label}</Label>
         {children}
         {message && (

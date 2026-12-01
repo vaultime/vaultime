@@ -127,7 +127,8 @@ function ChangePasswordForm({
         </Button>
         <Button type="submit" disabled={form.busy}>
           {form.busy && <Loader2 className="size-4 animate-spin" />}
-          {form.busy ? "Changing" : "Change password"}
+          {/* The title names the password, so the button fits a phone at its largest text. */}
+          {form.busy ? "Changing" : "Change"}
         </Button>
       </DialogFooter>
     </form>
