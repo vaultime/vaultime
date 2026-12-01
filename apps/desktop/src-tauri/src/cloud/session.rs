@@ -245,52 +245,10 @@ fn to_json(stored: &Stored) -> Result<String> {
 
 #[cfg(test)]
 mod tests {
-    use std::io::{Read, Write};
-    use std::net::TcpListener;
-    use std::thread;
-
     use serde_json::Value;
 
+    use super::super::fake::serve;
     use super::*;
-
-    /// A server on this PC that answers each request in turn with one of
-    /// `answers`, and hands back the requests it got.
-    fn serve(answers: Vec<(&'static str, String)>) -> (String, thread::JoinHandle<Vec<String>>) {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let address = format!("http://{}", listener.local_addr().unwrap());
-        let served = thread::spawn(move || {
-            answers
-                .into_iter()
-                .map(|(status, body)| {
-                    let (mut stream, _) = listener.accept().unwrap();
-                    let mut request = Vec::new();
-                    let mut buffer = [0; 4096];
-                    loop {
-                        let read = stream.read(&mut buffer).unwrap();
-                        request.extend_from_slice(&buffer[..read]);
-                        let text = String::from_utf8_lossy(&request).to_ascii_lowercase();
-                        if let Some(end) = text.find("\r\n\r\n") {
-                            let length = text
-                                .lines()
-                                .find_map(|line| line.strip_prefix("content-length: "))
-                                .map_or(0, |length| length.trim().parse::<usize>().unwrap());
-                            if request.len() >= end + 4 + length {
-                                break;
-                            }
-                        }
-                    }
-                    write!(
-                        stream,
-                        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                        body.len()
-                    )
-                    .unwrap();
-                    String::from_utf8_lossy(&request).into_owned()
-                })
-                .collect()
-        });
-        (address, served)
-    }
 
     fn signed_in(server: &str, expires_in: TimeDelta) -> (Stored, AccountKey) {
         let stored = Stored {
@@ -316,6 +274,13 @@ mod tests {
             "refresh_expires_at": Utc::now() + TimeDelta::days(30),
         })
         .to_string()
+    }
+
+    fn expired() -> (&'static str, String) {
+        (
+            "401 Unauthorized",
+            r#"{"error":{"message":"expired"}}"#.into(),
+        )
     }
 
     #[test]
@@ -344,10 +309,7 @@ mod tests {
     #[test]
     fn a_refused_token_is_renewed_once_and_the_request_goes_again() {
         let (address, served) = serve(vec![
-            (
-                "401 Unauthorized",
-                r#"{"error":{"message":"expired"}}"#.into(),
-            ),
+            expired(),
             ("200 OK", tokens()),
             ("200 OK", r#"{"backup_bytes":1}"#.into()),
         ]);
@@ -359,12 +321,17 @@ mod tests {
         assert_eq!(storage["backup_bytes"], 1);
 
         let requests = served.join().unwrap();
-        assert!(requests[0].contains("Bearer old-access"), "{}", requests[0]);
-        assert!(requests[1].starts_with("POST /v2/auth/refresh "));
-        assert!(requests[1].contains("old-refresh"));
-        assert!(requests[2].contains("Bearer new-access"), "{}", requests[2]);
-        let kept = kept().unwrap().unwrap();
-        assert_eq!(kept.refresh_token, "new-refresh");
+        assert_eq!(
+            requests[0].header("authorization"),
+            Some("Bearer old-access")
+        );
+        assert!(requests[1].head.starts_with("POST /v2/auth/refresh "));
+        assert_eq!(requests[1].json()["refresh_token"], "old-refresh");
+        assert_eq!(
+            requests[2].header("authorization"),
+            Some("Bearer new-access")
+        );
+        assert_eq!(kept().unwrap().unwrap().refresh_token, "new-refresh");
     }
 
     #[test]
@@ -379,10 +346,7 @@ mod tests {
     #[test]
     fn a_refused_renewal_signs_this_device_out() {
         let (address, served) = serve(vec![
-            (
-                "401 Unauthorized",
-                r#"{"error":{"message":"expired"}}"#.into(),
-            ),
+            expired(),
             (
                 "401 Unauthorized",
                 r#"{"error":{"message":"this device was removed from the account"}}"#.into(),
@@ -409,13 +373,7 @@ mod tests {
 
     #[test]
     fn tokens_another_request_renewed_meanwhile_are_taken_as_they_are() {
-        let (address, served) = serve(vec![
-            (
-                "401 Unauthorized",
-                r#"{"error":{"message":"expired"}}"#.into(),
-            ),
-            ("200 OK", r#"{"backup_bytes":2}"#.into()),
-        ]);
+        let (address, served) = serve(vec![expired(), ("200 OK", r#"{"backup_bytes":2}"#.into())]);
         let (stored, key) = signed_in(&address, TimeDelta::minutes(10));
         let online = Online::open().unwrap();
         let renewed = Stored {
@@ -429,10 +387,9 @@ mod tests {
             .unwrap();
         assert_eq!(storage["backup_bytes"], 2);
         let requests = served.join().unwrap();
-        assert!(
-            requests[1].contains("Bearer renewed-access"),
-            "{}",
-            requests[1]
+        assert_eq!(
+            requests[1].header("authorization"),
+            Some("Bearer renewed-access")
         );
     }
 
@@ -449,7 +406,7 @@ mod tests {
             .unwrap();
         assert!(answer.is_ok());
         let requests = served.join().unwrap();
-        assert!(requests[0].starts_with("GET /v2/account/challenge "));
+        assert!(requests[0].head.starts_with("GET /v2/account/challenge "));
         let expected = super::super::client::change_signature(
             &key.signing_key(),
             "c1",
@@ -457,10 +414,9 @@ mod tests {
             "/v2/devices/7",
             b"",
         );
-        assert!(
-            requests[1].contains(&format!("vaultime-signature: {expected}")),
-            "{}",
-            requests[1]
+        assert_eq!(
+            requests[1].header("vaultime-signature"),
+            Some(expected.as_str())
         );
     }
 

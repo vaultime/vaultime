@@ -6,5 +6,7 @@
 //! this device is signed in.
 
 pub mod client;
+#[cfg(test)]
+mod fake;
 pub mod keys;
 pub mod session;

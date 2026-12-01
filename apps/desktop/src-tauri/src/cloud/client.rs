@@ -235,52 +235,15 @@ pub fn unreachable(error: reqwest::Error) -> VaultimeError {
 
 #[cfg(test)]
 mod tests {
-    use std::io::{Read, Write};
-    use std::net::TcpListener;
-    use std::thread;
-
     use ed25519_dalek::{Signature, Verifier};
     use serde_json::{Value, json};
 
+    use super::super::fake::serve;
     use super::*;
-
-    /// A server on this PC that answers one request and hands it back.
-    fn answer_once(status: &str, body: &'static str) -> (String, thread::JoinHandle<String>) {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let address = format!("http://{}", listener.local_addr().unwrap());
-        let status = status.to_string();
-        let served = thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
-            let mut request = Vec::new();
-            let mut buffer = [0; 4096];
-            loop {
-                let read = stream.read(&mut buffer).unwrap();
-                request.extend_from_slice(&buffer[..read]);
-                let text = String::from_utf8_lossy(&request).to_ascii_lowercase();
-                if let Some(end) = text.find("\r\n\r\n") {
-                    let length = text
-                        .lines()
-                        .find_map(|line| line.strip_prefix("content-length: "))
-                        .map_or(0, |length| length.trim().parse::<usize>().unwrap());
-                    if request.len() >= end + 4 + length {
-                        break;
-                    }
-                }
-            }
-            write!(
-                stream,
-                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                body.len()
-            )
-            .unwrap();
-            String::from_utf8_lossy(&request).into_owned()
-        });
-        (address, served)
-    }
 
     #[test]
     fn a_change_is_signed_as_the_server_checks_it() {
-        let (address, handed) = answer_once("204 No Content", "");
+        let (address, handed) = serve(vec![("204 No Content", String::new())]);
         let server = Server::new(&format!("{address}/")).unwrap();
         let signer = SigningKey::from_bytes(&[4; 32]);
         let body = json!({ "sign_out_others": true });
@@ -295,21 +258,23 @@ mod tests {
             .unwrap();
         assert_eq!(answer.unwrap(), Value::Null);
 
-        let sent = handed.join().unwrap();
-        assert!(sent.starts_with("POST /v2/account/password "), "{sent}");
-        let header = sent
-            .lines()
-            .find_map(|line| line.strip_prefix("vaultime-signature: "))
+        let sent = &handed.join().unwrap()[0];
+        assert!(
+            sent.head.starts_with("POST /v2/account/password "),
+            "{}",
+            sent.head
+        );
+        let (challenge, signature) = sent
+            .header("vaultime-signature")
+            .unwrap()
+            .split_once('.')
             .unwrap();
-        let (challenge, signature) = header.split_once('.').unwrap();
         assert_eq!(challenge, "ab12");
-        let sent_body = sent.split("\r\n\r\n").nth(1).unwrap();
         let message = format!(
             "vaultime change v1\nab12\nPOST /v2/account/password\n{}",
-            hex::encode(&Sha256::digest(sent_body.as_bytes()))
+            hex::encode(&Sha256::digest(sent.body.as_bytes()))
         );
-        let signature =
-            Signature::from_slice(&hex::decode(signature).unwrap()).expect("a signature");
+        let signature = Signature::from_slice(&hex::decode(signature).unwrap()).unwrap();
         signer
             .verifying_key()
             .verify(message.as_bytes(), &signature)
@@ -318,7 +283,7 @@ mod tests {
 
     #[test]
     fn a_server_below_a_prefix_gets_the_path_of_its_api_signed() {
-        let (address, handed) = answer_once("200 OK", r#"{"challenge":"c0"}"#);
+        let (address, handed) = serve(vec![("200 OK", "{}".into())]);
         // A proxy that serves the API below /vaultime hands the server /v2/...
         let server = Server::new(&format!("{address}/vaultime")).unwrap();
         let signer = SigningKey::from_bytes(&[4; 32]);
@@ -331,14 +296,14 @@ mod tests {
                 ("c1", &signer),
             )
             .unwrap();
-        let sent = handed.join().unwrap();
-        assert!(sent.starts_with("DELETE /vaultime/v2/devices/7 "), "{sent}");
-        let header = sent
-            .lines()
-            .find_map(|line| line.strip_prefix("vaultime-signature: "))
-            .unwrap();
+        let sent = &handed.join().unwrap()[0];
+        assert!(
+            sent.head.starts_with("DELETE /vaultime/v2/devices/7 "),
+            "{}",
+            sent.head
+        );
         assert_eq!(
-            header,
+            sent.header("vaultime-signature").unwrap(),
             change_signature(&signer, "c1", "DELETE", "/v2/devices/7", b"")
         );
     }
@@ -359,7 +324,7 @@ mod tests {
             ("502 Bad Gateway", "<html>down</html>", "cloud"),
         ];
         for (status, body, kind) in cases {
-            let (address, _served) = answer_once(status, body);
+            let (address, _served) = serve(vec![(status, body.into())]);
             let error = Server::new(&address)
                 .unwrap()
                 .call::<Value>(Method::GET, "/v2/storage", Some("token"), None::<&Value>)
@@ -373,7 +338,7 @@ mod tests {
 
     #[test]
     fn a_self_signed_body_carries_only_the_signature() {
-        let (address, served) = answer_once("201 Created", "{}");
+        let (address, served) = serve(vec![("201 Created", "{}".into())]);
         let signer = SigningKey::from_bytes(&[6; 32]);
         let body = json!({ "username": "anna" });
         let _: Answer<Value> = Server::new(&address)
@@ -385,24 +350,19 @@ mod tests {
                 ("vaultime signup v1", &signer),
             )
             .unwrap();
-        let sent = served.join().unwrap();
-        let header = sent
-            .lines()
-            .find_map(|line| line.strip_prefix("vaultime-signature: "))
-            .unwrap();
-        let sent_body = sent.split("\r\n\r\n").nth(1).unwrap();
+        let sent = &served.join().unwrap()[0];
         assert_eq!(
-            header,
-            body_signature(&signer, "vaultime signup v1", sent_body.as_bytes())
+            sent.header("vaultime-signature").unwrap(),
+            body_signature(&signer, "vaultime signup v1", sent.body.as_bytes())
         );
-        assert!(!sent.to_ascii_lowercase().contains("authorization:"));
+        assert_eq!(sent.header("authorization"), None);
     }
 
     #[test]
     fn a_server_that_hangs_up_is_offline() {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let address = format!("http://{}", listener.local_addr().unwrap());
-        let served = thread::spawn(move || drop(listener.accept().unwrap()));
+        let served = std::thread::spawn(move || drop(listener.accept().unwrap()));
         let error = Server::new(&address)
             .unwrap()
             .call::<Value>(Method::GET, "/v2/storage", None, None::<&Value>)
