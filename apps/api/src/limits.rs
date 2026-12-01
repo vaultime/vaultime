@@ -15,14 +15,19 @@ use tokio::sync::{OwnedMutexGuard, Semaphore};
 use uuid::Uuid;
 
 use crate::constants::{
-    AUTH_REQUESTS_PER_WINDOW_PER_CLIENT, LOGIN_FAILURES_PER_WINDOW_PER_NAME_AND_CLIENT,
-    MAX_CONCURRENT_PASSWORD_HASHES, RATE_LIMIT_MAX_KEYS, RATE_WINDOW_SECS, UPLOAD_LOCK_WAIT_SECS,
+    AUTH_REQUESTS_PER_WINDOW_PER_CLIENT, LINK_REQUESTS_PER_WINDOW_PER_CLIENT,
+    LOGIN_FAILURES_PER_WINDOW_PER_NAME_AND_CLIENT, MAX_CONCURRENT_PASSWORD_HASHES,
+    RATE_LIMIT_MAX_KEYS, RATE_WINDOW_SECS, UPLOAD_LOCK_WAIT_SECS,
 };
 use crate::error::{AppError, AppResult};
 
 pub struct Limits {
     /// Sign-up, sign-in, refresh and password changes per client address.
     pub auth_by_client: RateLimiter,
+    /// Calls of phones joining by QR code per client address, apart from
+    /// the sign-ins, so a phone asking every few seconds holds up no
+    /// sign-in of the PC beside it.
+    pub links_by_client: RateLimiter,
     /// Failed sign-ins per account name from one client address, a quick
     /// stop before the wait per name that `failures.rs` keeps.
     pub failures_by_name_and_client: RateLimiter,
@@ -40,6 +45,11 @@ impl Limits {
                 AUTH_REQUESTS_PER_WINDOW_PER_CLIENT,
                 WhenFull::LetThrough,
             ),
+            links_by_client: RateLimiter::new(
+                window,
+                LINK_REQUESTS_PER_WINDOW_PER_CLIENT,
+                WhenFull::LetThrough,
+            ),
             failures_by_name_and_client: RateLimiter::new(
                 window,
                 LOGIN_FAILURES_PER_WINDOW_PER_NAME_AND_CLIENT,
@@ -52,7 +62,11 @@ impl Limits {
 
     /// Forgets counts whose window has passed and upload locks nobody holds.
     pub fn prune(&self) {
-        for limiter in [&self.auth_by_client, &self.failures_by_name_and_client] {
+        for limiter in [
+            &self.auth_by_client,
+            &self.links_by_client,
+            &self.failures_by_name_and_client,
+        ] {
             limiter.prune(Instant::now());
         }
         self.uploads.prune();

@@ -98,6 +98,10 @@ pub const RATE_WINDOW_SECS: u64 = 10 * 60;
 /// Sign-up, sign-in, refresh and password requests one client address may
 /// make per window. The app refreshes about four times an hour.
 pub const AUTH_REQUESTS_PER_WINDOW_PER_CLIENT: u32 = 60;
+/// Requests of phones joining by QR code one client address may make per
+/// window. A phone asks every 2 seconds for at most 5 minutes, 150 times,
+/// and a few phones of one home share an address.
+pub const LINK_REQUESTS_PER_WINDOW_PER_CLIENT: u32 = 600;
 /// Failed sign-ins per account name and window from one client address.
 pub const LOGIN_FAILURES_PER_WINDOW_PER_NAME_AND_CLIENT: u32 = 10;
 /// Keys a rate limiter tracks at most, so a flood of addresses cannot fill the memory.
@@ -132,6 +136,14 @@ pub const LEDGER_KEY_HEX_CHARS: usize = 64;
 /// Ledger keys one PC may register. A PC gets a new key when it is set up
 /// again, so a handful is normal.
 pub const MAX_LEDGER_KEYS_PER_PC: i64 = 64;
+/// How long a link for a phone to join by QR code stays open, in seconds.
+/// Same as `LINK_LIFETIME_SECS` in the desktop core's `constants.rs`.
+pub const LINK_LIFETIME_SECS: i64 = 5 * 60;
+/// A link's token, its claim secret and their hashes, as hex: 32 bytes each.
+pub const LINK_SECRET_HEX_CHARS: usize = 64;
+/// Longest sealed request of a joining phone, as hex: 4 KiB with its nonce
+/// and tag.
+pub const MAX_LINK_REQUEST_HEX_CHARS: usize = 2 * (4096 + 40);
 /// How often the server removes stale uploads, unused artwork and expired
 /// sessions, in seconds.
 pub const MAINTENANCE_INTERVAL_SECS: u64 = 60 * 60;

@@ -7,6 +7,7 @@ mod backups;
 mod blobs;
 mod devices;
 mod ledger_keys;
+mod links;
 mod maintenance;
 mod recovery;
 mod writers;
@@ -56,6 +57,9 @@ pub(crate) fn router(state: AppState) -> Router {
         .route("/v2/account/challenge", get(recovery::challenge))
         .route("/v2/account/password", post(recovery::new_password))
         .route("/v2/account/recovery", post(recovery::new_recovery_key))
+        .route("/v2/links", post(links::open))
+        .route("/v2/links/join", post(links::join))
+        .route("/v2/links/{id}", get(links::state).delete(links::end))
         .route("/v2/devices", get(devices::list_for_device))
         .route("/v2/devices/current", post(devices::describe_current))
         .route("/v2/devices/{device_id}", delete(devices::remove_signed))

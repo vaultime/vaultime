@@ -128,6 +128,36 @@ pub struct SessionResponse {
     pub device: DeviceResponse,
 }
 
+/// A link a PC opens, named by the hash of the token its QR code holds.
+#[derive(Debug, Deserialize)]
+pub struct OpenLinkRequest {
+    pub id: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct LinkOpenedResponse {
+    pub expires_at: DateTime<Utc>,
+}
+
+/// How far a link got, and the sealed request of the phone that joined.
+#[derive(Debug, Serialize, FromRow)]
+pub struct LinkResponse {
+    pub state: String,
+    pub request: Option<String>,
+    pub expires_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct JoinLinkRequest {
+    pub token: String,
+    pub request: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct LinkStateResponse {
+    pub state: String,
+}
+
 #[derive(Debug, Serialize)]
 pub struct AccountResponse {
     pub id: Uuid,
