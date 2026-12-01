@@ -59,11 +59,17 @@ fn hash_tables(conn: &Connection, hasher: &mut Sha256) -> Result<()> {
         // A setting written again with the same value is no change.
         // A merge notes the newest backup it took of each PC, also one that
         // brought nothing, and merging that one again would bring nothing.
+        // A restore drops what the next start works out again, like how far
+        // a phone read its usage history, which moves with every read.
         queries.push(if table == "settings" {
-            format!(
-                "SELECT key, value FROM settings WHERE key <> '{}'",
-                crate::constants::MERGED_BACKUPS_SETTING
-            )
+            let left_out = std::iter::once(crate::constants::MERGED_BACKUPS_SETTING)
+                .chain(crate::db::roles::settings_of(
+                    crate::db::roles::Scope::Rebuilt,
+                ))
+                .map(|key| format!("'{key}'"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!("SELECT key, value FROM settings WHERE key NOT IN ({left_out})")
         } else {
             format!("SELECT * FROM \"{table}\"")
         });
@@ -181,7 +187,8 @@ mod tests {
         let first = print();
         assert_eq!(print(), first);
 
-        // A setting written again, a program seen running, a backup noted.
+        // A setting written again, a program seen running, a backup noted,
+        // the usage history read further.
         db.with_conn(|conn| {
             conn.execute("UPDATE settings SET updated_at = '2000-01-01 00:00:00'", [])
                 .map_err(map_db)
@@ -189,6 +196,12 @@ mod tests {
         .unwrap();
         settings::set_setting(&db, "look", "dark").unwrap();
         settings::set_setting(&db, crate::constants::MERGED_BACKUPS_SETTING, "{}").unwrap();
+        settings::set_setting(
+            &db,
+            crate::constants::USAGE_READ_UNTIL_SETTING,
+            "1764600000000",
+        )
+        .unwrap();
         seen::add_front_time(&db, "/games/other.exe", "Other", 60).unwrap();
         for derived in ["cover.thumb.jpg", "cover.tint.json", "cover.tint.0f3a.tmp"] {
             fs::write(artwork.join(derived), b"made from the cover").unwrap();
