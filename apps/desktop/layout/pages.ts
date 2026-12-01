@@ -141,8 +141,9 @@ const SCROLL_QUIET_ROUNDS = 2;
 // A page that keeps loading after it settled is settled again, at most this often.
 const LOAD_ROUNDS = 5;
 // The page's own scroll area is probed at this many screens at most, and a
-// page that needs more says so.
-const MAX_SCROLL_STEPS = 10;
+// page that needs more fails, so none is measured only in part. The longest,
+// Stats on a phone held across at the largest text, needs 17.
+const MAX_SCROLL_STEPS = 20;
 // Each step scrolls by this share of a screen, so lines at the fold count.
 const SCROLL_SHARE = 0.9;
 const STILL = "*, *::before, *::after { transition: none !important; animation: none !important; caret-color: transparent !important }";
@@ -419,7 +420,7 @@ async function checkSize(page: Page, info: TestInfo, size: Size, options: { phon
   const label = size.textScale ? `${size.name}, text at ${Math.round(size.textScale * 100)}%` : size.name;
   const needed = await markScrollers(page);
   const steps = Math.min(needed, MAX_SCROLL_STEPS);
-  if (needed > steps) info.annotations.push({ type: "partly measured", description: `${label}: the first ${steps} of ${needed} screens` });
+  expect.soft(needed, `screens of the page at ${label}, each measured`).toBeLessThanOrEqual(MAX_SCROLL_STEPS);
   const found = new Map<string, Finding>();
   let shot = false;
   const measure = async (screen: string) => {
