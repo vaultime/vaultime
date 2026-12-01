@@ -187,6 +187,9 @@ async fn start_upload(
 ) -> AppResult<OwnedMutexGuard<()>> {
     let upload = state.limits.uploads.lock(account_id).await?;
     prune_stale_pending_backups(state, account_id).await?;
+    if let Some(pc) = source_pc {
+        drop_abandoned_upload(state, account_id, pc).await?;
+    }
     enforce_backup_limits(state, account_id, source_pc).await?;
     Ok(upload)
 }
@@ -555,16 +558,45 @@ pub(super) async fn prune_stale_pending_backups(
     .bind(state.config.stale_pending_backup_secs)
     .fetch_all(&state.db)
     .await?;
+    remove_pending_files(state, stale).await;
+    Ok(())
+}
 
-    for (backup_id, storage_key) in stale {
+/// Drops an upload of `pc` that never finished. A PC uploads one backup at a
+/// time, so one that starts another lost the first, as a phone does when
+/// Android ends the app, and it would hold up every PC of the account until
+/// it counts as stale. Only a PC that registered its keys counts as itself.
+async fn drop_abandoned_upload(state: &AppState, account_id: Uuid, pc: &str) -> AppResult<()> {
+    let abandoned = sqlx::query_as::<_, (Uuid, String)>(
+        r#"
+        DELETE FROM cloud_backups
+        WHERE account_id = $1
+          AND status = 'pending'
+          AND metadata_json->>$3 = $2
+          AND EXISTS (
+              SELECT 1 FROM cloud_ledger_keys
+              WHERE account_id = $1 AND ledger_device_id = $2
+          )
+        RETURNING id, storage_key
+        "#,
+    )
+    .bind(account_id)
+    .bind(pc)
+    .bind(SOURCE_PC_FIELD)
+    .fetch_all(&state.db)
+    .await?;
+    remove_pending_files(state, abandoned).await;
+    Ok(())
+}
+
+async fn remove_pending_files(state: &AppState, removed: Vec<(Uuid, String)>) {
+    for (backup_id, storage_key) in removed {
         if let Err(error) =
             remove_backup_files(&state.config.backup_root, &storage_key, backup_id).await
         {
-            tracing::error!(%backup_id, error = %error, "failed to remove stale backup upload");
+            tracing::error!(%backup_id, error = %error, "failed to remove an unfinished backup upload");
         }
     }
-
-    Ok(())
 }
 
 /// The complete backups of an account, the newest first, each with whether
@@ -972,13 +1004,18 @@ mod db_tests {
         register_keys(&server, &token, "pc-a", 'a').await;
         register_keys(&server, &token, "pc-b", 'b').await;
 
-        let (_, pending) = create(&server, &token, backup_of("pc-a", b"one")).await;
-        let (status, answer) = create(&server, &token, backup_of("pc-a", b"two")).await;
+        let (_, lost) = create(&server, &token, backup_of("pc-a", b"one")).await;
+        let (status, answer) = create(&server, &token, backup_of("pc-b", b"two")).await;
         assert_eq!(status, StatusCode::CONFLICT, "{answer}");
         assert_eq!(
             error_of(&answer).1,
             "a backup upload is already pending for this account"
         );
+        // The PC starting again lost its upload, which the new one replaces.
+        let (status, pending) = create(&server, &token, backup_of("pc-a", b"one")).await;
+        assert_eq!(status, StatusCode::CREATED, "{pending}");
+        let (status, _) = upload(&server, &token, lost["id"].as_str().unwrap(), b"one").await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
 
         upload(&server, &token, pending["id"].as_str().unwrap(), b"one").await;
         let (status, answer) = create(&server, &token, backup_of("pc-a", b"two")).await;
