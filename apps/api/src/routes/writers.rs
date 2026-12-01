@@ -8,10 +8,12 @@
 //! history. The keys that wrote a PC's ledger here are the ones readers
 //! trust for it.
 //!
-//! A new key, as a restore makes one, starts a chain of its own and takes
-//! over once the old key signs a handover from the newest entry. Without the
-//! old key, as for a PC set up again or the real PC taking its place back
-//! from a copy, the account signs the move.
+//! A PC's first key, like a key the old one did not hand over, comes with
+//! the account's signature: for a PC set up again, or the real PC taking
+//! its place back from a copy. So a token alone makes no backups, which
+//! would push older ones out. A new key a restore makes starts a chain of
+//! its own and takes over once the old key signs a handover from the newest
+//! entry.
 //!
 //! A backup moves the entry when the server creates it, before its content
 //! arrives, so the newest entry may belong to a backup whose upload broke
@@ -55,11 +57,8 @@ impl Entry {
         })
     }
 
-    fn named(entry: Option<&Self>) -> String {
-        entry.map_or_else(
-            || "none".to_owned(),
-            |entry| format!("{}:{}", entry.sequence, entry.hash),
-        )
+    fn named(&self) -> String {
+        format!("{}:{}", self.sequence, self.hash)
     }
 }
 
@@ -81,19 +80,18 @@ pub(super) async fn advance(
     let pc = pc_name(&request.ledger_device_id)?;
     let (writer_key, key) = writer_key(&request.writer_key)?;
     let head = Entry::of(request.head_sequence, request.head_hash.trim())?;
-    let base = match (request.base_sequence, request.base_hash.as_deref()) {
-        (None, None) => None,
-        (Some(sequence), Some(hash)) => Some(Entry::of(sequence, hash.trim())?),
-        _ => {
-            return Err(AppError::bad_request(
-                "base_sequence and base_hash come together",
-            ));
-        }
+    let (Some(base_sequence), Some(base_hash)) =
+        (request.base_sequence, request.base_hash.as_deref())
+    else {
+        return Err(AppError::bad_request(
+            "base_sequence and base_hash name the entry the backup continues",
+        ));
     };
+    let base = Entry::of(base_sequence, base_hash.trim())?;
     let message = format!(
         "vaultime backup v1\n{account_id}\n{pc}\n{}\n{}\n{checksum}",
-        Entry::named(base.as_ref()),
-        Entry::named(Some(&head)),
+        base.named(),
+        head.named(),
     );
     verify_signed(
         &key,
@@ -102,7 +100,7 @@ pub(super) async fn advance(
         "the backup is not signed by its writer key",
     )?;
 
-    // One move at a time per account, so the count of PCs below holds.
+    // One move at a time per account, so the counts of keys hold.
     lock_account(tx, "writers", account_id).await?;
     let current = sqlx::query_as::<_, (String, i64, String)>(
         "SELECT writer_key, head_sequence, head_hash FROM cloud_writers
@@ -112,43 +110,36 @@ pub(super) async fn advance(
     .bind(pc)
     .fetch_optional(&mut **tx)
     .await?;
-    match current {
-        None => {
-            if base.is_some() {
-                return Err(moved());
-            }
-            make_room_for_pc(tx, account_id, pc).await?;
+    let Some((current_key, sequence, hash)) = current else {
+        return Err(AppError::writer_moved(
+            "the account registers this PC before its first backup",
+        ));
+    };
+    let current_head = Entry { sequence, hash };
+    if base != current_head {
+        return Err(moved());
+    }
+    if current_key == writer_key {
+        if head.sequence < base.sequence || (head.sequence == base.sequence && head != base) {
+            return Err(AppError::bad_request(
+                "the backup's ledger is behind the entry it continues",
+            ));
         }
-        Some((current_key, sequence, hash)) => {
-            let current_head = Entry { sequence, hash };
-            if base.as_ref() != Some(&current_head) {
-                return Err(moved());
-            }
-            if current_key == writer_key {
-                if head.sequence < current_head.sequence
-                    || (head.sequence == current_head.sequence && head != current_head)
-                {
-                    return Err(AppError::bad_request(
-                        "the backup's ledger is behind the entry it continues",
-                    ));
-                }
-            } else {
-                let Some(handover) = request.handover_signature.as_deref() else {
-                    return Err(moved());
-                };
-                let message = format!(
-                    "vaultime handover v1\n{account_id}\n{pc}\n{}\n{writer_key}",
-                    Entry::named(Some(&current_head)),
-                );
-                verify_signed(
-                    &public_key("writer_key", &current_key)?,
-                    message.as_bytes(),
-                    handover,
-                    "the handover is not signed by the PC's writer key",
-                )?;
-                make_room_for_key(tx, account_id, pc, &writer_key).await?;
-            }
-        }
+    } else {
+        let Some(handover) = request.handover_signature.as_deref() else {
+            return Err(moved());
+        };
+        let message = format!(
+            "vaultime handover v1\n{account_id}\n{pc}\n{}\n{writer_key}",
+            base.named(),
+        );
+        verify_signed(
+            &public_key("writer_key", &current_key)?,
+            message.as_bytes(),
+            handover,
+            "the handover is not signed by the PC's writer key",
+        )?;
+        make_room_for_key(tx, account_id, pc, &writer_key).await?;
     }
 
     set_writer(tx, account_id, pc, &writer_key, &head).await?;
@@ -159,10 +150,10 @@ pub(super) async fn advance(
     })
 }
 
-/// Moves a PC to another writer key at a request the account signed: a PC
-/// set up again without its old key, or the real PC taking its place back
-/// from a copy. Other devices ask once before they trust a key moved this
-/// way.
+/// Gives a PC its writer key at a request the account signed: its first, or
+/// another one for a PC set up again without its old key or for the real PC
+/// taking its place back from a copy. Other devices ask once before they
+/// trust a key that replaced another this way.
 pub async fn move_writer(
     session: DeviceSession,
     State(state): State<AppState>,
@@ -324,7 +315,7 @@ mod db_tests {
     use sqlx::PgPool;
     use uuid::Uuid;
 
-    use crate::constants::MAX_LEDGER_KEYS_PER_PC;
+    use crate::constants::{MAX_DEVICES_PER_ACCOUNT, MAX_LEDGER_KEYS_PER_PC};
     use crate::testing::{NewAccount, Server, error_of};
 
     const PC: &str = "pc-anna";
@@ -360,20 +351,14 @@ mod db_tests {
     fn backup(
         account_id: Uuid,
         writer: &SigningKey,
-        base: Option<i64>,
+        base: i64,
         head: i64,
         content: &[u8],
     ) -> Value {
-        let named = |sequence: Option<i64>| {
-            sequence.map_or_else(
-                || "none".to_owned(),
-                |sequence| format!("{sequence}:{}", hash(sequence)),
-            )
-        };
         let message = format!(
-            "vaultime backup v1\n{account_id}\n{PC}\n{}\n{}\n{}",
-            named(base),
-            named(Some(head)),
+            "vaultime backup v1\n{account_id}\n{PC}\n{base}:{}\n{head}:{}\n{}",
+            hash(base),
+            hash(head),
             checksum(content)
         );
         json!({
@@ -383,10 +368,18 @@ mod db_tests {
             "ledger_device_id": PC,
             "writer_key": hex::encode(writer.verifying_key().to_bytes()),
             "base_sequence": base,
-            "base_hash": base.map(hash),
+            "base_hash": hash(base),
             "head_sequence": head,
             "head_hash": hash(head),
             "writer_signature": hex::encode(writer.sign(message.as_bytes()).to_bytes()),
+        })
+    }
+
+    /// The account's move of `PC` to `key`, continuing from `head`.
+    fn move_to(key: &SigningKey, head: i64) -> Value {
+        json!({
+            "ledger_device_id": PC, "writer_key": public(key),
+            "head_sequence": head, "head_hash": hash(head),
         })
     }
 
@@ -418,13 +411,23 @@ mod db_tests {
                 .await
         }
 
+        /// Registers `PC` with `writer` at `head`, signed by the account.
+        async fn register(&self, account: &NewAccount, writer: &SigningKey, head: i64) {
+            let (status, answer) = self
+                .server
+                .change(
+                    account,
+                    &self.token,
+                    Method::POST,
+                    "/v2/writers",
+                    &move_to(writer, head),
+                )
+                .await;
+            assert_eq!(status, StatusCode::NO_CONTENT, "{answer}");
+        }
+
         /// Backs up content named after `head`, signed by `writer`.
-        async fn back_up(
-            &self,
-            writer: &SigningKey,
-            base: Option<i64>,
-            head: i64,
-        ) -> (StatusCode, Value) {
+        async fn back_up(&self, writer: &SigningKey, base: i64, head: i64) -> (StatusCode, Value) {
             let content = head.to_string();
             self.create(backup(self.account, writer, base, head, content.as_bytes()))
                 .await
@@ -448,7 +451,14 @@ mod db_tests {
         let writer = key("writer");
         let writer_key = hex::encode(writer.verifying_key().to_bytes());
 
-        let (status, created) = pc.back_up(&writer, None, 3).await;
+        // A token alone makes no PC, the account registers it first.
+        let (status, answer) = pc.back_up(&writer, 1, 3).await;
+        assert_eq!(
+            (status, error_of(&answer).0),
+            (StatusCode::CONFLICT, "writer_moved")
+        );
+        pc.register(&anna, &writer, 1).await;
+        let (status, created) = pc.back_up(&writer, 1, 3).await;
         assert_eq!(status, StatusCode::CREATED, "{created}");
         let path = format!("/v2/backups/{}", created["id"].as_str().unwrap());
         let octets = "application/octet-stream";
@@ -487,11 +497,12 @@ mod db_tests {
             ..pc.clone()
         };
         let writer = key("writer");
-        assert_eq!(pc.back_up(&writer, None, 3).await.0, StatusCode::CREATED);
+        pc.register(&anna, &writer, 1).await;
+        assert_eq!(pc.back_up(&writer, 1, 3).await.0, StatusCode::CREATED);
 
         // A copy of the PC, same key, writes from where it was copied and is
-        // refused, whether it thinks it is first or continues an older entry.
-        for base in [None, Some(2)] {
+        // refused.
+        for base in [1, 2] {
             let (status, answer) = copy.back_up(&writer, base, 4).await;
             assert_eq!(
                 (status, error_of(&answer).0),
@@ -500,22 +511,16 @@ mod db_tests {
         }
         // Another key needs a handover, and a ledger never steps back.
         assert_eq!(
-            pc.back_up(&key("other"), Some(3), 4).await.0,
+            pc.back_up(&key("other"), 3, 4).await.0,
             StatusCode::CONFLICT
         );
-        assert_eq!(
-            pc.back_up(&writer, Some(3), 2).await.0,
-            StatusCode::BAD_REQUEST
-        );
+        assert_eq!(pc.back_up(&writer, 3, 2).await.0, StatusCode::BAD_REQUEST);
 
         // A move that never got its content still holds, so the PC finds the
         // entry in its own ledger and continues from it.
-        assert_eq!(pc.back_up(&writer, Some(3), 5).await.0, StatusCode::CREATED);
-        assert_eq!(
-            pc.back_up(&writer, Some(3), 6).await.0,
-            StatusCode::CONFLICT
-        );
-        assert_eq!(pc.back_up(&writer, Some(5), 5).await.0, StatusCode::CREATED);
+        assert_eq!(pc.back_up(&writer, 3, 5).await.0, StatusCode::CREATED);
+        assert_eq!(pc.back_up(&writer, 3, 6).await.0, StatusCode::CONFLICT);
+        assert_eq!(pc.back_up(&writer, 5, 5).await.0, StatusCode::CREATED);
     }
 
     #[sqlx::test]
@@ -527,11 +532,12 @@ mod db_tests {
         let anna = NewAccount::new("anna");
         let pc = Device::of(&server, server.sign_up_device(&anna).await.access).await;
         let (old, new) = (key("old"), key("new"));
-        assert_eq!(pc.back_up(&old, None, 3).await.0, StatusCode::CREATED);
+        pc.register(&anna, &old, 1).await;
+        assert_eq!(pc.back_up(&old, 1, 3).await.0, StatusCode::CREATED);
 
         // The new key starts its own chain, from the old key's newest entry.
         let handed_over = |signer: &SigningKey, base: i64| {
-            let mut body = backup(pc.account, &new, Some(3), 1, b"1");
+            let mut body = backup(pc.account, &new, 3, 1, b"1");
             body["handover_signature"] = json!(handover(pc.account, signer, base, &new));
             body
         };
@@ -552,8 +558,8 @@ mod db_tests {
         assert_eq!(keys[0]["public_keys"], json!([public(&old), public(&new)]));
 
         // The old install, should it still run, is refused from then on.
-        assert_eq!(pc.back_up(&old, Some(3), 4).await.0, StatusCode::CONFLICT);
-        assert_eq!(pc.back_up(&new, Some(1), 2).await.0, StatusCode::CREATED);
+        assert_eq!(pc.back_up(&old, 3, 4).await.0, StatusCode::CONFLICT);
+        assert_eq!(pc.back_up(&new, 1, 2).await.0, StatusCode::CREATED);
 
         // A PC keeps a limited number of keys.
         sqlx::query(
@@ -567,7 +573,7 @@ mod db_tests {
         .await
         .unwrap();
         let third = key("third");
-        let mut body = backup(pc.account, &third, Some(2), 1, b"1");
+        let mut body = backup(pc.account, &third, 2, 1, b"1");
         body["handover_signature"] = json!(handover(pc.account, &new, 2, &third));
         let (status, answer) = pc.create(body).await;
         assert_eq!(status, StatusCode::CONFLICT, "{answer}");
@@ -587,13 +593,9 @@ mod db_tests {
             ..pc.clone()
         };
         let (old, new) = (key("old"), key("new"));
-        assert_eq!(pc.back_up(&old, None, 3).await.0, StatusCode::CREATED);
-        let to = |key: &SigningKey, head: i64| {
-            json!({
-                "ledger_device_id": PC, "writer_key": public(key),
-                "head_sequence": head, "head_hash": hash(head),
-            })
-        };
+        pc.register(&anna, &old, 1).await;
+        assert_eq!(pc.back_up(&old, 1, 3).await.0, StatusCode::CREATED);
+        let to = move_to;
 
         // Set up again without the old key, the PC moves only with the
         // account's signature.
@@ -616,22 +618,76 @@ mod db_tests {
             )
             .await;
         assert_eq!(status, StatusCode::NO_CONTENT, "{answer}");
-        assert_eq!(pc.back_up(&old, Some(3), 4).await.0, StatusCode::CONFLICT);
-        assert_eq!(again.back_up(&new, Some(1), 2).await.0, StatusCode::CREATED);
+        assert_eq!(pc.back_up(&old, 3, 4).await.0, StatusCode::CONFLICT);
+        assert_eq!(again.back_up(&new, 1, 2).await.0, StatusCode::CREATED);
 
         // The real PC takes its place back, and the other install is refused.
         let (status, _) = server
             .change(&anna, &pc.token, Method::POST, "/v2/writers", &to(&old, 3))
             .await;
         assert_eq!(status, StatusCode::NO_CONTENT);
-        assert_eq!(
-            again.back_up(&new, Some(2), 3).await.0,
-            StatusCode::CONFLICT
-        );
-        assert_eq!(pc.back_up(&old, Some(3), 4).await.0, StatusCode::CREATED);
+        assert_eq!(again.back_up(&new, 2, 3).await.0, StatusCode::CONFLICT);
+        assert_eq!(pc.back_up(&old, 3, 4).await.0, StatusCode::CREATED);
         let writers = pc.get("/v2/writers").await;
         assert_eq!(writers[0]["writer_key"], public(&old));
         assert_eq!(writers[0]["head_sequence"], 4);
+    }
+
+    #[sqlx::test]
+    async fn the_account_registers_a_limited_number_of_pcs_and_keys(db: PgPool) {
+        let server = Server::new(db);
+        let anna = NewAccount::new("anna");
+        let pc = Device::of(&server, server.sign_up_device(&anna).await.access).await;
+        let fill = |pc_name: &'static str, from: i64, to: i64| {
+            let server = &server;
+            let account = pc.account;
+            async move {
+                sqlx::query(
+                    "INSERT INTO cloud_ledger_keys (account_id, ledger_device_id, public_key)
+                     SELECT $1, COALESCE($2, 'pc-' || n), md5(n::text) || md5(n::text)
+                     FROM generate_series($3::BIGINT, $4::BIGINT) AS n",
+                )
+                .bind(account)
+                .bind((!pc_name.is_empty()).then_some(pc_name))
+                .bind(from)
+                .bind(to)
+                .execute(&server.db)
+                .await
+                .unwrap();
+            }
+        };
+        let register = |body: Value| {
+            let (server, anna, token) = (&server, &anna, pc.token.clone());
+            async move {
+                server
+                    .change(anna, &token, Method::POST, "/v2/writers", &body)
+                    .await
+                    .0
+            }
+        };
+        fill("", 1, MAX_DEVICES_PER_ACCOUNT).await;
+        assert_eq!(
+            register(move_to(&key("writer"), 1)).await,
+            StatusCode::CONFLICT
+        );
+
+        // A PC the account backs up already takes keys up to its limit.
+        let known = |key: &SigningKey| {
+            json!({
+                "ledger_device_id": "pc-1", "writer_key": public(key),
+                "head_sequence": 1, "head_hash": hash(1),
+            })
+        };
+        assert_eq!(
+            register(known(&key("second"))).await,
+            StatusCode::NO_CONTENT
+        );
+        fill("pc-1", 1000, 1000 + MAX_LEDGER_KEYS_PER_PC - 4).await;
+        assert_eq!(register(known(&key("last"))).await, StatusCode::NO_CONTENT);
+        assert_eq!(
+            register(known(&key("one more"))).await,
+            StatusCode::CONFLICT
+        );
     }
 
     #[sqlx::test]
@@ -640,7 +696,7 @@ mod db_tests {
         let anna = NewAccount::new("anna");
         let pc = Device::of(&server, server.sign_up_device(&anna).await.access).await;
         let writer = key("writer");
-        let body = || backup(pc.account, &writer, None, 1, b"one");
+        let body = || backup(pc.account, &writer, 1, 1, b"one");
 
         let mut forged = body();
         forged["checksum"] = json!(checksum(b"other"));
@@ -652,10 +708,11 @@ mod db_tests {
         elsewhere["metadata_json"] = json!({ "source_device_id": "pc-other" });
         assert_eq!(pc.create(elsewhere).await.0, StatusCode::BAD_REQUEST);
         let mut half = body();
-        half["base_sequence"] = json!(1);
+        half["base_hash"] = Value::Null;
         assert_eq!(pc.create(half).await.0, StatusCode::BAD_REQUEST);
 
         assert_eq!(pc.get("/v2/writers").await, json!([]));
+        pc.register(&anna, &writer, 1).await;
         assert_eq!(pc.create(body()).await.0, StatusCode::CREATED);
     }
 }

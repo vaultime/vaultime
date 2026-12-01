@@ -219,8 +219,7 @@ pub struct CreateDeviceBackupRequest {
 }
 
 /// How a backup brings its PC's ledger from the entry the server holds,
-/// `base`, none for the PC's first backup, to `head`, signed by the key that
-/// writes it.
+/// `base`, to `head`, signed by the key that writes it.
 #[derive(Debug, Deserialize)]
 pub struct LedgerMoveRequest {
     pub ledger_device_id: String,
