@@ -20,6 +20,7 @@ use std::io::ErrorKind;
 use std::path::Path;
 #[cfg(test)]
 use std::path::PathBuf;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use log::warn;
 use rusqlite::Connection;
@@ -31,6 +32,16 @@ use crate::constants::{ASSET_CACHE_DIR, BACKUP_VERSION, DATABASE_FILE};
 use crate::db::connection::Database;
 use crate::error::{Result, VaultimeError};
 use crate::integrity;
+
+/// Held while this PC's ledger moves, here or on the server: a cloud upload
+/// from its export to the server's answer, a restore, which starts a new
+/// key, and taking the PC's place back. So none signs from a ledger another
+/// one is changing, and two uploads never continue the same entry.
+static LEDGER_MOVES: Mutex<()> = Mutex::new(());
+
+pub(crate) fn ledger_moves() -> MutexGuard<'static, ()> {
+    LEDGER_MOVES.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 mod checks;
 mod files;
