@@ -595,6 +595,10 @@ export const BACKGROUND_CONTRAST_DIM_PER_LIGHTNESS = 50;
 export const BACKGROUND_HEADER_OPACITY_PERCENT = 30;
 /** Opacity of the panels in front of a background picture, in percent. */
 export const BACKGROUND_PANEL_OPACITY_PERCENT = 62;
+/** Share of the way faint and soft text move to the color of text at the most contrast a system asks for. */
+export const CONTRAST_TEXT_SHARE = 0.5;
+/** Share of the way rules and lines move to faint text at the most contrast a system asks for. */
+export const CONTRAST_LINE_SHARE = 0.3;
 /** Wait after the last move of a slider or the color picker before the value is saved. */
 export const APPEARANCE_SAVE_DELAY_MS = 400;
 /** A blurred picture reaches this many blur radii past each edge, so the blur does not fade there. */

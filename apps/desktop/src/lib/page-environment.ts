@@ -32,6 +32,45 @@ export function windowSize(): { width: number; height: number } | undefined {
   return width > 0 && height > 0 ? { width, height } : undefined;
 }
 
+const MORE_CONTRAST_QUERY = "(prefers-contrast: more)";
+
+function moreContrast(): boolean {
+  try {
+    return window.matchMedia(MORE_CONTRAST_QUERY).matches;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * How much contrast the system asks for, from 0 to 1: the level Android
+ * tells from version 14 on, or all of it where a system asks for more.
+ */
+export function contrastLevel(): number {
+  const told = Number.parseFloat(document.documentElement.style.getPropertyValue("--os-contrast"));
+  const level = Number.isFinite(told) ? told : 0;
+  return Math.min(1, Math.max(0, moreContrast() ? 1 : level));
+}
+
+function subscribeContrast(onChange: () => void): () => void {
+  const unsubscribe = subscribeEnvironment(onChange);
+  let query: MediaQueryList | null = null;
+  try {
+    query = window.matchMedia(MORE_CONTRAST_QUERY);
+    query.addEventListener("change", onChange);
+  } catch {
+    // Without media queries only Android's level counts.
+  }
+  return () => {
+    unsubscribe();
+    query?.removeEventListener("change", onChange);
+  };
+}
+
+export function useContrast(): number {
+  return useSyncExternalStore(subscribeContrast, contrastLevel, () => 0);
+}
+
 /** Whether the keyboard is up. The page already sits above it. */
 export function keyboardUp(): boolean {
   return cssPx("--keyboard") > 0;

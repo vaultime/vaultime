@@ -106,6 +106,24 @@ describe("themeTokens", () => {
     }
   });
 
+  it.each(COMBINATIONS)("reads better in $mode mode on $ground with $accent where the system asks for contrast", ({ mode, ground, accent }) => {
+    const usual = themeTokens(mode, ground, accent);
+    const most = themeTokens(mode, ground, accent, 1);
+    const color = (tokens: Record<string, string>, token: string) => parse(tokens[token]);
+    for (const field of ["--ink", "--surface"]) {
+      expect(contrastRatio(color(most, "--faint"), color(most, field))).toBeGreaterThanOrEqual(7);
+    }
+    for (const line of ["--rule", "--hairline", "--hairline-strong", "--faint", "--soft"]) {
+      expect(contrastRatio(color(most, line), color(most, "--ink")), line).toBeGreaterThan(
+        contrastRatio(color(usual, line), color(usual, "--ink")),
+      );
+    }
+    // Only text and lines change, and a level past the ends counts as the end.
+    for (const token of ["--ink", "--text", "--accent", "--window"]) expect(most[token]).toBe(usual[token]);
+    expect(themeTokens(mode, ground, accent, 0)).toEqual(usual);
+    expect(themeTokens(mode, ground, accent, 3)).toEqual(most);
+  });
+
   it("sets the color scheme tokens for both modes", () => {
     const dark = themeTokens("dark", "graphite", "teal");
     const light = themeTokens("light", "graphite", "teal");

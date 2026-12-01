@@ -48,7 +48,8 @@ downloads.
   variables on its root, set before its scripts run: `--gesture-*` for the
   strips where a swipe means back or home, `--keyboard`, `--window-*` for
   its size without the keyboard, which picks the shell, so typing never
-  changes it (`lib/page-environment.ts`), and `--os-text-scale`, as
+  changes it (`lib/page-environment.ts`), `--os-contrast` for the contrast
+  Android 14 and later ask for, and `--os-text-scale`, as
   WebView's own text zoom is off (`PageEnvironment.kt`). The layout checks
   tell a phone and a tablet the keyboard the same way. The bars take the
   window tone of the page through
@@ -380,8 +381,10 @@ App logs: `%LOCALAPPDATA%\com.vaultime.app\logs` on Windows and
   pick light mode, another ground tone, a fixed accent, a picture of their
   own or no background. Every color derives from these choices in
   `lib/theme.ts`, so components use tokens only, like the `--accent` tokens
-  and their classes such as `text-accent`. Game pages take a tint from the
-  cover art.
+  and their classes such as `text-accent`. More contrast, as Android's
+  level or `prefers-contrast: more` asks for it, brings faint text and lines
+  nearer the text, fills the panels in front of art and dims the art. Game
+  pages take a tint from the cover art.
 - Shell like a music player: the rail, the page and the live bar are panels
   on the darker window tone. The rail lists Home, Journal and Stats, the
   library with All games, and the games played last, with Cloud and Settings

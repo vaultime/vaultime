@@ -14,6 +14,8 @@ import {
   BACKGROUND_BLUR_PX,
   BACKGROUND_DIM_PERCENT,
   BACKGROUND_SOURCES,
+  CONTRAST_LINE_SHARE,
+  CONTRAST_TEXT_SHARE,
   DEFAULT_LOOK,
   GAME_ACCENT,
   GLINT_LIGHTNESS,
@@ -127,14 +129,34 @@ export function resolveMode(choice: ModeChoice, systemDark: boolean): ThemeMode 
   return choice;
 }
 
-/** Every color token of index.css, plus the levels game tints and marks read. */
-export function themeTokens(mode: ThemeMode, groundId: GroundId, accent: string): Record<string, string> {
+/** Roles of the ground that more contrast brings nearer another, with the share of the way. */
+const CONTRAST_STEPS: [keyof typeof GROUND_LEVELS, keyof typeof GROUND_LEVELS, number][] = [
+  ["faint", "text", CONTRAST_TEXT_SHARE],
+  ["soft", "text", CONTRAST_TEXT_SHARE],
+  ["rule", "faint", CONTRAST_LINE_SHARE],
+  ["hairline", "faint", CONTRAST_LINE_SHARE],
+  ["hairline-strong", "faint", CONTRAST_LINE_SHARE],
+];
+
+/**
+ * Every color token of index.css, plus the levels game tints and marks read.
+ * More contrast, from 0 to 1 as the system asks for it, brings faint text
+ * and lines nearer the text.
+ */
+export function themeTokens(mode: ThemeMode, groundId: GroundId, accent: string, contrast = 0): Record<string, string> {
   const ground = GROUNDS[groundId];
   const tokens: Record<string, string> = {};
 
+  const lightnesses = Object.fromEntries(
+    Object.entries(GROUND_LEVELS).map(([role, levels]) => [role, levels[mode].lightness]),
+  ) as Record<keyof typeof GROUND_LEVELS, number>;
+  const more = Math.min(1, Math.max(0, contrast));
+  for (const [role, toward, share] of CONTRAST_STEPS) {
+    lightnesses[role] += (GROUND_LEVELS[toward][mode].lightness - lightnesses[role]) * share * more;
+  }
   for (const [role, levels] of Object.entries(GROUND_LEVELS)) {
-    const { lightness, chroma } = levels[mode];
-    tokens[`--${role}`] = formatOklch({ lightness, chroma: chroma * ground.chroma, hue: ground.hue });
+    const lightness = lightnesses[role as keyof typeof GROUND_LEVELS];
+    tokens[`--${role}`] = formatOklch({ lightness, chroma: levels[mode].chroma * ground.chroma, hue: ground.hue });
   }
 
   const levels = ACCENT_LEVELS[mode];

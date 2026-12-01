@@ -27,6 +27,11 @@ class MainActivity : TauriActivity() {
     environment?.pageChanged()
   }
 
+  override fun onDestroy() {
+    environment?.detach()
+    super.onDestroy()
+  }
+
   override fun onConfigurationChanged(newConfig: Configuration) {
     super.onConfigurationChanged(newConfig)
     environment?.refresh()

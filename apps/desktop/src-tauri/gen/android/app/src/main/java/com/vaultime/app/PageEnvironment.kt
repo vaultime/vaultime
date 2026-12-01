@@ -4,6 +4,8 @@
 package com.vaultime.app
 
 import android.app.Activity
+import android.app.UiModeManager
+import android.os.Build
 import android.util.Log
 import android.view.ViewGroup
 import android.webkit.WebView
@@ -31,8 +33,9 @@ private const val FULL_SIZE_PERCENT = 100
  * keyboard, which the page already sits above, so it can make room,
  * `--window-width` and `--window-height` for the size of the page without
  * the keyboard, which picks its shell, so typing never changes it, all in
- * CSS pixels, and `--os-text-scale` for the text size the player picked.
- * Fires `page-environment` on the window after each change.
+ * CSS pixels, `--os-contrast` for the contrast the system asks for, from 0
+ * to 1, and `--os-text-scale` for the text size the player picked. Fires
+ * `page-environment` on the window after each change.
  *
  * WebView reports bars to `env(safe-area-inset-*)` only from version 140
  * and the keyboard only from 139, and never the gesture strips, so the
@@ -47,9 +50,16 @@ class PageEnvironment(private val activity: Activity, private val webView: WebVi
   private var startScript: ScriptHandler? = null
   // Set when the screen changed, so the page is told even what it knew.
   private var told = true
+  // Made only from Android 14 on, which has the listener.
+  private var contrastChanged: Any? = null
 
   fun attach() {
     webView.settings.textZoom = FULL_SIZE_PERCENT
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+      val listener = UiModeManager.ContrastChangeListener { refresh() }
+      contrastChanged = listener
+      activity.getSystemService(UiModeManager::class.java).addContrastChangeListener(activity.mainExecutor, listener)
+    }
     val window = activity.window.decorView
     // A window that changes size with the same bars, as in split screen,
     // brings no new insets of its own.
@@ -82,6 +92,7 @@ class PageEnvironment(private val activity: Activity, private val webView: WebVi
           "--keyboard" to cssPx(if (typing) keyboard.bottom else 0),
           "--window-width" to cssPx(maxOf(window.width - bars.left - bars.right, 0)),
           "--window-height" to cssPx(maxOf(window.height - bars.top - bars.bottom, 0)),
+          "--os-contrast" to String.format(Locale.ROOT, "%.2f", contrast()),
           "--os-text-scale" to String.format(Locale.ROOT, "%.2f", activity.resources.configuration.fontScale),
         ),
       )
@@ -94,6 +105,20 @@ class PageEnvironment(private val activity: Activity, private val webView: WebVi
         .build()
       ViewCompat.onApplyWindowInsets(view, clear)
     }
+  }
+
+  fun detach() {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+      val listener = contrastChanged as? UiModeManager.ContrastChangeListener ?: return
+      activity.getSystemService(UiModeManager::class.java).removeContrastChangeListener(listener)
+      contrastChanged = null
+    }
+  }
+
+  /** The contrast the player asked for from Android 14 on, which runs from -1 to 1, as 0 to 1. */
+  private fun contrast(): Float {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) return 0f
+    return activity.getSystemService(UiModeManager::class.java).contrast.coerceIn(0f, 1f)
   }
 
   /** Asks again after the screen changed, such as its density or text size. */

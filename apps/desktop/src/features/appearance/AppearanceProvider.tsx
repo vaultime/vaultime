@@ -32,6 +32,7 @@ import {
   WINDOW_LOOK_INTERVAL_MS,
 } from "@/lib/constants";
 import { averageLightness } from "@/lib/game-tint";
+import { useContrast } from "@/lib/page-environment";
 import { CAN } from "@/lib/platform";
 import { appearanceFromSettings, appearanceSaves, SETTINGS } from "@/lib/settings";
 import * as api from "@/lib/tauri";
@@ -161,7 +162,11 @@ export function AppearanceProvider({ children }: { children: ReactNode }) {
   // The window and its icons match the page while it is seen. In the tray
   // they show the game of Home.
   const windowAccent = seen ? accent : homeAccent;
-  const tokens = useMemo(() => themeTokens(mode, appearance.ground, accent), [mode, appearance.ground, accent]);
+  const contrast = useContrast();
+  const tokens = useMemo(
+    () => themeTokens(mode, appearance.ground, accent, contrast),
+    [mode, appearance.ground, accent, contrast],
+  );
 
   useLayoutEffect(() => {
     applyLook(mode, tokens);
@@ -171,15 +176,15 @@ export function AppearanceProvider({ children }: { children: ReactNode }) {
       const cached: CachedLook = {
         appearance,
         tokens: {
-          dark: themeTokens("dark", appearance.ground, homeAccent),
-          light: themeTokens("light", appearance.ground, homeAccent),
+          dark: themeTokens("dark", appearance.ground, homeAccent, contrast),
+          light: themeTokens("light", appearance.ground, homeAccent, contrast),
         },
       };
       localStorage.setItem(APPEARANCE_CACHE_KEY, JSON.stringify(cached));
     } catch {
       // Without storage the next start shows the default look for a moment.
     }
-  }, [appearance, homeAccent, mode, tokens]);
+  }, [appearance, homeAccent, mode, tokens, contrast]);
 
   // Written apart from the look, only when the game changes.
   useEffect(() => {
@@ -242,16 +247,21 @@ export function AppearanceProvider({ children }: { children: ReactNode }) {
   // Art near the color of the text takes more dim, so text keeps its contrast.
   const towardText = artLightness === null ? 0 : mode === "dark" ? artLightness : 1 - artLightness;
   const contrastLoss = Math.max(0, towardText - BACKGROUND_CONTRAST_LIGHTNESS);
+  // More contrast dims the art toward the most and fills the panels in front of it.
+  const chosenDim = appearance.dim + contrastLoss * BACKGROUND_CONTRAST_DIM_PER_LIGHTNESS;
   const backdropDim = Math.min(
     BACKGROUND_DIM_PERCENT.max,
-    Math.round(appearance.dim + contrastLoss * BACKGROUND_CONTRAST_DIM_PER_LIGHTNESS),
+    Math.round(chosenDim + (BACKGROUND_DIM_PERCENT.max - chosenDim) * contrast),
   );
+  const seeThrough = (percent: number) => (backdrop ? `${Math.round(percent + (100 - percent) * contrast)}%` : "100%");
+  const headerAlpha = seeThrough(BACKGROUND_HEADER_OPACITY_PERCENT);
+  const panelAlpha = seeThrough(BACKGROUND_PANEL_OPACITY_PERCENT);
 
   useLayoutEffect(() => {
     const root = document.documentElement.style;
-    root.setProperty("--header-alpha", backdrop ? `${BACKGROUND_HEADER_OPACITY_PERCENT}%` : "100%");
-    root.setProperty("--panel-alpha", backdrop ? `${BACKGROUND_PANEL_OPACITY_PERCENT}%` : "100%");
-  }, [backdrop]);
+    root.setProperty("--header-alpha", headerAlpha);
+    root.setProperty("--panel-alpha", panelAlpha);
+  }, [headerAlpha, panelAlpha]);
 
   const showGames = useCallback((next: GamesInFront) => {
     setGames((current) => (sameGame(current.page, next.page) && sameGame(current.home, next.home) ? current : next));
