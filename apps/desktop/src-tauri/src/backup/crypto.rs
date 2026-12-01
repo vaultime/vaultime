@@ -8,6 +8,11 @@
 //! prefix and the rest of the nonce counts its chunks, so the thousands of
 //! artwork files of an account never share a nonce. Every chunk is bound to
 //! whether it is the last one, so a file cut short does not decrypt.
+//!
+//! Version 3 works the same with a key made from the account key, and binds
+//! every chunk to what the file is: a backup to its account, its PC and the
+//! newest ledger entry it holds, artwork to its account and id. A server that
+//! hands out a file as something else gets it refused.
 
 use std::fs::File;
 use std::io::{BufReader, BufWriter, Read, Write};
@@ -25,9 +30,13 @@ use crate::error::{Result, VaultimeError};
 
 /// Name of the current scheme in backup metadata.
 pub const SCHEME: &str = "xchacha20poly1305-chunked-v2";
+/// Name of the scheme of backups bound to what they are.
+pub const SCHEME_BOUND: &str = "xchacha20poly1305-chunked-v3";
 
 const MAGIC_V2: &[u8; 8] = b"VTENC02\n";
+const MAGIC_V3: &[u8; 8] = b"VTENC03\n";
 const AAD_V2: &[u8] = b"vaultime-cloud-backup-v2";
+const AAD_V3: &[u8] = b"vaultime-cloud-backup-v3\n";
 const TAG_BYTES: usize = 16;
 const CHUNK_INDEX_BYTES: usize = 8;
 const V2_NONCE_BYTES: usize = 24;
@@ -44,13 +53,54 @@ pub fn encrypt_file(
     output_path: &Path,
     key: &[u8; BACKUP_KEY_BYTES],
 ) -> Result<()> {
+    encrypt(input_path, output_path, key, *MAGIC_V2, AAD_V2)
+}
+
+/// Encrypts `input_path` into `output_path` bound to `context`, which names
+/// what the file is, see `backup_context` and `artwork_context`.
+pub fn encrypt_bound(
+    input_path: &Path,
+    output_path: &Path,
+    key: &[u8; BACKUP_KEY_BYTES],
+    context: &str,
+) -> Result<()> {
+    let aad = [AAD_V3, context.as_bytes()].concat();
+    encrypt(input_path, output_path, key, *MAGIC_V3, &aad)
+}
+
+/// What a backup file is bound to: its account, its PC and the newest entry
+/// of the PC's ledger it holds.
+pub fn backup_context(account: &str, pc: &str, (sequence, hash): (i64, &str)) -> String {
+    format!("backup\n{account}\n{pc}\n{sequence}:{hash}")
+}
+
+/// What an artwork file is bound to: its account and its id.
+pub fn artwork_context(account: &str, blob_id: &str) -> String {
+    format!("artwork\n{account}\n{blob_id}")
+}
+
+/// What opens a file: the key and what the file is bound to, and the key of
+/// 0.7 for files made before the account moved to 0.8.
+pub struct Opener<'a> {
+    pub key: &'a [u8; BACKUP_KEY_BYTES],
+    pub context: &'a str,
+    pub legacy: Option<&'a [u8; BACKUP_KEY_BYTES]>,
+}
+
+fn encrypt(
+    input_path: &Path,
+    output_path: &Path,
+    key: &[u8; BACKUP_KEY_BYTES],
+    magic: [u8; 8],
+    aad_prefix: &[u8],
+) -> Result<()> {
     let cipher = XChaCha20Poly1305::new(key.into());
     let mut input = BufReader::new(File::open(input_path).map_err(io)?);
     let mut output = BufWriter::new(File::create(output_path).map_err(io)?);
     let mut prefix = [0_u8; V2_NONCE_PREFIX_BYTES];
     getrandom::fill(&mut prefix)
         .map_err(|error| VaultimeError::Backup(format!("no randomness for encryption: {error}")))?;
-    output.write_all(MAGIC_V2).map_err(io)?;
+    output.write_all(&magic).map_err(io)?;
     output.write_all(&prefix).map_err(io)?;
 
     let mut current = vec![0_u8; ENCRYPTION_CHUNK_BYTES];
@@ -70,7 +120,7 @@ pub fn encrypt_file(
                 &XNonce::from(nonce::<V2_NONCE_BYTES>(&prefix, index)),
                 Payload {
                     msg: &current[..current_len],
-                    aad: &v2_aad(flags),
+                    aad: &aad(aad_prefix, flags),
                 },
             )
             .map_err(|error| VaultimeError::Backup(format!("failed to encrypt: {error}")))?;
@@ -85,35 +135,55 @@ pub fn encrypt_file(
     output.flush().map_err(io)
 }
 
-/// Decrypts a file of either scheme into `output_path`.
+/// Decrypts a file of the scheme of 0.7 into `output_path`.
 pub fn decrypt_file(
     input_path: &Path,
     output_path: &Path,
     key: &[u8; BACKUP_KEY_BYTES],
 ) -> Result<()> {
+    let opener = Opener {
+        key,
+        context: "",
+        legacy: Some(key),
+    };
+    open_file(input_path, output_path, &opener)
+}
+
+/// Decrypts a file of either scheme into `output_path`: one made before the
+/// move to 0.8 with the key of 0.7, a bound one only as what `opener` says
+/// it is.
+pub fn open_file(input_path: &Path, output_path: &Path, opener: &Opener) -> Result<()> {
     let mut input = BufReader::new(File::open(input_path).map_err(io)?);
     let mut output = BufWriter::new(File::create(output_path).map_err(io)?);
     let mut magic = [0_u8; MAGIC_V2.len()];
     input.read_exact(&mut magic).map_err(io)?;
 
-    if &magic == MAGIC_V2 {
-        let cipher = XChaCha20Poly1305::new(key.into());
-        let mut prefix = [0_u8; V2_NONCE_PREFIX_BYTES];
-        input.read_exact(&mut prefix).map_err(io)?;
-        decrypt_chunks(&mut input, &mut output, |index, flags, ciphertext| {
-            cipher.decrypt(
-                &XNonce::from(nonce::<V2_NONCE_BYTES>(&prefix, index)),
-                Payload {
-                    msg: ciphertext,
-                    aad: &v2_aad(flags),
-                },
+    let (key, aad_prefix) = if &magic == MAGIC_V2 {
+        let legacy = opener.legacy.ok_or_else(|| {
+            VaultimeError::Backup(
+                "the backup was made with a passphrase this account no longer has".into(),
             )
-        })
+        })?;
+        (legacy, AAD_V2.to_vec())
+    } else if &magic == MAGIC_V3 {
+        (opener.key, [AAD_V3, opener.context.as_bytes()].concat())
     } else {
-        Err(VaultimeError::Backup(
+        return Err(VaultimeError::Backup(
             "the backup has an unknown encryption header".into(),
-        ))
-    }
+        ));
+    };
+    let cipher = XChaCha20Poly1305::new(key.into());
+    let mut prefix = [0_u8; V2_NONCE_PREFIX_BYTES];
+    input.read_exact(&mut prefix).map_err(io)?;
+    decrypt_chunks(&mut input, &mut output, |index, flags, ciphertext| {
+        cipher.decrypt(
+            &XNonce::from(nonce::<V2_NONCE_BYTES>(&prefix, index)),
+            Payload {
+                msg: ciphertext,
+                aad: &aad(&aad_prefix, flags),
+            },
+        )
+    })
 }
 
 /// Names artwork by its content, keyed with the backup key. The same image
@@ -131,6 +201,12 @@ impl ArtworkNamer {
         Ok(Self {
             mac: new_mac(&derive.finalize().into_bytes())?,
         })
+    }
+
+    /// Names artwork with a key made for nothing else, like the artwork key
+    /// of an account.
+    pub fn with_key(key: &[u8; BACKUP_KEY_BYTES]) -> Result<Self> {
+        Ok(Self { mac: new_mac(key)? })
     }
 
     pub fn id(&self, path: &Path) -> Result<String> {
@@ -272,8 +348,8 @@ fn nonce<const N: usize>(prefix: &[u8], index: u64) -> [u8; N] {
     nonce
 }
 
-fn v2_aad(flags: u8) -> Vec<u8> {
-    let mut aad = AAD_V2.to_vec();
+fn aad(prefix: &[u8], flags: u8) -> Vec<u8> {
+    let mut aad = prefix.to_vec();
     aad.push(flags);
     aad
 }
@@ -441,7 +517,7 @@ mod tests {
                 &XNonce::from(nonce::<V2_NONCE_BYTES>(&[9; V2_NONCE_PREFIX_BYTES], 3)),
                 Payload {
                     msg: b"vaultime",
-                    aad: &v2_aad(LAST_CHUNK),
+                    aad: &aad(AAD_V2, LAST_CHUNK),
                 },
             )
             .unwrap();
@@ -449,6 +525,60 @@ mod tests {
             crate::hex::encode(&v2),
             "ed24a28318f282075b0d7e57953b01d9ea4b00ea56635d2b"
         );
+    }
+
+    #[test]
+    fn a_bound_file_opens_only_as_what_it_was_bound_to() {
+        let dir = scratch();
+        let (plain, sealed, opened) = (dir.join("plain"), dir.join("sealed"), dir.join("opened"));
+        fs::write(&plain, vec![3_u8; ENCRYPTION_CHUNK_BYTES + 5]).unwrap();
+        let context = backup_context("account-1", "desk", (12, "ab"));
+        encrypt_bound(&plain, &sealed, &KEY, &context).unwrap();
+        let open = |context: &str, key: &[u8; BACKUP_KEY_BYTES]| {
+            open_file(
+                &sealed,
+                &opened,
+                &Opener {
+                    key,
+                    context,
+                    legacy: Some(&KEY),
+                },
+            )
+        };
+        open(&context, &KEY).unwrap();
+        assert_eq!(fs::read(&opened).unwrap(), fs::read(&plain).unwrap());
+        for other in [
+            backup_context("account-2", "desk", (12, "ab")),
+            backup_context("account-1", "laptop", (12, "ab")),
+            backup_context("account-1", "desk", (11, "ab")),
+            artwork_context("account-1", "desk"),
+            String::new(),
+        ] {
+            assert!(open(&other, &KEY).is_err(), "{other:?}");
+        }
+        assert!(open(&context, &[8_u8; BACKUP_KEY_BYTES]).is_err());
+        assert!(decrypt_file(&sealed, &opened, &KEY).is_err());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_file_of_0_7_opens_with_the_key_of_0_7_alone() {
+        let dir = scratch();
+        let (plain, sealed, out) = (dir.join("plain"), dir.join("sealed"), dir.join("out"));
+        fs::write(&plain, b"made before the move").unwrap();
+        encrypt_file(&plain, &sealed, &KEY).unwrap();
+        let new = [8_u8; BACKUP_KEY_BYTES];
+        let mut opener = Opener {
+            key: &new,
+            context: "anything",
+            legacy: Some(&KEY),
+        };
+        open_file(&sealed, &out, &opener).unwrap();
+        assert_eq!(fs::read(&out).unwrap(), b"made before the move");
+        opener.legacy = None;
+        let error = open_file(&sealed, &out, &opener).unwrap_err();
+        assert!(error.to_string().contains("passphrase"), "{error}");
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -473,6 +603,12 @@ mod tests {
         assert_ne!(id, namer.id(&dir.join("c")).unwrap());
         let other_key = ArtworkNamer::new(&[8_u8; BACKUP_KEY_BYTES]).unwrap();
         assert_ne!(id, other_key.id(&dir.join("a")).unwrap());
+        let account = ArtworkNamer::with_key(&KEY).unwrap();
+        assert_ne!(id, account.id(&dir.join("a")).unwrap());
+        assert_eq!(
+            account.id(&dir.join("a")).unwrap(),
+            account.id(&dir.join("b")).unwrap()
+        );
         fs::remove_dir_all(dir).unwrap();
     }
 
