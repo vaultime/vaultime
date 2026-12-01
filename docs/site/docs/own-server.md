@@ -56,7 +56,7 @@ Every account gets the same limits, so that no account can fill the server. Add 
 
 ## Updates
 
-`docker compose pull` and then `docker compose up -d` bring the newest server. It updates its database by itself when it starts. To stay on one version, set `VAULTIME_VERSION` in `.env`.
+`docker compose pull` and then `docker compose up -d` bring the newest server. It updates its database by itself when it starts. To stay on one version, set `VAULTIME_VERSION` in `.env`. A server that ran 0.8 does not go back to 0.7, as its database names accounts by username from then on.
 
 ## Backups of the server
 
