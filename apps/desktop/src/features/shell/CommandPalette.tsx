@@ -32,7 +32,7 @@ import { useUpdates } from "@/features/updates/update-context";
 import { PALETTE_GAMES_IDLE, PALETTE_GAMES_SEARCHING } from "@/lib/constants";
 import { GAME_STATUS_LABELS, GAME_STATUSES } from "@/lib/game-status";
 import { launcherCounts, launcherTitle } from "@/lib/launchers";
-import { CAN, DEVICE, type Capabilities } from "@/lib/platform";
+import { CAN, DEVICE, PHONE, type Capabilities } from "@/lib/platform";
 import { matchesGame, matchesSearch } from "@/lib/search";
 import { stepsAside } from "@/lib/game-metadata";
 import * as api from "@/lib/tauri";
@@ -64,13 +64,20 @@ interface Command {
 const FIXED: Command[] = [
   ...PLACES.map(({ id, label, hint, to, cloud, icon }) => ({ id, label, hint, kind: "Page" as const, to, cloud, icon })),
   { id: "action-add", icon: Plus, label: "Add a game", hint: "Pick its program by hand", kind: "Action", to: "/library?add=1", needs: "useFiles" },
-  { id: "action-discover", icon: Search, label: "Discover games", hint: "Scan Steam and the folders of other launchers", kind: "Action", to: "/library?discover=1" },
-  { id: "action-share-year", icon: Share, label: "Share your year", hint: "A picture of your year in play to post", kind: "Action", to: "/stats?share=1" },
+  {
+    id: "action-discover",
+    icon: Search,
+    label: "Discover games",
+    hint: PHONE ? `Pick the games on this ${DEVICE}` : "Scan Steam and the folders of other launchers",
+    kind: "Action",
+    to: "/library?discover=1",
+  },
+  { id: "action-share-year", icon: Share, label: "Share your year", hint: "A picture of your year in play to post", kind: "Action", to: "/stats?share=1", needs: "useFiles" },
   { id: "action-backup", icon: HardDriveDownload, label: "Save a backup", hint: "Pick a folder and save everything now", kind: "Action", to: "/settings?do=backup#local-backups", needs: "useFiles" },
   { id: "action-export-csv", icon: FileSpreadsheet, label: "Export as CSV", hint: "Every session for a spreadsheet", kind: "Action", to: "/settings?do=export-csv#export", needs: "useFiles" },
   { id: "action-whats-new", icon: Sparkles, label: "What's new", hint: "The changes in this version of Vaultime", kind: "Action", to: "/settings?do=whats-new#about", needs: "goOnline" },
   { id: "action-export-json", icon: FileJson, label: "Export as JSON", hint: "Sessions, games, statuses and earlier playtime", kind: "Action", to: "/settings?do=export-json#export", needs: "useFiles" },
-  { id: "setting-idle", label: "Idle time", hint: "When time stops counting as active", kind: "Setting", to: "/settings#tracking" },
+  { id: "setting-idle", label: "Idle time", hint: "When time stops counting as active", kind: "Setting", to: "/settings#tracking", needs: "trackLive" },
   { id: "setting-this-pc", label: `This ${DEVICE}`, hint: "Its name and the ledger of its sessions", kind: "Setting", to: "/settings#this-pc", needs: "meetOtherPcs" },
   { id: "setting-other-pcs", label: `Other ${DEVICE}s`, hint: `Merge the sessions of another ${DEVICE} from its backup`, kind: "Setting", to: "/settings#other-pcs", needs: "meetOtherPcs" },
   { id: "setting-backups", label: "Local backups", hint: "Save, restore and where daily backups go", kind: "Setting", to: "/settings#local-backups", needs: "useFiles" },

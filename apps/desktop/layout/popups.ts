@@ -116,13 +116,20 @@ export const SAMPLE_POPUPS: SamplePopup[] = [
     sources: ["features/journal/ScreenshotViewer.tsx"],
     open: click(/screenshot/i),
   },
-  { name: "share your year", path: "/stats?share=1", text: "Longest streak", sources: ["features/stats/ShareYearDialog.tsx"], open: none },
-  { name: "notices", path: "/settings", text: "Tracking", sources: ["features/settings/NoticesDialog.tsx"], open: click(/Third-party notices/) },
-  { name: "what's new", path: "/settings", text: "Tracking", sources: ["features/updates/WhatsNewDialog.tsx"], open: click(/What's new/) },
+  {
+    name: "share your year",
+    path: "/stats?share=1",
+    text: "Longest streak",
+    sources: ["features/stats/ShareYearDialog.tsx"],
+    open: none,
+    only: "desktop",
+  },
+  { name: "notices", path: "/settings", text: "Appearance", sources: ["features/settings/NoticesDialog.tsx"], open: click(/Third-party notices/) },
+  { name: "what's new", path: "/settings", text: "Appearance", sources: ["features/updates/WhatsNewDialog.tsx"], open: click(/What's new/) },
   {
     name: "earlier playtime",
     path: "/settings",
-    text: "Tracking",
+    text: "Appearance",
     sources: ["features/settings/EarlierPlaytimeSection.tsx"],
     open: click(/Import from Steam/),
     only: "desktop",
@@ -130,7 +137,7 @@ export const SAMPLE_POPUPS: SamplePopup[] = [
   {
     name: "background game",
     path: "/settings",
-    text: "Tracking",
+    text: "Appearance",
     sources: ["features/settings/AppearanceSection.tsx"],
     open: click(/Playing or played last/),
     placed: "trigger",
@@ -138,7 +145,7 @@ export const SAMPLE_POPUPS: SamplePopup[] = [
   {
     name: "a game's art",
     path: "/settings",
-    text: "Tracking",
+    text: "Appearance",
     sources: ["features/settings/AppearanceSection.tsx"],
     // A picture as the background offers the art of a game as that picture.
     open: async (page) => {
@@ -150,7 +157,7 @@ export const SAMPLE_POPUPS: SamplePopup[] = [
   {
     name: "merge",
     path: "/settings",
-    text: "Tracking",
+    text: "Appearance",
     sources: ["features/settings/MergeDialog.tsx"],
     open: click(/Pick a backup/),
     only: "desktop",

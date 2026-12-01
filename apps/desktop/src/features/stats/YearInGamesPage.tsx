@@ -17,7 +17,7 @@ import { amountWords, capitalize, countWords } from "@/lib/words";
 import { chapterTitle, yearStory, type YearChapter } from "@/lib/year-story";
 import { ShareYearDialog } from "./ShareYearDialog";
 import { StoryCard } from "./YearChapters";
-import { DEVICE } from "@/lib/platform";
+import { CAN, DEVICE } from "@/lib/platform";
 
 /** A click on the story's own buttons leaves focus where it was, so Space moves on after it as the hint says. */
 function keepFocus(event: MouseEvent) {
@@ -162,10 +162,12 @@ function YearStory() {
                   </li>
                 ))}
               </ol>
-              <Button variant="outline" className="mt-6" onClick={() => setSharing(true)}>
-                <Share strokeWidth={1.8} />
-                Share your year
-              </Button>
+              {CAN.useFiles && (
+                <Button variant="outline" className="mt-6" onClick={() => setSharing(true)}>
+                  <Share strokeWidth={1.8} />
+                  Share your year
+                </Button>
+              )}
             </>
           )}
           {error && (

@@ -261,6 +261,7 @@ export function SettingsPage() {
           </Notice>
         )}
 
+        {CAN.trackLive && (
         <PageSection title="Tracking" description="When time counts as active play.">
           <PageRow
             label="Count as idle after"
@@ -272,7 +273,7 @@ export function SettingsPage() {
           <PageRow
             label="Count background games as active"
             htmlFor="background-active"
-            hint="Games behind other windows count while you use the PC."
+            hint={`Games behind other windows count while you use the ${DEVICE}.`}
           >
             <Switch
               id="background-active"
@@ -283,6 +284,7 @@ export function SettingsPage() {
             />
           </PageRow>
         </PageSection>
+        )}
 
         {CAN.runInBackground && (
           <PageSection title="In the background" description="Vaultime counts games only while it runs.">

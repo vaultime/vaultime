@@ -39,6 +39,7 @@ import {
   type SessionShape,
   type YearStats,
 } from "@/lib/stats";
+import { CAN } from "@/lib/platform";
 import * as api from "@/lib/tauri";
 import {
   calendarDaysAgo,
@@ -244,10 +245,12 @@ export function StatsPage() {
                   <GalleryVerticalEnd strokeWidth={1.8} />
                   Year in games
                 </Button>
-                <Button variant="outline" className="mr-1" onClick={() => setSharing(true)}>
-                  <Share strokeWidth={1.8} />
-                  Share your year
-                </Button>
+                {CAN.useFiles && (
+                  <Button variant="outline" className="mr-1" onClick={() => setSharing(true)}>
+                    <Share strokeWidth={1.8} />
+                    Share your year
+                  </Button>
+                )}
                 <StepButton label="Previous year" disabled={earliest >= year} onClick={() => setOffset((value) => value - 1)}>
                   <ChevronLeft className="size-[18px]" strokeWidth={1.8} />
                 </StepButton>
@@ -262,7 +265,9 @@ export function StatsPage() {
         <PhraseText phrase={sentence} />
       </PageHeader>
 
-      {yearShown && <ShareYearDialog open={sharing} onOpenChange={setSharing} stats={yearShown} now={shownAt} />}
+      {yearShown && CAN.useFiles && (
+        <ShareYearDialog open={sharing} onOpenChange={setSharing} stats={yearShown} now={shownAt} />
+      )}
 
       {stats.sessionsCount > 0 && (
         <>

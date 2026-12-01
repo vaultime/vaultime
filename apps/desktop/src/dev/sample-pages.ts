@@ -13,6 +13,6 @@ export const SAMPLE_PAGES: [string, string][] = [
   ["/journal", "Journal"],
   ["/stats", "Longest streak"],
   ["/stats/year", "^Your \\d{4}$"],
-  ["/settings", "Tracking"],
+  ["/settings", "Appearance"],
   ["/cloud", "Cloud"],
 ];
