@@ -1,0 +1,134 @@
+// SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The cloud account, signed up, in and out by the core, which keeps the
+//! sign-in and the account key in the OS credential store. The page only
+//! passes what the player typed and never holds a token or a key.
+
+use std::sync::Arc;
+
+use serde::Serialize;
+use tauri::{AppHandle, Manager};
+
+use super::cloud::on_blocking_pool;
+use crate::AppContext;
+use crate::cloud::{account, session};
+use crate::db::connection::Database;
+use crate::db::repo::devices;
+use crate::error::VaultimeError;
+use crate::integrity::ledger;
+
+/// The account this device is signed in to.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+pub struct CloudAccount {
+    pub server: String,
+    pub username: String,
+    pub account_id: String,
+}
+
+/// The account this device is signed in to, if any.
+#[tauri::command]
+pub async fn cloud_account() -> Result<Option<CloudAccount>, VaultimeError> {
+    on_blocking_pool(|| {
+        Ok(session::kept()?.map(|kept| CloudAccount {
+            server: kept.server,
+            username: kept.username,
+            account_id: kept.account_id,
+        }))
+    })
+    .await
+}
+
+/// Why a new password would be easy to guess, if it would.
+#[tauri::command]
+pub fn cloud_password_problem(password: String) -> Option<String> {
+    account::new_password_problem(&password)
+}
+
+/// Makes an account on `server` and signs this device in. Returns the
+/// recovery key, which the page shows once.
+#[tauri::command]
+pub async fn cloud_sign_up(
+    app: AppHandle,
+    server: String,
+    username: String,
+    password: String,
+    signup_code: Option<String>,
+) -> Result<String, VaultimeError> {
+    on_blocking_pool(move || {
+        account::sign_up(
+            &server,
+            &username,
+            &password,
+            signup_code.as_deref(),
+            &this_device(&app),
+        )
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn cloud_sign_in(
+    app: AppHandle,
+    server: String,
+    username: String,
+    password: String,
+) -> Result<(), VaultimeError> {
+    on_blocking_pool(move || account::sign_in(&server, &username, &password, &this_device(&app)))
+        .await
+}
+
+/// Sets a new password with the recovery key and signs this device in.
+#[tauri::command]
+pub async fn cloud_recover(
+    app: AppHandle,
+    server: String,
+    username: String,
+    recovery_key: String,
+    new_password: String,
+) -> Result<(), VaultimeError> {
+    on_blocking_pool(move || {
+        account::recover(
+            &server,
+            &username,
+            &recovery_key,
+            &new_password,
+            &this_device(&app),
+        )
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn cloud_change_password(
+    current: String,
+    new: String,
+    sign_out_others: bool,
+) -> Result<(), VaultimeError> {
+    on_blocking_pool(move || account::change_password(&current, &new, sign_out_others)).await
+}
+
+/// Replaces the recovery key. Returns the new one, which the page shows once.
+#[tauri::command]
+pub async fn cloud_new_recovery_key() -> Result<String, VaultimeError> {
+    on_blocking_pool(account::new_recovery_key).await
+}
+
+#[tauri::command]
+pub async fn cloud_sign_out() -> Result<(), VaultimeError> {
+    on_blocking_pool(account::sign_out).await
+}
+
+/// This device as it names itself to the server: the PC its backups name,
+/// with the name the player gave it.
+fn this_device(app: &AppHandle) -> account::ThisDevice {
+    let id = ledger::this_device().unwrap_or_else(|_| app.state::<AppContext>().device_id.clone());
+    let name = devices::get_device(&app.state::<Arc<Database>>(), &id)
+        .ok()
+        .and_then(|device| device.name);
+    account::ThisDevice {
+        client_device_id: id,
+        name,
+    }
+}

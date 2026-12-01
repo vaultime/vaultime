@@ -10,6 +10,7 @@
 //! changes wins. Cloud transfers and the OS credential store run on the
 //! blocking pool, see `cloud::on_blocking_pool`.
 
+pub mod account;
 pub mod app;
 pub mod backups;
 pub mod cloud;

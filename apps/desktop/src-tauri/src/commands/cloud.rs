@@ -267,7 +267,7 @@ fn with_cloud<T>(
 /// reqwest's blocking client must not run on the async runtime, where debug
 /// builds panic and release builds hold up a worker for the whole transfer.
 /// The credential store may wait for the desktop's keyring service.
-async fn on_blocking_pool<T: Send + 'static>(
+pub(super) async fn on_blocking_pool<T: Send + 'static>(
     work: impl FnOnce() -> Result<T, VaultimeError> + Send + 'static,
 ) -> Result<T, VaultimeError> {
     tauri::async_runtime::spawn_blocking(work)
