@@ -120,7 +120,8 @@ Frontend, from `apps/desktop`:
   Each engine runs where it draws text as the app does, so the Linux passes
   run in Playwright's image through Docker. The probe finds a page wider
   than the window, a box that scrolls sideways, text off screen, cut off
-  without an ellipsis, shortened in a control or over other text, edges a
+  without an ellipsis, shortened in a control or in text marked
+  `data-layout-whole`, like a tab's label, or over other text, edges a
   pixel or so apart, icons off the middle of their label, sentences about
   play that wrap with room for more than 75 characters a line as drawn or,
   below display size, fewer than 20 at the default text size, and by touch

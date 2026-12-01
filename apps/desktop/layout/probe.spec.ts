@@ -74,6 +74,9 @@ test.describe("the probe", () => {
     const shortened = "width: 80px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis";
     expect(await broken(page, `<button style="${shortened}">Read the journal now</button>`)).toEqual(["truncated-control"]);
     expect(await broken(page, `<a href="#" style="display: block; ${shortened}">A game with a long name</a>`)).toEqual([]);
+    // Unless the link's text must show whole, like a tab's label.
+    const tab = `<a href="#" style="display: block; width: 80px"><span data-layout-whole style="display: block; ${shortened}">Read the journal now</span></a>`;
+    expect(await broken(page, tab)).toEqual(["truncated-control"]);
   });
 
   test("finds text over text", async ({ page }) => {

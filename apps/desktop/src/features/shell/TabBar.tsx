@@ -28,7 +28,7 @@ export function TabBar({ onReselect }: { onReselect: () => void }) {
   return (
     <nav
       aria-label="Main"
-      className="flex shrink-0 border-t border-rule bg-window px-1 pb-[var(--inset-bottom,0px)]"
+      className="@container flex shrink-0 border-t border-rule bg-window pb-[var(--inset-bottom,0px)]"
     >
       {TABS.map(({ place, label }) => {
         const tab = PLACES.find((each) => each.id === place);
@@ -53,7 +53,9 @@ export function TabBar({ onReselect }: { onReselect: () => void }) {
                 void navigate(at - here);
               }
             }}
-            className="group flex min-h-16 min-w-0 flex-1 flex-col items-center justify-center gap-1 py-2 text-meta font-medium text-soft focus-visible:outline-none"
+            // Four labels share the bar, so at a phone's largest text on its smallest
+            // screen a label shrinks to its quarter, Journal taking 3.5em, rather than being cut.
+            className="group flex min-h-16 min-w-0 flex-1 flex-col items-center justify-center gap-1 py-2 text-[max(var(--text-fine),min(var(--text-meta),6.8cqw))] font-medium text-soft focus-visible:outline-none"
           >
             <TabFace icon={Icon} label={label} active={active} />
           </Link>
@@ -83,7 +85,9 @@ export function TabFace({
       >
         <Icon className="size-5" strokeWidth={1.75} />
       </span>
-      <span className={cn("max-w-full truncate", active && "text-text")}>{label}</span>
+      <span data-layout-whole className={cn("max-w-full truncate", active && "text-text")}>
+        {label}
+      </span>
     </>
   );
 }

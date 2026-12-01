@@ -476,7 +476,7 @@ export function probe(options: ProbeOptions): ProbeResult {
         const outSides = !!s && run.rects.some((r) => r.left < s.left - EDGE_SLACK_PX || r.right > s.right + EDGE_SLACK_PX);
         const outEnds = !!e && run.rects.some((r) => r.top < e.top - lineSlack || r.bottom > e.bottom + lineSlack);
         if ((outSides && !ellipsis) || (outEnds && !clamp)) add("clipped-text", run.el, `"${run.text}"`, run.box);
-        else if (outSides && run.el.closest(CONTROLS)) add("truncated-control", run.el, `"${run.text}"`, run.box);
+        else if (outSides && run.el.closest(`${CONTROLS},[data-layout-whole]`)) add("truncated-control", run.el, `"${run.text}"`, run.box);
       }
 
       // Past the window's edge, unless a strip that scrolls sideways holds it.
