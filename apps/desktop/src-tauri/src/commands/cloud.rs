@@ -370,6 +370,28 @@ pub async fn cloud_merge_due(app: AppHandle) -> Result<Vec<AutoMerge>, VaultimeE
     on_blocking_pool(move || signed_in(|cloud| merge_due(&app, cloud))).await
 }
 
+/// Uploads this PC's automatic cloud backup when it is on, the newest one is
+/// a day old and something changed since the last upload.
+#[tauri::command]
+pub async fn cloud_back_up_if_due(
+    app: AppHandle,
+) -> Result<Option<RemoteBackupUploadResult>, VaultimeError> {
+    on_blocking_pool(move || {
+        let db = app.state::<Arc<Database>>();
+        let result = backup::remote::back_up_if_due(
+            &db,
+            &app.state::<AssetManager>(),
+            &app.state::<AppContext>(),
+            &Online::open()?,
+        )?;
+        if let Some(result) = &result {
+            note_upload(&db, result);
+        }
+        Ok(result)
+    })
+    .await
+}
+
 /// Takes this PC's place back on the server from another install that now
 /// backs up as it, once the player says this is the one they use.
 #[tauri::command]

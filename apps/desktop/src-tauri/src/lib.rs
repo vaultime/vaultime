@@ -224,6 +224,7 @@ fn command_handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'sta
         commands::cloud::cloud_preview_merge,
         commands::cloud::cloud_merge,
         commands::cloud::cloud_merge_due,
+        commands::cloud::cloud_back_up_if_due,
         commands::cloud::cloud_reclaim_pc,
         commands::app::list_settings,
         commands::app::set_setting,

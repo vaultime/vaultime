@@ -526,6 +526,12 @@ pub const CLOSE_TO_TRAY_SETTING: &str = "close_to_tray";
 /// Setting that turns daily cloud backups off with `false`. Same as
 /// `SETTINGS.cloudAutoBackup` in `lib/settings.ts`.
 pub const CLOUD_AUTO_BACKUP_SETTING: &str = "cloud_auto_backup_enabled";
+/// Age of this PC's newest cloud backup at which the automatic one is due.
+/// Same as `CLOUD_AUTO_BACKUP_INTERVAL_MS` in `constants.ts`.
+pub const CLOUD_AUTO_BACKUP_INTERVAL_SECS: i64 = 24 * 60 * 60;
+/// Setting with the id and fingerprint of this PC's last cloud backup, as
+/// JSON, so the automatic one waits until something changed.
+pub const CLOUD_UPLOADED_SETTING: &str = "cloud_uploaded";
 /// Setting that shows the Cloud page and lets this PC sign in with `true`.
 /// Same as `SETTINGS.cloudBackup` in `lib/settings.ts`.
 pub const CLOUD_BACKUP_SETTING: &str = "cloud_backup";

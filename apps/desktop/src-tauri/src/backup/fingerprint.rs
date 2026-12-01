@@ -59,12 +59,14 @@ fn hash_tables(conn: &Connection, hasher: &mut Sha256) -> Result<()> {
         // A setting written again with the same value is no change.
         // A merge notes the newest backup it took of each PC, also one that
         // brought nothing, and merging that one again would bring nothing.
+        // An upload notes itself.
         // A restore drops what the next start works out again, like how far
         // a phone read its usage history, which moves with every read.
         queries.push(if table == "settings" {
             let left_out = [
                 crate::constants::MERGED_BACKUPS_SETTING,
                 crate::constants::MERGED_HEADS_SETTING,
+                crate::constants::CLOUD_UPLOADED_SETTING,
             ]
             .into_iter()
             .chain(crate::db::roles::settings_of(

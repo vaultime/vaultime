@@ -16,6 +16,7 @@ use std::fs::{self, File};
 use std::io::Write;
 use std::path::{Component, Path, PathBuf};
 
+use chrono::{DateTime, TimeDelta, Utc};
 use log::warn;
 use reqwest::blocking::{Body, RequestBuilder, Response};
 use reqwest::header::CONTENT_TYPE;
@@ -29,6 +30,8 @@ use zip::CompressionMethod;
 use zip::write::SimpleFileOptions;
 
 use super::crypto::{self, ArtworkNamer, Opener};
+use super::fingerprint;
+use super::merge::instant;
 use super::writer::{self, OwnKeys, Step, Writer};
 use crate::AppContext;
 use crate::assets::AssetManager;
@@ -38,11 +41,12 @@ use crate::backup::{
 use crate::cloud::client::{Answer, Refusal, Server, read, read_answer};
 use crate::cloud::session::Online;
 use crate::constants::{
-    ARCHIVE_FILE_MODE, ASSET_CACHE_DIR, BACKUP_KEY_BYTES, CLOUD_TRANSFER_TIMEOUT, DATABASE_FILE,
+    ARCHIVE_FILE_MODE, ASSET_CACHE_DIR, BACKUP_KEY_BYTES, CLOUD_AUTO_BACKUP_INTERVAL_SECS,
+    CLOUD_AUTO_BACKUP_SETTING, CLOUD_TRANSFER_TIMEOUT, CLOUD_UPLOADED_SETTING, DATABASE_FILE,
     MAX_ARTWORK_IDS_PER_REQUEST,
 };
 use crate::db::connection::Database;
-use crate::db::repo::devices;
+use crate::db::repo::{devices, settings};
 use crate::error::{Result, VaultimeError};
 use crate::integrity::ledger;
 
@@ -405,6 +409,112 @@ pub fn upload_remote_backup(
     client_device_id: Option<&str>,
     label: Option<&str>,
 ) -> Result<RemoteBackupUploadResult> {
+    // Read before the export, so a change made meanwhile counts as not
+    // uploaded yet.
+    let fingerprint = fingerprint::fingerprint(db, asset_manager.cache_dir());
+    let result = upload(
+        db,
+        asset_manager,
+        app_context,
+        cloud,
+        client_device_id,
+        label,
+    )?;
+    match fingerprint {
+        Ok(fingerprint) => remember_upload(db, &result.backup.id, &fingerprint),
+        Err(error) => warn!("no fingerprint for the cloud backup: {error}"),
+    }
+    Ok(result)
+}
+
+/// The id of this PC's last cloud backup and the fingerprint of what it
+/// held.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct Uploaded {
+    backup_id: String,
+    fingerprint: String,
+}
+
+fn remember_upload(db: &Database, backup_id: &str, fingerprint: &str) {
+    let uploaded = Uploaded {
+        backup_id: backup_id.to_owned(),
+        fingerprint: fingerprint.to_owned(),
+    };
+    let stored = serde_json::to_string(&uploaded).unwrap_or_default();
+    if let Err(error) = settings::set_setting(db, CLOUD_UPLOADED_SETTING, &stored) {
+        warn!("could not note the cloud backup: {error}");
+    }
+}
+
+/// Uploads this PC's automatic cloud backup when one is due. None when none
+/// was.
+pub fn back_up_if_due(
+    db: &Database,
+    asset_manager: &AssetManager,
+    app_context: &AppContext,
+    online: &Online,
+) -> Result<Option<RemoteBackupUploadResult>> {
+    if settings::get_setting(db, CLOUD_AUTO_BACKUP_SETTING)?.as_deref() == Some("false") {
+        return Ok(None);
+    }
+    let cloud = Cloud::Device(online);
+    let this = ledger::this_device()?;
+    let newest = list_backups(&cloud)?
+        .into_iter()
+        .filter(|backup| {
+            backup.status == "complete"
+                && backup
+                    .metadata_json
+                    .as_ref()
+                    .and_then(|metadata| metadata.get(SOURCE_PC_FIELD)?.as_str())
+                    == Some(this.as_str())
+        })
+        .max_by_key(|backup| instant(&backup.uploaded_at));
+    let last: Option<Uploaded> = settings::get_setting(db, CLOUD_UPLOADED_SETTING)?
+        .and_then(|stored| serde_json::from_str(&stored).ok());
+    let fingerprint = fingerprint::fingerprint(db, asset_manager.cache_dir())?;
+    if !due(newest.as_ref(), last.as_ref(), &fingerprint, Utc::now()) {
+        return Ok(None);
+    }
+    let result = upload(
+        db,
+        asset_manager,
+        app_context,
+        &cloud,
+        None,
+        Some(AUTOMATIC_LABEL),
+    )?;
+    remember_upload(db, &result.backup.id, &fingerprint);
+    Ok(Some(result))
+}
+
+/// Whether the automatic cloud backup is due: this PC has none on the
+/// server, or its newest is a day old and it changed since `last`, its last
+/// upload.
+fn due(
+    newest: Option<&RemoteBackupRecord>,
+    last: Option<&Uploaded>,
+    fingerprint: &str,
+    now: DateTime<Utc>,
+) -> bool {
+    let Some(newest) = newest else {
+        return true;
+    };
+    let fresh = instant(&newest.uploaded_at)
+        .is_some_and(|at| now - at < TimeDelta::seconds(CLOUD_AUTO_BACKUP_INTERVAL_SECS));
+    let unchanged =
+        last.is_some_and(|last| last.backup_id == newest.id && last.fingerprint == fingerprint);
+    !(fresh || unchanged)
+}
+
+fn upload(
+    db: &Database,
+    asset_manager: &AssetManager,
+    app_context: &AppContext,
+    cloud: &Cloud,
+    client_device_id: Option<&str>,
+    label: Option<&str>,
+) -> Result<RemoteBackupUploadResult> {
     let staging_dir = create_staging_dir(&app_context.app_dir, "upload")?;
 
     let result = (|| {
@@ -662,6 +772,8 @@ const KEY_CHECK_FIELD: &str = "key_check";
 pub(crate) const PC_NAME_FIELD: &str = "pc_name";
 /// Field of a backup's metadata that names its PC.
 pub(crate) const SOURCE_PC_FIELD: &str = "source_device_id";
+/// The label of the automatic cloud backup.
+const AUTOMATIC_LABEL: &str = "Automatic";
 const WRONG_PASSPHRASE: &str = concat!(
     "The backup passphrase on this ",
     device!(),
@@ -1190,6 +1302,36 @@ mod tests {
         assert!(artwork_target(root, "vaultime.db").is_err());
         assert!(artwork_target(root, "/etc/passwd").is_err());
         assert!(artwork_target(root, "asset-cache/game/../../x").is_err());
+    }
+
+    #[test]
+    fn the_automatic_backup_waits_a_day_and_for_a_change() {
+        let now = DateTime::parse_from_rfc3339("2026-12-02T12:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        let record = |uploaded_at: &str| -> RemoteBackupRecord {
+            serde_json::from_value(json!({
+                "id": "b1", "label": null, "storage_key": "k", "checksum": "c",
+                "size_bytes": 1, "backup_created_at": uploaded_at, "uploaded_at": uploaded_at,
+                "status": "complete", "client_device_id": null, "metadata_json": null,
+            }))
+            .unwrap()
+        };
+        let uploaded = |backup_id: &str, fingerprint: &str| Uploaded {
+            backup_id: backup_id.into(),
+            fingerprint: fingerprint.into(),
+        };
+        let fresh = record("2026-12-02T08:00:00Z");
+        let old = record("2026-12-01T11:00:00Z");
+
+        assert!(due(None, None, "f1", now));
+        assert!(!due(Some(&fresh), None, "f1", now));
+        assert!(due(Some(&old), None, "f1", now));
+        // Unchanged since that backup, so it waits however old it is.
+        assert!(!due(Some(&old), Some(&uploaded("b1", "f1")), "f1", now));
+        assert!(due(Some(&old), Some(&uploaded("b1", "f0")), "f1", now));
+        // The server lost it, or it is another one.
+        assert!(due(Some(&old), Some(&uploaded("b0", "f1")), "f1", now));
     }
 
     #[test]
