@@ -18,7 +18,7 @@ import { useWindowClass } from "@/lib/window-class";
 import { AppBar } from "./AppBar";
 import { CommandPalette } from "./CommandPalette";
 import { useTabPlaces } from "./history";
-import { LiveBar } from "./LiveBar";
+import { CompactTimerBar, LiveBar } from "./LiveBar";
 import { NarrowRail } from "./NarrowRail";
 import { Rail } from "./Rail";
 import { TabBar } from "./TabBar";
@@ -125,6 +125,7 @@ export function AppLayout() {
           <Outlet />
         </main>
       </div>
+      {compact && <CompactTimerBar />}
       {compact ? <TabBar onReselect={() => scroller.current?.scrollTo({ top: 0 })} /> : <LiveBar />}
       <CommandPalette open={paletteOpen} onOpenChange={setPaletteOpen} fullScreen={compact} />
       <DiscoverGamesDialog

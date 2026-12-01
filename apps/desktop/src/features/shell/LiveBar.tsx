@@ -20,6 +20,7 @@ import { formatCalendarDay, formatClock, formatClockTime, formatHoursMinutes, pa
 import { usePageVisible } from "@/lib/use-page-visible";
 import type { AwayTimer } from "@/lib/types";
 import { cn } from "@/lib/utils";
+import { useKeyboardUp } from "@/lib/page-environment";
 import { CAN, DEVICE } from "@/lib/platform";
 
 /** "45s", "5m", "1m 30s": the idle time with the seconds Settings may add to the minutes. */
@@ -30,17 +31,22 @@ function idleTimeText(seconds: number): string {
   return rest ? `${minutes} ${rest}s` : minutes;
 }
 
-/** The panel at the bottom of every page: the running game, like a music player. */
+/**
+ * The panel at the bottom of every page: the running game, like a music
+ * player. It gives its room to the keyboard while that is up.
+ */
 export function LiveBar() {
   const { games, covers, summaries, idleThresholdSeconds, thisDeviceId } = useLibrary();
   const active = useActiveSessions();
   const countedAt = useCountedAt();
   const current = useCurrentSession();
   const { timer, stop } = useAwayTimer();
+  const typing = useKeyboardUp();
 
   // Counted by the core at each poll, as the journal counts the day.
   const todayMs = usePlayedToday();
 
+  if (typing) return null;
   if (!current && timer) return <TimedBar timer={timer} onStop={stop} />;
   // A build that sees no game run has nothing live to show but a timer.
   if (!current && !CAN.trackLive) return null;
@@ -188,6 +194,40 @@ function TimedBar({ timer, onStop }: { timer: AwayTimer; onStop: () => void }) {
           Stop the timer
         </Button>
       </div>
+    </footer>
+  );
+}
+
+/**
+ * A running timer for play away in the compact shell, over the tabs: the
+ * game, its clock and the way to stop it. A phone sees no game run, so this
+ * is all a compact window shows live.
+ */
+export function CompactTimerBar() {
+  const { games, covers, summaries } = useLibrary();
+  const { timer, stop } = useAwayTimer();
+  const typing = useKeyboardUp();
+  if (!timer || typing) return null;
+  const title = games.find((game) => game.id === timer.game_id)?.title ?? "Unknown game";
+  const tint = summaries.find((summary) => summary.game.id === timer.game_id)?.tint;
+  return (
+    <footer
+      aria-label="Live session"
+      className="flex min-h-16 items-center gap-3 border-t border-rule bg-window px-(--gutter) py-2"
+      style={tint ? wash(tint.fill) : undefined}
+    >
+      <Cover title={title} src={covers[timer.game_id]} variant="tile" className="h-12 w-[34px] shrink-0 rounded-[5px] text-lg" />
+      <div className="flex min-w-0 flex-1 flex-col gap-1">
+        <span className="truncate text-nav font-medium">{title}</span>
+        <span className="flex items-center gap-2 text-faint">
+          <Timer className="size-3 shrink-0 text-accent" strokeWidth={2} />
+          <RunningClock runtimeMs={0} since={parseVaultimeDate(timer.started_at).getTime()} small />
+        </span>
+      </div>
+      <Button variant="outline" size="sm" onClick={stop}>
+        <Square className="size-3" fill="currentColor" />
+        Stop
+      </Button>
     </footer>
   );
 }

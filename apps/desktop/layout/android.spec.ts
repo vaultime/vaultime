@@ -51,6 +51,16 @@ test.describe("keyboard in a narrow window", () => {
 const phones = ANDROID_PASSES.find((pass) => pass.name === "phones")!;
 const SQUEEZING = ["smallest phone", "small phone in landscape"];
 const phonePopups = SAMPLE_POPUPS.filter((popup) => popup.only !== "desktop");
+
+// The timer for play away, the one live bar a phone shows, over the tabs or
+// at the foot of the rail.
+test.describe("timer for play away", () => {
+  test.use({ isMobile: true, hasTouch: true, deviceScaleFactor: phones.deviceScale });
+  test("on phones", async ({ page }, info) => {
+    const sizes = withTextScales(phones, 0);
+    await checkPage(page, info, withState("/home", `${PHONE_STATES[0]}&away=1`), "Active share", sizes, { phone: true, gate: phones.gate });
+  });
+});
 test.describe("popups on phones", () => {
   test.use({ isMobile: true, hasTouch: true, deviceScaleFactor: phones.deviceScale });
   phonePopups.forEach((popup, index) => {

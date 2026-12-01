@@ -10,8 +10,9 @@ import { ActiveContext, CountedAtContext, LibraryContext } from "@/features/libr
 import { MAX_TICK_GAP_MS, MINUTE_MS, SECOND_MS } from "@/lib/constants";
 import { formatClock } from "@/lib/time";
 import type { AwayTimer, Game, Session } from "@/lib/types";
+import { ENVIRONMENT_EVENT } from "@/lib/page-environment";
 import { at, session } from "@/test/sessions";
-import { LiveBar } from "./LiveBar";
+import { CompactTimerBar, LiveBar } from "./LiveBar";
 
 const can = vi.hoisted(() => ({ trackLive: true }));
 vi.mock("@/lib/platform", async (original) => ({ ...(await original<object>()), CAN: can }));
@@ -32,10 +33,14 @@ function show({
   active = [],
   countedAt = {},
   timer = null,
+  compact = false,
+  stop = () => {},
 }: {
   active?: Session[];
   countedAt?: Record<string, number>;
   timer?: AwayTimer | null;
+  compact?: boolean;
+  stop?: () => void;
 }) {
   const library = {
     games,
@@ -47,10 +52,10 @@ function show({
   render(
     <MemoryRouter>
       <LibraryContext.Provider value={library}>
-        <AwayTimerContext.Provider value={{ timer, start: async () => {}, stop: () => {} }}>
+        <AwayTimerContext.Provider value={{ timer, start: async () => {}, stop }}>
           <ActiveContext.Provider value={active}>
             <CountedAtContext.Provider value={countedAt}>
-              <LiveBar />
+              {compact ? <CompactTimerBar /> : <LiveBar />}
             </CountedAtContext.Provider>
           </ActiveContext.Provider>
         </AwayTimerContext.Provider>
@@ -133,5 +138,31 @@ describe("the live bar of a build that sees no game run", () => {
     can.trackLive = false;
     show({ timer: { game_id: "hades", started_at: new Date().toISOString() } });
     expect(screen.getByText(/^Away from this/)).toBeTruthy();
+  });
+
+  it("shows the timer over the tabs of a compact window, with a way to stop it", () => {
+    can.trackLive = false;
+    const stop = vi.fn();
+    show({ compact: true, stop, timer: { game_id: "hades", started_at: new Date().toISOString() } });
+    expect(screen.getByText("Hades")).toBeTruthy();
+    expect(screen.getByRole("timer")).toBeTruthy();
+    act(() => screen.getByRole("button", { name: "Stop" }).click());
+    expect(stop).toHaveBeenCalledOnce();
+  });
+
+  it("leaves a compact window alone while nothing is timed", () => {
+    show({ compact: true });
+    expect(screen.queryByRole("contentinfo", { name: "Live session" })).toBeNull();
+  });
+
+  it("gives its room to the keyboard while that is up", () => {
+    can.trackLive = false;
+    document.documentElement.style.setProperty("--keyboard", "300px");
+    act(() => {
+      window.dispatchEvent(new Event(ENVIRONMENT_EVENT));
+    });
+    show({ timer: { game_id: "hades", started_at: new Date().toISOString() } });
+    expect(screen.queryByRole("contentinfo", { name: "Live session" })).toBeNull();
+    document.documentElement.style.removeProperty("--keyboard");
   });
 });
