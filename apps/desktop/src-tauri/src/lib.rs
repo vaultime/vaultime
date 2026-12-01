@@ -231,6 +231,8 @@ fn command_handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'sta
         commands::window::get_window_size,
         #[cfg(desktop)]
         commands::window::set_window_size,
+        #[cfg(desktop)]
+        commands::window::protect_window,
         commands::discovery::discover_games,
         commands::discovery::discover_steam_games,
         commands::discovery::discover_launcher_games,

@@ -25,6 +25,18 @@ fn main_window(app: &AppHandle) -> Result<tauri::WebviewWindow, VaultimeError> {
         .ok_or_else(|| VaultimeError::Invalid("the Vaultime window is not open".into()))
 }
 
+/// Keeps the window out of screenshots, recordings and shared screens while
+/// it shows something secret, like the code a phone joins the account with.
+/// Linux desktops have no such protection.
+#[tauri::command]
+pub fn protect_window(app: AppHandle, protected: bool) -> Result<(), VaultimeError> {
+    main_window(&app)?
+        .set_content_protected(protected)
+        .map_err(|error| {
+            VaultimeError::Invalid(format!("the window could not be protected: {error}"))
+        })
+}
+
 /// The window size picked on this PC and which presets fit its screen.
 #[tauri::command]
 pub fn get_window_size(

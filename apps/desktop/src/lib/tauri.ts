@@ -184,6 +184,11 @@ export async function cloudDescribeDevice(): Promise<void> {
   return invoke<void>("cloud_describe_device");
 }
 
+/** On a desktop, keeps the window out of screenshots and shared screens while it shows a secret. */
+export async function protectWindow(protect: boolean): Promise<void> {
+  return invoke<void>("protect_window", { protected: protect });
+}
+
 /** Opens a link for a phone to join this account, as the text of a QR code. */
 export async function cloudOpenLink(): Promise<OpenedLink> {
   return invoke<OpenedLink>("cloud_open_link");
