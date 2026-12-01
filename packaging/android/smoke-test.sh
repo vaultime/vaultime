@@ -6,9 +6,10 @@
 # starts Vaultime and checks that the core opened its data, asked the usage
 # plugin and nothing crashed, that Android's own backup leaves it out, that
 # the library colors the bars, that the page lies below the status bar and
-# hears where the bars are and its size when the screen turns, of a larger text size and of a larger display size,
-# each without starting the page anew, that back closes the search first,
-# and that back on the first page leaves it running.
+# hears where the bars are and its size when the screen turns, of a larger
+# text size and of a larger display size, each without starting the page
+# anew, that back closes the search first, and that back on the first page
+# leaves it running.
 # Saves what the screen shows at the start to the second argument, and the
 # library beside it with -home and with -large-text in its name.
 #
