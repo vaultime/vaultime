@@ -17,7 +17,7 @@ use uuid::Uuid;
 
 use crate::AppState;
 use crate::auth::DeviceSession;
-use crate::challenges::{Purpose, issue, signed_by_account, signed_by_session};
+use crate::challenges::{Purpose, end_all, issue, signed_by_account, signed_by_session};
 use crate::error::{AppError, AppResult};
 use crate::failures;
 use crate::keys::{LoginKind, check_wrap, login_hash, same_hash, sign_in_name};
@@ -142,6 +142,7 @@ pub async fn new_recovery_key(
     let recovery_hash = login_hash(&LoginKind::Recovery, &payload.recovery_login_key)?;
     check_wrap("recovery_wrap", &payload.recovery_wrap)?;
     signed_by_session(&state.db, &session, &headers, (&method, &uri), &body).await?;
+    let mut tx = state.db.begin().await?;
     sqlx::query(
         "UPDATE cloud_account_keys
          SET recovery_hash = $2, recovery_wrap = $3, updated_at = NOW()
@@ -150,13 +151,16 @@ pub async fn new_recovery_key(
     .bind(session.account_id)
     .bind(recovery_hash)
     .bind(&payload.recovery_wrap)
-    .execute(&state.db)
+    .execute(&mut *tx)
     .await?;
+    end_all(&mut *tx, session.account_id).await?;
+    tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
 /// Stores how the new password is stretched, its login key and the account
-/// key it wraps, and ends the other sessions when asked. `keep` is the
+/// key it wraps, ends sign-ins begun with the old one, and ends the other
+/// sessions when asked. `keep` is the
 /// session that asked, which stays.
 async fn set_password(
     tx: &mut Transaction<'_, Postgres>,
@@ -182,6 +186,7 @@ async fn set_password(
     .bind(&payload.password_wrap)
     .execute(&mut **tx)
     .await?;
+    end_all(&mut **tx, account_id).await?;
     if payload.sign_out_others {
         sqlx::query(
             "UPDATE cloud_refresh_tokens SET revoked_at = NOW()
@@ -207,6 +212,7 @@ mod tests {
     use serde_json::{Value, json};
     use sqlx::PgPool;
 
+    use crate::constants::MAX_OPEN_CHALLENGES_PER_ACCOUNT;
     use crate::testing::{NewAccount, Server, error_of};
 
     /// What the app sends for a new password made from `seed`.
@@ -325,7 +331,7 @@ mod tests {
     async fn a_signed_in_device_changes_the_password_and_the_recovery_key(db: PgPool) {
         let server = Server::new(db);
         let (anna, desk) = signed_up(&server, "anna").await;
-        let (_, other) = signed_up(&server, "ben").await;
+        let (ben, other) = signed_up(&server, "ben").await;
 
         let challenge_of = |access: String| {
             let server = &server;
@@ -336,10 +342,11 @@ mod tests {
                 answer["challenge"].as_str().unwrap().to_owned()
             }
         };
-        // A challenge of another account signs nothing here.
+        // Another account's challenge, signed by that account, changes
+        // nothing here.
         let foreign = challenge_of(other.clone()).await;
         let (body, login_key) = new_password("anna again", true);
-        let signature = anna.sign_change(&foreign, "POST", "/v2/account/password", &body);
+        let signature = ben.sign_change(&foreign, "POST", "/v2/account/password", &body);
         let (status, _) = server
             .send_signed(
                 Method::POST,
@@ -415,5 +422,131 @@ mod tests {
             .await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(answer["recovery_wrap"], "dd".repeat(72));
+    }
+    #[sqlx::test]
+    async fn a_new_password_ends_begun_sign_ins_and_other_sessions_when_asked(db: PgPool) {
+        let server = Server::new(db);
+        let anna = NewAccount::new("anna");
+        let desk = server.sign_up_device(&anna).await.access;
+        let phone = server.add_device(&anna, "phone-anna").await.access;
+        let (_, begun) = server.log_in("anna", &anna.login_key()).await;
+        let challenge = begun["challenge"].as_str().unwrap();
+        let path = "/v2/account/password";
+
+        let (body, _) = new_password("anna kept", false);
+        let (status, _) = server.change(&anna, &desk, Method::POST, path, &body).await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        let devices = |token: String| {
+            let server = &server;
+            async move {
+                server
+                    .send(Method::GET, "/v2/devices", Some(&token), None)
+                    .await
+                    .0
+            }
+        };
+        assert_eq!(devices(phone.clone()).await, StatusCode::OK);
+        let tablet = json!({
+            "client_device_id": "tablet-anna", "device_name": "Vaultime Android",
+            "platform": "android", "app_version": "0.8.0",
+        });
+        let signature = anna.sign_change(challenge, "POST", "/v2/devices/register", &tablet);
+        let (status, _) = server
+            .send_signed(
+                Method::POST,
+                "/v2/devices/register",
+                None,
+                &tablet,
+                signature,
+            )
+            .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "begun with the old password");
+
+        let (body, _) = new_password("anna alone", true);
+        let (status, _) = server.change(&anna, &desk, Method::POST, path, &body).await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        assert_eq!(devices(phone).await, StatusCode::UNAUTHORIZED);
+        assert_eq!(devices(desk.clone()).await, StatusCode::OK);
+
+        // A recovery begun before a new recovery key cannot finish either.
+        let recover =
+            json!({ "username": "anna", "recovery_login_key": anna.recovery_login_key() });
+        let (_, begun) = server
+            .send(Method::POST, "/v2/auth/recover", None, Some(recover))
+            .await;
+        let fresh = NewAccount::new("anna recovery");
+        let body = json!({
+            "recovery_login_key": fresh.recovery_login_key(),
+            "recovery_wrap": "dd".repeat(72),
+        });
+        let (status, _) = server
+            .change(&anna, &desk, Method::POST, "/v2/account/recovery", &body)
+            .await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        let (body, _) = new_password("anna recovered", true);
+        let challenge = begun["challenge"].as_str().unwrap();
+        let signature = anna.sign_change(challenge, "POST", "/v2/auth/recover/password", &body);
+        let (status, _) = server
+            .send_signed(
+                Method::POST,
+                "/v2/auth/recover/password",
+                None,
+                &body,
+                signature,
+            )
+            .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+    }
+
+    #[sqlx::test]
+    async fn an_account_keeps_a_limited_number_of_open_challenges(db: PgPool) {
+        let server = Server::new(db);
+        let anna = NewAccount::new("anna");
+        let desk = server.sign_up_device(&anna).await.access;
+        server.log_in("anna", &anna.login_key()).await;
+        let mut challenges = Vec::new();
+        for _ in 0..=MAX_OPEN_CHALLENGES_PER_ACCOUNT {
+            let (_, answer) = server
+                .send(Method::GET, "/v2/account/challenge", Some(&desk), None)
+                .await;
+            challenges.push(answer["challenge"].as_str().unwrap().to_owned());
+        }
+        let body = json!({
+            "recovery_login_key": NewAccount::new("other").recovery_login_key(),
+            "recovery_wrap": "dd".repeat(72),
+        });
+        let send = |challenge: &str| {
+            let signature = anna.sign_change(challenge, "POST", "/v2/account/recovery", &body);
+            let (server, desk, body) = (&server, desk.clone(), body.clone());
+            async move {
+                server
+                    .send_signed(
+                        Method::POST,
+                        "/v2/account/recovery",
+                        Some(&desk),
+                        &body,
+                        signature,
+                    )
+                    .await
+                    .0
+            }
+        };
+        // Challenges for changes never push out a sign-in's.
+        let open: Vec<(String, i64)> = sqlx::query_as(
+            "SELECT purpose, COUNT(*) FROM cloud_challenges GROUP BY purpose ORDER BY purpose",
+        )
+        .fetch_all(&server.db)
+        .await
+        .unwrap();
+        let expected = [("change", MAX_OPEN_CHALLENGES_PER_ACCOUNT), ("sign_in", 1)];
+        assert_eq!(
+            open,
+            expected.map(|(purpose, count)| (purpose.to_owned(), count))
+        );
+        assert_eq!(send(&challenges[0]).await, StatusCode::FORBIDDEN);
+        assert_eq!(
+            send(challenges.last().unwrap()).await,
+            StatusCode::NO_CONTENT
+        );
     }
 }

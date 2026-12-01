@@ -61,6 +61,9 @@ pub const KEY_ID_BYTES: usize = 16;
 pub const MAX_WRAP_HEX_CHARS: usize = 512;
 /// Random bytes in a challenge the account's signing key signs.
 pub const CHALLENGE_BYTES: usize = 32;
+/// Open challenges one account keeps for each use. A new one ends the
+/// oldest beyond that, so no session fills the table.
+pub const MAX_OPEN_CHALLENGES_PER_ACCOUNT: i64 = 16;
 /// How long a challenge may be used, in seconds.
 pub const CHALLENGE_TTL_SECS: i64 = 5 * 60;
 /// Fewest characters in a new username.

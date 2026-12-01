@@ -12,7 +12,7 @@ use sqlx::{PgExecutor, PgPool};
 use uuid::Uuid;
 
 use crate::auth::{DeviceSession, random_bytes};
-use crate::constants::{CHALLENGE_BYTES, CHALLENGE_TTL_SECS};
+use crate::constants::{CHALLENGE_BYTES, CHALLENGE_TTL_SECS, MAX_OPEN_CHALLENGES_PER_ACCOUNT};
 use crate::error::{AppError, AppResult};
 use crate::keys::{signing_key, verify_change};
 
@@ -41,11 +41,9 @@ impl Purpose {
 }
 
 /// Hands out a challenge for the account, good once and for a few minutes.
-pub async fn issue<'e>(
-    db: impl PgExecutor<'e>,
-    account_id: Uuid,
-    purpose: Purpose,
-) -> AppResult<String> {
+/// Uses keep their own count, so challenges for changes never push out a
+/// sign-in's.
+pub async fn issue(db: &PgPool, account_id: Uuid, purpose: Purpose) -> AppResult<String> {
     let challenge = hex::encode(random_bytes::<CHALLENGE_BYTES>()?);
     sqlx::query(
         "INSERT INTO cloud_challenges (challenge_hash, account_id, purpose, expires_at)
@@ -57,7 +55,30 @@ pub async fn issue<'e>(
     .bind(Utc::now() + Duration::seconds(CHALLENGE_TTL_SECS))
     .execute(db)
     .await?;
+    sqlx::query(
+        "DELETE FROM cloud_challenges
+         WHERE account_id = $1 AND purpose = $2 AND challenge_hash NOT IN (
+             SELECT challenge_hash FROM cloud_challenges
+             WHERE account_id = $1 AND purpose = $2
+             ORDER BY expires_at DESC LIMIT $3
+         )",
+    )
+    .bind(account_id)
+    .bind(purpose.as_str())
+    .bind(MAX_OPEN_CHALLENGES_PER_ACCOUNT)
+    .execute(db)
+    .await?;
     Ok(challenge)
+}
+
+/// Ends every open challenge of the account, so a sign-in or recovery begun
+/// before a new password or recovery key cannot finish.
+pub async fn end_all<'e>(db: impl PgExecutor<'e>, account_id: Uuid) -> AppResult<()> {
+    sqlx::query("DELETE FROM cloud_challenges WHERE account_id = $1")
+        .bind(account_id)
+        .execute(db)
+        .await?;
+    Ok(())
 }
 
 /// Checks that the account's signing key signed this request over one of
