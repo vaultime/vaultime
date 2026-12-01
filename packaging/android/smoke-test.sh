@@ -5,9 +5,10 @@
 # Installs the APK on the running emulator or phone, gives it usage access,
 # starts Vaultime and checks that the core opened its data, asked the usage
 # plugin and nothing crashed, that the library colors the bars, that the
-# page hears where the bars are and its size when the screen turns and of a
-# larger text size, that back closes the search first, and that back on the
-# first page leaves it running.
+# page lies below the status bar and hears where the bars are and its size
+# when the screen turns, of a larger text size and of a larger display size,
+# each without starting the page anew, that back closes the search first,
+# and that back on the first page leaves it running.
 # Saves what the screen shows at the start to the second argument, and the
 # library beside it with -home and with -large-text in its name.
 #
@@ -31,8 +32,10 @@ grant_tries=10
 idle_budget=120
 # How long Android may take to show the home screen after back, in seconds.
 back_wait=3
-# How long the page may take to hear of a turned screen or a new text
-# size, in seconds.
+# How long the page may take to hear of a turned screen, a new text size or
+# a new display size, in seconds.
+change_budget=15
+# How long to wait for what a tap opens, in seconds.
 change_wait=3
 # How long the library may take to color the bars, in seconds.
 look_budget=30
@@ -55,12 +58,19 @@ change() {
   changed+=("$1 $(adb shell settings get system "$1" | tr -d '\r')")
   adb shell settings put system "$1" "$2"
 }
+# The display size a check changed from, a phone's own included, or reset
+# where it had none, which wm puts back.
+density_before=""
 restore() {
   local i
   for ((i = ${#changed[@]} - 1; i >= 0; i--)); do
     put_back "${changed[i]%% *}" "${changed[i]#* }" || true
   done
   changed=()
+  if [ -n "$density_before" ]; then
+    adb shell wm density "$density_before" >/dev/null || true
+    density_before=""
+  fi
 }
 trap restore EXIT
 
@@ -86,6 +96,31 @@ tap_text() {
     sleep 1
   done
   return 1
+}
+
+# Whether this log shows Vaultime crashing: a fatal exception of its process,
+# not of another app on the emulator, or a panic of its core.
+crashed() {
+  local fatal
+  fatal=$(grep -A2 "FATAL EXCEPTION" <<<"$1") || true
+  grep -q "Process: $package" <<<"$fatal" || grep -q "panicked" <<<"$1"
+}
+
+# The log since it was cleared, once this pattern shows in it or the budget
+# for a change ran out.
+log_once() {
+  local log
+  for _ in $(seq "$change_budget"); do
+    log=$(adb logcat -d)
+    grep -qE -- "$1" <<<"$log" && break
+    sleep 1
+  done
+  printf '%s' "$log"
+}
+
+# The last width and height of the page without the keyboard in this log.
+window_size() {
+  grep -oE -- '--window-(width|height) [0-9.]+' <<<"$1" | tail -n 2 | awk '{ print $2 }' | tr '\n' ' '
 }
 
 # Opens Vaultime by its icon, on the home screen or in the list of all apps
@@ -156,12 +191,15 @@ echo "usage access as Android has it: $(adb shell appops get "$package" GET_USAG
 status=0
 $from_home || { echo "the launcher's icon of Vaultime could not be tapped"; status=1; }
 $started || { echo "the core did not start"; status=1; }
-# The core asked the Kotlin side of the usage plugin.
-grep -q "usage access is on" <<<"$log" || { echo "the usage plugin did not answer"; status=1; }
-if grep -qE "FATAL EXCEPTION|panicked" <<<"$log"; then
+# The core asked the Kotlin side of the usage plugin, which answers either way.
+grep -qE "usage access is (on|off)" <<<"$log" || { echo "the usage plugin did not answer"; status=1; }
+if crashed "$log"; then
   echo "Vaultime crashed"
   status=1
 fi
+# The activity moved the page down from under the status bar.
+margin_top=$(grep -oE "margins [0-9]+ [0-9]+" <<<"$log" | tail -n 1 | awk '{ print $3 }') || true
+[ "${margin_top:-0}" -gt 0 ] || { echo "the page lies under the status bar"; status=1; }
 pid=$(adb shell pidof "$package" | tr -d '\r') || true
 [ -n "$pid" ] || { echo "Vaultime is not running"; status=1; }
 
@@ -181,7 +219,7 @@ sleep "$paint_wait"
 adb exec-out screencap -p > "$home_shot"
 grep "the bars take" <<<"$log" || true
 $painted || { echo "the page did not color the bars"; status=1; }
-if grep -qE "FATAL EXCEPTION|panicked" <<<"$log"; then
+if crashed "$log"; then
   echo "Vaultime crashed in the library"
   status=1
 fi
@@ -191,28 +229,64 @@ fi
 adb logcat -c
 change accelerometer_rotation 0
 change user_rotation 1
-sleep "$change_wait"
-turned=$(adb logcat -d)
+# Its size without the keyboard, which picks the shell, is wider than high
+# once the page heard of it.
+for _ in $(seq "$change_budget"); do
+  turned=$(adb logcat -d)
+  read -r turned_width turned_height <<<"$(window_size "$turned")"
+  awk -v width="${turned_width:-0}" -v height="${turned_height:-0}" 'BEGIN { exit !(width > height && height > 0) }' && break
+  sleep 1
+done
 restore
 grep "page environment" <<<"$turned" | tail -n 1 || true
 grep -q "the page took it: true" <<<"$turned" || { echo "the page did not hear where the bars are after turning"; status=1; }
-# Its size without the keyboard, which picks the shell, is now wider than high.
-read -r turned_width turned_height <<<"$(grep -oE -- '--window-(width|height) [0-9.]+' <<<"$turned" | tail -n 2 | awk '{ print $2 }' | tr '\n' ' ')"
 awk -v width="${turned_width:-0}" -v height="${turned_height:-0}" 'BEGIN { exit !(width > height && height > 0) }' ||
   { echo "the page did not hear the size of the turned window"; status=1; }
+grep -q "page environment attached" <<<"$turned" && { echo "Vaultime started its page anew when the screen turned"; status=1; }
 [ "$(adb shell pidof "$package" | tr -d '\r')" = "$pid" ] || { echo "Vaultime did not keep running when the screen turned"; status=1; }
 
 # The page grows its text with the text size the player picks, without a
 # restart.
 adb logcat -c
 change font_scale 2.0
-sleep "$change_wait"
-scaled=$(adb logcat -d)
+scaled=$(log_once "--os-text-scale 2.00, the page took it: true")
+sleep "$paint_wait"
 adb exec-out screencap -p > "$large_text_shot"
 restore
 grep "page environment" <<<"$scaled" | tail -n 1 || true
 grep -q -- "--os-text-scale 2.00, the page took it: true" <<<"$scaled" || { echo "the page did not hear of the larger text"; status=1; }
+grep -q "page environment attached" <<<"$scaled" && { echo "Vaultime started its page anew when the text grew"; status=1; }
 [ "$(adb shell pidof "$package" | tr -d '\r')" = "$pid" ] || { echo "Vaultime did not keep running when the text grew"; status=1; }
+
+# A larger display size makes the window fewer CSS pixels wide, which the
+# page hears without a restart.
+read -r narrow_before _ <<<"$(window_size "$(adb logcat -d)")"
+densities=$(adb shell wm density | tr -d '\r') || true
+physical=$(grep -oE "Physical density: [0-9]+" <<<"$densities" | grep -oE "[0-9]+$") || true
+override=$(grep -oE "Override density: [0-9]+" <<<"$densities" | grep -oE "[0-9]+$") || true
+current=${override:-$physical}
+if [ -n "$current" ] && [ -n "$narrow_before" ]; then
+  adb logcat -c
+  density_before=${override:-reset}
+  adb shell wm density $((current * 13 / 10))
+  denser=""
+  for _ in $(seq "$change_budget"); do
+    denser=$(adb logcat -d)
+    read -r narrow_after _ <<<"$(window_size "$denser")"
+    awk -v before="$narrow_before" -v after="${narrow_after:-0}" 'BEGIN { exit !(after > 0 && after < before) }' && break
+    sleep 1
+  done
+  restore
+  grep "page environment" <<<"$denser" | tail -n 1 || true
+  awk -v before="$narrow_before" -v after="${narrow_after:-0}" 'BEGIN { exit !(after > 0 && after < before) }' ||
+    { echo "the page did not hear of the larger display size"; status=1; }
+  grep -q "page environment attached" <<<"$denser" && { echo "Vaultime started its page anew at a new display size"; status=1; }
+  [ "$(adb shell pidof "$package" | tr -d '\r')" = "$pid" ] || { echo "Vaultime did not keep running at a new display size"; status=1; }
+  sleep "$change_wait"
+else
+  echo "the display size or the page's width could not be read"
+  status=1
+fi
 
 # Back closes the search over the page before it leaves the app. The
 # keyboard the search opens with may take the first back for itself.
