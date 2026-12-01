@@ -12,9 +12,14 @@ use crate::AppContext;
 use crate::assets::AssetManager;
 use crate::backup::cloud_merge::{AutoMerge, CloudPc};
 use crate::backup::merge::{GameChoice, MergePreview, MergeSummary};
-use crate::backup::remote::{Cloud, RemoteBackupRestoreResult, RemoteBackupUploadResult};
+use crate::backup::remote::{
+    Cloud, CloudStorage, RemoteBackupRecord, RemoteBackupRestoreResult, RemoteBackupUploadResult,
+};
 use crate::backup::server::{Reply, ServerInfo};
 use crate::backup::{self};
+use crate::cloud::devices::CloudDevice;
+use crate::cloud::session::Online;
+use crate::cloud::{self};
 use crate::constants::{BACKUP_KEY_BYTES, LIBRARY_CHANGED_EVENT};
 use crate::db::connection::Database;
 use crate::db::repo::devices;
@@ -281,6 +286,93 @@ pub async fn restore_remote_backup(
         })
     })
     .await
+}
+
+/// The account's backups, through this device's sign-in.
+#[tauri::command]
+pub async fn cloud_backups() -> Result<Vec<RemoteBackupRecord>, VaultimeError> {
+    on_blocking_pool(|| signed_in(backup::remote::list_backups)).await
+}
+
+#[tauri::command]
+pub async fn cloud_delete_backup(backup_id: String) -> Result<(), VaultimeError> {
+    on_blocking_pool(move || backup::remote::delete_backup(&Online::open()?, &backup_id)).await
+}
+
+#[tauri::command]
+pub async fn cloud_devices() -> Result<Vec<CloudDevice>, VaultimeError> {
+    on_blocking_pool(|| cloud::devices::list(&Online::open()?)).await
+}
+
+/// Signs another device of the account out.
+#[tauri::command]
+pub async fn cloud_remove_device(device_id: String) -> Result<(), VaultimeError> {
+    on_blocking_pool(move || cloud::devices::remove(&Online::open()?, &device_id)).await
+}
+
+#[tauri::command]
+pub async fn cloud_storage() -> Result<CloudStorage, VaultimeError> {
+    on_blocking_pool(|| backup::remote::storage(&Online::open()?)).await
+}
+
+#[tauri::command]
+pub async fn cloud_upload(
+    app: AppHandle,
+    label: Option<String>,
+) -> Result<RemoteBackupUploadResult, VaultimeError> {
+    on_blocking_pool(move || signed_in(|cloud| upload(&app, cloud, None, label.as_deref()))).await
+}
+
+#[tauri::command]
+pub async fn cloud_restore(
+    app: AppHandle,
+    backup_id: String,
+    take_over: bool,
+) -> Result<RemoteBackupRestoreResult, VaultimeError> {
+    on_blocking_pool(move || signed_in(|cloud| restore(&app, cloud, &backup_id, take_over))).await
+}
+
+/// The newest cloud backup of every other PC of the account.
+#[tauri::command]
+pub async fn cloud_pcs(app: AppHandle) -> Result<Vec<CloudPc>, VaultimeError> {
+    on_blocking_pool(move || signed_in(|cloud| pcs(&app, cloud))).await
+}
+
+/// What merging another PC's cloud backup would bring in.
+#[tauri::command]
+pub async fn cloud_preview_merge(
+    app: AppHandle,
+    backup_id: String,
+    trust_new_keys: bool,
+) -> Result<MergePreview, VaultimeError> {
+    on_blocking_pool(move || signed_in(|cloud| preview(&app, cloud, &backup_id, trust_new_keys)))
+        .await
+}
+
+/// Merges another PC's cloud backup with the player's choice for each game.
+#[tauri::command]
+pub async fn cloud_merge(
+    app: AppHandle,
+    backup_id: String,
+    choices: Vec<GameChoice>,
+    trust_new_keys: bool,
+) -> Result<MergeSummary, VaultimeError> {
+    on_blocking_pool(move || {
+        signed_in(|cloud| merge(&app, cloud, &backup_id, &choices, trust_new_keys))
+    })
+    .await
+}
+
+/// Merges the newer backups of the PCs merged here before, as far as they
+/// need no choice of the player.
+#[tauri::command]
+pub async fn cloud_merge_due(app: AppHandle) -> Result<Vec<AutoMerge>, VaultimeError> {
+    on_blocking_pool(move || signed_in(|cloud| merge_due(&app, cloud))).await
+}
+
+/// Runs `work` through this device's sign-in.
+fn signed_in<T>(work: impl FnOnce(&Cloud) -> Result<T, VaultimeError>) -> Result<T, VaultimeError> {
+    work(&Cloud::Device(&Online::open()?))
 }
 
 fn pcs(app: &AppHandle, cloud: &Cloud) -> Result<Vec<CloudPc>, VaultimeError> {

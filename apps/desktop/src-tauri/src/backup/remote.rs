@@ -703,6 +703,33 @@ pub(crate) fn list_backups(cloud: &Cloud) -> Result<Vec<RemoteBackupRecord>> {
     Api::new(cloud)?.get("/backups")
 }
 
+/// Deletes a backup of the account, a change the account signs.
+pub fn delete_backup(online: &Online, backup_id: &str) -> Result<()> {
+    // The id names a path, so it has to be a plain uuid.
+    let backup_id = uuid::Uuid::parse_str(backup_id)
+        .map_err(|_| VaultimeError::Invalid("not a backup of the account".into()))?;
+    online
+        .change::<()>(
+            Method::DELETE,
+            &format!("/v2/backups/{backup_id}"),
+            None::<&()>,
+        )?
+        .map_err(Refusal::into_error)
+}
+
+/// How much room the account takes on the server.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+pub struct CloudStorage {
+    pub backup_bytes: i64,
+    pub artwork_bytes: i64,
+    pub limit_bytes: i64,
+}
+
+pub fn storage(online: &Online) -> Result<CloudStorage> {
+    online.call(Method::GET, "/v2/storage", None::<&()>)
+}
+
 #[derive(Debug, Deserialize)]
 struct LedgerKeysRecord {
     ledger_device_id: String,

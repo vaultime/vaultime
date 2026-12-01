@@ -7,6 +7,7 @@
 
 pub mod account;
 pub mod client;
+pub mod devices;
 #[cfg(test)]
 mod fake;
 pub mod keys;
