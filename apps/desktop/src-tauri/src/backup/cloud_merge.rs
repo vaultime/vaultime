@@ -85,8 +85,8 @@ pub struct AutoMerge {
 
 /// The newest cloud backup of every other PC of the account.
 pub fn list_cloud_pcs(db: &Database, cloud: &Cloud) -> Result<Vec<CloudPc>> {
-    let backups = remote::list_backups(cloud.api_base_url, cloud.access_token)?;
-    cloud_pcs(db, &backups, cloud.key)
+    let backups = remote::list_backups(cloud)?;
+    cloud_pcs(db, &backups, &remote::names_key(cloud))
 }
 
 /// `list_cloud_pcs` from the backup records.
@@ -208,11 +208,11 @@ pub fn merge_due_cloud_backups(
     cloud: &Cloud,
 ) -> Result<Vec<AutoMerge>> {
     let _staging = staging();
-    let backups = remote::list_backups(cloud.api_base_url, cloud.access_token)?;
+    let backups = remote::list_backups(cloud)?;
     let mut waiting = WAITING.lock().unwrap_or_else(PoisonError::into_inner);
     let mut done = Vec::new();
     let mut due = Vec::new();
-    for pc in cloud_pcs(db, &backups, cloud.key)? {
+    for pc in cloud_pcs(db, &backups, &remote::names_key(cloud))? {
         if !(pc.merged_before && pc.newer) {
             continue;
         }
@@ -222,7 +222,7 @@ pub fn merge_due_cloud_backups(
         }
     }
     if !due.is_empty() {
-        let registered = remote::registered_keys(cloud.api_base_url, cloud.access_token)?;
+        let registered = remote::registered_keys(cloud)?;
         for pc in due {
             if let Some(outcome) = merge_one(db, asset_manager, app_context, cloud, &registered, pc)
             {
@@ -353,18 +353,12 @@ fn staged(app_context: &AppContext, cloud: &Cloud, backup_id: &str) -> Result<(P
         fs::create_dir_all(&download).map_err(|error| {
             VaultimeError::Backup(format!("failed to stage the backup: {error}"))
         })?;
-        let fetched = remote::fetch_backup(
-            cloud.api_base_url,
-            cloud.access_token,
-            cloud.key,
-            backup_id,
-            &download,
-        )
-        .and_then(|(_, extracted)| {
-            fs::rename(&extracted, &backup).map_err(|error| {
-                VaultimeError::Backup(format!("failed to stage the backup: {error}"))
-            })
-        });
+        let fetched =
+            remote::fetch_backup(cloud, backup_id, &download).and_then(|(_, extracted)| {
+                fs::rename(&extracted, &backup).map_err(|error| {
+                    VaultimeError::Backup(format!("failed to stage the backup: {error}"))
+                })
+            });
         if let Err(error) = fetched {
             cleanup_staging_dir(&folder);
             return Err(error);
@@ -387,11 +381,9 @@ fn staging_folder(app_context: &AppContext, backup_id: &str) -> Result<PathBuf> 
 
 /// The keys `device_id` registered with the server.
 fn registered_keys_of(cloud: &Cloud, device_id: &str) -> Result<HashSet<String>> {
-    Ok(
-        remote::registered_keys(cloud.api_base_url, cloud.access_token)?
-            .remove(device_id)
-            .unwrap_or_default(),
-    )
+    Ok(remote::registered_keys(cloud)?
+        .remove(device_id)
+        .unwrap_or_default())
 }
 
 /// Removes what cloud transfers left behind in a run that ended early. Runs
@@ -445,6 +437,9 @@ mod tests {
             status: "complete".into(),
             client_device_id: None,
             metadata_json: Some(metadata),
+            writer_key: None,
+            head_sequence: None,
+            head_hash: None,
         }
     }
 
@@ -636,7 +631,7 @@ mod tests {
     fn two_pcs_merge_through_the_cloud() {
         let api = std::env::var("VAULTIME_E2E_API").unwrap();
         let token = std::env::var("VAULTIME_E2E_TOKEN").unwrap();
-        let cloud = Cloud {
+        let cloud = Cloud::Token {
             api_base_url: &api,
             access_token: &token,
             key: &[3; BACKUP_KEY_BYTES],
@@ -660,9 +655,9 @@ mod tests {
 
         // The server keeps the laptop's keys, and its name is sealed.
         laptop.act();
-        let registered = remote::registered_keys(&api, &token).unwrap();
+        let registered = remote::registered_keys(&cloud).unwrap();
         assert_eq!(registered["laptop-e2e"], ledger::own_keys().unwrap());
-        let listed = remote::list_backups(&api, &token).unwrap();
+        let listed = remote::list_backups(&cloud).unwrap();
         let record = listed
             .iter()
             .find(|backup| backup.id == uploaded.backup.id)
@@ -674,7 +669,7 @@ mod tests {
 
         // The desktop merges the laptop by hand the first time.
         desktop.act();
-        let pcs = cloud_pcs(&desktop.db, &listed, cloud.key).unwrap();
+        let pcs = cloud_pcs(&desktop.db, &listed, &remote::names_key(&cloud)).unwrap();
         let pc = pcs.iter().find(|pc| pc.device_id == "laptop-e2e").unwrap();
         assert_eq!(pc.name.as_deref(), Some("Laptop"));
         assert!(!pc.merged_before && pc.newer);
@@ -717,7 +712,7 @@ mod tests {
         // The desktop's own backups never push out the laptop's newest.
         desktop.upload(&cloud);
         desktop.upload(&cloud);
-        let kept = remote::list_backups(&api, &token).unwrap();
+        let kept = remote::list_backups(&cloud).unwrap();
         assert!(kept.iter().any(|backup| backup.id == newest.backup.id));
 
         a_new_key_waits_for_the_player(&mut laptop, &desktop, &cloud, &hades);

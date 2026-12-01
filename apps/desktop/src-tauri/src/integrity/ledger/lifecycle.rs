@@ -84,6 +84,20 @@ pub fn this_tail(conn: &Connection) -> Result<Option<(i64, String)>> {
     tail(conn, &key_id()?)
 }
 
+/// Whether the chain of `key` in this ledger holds entry `sequence` with
+/// `hash`, as the newest entry the server holds for this PC should.
+pub(crate) fn holds(conn: &Connection, key: &str, sequence: i64, hash: &str) -> Result<bool> {
+    let stored: Option<String> = conn
+        .query_row(
+            "SELECT hash_self FROM ledger_entries WHERE key_id = ?1 AND sequence = ?2",
+            rusqlite::params![key, sequence],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(ledger_error)?;
+    Ok(stored.is_some_and(|stored| stored.eq_ignore_ascii_case(hash)))
+}
+
 /// Whether restoring a backup of another PC makes this one continue as that
 /// PC: only on a fresh install, and never on a phone, which joins backups as
 /// a device of its own.

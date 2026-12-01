@@ -256,7 +256,7 @@ fn with_cloud<T>(
     work: impl FnOnce(&Cloud) -> Result<T, VaultimeError>,
 ) -> Result<T, VaultimeError> {
     let key = secure_storage::load_cloud_backup_key(account_id)?;
-    work(&Cloud {
+    work(&Cloud::Token {
         api_base_url,
         access_token,
         key: &key,

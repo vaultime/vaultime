@@ -65,6 +65,7 @@ pub use identity::load_key;
 pub(crate) use identity::own_keys;
 #[cfg(test)]
 use identity::restore_identity;
+pub(crate) use identity::sign;
 #[cfg(test)]
 use identity::switch_identity;
 #[cfg(test)]
@@ -75,6 +76,7 @@ pub(crate) use lifecycle::TakingOver;
 pub use lifecycle::begin_if_empty;
 #[cfg(test)]
 pub(crate) use lifecycle::fresh_install;
+pub(crate) use lifecycle::holds;
 pub(crate) use lifecycle::may_take_over;
 pub(crate) use lifecycle::plan_takeover;
 pub use lifecycle::record_restored;

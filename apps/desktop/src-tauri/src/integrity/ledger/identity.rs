@@ -219,6 +219,17 @@ pub(super) fn identity() -> Result<(SigningKey, String)> {
     with_identity(|identity| (identity.key.clone(), identity.device.clone()))
 }
 
+/// Signs `message` with this PC's key, as a backup tells the server where
+/// it brings the PC's ledger. Returns the key's id and the signature in hex.
+pub(crate) fn sign(message: &[u8]) -> Result<(String, String)> {
+    use ed25519_dalek::Signer;
+    let (key, _) = identity()?;
+    Ok((
+        hex::encode(key.verifying_key().as_bytes()),
+        hex::encode(&key.sign(message).to_bytes()),
+    ))
+}
+
 /// This PC's public key in hex, which names its ledger.
 pub fn key_id() -> Result<String> {
     Ok(hex::encode(identity()?.0.verifying_key().as_bytes()))
