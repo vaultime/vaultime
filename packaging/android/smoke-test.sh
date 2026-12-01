@@ -10,8 +10,14 @@
 # text size and of a larger display size, each without starting the page
 # anew, that back closes the search first, and that back on the first page
 # leaves it running.
+# With a Vaultime server the phone reaches at VAULTIME_TEST_SERVER, which
+# answers with a certificate of its own whose fingerprint it logged as
+# VAULTIME_TEST_FINGERPRINT, it also turns cloud backup on, connects, trusts
+# the certificate once the page shows that fingerprint, creates an account
+# and backs up.
 # Saves what the screen shows at the start to the second argument, and the
-# library beside it with -home and with -large-text in its name.
+# library beside it with -home and with -large-text in its name, and the
+# Cloud page with -cloud.
 #
 #   packaging/android/smoke-test.sh <apk> [screenshot.png]
 set -euo pipefail
@@ -20,6 +26,7 @@ apk=${1:?usage: smoke-test.sh <apk> [screenshot.png]}
 shot=${2:-vaultime-android.png}
 home_shot=${shot%.png}-home.png
 large_text_shot=${shot%.png}-large-text.png
+cloud_shot=${shot%.png}-cloud.png
 package=com.vaultime.app
 # Starts it by its name, where the launcher's icon cannot be tapped.
 launcher=(-a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n "$package/.MainActivity")
@@ -44,6 +51,14 @@ look_budget=30
 tap_tries=5
 # How often to run an adb call that lost the emulator.
 adb_tries=3
+# How often to look again or scroll for what to tap on a page, enough to
+# go through Settings on a phone a third of the screen at a time.
+scroll_tries=24
+# How long a sign-up, with its key stretching, and a backup may take, in seconds.
+account_budget=60
+# The account the phone makes on the test server.
+test_user=phone-player
+test_password=correct-horse-battery-staple
 
 # adb loses the emulator for a moment now and then and answers 255, which
 # ended the check without a word. Such a call runs again once the device is
@@ -141,18 +156,23 @@ window_size() {
   grep -oE -- '--window-(width|height) [0-9.]+' <<<"$1" | tail -n 2 | awk '{ print $2 }' | tr '\n' ' '
 }
 
+# The width and height of the screen in pixels.
+screen_size() {
+  local size
+  size=$(adb shell wm size | tr -d '\r' | tail -n 1)
+  size=${size##* }
+  echo "${size%x*} ${size#*x}"
+}
+
 # Opens Vaultime by its icon, on the home screen or in the list of all apps
 # that a swipe up opens. Android keeps a task in the background on back only
 # when the home screen started it, which no adb command can be.
 open_from_launcher() {
-  local size width height
+  local width height
   adb shell input keyevent KEYCODE_HOME
   sleep 1
   tap_text Vaultime && return 0
-  size=$(adb shell wm size | tr -d '\r' | tail -n 1)
-  size=${size##* }
-  width=${size%x*}
-  height=${size#*x}
+  read -r width height <<<"$(screen_size)"
   adb shell input swipe $((width / 2)) $((height * 9 / 10)) $((width / 2)) $((height / 5)) 300
   sleep 1
   tap_text Vaultime && return 0
@@ -160,6 +180,100 @@ open_from_launcher() {
   adb shell input swipe $((width / 2)) $((height * 4 / 5)) $((width / 2)) $((height / 4)) 300
   sleep 1
   tap_text Vaultime
+}
+
+# The pattern of what shows this text, for show_node.
+named() {
+  printf '(text|content-desc)="%s"' "$1"
+}
+
+# Scrolls the page slowly, so it stops where the finger lifts, toward what
+# lies further down or up.
+scroll_page() {
+  local width height x upper lower
+  read -r width height <<<"$(screen_size)"
+  x=$((width / 2))
+  upper=$((height / 3))
+  lower=$((height * 2 / 3))
+  if [ "$1" = down ]; then
+    adb shell input swipe "$x" "$lower" "$x" "$upper" 800
+  else
+    adb shell input swipe "$x" "$upper" "$x" "$lower" 800
+  fi
+}
+
+# Brings what this pattern of its attributes names, like 'text="Connect"',
+# clear of the app bar and the tab bar and leaves its middle in node_x and
+# node_y. While it is nowhere on screen, the page scrolls the way the second
+# argument says, down or up, as often as the third argument says. With none
+# it waits in place, as for the bars or a dialog, and takes it anywhere.
+# With a fourth argument it looks only past the first part that shows that
+# text, as for the fields of the second form on a page. A part the page has
+# scrolled away is in the tree too, without a size, so it counts as nowhere.
+show_node() {
+  local way=${2:-down} tries=${3:-$scroll_tries} after=${4:-} tree found node left top right bottom width height
+  read -r width height <<<"$(screen_size)"
+  for _ in $(seq "$tries"); do
+    tree=$(screen | sed 's/></>\n</g')
+    if [ -n "$after" ]; then
+      tree=$(sed -En "/$(named "$after")/,\$p" <<<"$tree")
+    fi
+    node=
+    while read -r found; do
+      read -r left top right bottom <<<"$(grep -oE '[0-9]+' <<<"${found##*bounds=}" | tr '\n' ' ')"
+      if ((right > left && bottom > top)); then
+        node=$found
+        break
+      fi
+    done < <(grep -oE "$1[^>]*bounds=\"\[[0-9]+,[0-9]+\]\[[0-9]+,[0-9]+\]\"" <<<"$tree")
+    if [ -n "$node" ]; then
+      node_x=$(((left + right) / 2))
+      node_y=$(((top + bottom) / 2))
+      echo "looking for $1: at $left,$top $right,$bottom of $width x $height" >&2
+      [ "$way" = none ] && return 0
+      ((node_y > height / 8 && node_y < height * 5 / 6)) && return 0
+      if ((node_y <= height / 8)); then scroll_page up; else scroll_page down; fi
+    elif [ "$way" != none ]; then
+      echo "looking for $1: not on the screen" >&2
+      scroll_page "$way"
+    fi
+    sleep 1
+  done
+  return 1
+}
+
+# Taps what show_node brings into view.
+tap_node() {
+  show_node "$@" && adb shell input tap "$node_x" "$node_y"
+}
+
+# Closes the keyboard, which takes back for itself while it is up. The
+# page heard of its height last.
+hide_keyboard() {
+  local keyboard
+  sleep "$change_wait"
+  keyboard=$(adb logcat -d | grep -oE -- '--keyboard [0-9.]+' | tail -n 1 | awk '{ print $2 }') || true
+  if awk -v height="${keyboard:-0}" 'BEGIN { exit !(height > 0) }'; then
+    adb shell input keyevent KEYCODE_BACK
+    sleep "$change_wait"
+  fi
+}
+
+# What the screen shows, each part with its kind and bounds, for a check
+# that could not find what it looked for.
+describe_screen() {
+  screen | sed 's/></>\n</g' | grep -oE '(text|content-desc)="[^"]*"|class="[^"]*"|checkable="true"|bounds="[^"]*"' |
+    paste -sd' ' | sed 's/ text=/\ntext=/g' | grep -vE '^text="" content-desc="" ' | head -n 150 || true
+}
+
+# Types into the field of this label once a tap focused it, then closes the
+# keyboard, so no swipe lands on it. A third argument names the part of the
+# page the field lies past.
+type_into() {
+  tap_node "$(named "$1")" down "$scroll_tries" "${3:-}" || return 1
+  sleep 1
+  adb shell input text "$2"
+  hide_keyboard
 }
 
 adb wait-for-device
@@ -368,6 +482,54 @@ resumed=$(adb shell dumpsys activity activities | grep -m1 ResumedActivity | tr 
 if $kept && [ "$(adb shell pidof "$package" | tr -d '\r')" != "$pid" ]; then
   echo "Vaultime did not keep running when opened again"
   status=1
+fi
+
+if [ -n "${VAULTIME_TEST_SERVER:-}" ]; then
+  adb logcat -c
+  cloud=false
+  if ! tap_node "$(named Settings)" none; then
+    echo "Settings could not be opened"
+  # The switch itself, by its id or as the part that can be checked,
+  # else its label.
+  elif ! show_node "$(named 'Use cloud backup')" ||
+    ! { tap_node 'checkable="true"' none 2 'Use cloud backup' ||
+      tap_node "$(named 'Use cloud backup')" none 2; } ||
+    ! show_node "$(named 'Connect and sign in on the Cloud page in the menu.')" none "$change_budget"; then
+    echo "cloud backup could not be turned on"
+  elif ! tap_node "$(named Up)" none || ! tap_node "$(named 'Cloud backup')" none "$change_budget"; then
+    echo "the Cloud page could not be opened"
+  elif ! type_into 'Server address' "$VAULTIME_TEST_SERVER" || ! tap_node "$(named Connect)"; then
+    echo "Connect could not be tapped"
+  elif ! show_node "$(named "${VAULTIME_TEST_FINGERPRINT:-no fingerprint}")" down "$change_budget"; then
+    echo "the page did not show the fingerprint the server logged"
+  elif ! tap_node "$(named 'Trust this certificate')"; then
+    echo "the certificate could not be trusted"
+  elif ! type_into Username "$test_user" 'Create an account' ||
+    ! type_into Password "$test_password" 'Create an account' ||
+    ! type_into 'Password again' "$test_password" 'Create an account' ||
+    ! tap_node "$(named 'Create account')"; then
+    echo "the account could not be made"
+  elif ! tap_node "$(named 'I keep my recovery key where only I can reach it.')" none "$account_budget" ||
+    ! tap_node "$(named Done)" none; then
+    echo "the recovery key could not be put away"
+  elif ! tap_node "$(named 'Back up now')" up "$change_budget"; then
+    echo "Back up now could not be tapped"
+  # The page says so at its top.
+  elif ! for _ in 1 2 3; do scroll_page up; done ||
+    ! show_node 'text="Cloud backup uploaded with [^"]*"' none "$account_budget"; then
+    echo "the backup did not go up"
+  else
+    cloud=true
+  fi
+  $cloud || describe_screen
+  adb exec-out screencap -p > "$cloud_shot"
+  log=$(adb logcat -d)
+  grep -iE "cloud|certificate|panicked" <<<"$log" | tail -n 30 || true
+  $cloud || status=1
+  if crashed "$log"; then
+    echo "Vaultime crashed on the Cloud page"
+    status=1
+  fi
 fi
 
 if [ "$status" -eq 0 ]; then echo "Vaultime started on Android"; fi

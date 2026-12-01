@@ -41,7 +41,9 @@ downloads.
   the device they run on `DEVICE` and the core's messages `device!()`, a PC
   on a desktop and a device on Android, and a test fails for a page that
   says PC itself. CI checks the core with clippy for
-  `aarch64-linux-android`, builds the APK and starts it in the emulator.
+  `aarch64-linux-android`, builds the APK and starts it in the emulator,
+  where the app also signs up on a server with a certificate of its own
+  on the runner, trusts it by the fingerprint in its log and backs up.
 - The Android window draws edge to edge, but its activity keeps the page
   clear of the system bars, the cutout and the keyboard itself, as WebView
   reports them only from version 140, and tells the page the rest as CSS
