@@ -5,6 +5,7 @@
 //! sign-in and the requests to the server. The page only ever sees whether
 //! this device is signed in.
 
+pub mod account;
 pub mod client;
 #[cfg(test)]
 mod fake;

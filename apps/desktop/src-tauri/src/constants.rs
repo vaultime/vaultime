@@ -667,6 +667,12 @@ pub const LOGIN_KEY_BYTES: usize = 32;
 pub const KEY_ID_BYTES: usize = 16;
 /// Random bytes of a recovery key.
 pub const RECOVERY_KEY_BYTES: usize = 16;
+/// Least characters of a new cloud password, which the server never sees,
+/// so only the app checks it. The page checks the same.
+pub const MIN_PASSWORD_CHARS: usize = 15;
+/// Least different characters of a new cloud password, which keeps out
+/// long ones made of one short run.
+pub const MIN_PASSWORD_DISTINCT_CHARS: usize = 5;
 /// A cloud token that runs out sooner than this is renewed before a request.
 pub const TOKEN_RENEWAL_MARGIN_SECS: i64 = 60;
 
