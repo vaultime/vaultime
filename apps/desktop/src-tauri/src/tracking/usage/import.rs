@@ -218,13 +218,24 @@ fn sessions_of(in_front: InFront, now_ms: i64) -> (Vec<PhoneSession>, i64) {
     (ready, waiting_from)
 }
 
-/// Whether a session of the game already covers part of the time from
-/// `start_ms` to `end_ms`, as when the same days are read again.
+/// Whether a session read from the usage history before already covers part
+/// of the time from `start_ms` to `end_ms`, as when the same days are read
+/// again. It covers the span it was read with, from its start to its first
+/// end, so a correction that shortened it brings none of its time back, and a
+/// session the player added or timed keeps no read play out.
 fn covered(conn: &Connection, game_id: &str, start_ms: i64, end_ms: i64) -> Result<bool> {
-    let mut stmt =
-        conn.prepare("SELECT started_at_wall, ended_at_wall FROM sessions WHERE game_id = ?1")?;
+    let mut stmt = conn.prepare(
+        "SELECT started.event_time_wall,
+                (SELECT ended.event_time_wall FROM session_events ended
+                  WHERE ended.session_id = started.session_id AND ended.event_type = 'ended'
+                  ORDER BY ended.sequence LIMIT 1)
+           FROM session_events started
+           JOIN sessions ON sessions.id = started.session_id
+          WHERE sessions.game_id = ?1 AND started.event_type = 'started'
+            AND json_extract(started.payload_json, '$.source') = ?2",
+    )?;
     let rows = stmt
-        .query_map([game_id], |row| {
+        .query_map(params![game_id, USAGE_SOURCE], |row| {
             Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;

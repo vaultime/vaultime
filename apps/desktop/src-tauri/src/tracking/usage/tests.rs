@@ -8,7 +8,7 @@ use super::*;
 use crate::constants::{ANDROID_SOURCE, USAGE_JOIN_GAP_MS, USAGE_READ_UNTIL_SETTING};
 use crate::db::connection::Database;
 use crate::db::models::{CreateGame, Session};
-use crate::db::repo::{devices, games, session_events, sessions, settings};
+use crate::db::repo::{corrections, devices, games, session_events, sessions, settings};
 use crate::integrity;
 
 const PHONE: &str = "phone";
@@ -348,6 +348,49 @@ fn reading_the_same_days_again_writes_nothing_twice() {
     for session in &all {
         assert_sound(&db, session);
     }
+}
+
+#[test]
+fn a_session_the_player_added_keeps_no_read_play_out() {
+    let (db, ids) = phone_with(&[GAME]);
+    corrections::add_manual_session(
+        &db,
+        &ids[0],
+        PHONE,
+        &wall(10),
+        10 * MINUTE,
+        "On the bus",
+        None,
+    )
+    .unwrap();
+    let read = read_at(&db, &[resumed(at(0), GAME), paused(at(30), GAME)], 60);
+    assert_eq!(
+        read.sessions, 1,
+        "the play read beside the session added by hand"
+    );
+    assert_eq!(all_sessions(&db).len(), 2);
+}
+
+#[test]
+fn a_read_session_shortened_by_hand_brings_none_of_its_time_back() {
+    let (db, ids) = phone_with(&[GAME]);
+    let history = [
+        resumed(at(0), GAME),
+        paused(at(50), GAME),
+        resumed(at(58), GAME),
+        paused(at(60), GAME),
+    ];
+    read_at(&db, &history, 80);
+    let [session] = all_sessions(&db).try_into().unwrap();
+    assert_eq!(session.runtime_ms, 52 * MINUTE);
+    corrections::trim_session(&db, &session.id, &wall(30), "Left it in front").unwrap();
+    // A later read that starts after the trimmed end meets the last stretch alone.
+    settings::set_setting(&db, USAGE_READ_UNTIL_SETTING, &at(52).to_string()).unwrap();
+    let again = read_at(&db, &history, 90);
+    assert_eq!(again.sessions, 0);
+    let [trimmed] = all_sessions(&db).try_into().unwrap();
+    assert_eq!(trimmed.game_id, ids[0]);
+    assert_eq!(trimmed.runtime_ms, 30 * MINUTE);
 }
 
 #[test]
