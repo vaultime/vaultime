@@ -87,8 +87,8 @@ async fn start(config: Arc<Config>) -> Result<(AppState, TcpListener), AppError>
         .await?;
 
     // A release rolled back after a newer one ran keeps working, since
-    // migrations only add. The one exception is 0008, which removed what
-    // the hosted beta needed.
+    // migrations only add. The exceptions are 0008, which removed what the
+    // hosted beta needed, and 0010, which named accounts by a username.
     let mut migrator = sqlx::migrate!();
     migrator.set_ignore_missing(true);
     migrator.run(&db).await?;
@@ -179,6 +179,10 @@ mod tests {
         (
             9,
             "1dfec64b1c5dece7b5f05b3c52e04a1cad86fce6b8da401b00da6d293993c42ab65131fe2de809d21859319c07d8456b",
+        ),
+        (
+            10,
+            "13a19cb862adb82a38df86c245ff4c3b3965790e7bba0ec3c4a3b0a2e1272ceb35a6901667f153428aaa7009ed8866af",
         ),
     ];
 

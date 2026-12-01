@@ -45,7 +45,7 @@ pub async fn sign_up(
     check_password_length(&payload.password)?;
 
     let email_taken = sqlx::query_scalar::<_, bool>(
-        "SELECT EXISTS(SELECT 1 FROM cloud_accounts WHERE email = $1)",
+        "SELECT EXISTS(SELECT 1 FROM cloud_accounts WHERE username = $1)",
     )
     .bind(&email)
     .fetch_one(&state.db)
@@ -62,7 +62,7 @@ pub async fn sign_up(
     // The hash ran before, so the transaction holds its connection only briefly.
     let mut tx = state.db.begin().await?;
     let account_id = sqlx::query_scalar::<_, Uuid>(
-        "INSERT INTO cloud_accounts (email, last_login_at) VALUES ($1, NOW()) RETURNING id",
+        "INSERT INTO cloud_accounts (username, last_login_at) VALUES ($1, NOW()) RETURNING id",
     )
     .bind(&email)
     .fetch_one(&mut *tx)
@@ -110,10 +110,10 @@ pub async fn login(
 
     let row = sqlx::query_as::<_, AccountPasswordRow>(
         r#"
-        SELECT a.id, a.email, a.access_state, p.password_hash
+        SELECT a.id, a.username, a.access_state, p.password_hash
         FROM cloud_accounts a
         JOIN cloud_account_passwords p ON p.account_id = a.id
-        WHERE a.email = $1
+        WHERE a.username = $1
         "#,
     )
     .bind(&email)
@@ -139,7 +139,7 @@ pub async fn login(
         .execute(&state.db)
         .await?;
 
-    let session = issue_session(&state, row.id, &row.email, user_agent(&headers)).await?;
+    let session = issue_session(&state, row.id, &row.username, user_agent(&headers)).await?;
 
     Ok(Json(session))
 }
@@ -164,7 +164,7 @@ pub async fn refresh(
     let row = sqlx::query_as::<_, RefreshTokenAccountRow>(
         r#"
         SELECT t.id, t.family_id, t.revoked_at, t.replaced_at, t.account_id,
-               a.email, a.access_state
+               a.username, a.access_state
         FROM cloud_refresh_tokens t
         JOIN cloud_accounts a ON a.id = t.account_id
         WHERE t.token_hash = $1
@@ -265,7 +265,7 @@ pub async fn refresh(
     Ok(Json(auth_response(
         &state,
         row.account_id,
-        &row.email,
+        &row.username,
         refresh_token,
         refresh_expires_at,
     )?))
@@ -307,7 +307,7 @@ pub async fn change_password(
     check_password_length(&payload.new_password)?;
     let row = sqlx::query_as::<_, AccountPasswordRow>(
         r#"
-        SELECT a.id, a.email, a.access_state, p.password_hash
+        SELECT a.id, a.username, a.access_state, p.password_hash
         FROM cloud_accounts a
         JOIN cloud_account_passwords p ON p.account_id = a.id
         WHERE a.id = $1
@@ -367,7 +367,7 @@ pub async fn change_password(
     Ok(Json(auth_response(
         &state,
         row.id,
-        &row.email,
+        &row.username,
         refresh_token,
         refresh_expires_at,
     )?))

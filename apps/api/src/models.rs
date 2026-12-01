@@ -144,7 +144,7 @@ pub struct HealthResponse {
 #[derive(Debug, FromRow)]
 pub struct AccountPasswordRow {
     pub id: Uuid,
-    pub email: String,
+    pub username: String,
     pub access_state: String,
     pub password_hash: String,
 }
@@ -156,7 +156,7 @@ pub struct RefreshTokenAccountRow {
     pub revoked_at: Option<DateTime<Utc>>,
     pub replaced_at: Option<DateTime<Utc>>,
     pub account_id: Uuid,
-    pub email: String,
+    pub username: String,
     pub access_state: String,
 }
 
