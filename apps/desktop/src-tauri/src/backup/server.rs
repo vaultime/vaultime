@@ -78,7 +78,7 @@ pub fn check(address: &str) -> Result<ServerInfo> {
 }
 
 /// An address typed without a scheme means https.
-fn typed_address(address: &str) -> String {
+pub(crate) fn typed_address(address: &str) -> String {
     let address = address.trim();
     if address.contains("://") {
         address.to_string()

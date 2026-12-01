@@ -271,5 +271,11 @@ fn command_handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'sta
         phone::usage::list_phone_apps,
         #[cfg(mobile)]
         phone::usage::add_phone_games,
+        #[cfg(mobile)]
+        phone::network::may_reach_server,
+        #[cfg(mobile)]
+        phone::network::allow_server,
+        #[cfg(mobile)]
+        phone::network::open_app_settings,
     ]
 }

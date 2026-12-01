@@ -8,6 +8,7 @@
 #[cfg(target_os = "android")]
 mod android;
 pub(crate) mod bars;
+pub(crate) mod network;
 pub(crate) mod usage;
 
 use std::path::PathBuf;
@@ -33,6 +34,7 @@ pub(crate) fn builder(log: tauri::plugin::TauriPlugin<Wry>) -> tauri::Builder<Wr
     tauri::Builder::default()
         .plugin(log)
         .plugin(bars::plugin())
+        .plugin(network::plugin())
         .plugin(usage::plugin())
         .setup(setup)
 }

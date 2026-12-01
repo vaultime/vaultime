@@ -510,6 +510,11 @@ mockIPC((cmd, payload) => {
       return mockPhone.openAccess();
     case "read_usage":
       return mockPhone.read();
+    case "may_reach_server":
+    case "allow_server":
+      return true;
+    case "open_app_settings":
+      return null;
     case "list_phone_apps":
       return mockPhone.apps();
     case "add_phone_games":

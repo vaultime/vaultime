@@ -266,6 +266,24 @@ export async function openUsageAccess(): Promise<void> {
   return invoke<void>("open_usage_access");
 }
 
+/** On a phone, whether Vaultime may reach the server at `address` without asking the player. */
+export async function mayReachServer(address: string): Promise<boolean> {
+  return invoke<boolean>("may_reach_server", { address });
+}
+
+/**
+ * On a phone, asks the player for the network at home when the server at
+ * `address` stands there. Says whether Vaultime may reach it now.
+ */
+export async function allowServer(address: string): Promise<boolean> {
+  return invoke<boolean>("allow_server", { address });
+}
+
+/** On a phone, opens Vaultime's page in Android's settings. */
+export async function openAppSettings(): Promise<void> {
+  return invoke<void>("open_app_settings");
+}
+
 /** On a phone, reads play from the usage history since the last read. */
 export async function readUsage(): Promise<UsageRead> {
   return invoke<UsageRead>("read_usage");
