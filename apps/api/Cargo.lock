@@ -2275,6 +2275,7 @@ dependencies = [
  "futures-util",
  "getrandom 0.4.3",
  "hex",
+ "hmac 0.13.0",
  "jsonwebtoken",
  "serde",
  "serde_json",

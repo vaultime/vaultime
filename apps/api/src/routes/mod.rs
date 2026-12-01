@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+mod accounts;
 mod auth;
 mod backups;
 mod blobs;
@@ -36,6 +37,7 @@ pub(crate) fn router(state: AppState) -> Router {
         .route("/v1/auth/refresh", post(auth::refresh))
         .route("/v1/auth/logout", post(auth::logout))
         .route("/v1/auth/password", post(auth::change_password))
+        .route("/v2/auth/params", post(accounts::kdf_settings))
         .route("/v1/devices", get(devices::list))
         .route("/v1/devices/register", post(devices::register))
         .route("/v1/devices/{device_id}", delete(devices::remove))

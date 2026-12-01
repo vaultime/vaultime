@@ -30,6 +30,22 @@ pub const REFRESH_TOKEN_BYTES: usize = 32;
 pub const MIN_PASSWORD_CHARS: usize = 10;
 /// Longest email address an account takes, the limit of the address format.
 pub const EMAIL_MAX_CHARS: usize = 254;
+/// Longest name sign-in takes. Accounts of 0.7 are named by email addresses,
+/// so it is the limit of the address format.
+pub const SIGN_IN_NAME_MAX_CHARS: usize = 254;
+
+// Keys of accounts from 0.8 on
+
+/// Random bytes in the salt the app stretches a password with. Same as
+/// `KDF_SALT_BYTES` in the desktop core's `constants.rs`.
+pub const KDF_SALT_BYTES: usize = 16;
+/// Memory of Argon2id when the app stretches a password, in KiB, RFC 9106's
+/// second recommended setting. Same as in the desktop core's `constants.rs`.
+pub const DEFAULT_KDF_MEMORY_KIB: i32 = 64 * 1024;
+/// Passes of Argon2id over that memory. Same as in the desktop core.
+pub const DEFAULT_KDF_PASSES: i32 = 3;
+/// Lanes of Argon2id. Same as in the desktop core.
+pub const DEFAULT_KDF_LANES: i32 = 4;
 /// Whether the server takes new accounts when `VAULTIME_OPEN_SIGNUPS` is
 /// unset. Closed, so a server only opens on purpose.
 pub const DEFAULT_OPEN_SIGNUPS: bool = false;

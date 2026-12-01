@@ -6,6 +6,7 @@ mod config;
 mod constants;
 mod error;
 mod failures;
+mod keys;
 mod limits;
 mod models;
 mod routes;
@@ -191,6 +192,10 @@ mod tests {
         (
             11,
             "8322d39439d8a0437ecd6a37c1767b728c077e9c10b7309a8974988986e63f56f0bf3ea9621b77eea91fc27fab0cf81f",
+        ),
+        (
+            12,
+            "c42ea1436c56596c84837a33c60674d3ae5c46e6488f3aa8d335b07a48cca904e2e41f27075faa21979ca9180e9667ce",
         ),
     ];
 
