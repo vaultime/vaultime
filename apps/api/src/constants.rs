@@ -144,6 +144,9 @@ pub const LINK_SECRET_HEX_CHARS: usize = 64;
 /// Longest sealed request of a joining phone, as hex: 4 KiB with its nonce
 /// and tag.
 pub const MAX_LINK_REQUEST_HEX_CHARS: usize = 2 * (4096 + 40);
+/// Longest grant a PC seals for a phone, as hex: the account key and up to
+/// 64 ledger keys fit in 8 KiB with its nonce and tag.
+pub const MAX_LINK_GRANT_HEX_CHARS: usize = 2 * (8192 + 40);
 /// How often the server removes stale uploads, unused artwork and expired
 /// sessions, in seconds.
 pub const MAINTENANCE_INTERVAL_SECS: u64 = 60 * 60;

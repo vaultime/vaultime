@@ -34,6 +34,10 @@ impl NewDevice {
             sealed_name: sealed_hex(payload.sealed_name.as_deref(), "sealed_name")?,
         })
     }
+
+    pub(super) fn client_device_id(&self) -> &str {
+        &self.client_device_id
+    }
 }
 
 pub async fn register(
@@ -61,24 +65,7 @@ pub(super) async fn upsert(
         app_version,
         sealed_name,
     } = device;
-    // One registration at a time per account, so two at once cannot both
-    // take the last free place.
-    lock_account(tx, "devices", account_id).await?;
-    let (known, devices) = sqlx::query_as::<_, (bool, i64)>(
-        "SELECT
-             EXISTS(SELECT 1 FROM cloud_devices WHERE account_id = $1 AND client_device_id = $2),
-             (SELECT COUNT(*) FROM cloud_devices WHERE account_id = $1)",
-    )
-    .bind(account_id)
-    .bind(&client_device_id)
-    .fetch_one(&mut **tx)
-    .await?;
-    if !known && devices >= MAX_DEVICES_PER_ACCOUNT {
-        return Err(AppError::conflict(format!(
-            "an account can register up to {MAX_DEVICES_PER_ACCOUNT} devices"
-        )));
-    }
-
+    has_room_for(tx, account_id, &client_device_id).await?;
     let row = sqlx::query_as::<_, DeviceResponse>(
         r#"
         INSERT INTO cloud_devices (
@@ -225,6 +212,33 @@ async fn remove_row(db: &PgPool, account_id: Uuid, device_id: Uuid) -> AppResult
 
 /// Waits for and holds, until `tx` ends, the lock of `what` for the account,
 /// so counts read in `tx` stay true until it commits.
+/// Checks that the account has a place for the device `client_device_id`,
+/// as a device it knows or a new one below the cap. Holds the account's
+/// device lock until `tx` ends, so two registrations at once cannot both
+/// take the last free place.
+pub(super) async fn has_room_for(
+    tx: &mut Transaction<'_, Postgres>,
+    account_id: Uuid,
+    client_device_id: &str,
+) -> AppResult<()> {
+    lock_account(tx, "devices", account_id).await?;
+    let (known, devices) = sqlx::query_as::<_, (bool, i64)>(
+        "SELECT
+             EXISTS(SELECT 1 FROM cloud_devices WHERE account_id = $1 AND client_device_id = $2),
+             (SELECT COUNT(*) FROM cloud_devices WHERE account_id = $1)",
+    )
+    .bind(account_id)
+    .bind(client_device_id)
+    .fetch_one(&mut **tx)
+    .await?;
+    if !known && devices >= MAX_DEVICES_PER_ACCOUNT {
+        return Err(AppError::conflict(format!(
+            "an account can register up to {MAX_DEVICES_PER_ACCOUNT} devices"
+        )));
+    }
+    Ok(())
+}
+
 pub(super) async fn lock_account(
     tx: &mut Transaction<'_, Postgres>,
     what: &str,

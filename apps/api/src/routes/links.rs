@@ -12,18 +12,29 @@
 use std::net::SocketAddr;
 
 use axum::Json;
+use axum::body::Bytes;
 use axum::extract::{ConnectInfo, Path, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::{HeaderMap, Method, StatusCode, Uri};
+use axum::response::{IntoResponse, Response};
 use chrono::{DateTime, Utc};
+use serde_json::Value;
 use sha2::{Digest, Sha256};
+use uuid::Uuid;
 
+use super::accounts::open_session_family;
+use super::devices::{NewDevice, has_room_for};
 use crate::AppState;
 use crate::auth::DeviceSession;
-use crate::constants::{LINK_LIFETIME_SECS, LINK_SECRET_HEX_CHARS, MAX_LINK_REQUEST_HEX_CHARS};
+use crate::challenges::signed_by_session;
+use crate::constants::{
+    LINK_LIFETIME_SECS, LINK_SECRET_HEX_CHARS, MAX_LINK_GRANT_HEX_CHARS, MAX_LINK_REQUEST_HEX_CHARS,
+};
 use crate::error::{AppError, AppResult};
+use crate::keys::same_hash;
 use crate::limits::client_key;
 use crate::models::{
-    JoinLinkRequest, LinkOpenedResponse, LinkResponse, LinkStateResponse, OpenLinkRequest,
+    AccountResponse, ApproveLinkRequest, ClaimLinkRequest, JoinLinkRequest, LinkClaimedResponse,
+    LinkOpenedResponse, LinkResponse, LinkStateResponse, OpenLinkRequest, RegisterDeviceRequest,
 };
 
 /// A link that is still open. The same for every way it can be gone, so a
@@ -96,6 +107,70 @@ pub async fn end(
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// The PC lets the phone that joined in, a change the account signs. The
+/// phone may then claim its session.
+pub async fn approve(
+    session: DeviceSession,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> AppResult<StatusCode> {
+    let payload: ApproveLinkRequest = serde_json::from_slice(&body)
+        .map_err(|error| AppError::bad_request(format!("the request is no approval: {error}")))?;
+    let device = NewDevice::of(&payload.device)?;
+    let claim_hash = secret_hex(&payload.claim_hash, "claim_hash")?;
+    let grant = sealed_hex(&payload.grant, MAX_LINK_GRANT_HEX_CHARS, "grant")?;
+    signed_by_session(&state.db, &session, &headers, (&method, &uri), &body).await?;
+
+    let mut tx = state.db.begin().await?;
+    let own =
+        sqlx::query_scalar::<_, String>("SELECT client_device_id FROM cloud_devices WHERE id = $1")
+            .bind(session.device_id)
+            .fetch_one(&mut *tx)
+            .await?;
+    if own == device.client_device_id() {
+        return Err(AppError::bad_request(
+            "a phone cannot join as the PC that lets it in",
+        ));
+    }
+    has_room_for(&mut tx, session.account_id, device.client_device_id()).await?;
+    let approved = sqlx::query(
+        r#"UPDATE cloud_links
+           SET state = 'approved', approved_device = $3, claim_hash = $4, "grant" = $5
+           WHERE id = $1 AND account_id = $2 AND state = 'joined' AND expires_at > NOW()"#,
+    )
+    .bind(id.to_ascii_lowercase())
+    .bind(session.account_id)
+    .bind(
+        serde_json::to_value(&payload.device)
+            .map_err(|error| AppError::internal(error.to_string()))?,
+    )
+    .bind(&claim_hash)
+    .bind(&grant)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
+    if approved == 0 {
+        let open = sqlx::query_scalar::<_, String>(
+            "SELECT state FROM cloud_links
+             WHERE id = $1 AND account_id = $2 AND expires_at > NOW()",
+        )
+        .bind(id.to_ascii_lowercase())
+        .bind(session.account_id)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or_else(gone)?;
+        return Err(AppError::conflict(format!(
+            "no phone waits to be let in, the link is {open}"
+        )));
+    }
+    tx.commit().await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 /// A phone joins with the token of the QR code and its sealed request. The
 /// same request again is a retry. Another one ends the link, as only one
 /// phone may use a code.
@@ -142,6 +217,94 @@ pub async fn join(
     Ok(Json(LinkStateResponse {
         state: "joined".into(),
     }))
+}
+
+/// The phone asks for its session. Until the PC lets it in it waits, then
+/// it gets a session and the grant. Asking again, as after a lost answer,
+/// ends the session it got before and gives a new one.
+pub async fn claim(
+    State(state): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Json(payload): Json<ClaimLinkRequest>,
+) -> AppResult<Response> {
+    limit(&state, peer, &headers)?;
+    let id = link_id(&payload.token)?;
+    let presented = hex::encode(Sha256::digest(secret_bytes(&payload.claim, "claim")?));
+    let mut tx = state.db.begin().await?;
+    let row = sqlx::query_as::<
+        _,
+        (
+            Uuid,
+            String,
+            Option<Value>,
+            Option<String>,
+            Option<String>,
+            Option<Uuid>,
+        ),
+    >(
+        r#"SELECT account_id, state, approved_device, claim_hash, "grant", session_family
+           FROM cloud_links WHERE id = $1 AND expires_at > NOW() FOR UPDATE"#,
+    )
+    .bind(&id)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or_else(gone)?;
+    let (account_id, link_state, approved_device, claim_hash, grant, family) = row;
+    match link_state.as_str() {
+        "waiting" | "joined" => {
+            return Ok((
+                StatusCode::ACCEPTED,
+                Json(LinkStateResponse { state: link_state }),
+            )
+                .into_response());
+        }
+        "approved" | "claimed" => {}
+        _ => return Err(gone()),
+    }
+    // A wrong secret changes nothing, so the right phone can still claim.
+    let (Some(approved_device), Some(claim_hash), Some(grant)) =
+        (approved_device, claim_hash, grant)
+    else {
+        return Err(gone());
+    };
+    if !same_hash(&claim_hash, &presented) {
+        return Err(gone());
+    }
+    let (username, access_state) = sqlx::query_as::<_, (String, String)>(
+        "UPDATE cloud_accounts SET last_login_at = NOW() WHERE id = $1
+         RETURNING username, access_state",
+    )
+    .bind(account_id)
+    .fetch_one(&mut *tx)
+    .await?;
+    if access_state != "active" {
+        return Err(AppError::forbidden("this account is locked"));
+    }
+    if let Some(family) = family {
+        sqlx::query(
+            "UPDATE cloud_refresh_tokens SET revoked_at = NOW()
+             WHERE family_id = $1 AND revoked_at IS NULL",
+        )
+        .bind(family)
+        .execute(&mut *tx)
+        .await?;
+    }
+    let device: RegisterDeviceRequest = serde_json::from_value(approved_device)
+        .map_err(|error| AppError::internal(error.to_string()))?;
+    let account = AccountResponse {
+        id: account_id,
+        username,
+    };
+    let (session, family) =
+        open_session_family(&mut tx, &state, &headers, account, NewDevice::of(&device)?).await?;
+    sqlx::query("UPDATE cloud_links SET state = 'claimed', session_family = $2 WHERE id = $1")
+        .bind(&id)
+        .bind(family)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(Json(LinkClaimedResponse { session, grant }).into_response())
 }
 
 /// Drops links that expired.
@@ -216,6 +379,17 @@ mod tests {
         (hex::encode(bytes), hex::encode(Sha256::digest(bytes)))
     }
 
+    fn approval(device: &str, claim: &str) -> Value {
+        json!({
+            "device": {
+                "client_device_id": device, "device_name": "Vaultime Android",
+                "platform": "android", "app_version": "0.8.0", "sealed_name": "0a0b",
+            },
+            "claim_hash": hex::encode(Sha256::digest(hex::decode(claim).unwrap())),
+            "grant": "cd".repeat(64),
+        })
+    }
+
     async fn open(server: &Server, pc: &Session, id: &str) {
         let body = json!({ "id": id });
         let (status, answer) = server
@@ -231,6 +405,26 @@ mod tests {
             .await
     }
 
+    async fn claim(server: &Server, token: &str, claim: &str) -> (StatusCode, Value) {
+        let body = json!({ "token": token, "claim": claim });
+        server
+            .send(Method::POST, "/v2/links/claim", None, Some(body))
+            .await
+    }
+
+    async fn approve(
+        server: &Server,
+        account: &NewAccount,
+        pc: &Session,
+        id: &str,
+        body: &Value,
+    ) -> (StatusCode, Value) {
+        let path = format!("/v2/links/{id}/approve");
+        server
+            .change(account, &pc.access, Method::POST, &path, body)
+            .await
+    }
+
     async fn link_state(server: &Server, pc: &Session, id: &str) -> (StatusCode, Value) {
         let path = format!("/v2/links/{id}");
         server
@@ -239,28 +433,65 @@ mod tests {
     }
 
     #[sqlx::test]
-    async fn the_pc_reads_the_request_of_the_phone_that_joined(db: PgPool) {
+    async fn a_phone_joins_and_gets_a_session_once_the_pc_lets_it_in(db: PgPool) {
         let server = Server::new(db);
         let anna = NewAccount::new("anna");
         let pc = server.sign_up_device(&anna).await;
         let (token, id) = token(1);
         open(&server, &pc, &id).await;
-        assert_eq!(link_state(&server, &pc, &id).await.1["state"], "waiting");
         let request = "ab".repeat(80);
         assert_eq!(join(&server, &token, &request).await.0, StatusCode::OK);
         // The same request again is a retry.
         assert_eq!(join(&server, &token, &request).await.0, StatusCode::OK);
+        let secret = "22".repeat(32);
+        let (status, answer) = claim(&server, &token, &secret).await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{answer}");
+        assert_eq!(answer["state"], "joined");
 
         let (status, answer) = link_state(&server, &pc, &id).await;
         assert_eq!(status, StatusCode::OK, "{answer}");
         assert_eq!(answer["state"], "joined");
         assert_eq!(answer["request"], request.as_str());
-        let bob = NewAccount::new("bob");
-        let bob_pc = server.sign_up_device(&bob).await;
-        assert_eq!(
-            link_state(&server, &bob_pc, &id).await.0,
-            StatusCode::NOT_FOUND
-        );
+        let (status, answer) =
+            approve(&server, &anna, &pc, &id, &approval("phone-1", &secret)).await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{answer}");
+
+        let (status, answer) = claim(&server, &token, &secret).await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        assert_eq!(answer["grant"], "cd".repeat(64));
+        assert_eq!(answer["session"]["account"]["username"], "anna");
+        assert_eq!(answer["session"]["device"]["client_device_id"], "phone-1");
+        let phone = Session::of(&answer["session"]);
+        let (status, devices) = server
+            .send(Method::GET, "/v2/devices", Some(&phone.access), None)
+            .await;
+        assert_eq!(status, StatusCode::OK, "{devices}");
+        assert_eq!(devices.as_array().unwrap().len(), 2);
+        assert_eq!(link_state(&server, &pc, &id).await.1["state"], "claimed");
+
+        // A lost answer: asking again ends the first session for a new one.
+        let (status, answer) = claim(&server, &token, &secret).await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        let renewed = Session::of(&answer["session"]);
+        let refresh = |token: &str| json!({ "refresh_token": token });
+        let (status, _) = server
+            .send(
+                Method::POST,
+                "/v2/auth/refresh",
+                None,
+                Some(refresh(&phone.refresh)),
+            )
+            .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        let (status, answer) = server
+            .send(
+                Method::POST,
+                "/v2/auth/refresh",
+                None,
+                Some(refresh(&renewed.refresh)),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
     }
 
     #[sqlx::test]
@@ -270,16 +501,77 @@ mod tests {
         let pc = server.sign_up_device(&anna).await;
         let (token, id) = token(1);
         open(&server, &pc, &id).await;
-        let request = "ab".repeat(80);
-        assert_eq!(join(&server, &token, &request).await.0, StatusCode::OK);
+        assert_eq!(
+            join(&server, &token, &"ab".repeat(80)).await.0,
+            StatusCode::OK
+        );
         let (status, answer) = join(&server, &token, &"ef".repeat(80)).await;
         assert_eq!(status, StatusCode::CONFLICT, "{answer}");
 
         assert_eq!(link_state(&server, &pc, &id).await.1["state"], "ended");
+        let secret = "22".repeat(32);
         assert_eq!(
-            join(&server, &token, &request).await.0,
+            claim(&server, &token, &secret).await.0,
             StatusCode::NOT_FOUND
         );
+        let (status, _) = approve(&server, &anna, &pc, &id, &approval("phone-1", &secret)).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+    }
+
+    #[sqlx::test]
+    async fn only_the_account_lets_a_phone_in_and_only_the_phone_claims(db: PgPool) {
+        let server = Server::new(db);
+        let anna = NewAccount::new("anna");
+        let pc = server.sign_up_device(&anna).await;
+        let (token, id) = token(1);
+        open(&server, &pc, &id).await;
+        let secret = "22".repeat(32);
+        let body = approval("phone-1", &secret);
+        // Nobody joined yet.
+        assert_eq!(
+            approve(&server, &anna, &pc, &id, &body).await.0,
+            StatusCode::CONFLICT
+        );
+        assert_eq!(
+            join(&server, &token, &"ab".repeat(80)).await.0,
+            StatusCode::OK
+        );
+
+        let path = format!("/v2/links/{id}/approve");
+        let (status, _) = server
+            .send(Method::POST, &path, Some(&pc.access), Some(body.clone()))
+            .await;
+        assert_eq!(
+            status,
+            StatusCode::FORBIDDEN,
+            "a token alone lets nobody in"
+        );
+        let own = approval("pc-anna", &secret);
+        assert_eq!(
+            approve(&server, &anna, &pc, &id, &own).await.0,
+            StatusCode::BAD_REQUEST
+        );
+        let bob = NewAccount::new("bob");
+        let bob_pc = server.sign_up_device(&bob).await;
+        assert_eq!(
+            link_state(&server, &bob_pc, &id).await.0,
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            approve(&server, &bob, &bob_pc, &id, &body).await.0,
+            StatusCode::NOT_FOUND
+        );
+
+        assert_eq!(
+            approve(&server, &anna, &pc, &id, &body).await.0,
+            StatusCode::NO_CONTENT
+        );
+        // A wrong secret gets nothing and changes nothing.
+        assert_eq!(
+            claim(&server, &token, &"33".repeat(32)).await.0,
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(claim(&server, &token, &secret).await.0, StatusCode::OK);
     }
 
     #[sqlx::test]
@@ -301,13 +593,14 @@ mod tests {
             StatusCode::NOT_FOUND
         );
 
+        assert_eq!(join(&server, &second, &request).await.0, StatusCode::OK);
         let path = format!("/v2/links/{second_id}");
         let (status, _) = server
             .send(Method::DELETE, &path, Some(&pc.access), None)
             .await;
         assert_eq!(status, StatusCode::NO_CONTENT);
         assert_eq!(
-            join(&server, &second, &request).await.0,
+            claim(&server, &second, &"22".repeat(32)).await.0,
             StatusCode::NOT_FOUND
         );
 

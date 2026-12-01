@@ -246,6 +246,20 @@ async fn open_session(
     account: AccountResponse,
     device: NewDevice,
 ) -> AppResult<SessionResponse> {
+    Ok(open_session_family(tx, state, headers, account, device)
+        .await?
+        .0)
+}
+
+/// `open_session`, with the family of the session's refresh tokens, which
+/// ends the session.
+pub(super) async fn open_session_family(
+    tx: &mut Transaction<'_, Postgres>,
+    state: &AppState,
+    headers: &HeaderMap,
+    account: AccountResponse,
+    device: NewDevice,
+) -> AppResult<(SessionResponse, Uuid)> {
     let device = upsert(tx, account.id, device).await?;
     let session = DeviceSession {
         account_id: account.id,
@@ -265,14 +279,15 @@ async fn open_session(
     )
     .await?;
     let (access_token, expires_at) = create_device_access_token(&state.config, &session)?;
-    Ok(SessionResponse {
+    let response = SessionResponse {
         access_token,
         refresh_token,
         expires_at,
         refresh_expires_at,
         account,
         device,
-    })
+    };
+    Ok((response, session.family_id))
 }
 
 /// Checks a login key. A right one gets the wrapped account key and a

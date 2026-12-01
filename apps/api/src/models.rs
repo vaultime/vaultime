@@ -147,15 +147,36 @@ pub struct LinkResponse {
     pub expires_at: DateTime<Utc>,
 }
 
+/// The PC lets the phone in: the device row the phone gets, the hash of
+/// the secret it claims with and the grant sealed to it.
+#[derive(Debug, Deserialize)]
+pub struct ApproveLinkRequest {
+    pub device: RegisterDeviceRequest,
+    pub claim_hash: String,
+    pub grant: String,
+}
+
 #[derive(Debug, Deserialize)]
 pub struct JoinLinkRequest {
     pub token: String,
     pub request: String,
 }
 
+#[derive(Debug, Deserialize)]
+pub struct ClaimLinkRequest {
+    pub token: String,
+    pub claim: String,
+}
+
 #[derive(Debug, Serialize)]
 pub struct LinkStateResponse {
     pub state: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct LinkClaimedResponse {
+    pub session: SessionResponse,
+    pub grant: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -195,7 +216,7 @@ pub struct AuthUserResponse {
     pub email: String,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 pub struct RegisterDeviceRequest {
     pub client_device_id: String,
     pub device_name: String,
