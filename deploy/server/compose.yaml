@@ -5,7 +5,8 @@
 # and start it with `docker compose up -d`. Add `--profile caddy` on a server
 # of its own, and Caddy in front gets a certificate for VAULTIME_DOMAIN by
 # itself. Behind a reverse proxy you already run, point it at VAULTIME_PORT
-# on this machine instead.
+# on this machine instead. At home without an address of its own, it answers
+# over https itself with VAULTIME_OWN_CERTIFICATE and VAULTIME_LISTEN.
 
 name: vaultime
 
@@ -27,9 +28,10 @@ services:
       VAULTIME_OPEN_SIGNUPS: ${VAULTIME_OPEN_SIGNUPS:-false}
     volumes:
       - backups:/data
-    # Only this machine reaches it directly, everyone else through https.
+    # Only this machine reaches it directly, everyone else through https,
+    # unless it answers over https itself.
     ports:
-      - 127.0.0.1:${VAULTIME_PORT:-8080}:8080
+      - ${VAULTIME_LISTEN:-127.0.0.1}:${VAULTIME_PORT:-8080}:8080
 
   db:
     image: postgres:17-alpine

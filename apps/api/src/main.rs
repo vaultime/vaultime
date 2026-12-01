@@ -13,10 +13,12 @@ mod models;
 mod routes;
 #[cfg(all(test, feature = "db-tests"))]
 mod testing;
+mod tls;
 
 use std::io::IsTerminal;
 use std::sync::Arc;
 
+use axum::serve::ListenerExt;
 use config::Config;
 use constants::DB_MAX_CONNECTIONS;
 use error::AppError;
@@ -76,9 +78,23 @@ async fn main() -> Result<(), AppError> {
         );
     }
 
-    axum::serve(listener, routes::service(state))
-        .with_graceful_shutdown(shutdown)
-        .await?;
+    let service = routes::service(state.clone());
+    if state.config.own_certificate {
+        let own = tls::own_certificate(&state.config.backup_root)?;
+        info!(
+            "answering over https with its own certificate, whose fingerprint players compare: {}",
+            own.fingerprint
+        );
+        // Taps the stream so the routes still see the client's address.
+        let listener = tls::TlsListener::new(listener, own.config).tap_io(|_| {});
+        axum::serve(listener, service)
+            .with_graceful_shutdown(shutdown)
+            .await?;
+    } else {
+        axum::serve(listener, service)
+            .with_graceful_shutdown(shutdown)
+            .await?;
+    }
 
     Ok(())
 }

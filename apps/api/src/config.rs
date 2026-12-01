@@ -9,8 +9,8 @@ use crate::auth::signup_code_digest;
 use crate::constants::{
     DEFAULT_MAX_ACCOUNT_BYTES, DEFAULT_MAX_BACKUP_BYTES, DEFAULT_MAX_COMPLETE_BACKUPS_PER_ACCOUNT,
     DEFAULT_MAX_PENDING_BACKUPS_PER_ACCOUNT, DEFAULT_MIN_BACKUP_INTERVAL_SECS,
-    DEFAULT_OPEN_SIGNUPS, DEFAULT_REFRESH_REUSE_GRACE_SECS, DEFAULT_STALE_PENDING_BACKUP_SECS,
-    MIN_SECRET_CHARS, MIN_SIGNUP_CODE_CHARS,
+    DEFAULT_OPEN_SIGNUPS, DEFAULT_OWN_CERTIFICATE, DEFAULT_REFRESH_REUSE_GRACE_SECS,
+    DEFAULT_STALE_PENDING_BACKUP_SECS, MIN_SECRET_CHARS, MIN_SIGNUP_CODE_CHARS,
 };
 use crate::error::AppError;
 
@@ -22,6 +22,8 @@ pub struct Config {
     pub backup_root: PathBuf,
     pub access_token_secret: String,
     pub refresh_token_pepper: String,
+    /// Whether the server answers over https with a certificate of its own.
+    pub own_certificate: bool,
     /// Whether the server takes new accounts at all.
     pub open_signups: bool,
     /// The digest of the code new accounts need, when the operator set one.
@@ -50,6 +52,7 @@ impl Config {
             backup_root: PathBuf::from(env_var("VAULTIME_BACKUP_ROOT")?),
             access_token_secret: env_secret("VAULTIME_ACCESS_TOKEN_SECRET")?,
             refresh_token_pepper: env_secret("VAULTIME_REFRESH_TOKEN_PEPPER")?,
+            own_certificate: env_bool("VAULTIME_OWN_CERTIFICATE", DEFAULT_OWN_CERTIFICATE)?,
             open_signups: env_bool("VAULTIME_OPEN_SIGNUPS", DEFAULT_OPEN_SIGNUPS)?,
             signup_code_digest: env_signup_code("VAULTIME_SIGNUP_CODE")?,
             max_accounts: parse_max_accounts(
@@ -204,6 +207,7 @@ impl Config {
             backup_root: env::temp_dir(),
             access_token_secret: "test-access-secret".into(),
             refresh_token_pepper: "test-pepper".into(),
+            own_certificate: false,
             open_signups: false,
             signup_code_digest: None,
             max_accounts: None,

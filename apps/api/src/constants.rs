@@ -78,6 +78,10 @@ pub const USERNAME_MAX_CHARS: usize = 64;
 /// Whether the server takes new accounts when `VAULTIME_OPEN_SIGNUPS` is
 /// unset. Closed, so a server only opens on purpose.
 pub const DEFAULT_OPEN_SIGNUPS: bool = false;
+/// Whether the server answers over https with a certificate of its own when
+/// `VAULTIME_OWN_CERTIFICATE` is unset. Off, as Caddy or the proxy of a NAS
+/// usually answers over https in front of it.
+pub const DEFAULT_OWN_CERTIFICATE: bool = false;
 /// Shortest access token secret and refresh token pepper, in characters.
 /// Operators fill them in by hand, `openssl rand -hex 32` gives 64.
 pub const MIN_SECRET_CHARS: usize = 32;
@@ -173,3 +177,19 @@ pub const DEFAULT_STALE_PENDING_BACKUP_SECS: i64 = 60 * SECS_PER_MINUTE;
 /// Most blob ids a client may ask about or refer to in one request. Same as
 /// `MAX_ARTWORK_IDS_PER_REQUEST` in the desktop core's `constants.rs`.
 pub const MAX_BLOB_IDS_PER_REQUEST: usize = 10_000;
+
+// https with a certificate of its own
+
+/// Folder in the data folder that keeps the certificate.
+pub const CERTIFICATE_DIR: &str = "certificate";
+/// The certificate, as PEM.
+pub const CERTIFICATE_FILE: &str = "certificate.pem";
+/// Its private key, as PEM, readable by the server alone.
+pub const CERTIFICATE_KEY_FILE: &str = "key.pem";
+/// The name in the certificate. Players pin it by its fingerprint, so no
+/// address needs to be in it.
+pub const CERTIFICATE_NAME: &str = "vaultime";
+/// Longest a client may take for its TLS handshake.
+pub const TLS_HANDSHAKE_TIMEOUT_SECS: u64 = 10;
+/// Wait before taking connections again after the system refused one.
+pub const ACCEPT_RETRY_MS: u64 = 1000;
