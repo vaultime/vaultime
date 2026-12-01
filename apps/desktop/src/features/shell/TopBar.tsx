@@ -4,6 +4,7 @@
 import { useState, type ReactNode } from "react";
 import { useLocation, useNavigate, useNavigationType } from "react-router";
 import { ChevronLeft, ChevronRight, Search } from "lucide-react";
+import { PHONE } from "@/lib/platform";
 import { cn } from "@/lib/utils";
 import { useHistoryPlace } from "./history";
 
@@ -40,7 +41,7 @@ export function TopBar({ scrolled, onSearch }: { scrolled: boolean; onSearch: ()
         </kbd>
       </button>
       {/* As wide as the two buttons, so the search sits in the middle. */}
-      <span aria-hidden="true" className="w-[66px] shrink-0 pointer-coarse:hidden" />
+      <span aria-hidden="true" className={cn("w-[66px] shrink-0", PHONE && "pointer-coarse:hidden")} />
     </div>
   );
 }
@@ -63,8 +64,11 @@ function StepButton({
       title={label}
       disabled={disabled}
       onClick={onClick}
-      // A touch screen goes back with the system's own gesture, so only a mouse gets the pair.
-      className="flex size-[30px] shrink-0 items-center justify-center rounded-full bg-scrim/40 text-soft transition-colors hover:text-text focus-visible:ring-2 focus-visible:ring-accent/60 focus-visible:outline-none disabled:text-faint/50 pointer-coarse:hidden"
+      // A phone's touch screen goes back with Android's own gesture, which a desktop's lacks.
+      className={cn(
+        "flex size-[30px] shrink-0 items-center justify-center rounded-full bg-scrim/40 text-soft transition-colors hover:text-text focus-visible:ring-2 focus-visible:ring-accent/60 focus-visible:outline-none disabled:text-faint/50",
+        PHONE && "pointer-coarse:hidden",
+      )}
     >
       {children}
     </button>

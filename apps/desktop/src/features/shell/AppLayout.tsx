@@ -91,7 +91,8 @@ export function AppLayout() {
   return (
     <div
       className={cn(
-        "relative isolate grid h-screen grid-rows-[minmax(0,1fr)_auto] overflow-hidden bg-window text-text",
+        // The foot takes a row of its own only when there is one, as a phone often shows no live bar.
+        "relative isolate grid h-screen grid-rows-[minmax(0,1fr)] overflow-hidden bg-window text-text",
         compact
           ? "grid-cols-[minmax(0,1fr)] [--gutter:1rem] [--top-bar:calc(56px+var(--inset-top,0px))]"
           : windowClass === "medium"

@@ -373,12 +373,13 @@ App logs: `%LOCALAPPDATA%\com.vaultime.app\logs` on Windows and
 - Shell like a music player: the rail, the page and the live bar are panels
   on the darker window tone. The rail lists Home, Journal and Stats, the
   library with All games, and the games played last, with Cloud and Settings
-  in its foot. A bar over the top of the page holds the search that opens
-  the Ctrl+K command palette, and with a mouse back, forward and the
-  shortcut. The live bar at the bottom takes a wash of the running game's
-  colors. A phone sees no game run, so in its place the read
-  status says up to when the usage history is counted, on Home and in the
-  rail's foot, and the live bar shows only a timer for play away.
+  in its foot. A bar over the top of the page holds back, forward and the
+  search that opens the Ctrl+K command palette. A phone's touch screen
+  leaves back and forward to Android's gesture, and the shortcut shows only
+  with a mouse. The live bar at the bottom takes a wash of the running
+  game's colors. A phone sees no game run, so in its place the read status
+  says up to when the usage history is counted, on Home and in the rail's
+  foot, and the live bar shows only a timer for play away.
 - A window narrower than 600 or lower than 480 CSS pixels, Material's compact
   class, as on a phone, takes the compact shell instead (`useCompactWindow`):
   tabs at the foot for Home, Journal, Stats and Library (`TABS` in
