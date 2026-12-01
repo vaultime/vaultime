@@ -2,8 +2,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { useEffect, useEffectEvent, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
-import { CLOUD_AUTO_BACKUP_CHECK_MS } from "@/lib/constants";
-import { CAN } from "@/lib/platform";
+import { CLOUD_AUTO_BACKUP_CHECK_MS, PHONE_CLOUD_CHECK_MS } from "@/lib/constants";
+import { CAN, PHONE } from "@/lib/platform";
+import { usePageVisible } from "@/lib/use-page-visible";
 import { SETTINGS } from "@/lib/settings";
 import { useSettings } from "@/features/settings/settings-context";
 import { CloudSessionContext, type CloudSessionContextValue } from "./cloud-context";
@@ -35,17 +36,21 @@ export function CloudSessionProvider({ children }: { children: ReactNode }) {
   }, [reloads]);
 
   // Backs up and merges while this PC is signed in, at once and then on
-  // every check. Turning automatic backups on checks at once too.
+  // every check. Turning automatic backups on checks at once too. A phone
+  // syncs through it while Vaultime is in front, at once each time it
+  // comes back, as Android stops the page behind other apps.
   const accountId = state.account?.account_id ?? null;
+  const visible = usePageVisible();
+  const awake = !PHONE || visible;
   useEffect(() => {
-    if (initializing || !accountId) return;
+    if (initializing || !accountId || !awake) return;
     const first = window.setTimeout(() => void store.checkCloud(), 0);
-    const timer = window.setInterval(() => void store.checkCloud(), CLOUD_AUTO_BACKUP_CHECK_MS);
+    const timer = window.setInterval(() => void store.checkCloud(), PHONE ? PHONE_CLOUD_CHECK_MS : CLOUD_AUTO_BACKUP_CHECK_MS);
     return () => {
       window.clearTimeout(first);
       window.clearInterval(timer);
     };
-  }, [store, initializing, accountId, state.autoBackup]);
+  }, [store, initializing, accountId, state.autoBackup, awake]);
 
   const value = useMemo<CloudSessionContextValue>(
     () => ({
@@ -84,6 +89,8 @@ export function CloudSessionProvider({ children }: { children: ReactNode }) {
       discardCloudMerge: store.discardCloudMerge,
       waitingMerges: state.waitingMerges,
       reclaimPc: store.reclaimPc,
+      homeNetwork: state.homeNetwork,
+      allowHomeNetwork: store.allowHomeNetwork,
     }),
     [store, state, enabled, initializing],
   );

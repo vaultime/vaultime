@@ -169,7 +169,6 @@ export const SAMPLE_POPUPS: SamplePopup[] = [
     text: "Cloud",
     sources: ["features/cloud/BackupDialogs.tsx"],
     open: click(/^Restore$/),
-    only: "desktop",
   },
   {
     name: "delete a backup",
@@ -177,7 +176,6 @@ export const SAMPLE_POPUPS: SamplePopup[] = [
     text: "Cloud",
     sources: ["features/cloud/BackupDialogs.tsx"],
     open: click(/^Delete /),
-    only: "desktop",
   },
   {
     name: "change the password",
@@ -185,7 +183,6 @@ export const SAMPLE_POPUPS: SamplePopup[] = [
     text: "Cloud",
     sources: ["features/cloud/ChangePasswordDialog.tsx"],
     open: none,
-    only: "desktop",
   },
   {
     name: "the recovery key",
@@ -193,7 +190,6 @@ export const SAMPLE_POPUPS: SamplePopup[] = [
     text: "Cloud",
     sources: ["features/cloud/RecoveryKeyDialog.tsx"],
     open: click(/^New recovery key$/),
-    only: "desktop",
   },
   {
     name: "a day of the year",

@@ -43,7 +43,7 @@ use crate::cloud::session::Online;
 use crate::constants::{
     ARCHIVE_FILE_MODE, ASSET_CACHE_DIR, BACKUP_KEY_BYTES, CLOUD_AUTO_BACKUP_INTERVAL_SECS,
     CLOUD_AUTO_BACKUP_SETTING, CLOUD_TRANSFER_TIMEOUT, CLOUD_UPLOADED_SETTING, DATABASE_FILE,
-    MAX_ARTWORK_IDS_PER_REQUEST,
+    MAX_ARTWORK_IDS_PER_REQUEST, PHONE_CLOUD_BACKUP_INTERVAL_SECS,
 };
 use crate::db::connection::Database;
 use crate::db::repo::{devices, settings};
@@ -475,7 +475,18 @@ pub fn back_up_if_due(
     let last: Option<Uploaded> = settings::get_setting(db, CLOUD_UPLOADED_SETTING)?
         .and_then(|stored| serde_json::from_str(&stored).ok());
     let fingerprint = fingerprint::fingerprint(db, asset_manager.cache_dir())?;
-    if !due(newest.as_ref(), last.as_ref(), &fingerprint, Utc::now()) {
+    let interval = if cfg!(mobile) {
+        PHONE_CLOUD_BACKUP_INTERVAL_SECS
+    } else {
+        CLOUD_AUTO_BACKUP_INTERVAL_SECS
+    };
+    if !due(
+        newest.as_ref(),
+        last.as_ref(),
+        &fingerprint,
+        Utc::now(),
+        interval,
+    ) {
         return Ok(None);
     }
     let result = upload(
@@ -491,19 +502,20 @@ pub fn back_up_if_due(
 }
 
 /// Whether the automatic cloud backup is due: this PC has none on the
-/// server, or its newest is a day old and it changed since `last`, its last
-/// upload.
+/// server, or its newest is `interval_secs` old and it changed since `last`,
+/// its last upload.
 fn due(
     newest: Option<&RemoteBackupRecord>,
     last: Option<&Uploaded>,
     fingerprint: &str,
     now: DateTime<Utc>,
+    interval_secs: i64,
 ) -> bool {
     let Some(newest) = newest else {
         return true;
     };
-    let fresh = instant(&newest.uploaded_at)
-        .is_some_and(|at| now - at < TimeDelta::seconds(CLOUD_AUTO_BACKUP_INTERVAL_SECS));
+    let fresh =
+        instant(&newest.uploaded_at).is_some_and(|at| now - at < TimeDelta::seconds(interval_secs));
     let unchanged =
         last.is_some_and(|last| last.backup_id == newest.id && last.fingerprint == fingerprint);
     !(fresh || unchanged)
@@ -1308,34 +1320,66 @@ mod tests {
         assert!(artwork_target(root, "asset-cache/game/../../x").is_err());
     }
 
+    /// A complete backup the server took at `uploaded_at`.
+    fn backup_at(uploaded_at: &str) -> RemoteBackupRecord {
+        serde_json::from_value(json!({
+            "id": "b1", "label": null, "storage_key": "k", "checksum": "c",
+            "size_bytes": 1, "backup_created_at": uploaded_at, "uploaded_at": uploaded_at,
+            "status": "complete", "client_device_id": null, "metadata_json": null,
+        }))
+        .unwrap()
+    }
+
+    fn noon() -> DateTime<Utc> {
+        DateTime::parse_from_rfc3339("2026-12-02T12:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc)
+    }
+
     #[test]
     fn the_automatic_backup_waits_a_day_and_for_a_change() {
-        let now = DateTime::parse_from_rfc3339("2026-12-02T12:00:00Z")
-            .unwrap()
-            .with_timezone(&Utc);
-        let record = |uploaded_at: &str| -> RemoteBackupRecord {
-            serde_json::from_value(json!({
-                "id": "b1", "label": null, "storage_key": "k", "checksum": "c",
-                "size_bytes": 1, "backup_created_at": uploaded_at, "uploaded_at": uploaded_at,
-                "status": "complete", "client_device_id": null, "metadata_json": null,
-            }))
-            .unwrap()
-        };
         let uploaded = |backup_id: &str, fingerprint: &str| Uploaded {
             backup_id: backup_id.into(),
             fingerprint: fingerprint.into(),
         };
-        let fresh = record("2026-12-02T08:00:00Z");
-        let old = record("2026-12-01T11:00:00Z");
+        let fresh = backup_at("2026-12-02T08:00:00Z");
+        let old = backup_at("2026-12-01T11:00:00Z");
+        let due_after = |newest: Option<&RemoteBackupRecord>, last: Option<Uploaded>| {
+            due(
+                newest,
+                last.as_ref(),
+                "f1",
+                noon(),
+                CLOUD_AUTO_BACKUP_INTERVAL_SECS,
+            )
+        };
 
-        assert!(due(None, None, "f1", now));
-        assert!(!due(Some(&fresh), None, "f1", now));
-        assert!(due(Some(&old), None, "f1", now));
+        assert!(due_after(None, None));
+        assert!(!due_after(Some(&fresh), None));
+        assert!(due_after(Some(&old), None));
         // Unchanged since that backup, so it waits however old it is.
-        assert!(!due(Some(&old), Some(&uploaded("b1", "f1")), "f1", now));
-        assert!(due(Some(&old), Some(&uploaded("b1", "f0")), "f1", now));
+        assert!(!due_after(Some(&old), Some(uploaded("b1", "f1"))));
+        assert!(due_after(Some(&old), Some(uploaded("b1", "f0"))));
         // The server lost it, or it is another one.
-        assert!(due(Some(&old), Some(&uploaded("b0", "f1")), "f1", now));
+        assert!(due_after(Some(&old), Some(uploaded("b0", "f1"))));
+    }
+
+    #[test]
+    fn a_phone_backs_up_once_the_server_takes_another() {
+        let due_after = |uploaded_at: &str| {
+            let newest = backup_at(uploaded_at);
+            due(
+                Some(&newest),
+                None,
+                "f1",
+                noon(),
+                PHONE_CLOUD_BACKUP_INTERVAL_SECS,
+            )
+        };
+        // Within the server's 15 minutes and the room past them, then due.
+        assert!(!due_after("2026-12-02T11:46:00Z"));
+        assert!(!due_after("2026-12-02T11:41:00Z"));
+        assert!(due_after("2026-12-02T11:39:00Z"));
     }
 
     #[test]

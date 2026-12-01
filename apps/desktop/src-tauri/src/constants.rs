@@ -527,8 +527,11 @@ pub const CLOSE_TO_TRAY_SETTING: &str = "close_to_tray";
 /// `SETTINGS.cloudAutoBackup` in `lib/settings.ts`.
 pub const CLOUD_AUTO_BACKUP_SETTING: &str = "cloud_auto_backup_enabled";
 /// Age of this PC's newest cloud backup at which the automatic one is due.
-/// Same as `CLOUD_AUTO_BACKUP_INTERVAL_MS` in `constants.ts`.
 pub const CLOUD_AUTO_BACKUP_INTERVAL_SECS: i64 = 24 * 60 * 60;
+/// The same on a phone, which syncs through its backups: past the server's
+/// 15 minute floor between two backups of a device, with room for a clock
+/// that runs ahead. Same as `PHONE_CLOUD_BACKUP_INTERVAL_MS` in the pages.
+pub const PHONE_CLOUD_BACKUP_INTERVAL_SECS: i64 = 20 * 60;
 /// Setting with the id and fingerprint of this PC's last cloud backup, as
 /// JSON, so the automatic one waits until something changed.
 pub const CLOUD_UPLOADED_SETTING: &str = "cloud_uploaded";

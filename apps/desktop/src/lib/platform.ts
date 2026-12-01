@@ -53,14 +53,13 @@ export interface Capabilities {
  * The desktop app does it all. The demo on the website stays in its page and
  * leaves nothing behind. A phone has no tray, window sizes or programs to
  * watch, colors its bars where a desktop colors its title bar, sees no game
- * run, has no Steam, updates through its store app, shares pictures and opens
- * files only through the share sheet and backs up to a server only through
- * Android's keystore and certificates, which it does not have yet.
+ * run, has no Steam, updates through its store app, and shares pictures and
+ * opens files only through the share sheet.
  */
 export const CAN: Capabilities = {
   useFiles: !DEMO && !PHONE,
   goOnline: !DEMO,
-  cloudBackup: !DEMO && !PHONE,
+  cloudBackup: !DEMO,
   meetOtherPcs: !DEMO,
   watchPrograms: !DEMO && !PHONE,
   runInBackground: !DEMO && !PHONE,

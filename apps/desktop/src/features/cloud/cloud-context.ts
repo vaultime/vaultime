@@ -17,7 +17,7 @@ import type {
   MergeSummary,
   OldAccount,
 } from "@/lib/types";
-import type { ShownRecoveryKey } from "./cloud-store";
+import type { HomeNetwork, ShownRecoveryKey } from "./cloud-store";
 
 export interface CloudSessionContextValue {
   /** Whether this PC uses cloud backup, which brings the Cloud page. Off on new installs. */
@@ -76,6 +76,10 @@ export interface CloudSessionContextValue {
   waitingMerges: AutoMerge[];
   /** Takes this PC's place back from another install that backs up as it. */
   reclaimPc: () => Promise<void>;
+  /** On a phone, why its server at home is out of reach, until it is in reach. */
+  homeNetwork: HomeNetwork | null;
+  /** Asks the player for the network at home, then checks the cloud again. */
+  allowHomeNetwork: () => Promise<void>;
 }
 
 export const CloudSessionContext = createContext<CloudSessionContextValue | null>(null);

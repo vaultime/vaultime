@@ -5,9 +5,10 @@
 // call to the core, which keeps the sign-in and the keys. The calls are
 // bound once, so pages and effects can depend on them.
 
-import { info, warn } from "@/lib/platform";
+import { info, PHONE, warn } from "@/lib/platform";
 import { SETTINGS, type SaveSetting } from "@/lib/settings";
 import {
+  allowServer,
   checkCloudServer,
   cloudAccount,
   cloudBackUpIfDue,
@@ -34,9 +35,19 @@ import {
   cloudUpload,
   discardCloudMerge as discardCloudMergeCommand,
   isDevelopmentBuild,
+  mayReachServer,
 } from "@/lib/tauri";
 import type { AutoMerge, CloudAccount, CloudServerInfo, GameChoice, OldAccount } from "@/lib/types";
 import { coreErrorKind, describeError, logFailure } from "@/lib/utils";
+
+/**
+ * Why a phone cannot reach its server at home, which Android 17 lets only
+ * time out until the player allows Nearby devices: not asked yet, or refused.
+ */
+export type HomeNetwork = "ask" | "refused";
+
+/** The error of a call to a server at home that Android would let only time out. */
+const HOME_NETWORK_REFUSED = "Android keeps Vaultime from your server at home until you allow Nearby devices for it.";
 
 /** A recovery key to show once, and whether it replaced the account's earlier one. */
 export interface ShownRecoveryKey {
@@ -64,6 +75,8 @@ export interface CloudState {
   waitingMerges: AutoMerge[];
   /** Kept here until the player says they saved it, so leaving the Cloud page never loses it. */
   recoveryKey: ShownRecoveryKey | null;
+  /** On a phone, why its server at home is out of reach, until it is in reach. */
+  homeNetwork: HomeNetwork | null;
 }
 
 /** The settings the cloud starts from and saves to. */
@@ -101,6 +114,7 @@ export class CloudStore {
       autoBackupError: null,
       waitingMerges: [],
       recoveryKey: null,
+      homeNetwork: null,
     };
   }
 
@@ -170,6 +184,7 @@ export class CloudStore {
    */
   private async signedIn<T>(work: () => Promise<T>): Promise<T> {
     const generation = this.generation;
+    if (!(await this.reachable(this.state.account?.server, false))) throw new Error(HOME_NETWORK_REFUSED);
     try {
       return await work();
     } catch (error) {
@@ -186,6 +201,8 @@ export class CloudStore {
    */
   readonly checkCloud = async () => {
     const generation = this.generation;
+    // The Cloud page asks the player, so nothing fails meanwhile.
+    if (!(await this.reachable(this.state.account?.server, false).catch(() => true))) return;
     if (this.state.autoBackup) {
       try {
         const uploaded = await this.signedIn(cloudBackUpIfDue);
@@ -225,9 +242,31 @@ export class CloudStore {
     if (enabled !== this.state.autoBackup) this.set({ autoBackup: enabled });
   };
 
+  /**
+   * On a phone, whether Vaultime may reach the server at `address`. `ask`
+   * asks the player for the network at home where Android still lets it.
+   * Once they refused, the page points to the app's settings until they
+   * allow it there, as Android asks no more.
+   */
+  private async reachable(address: string | null | undefined, ask: boolean): Promise<boolean> {
+    if (!PHONE || !address) return true;
+    const allowed = await (ask ? allowServer(address) : mayReachServer(address));
+    const refused = ask || this.state.homeNetwork === "refused";
+    this.set({ homeNetwork: allowed ? null : refused ? "refused" : "ask" });
+    return allowed;
+  }
+
+  /** Asks the player for the network at home, then checks the cloud again. */
+  readonly allowHomeNetwork = async () => {
+    if (await this.reachable(this.state.account?.server, true)) await this.checkCloud();
+  };
+
   /** Checks the server at `address` and remembers it for this PC. */
-  readonly connectServer = async (address: string) => {
+  readonly connectServer = (address: string) => this.checkServer(address, true);
+
+  private async checkServer(address: string, ask: boolean) {
     const check = ++this.serverChecks;
+    if (!(await this.reachable(address, ask))) throw new Error(HOME_NETWORK_REFUSED);
     const found = await checkCloudServer(address);
     if (check === this.serverChecks) {
       this.set({ server: found });
@@ -248,7 +287,8 @@ export class CloudStore {
     const saved = this.savedServer;
     if (this.reconnected || !saved) return;
     this.reconnected = true;
-    this.connectServer(saved).catch(logFailure("connecting to the server of the last sign-in"));
+    // Only Connect asks for the network at home, never opening the page.
+    this.checkServer(saved, false).catch(logFailure("connecting to the server of the last sign-in"));
   };
 
   /** A new sign-in starts without what the one before left. */
@@ -318,7 +358,7 @@ export class CloudStore {
   readonly signOut = async () => {
     await cloudSignOut();
     this.generation += 1;
-    this.set({ account: null, oldAccount: null, writerMoved: null, autoBackupError: null, waitingMerges: [] });
+    this.set({ account: null, oldAccount: null, writerMoved: null, autoBackupError: null, waitingMerges: [], homeNetwork: null });
   };
 
   /** Tells the server this PC's name again, as after a rename. */

@@ -1,0 +1,106 @@
+// SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { SettingsContext } from "@/features/settings/settings-context";
+import {
+  allowServer,
+  checkCloudServer,
+  cloudAccount,
+  cloudBackUpIfDue,
+  cloudMergeDue,
+  mayReachServer,
+  openAppSettings,
+} from "@/lib/tauri";
+import type { CloudAccount } from "@/lib/types";
+import { CloudSessionProvider } from "./CloudSessionProvider";
+import { HomeNetworkNotice } from "./HomeNetworkNotice";
+import { ServerForm } from "./ServerForm";
+import { fakeSettings } from "@/test/settings";
+
+vi.mock("@/lib/platform", async (original) => ({ ...(await original<typeof import("@/lib/platform")>()), PHONE: true }));
+vi.mock("@tauri-apps/plugin-log", () => ({ info: vi.fn(async () => {}), warn: vi.fn(async () => {}) }));
+vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: vi.fn() }));
+vi.mock("@/lib/tauri", () => ({
+  allowServer: vi.fn(),
+  checkCloudServer: vi.fn(),
+  cloudAccount: vi.fn(),
+  cloudBackUpIfDue: vi.fn(async () => null),
+  cloudMergeDue: vi.fn(async () => []),
+  cloudOldAccount: vi.fn(async () => null),
+  isDevelopmentBuild: vi.fn(async () => false),
+  mayReachServer: vi.fn(),
+  openAppSettings: vi.fn(async () => {}),
+}));
+
+const HOME: CloudAccount = { server: "https://192.168.1.20", username: "player", account_id: "account-1" };
+
+function start(children: React.ReactNode) {
+  render(
+    <SettingsContext.Provider value={fakeSettings({ cloud_backup: "true" })}>
+      <CloudSessionProvider>{children}</CloudSessionProvider>
+    </SettingsContext.Provider>,
+  );
+}
+
+beforeEach(() => {
+  vi.mocked(allowServer).mockReset();
+  vi.mocked(mayReachServer).mockReset();
+  vi.mocked(checkCloudServer).mockReset();
+  vi.mocked(cloudBackUpIfDue).mockClear();
+  vi.mocked(cloudMergeDue).mockClear();
+});
+
+describe("a phone and its server at home", () => {
+  it("asks on Connect and offers Android's settings once refused, before it reaches out", async () => {
+    vi.mocked(cloudAccount).mockResolvedValue(null);
+    vi.mocked(allowServer).mockResolvedValue(false);
+    start(<ServerForm />);
+    fireEvent.change(await screen.findByLabelText("Server address"), { target: { value: "192.168.1.20" } });
+    fireEvent.click(screen.getByRole("button", { name: "Connect" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Open settings" }));
+    expect(allowServer).toHaveBeenCalledWith("192.168.1.20");
+    expect(checkCloudServer).not.toHaveBeenCalled();
+    expect(openAppSettings).toHaveBeenCalled();
+  });
+
+  it("waits signed in until the player allows it, then backs up and merges", async () => {
+    vi.mocked(cloudAccount).mockResolvedValue(HOME);
+    vi.mocked(mayReachServer).mockResolvedValue(false);
+    vi.mocked(allowServer).mockResolvedValue(true);
+    start(<HomeNetworkNotice />);
+    const allow = await screen.findByRole("button", { name: "Allow" });
+    expect(mayReachServer).toHaveBeenCalledWith(HOME.server);
+    expect(cloudBackUpIfDue).not.toHaveBeenCalled();
+    expect(cloudMergeDue).not.toHaveBeenCalled();
+
+    vi.mocked(mayReachServer).mockResolvedValue(true);
+    fireEvent.click(allow);
+    await waitFor(() => expect(cloudMergeDue).toHaveBeenCalled());
+    expect(cloudBackUpIfDue).toHaveBeenCalled();
+    expect(screen.queryByRole("button", { name: "Allow" })).toBeNull();
+  });
+
+  it("keeps pointing to Android's settings once refused, as Android asks no more", async () => {
+    vi.mocked(cloudAccount).mockResolvedValue(HOME);
+    vi.mocked(mayReachServer).mockResolvedValue(false);
+    vi.mocked(allowServer).mockResolvedValue(false);
+    start(<HomeNetworkNotice />);
+    fireEvent.click(await screen.findByRole("button", { name: "Allow" }));
+    await screen.findByRole("button", { name: "Open settings" });
+
+    // Back in front, Vaultime checks again without asking.
+    const checks = vi.mocked(mayReachServer).mock.calls.length;
+    act(() => setVisibility("hidden"));
+    act(() => setVisibility("visible"));
+    await waitFor(() => expect(mayReachServer).toHaveBeenCalledTimes(checks + 1));
+    expect(screen.getByRole("button", { name: "Open settings" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Allow" })).toBeNull();
+  });
+});
+
+function setVisibility(state: DocumentVisibilityState) {
+  Object.defineProperty(document, "visibilityState", { configurable: true, get: () => state });
+  document.dispatchEvent(new Event("visibilitychange"));
+}

@@ -98,6 +98,12 @@ export const COPYRIGHT_NOTICE = "© 2026 Dominik Schwimmbeck";
 /** How often a signed in app asks the core whether the daily cloud backup is due. */
 export const CLOUD_AUTO_BACKUP_CHECK_MS = HOUR_MS;
 
+/** The same on a phone while Vaultime is open, which also checks each time it comes back to the front. */
+export const PHONE_CLOUD_CHECK_MS = 15 * MINUTE_MS;
+
+/** Age of a phone's newest cloud backup at which another is due. Same as PHONE_CLOUD_BACKUP_INTERVAL_SECS in the core. */
+export const PHONE_CLOUD_BACKUP_INTERVAL_MS = 20 * MINUTE_MS;
+
 /** Shortest new cloud password. Same as `MIN_PASSWORD_CHARS` in `src-tauri/src/constants.rs`. */
 export const MIN_CLOUD_PASSWORD_CHARS = 15;
 /** Least different characters of a new cloud password. Same as `MIN_PASSWORD_DISTINCT_CHARS` in `src-tauri/src/constants.rs`. */

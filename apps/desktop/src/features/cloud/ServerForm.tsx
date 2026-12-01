@@ -15,6 +15,7 @@ import { openUrl } from "@/lib/platform";
 import { SETTINGS } from "@/lib/settings";
 import { logFailure } from "@/lib/utils";
 import { formatServerAddress } from "./backups";
+import { HomeNetworkNotice } from "./HomeNetworkNotice";
 
 /** The page of the documentation on setting up a server. */
 const OWN_SERVER_DOCS = `${VAULTIME_URL}/docs/own-server/`;
@@ -50,7 +51,7 @@ export function ServerForm() {
 }
 
 function AddressForm({ saved }: { saved: string }) {
-  const { connectServer, reconnectServer } = useCloudSession();
+  const { connectServer, reconnectServer, homeNetwork } = useCloudSession();
   const [address, setAddress] = useState(saved);
   const form = useCheckedForm({ "cloud-server": address.trim() ? null : "Enter the address of the server." });
 
@@ -86,7 +87,8 @@ function AddressForm({ saved }: { saved: string }) {
           onChange={(event) => setAddress(event.target.value)}
         />
       </Field>
-      {form.error && <Notice tone="warning">{form.error}</Notice>}
+      {/* Connect asks for the network at home itself, so only a refusal shows. */}
+      {homeNetwork === "refused" ? <HomeNetworkNotice /> : form.error && <Notice tone="warning">{form.error}</Notice>}
       <div className="flex flex-wrap gap-2">
         <Button type="submit" disabled={form.busy}>
           {form.busy ? <Loader2 className="size-4 animate-spin" /> : <Server className="size-4" />}

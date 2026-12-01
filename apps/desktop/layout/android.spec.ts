@@ -16,13 +16,10 @@ import {
 } from "./pages";
 import { SAMPLE_POPUPS } from "./popups";
 
-/** The pages a phone opens, which have no cloud backup yet. */
-const PHONE_PAGES = SAMPLE_PAGES.filter(([path]) => path !== "/cloud");
-
 for (const pass of ANDROID_PASSES) {
   test.describe(pass.name, () => {
     test.use({ isMobile: pass.touch, hasTouch: pass.touch, deviceScaleFactor: pass.deviceScale });
-    PHONE_PAGES.forEach(([path, text], index) => {
+    SAMPLE_PAGES.forEach(([path, text], index) => {
       for (const state of PHONE_STATES) {
         test(`${path} with ${state}`, async ({ page }, info) => {
           const sizes = withTextScales(pass, index);
@@ -38,7 +35,7 @@ const chromebook = ANDROID_PASSES.find((pass) => pass.name === "Chromebook windo
 const narrow = chromebook.sizes.find((size) => size.name === "narrow window")!;
 test.describe("keyboard in a narrow window", () => {
   test.use({ deviceScaleFactor: chromebook.deviceScale });
-  PHONE_PAGES.forEach(([path, text]) => {
+  SAMPLE_PAGES.forEach(([path, text]) => {
     test(`${path} shows where the keyboard is`, async ({ page }) => {
       await checkFocus(page, withState(path, PHONE_STATES[0]), text, narrow);
     });
@@ -100,7 +97,7 @@ test("popups on phones meet every size and every text scale", () => {
 test("every page meets every text scale, and so does every size of a pass with enough of them", () => {
   const all = [...TEXT_SCALES].sort();
   for (const pass of ANDROID_PASSES) {
-    const measured = PHONE_PAGES.map((_, index) => withTextScales(pass, index));
+    const measured = SAMPLE_PAGES.map((_, index) => withTextScales(pass, index));
     for (const size of pass.sizes) {
       const scales = new Set(measured.flatMap((sizes) => sizes.filter((s) => s.name === size.name).map((s) => s.textScale)));
       expect([...scales].sort(), `${pass.name}, ${size.name}`).toEqual(all);

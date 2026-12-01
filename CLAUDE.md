@@ -117,8 +117,7 @@ Frontend, from `apps/desktop`:
 - `bash ../../scripts/layout-check.sh` runs the layout checks in `layout/`:
   every sample page, measured screen by screen by `layout/probe.ts` at the
   smallest free window and each preset in Edge on Windows and in WebKit, and
-  as the Android app in Chromium, the Cloud page left out as a phone has no
-  cloud backup yet: phones, tablets and foldables by touch and
+  as the Android app in Chromium: phones, tablets and foldables by touch and
   Chromebook windows by mouse, at Android's text scales in turn, so every
   page meets every scale and every size meets every scale. A page opens once
   and is measured at each size in turn, each page starting at another size.
@@ -236,7 +235,16 @@ App logs: `%LOCALAPPDATA%\com.vaultime.app\logs` on Windows and
   `VAULTIME_SIGNUP_CODE`. There are no invites, roles or admins.
 - The app reaches a cloud server only through the core, over https or over
   plain http to a server on the same PC, so the window's content security
-  policy names no outside address.
+  policy names no outside address. On Android the core checks certificates
+  with Android's own checks and keeps the sign-in in a store sealed by the
+  Keystore, both set up in `phone/android.rs`, and Gradle takes the Kotlin
+  half of the checks at the version `Cargo.lock` names. Android 17 lets a
+  connection into the network at home only time out until the player allows
+  Nearby devices, so a phone asks on Connect for a server there
+  (`cloud/home.rs`), and while it may not, its checks wait and the Cloud
+  page asks. A phone syncs while Vaultime is in front: at once each time it
+  comes back and every 15 minutes, backing up once something changed and
+  its newest backup is past the server's 15 minutes between two.
 
 ## Domain
 

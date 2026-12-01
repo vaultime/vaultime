@@ -12,11 +12,13 @@ import { ServerForm } from "@/features/cloud/ServerForm";
 import { useCloudSession } from "@/features/cloud/cloud-context";
 import { useLibrary } from "@/features/library/library-context";
 import { useFinishRestore } from "@/features/settings/use-finish-restore";
-import { DEVICE, relaunch } from "@/lib/platform";
+import { MINUTE_MS, PHONE_CLOUD_BACKUP_INTERVAL_MS } from "@/lib/constants";
+import { DEVICE, PHONE, relaunch } from "@/lib/platform";
 import type { CloudBackupRecord, CloudStorage } from "@/lib/types";
 import { getThisPc } from "@/lib/tauri";
 import { coreErrorKind, describeError } from "@/lib/utils";
 import { BackupRow, DeleteBackupDialog, RestoreBackupDialog } from "./BackupDialogs";
+import { HomeNetworkNotice } from "./HomeNetworkNotice";
 import {
   backupSource,
   formatServerAddress,
@@ -306,6 +308,7 @@ export function CloudPage() {
             </Button>
           </Notice>
         )}
+        {account && <HomeNetworkNotice className="mt-6" />}
         {restartRequired && (
           <Notice className="mt-6">
             Restart Vaultime to continue tracking with the restored history.
@@ -368,9 +371,13 @@ export function CloudPage() {
               description="Kept on the server for this account. Past the backup limit, or when the space is full, a new backup replaces the oldest ones."
             >
               <PageRow
-                label="Back up every day"
+                label={PHONE ? "Back up automatically" : "Back up every day"}
                 htmlFor="cloud-auto-backup"
-                hint={`While this ${DEVICE} is signed in, once something changed.`}
+                hint={
+                  PHONE
+                    ? `When Vaultime opens and while it stays open, at most every ${PHONE_CLOUD_BACKUP_INTERVAL_MS / MINUTE_MS} minutes, once something changed.`
+                    : `While this ${DEVICE} is signed in, once something changed.`
+                }
               >
                 <Switch
                   id="cloud-auto-backup"
@@ -382,7 +389,7 @@ export function CloudPage() {
               </PageRow>
               {autoBackup && autoBackupError && !writerMoved && (
                 <Notice tone="warning" className="my-4">
-                  The last daily backup failed: {autoBackupError}
+                  The last automatic backup failed: {autoBackupError}
                 </Notice>
               )}
 
