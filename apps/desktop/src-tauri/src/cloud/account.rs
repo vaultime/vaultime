@@ -496,19 +496,31 @@ pub fn new_recovery_key() -> Result<String> {
 /// Signs this device out and forgets its keys. The server ends the session
 /// when it can be reached.
 pub fn sign_out() -> Result<()> {
-    if let Some(kept) = session::kept().ok().flatten()
-        && let Ok(server) = Server::new(&kept.server)
-    {
-        let ended: Result<Answer<serde_json::Value>> = server.send(
-            server
-                .request(Method::POST, "/v2/auth/logout", None)
-                .json(&json!({ "refresh_token": kept.refresh_token })),
-        );
-        if let Err(error) = ended {
-            log::warn!("the server did not hear of the sign-out: {error}");
-        }
+    if let Some(kept) = session::kept().ok().flatten() {
+        end_on_server(&kept.server, "/v2/auth/logout", &kept.refresh_token);
     }
-    session::forget()
+    session::forget()?;
+    // A sign-in of 0.7 that never moved goes as well.
+    if let Some(old) = old_session().ok().flatten() {
+        end_on_server(&old.server, "/v1/auth/logout", &old.refresh_token);
+        forget_old(&old.user.id);
+    }
+    Ok(())
+}
+
+/// Tells the server a sign-in ended, as far as it can be reached.
+fn end_on_server(address: &str, path: &str, refresh_token: &str) {
+    let Ok(server) = Server::new(address) else {
+        return;
+    };
+    let ended: Result<Answer<serde_json::Value>> = server.send(
+        server
+            .request(Method::POST, path, None)
+            .json(&json!({ "refresh_token": refresh_token })),
+    );
+    if let Err(error) = ended {
+        log::warn!("the server did not hear of the sign-out: {error}");
+    }
 }
 
 /// Writes `recovery_key` to `path`, a text file, as a short note that
@@ -1197,5 +1209,20 @@ mod tests {
         sign_out().unwrap();
         hung_up.join().unwrap();
         assert_eq!(session::kept().unwrap(), None);
+    }
+
+    #[test]
+    fn signing_out_forgets_a_sign_in_of_0_7_that_never_moved() {
+        let (address, served) = serve(vec![("200 OK", r#"{"success":true}"#.into())]);
+        signed_in_with_old(&address);
+        sign_out().unwrap();
+        let requests = served.join().unwrap();
+        assert!(requests[0].head.starts_with("POST /v1/auth/logout "));
+        assert_eq!(requests[0].json()["refresh_token"], "old-refresh");
+        assert_eq!(old_account().unwrap(), None);
+        assert_eq!(
+            secure_storage::find_cloud_backup_key("account-1").unwrap(),
+            None
+        );
     }
 }
