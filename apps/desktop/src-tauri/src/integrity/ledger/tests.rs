@@ -464,6 +464,7 @@ fn a_new_key_keeps_the_old_one_to_hand_over_or_puts_it_back() {
     }
     assert_eq!(key_id().unwrap(), old);
     assert_eq!(files(), before);
+    assert_eq!(sign_as(&old, b"message").unwrap(), None);
 
     let mut key = NewKey::begin().unwrap();
     let new = key_id().unwrap();
@@ -476,10 +477,12 @@ fn a_new_key_keeps_the_old_one_to_hand_over_or_puts_it_back() {
     ));
     key.write_files(&dir).unwrap();
     key.keep();
-    // The next start signs with the new key.
+    // The next start signs with the new key and can still sign as the old.
     load_key(&dir, "this-pc").unwrap();
     assert_eq!(key_id().unwrap(), new);
     assert_eq!(own_keys().unwrap(), HashSet::from([old.clone(), new]));
+    let signature = sign_as(&old, b"message").unwrap().unwrap();
+    assert!(signed_by(&old, "message", &signature));
     act_as(None);
     fs::remove_dir_all(&dir).ok();
 }

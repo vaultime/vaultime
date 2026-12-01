@@ -636,6 +636,25 @@ mod tests {
             session.id
         }
 
+        /// Goes back to a backup of itself made just now, which gives it a
+        /// new key.
+        fn restore_own(&self) {
+            self.act();
+            let folder = self.context.app_dir.join("exports");
+            fs::create_dir_all(&folder).unwrap();
+            let saved =
+                crate::backup::export_local_backup(&self.db, &self.assets, &self.context, &folder)
+                    .unwrap();
+            crate::backup::import_local_backup(
+                &self.db,
+                &self.assets,
+                &self.context,
+                Path::new(&saved.backup_path),
+                true,
+            )
+            .unwrap();
+        }
+
         fn upload(&self, cloud: &Cloud) -> remote::RemoteBackupUploadResult {
             self.act();
             remote::upload_remote_backup(&self.db, &self.assets, &self.context, cloud, None, None)
@@ -829,6 +848,28 @@ mod tests {
             remote::upload_remote_backup(&copy.db, &copy.assets, &copy.context, &cloud, None, None)
                 .unwrap_err();
         assert_eq!(refused.kind(), "writer_moved", "{refused}");
+
+        // A restore gives the laptop a new key. The old one hands the
+        // server's ledger of it over, and the desktop takes the next backup
+        // without asking.
+        laptop.act();
+        let old_key = ledger::key_id().unwrap();
+        laptop.restore_own();
+        let third = laptop.play(&hades);
+        let moved = laptop.upload(&cloud);
+        laptop.act();
+        let new_key = ledger::key_id().unwrap();
+        assert_ne!(new_key, old_key);
+        assert_eq!(moved.backup.writer_key.as_deref(), Some(new_key.as_str()));
+        let done = desktop.merge_due(&cloud);
+        assert_eq!(done.len(), 1, "{done:?}");
+        assert_eq!((done[0].outcome, done[0].sessions_added), ("merged", 1));
+        assert!(
+            crate::db::repo::sessions::list_all_sessions(&desktop.db)
+                .unwrap()
+                .iter()
+                .any(|session| session.id == third)
+        );
         drop(laptop);
         ledger::act_as(None);
     }

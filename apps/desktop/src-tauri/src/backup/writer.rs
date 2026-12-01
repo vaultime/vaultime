@@ -97,6 +97,16 @@ pub fn backup_message(
     )
 }
 
+/// What the current writer key signs to let `new_key` take over from
+/// `current`, the newest entry the server holds. Same as the API's
+/// `writers.rs`.
+pub fn handover_message(account: &str, pc: &str, current: (i64, &str), new_key: &str) -> String {
+    format!(
+        "vaultime handover v1\n{account}\n{pc}\n{}:{}\n{new_key}",
+        current.0, current.1
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -163,6 +173,10 @@ mod tests {
         assert_eq!(
             backup_message("acc", "desk", (3, "b3"), (5, "h5"), "sum"),
             "vaultime backup v1\nacc\ndesk\n3:b3\n5:h5\nsum"
+        );
+        assert_eq!(
+            handover_message("acc", "desk", (3, "b3"), "new"),
+            "vaultime handover v1\nacc\ndesk\n3:b3\nnew"
         );
     }
 }

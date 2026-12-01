@@ -557,15 +557,26 @@ fn move_ledger(
         current: &current,
         taken_over: &taken_over,
     };
+    let account = &online.account_id;
+    // An earlier key of this PC, which a restore replaced, hands over to the
+    // current one, from the newest entry the server holds.
+    let handover = match &writer {
+        Some(writer) => {
+            let message = writer::handover_message(account, pc, writer.head(), &current);
+            ledger::sign_as(&writer.key, message.as_bytes())?
+        }
+        None => None,
+    };
     let step = writer::step(
         writer.as_ref(),
         &own,
         |key, (sequence, hash)| ledger::holds(&conn, key, sequence, hash).unwrap_or(false),
-        |_| false,
+        |_| handover.is_some(),
     );
-    let account = &online.account_id;
     let base: (i64, String) = match (step, &writer) {
-        (Step::Continue, Some(writer)) => (writer.head_sequence, writer.head_hash.clone()),
+        (Step::Continue | Step::HandOver, Some(writer)) => {
+            (writer.head_sequence, writer.head_hash.clone())
+        }
         (Step::Register | Step::Reclaim, _) => {
             register_writer(online, pc, &current, head)?;
             (head.0, head.1.to_owned())
@@ -582,7 +593,7 @@ fn move_ledger(
         head_sequence: head.0,
         head_hash: head.1.to_owned(),
         writer_signature,
-        handover_signature: None,
+        handover_signature: handover.filter(|_| step == Step::HandOver),
     })
 }
 

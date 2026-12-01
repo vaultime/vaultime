@@ -269,6 +269,20 @@ pub(crate) fn sign(message: &[u8]) -> Result<(String, String)> {
     ))
 }
 
+/// Signs `message` with `key_id`, an earlier key of this PC it still keeps,
+/// as when that key hands the PC's ledger on the server over. None when it
+/// keeps no such key.
+pub(crate) fn sign_as(key_id: &str, message: &[u8]) -> Result<Option<String>> {
+    use ed25519_dalek::Signer;
+    with_identity(|identity| {
+        identity
+            .previous
+            .iter()
+            .find(|key| hex::encode(key.verifying_key().as_bytes()).eq_ignore_ascii_case(key_id))
+            .map(|key| hex::encode(&key.sign(message).to_bytes()))
+    })
+}
+
 /// What an earlier key signs to hand `device`'s ledger over to `new_key`.
 pub(super) fn handover_message(device: &str, new_key: &str) -> String {
     format!("vaultime ledger handover v1\n{device}\n{new_key}")
