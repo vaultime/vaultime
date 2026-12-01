@@ -819,7 +819,8 @@ mod tests {
             client_device_id: "laptop-old-e2e".into(),
             name: Some("Laptop".into()),
         };
-        let recovery = account::move_old_account("a new password for the move", &device).unwrap();
+        let recovery =
+            account::move_old_account("a new password for the move", None, &device).unwrap();
         assert!(crate::cloud::keys::RecoveryKey::parse(&recovery).is_some());
         assert_eq!(account::old_account().unwrap(), None);
         let refused = http

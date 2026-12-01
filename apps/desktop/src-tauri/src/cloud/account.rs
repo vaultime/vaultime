@@ -6,6 +6,7 @@
 //! credential store, and the page learns only whether it worked. Every
 //! change the server keeps is signed with the account key.
 
+use chrono::{DateTime, Utc};
 use reqwest::{Method, StatusCode};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -14,7 +15,7 @@ use super::client::{Answer, Refusal, Server};
 use super::keys::{AccountKey, KdfSettings, KdfWire, PasswordKeys, RecoveryKey, stretch};
 use super::session::{self, Online, Stored, Tokens};
 use crate::backup::crypto::seal_pc_name;
-use crate::constants::{MIN_PASSWORD_CHARS, MIN_PASSWORD_DISTINCT_CHARS};
+use crate::constants::{BACKUP_KEY_BYTES, MIN_PASSWORD_CHARS, MIN_PASSWORD_DISTINCT_CHARS};
 use crate::error::{Result, VaultimeError};
 use crate::hex;
 use crate::secure_storage;
@@ -239,27 +240,55 @@ pub fn old_account() -> Result<Option<OldAccount>> {
 }
 
 /// Shown when the move would leave the account's older backups behind.
-const OLD_BACKUP_KEY_MISSING: &str = concat!(
-    "enter the backup passphrase of the older Vaultime on this ",
-    device!(),
-    " first, so the account's older backups move along."
-);
+const OLD_BACKUP_KEY_MISSING: &str = "this account has backups from the older Vaultime. \
+    Enter the backup passphrase you used for them, so they move along.";
 
 /// Moves the account this install is signed in to with 0.7 to the keys of
 /// 0.8, with a new password, and signs this device in. The old sign-in
 /// password never comes up. The account's 0.7 backup key comes along inside
-/// the new wraps, so its older backups still open. Returns the recovery key
-/// to show once.
-pub fn move_old_account(new_password: &str, device: &ThisDevice) -> Result<String> {
+/// the new wraps, so its older backups still open: the one this install
+/// keeps, else the one of `old_passphrase`, which the newest backup checks.
+/// An account without backups needs no old key. Returns the recovery key to
+/// show once.
+pub fn move_old_account(
+    new_password: &str,
+    old_passphrase: Option<&str>,
+    device: &ThisDevice,
+) -> Result<String> {
     let old = old_session()?.ok_or_else(|| VaultimeError::SignedOut(OLD_SIGN_IN_GONE.into()))?;
+    if let Some(problem) = new_password_problem(new_password) {
+        return Err(VaultimeError::Invalid(problem));
+    }
+    let server = Server::new(&old.server)?;
+    let access_token = renew_old(&server, &old)?;
     // The server takes the move once, so a key left behind stays behind.
-    let legacy = secure_storage::find_cloud_backup_key(&old.user.id)?
-        .ok_or_else(|| VaultimeError::Invalid(OLD_BACKUP_KEY_MISSING.into()))?;
-    let key = AccountKey::keeping(legacy)?;
+    let legacy = match secure_storage::find_cloud_backup_key(&old.user.id)? {
+        Some(legacy) => Some(legacy),
+        None => old_key_from(&server, &access_token, &old.user.id, old_passphrase)?,
+    };
+    let key = match legacy {
+        Some(legacy) => AccountKey::keeping(legacy)?,
+        None => AccountKey::new()?,
+    };
     let recovery = RecoveryKey::new()?;
     let body = new_keys(&key, &recovery, new_password, device)?;
-    let server = Server::new(&old.server)?;
-    // The kept access token may have run out.
+    let reply: SessionReply = server
+        .self_signed(
+            "/v2/auth/upgrade",
+            Some(&access_token),
+            &body,
+            ("vaultime upgrade v1", &key.signing_key()),
+        )?
+        .map_err(Refusal::into_error)?;
+    keep_session(&server, reply, &key)?;
+    forget_old(&old.user.id);
+    Ok(recovery.display())
+}
+
+/// Renews the sign-in of 0.7, whose kept access token may have run out, and
+/// keeps the new tokens, so a move that fails later can be tried again.
+/// Returns the new access token.
+fn renew_old(server: &Server, old: &OldSession) -> Result<String> {
     let renewed: Answer<serde_json::Value> = server.send(
         server
             .request(Method::POST, "/v1/auth/refresh", None)
@@ -273,23 +302,56 @@ pub fn move_old_account(new_password: &str, device: &ThisDevice) -> Result<Strin
         }
         Err(refusal) => return Err(refusal.into_error()),
     };
-    // The refresh replaced the kept tokens, so a move that fails from here
-    // can be tried again with the new ones.
     keep_old_tokens(&renewed)?;
-    let access_token = renewed["access_token"]
+    renewed["access_token"]
         .as_str()
-        .ok_or_else(|| VaultimeError::Cloud("the server sent no access token".into()))?;
-    let reply: SessionReply = server
-        .self_signed(
-            "/v2/auth/upgrade",
-            Some(access_token),
-            &body,
-            ("vaultime upgrade v1", &key.signing_key()),
-        )?
+        .map(str::to_owned)
+        .ok_or_else(|| VaultimeError::Cloud("the server sent no access token".into()))
+}
+
+/// A backup as the API of 0.7 lists it.
+#[derive(Deserialize)]
+struct OldBackup {
+    status: String,
+    uploaded_at: DateTime<Utc>,
+    metadata_json: Option<serde_json::Value>,
+}
+
+/// The 0.7 backup key of `passphrase`, checked against the account's newest
+/// backup and kept as 0.7 kept it. None for an account without backups.
+fn old_key_from(
+    server: &Server,
+    access_token: &str,
+    account_id: &str,
+    passphrase: Option<&str>,
+) -> Result<Option<[u8; BACKUP_KEY_BYTES]>> {
+    let backups: Vec<OldBackup> = server
+        .send(server.request(Method::GET, "/v1/backups", Some(access_token)))?
         .map_err(Refusal::into_error)?;
-    keep_session(&server, reply, &key)?;
-    forget_old(&old.user.id);
-    Ok(recovery.display())
+    let complete: Vec<&OldBackup> = backups
+        .iter()
+        .filter(|backup| backup.status == "complete")
+        .collect();
+    if complete.is_empty() {
+        return Ok(None);
+    }
+    // 0.7 trimmed the passphrase before it made the key.
+    let passphrase = passphrase
+        .map(str::trim)
+        .filter(|passphrase| !passphrase.is_empty())
+        .ok_or_else(|| VaultimeError::Invalid(OLD_BACKUP_KEY_MISSING.into()))?;
+    // The newest backup that names one, as backups from before key checks
+    // name none and would take any passphrase.
+    let key_check = complete
+        .iter()
+        .filter_map(|backup| {
+            let check = backup.metadata_json.as_ref()?["key_check"].as_str()?;
+            Some((backup.uploaded_at, check))
+        })
+        .max_by_key(|(uploaded_at, _)| *uploaded_at)
+        .map(|(_, check)| check);
+    secure_storage::store_cloud_backup_key(account_id, passphrase, key_check)?;
+    secure_storage::find_cloud_backup_key(account_id)
 }
 
 /// Puts the tokens of a renewed sign-in of 0.7 in place of the kept ones.
@@ -517,7 +579,7 @@ fn foreign_key() -> VaultimeError {
 
 #[cfg(test)]
 mod tests {
-    use chrono::{TimeDelta, Utc};
+    use chrono::TimeDelta;
     use ed25519_dalek::{Signature, Verifier, VerifyingKey};
     use serde_json::Value;
     use sha2::{Digest, Sha256};
@@ -861,6 +923,21 @@ mod tests {
             .unwrap()
     }
 
+    /// Opens the account key a move sent with `password`.
+    fn moved_key(sent: &Value, password: &str) -> AccountKey {
+        let wire: KdfWire = serde_json::from_value(sent["kdf"].clone()).unwrap();
+        let settings = KdfSettings::from_wire(&wire).unwrap();
+        AccountKey::open_password_wrap(
+            sent["password_wrap"].as_str().unwrap(),
+            &stretch(password, &settings).unwrap(),
+            &settings,
+            sent["key_id"].as_str().unwrap(),
+        )
+        .unwrap()
+    }
+
+    const NEW_PASSWORD: &str = "a new password for the move";
+
     #[test]
     fn an_old_account_moves_with_a_new_password_and_keeps_its_backup_key() {
         let (address, served) = serve(vec![
@@ -876,8 +953,7 @@ mod tests {
                 has_backup_key: true,
             })
         );
-        let new_password = "a new password for the move";
-        let recovery = move_old_account(new_password, &device()).unwrap();
+        let recovery = move_old_account(NEW_PASSWORD, None, &device()).unwrap();
 
         let requests = served.join().unwrap();
         assert!(requests[0].head.starts_with("POST /v1/auth/refresh "));
@@ -892,16 +968,7 @@ mod tests {
             requests[1].header("vaultime-signature").unwrap(),
         );
         // The new password opens the account key, with the old backup key in it.
-        let wire: KdfWire = serde_json::from_value(sent["kdf"].clone()).unwrap();
-        let settings = KdfSettings::from_wire(&wire).unwrap();
-        let opened = AccountKey::open_password_wrap(
-            sent["password_wrap"].as_str().unwrap(),
-            &stretch(new_password, &settings).unwrap(),
-            &settings,
-            sent["key_id"].as_str().unwrap(),
-        )
-        .unwrap();
-        assert_eq!(opened.legacy(), Some(&legacy));
+        assert_eq!(moved_key(&sent, NEW_PASSWORD).legacy(), Some(&legacy));
         assert!(RecoveryKey::parse(&recovery).is_some());
         // The sign-in of 0.8 replaces the old one.
         assert!(session::kept().unwrap().is_some());
@@ -913,15 +980,66 @@ mod tests {
     }
 
     #[test]
-    fn a_move_needs_the_old_backup_key_and_keeps_renewed_tokens_when_it_fails() {
-        signed_in_with_old("http://127.0.0.1:9");
+    fn a_move_without_the_old_backup_key_takes_its_passphrase_as_the_newest_backup_checks_it() {
+        let legacy = signed_in_with_old("http://127.0.0.1:9");
         secure_storage::clear_cloud_backup_key("account-1").unwrap();
         assert!(!old_account().unwrap().unwrap().has_backup_key);
-        assert!(matches!(
-            move_old_account("a new password for the move", &device()),
-            Err(VaultimeError::Invalid(_))
-        ));
+        let renewed = r#"{"access_token":"renewed"}"#.to_owned();
+        let backups = json!([
+            { "status": "complete", "uploaded_at": Utc::now() - TimeDelta::days(2),
+              "metadata_json": { "key_check": "an older key" } },
+            { "status": "complete", "uploaded_at": Utc::now() - TimeDelta::days(1),
+              "metadata_json": { "key_check": crate::backup::crypto::key_check(&legacy).unwrap() } },
+            { "status": "complete", "uploaded_at": Utc::now(), "metadata_json": null },
+            { "status": "pending", "uploaded_at": Utc::now(), "metadata_json": null },
+        ])
+        .to_string();
+        let (address, served) = serve(vec![
+            ("200 OK", renewed.clone()),
+            ("200 OK", backups.clone()),
+            ("200 OK", renewed.clone()),
+            ("200 OK", backups.clone()),
+            ("200 OK", renewed),
+            ("200 OK", backups),
+            ("200 OK", session_reply("anna@example.com")),
+        ]);
+        signed_in_with_old(&address);
+        secure_storage::clear_cloud_backup_key("account-1").unwrap();
+        let error = move_old_account(NEW_PASSWORD, None, &device()).unwrap_err();
+        assert!(error.to_string().contains("backup passphrase"), "{error}");
+        let error =
+            move_old_account(NEW_PASSWORD, Some("not the passphrase"), &device()).unwrap_err();
+        assert!(matches!(error, VaultimeError::Invalid(_)), "{error}");
+        assert!(old_account().unwrap().is_some());
 
+        // Spaces around it did not count in 0.7 either.
+        move_old_account(NEW_PASSWORD, Some(&format!(" {PASSWORD} ")), &device()).unwrap();
+        let requests = served.join().unwrap();
+        assert!(requests[1].head.starts_with("GET /v1/backups "));
+        assert_eq!(requests[1].header("authorization"), Some("Bearer renewed"));
+        assert_eq!(
+            moved_key(&requests[6].json(), NEW_PASSWORD).legacy(),
+            Some(&legacy)
+        );
+    }
+
+    #[test]
+    fn an_account_without_backups_moves_without_an_old_key() {
+        let (address, served) = serve(vec![
+            ("200 OK", r#"{"access_token":"renewed"}"#.into()),
+            ("200 OK", "[]".into()),
+            ("200 OK", session_reply("anna@example.com")),
+        ]);
+        signed_in_with_old(&address);
+        secure_storage::clear_cloud_backup_key("account-1").unwrap();
+        move_old_account(NEW_PASSWORD, None, &device()).unwrap();
+        let requests = served.join().unwrap();
+        assert_eq!(moved_key(&requests[2].json(), NEW_PASSWORD).legacy(), None);
+        assert!(session::kept().unwrap().is_some());
+    }
+
+    #[test]
+    fn a_move_that_fails_keeps_the_renewed_tokens_for_the_next_try() {
         let renewed = json!({
             "access_token": "renewed", "refresh_token": "renewed-refresh",
             "expires_at": Utc::now(), "refresh_expires_at": Utc::now() + TimeDelta::days(30),
@@ -933,7 +1051,7 @@ mod tests {
             ("503 Service Unavailable", busy),
         ]);
         signed_in_with_old(&address);
-        assert!(move_old_account("a new password for the move", &device()).is_err());
+        assert!(move_old_account(NEW_PASSWORD, None, &device()).is_err());
         assert_eq!(served.join().unwrap().len(), 2);
         let kept: serde_json::Value =
             serde_json::from_str(&secure_storage::load_cloud_session().unwrap().unwrap()).unwrap();
@@ -946,7 +1064,7 @@ mod tests {
     fn a_spent_old_sign_in_is_forgotten_and_a_weak_password_asks_nothing() {
         signed_in_with_old("http://127.0.0.1:9");
         assert!(matches!(
-            move_old_account("short", &device()),
+            move_old_account("short", None, &device()),
             Err(VaultimeError::Invalid(_))
         ));
         assert!(old_account().unwrap().is_some());
@@ -954,7 +1072,7 @@ mod tests {
         let refused = r#"{"error":{"message":"refresh token is invalid or expired"}}"#.to_owned();
         let (address, served) = serve(vec![("401 Unauthorized", refused)]);
         signed_in_with_old(&address);
-        let error = move_old_account("a new password for the move", &device()).unwrap_err();
+        let error = move_old_account(NEW_PASSWORD, None, &device()).unwrap_err();
         assert_eq!(error.kind(), "signed_out", "{error}");
         assert_eq!(served.join().unwrap().len(), 1);
         assert_eq!(old_account().unwrap(), None);
