@@ -276,6 +276,26 @@ impl Server {
         Session::of(&answer)
     }
 
+    /// A change from the device of `token`, signed by `account` over a fresh
+    /// challenge as the app does it.
+    pub async fn change(
+        &self,
+        account: &NewAccount,
+        token: &str,
+        method: Method,
+        path: &str,
+        body: &Value,
+    ) -> (StatusCode, Value) {
+        let (status, answer) = self
+            .send(Method::GET, "/v2/account/challenge", Some(token), None)
+            .await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        let challenge = answer["challenge"].as_str().unwrap();
+        let signature = account.sign_change(challenge, method.as_str(), path, body);
+        self.send_signed(method, path, Some(token), body, signature)
+            .await
+    }
+
     /// Deletes `path` from the device of `token`, signed by `account` over a
     /// fresh challenge as the app does it.
     pub async fn delete_signed(

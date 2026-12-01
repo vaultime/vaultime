@@ -9,24 +9,30 @@
 //! trust for it.
 //!
 //! A new key, as a restore makes one, starts a chain of its own and takes
-//! over once the old key signs a handover from the newest entry.
+//! over once the old key signs a handover from the newest entry. Without the
+//! old key, as for a PC set up again or the real PC taking its place back
+//! from a copy, the account signs the move.
 //!
 //! A backup moves the entry when the server creates it, before its content
 //! arrives, so the newest entry may belong to a backup whose upload broke
 //! off. Its PC finds that entry in its own ledger and continues from it.
 
 use axum::Json;
+use axum::body::Bytes;
 use axum::extract::State;
+use axum::http::{HeaderMap, Method, StatusCode, Uri};
+use ed25519_dalek::VerifyingKey;
 use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
 use super::devices::lock_account;
 use crate::AppState;
 use crate::auth::DeviceSession;
+use crate::challenges::signed_by_session;
 use crate::constants::{MAX_DEVICE_FIELD_CHARS, MAX_DEVICES_PER_ACCOUNT, MAX_LEDGER_KEYS_PER_PC};
 use crate::error::{AppError, AppResult};
 use crate::keys::{public_key, verify_signed};
-use crate::models::{LedgerMoveRequest, WriterResponse};
+use crate::models::{LedgerMoveRequest, MoveWriterRequest, WriterResponse};
 
 /// An entry of a ledger: its sequence in the chain of its key, and its hash.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -72,14 +78,8 @@ pub(super) async fn advance(
     request: &LedgerMoveRequest,
     checksum: &str,
 ) -> AppResult<Head> {
-    let pc = request.ledger_device_id.trim();
-    if pc.is_empty() || pc.chars().count() > MAX_DEVICE_FIELD_CHARS {
-        return Err(AppError::bad_request(
-            "ledger_device_id is missing or too long",
-        ));
-    }
-    let writer_key = request.writer_key.trim().to_ascii_lowercase();
-    let key = public_key("writer_key", &writer_key)?;
+    let pc = pc_name(&request.ledger_device_id)?;
+    let (writer_key, key) = writer_key(&request.writer_key)?;
     let head = Entry::of(request.head_sequence, request.head_hash.trim())?;
     let base = match (request.base_sequence, request.base_hash.as_deref()) {
         (None, None) => None,
@@ -117,22 +117,7 @@ pub(super) async fn advance(
             if base.is_some() {
                 return Err(moved());
             }
-            let (known, pcs) = sqlx::query_as::<_, (bool, i64)>(
-                "SELECT
-                     EXISTS(SELECT 1 FROM cloud_ledger_keys
-                            WHERE account_id = $1 AND ledger_device_id = $2),
-                     (SELECT COUNT(DISTINCT ledger_device_id) FROM cloud_ledger_keys
-                      WHERE account_id = $1)",
-            )
-            .bind(account_id)
-            .bind(pc)
-            .fetch_one(&mut **tx)
-            .await?;
-            if !known && pcs >= MAX_DEVICES_PER_ACCOUNT {
-                return Err(AppError::conflict(format!(
-                    "an account can back up up to {MAX_DEVICES_PER_ACCOUNT} PCs"
-                )));
-            }
+            make_room_for_pc(tx, account_id, pc).await?;
         }
         Some((current_key, sequence, hash)) => {
             let current_head = Entry { sequence, hash };
@@ -166,6 +151,68 @@ pub(super) async fn advance(
         }
     }
 
+    set_writer(tx, account_id, pc, &writer_key, &head).await?;
+    Ok(Head {
+        writer_key,
+        sequence: head.sequence,
+        hash: head.hash,
+    })
+}
+
+/// Moves a PC to another writer key at a request the account signed: a PC
+/// set up again without its old key, or the real PC taking its place back
+/// from a copy. Other devices ask once before they trust a key moved this
+/// way.
+pub async fn move_writer(
+    session: DeviceSession,
+    State(state): State<AppState>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> AppResult<StatusCode> {
+    let request: MoveWriterRequest = serde_json::from_slice(&body)
+        .map_err(|error| AppError::bad_request(format!("the request is not a move: {error}")))?;
+    signed_by_session(&state.db, &session, &headers, (&method, &uri), &body).await?;
+    let pc = pc_name(&request.ledger_device_id)?;
+    let (writer_key, _) = writer_key(&request.writer_key)?;
+    let head = Entry::of(request.head_sequence, request.head_hash.trim())?;
+
+    let mut tx = state.db.begin().await?;
+    lock_account(&mut tx, "writers", session.account_id).await?;
+    make_room_for_pc(&mut tx, session.account_id, pc).await?;
+    make_room_for_key(&mut tx, session.account_id, pc, &writer_key).await?;
+    set_writer(&mut tx, session.account_id, pc, &writer_key, &head).await?;
+    tx.commit().await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+fn pc_name(raw: &str) -> AppResult<&str> {
+    let pc = raw.trim();
+    if pc.is_empty() || pc.chars().count() > MAX_DEVICE_FIELD_CHARS {
+        return Err(AppError::bad_request(
+            "ledger_device_id is missing or too long",
+        ));
+    }
+    Ok(pc)
+}
+
+/// The key as hex, lowercase as ledgers write it, and parsed.
+fn writer_key(raw: &str) -> AppResult<(String, VerifyingKey)> {
+    let writer_key = raw.trim().to_ascii_lowercase();
+    let key = public_key("writer_key", &writer_key)?;
+    Ok((writer_key, key))
+}
+
+/// Makes `key` the writer of `pc` with `head` as its newest entry, and one of
+/// the keys readers trust for it.
+async fn set_writer(
+    tx: &mut Transaction<'_, Postgres>,
+    account_id: Uuid,
+    pc: &str,
+    writer_key: &str,
+    head: &Entry,
+) -> AppResult<()> {
     sqlx::query(
         "INSERT INTO cloud_writers (account_id, ledger_device_id, writer_key, head_sequence, head_hash)
          VALUES ($1, $2, $3, $4, $5)
@@ -177,7 +224,7 @@ pub(super) async fn advance(
     )
     .bind(account_id)
     .bind(pc)
-    .bind(&writer_key)
+    .bind(writer_key)
     .bind(head.sequence)
     .bind(&head.hash)
     .execute(&mut **tx)
@@ -189,14 +236,35 @@ pub(super) async fn advance(
     )
     .bind(account_id)
     .bind(pc)
-    .bind(&writer_key)
+    .bind(writer_key)
     .execute(&mut **tx)
     .await?;
-    Ok(Head {
-        writer_key,
-        sequence: head.sequence,
-        hash: head.hash,
-    })
+    Ok(())
+}
+
+/// Refuses a new PC for an account that backs up as many as it may.
+async fn make_room_for_pc(
+    tx: &mut Transaction<'_, Postgres>,
+    account_id: Uuid,
+    pc: &str,
+) -> AppResult<()> {
+    let (known, pcs) = sqlx::query_as::<_, (bool, i64)>(
+        "SELECT
+             EXISTS(SELECT 1 FROM cloud_ledger_keys
+                    WHERE account_id = $1 AND ledger_device_id = $2),
+             (SELECT COUNT(DISTINCT ledger_device_id) FROM cloud_ledger_keys
+              WHERE account_id = $1)",
+    )
+    .bind(account_id)
+    .bind(pc)
+    .fetch_one(&mut **tx)
+    .await?;
+    if !known && pcs >= MAX_DEVICES_PER_ACCOUNT {
+        return Err(AppError::conflict(format!(
+            "an account can back up up to {MAX_DEVICES_PER_ACCOUNT} PCs"
+        )));
+    }
+    Ok(())
 }
 
 /// Refuses a new key for a PC that has as many as it may keep.
@@ -504,6 +572,66 @@ mod db_tests {
         let (status, answer) = pc.create(body).await;
         assert_eq!(status, StatusCode::CONFLICT, "{answer}");
         assert_eq!(error_of(&answer).0, "conflict");
+    }
+
+    #[sqlx::test]
+    async fn the_account_moves_a_pc_to_another_key_and_back(db: PgPool) {
+        let server = Server::with(db, |config| {
+            config.min_backup_interval_secs = 0;
+            config.max_pending_backups_per_account = 10;
+        });
+        let anna = NewAccount::new("anna");
+        let pc = Device::of(&server, server.sign_up_device(&anna).await.access).await;
+        let again = Device {
+            token: server.add_device(&anna, "pc-anna-again").await.access,
+            ..pc.clone()
+        };
+        let (old, new) = (key("old"), key("new"));
+        assert_eq!(pc.back_up(&old, None, 3).await.0, StatusCode::CREATED);
+        let to = |key: &SigningKey, head: i64| {
+            json!({
+                "ledger_device_id": PC, "writer_key": public(key),
+                "head_sequence": head, "head_hash": hash(head),
+            })
+        };
+
+        // Set up again without the old key, the PC moves only with the
+        // account's signature.
+        let (status, _) = server
+            .send(
+                Method::POST,
+                "/v2/writers",
+                Some(&again.token),
+                Some(to(&new, 1)),
+            )
+            .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        let (status, answer) = server
+            .change(
+                &anna,
+                &again.token,
+                Method::POST,
+                "/v2/writers",
+                &to(&new, 1),
+            )
+            .await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{answer}");
+        assert_eq!(pc.back_up(&old, Some(3), 4).await.0, StatusCode::CONFLICT);
+        assert_eq!(again.back_up(&new, Some(1), 2).await.0, StatusCode::CREATED);
+
+        // The real PC takes its place back, and the other install is refused.
+        let (status, _) = server
+            .change(&anna, &pc.token, Method::POST, "/v2/writers", &to(&old, 3))
+            .await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        assert_eq!(
+            again.back_up(&new, Some(2), 3).await.0,
+            StatusCode::CONFLICT
+        );
+        assert_eq!(pc.back_up(&old, Some(3), 4).await.0, StatusCode::CREATED);
+        let writers = pc.get("/v2/writers").await;
+        assert_eq!(writers[0]["writer_key"], public(&old));
+        assert_eq!(writers[0]["head_sequence"], 4);
     }
 
     #[sqlx::test]

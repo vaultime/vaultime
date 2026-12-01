@@ -235,6 +235,16 @@ pub struct LedgerMoveRequest {
     pub handover_signature: Option<String>,
 }
 
+/// The account moves a PC to `writer_key`, whose next backup continues from
+/// `head`.
+#[derive(Debug, Deserialize)]
+pub struct MoveWriterRequest {
+    pub ledger_device_id: String,
+    pub writer_key: String,
+    pub head_sequence: i64,
+    pub head_hash: String,
+}
+
 /// The key that writes a PC's ledger and the newest entry it brought.
 #[derive(Debug, Serialize, FromRow)]
 pub struct WriterResponse {
