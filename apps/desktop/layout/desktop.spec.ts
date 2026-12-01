@@ -4,7 +4,7 @@
 import fs from "node:fs";
 import { expect, test } from "@playwright/test";
 import { SAMPLE_PAGES } from "../src/dev/sample-pages";
-import { checkPage, checkPopup, DESKTOP_SIZES, DESKTOP_STATES, popupSizes, startingAt, withState } from "./pages";
+import { checkFocus, checkPage, checkPopup, DESKTOP_SIZES, DESKTOP_STATES, popupSizes, startingAt, withState } from "./pages";
 import { POPUP_MARKS, POPUP_PARTS, SAMPLE_POPUPS } from "./popups";
 
 SAMPLE_PAGES.forEach(([path, text], index) => {
@@ -14,6 +14,14 @@ SAMPLE_PAGES.forEach(([path, text], index) => {
       await checkPage(page, info, withState(path, state), text, sizes, { phone: false, gate: true });
     });
   }
+});
+
+// Every stop of the keyboard shows the focus, at the standard window.
+const standard = DESKTOP_SIZES.find((size) => size.name === "standard")!;
+SAMPLE_PAGES.forEach(([path, text]) => {
+  test(`${path} shows where the keyboard is`, async ({ page }) => {
+    await checkFocus(page, withState(path, DESKTOP_STATES[0]), text, standard);
+  });
 });
 
 // The smallest free window and the compact preset squeeze a dialog most.

@@ -360,6 +360,60 @@ async function tellEnvironment(page: Page, size: Size) {
   }, values);
 }
 
+/** How many stops of the keyboard a page is walked through at most: its bars and the start of its content. */
+const FOCUS_STOPS = 40;
+/** Every page has at least this many: the places of its rail or tabs and its search. */
+const FOCUS_MIN_STOPS = 5;
+/** Marks the elements the walk met, so it ends where the focus comes round again. */
+const MET = "data-layout-met";
+
+/**
+ * Walks the page with Tab, as a player with a keyboard does, and fails for
+ * a stop that shows nothing of the focus: the control, what it holds and the
+ * boxes just around it look the same once it loses the focus. The focus then
+ * goes back, so Tab goes on from there in every engine.
+ */
+export async function checkFocus(page: Page, path: string, text: string, size: Size) {
+  await page.setViewportSize({ width: size.width, height: size.height });
+  const errors = await openStill(page, path, text);
+  const unseen: string[] = [];
+  let met = 0;
+  for (let stop = 0; stop < FOCUS_STOPS; stop++) {
+    await page.keyboard.press("Tab");
+    const seen = await page.evaluate((mark) => {
+      const el = document.activeElement;
+      if (!(el instanceof HTMLElement) || el === document.body) return null;
+      if (el.hasAttribute(mark)) return "again";
+      const PROPS = ["outline-style", "outline-width", "outline-color", "box-shadow", "background-color", "border-color", "color", "text-decoration-line", "opacity"];
+      const near = [el, ...[...el.querySelectorAll("*")].slice(0, 40)];
+      for (let node = el.parentElement, up = 0; node && up < 3; node = node.parentElement, up++) near.push(node);
+      const looks = () =>
+        near
+          .flatMap((node) => [getComputedStyle(node), getComputedStyle(node, "::after"), getComputedStyle(node, "::before")])
+          .map((style) => PROPS.map((prop) => style.getPropertyValue(prop)).join("|"))
+          .join("\n");
+      const focused = looks();
+      el.blur();
+      const shows = focused !== looks();
+      el.setAttribute(mark, "");
+      el.focus({ preventScroll: true });
+      const name = (el.getAttribute("aria-label") ?? el.textContent ?? "").trim().replace(/\s+/g, " ").slice(0, 40);
+      const path = [el, el.parentElement, el.parentElement?.parentElement]
+        .filter(Boolean)
+        .map((node) => node!.tagName.toLowerCase())
+        .join(" < ");
+      return { name: `${name || el.tagName.toLowerCase()} (${path})`, shows };
+    }, MET);
+    if (!seen) continue;
+    if (seen === "again") break;
+    met++;
+    if (!seen.shows) unseen.push(seen.name);
+  }
+  expect.soft(met, "stops of the keyboard").toBeGreaterThanOrEqual(FOCUS_MIN_STOPS);
+  expect.soft(unseen, `keyboard stops that show no focus at ${size.name}`).toEqual([]);
+  expect.soft(errors, "errors the page logged").toEqual([]);
+}
+
 /** Probes the open page at the size it has. */
 async function checkSize(page: Page, info: TestInfo, size: Size, options: { phone: boolean; gate: boolean }) {
   const label = size.textScale ? `${size.name}, text at ${Math.round(size.textScale * 100)}%` : size.name;

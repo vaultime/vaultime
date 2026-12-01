@@ -132,7 +132,9 @@ Frontend, from `apps/desktop`:
   chart card, open from their pages as a player opens them and are measured
   alone, at the sizes that squeeze them most and one more in turn, and again
   at their end when they scroll. A test fails for a file that draws more
-  popups than that list opens from it. Android findings fail as the
+  popups than that list opens from it. Every page is walked with Tab, in a
+  desktop window and in the compact shell of a Chromebook window, and a
+  stop that shows no focus fails. Android findings fail as the
   desktop's do (`PHONE_GATE` and `TABLET_GATE` in `layout/pages.ts`).
   CI runs the Edge, WebKit and Android passes side by side, the Linux ones
   in the same image, whose tag a test keeps at the Playwright of

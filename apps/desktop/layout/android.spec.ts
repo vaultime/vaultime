@@ -5,6 +5,7 @@ import { expect, test } from "@playwright/test";
 import { SAMPLE_PAGES } from "../src/dev/sample-pages";
 import {
   ANDROID_PASSES,
+  checkFocus,
   checkPage,
   checkPopup,
   PHONE_STATES,
@@ -28,6 +29,18 @@ for (const pass of ANDROID_PASSES) {
     });
   });
 }
+
+// A keyboard on a Chromebook also walks the compact shell, in a narrow window.
+const chromebook = ANDROID_PASSES.find((pass) => pass.name === "Chromebook windows")!;
+const narrow = chromebook.sizes.find((size) => size.name === "narrow window")!;
+test.describe("keyboard in a narrow window", () => {
+  test.use({ deviceScaleFactor: chromebook.deviceScale });
+  SAMPLE_PAGES.forEach(([path, text]) => {
+    test(`${path} shows where the keyboard is`, async ({ page }) => {
+      await checkFocus(page, withState(path, PHONE_STATES[0]), text, narrow);
+    });
+  });
+});
 
 // The popups at the sizes and text scales of a phone, the narrowest and the
 // lowest window always. A tablet and a Chromebook window show them as a
