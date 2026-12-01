@@ -776,3 +776,24 @@ fn an_old_entry_another_program_changed_shows_at_the_next_look() {
     drop(db);
     fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn a_device_seen_without_trusted_keys_is_known_by_none() {
+    let (db, _) = setup();
+    let known = |device: &str| db.with_conn(|conn| known_keys(conn, device)).unwrap();
+    assert_eq!(known("phone"), Some(HashSet::new()));
+
+    outside(
+        &db,
+        "INSERT INTO devices (id, platform, app_version, merged_at)
+         VALUES ('laptop', 'windows', '0.7.0', '2026-12-01T20:00:00Z')",
+    );
+    assert_eq!(known("laptop"), None);
+
+    let keys = HashSet::from(["ab".repeat(32)]);
+    for device in ["laptop", "phone"] {
+        db.with_conn(|conn| trust_keys(conn, device, &keys))
+            .unwrap();
+        assert_eq!(known(device), Some(keys.clone()), "{device}");
+    }
+}

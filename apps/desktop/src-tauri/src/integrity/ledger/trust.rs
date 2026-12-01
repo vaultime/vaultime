@@ -111,6 +111,14 @@ pub(super) fn trusted_keys(conn: &Connection, device_id: &str) -> Result<HashSet
     trusted_by(conn, &mine, device_id)
 }
 
+/// The keys this PC trusts for `device_id`, `None` for a device it has
+/// seen without trusting any of its keys, so no newcomer takes its place.
+pub(crate) fn known_keys(conn: &Connection, device_id: &str) -> Result<Option<HashSet<String>>> {
+    let keys = trusted_keys(conn, device_id)?;
+    let unvouched = keys.is_empty() && seen_devices(conn)?.contains(device_id);
+    Ok((!unvouched).then_some(keys))
+}
+
 /// Every PC this PC's own ledgers trust keys of, with those keys.
 pub(super) fn all_trusted(conn: &Connection) -> Result<HashMap<String, HashSet<String>>> {
     let mine = own_keys()?;

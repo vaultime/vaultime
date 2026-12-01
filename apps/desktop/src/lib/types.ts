@@ -9,6 +9,7 @@ import type { AwayTimer } from "./bindings/AwayTimer";
 import type { BackupSnapshot } from "./bindings/BackupSnapshot";
 import type { CloudBackupPayloadSummary } from "./bindings/CloudBackupPayloadSummary";
 import type { CloudBackupRestoreSummary } from "./bindings/CloudBackupRestoreSummary";
+import type { ClaimStatus } from "./bindings/ClaimStatus";
 import type { CloudAccount } from "./bindings/CloudAccount";
 import type { CloudDevice } from "./bindings/CloudDevice";
 import type { CloudPc } from "./bindings/CloudPc";
@@ -35,6 +36,9 @@ import type { JournalDayPlay } from "./bindings/JournalDayPlay";
 import type { LauncherPlay } from "./bindings/LauncherPlay";
 import type { LauncherTime } from "./bindings/LauncherTime";
 import type { LedgerReport } from "./bindings/LedgerReport";
+import type { LinkEnd } from "./bindings/LinkEnd";
+import type { LinkPreview } from "./bindings/LinkPreview";
+import type { LinkStatus } from "./bindings/LinkStatus";
 import type { LocalBackupSummary } from "./bindings/LocalBackupSummary";
 import type { MergeConflict } from "./bindings/MergeConflict";
 import type { MergeGame } from "./bindings/MergeGame";
@@ -42,6 +46,7 @@ import type { MergePreview } from "./bindings/MergePreview";
 import type { MergeSummary } from "./bindings/MergeSummary";
 import type { NewGames } from "./bindings/NewGames";
 import type { OldAccount } from "./bindings/OldAccount";
+import type { OpenedLink } from "./bindings/OpenedLink";
 import type { PcTakeover } from "./bindings/PcTakeover";
 import type { PhoneApp } from "./bindings/PhoneApp";
 import type { PlayBucket } from "./bindings/PlayBucket";
@@ -80,7 +85,7 @@ import type { JournalWeekPlay as JournalWeekPlayRow } from "./bindings/JournalWe
 import type { WeekStatusChange as WeekStatusChangeRow } from "./bindings/WeekStatusChange";
 import type { WindowPresetView as WindowPresetViewRow } from "./bindings/WindowPresetView";
 import type { WindowSizeState as WindowSizeStateRow } from "./bindings/WindowSizeState";
-export type { ActiveSessions, ArtworkSource, AutoMerge, AwayTimer, BackupSnapshot, CloudBackupPayloadSummary, CloudBackupRestoreSummary, CloudAccount, CloudDevice, CloudPc, CloudServerInfo, CloudStorage, CreateGameInput, CropRect, DayShare, Device, DiscoveredGame, EarlierCandidate, EarlierPlaytime, ExportFormat, FolderMatch, FolderPc, Game, GameAssetView, GameChoice, GameLink, GameTime, GameTotals, IgnoredProgram, JournalDayPlay, LauncherPlay, LauncherTime, LedgerReport, LocalBackupSummary, MergeConflict, MergeGame, MergePreview, MergeSummary, NewGames, OldAccount, PcTakeover, PhoneApp, PlayBucket, PlayRun, PlayTotal, RecentPlay, RunPiece, SameGame, Screenshot, SeenGame, Session, SessionEvent, SessionList, SessionNote, SessionScreenshots, Setting, SideBySideGroup, StartNotice, SteamPlaytimePreview, StepsAsideHint, Streak, StripPart, ThisPc, TrackingDiagnostics, TrayStatus, TrimPreview, UpdateGameInput, UsageRead, WindowLook, YearPlay };
+export type { ActiveSessions, ArtworkSource, AutoMerge, AwayTimer, BackupSnapshot, ClaimStatus, CloudAccount, CloudBackupPayloadSummary, CloudBackupRestoreSummary, CloudDevice, CloudPc, CloudServerInfo, CloudStorage, CreateGameInput, CropRect, DayShare, Device, DiscoveredGame, EarlierCandidate, EarlierPlaytime, ExportFormat, FolderMatch, FolderPc, Game, GameAssetView, GameChoice, GameLink, GameTime, GameTotals, IgnoredProgram, JournalDayPlay, LauncherPlay, LauncherTime, LedgerReport, LinkEnd, LinkPreview, LinkStatus, LocalBackupSummary, MergeConflict, MergeGame, MergePreview, MergeSummary, NewGames, OldAccount, OpenedLink, PcTakeover, PhoneApp, PlayBucket, PlayRun, PlayTotal, RecentPlay, RunPiece, SameGame, Screenshot, SeenGame, Session, SessionEvent, SessionList, SessionNote, SessionScreenshots, Setting, SideBySideGroup, StartNotice, SteamPlaytimePreview, StepsAsideHint, Streak, StripPart, ThisPc, TrackingDiagnostics, TrayStatus, TrimPreview, UpdateGameInput, UsageRead, WindowLook, YearPlay };
 
 /** The summary a backup on the server carries as its PC wrote it, so older ones lack newer fields. */
 export interface CloudBackupMetadata extends Omit<CloudBackupPayloadSummary, "artwork_bytes"> {

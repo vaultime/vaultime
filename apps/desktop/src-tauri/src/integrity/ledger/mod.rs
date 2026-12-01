@@ -107,10 +107,10 @@ pub(crate) use trust::any_broken;
 pub(crate) use trust::claimed_keys;
 pub(crate) use trust::comes_after;
 pub(crate) use trust::keep_seen;
+pub(crate) use trust::known_keys;
 pub(crate) use trust::own_pins;
 pub(crate) use trust::seen_pcs;
 pub(crate) use trust::session_problem;
-#[cfg(test)]
 pub(crate) use trust::trust_keys;
 
 /// The first entry of every ledger. It names the PC the key belongs to.

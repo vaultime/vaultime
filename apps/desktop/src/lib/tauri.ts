@@ -7,6 +7,7 @@ import type {
   ArtworkSource,
   AutoMerge,
   BackupSnapshot,
+  ClaimStatus,
   CloudAccount,
   CloudBackupRecord,
   CloudBackupRestoreResult,
@@ -33,11 +34,14 @@ import type {
   GameStatusChange,
   IgnoredProgram,
   JournalWeekPlay,
+  LinkPreview,
+  LinkStatus,
   LocalBackupSummary,
   MergePreview,
   MergeSummary,
   NewGames,
   OldAccount,
+  OpenedLink,
   PhoneApp,
   PlayBucket,
   PlayTotal,
@@ -178,6 +182,40 @@ export async function cloudSignOut(): Promise<void> {
 /** Tells the server this PC's name and version again, as after a rename. */
 export async function cloudDescribeDevice(): Promise<void> {
   return invoke<void>("cloud_describe_device");
+}
+
+/** Opens a link for a phone to join this account, as the text of a QR code. */
+export async function cloudOpenLink(): Promise<OpenedLink> {
+  return invoke<OpenedLink>("cloud_open_link");
+}
+
+/** How the link this PC opened is going. */
+export async function cloudLinkStatus(): Promise<LinkStatus> {
+  return invoke<LinkStatus>("cloud_link_status");
+}
+
+/** Lets in the phone that asks, once the player saw the same digits on both. */
+export async function cloudApproveLink(): Promise<void> {
+  return invoke<void>("cloud_approve_link");
+}
+
+export async function cloudCloseLink(): Promise<void> {
+  return invoke<void>("cloud_close_link");
+}
+
+/** Reads a code the camera saw and says which account it joins. */
+export async function cloudReadLink(text: string): Promise<LinkPreview> {
+  return invoke<LinkPreview>("cloud_read_link", { text });
+}
+
+/** Joins with the code read last. Returns the digits the PC shows too. */
+export async function cloudJoinLink(): Promise<string> {
+  return invoke<string>("cloud_join_link");
+}
+
+/** Asks for the sign-in the PC let this phone in with. */
+export async function cloudClaimLink(): Promise<ClaimStatus> {
+  return invoke<ClaimStatus>("cloud_claim_link");
 }
 
 /** Every device signed in to the account. */
