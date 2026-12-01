@@ -13,4 +13,5 @@ pub mod devices;
 pub(crate) mod fake;
 pub mod home;
 pub mod keys;
+pub mod link;
 pub mod session;

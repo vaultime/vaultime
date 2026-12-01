@@ -48,6 +48,7 @@ sha2 = "0.11"
 sysinfo = { version = "0.40", default-features = false, features = ["system"] }
 uuid = { version = "1", features = ["v4"] }
 walkdir = "2"
+x25519-dalek = { version = "3", features = ["static_secrets"] }
 zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 # Phones have no login items, second instances, installers or dialogs of their own.

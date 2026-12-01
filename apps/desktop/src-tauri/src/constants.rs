@@ -691,6 +691,9 @@ pub const MIN_PASSWORD_DISTINCT_CHARS: usize = 5;
 pub const SIGN_IN_VERSION: u32 = 2;
 /// A cloud token that runs out sooner than this is renewed before a request.
 pub const TOKEN_RENEWAL_MARGIN_SECS: i64 = 60;
+/// Digits both screens show when a phone joins by QR code, for the player
+/// to compare.
+pub const LINK_CODE_DIGITS: u32 = 6;
 
 // Appearance
 
