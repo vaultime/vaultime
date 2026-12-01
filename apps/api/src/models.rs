@@ -232,6 +232,16 @@ pub struct LedgerMoveRequest {
     pub writer_signature: String,
 }
 
+/// The key that writes a PC's ledger and the newest entry it brought.
+#[derive(Debug, Serialize, FromRow)]
+pub struct WriterResponse {
+    pub ledger_device_id: String,
+    pub writer_key: String,
+    pub head_sequence: i64,
+    pub head_hash: String,
+    pub updated_at: DateTime<Utc>,
+}
+
 #[derive(Debug, Deserialize)]
 pub struct MissingBlobsRequest {
     pub ids: Vec<String>,

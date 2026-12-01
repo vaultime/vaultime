@@ -12,14 +12,18 @@
 //! arrives, so the newest entry may belong to a backup whose upload broke
 //! off. Its PC finds that entry in its own ledger and continues from it.
 
+use axum::Json;
+use axum::extract::State;
 use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
 use super::devices::lock_account;
+use crate::AppState;
+use crate::auth::DeviceSession;
 use crate::constants::{MAX_DEVICE_FIELD_CHARS, MAX_DEVICES_PER_ACCOUNT};
 use crate::error::{AppError, AppResult};
 use crate::keys::{public_key, verify_signed};
-use crate::models::LedgerMoveRequest;
+use crate::models::{LedgerMoveRequest, WriterResponse};
 
 /// An entry of a ledger: its sequence in the chain of its key, and its hash.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -175,6 +179,23 @@ pub(super) async fn advance(
     })
 }
 
+/// The writer of every PC of the account and the newest entry it brought.
+pub async fn list(
+    session: DeviceSession,
+    State(state): State<AppState>,
+) -> AppResult<Json<Vec<WriterResponse>>> {
+    let rows = sqlx::query_as::<_, WriterResponse>(
+        "SELECT ledger_device_id, writer_key, head_sequence, head_hash, updated_at
+         FROM cloud_writers
+         WHERE account_id = $1
+         ORDER BY ledger_device_id",
+    )
+    .bind(session.account_id)
+    .fetch_all(&state.db)
+    .await?;
+    Ok(Json(rows))
+}
+
 fn moved() -> AppError {
     AppError::writer_moved(
         "another install writes as this device, or the backup does not continue from the \
@@ -318,6 +339,10 @@ mod db_tests {
         assert_eq!(listed["writer_key"], writer_key);
         assert_eq!(listed["head_sequence"], 3);
         assert_eq!(listed["head_hash"], hash(3));
+        let writers = pc.get("/v2/writers").await;
+        assert_eq!(writers[0]["writer_key"], writer_key);
+        assert_eq!(writers[0]["head_sequence"], 3);
+        assert_eq!(writers[0]["head_hash"], hash(3));
         let keys = pc.get("/v2/ledger-keys").await;
         assert_eq!(keys[0]["public_keys"], json!([writer_key]));
     }
@@ -387,6 +412,7 @@ mod db_tests {
         half["base_sequence"] = json!(1);
         assert_eq!(pc.create(half).await.0, StatusCode::BAD_REQUEST);
 
+        assert_eq!(pc.get("/v2/writers").await, json!([]));
         assert_eq!(pc.create(body()).await.0, StatusCode::CREATED);
     }
 }

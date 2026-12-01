@@ -65,6 +65,7 @@ pub(crate) fn router(state: AppState) -> Router {
             "/v2/backups/{backup_id}/content",
             put(backups::upload_backup_content::<DeviceSession>),
         )
+        .route("/v2/writers", get(writers::list))
         .route(
             "/v2/backups/{backup_id}",
             get(backups::get_backup::<DeviceSession>).delete(backups::delete_signed_backup),
