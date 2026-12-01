@@ -219,7 +219,9 @@ struct ArtworkFile {
 /// caller loads the keys, so backups never reach the credential store.
 #[derive(Clone, Copy)]
 pub enum Cloud<'a> {
-    /// A sign-in of 0.7: its token and the key of its passphrase.
+    /// A sign-in of 0.7: its token and the key of its passphrase. Only the
+    /// tests and the round trip use it, until the server drops the API of
+    /// 0.7 and it goes too.
     Token {
         api_base_url: &'a str,
         access_token: &'a str,

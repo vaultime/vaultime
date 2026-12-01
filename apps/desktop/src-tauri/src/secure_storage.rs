@@ -65,10 +65,6 @@ pub fn clear_account_key(account_id: &str) -> Result<()> {
     store::delete(&format!("{ACCOUNT_KEY_ACCOUNT_PREFIX}{account_id}"))
 }
 
-pub fn has_cloud_backup_key(account_id: &str) -> Result<bool> {
-    Ok(load_cloud_backup_key_encoded(account_id)?.is_some())
-}
-
 /// Stores the key a passphrase gives. With `expected_key_check`, the key check
 /// of the newest cloud backup, a passphrase that does not open it is refused.
 pub fn store_cloud_backup_key(
@@ -257,7 +253,7 @@ mod tests {
 
     #[test]
     fn keeps_a_backup_key_per_account() {
-        assert!(!has_cloud_backup_key(ACCOUNT).unwrap());
+        assert_eq!(find_cloud_backup_key(ACCOUNT).unwrap(), None);
         assert!(load_cloud_backup_key(ACCOUNT).is_err());
         store_cloud_backup_key(ACCOUNT, PASSPHRASE, None).unwrap();
         assert_eq!(
@@ -267,7 +263,7 @@ mod tests {
         assert_eq!(find_cloud_backup_key("account-2").unwrap(), None);
 
         clear_cloud_backup_key(ACCOUNT).unwrap();
-        assert!(!has_cloud_backup_key(ACCOUNT).unwrap());
+        assert_eq!(find_cloud_backup_key(ACCOUNT).unwrap(), None);
     }
 
     #[test]
@@ -275,7 +271,7 @@ mod tests {
         let key = derive_cloud_backup_key(ACCOUNT, PASSPHRASE).unwrap();
         let check = crate::backup::crypto::key_check(&key).unwrap();
         assert!(store_cloud_backup_key(ACCOUNT, "wrong passphrase", Some(&check)).is_err());
-        assert!(!has_cloud_backup_key(ACCOUNT).unwrap());
+        assert_eq!(find_cloud_backup_key(ACCOUNT).unwrap(), None);
         store_cloud_backup_key(ACCOUNT, PASSPHRASE, Some(&check)).unwrap();
         assert_eq!(load_cloud_backup_key(ACCOUNT).unwrap(), key);
     }

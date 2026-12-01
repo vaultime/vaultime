@@ -1,15 +1,14 @@
 // SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The cloud server the player set up. The page reaches it only through the
-//! core, so its content security policy names no outside address.
+//! The health check of the cloud server the player set up. The page reaches
+//! the server only through the core, so its content security policy names no
+//! outside address.
 
 use log::warn;
 use reqwest::blocking::Client;
 use reqwest::redirect::Policy;
-use reqwest::{Method, Url};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 
 use super::remote::{USER_AGENT, checked_base_url};
 use crate::constants::{CLOUD_REQUEST_TIMEOUT, SIGN_IN_VERSION};
@@ -38,16 +37,6 @@ struct Health {
     /// Servers before 0.8 send none.
     #[serde(default)]
     sign_in: u32,
-}
-
-/// What came back for a request of the page.
-#[derive(Debug, PartialEq, Serialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-#[cfg_attr(test, derive(ts_rs::TS), ts(export, rename = "CloudReply"))]
-pub enum Reply {
-    Answer { status: u16, body: Value },
-    TimedOut,
-    Unreachable,
 }
 
 /// Checks that a Vaultime server answers at `address`.
@@ -86,62 +75,6 @@ pub fn check(address: &str) -> Result<ServerInfo> {
         signups_open: health.signups_open,
         signup_code_required: health.signup_code_required,
     })
-}
-
-/// Sends one JSON request of the page to the server at `address`.
-pub fn request(
-    address: &str,
-    method: &str,
-    path: &str,
-    body: Option<&Value>,
-    access_token: Option<&str>,
-) -> Result<Reply> {
-    let url = api_url(&checked_base_url(address)?, path)?;
-    let method = match method {
-        "GET" => Method::GET,
-        "POST" => Method::POST,
-        "DELETE" => Method::DELETE,
-        other => {
-            return Err(VaultimeError::Cloud(format!(
-                "not a cloud API method: {other}"
-            )));
-        }
-    };
-    let mut request = client()?.request(method, url);
-    if let Some(token) = access_token {
-        request = request.bearer_auth(token);
-    }
-    if let Some(body) = body {
-        request = request.json(body);
-    }
-    let text = request.send().and_then(|response| {
-        let status = response.status().as_u16();
-        response.text().map(|text| (status, text))
-    });
-    Ok(match text {
-        Ok((status, text)) => Reply::Answer {
-            status,
-            body: serde_json::from_str(&text).unwrap_or(Value::String(text)),
-        },
-        Err(error) if error.is_timeout() => Reply::TimedOut,
-        Err(error) => {
-            warn!("no answer from the cloud server: {error}");
-            Reply::Unreachable
-        }
-    })
-}
-
-/// The address of `path` on the server, as long as it stays in the server's
-/// API once its dot segments are resolved, encoded ones included.
-fn api_url(address: &str, path: &str) -> Result<Url> {
-    let refused = || VaultimeError::Cloud(format!("not a cloud API path: {path}"));
-    let base = Url::parse(address).map_err(|_| refused())?;
-    let url = Url::parse(&format!("{address}{path}")).map_err(|_| refused())?;
-    let api = format!("{}/v1/", base.path().trim_end_matches('/'));
-    if !path.starts_with('/') || url.origin() != base.origin() || !url.path().starts_with(&api) {
-        return Err(refused());
-    }
-    Ok(url)
 }
 
 /// An address typed without a scheme means https.
@@ -258,87 +191,5 @@ mod tests {
             typed_address("http://localhost:8080"),
             "http://localhost:8080"
         );
-    }
-
-    #[test]
-    fn requests_carry_the_token_and_pass_on_any_answer() {
-        let (address, served) = answer_once(
-            "403 Forbidden",
-            "",
-            r#"{"error":{"code":"forbidden","message":"this server takes no new accounts"}}"#,
-        );
-        let reply = request(
-            &address,
-            "POST",
-            "/v1/auth/signup",
-            Some(&serde_json::json!({ "email": "a@b.c" })),
-            Some("token"),
-        )
-        .unwrap();
-        let Reply::Answer { status, body } = reply else {
-            panic!("no answer: {reply:?}");
-        };
-        assert_eq!(status, 403);
-        assert_eq!(body["error"]["code"], "forbidden");
-        let sent = served.join().unwrap();
-        assert!(sent.starts_with("POST /v1/auth/signup "), "{sent}");
-        let sent = sent.to_ascii_lowercase();
-        assert!(sent.contains("authorization: bearer token"), "{sent}");
-        assert!(sent.contains("user-agent: vaultime/"), "{sent}");
-    }
-
-    #[test]
-    fn redirects_are_not_followed() {
-        // Followed, the request would end at a closed port instead.
-        let (address, _served) = answer_once(
-            "308 Permanent Redirect",
-            "Location: http://127.0.0.1:9/v1/auth/login\r\n",
-            "",
-        );
-        let reply = request(
-            &address,
-            "POST",
-            "/v1/auth/login",
-            Some(&serde_json::json!({})),
-            None,
-        )
-        .unwrap();
-        assert!(
-            matches!(reply, Reply::Answer { status: 308, .. }),
-            "{reply:?}"
-        );
-    }
-
-    #[test]
-    fn only_api_paths_and_methods_go_out() {
-        for path in [
-            "/healthz",
-            "/v1/../admin",
-            "/v1/%2e%2e/%2E%2e/admin",
-            "https://elsewhere/v1/x",
-        ] {
-            assert!(
-                request("https://example.com", "GET", path, None, None).is_err(),
-                "{path}"
-            );
-        }
-        let below = "https://nas.example.com/vaultime";
-        assert!(request(below, "GET", "/v1/%2e%2e/%2e%2e/other-app", None, None).is_err());
-        assert_eq!(
-            api_url(below, "/v1/backups").unwrap().as_str(),
-            "https://nas.example.com/vaultime/v1/backups"
-        );
-        assert!(request("https://example.com", "PATCH", "/v1/backups", None, None).is_err());
-    }
-
-    #[test]
-    fn a_server_that_hangs_up_is_unreachable() {
-        // Hanging up at once, as a closed port on Windows takes seconds to refuse.
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let address = format!("http://{}", listener.local_addr().unwrap());
-        let served = thread::spawn(move || drop(listener.accept().unwrap()));
-        let reply = request(&address, "GET", "/v1/storage", None, None).unwrap();
-        served.join().unwrap();
-        assert_eq!(reply, Reply::Unreachable);
     }
 }
