@@ -99,10 +99,7 @@ pub fn boot(app_dir: PathBuf, ask: impl FnOnce(&str, &Path) -> bool) -> Result<C
     let started = devices::ensure_device(&database, &device_id, &platform, &version)
         .and_then(|_| integrity::ledger::key_id())
         .and_then(|key_id| {
-            let pc_name = hostname::get().map_or_else(
-                |_| platform.clone(),
-                |name| name.to_string_lossy().into_owned(),
-            );
+            let pc_name = first_name().unwrap_or_else(|| platform.clone());
             devices::describe_this_device(&database, &device_id, &key_id, &pc_name)
         });
     if let Err(error) = started {
@@ -150,6 +147,52 @@ pub enum StartNotice {
     Stopped { message: String },
     /// Vaultime started from an automatic backup.
     Restored { note: String },
+}
+
+/// The name a PC goes by until the player names it: its host name.
+#[cfg(not(target_os = "android"))]
+fn first_name() -> Option<String> {
+    hostname::get()
+        .ok()
+        .map(|name| name.to_string_lossy().into_owned())
+}
+
+/// The name a device goes by until the player names it. Android's host name
+/// is always localhost, so it takes the maker and the model Android reports.
+#[cfg(target_os = "android")]
+fn first_name() -> Option<String> {
+    let property = |name: &str| {
+        std::process::Command::new("/system/bin/getprop")
+            .arg(name)
+            .output()
+            .ok()
+            .and_then(|out| String::from_utf8(out.stdout).ok())
+    };
+    maker_and_model(
+        property("ro.product.manufacturer"),
+        property("ro.product.model"),
+    )
+}
+
+/// "Google Pixel 8" from google and Pixel 8, and a model that names its maker
+/// already, like Nokia G42 by Nokia, stays as it is.
+#[cfg(any(test, target_os = "android"))]
+fn maker_and_model(maker: Option<String>, model: Option<String>) -> Option<String> {
+    let model = model
+        .map(|model| model.trim().to_owned())
+        .filter(|model| !model.is_empty())?;
+    let maker = maker
+        .map(|maker| maker.trim().to_owned())
+        .unwrap_or_default();
+    if maker.is_empty() || model.to_lowercase().starts_with(&maker.to_lowercase()) {
+        return Some(model);
+    }
+    let mut letters = maker.chars();
+    let maker: String = letters
+        .next()
+        .map(|first| first.to_uppercase().chain(letters).collect())
+        .unwrap_or_default();
+    Some(format!("{maker} {model}"))
 }
 
 /// Starts as `boot` does for a shell whose page asks the player. Without
@@ -318,6 +361,28 @@ fn device_id(app_dir: &Path, existing_install: bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_phone_goes_by_its_maker_and_model() {
+        let name = |maker: Option<&str>, model: Option<&str>| {
+            maker_and_model(maker.map(str::to_owned), model.map(str::to_owned))
+        };
+        assert_eq!(
+            name(Some("google"), Some("Pixel 8\n")).as_deref(),
+            Some("Google Pixel 8")
+        );
+        assert_eq!(
+            name(Some("samsung"), Some("SM-S911B")).as_deref(),
+            Some("Samsung SM-S911B")
+        );
+        assert_eq!(
+            name(Some("OnePlus"), Some("OnePlus 12")).as_deref(),
+            Some("OnePlus 12")
+        );
+        assert_eq!(name(None, Some("Pixel 8")).as_deref(), Some("Pixel 8"));
+        assert_eq!(name(Some("google"), Some(" ")), None);
+        assert_eq!(name(Some("google"), None), None);
+    }
 
     #[test]
     fn opens_a_fresh_data_folder_and_the_same_one_again() {
