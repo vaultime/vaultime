@@ -266,12 +266,18 @@ jobs:
           # The emulator check can fail after a good build, which stays kept.
           cache-on-failure: true
           # Written by the build scripts of tauri, wry and the app, which build
-          # again when these change. Kept with the build, the build Gradle asks
-          # for after the first one finds nothing to do.
+          # again when most of these change. Kept with the build, the build
+          # Gradle asks for after the first one finds nothing to do, and a
+          # build that runs no script still has them, like the keep rules
+          # without which R8 strips what the core calls.
           cache-directories: |
             apps/desktop/src-tauri/gen/android/app/src/main/java/com/vaultime/app/generated
             apps/desktop/src-tauri/gen/android/tauri.settings.gradle
             apps/desktop/src-tauri/gen/android/app/tauri.build.gradle.kts
+            apps/desktop/src-tauri/gen/android/app/proguard-tauri.pro
+          # Raised with every change of the list above, so no build starts
+          # from a snapshot that lacks part of it.
+          key: kept-2
       - name: Build the APK
         run: |
           export JAVA_HOME="$JAVA_HOME_17_X64" NDK_HOME="$ANDROID_NDK_LATEST_HOME"
