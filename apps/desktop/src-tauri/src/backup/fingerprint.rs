@@ -62,13 +62,17 @@ fn hash_tables(conn: &Connection, hasher: &mut Sha256) -> Result<()> {
         // A restore drops what the next start works out again, like how far
         // a phone read its usage history, which moves with every read.
         queries.push(if table == "settings" {
-            let left_out = std::iter::once(crate::constants::MERGED_BACKUPS_SETTING)
-                .chain(crate::db::roles::settings_of(
-                    crate::db::roles::Scope::Rebuilt,
-                ))
-                .map(|key| format!("'{key}'"))
-                .collect::<Vec<_>>()
-                .join(", ");
+            let left_out = [
+                crate::constants::MERGED_BACKUPS_SETTING,
+                crate::constants::MERGED_HEADS_SETTING,
+            ]
+            .into_iter()
+            .chain(crate::db::roles::settings_of(
+                crate::db::roles::Scope::Rebuilt,
+            ))
+            .map(|key| format!("'{key}'"))
+            .collect::<Vec<_>>()
+            .join(", ");
             format!("SELECT key, value FROM settings WHERE key NOT IN ({left_out})")
         } else {
             format!("SELECT * FROM \"{table}\"")

@@ -44,7 +44,7 @@ use super::{
 };
 use crate::AppContext;
 use crate::assets::AssetManager;
-use crate::constants::{DATABASE_FILE, MERGED_BACKUPS_SETTING};
+use crate::constants::{DATABASE_FILE, MERGED_BACKUPS_SETTING, MERGED_HEADS_SETTING};
 use crate::db::connection::Database;
 use crate::db::models::Session;
 #[cfg(test)]
@@ -208,6 +208,9 @@ struct Plan {
     sessions: Vec<Planned>,
     new_games: HashSet<String>,
     trust: ledger::Trust,
+    /// The newest ledger entry of a backup from the cloud, noted once it
+    /// is merged.
+    head: Option<ledger::Head>,
 }
 
 /// A backup copied into a folder of this app and opened there, migrated to
@@ -371,6 +374,7 @@ fn apply_checked(
         // itself with keys nobody looked at.
         if !plan.trust.first_merge() {
             remember_merged(db, &source, &staged.manifest.created_at);
+            remember_head(db, &source, plan.head.as_ref());
         }
         return Ok(summary);
     }
@@ -391,6 +395,7 @@ fn apply_checked(
     // Checks remembered for the sessions that grew or were vouched for go by
     // themselves, as these gained events or ledger entries.
     remember_merged(db, &source, &staged.manifest.created_at);
+    remember_head(db, &source, plan.head.as_ref());
     copy_artwork(&staged, asset_manager, &copied_assets);
     // Quarter hours are a cache, worked out in small batches after the copy.
     let merged: Vec<String> = plan
@@ -446,6 +451,31 @@ fn remember_merged(db: &Database, device_id: &str, created_at: &str) {
     let stored = serde_json::to_string(&merged).unwrap_or_default();
     if let Err(error) = settings::set_setting(db, MERGED_BACKUPS_SETTING, &stored) {
         warn!("could not note the merged backup of {device_id}: {error}");
+    }
+}
+
+/// The newest ledger entry of each PC whose cloud backup was merged here,
+/// by PC.
+pub(crate) fn merged_heads(db: &Database) -> HashMap<String, ledger::Head> {
+    settings::get_setting(db, MERGED_HEADS_SETTING)
+        .ok()
+        .flatten()
+        .and_then(|stored| serde_json::from_str(&stored).ok())
+        .unwrap_or_default()
+}
+
+/// Notes `head`, the newest ledger entry of the merged cloud backup of
+/// `device_id`, so the server cannot hand out an older one later. The merge
+/// itself is done, so a failure here only costs that check.
+fn remember_head(db: &Database, device_id: &str, head: Option<&ledger::Head>) {
+    let Some(head) = head else {
+        return;
+    };
+    let mut heads = merged_heads(db);
+    heads.insert(device_id.to_owned(), head.clone());
+    let stored = serde_json::to_string(&heads).unwrap_or_default();
+    if let Err(error) = settings::set_setting(db, MERGED_HEADS_SETTING, &stored) {
+        warn!("could not note the ledger of the merged backup of {device_id}: {error}");
     }
 }
 

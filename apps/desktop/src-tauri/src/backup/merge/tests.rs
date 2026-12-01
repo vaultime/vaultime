@@ -948,6 +948,109 @@ fn a_key_that_claims_a_handover_it_was_not_given_does_not_count() {
     assert_eq!(desktop.status(&forged.id), integrity::STATUS_SUSPICIOUS);
 }
 
+/// Merges `backup` of `from` as the cloud hands it out, with the keys
+/// `from` registered.
+fn merge_from_cloud(pc: &Pc, from: &Pc, backup: &Path) -> crate::error::Result<MergeSummary> {
+    from.act();
+    let registered = ledger::own_keys().unwrap();
+    pc.act();
+    apply_from_cloud(
+        &pc.db,
+        &pc.assets,
+        &pc.context,
+        backup,
+        &[],
+        false,
+        &registered,
+    )
+}
+
+fn refused_as_older(result: crate::error::Result<MergeSummary>) -> bool {
+    result.is_err_and(|error| error.to_string().contains("older than one merged here"))
+}
+
+#[test]
+fn a_cloud_backup_older_than_one_merged_here_is_refused() {
+    let desktop = Pc::new("desktop");
+    let laptop = Pc::new("laptop");
+    let game = laptop.game("Hades", None);
+    laptop.play(&game, 20);
+    let older = laptop.back_up();
+    laptop.play(&game, 10);
+    let newer = laptop.back_up();
+    merge_from_cloud(&desktop, &laptop, &newer).unwrap();
+
+    assert!(refused_as_older(merge_from_cloud(
+        &desktop, &laptop, &older
+    )));
+    // The same one again still merges, and so does a file the player picks.
+    merge_from_cloud(&desktop, &laptop, &newer).unwrap();
+    desktop.merge(&older, &[]);
+}
+
+#[test]
+fn after_a_restore_the_new_keys_cloud_backup_comes_after_and_the_old_keys_is_older() {
+    let desktop = Pc::new("desktop");
+    let laptop = Pc::new("laptop");
+    let game = laptop.game("Hades", None);
+    laptop.play(&game, 20);
+    let early = laptop.back_up();
+    laptop.play(&game, 10);
+    let before = laptop.back_up();
+    merge_from_cloud(&desktop, &laptop, &before).unwrap();
+
+    restore_own(&laptop, &early);
+    let after = laptop.play(&game, 5);
+    let restored = laptop.back_up();
+    merge_from_cloud(&desktop, &laptop, &restored).unwrap();
+    assert_eq!(desktop.status(&after), STATUS_LOCAL);
+    assert!(refused_as_older(merge_from_cloud(
+        &desktop, &laptop, &before
+    )));
+}
+
+#[test]
+fn a_key_trusted_only_through_a_handover_still_counts_as_older() {
+    let desktop = Pc::new("desktop");
+    let laptop = Pc::new("laptop");
+    let game = laptop.game("Hades", None);
+    laptop.play(&game, 20);
+    merge_from_cloud(&desktop, &laptop, &laptop.back_up()).unwrap();
+
+    // Two restores that bring nothing new, merged without a session, so the
+    // middle key is never recorded as trusted here.
+    restore_own(&laptop, &laptop.back_up());
+    let middle = laptop.back_up();
+    merge_from_cloud(&desktop, &laptop, &middle).unwrap();
+    restore_own(&laptop, &laptop.back_up());
+    merge_from_cloud(&desktop, &laptop, &laptop.back_up()).unwrap();
+
+    assert!(refused_as_older(merge_from_cloud(
+        &desktop, &laptop, &middle
+    )));
+}
+
+#[test]
+fn a_cloud_backup_of_a_new_key_waits_for_the_player_instead() {
+    let desktop = Pc::new("desktop");
+    let laptop = Pc::new("laptop");
+    let game = laptop.game("Hades", None);
+    laptop.play(&game, 20);
+    merge_from_cloud(&desktop, &laptop, &laptop.back_up()).unwrap();
+
+    // The laptop lost its key file.
+    let renewed = ledger::test_pc("laptop");
+    ledger::act_as(Some(&renewed));
+    let later = sessions::create_session(&laptop.db, &game, "laptop").unwrap();
+    sessions::end_session(&laptop.db, &later.id, 600_000, 600_000, 0, STATUS_LOCAL).unwrap();
+    let backup = laptop.back_up();
+    let registered = ledger::own_keys().unwrap();
+    desktop.act();
+    let preview =
+        preview_from_cloud(&desktop.db, &desktop.context, &backup, false, &registered).unwrap();
+    assert!(preview.unknown_keys);
+}
+
 #[test]
 fn refuses_to_merge_while_this_pcs_ledger_fails_its_check() {
     let desktop = Pc::new("desktop");

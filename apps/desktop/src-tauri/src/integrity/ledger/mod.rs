@@ -73,8 +73,10 @@ use identity::switch_identity;
 #[cfg(test)]
 pub(crate) use identity::test_pc;
 pub use identity::this_device;
+pub(crate) use lifecycle::Head;
 pub use lifecycle::Takeover;
 pub(crate) use lifecycle::TakingOver;
+pub(crate) use lifecycle::backup_head;
 pub use lifecycle::begin_if_empty;
 pub(crate) use lifecycle::begin_new_key;
 #[cfg(test)]
@@ -103,6 +105,7 @@ pub(crate) use trust::Trust;
 pub use trust::Viewpoint;
 pub(crate) use trust::any_broken;
 pub(crate) use trust::claimed_keys;
+pub(crate) use trust::comes_after;
 pub(crate) use trust::keep_seen;
 pub(crate) use trust::own_pins;
 pub(crate) use trust::seen_pcs;

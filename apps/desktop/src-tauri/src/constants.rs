@@ -731,6 +731,10 @@ pub const WINDOW_LOOK_SETTING: &str = "window_look";
 /// so automatic merges from the cloud wait for a newer one. Goes with the
 /// history in backups and restores.
 pub const MERGED_BACKUPS_SETTING: &str = "merged_backups";
+/// Setting with the newest ledger entry of each PC whose cloud backup was
+/// merged here, as JSON, so a server that hands out an older one shows.
+/// Goes with the history in backups and restores.
+pub const MERGED_HEADS_SETTING: &str = "merged_heads";
 /// Size the tray icon is drawn at, the size Tauri takes from `icons/icon.ico`.
 pub const WINDOW_ICON_PX: u32 = 256;
 /// Name of this program's icon in the icon theme, as the desktop entry of the

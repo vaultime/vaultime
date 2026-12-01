@@ -105,6 +105,33 @@ pub fn this_tail(conn: &Connection) -> Result<Option<(i64, String)>> {
     tail(conn, &key_id()?)
 }
 
+/// One entry of one key's ledger.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Head {
+    pub(crate) key: String,
+    pub(crate) sequence: i64,
+    pub(crate) hash: String,
+}
+
+/// The entry the PC of a backup wrote last, the newest of its ledger, as a
+/// PC only ever adds to the ledger of the key it signs with.
+pub(crate) fn backup_head(conn: &Connection) -> Result<Option<Head>> {
+    conn.prepare_cached(
+        "SELECT key_id, sequence, hash_self FROM ledger_entries ORDER BY rowid DESC LIMIT 1",
+    )
+    .and_then(|mut stmt| {
+        stmt.query_row([], |row| {
+            Ok(Head {
+                key: row.get(0)?,
+                sequence: row.get(1)?,
+                hash: row.get(2)?,
+            })
+        })
+        .optional()
+    })
+    .map_err(ledger_error)
+}
+
 /// Whether the chain of `key` in this ledger holds entry `sequence` with
 /// `hash`, as the newest entry the server holds for this PC should.
 pub(crate) fn holds(conn: &Connection, key: &str, sequence: i64, hash: &str) -> Result<bool> {

@@ -830,7 +830,7 @@ mod tests {
 
         // The laptop's next backup continues its ledger and comes in by itself.
         let second = laptop.play(&hades);
-        laptop.upload(&cloud);
+        let before_restore = laptop.upload(&cloud);
         let done = desktop.merge_due(&cloud);
         assert_eq!(done.len(), 1, "{done:?}");
         assert_eq!((done[0].outcome, done[0].sessions_added), ("merged", 1));
@@ -849,19 +849,38 @@ mod tests {
                 .unwrap_err();
         assert_eq!(refused.kind(), "writer_moved", "{refused}");
 
-        // A restore gives the laptop a new key. The old one hands the
-        // server's ledger of it over, and the desktop takes the next backup
-        // without asking.
+        a_restore_hands_the_laptop_over(
+            &laptop,
+            &desktop,
+            &cloud,
+            &hades,
+            &before_restore.backup.id,
+        );
+        drop(laptop);
+        ledger::act_as(None);
+    }
+
+    /// A restore gives the laptop a new key. The old one hands the server's
+    /// ledger of it over, and the desktop takes the next backup without
+    /// asking, while `older_backup`, the laptop's backup from before, is
+    /// older now.
+    fn a_restore_hands_the_laptop_over(
+        laptop: &Pc,
+        desktop: &Pc,
+        cloud: &Cloud,
+        game: &str,
+        older_backup: &str,
+    ) {
         laptop.act();
         let old_key = ledger::key_id().unwrap();
         laptop.restore_own();
-        let third = laptop.play(&hades);
-        let moved = laptop.upload(&cloud);
+        let third = laptop.play(game);
+        let moved = laptop.upload(cloud);
         laptop.act();
         let new_key = ledger::key_id().unwrap();
         assert_ne!(new_key, old_key);
         assert_eq!(moved.backup.writer_key.as_deref(), Some(new_key.as_str()));
-        let done = desktop.merge_due(&cloud);
+        let done = desktop.merge_due(cloud);
         assert_eq!(done.len(), 1, "{done:?}");
         assert_eq!((done[0].outcome, done[0].sessions_added), ("merged", 1));
         assert!(
@@ -870,8 +889,21 @@ mod tests {
                 .iter()
                 .any(|session| session.id == third)
         );
-        drop(laptop);
-        ledger::act_as(None);
+
+        let refused = merge_cloud_backup(
+            &desktop.db,
+            &desktop.assets,
+            &desktop.context,
+            cloud,
+            older_backup,
+            &[],
+            false,
+        )
+        .unwrap_err();
+        assert!(
+            refused.to_string().contains("older than one merged here"),
+            "{refused}"
+        );
     }
 
     /// The laptop lost its key file. Its next backup waits for the player,

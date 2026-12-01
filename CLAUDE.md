@@ -281,7 +281,9 @@ App logs: `%LOCALAPPDATA%\com.vaultime.app\logs` on Windows and
   unvouched. From the cloud, a first merge counts only the keys that PC
   registered with the server, which keeps every key it was given, and the
   newer backups of a PC merged before come in by themselves only when they
-  need no confirmation and no session fails its check. A backup must pass SQLite's integrity check and match the
+  need no confirmation and no session fails its check. A cloud backup of a
+  PC has to come after the newest ledger entry of it merged here before
+  (`ledger::comes_after`), through its chain or a handover. A backup must pass SQLite's integrity check and match the
   schema a fresh database gets, and a merge checks the rows and hashes it
   copied against the plan. Raise `BACKUP_VERSION` with every migration
   that adds or changes a table or a column or what rows mean. A test makes

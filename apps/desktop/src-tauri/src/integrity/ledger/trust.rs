@@ -3,6 +3,7 @@
 
 use super::checks::{ledger_state, trust_entries, trusted_by};
 use super::identity::{own_keys, this_device};
+use super::lifecycle::{Head, backup_head, holds};
 use super::pins::{StoredPin, pin_matches, pin_point, pins_vouch_for_time, session_pins};
 use super::{ENTRY_PINNED, ENTRY_TRUSTED};
 use super::{append, ledger_error, signed_by};
@@ -57,6 +58,32 @@ fn handover_signed(old: &str, device: &str, new: &str, signature: &str) -> bool 
         &super::identity::handover_message(device, new),
         signature,
     )
+}
+
+/// Whether a backup of `device`, whose ledgers are in `staged`, comes after
+/// `seen`, the newest entry of that PC merged here before: the chain of that
+/// key reaches it, or a key that one handed over to wrote the backup. A
+/// backup a key wrote that `local` does not trust for that PC is no older
+/// copy but a new key, which the player confirms.
+pub(crate) fn comes_after(
+    local: &Connection,
+    staged: &Connection,
+    device: &str,
+    seen: &Head,
+) -> Result<bool> {
+    let Some(head) = backup_head(staged)? else {
+        return Ok(false);
+    };
+    if head.key == seen.key {
+        return holds(staged, &seen.key, seen.sequence, &seen.hash);
+    }
+    if handed_over(staged, device, &HashSet::from([seen.key.clone()]))?.contains(&head.key) {
+        return Ok(true);
+    }
+    // Trusted as a merge trusts, handovers included, which a merge that
+    // brought no session never recorded.
+    let trusted = handed_over(staged, device, &trusted_keys(local, device)?)?;
+    Ok(!trusted.contains(&head.key))
 }
 
 /// The keys whose ledgers name `device_id` in their first entry. Anyone can

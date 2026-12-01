@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use super::linking::games_coming;
+use super::merged_heads;
 use super::{Candidate, Hashes, MergeConflict, MergePreview, Plan, Planned, Sorted, Staged, Take};
 use crate::db::connection::Database;
 use crate::db::models::Session;
@@ -11,6 +12,13 @@ use crate::error::{Result, VaultimeError};
 use crate::integrity::{self, ledger};
 use rusqlite::{Connection, OptionalExtension, params};
 use std::collections::HashSet;
+
+/// Shown when the cloud hands out a backup older than one merged here.
+const OLDER: &str = concat!(
+    "this backup of the ",
+    device!(),
+    " is older than one merged here before. Your server may be handing out an old copy."
+);
 
 /// Refuses backups that cannot be merged, then sorts every session in it.
 pub(super) fn plan(
@@ -26,6 +34,20 @@ pub(super) fn plan(
         return Err(VaultimeError::Invalid(
             concat!("This ", device!(), "'s ledger was changed outside Vaultime, so it cannot vouch for sessions of another ", device!(), " now.").into(),
         ));
+    }
+    // From the cloud, a backup of a PC merged before has to come after the
+    // newest one merged here, so the server cannot hand out an older one.
+    let head = match registered {
+        Some(_) => staged_db.with_conn(ledger::backup_head)?,
+        None => None,
+    };
+    if let (Some(_), Some(seen)) = (registered, merged_heads(db).get(&source)) {
+        let after = staged_db.with_conn(|staged_conn| {
+            db.with_conn(|local| ledger::comes_after(local, staged_conn, &source, seen))
+        })?;
+        if !after {
+            return Err(VaultimeError::Backup(OLDER.into()));
+        }
     }
     let (trust, unknown_keys) = staged_db.with_conn(|staged_conn| {
         db.with_conn(|local| {
@@ -76,6 +98,7 @@ pub(super) fn plan(
         sessions,
         new_games,
         trust,
+        head,
     })
 }
 
