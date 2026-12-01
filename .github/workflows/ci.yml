@@ -249,6 +249,13 @@ jobs:
           node-version: 24
           cache: npm
           cache-dependency-path: apps/desktop/package-lock.json
+      # Keeps Gradle and its plugins, as Maven Central turns busy shared
+      # runners away. The basic provider is the open source one, and it
+      # saves only from main. Its key hashes the Gradle files, so it comes
+      # before the Rust cache puts back the Gradle settings it keeps.
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        with:
+          cache-provider: basic
       # The pinned toolchain first, so the cache is keyed by the compiler that
       # builds, and only by it.
       - run: rustup toolchain install && rustup toolchain uninstall stable
@@ -265,12 +272,6 @@ jobs:
             apps/desktop/src-tauri/gen/android/app/src/main/java/com/vaultime/app/generated
             apps/desktop/src-tauri/gen/android/tauri.settings.gradle
             apps/desktop/src-tauri/gen/android/app/tauri.build.gradle.kts
-      # Keeps Gradle and its plugins, as Maven Central turns busy shared
-      # runners away. The basic provider is the open source one, and it
-      # saves only from main.
-      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
-        with:
-          cache-provider: basic
       - name: Build the APK
         run: |
           export JAVA_HOME="$JAVA_HOME_17_X64" NDK_HOME="$ANDROID_NDK_LATEST_HOME"
