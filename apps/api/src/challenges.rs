@@ -8,7 +8,7 @@
 use axum::http::HeaderMap;
 use chrono::{Duration, Utc};
 use sha2::{Digest, Sha256};
-use sqlx::{PgExecutor, Postgres, Transaction};
+use sqlx::{PgExecutor, PgPool};
 use uuid::Uuid;
 
 use crate::auth::random_bytes;
@@ -63,7 +63,7 @@ pub async fn issue<'e>(
 /// Checks that the account's signing key signed this request over one of
 /// its challenges, and uses that challenge up. Returns the account.
 pub async fn signed_by_account(
-    tx: &mut Transaction<'_, Postgres>,
+    db: &PgPool,
     headers: &HeaderMap,
     request: (&str, &str),
     body: &[u8],
@@ -75,7 +75,8 @@ pub async fn signed_by_account(
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.split_once('.'))
         .ok_or_else(refused)?;
-    // Used up even when the signature fails, so a challenge is never guessed at.
+    // Used up outside the caller's transaction, so even a wrong signature
+    // costs the challenge.
     let (account_id, key) = sqlx::query_as::<_, (Uuid, String)>(
         "DELETE FROM cloud_challenges c
          USING cloud_account_keys k
@@ -85,7 +86,7 @@ pub async fn signed_by_account(
     )
     .bind(digest(challenge))
     .bind(purpose.as_str())
-    .fetch_optional(&mut **tx)
+    .fetch_optional(db)
     .await?
     .ok_or_else(refused)?;
     verify_change(&signing_key(&key)?, challenge, request, body, signature)?;

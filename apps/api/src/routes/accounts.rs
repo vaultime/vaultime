@@ -249,15 +249,15 @@ pub async fn register_device(
     let payload: RegisterDeviceRequest = serde_json::from_slice(&body)
         .map_err(|error| AppError::bad_request(format!("the request is not a device: {error}")))?;
     let device = NewDevice::of(&payload)?;
-    let mut tx = state.db.begin().await?;
     let account_id = signed_by_account(
-        &mut tx,
+        &state.db,
         &headers,
         (method.as_str(), uri.path()),
         &body,
         Purpose::SignIn,
     )
     .await?;
+    let mut tx = state.db.begin().await?;
     let username = sqlx::query_scalar::<_, String>(
         "UPDATE cloud_accounts SET last_login_at = NOW() WHERE id = $1 RETURNING username",
     )
@@ -396,6 +396,18 @@ mod tests {
         let forged = stranger.sign_change(challenge, "POST", "/v2/devices/register", &phone);
         let (status, _) = server
             .send_signed(Method::POST, "/v2/devices/register", None, &phone, forged)
+            .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        // The wrong signature used the challenge up.
+        let signature = anna.sign_change(challenge, "POST", "/v2/devices/register", &phone);
+        let (status, _) = server
+            .send_signed(
+                Method::POST,
+                "/v2/devices/register",
+                None,
+                &phone,
+                signature,
+            )
             .await;
         assert_eq!(status, StatusCode::FORBIDDEN);
     }

@@ -12,7 +12,7 @@ use axum::body::Bytes;
 use axum::extract::{ConnectInfo, State};
 use axum::http::{HeaderMap, Method, StatusCode, Uri};
 use serde::de::DeserializeOwned;
-use sqlx::{Postgres, Transaction};
+use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
 use crate::AppState;
@@ -90,15 +90,15 @@ pub async fn recovered_password(
     body: Bytes,
 ) -> AppResult<StatusCode> {
     let payload: NewPasswordRequest = parse(&body)?;
-    let mut tx = state.db.begin().await?;
     let account_id = signed_by_account(
-        &mut tx,
+        &state.db,
         &headers,
         (method.as_str(), uri.path()),
         &body,
         Purpose::Recovery,
     )
     .await?;
+    let mut tx = state.db.begin().await?;
     set_password(&mut tx, account_id, &payload, None).await?;
     tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
@@ -115,8 +115,8 @@ pub async fn new_password(
     body: Bytes,
 ) -> AppResult<StatusCode> {
     let payload: NewPasswordRequest = parse(&body)?;
+    signed_by_session(&state.db, &session, &headers, (&method, &uri), &body).await?;
     let mut tx = state.db.begin().await?;
-    signed_by_session(&mut tx, &session, &headers, (&method, &uri), &body).await?;
     set_password(
         &mut tx,
         session.account_id,
@@ -141,8 +141,7 @@ pub async fn new_recovery_key(
     let payload: NewRecoveryKeyRequest = parse(&body)?;
     let recovery_hash = login_hash(&LoginKind::Recovery, &payload.recovery_login_key)?;
     check_wrap("recovery_wrap", &payload.recovery_wrap)?;
-    let mut tx = state.db.begin().await?;
-    signed_by_session(&mut tx, &session, &headers, (&method, &uri), &body).await?;
+    signed_by_session(&state.db, &session, &headers, (&method, &uri), &body).await?;
     sqlx::query(
         "UPDATE cloud_account_keys
          SET recovery_hash = $2, recovery_wrap = $3, updated_at = NOW()
@@ -151,23 +150,22 @@ pub async fn new_recovery_key(
     .bind(session.account_id)
     .bind(recovery_hash)
     .bind(&payload.recovery_wrap)
-    .execute(&mut *tx)
+    .execute(&state.db)
     .await?;
-    tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
 /// Checks a change a signed-in device signed over one of its account's
 /// challenges.
 async fn signed_by_session(
-    tx: &mut Transaction<'_, Postgres>,
+    db: &PgPool,
     session: &DeviceSession,
     headers: &HeaderMap,
     (method, uri): (&Method, &Uri),
     body: &[u8],
 ) -> AppResult<()> {
     let account_id = signed_by_account(
-        tx,
+        db,
         headers,
         (method.as_str(), uri.path()),
         body,
