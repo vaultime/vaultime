@@ -63,6 +63,7 @@ export const CAN: Capabilities = {
   trackLive: !PHONE,
 };
 
+export { onBackButtonPress } from "@tauri-apps/api/app";
 export { listen } from "@tauri-apps/api/event";
 export {
   disable as disableAutostart,

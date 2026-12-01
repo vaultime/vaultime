@@ -5,12 +5,28 @@
 import * as React from "react"
 import { Dialog as DialogPrimitive } from "@base-ui/react/dialog"
 
+import { useBackCloses } from "@/lib/back-layers"
 import { cn } from "@/lib/utils"
 import { Button } from "@/components/ui/button"
 import { XIcon } from "lucide-react"
 
-function Dialog({ ...props }: DialogPrimitive.Root.Props) {
-  return <DialogPrimitive.Root data-slot="dialog" {...props} />
+/** A dialog, which Android's back closes as well. */
+function Dialog({ actionsRef, onOpenChange, ...props }: DialogPrimitive.Root.Props) {
+  const own = React.useRef<DialogPrimitive.Root.Actions>(null)
+  const actions = actionsRef ?? own
+  const [shown, setShown] = React.useState(props.defaultOpen ?? false)
+  useBackCloses(props.open ?? shown, () => actions.current?.close())
+  return (
+    <DialogPrimitive.Root
+      data-slot="dialog"
+      actionsRef={actions}
+      onOpenChange={(open, details) => {
+        setShown(open)
+        onOpenChange?.(open, details)
+      }}
+      {...props}
+    />
+  )
 }
 
 function DialogPortal({ ...props }: DialogPrimitive.Portal.Props) {

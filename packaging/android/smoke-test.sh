@@ -6,7 +6,8 @@
 # starts Vaultime and checks that the core opened its data, asked the usage
 # plugin and nothing crashed, that the library colors the bars, that the
 # page hears where the bars are and its size when the screen turns and of a
-# larger text size, and that back on the first page leaves it running.
+# larger text size, that back closes the search first, and that back on the
+# first page leaves it running.
 # Saves what the screen shows at the start to the second argument, and the
 # library beside it with -home and with -large-text in its name.
 #
@@ -63,15 +64,19 @@ restore() {
 }
 trap restore EXIT
 
-# Taps what shows this text on the screen, as Android's accessibility tree
-# reads the page, and looks again while WebView builds that tree. Fails when
-# nothing shows it.
+# What the screen shows, as Android's accessibility tree reads the page.
+screen() {
+  adb shell uiautomator dump /sdcard/vaultime-screen.xml >/dev/null
+  adb exec-out cat /sdcard/vaultime-screen.xml
+  adb shell rm -f /sdcard/vaultime-screen.xml
+}
+
+# Taps what shows this text on the screen and looks again while WebView
+# builds its accessibility tree. Fails when nothing shows it.
 tap_text() {
   local tree node try
   for ((try = 0; try < tap_tries; try++)); do
-    adb shell uiautomator dump /sdcard/vaultime-screen.xml >/dev/null
-    tree=$(adb exec-out cat /sdcard/vaultime-screen.xml)
-    adb shell rm -f /sdcard/vaultime-screen.xml
+    tree=$(screen)
     if node=$(grep -oE "(text|content-desc)=\"$1\"[^>]*bounds=\"\[[0-9]+,[0-9]+\]\[[0-9]+,[0-9]+\]\"" <<<"$tree"); then
       node=${node%%$'\n'*}
       read -r left top right bottom <<<"$(grep -oE '[0-9]+' <<<"${node##*bounds=}" | tr '\n' ' ')"
@@ -208,6 +213,27 @@ restore
 grep "page environment" <<<"$scaled" | tail -n 1 || true
 grep -q -- "--os-text-scale 2.00, the page took it: true" <<<"$scaled" || { echo "the page did not hear of the larger text"; status=1; }
 [ "$(adb shell pidof "$package" | tr -d '\r')" = "$pid" ] || { echo "Vaultime did not keep running when the text grew"; status=1; }
+
+# Back closes the search over the page before it leaves the app. The
+# keyboard the search opens with may take the first back for itself.
+searching='(text|content-desc)="Close the search"'
+if tap_text "Search games, pages and settings" && sleep "$change_wait" && grep -qE "$searching" <<<"$(screen)"; then
+  closed=false
+  for _ in 1 2; do
+    adb shell input keyevent KEYCODE_BACK
+    sleep "$back_wait"
+    if ! grep -qE "$searching" <<<"$(screen)"; then
+      closed=true
+      break
+    fi
+  done
+  resumed=$(adb shell dumpsys activity activities | grep -m1 ResumedActivity | tr -d '\r') || true
+  [[ $resumed == *"$package"* ]] || { echo "back left Vaultime with the search open: $resumed"; status=1; }
+  $closed || { echo "back did not close the search"; status=1; }
+else
+  echo "the search could not be opened"
+  status=1
+fi
 
 # Back on the first page belongs to Android, which sends the app to the
 # background and plays its back to home animation. The app keeps running, so

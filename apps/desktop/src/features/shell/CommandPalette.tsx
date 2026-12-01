@@ -23,6 +23,7 @@ import {
   X,
 } from "lucide-react";
 import { LauncherMark } from "@/components/brand/LauncherMark";
+import { Dialog } from "@/components/ui/dialog";
 import { Cover } from "@/components/media/Cover";
 import { GameStatusIcon } from "@/components/status/GameStatusIcon";
 import { useCloudSession } from "@/features/cloud/cloud-context";
@@ -224,7 +225,9 @@ export function CommandPalette({
       close(false);
       // The page it goes to shows how it went, like Settings, About for the update check.
       if (command.run) void command.run().catch(logFailure(command.label));
-      navigate(command.to);
+      // A dialog of the page in front takes its place in the history, so
+      // closing it, also with Android's back, leaves no step behind.
+      navigate(command.to, { replace: new URL(command.to, window.location.origin).pathname === location.pathname });
       return;
     }
     setRunning(true);
@@ -253,7 +256,7 @@ export function CommandPalette({
   }
 
   return (
-    <DialogPrimitive.Root open={open} onOpenChange={close}>
+    <Dialog open={open} onOpenChange={close}>
       <DialogPrimitive.Portal>
         <DialogPrimitive.Backdrop className="fixed inset-0 z-50 bg-ink/80 data-open:animate-in data-open:fade-in-0 data-closed:animate-out data-closed:fade-out-0" />
         <DialogPrimitive.Popup
@@ -350,7 +353,7 @@ export function CommandPalette({
           </ul>
         </DialogPrimitive.Popup>
       </DialogPrimitive.Portal>
-    </DialogPrimitive.Root>
+    </Dialog>
   );
 }
 

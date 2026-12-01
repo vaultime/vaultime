@@ -53,7 +53,11 @@ downloads.
   tell a phone and a tablet the keyboard the same way. The bars take the
   window tone of the page through
   `set_window_look`, as the title bar does on a desktop. The smoke test
-  checks that the page hears them and colors the bars.
+  checks that the page hears them and colors the bars. Android's back
+  closes an open dialog, menu or search first, as the dialog and menu
+  parts call `useBackCloses` (`lib/back-layers.ts`), which takes back over
+  only while one is open, so on the first page Android plays its own back
+  to home animation.
 - Windows uses Win32 APIs for foreground and idle detection. Linux talks to
   the X server directly (x11rb, XWayland included) and reads GNOME's idle
   monitor over D-Bus on Wayland, with a CPU heuristic as the fallback.

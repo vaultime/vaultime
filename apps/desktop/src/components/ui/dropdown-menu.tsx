@@ -2,12 +2,29 @@
 // SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
 // SPDX-License-Identifier: MIT
 
+import * as React from "react"
 import { Menu as MenuPrimitive } from "@base-ui/react/menu"
 
+import { useBackCloses } from "@/lib/back-layers"
 import { cn } from "@/lib/utils"
 
-function DropdownMenu({ ...props }: MenuPrimitive.Root.Props) {
-  return <MenuPrimitive.Root data-slot="dropdown-menu" {...props} />
+/** A menu, which Android's back closes as well. */
+function DropdownMenu({ actionsRef, onOpenChange, ...props }: MenuPrimitive.Root.Props) {
+  const own = React.useRef<MenuPrimitive.Root.Actions>(null)
+  const actions = actionsRef ?? own
+  const [shown, setShown] = React.useState(props.defaultOpen ?? false)
+  useBackCloses(props.open ?? shown, () => actions.current?.close())
+  return (
+    <MenuPrimitive.Root
+      data-slot="dropdown-menu"
+      actionsRef={actions}
+      onOpenChange={(open, details) => {
+        setShown(open)
+        onOpenChange?.(open, details)
+      }}
+      {...props}
+    />
+  )
 }
 
 function DropdownMenuTrigger({ ...props }: MenuPrimitive.Trigger.Props) {
