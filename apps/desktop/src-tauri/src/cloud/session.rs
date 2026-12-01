@@ -103,9 +103,14 @@ impl Online {
     /// The sign-in, renewed first when its token is about to run out.
     pub fn open() -> Result<Self> {
         let stored = kept()?.ok_or_else(|| VaultimeError::SignedOut(NOT_SIGNED_IN.into()))?;
-        let key = secure_storage::load_account_key(&stored.account_id)?
+        let Some(key) = secure_storage::load_account_key(&stored.account_id)?
             .and_then(|text| AccountKey::from_stored(&text))
-            .ok_or_else(|| VaultimeError::SignedOut(NOT_SIGNED_IN.into()))?;
+        else {
+            // A sign-in without its key opens nothing, so the page shows this
+            // device signed out instead of failing every call.
+            forget()?;
+            return Err(VaultimeError::SignedOut(NOT_SIGNED_IN.into()));
+        };
         let online = Self {
             server: Server::new(&stored.server)?,
             account_id: stored.account_id.clone(),
@@ -427,6 +432,15 @@ mod tests {
             requests[1].header("vaultime-signature"),
             Some(expected.as_str())
         );
+    }
+
+    #[test]
+    fn a_sign_in_whose_key_is_gone_is_forgotten() {
+        let (stored, _) = signed_in("https://cloud.example.com", TimeDelta::minutes(10));
+        secure_storage::clear_account_key(&stored.account_id).unwrap();
+        let error = Online::open().err().unwrap();
+        assert_eq!(error.kind(), "signed_out", "{error}");
+        assert_eq!(kept().unwrap(), None);
     }
 
     #[test]
