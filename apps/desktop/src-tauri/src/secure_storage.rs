@@ -131,10 +131,16 @@ fn load_cloud_backup_key_encoded(account_id: &str) -> Result<Option<String>> {
     store::get(&backup_key_account(account_id))
 }
 
-/// The system's credential store: the Windows Credential Manager, or the
-/// Secret Service on Linux.
+/// The system's credential store: the Windows Credential Manager, the
+/// Secret Service on Linux, or on Android a file of its own sealed with a
+/// key in the Keystore.
 mod keyring_store {
+    #[cfg(desktop)]
     use keyring::Entry;
+    // A phone's store is set when the app starts (`phone::android`).
+    #[cfg(mobile)]
+    use keyring_core::Entry;
+    use keyring_core::Error;
 
     use crate::error::{Result, VaultimeError};
 
@@ -148,7 +154,7 @@ mod keyring_store {
     pub(super) fn get(account: &str) -> Result<Option<String>> {
         match entry(account)?.get_password() {
             Ok(value) => Ok(Some(value)),
-            Err(keyring::Error::NoEntry) => Ok(None),
+            Err(Error::NoEntry) => Ok(None),
             Err(error) => Err(failed(error)),
         }
     }
@@ -159,7 +165,7 @@ mod keyring_store {
 
     pub(super) fn delete(account: &str) -> Result<()> {
         match entry(account)?.delete_credential() {
-            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+            Ok(()) | Err(Error::NoEntry) => Ok(()),
             Err(error) => Err(failed(error)),
         }
     }
@@ -170,7 +176,7 @@ mod keyring_store {
         })
     }
 
-    fn failed(error: keyring::Error) -> VaultimeError {
+    fn failed(error: Error) -> VaultimeError {
         VaultimeError::Cloud(format!("secure storage error: {error}"))
     }
 }

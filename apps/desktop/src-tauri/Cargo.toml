@@ -34,7 +34,7 @@ hkdf = "0.13"
 hmac = "0.13"
 hostname = "0.4"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "bmp", "ico", "gif", "tiff", "tga", "qoi", "pnm"] }
-keyring = "4.2"
+keyring-core = "1"
 log = "0.4"
 resvg = { version = "0.50", default-features = false }
 reqwest = { version = "0.13", features = ["blocking", "json"] }
@@ -51,8 +51,17 @@ zip = { version = "9", default-features = false, features = ["deflate-flate2-zli
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 tauri-plugin-autostart = "2"
 tauri-plugin-single-instance = "2.5"
+keyring = "4.2"
 tauri-plugin-updater = "2.13"
 rfd = { version = "0.18", default-features = false, features = ["gtk3", "common-controls-v6"] }
+
+# The cloud backup's certificate checks and credential store, which Android
+# hands the core through the app's context.
+[target.'cfg(target_os = "android")'.dependencies]
+android-native-keyring-store = "2"
+jni = "0.22"
+ndk-context = "0.1"
+rustls-platform-verifier = "0.7"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = "0.2"

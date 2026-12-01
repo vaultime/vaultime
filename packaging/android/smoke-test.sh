@@ -213,6 +213,9 @@ $from_home || { echo "the launcher's icon of Vaultime could not be tapped"; stat
 $started || { echo "the core did not start"; status=1; }
 # The core asked the Kotlin side of the usage plugin, which answers either way.
 grep -qE "usage access is (on|off)" <<<"$log" || { echo "the usage plugin did not answer"; status=1; }
+# The cloud backup needs both.
+grep -q "certificate checks set up" <<<"$log" || { echo "the certificate checks were not set up"; status=1; }
+grep -q "the credential store opened" <<<"$log" || { echo "the credential store did not open"; status=1; }
 if crashed "$log"; then
   echo "Vaultime crashed"
   status=1

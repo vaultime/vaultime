@@ -72,7 +72,53 @@ rust {
     rootDirRel = "../../../"
 }
 
+// The Kotlin half of the core's certificate checks, published by its crate
+// next to the code and asked for nothing else.
+repositories {
+    maven {
+        url = uri("https://github.com/rustls/rustls-platform-verifier/raw/maven-archive/android-release-support/maven/")
+        content { includeGroup("org.rustls") }
+    }
+}
+
+// The Kotlin half has to be the version that the crate in Cargo.lock names.
+abstract class RustlsVersion : ValueSource<String, RustlsVersion.Params> {
+    interface Params : ValueSourceParameters {
+        val lockFile: RegularFileProperty
+    }
+
+    companion object {
+        const val CRATE_NAME = "rustls-platform-verifier-android"
+    }
+
+    override fun obtain(): String {
+        val lines = parameters.lockFile.get().asFile.readLines()
+        val name = lines.indexOfFirst { it.trim() == "name = \"$CRATE_NAME\"" }
+        return lines.drop(name + 1)
+            .takeIf { name >= 0 }
+            ?.firstOrNull { it.trimStart().startsWith("version = ") }
+            ?.substringAfter('"')
+            ?.substringBefore('"')
+            ?.takeIf { it.isNotEmpty() }
+            ?: error("$CRATE_NAME not found in Cargo.lock")
+    }
+}
+
+val rustlsVersion = providers.of(RustlsVersion::class.java) {
+    parameters.lockFile.set(layout.projectDirectory.file("../../../Cargo.lock"))
+}
+
+configurations.configureEach {
+    resolutionStrategy.eachDependency {
+        if (requested.group == "org.rustls" && requested.name == "rustls-platform-verifier") {
+            useVersion(rustlsVersion.get())
+            because("it has to match ${RustlsVersion.CRATE_NAME} in Cargo.lock")
+        }
+    }
+}
+
 dependencies {
+    implementation("org.rustls:rustls-platform-verifier")
     implementation("androidx.webkit:webkit:1.14.0")
     implementation("androidx.appcompat:appcompat:1.7.1")
     implementation("androidx.activity:activity-ktx:1.10.1")
