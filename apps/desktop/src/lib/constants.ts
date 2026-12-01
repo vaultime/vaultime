@@ -107,6 +107,9 @@ export const PHONE_CLOUD_BACKUP_INTERVAL_MS = 20 * MINUTE_MS;
 /** How often the page asks the core how a phone's link to the account goes, on the PC and on the phone. */
 export const LINK_POLL_MS = SECOND_MS;
 
+/** How often a phone reads a frame of its camera for a QR code. */
+export const SCAN_FRAME_MS = 250;
+
 /** Width a camera frame is scaled to before the core reads it. Below MAX_SCAN_FRAME_PIXELS in the core. */
 export const SCAN_FRAME_WIDTH_PX = 720;
 

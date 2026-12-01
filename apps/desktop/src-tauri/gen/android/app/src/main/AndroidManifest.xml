@@ -4,6 +4,13 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <!-- Android 17 asks the player before Vaultime reaches a server at home. -->
     <uses-permission android:name="android.permission.ACCESS_LOCAL_NETWORK" />
+    <!-- Reads the QR code a computer shows to join its account, asked for
+         only when the player scans one. A phone without a camera still
+         installs Vaultime. -->
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-feature
+        android:name="android.hardware.camera"
+        android:required="false" />
     <!-- Lists Vaultime on the page of usage access, which the player turns on. -->
     <uses-permission
         android:name="android.permission.PACKAGE_USAGE_STATS"
