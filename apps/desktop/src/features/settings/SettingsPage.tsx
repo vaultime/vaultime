@@ -239,7 +239,7 @@ export function SettingsPage() {
     <div className="pb-16">
       <PageHeader overline={appVersion ? `Vaultime ${appVersion}` : "Vaultime"} title="Settings">
         {!CAN.trackLive
-          ? "Your play leaves this phone only in the backups you make."
+          ? `Your play leaves this ${DEVICE} only in the backups you make.`
           : diagnostics?.running
             ? `Tracking runs on ${platform}${pollSeconds ? `, checking every ${numberWords(pollSeconds)} seconds` : ""}. Your play leaves this ${DEVICE} only in the backups you make.`
             : "Tracking is stopped. Restart Vaultime to start it again."}

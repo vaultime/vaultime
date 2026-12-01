@@ -13,6 +13,7 @@ const EVENING = new Date(2026, 10, 28, 20, 14).getTime();
 
 describe("the read status", () => {
   afterEach(() => {
+    vi.useRealTimers();
     act(() => noteUsage({ access: null, countedUntilMs: null }));
   });
 
@@ -32,7 +33,6 @@ describe("the read status", () => {
     );
     expect(screen.getByText(/is counted up to/).textContent).toContain("20:14");
     expect(screen.getByText(/^Counted up to/).textContent).toBe("Counted up to 20:14");
-    vi.useRealTimers();
   });
 
   it("says when nothing was counted yet", () => {

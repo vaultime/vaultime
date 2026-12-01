@@ -19,17 +19,20 @@ export function UsageReads() {
   useEffect(() => {
     if (!visible) return;
     let cancelled = false;
-    api
-      .usageAccess()
-      .then(async (access) => {
-        if (cancelled) return;
-        noteUsage({ access });
-        const read = await api.readUsage();
-        if (cancelled) return;
-        noteUsage({ countedUntilMs: read.read_until_ms });
-        if (read.sessions > 0) void refresh();
-      })
-      .catch(logFailure("reading the usage history"));
+    const read = async () => {
+      // A check that fails leaves the read to try anyway.
+      const access = await api.usageAccess().catch((error: unknown) => {
+        logFailure("checking usage access")(error);
+        return null;
+      });
+      if (cancelled) return;
+      if (access !== null) noteUsage({ access });
+      const done = await api.readUsage();
+      if (cancelled) return;
+      noteUsage({ countedUntilMs: done.read_until_ms });
+      if (done.sessions > 0) void refresh();
+    };
+    read().catch(logFailure("reading the usage history"));
     return () => {
       cancelled = true;
     };
