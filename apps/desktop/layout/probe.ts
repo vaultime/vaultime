@@ -11,6 +11,7 @@ export type Rule =
   | "text-overlap"
   | "small-target"
   | "hover-only"
+  | "stretched-control"
   | "tiny-text"
   | "near-miss"
   | "off-center"
@@ -78,6 +79,12 @@ export function probe(options: ProbeOptions): ProbeResult {
   const TARGET_SLACK_PX = 0.5;
   // How far inside its edges a control is tested for touches a neighbor takes.
   const TOUCH_PROBE_INSET_PX = 3;
+  // From Material's expanded width up, a field or a button keeps to the
+  // width of a sheet rather than stretching across the window.
+  const EXPANDED_WIDTH_PX = 840;
+  const STRETCH_MAX_PX = 640;
+  const STRETCHABLE =
+    "input:not([type=checkbox],[type=radio],[type=range],[type=color],[type=hidden]),textarea,select,[role=combobox],[data-slot=button]";
   const TINY_TEXT_PX = 11;
   // Sentences about play that wrap read best with room for this many
   // characters on a line, counted at the size the page gave them. Display
@@ -117,6 +124,7 @@ export function probe(options: ProbeOptions): ProbeResult {
     "text-overlap",
     "small-target",
     "hover-only",
+    "stretched-control",
     "tiny-text",
     "near-miss",
     "off-center",
@@ -760,6 +768,17 @@ export function probe(options: ProbeOptions): ProbeResult {
       const off = Math.abs((label.rect.top + label.rect.bottom) / 2 - middle);
       if (off > ICON_MIN_OFF_PX && off <= ICON_MAX_OFF_PX) {
         add("off-center", icon, `icon ${off.toFixed(1)}px off the middle of "${label.run.text}"`, undefined, label.run.el);
+      }
+    }
+
+    // A wide window holds no field or button as wide as a page.
+    if (innerWidth >= EXPANDED_WIDTH_PX) {
+      for (const el of scope.querySelectorAll(STRETCHABLE)) {
+        const r = el.getBoundingClientRect();
+        if (r.width > STRETCH_MAX_PX && shown(el)) {
+          const name = (el.getAttribute("aria-label") ?? el.textContent ?? "").trim().slice(0, 30);
+          add("stretched-control", el, `${Math.round(r.width)}px wide "${name}"`);
+        }
       }
     }
 

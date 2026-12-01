@@ -106,6 +106,16 @@ test.describe("the probe", () => {
     expect(await broken(page, shortened)).toEqual([]);
   });
 
+  test("finds a field or a button stretched across a wide window", async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    expect(await broken(page, `<input aria-label="Server" style="width: 900px">`)).toEqual(["stretched-control"]);
+    expect(await broken(page, `<input aria-label="Server" style="width: 600px">`)).toEqual([]);
+    // A row of a list may take the width, and a phone's window is narrower than the cap anyway.
+    expect(await broken(page, `<button style="width: 900px">A chapter of the year</button>`)).toEqual([]);
+    await page.setViewportSize({ width: 412, height: 915 });
+    expect(await broken(page, `<input aria-label="Server" style="box-sizing: border-box; width: 100%">`)).toEqual([]);
+  });
+
   test("finds a control on a touch screen that shows only on hover", async ({ page }) => {
     const menu = `<button aria-label="More" style="opacity: 0; width: 48px; height: 48px"><svg width="16" height="16"></svg></button>`;
     expect(await broken(page, menu, true)).toEqual(["hover-only"]);

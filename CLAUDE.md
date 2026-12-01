@@ -126,9 +126,11 @@ Frontend, from `apps/desktop`:
   play that wrap with room for more than 75 characters a line as drawn or,
   below display size, fewer than 20 at the default text size, and by touch
   targets under 48 dp, measured where a touch lands, controls that show
-  only on hover, and text the page sized under 11px. A deliberate case, like a row meant to scroll sideways,
-  carries `data-layout-allow="<rule> -- <reason>"`, though never for the
-  length of a line. The popups of `layout/popups.ts`, every dialog, menu and
+  only on hover, and text the page sized under 11px, and in a window from
+  840 pixels wide fields and buttons wider than a sheet, 640 pixels. A
+  deliberate case, like a row meant to scroll sideways, carries
+  `data-layout-allow="<rule> -- <reason>"`, though never for the length of
+  a line. The popups of `layout/popups.ts`, every dialog, menu and
   chart card, open from their pages as a player opens them and are measured
   alone, at the sizes that squeeze them most and one more in turn, and again
   at their end when they scroll. A test fails for a file that draws more
