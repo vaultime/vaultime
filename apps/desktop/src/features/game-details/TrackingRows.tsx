@@ -108,7 +108,7 @@ export function ForeignGameRows({ game }: { game: Game }) {
       <p className="text-ui leading-relaxed text-faint">
         Came with the sessions of {from}. Not tracked on this {DEVICE}, its sessions come with each merge.
       </p>
-      <div className="mt-3 flex items-center justify-between gap-3">
+      <div className="mt-3 flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
         <span className="text-ui text-text">Counts as</span>
         <GameLinkPicker games={ours} value={null} onChange={(linked) => void link(game.id, linked)} />
       </div>
@@ -212,7 +212,7 @@ export function SameGameRow({ game, onLinked }: { game: Game; onLinked: (targetI
 
   return (
     <div className="mt-4 border-t border-rule pt-4">
-      <div className="flex items-center justify-between gap-3">
+      <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
         <span className="text-ui text-text">Counts as</span>
         <GameLinkPicker games={targets} value={null} onChange={(targetId) => void linkTo(targetId)} />
       </div>
