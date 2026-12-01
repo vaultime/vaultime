@@ -152,11 +152,14 @@ adb install -r "$apk"
 # through: the permission, and the op for the app and its user id, as the
 # player turns it on in Android's settings.
 timeout "$idle_budget" adb shell am wait-for-broadcast-idle >/dev/null || true
+# An adb call right after the install fails now and then, which ended the
+# test with 255 and no word, so each try may fail and the next asks again.
+timeout "$idle_budget" adb wait-for-device || { echo "the emulator went away"; exit 1; }
 adb shell pm grant "$package" android.permission.PACKAGE_USAGE_STATS || true
 granted=false
 for _ in $(seq "$grant_tries"); do
-  adb shell appops set "$package" GET_USAGE_STATS allow
-  adb shell appops set --uid "$package" GET_USAGE_STATS allow
+  adb shell appops set "$package" GET_USAGE_STATS allow || true
+  adb shell appops set --uid "$package" GET_USAGE_STATS allow || true
   if [[ $(adb shell appops get "$package" GET_USAGE_STATS) == *allow* ]]; then
     granted=true
     break
@@ -164,7 +167,8 @@ for _ in $(seq "$grant_tries"); do
   sleep 1
 done
 $granted || echo "usage access did not stay on"
-adb logcat -c
+timeout "$idle_budget" adb wait-for-device || { echo "the emulator went away"; exit 1; }
+adb logcat -c || true
 from_home=true
 if ! open_from_launcher; then
   from_home=false
