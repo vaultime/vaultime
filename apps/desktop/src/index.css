@@ -114,8 +114,8 @@
   max-width: 100%;
   overflow-x: auto;
   @media (pointer: coarse) {
-    padding-block: calc((var(--touch-target) - 28px) / 2);
-    margin-block: calc((28px - var(--touch-target)) / 2);
+    padding-block: calc((var(--touch-target) - var(--segment-height)) / 2);
+    margin-block: calc((var(--segment-height) - var(--touch-target)) / 2);
   }
 }
 
@@ -124,7 +124,7 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  height: 28px;
+  height: var(--segment-height);
   padding: 0 10px;
   border-radius: 6px;
   font-size: var(--text-control);
@@ -206,39 +206,44 @@
 /*
  * Under a coarse pointer every control takes a touch on at least 48px each
  * way, Android's touch target, and keeps the size it is drawn at: a box laid
- * over it reaches past its edges where it is smaller. Zero specificity, so a
- * control placed by a class keeps its place.
+ * over it reaches past its edges where it is smaller. In the base layer, so a
+ * control a class places otherwise keeps its place, and a label takes the
+ * touches of the input it holds, which may be hidden behind a swatch.
  */
-@media (pointer: coarse) {
-  :where(
-      button,
-      a[href],
-      summary,
-      [role="button"],
-      [role="tab"],
-      [role="switch"],
-      [role="radio"],
-      [role="checkbox"],
-      [role="menuitem"],
-      [role="option"]
-    ) {
-    position: relative;
-  }
-  :where(
-      button,
-      a[href],
-      summary,
-      [role="button"],
-      [role="tab"],
-      [role="switch"],
-      [role="radio"],
-      [role="checkbox"],
-      [role="menuitem"],
-      [role="option"]
-    )::after {
-    content: "";
-    position: absolute;
-    inset: min(0px, calc((100% - var(--touch-target)) / 2));
+@layer base {
+  @media (pointer: coarse) {
+    :where(
+        button,
+        a[href],
+        summary,
+        label:has(input),
+        [role="button"],
+        [role="tab"],
+        [role="switch"],
+        [role="radio"],
+        [role="checkbox"],
+        [role="menuitem"],
+        [role="option"]
+      ) {
+      position: relative;
+    }
+    :where(
+        button,
+        a[href],
+        summary,
+        label:has(input),
+        [role="button"],
+        [role="tab"],
+        [role="switch"],
+        [role="radio"],
+        [role="checkbox"],
+        [role="menuitem"],
+        [role="option"]
+      )::after {
+      content: "";
+      position: absolute;
+      inset: min(0px, calc((100% - var(--touch-target)) / 2));
+    }
   }
 }
 
@@ -251,6 +256,8 @@
 :root {
   /* The least a touch lands on, in each direction. Material and Android's 48 dp. */
   --touch-target: 48px;
+  /* A choice of a segmented row, which a strip keeps room around for touches. */
+  --segment-height: 28px;
   --body-growth: var(--os-text-scale, 1);
   --display-growth: calc(1 + (var(--body-growth) - 1) * 0.5);
 }
