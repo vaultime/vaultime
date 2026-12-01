@@ -55,7 +55,9 @@ downloads.
   tell a phone and a tablet the keyboard the same way. The bars take the
   window tone of the page through
   `set_window_look`, as the title bar does on a desktop. The smoke test
-  checks that the page hears them and colors the bars. Android's back
+  checks that the page lies below the bars, hears them and colors them,
+  and that turning, a larger text or display size never starts the page
+  anew, which `configChanges` in the manifest keeps from happening. Android's back
   closes an open dialog, menu or search first, as the dialog and menu
   parts call `useBackCloses` (`lib/back-layers.ts`), which takes back over
   only while one is open, so on the first page Android plays its own back
@@ -115,7 +117,8 @@ Frontend, from `apps/desktop`:
 - `bash ../../scripts/layout-check.sh` runs the layout checks in `layout/`:
   every sample page, measured screen by screen by `layout/probe.ts` at the
   smallest free window and each preset in Edge on Windows and in WebKit, and
-  as the Android app in Chromium: phones, tablets and foldables by touch and
+  as the Android app in Chromium, the Cloud page left out as a phone has no
+  cloud backup yet: phones, tablets and foldables by touch and
   Chromebook windows by mouse, at Android's text scales in turn, so every
   page meets every scale and every size meets every scale. A page opens once
   and is measured at each size in turn, each page starting at another size.
@@ -395,8 +398,9 @@ App logs: `%LOCALAPPDATA%\com.vaultime.app\logs` on Windows and
   leaves back and forward to Android's gesture, and the shortcut shows only
   with a mouse. The live bar at the bottom takes a wash of the running
   game's colors. A phone sees no game run, so in its place the read status
-  says up to when the usage history is counted, on Home and in the rail's
-  foot, and the live bar shows only a timer for play away.
+  says up to when the usage history is counted, on Home and in the foot of
+  the wide rail, and the live bar shows only a timer for play away, which
+  the compact shell shows over its tabs (`CompactTimerBar`).
 - A window narrower than 600 or lower than 480 CSS pixels, Material's compact
   class, as on a phone, takes the compact shell instead (`useCompactWindow`):
   tabs at the foot for Home, Journal, Stats and Library (`TABS` in
@@ -405,13 +409,15 @@ App logs: `%LOCALAPPDATA%\com.vaultime.app\logs` on Windows and
   tab, the page's title once it scrolled away, search, which then fills the
   window, and the rail's foot on the pages of the tabs. A tab goes back to
   its page where the history holds it (`useTabPlaces`), else takes the place
-  of another tab's page or of one of its own, so back leads Home. A window
+  of another tab's page or of one of its own, so back leads Home, and on
+  Android the rails lead to the tabs' pages the same way (`useTabLink`). A window
   from 600 to 839 pixels wide, Material's medium class, as a tablet held
   upright, takes the narrow rail beside the top bar instead
   (`useWindowClass`): the places of the tabs, each icon over its label, and
   Cloud and Settings at its foot. The window's size decides, never the
   device, and the page keeps its place in every shell, so crossing a line
-  keeps its state.
+  keeps its state. Back and forward return to where a page was left
+  (`ScrollPlaces`).
 - The window opens at a fixed preset size unless the player picks Free, so
   pages are laid out for those sizes, down to 1024x640, and still work in a
   free window down to 900x600. The layout checks hold every page to that at
