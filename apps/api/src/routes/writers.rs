@@ -1,10 +1,16 @@
 // SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! The writer of each PC's ledger: the key that brought the server's copy of
-//! it forward, and the newest entry it brought. Every backup signs the move
-//! it makes with that key. The keys that wrote a PC's ledger here are the
-//! ones readers trust for it.
+//! The writer of each PC's ledger: the one key that may bring the server's
+//! copy of it forward, and the newest entry it brought. A backup names that
+//! entry and is signed by that key, so a second install that writes as the
+//! same PC, like a copy of its disk, is refused instead of forking the
+//! history. The keys that wrote a PC's ledger here are the ones readers
+//! trust for it.
+//!
+//! A backup moves the entry when the server creates it, before its content
+//! arrives, so the newest entry may belong to a backup whose upload broke
+//! off. Its PC finds that entry in its own ledger and continues from it.
 
 use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
@@ -91,21 +97,49 @@ pub(super) async fn advance(
 
     // One move at a time per account, so the count of PCs below holds.
     lock_account(tx, "writers", account_id).await?;
-    let (known, pcs) = sqlx::query_as::<_, (bool, i64)>(
-        "SELECT
-             EXISTS(SELECT 1 FROM cloud_ledger_keys
-                    WHERE account_id = $1 AND ledger_device_id = $2),
-             (SELECT COUNT(DISTINCT ledger_device_id) FROM cloud_ledger_keys
-              WHERE account_id = $1)",
+    let current = sqlx::query_as::<_, (String, i64, String)>(
+        "SELECT writer_key, head_sequence, head_hash FROM cloud_writers
+         WHERE account_id = $1 AND ledger_device_id = $2",
     )
     .bind(account_id)
     .bind(pc)
-    .fetch_one(&mut **tx)
+    .fetch_optional(&mut **tx)
     .await?;
-    if !known && pcs >= MAX_DEVICES_PER_ACCOUNT {
-        return Err(AppError::conflict(format!(
-            "an account can back up up to {MAX_DEVICES_PER_ACCOUNT} PCs"
-        )));
+    match current {
+        None => {
+            if base.is_some() {
+                return Err(moved());
+            }
+            let (known, pcs) = sqlx::query_as::<_, (bool, i64)>(
+                "SELECT
+                     EXISTS(SELECT 1 FROM cloud_ledger_keys
+                            WHERE account_id = $1 AND ledger_device_id = $2),
+                     (SELECT COUNT(DISTINCT ledger_device_id) FROM cloud_ledger_keys
+                      WHERE account_id = $1)",
+            )
+            .bind(account_id)
+            .bind(pc)
+            .fetch_one(&mut **tx)
+            .await?;
+            if !known && pcs >= MAX_DEVICES_PER_ACCOUNT {
+                return Err(AppError::conflict(format!(
+                    "an account can back up up to {MAX_DEVICES_PER_ACCOUNT} PCs"
+                )));
+            }
+        }
+        Some((current_key, sequence, hash)) => {
+            let current_head = Entry { sequence, hash };
+            if current_key != writer_key || base.as_ref() != Some(&current_head) {
+                return Err(moved());
+            }
+            if head.sequence < current_head.sequence
+                || (head.sequence == current_head.sequence && head != current_head)
+            {
+                return Err(AppError::bad_request(
+                    "the backup's ledger is behind the entry it continues",
+                ));
+            }
+        }
     }
 
     sqlx::query(
@@ -141,6 +175,13 @@ pub(super) async fn advance(
     })
 }
 
+fn moved() -> AppError {
+    AppError::writer_moved(
+        "another install writes as this device, or the backup does not continue from the \
+         newest entry the server holds",
+    )
+}
+
 #[cfg(all(test, feature = "db-tests"))]
 mod db_tests {
     use axum::http::{Method, StatusCode};
@@ -150,7 +191,7 @@ mod db_tests {
     use sqlx::PgPool;
     use uuid::Uuid;
 
-    use crate::testing::{NewAccount, Server};
+    use crate::testing::{NewAccount, Server, error_of};
 
     const PC: &str = "pc-anna";
 
@@ -279,6 +320,50 @@ mod db_tests {
         assert_eq!(listed["head_hash"], hash(3));
         let keys = pc.get("/v2/ledger-keys").await;
         assert_eq!(keys[0]["public_keys"], json!([writer_key]));
+    }
+
+    #[sqlx::test]
+    async fn a_pc_continues_from_its_newest_entry_and_a_copy_of_it_is_refused(db: PgPool) {
+        let server = Server::with(db, |config| {
+            config.min_backup_interval_secs = 0;
+            config.max_pending_backups_per_account = 10;
+        });
+        let anna = NewAccount::new("anna");
+        let pc = Device::of(&server, server.sign_up_device(&anna).await.access).await;
+        let copy = Device {
+            token: server.add_device(&anna, "pc-anna-copy").await.access,
+            ..pc.clone()
+        };
+        let writer = key("writer");
+        assert_eq!(pc.back_up(&writer, None, 3).await.0, StatusCode::CREATED);
+
+        // A copy of the PC, same key, writes from where it was copied and is
+        // refused, whether it thinks it is first or continues an older entry.
+        for base in [None, Some(2)] {
+            let (status, answer) = copy.back_up(&writer, base, 4).await;
+            assert_eq!(
+                (status, error_of(&answer).0),
+                (StatusCode::CONFLICT, "writer_moved")
+            );
+        }
+        // Another key needs a handover, and a ledger never steps back.
+        assert_eq!(
+            pc.back_up(&key("other"), Some(3), 4).await.0,
+            StatusCode::CONFLICT
+        );
+        assert_eq!(
+            pc.back_up(&writer, Some(3), 2).await.0,
+            StatusCode::BAD_REQUEST
+        );
+
+        // A move that never got its content still holds, so the PC finds the
+        // entry in its own ledger and continues from it.
+        assert_eq!(pc.back_up(&writer, Some(3), 5).await.0, StatusCode::CREATED);
+        assert_eq!(
+            pc.back_up(&writer, Some(3), 6).await.0,
+            StatusCode::CONFLICT
+        );
+        assert_eq!(pc.back_up(&writer, Some(5), 5).await.0, StatusCode::CREATED);
     }
 
     #[sqlx::test]

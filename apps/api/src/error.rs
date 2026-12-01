@@ -28,6 +28,10 @@ pub enum AppError {
     /// The account has no room left for the upload.
     #[error("{0}")]
     StorageFull(String),
+    /// A backup does not continue from the newest entry the server holds of
+    /// its PC's ledger, or another key writes it now.
+    #[error("{0}")]
+    WriterMoved(String),
     #[error("{0}")]
     TooManyRequests(String),
     #[error("{0}")]
@@ -66,6 +70,10 @@ impl AppError {
         Self::StorageFull(message.into())
     }
 
+    pub fn writer_moved(message: impl Into<String>) -> Self {
+        Self::WriterMoved(message.into())
+    }
+
     pub fn too_many_requests() -> Self {
         Self::TooManyRequests("too many attempts. Try again in a few minutes.".into())
     }
@@ -89,6 +97,7 @@ impl IntoResponse for AppError {
             Self::Conflict(message) => (StatusCode::CONFLICT, "conflict", message),
             Self::MissingArtwork(message) => (StatusCode::CONFLICT, "missing_artwork", message),
             Self::StorageFull(message) => (StatusCode::PAYLOAD_TOO_LARGE, "storage_full", message),
+            Self::WriterMoved(message) => (StatusCode::CONFLICT, "writer_moved", message),
             Self::TooManyRequests(message) => {
                 (StatusCode::TOO_MANY_REQUESTS, "too_many_requests", message)
             }
