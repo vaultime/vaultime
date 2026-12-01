@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::backup::remote::{USER_AGENT, checked_base_url};
+use crate::cloud::certificate::{self, Refused};
 use crate::constants::CLOUD_REQUEST_TIMEOUT;
 use crate::error::{Result, VaultimeError};
 use crate::hex;
@@ -27,6 +28,7 @@ const WRITER_MOVED: &str = "writer_moved";
 /// A server at one address.
 pub struct Server {
     http: Client,
+    refused: Refused,
     address: String,
 }
 
@@ -90,7 +92,10 @@ pub type Answer<T> = std::result::Result<T, Refusal>;
 
 impl Server {
     pub fn new(address: &str) -> Result<Self> {
+        let address = checked_base_url(address)?;
+        let (tls, refused) = certificate::tls()?;
         let http = Client::builder()
+            .tls_backend_preconfigured(tls)
             .timeout(CLOUD_REQUEST_TIMEOUT)
             // The API never redirects, and a redirect would take a token or
             // a login key elsewhere.
@@ -102,7 +107,8 @@ impl Server {
             })?;
         Ok(Self {
             http,
-            address: checked_base_url(address)?,
+            refused,
+            address,
         })
     }
 
@@ -128,7 +134,9 @@ impl Server {
     /// Sends `request` and hands back the answer as it comes, as for a
     /// download.
     pub fn exchange(&self, request: RequestBuilder) -> Result<Answer<Response>> {
-        let response = request.send().map_err(unreachable)?;
+        let response = request
+            .send()
+            .map_err(|error| self.refused.explain(unreachable(error)))?;
         if response.status().is_success() {
             Ok(Ok(response))
         } else {

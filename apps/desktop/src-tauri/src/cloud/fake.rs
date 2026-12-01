@@ -51,30 +51,101 @@ pub fn serve(answers: Vec<(&'static str, String)>) -> (String, thread::JoinHandl
     (address, served)
 }
 
+/// Like `serve`, over https with a self-signed certificate made for the
+/// test, whose fingerprint comes back too. A connection whose handshake
+/// fails, as when the client refuses the certificate, answers nothing.
+pub fn serve_tls(
+    answers: Vec<(&'static str, String)>,
+) -> (String, String, thread::JoinHandle<Vec<Request>>) {
+    use std::sync::Arc;
+
+    use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
+
+    let made = rcgen::generate_simple_self_signed(vec!["vaultime".to_owned()]).unwrap();
+    let cert = CertificateDer::from(made.cert.der().to_vec());
+    let fingerprint = super::certificate::fingerprint(&cert);
+    let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(made.signing_key.serialize_der()));
+    let mut config = rustls::ServerConfig::builder_with_provider(Arc::new(
+        rustls::crypto::aws_lc_rs::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .unwrap()
+    .with_no_client_auth()
+    .with_single_cert(vec![cert], key)
+    .unwrap();
+    // As the server's own, which speaks HTTP/1.1 only.
+    config.alpn_protocols = vec![b"http/1.1".to_vec()];
+    let config = Arc::new(config);
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = format!("https://{}", listener.local_addr().unwrap());
+    let served = thread::spawn(move || {
+        let mut answers = answers.into_iter();
+        let mut requests = Vec::new();
+        let mut next = answers.next();
+        while let Some((status, body)) = &next {
+            let (stream, _) = listener.accept().unwrap();
+            let connection = rustls::ServerConnection::new(Arc::clone(&config)).unwrap();
+            let mut tls = rustls::StreamOwned::new(connection, stream);
+            let Some(request) = try_read_request(&mut tls) else {
+                continue;
+            };
+            write!(
+                tls,
+                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+            tls.conn.send_close_notify();
+            let _ = tls.flush();
+            requests.push(request);
+            next = answers.next();
+        }
+        requests
+    });
+    (address, fingerprint, served)
+}
+
+/// The request, or none when the connection ends before one came.
+fn try_read_request(stream: &mut impl Read) -> Option<Request> {
+    let mut bytes = Vec::new();
+    let mut buffer = [0; 4096];
+    loop {
+        let read = stream.read(&mut buffer).ok().filter(|read| *read > 0)?;
+        bytes.extend_from_slice(&buffer[..read]);
+        if let Some(request) = parse_request(&bytes) {
+            return Some(request);
+        }
+    }
+}
+
 fn read_request(stream: &mut impl Read) -> Request {
     let mut bytes = Vec::new();
     let mut buffer = [0; 4096];
     loop {
         let read = stream.read(&mut buffer).unwrap();
         bytes.extend_from_slice(&buffer[..read]);
-        let text = String::from_utf8_lossy(&bytes).into_owned();
-        if let Some(end) = text.find("\r\n\r\n") {
-            let head = text[..end].to_owned();
-            let length = head
-                .lines()
-                .find_map(|line| {
-                    let (key, value) = line.split_once(':')?;
-                    key.eq_ignore_ascii_case("content-length")
-                        .then(|| value.trim().parse::<usize>().unwrap())
-                })
-                .unwrap_or(0);
-            if bytes.len() >= end + 4 + length {
-                return Request {
-                    head,
-                    body: String::from_utf8_lossy(&bytes[end + 4..end + 4 + length]).into_owned(),
-                };
-            }
+        if let Some(request) = parse_request(&bytes) {
+            return request;
         }
         assert!(read != 0, "the request ended early");
     }
+}
+
+/// The request in `bytes`, once its head and its body are all there.
+fn parse_request(bytes: &[u8]) -> Option<Request> {
+    let text = String::from_utf8_lossy(bytes);
+    let end = text.find("\r\n\r\n")?;
+    let head = text[..end].to_owned();
+    let length = head
+        .lines()
+        .find_map(|line| {
+            let (key, value) = line.split_once(':')?;
+            key.eq_ignore_ascii_case("content-length")
+                .then(|| value.trim().parse::<usize>().unwrap())
+        })
+        .unwrap_or(0);
+    (bytes.len() >= end + 4 + length).then(|| Request {
+        head,
+        body: String::from_utf8_lossy(&bytes[end + 4..end + 4 + length]).into_owned(),
+    })
 }

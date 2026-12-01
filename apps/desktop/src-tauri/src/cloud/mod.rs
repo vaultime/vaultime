@@ -6,6 +6,7 @@
 //! this device is signed in.
 
 pub mod account;
+pub mod certificate;
 pub mod client;
 pub mod devices;
 #[cfg(test)]

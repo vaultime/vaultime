@@ -8,6 +8,11 @@ use std::fmt;
 
 use serde::ser::SerializeStruct;
 
+/// What the page says of a server's own certificate before the player
+/// compares its fingerprint.
+const UNTRUSTED_CERTIFICATE: &str =
+    "This server answers with a certificate of its own, which this device does not trust yet.";
+
 #[derive(Debug)]
 pub enum VaultimeError {
     Database(String),
@@ -24,6 +29,9 @@ pub enum VaultimeError {
     SignedOut(String),
     /// Another install now backs up as this PC.
     WriterMoved(String),
+    /// The server shows a certificate of its own that this device does not
+    /// trust, with its fingerprint for the player to compare.
+    UntrustedCertificate(String),
     /// What the page asked about is gone, like a game deleted meanwhile.
     NotFound(String),
     /// Another program holds the database for longer than a connection waits.
@@ -44,6 +52,9 @@ impl fmt::Display for VaultimeError {
             Self::Offline(msg) => write!(f, "offline: {msg}"),
             Self::SignedOut(msg) => write!(f, "signed out: {msg}"),
             Self::WriterMoved(msg) => write!(f, "writer moved: {msg}"),
+            Self::UntrustedCertificate(fingerprint) => {
+                write!(f, "untrusted certificate: {fingerprint}")
+            }
             Self::NotFound(msg) => write!(f, "not found: {msg}"),
             Self::Busy(msg) => write!(f, "busy: {msg}"),
             Self::Invalid(msg) => write!(f, "{msg}"),
@@ -67,6 +78,7 @@ impl VaultimeError {
             Self::Offline(_) => "offline",
             Self::SignedOut(_) => "signed_out",
             Self::WriterMoved(_) => "writer_moved",
+            Self::UntrustedCertificate(_) => "untrusted_certificate",
             Self::NotFound(_) => "not_found",
             Self::Busy(_) => "busy",
             Self::Invalid(_) => "invalid",
@@ -76,6 +88,9 @@ impl VaultimeError {
     /// The message for the page: without the category the logs carry, and
     /// starting with a capital letter.
     pub fn user_message(&self) -> String {
+        if let Self::UntrustedCertificate(_) = self {
+            return UNTRUSTED_CERTIFICATE.into();
+        }
         let (Self::Database(message)
         | Self::Backup(message)
         | Self::Tracking(message)
@@ -87,7 +102,8 @@ impl VaultimeError {
         | Self::WriterMoved(message)
         | Self::NotFound(message)
         | Self::Busy(message)
-        | Self::Invalid(message)) = self;
+        | Self::Invalid(message)
+        | Self::UntrustedCertificate(message)) = self;
         let mut chars = message.chars();
         chars.next().map_or_else(String::new, |first| {
             first.to_uppercase().chain(chars).collect()
@@ -100,9 +116,14 @@ impl serde::Serialize for VaultimeError {
     where
         S: serde::Serializer,
     {
-        let mut error = serializer.serialize_struct("VaultimeError", 2)?;
+        let mut error = serializer.serialize_struct("VaultimeError", 3)?;
         error.serialize_field("kind", self.kind())?;
         error.serialize_field("message", &self.user_message())?;
+        if let Self::UntrustedCertificate(fingerprint) = self {
+            error.serialize_field("fingerprint", fingerprint)?;
+        } else {
+            error.skip_field("fingerprint")?;
+        }
         error.end()
     }
 }
@@ -121,5 +142,14 @@ mod tests {
             serde_json::to_value(&error).unwrap(),
             serde_json::json!({ "kind": "not_found", "message": "This session is gone" })
         );
+    }
+
+    #[test]
+    fn an_untrusted_certificate_brings_its_fingerprint() {
+        let error = VaultimeError::UntrustedCertificate("AB:CD".into());
+        let sent = serde_json::to_value(&error).unwrap();
+        assert_eq!(sent["kind"], "untrusted_certificate");
+        assert_eq!(sent["fingerprint"], "AB:CD");
+        assert_eq!(sent["message"], UNTRUSTED_CERTIFICATE);
     }
 }

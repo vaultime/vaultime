@@ -6,7 +6,7 @@
 //! desktop shows in message boxes.
 
 #[cfg(target_os = "android")]
-mod android;
+pub(crate) mod android;
 pub(crate) mod bars;
 pub(crate) mod network;
 pub(crate) mod usage;

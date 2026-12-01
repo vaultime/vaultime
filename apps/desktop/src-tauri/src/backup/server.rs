@@ -11,6 +11,7 @@ use reqwest::redirect::Policy;
 use serde::{Deserialize, Serialize};
 
 use super::remote::{USER_AGENT, checked_base_url};
+use crate::cloud::certificate;
 use crate::constants::{CLOUD_REQUEST_TIMEOUT, SIGN_IN_VERSION};
 use crate::error::{Result, VaultimeError};
 
@@ -44,18 +45,19 @@ pub fn check(address: &str) -> Result<ServerInfo> {
     let address = checked_base_url(&typed_address(address))?;
     let not_vaultime =
         || VaultimeError::Cloud("no Vaultime server answers at that address.".into());
-    let response = client()?
+    let (tls, refused) = certificate::tls()?;
+    let response = client(tls)?
         .get(format!("{address}/healthz"))
         .send()
         .map_err(|error| {
             warn!("no answer to the health check of {address}: {error}");
-            if error.is_timeout() {
+            refused.explain(if error.is_timeout() {
                 VaultimeError::Cloud("the server took too long to answer. Try again later.".into())
             } else {
                 VaultimeError::Offline(
                     "could not reach the server. Check the address and your connection.".into(),
                 )
-            }
+            })
         })?;
     if !response.status().is_success() {
         return Err(not_vaultime());
@@ -87,8 +89,9 @@ pub(crate) fn typed_address(address: &str) -> String {
     }
 }
 
-fn client() -> Result<Client> {
+fn client(tls: rustls::ClientConfig) -> Result<Client> {
     Client::builder()
+        .tls_backend_preconfigured(tls)
         .timeout(CLOUD_REQUEST_TIMEOUT)
         // The API never redirects, and a redirect would take the body along.
         .redirect(Policy::none())
