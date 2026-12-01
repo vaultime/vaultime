@@ -19,10 +19,14 @@ mkdir -p "$out"
 
 # The sources are copied into the container so the Windows node_modules and
 # build folders stay untouched. Gradle and cargo keep their caches in volumes.
+# The build scripts of tauri, wry and the app write the files listed in kept
+# and build again when they change, so they keep their times from the last
+# build, and the build Gradle asks for after the first finds nothing to do.
 docker run --rm \
   --mount "type=bind,source=$repo,target=/src,readonly" \
   --mount "type=bind,source=$out,target=/out" \
   -v vaultime-android-target:/build/apps/desktop/src-tauri/target \
+  -v vaultime-android-kept:/kept \
   -v vaultime-android-registry:/opt/cargo/registry \
   -v vaultime-android-rustup:/opt/rustup \
   -v vaultime-android-npm:/root/.npm \
@@ -34,10 +38,14 @@ docker run --rm \
       --exclude=.git --exclude=art-drafts --exclude=research \
       --exclude=apps/desktop/src-tauri/gen/android/app/build \
       --exclude=apps/desktop/src-tauri/gen/android/.gradle -cf - . | tar -C /build -xf -
+    gen=/build/apps/desktop/src-tauri/gen/android
+    kept="tauri.settings.gradle app/tauri.build.gradle.kts app/src/main/java/com/vaultime/app/generated"
+    cp -a /kept/. "$gen/"
     if ! bash /build/packaging/android/build.sh "$@" >/tmp/android-build.log 2>&1; then
       tail -n 60 /tmp/android-build.log
       exit 1
     fi
+    (cd "$gen" && cp -a --parents $kept /kept/)
     rm -f /out/*.apk
     find /build/apps/desktop/src-tauri/gen/android/app/build/outputs/apk -name "*.apk" -exec cp {} /out/ \;
   ' android-build "${targets[@]}"
