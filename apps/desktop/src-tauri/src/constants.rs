@@ -673,6 +673,9 @@ pub const MIN_PASSWORD_CHARS: usize = 15;
 /// Least different characters of a new cloud password, which keeps out
 /// long ones made of one short run.
 pub const MIN_PASSWORD_DISTINCT_CHARS: usize = 5;
+/// The sign-in a server has to speak, from its health check. Same as
+/// `SIGN_IN_VERSION` in the API's `constants.rs`.
+pub const SIGN_IN_VERSION: u32 = 2;
 /// A cloud token that runs out sooner than this is renewed before a request.
 pub const TOKEN_RENEWAL_MARGIN_SECS: i64 = 60;
 

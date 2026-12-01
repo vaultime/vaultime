@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::remote::{USER_AGENT, checked_base_url};
-use crate::constants::CLOUD_REQUEST_TIMEOUT;
+use crate::constants::{CLOUD_REQUEST_TIMEOUT, SIGN_IN_VERSION};
 use crate::error::{Result, VaultimeError};
 
 /// A Vaultime server, as its health check describes it.
@@ -35,6 +35,9 @@ struct Health {
     /// Servers before 0.7.1 send none.
     #[serde(default)]
     signup_code_required: bool,
+    /// Servers before 0.8 send none.
+    #[serde(default)]
+    sign_in: u32,
 }
 
 /// What came back for a request of the page.
@@ -72,6 +75,11 @@ pub fn check(address: &str) -> Result<ServerInfo> {
     // The name the server gives in its health check.
     if health.service != "vaultime-api" {
         return Err(not_vaultime());
+    }
+    if health.sign_in < SIGN_IN_VERSION {
+        return Err(VaultimeError::Cloud(
+            "this server runs an older Vaultime. Its owner needs to update it first.".into(),
+        ));
     }
     Ok(ServerInfo {
         address,
@@ -198,14 +206,14 @@ mod tests {
         let (address, served) = answer_once(
             "200 OK",
             "",
-            r#"{"status":"ok","service":"vaultime-api","signups_open":true}"#,
+            r#"{"status":"ok","service":"vaultime-api","signups_open":true,"sign_in":2}"#,
         );
         let info = check(&format!("{address}/")).unwrap();
         assert_eq!(info.address, address, "the trailing slash goes");
         assert!(info.signups_open);
         assert!(
             !info.signup_code_required,
-            "a server before codes needs none"
+            "a server that names no code needs none"
         );
         assert!(served.join().unwrap().starts_with("GET /healthz "));
     }
@@ -215,9 +223,20 @@ mod tests {
         let (address, _served) = answer_once(
             "200 OK",
             "",
-            r#"{"status":"ok","service":"vaultime-api","signups_open":true,"signup_code_required":true}"#,
+            r#"{"status":"ok","service":"vaultime-api","signups_open":true,"signup_code_required":true,"sign_in":2}"#,
         );
         assert!(check(&address).unwrap().signup_code_required);
+    }
+
+    #[test]
+    fn a_server_of_0_7_is_named_as_older() {
+        let (address, _served) = answer_once(
+            "200 OK",
+            "",
+            r#"{"status":"ok","service":"vaultime-api","signups_open":true}"#,
+        );
+        let error = check(&address).unwrap_err().to_string();
+        assert!(error.contains("older Vaultime"), "{error}");
     }
 
     #[test]
