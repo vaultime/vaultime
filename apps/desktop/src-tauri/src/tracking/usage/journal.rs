@@ -75,10 +75,14 @@ pub fn prune(dir: &Path, read_until_ms: i64) {
 }
 
 /// Leaves the packages of the phone games for the worker, one per line, so
-/// it copies only their events and the screen's and the phone's own.
+/// it copies only their events and the screen's and the phone's own. They go
+/// under a passing name first, so the worker never reads half the list.
 pub fn leave_packages(dir: &Path, packages: &[String]) {
+    let file = dir.join(USAGE_PACKAGES_FILE);
+    let passing = file.with_extension("tmp");
     let written = fs::create_dir_all(dir)
-        .and_then(|()| fs::write(dir.join(USAGE_PACKAGES_FILE), packages.join("\n")));
+        .and_then(|()| fs::write(&passing, packages.join("\n")))
+        .and_then(|()| fs::rename(&passing, &file));
     if let Err(error) = written {
         warn!("could not leave the packages for the usage journal: {error}");
     }
