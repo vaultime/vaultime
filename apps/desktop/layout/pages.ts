@@ -11,6 +11,11 @@ export interface Size {
   height: number;
   /** The text size of an Android phone, as `--os-text-scale` tells the page. */
   textScale?: number;
+  /**
+   * The keyboard's height in CSS pixels. The window is the size without it,
+   * which the Android app tells the page, and the page sits above it.
+   */
+  keyboard?: number;
 }
 
 /** The window presets of the core and the smallest free window, as `constants.rs` has them. */
@@ -74,6 +79,7 @@ export const ANDROID_PASSES: AndroidPass[] = [
       { name: "phone at a small display size", width: 484, height: 1076 },
       { name: "small phone in landscape", width: 780, height: 360 },
       { name: "phone in landscape", width: 915, height: 412 },
+      { name: "phone with the keyboard up", width: 412, height: 555, keyboard: 360 },
     ],
   },
   {
@@ -92,6 +98,7 @@ export const ANDROID_PASSES: AndroidPass[] = [
       { name: "4:3 tablet across", width: 1024, height: 768 },
       { name: "tablet upright", width: 800, height: 1280 },
       { name: "tablet across", width: 1280, height: 800 },
+      { name: "tablet across with the keyboard up", width: 1280, height: 450, keyboard: 350 },
     ],
   },
   {
@@ -325,16 +332,32 @@ export async function checkPage(
       });
       await page.setViewportSize({ width: size.width, height: size.height });
     }
-    // The text size the Android app would set, or none.
-    await page.evaluate((scale) => {
-      const root = document.documentElement.style;
-      if (scale) root.setProperty("--os-text-scale", String(scale));
-      else root.removeProperty("--os-text-scale");
-    }, size.textScale ?? null);
-    if (size !== first || size.textScale) await settle(page);
+    await tellEnvironment(page, size);
+    if (size !== first || size.textScale || size.keyboard) await settle(page);
     await checkSize(page, info, size, options);
   }
   expect.soft(errors, "errors the page logged").toEqual([]);
+}
+
+/**
+ * Tells the page the text size and the keyboard of a size as the Android
+ * app would, or that there are none.
+ */
+async function tellEnvironment(page: Page, size: Size) {
+  const values: Record<string, string | null> = {
+    "--os-text-scale": size.textScale ? String(size.textScale) : null,
+    "--keyboard": size.keyboard ? `${size.keyboard}px` : null,
+    "--window-width": size.keyboard ? `${size.width}px` : null,
+    "--window-height": size.keyboard ? `${size.height + size.keyboard}px` : null,
+  };
+  await page.evaluate((values) => {
+    const root = document.documentElement.style;
+    for (const [name, value] of Object.entries(values)) {
+      if (value) root.setProperty(name, value);
+      else root.removeProperty(name);
+    }
+    window.dispatchEvent(new Event("page-environment"));
+  }, values);
 }
 
 /** Probes the open page at the size it has. */
@@ -399,11 +422,7 @@ export async function checkPopup(
   };
   for (const size of sizes) {
     if (size !== first) await page.setViewportSize({ width: size.width, height: size.height });
-    await page.evaluate((scale) => {
-      const root = document.documentElement.style;
-      if (scale) root.setProperty("--os-text-scale", String(scale));
-      else root.removeProperty("--os-text-scale");
-    }, size.textScale ?? null);
+    await tellEnvironment(page, size);
     // A dialog opens once and keeps to the middle of the window. A menu
     // closes and a card leaves with the pointer, and each opens again where
     // this size puts what opened it.
