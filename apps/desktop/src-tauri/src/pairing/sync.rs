@@ -244,18 +244,21 @@ fn receive_file<S: Read + Write>(channel: &mut Channel<S>, incoming: &mut Incomi
 
 /// The host's side once a pinned guest finished the handshake: greets it,
 /// hands over and takes in. `outgoing` runs once the guest's first frame
-/// came in. Returns when the guest's backup it took was made.
+/// came in, and `since`, which names the newest backup of the guest merged
+/// here, only after the hand over, so nothing reads the database for a
+/// guest that did not prove itself. Returns when the guest's backup it took
+/// was made.
 pub fn serve<S: Read + Write>(
     channel: &mut Channel<S>,
     hello: &Hello,
     outgoing: impl FnOnce() -> Result<Option<Outgoing>>,
     app_dir: &std::path::Path,
     guest_id: &str,
-    since: Option<String>,
+    since: impl FnOnce() -> Option<String>,
 ) -> Result<Option<String>> {
     send_json(channel, HELLO, hello)?;
     hand_over(channel, outgoing)?;
-    take_in(channel, app_dir, guest_id, since)
+    take_in(channel, app_dir, guest_id, since())
 }
 
 /// The guest's side: hears the host's greeting, takes in and hands over.
@@ -275,6 +278,7 @@ pub fn ask<S: Read + Write>(
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
     use std::net::{TcpListener, TcpStream};
     use std::thread;
     use std::time::Duration;
@@ -302,8 +306,11 @@ mod tests {
                 stream.set_read_timeout(Some(SOON)).unwrap();
                 let (_, mut channel) =
                     wire::answer(stream, &[1; 32], |_| None, |_, _| true).unwrap();
-                let outgoing =
-                    || paired::outgoing(&host.db, &host.assets, &host.context, Duration::ZERO);
+                let proven = Cell::new(false);
+                let outgoing = || {
+                    proven.set(true);
+                    paired::outgoing(&host.db, &host.assets, &host.context, Duration::ZERO)
+                };
                 serve(
                     &mut channel,
                     &Hello {
@@ -312,7 +319,10 @@ mod tests {
                     outgoing,
                     &host.context.app_dir,
                     "guest",
-                    host_since,
+                    || {
+                        assert!(proven.get(), "read only after the guest proved itself");
+                        host_since
+                    },
                 )
                 .unwrap()
             });
@@ -367,5 +377,49 @@ mod tests {
             exchange(&host, &guest, (Some(from_guest), Some(from_host))),
             (None, None)
         );
+    }
+
+    #[test]
+    fn a_guest_that_leaves_after_the_handshake_makes_the_host_read_nothing() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        thread::scope(|scope| {
+            let served = scope.spawn(|| {
+                let (stream, _) = listener.accept().unwrap();
+                stream.set_read_timeout(Some(SOON)).unwrap();
+                let (_, mut channel) =
+                    wire::answer(stream, &[1; 32], |_| None, |_, _| true).unwrap();
+                let (mut handed, mut read) = (false, false);
+                let served = serve(
+                    &mut channel,
+                    &Hello {
+                        addresses: Vec::new(),
+                    },
+                    || {
+                        handed = true;
+                        Ok(None)
+                    },
+                    std::path::Path::new("unused"),
+                    "guest",
+                    || {
+                        read = true;
+                        None
+                    },
+                );
+                (served.is_err(), handed, read)
+            });
+            let stream = TcpStream::connect(address).unwrap();
+            stream.set_read_timeout(Some(SOON)).unwrap();
+            let channel = wire::dial(
+                stream,
+                Pattern::Sync,
+                &[2; 32],
+                Some(&wire::public_of(&[1; 32])),
+                None,
+            )
+            .unwrap();
+            drop(channel);
+            assert_eq!(served.join().unwrap(), (true, false, false));
+        });
     }
 }

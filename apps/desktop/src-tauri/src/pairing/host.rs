@@ -225,12 +225,6 @@ fn serve_sync(
         })
         .transpose()?
         .unwrap_or_default();
-    let since = paired::since(
-        &local.db,
-        &local.app.app_dir,
-        &pin.device_id,
-        pin.waiting.is_some(),
-    );
     let mut syncing = None;
     let took = sync::serve(
         &mut channel,
@@ -253,7 +247,16 @@ fn serve_sync(
         },
         &local.app.app_dir,
         &pin.device_id,
-        since,
+        // The database waits on a merge or a backup, so it is read only
+        // once the guest proved itself and has the time of a sync.
+        || {
+            paired::since(
+                &local.db,
+                &local.app.app_dir,
+                &pin.device_id,
+                pin.waiting.is_some(),
+            )
+        },
     )?;
     drop(channel);
     let merged = took.and_then(|_| {
