@@ -10,9 +10,10 @@ against them.
 The first form refuses a version whose tag exists already, here or on
 origin, as a ruleset keeps `v*` tags from moving. It writes the app, the
 server, their lock files, the AppStream releases, the sample data and the
-dated heading of CHANGELOG.md, and leaves the commit to you. The second form
-fails when any of them names another version, which the release workflow
-runs first, before the long builds.
+dated heading of CHANGELOG.md, only once every one of them matched, and
+leaves the commit to you. The second form fails when any of them names
+another version, which the release workflow runs first, before the long
+builds.
 """
 
 import datetime
@@ -36,12 +37,14 @@ def write(path, text):
     path.write_bytes(text.encode())
 
 
-def swap(path, pattern, replacement, count=1):
-    text = read(path)
+def swap(texts, path, pattern, replacement, count=1):
+    """Swaps in `texts`, the new text of each file by its path, which bump
+    writes only once every swap matched, so a miss leaves no file changed."""
+    text = texts[path] if path in texts else read(path)
     new, found = re.subn(pattern, replacement, text, count=count, flags=re.M)
     if found != count:
-        sys.exit(f"{path.relative_to(ROOT)}: expected {count} match of {pattern}")
-    write(path, new)
+        sys.exit(f"{path.relative_to(ROOT)}: expected {count} match of {pattern}, nothing was written")
+    texts[path] = new
 
 
 def current():
@@ -112,28 +115,32 @@ def bump(version):
         sys.exit("CHANGELOG.md has no Unreleased entry to date")
     today = datetime.date.today().isoformat()
 
-    swap(DESKTOP / "src-tauri/tauri.conf.json", r'^  "version": "[^"]+"', f'  "version": "{version}"')
-    swap(DESKTOP / "package.json", r'^  "version": "[^"]+"', f'  "version": "{version}"')
+    texts = {}
+    swap(texts, DESKTOP / "src-tauri/tauri.conf.json", r'^  "version": "[^"]+"', f'  "version": "{version}"')
+    swap(texts, DESKTOP / "package.json", r'^  "version": "[^"]+"', f'  "version": "{version}"')
     # The lock names the app at its top and as its own package.
-    swap(DESKTOP / "package-lock.json", r'^  "version": "[^"]+"', f'  "version": "{version}"')
-    swap(DESKTOP / "package-lock.json", r'^      "version": "[^"]+"', f'      "version": "{version}"')
-    swap(DESKTOP / "src-tauri/Cargo.toml", r'^version = "[^"]+"', f'version = "{version}"')
-    swap(DESKTOP / "src-tauri/Cargo.lock", r'^(name = "vaultime"\r?\nversion = )"[^"]+"', rf'\g<1>"{version}"')
-    swap(API / "Cargo.toml", r'^version = "[^"]+"', f'version = "{version}"')
-    swap(API / "Cargo.lock", r'^(name = "vaultime-api"\r?\nversion = )"[^"]+"', rf'\g<1>"{version}"')
+    swap(texts, DESKTOP / "package-lock.json", r'^  "version": "[^"]+"', f'  "version": "{version}"')
+    swap(texts, DESKTOP / "package-lock.json", r'^      "version": "[^"]+"', f'      "version": "{version}"')
+    swap(texts, DESKTOP / "src-tauri/Cargo.toml", r'^version = "[^"]+"', f'version = "{version}"')
+    swap(texts, DESKTOP / "src-tauri/Cargo.lock", r'^(name = "vaultime"\r?\nversion = )"[^"]+"', rf'\g<1>"{version}"')
+    swap(texts, API / "Cargo.toml", r'^version = "[^"]+"', f'version = "{version}"')
+    swap(texts, API / "Cargo.lock", r'^(name = "vaultime-api"\r?\nversion = )"[^"]+"', rf'\g<1>"{version}"')
     swap(
+        texts,
         ROOT / "packaging/linux/com.vaultime.app.metainfo.xml",
         r"^(\s*)<releases>(\r?\n)",
         rf'\g<1><releases>\g<2>\g<1>  <release version="{version}" date="{today}"/>\g<2>',
     )
-    swap(changelog, r"^## \[Unreleased\](?=\r?$)", f"## [{version}] - {today}")
+    swap(texts, changelog, r"^## \[Unreleased\](?=\r?$)", f"## [{version}] - {today}")
     # The sample data runs as the version being released, which has shown
     # its news, and offers the news of the one before.
     mock = DESKTOP / "src/dev/mock-ipc.ts"
-    swap(mock, rf'return "{re.escape(old)}";', f'return "{version}";')
-    swap(mock, r'params\.has\("whatsnew"\) \? "[^"]+" : "[^"]+"', f'params.has("whatsnew") ? "{old}" : "{version}"')
+    swap(texts, mock, rf'return "{re.escape(old)}";', f'return "{version}";')
+    swap(texts, mock, r'params\.has\("whatsnew"\) \? "[^"]+" : "[^"]+"', f'params.has("whatsnew") ? "{old}" : "{version}"')
+    for path, text in texts.items():
+        write(path, text)
     check(version)
-    print(f'Now commit "repo: release {version}" last, push main and wait for CI before the tag.')
+    print(f'Now commit "repo: release {version}" last, land it on main through a pull request and wait for CI on main before the tag.')
 
 
 def main(args):
