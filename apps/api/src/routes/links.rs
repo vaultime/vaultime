@@ -19,6 +19,7 @@ use axum::response::{IntoResponse, Response};
 use chrono::{DateTime, Utc};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
+use sqlx::PgExecutor;
 use uuid::Uuid;
 
 use super::accounts::open_session_family;
@@ -307,6 +308,17 @@ pub async fn claim(
     Ok(Json(LinkClaimedResponse { session, grant }).into_response())
 }
 
+/// Ends every link of the account, as when a device goes or the password or
+/// recovery key changes. A phone let in may claim its link again until it
+/// expires, which would bring a removed or signed out phone back.
+pub(super) async fn end_all<'e>(executor: impl PgExecutor<'e>, account_id: Uuid) -> AppResult<()> {
+    sqlx::query("DELETE FROM cloud_links WHERE account_id = $1")
+        .bind(account_id)
+        .execute(executor)
+        .await?;
+    Ok(())
+}
+
 /// Drops links that expired.
 pub async fn prune(state: &AppState) -> AppResult<()> {
     sqlx::query("DELETE FROM cloud_links WHERE expires_at < NOW()")
@@ -492,6 +504,73 @@ mod tests {
             )
             .await;
         assert_eq!(status, StatusCode::OK, "{answer}");
+    }
+
+    #[sqlx::test]
+    async fn a_removed_or_signed_out_phone_cannot_claim_its_link_again(db: PgPool) {
+        let server = Server::new(db);
+        let anna = NewAccount::new("anna");
+        let pc = server.sign_up_device(&anna).await;
+        let secret = "22".repeat(32);
+        let let_in = |byte: u8| {
+            let (server, anna, pc, secret) = (&server, &anna, &pc, &secret);
+            async move {
+                let (token, id) = token(byte);
+                open(server, pc, &id).await;
+                assert_eq!(
+                    join(server, &token, &"ab".repeat(80)).await.0,
+                    StatusCode::OK
+                );
+                let approval = approval(&format!("phone-{byte}"), secret);
+                assert_eq!(
+                    approve(server, anna, pc, &id, &approval).await.0,
+                    StatusCode::NO_CONTENT
+                );
+                let (status, answer) = claim(server, &token, secret).await;
+                assert_eq!(status, StatusCode::OK, "{answer}");
+                (token, answer["session"]["device"]["id"].clone())
+            }
+        };
+
+        // Removed.
+        let (token, phone) = let_in(1).await;
+        let path = format!("/v2/devices/{}", phone.as_str().unwrap());
+        let (status, _) = server.delete_signed(&anna, &pc.access, &path).await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        assert_eq!(
+            claim(&server, &token, &secret).await.0,
+            StatusCode::NOT_FOUND
+        );
+
+        // Signed out by a new password, or after a new recovery key.
+        let changes = [
+            (
+                "/v2/account/password",
+                json!({
+                    "kdf": anna.body()["kdf"], "login_key": NewAccount::new("again").login_key(),
+                    "password_wrap": "cc".repeat(72), "sign_out_others": true,
+                }),
+            ),
+            (
+                "/v2/account/recovery",
+                json!({
+                    "recovery_login_key": NewAccount::new("again").recovery_login_key(),
+                    "recovery_wrap": "dd".repeat(72),
+                }),
+            ),
+        ];
+        for (byte, (path, body)) in (2..).zip(changes) {
+            let (token, _) = let_in(byte).await;
+            let (status, answer) = server
+                .change(&anna, &pc.access, Method::POST, path, &body)
+                .await;
+            assert_eq!(status, StatusCode::NO_CONTENT, "{answer}");
+            assert_eq!(
+                claim(&server, &token, &secret).await.0,
+                StatusCode::NOT_FOUND,
+                "{path}"
+            );
+        }
     }
 
     #[sqlx::test]

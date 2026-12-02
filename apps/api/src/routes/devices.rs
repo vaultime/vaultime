@@ -198,15 +198,18 @@ pub async fn describe_current(
 }
 
 async fn remove_row(db: &PgPool, account_id: Uuid, device_id: Uuid) -> AppResult<StatusCode> {
+    let mut tx = db.begin().await?;
     let removed = sqlx::query("DELETE FROM cloud_devices WHERE id = $1 AND account_id = $2")
         .bind(device_id)
         .bind(account_id)
-        .execute(db)
+        .execute(&mut *tx)
         .await?
         .rows_affected();
     if removed == 0 {
         return Err(AppError::not_found("device not found"));
     }
+    super::links::end_all(&mut *tx, account_id).await?;
+    tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

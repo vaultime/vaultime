@@ -15,6 +15,7 @@ use serde::de::DeserializeOwned;
 use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
+use super::links;
 use crate::AppState;
 use crate::auth::DeviceSession;
 use crate::challenges::{Purpose, end_all, issue, signed_by_account, signed_by_session};
@@ -151,14 +152,15 @@ pub async fn new_recovery_key(
     .execute(&mut *tx)
     .await?;
     end_all(&mut *tx, session.account_id).await?;
+    links::end_all(&mut *tx, session.account_id).await?;
     tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
 /// Stores how the new password is stretched, its login key and the account
-/// key it wraps, ends sign-ins begun with the old one, and ends the other
-/// sessions when asked. `keep` is the
-/// session that asked, which stays.
+/// key it wraps, ends sign-ins and links begun with the old one, and ends
+/// the other sessions when asked. `keep` is the session that asked, which
+/// stays.
 async fn set_password(
     tx: &mut Transaction<'_, Postgres>,
     account_id: Uuid,
@@ -190,6 +192,7 @@ async fn set_password(
     .execute(&mut **tx)
     .await?;
     end_all(&mut **tx, account_id).await?;
+    links::end_all(&mut **tx, account_id).await?;
     if payload.sign_out_others {
         sqlx::query(
             "UPDATE cloud_refresh_tokens SET revoked_at = NOW()
