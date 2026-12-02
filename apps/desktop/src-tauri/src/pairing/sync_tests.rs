@@ -26,10 +26,12 @@ const GUEST_KEY: Key = [6; 32];
 /// One device of a sync test: a PC with its ledger, its pairing key and
 /// what the listener hands a sync.
 struct Device {
-    pc: Pc,
     key: Key,
     local: Arc<Local>,
     merges: Arc<AtomicUsize>,
+    /// Last, so the second connection to its database has closed when its
+    /// folder goes.
+    pc: Pc,
 }
 
 impl Device {
@@ -46,10 +48,10 @@ impl Device {
             }),
         });
         Self {
-            pc,
             key,
             local,
             merges,
+            pc,
         }
     }
 
