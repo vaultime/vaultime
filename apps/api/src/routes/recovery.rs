@@ -144,7 +144,7 @@ pub async fn new_recovery_key(
     let mut tx = state.db.begin().await?;
     sqlx::query(
         "UPDATE cloud_account_keys
-         SET recovery_hash = $2, recovery_wrap = $3, updated_at = NOW()
+         SET recovery_hash = $2, recovery_wrap = $3, updated_at = clock_timestamp()
          WHERE account_id = $1",
     )
     .bind(session.account_id)
@@ -180,7 +180,7 @@ async fn set_password(
     sqlx::query(
         "UPDATE cloud_account_keys
          SET kdf_salt = $2, kdf_memory_kib = $3, kdf_passes = $4, kdf_lanes = $5,
-             login_hash = $6, password_wrap = $7, updated_at = NOW()
+             login_hash = $6, password_wrap = $7, updated_at = clock_timestamp()
          WHERE account_id = $1",
     )
     .bind(account_id)

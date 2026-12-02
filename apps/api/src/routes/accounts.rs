@@ -24,7 +24,7 @@ use crate::auth::{
     AuthenticatedAccount, DeviceSession, check_signup_code, create_device_access_token,
     generate_refresh_token, hash_refresh_token, refresh_token_expiry,
 };
-use crate::challenges::{Purpose, SIGNATURE_HEADER, issue, signed_by_account};
+use crate::challenges::{NOT_SIGNED, Purpose, SIGNATURE_HEADER, issue, signed_by_account_at};
 use crate::error::{AppError, AppResult};
 use crate::failures;
 use crate::keys::{
@@ -352,7 +352,7 @@ pub async fn register_device(
     let payload: RegisterDeviceRequest = serde_json::from_slice(&body)
         .map_err(|error| AppError::bad_request(format!("the request is not a device: {error}")))?;
     let device = NewDevice::of(&payload)?;
-    let account_id = signed_by_account(
+    let (account_id, issued_at) = signed_by_account_at(
         &state.db,
         &headers,
         (method.as_str(), uri.path()),
@@ -367,6 +367,20 @@ pub async fn register_device(
     .bind(account_id)
     .fetch_one(&mut *tx)
     .await?;
+    // A new password or recovery key that committed while this waited for
+    // the account ends the sign-ins begun before it, as `end_all` does for
+    // those it finds. A challenge issued between that change writing and
+    // committing still counts, a rare edge only a lock in the sign-in closes.
+    let begun_before = sqlx::query_scalar::<_, bool>(
+        "SELECT updated_at > $2 FROM cloud_account_keys WHERE account_id = $1",
+    )
+    .bind(account_id)
+    .bind(issued_at)
+    .fetch_one(&mut *tx)
+    .await?;
+    if begun_before {
+        return Err(AppError::forbidden(NOT_SIGNED));
+    }
     let account = AccountResponse {
         id: account_id,
         username,
@@ -495,6 +509,44 @@ mod tests {
             )
             .await;
         assert_eq!(status, StatusCode::FORBIDDEN);
+    }
+
+    #[sqlx::test]
+    async fn a_sign_in_that_waited_for_a_new_password_is_refused(db: PgPool) {
+        let server = Server::new(db.clone());
+        let anna = NewAccount::new("anna");
+        server.sign_up_device(&anna).await;
+        let (_, begun) = server.log_in("anna", &anna.login_key()).await;
+        let phone = json!({
+            "client_device_id": "phone-anna", "device_name": "Vaultime Android",
+            "platform": "android", "app_version": "0.8.0",
+        });
+        let challenge = begun["challenge"].as_str().unwrap();
+        let signature = anna.sign_change(challenge, "POST", "/v2/devices/register", &phone);
+
+        // The challenge is used up while a password change holds the account.
+        let mut change = db.begin().await.unwrap();
+        sqlx::query("SELECT id FROM cloud_accounts FOR UPDATE")
+            .execute(&mut *change)
+            .await
+            .unwrap();
+        let register = server.send_signed(
+            Method::POST,
+            "/v2/devices/register",
+            None,
+            &phone,
+            signature,
+        );
+        let commit = async {
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            sqlx::query("UPDATE cloud_account_keys SET updated_at = NOW()")
+                .execute(&mut *change)
+                .await
+                .unwrap();
+            change.commit().await.unwrap();
+        };
+        let ((status, answer), ()) = tokio::join!(register, commit);
+        assert_eq!(status, StatusCode::FORBIDDEN, "{answer}");
     }
 
     #[sqlx::test]
