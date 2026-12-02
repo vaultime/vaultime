@@ -414,14 +414,6 @@ pub(super) async fn stored_file_response(
     Ok(response)
 }
 
-pub async fn delete_backup(
-    auth: AuthenticatedAccount,
-    State(state): State<AppState>,
-    AxumPath(backup_id): AxumPath<Uuid>,
-) -> AppResult<StatusCode> {
-    drop_backup(&state, auth.account_id, backup_id).await
-}
-
 /// Deletes a backup at a request the account signed.
 pub async fn delete_signed_backup(
     session: DeviceSession,
@@ -973,11 +965,6 @@ mod db_tests {
             .await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(downloaded, content);
-
-        let (status, _) = server.send(Method::DELETE, &path, Some(&token), None).await;
-        assert_eq!(status, StatusCode::NO_CONTENT);
-        let (status, _) = server.send(Method::GET, &path, Some(&token), None).await;
-        assert_eq!(status, StatusCode::NOT_FOUND);
     }
 
     #[sqlx::test]
@@ -1094,8 +1081,6 @@ mod db_tests {
                 Vec::new(),
             )
             .await;
-        assert_eq!(status, StatusCode::NOT_FOUND);
-        let (status, _) = server.send(Method::DELETE, &path, Some(&other), None).await;
         assert_eq!(status, StatusCode::NOT_FOUND);
         let (_, list) = server
             .send(Method::GET, "/v1/backups", Some(&other), None)

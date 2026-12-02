@@ -100,7 +100,7 @@ pub(crate) fn router(state: AppState) -> Router {
         )
         .route(
             "/v1/backups/{backup_id}",
-            get(backups::get_backup::<AuthenticatedAccount>).delete(backups::delete_backup),
+            get(backups::get_backup::<AuthenticatedAccount>),
         )
         .route(
             "/v1/backups/{backup_id}/content",
