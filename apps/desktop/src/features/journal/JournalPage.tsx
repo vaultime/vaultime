@@ -226,15 +226,10 @@ export function JournalPage() {
     [sessions],
   );
 
+  const failed = weekError && <Notice tone="warning">The week could not be read: {weekError}</Notice>;
   if (!loaded) return null;
-  if (weekError) {
-    return (
-      <div className="px-(--gutter) pt-12">
-        <Notice tone="warning">The week could not be read: {weekError}</Notice>
-      </div>
-    );
-  }
-  if (!shown) return null;
+  // Once a week was shown, the header and its steps stay and a failure shows under them.
+  if (!shown) return failed ? <div className="px-(--gutter) pt-12">{failed}</div> : null;
 
   const { play, start } = shown;
   const shownOffset = weeksBack(shown.monday);
@@ -337,6 +332,7 @@ export function JournalPage() {
       </PageHeader>
 
       <div className="px-(--gutter)">
+        {failed && <div className="mt-6">{failed}</div>}
         <WeekGames
           games={play.game_times}
           byGame={byGame}

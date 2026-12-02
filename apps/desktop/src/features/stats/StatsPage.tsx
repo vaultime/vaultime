@@ -115,10 +115,12 @@ export function StatsPage() {
   const [chosenView, setView] = useHistoryState<View>("stats-view", () => "year");
   const view: View = sharing ? "year" : chosenView;
   const thisYear = new Date().getFullYear();
-  const [year, setYear] = useHistoryState("stats-year", () => thisYear);
+  const [askedYear, setAskedYear] = useHistoryState("stats-year", () => thisYear);
+  // The play on the page, which stays until the next comes, so the header
+  // and its steps stay while another year is read.
   const [play, setPlay] = useState<{ key: string; play: YearPlay } | null>(null);
   const [playError, setPlayError] = useState<string | null>(null);
-  const key = view === "all" ? "all" : String(year);
+  const key = view === "all" ? "all" : String(askedYear);
   // Reads again while a game runs and the window is seen, and when it shows again.
   const refreshed = useRefreshWhile(playing, STATS_REFRESH_MS);
 
@@ -141,17 +143,16 @@ export function StatsPage() {
 
   const byGame = useMemo(() => new Map(summaries.map((summary) => [summary.game.id, summary])), [summaries]);
   const titleOf = useCallback((gameId: string) => byGame.get(gameId)?.game.title ?? "a removed game", [byGame]);
-  const shownPlay = play?.key === key ? play.play : null;
   // Worked out again when the play or the day changes, not each time the
   // share dialog opens or closes.
   const shown = useMemo(() => {
-    if (!shownPlay) return null;
+    if (!play) return null;
     const at = new Date();
-    return key === "all"
-      ? { all: allTimeStats(sessions, shownPlay, at), year: null, now: at }
-      : { all: null, year: yearStats(sessions, Number(key), shownPlay), now: at };
+    return play.key === "all"
+      ? { all: allTimeStats(sessions, play.play, at), year: null, now: at }
+      : { all: null, year: yearStats(sessions, Number(play.key), play.play), now: at };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- a new day changes the year so far
-  }, [sessions, key, shownPlay, today]);
+  }, [sessions, play, today]);
   // A color per game for what is shown, the main color of its art, nudged
   // only where two of its games would look alike.
   const labelOf = useMemo(() => {
@@ -168,23 +169,21 @@ export function StatsPage() {
 
   const earliest = sessions.filter(countsAsPlay).reduce(
     (min, session) => Math.min(min, parseVaultimeDate(session.started_at_wall).getFullYear()),
-    year,
+    askedYear,
   );
 
+  const failed = playError && (
+    <Notice tone="warning">
+      {view === "all" ? "Your play" : "The year"} could not be read: {playError}
+    </Notice>
+  );
   if (!loaded) return null;
-  if (playError) {
-    return (
-      <div className="px-(--gutter) pt-12">
-        <Notice tone="warning">
-          {view === "all" ? "Your play" : "The year"} could not be read: {playError}
-        </Notice>
-      </div>
-    );
-  }
-  if (!shown) return null;
+  // Once play was shown, the header and its steps stay and a failure shows under them.
+  if (!shown) return failed ? <div className="px-(--gutter) pt-12">{failed}</div> : null;
 
   const { all, year: yearShown, now: shownAt } = shown;
   const stats = all ?? yearShown;
+  const year = yearShown?.year ?? askedYear;
   const current = year === thisYear;
   const top = stats.games[0];
   const sentence = all
@@ -239,9 +238,9 @@ export function StatsPage() {
                 </button>
               ))}
             </div>
-            {!all && (
+            {view === "year" && (
               <>
-                <Button variant="outline" nativeButton={false} render={<Link to={`/stats/year/${year}`} />}>
+                <Button variant="outline" nativeButton={false} render={<Link to={`/stats/year/${askedYear}`} />}>
                   <GalleryVerticalEnd strokeWidth={1.8} />
                   Year in games
                 </Button>
@@ -251,10 +250,18 @@ export function StatsPage() {
                     Share your year
                   </Button>
                 )}
-                <StepButton label="Previous year" disabled={earliest >= year} onClick={() => setYear((value) => value - 1)}>
+                <StepButton
+                  label="Previous year"
+                  disabled={earliest >= askedYear}
+                  onClick={() => setAskedYear((value) => value - 1)}
+                >
                   <ChevronLeft className="size-[18px]" strokeWidth={1.8} />
                 </StepButton>
-                <StepButton label="Next year" disabled={current} onClick={() => setYear((value) => value + 1)}>
+                <StepButton
+                  label="Next year"
+                  disabled={askedYear >= thisYear}
+                  onClick={() => setAskedYear((value) => value + 1)}
+                >
                   <ChevronRight className="size-[18px]" strokeWidth={1.8} />
                 </StepButton>
               </>
@@ -268,6 +275,8 @@ export function StatsPage() {
       {yearShown && CAN.shareImages && (
         <ShareYearDialog open={sharing} onOpenChange={setSharing} stats={yearShown} now={shownAt} />
       )}
+
+      {failed && <div className="px-(--gutter) pt-6">{failed}</div>}
 
       {stats.sessionsCount > 0 && (
         <>

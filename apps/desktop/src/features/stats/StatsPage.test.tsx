@@ -1,11 +1,13 @@
 // SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { act, fireEvent, screen } from "@testing-library/react";
-import { beforeAll, describe, it } from "vitest";
-import { loadSampleData, openApp } from "@/test/app";
+import { act, fireEvent, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeAll, describe, expect, it } from "vitest";
+import { failing, loadSampleData, openApp } from "@/test/app";
 
 beforeAll(() => loadSampleData());
+
+afterEach(() => failing.clear());
 
 const heading = (name: string | RegExp, level = 1) =>
   screen.findByRole("heading", { level, name }, { timeout: 8000 });
@@ -19,14 +21,30 @@ async function openStats() {
 }
 
 describe("the stats page", () => {
-  it("keeps the year stepped to when back returns to it", { timeout: 20_000 }, async () => {
+  it("keeps the step's focus while a year is read, and back returns to the year", { timeout: 20_000 }, async () => {
     const navigate = await openStats();
-    fireEvent.click(screen.getByRole("button", { name: "Previous year" }));
+    const previous = screen.getByRole("button", { name: "Previous year" });
+    previous.focus();
+    fireEvent.click(previous);
+    expect(screen.getByRole("button", { name: "Previous year" })).toBe(previous);
     await heading("Last year");
+    expect(document.activeElement).toBe(previous);
 
     act(() => navigate("/library/game-2"));
     await heading("Recent sessions", 2);
     act(() => navigate(-1));
     await heading("Last year");
+  });
+
+  it("keeps the header and its steps when a year cannot be read", { timeout: 20_000 }, async () => {
+    await openStats();
+    failing.add("get_all_time_play");
+    fireEvent.click(screen.getByRole("button", { name: "All time" }));
+    expect(await screen.findByText(/Your play could not be read/)).toBeTruthy();
+
+    failing.clear();
+    fireEvent.click(screen.getByRole("button", { name: "Year" }));
+    expect(screen.getByRole("button", { name: "Previous year" })).toBeTruthy();
+    await waitFor(() => expect(screen.queryByText(/could not be read/)).toBeNull());
   });
 });
