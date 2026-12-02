@@ -242,6 +242,12 @@ fn take_in_restored(
             [&this],
         )?;
         conn.execute("UPDATE devices SET merged_at = NULL WHERE id = ?1", [&this])?;
+        // A backup of another PC leaves its sessions to that PC, as a merge
+        // does, so only that PC corrects them.
+        conn.execute(
+            "UPDATE devices SET merged_at = COALESCE(merged_at, ?2) WHERE id = ?1 AND id != ?3",
+            rusqlite::params![manifest.source_device_id, integrity::now_timestamp(), this],
+        )?;
         devices::clean_names(conn)
     })?;
     Ok(())

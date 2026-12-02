@@ -32,8 +32,9 @@ pub fn list_devices(db: &Database) -> Result<Vec<Device>> {
     })
 }
 
-/// The name of the PC when its sessions came here by merge, so only that PC
-/// may change them. None for this PC and PCs never merged.
+/// The name of the PC when its sessions came here by merge or with a
+/// restored backup of it, so only that PC may change them. None for this PC
+/// and PCs never merged.
 pub fn merged_pc_name(conn: &rusqlite::Connection, device_id: &str) -> Result<Option<String>> {
     use rusqlite::OptionalExtension;
     // This PC is never merged into itself.

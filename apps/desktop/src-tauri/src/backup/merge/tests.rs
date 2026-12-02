@@ -315,6 +315,17 @@ fn a_session_changed_on_both_pcs_stays_as_it_is_here() {
         true,
     )
     .unwrap();
+    // As versions before merges left the laptop, its sessions open to change.
+    desktop
+        .db
+        .with_conn(|conn| {
+            conn.execute(
+                "UPDATE devices SET merged_at = NULL WHERE id = 'laptop'",
+                [],
+            )
+            .map_err(map_db)
+        })
+        .unwrap();
     integrity::forget_checks();
     let start = |pc: &Pc| -> DateTime<Utc> {
         let started: String = pc
@@ -1688,6 +1699,83 @@ fn a_merged_pc_stays_merged_after_restoring_its_own_backup() {
     assert!(refused.to_string().contains("laptop"));
 }
 
+#[test]
+fn a_restored_backup_of_another_pc_leaves_its_sessions_to_that_pc() {
+    let desktop = Pc::new("desktop");
+    let own = desktop.game("Celeste", None);
+    desktop.play(&own, 5);
+    let laptop = Pc::new("laptop");
+    let game = laptop.game("Hades", None);
+    let session = laptop.play_at(&game, "2026-10-02T18:00:00Z", 60);
+    let backup = laptop.back_up();
+    desktop.act();
+    import_local_backup(
+        &desktop.db,
+        &desktop.assets,
+        &desktop.context,
+        &backup,
+        true,
+    )
+    .unwrap();
+    assert_eq!(desktop.status(&session), STATUS_LOCAL);
+
+    // Neither cut nor discarded here, so its chain stays the laptop's.
+    desktop.act();
+    let refused = corrections::trim_session(
+        &desktop.db,
+        &session,
+        "2026-10-02T18:30:00.000Z",
+        "Left it on",
+    )
+    .unwrap_err();
+    assert!(refused.to_string().contains("laptop"));
+    let refused = corrections::discard_session(&desktop.db, &session, "Not me").unwrap_err();
+    assert!(refused.to_string().contains("laptop"));
+    assert_eq!(desktop.events(&session), laptop.events(&session));
+    let shown: Vec<(String, Option<String>)> = devices::list_devices(&desktop.db)
+        .unwrap()
+        .into_iter()
+        .map(|device| (device.id, device.merged_at))
+        .collect();
+    assert!(
+        shown
+            .iter()
+            .any(|(id, merged)| id == "laptop" && merged.is_some())
+    );
+    assert!(
+        shown
+            .iter()
+            .any(|(id, merged)| id == "desktop" && merged.is_none())
+    );
+
+    // The laptop's trust came with the restore, so its next backup merges
+    // without a question and brings its new play and its own correction.
+    let later = laptop.play(&game, 20);
+    laptop.act();
+    corrections::trim_session(
+        &laptop.db,
+        &session,
+        "2026-10-02T18:40:00.000Z",
+        "Fell asleep",
+    )
+    .unwrap();
+    let newer = laptop.back_up();
+    let preview = desktop.preview(&newer).unwrap();
+    assert!(!preview.first_merge && !preview.unknown_keys);
+    assert_eq!(
+        (
+            preview.new_sessions,
+            preview.grown_sessions,
+            preview.failing
+        ),
+        (1, 1, 0)
+    );
+    desktop.merge(&newer, &[]);
+    assert_eq!(desktop.status(&later), STATUS_LOCAL);
+    assert_eq!(desktop.events(&session), laptop.events(&session));
+    assert_eq!(desktop.status(&session), integrity::STATUS_EDITED);
+}
+
 /// Counters of a checkpoint after `minutes` of active play.
 fn after(minutes: i64) -> Checkpoint {
     Checkpoint {
@@ -2062,6 +2150,9 @@ fn a_fresh_install_that_declines_the_takeover_stays_the_pc_it_is() {
         .find(|session| session.id == running.id)
         .unwrap();
     assert_eq!(open.still_running_on.as_deref(), Some("desktop"));
+    // Only the desktop corrects them.
+    let refused = corrections::discard_session(&second.db, &played, "Not me").unwrap_err();
+    assert!(refused.to_string().contains("desktop"));
     // It no longer counts as a fresh install, so a later restore asks nothing.
     assert!(!second.db.with_conn(ledger::fresh_install).unwrap());
 }
