@@ -201,9 +201,18 @@ pub const DEFAULT_STALE_PENDING_BACKUP_SECS: i64 = 60 * SECS_PER_MINUTE;
 
 // Artwork blobs
 
-/// Most blob ids a client may ask about or refer to in one request. Same as
-/// `MAX_ARTWORK_IDS_PER_REQUEST` in the desktop core's `constants.rs`.
+/// Most blob ids a client may ask about in one missing check. Same as
+/// `MAX_ARTWORK_IDS_PER_REQUEST` in the desktop core's `constants.rs`, which
+/// asks in batches of it.
 pub const MAX_BLOB_IDS_PER_REQUEST: usize = 10_000;
+/// Most artwork ids one backup may refer to. A backup names every image of
+/// its PC's artwork cache in the one request that creates it, which the app
+/// cannot split, so this lies far above the largest library.
+pub const MAX_BLOB_IDS_PER_BACKUP: usize = 100_000;
+/// Largest request that creates a backup, in bytes. An artwork id takes 67
+/// as JSON, its 64 digits, two quotes and a comma, and a MiB is left for
+/// the rest.
+pub const MAX_BACKUP_REQUEST_BYTES: usize = MAX_BLOB_IDS_PER_BACKUP * 67 + 1024 * 1024;
 
 // https with a certificate of its own
 

@@ -16,6 +16,7 @@ pub use maintenance::spawn_maintenance;
 
 use std::net::SocketAddr;
 
+use axum::extract::DefaultBodyLimit;
 use axum::extract::connect_info::IntoMakeServiceWithConnectInfo;
 use axum::routing::{delete, get, post, put};
 use axum::{Json, Router, extract::State};
@@ -23,7 +24,7 @@ use tower_http::trace::TraceLayer;
 
 use crate::AppState;
 use crate::auth::{AuthenticatedAccount, DeviceSession};
-use crate::constants::SIGN_IN_VERSION;
+use crate::constants::{MAX_BACKUP_REQUEST_BYTES, SIGN_IN_VERSION};
 use crate::models::HealthResponse;
 
 /// The routes as a service that hands each request its peer address, which
@@ -66,7 +67,9 @@ pub(crate) fn router(state: AppState) -> Router {
         .route("/v2/ledger-keys", get(ledger_keys::list::<DeviceSession>))
         .route(
             "/v2/backups",
-            get(backups::list_backups::<DeviceSession>).post(backups::create_device_backup),
+            get(backups::list_backups::<DeviceSession>)
+                .post(backups::create_device_backup)
+                .layer(DefaultBodyLimit::max(MAX_BACKUP_REQUEST_BYTES)),
         )
         .route(
             "/v2/backups/{backup_id}/content",
@@ -96,7 +99,9 @@ pub(crate) fn router(state: AppState) -> Router {
         )
         .route(
             "/v1/backups",
-            get(backups::list_backups::<AuthenticatedAccount>).post(backups::create_backup),
+            get(backups::list_backups::<AuthenticatedAccount>)
+                .post(backups::create_backup)
+                .layer(DefaultBodyLimit::max(MAX_BACKUP_REQUEST_BYTES)),
         )
         .route(
             "/v1/backups/{backup_id}",

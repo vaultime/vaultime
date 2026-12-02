@@ -29,7 +29,7 @@ pub async fn missing_blobs<A: AccountSession>(
     State(state): State<AppState>,
     Json(payload): Json<MissingBlobsRequest>,
 ) -> AppResult<Json<MissingBlobsResponse>> {
-    let ids = validate_blob_ids(&payload.ids)?;
+    let ids = validate_blob_ids(&payload.ids, MAX_BLOB_IDS_PER_REQUEST)?;
     let present: HashSet<String> = sqlx::query_scalar::<_, String>(
         "SELECT id FROM cloud_blobs WHERE account_id = $1 AND id = ANY($2)",
     )
@@ -320,11 +320,12 @@ async fn blob_exists(state: &AppState, account_id: Uuid, blob_id: &str) -> AppRe
     .await?)
 }
 
-/// Blob ids in lower case, without duplicates, in their first order.
-pub(super) fn validate_blob_ids(ids: &[String]) -> AppResult<Vec<String>> {
-    if ids.len() > MAX_BLOB_IDS_PER_REQUEST {
+/// Blob ids in lower case, without duplicates, in their first order, at
+/// most `max` of them.
+pub(super) fn validate_blob_ids(ids: &[String], max: usize) -> AppResult<Vec<String>> {
+    if ids.len() > max {
         return Err(AppError::bad_request(format!(
-            "at most {MAX_BLOB_IDS_PER_REQUEST} artwork ids per request"
+            "at most {max} artwork ids per request"
         )));
     }
     let mut seen = HashSet::new();
@@ -376,7 +377,7 @@ mod tests {
         let lower = "a".repeat(64);
         let other = "b".repeat(64);
         assert_eq!(
-            validate_blob_ids(&[upper, other.clone(), lower.clone()]).unwrap(),
+            validate_blob_ids(&[upper, other.clone(), lower.clone()], 3).unwrap(),
             vec![lower, other]
         );
     }
@@ -385,7 +386,13 @@ mod tests {
     fn rejects_ids_that_could_leave_the_folder() {
         assert!(validate_blob_id("../../etc/passwd").is_err());
         assert!(validate_blob_id(&format!("{}/x", "a".repeat(62))).is_err());
-        assert!(validate_blob_ids(&vec!["a".repeat(64); MAX_BLOB_IDS_PER_REQUEST + 1]).is_err());
+    }
+
+    #[test]
+    fn a_request_names_a_limited_number_of_ids() {
+        let ids = vec!["a".repeat(64); 3];
+        assert!(validate_blob_ids(&ids, 3).is_ok());
+        assert!(validate_blob_ids(&ids, 2).is_err());
     }
 }
 
@@ -397,6 +404,7 @@ mod db_tests {
     use sqlx::PgPool;
     use uuid::Uuid;
 
+    use crate::constants::MAX_BLOB_IDS_PER_REQUEST;
     use crate::testing::{NewAccount, Server, error_of};
 
     fn id(index: u8) -> String {
@@ -497,6 +505,39 @@ mod db_tests {
         assert_eq!(
             storage,
             json!({ "backup_bytes": 0, "artwork_bytes": 9, "limit_bytes": 4096 })
+        );
+    }
+
+    #[sqlx::test]
+    async fn a_backup_refers_to_more_artwork_than_one_missing_check_asks_about(db: PgPool) {
+        let server = Server::new(db);
+        let token = server.sign_up("player@example.com").await.access;
+        // Past the ids of a missing check and past axum's default body limit.
+        let many: Vec<String> = (0..40_000_u32).map(|n| format!("{n:064x}")).collect();
+        let (status, answer) = server
+            .send(
+                Method::POST,
+                "/v1/blobs/missing",
+                Some(&token),
+                Some(json!({ "ids": &many[..=MAX_BLOB_IDS_PER_REQUEST] })),
+            )
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{answer}");
+        let (status, answer) = server
+            .send(
+                Method::POST,
+                "/v1/backups",
+                Some(&token),
+                Some(backup_with(&many)),
+            )
+            .await;
+        assert_eq!(status, StatusCode::CONFLICT, "{answer}");
+        assert_eq!(
+            error_of(&answer),
+            (
+                "missing_artwork",
+                "40000 artwork files of this backup are not on the server"
+            )
         );
     }
 

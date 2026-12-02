@@ -30,8 +30,8 @@ use crate::AppState;
 use crate::auth::{AccountSession, AuthenticatedAccount, DeviceSession};
 use crate::challenges::signed_by_session;
 use crate::constants::{
-    BYTES_PER_MIB, DOWNLOAD_CHUNK_BYTES, MAX_DEVICES_PER_ACCOUNT, SECS_PER_MINUTE,
-    UPLOAD_IDLE_SECS, UPLOAD_WRITE_BUFFER_BYTES,
+    BYTES_PER_MIB, DOWNLOAD_CHUNK_BYTES, MAX_BLOB_IDS_PER_BACKUP, MAX_DEVICES_PER_ACCOUNT,
+    SECS_PER_MINUTE, UPLOAD_IDLE_SECS, UPLOAD_WRITE_BUFFER_BYTES,
 };
 use crate::error::{AppError, AppResult};
 use crate::models::{BackupRecordResponse, CreateBackupRequest, CreateDeviceBackupRequest};
@@ -180,7 +180,7 @@ impl NewBackup {
             backup_created_at: payload.backup_created_at,
             metadata_json,
             source_pc,
-            blob_ids: validate_blob_ids(&payload.blob_ids)?,
+            blob_ids: validate_blob_ids(&payload.blob_ids, MAX_BLOB_IDS_PER_BACKUP)?,
         })
     }
 }
