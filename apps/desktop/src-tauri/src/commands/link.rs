@@ -12,7 +12,7 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use tauri::{AppHandle, Manager};
 
-use super::cloud::on_blocking_pool;
+use super::on_blocking_pool;
 use crate::cloud::link::{self, ClaimStatus, LinkPreview, LinkStatus, OpenedLink, OwnLedger};
 use crate::cloud::session::Online;
 use crate::db::connection::Database;

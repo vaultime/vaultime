@@ -15,6 +15,8 @@ use chrono::{DateTime, Utc};
 use serde::Serialize;
 use tauri::State;
 
+use super::on_blocking_pool;
+
 use crate::AppContext;
 use crate::backup::merge::{GameChoice, MergePreview, MergeSummary};
 use crate::backup::paired;
@@ -53,8 +55,14 @@ pub fn pairing_devices(
 
 /// Opens a code for a device to pair with this PC, in place of any open one.
 #[cfg(desktop)]
-#[tauri::command(async)]
-pub fn pairing_open(local: State<'_, Arc<Local>>) -> Result<OpenedPairing, VaultimeError> {
+#[tauri::command]
+pub async fn pairing_open(local: State<'_, Arc<Local>>) -> Result<OpenedPairing, VaultimeError> {
+    let local = Arc::clone(&local);
+    on_blocking_pool(move || open(&local)).await
+}
+
+#[cfg(desktop)]
+fn open(local: &Arc<Local>) -> Result<OpenedPairing, VaultimeError> {
     use std::net::SocketAddr;
 
     use crate::pairing::host;
@@ -70,7 +78,7 @@ pub fn pairing_open(local: State<'_, Arc<Local>>) -> Result<OpenedPairing, Vault
         wire::public_of(&own_key()?),
         device::introduction(&local.db)?,
     )?;
-    crate::pairing::listener::ensure(&local);
+    crate::pairing::listener::ensure(local);
     let text = shown.scan.text();
     Ok(OpenedPairing {
         rows: crate::cloud::link::qr_rows(&text)?,
@@ -104,12 +112,18 @@ pub fn pairing_close() {
 
 /// Reads a pairing code in a frame of the camera, grey bytes a row after
 /// another, `width` a row, as base64. `None` while it shows none.
-#[tauri::command(async)]
-pub fn pairing_scan_code(luma: String, width: usize) -> Result<Option<String>, VaultimeError> {
-    let luma = STANDARD
-        .decode(luma)
-        .map_err(|_| VaultimeError::Invalid("The camera sent no picture.".into()))?;
-    code::read_frame(width, &luma)
+#[tauri::command]
+pub async fn pairing_scan_code(
+    luma: String,
+    width: usize,
+) -> Result<Option<String>, VaultimeError> {
+    on_blocking_pool(move || {
+        let luma = STANDARD
+            .decode(luma)
+            .map_err(|_| VaultimeError::Invalid("The camera sent no picture.".into()))?;
+        code::read_frame(width, &luma)
+    })
+    .await
 }
 
 /// Pairs over a stream to the host with the handshake `pattern`, waiting
@@ -135,26 +149,30 @@ fn join(
 }
 
 /// Pairs with the PC whose QR code the camera read.
-#[tauri::command(async)]
-pub fn pairing_join_scanned(
+#[tauri::command]
+pub async fn pairing_join_scanned(
     local: State<'_, Arc<Local>>,
     text: String,
 ) -> Result<PairedDevice, VaultimeError> {
     let code = ScanCode::parse(&text)
         .ok_or_else(|| VaultimeError::Invalid("That is no pairing code of Vaultime.".into()))?;
     let addresses: Vec<String> = code.addresses.iter().map(ToString::to_string).collect();
-    join(
-        &local,
-        &addresses,
-        Pattern::Scanned,
-        Some(&code.host),
-        &code.secret,
-    )
+    let local = Arc::clone(&local);
+    on_blocking_pool(move || {
+        join(
+            &local,
+            &addresses,
+            Pattern::Scanned,
+            Some(&code.host),
+            &code.secret,
+        )
+    })
+    .await
 }
 
 /// Pairs with the PC at `address` by the code the player typed.
-#[tauri::command(async)]
-pub fn pairing_join_typed(
+#[tauri::command]
+pub async fn pairing_join_typed(
     local: State<'_, Arc<Local>>,
     address: String,
     typed: String,
@@ -165,28 +183,34 @@ pub fn pairing_join_typed(
     let typed = TypedCode::parse(&typed).ok_or_else(|| {
         VaultimeError::Invalid("That code has a typo. Check it and try again.".into())
     })?;
-    join(
-        &local,
-        &[address.to_string()],
-        Pattern::Typed,
-        None,
-        &typed.psk(),
-    )
+    let local = Arc::clone(&local);
+    on_blocking_pool(move || {
+        join(
+            &local,
+            &[address.to_string()],
+            Pattern::Typed,
+            None,
+            &typed.psk(),
+        )
+    })
+    .await
 }
 
 /// Syncs with a PC this device paired with.
-#[tauri::command(async)]
-pub fn pairing_sync(
+#[tauri::command]
+pub async fn pairing_sync(
     local: State<'_, Arc<Local>>,
     device_id: String,
 ) -> Result<Synced, VaultimeError> {
-    device::sync_with(&local, &device_id)
+    let local = Arc::clone(&local);
+    on_blocking_pool(move || device::sync_with(&local, &device_id)).await
 }
 
 /// Syncs with every PC this device paired with.
-#[tauri::command(async)]
-pub fn pairing_sync_all(local: State<'_, Arc<Local>>) -> Result<Vec<Synced>, VaultimeError> {
-    device::sync_all(&local)
+#[tauri::command]
+pub async fn pairing_sync_all(local: State<'_, Arc<Local>>) -> Result<Vec<Synced>, VaultimeError> {
+    let local = Arc::clone(&local);
+    on_blocking_pool(move || device::sync_all(&local)).await
 }
 
 /// Ends the pairing with a device on this side, and lets go of what it

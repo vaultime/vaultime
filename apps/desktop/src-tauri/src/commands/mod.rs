@@ -7,8 +7,11 @@
 //! so they run off the main thread and never freeze the window, not even while
 //! another thread holds the database. Small writes stay on the main thread,
 //! which runs them in the order the page sent them, so the last of two quick
-//! changes wins. Cloud transfers and the OS credential store run on the
-//! blocking pool, see `cloud::on_blocking_pool`.
+//! changes wins. Cloud transfers, pairings and syncs with paired devices,
+//! the network checks of a phone and the OS credential store run on the
+//! blocking pool, see `on_blocking_pool`.
+
+use crate::error::VaultimeError;
 
 pub mod account;
 pub mod app;
@@ -24,3 +27,15 @@ pub mod sessions;
 pub mod sync_folder;
 #[cfg(desktop)]
 pub mod window;
+
+/// Runs work that waits on the network, the player or the OS credential
+/// store on the blocking pool. A command marked async runs on a worker of
+/// the async runtime, which every other async command answers on, and
+/// reqwest's blocking client must not run there at all: debug builds panic.
+pub(crate) async fn on_blocking_pool<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T, VaultimeError> + Send + 'static,
+) -> Result<T, VaultimeError> {
+    tauri::async_runtime::spawn_blocking(work)
+        .await
+        .map_err(|error| VaultimeError::Cloud(format!("the task stopped: {error}")))?
+}

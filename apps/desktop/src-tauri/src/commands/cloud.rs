@@ -8,6 +8,7 @@ use std::sync::Arc;
 use tauri::{AppHandle, Emitter, Manager};
 
 use super::backups::record_snapshot;
+use super::on_blocking_pool;
 use crate::AppContext;
 use crate::assets::AssetManager;
 use crate::backup::cloud_merge::{AutoMerge, CloudPc};
@@ -50,18 +51,6 @@ pub async fn discard_cloud_merge(app: AppHandle, backup_id: String) -> Result<()
         Ok(())
     })
     .await
-}
-
-/// Runs cloud work and the OS credential store on the blocking pool.
-/// reqwest's blocking client must not run on the async runtime, where debug
-/// builds panic and release builds hold up a worker for the whole transfer.
-/// The credential store may wait for the desktop's keyring service.
-pub(super) async fn on_blocking_pool<T: Send + 'static>(
-    work: impl FnOnce() -> Result<T, VaultimeError> + Send + 'static,
-) -> Result<T, VaultimeError> {
-    tauri::async_runtime::spawn_blocking(work)
-        .await
-        .map_err(|error| VaultimeError::Cloud(format!("the cloud task stopped: {error}")))?
 }
 
 /// The account's backups, through this device's sign-in.

@@ -11,7 +11,7 @@ use std::sync::Arc;
 use serde::Serialize;
 use tauri::{AppHandle, Manager};
 
-use super::cloud::on_blocking_pool;
+use super::on_blocking_pool;
 use crate::AppContext;
 use crate::cloud::{account, session};
 use crate::db::connection::Database;

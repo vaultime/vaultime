@@ -9,9 +9,10 @@ use serde::Deserialize;
 use serde::de::IgnoredAny;
 use serde_json::json;
 use tauri::plugin::{PluginHandle, TauriPlugin};
-use tauri::{Manager, State, Wry};
+use tauri::{AppHandle, Manager, State, Wry};
 
 use crate::cloud::home::at_home;
+use crate::commands::on_blocking_pool;
 use crate::error::{Result, VaultimeError};
 
 /// The Kotlin side of the plugin.
@@ -48,17 +49,33 @@ impl Network {
 }
 
 /// Whether Vaultime may reach the server at `address` without asking.
-#[tauri::command(async)]
-pub fn may_reach_server(network: State<'_, Network>, address: String) -> Result<bool> {
-    Ok(!at_home(&address) || network.granted("localNetwork")?)
+#[tauri::command]
+pub async fn may_reach_server(app: AppHandle, address: String) -> Result<bool> {
+    reach(app, address, "localNetwork").await
 }
 
 /// Asks the player for the network at home when the server at `address`
 /// stands there and Android still lets Vaultime ask. Says whether Vaultime
 /// may reach it now.
-#[tauri::command(async)]
-pub fn allow_server(network: State<'_, Network>, address: String) -> Result<bool> {
-    Ok(!at_home(&address) || network.granted("allowLocalNetwork")?)
+#[tauri::command]
+pub async fn allow_server(app: AppHandle, address: String) -> Result<bool> {
+    reach(app, address, "allowLocalNetwork").await
+}
+
+/// Runs `command` when the server at `address` stands in the network at
+/// home, on the blocking pool, as the name of the server is looked up and
+/// Android may wait for the player's answer.
+async fn reach(app: AppHandle, address: String, command: &'static str) -> Result<bool> {
+    on_blocking_pool(move || {
+        if !at_home(&address) {
+            return Ok(true);
+        }
+        let network = app
+            .try_state::<Network>()
+            .ok_or_else(|| VaultimeError::Cloud("this device has no network plugin".into()))?;
+        network.granted(command)
+    })
+    .await
 }
 
 /// Opens Vaultime's page in Android's settings.
