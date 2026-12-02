@@ -90,9 +90,6 @@ pub(crate) fn router(state: AppState) -> Router {
             get(blobs::download_blob::<DeviceSession>).put(blobs::upload_blob::<DeviceSession>),
         )
         .route("/v2/storage", get(blobs::storage::<DeviceSession>))
-        .route("/v1/devices", get(devices::list))
-        .route("/v1/devices/register", post(devices::register))
-        .route("/v1/devices/{device_id}", delete(devices::remove))
         .route(
             "/v1/ledger-keys",
             get(ledger_keys::list::<AuthenticatedAccount>).post(ledger_keys::register),

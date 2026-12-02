@@ -770,7 +770,7 @@ mod tests {
             .await;
         assert_eq!(status, StatusCode::UNAUTHORIZED);
         let (status, _) = server
-            .send(Method::GET, "/v1/devices", Some(&access), None)
+            .send(Method::GET, "/v1/backups", Some(&access), None)
             .await;
         assert_eq!(status, StatusCode::UNAUTHORIZED);
 

@@ -306,32 +306,6 @@ sleep $((small_grace_secs + 1))
 [ "$(renew "$lost" | tail -1)" = 401 ] || { echo "the unused token of the first refresh still renews"; exit 1; }
 [ "$(renew "$next" | tail -1)" = 401 ] || { echo "a copied token did not end its session"; exit 1; }
 
-echo "== listing and removing devices"
-device() { curl -fsS -X POST "$small_url/v1/devices/register" -H "authorization: Bearer $small_token" \
-  -H "content-type: application/json" \
-  -d "{\"client_device_id\":\"$1\",\"device_name\":\"PC\",\"platform\":\"windows\",\"app_version\":\"0.6.0\"}" | field id; }
-keep=$(device "kept-pc")
-gone=$(device "removed-pc")
-count() { curl -fsS -H "authorization: Bearer $small_token" "$small_url/v1/devices" \
-  | "$python" -c "import json, sys; print(len(json.load(sys.stdin)))"; }
-[ "$(count)" = 2 ] || { echo "expected two devices"; exit 1; }
-remove() { curl -s -o /dev/null -w '%{http_code}' -X DELETE -H "authorization: Bearer $small_token" "$small_url/v1/devices/$1"; }
-[ "$(remove "$gone")" = 204 ] || { echo "a device was not removed"; exit 1; }
-[ "$(remove "$gone")" = 404 ] || { echo "a removed device was removed again"; exit 1; }
-[ "$(count)" = 1 ] || { echo "expected one device after the removal"; exit 1; }
-[ "$keep" != "$gone" ] || { echo "two devices got one id"; exit 1; }
-# A PC registers its name sealed, which the server keeps as it came.
-register_sealed() { curl -s -o /dev/null -w '%{http_code}' -X POST "$small_url/v1/devices/register" \
-  -H "authorization: Bearer $small_token" -H "content-type: application/json" \
-  -d "{\"client_device_id\":\"kept-pc\",\"device_name\":\"PC\",\"platform\":\"windows\",\"app_version\":\"0.7.0\"$1}"; }
-sealed_name() { curl -fsS -H "authorization: Bearer $small_token" "$small_url/v1/devices" \
-  | "$python" -c "import json, sys; print(json.load(sys.stdin)[0]['sealed_name'])"; }
-[ "$(register_sealed ',"sealed_name":"00ff"')" = 200 ] || { echo "a sealed name was refused"; exit 1; }
-[ "$(sealed_name)" = 00ff ] || { echo "the sealed name did not come back"; exit 1; }
-[ "$(register_sealed ',"sealed_name":"Laptop"')" = 400 ] || { echo "a plain name was taken as sealed"; exit 1; }
-[ "$(register_sealed '')" = 200 ] || { echo "a PC without a sealed name was refused"; exit 1; }
-[ "$(sealed_name)" = None ] || { echo "a registration without a sealed name kept the old one"; exit 1; }
-
 echo "== each PC keeps its newest backup"
 pcs_token=$(curl -fsS -X POST "$small_url/v1/auth/signup" -H "content-type: application/json" \
   -d '{"email":"pcs@example.com","password":"e2e-password-1234"}' | field access_token)

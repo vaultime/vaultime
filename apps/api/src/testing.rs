@@ -260,25 +260,33 @@ impl Server {
 
     /// Signs `account` in on one more device, `client_device_id`.
     pub async fn add_device(&self, account: &NewAccount, client_device_id: &str) -> Session {
-        let (status, answer) = self.log_in(account.username(), &account.login_key()).await;
-        assert_eq!(status, StatusCode::OK, "{answer}");
         let device = json!({
             "client_device_id": client_device_id, "device_name": "Vaultime Android",
             "platform": "android", "app_version": "0.8.0",
         });
-        let challenge = answer["challenge"].as_str().unwrap();
-        let signature = account.sign_change(challenge, "POST", "/v2/devices/register", &device);
-        let (status, answer) = self
-            .send_signed(
-                Method::POST,
-                "/v2/devices/register",
-                None,
-                &device,
-                signature,
-            )
-            .await;
+        let (status, answer) = self.register_device(account, &device).await;
         assert_eq!(status, StatusCode::OK, "{answer}");
         Session::of(&answer)
+    }
+
+    /// Signs `account` in on `device`, which the sign-in registers.
+    pub async fn register_device(
+        &self,
+        account: &NewAccount,
+        device: &Value,
+    ) -> (StatusCode, Value) {
+        let (status, answer) = self.log_in(account.username(), &account.login_key()).await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        let challenge = answer["challenge"].as_str().unwrap();
+        let signature = account.sign_change(challenge, "POST", "/v2/devices/register", device);
+        self.send_signed(
+            Method::POST,
+            "/v2/devices/register",
+            None,
+            device,
+            signature,
+        )
+        .await
     }
 
     /// A change from the device of `token`, signed by `account` over a fresh

@@ -9,7 +9,7 @@ use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
 use crate::AppState;
-use crate::auth::{AuthenticatedAccount, DeviceSession};
+use crate::auth::DeviceSession;
 use crate::challenges::signed_by_session;
 use crate::constants::{MAX_DEVICE_FIELD_CHARS, MAX_DEVICES_PER_ACCOUNT, MAX_SEALED_NAME_CHARS};
 use crate::error::{AppError, AppResult};
@@ -38,18 +38,6 @@ impl NewDevice {
     pub(super) fn client_device_id(&self) -> &str {
         &self.client_device_id
     }
-}
-
-pub async fn register(
-    auth: AuthenticatedAccount,
-    State(state): State<AppState>,
-    Json(payload): Json<RegisterDeviceRequest>,
-) -> AppResult<Json<DeviceResponse>> {
-    let device = NewDevice::of(&payload)?;
-    let mut tx = state.db.begin().await?;
-    let row = upsert(&mut tx, auth.account_id, device).await?;
-    tx.commit().await?;
-    Ok(Json(row))
 }
 
 /// Registers a device of the account or updates the one with the same id.
@@ -107,22 +95,10 @@ pub(super) async fn upsert(
 }
 
 /// The devices of the account, the one seen last first.
-pub async fn list(
-    auth: AuthenticatedAccount,
-    State(state): State<AppState>,
-) -> AppResult<Json<Vec<DeviceResponse>>> {
-    rows_of(&state, auth.account_id).await
-}
-
-/// The devices of the account, for a device signed in from 0.8 on.
 pub async fn list_for_device(
     session: DeviceSession,
     State(state): State<AppState>,
 ) -> AppResult<Json<Vec<DeviceResponse>>> {
-    rows_of(&state, session.account_id).await
-}
-
-async fn rows_of(state: &AppState, account_id: Uuid) -> AppResult<Json<Vec<DeviceResponse>>> {
     let rows = sqlx::query_as::<_, DeviceResponse>(
         "SELECT id, client_device_id, device_name, platform, app_version, sealed_name,
              registered_at, last_seen_at
@@ -130,24 +106,15 @@ async fn rows_of(state: &AppState, account_id: Uuid) -> AppResult<Json<Vec<Devic
          WHERE account_id = $1
          ORDER BY last_seen_at DESC, id",
     )
-    .bind(account_id)
+    .bind(session.account_id)
     .fetch_all(&state.db)
     .await?;
     Ok(Json(rows))
 }
 
-/// Removes a device of the account. Its backups stay, without a device, and
-/// a device that is still used registers again when it next signs in.
-pub async fn remove(
-    auth: AuthenticatedAccount,
-    State(state): State<AppState>,
-    Path(device_id): Path<Uuid>,
-) -> AppResult<StatusCode> {
-    remove_row(&state.db, auth.account_id, device_id).await
-}
-
 /// Removes a device at a request the account signed. Its sessions end with
-/// it, so it has to sign in again to reach the account.
+/// it, so it has to sign in again to reach the account, and its backups
+/// stay, without a device.
 pub async fn remove_signed(
     session: DeviceSession,
     State(state): State<AppState>,
@@ -320,91 +287,100 @@ mod db_tests {
         })
     }
 
-    async fn register(server: &Server, token: &str, body: Value) -> (StatusCode, Value) {
-        server
-            .send(
-                Method::POST,
-                "/v1/devices/register",
-                Some(token),
-                Some(body),
-            )
-            .await
+    async fn listed(server: &Server, token: &str) -> Vec<Value> {
+        let (status, list) = server
+            .send(Method::GET, "/v2/devices", Some(token), None)
+            .await;
+        assert_eq!(status, StatusCode::OK, "{list}");
+        list.as_array().unwrap().clone()
     }
 
     #[sqlx::test]
     async fn registering_again_updates_the_device_and_lists_it_first(db: PgPool) {
         let server = Server::new(db);
-        let token = server.sign_up("player@example.com").await.access;
-        let (status, first) = register(&server, &token, device("pc-1", "Desk")).await;
-        assert_eq!(status, StatusCode::OK, "{first}");
-        register(&server, &token, device("pc-2", "Laptop")).await;
-
-        let (status, again) = register(&server, &token, device("pc-1", "Desk upstairs")).await;
-        assert_eq!(status, StatusCode::OK, "{again}");
-        assert_eq!(again["id"], first["id"]);
-        assert_eq!(again["device_name"], "Desk upstairs");
-
-        let (_, list) = server
-            .send(Method::GET, "/v1/devices", Some(&token), None)
+        let anna = NewAccount::new("anna");
+        let pc = server.sign_up_device(&anna).await.access;
+        let first = listed(&server, &pc).await[0]["id"].clone();
+        let (status, answer) = server
+            .register_device(&anna, &device("laptop", "Laptop"))
             .await;
-        let names: Vec<&str> = list
-            .as_array()
-            .unwrap()
+        assert_eq!(status, StatusCode::OK, "{answer}");
+
+        let (status, again) = server
+            .register_device(&anna, &device("pc-anna", "Desk upstairs"))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{again}");
+        assert_eq!(again["device"]["id"], first);
+        let names: Vec<Value> = listed(&server, &pc)
+            .await
             .iter()
-            .map(|row| row["device_name"].as_str().unwrap())
+            .map(|row| row["device_name"].clone())
             .collect();
-        assert_eq!(names, ["Desk upstairs", "Laptop"]);
+        assert_eq!(names, [json!("Desk upstairs"), json!("Laptop")]);
     }
 
     #[sqlx::test]
     async fn another_account_neither_sees_nor_removes_a_device(db: PgPool) {
         let server = Server::new(db);
-        let owner = server.sign_up("player@example.com").await.access;
-        let other = server.sign_up("friend@example.com").await.access;
-        let (_, row) = register(&server, &owner, device("pc-1", "Desk")).await;
-        let path = format!("/v1/devices/{}", row["id"].as_str().unwrap());
-
-        let (_, list) = server
-            .send(Method::GET, "/v1/devices", Some(&other), None)
+        let anna = NewAccount::new("anna");
+        let owner = server.sign_up_device(&anna).await.access;
+        let bob = NewAccount::new("bob");
+        let other = server.sign_up_device(&bob).await.access;
+        let (_, laptop) = server
+            .register_device(&anna, &device("laptop", "Laptop"))
             .await;
-        assert_eq!(list, json!([]));
-        let (status, _) = server.send(Method::DELETE, &path, Some(&other), None).await;
+        let path = format!("/v2/devices/{}", laptop["device"]["id"].as_str().unwrap());
+
+        assert_eq!(listed(&server, &other).await.len(), 1);
+        let (status, _) = server.delete_signed(&bob, &other, &path).await;
         assert_eq!(status, StatusCode::NOT_FOUND);
 
-        let (status, _) = server.send(Method::DELETE, &path, Some(&owner), None).await;
+        let (status, _) = server.delete_signed(&anna, &owner, &path).await;
         assert_eq!(status, StatusCode::NO_CONTENT);
-        let (status, _) = server.send(Method::DELETE, &path, Some(&owner), None).await;
+        let (status, _) = server.delete_signed(&anna, &owner, &path).await;
         assert_eq!(status, StatusCode::NOT_FOUND);
     }
 
     #[sqlx::test]
     async fn an_account_holds_a_limited_number_of_devices(db: PgPool) {
         let server = Server::new(db);
-        let token = server.sign_up("player@example.com").await.access;
-        for index in 0..MAX_DEVICES_PER_ACCOUNT {
-            let (status, answer) =
-                register(&server, &token, device(&format!("pc-{index}"), "PC")).await;
-            assert_eq!(status, StatusCode::OK, "{answer}");
-        }
-        let (status, answer) = register(&server, &token, device("one-more", "PC")).await;
+        let anna = NewAccount::new("anna");
+        server.sign_up_device(&anna).await;
+        sqlx::query(
+            "INSERT INTO cloud_devices (account_id, client_device_id, device_name, platform,
+                 app_version)
+             SELECT a.id, 'pc-' || n, 'PC', 'windows', '0.8.0'
+             FROM cloud_accounts a, generate_series(1, $1 - 1) AS n",
+        )
+        .bind(MAX_DEVICES_PER_ACCOUNT)
+        .execute(&server.db)
+        .await
+        .unwrap();
+
+        let (status, answer) = server
+            .register_device(&anna, &device("one-more", "PC"))
+            .await;
         assert_eq!(status, StatusCode::CONFLICT, "{answer}");
-        let (status, _) = register(&server, &token, device("pc-0", "Renamed")).await;
+        let (status, _) = server
+            .register_device(&anna, &device("pc-1", "Renamed"))
+            .await;
         assert_eq!(status, StatusCode::OK, "a known device still registers");
     }
 
     #[sqlx::test]
     async fn fields_are_required_and_names_sealed(db: PgPool) {
         let server = Server::new(db);
-        let token = server.sign_up("player@example.com").await.access;
-        let mut no_platform = device("pc-1", "Desk");
+        let anna = NewAccount::new("anna");
+        server.sign_up_device(&anna).await;
+        let mut no_platform = device("laptop", "Laptop");
         no_platform["platform"] = json!("  ");
-        let (status, answer) = register(&server, &token, no_platform).await;
+        let (status, answer) = server.register_device(&anna, &no_platform).await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
         assert_eq!(error_of(&answer).1, "platform is required");
 
-        let mut plain_name = device("pc-1", "Desk");
+        let mut plain_name = device("laptop", "Laptop");
         plain_name["sealed_name"] = json!("Desk upstairs");
-        let (status, _) = register(&server, &token, plain_name).await;
+        let (status, _) = server.register_device(&anna, &plain_name).await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
     }
 
