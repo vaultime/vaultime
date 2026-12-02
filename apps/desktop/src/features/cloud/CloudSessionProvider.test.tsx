@@ -303,6 +303,23 @@ describe("the server of the Cloud page", () => {
     expect(checkCloudServer).toHaveBeenLastCalledWith("192.168.1.20:8080");
   });
 
+  it("says when the certificate of a server changed since it was trusted", async () => {
+    const fingerprint = Array.from({ length: 32 }, () => "EF").join(":");
+    const refused = { kind: "untrusted_certificate", message: "This server answers with another certificate.", fingerprint };
+    vi.mocked(checkCloudServer)
+      .mockRejectedValueOnce(new Error("no answer"))
+      .mockRejectedValueOnce({ ...refused, changed: false })
+      .mockRejectedValueOnce({ ...refused, changed: true });
+    startSignedOut();
+    connectTo("192.168.1.20:8080");
+    expect(await screen.findByText(fingerprint)).toBeTruthy();
+    expect(screen.queryByText(/changed since you trusted it/)).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Connect" }));
+    expect(await screen.findByText(/changed since you trusted it/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Trust this certificate" })).toBeTruthy();
+  });
+
   it("shows a certificate only beside the address that answered with it", async () => {
     const fingerprint = Array.from({ length: 32 }, () => "CD").join(":");
     vi.mocked(checkCloudServer)

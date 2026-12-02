@@ -45,7 +45,7 @@ import {
   trustServerCertificate,
 } from "@/lib/tauri";
 import type { AutoMerge, CloudAccount, CloudServerInfo, GameChoice, OldAccount } from "@/lib/types";
-import { coreErrorKind, describeError, logFailure, refusedFingerprint } from "@/lib/utils";
+import { coreErrorKind, describeError, logFailure, refusedCertificate } from "@/lib/utils";
 
 /**
  * Why a phone cannot reach its server at home, which Android 17 lets only
@@ -61,6 +61,8 @@ export interface UntrustedServer {
   /** As the player typed it. */
   address: string;
   fingerprint: string;
+  /** Whether the player trusted another certificate for the address before. */
+  changed: boolean;
 }
 
 /** A recovery key to show once, and whether it replaced the account's earlier one. */
@@ -303,8 +305,8 @@ export class CloudStore {
     const check = ++this.serverChecks;
     if (!(await this.reachable(address, ask))) throw new Error(HOME_NETWORK_REFUSED);
     const found = await checkCloudServer(address).catch((error: unknown) => {
-      const fingerprint = refusedFingerprint(error);
-      if (check === this.serverChecks) this.set({ untrusted: fingerprint ? { address, fingerprint } : null });
+      const refused = refusedCertificate(error);
+      if (check === this.serverChecks) this.set({ untrusted: refused ? { address, ...refused } : null });
       throw error;
     });
     if (check === this.serverChecks) {

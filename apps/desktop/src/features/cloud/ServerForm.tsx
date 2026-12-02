@@ -95,8 +95,9 @@ function AddressForm({ saved }: { saved: string }) {
       ) : refused ? (
         <Notice tone="warning">
           <span>
-            This server answers with a certificate of its own. Trust it only if this fingerprint is the one your
-            server shows in its log.
+            {refused.changed
+              ? "The certificate of this server changed since you trusted it, which happens only when its certificate folder was reset. Trust the new one only if this fingerprint is the one your server shows in its log."
+              : "This server answers with a certificate of its own. Trust it only if this fingerprint is the one your server shows in its log."}
             <span className="mt-2 block font-mono text-meta text-text [overflow-wrap:anywhere]">{refused.fingerprint}</span>
           </span>
           <Button

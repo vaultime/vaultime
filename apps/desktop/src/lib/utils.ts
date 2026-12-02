@@ -40,9 +40,10 @@ function isCoreError(error: unknown): error is CoreError {
   );
 }
 
-/** The fingerprint of a server's own certificate the core refused, null for any other error. */
-export function refusedFingerprint(error: unknown): string | null {
-  return isCoreError(error) && error.kind === "untrusted_certificate" ? (error.fingerprint ?? null) : null;
+/** A server's own certificate the core refused, null for any other error. */
+export function refusedCertificate(error: unknown): { fingerprint: string; changed: boolean } | null {
+  if (!isCoreError(error) || error.kind !== "untrusted_certificate" || !error.fingerprint) return null;
+  return { fingerprint: error.fingerprint, changed: error.changed ?? false };
 }
 
 /** The kind of a failed command of the core, null for any other error. */

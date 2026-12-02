@@ -12,6 +12,9 @@ use serde::ser::SerializeStruct;
 /// compares its fingerprint.
 const UNTRUSTED_CERTIFICATE: &str =
     "This server answers with a certificate of its own, which this device does not trust yet.";
+/// The same when the address had another certificate the player trusted.
+const CHANGED_CERTIFICATE: &str =
+    "This server answers with another certificate than the one this device trusted for it.";
 
 #[derive(Debug)]
 pub enum VaultimeError {
@@ -30,8 +33,12 @@ pub enum VaultimeError {
     /// Another install now backs up as this PC.
     WriterMoved(String),
     /// The server shows a certificate of its own that this device does not
-    /// trust, with its fingerprint for the player to compare.
-    UntrustedCertificate(String),
+    /// trust, with its fingerprint for the player to compare. `changed`
+    /// when the player trusted another one for the address before.
+    UntrustedCertificate {
+        fingerprint: String,
+        changed: bool,
+    },
     /// What the page asked about is gone, like a game deleted meanwhile.
     NotFound(String),
     /// Another program holds the database for longer than a connection waits.
@@ -52,8 +59,12 @@ impl fmt::Display for VaultimeError {
             Self::Offline(msg) => write!(f, "offline: {msg}"),
             Self::SignedOut(msg) => write!(f, "signed out: {msg}"),
             Self::WriterMoved(msg) => write!(f, "writer moved: {msg}"),
-            Self::UntrustedCertificate(fingerprint) => {
-                write!(f, "untrusted certificate: {fingerprint}")
+            Self::UntrustedCertificate {
+                fingerprint,
+                changed,
+            } => {
+                let changed = if *changed { " (changed)" } else { "" };
+                write!(f, "untrusted certificate: {fingerprint}{changed}")
             }
             Self::NotFound(msg) => write!(f, "not found: {msg}"),
             Self::Busy(msg) => write!(f, "busy: {msg}"),
@@ -78,7 +89,7 @@ impl VaultimeError {
             Self::Offline(_) => "offline",
             Self::SignedOut(_) => "signed_out",
             Self::WriterMoved(_) => "writer_moved",
-            Self::UntrustedCertificate(_) => "untrusted_certificate",
+            Self::UntrustedCertificate { .. } => "untrusted_certificate",
             Self::NotFound(_) => "not_found",
             Self::Busy(_) => "busy",
             Self::Invalid(_) => "invalid",
@@ -88,8 +99,13 @@ impl VaultimeError {
     /// The message for the page: without the category the logs carry, and
     /// starting with a capital letter.
     pub fn user_message(&self) -> String {
-        if let Self::UntrustedCertificate(_) = self {
-            return UNTRUSTED_CERTIFICATE.into();
+        if let Self::UntrustedCertificate { changed, .. } = self {
+            let message = if *changed {
+                CHANGED_CERTIFICATE
+            } else {
+                UNTRUSTED_CERTIFICATE
+            };
+            return message.into();
         }
         let (Self::Database(message)
         | Self::Backup(message)
@@ -103,7 +119,10 @@ impl VaultimeError {
         | Self::NotFound(message)
         | Self::Busy(message)
         | Self::Invalid(message)
-        | Self::UntrustedCertificate(message)) = self;
+        | Self::UntrustedCertificate {
+            fingerprint: message,
+            ..
+        }) = self;
         let mut chars = message.chars();
         chars.next().map_or_else(String::new, |first| {
             first.to_uppercase().chain(chars).collect()
@@ -116,13 +135,19 @@ impl serde::Serialize for VaultimeError {
     where
         S: serde::Serializer,
     {
-        let mut error = serializer.serialize_struct("VaultimeError", 3)?;
+        let mut error = serializer.serialize_struct("VaultimeError", 4)?;
         error.serialize_field("kind", self.kind())?;
         error.serialize_field("message", &self.user_message())?;
-        if let Self::UntrustedCertificate(fingerprint) = self {
+        if let Self::UntrustedCertificate {
+            fingerprint,
+            changed,
+        } = self
+        {
             error.serialize_field("fingerprint", fingerprint)?;
+            error.serialize_field("changed", changed)?;
         } else {
             error.skip_field("fingerprint")?;
+            error.skip_field("changed")?;
         }
         error.end()
     }
@@ -145,11 +170,19 @@ mod tests {
     }
 
     #[test]
-    fn an_untrusted_certificate_brings_its_fingerprint() {
-        let error = VaultimeError::UntrustedCertificate("AB:CD".into());
-        let sent = serde_json::to_value(&error).unwrap();
-        assert_eq!(sent["kind"], "untrusted_certificate");
-        assert_eq!(sent["fingerprint"], "AB:CD");
-        assert_eq!(sent["message"], UNTRUSTED_CERTIFICATE);
+    fn an_untrusted_certificate_brings_its_fingerprint_and_whether_it_changed() {
+        for (changed, message) in [(false, UNTRUSTED_CERTIFICATE), (true, CHANGED_CERTIFICATE)] {
+            let error = VaultimeError::UntrustedCertificate {
+                fingerprint: "AB:CD".into(),
+                changed,
+            };
+            let sent = serde_json::to_value(&error).unwrap();
+            assert_eq!(sent["kind"], "untrusted_certificate");
+            assert_eq!(sent["fingerprint"], "AB:CD");
+            assert_eq!(sent["changed"], changed);
+            assert_eq!(sent["message"], message);
+        }
+        let other = serde_json::to_value(VaultimeError::Offline("gone".into())).unwrap();
+        assert_eq!(other.get("changed"), None);
     }
 }

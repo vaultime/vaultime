@@ -166,6 +166,8 @@ export interface CoreError {
   message: string;
   /** For `untrusted_certificate`, the server's own certificate for the player to compare. */
   fingerprint?: string;
+  /** For `untrusted_certificate`, whether the player trusted another certificate for the address before. */
+  changed?: boolean;
 }
 
 /** Where a game stands for the player. */
