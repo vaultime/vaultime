@@ -16,6 +16,8 @@ async function protection() {
 describe("protecting the window", () => {
   afterEach(() => {
     vi.doUnmock("@tauri-apps/api/core");
+    // The next file would otherwise import the copy that called the mock.
+    vi.resetModules();
   });
 
   it("stays on while any dialog that showed a secret still holds it", async () => {

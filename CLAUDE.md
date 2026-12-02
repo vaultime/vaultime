@@ -119,7 +119,9 @@ Frontend, from `apps/desktop`:
   UTC days fails somewhere. Component tests are `*.test.tsx`, render with
   Testing Library in happy-dom and run once. The logic tests share one module
   cache, so one that mocks a module imports it and the code under test after
-  `vi.resetModules()`, as `platform.test.ts` and `tauri.test.ts` do. A new
+  `vi.resetModules()` and resets them again in `afterEach`, as
+  `platform.test.ts` and `tauri.test.ts` do, or the next file imports the
+  mocked copies. A new
   page goes into `features/shell/pages.tsx`, which routes, the rail and the
   palette read.
   `App.test.tsx` opens every route on the sample data of `dev/mock-ipc.ts`,

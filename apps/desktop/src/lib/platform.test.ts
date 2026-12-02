@@ -15,6 +15,8 @@ describe("what a build can do", () => {
   afterEach(() => {
     vi.doUnmock("./demo");
     vi.unstubAllEnvs();
+    // The next file would otherwise import the copy built for this platform.
+    vi.resetModules();
   });
 
   it("is everything in the desktop app", async () => {
@@ -56,6 +58,7 @@ const COMMENT = /^\s*(\/\/|\*|\/\*|\{\/\*)/;
 describe("the word for a device that keeps playtime", () => {
   afterEach(() => {
     vi.unstubAllEnvs();
+    vi.resetModules();
   });
 
   it("is PC on a desktop and device on Android", async () => {
