@@ -19,7 +19,8 @@
 // that asks for a sign-up code. ?oldaccount=1 signs this PC in with 0.7,
 // ?oldaccount=nokey without its backup key, so the account moves. ?moved=1
 // lets another install back up as this PC. ?link=asking lets a phone ask to
-// join once the code for it shows.
+// join once the code for it shows. ?pair=asking and ?pair=waiting drive
+// pairing over the network at home, see mock/pairing.ts.
 // ?server=1 remembers the mock server, so a signed out page connects to it,
 // and ?server=missing makes every address fail its check.
 // ?cover=add|adjust opens the cover crop dialog on a game page. ?sidebyside=1
@@ -83,6 +84,7 @@ import {
 } from "@/dev/mock/library";
 import { addManual, correct, events, mergePreview, sessionNotes, steamPreview, toEarlier } from "@/dev/mock/history";
 import { cloudBackup, cloudIpc, mockCodeRequired } from "@/dev/mock/cloud";
+import { pairingIpc } from "@/dev/mock/pairing";
 import { type MockArt, mockArt, sampleArt } from "@/dev/mock/art";
 import { deletedAssets, gameAssets, pickedCovers, preferredAssets, preferredCovers, saveCover } from "@/dev/mock/covers";
 import { appearanceIpc, appearanceValues, cloudBackupSetting, cloudServerSetting } from "@/dev/mock/appearance";
@@ -276,6 +278,8 @@ mockIPC((cmd, payload) => {
   if (appearanceAnswer !== undefined) return appearanceAnswer;
   const cloudAnswer = cloudIpc(cmd, args);
   if (cloudAnswer !== undefined) return cloudAnswer;
+  const pairingAnswer = pairingIpc(cmd, args, mergePreview);
+  if (pairingAnswer !== undefined) return pairingAnswer;
   switch (cmd) {
     case "get_app_version":
       return "0.7.1";

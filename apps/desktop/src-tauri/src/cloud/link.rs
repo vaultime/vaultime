@@ -422,7 +422,7 @@ pub fn open(online: &Online) -> Result<OpenedLink> {
 }
 
 /// The modules of the QR code that shows `text`, a row each.
-fn qr_rows(text: &str) -> Result<Vec<String>> {
+pub(crate) fn qr_rows(text: &str) -> Result<Vec<String>> {
     let code = QrCode::with_error_correction_level(text.as_bytes(), EcLevel::M)
         .map_err(|error| VaultimeError::Cloud(format!("failed to draw the code: {error}")))?;
     let dark = |color: &Color| if *color == Color::Dark { '1' } else { '0' };
@@ -651,6 +651,19 @@ pub fn read(text: &str) -> Result<LinkPreview> {
 /// Reads a code of Vaultime in a grey camera frame, `width` bytes a row,
 /// `None` while it shows none.
 pub fn read_frame(width: usize, luma: &[u8]) -> Result<Option<LinkPreview>> {
+    let texts = texts_in_frame(width, luma)?;
+    match texts.iter().find(|text| LinkCode::parse(text).is_some()) {
+        Some(text) => read(text).map(Some),
+        None if texts.is_empty() => Ok(None),
+        None => Err(VaultimeError::Invalid(
+            "That is no code of Vaultime.".into(),
+        )),
+    }
+}
+
+/// The texts of the QR codes in a camera frame of grey bytes, a row after
+/// another, `width` a row.
+pub(crate) fn texts_in_frame(width: usize, luma: &[u8]) -> Result<Vec<String>> {
     if width == 0 || !luma.len().is_multiple_of(width) || luma.len() > MAX_SCAN_FRAME_PIXELS {
         return Err(VaultimeError::Invalid(
             "The camera sent a picture of no size Vaultime reads.".into(),
@@ -659,22 +672,16 @@ pub fn read_frame(width: usize, luma: &[u8]) -> Result<Option<LinkPreview>> {
     let height = luma.len() / width;
     let mut image =
         rqrr::PreparedImage::prepare_from_greyscale(width, height, |x, y| luma[y * width + x]);
-    let mut foreign = false;
-    for grid in image.detect_grids() {
-        let Ok((_, text)) = grid.decode() else {
-            continue;
-        };
-        if LinkCode::parse(&text).is_some() {
-            return read(&text).map(Some);
-        }
-        foreign = true;
-    }
-    if foreign {
-        return Err(VaultimeError::Invalid(
-            "That is no code of Vaultime.".into(),
-        ));
-    }
-    Ok(None)
+    Ok(image
+        .detect_grids()
+        .into_iter()
+        .filter_map(|grid| grid.decode().ok().map(|(_, text)| text))
+        .collect())
+}
+
+/// Whether `text` is a code that adds a phone to an account.
+pub(crate) fn is_link_code(text: &str) -> bool {
+    LinkCode::parse(text).is_some()
 }
 
 /// Joins with the code read last, as the device `me` named `name`, and

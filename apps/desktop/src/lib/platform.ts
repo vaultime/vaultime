@@ -29,6 +29,8 @@ export interface Capabilities {
   cloudBackup: boolean;
   /** This PC's ledger, other PCs' backups and the sync folder. */
   meetOtherPcs: boolean;
+  /** Pair with other devices over the network at home and sync with them. */
+  pairDevices: boolean;
   /** Watch the programs of this PC: ignored programs and Steam's earlier playtime. */
   watchPrograms: boolean;
   /** Stay in the tray when the window closes and start with the system. */
@@ -61,6 +63,7 @@ export const CAN: Capabilities = {
   goOnline: !DEMO,
   cloudBackup: !DEMO,
   meetOtherPcs: !DEMO,
+  pairDevices: !DEMO,
   watchPrograms: !DEMO && !PHONE,
   runInBackground: !DEMO && !PHONE,
   sizeWindow: !DEMO && !PHONE,

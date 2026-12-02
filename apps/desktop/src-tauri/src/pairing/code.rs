@@ -156,6 +156,30 @@ fn check_of(symbols: &str) -> char {
     char::from(ALPHABET[usize::from(hash[0] >> (u8::BITS - SYMBOL_BITS))])
 }
 
+/// The pairing code in a camera frame of grey bytes, `width` a row, as its
+/// text, none while the frame shows no code.
+pub fn read_frame(width: usize, luma: &[u8]) -> Result<Option<String>> {
+    let texts = crate::cloud::link::texts_in_frame(width, luma)?;
+    if let Some(text) = texts.iter().find(|text| ScanCode::parse(text).is_some()) {
+        return Ok(Some(text.clone()));
+    }
+    if texts
+        .iter()
+        .any(|text| crate::cloud::link::is_link_code(text))
+    {
+        return Err(VaultimeError::Invalid(
+            "That code adds a phone to an account. Scan it on the Cloud page.".into(),
+        ));
+    }
+    if texts.is_empty() {
+        Ok(None)
+    } else {
+        Err(VaultimeError::Invalid(
+            "That is no code of Vaultime.".into(),
+        ))
+    }
+}
+
 /// The address a player typed for a host, with its port.
 pub fn typed_address(typed: &str) -> Option<SocketAddr> {
     typed.trim().parse().ok().filter(at_home)

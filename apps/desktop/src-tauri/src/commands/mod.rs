@@ -17,6 +17,7 @@ pub mod cloud;
 pub mod discovery;
 pub mod games;
 pub mod link;
+pub mod pairing;
 pub mod pcs;
 pub mod playtime;
 pub mod sessions;

@@ -14,7 +14,7 @@ use serde::Serialize;
 
 use super::host::note_merged;
 use super::pair::{Introduction, Ledger};
-use super::pins::{self, Pin};
+use super::pins::{self, Pin, Role};
 use super::sync;
 use super::wire::{self, Limits, Pattern, Timed};
 use crate::AppContext;
@@ -29,6 +29,46 @@ use crate::db::connection::Database;
 use crate::db::repo::devices;
 use crate::error::{Result, VaultimeError};
 use crate::integrity::ledger;
+
+/// A paired device as the pages show it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+pub struct PairedDevice {
+    pub device_id: String,
+    pub name: String,
+    pub platform: String,
+    pub role: Role,
+    pub paired_at: String,
+    pub last_sync: Option<String>,
+    pub last_error: Option<String>,
+    /// Why the backup it handed over waits for the player.
+    #[cfg_attr(test, ts(type = r#""new_key" | "failing" | null"#))]
+    pub waiting: Option<String>,
+}
+
+impl From<&Pin> for PairedDevice {
+    fn from(pin: &Pin) -> Self {
+        Self {
+            device_id: pin.device_id.clone(),
+            name: pin.name.clone(),
+            platform: pin.platform.clone(),
+            role: pin.role,
+            paired_at: pin.paired_at.clone(),
+            last_sync: pin.last_sync.clone(),
+            last_error: pin.last_error.clone(),
+            waiting: pin.waiting.clone(),
+        }
+    }
+}
+
+/// The devices this one paired with.
+pub fn list(app_dir: &std::path::Path) -> Result<Vec<PairedDevice>> {
+    Ok(pins::load(app_dir)?
+        .devices
+        .iter()
+        .map(PairedDevice::from)
+        .collect())
+}
 
 /// What a pairing reads and writes on this device.
 pub struct Local {

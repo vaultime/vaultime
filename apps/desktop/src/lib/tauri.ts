@@ -42,6 +42,11 @@ import type {
   NewGames,
   OldAccount,
   OpenedLink,
+  OpenedPairing,
+  PairedDevice,
+  PairedRole,
+  PairedSync,
+  PairingStatus,
   PhoneApp,
   PlayBucket,
   PlayTotal,
@@ -187,6 +192,76 @@ export async function cloudDescribeDevice(): Promise<void> {
 /** On a desktop, keeps the window out of screenshots and shared screens while it shows a secret. */
 export async function protectWindow(protect: boolean): Promise<void> {
   return invoke<void>("protect_window", { protected: protect });
+}
+
+/** The devices this one paired with over the network at home. */
+export async function pairingDevices(): Promise<PairedDevice[]> {
+  return invoke<PairedDevice[]>("pairing_devices");
+}
+
+/** Opens a code for a device to pair with this PC, in place of any open one. */
+export async function pairingOpen(): Promise<OpenedPairing> {
+  return invoke<OpenedPairing>("pairing_open");
+}
+
+/** How the code this PC opened is going, none when none is open. */
+export async function pairingStatus(): Promise<PairingStatus | null> {
+  return invoke<PairingStatus | null>("pairing_status");
+}
+
+/** Lets the device that asks pair with this PC, or turns it away. */
+export async function pairingAnswer(allow: boolean): Promise<void> {
+  return invoke<void>("pairing_answer", { allow });
+}
+
+/** Ends the code this PC opened. */
+export async function pairingClose(): Promise<void> {
+  return invoke<void>("pairing_close");
+}
+
+/** Reads a pairing code in a camera frame of grey bytes as base64, `width` a row. */
+export async function pairingScanCode(luma: string, width: number): Promise<string | null> {
+  return invoke<string | null>("pairing_scan_code", { luma, width });
+}
+
+/** Pairs with the computer whose QR code the camera read, once the player lets it in there. */
+export async function pairingJoinScanned(text: string): Promise<PairedDevice> {
+  return invoke<PairedDevice>("pairing_join_scanned", { text });
+}
+
+/** Pairs with the computer at `address` by the code the player typed. */
+export async function pairingJoinTyped(address: string, typed: string): Promise<PairedDevice> {
+  return invoke<PairedDevice>("pairing_join_typed", { address, typed });
+}
+
+/** Syncs with a computer this device paired with. */
+export async function pairingSync(deviceId: string): Promise<PairedSync> {
+  return invoke<PairedSync>("pairing_sync", { deviceId });
+}
+
+/** Syncs with every computer this device paired with. */
+export async function pairingSyncAll(): Promise<PairedSync[]> {
+  return invoke<PairedSync[]>("pairing_sync_all");
+}
+
+/** Ends a pairing on this side. */
+export async function pairingRemove(deviceId: string, role: PairedRole): Promise<void> {
+  return invoke<void>("pairing_remove", { deviceId, role });
+}
+
+/** What merging the backup a paired device handed over would bring in. */
+export async function pairingPreviewMerge(deviceId: string, trustNewKeys = false): Promise<MergePreview> {
+  return invoke<MergePreview>("pairing_preview_merge", { deviceId, trustNewKeys });
+}
+
+/** Merges the backup a paired device handed over, with the player's choices. */
+export async function pairingMerge(deviceId: string, choices: GameChoice[], trustNewKeys = false): Promise<MergeSummary> {
+  return invoke<MergeSummary>("pairing_merge", { deviceId, choices, trustNewKeys });
+}
+
+/** Lets go of a backup a merge preview put together. */
+export async function pairingDiscardMerge(deviceId: string): Promise<void> {
+  return invoke<void>("pairing_discard_merge", { deviceId });
 }
 
 /** Opens a link for a phone to join this account, as the text of a QR code. */

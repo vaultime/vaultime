@@ -95,7 +95,7 @@ const MOCK_PHONE = "Pixel 9";
 const MOCK_LINK_DIGITS = "482915";
 
 /** The modules of a sample QR code: its three finder squares and a scatter of others. */
-function sampleQrRows(): string[] {
+export function sampleQrRows(): string[] {
   const size = 29;
   const finder = 7;
   const dark = (x: number, y: number) => {

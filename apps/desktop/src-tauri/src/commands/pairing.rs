@@ -1,0 +1,256 @@
+// SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Pairing over the network at home. A PC opens a code and lets a device in,
+//! a phone or another PC takes the code and pairs, and the guest syncs with
+//! its hosts. The core keeps the keys and talks to the other device, the
+//! page shows the code and the paired devices.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
+use chrono::{DateTime, Utc};
+use serde::Serialize;
+use tauri::State;
+
+use crate::AppContext;
+use crate::backup::merge::{GameChoice, MergePreview, MergeSummary};
+use crate::backup::paired;
+use crate::constants::{PAIRING_APPROVE_SECS, PAIRING_IDLE_SECS};
+use crate::db::connection::Database;
+use crate::error::VaultimeError;
+use crate::pairing::code::{self, ScanCode, TypedCode};
+use crate::pairing::device::{self, Local, PairedDevice, Synced};
+use crate::pairing::pins::{self, Role};
+use crate::pairing::wire::{self, Key, Pattern};
+use crate::pairing::{own_key, pair};
+
+/// The code a PC opened, as the page shows it.
+#[derive(Debug, Clone, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+pub struct OpenedPairing {
+    /// The text of the QR code, for a phone.
+    pub text: String,
+    /// The modules of its QR code, a row each, `1` for a dark one.
+    pub rows: Vec<String>,
+    /// Where a device that types the code dials.
+    pub address: String,
+    /// The code to type, in groups.
+    pub typed: String,
+    #[cfg_attr(test, ts(type = "string"))]
+    pub expires_at: DateTime<Utc>,
+}
+
+/// The devices this one paired with.
+#[tauri::command(async)]
+pub fn pairing_devices(
+    app_context: State<'_, AppContext>,
+) -> Result<Vec<PairedDevice>, VaultimeError> {
+    device::list(&app_context.app_dir)
+}
+
+/// Opens a code for a device to pair with this PC, in place of any open one.
+#[cfg(desktop)]
+#[tauri::command(async)]
+pub fn pairing_open(local: State<'_, Arc<Local>>) -> Result<OpenedPairing, VaultimeError> {
+    use std::net::SocketAddr;
+
+    use crate::pairing::host;
+
+    let address = host::home_address().ok_or_else(|| {
+        VaultimeError::Offline(
+            "This PC is not in a network at home, so no device can reach it.".into(),
+        )
+    })?;
+    let address = SocketAddr::from((address, host::port(&local.app.app_dir)?));
+    let shown = pair::open(
+        vec![address],
+        wire::public_of(&own_key()?),
+        device::introduction(&local.db)?,
+    )?;
+    crate::pairing::listener::ensure(&local);
+    let text = shown.scan.text();
+    Ok(OpenedPairing {
+        rows: crate::cloud::link::qr_rows(&text)?,
+        text,
+        address: address.to_string(),
+        typed: shown.typed.shown(),
+        expires_at: shown.expires_at,
+    })
+}
+
+/// How the code this PC opened is going, none when none is open.
+#[cfg(desktop)]
+#[tauri::command(async)]
+pub fn pairing_status() -> Option<pair::Status> {
+    pair::status()
+}
+
+/// The player's answer to the device that asks to pair.
+#[cfg(desktop)]
+#[tauri::command(async)]
+pub fn pairing_answer(allow: bool) -> Result<(), VaultimeError> {
+    pair::answer(allow)
+}
+
+/// Ends the code this PC opened.
+#[cfg(desktop)]
+#[tauri::command(async)]
+pub fn pairing_close() {
+    pair::close();
+}
+
+/// Reads a pairing code in a frame of the camera, grey bytes a row after
+/// another, `width` a row, as base64. `None` while it shows none.
+#[tauri::command(async)]
+pub fn pairing_scan_code(luma: String, width: usize) -> Result<Option<String>, VaultimeError> {
+    let luma = STANDARD
+        .decode(luma)
+        .map_err(|_| VaultimeError::Invalid("The camera sent no picture.".into()))?;
+    code::read_frame(width, &luma)
+}
+
+/// Pairs over a stream to the host with the handshake `pattern`, waiting
+/// for the player on the host to let this device in.
+fn join(
+    local: &Local,
+    addresses: &[String],
+    pattern: Pattern,
+    host: Option<&Key>,
+    psk: &Key,
+) -> Result<PairedDevice, VaultimeError> {
+    // The host's answer waits for the player.
+    let (stream, dialed) = device::dial_any(
+        addresses,
+        Duration::from_secs(PAIRING_APPROVE_SECS + PAIRING_IDLE_SECS),
+    )?;
+    let channel = wire::dial(stream, pattern, &own_key()?, host, Some(psk))?;
+    let me = device::introduction(&local.db)?;
+    let pin = pair::ask(channel, &me, dialed, &local.app.app_dir, &*local.db)?;
+    Ok(PairedDevice::from(&pin))
+}
+
+/// Pairs with the PC whose QR code the camera read.
+#[tauri::command(async)]
+pub fn pairing_join_scanned(
+    local: State<'_, Arc<Local>>,
+    text: String,
+) -> Result<PairedDevice, VaultimeError> {
+    let code = ScanCode::parse(&text)
+        .ok_or_else(|| VaultimeError::Invalid("That is no pairing code of Vaultime.".into()))?;
+    let addresses: Vec<String> = code.addresses.iter().map(ToString::to_string).collect();
+    join(
+        &local,
+        &addresses,
+        Pattern::Scanned,
+        Some(&code.host),
+        &code.secret,
+    )
+}
+
+/// Pairs with the PC at `address` by the code the player typed.
+#[tauri::command(async)]
+pub fn pairing_join_typed(
+    local: State<'_, Arc<Local>>,
+    address: String,
+    typed: String,
+) -> Result<PairedDevice, VaultimeError> {
+    let address = code::typed_address(&address).ok_or_else(|| {
+        VaultimeError::Invalid("Type the address as the computer shows it, with its port.".into())
+    })?;
+    let typed = TypedCode::parse(&typed).ok_or_else(|| {
+        VaultimeError::Invalid("That code has a typo. Check it and try again.".into())
+    })?;
+    join(
+        &local,
+        &[address.to_string()],
+        Pattern::Typed,
+        None,
+        &typed.psk(),
+    )
+}
+
+/// Syncs with a PC this device paired with.
+#[tauri::command(async)]
+pub fn pairing_sync(
+    local: State<'_, Arc<Local>>,
+    device_id: String,
+) -> Result<Synced, VaultimeError> {
+    device::sync_with(&local, &device_id)
+}
+
+/// Syncs with every PC this device paired with.
+#[tauri::command(async)]
+pub fn pairing_sync_all(local: State<'_, Arc<Local>>) -> Result<Vec<Synced>, VaultimeError> {
+    device::sync_all(&local)
+}
+
+/// Ends the pairing with a device on this side, and lets go of what it
+/// handed over once no pairing with it is left.
+#[tauri::command(async)]
+pub fn pairing_remove(
+    app_context: State<'_, AppContext>,
+    device_id: String,
+    role: Role,
+) -> Result<(), VaultimeError> {
+    let left = pins::update(&app_context.app_dir, |pins| {
+        pins.devices
+            .retain(|pin| pin.role != role || pin.device_id != device_id);
+        pins.devices.iter().any(|pin| pin.device_id == device_id)
+    })?;
+    if !left {
+        paired::forget(&app_context, &device_id);
+    }
+    Ok(())
+}
+
+/// What merging the backup a paired device handed over would bring in.
+#[tauri::command(async)]
+pub fn pairing_preview_merge(
+    db: State<'_, Arc<Database>>,
+    app_context: State<'_, AppContext>,
+    device_id: String,
+    trust_new_keys: bool,
+) -> Result<MergePreview, VaultimeError> {
+    paired::preview_merge(&db, &app_context, &device_id, trust_new_keys)
+}
+
+/// Merges the backup the preview showed, with the player's choice for each
+/// game, and notes that nothing of that device waits any longer.
+#[tauri::command(async)]
+pub fn pairing_merge(
+    local: State<'_, Arc<Local>>,
+    device_id: String,
+    choices: Vec<GameChoice>,
+    trust_new_keys: bool,
+) -> Result<MergeSummary, VaultimeError> {
+    let summary = paired::merge_backup(
+        &local.db,
+        &local.assets,
+        &local.app,
+        &device_id,
+        &choices,
+        trust_new_keys,
+    )?;
+    pins::update(&local.app.app_dir, |pins| {
+        for pin in pins
+            .devices
+            .iter_mut()
+            .filter(|pin| pin.device_id == device_id)
+        {
+            pin.waiting = None;
+        }
+    })?;
+    if summary.sessions_added + summary.sessions_grown > 0 {
+        (local.merged)();
+    }
+    Ok(summary)
+}
+
+/// Lets go of a backup a preview put together.
+#[tauri::command(async)]
+pub fn pairing_discard_merge(app_context: State<'_, AppContext>, device_id: String) {
+    paired::discard(&app_context, &device_id);
+}

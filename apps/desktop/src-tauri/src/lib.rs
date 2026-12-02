@@ -164,6 +164,24 @@ fn command_handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'sta
         commands::link::cloud_scan_code,
         commands::link::cloud_join_link,
         commands::link::cloud_claim_link,
+        commands::pairing::pairing_devices,
+        #[cfg(desktop)]
+        commands::pairing::pairing_open,
+        #[cfg(desktop)]
+        commands::pairing::pairing_status,
+        #[cfg(desktop)]
+        commands::pairing::pairing_answer,
+        #[cfg(desktop)]
+        commands::pairing::pairing_close,
+        commands::pairing::pairing_scan_code,
+        commands::pairing::pairing_join_scanned,
+        commands::pairing::pairing_join_typed,
+        commands::pairing::pairing_sync,
+        commands::pairing::pairing_sync_all,
+        commands::pairing::pairing_remove,
+        commands::pairing::pairing_preview_merge,
+        commands::pairing::pairing_merge,
+        commands::pairing::pairing_discard_merge,
         commands::games::list_games,
         commands::games::create_game,
         commands::games::update_game,

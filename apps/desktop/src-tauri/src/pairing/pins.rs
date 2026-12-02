@@ -26,6 +26,7 @@ static WRITING: Mutex<()> = Mutex::new(());
 /// What the other device is to this one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export, rename = "PairedRole"))]
 pub enum Role {
     /// It dials this device, which listens.
     Guest,
