@@ -216,7 +216,6 @@ function JoinByCode({ onJoined }: { onJoined: (username: string) => void }) {
         <Notice tone="warning">This {DEVICE} shows no camera Vaultime can use.</Notice>
       ) : (
         <>
-          {/* eslint-disable-next-line jsx-a11y-x/media-has-caption -- a live camera picture has no sound to caption */}
           <video ref={video} muted playsInline className="aspect-square w-full rounded-lg bg-ink object-cover" />
           <p className="text-sm text-faint" aria-live="polite">
             {hint ?? "Hold the camera over the code."}
