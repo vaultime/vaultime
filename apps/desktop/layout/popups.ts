@@ -216,6 +216,14 @@ export const SAMPLE_POPUPS: SamplePopup[] = [
     only: "desktop",
   },
   {
+    name: "scan a code",
+    path: "/cloud",
+    text: "Join from your computer",
+    sources: ["features/cloud/JoinByCode.tsx"],
+    open: click(/^Scan a code$/),
+    only: "phone",
+  },
+  {
     name: "a day of the year",
     path: "/stats",
     text: "Longest streak",

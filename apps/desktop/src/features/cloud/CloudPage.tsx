@@ -19,6 +19,7 @@ import { getThisPc } from "@/lib/tauri";
 import { coreErrorKind, describeError } from "@/lib/utils";
 import { BackupRow, DeleteBackupDialog, RestoreBackupDialog } from "./BackupDialogs";
 import { HomeNetworkNotice } from "./HomeNetworkNotice";
+import { JoinByCodeSection } from "./JoinByCode";
 import {
   backupSource,
   formatServerAddress,
@@ -328,6 +329,8 @@ export function CloudPage() {
           </PageSection>
         ) : !account ? (
           <>
+            {PHONE && <JoinByCodeSection onDone={showDone} />}
+
             <PageSection
               title="Your server"
               description="Cloud backup runs on a Vaultime server that you or a friend set up, on a rented server or a NAS at home."

@@ -1,0 +1,100 @@
+// SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { ClaimStatus, LinkPreview } from "@/lib/types";
+import { CloudSessionContext, type CloudSessionContextValue } from "./cloud-context";
+import { JoinByCodeSection } from "./JoinByCode";
+
+const PREVIEW: LinkPreview = { server: "https://vaultime.example.com", username: "player" };
+
+const core = vi.hoisted(() => ({
+  cloudScanCode: vi.fn<(luma: string, width: number) => Promise<LinkPreview | null>>(),
+  openAppSettings: vi.fn(async () => {}),
+}));
+vi.mock("@/lib/tauri", async (original) => ({ ...(await original<object>()), ...core }));
+vi.mock("@/lib/constants", async (original) => ({ ...(await original<object>()), LINK_POLL_MS: 1 }));
+
+// A camera that shows one frame each time scanning starts, or none at all.
+const camera = vi.hoisted(() => ({ state: "on" }));
+vi.mock("./scan", async (original) => {
+  const { useEffect, useRef } = await import("react");
+  return {
+    ...(await original<object>()),
+    useCameraFrames: (active: boolean, read: (luma: string, width: number) => Promise<boolean>) => {
+      const video = useRef<HTMLVideoElement>(null);
+      const shown = useRef(false);
+      useEffect(() => {
+        if (!active) shown.current = false;
+        if (!active || shown.current || camera.state !== "on") return;
+        shown.current = true;
+        void read("AAAAAA==", 2);
+      });
+      return { video, camera: camera.state };
+    },
+  };
+});
+
+function renderSection(claims: ClaimStatus[]) {
+  const cloud = {
+    joinLink: vi.fn(async () => "482915"),
+    claimLink: vi.fn(async () => (claims.length > 1 ? claims.shift() : claims[0])),
+  };
+  const onDone = vi.fn();
+  render(
+    <CloudSessionContext.Provider value={cloud as unknown as CloudSessionContextValue}>
+      <JoinByCodeSection onDone={onDone} />
+    </CloudSessionContext.Provider>,
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Scan a code" }));
+  return { cloud, onDone };
+}
+
+describe("joining by code", () => {
+  beforeEach(() => {
+    camera.state = "on";
+    core.cloudScanCode.mockReset();
+  });
+
+  it("joins the account of the code once the computer let this device in", async () => {
+    core.cloudScanCode.mockResolvedValue(PREVIEW);
+    const { cloud, onDone } = renderSection(["waiting", "joined"]);
+
+    expect(await screen.findByText("Join player?")).toBeTruthy();
+    expect(screen.getByText(/vaultime\.example\.com/)).toBeTruthy();
+    expect(cloud.joinLink).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("button", { name: "Join" }));
+    expect(await screen.findByLabelText("Digits 4 8 2 9 1 5")).toBeTruthy();
+    expect(cloud.joinLink).toHaveBeenCalledWith(PREVIEW.server);
+    await waitFor(() => expect(onDone).toHaveBeenCalledWith("Signed in as player."));
+    expect(cloud.claimLink).toHaveBeenCalledTimes(2);
+  });
+
+  it("says when the link ended and scans again", async () => {
+    core.cloudScanCode.mockResolvedValue(PREVIEW);
+    renderSection(["ended"]);
+    fireEvent.click(await screen.findByRole("button", { name: "Join" }));
+    expect(await screen.findByText("The code ended")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Scan again" }));
+    expect(await screen.findByText("Join player?")).toBeTruthy();
+    expect(core.cloudScanCode).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps scanning past a code of something else", async () => {
+    core.cloudScanCode.mockRejectedValue({ kind: "invalid", message: "That is no code of Vaultime." });
+    renderSection(["waiting"]);
+    expect(await screen.findByText("That is no code of Vaultime.")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Join" })).toBeNull();
+  });
+
+  it("leads to Android's settings when the camera is not allowed", async () => {
+    camera.state = "refused";
+    renderSection(["waiting"]);
+    fireEvent.click(await screen.findByRole("button", { name: "Open settings" }));
+    expect(core.openAppSettings).toHaveBeenCalledOnce();
+    expect(core.cloudScanCode).not.toHaveBeenCalled();
+  });
+});

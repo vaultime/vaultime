@@ -199,6 +199,12 @@ export function cloudIpc(cmd: string, args: Record<string, unknown>): unknown {
       return null;
     case "cloud_close_link":
       return null;
+    case "cloud_scan_code":
+      return null;
+    case "cloud_join_link":
+      return MOCK_LINK_DIGITS;
+    case "cloud_claim_link":
+      return "waiting";
     default:
       return undefined;
   }

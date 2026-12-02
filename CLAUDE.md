@@ -253,6 +253,14 @@ App logs: `%LOCALAPPDATA%\com.vaultime.app\logs` on Windows and
   page asks. A phone syncs while Vaultime is in front: at once each time it
   comes back and every 15 minutes, backing up once something changed and
   its newest backup is past the server's 15 minutes between two.
+- A phone also joins an account by the QR code a signed-in PC shows
+  (`cloud/link.rs`). The code holds the server, the account and a one-time
+  secret the server never sees. Both screens show digits the player
+  compares before the PC lets the phone in, and the account's key reaches
+  the phone sealed for it alone. The PC shows the code only after a click
+  and keeps its window out of screenshots meanwhile. The phone reads the
+  code from camera frames in the core with rqrr, as the scanner plugin of
+  Tauri needs Google's services.
 
 ## Domain
 

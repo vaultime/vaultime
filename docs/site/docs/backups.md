@@ -80,6 +80,8 @@ Vaultime then shows your recovery key once. Copy it or save it as a file, keep i
 
 On another PC, connect to the same server and sign in with your username and password. The PC opens your account's key with the password, so it reads your backups at once. An account made before Vaultime 0.8 signs in with its email address.
 
+A phone joins without a password. On a PC that is signed in, pick **Add a phone** under Your devices, then **Show the code**. On the phone, pick **Scan a code** on the Cloud page and hold the camera over it. Both screens then show the same six digits. Pick **Let it in** on the PC only if they match, and the phone signs in to your account and backs up as a device of its own. The code holds a secret the server never sees, and your account's key reaches the phone sealed for it alone. A code works for one phone and a few minutes, and a second phone that scans it ends it. On Windows the window stays out of screenshots and shared screens while it shows the code.
+
 **Forgot your password?** under Sign in sets a new password with your recovery key. **New recovery key** under Account replaces the recovery key from a PC that is signed in, as when the saved one is lost. The old one stops working, and Vaultime shows the new one once.
 
 ### Moving from 0.7
@@ -94,7 +96,7 @@ A PC still signed in with Vaultime 0.7 shows **Move your account** on the Cloud 
 - **Back up every day** uploads a backup of this PC once a day while you are signed in, once something changed since the last one, whatever your other PCs upload. **Back up now** uploads one right away.
 - Artwork is stored once per account, so unchanged covers are not uploaded again.
 - **Restore** on a backup works like a local restore, after you confirm.
-- **Your PCs** lists every PC signed in to your account, by the name you gave it. A PC from a version before 0.7 shows as Vaultime Windows Desktop or Vaultime Linux Desktop. **Remove** signs out a PC you no longer use and frees its place, and its backups stay.
+- **Your devices** lists every PC and phone signed in to your account, by the name you gave it. A PC from a version before 0.7 shows as Vaultime Windows Desktop or Vaultime Linux Desktop. **Remove** signs out a device you no longer use and frees its place, and its backups stay.
 - **Change password** asks for the current password and a new one. **Sign out my other PCs** is on by default, so a password that got out stops working everywhere else. Your backups stay as they are.
 - When another copy of Vaultime backs up as this PC, as after you copied its data folder to a new PC, the server turns this PC's backups away and the Cloud page says so. **This is the PC I use** takes its place back, and from then on the server turns the other copy away.
 
