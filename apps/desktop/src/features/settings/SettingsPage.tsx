@@ -115,9 +115,12 @@ export function SettingsPage() {
     let cancelled = false;
     Promise.all([
       api.getTrackingDiagnostics(),
-      api.listBackupSnapshots(),
-      api.getAppVersion(),
       // Optional extras. Failing here must not hide the tracking rules.
+      api.listBackupSnapshots().catch((error) => {
+        logFailure("listing the backups")(error);
+        return [];
+      }),
+      api.getAppVersion().catch(() => null),
       api.trayStatus().catch((): TrayStatus => "none"),
       autostartEnabled().catch(() => false),
       api.getAutoBackupFolder().catch(() => ""),
@@ -239,9 +242,9 @@ export function SettingsPage() {
   return (
     <div className="pb-16">
       <PageHeader overline={appVersion ? `Vaultime ${appVersion}` : "Vaultime"} title="Settings">
-        {!CAN.trackLive
+        {!CAN.trackLive || !diagnostics
           ? `Your play leaves this ${DEVICE} only in the backups you make.`
-          : diagnostics?.running
+          : diagnostics.running
             ? `Tracking runs on ${platform}${pollSeconds ? `, checking every ${numberWords(pollSeconds)} seconds` : ""}. Your play leaves this ${DEVICE} only in the backups you make.`
             : "Tracking is stopped. Restart Vaultime to start it again."}
       </PageHeader>
