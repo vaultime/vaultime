@@ -132,14 +132,11 @@ pub fn link_game(db: &Database, game_id: &str, linked_game_id: Option<&str>) -> 
     db.with_transaction(|conn| link_in(conn, game_id, linked_game_id))
 }
 
-/// `link_game` inside the caller's transaction. Links never chain: a game
-/// that counts as another one cannot be linked to, and games that counted as
-/// `game_id` move along to the game it now counts as.
-pub(crate) fn link_in(
-    conn: &rusqlite::Connection,
-    game_id: &str,
-    linked_game_id: Option<&str>,
-) -> Result<()> {
+/// `link_game` inside its transaction. Links never chain: a game that
+/// counts as another one cannot be linked to, and games that counted as
+/// `game_id` move along to the game it now counts as. A refused link leaves
+/// the old one.
+fn link_in(conn: &rusqlite::Connection, game_id: &str, linked_game_id: Option<&str>) -> Result<()> {
     use rusqlite::OptionalExtension;
     let this = integrity::ledger::this_device().ok();
     let game = |id: &str| -> Result<Option<(String, Option<String>)>> {
@@ -156,8 +153,8 @@ pub(crate) fn link_in(
             "This game is not in the library.".into(),
         ));
     }
-    conn.execute("DELETE FROM game_links WHERE game_id = ?1", [game_id])?;
     let Some(linked) = linked_game_id else {
+        conn.execute("DELETE FROM game_links WHERE game_id = ?1", [game_id])?;
         return Ok(());
     };
     if linked == game_id {
@@ -180,6 +177,7 @@ pub(crate) fn link_in(
             "{title} counts as another game already. Pick that game instead."
         )));
     }
+    conn.execute("DELETE FROM game_links WHERE game_id = ?1", [game_id])?;
     conn.execute(
         "UPDATE game_links SET linked_game_id = ?2 WHERE linked_game_id = ?1",
         params![game_id, linked],
@@ -609,5 +607,26 @@ mod tests {
         assert_eq!(map.len(), 3);
         assert!(map.values().all(|target| *target == xbox));
         assert_eq!(shown(&db), std::slice::from_ref(&xbox));
+    }
+
+    #[test]
+    fn a_refused_link_keeps_the_old_one() {
+        let db = test_db();
+        let steam = titled(&db, "Cyberpunk 2077", "steam");
+        let gog = titled(&db, "Cyberpunk 2077", "gog");
+        let xbox = titled(&db, "Cyberpunk 2077", "xbox");
+        link_game(&db, &gog, Some(&steam)).unwrap();
+        link_game(&db, &xbox, Some(&steam)).unwrap();
+
+        // Outside a transaction too, so nothing rolls back for it.
+        let refused = db.with_conn(|conn| link_in(conn, &gog, Some(&xbox)));
+        assert!(refused.is_err());
+        assert!(
+            db.with_conn(|conn| link_in(conn, &gog, Some(&gog)))
+                .is_err()
+        );
+        let map = links(&db).unwrap();
+        assert_eq!(map.len(), 2);
+        assert_eq!(map[&gog], steam);
     }
 }
