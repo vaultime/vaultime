@@ -10,16 +10,26 @@
 /// readings mean anything, since under WSL2 the result can be negative.
 #[cfg(target_os = "linux")]
 pub fn asleep_ms() -> Option<i64> {
-    let read = |clock| {
-        let mut time = libc::timespec {
-            tv_sec: 0,
-            tv_nsec: 0,
-        };
-        // SAFETY: clock_gettime only writes to the timespec it is given.
-        let result = unsafe { libc::clock_gettime(clock, &raw mut time) };
-        (result == 0).then(|| time.tv_sec * 1000 + time.tv_nsec / 1_000_000)
+    Some(clock_ms(libc::CLOCK_BOOTTIME)? - clock_ms(libc::CLOCK_MONOTONIC)?)
+}
+
+/// Milliseconds the Mac spent asleep since boot: its monotonic clock counts
+/// through sleep, the uptime clock does not.
+#[cfg(target_os = "macos")]
+pub fn asleep_ms() -> Option<i64> {
+    Some(clock_ms(libc::CLOCK_MONOTONIC)? - clock_ms(libc::CLOCK_UPTIME_RAW)?)
+}
+
+/// One of the system's clocks in milliseconds.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn clock_ms(clock: libc::clockid_t) -> Option<i64> {
+    let mut time = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
     };
-    Some(read(libc::CLOCK_BOOTTIME)? - read(libc::CLOCK_MONOTONIC)?)
+    // SAFETY: clock_gettime only writes to the timespec it is given.
+    let result = unsafe { libc::clock_gettime(clock, &raw mut time) };
+    (result == 0).then(|| time.tv_sec * 1000 + time.tv_nsec / 1_000_000)
 }
 
 /// Milliseconds the PC spent asleep since boot: the interrupt time that
@@ -43,7 +53,7 @@ pub fn asleep_ms() -> Option<i64> {
     i64::try_from(with_sleep.saturating_sub(without_sleep) / UNITS_PER_MS).ok()
 }
 
-#[cfg(not(any(target_os = "linux", windows)))]
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 pub fn asleep_ms() -> Option<i64> {
     None
 }
@@ -51,7 +61,7 @@ pub fn asleep_ms() -> Option<i64> {
 #[cfg(test)]
 mod tests {
     #[test]
-    #[cfg(any(target_os = "linux", windows))]
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     fn awake_time_adds_no_sleep() {
         let before = super::asleep_ms().unwrap();
         std::thread::sleep(std::time::Duration::from_millis(30));
