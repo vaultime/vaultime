@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { useEffect, useEffectEvent, useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { HardDriveUpload, KeyRound, Loader2, LogOut, RefreshCw, RotateCcw, ShieldCheck } from "lucide-react";
 import { Notice, PageHeader, PageRow, PageSection } from "@/components/layout/Page";
 import { Button } from "@/components/ui/button";
@@ -80,18 +80,29 @@ export function CloudPage() {
     restoreTarget !== null &&
     backupSource(restoreTarget) !== null &&
     backupSource(restoreTarget) !== deviceId;
+  const shownAccount = useRef<string | null>(null);
+  const listRequests = useRef(0);
 
   function requestBackups(accountId: string) {
+    const request = ++listRequests.current;
+    // An answer for an account no longer shown, or older than the newest list asked for, is dropped.
+    const current = () => request === listRequests.current && shownAccount.current === accountId;
     getStorage()
-      .then(setStorage)
-      .catch(() => setStorage(null));
+      .then((found) => {
+        if (current()) setStorage(found);
+      })
+      .catch(() => {
+        if (current()) setStorage(null);
+      });
     return listBackups()
       .then((backups) => {
+        if (!current()) return;
         setRemoteBackups(backups);
         setListed(true);
         persistCachedBackups(accountId, backups);
       })
       .catch((error: unknown) => {
+        if (!current()) return;
         // A sign-in that ran out or a refusal says so instead.
         const cached = coreErrorKind(error) === "offline" ? loadCachedBackups(accountId) : null;
         if (cached) {
@@ -104,7 +115,9 @@ export function CloudPage() {
           setErrorMessage(describeError(error));
         }
       })
-      .finally(() => setBackupsLoading(false));
+      .finally(() => {
+        if (current()) setBackupsLoading(false);
+      });
   }
 
   async function fetchBackups(accountId: string) {
@@ -132,6 +145,10 @@ export function CloudPage() {
     if (accountId !== null && reachable) setErrorMessage(null);
     setBackupsLoading(accountId !== null && reachable);
   }
+
+  useEffect(() => {
+    shownAccount.current = accountId;
+  }, [accountId]);
 
   useEffect(() => {
     if (accountId && reachable) {

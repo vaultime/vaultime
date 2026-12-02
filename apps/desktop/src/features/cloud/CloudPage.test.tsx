@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import type { ContextType } from "react";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { LibraryContext } from "@/features/library/library-context";
 import { SettingsContext } from "@/features/settings/settings-context";
@@ -252,5 +252,36 @@ describe("the account on the Cloud page", () => {
     expect(await screen.findByText("Before the reinstall")).toBeTruthy();
     expect(await screen.findByText("Your devices")).toBeTruthy();
     expect(screen.queryByText(refused.message)).toBeNull();
+  });
+
+  it("drops a list that answers late for an account it no longer shows", async () => {
+    let answer: (backups: CloudBackupRecord[]) => void = () => {};
+    const late = vi.fn(() => new Promise<CloudBackupRecord[]>((resolve) => (answer = resolve)));
+    const { update } = renderPage(cloudBackup("this-pc"), restored(null), { listBackups: late });
+    await waitFor(() => expect(late).toHaveBeenCalledOnce());
+
+    update({ account: { ...ACCOUNT, account_id: "account-2" }, listBackups: vi.fn(async () => []) });
+    expect(await screen.findByText("No backups on the server yet.")).toBeTruthy();
+    await act(async () => answer([cloudBackup("this-pc")]));
+    expect(screen.queryByText("Before the reinstall")).toBeNull();
+  });
+
+  it("keeps a newer list when an older one answers late", async () => {
+    let answer: (backups: CloudBackupRecord[]) => void = () => {};
+    const uploaded = { ...cloudBackup("this-pc"), id: "backup-2", label: "Just now" };
+    const listBackups = vi
+      .fn()
+      .mockReturnValueOnce(new Promise<CloudBackupRecord[]>((resolve) => (answer = resolve)))
+      .mockResolvedValue([uploaded]);
+    const uploadRemoteBackup = vi
+      .fn()
+      .mockResolvedValue({ backup: uploaded, payload_summary: { games_count: 7, sessions_count: 38 } });
+    renderPage(cloudBackup("this-pc"), restored(null), { listBackups, uploadRemoteBackup });
+    fireEvent.click(screen.getByRole("button", { name: "Back up now" }));
+    await waitFor(() => expect(listBackups).toHaveBeenCalledTimes(2));
+    expect(await screen.findByText("Just now")).toBeTruthy();
+
+    await act(async () => answer([]));
+    expect(screen.getByText("Just now")).toBeTruthy();
   });
 });
