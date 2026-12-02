@@ -90,7 +90,7 @@ export const IDLE_SAVE_DELAY_MS = 600;
 // Cloud
 
 /** Address of the website. Same as WEBSITE_URL in constants.rs. */
-export const VAULTIME_URL = "https://vaultime.codfishcloud.de";
+export const VAULTIME_URL = "https://vaultime.org";
 
 /** Copyright notice in the rail and in Settings, the holder of the SPDX headers. */
 export const COPYRIGHT_NOTICE = "© 2026 Dominik Schwimmbeck";

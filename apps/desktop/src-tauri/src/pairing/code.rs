@@ -237,7 +237,7 @@ mod tests {
                 "{five}&k={k}&x={k}",
                 k = URL_SAFE_NO_PAD.encode([1; KEY_BYTES])
             ),
-            "https://vaultime.codfishcloud.de",
+            "https://vaultime.org",
         ] {
             assert_eq!(ScanCode::parse(other), None, "{other}");
         }

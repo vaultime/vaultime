@@ -66,7 +66,7 @@ const START_NOTICES: Record<string, StartNotice> = {
   stopped: {
     kind: "stopped",
     message:
-      "This Vaultime is older than the one that last used its data (it added 0019_phone_sessions). Install the newest Vaultime from https://vaultime.codfishcloud.de and start it again.",
+      "This Vaultime is older than the one that last used its data (it added 0019_phone_sessions). Install the newest Vaultime from https://vaultime.org and start it again.",
   },
   restored: {
     kind: "restored",
