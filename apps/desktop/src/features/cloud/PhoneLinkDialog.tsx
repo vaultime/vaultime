@@ -230,7 +230,7 @@ function PhoneLinkContent({ onClose, onJoined }: { onClose: () => void; onJoined
             ? ENDED[status.reason]
             : link
               ? "Scan this code with Vaultime on your phone. It works for one phone and only for a few minutes."
-              : "Your phone joins this account without a password and backs up as a device of its own. On the phone, open Cloud in Vaultime and tap Scan a code."}
+              : "Your phone joins this account without a password and backs up as a device of its own. On the phone, turn on Use cloud backup in Vaultime under Settings, Cloud backup, then open Cloud and tap Scan a code."}
         </DialogDescription>
       </DialogHeader>
       {showingCode && link && (
