@@ -189,7 +189,7 @@ if ! VAULTIME_E2E_API="$url" \
 fi
 echo "== a server with its own certificate"
 start_api "$tls_api" "$tls_port" -e VAULTIME_OWN_CERTIFICATE=true -e VAULTIME_OPEN_SIGNUPS=true
-fingerprint=$(docker logs "$tls_api" 2>&1 | grep -oE "([0-9A-F]{2}:){31}[0-9A-F]{2}" | head -n 1)
+fingerprint=$(docker logs "$tls_api" 2>&1 | grep -oE "([0-9A-F]{2}:){31}[0-9A-F]{2}" | head -n 1 || true)
 [ -n "$fingerprint" ] || { echo "the API with its own certificate logged no fingerprint"; exit 1; }
 if ! VAULTIME_E2E_API="https://127.0.0.1:$tls_port" VAULTIME_E2E_FINGERPRINT="$fingerprint" \
   cargo test --lib trusted_by_the_fingerprint_in_its_log -- --ignored --nocapture; then
