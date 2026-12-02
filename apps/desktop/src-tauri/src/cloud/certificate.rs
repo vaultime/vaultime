@@ -20,7 +20,7 @@ use sha2::{Digest, Sha256};
 
 use crate::backup::remote::checked_base_url;
 use crate::backup::server::typed_address;
-use crate::error::{Result, VaultimeError};
+use crate::error::{PinnedBy, Result, VaultimeError};
 use crate::secure_storage;
 
 /// The certificate the checks of one client refused, for the error of the
@@ -28,8 +28,9 @@ use crate::secure_storage;
 #[derive(Clone, Debug, Default)]
 pub struct Refused {
     fingerprint: Arc<Mutex<Option<String>>>,
-    /// Whether the checks trusted another certificate by its fingerprint.
-    pinned: bool,
+    /// Where the certificate came from that the checks trusted by its
+    /// fingerprint, if any.
+    pinned: Option<PinnedBy>,
 }
 
 impl Refused {
@@ -44,7 +45,7 @@ impl Refused {
         match refused {
             Some(fingerprint) => VaultimeError::UntrustedCertificate {
                 fingerprint,
-                changed: self.pinned,
+                pinned: self.pinned,
             },
             None => otherwise,
         }
@@ -57,17 +58,21 @@ impl Refused {
 /// store that cannot be read leaves only the system's checks, so most
 /// servers still answer.
 pub fn tls_for(address: &str, pin: Option<String>) -> Result<(ClientConfig, Refused)> {
-    let pin = pin.or_else(|| {
-        secure_storage::load_server_certificate(address).unwrap_or_else(|error| {
-            log::warn!("the trusted certificate of {address} could not be read: {error}");
-            None
-        })
-    });
+    let pin = match pin {
+        Some(pin) => Some((pin, PinnedBy::Code)),
+        None => secure_storage::load_server_certificate(address)
+            .unwrap_or_else(|error| {
+                log::warn!("the trusted certificate of {address} could not be read: {error}");
+                None
+            })
+            .map(|pin| (pin, PinnedBy::ThisDevice)),
+    };
     pinned(pin)
 }
 
-/// TLS with the system's checks and, if any, the certificate of `pin`.
-fn pinned(pin: Option<String>) -> Result<(ClientConfig, Refused)> {
+/// TLS with the system's checks and, if any, the certificate of `pin`, with
+/// where it came from.
+fn pinned(pin: Option<(String, PinnedBy)>) -> Result<(ClientConfig, Refused)> {
     #[cfg(target_os = "android")]
     if !crate::phone::android::certificate_checks_ready() {
         return Err(VaultimeError::Cloud(
@@ -78,13 +83,13 @@ fn pinned(pin: Option<String>) -> Result<(ClientConfig, Refused)> {
     let system = rustls_platform_verifier::Verifier::new(Arc::clone(&provider))
         .map_err(|error| failed(&error))?;
     let refused = Refused {
-        pinned: pin.is_some(),
+        pinned: pin.as_ref().map(|(_, by)| *by),
         ..Refused::default()
     };
     let verifier = Pinned {
         system,
         provider: Arc::clone(&provider),
-        pin,
+        pin: pin.map(|(pin, _)| pin),
         refused: refused.clone(),
     };
     let mut config = ClientConfig::builder_with_provider(provider)
@@ -245,16 +250,16 @@ mod tests {
     /// The fingerprint the checks of the health check and of a signed in
     /// request refused, or none when both went through.
     fn refused(address: &str) -> [Option<String>; 2] {
-        refused_as_changed(address).map(|refused| refused.map(|(fingerprint, _)| fingerprint))
+        refused_with_pin(address).map(|refused| refused.map(|(fingerprint, _)| fingerprint))
     }
 
-    /// The same with whether the certificate changed since one was trusted.
-    fn refused_as_changed(address: &str) -> [Option<(String, bool)>; 2] {
+    /// The same with where the certificate trusted instead came from.
+    fn refused_with_pin(address: &str) -> [Option<(String, Option<PinnedBy>)>; 2] {
         let refusal = |error: VaultimeError| match error {
             VaultimeError::UntrustedCertificate {
                 fingerprint,
-                changed,
-            } => Some((fingerprint, changed)),
+                pinned,
+            } => Some((fingerprint, pinned)),
             other => panic!("expected the certificate to be refused, got {other:?}"),
         };
         let check = server::check(address).err().and_then(refusal);
@@ -288,14 +293,14 @@ mod tests {
     #[test]
     fn a_server_of_its_own_is_refused_until_its_fingerprint_is_trusted() {
         let (address, fingerprint, served) = serve_tls(vec![health(), health()]);
-        let first = Some((fingerprint.clone(), false));
-        assert_eq!(refused_as_changed(&address), [first.clone(), first]);
+        let first = Some((fingerprint.clone(), None));
+        assert_eq!(refused_with_pin(&address), [first.clone(), first]);
         // Another certificate's fingerprint changes nothing, and the server
         // shows a certificate that changed since.
         let (_, other, _) = serve_tls(Vec::new());
         trust(&address, &other).unwrap();
-        let changed = Some((fingerprint.clone(), true));
-        assert_eq!(refused_as_changed(&address), [changed.clone(), changed]);
+        let changed = Some((fingerprint.clone(), Some(PinnedBy::ThisDevice)));
+        assert_eq!(refused_with_pin(&address), [changed.clone(), changed]);
 
         trust(&address, &fingerprint.to_ascii_lowercase()).unwrap();
         assert_eq!(refused(&address), [None, None]);
@@ -327,11 +332,15 @@ mod tests {
         assert!(check(None).is_err());
         trust(&address, &fingerprint).unwrap();
         assert!(check(None).is_ok());
-        // The code's own certificate comes first.
+        // The code's own certificate comes first, and a refusal names it as
+        // the code's, never as one this device trusted.
         let (_, other, _) = serve_tls(Vec::new());
         assert!(matches!(
             check(Some(&other)),
-            Err(VaultimeError::UntrustedCertificate { changed: true, .. })
+            Err(VaultimeError::UntrustedCertificate {
+                pinned: Some(PinnedBy::Code),
+                ..
+            })
         ));
         assert!(check(Some(&fingerprint)).is_ok());
         assert_eq!(served.join().unwrap().len(), 2);

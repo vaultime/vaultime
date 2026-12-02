@@ -10,11 +10,31 @@ use serde::ser::SerializeStruct;
 
 /// What the page says of a server's own certificate before the player
 /// compares its fingerprint.
-const UNTRUSTED_CERTIFICATE: &str =
-    "This server answers with a certificate of its own, which this device does not trust yet.";
+const UNTRUSTED_CERTIFICATE: &str = concat!(
+    "This server answers with a certificate of its own, which this ",
+    device!(),
+    " does not trust yet."
+);
 /// The same when the address had another certificate the player trusted.
-const CHANGED_CERTIFICATE: &str =
-    "This server answers with another certificate than the one this device trusted for it.";
+const CHANGED_CERTIFICATE: &str = concat!(
+    "This server answers with another certificate than the one this ",
+    device!(),
+    " trusted for it."
+);
+/// The same when the QR code named another certificate, the one the PC that
+/// shows the code trusts for the address.
+const CODE_CERTIFICATE: &str =
+    "This server answers with another certificate than the one your computer trusts for it.";
+
+/// Where the certificate came from that the checks of a server trusted by
+/// its fingerprint.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PinnedBy {
+    /// The player trusted it for the address on this device.
+    ThisDevice,
+    /// The QR code named it, as the PC that shows the code trusts it.
+    Code,
+}
 
 #[derive(Debug)]
 pub enum VaultimeError {
@@ -33,11 +53,11 @@ pub enum VaultimeError {
     /// Another install now backs up as this PC.
     WriterMoved(String),
     /// The server shows a certificate of its own that this device does not
-    /// trust, with its fingerprint for the player to compare. `changed`
-    /// when the player trusted another one for the address before.
+    /// trust, with its fingerprint for the player to compare. `pinned` says
+    /// where the certificate trusted for the address instead came from.
     UntrustedCertificate {
         fingerprint: String,
-        changed: bool,
+        pinned: Option<PinnedBy>,
     },
     /// What the page asked about is gone, like a game deleted meanwhile.
     NotFound(String),
@@ -61,10 +81,14 @@ impl fmt::Display for VaultimeError {
             Self::WriterMoved(msg) => write!(f, "writer moved: {msg}"),
             Self::UntrustedCertificate {
                 fingerprint,
-                changed,
+                pinned,
             } => {
-                let changed = if *changed { " (changed)" } else { "" };
-                write!(f, "untrusted certificate: {fingerprint}{changed}")
+                let pinned = match pinned {
+                    None => "",
+                    Some(PinnedBy::ThisDevice) => " (changed)",
+                    Some(PinnedBy::Code) => " (not the code's)",
+                };
+                write!(f, "untrusted certificate: {fingerprint}{pinned}")
             }
             Self::NotFound(msg) => write!(f, "not found: {msg}"),
             Self::Busy(msg) => write!(f, "busy: {msg}"),
@@ -99,11 +123,11 @@ impl VaultimeError {
     /// The message for the page: without the category the logs carry, and
     /// starting with a capital letter.
     pub fn user_message(&self) -> String {
-        if let Self::UntrustedCertificate { changed, .. } = self {
-            let message = if *changed {
-                CHANGED_CERTIFICATE
-            } else {
-                UNTRUSTED_CERTIFICATE
+        if let Self::UntrustedCertificate { pinned, .. } = self {
+            let message = match pinned {
+                None => UNTRUSTED_CERTIFICATE,
+                Some(PinnedBy::ThisDevice) => CHANGED_CERTIFICATE,
+                Some(PinnedBy::Code) => CODE_CERTIFICATE,
             };
             return message.into();
         }
@@ -140,11 +164,12 @@ impl serde::Serialize for VaultimeError {
         error.serialize_field("message", &self.user_message())?;
         if let Self::UntrustedCertificate {
             fingerprint,
-            changed,
+            pinned,
         } = self
         {
             error.serialize_field("fingerprint", fingerprint)?;
-            error.serialize_field("changed", changed)?;
+            // For the page, changed means another one this device trusted.
+            error.serialize_field("changed", &(*pinned == Some(PinnedBy::ThisDevice)))?;
         } else {
             error.skip_field("fingerprint")?;
             error.skip_field("changed")?;
@@ -170,11 +195,15 @@ mod tests {
     }
 
     #[test]
-    fn an_untrusted_certificate_brings_its_fingerprint_and_whether_it_changed() {
-        for (changed, message) in [(false, UNTRUSTED_CERTIFICATE), (true, CHANGED_CERTIFICATE)] {
+    fn an_untrusted_certificate_brings_its_fingerprint_and_where_the_trusted_one_came_from() {
+        for (pinned, changed, message) in [
+            (None, false, UNTRUSTED_CERTIFICATE),
+            (Some(PinnedBy::ThisDevice), true, CHANGED_CERTIFICATE),
+            (Some(PinnedBy::Code), false, CODE_CERTIFICATE),
+        ] {
             let error = VaultimeError::UntrustedCertificate {
                 fingerprint: "AB:CD".into(),
-                changed,
+                pinned,
             };
             let sent = serde_json::to_value(&error).unwrap();
             assert_eq!(sent["kind"], "untrusted_certificate");
