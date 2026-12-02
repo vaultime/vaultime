@@ -84,7 +84,15 @@ export function ShareYearDialog({
   const { summaries, covers } = useLibrary();
   // The year as it was when the dialog opened, so the card holds still while a game runs.
   const [held, setHeld] = useState<{ stats: YearStats; now: Date } | null>(null);
-  if (open && held === null) setHeld({ stats, now });
+  const [message, setMessage] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [copied, setCopied] = useState(false);
+  if (open && held === null) {
+    setHeld({ stats, now });
+    setMessage(null);
+    setError(null);
+    setCopied(false);
+  }
   if (!open && held !== null) setHeld(null);
   const year = held ?? { stats, now };
   const { appearance, mode, accentHues, accent } = useAppearance();
@@ -98,9 +106,6 @@ export function ShareYearDialog({
   const [cardMode, setCardMode] = useState<ThemeMode>(mode);
   const [pcName, setPcName] = useState<string | null>(null);
   const [busy, setBusy] = useState<"save" | "copy" | null>(null);
-  const [message, setMessage] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [copied, setCopied] = useState(false);
   const [canCopy, setCanCopy] = useState(clipboardTakesImages);
   // The covers of the games a saved or copied card shows, read once each while the dialog is open.
   const exportCovers = useRef(new Map<string, string | null>());
@@ -216,13 +221,23 @@ export function ShareYearDialog({
   async function copy() {
     reset();
     setBusy("copy");
+    // The blob goes in as a promise, so the click still counts as the reason to write.
+    const blob = drawForExport().then(canvasBlob);
     try {
-      // The blob goes in as a promise, so the click still counts as the reason to write.
-      await navigator.clipboard.write([new ClipboardItem({ "image/png": drawForExport().then(canvasBlob) })]);
+      await navigator.clipboard.write([new ClipboardItem({ "image/png": blob })]);
       setCopied(true);
     } catch {
-      setCanCopy(false);
-      setError("This system does not let Vaultime put a picture on the clipboard. Save it as a PNG instead.");
+      // A card that could not be drawn says why. Only a refusal of the clipboard hides Copy.
+      const drawError = await blob.then(
+        () => null,
+        (failure: unknown) => failure ?? new Error("the card could not be drawn"),
+      );
+      if (drawError) {
+        setError(describeError(drawError));
+      } else {
+        setCanCopy(false);
+        setError("This system does not let Vaultime put a picture on the clipboard. Save it as a PNG instead.");
+      }
     } finally {
       setBusy(null);
     }

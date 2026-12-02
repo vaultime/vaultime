@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AppearanceContext } from "@/features/appearance/appearance-context";
 import { LibraryContext } from "@/features/library/library-context";
 import type { YearStats } from "@/lib/stats";
@@ -33,15 +33,17 @@ vi.mock("@/lib/share-card", async (importOriginal) => ({
 }));
 
 function show() {
-  render(
+  const dialog = (open: boolean) => (
     <AppearanceContext.Provider
       value={{ appearance: { ground: "graphite" }, mode: "dark", accentHues: [], accent: "#d1d1d1" } as never}
     >
       <LibraryContext.Provider value={{ summaries: [], covers: {} } as never}>
-        <ShareYearDialog open onOpenChange={() => {}} stats={{ year: 2026 } as YearStats} now={new Date(2026, 10, 18)} />
+        <ShareYearDialog open={open} onOpenChange={() => {}} stats={{ year: 2026 } as YearStats} now={new Date(2026, 10, 18)} />
       </LibraryContext.Provider>
-    </AppearanceContext.Provider>,
+    </AppearanceContext.Provider>
   );
+  const view = render(dialog(true));
+  return { reopen: () => (view.rerender(dialog(false)), view.rerender(dialog(true))) };
 }
 
 /** Saves that failed before the one waited for, which never reach the save call. */
@@ -83,5 +85,43 @@ describe("saving the card of the year", () => {
     await save(2);
     expect(getCoverDataUrls).toHaveBeenCalledTimes(2);
     expect(vi.mocked(getCoverDataUrls).mock.calls[1][0]).toEqual(["hades", "celeste"]);
+  });
+});
+
+describe("copying the card of the year", () => {
+  beforeEach(() => {
+    vi.stubGlobal(
+      "ClipboardItem",
+      class {
+        items: Record<string, Promise<Blob>>;
+        constructor(items: Record<string, Promise<Blob>>) {
+          this.items = items;
+        }
+      },
+    );
+    const write = async ([item]: { items: Record<string, Promise<Blob>> }[]) => void (await item.items["image/png"]);
+    Object.defineProperty(navigator, "clipboard", { value: { write }, configurable: true });
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    Reflect.deleteProperty(navigator, "clipboard");
+  });
+
+  it("says why a card that could not be drawn was not copied, and keeps Copy", async () => {
+    vi.mocked(getCoverDataUrls).mockRejectedValueOnce(new Error("busy"));
+    show();
+    fireEvent.click(await screen.findByRole("button", { name: /Copy image/ }));
+    expect(await screen.findByText("Busy")).toBeTruthy();
+    expect(screen.queryByText(/does not let Vaultime put a picture on the clipboard/)).toBeNull();
+    expect(screen.getByRole("button", { name: /Copy image/ })).toBeTruthy();
+  });
+
+  it("opens again without the notice of before", async () => {
+    vi.mocked(getCoverDataUrls).mockRejectedValueOnce(new Error("busy"));
+    const { reopen } = show();
+    fireEvent.click(await screen.findByRole("button", { name: /Copy image/ }));
+    await screen.findByText("Busy");
+    reopen();
+    expect(screen.queryByText("Busy")).toBeNull();
   });
 });
