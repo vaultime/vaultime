@@ -1,0 +1,242 @@
+// SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+import { useCallback, useEffect, useState } from "react";
+import {
+  GitMerge,
+  Link2,
+  Loader2,
+  QrCode,
+  RefreshCw,
+  ScanLine,
+} from "lucide-react";
+import { Notice, PageRow, PageSection } from "@/components/layout/Page";
+import { Button } from "@/components/ui/button";
+import { useLibrary } from "@/features/library/library-context";
+import { AddDeviceDialog } from "@/features/settings/AddDeviceDialog";
+import { MergeDialog } from "@/features/settings/MergeDialog";
+import { PairWithDialog } from "@/features/settings/PairWithDialog";
+import { pairedHint, pairedName, WAITING } from "@/lib/pairing";
+import { DEVICE, PHONE } from "@/lib/platform";
+import * as api from "@/lib/tauri";
+import type { MergePreview, PairedDevice, PairedSync } from "@/lib/types";
+import { describeError } from "@/lib/utils";
+import { plural } from "@/lib/words";
+
+/** What one sync brought, in a sentence. */
+function syncedText(
+  device: PairedDevice,
+  synced: PairedSync,
+  done = "Synced",
+): string {
+  const name = pairedName(device);
+  const merged = synced.merged;
+  if (!merged) return `${done} with ${name}. It had nothing new.`;
+  if (merged.outcome === "merged") {
+    const sessions = merged.sessions_added + merged.sessions_grown;
+    return sessions > 0
+      ? `${done} with ${name} and merged ${plural(sessions, "session")}.`
+      : `${done} with ${name}. It had nothing new.`;
+  }
+  return `${done} with ${name}. ${merged.outcome === "error" ? "Its backup did not merge yet." : WAITING[merged.outcome]}`;
+}
+
+/**
+ * Devices at home: the devices this one paired with over the network at
+ * home, pairing new ones, syncing with a computer and merging what waits.
+ * A PC shows the code others pair with, a phone and another PC take it.
+ */
+export function PairedDevicesSection({
+  onError,
+}: {
+  onError: (message: string | null) => void;
+}) {
+  const { sessions, refresh } = useLibrary();
+  const [devices, setDevices] = useState<PairedDevice[]>([]);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [message, setMessage] = useState<string | null>(null);
+  const [adding, setAdding] = useState(false);
+  const [joining, setJoining] = useState(false);
+  const [pending, setPending] = useState<{
+    deviceId: string;
+    preview: MergePreview;
+  } | null>(null);
+
+  const reload = useCallback(
+    () =>
+      api
+        .pairingDevices()
+        .then(setDevices)
+        .catch((error: unknown) => onError(describeError(error))),
+    [onError],
+  );
+
+  // A sync or a merge changes the sessions, and with them the rows.
+  useEffect(() => {
+    void reload();
+  }, [sessions, reload]);
+
+  async function run(key: string, task: () => Promise<void>) {
+    try {
+      setBusy(key);
+      onError(null);
+      setMessage(null);
+      await task();
+    } catch (error) {
+      onError(describeError(error));
+    } finally {
+      setBusy(null);
+      void reload();
+    }
+  }
+
+  const sync = (device: PairedDevice, paired = false) =>
+    run(`sync:${device.device_id}`, async () => {
+      setMessage(
+        syncedText(
+          device,
+          await api.pairingSync(device.device_id),
+          paired ? "Paired and synced" : "Synced",
+        ),
+      );
+      refresh().catch(() => {});
+    });
+
+  const remove = (device: PairedDevice) =>
+    run(`remove:${device.device_id}`, async () => {
+      await api.pairingRemove(device.device_id, device.role);
+      setMessage(
+        `${pairedName(device)} is no longer paired with this ${DEVICE}. Its play that came in stays. Remove this ${DEVICE} on it too.`,
+      );
+    });
+
+  const merge = (device: PairedDevice) =>
+    run(`merge:${device.device_id}`, async () => {
+      setPending({
+        deviceId: device.device_id,
+        preview: await api.pairingPreviewMerge(device.device_id),
+      });
+    });
+
+  return (
+    <PageSection
+      title="Devices at home"
+      description={
+        PHONE
+          ? "Sync this device with your computer over your network at home, without a server. On the computer, open Settings in Vaultime, choose Add a device, then scan the code it shows."
+          : `Pair a phone or another ${DEVICE} over your network at home. Paired devices hand each other their play directly, without a server.`
+      }
+    >
+      {devices.map((device) => {
+        const key = `${device.role}:${device.device_id}`;
+        return (
+          <PageRow
+            key={key}
+            label={pairedName(device)}
+            hint={pairedHint(device)}
+          >
+            <span className="flex flex-wrap gap-2">
+              {device.waiting && (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={busy !== null}
+                  onClick={() => void merge(device)}
+                >
+                  <GitMerge className="size-3.5" />
+                  {busy === `merge:${device.device_id}` ? "Reading…" : "Merge"}
+                </Button>
+              )}
+              {device.role === "host" && (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={busy !== null}
+                  onClick={() => void sync(device)}
+                >
+                  {busy === `sync:${device.device_id}` ? (
+                    <Loader2 className="size-3.5 animate-spin" />
+                  ) : (
+                    <RefreshCw className="size-3.5" />
+                  )}
+                  Sync now
+                </Button>
+              )}
+              <Button
+                variant="ghost"
+                size="sm"
+                disabled={busy !== null}
+                onClick={() => void remove(device)}
+              >
+                Remove
+              </Button>
+            </span>
+          </PageRow>
+        );
+      })}
+      <div className="mt-4 flex flex-wrap gap-2">
+        {PHONE ? (
+          <Button onClick={() => setJoining(true)}>
+            <ScanLine className="size-4" />
+            Scan a code
+          </Button>
+        ) : (
+          <>
+            <Button onClick={() => setAdding(true)}>
+              <QrCode className="size-4" />
+              Add a device
+            </Button>
+            <Button variant="outline" onClick={() => setJoining(true)}>
+              <Link2 className="size-4" />
+              Pair with another {DEVICE}
+            </Button>
+          </>
+        )}
+      </div>
+      {message && <Notice className="mt-5">{message}</Notice>}
+      {!PHONE && (
+        <AddDeviceDialog
+          open={adding}
+          onOpenChange={setAdding}
+          onPaired={(name) => {
+            setMessage(
+              `${name || "The device"} is paired with this ${DEVICE}.`,
+            );
+            void reload();
+          }}
+        />
+      )}
+      <PairWithDialog
+        open={joining}
+        onOpenChange={setJoining}
+        onPaired={(device, cancelled) => {
+          setJoining(false);
+          // A pairing the player cancelled shows as its row, without a sync.
+          if (cancelled) void reload();
+          else void sync(device, true);
+        }}
+      />
+      {pending && (
+        <MergeDialog
+          preview={pending.preview}
+          readAgain={(trustNewKeys) =>
+            api.pairingPreviewMerge(pending.deviceId, trustNewKeys)
+          }
+          mergeWith={(choices, trustNewKeys) =>
+            api.pairingMerge(pending.deviceId, choices, trustNewKeys)
+          }
+          onClose={() => {
+            void api.pairingDiscardMerge(pending.deviceId).catch(() => {});
+            setPending(null);
+          }}
+          onMerged={(done) => {
+            setPending(null);
+            setMessage(done);
+            void reload();
+            refresh().catch(() => {});
+          }}
+        />
+      )}
+    </PageSection>
+  );
+}

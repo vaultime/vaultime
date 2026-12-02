@@ -20,6 +20,7 @@ import { LocalBackupsSection } from "@/features/settings/LocalBackupsSection";
 import { NoticesDialog } from "@/features/settings/NoticesDialog";
 import { UpdatesRow } from "@/features/settings/UpdatesRow";
 import { OtherPcsSection } from "@/features/settings/OtherPcsSection";
+import { PairedDevicesSection } from "@/features/settings/PairedDevicesSection";
 import { SyncFolderSection } from "@/features/settings/SyncFolderSection";
 import { ThisPcSection } from "@/features/settings/ThisPcSection";
 import { WindowSection } from "@/features/settings/WindowSection";
@@ -407,6 +408,8 @@ export function SettingsPage() {
         {CAN.meetOtherPcs && CAN.useFiles && (
           <SyncFolderSection onError={setError} onRestartRequired={() => setRestartRequired(true)} />
         )}
+
+        {CAN.pairDevices && <PairedDevicesSection onError={setError} />}
 
         {CAN.cloudBackup && <CloudBackupSection onError={setError} />}
 

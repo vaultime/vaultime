@@ -224,6 +224,46 @@ export const SAMPLE_POPUPS: SamplePopup[] = [
     only: "phone",
   },
   {
+    name: "the code for a device",
+    path: "/settings",
+    text: "Devices at home",
+    sources: ["features/settings/AddDeviceDialog.tsx"],
+    open: async (page) => {
+      await click(/^Add a device$/)(page);
+      await click(/^Show the code$/)(page);
+      await page.getByRole("img", { name: "Code for your device" }).waitFor();
+    },
+    only: "desktop",
+  },
+  {
+    name: "a device asks to pair",
+    path: "/settings?pair=asking",
+    text: "Devices at home",
+    sources: ["features/settings/AddDeviceDialog.tsx"],
+    open: async (page) => {
+      await click(/^Add a device$/)(page);
+      await click(/^Show the code$/)(page);
+      await page.getByRole("button", { name: "Let it pair" }).waitFor();
+    },
+    only: "desktop",
+  },
+  {
+    name: "pair by a typed code",
+    path: "/settings",
+    text: "Devices at home",
+    sources: ["features/settings/PairWithDialog.tsx"],
+    open: click(/^Pair with another/),
+    only: "desktop",
+  },
+  {
+    name: "pair with a computer",
+    path: "/settings",
+    text: "Devices at home",
+    sources: ["features/settings/PairWithDialog.tsx"],
+    open: click(/^Scan a code$/),
+    only: "phone",
+  },
+  {
     name: "a day of the year",
     path: "/stats",
     text: "Longest streak",
