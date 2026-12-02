@@ -5,11 +5,12 @@ name: Release
 
 # A version tag runs the CI checks, publishes the server image, builds the
 # Windows and Linux installers, the Android app and a macOS preview, and
-# installs the Linux packages on several distros. Once all of that passed, the
-# server image included, it uploads the installers to the download server and
-# makes the GitHub release. The builds only keep their files as workflow
-# artifacts, so the release is made once, by the publish job. A manual run
-# does all of it but the server image, the upload and the release.
+# installs and starts the Windows setup, and the Linux packages on several
+# distros. Once all of that passed, the server image included, it uploads the
+# installers to the download server and makes the GitHub release. The builds
+# only keep their files as workflow artifacts, so the release is made once, by
+# the publish job. A manual run does all of it but the server image, the
+# upload and the release.
 
 on:
   push:
@@ -104,6 +105,13 @@ jobs:
         with:
           projectPath: apps/desktop
           args: ${{ steps.signing.outputs.args }}
+
+      - name: Install and start the app
+        shell: bash
+        run: |
+          shopt -s nullglob
+          setups=(apps/desktop/src-tauri/target/release/bundle/nsis/*-setup.exe)
+          bash packaging/windows/smoke-test.sh "${setups[0]}"
 
       - name: Keep installers
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
