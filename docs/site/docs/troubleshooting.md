@@ -82,6 +82,10 @@ The sign-in is kept in the system keyring. If an error mentions secure storage, 
 
 Pick **Forgot your password?** under Sign in on the Cloud page and set a new one with your recovery key. Lost the recovery key too? On a device that is still signed in, pick **New recovery key** under Account, then set the new password with that key. Without the recovery key or a signed-in device nobody can open your cloud backups, whoever runs the server included. Your local history and local backups depend on neither.
 
+### The email of an account of 0.7 does not sign in
+
+An account made with Vaultime 0.7 signs in with its email only once a PC still signed in to it with 0.7 moved it, see [Moving from 0.7](backups.md#moving-from-07). Until then the sign-in says the username or password is wrong. Update Vaultime on such a PC and pick **Move your account** there. If no PC is still signed in with 0.7, the account cannot move: create a new account.
+
 ### I forgot the backup passphrase of 0.7
 
 Moving an account of 0.7 asks for it only on a PC where it was never entered. Move the account from a PC of yours that had it entered instead. If none did, the backups made with 0.7 cannot be opened: pick **Sign out instead** and create a new account.
