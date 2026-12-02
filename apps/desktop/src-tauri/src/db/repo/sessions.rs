@@ -304,15 +304,16 @@ pub fn flag_session_suspicious(
 }
 
 /// Logs a pause between ticks, such as system sleep, that was left out of the
-/// session time. `event_time_wall` is when tracking resumed.
+/// session time. `at` is the tick tracking resumed at.
 pub fn record_tracking_gap(
     db: &Database,
     session_id: &str,
     runtime_ms: i64,
     wall_gap_ms: i64,
     monotonic_gap_ms: i64,
+    at: chrono::DateTime<chrono::Utc>,
 ) -> Result<()> {
-    let event_time_wall = integrity::now_timestamp();
+    let event_time_wall = integrity::format_timestamp(at);
 
     // The event and its pin go in together, so a failed pin cannot leave an
     // event that the next tick records a second time.

@@ -1264,6 +1264,8 @@ fn a_gap_stores_the_time_before_it_first() {
     assert_eq!(counters(&checkpoints[0]), (15_000, 15_000, 0));
     let gap = &d.events("tracking_gap")[0];
     assert!(gap.sequence > checkpoints[0].sequence);
+    // At the tick after the sleep, not when the write got through.
+    assert_eq!(gap.event_time_wall, "2026-10-02T20:00:15.000Z");
     assert_eq!(d.stored().runtime_ms, 15_000);
 }
 

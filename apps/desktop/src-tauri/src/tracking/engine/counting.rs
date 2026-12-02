@@ -90,6 +90,7 @@ pub(super) fn apply_observation(
             session.runtime_ms,
             wall_delta_ms,
             delta_ms,
+            current_wall,
         )?;
         move_clocks(session, now);
         session.skipped_wall_ms += wall_delta_ms.max(0);
