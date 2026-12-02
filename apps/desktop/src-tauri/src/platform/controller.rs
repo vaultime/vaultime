@@ -262,15 +262,13 @@ mod imp {
     /// Opens new controllers, forgets removed ones and reads what the rest
     /// queued since the last poll. Returns whether any of it was input.
     pub(super) fn poll(devices: &mut BTreeMap<OsString, Device>, sysfs: &Path, dev: &Path) -> bool {
-        let names: Vec<OsString> = fs::read_dir(sysfs)
-            .map(|entries| {
-                entries
-                    .filter_map(Result::ok)
-                    .map(|entry| entry.file_name())
-                    .filter(|name| name.to_string_lossy().starts_with("event"))
-                    .collect()
-            })
-            .unwrap_or_default();
+        let names: Vec<OsString> = fs::read_dir(sysfs).map_or_default(|entries| {
+            entries
+                .filter_map(Result::ok)
+                .map(|entry| entry.file_name())
+                .filter(|name| name.to_string_lossy().starts_with("event"))
+                .collect()
+        });
 
         devices.retain(|name, _| names.contains(name));
         for name in names {
@@ -315,8 +313,7 @@ mod imp {
         {
             Ok(file) => {
                 let axes = fs::read_to_string(device.join("capabilities/abs"))
-                    .map(|bitmap| axes(&file, &bitmap))
-                    .unwrap_or_default();
+                    .map_or_default(|bitmap| axes(&file, &bitmap));
                 info!("reading controller {} ({})", path.display(), label.trim());
                 Device::Controller(Controller { file, axes })
             }

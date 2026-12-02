@@ -137,8 +137,7 @@ fn parse_nile(
             let title = titles.get(&install.id).cloned().unwrap_or_else(|| {
                 folder
                     .file_name()
-                    .map(|name| name.to_string_lossy().into_owned())
-                    .unwrap_or_default()
+                    .map_or_default(|name| name.to_string_lossy().into_owned())
             });
             let program = fuel::program(folder).or_else(|| find_main_executable(folder, &title))?;
             Some(DiscoveredGame::new(
@@ -163,15 +162,13 @@ fn nile_titles(library: &str) -> HashMap<String, String> {
 
 /// Install folders of GOG games. Their titles come from GOG's info files.
 fn gog_install_paths(content: &str) -> Vec<String> {
-    serde_json::from_str::<GogInstalled>(content)
-        .map(|installed| {
-            installed
-                .installed
-                .into_iter()
-                .map(|game| game.install_path)
-                .collect()
-        })
-        .unwrap_or_default()
+    serde_json::from_str::<GogInstalled>(content).map_or_default(|installed| {
+        installed
+            .installed
+            .into_iter()
+            .map(|game| game.install_path)
+            .collect()
+    })
 }
 
 #[cfg(test)]

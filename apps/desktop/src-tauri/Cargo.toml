@@ -8,7 +8,7 @@ description = "Game library and playtime tracker"
 authors = ["schwimmbeck"]
 license = "GPL-3.0-or-later"
 edition = "2024"
-rust-version = "1.98"
+rust-version = "1.100"
 
 [lib]
 name = "vaultime_lib"
@@ -128,6 +128,9 @@ needless_pass_by_value = "allow"
 unnecessary_wraps = "allow"
 cast_possible_truncation = "allow"
 cast_possible_wrap = "allow"
+# Tests read `assert!(list.is_empty())` more plainly than a compare with a
+# typed empty array.
+assert_is_empty = "allow"
 
 # Tests and `tauri dev` decode, scale and draw artwork too, stretch
 # passwords, sign every ledger entry and run SQLite, which takes many seconds

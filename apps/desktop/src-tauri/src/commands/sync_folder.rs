@@ -148,8 +148,7 @@ pub fn restore_sync_backup(
         folder::restore(&db, &asset_manager, &app_context, &device_id, take_over)
     })?;
     let location = folder::root(&db)
-        .map(|root| root.join(&device_id).to_string_lossy().into_owned())
-        .unwrap_or_default();
+        .map_or_default(|root| root.join(&device_id).to_string_lossy().into_owned());
     record_snapshot(
         &db,
         &summary.source_device_id,

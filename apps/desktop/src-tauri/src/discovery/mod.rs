@@ -570,8 +570,7 @@ fn significant_words(title: &str) -> Vec<String> {
 fn is_executable(path: &Path) -> bool {
     let ext = path
         .extension()
-        .map(|ext| ext.to_string_lossy().to_lowercase())
-        .unwrap_or_default();
+        .map_or_default(|ext| ext.to_string_lossy().to_lowercase());
 
     #[cfg(windows)]
     {

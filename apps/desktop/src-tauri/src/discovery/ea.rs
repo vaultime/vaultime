@@ -83,8 +83,7 @@ fn game_from_folder(
     let title = data.title.or(registered_title).unwrap_or_else(|| {
         folder
             .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_default()
+            .map_or_default(|name| name.to_string_lossy().into_owned())
     });
     // Some games start through an anti-cheat launcher, the scorer then finds the game.
     let program = data

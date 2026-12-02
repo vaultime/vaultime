@@ -5,7 +5,7 @@
 name = "vaultime-api"
 version = "0.7.1"
 edition = "2024"
-rust-version = "1.98"
+rust-version = "1.100"
 description = "Self-hosted API for Vaultime cloud backup"
 license = "AGPL-3.0-or-later"
 

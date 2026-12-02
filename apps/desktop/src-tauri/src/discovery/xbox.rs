@@ -36,8 +36,7 @@ pub(crate) fn discover(existing: &HashSet<String>) -> Vec<DiscoveredGame> {
 
 fn library_folders(drive: &Path) -> Vec<PathBuf> {
     let mut folders: Vec<PathBuf> = fs::read(drive.join(GAMING_ROOT))
-        .map(|bytes| parse_gaming_root(&bytes))
-        .unwrap_or_default()
+        .map_or_default(|bytes| parse_gaming_root(&bytes))
         .into_iter()
         .map(|folder| drive.join(folder.trim_start_matches(['\\', '/'])))
         .collect();
@@ -77,8 +76,7 @@ fn game_from_folder(folder: &Path, existing: &HashSet<String>) -> Option<Discove
     let title = config.title.unwrap_or_else(|| {
         folder
             .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_default()
+            .map_or_default(|name| name.to_string_lossy().into_owned())
     });
     // Some games name a launch helper here, the scorer then finds the game.
     let program = config

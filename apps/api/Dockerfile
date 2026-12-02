@@ -5,7 +5,7 @@
 #   docker build -t vaultime-server apps/api
 
 # The Rust of rust-toolchain.toml at the root of the repository.
-FROM rust:1.98-slim-trixie AS builder
+FROM rust:1.100-slim-trixie AS builder
 WORKDIR /build
 
 # For the notices of the crates, written after the build.

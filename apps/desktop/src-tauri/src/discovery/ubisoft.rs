@@ -23,9 +23,7 @@ pub(crate) struct Product {
 
 /// The cached products of the launcher in `launcher_folder`, by install id.
 pub(crate) fn read_cache(launcher_folder: &Path) -> HashMap<String, Product> {
-    std::fs::read(launcher_folder.join(CACHE_FILE))
-        .map(|data| parse(&data))
-        .unwrap_or_default()
+    std::fs::read(launcher_folder.join(CACHE_FILE)).map_or_default(|data| parse(&data))
 }
 
 /// Each record (1) with its product id (1), install id (2), 0 for add-ons,

@@ -394,7 +394,7 @@ impl Keys {
         plain: &Path,
         context: impl FnOnce(&str) -> String,
     ) -> Result<()> {
-        let context = self.account.as_deref().map(context).unwrap_or_default();
+        let context = self.account.as_deref().map_or_default(context);
         let opener = Opener {
             key: &self.encrypt,
             context: &context,
@@ -590,8 +590,7 @@ fn upload(
         })?;
         let encrypted_path = staging_dir.join(format!("{}.enc", local_summary.backup_id));
         keys.seal(&archive_path, &encrypted_path, |account| {
-            head.map(|head| crypto::backup_context(account, &pc, head))
-                .unwrap_or_default()
+            head.map_or_default(|head| crypto::backup_context(account, &pc, head))
         })?;
 
         let (archive_size_bytes, archive_checksum) = hash_file(&encrypted_path)?;

@@ -480,8 +480,7 @@ pub fn status(
     let name = link
         .joined
         .as_ref()
-        .map(|(request, _)| request.name.clone())
-        .unwrap_or_default();
+        .map_or_default(|(request, _)| request.name.clone());
     match reply.state.as_str() {
         "waiting" => Ok(LinkStatus::Waiting),
         "joined" => {

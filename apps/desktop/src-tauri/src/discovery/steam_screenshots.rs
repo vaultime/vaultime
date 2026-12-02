@@ -79,9 +79,7 @@ fn parse(text: &str) -> Vec<SteamScreenshot> {
                     app_id: app_id.clone(),
                     file: file.to_owned(),
                     // Steam writes 32-bit times, so a longer number is damage.
-                    taken_at: number::<u32>(shot, "creation")
-                        .map(i64::from)
-                        .unwrap_or_default(),
+                    taken_at: number::<u32>(shot, "creation").map_or_default(i64::from),
                     width: number(shot, "width").unwrap_or_default(),
                     height: number(shot, "height").unwrap_or_default(),
                 })

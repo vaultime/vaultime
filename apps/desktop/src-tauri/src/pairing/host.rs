@@ -74,7 +74,7 @@ pub struct Place(&'static AtomicUsize);
 impl Place {
     fn take(count: &'static AtomicUsize, most: usize) -> Option<Self> {
         count
-            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |taken| {
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |taken| {
                 (taken < most).then_some(taken + 1)
             })
             .ok()

@@ -150,7 +150,7 @@ pub fn parse(input: &str) -> Vdf {
             parent.push((key, Vdf::Block(entries)));
         }
     }
-    Vdf::Block(stack.pop().map(|(_, entries)| entries).unwrap_or_default())
+    Vdf::Block(stack.pop().map_or_default(|(_, entries)| entries))
 }
 
 #[cfg(test)]

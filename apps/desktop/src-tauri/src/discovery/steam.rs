@@ -242,8 +242,7 @@ fn find_app_manifests(steamapps_dir: &Path) -> Vec<PathBuf> {
         .filter(|path| {
             let name = path
                 .file_name()
-                .map(|n| n.to_string_lossy().to_lowercase())
-                .unwrap_or_default();
+                .map_or_default(|n| n.to_string_lossy().to_lowercase());
             name.starts_with("appmanifest_")
                 && path
                     .extension()

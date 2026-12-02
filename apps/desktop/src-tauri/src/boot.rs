@@ -187,17 +187,14 @@ fn maker_and_model(maker: Option<String>, model: Option<String>) -> Option<Strin
     let model = model
         .map(|model| model.trim().to_owned())
         .filter(|model| !model.is_empty())?;
-    let maker = maker
-        .map(|maker| maker.trim().to_owned())
-        .unwrap_or_default();
+    let maker = maker.map_or_default(|maker| maker.trim().to_owned());
     if maker.is_empty() || model.to_lowercase().starts_with(&maker.to_lowercase()) {
         return Some(model);
     }
     let mut letters = maker.chars();
     let maker: String = letters
         .next()
-        .map(|first| first.to_uppercase().chain(letters).collect())
-        .unwrap_or_default();
+        .map_or_default(|first| first.to_uppercase().chain(letters).collect());
     Some(format!("{maker} {model}"))
 }
 

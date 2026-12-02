@@ -134,12 +134,7 @@ fn exported_sessions(
     links: &HashMap<String, String>,
 ) -> Result<Vec<ExportedSession>> {
     let games: HashMap<&str, &Game> = games.iter().map(|game| (game.id.as_str(), game)).collect();
-    let title = |id: &str| {
-        games
-            .get(id)
-            .map(|game| game.title.clone())
-            .unwrap_or_default()
-    };
+    let title = |id: &str| games.get(id).map_or_default(|game| game.title.clone());
     let notes: HashMap<String, String> = annotations::list_session_notes(db)?
         .into_iter()
         .map(|note| (note.session_id, note.note))

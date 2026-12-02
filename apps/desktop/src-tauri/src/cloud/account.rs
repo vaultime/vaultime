@@ -595,8 +595,7 @@ pub fn save_recovery_key(path: &Path, recovery_key: &str) -> Result<PathBuf> {
     let account = session::kept()
         .ok()
         .flatten()
-        .map(|kept| format!("Account: {} on {}\n", kept.username, kept.server))
-        .unwrap_or_default();
+        .map_or_default(|kept| format!("Account: {} on {}\n", kept.username, kept.server));
     let note = format!(
         "Vaultime recovery key\n\n{account}Recovery key: {}\n\n\
          It sets a new password for the account if you forget yours.\n\

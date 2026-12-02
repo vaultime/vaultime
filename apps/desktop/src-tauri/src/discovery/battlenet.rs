@@ -23,8 +23,7 @@ pub(crate) fn installs() -> Vec<Install> {
     let program_data = std::env::var_os("ProgramData")
         .map_or_else(|| PathBuf::from(r"C:\ProgramData"), PathBuf::from);
     std::fs::read(program_data.join(r"Battle.net\Agent\product.db"))
-        .map(|data| parse(&data))
-        .unwrap_or_default()
+        .map_or_default(|data| parse(&data))
 }
 
 /// Each `product_install` (1) with its `uid` (1), `product_code` (2), the

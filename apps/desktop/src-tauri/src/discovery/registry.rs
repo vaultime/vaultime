@@ -407,9 +407,7 @@ fn candidates() -> Vec<Candidate> {
     candidates.extend(ubisoft(
         &ubisoft_installs(),
         &programs,
-        &ubisoft_launcher_folder()
-            .map(|folder| ubisoft::read_cache(&folder))
-            .unwrap_or_default(),
+        &ubisoft_launcher_folder().map_or_default(|folder| ubisoft::read_cache(&folder)),
     ));
     candidates.extend(legacy_games());
     candidates.extend(big_fish_games());
@@ -473,7 +471,7 @@ fn text(key: &Key, name: &str) -> String {
 }
 
 fn subkeys(key: &Key) -> Vec<String> {
-    key.keys().map(Iterator::collect).unwrap_or_default()
+    key.keys().map_or_default(Iterator::collect)
 }
 
 pub(crate) fn installed_programs() -> Vec<InstalledProgram> {
