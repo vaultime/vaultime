@@ -201,7 +201,10 @@ build changes. `bash scripts/android-build.sh [target ...]` builds the APK in
 Docker into `dist-android/`, for phones (aarch64) unless told x86_64 for the
 emulator, as the Tauri CLI on Windows needs Developer Mode.
 `packaging/android/smoke-test.sh` installs and starts an APK with adb, as CI
-does in the emulator.
+does in the emulator. A release build signs with the key at
+`VAULTIME_ANDROID_KEYSTORE`, which the release workflow takes from its
+secrets and needs for a tag, and with the debug key without it. A new key
+makes players uninstall, so the release key never changes.
 
 For winget, `bash scripts/winget-manifest.sh <version>` points the manifests
 in `packaging/winget` at a published release, and
