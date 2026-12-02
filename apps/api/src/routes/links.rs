@@ -320,7 +320,7 @@ fn limit(state: &AppState, peer: SocketAddr, headers: &HeaderMap) -> AppResult<(
     if state
         .limits
         .links_by_client
-        .allow(&client_key(peer, headers))
+        .allow(&client_key(&state.config, peer, headers))
     {
         Ok(())
     } else {

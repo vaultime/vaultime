@@ -49,7 +49,7 @@ pub async fn kdf_settings(
     if !state
         .limits
         .auth_by_client
-        .allow(&client_key(peer, &headers))
+        .allow(&client_key(&state.config, peer, &headers))
     {
         return Err(AppError::too_many_requests());
     }
@@ -80,7 +80,7 @@ pub async fn sign_up(
     if !state
         .limits
         .auth_by_client
-        .allow(&client_key(peer, &headers))
+        .allow(&client_key(&state.config, peer, &headers))
     {
         return Err(AppError::too_many_requests());
     }
@@ -303,7 +303,7 @@ pub async fn login(
     // Before the try counts, as a malformed key never reaches the limit per
     // address that keeps one client from making the owner wait.
     let presented = login_hash(&LoginKind::Password, &payload.login_key)?;
-    let client = client_key(peer, &headers);
+    let client = client_key(&state.config, peer, &headers);
     let limits = &state.limits;
     if !limits.auth_by_client.allow(&client) || !limits.try_sign_in(&name, &client) {
         return Err(AppError::too_many_requests());
@@ -386,7 +386,7 @@ pub async fn refresh(
     if !state
         .limits
         .auth_by_client
-        .allow(&client_key(peer, &headers))
+        .allow(&client_key(&state.config, peer, &headers))
     {
         return Err(AppError::too_many_requests());
     }

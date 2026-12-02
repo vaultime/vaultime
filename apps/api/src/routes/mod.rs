@@ -156,19 +156,57 @@ mod tests {
 
     use super::*;
     use crate::config::Config;
+    use crate::constants::AUTH_REQUESTS_PER_WINDOW_PER_CLIENT;
 
     /// Sends one request and returns the whole answer.
     async fn send(address: SocketAddr, request_line: &str, body: &str) -> String {
+        send_with(address, request_line, "", body).await
+    }
+
+    /// The same with `headers`, each line ending in CRLF.
+    async fn send_with(
+        address: SocketAddr,
+        request_line: &str,
+        headers: &str,
+        body: &str,
+    ) -> String {
         let mut stream = TcpStream::connect(address).await.unwrap();
         let request = format!(
             "{request_line} HTTP/1.1\r\nhost: localhost\r\ncontent-type: application/json\r\n\
-             content-length: {}\r\nconnection: close\r\n\r\n{body}",
+             {headers}content-length: {}\r\nconnection: close\r\n\r\n{body}",
             body.len()
         );
         stream.write_all(request.as_bytes()).await.unwrap();
         let mut answer = String::new();
         stream.read_to_string(&mut answer).await.unwrap();
         answer
+    }
+
+    #[tokio::test]
+    async fn a_server_with_its_own_certificate_counts_requests_by_their_peer() {
+        for own_certificate in [false, true] {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let config = Config {
+                open_signups: false,
+                own_certificate,
+                ..Config::for_tests()
+            };
+            let app = service(AppState::for_tests(config));
+            tokio::spawn(async move { axum::serve(listener, app).await });
+
+            // Each request names another client, as anyone can.
+            let mut last = String::new();
+            for client in 0..=AUTH_REQUESTS_PER_WINDOW_PER_CLIENT {
+                let forwarded = format!("x-forwarded-for: 2001:db8:{client:x}::1\r\n");
+                last = send_with(address, "POST /v2/auth/signup", &forwarded, "{}").await;
+            }
+            let expected = if own_certificate { "429" } else { "403" };
+            assert!(
+                last.starts_with(&format!("HTTP/1.1 {expected} ")),
+                "{own_certificate}: {last}"
+            );
+        }
     }
 
     #[tokio::test]

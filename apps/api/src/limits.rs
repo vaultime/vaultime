@@ -14,6 +14,7 @@ use sha2::{Digest, Sha256};
 use tokio::sync::{OwnedMutexGuard, Semaphore};
 use uuid::Uuid;
 
+use crate::config::Config;
 use crate::constants::{
     AUTH_REQUESTS_PER_WINDOW_PER_CLIENT, LINK_REQUESTS_PER_WINDOW_PER_CLIENT,
     LOGIN_FAILURES_PER_DAY_PER_NAME_AND_CLIENT, LOGIN_FAILURES_PER_WINDOW_PER_NAME_AND_CLIENT,
@@ -239,16 +240,17 @@ impl AccountLocks {
 /// The client address a request counts against. A reverse proxy on this
 /// machine or in a private network puts the client's address last in
 /// `X-Forwarded-For`. Anyone else could make that header up, so their own
-/// address counts. IPv6 clients count per /56, the block a home connection
-/// usually gets.
-pub fn client_key(peer: SocketAddr, headers: &HeaderMap) -> String {
+/// address counts, and so does every address when the server answers over
+/// https itself, as then no proxy sits in front. IPv6 clients count per /56,
+/// the block a home connection usually gets.
+pub fn client_key(config: &Config, peer: SocketAddr, headers: &HeaderMap) -> String {
     // A proxy that adds a line of its own instead of extending the one it got
     // leaves a made up line first, so the last line counts.
     let address = headers
         .get_all("x-forwarded-for")
         .iter()
         .next_back()
-        .filter(|_| is_local(peer.ip()))
+        .filter(|_| !config.own_certificate && is_local(peer.ip()))
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.rsplit(',').next())
         .and_then(|value| value.trim().parse::<IpAddr>().ok())
@@ -332,27 +334,41 @@ mod tests {
 
     #[test]
     fn trusts_the_forwarded_address_only_from_a_local_proxy() {
+        let config = Config::for_tests();
+        let key = |peer: SocketAddr, headers: &HeaderMap| client_key(&config, peer, headers);
         let public: SocketAddr = "198.51.100.7:4000".parse().unwrap();
         let proxy: SocketAddr = "172.18.0.5:4000".parse().unwrap();
         let mut headers = HeaderMap::new();
-        assert_eq!(client_key(proxy, &headers), "172.18.0.5");
+        assert_eq!(key(proxy, &headers), "172.18.0.5");
         headers.insert(
             "x-forwarded-for",
             HeaderValue::from_static("6.6.6.6, 203.0.113.9"),
         );
-        assert_eq!(client_key(public, &headers), "198.51.100.7");
-        assert_eq!(client_key(proxy, &headers), "203.0.113.9");
+        assert_eq!(key(public, &headers), "198.51.100.7");
+        assert_eq!(key(proxy, &headers), "203.0.113.9");
         headers.insert(
             "x-forwarded-for",
             HeaderValue::from_static("2001:db8:1:2ab:3:4:5:6"),
         );
         let mapped_loopback: SocketAddr = "[::ffff:127.0.0.1]:4000".parse().unwrap();
-        assert_eq!(client_key(mapped_loopback, &headers), "2001:db8:1:200::/56");
+        assert_eq!(key(mapped_loopback, &headers), "2001:db8:1:200::/56");
 
         let mut lines = HeaderMap::new();
         lines.append("x-forwarded-for", HeaderValue::from_static("6.6.6.6"));
         lines.append("x-forwarded-for", HeaderValue::from_static("203.0.113.9"));
-        assert_eq!(client_key(proxy, &lines), "203.0.113.9");
+        assert_eq!(key(proxy, &lines), "203.0.113.9");
+    }
+
+    #[test]
+    fn a_server_with_its_own_certificate_trusts_no_forwarded_address() {
+        let config = Config {
+            own_certificate: true,
+            ..Config::for_tests()
+        };
+        let home: SocketAddr = "192.168.1.20:4000".parse().unwrap();
+        let mut headers = HeaderMap::new();
+        headers.insert("x-forwarded-for", HeaderValue::from_static("203.0.113.9"));
+        assert_eq!(client_key(&config, home, &headers), "192.168.1.20");
     }
 
     #[test]

@@ -56,7 +56,7 @@ pub async fn sign_up(
     headers: HeaderMap,
     Json(payload): Json<SignUpRequest>,
 ) -> AppResult<(StatusCode, Json<AuthResponse>)> {
-    let client = client_key(peer, &headers);
+    let client = client_key(&state.config, peer, &headers);
     if !state.limits.auth_by_client.allow(&client) {
         return Err(AppError::too_many_requests());
     }
@@ -122,7 +122,7 @@ pub async fn login(
     Json(payload): Json<LoginRequest>,
 ) -> AppResult<Json<AuthResponse>> {
     let email = normalize_email(&payload.email)?;
-    let client = client_key(peer, &headers);
+    let client = client_key(&state.config, peer, &headers);
     let limits = &state.limits;
     // Counted before the hash, which may turn the try away when its queue is full.
     if !limits.auth_by_client.allow(&client) || !limits.try_sign_in(&email, &client) {
@@ -176,7 +176,7 @@ pub async fn refresh(
     headers: HeaderMap,
     Json(payload): Json<RefreshRequest>,
 ) -> AppResult<Json<AuthResponse>> {
-    let client = client_key(peer, &headers);
+    let client = client_key(&state.config, peer, &headers);
     if !state.limits.auth_by_client.allow(&client) {
         return Err(AppError::too_many_requests());
     }
@@ -376,7 +376,7 @@ pub async fn change_password(
     headers: HeaderMap,
     Json(payload): Json<ChangePasswordRequest>,
 ) -> AppResult<Json<AuthResponse>> {
-    let client = client_key(peer, &headers);
+    let client = client_key(&state.config, peer, &headers);
     if !state.limits.auth_by_client.allow(&client) {
         return Err(AppError::too_many_requests());
     }
