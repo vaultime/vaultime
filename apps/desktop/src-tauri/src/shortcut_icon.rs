@@ -98,8 +98,9 @@ fn known_folder(id: &GUID) -> Option<PathBuf> {
 
 /// Points every shortcut in `folders` that shows an icon file of an earlier
 /// version at the icon of the program it starts, then removes the files no
-/// shortcut that could not be changed still shows. Returns the shortcuts
-/// changed.
+/// shortcut that could not be changed still shows. A shortcut that does not
+/// open, as one that is locked or kept online only, may show any of them,
+/// so then they all stay for a later start. Returns the shortcuts changed.
 fn restore_shortcuts(folders: &[(PathBuf, usize)], appearance_dir: &Path) -> Vec<PathBuf> {
     let icons: Vec<(PathBuf, String)> = old_icons(appearance_dir)
         .into_iter()
@@ -110,6 +111,7 @@ fn restore_shortcuts(folders: &[(PathBuf, usize)], appearance_dir: &Path) -> Vec
         .collect();
     let mut changed = Vec::new();
     let mut still_used = Vec::new();
+    let mut unopened = false;
     let shortcuts = folders.iter().flat_map(|(folder, depth)| {
         walkdir::WalkDir::new(folder)
             .max_depth(*depth)
@@ -127,6 +129,8 @@ fn restore_shortcuts(folders: &[(PathBuf, usize)], appearance_dir: &Path) -> Vec
     });
     for shortcut in shortcuts {
         let Some(link) = Shortcut::open(&shortcut) else {
+            warn!("could not open {}", shortcut.display());
+            unopened = true;
             continue;
         };
         let Some(current) = link.icon().map(|icon| path_key(&icon)) else {
@@ -157,7 +161,8 @@ fn restore_shortcuts(folders: &[(PathBuf, usize)], appearance_dir: &Path) -> Vec
         }
     }
     for (icon, key) in &icons {
-        if !still_used.contains(key)
+        if !unopened
+            && !still_used.contains(key)
             && let Err(error) = fs::remove_file(icon)
         {
             warn!("could not remove {}: {error}", icon.display());
@@ -389,6 +394,40 @@ mod tests {
 
         // With the files gone there is nothing left to do.
         assert!(restore_shortcuts(&folders, &appearance).is_empty());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn every_old_icon_stays_while_a_shortcut_does_not_open() {
+        let _com = Com::start();
+        let root = folder();
+        let (programs, appearance) = (root.join("Programs"), root.join("appearance"));
+        fs::create_dir_all(&programs).unwrap();
+        fs::create_dir_all(&appearance).unwrap();
+        let ours = root.join("vaultime.exe");
+        fs::write(&ours, b"MZ").unwrap();
+        let teal = appearance.join("shortcut-icon-2bb5a0-framed.ico");
+        let orange = appearance.join("shortcut-icon-f08a2c-framed.ico");
+        for icon in [&teal, &orange] {
+            fs::write(icon, b"icon").unwrap();
+        }
+        let shortcut = programs.join("Vaultime.lnk");
+        make_shortcut(&shortcut, &ours, &teal);
+        // One that does not load, as a locked one or one kept online only.
+        let unread = programs.join("Pinned.lnk");
+        fs::write(&unread, b"not a shortcut").unwrap();
+
+        let folders = [(programs.clone(), SHORTCUT_SEARCH_DEPTH)];
+        assert_eq!(
+            restore_shortcuts(&folders, &appearance),
+            std::slice::from_ref(&shortcut)
+        );
+        assert!(teal.exists() && orange.exists());
+
+        // A later start that opens every shortcut lets them go.
+        fs::remove_file(&unread).unwrap();
+        assert!(restore_shortcuts(&folders, &appearance).is_empty());
+        assert!(old_icons(&appearance).is_empty());
         fs::remove_dir_all(root).unwrap();
     }
 
