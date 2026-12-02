@@ -1103,7 +1103,18 @@ impl Driven {
     }
 
     fn try_tick(&mut self, active: bool, wall_step: chrono::Duration) -> crate::error::Result<()> {
-        self.now += POLL_INTERVAL;
+        self.try_tick_by(active, POLL_INTERVAL, wall_step)
+    }
+
+    /// One tick after the monotonic clock moved by `mono_step` and the wall
+    /// clock by `wall_step`.
+    fn try_tick_by(
+        &mut self,
+        active: bool,
+        mono_step: Duration,
+        wall_step: chrono::Duration,
+    ) -> crate::error::Result<()> {
+        self.now += mono_step;
         self.wall += wall_step;
         let idle_for = if active {
             Duration::ZERO
@@ -1174,6 +1185,20 @@ fn steady_play_writes_a_checkpoint_every_interval() {
     // The open session still passes every integrity check.
     let open = sessions::get_active_sessions(&d.f.db, "device").unwrap();
     assert_eq!(open[0].integrity_status, integrity::STATUS_LOCAL);
+}
+
+#[test]
+fn time_between_whole_milliseconds_counts_on_the_next_tick() {
+    let mut d = driven();
+    let step = POLL_INTERVAL + Duration::from_micros(600);
+    let wall_step = chrono::Duration::from_std(step).unwrap();
+    for _ in 0..1_000 {
+        d.try_tick_by(true, step, wall_step).unwrap();
+    }
+    // Each tick cut to whole milliseconds would have lost 0.6 ms, and the
+    // drift check would have seen it pile up.
+    assert_eq!(d.session.runtime_ms, 5_000_600);
+    assert_eq!(d.session.last_checkpoint_fields.drift_ms, 0);
 }
 
 #[test]

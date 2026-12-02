@@ -14,7 +14,7 @@ use crate::platform;
 use crate::platform::activity::ActivitySnapshot;
 use chrono::{DateTime, Utc};
 use log::{error, warn};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// The three clocks of one tick, read at the same moment.
 pub(super) struct Clocks {
@@ -76,8 +76,8 @@ pub(super) fn apply_observation(
     let previous_wall = session.last_wall_at;
     // The clocks move on only once the writes before them went through, so
     // a tick whose write fails is taken again in full by the next one.
-    let move_clocks = |session: &mut ActiveSession| {
-        session.last_tick_at = now;
+    let move_clocks = |session: &mut ActiveSession, tick_at: Instant| {
+        session.last_tick_at = tick_at;
         session.last_wall_at = current_wall;
         session.last_asleep_ms = clocks.asleep_ms;
     };
@@ -91,7 +91,7 @@ pub(super) fn apply_observation(
             wall_delta_ms,
             delta_ms,
         )?;
-        move_clocks(session);
+        move_clocks(session, now);
         session.skipped_wall_ms += wall_delta_ms.max(0);
         return Ok(());
     }
@@ -110,7 +110,10 @@ pub(super) fn apply_observation(
     {
         save_checkpoint(db, session, previous_wall, now)?;
     }
-    move_clocks(session);
+    // Only whole milliseconds count, so the rest stays for the next tick
+    // and the drift check never sees it pile up.
+    let counted_to = session.last_tick_at + Duration::from_millis(delta_ms.unsigned_abs());
+    move_clocks(session, counted_to);
     session.last_tick_active = Some(active);
 
     session.runtime_ms += delta_ms;
