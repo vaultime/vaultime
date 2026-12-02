@@ -263,6 +263,20 @@ pub async fn upload_backup_content<A: AccountSession>(
 ) -> AppResult<Json<BackupRecordResponse>> {
     let _upload = state.limits.uploads.lock(auth.account_id()).await?;
     let backup = find_backup(&state, auth.account_id(), backup_id).await?;
+    // A device fills only the backups it made, so no other session can drop
+    // a PC's unfinished upload with a body that fails.
+    if let Some(device_id) = auth.device_id() {
+        let own = sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT 1 FROM cloud_backups WHERE id = $1 AND device_id = $2)",
+        )
+        .bind(backup_id)
+        .bind(device_id)
+        .fetch_one(&state.db)
+        .await?;
+        if !own {
+            return Err(AppError::forbidden("another device made this backup"));
+        }
+    }
     if backup.status == "complete" {
         return Err(AppError::conflict(
             "backup content has already been uploaded",

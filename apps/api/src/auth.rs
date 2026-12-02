@@ -39,6 +39,11 @@ pub struct DeviceSession {
 /// share until 0.7 is gone.
 pub trait AccountSession: FromRequestParts<AppState, Rejection = AppError> + Send {
     fn account_id(&self) -> Uuid;
+
+    /// The device of a session from 0.8 on.
+    fn device_id(&self) -> Option<Uuid> {
+        None
+    }
 }
 
 impl AccountSession for AuthenticatedAccount {
@@ -50,6 +55,10 @@ impl AccountSession for AuthenticatedAccount {
 impl AccountSession for DeviceSession {
     fn account_id(&self) -> Uuid {
         self.account_id
+    }
+
+    fn device_id(&self) -> Option<Uuid> {
+        Some(self.device_id)
     }
 }
 

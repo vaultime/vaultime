@@ -597,6 +597,17 @@ mod db_tests {
             phone.back_up(&key("other"), 3, 4).await.0,
             StatusCode::CONFLICT
         );
+        let octets = "application/octet-stream";
+        let (status, _) = server
+            .raw(
+                Method::PUT,
+                &format!("{path}/content"),
+                Some(&phone.token),
+                octets,
+                b"junk".to_vec(),
+            )
+            .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
         assert_eq!(pc.get(&path).await["status"], "pending");
 
         // The PC itself starts over without it.
