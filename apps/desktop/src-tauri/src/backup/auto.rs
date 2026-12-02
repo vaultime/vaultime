@@ -21,7 +21,7 @@ use crate::assets::AssetManager;
 use crate::constants::{
     AUTO_BACKUP_DIR, AUTO_BACKUP_ENABLED_SETTING, AUTO_BACKUP_FOLDER_SETTING, AUTO_BACKUP_KEEP,
     AUTO_BACKUP_ON_QUIT_MIN_AGE, AUTO_BACKUP_PREFIX, AUTO_BACKUP_UNFINISHED_AGE,
-    SAFETY_BACKUP_KEEP, SAFETY_BACKUP_PREFIX,
+    PAIRED_BACKUP_KEEP, PAIRED_BACKUP_PREFIX, SAFETY_BACKUP_KEEP, SAFETY_BACKUP_PREFIX,
 };
 use crate::db::connection::Database;
 use crate::db::repo::{backup_snapshots, settings};
@@ -46,6 +46,12 @@ const BEFORE_MERGE: Kind = Kind {
     prefix: SAFETY_BACKUP_PREFIX,
     keep: SAFETY_BACKUP_KEEP,
     label: "Before a merge",
+};
+
+const PAIRED: Kind = Kind {
+    prefix: PAIRED_BACKUP_PREFIX,
+    keep: PAIRED_BACKUP_KEEP,
+    label: "For paired devices",
 };
 
 /// Where automatic backups go: the folder picked in Settings, otherwise a
@@ -159,6 +165,41 @@ pub fn back_up_before_merge(
     write_backup(db, asset_manager, app_context, &folder, &BEFORE_MERGE)
 }
 
+/// The backup to hand a paired device: the newest automatic one while it
+/// holds what the database holds, else one made for paired devices, also
+/// while automatic backups are off. That is made again at most every
+/// `min_age`, and until then the newest one is handed over.
+pub fn for_paired(
+    db: &Database,
+    asset_manager: &AssetManager,
+    app_context: &AppContext,
+    min_age: Duration,
+) -> Result<PathBuf> {
+    // A restore moves the ledger, which a backup must not read halfway.
+    let _ledger = super::ledger_moves();
+    let _running = RUNNING.lock().unwrap_or_else(PoisonError::into_inner);
+    let folder = made_folder(db, app_context)?;
+    let device = this_pc(app_context);
+    let newest = [&DAILY, &PAIRED]
+        .into_iter()
+        .filter_map(|kind| newest_of(&folder, &device, kind))
+        .max_by_key(|backup| started_at(backup));
+    let fingerprint = super::fingerprint::fingerprint(db, asset_manager.cache_dir())?;
+    if let Some(newest) = &newest
+        && fingerprint_of(newest).is_some_and(|noted| noted == fingerprint)
+    {
+        return Ok(newest.clone());
+    }
+    let made_lately = newest_of(&folder, &device, &PAIRED)
+        .and_then(|paired| finished_ago(&paired))
+        .is_some_and(|age| age < min_age);
+    if made_lately && let Some(newest) = newest {
+        return Ok(newest);
+    }
+    let summary = write_backup(db, asset_manager, app_context, &folder, &PAIRED)?;
+    Ok(PathBuf::from(summary.backup_path))
+}
+
 /// A daily automatic backup now, for tests.
 #[cfg(test)]
 pub(crate) fn back_up_now(
@@ -239,20 +280,27 @@ fn newest_age(folder: &Path, device: &str) -> Option<Duration> {
     backups_of(folder, &DAILY)
         .iter()
         .filter(|backup| made_by(backup, device))
-        .filter_map(|backup| {
-            fs::metadata(backup.join(BACKUP_MANIFEST_FILE))
-                .ok()?
-                .modified()
-                .ok()
-        })
-        .max()
-        .map(|newest| SystemTime::now().duration_since(newest).unwrap_or_default())
+        .filter_map(|backup| finished_ago(backup))
+        .min()
+}
+
+/// How long ago `backup` finished, by its manifest, which is written last.
+fn finished_ago(backup: &Path) -> Option<Duration> {
+    let finished = fs::metadata(backup.join(BACKUP_MANIFEST_FILE))
+        .ok()?
+        .modified()
+        .ok()?;
+    Some(
+        SystemTime::now()
+            .duration_since(finished)
+            .unwrap_or_default(),
+    )
 }
 
 /// The newest automatic backup of `device` in `folder` that finished, of
 /// either sort, to start from when the database does not open.
 pub fn newest_complete(folder: &Path, device: &str) -> Option<PathBuf> {
-    [&DAILY, &BEFORE_MERGE]
+    [&DAILY, &BEFORE_MERGE, &PAIRED]
         .into_iter()
         .filter_map(|kind| newest_of(folder, device, kind))
         .max_by_key(|backup| started_at(backup))
@@ -302,7 +350,7 @@ fn fingerprint_of(backup: &Path) -> Option<String> {
 /// When an automatic backup started, from the timestamp its name ends in.
 fn started_at(backup: &Path) -> Option<NaiveDateTime> {
     let name = backup.file_name()?.to_str()?;
-    let stamp = [&DAILY, &BEFORE_MERGE]
+    let stamp = [&DAILY, &BEFORE_MERGE, &PAIRED]
         .into_iter()
         .find_map(|kind| name.strip_prefix(&format!("{}-", kind.prefix)))?;
     NaiveDateTime::parse_from_str(stamp.get(..15)?, "%Y%m%dT%H%M%S").ok()

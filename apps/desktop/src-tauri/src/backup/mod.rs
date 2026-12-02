@@ -9,6 +9,7 @@ pub mod crypto;
 pub(crate) mod fingerprint;
 pub mod folder;
 pub mod merge;
+pub mod paired;
 pub mod remote;
 pub mod server;
 #[cfg(test)]
@@ -146,6 +147,7 @@ pub fn export_local_backup(
 pub fn sweep(app_dir: &Path) {
     cloud_merge::sweep(app_dir);
     folder::sweep(app_dir);
+    paired::sweep(app_dir);
 }
 
 /// Writes a backup folder named `<prefix>-<timestamp>` into `destination_dir`.

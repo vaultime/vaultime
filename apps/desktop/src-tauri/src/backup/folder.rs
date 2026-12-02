@@ -130,7 +130,7 @@ fn pc_folder(root: &Path, device_id: &str) -> Result<PathBuf> {
 }
 
 /// A SHA-256 in lowercase hex, the only name an image in the sync folder has.
-fn is_checksum(text: &str) -> bool {
+pub(super) fn is_checksum(text: &str) -> bool {
     text.len() == 64
         && text
             .bytes()
@@ -363,59 +363,74 @@ fn staged(
         VaultimeError::Invalid("That PC has no backup in the sync folder.".into())
     })?;
     cleanup_staging_dir(&folder);
-    let put_together = (|| {
-        create_dir(&staged)?;
-        copy(&newest.join(DATABASE_FILE), &staged.join(DATABASE_FILE))?;
-        copy(
-            &newest.join(BACKUP_MANIFEST_FILE),
-            &staged.join(BACKUP_MANIFEST_FILE),
-        )?;
-        for file in manifest
-            .files
-            .iter()
-            .filter(|file| is_artwork_path(&file.path) && is_checksum(&file.sha256))
-        {
-            // An image the sync service has not brought yet is left out, as a
-            // damaged one is.
-            let stored = own.join(SYNC_ARTWORK_DIR).join(&file.sha256);
-            if stored.is_file() {
-                let target = resolve_manifest_file_path(&staged, &file.path)?;
-                if let Some(parent) = target.parent() {
-                    create_dir(parent)?;
-                }
-                copy(&stored, &target)?;
-            }
-        }
-        load_and_validate_manifest(&staged)
-            .map(|_| ())
-            .map_err(|_| {
-                let other_version = read_manifest(&staged)
-                    .is_ok_and(|manifest| !(1..=BACKUP_VERSION).contains(&manifest.backup_version));
-                VaultimeError::Invalid(
-                    if other_version {
-                        concat!(
-                            "The newest backup of that ",
-                            device!(),
-                            " comes from a Vaultime this one cannot read. Update Vaultime on this ",
-                            device!(),
-                            "."
-                        )
-                    } else {
-                        concat!(
-                            "The newest backup of that ",
-                            device!(),
-                            " is not whole in the sync folder yet. It may still be syncing."
-                        )
-                    }
-                    .into(),
-                )
-            })
-    })();
-    if let Err(error) = put_together {
+    let still_coming = concat!(
+        "The newest backup of that ",
+        device!(),
+        " is not whole in the sync folder yet. It may still be syncing."
+    );
+    if let Err(error) = put_together(
+        &newest,
+        &manifest,
+        &own.join(SYNC_ARTWORK_DIR),
+        &staged,
+        still_coming,
+    ) {
         cleanup_staging_dir(&folder);
         return Err(error);
     }
     Ok(staged)
+}
+
+/// Puts together `backup` of a folder laid out as a PC's folder in the sync
+/// folder, with its images from `artwork`, in `staged`, and checks it. A
+/// backup not whole yet fails with `still_coming`.
+pub(super) fn put_together(
+    backup: &Path,
+    manifest: &LocalBackupManifest,
+    artwork: &Path,
+    staged: &Path,
+    still_coming: &'static str,
+) -> Result<()> {
+    create_dir(staged)?;
+    copy(&backup.join(DATABASE_FILE), &staged.join(DATABASE_FILE))?;
+    copy(
+        &backup.join(BACKUP_MANIFEST_FILE),
+        &staged.join(BACKUP_MANIFEST_FILE),
+    )?;
+    for file in manifest
+        .files
+        .iter()
+        .filter(|file| is_artwork_path(&file.path) && is_checksum(&file.sha256))
+    {
+        // An image the sync service has not brought yet is left out, as a
+        // damaged one is.
+        let stored = artwork.join(&file.sha256);
+        if stored.is_file() {
+            let target = resolve_manifest_file_path(staged, &file.path)?;
+            if let Some(parent) = target.parent() {
+                create_dir(parent)?;
+            }
+            copy(&stored, &target)?;
+        }
+    }
+    load_and_validate_manifest(staged).map(|_| ()).map_err(|_| {
+        let other_version = read_manifest(staged)
+            .is_ok_and(|manifest| !(1..=BACKUP_VERSION).contains(&manifest.backup_version));
+        VaultimeError::Invalid(
+            if other_version {
+                concat!(
+                    "The newest backup of that ",
+                    device!(),
+                    " comes from a Vaultime this one cannot read. Update Vaultime on this ",
+                    device!(),
+                    "."
+                )
+            } else {
+                still_coming
+            }
+            .into(),
+        )
+    })
 }
 
 fn discard_staged(app_context: &AppContext, device_id: &str) {
@@ -592,7 +607,7 @@ fn merge_one(
 
 /// Merges the staged backup without the player, or says why it needs them:
 /// `new_key` or `failing`.
-fn merge_by_itself(
+pub(super) fn merge_by_itself(
     db: &Database,
     asset_manager: &AssetManager,
     app_context: &AppContext,

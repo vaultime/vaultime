@@ -564,6 +564,12 @@ pub const AUTO_BACKUP_KEEP: usize = 7;
 pub const SAFETY_BACKUP_PREFIX: &str = "vaultime-safety";
 /// Backups made before a merge that are kept, older ones are deleted.
 pub const SAFETY_BACKUP_KEEP: usize = 3;
+/// Folder name prefix of the backups made for paired devices, when the
+/// newest automatic one no longer holds what the database holds.
+pub const PAIRED_BACKUP_PREFIX: &str = "vaultime-paired";
+/// Backups made for paired devices that are kept. The one before stays, as
+/// a guest may still be fetching it while the next is made.
+pub const PAIRED_BACKUP_KEEP: usize = 2;
 /// Age of the newest automatic backup at which the daily one is due.
 pub const AUTO_BACKUP_INTERVAL: Duration = Duration::from_hours(24);
 /// Quitting makes a backup only when the last one is at least this old.
@@ -592,6 +598,11 @@ pub const SYNC_PC_FILE: &str = "pc.json";
 /// Folder in Vaultime's data folder where backups from the sync folder are
 /// put together for a merge or a restore.
 pub const SYNC_STAGING_DIR: &str = ".sync-staging";
+/// Folder in Vaultime's data folder with the newest backup each paired
+/// device handed over, laid out as its folder in a sync folder.
+pub const PAIRING_DIR: &str = "paired-backups";
+/// Folder in Vaultime's data folder where those are put together.
+pub const PAIRING_STAGING_DIR: &str = ".paired-staging";
 /// Backups of a PC kept in the sync folder, older ones are deleted. Same as
 /// `SYNC_BACKUP_KEEP` in `lib/constants.ts`.
 pub const SYNC_BACKUP_KEEP: usize = 3;
@@ -709,6 +720,10 @@ pub const PAIRING_CODE_ADDRESSES: usize = 4;
 pub const PAIRING_TYPED_SYMBOLS: usize = 26;
 /// How long the host waits for the player to let a device pair.
 pub const PAIRING_APPROVE_SECS: u64 = 2 * 60;
+/// The largest database of a backup a paired device takes.
+pub const PAIRING_DATABASE_BYTES: u64 = 512 * 1024 * 1024;
+/// The most images of a backup a paired device takes in one sync.
+pub const PAIRING_ARTWORK_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 /// Characters of a typed pairing code between two spaces.
 pub const PAIRING_CODE_GROUP_CHARS: usize = 4;
 /// The most an introduction of a device that pairs may take.

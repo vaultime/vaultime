@@ -1,0 +1,606 @@
+// SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Backups paired devices hand each other. A device hands over its backup
+//! for paired devices (`auto::for_paired`) file by file. What comes in lands
+//! in a folder of the device it came from, laid out as that device's folder
+//! in a sync folder: its newest backup and its images by checksum, which
+//! stay between syncs, so one cut short goes on where it stopped. It merges
+//! as a backup from the sync folder does, by itself when it needs no choice
+//! of the player, else it waits for them.
+
+use std::collections::HashSet;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard, PoisonError};
+
+use log::{info, warn};
+
+use super::cloud_merge::AutoMerge;
+use super::folder::{is_checksum, merge_by_itself, put_together};
+use super::merge::{self, GameChoice, MergePreview, MergeSummary};
+use super::{
+    BACKUP_MANIFEST_FILE, LocalBackupManifest, auto, cleanup_staging_dir, create_dir,
+    is_artwork_path, resolve_manifest_file_path,
+};
+use crate::AppContext;
+use crate::assets::{AssetManager, is_plain_name};
+use crate::constants::{
+    BACKUP_VERSION, DATABASE_FILE, PAIRING_ARTWORK_BYTES, PAIRING_DATABASE_BYTES, PAIRING_DIR,
+    PAIRING_STAGING_DIR, SYNC_ARTWORK_DIR,
+};
+use crate::db::connection::Database;
+use crate::error::{Result, VaultimeError};
+
+/// The newest backup a device handed over.
+const BACKUP: &str = "backup";
+/// The backup while it comes in.
+const INCOMING: &str = ".incoming";
+const PARTIAL: &str = ".partial";
+
+/// Held while a handed over backup is put together, merged or let go.
+static STAGING: Mutex<()> = Mutex::new(());
+/// The folders a backup comes into now, so two syncs with one device, as
+/// two PCs paired both ways have, never write into one at once.
+static TAKING: Mutex<Option<HashSet<PathBuf>>> = Mutex::new(None);
+
+/// Lets another sync take in a device's backup once this one is done.
+struct Taking(PathBuf);
+
+impl Taking {
+    fn take(folder: &Path) -> Result<Self> {
+        let mut taking = TAKING.lock().unwrap_or_else(PoisonError::into_inner);
+        if !taking
+            .get_or_insert_with(HashSet::new)
+            .insert(folder.to_owned())
+        {
+            return Err(VaultimeError::Busy(
+                "A backup of that device comes in already.".into(),
+            ));
+        }
+        Ok(Self(folder.to_owned()))
+    }
+}
+
+impl Drop for Taking {
+    fn drop(&mut self) {
+        if let Some(taking) = TAKING
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_mut()
+        {
+            taking.remove(&self.0);
+        }
+    }
+}
+
+fn staging() -> MutexGuard<'static, ()> {
+    STAGING.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn failed(what: &str, error: impl std::fmt::Display) -> VaultimeError {
+    VaultimeError::Backup(format!("{what}: {error}"))
+}
+
+/// A backup this device hands over.
+pub struct Outgoing {
+    pub created_at: String,
+    /// Its manifest as written, which the other side checks the files by.
+    pub manifest: Vec<u8>,
+    dir: PathBuf,
+    files: Vec<super::BackupFileEntry>,
+}
+
+impl Outgoing {
+    /// Where the file at `index` of the manifest is and how long it is.
+    pub fn file(&self, index: usize) -> Result<(PathBuf, u64)> {
+        let file = self
+            .files
+            .get(index)
+            .ok_or_else(|| VaultimeError::Invalid("A file the backup does not have.".into()))?;
+        Ok((
+            resolve_manifest_file_path(&self.dir, &file.path)?,
+            file.bytes,
+        ))
+    }
+}
+
+/// The backup to hand a paired device, none while this one played nothing.
+/// A backup made for paired devices less than `min_age` ago is handed over
+/// rather than a new one.
+pub fn outgoing(
+    db: &Database,
+    asset_manager: &AssetManager,
+    app_context: &AppContext,
+    min_age: std::time::Duration,
+) -> Result<Option<Outgoing>> {
+    let dir = auto::for_paired(db, asset_manager, app_context, min_age)?;
+    let manifest = fs::read(dir.join(BACKUP_MANIFEST_FILE))
+        .map_err(|error| failed("could not read the backup's manifest", error))?;
+    let read: LocalBackupManifest = serde_json::from_slice(&manifest)
+        .map_err(|error| failed("could not read the backup's manifest", error))?;
+    if read.sessions_count == 0 {
+        return Ok(None);
+    }
+    Ok(Some(Outgoing {
+        created_at: read.created_at,
+        manifest,
+        dir,
+        files: read.files,
+    }))
+}
+
+/// The folder of the backups `device_id` handed over.
+fn folder_of(app_dir: &Path, device_id: &str) -> Result<PathBuf> {
+    if !is_plain_name(device_id) {
+        return Err(VaultimeError::Invalid("Not a paired device.".into()));
+    }
+    Ok(app_dir.join(PAIRING_DIR).join(device_id))
+}
+
+/// When the backup `device_id` handed over and this device still holds was
+/// made, so the next sync asks only for a newer one, also while that one
+/// waits for the player.
+pub fn held(app_dir: &Path, device_id: &str) -> Option<String> {
+    let backup = folder_of(app_dir, device_id).ok()?.join(BACKUP);
+    super::read_manifest(&backup)
+        .ok()
+        .filter(|manifest| manifest.source_device_id == device_id)
+        .map(|manifest| manifest.created_at)
+}
+
+/// The newest backup of `device_id` this device merged, or holds while it
+/// `waits` for the player, the one a sync asks the device for a newer one
+/// than. One that failed to merge is asked for again.
+pub fn since(db: &Database, app_dir: &Path, device_id: &str, waits: bool) -> Option<String> {
+    let merged = merge::last_merged(db).remove(device_id);
+    let held = waits.then(|| held(app_dir, device_id)).flatten();
+    match (merged, held) {
+        (Some(merged), Some(held)) => Some(if merge::instant(&held) > merge::instant(&merged) {
+            held
+        } else {
+            merged
+        }),
+        (merged, held) => merged.or(held),
+    }
+}
+
+/// A backup that comes in from a paired device.
+pub struct Incoming {
+    folder: PathBuf,
+    manifest: LocalBackupManifest,
+    raw: Vec<u8>,
+    /// In the order of the manifest.
+    wanted: Vec<usize>,
+    kept: HashSet<usize>,
+    _taking: Taking,
+}
+
+/// Starts taking in the backup whose manifest `raw` is, from `device_id`.
+/// It has to be that device's own, of a version this one reads, and hold
+/// only a database and images.
+pub fn incoming(app_dir: &Path, device_id: &str, raw: Vec<u8>) -> Result<Incoming> {
+    let refused = |why: &str| VaultimeError::Invalid(format!("The other device sent {why}."));
+    let manifest: LocalBackupManifest =
+        serde_json::from_slice(&raw).map_err(|_| refused("no backup"))?;
+    if manifest.source_device_id != device_id {
+        return Err(refused("a backup of another device"));
+    }
+    if !(1..=BACKUP_VERSION).contains(&manifest.backup_version) {
+        return Err(VaultimeError::Invalid(
+            "The other device runs a Vaultime this one cannot read. Update Vaultime on both."
+                .into(),
+        ));
+    }
+    let folder = folder_of(app_dir, device_id)?;
+    let taking = Taking::take(&folder)?;
+    let artwork = folder.join(SYNC_ARTWORK_DIR);
+    let mut wanted = Vec::new();
+    let mut asked: HashSet<&str> = HashSet::new();
+    let mut artwork_bytes = 0_u64;
+    let mut database = false;
+    for (index, file) in manifest.files.iter().enumerate() {
+        if file.path == DATABASE_FILE && !database {
+            if file.bytes > PAIRING_DATABASE_BYTES {
+                return Err(refused("a database too large to take"));
+            }
+            database = true;
+            wanted.push(index);
+        } else if is_artwork_path(&file.path) && is_checksum(&file.sha256) {
+            // Images too many for one sync come with the next.
+            let fits = artwork_bytes.saturating_add(file.bytes) <= PAIRING_ARTWORK_BYTES;
+            if fits && !artwork.join(&file.sha256).is_file() && asked.insert(&file.sha256) {
+                artwork_bytes += file.bytes;
+                wanted.push(index);
+            }
+        } else {
+            return Err(refused("a backup with files of another kind"));
+        }
+    }
+    if !database {
+        return Err(refused("a backup without a database"));
+    }
+    create_dir(&folder.join(INCOMING))?;
+    create_dir(&artwork)?;
+    Ok(Incoming {
+        folder,
+        manifest,
+        raw,
+        wanted,
+        kept: HashSet::new(),
+        _taking: taking,
+    })
+}
+
+impl Incoming {
+    /// The files to send, by their place in the manifest: the database and
+    /// the images not here yet.
+    pub fn wanted(&self) -> &[usize] {
+        &self.wanted
+    }
+
+    pub fn created_at(&self) -> &str {
+        &self.manifest.created_at
+    }
+
+    fn file(&self, index: usize) -> Result<&super::BackupFileEntry> {
+        self.manifest
+            .files
+            .get(index)
+            .filter(|_| self.wanted.binary_search(&index).is_ok())
+            .ok_or_else(|| VaultimeError::Invalid("The other device sent a file unasked.".into()))
+    }
+
+    fn kept_at(&self, index: usize) -> Result<PathBuf> {
+        let file = self.file(index)?;
+        Ok(if file.path == DATABASE_FILE {
+            self.folder.join(INCOMING).join(DATABASE_FILE)
+        } else {
+            self.folder.join(SYNC_ARTWORK_DIR).join(&file.sha256)
+        })
+    }
+
+    /// Where the file at `index` is written while it comes in, how long it
+    /// is and its checksum.
+    pub fn receive_to(&self, index: usize) -> Result<(PathBuf, u64, String)> {
+        let file = self.file(index)?;
+        let mut partial = self.kept_at(index)?.into_os_string();
+        partial.push(PARTIAL);
+        Ok((PathBuf::from(partial), file.bytes, file.sha256.clone()))
+    }
+
+    /// Keeps the file at `index`, which came in whole and checked.
+    pub fn keep(&mut self, index: usize) -> Result<()> {
+        let (partial, _, _) = self.receive_to(index)?;
+        fs::rename(&partial, self.kept_at(index)?)
+            .map_err(|error| failed("could not keep a file that came in", error))?;
+        self.kept.insert(index);
+        Ok(())
+    }
+
+    /// Puts the manifest in last, which makes the backup whole, in place of
+    /// the one before, and lets go of images no backup here shows. Every
+    /// file asked for has to be there.
+    pub fn finish(self) -> Result<()> {
+        if self.kept.len() != self.wanted.len() {
+            return Err(VaultimeError::Invalid(
+                "The other device left out a file it was asked for.".into(),
+            ));
+        }
+        // A preview may be putting the backup before together.
+        let _staging = staging();
+        let incoming = self.folder.join(INCOMING);
+        fs::write(incoming.join(BACKUP_MANIFEST_FILE), &self.raw)
+            .map_err(|error| failed("could not keep the backup's manifest", error))?;
+        let backup = self.folder.join(BACKUP);
+        if backup.exists() {
+            fs::remove_dir_all(&backup)
+                .map_err(|error| failed("could not let go of the backup before", error))?;
+        }
+        fs::rename(&incoming, &backup)
+            .map_err(|error| failed("could not keep the backup that came in", error))?;
+        let shown: HashSet<&str> = self
+            .manifest
+            .files
+            .iter()
+            .map(|file| file.sha256.as_str())
+            .collect();
+        for entry in fs::read_dir(self.folder.join(SYNC_ARTWORK_DIR))
+            .into_iter()
+            .flatten()
+            .filter_map(std::result::Result::ok)
+        {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if !shown.contains(name.as_str())
+                && let Err(error) = fs::remove_file(entry.path())
+            {
+                warn!("could not let go of an image a paired device no longer shows: {error}");
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The handed over backup of `device_id`, put together in staging and
+/// checked. With `reuse`, a copy put together before stays, so a merge
+/// takes the backup its preview showed.
+fn staged(app_context: &AppContext, device_id: &str, reuse: bool) -> Result<PathBuf> {
+    let folder = folder_of(&app_context.app_dir, device_id)?;
+    let staging = app_context
+        .app_dir
+        .join(PAIRING_STAGING_DIR)
+        .join(device_id);
+    let staged = staging.join(BACKUP);
+    if reuse && staged.join(BACKUP_MANIFEST_FILE).is_file() {
+        return Ok(staged);
+    }
+    let backup = folder.join(BACKUP);
+    let manifest = super::read_manifest(&backup)
+        .map_err(|_| VaultimeError::Invalid("That device handed over no backup yet.".into()))?;
+    if manifest.source_device_id != device_id {
+        return Err(VaultimeError::Invalid(
+            "That backup is not one of the paired device.".into(),
+        ));
+    }
+    cleanup_staging_dir(&staging);
+    let still_coming = "The backup of that device is not whole yet. The next sync brings the rest.";
+    if let Err(error) = put_together(
+        &backup,
+        &manifest,
+        &folder.join(SYNC_ARTWORK_DIR),
+        &staged,
+        still_coming,
+    ) {
+        cleanup_staging_dir(&staging);
+        return Err(error);
+    }
+    Ok(staged)
+}
+
+fn discard_staged(app_context: &AppContext, device_id: &str) {
+    if is_plain_name(device_id) {
+        cleanup_staging_dir(
+            &app_context
+                .app_dir
+                .join(PAIRING_STAGING_DIR)
+                .join(device_id),
+        );
+    }
+}
+
+/// Merges the backup `device_id` handed over by itself, or says why it
+/// waits for the player. None while a preview the player has open keeps
+/// the copy it shows, which the player's merge then takes.
+pub fn merge_received(
+    db: &Database,
+    asset_manager: &AssetManager,
+    app_context: &AppContext,
+    device_id: &str,
+    name: Option<String>,
+) -> Option<AutoMerge> {
+    let _staging = staging();
+    let previewed = app_context
+        .app_dir
+        .join(PAIRING_STAGING_DIR)
+        .join(device_id)
+        .join(BACKUP)
+        .join(BACKUP_MANIFEST_FILE);
+    if is_plain_name(device_id) && previewed.is_file() {
+        return None;
+    }
+    let merged = staged(app_context, device_id, false).and_then(|staged| {
+        let backup_id = super::read_manifest(&staged)?.backup_id;
+        Ok((
+            backup_id,
+            merge_by_itself(db, asset_manager, app_context, &staged)?,
+        ))
+    });
+    discard_staged(app_context, device_id);
+    let mut outcome = AutoMerge {
+        device_id: device_id.to_owned(),
+        name,
+        backup_id: String::new(),
+        outcome: "merged",
+        sessions_added: 0,
+        sessions_grown: 0,
+    };
+    match merged {
+        Ok((backup_id, Ok(summary))) => {
+            info!(
+                "merged the backup {device_id} handed over by itself: {} new, {} grown",
+                summary.sessions_added, summary.sessions_grown
+            );
+            outcome.backup_id = backup_id;
+            outcome.sessions_added = summary.sessions_added;
+            outcome.sessions_grown = summary.sessions_grown;
+        }
+        Ok((backup_id, Err(reason))) => {
+            info!("the backup {device_id} handed over waits for the player: {reason}");
+            outcome.backup_id = backup_id;
+            outcome.outcome = reason;
+        }
+        Err(error) => {
+            warn!("the backup {device_id} handed over did not merge: {error}");
+            outcome.outcome = "error";
+        }
+    }
+    Some(outcome)
+}
+
+/// What merging the backup `device_id` handed over would bring in. It stays
+/// put together until it is merged or let go.
+pub fn preview_merge(
+    db: &Database,
+    app_context: &AppContext,
+    device_id: &str,
+    trust_new_keys: bool,
+) -> Result<MergePreview> {
+    let _staging = staging();
+    let staged = staged(app_context, device_id, false)?;
+    merge::preview(db, app_context, &staged, trust_new_keys)
+}
+
+/// Merges the backup the preview put together with the player's choices.
+pub fn merge_backup(
+    db: &Database,
+    asset_manager: &AssetManager,
+    app_context: &AppContext,
+    device_id: &str,
+    choices: &[GameChoice],
+    trust_new_keys: bool,
+) -> Result<MergeSummary> {
+    let _staging = staging();
+    let staged = staged(app_context, device_id, true)?;
+    let summary = merge::apply(
+        db,
+        asset_manager,
+        app_context,
+        &staged,
+        choices,
+        trust_new_keys,
+    );
+    discard_staged(app_context, device_id);
+    summary
+}
+
+/// Lets the backup a preview put together go.
+pub fn discard(app_context: &AppContext, device_id: &str) {
+    let _staging = staging();
+    discard_staged(app_context, device_id);
+}
+
+/// Lets go of everything `device_id` handed over, once it is no longer
+/// paired.
+pub fn forget(app_context: &AppContext, device_id: &str) {
+    let _staging = staging();
+    discard_staged(app_context, device_id);
+    if let Ok(folder) = folder_of(&app_context.app_dir, device_id) {
+        cleanup_staging_dir(&folder);
+    }
+}
+
+/// Clears what an earlier run left in staging.
+pub fn sweep(app_dir: &Path) {
+    cleanup_staging_dir(&app_dir.join(PAIRING_STAGING_DIR));
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::*;
+    use crate::backup::testing::Pc;
+    use crate::constants::ASSET_CACHE_DIR;
+
+    /// What `from` hands over, with a cover for its game.
+    fn handed_over(from: &Pc) -> Outgoing {
+        let game = from.game("Velvet Static", None);
+        from.play(&game, 30);
+        let covers = from.context.app_dir.join(ASSET_CACHE_DIR).join(&game);
+        fs::create_dir_all(&covers).unwrap();
+        fs::write(covers.join("cover.png"), b"not really a png").unwrap();
+        from.act();
+        outgoing(&from.db, &from.assets, &from.context, Duration::ZERO)
+            .unwrap()
+            .expect("a backup with play")
+    }
+
+    /// Writes the wanted files as a sync would, from `outgoing`.
+    fn bring(incoming: &mut Incoming, outgoing: &Outgoing) {
+        for index in incoming.wanted().to_vec() {
+            let (source, _) = outgoing.file(index).unwrap();
+            let (partial, _, _) = incoming.receive_to(index).unwrap();
+            fs::copy(source, partial).unwrap();
+            incoming.keep(index).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_device_takes_only_the_paired_devices_own_backup_of_a_known_kind() {
+        let laptop = Pc::new("laptop");
+        let phone = Pc::new("phone");
+        let outgoing = handed_over(&laptop);
+        let app_dir = &phone.context.app_dir;
+        assert!(incoming(app_dir, "laptop", outgoing.manifest.clone()).is_ok());
+        let other = incoming(app_dir, "desktop", outgoing.manifest.clone());
+        assert!(other.err().unwrap().to_string().contains("another device"));
+
+        let mut manifest: serde_json::Value = serde_json::from_slice(&outgoing.manifest).unwrap();
+        manifest["backup_version"] = (BACKUP_VERSION + 1).into();
+        let newer = incoming(app_dir, "laptop", serde_json::to_vec(&manifest).unwrap());
+        assert!(newer.err().unwrap().to_string().contains("cannot read"));
+
+        let mut manifest: serde_json::Value = serde_json::from_slice(&outgoing.manifest).unwrap();
+        manifest["files"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!({ "path": "notes.txt", "bytes": 1, "sha256": "00" }));
+        let odd = incoming(app_dir, "laptop", serde_json::to_vec(&manifest).unwrap());
+        assert!(odd.err().unwrap().to_string().contains("another kind"));
+        assert!(incoming(app_dir, "../laptop", outgoing.manifest).is_err());
+    }
+
+    #[test]
+    fn images_that_came_once_stay_and_only_newer_backups_are_asked_for() {
+        let laptop = Pc::new("laptop");
+        let phone = Pc::new("phone");
+        let outgoing = handed_over(&laptop);
+        let app_dir = &phone.context.app_dir;
+        assert_eq!(held(app_dir, "laptop"), None);
+
+        let mut first = incoming(app_dir, "laptop", outgoing.manifest.clone()).unwrap();
+        assert_eq!(first.wanted().len(), 2, "the database and the cover");
+        bring(&mut first, &outgoing);
+        first.finish().unwrap();
+        assert_eq!(
+            held(app_dir, "laptop").as_deref(),
+            Some(outgoing.created_at.as_str())
+        );
+        phone.act();
+        // Held counts while it waits for the player. One that did not merge
+        // is asked for again.
+        assert_eq!(
+            since(&phone.db, app_dir, "laptop", true),
+            Some(outgoing.created_at.clone())
+        );
+        assert_eq!(since(&phone.db, app_dir, "laptop", false), None);
+
+        let mut again = incoming(app_dir, "laptop", outgoing.manifest.clone()).unwrap();
+        assert_eq!(again.wanted().len(), 1, "the cover is here already");
+        bring(&mut again, &outgoing);
+        again.finish().unwrap();
+
+        let staged = staged(&phone.context, "laptop", false).unwrap();
+        assert!(staged.join(DATABASE_FILE).is_file());
+        discard(&phone.context, "laptop");
+        forget(&phone.context, "laptop");
+        assert_eq!(held(app_dir, "laptop"), None);
+    }
+
+    #[test]
+    fn one_backup_of_a_device_comes_in_at_a_time_and_only_whole() {
+        let laptop = Pc::new("laptop");
+        let phone = Pc::new("phone");
+        let outgoing = handed_over(&laptop);
+        let app_dir = &phone.context.app_dir;
+        let first = incoming(app_dir, "laptop", outgoing.manifest.clone()).unwrap();
+        let second = incoming(app_dir, "laptop", outgoing.manifest.clone());
+        assert!(second.err().unwrap().to_string().contains("already"));
+        // A sender that leaves out a file it was asked for makes nothing whole.
+        let error = first.finish().err().unwrap();
+        assert!(error.to_string().contains("left out"));
+        assert_eq!(held(app_dir, "laptop"), None);
+        assert!(incoming(app_dir, "laptop", outgoing.manifest.clone()).is_ok());
+    }
+
+    #[test]
+    fn a_device_that_played_nothing_hands_over_nothing() {
+        let phone = Pc::new("phone");
+        phone.act();
+        assert!(
+            outgoing(&phone.db, &phone.assets, &phone.context, Duration::ZERO)
+                .unwrap()
+                .is_none()
+        );
+    }
+}
