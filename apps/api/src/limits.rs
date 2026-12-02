@@ -78,6 +78,12 @@ impl Limits {
         self.try_sign_in_at(&format!("{name} {client}"), Instant::now())
     }
 
+    /// The same for a recovery key, counted apart, so wrong passwords never
+    /// lock the recovery key out.
+    pub fn try_recovery(&self, name: &str, client: &str) -> bool {
+        self.try_sign_in_at(&recovery_key(name, client), Instant::now())
+    }
+
     fn try_sign_in_at(&self, key: &str, now: Instant) -> bool {
         // Both count, so tries refused by the quick stop use up the day too.
         let quick = self.sign_ins_by_name_and_client.count(key, now)
@@ -87,12 +93,13 @@ impl Limits {
         quick && daily
     }
 
-    /// Forgets the tries at `name` from `client` after a right password or
-    /// recovery key.
+    /// Forgets the tries at `name` from `client`, of the password and of the
+    /// recovery key, after a right password or recovery key.
     pub fn signed_in(&self, name: &str, client: &str) {
-        let key = format!("{name} {client}");
-        self.sign_ins_by_name_and_client.forget(&key);
-        self.daily_sign_ins_by_name_and_client.forget(&key);
+        for key in [format!("{name} {client}"), recovery_key(name, client)] {
+            self.sign_ins_by_name_and_client.forget(&key);
+            self.daily_sign_ins_by_name_and_client.forget(&key);
+        }
     }
 
     /// Forgets counts whose window has passed and upload locks nobody holds.
@@ -107,6 +114,12 @@ impl Limits {
         }
         self.uploads.prune();
     }
+}
+
+/// The key the tries of a recovery key count under. A client key holds no
+/// space, so no name makes it the key of a password's tries.
+fn recovery_key(name: &str, client: &str) -> String {
+    format!("{name} {client} recovery")
 }
 
 /// Clears expired counts once per window, so the maps only hold keys that
@@ -321,6 +334,20 @@ mod tests {
         assert!(!limits.try_sign_in("anna", "10.0.0.1"));
         limits.signed_in("anna", "10.0.0.1");
         assert!(limits.try_sign_in("anna", "10.0.0.1"));
+    }
+
+    #[test]
+    fn the_recovery_key_counts_apart_and_a_right_one_gives_both_back() {
+        let limits = Limits::new();
+        for _ in 0..LOGIN_FAILURES_PER_WINDOW_PER_NAME_AND_CLIENT {
+            assert!(limits.try_sign_in("anna", "10.0.0.1"));
+            assert!(limits.try_recovery("anna", "10.0.0.1"));
+        }
+        assert!(!limits.try_sign_in("anna", "10.0.0.1"));
+        assert!(!limits.try_recovery("anna", "10.0.0.1"));
+        limits.signed_in("anna", "10.0.0.1");
+        assert!(limits.try_sign_in("anna", "10.0.0.1"));
+        assert!(limits.try_recovery("anna", "10.0.0.1"));
     }
 
     #[test]

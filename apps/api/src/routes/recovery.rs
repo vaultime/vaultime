@@ -38,8 +38,9 @@ pub async fn challenge(
 
 /// Checks a recovery login key. A right one gets the account key wrapped by
 /// the recovery key and a challenge that may only set a new password. The
-/// key is random and long, so it never waits after wrong tries like a
-/// password does, and a forgotten password never locks the owner out.
+/// key is random and long, so wrong tries never make the name wait as a
+/// password's do, and they count apart from the password's at each address,
+/// so a forgotten password never locks the owner out.
 pub async fn recover(
     State(state): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -50,7 +51,7 @@ pub async fn recover(
     let presented = login_hash(&LoginKind::Recovery, &payload.recovery_login_key)?;
     let client = client_key(&state.config, peer, &headers);
     let limits = &state.limits;
-    if !limits.auth_by_client.allow(&client) || !limits.try_sign_in(&name, &client) {
+    if !limits.auth_by_client.allow(&client) || !limits.try_recovery(&name, &client) {
         return Err(AppError::too_many_requests());
     }
     let row = sqlx::query_as::<_, (Uuid, String, String, String)>(
@@ -219,7 +220,9 @@ mod tests {
     use sqlx::PgPool;
     use uuid::Uuid;
 
-    use crate::constants::MAX_OPEN_CHALLENGES_PER_ACCOUNT;
+    use crate::constants::{
+        LOGIN_FAILURES_PER_WINDOW_PER_NAME_AND_CLIENT, MAX_OPEN_CHALLENGES_PER_ACCOUNT,
+    };
     use crate::testing::{NewAccount, Server, error_of};
 
     /// What the app sends for a new password made from `seed`.
@@ -332,6 +335,31 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(counted, 0);
+    }
+
+    #[sqlx::test]
+    async fn wrong_passwords_never_hold_up_the_recovery_key(db: PgPool) {
+        let server = Server::new(db);
+        let anna = NewAccount::new("anna");
+        server.sign_up_device(&anna).await;
+        let login = |key: String| json!({ "username": "anna", "login_key": key });
+        let from_home = |path: &'static str, body: Value| {
+            let server = &server;
+            async move { server.send_from("10.0.0.1", Method::POST, path, body).await }
+        };
+        for _ in 0..LOGIN_FAILURES_PER_WINDOW_PER_NAME_AND_CLIENT {
+            from_home("/v2/auth/login", login("00".repeat(32))).await;
+        }
+        let (status, _) = from_home("/v2/auth/login", login(anna.login_key())).await;
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+
+        // A right recovery key gives the password its tries back too.
+        let recover =
+            json!({ "username": "anna", "recovery_login_key": anna.recovery_login_key() });
+        let (status, answer) = from_home("/v2/auth/recover", recover).await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        let (status, _) = from_home("/v2/auth/login", login(anna.login_key())).await;
+        assert_eq!(status, StatusCode::OK);
     }
 
     #[sqlx::test]
