@@ -1,0 +1,73 @@
+// SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { firstAddressOf } from "@/lib/pairing";
+import type { PairedDevice } from "@/lib/types";
+import { PairWithDialog } from "./PairWithDialog";
+
+const core = vi.hoisted(() => ({
+  pairingJoinTyped: vi.fn(async (): Promise<PairedDevice | undefined> => undefined),
+}));
+vi.mock("@/lib/tauri", async (original) => ({ ...(await original<object>()), ...core }));
+
+const HOST: PairedDevice = {
+  device_id: "desktop",
+  name: "Desktop",
+  platform: "windows",
+  role: "host",
+  paired_at: "2026-12-03T01:00:00Z",
+  last_sync: null,
+  last_error: null,
+  waiting: null,
+};
+
+function typeAndPair(address: string, code: string) {
+  fireEvent.change(screen.getByLabelText("Address"), { target: { value: address } });
+  fireEvent.change(screen.getByLabelText("Code"), { target: { value: code } });
+  fireEvent.click(screen.getByRole("button", { name: "Pair" }));
+}
+
+describe("pairing with another PC", () => {
+  beforeEach(() => vi.clearAllMocks());
+
+  it("pairs by the address and the code typed, once the other PC lets it", async () => {
+    core.pairingJoinTyped.mockResolvedValue(HOST);
+    const onPaired = vi.fn();
+    render(<PairWithDialog open onOpenChange={vi.fn()} onPaired={onPaired} />);
+    expect(screen.getByText("Pair with another PC")).toBeTruthy();
+    expect((screen.getByRole("button", { name: "Pair" }) as HTMLButtonElement).disabled).toBe(true);
+
+    typeAndPair("192.168.1.20:41234", "7k2m 9qxa");
+    await waitFor(() => expect(onPaired).toHaveBeenCalledWith(HOST, false));
+    expect(core.pairingJoinTyped).toHaveBeenCalledWith("192.168.1.20:41234", "7k2m 9qxa");
+  });
+
+  it("still reports a pairing the computer finished after Cancel, as cancelled", async () => {
+    let finish: (device: PairedDevice) => void = () => {};
+    core.pairingJoinTyped.mockReturnValue(new Promise((resolve) => (finish = resolve)));
+    const onPaired = vi.fn();
+    const { rerender } = render(<PairWithDialog open onOpenChange={vi.fn()} onPaired={onPaired} />);
+    typeAndPair("192.168.1.20:41234", "7k2m 9qxa");
+    expect(await screen.findByRole("status")).toBeTruthy();
+    rerender(<PairWithDialog open={false} onOpenChange={vi.fn()} onPaired={onPaired} />);
+    finish(HOST);
+    await waitFor(() => expect(onPaired).toHaveBeenCalledWith(HOST, true));
+  });
+
+  it("keeps what was typed and says why a pairing failed", async () => {
+    core.pairingJoinTyped.mockRejectedValue(new Error("That code has a typo. Check it and try again."));
+    render(<PairWithDialog open onOpenChange={vi.fn()} onPaired={vi.fn()} />);
+    typeAndPair("192.168.1.20:41234", "7k2m");
+    expect(await screen.findByText("That code has a typo. Check it and try again.")).toBeTruthy();
+    expect((screen.getByLabelText("Code") as HTMLInputElement).value).toBe("7k2m");
+  });
+
+  it("reads the first address of a scanned code", () => {
+    expect(firstAddressOf("vaultime-pair:1?a=192.168.1.20%3A41234%2C10.0.0.5%3A41234&k=x&x=y")).toBe(
+      "192.168.1.20:41234",
+    );
+    expect(firstAddressOf("not a code")).toBeNull();
+  });
+});
