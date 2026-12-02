@@ -6,5 +6,39 @@
 //! each pinning the other's key. Every backup that comes in goes through the
 //! merge checks like one from the sync folder.
 
+use std::sync::{Mutex, PoisonError};
+
+use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+
+use crate::error::{Result, VaultimeError};
+use crate::secure_storage;
+
 pub mod code;
+pub mod pins;
 pub mod wire;
+
+/// This install's static key for pairings, made on first use and kept in
+/// the credential store, so no backup carries it.
+pub fn own_key() -> Result<wire::Key> {
+    static KEY: Mutex<Option<wire::Key>> = Mutex::new(None);
+    let mut held = KEY.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(key) = *held {
+        return Ok(key);
+    }
+    let key = if let Some(stored) = secure_storage::load_pairing_key()? {
+        URL_SAFE_NO_PAD
+            .decode(stored)
+            .ok()
+            .and_then(|bytes| bytes.try_into().ok())
+            .ok_or_else(|| VaultimeError::Invalid("The stored pairing key is damaged.".into()))?
+    } else {
+        let mut key = [0; wire::KEY_BYTES];
+        getrandom::fill(&mut key)
+            .map_err(|error| VaultimeError::Invalid(format!("no randomness for a key: {error}")))?;
+        secure_storage::store_pairing_key(&URL_SAFE_NO_PAD.encode(key))?;
+        key
+    };
+    *held = Some(key);
+    Ok(key)
+}

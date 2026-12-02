@@ -13,10 +13,11 @@ use crate::error::{Result, VaultimeError};
 // Renaming the service or an account would lose the stored logins and keys.
 // Development builds keep their own entries, as a renewal from one would end
 // the sign-in of the installed app.
+const INSTALLED_SERVICE: &str = "de.codfish.vaultime";
 const KEYRING_SERVICE: &str = if cfg!(debug_assertions) {
     "de.codfish.vaultime.dev"
 } else {
-    "de.codfish.vaultime"
+    INSTALLED_SERVICE
 };
 const CLOUD_SESSION_ACCOUNT: &str = "cloud-session";
 const CLOUD_BACKUP_KEY_ACCOUNT_PREFIX: &str = "cloud-backup-key:";
@@ -26,6 +27,8 @@ const ACCOUNT_KEY_ACCOUNT_PREFIX: &str = "cloud-account-key:";
 /// The fingerprint of a server's own certificate the player trusted, by
 /// its address. It stays with this device, as backups leave the store out.
 const SERVER_CERTIFICATE_ACCOUNT_PREFIX: &str = "cloud-server-certificate:";
+/// This install's static key for pairings over the network at home.
+const PAIRING_KEY_ACCOUNT: &str = "pairing-key";
 
 #[cfg(not(test))]
 use keyring_store as store;
@@ -73,6 +76,14 @@ pub fn store_server_certificate(address: &str, fingerprint: &str) -> Result<()> 
 
 pub fn load_server_certificate(address: &str) -> Result<Option<String>> {
     store::get(&format!("{SERVER_CERTIFICATE_ACCOUNT_PREFIX}{address}"))
+}
+
+pub fn store_pairing_key(stored: &str) -> Result<()> {
+    store::set(PAIRING_KEY_ACCOUNT, stored)
+}
+
+pub fn load_pairing_key() -> Result<Option<String>> {
+    store::get(PAIRING_KEY_ACCOUNT)
 }
 
 pub fn clear_account_key(account_id: &str) -> Result<()> {
@@ -165,6 +176,17 @@ mod keyring_store {
         super::KEYRING_SERVICE
     };
 
+    /// The pairing key goes with the pins next to the database, which a
+    /// development build shares with the installed app, so both keep it in
+    /// the installed app's entry.
+    fn service(account: &str) -> &'static str {
+        if account == super::PAIRING_KEY_ACCOUNT && !cfg!(test) {
+            super::INSTALLED_SERVICE
+        } else {
+            SERVICE
+        }
+    }
+
     pub(super) fn get(account: &str) -> Result<Option<String>> {
         match entry(account)?.get_password() {
             Ok(value) => Ok(Some(value)),
@@ -185,7 +207,7 @@ mod keyring_store {
     }
 
     fn entry(account: &str) -> Result<Entry> {
-        Entry::new(SERVICE, account).map_err(|error| {
+        Entry::new(service(account), account).map_err(|error| {
             VaultimeError::Cloud(format!("failed to access secure storage: {error}"))
         })
     }
