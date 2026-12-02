@@ -17,7 +17,7 @@ use crate::constants::PROCESS_SETTLED_SECS;
 use crate::paths::{file_name, path_key};
 
 /// A snapshot of a running process relevant for game matching.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct RunningProcess {
     /// OS process ID.
     pub pid: u32,
@@ -78,9 +78,9 @@ struct Program {
     /// When the process started, so an id taken over by a new process with
     /// the same program, as every Wine process has, is not taken for it.
     started: u64,
-    name: String,
-    exe_path: Option<String>,
-    command: Option<String>,
+    /// The process as the tick read it, kept whole so its path key is
+    /// worked out once.
+    process: RunningProcess,
 }
 
 #[cfg(not(windows))]
@@ -93,8 +93,8 @@ impl Program {
     /// start, so a process younger than `PROCESS_SETTLED_SECS` is read again.
     fn holds(&self, started: u64, exe_path: Option<&str>, run_time_secs: u64) -> bool {
         self.started == started
-            && self.exe_path.as_deref() == exe_path
-            && (self.command.is_some() || exe_path.is_none())
+            && self.process.exe_path.as_deref() == exe_path
+            && (self.process.command.is_some() || exe_path.is_none())
             && run_time_secs >= PROCESS_SETTLED_SECS
     }
 }
@@ -105,8 +105,9 @@ impl Program {
 struct Known {
     /// The program as the id names it, in the form of the kernel.
     image: String,
-    name: String,
-    exe_path: Option<String>,
+    /// The process as the tick read it, kept whole so its path key is
+    /// worked out once.
+    process: RunningProcess,
 }
 
 impl Default for ProcessList {
@@ -141,10 +142,8 @@ impl ProcessList {
             windows_list::shown_path,
         );
         self.known
-            .iter()
-            .map(|(&pid, process)| {
-                RunningProcess::new(pid, process.name.clone(), process.exe_path.clone(), None)
-            })
+            .values()
+            .map(|known| known.process.clone())
             .collect()
     }
 
@@ -181,40 +180,39 @@ impl ProcessList {
                 // leaves its own copy as it was.
                 Some(_) => Program {
                     started,
-                    name: proc_file(pid, "comm").map_or_else(
-                        || process.name().to_string_lossy().into_owned(),
-                        |comm| comm.trim_end().to_owned(),
-                    ),
-                    exe_path,
-                    command: proc_file(pid, "cmdline").map_or_else(
-                        || first_arg(process.cmd()),
-                        |line| {
-                            line.split('\0')
-                                .next()
-                                .filter(|arg| !arg.is_empty())
-                                .map(str::to_owned)
-                        },
+                    process: RunningProcess::new(
+                        pid,
+                        proc_file(pid, "comm").map_or_else(
+                            || process.name().to_string_lossy().into_owned(),
+                            |comm| comm.trim_end().to_owned(),
+                        ),
+                        exe_path,
+                        proc_file(pid, "cmdline").map_or_else(
+                            || first_arg(process.cmd()),
+                            |line| {
+                                line.split('\0')
+                                    .next()
+                                    .filter(|arg| !arg.is_empty())
+                                    .map(str::to_owned)
+                            },
+                        ),
                     ),
                 },
                 None => Program {
                     started,
-                    name: process.name().to_string_lossy().into_owned(),
-                    exe_path,
-                    command: first_arg(process.cmd()),
+                    process: RunningProcess::new(
+                        pid,
+                        process.name().to_string_lossy().into_owned(),
+                        exe_path,
+                        first_arg(process.cmd()),
+                    ),
                 },
             };
             self.programs.insert(pid, program);
         }
         self.programs
-            .iter()
-            .map(|(&pid, program)| {
-                RunningProcess::new(
-                    pid,
-                    program.name.clone(),
-                    program.exe_path.clone(),
-                    program.command.clone(),
-                )
-            })
+            .values()
+            .map(|program| program.process.clone())
             .collect()
     }
 
@@ -289,9 +287,8 @@ fn carry_over(
                     continue;
                 };
                 Known {
-                    exe_path: shown_path(pid),
+                    process: RunningProcess::new(pid, name, shown_path(pid), None),
                     image,
-                    name,
                 }
             }
         };
@@ -1211,8 +1208,8 @@ mod tests {
         let mut ids: Vec<u32> = first.keys().copied().collect();
         ids.sort_unstable();
         assert_eq!(ids, [1, 4]);
-        assert_eq!(first[&1].name, "game.exe");
-        assert_eq!(first[&1].exe_path.as_deref(), Some("C:\\shown\\1"));
+        assert_eq!(first[&1].process.name, "game.exe");
+        assert_eq!(first[&1].process.exe_path.as_deref(), Some("C:\\shown\\1"));
         opened.sort_unstable();
         assert_eq!(opened, [1, 4]);
 
@@ -1229,8 +1226,8 @@ mod tests {
         );
         assert_eq!(opened, [4]);
         assert_eq!(second[&1], first[&1]);
-        assert_eq!(second[&4].name, "other.exe");
-        assert!(second[&4].exe_path.is_none());
+        assert_eq!(second[&4].process.name, "other.exe");
+        assert!(second[&4].process.exe_path.is_none());
 
         let third = carry_over(second, vec![4], |pid| image(&[(4, other)], pid), |_| None);
         assert_eq!(third.keys().copied().collect::<Vec<_>>(), [4]);
@@ -1293,11 +1290,14 @@ mod tests {
     fn what_a_tick_saw_of_a_young_process_is_read_again() {
         let preloader = Program {
             started: 100,
-            name: "wine64-preloade".into(),
-            exe_path: Some("/usr/bin/wine64-preloader".into()),
-            command: Some("/usr/bin/wine64-preloader".into()),
+            process: RunningProcess::new(
+                1,
+                "wine64-preloade".into(),
+                Some("/usr/bin/wine64-preloader".into()),
+                Some("/usr/bin/wine64-preloader".into()),
+            ),
         };
-        let exe = preloader.exe_path.clone();
+        let exe = preloader.process.exe_path.clone();
         let exe = exe.as_deref();
         // Wine renames it and moves the game's path over its command line
         // within its first ticks.
@@ -1309,7 +1309,10 @@ mod tests {
         assert!(!preloader.holds(100, Some("/usr/bin/sleep"), 3_600));
         // So is a command line still empty while there is a path.
         let empty = Program {
-            command: None,
+            process: RunningProcess {
+                command: None,
+                ..preloader.process.clone()
+            },
             ..preloader
         };
         assert!(!empty.holds(100, exe, 3_600));
@@ -1385,8 +1388,14 @@ mod tests {
 
     #[test]
     fn list_processes_runs() {
-        let procs = ProcessList::default().refresh();
+        let mut list = ProcessList::default();
+        list.refresh();
+        // The second tick hands out the processes it kept.
+        let procs = list.refresh();
         // Should at least find the current test process.
         assert!(!procs.is_empty());
+        for process in &procs {
+            assert_eq!(process.exe_key, process.exe_path.as_deref().map(path_key));
+        }
     }
 }
