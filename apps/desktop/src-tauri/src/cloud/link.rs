@@ -523,6 +523,23 @@ fn ended(reason: LinkEnd) -> LinkStatus {
     LinkStatus::Ended { reason }
 }
 
+/// Whether the device `device_id` with `keys`, as the other side of a link
+/// names itself, would take the place of this device, of a device known
+/// here by other keys or of one seen without any, whose play would then
+/// merge as its own.
+fn takes_a_place(
+    own: &OwnLedger,
+    device_id: &str,
+    keys: &[String],
+    known: Known<'_>,
+) -> Result<bool> {
+    if device_id == own.device_id {
+        return Ok(true);
+    }
+    let offered: HashSet<String> = keys.iter().cloned().collect();
+    Ok(!known(device_id)?.is_some_and(|known| known.is_subset(&offered)))
+}
+
 /// The request of the phone that joined, with what both agree on, or why
 /// this PC does not let it ask.
 fn read_request(
@@ -542,11 +559,7 @@ fn read_request(
     else {
         return Ok(Err(LinkEnd::Unreadable));
     };
-    // A phone never takes the place of this PC, of a device known by other
-    // keys or of one seen without any, which would merge its play as theirs.
-    let offered: HashSet<String> = request.ledger_keys.iter().cloned().collect();
-    let known = known(&request.device_id)?;
-    if request.device_id == own.device_id || !known.is_some_and(|keys| keys.is_subset(&offered)) {
+    if takes_a_place(own, &request.device_id, &request.ledger_keys, known)? {
         return Ok(Err(LinkEnd::KnownDevice));
     }
     let heard = transcript(&link.text, &phone_key, &raw);
@@ -773,9 +786,10 @@ fn start_join(code: LinkCode, text: &str, me: &OwnLedger, name: &str) -> Result<
 }
 
 /// Asks for the sign-in the PC let this phone in with. Once it comes, it
-/// checks that it is the account of the code and this device, keeps it and
-/// records with `trust` the keys of the PC that let it in.
-pub fn claim(me: &OwnLedger, trust: Trust<'_>) -> Result<ClaimStatus> {
+/// checks that it is the account of the code and this device, and with
+/// `known` that the PC takes no place here, as the PC checks the phone. It
+/// then keeps it and records with `trust` the keys of the PC that let it in.
+pub fn claim(me: &OwnLedger, known: Known<'_>, trust: Trust<'_>) -> Result<ClaimStatus> {
     let mut guard = joining();
     let Some(PhoneLink::Joined(joining)) = guard.as_ref() else {
         return Err(no_code());
@@ -813,6 +827,16 @@ pub fn claim(me: &OwnLedger, trust: Trust<'_>) -> Result<ClaimStatus> {
         || grant.device_id == me.device_id
     {
         return Err(foreign());
+    }
+    if takes_a_place(me, &grant.device_id, &grant.ledger_keys, known)? {
+        return Err(VaultimeError::Invalid(
+            concat!(
+                "That computer is known here by other keys, so this ",
+                device!(),
+                " does not join through it."
+            )
+            .into(),
+        ));
     }
     if let Some(pin) = &joining.code.pin {
         secure_storage::store_server_certificate(&joining.code.server, pin)?;
@@ -1248,6 +1272,7 @@ mod tests {
     /// session the server hands out. Hands back the server's address, how
     /// the claim went and the keys the phone trusted.
     fn claimed(
+        known: Known<'_>,
         answer: impl FnOnce(&Agreement, Grant, Value) -> String,
     ) -> (String, Result<ClaimStatus>, Trusted) {
         let phone = device("phone-1", "b");
@@ -1276,7 +1301,7 @@ mod tests {
             vec![("200 OK", answer(&agreement, grant, session))]
         });
         let mut trusted = Vec::new();
-        let claimed = claim(&phone, &mut |device, keys| {
+        let claimed = claim(&phone, known, &mut |device, keys| {
             trusted.push((device.to_owned(), keys.clone()));
             Ok(())
         });
@@ -1287,8 +1312,10 @@ mod tests {
     #[test]
     fn a_phone_keeps_the_sign_in_and_the_keys_of_the_grant_it_claimed() {
         let _turn = turn();
-        let (address, claimed, trusted) =
-            claimed(|agreement, grant, session| claim_answer(agreement, &grant, &session));
+        let same = |_: &str| Ok(Some(HashSet::from(["a".repeat(64)])));
+        let (address, claimed, trusted) = claimed(&same, |agreement, grant, session| {
+            claim_answer(agreement, &grant, &session)
+        });
         assert_eq!(claimed.unwrap(), ClaimStatus::Joined);
         assert_eq!(
             trusted,
@@ -1332,9 +1359,29 @@ mod tests {
             Box::new(changed(|grant, _| grant.device_id = "phone-1".into())),
         ];
         for answer in answers {
-            let (address, claimed, trusted) = claimed(answer);
+            let (address, claimed, trusted) = claimed(&nobody, answer);
             let error = claimed.unwrap_err();
             assert!(error.to_string().contains("another account"), "{error}");
+            assert!(trusted.is_empty());
+            assert_eq!(session::kept().unwrap(), None);
+            assert_eq!(
+                secure_storage::load_server_certificate(&address).unwrap(),
+                None
+            );
+        }
+    }
+
+    #[test]
+    fn a_phone_keeps_nothing_of_a_pc_known_here_by_other_keys_or_seen_without_any() {
+        let _turn = turn();
+        let other = |_: &str| Ok(Some(HashSet::from(["c".repeat(64)])));
+        let unvouched = |_: &str| Ok(None);
+        for known in [&other as Known<'_>, &unvouched] {
+            let (address, claimed, trusted) = claimed(known, |agreement, grant, session| {
+                claim_answer(agreement, &grant, &session)
+            });
+            let error = claimed.unwrap_err();
+            assert!(error.to_string().contains("known here"), "{error}");
             assert!(trusted.is_empty());
             assert_eq!(session::kept().unwrap(), None);
             assert_eq!(
@@ -1352,7 +1399,7 @@ mod tests {
                 trusted.push((device.to_owned(), keys.clone()));
                 Ok(())
             };
-            match claim(phone, &mut record).unwrap() {
+            match claim(phone, &|_| Ok(Some(HashSet::new())), &mut record).unwrap() {
                 ClaimStatus::Waiting => std::thread::sleep(std::time::Duration::from_millis(200)),
                 ClaimStatus::Joined => return trusted,
                 ClaimStatus::Ended => panic!("the link ended"),

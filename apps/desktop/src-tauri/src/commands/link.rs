@@ -91,14 +91,17 @@ pub async fn cloud_join_link(app: AppHandle) -> Result<String, VaultimeError> {
 }
 
 /// Asks for the sign-in the PC let this phone in with. Once it comes, this
-/// phone trusts the ledger keys of that PC.
+/// phone trusts the ledger keys of that PC, unless it knows that PC by
+/// other keys.
 #[tauri::command]
 pub async fn cloud_claim_link(app: AppHandle) -> Result<ClaimStatus, VaultimeError> {
     on_blocking_pool(move || {
         let db = app.state::<Arc<Database>>();
-        link::claim(&own_ledger()?, &mut |device, keys| {
-            db.with_conn(|conn| ledger::trust_keys(conn, device, keys))
-        })
+        link::claim(
+            &own_ledger()?,
+            &|device| db.with_conn(|conn| ledger::known_keys(conn, device)),
+            &mut |device, keys| db.with_conn(|conn| ledger::trust_keys(conn, device, keys)),
+        )
     })
     .await
 }
