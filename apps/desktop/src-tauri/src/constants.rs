@@ -720,6 +720,8 @@ pub const PAIRING_CODE_ADDRESSES: usize = 4;
 pub const PAIRING_TYPED_SYMBOLS: usize = 26;
 /// How long the host waits for the player to let a device pair.
 pub const PAIRING_APPROVE_SECS: u64 = 2 * 60;
+/// The largest manifest of a backup a paired device takes.
+pub const PAIRING_MANIFEST_BYTES: u64 = 8 * 1024 * 1024;
 /// The largest database of a backup a paired device takes.
 pub const PAIRING_DATABASE_BYTES: u64 = 512 * 1024 * 1024;
 /// The most images of a backup a paired device takes in one sync.
@@ -728,6 +730,8 @@ pub const PAIRING_ARTWORK_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 pub const PAIRING_CODE_GROUP_CHARS: usize = 4;
 /// The most an introduction of a device that pairs may take.
 pub const PAIRING_INTRODUCTION_BYTES: usize = 16 * 1024;
+/// The most a greeting or a list of wanted files of a sync may take.
+pub const PAIRING_MESSAGE_BYTES: usize = 1024 * 1024;
 
 // Appearance
 

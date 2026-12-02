@@ -17,6 +17,7 @@ use crate::secure_storage;
 pub mod code;
 pub mod pair;
 pub mod pins;
+pub mod sync;
 pub mod wire;
 
 #[cfg(test)]
