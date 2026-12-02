@@ -13,13 +13,14 @@ import { launcherCounts, launcherTitle } from "@/lib/launchers";
 import { parseVaultimeDate } from "@/lib/time";
 import type { Device, Game, GameLink, GameStatus } from "@/lib/types";
 import { DEVICE } from "@/lib/platform";
+import { capitalize } from "@/lib/words";
 
 export const GAME_GROUPS = {
   none: "None",
   launcher: "Launcher",
   played: "Last played",
   status: "Status",
-  pc: "PC",
+  pc: capitalize(DEVICE),
 } as const;
 
 export type GameGroup = keyof typeof GAME_GROUPS;

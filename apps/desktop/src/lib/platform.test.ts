@@ -50,9 +50,9 @@ describe("what a build can do", () => {
   });
 });
 
-// Lines that mean a PC on every device: the PC a session slept on, the
-// platform of a game, a PC with a Steam account and the log.
-const A_PC_ANYWHERE = ["the PC slept", 'pc: "PC"', "another PC with your Steam account", "logFailure("];
+// Lines that mean a PC on every device: the PC a session slept on, a PC
+// with a Steam account and the log.
+const A_PC_ANYWHERE = ["the PC slept", "another PC with your Steam account", "logFailure("];
 const COMMENT = /^\s*(\/\/|\*|\/\*|\{\/\*)/;
 
 describe("the word for a device that keeps playtime", () => {
