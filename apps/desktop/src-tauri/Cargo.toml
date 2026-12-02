@@ -13,6 +13,8 @@ rust-version = "1.98"
 [lib]
 name = "vaultime_lib"
 crate-type = ["cdylib", "rlib"]
+# No doc comment holds an example, so the doc test pass would find nothing.
+doctest = false
 
 [build-dependencies]
 tauri-build = { version = "2.8", features = [] }
@@ -127,13 +129,43 @@ unnecessary_wraps = "allow"
 cast_possible_truncation = "allow"
 cast_possible_wrap = "allow"
 
-# Tests and `tauri dev` decode, scale and draw artwork too, and stretch
-# passwords, which takes many seconds unoptimized. Only these crates build
-# optimized there.
+# Tests and `tauri dev` decode, scale and draw artwork too, stretch
+# passwords, sign every ledger entry and run SQLite, which takes many seconds
+# unoptimized. Only these crates build optimized there.
 [profile.dev.package.argon2]
 opt-level = 3
 
 [profile.dev.package.blake2]
+opt-level = 3
+
+[profile.dev.package.libsqlite3-sys]
+opt-level = 3
+
+[profile.dev.package.curve25519-dalek]
+opt-level = 3
+
+[profile.dev.package.ed25519-dalek]
+opt-level = 3
+
+[profile.dev.package.x25519-dalek]
+opt-level = 3
+
+[profile.dev.package.sha2]
+opt-level = 3
+
+[profile.dev.package.blake3]
+opt-level = 3
+
+[profile.dev.package.chacha20]
+opt-level = 3
+
+[profile.dev.package.poly1305]
+opt-level = 3
+
+[profile.dev.package.chacha20poly1305]
+opt-level = 3
+
+[profile.dev.package.aes]
 opt-level = 3
 
 [profile.dev.package.image]
