@@ -109,6 +109,15 @@ await_api() {
   return 1
 }
 
+# Fails when the API in container $1 logged an error. Some failures, like a
+# failed artwork cleanup, are only logged.
+no_errors() {
+  if docker logs "$1" 2>&1 | grep "ERROR"; then
+    echo "$1 logged errors" >&2
+    return 1
+  fi
+}
+
 echo "== sign-ups closed by default"
 start_api "$closed_api" "$closed_port"
 closed_url="http://127.0.0.1:$closed_port"
@@ -117,6 +126,7 @@ closed_url="http://127.0.0.1:$closed_port"
   || { echo "an API with sign-ups closed took a new account"; exit 1; }
 [ "$(curl -fsS "$closed_url/healthz" | field signups_open)" = False ] \
   || { echo "the health check of a closed API said sign-ups were open"; exit 1; }
+no_errors "$closed_api"
 docker rm -f -v "$closed_api" >/dev/null
 
 echo "== sign-ups with a code"
@@ -132,6 +142,7 @@ sign_up_with() {
   || { echo "an API with a code took a wrong one"; exit 1; }
 [ "$(sign_up_with coded ",\"signup_code\":\"$signup_code\"")" = 201 ] \
   || { echo "an API with a code refused the right one"; exit 1; }
+no_errors "$closed_api"
 docker rm -f -v "$closed_api" >/dev/null
 
 # The round trip needs two kept backups. A reused refresh token ends its
@@ -379,10 +390,8 @@ assert lap in kept and desk in kept and stray not in kept, kept
 print("each PC kept its newest backup")
 EOF
 
-# Some failures, like a failed artwork cleanup, are only logged. The reused
-# refresh token above is expected to log a warning, not an error.
-if docker logs "$api" 2>&1 | grep "ERROR" || docker logs "$small_api" 2>&1 | grep "ERROR"; then
-  echo "The API logged errors"
-  exit 1
-fi
+# The reused refresh token above is expected to log a warning, not an error.
+no_errors "$api"
+no_errors "$small_api"
+no_errors "$tls_api"
 echo "Cloud round trip passed"
