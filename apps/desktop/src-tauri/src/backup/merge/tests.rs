@@ -2183,6 +2183,42 @@ fn a_fresh_install_that_declines_the_takeover_stays_the_pc_it_is() {
 }
 
 #[test]
+fn a_fresh_install_never_continues_as_a_phone() {
+    let phone = Pc::new("phone");
+    let game = phone.game("Balatro", None);
+    let played = phone.play(&game, 20);
+    let fresh = Pc::new("fresh");
+    let offered = |backup: &Path| {
+        fresh.act();
+        crate::backup::inspect_local_backup(&fresh.db, backup)
+            .unwrap()
+            .continues_as
+    };
+    assert!(offered(&phone.back_up()).is_some());
+
+    // The same backup, made by Android, which goes on reading under its id.
+    phone
+        .db
+        .with_conn(|conn| {
+            conn.execute(
+                "UPDATE devices SET platform = 'android' WHERE id = 'phone'",
+                [],
+            )
+            .map_err(map_db)
+        })
+        .unwrap();
+    let backup = phone.back_up();
+    assert_eq!(offered(&backup), None);
+    let summary =
+        import_local_backup(&fresh.db, &fresh.assets, &fresh.context, &backup, true).unwrap();
+    assert_eq!(summary.continues_as, None);
+    fresh.act();
+    assert_eq!(ledger::this_device().unwrap(), "fresh");
+    assert_eq!(fresh.status(&played), STATUS_LOCAL);
+    assert!(fresh.adopted(&played));
+}
+
+#[test]
 fn a_pc_set_up_again_gets_its_sessions_back_after_the_other_pc_confirmed_its_new_key() {
     let laptop = Pc::new("laptop");
     let desktop = Pc::new("desktop");

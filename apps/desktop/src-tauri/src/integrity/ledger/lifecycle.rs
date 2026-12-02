@@ -205,13 +205,14 @@ pub struct Takeover {
 /// The takeover a restore of a backup of `source`, whose database is
 /// `staged`, would bring this PC in `local`. None unless this PC may take
 /// over, `source` is another PC and the backup holds a sound ledger that
-/// names it.
+/// names it. Never for a phone's backup, as the phone goes on reading its
+/// usage history under its id.
 pub(crate) fn plan_takeover(
     local: &Connection,
     staged: &Connection,
     source: &str,
 ) -> Result<Option<Takeover>> {
-    if source == this_device()? || !may_take_over(local)? {
+    if source == this_device()? || !may_take_over(local)? || is_phone(staged, source)? {
         return Ok(None);
     }
     let keys = claimed_keys(staged, source)?;
@@ -223,6 +224,17 @@ pub(crate) fn plan_takeover(
         name: crate::db::repo::devices::clean_name_of(staged, source)?,
         keys,
     }))
+}
+
+/// Whether `conn` names `device` a phone, as an Android build registers
+/// itself by `std::env::consts::OS`.
+fn is_phone(conn: &Connection, device: &str) -> Result<bool> {
+    conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM devices WHERE id = ?1 AND platform = 'android')",
+        [device],
+        |row| row.get(0),
+    )
+    .map_err(ledger_error)
 }
 
 /// A takeover under way. Dropped before `keep`, it puts this PC's identity

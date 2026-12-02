@@ -64,7 +64,7 @@ With the switch on:
 - The ledger notes the takeover with the keys it took over, so it shows and can be checked.
 - Sessions the PC played after that backup, which another PC took in, come back as this PC's own with the next merge of that PC, as long as that PC checked them only with keys this PC counts as its own, the old ones or the new one.
 
-Only a fresh install takes over: one without sessions, merges or restores of its own. A PC with history of its own restores another PC's backup as described under [Backups](backups.md#restoring). Restart Vaultime after the restore to finish. Until then it does not track. Automatic backups still run and already carry the PC it continues as.
+Only a fresh install takes over: one without sessions, merges or restores of its own. It never continues as a phone, which goes on reading its play under its own id, so a phone's backup comes in as another device's. A PC with history of its own restores another PC's backup as described under [Backups](backups.md#restoring). Restart Vaultime after the restore to finish. Until then it does not track. Automatic backups still run and already carry the PC it continues as.
 
 > [!CAUTION]
 > Taking over trusts the backup the way a new PC trusts any PC it has never seen. The same goes for the first merge after it: a PC this one has never seen is taken at its word, also for the sessions it says it took in from this PC. A made up backup can therefore bring in made up play that reads as this PC's own, just as it could bring in made up play of a new PC on any install.
