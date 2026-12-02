@@ -226,17 +226,23 @@ fn a_guest_the_host_did_not_pin_gets_nothing_and_notes_why() {
         vec![listener.local_addr().unwrap().to_string()],
     );
 
-    thread::scope(|scope| {
+    let failed = thread::scope(|scope| {
         let served = scope.spawn(|| {
             host.act();
             let (stream, _) = listener.accept().unwrap();
             host::serve_one(stream, &host.local)
         });
         guest.act();
-        assert!(device::sync_with(&guest.local, "host").is_err());
+        let failed = device::sync_with(&guest.local, "host").unwrap_err();
         assert!(served.join().unwrap().is_err());
+        failed
     });
     assert_eq!(guest.sessions(), 0);
     let kept = pins::load(&guest.local.app.app_dir).unwrap();
-    assert!(kept.hosts().next().unwrap().last_error.is_some());
+    // As the page says it, without the category of the log.
+    assert_eq!(
+        kept.hosts().next().unwrap().last_error,
+        Some(failed.user_message())
+    );
+    assert_ne!(failed.user_message(), failed.to_string());
 }

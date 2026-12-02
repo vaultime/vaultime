@@ -185,7 +185,7 @@ pub fn sync_with(local: &Local, device_id: &str) -> Result<Synced> {
                     kept.addresses.clone_from(addresses);
                 }
             }
-            Err(error) => kept.last_error = Some(error.to_string()),
+            Err(error) => kept.last_error = Some(error.user_message()),
         }
     })?;
     let synced = result.map(|(synced, _)| synced)?;
