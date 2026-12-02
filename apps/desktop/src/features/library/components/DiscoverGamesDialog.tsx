@@ -84,7 +84,8 @@ export function DiscoverGamesDialog({
     };
   }, [open]);
 
-  // Start over every time the dialog opens, with the found games if there are any.
+  // Start over every time the dialog opens, with the found games if there are
+  // any. A scan or an import from before it closed goes on and shows.
   const [wasOpen, setWasOpen] = useState(open);
   if (open !== wasOpen) {
     setWasOpen(open);
@@ -96,8 +97,6 @@ export function DiscoverGamesDialog({
       setShownFound(found ?? null);
       setApart(new Set());
       setError(null);
-      setScanning(false);
-      setImporting(false);
     }
   }
 
@@ -145,7 +144,8 @@ export function DiscoverGamesDialog({
       // find of one gives way to its row above.
       const launcherPaths = new Set([...steamGames, ...launcherGames].map((game) => pathKey(game.executable_path)));
       const keptSeen = seen.filter((game) => !launcherPaths.has(pathKey(game.executable_path)));
-      setSeen(keptSeen);
+      // Rows handled while the scan ran stay gone.
+      setSeen((current) => current.filter((game) => !launcherPaths.has(pathKey(game.executable_path))));
       const seenPaths = new Set(keptSeen.map((game) => pathKey(game.executable_path)));
       for (const [path, game] of byPath) {
         if (game.source === FOLDER_SCAN && seenPaths.has(pathKey(path))) byPath.delete(path);
