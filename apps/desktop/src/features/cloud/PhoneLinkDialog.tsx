@@ -137,8 +137,9 @@ function PhoneLinkContent({ onClose, onJoined }: { onClose: () => void; onJoined
       setLink(null);
       const opened = await openLink();
       linkOpen.current = true;
+      // The dialog closed while the link opened.
+      if (closed.current) return endLink();
       // The code holds the link's secret, so no frame of it reaches a shared screen.
-      if (closed.current) return;
       await protectWindow(true).catch(() => {});
       if (closed.current) {
         void protectWindow(false).catch(() => {});

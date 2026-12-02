@@ -75,6 +75,18 @@ describe("adding a phone", () => {
     expect(core.protectWindow).toHaveBeenLastCalledWith(false);
   });
 
+  it("ends a link that opened after the dialog closed", async () => {
+    let opened = () => {};
+    const { cloud, close } = renderDialog(() => ({ state: "waiting" }));
+    cloud.openLink.mockImplementationOnce(() => new Promise((resolve) => (opened = () => resolve(OPENED))));
+    fireEvent.click(screen.getByRole("button", { name: "Show the code" }));
+    await waitFor(() => expect(cloud.openLink).toHaveBeenCalled());
+    close();
+    await act(async () => opened());
+    expect(cloud.closeLink).toHaveBeenCalledOnce();
+    expect(core.protectWindow).not.toHaveBeenCalled();
+  });
+
   it("lets a phone in only once the player compared the digits", async () => {
     const { cloud, onJoined } = renderDialog((approved) => (approved ? { state: "joined", name: "Pixel 9" } : ASKING));
     fireEvent.click(screen.getByRole("button", { name: "Show the code" }));
