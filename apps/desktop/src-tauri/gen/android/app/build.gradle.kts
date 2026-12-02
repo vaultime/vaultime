@@ -25,6 +25,19 @@ android {
         versionCode = tauriProperties.getProperty("tauri.android.versionCode", "1").toInt()
         versionName = tauriProperties.getProperty("tauri.android.versionName", "1.0")
     }
+    signingConfigs {
+        // The release key the release workflow hands over, so each update
+        // installs over the app players have. Builds without it take the
+        // debug key, so test builds install.
+        System.getenv("VAULTIME_ANDROID_KEYSTORE")?.let { keystore ->
+            create("release") {
+                storeFile = file(keystore)
+                storePassword = System.getenv("VAULTIME_ANDROID_KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("VAULTIME_ANDROID_KEY_ALIAS") ?: "vaultime"
+                keyPassword = System.getenv("VAULTIME_ANDROID_KEYSTORE_PASSWORD")
+            }
+        }
+    }
     buildTypes {
         getByName("debug") {
             manifestPlaceholders["usesCleartextTraffic"] = "true"
@@ -39,9 +52,7 @@ android {
             }
         }
         getByName("release") {
-            // Signed with the debug key until releases get a key of their own,
-            // so test builds install.
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
             optimization {
                enable = true
             }
