@@ -1,8 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Play time per day, week, month or year, added up from the slices, and
-//! clock time with a game running, from the stretches beside them.
+//! Play time per day, month, year or hour of the week, added up from the
+//! slices, and clock time with a game running, from the stretches beside
+//! them.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
@@ -472,7 +473,7 @@ pub fn fill_set_aside(
 /// copies ran at the same time, like linked installs or two PCs, the quarter
 /// hour holds no more than it lasts, shared by what each copy ran. Their
 /// active and idle time shrink alike. A slice that holds more than a quarter
-/// hour on its own, time whose clock went backwards, has no place on the
+/// hour on its own, time without a stretch of clock, has no place on the
 /// clock to share and counts in full.
 fn counted_once(slices: &[(&str, Slice)]) -> Vec<Slice> {
     let mut cells: HashMap<(&str, i64), Vec<usize>> = HashMap::new();
@@ -885,32 +886,9 @@ pub struct LauncherPlay {
     pub runtime_ms: i64,
 }
 
-/// Each launcher's time between the local days `from` and `to`, by the
-/// launcher of the copy that recorded it, the most first. Copies of one game
-/// running at the same time count once, as in `play_totals`.
-pub fn launcher_play<Tz: TimeZone>(
-    db: &Database,
-    live: &LiveSessions,
-    tz: &Tz,
-    from: NaiveDate,
-    to: NaiveDate,
-    now_ms: i64,
-) -> Result<Vec<LauncherPlay>> {
-    let links = games::links(db)?;
-    let range = range_play(
-        db,
-        live,
-        &links,
-        day_start_ms(tz, from),
-        day_start_ms(tz, to),
-        None,
-        now_ms,
-        None,
-    )?;
-    launchers_of(db, &range.slices, &links)
-}
-
-/// Each launcher's time in `slices`, as `launcher_play` gives it.
+/// Each launcher's time in `slices`, by the launcher of the copy that
+/// recorded it, the most first. Copies of one game running at the same time
+/// count once, as in `play_totals`.
 fn launchers_of(
     db: &Database,
     slices: &[(String, Slice)],
@@ -1091,8 +1069,8 @@ fn days_of<Tz: TimeZone>(
 }
 
 /// The days, the hours of the week and the launchers of the stats page for
-/// the local days `from` up to but not including `to`, as `day_totals`,
-/// `play_totals` and `launcher_play` give them, from one read.
+/// the local days `from` up to but not including `to`, as `day_totals` and
+/// `play_totals` give the first two, from one read.
 pub(crate) struct StatsTotals {
     pub days: DayTotals,
     pub hours: Vec<PlayTotal>,

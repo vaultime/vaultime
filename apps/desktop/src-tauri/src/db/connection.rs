@@ -174,7 +174,7 @@ impl Database {
 
     /// The revision of the library. It moves with every write the library
     /// loads and stays while only the counters of running sessions or a
-    /// setting change.
+    /// setting change, except the settings the tracker keeps.
     pub fn revision(&self) -> u64 {
         self.revision.load(Ordering::Acquire)
     }

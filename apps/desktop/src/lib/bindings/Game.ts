@@ -2,7 +2,7 @@
 
 export type Game = { id: string, title: string, executable_path: string | null, install_folder: string | null, launcher_source: string | null, metadata_json: string, is_hidden: boolean, created_at: string, updated_at: string, 
 /**
- * The PC this game came from with merged sessions. Empty for the
- * games of this PC, the only ones the tracker watches.
+ * The PC this game came from with merged sessions. Empty or this PC's
+ * id for the games of this PC, the only ones the tracker watches.
  */
 origin_device_id: string | null, };

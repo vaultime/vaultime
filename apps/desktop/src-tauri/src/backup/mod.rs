@@ -147,7 +147,8 @@ pub fn export_local_backup(
     )
 }
 
-/// Clears the staging folders an earlier run of the cloud and the sync folder left.
+/// Clears the staging folders an earlier run of the cloud, the sync folder
+/// and paired devices left.
 pub fn sweep(app_dir: &Path) {
     cloud_merge::sweep(app_dir);
     folder::sweep(app_dir);

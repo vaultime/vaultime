@@ -19,8 +19,8 @@ pub struct Game {
     pub is_hidden: bool,
     pub created_at: String,
     pub updated_at: String,
-    /// The PC this game came from with merged sessions. Empty for the
-    /// games of this PC, the only ones the tracker watches.
+    /// The PC this game came from with merged sessions. Empty or this PC's
+    /// id for the games of this PC, the only ones the tracker watches.
     pub origin_device_id: Option<String>,
 }
 

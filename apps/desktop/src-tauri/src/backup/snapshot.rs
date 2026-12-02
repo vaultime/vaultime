@@ -138,8 +138,8 @@ fn restore_statements(conn: &Connection) -> Result<String> {
     let kept_settings = quoted(&mut kept());
     let skipped_settings = quoted(&mut kept().chain(roles::settings_of(Scope::Rebuilt)));
     // Slices and stretches belong to the history they were built from. The
-    // next start builds them for the restored one, since the version setting
-    // goes too.
+    // restore builds them for the restored one, or the next start, since the
+    // version setting goes too.
     for table in roles::tables_restored(Restore::Rebuilt) {
         let _ = writeln!(statements, "DELETE FROM {table};");
     }

@@ -291,8 +291,9 @@ fn add(placed: &mut BTreeMap<i64, [i64; MEASURES]>, slice: i64, amounts: [i64; M
 }
 
 /// Adds `amounts`, none below zero, spread evenly over the clock from
-/// `from` to `to`. Time whose clock went backwards lands in the quarter
-/// hour it ended in.
+/// `from` to `to`. Time without a stretch of clock, as when the clock went
+/// backwards or past `SESSION_SPREAD_MAX_MS`, lands in the quarter hour it
+/// ended in.
 fn spread(
     placed: &mut BTreeMap<i64, [i64; MEASURES]>,
     from: i64,
@@ -356,7 +357,8 @@ fn split_by(from: i64, to: i64, aside: &[(i64, i64)]) -> Vec<(i64, i64, bool)> {
 
 /// A stretch of a session's time on the clock, all of one kind, its time
 /// spread evenly over it. One without length holds time whose clock went
-/// backwards, at the moment it ended.
+/// backwards, or that lies past `SESSION_SPREAD_MAX_MS`, at the moment it
+/// ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Span {
     /// Milliseconds since 1970 in UTC.
@@ -369,7 +371,7 @@ pub struct Span {
 
 impl Span {
     fn new(from: i64, to: i64, amounts: [i64; MEASURES]) -> Self {
-        // Time whose clock went backwards lands where it ended.
+        // Time without a stretch of clock lands where it ended.
         Self {
             start_ms: from.min(to),
             end_ms: to,

@@ -753,7 +753,7 @@ pub const PAIRING_PORT_HIGHEST: u16 = 49_151;
 pub const PAIRING_MANIFEST_BYTES: u64 = 8 * 1024 * 1024;
 /// The largest database of a backup a paired device takes.
 pub const PAIRING_DATABASE_BYTES: u64 = 512 * 1024 * 1024;
-/// The most images of a backup a paired device takes in one sync.
+/// The most bytes of images of a backup a paired device takes in one sync.
 pub const PAIRING_ARTWORK_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 /// A host makes a backup for its guests again at most this often, so a
 /// guest that syncs often costs it little.

@@ -28,7 +28,7 @@ use crate::constants::{
 };
 use crate::error::{Result, VaultimeError};
 
-/// Name of the current scheme in backup metadata.
+/// Name of the scheme of 0.7 in backup metadata.
 pub const SCHEME: &str = "xchacha20poly1305-chunked-v2";
 /// Name of the scheme of backups bound to what they are.
 pub const SCHEME_BOUND: &str = "xchacha20poly1305-chunked-v3";
@@ -47,7 +47,7 @@ const ARTWORK_ID_LABEL: &[u8] = b"vaultime artwork id v1";
 const KEY_CHECK_LABEL: &[u8] = b"vaultime key check v1";
 const SEALED_TEXT_AAD: &[u8] = b"vaultime sealed text v1";
 
-/// Encrypts `input_path` into `output_path` with the current scheme.
+/// Encrypts `input_path` into `output_path` with the scheme of 0.7.
 pub fn encrypt_file(
     input_path: &Path,
     output_path: &Path,
@@ -136,6 +136,7 @@ fn encrypt(
 }
 
 /// Decrypts a file of the scheme of 0.7 into `output_path`.
+#[cfg(test)]
 pub fn decrypt_file(
     input_path: &Path,
     output_path: &Path,
@@ -254,7 +255,6 @@ pub fn seal_text(text: &str, key: &[u8; BACKUP_KEY_BYTES]) -> Result<String> {
     Ok(crate::hex::encode(&[&nonce[..], &sealed].concat()))
 }
 
-/// The text `seal_text` sealed. `None` with another key or when it was changed.
 /// Seals a PC name padded with spaces to `SEALED_NAME_BYTES`, so the server
 /// cannot tell names apart by their length.
 pub fn seal_pc_name(name: &str, key: &[u8; BACKUP_KEY_BYTES]) -> Result<String> {
@@ -270,6 +270,7 @@ pub fn open_pc_name(sealed: &str, key: &[u8; BACKUP_KEY_BYTES]) -> Option<String
     (!name.is_empty()).then_some(name)
 }
 
+/// The text `seal_text` sealed. `None` with another key or when it was changed.
 pub fn open_text(sealed: &str, key: &[u8; BACKUP_KEY_BYTES]) -> Option<String> {
     let bytes = crate::hex::decode(sealed)?;
     let (nonce, ciphertext) = bytes.split_at_checked(V2_NONCE_BYTES)?;
