@@ -297,7 +297,8 @@ export function StatsPage() {
               {
                 label: "Longest streak",
                 value: `${streak?.days ?? 0} ${streak?.days === 1 ? "day" : "days"}`,
-                note: streak && streak.days > 1 ? formatDayRange(streak.start, streak.end) : "one day at a time",
+                note:
+                  streak && streak.days > 1 ? formatDayRange(streak.start, streak.end, Boolean(all)) : "one day at a time",
               },
               {
                 label: "Longest session",

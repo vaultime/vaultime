@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { HOUR_MS, MINUTE_MS, SECOND_MS } from "@/lib/constants";
 import { at } from "@/test/sessions";
 import {
@@ -12,6 +12,7 @@ import {
   formatClock,
   formatDate,
   formatDayPart,
+  formatDayRange,
   formatHoursMinutes,
   formatHoursShort,
   formatMomentOnDay,
@@ -53,6 +54,33 @@ describe("test setup", () => {
 describe("UI_LOCALE", () => {
   it("keeps English words with the user's region", () => {
     expect(UI_LOCALE).toBe("en-DE");
+  });
+});
+
+describe("formatDayRange", () => {
+  it("names the month once for days of one month, and the years where asked", () => {
+    expect(formatDayRange(new Date(2026, 2, 3), new Date(2026, 2, 14))).toBe("3 to 14 March");
+    expect(formatDayRange(new Date(2026, 1, 27), new Date(2026, 2, 2))).toBe("27 February to 2 March");
+    expect(formatDayRange(new Date(2025, 11, 29), new Date(2026, 0, 2))).toBe("29 December to 2 January");
+    expect(formatDayRange(new Date(2024, 2, 3), new Date(2024, 2, 14), true)).toBe("3 to 14 March 2024");
+    expect(formatDayRange(new Date(2024, 1, 27), new Date(2024, 2, 2), true)).toBe("27 February to 2 March 2024");
+    expect(formatDayRange(new Date(2025, 11, 29), new Date(2026, 0, 2), true)).toBe(
+      "29 December 2025 to 2 January 2026",
+    );
+  });
+
+  it("puts the month first in a region that does", async () => {
+    vi.resetModules();
+    Object.defineProperty(globalThis, "navigator", { value: { language: "en-US" }, configurable: true });
+    try {
+      const { formatDayRange: inTheUs } = await import("./time");
+      expect(inTheUs(new Date(2026, 2, 3), new Date(2026, 2, 14))).toBe("March 3 to 14");
+      expect(inTheUs(new Date(2024, 2, 3), new Date(2024, 2, 14), true)).toBe("March 3 to 14, 2024");
+      expect(inTheUs(new Date(2026, 1, 27), new Date(2026, 2, 2))).toBe("February 27 to March 2");
+    } finally {
+      Object.defineProperty(globalThis, "navigator", { value: { language: "de-DE" }, configurable: true });
+      vi.resetModules();
+    }
   });
 });
 

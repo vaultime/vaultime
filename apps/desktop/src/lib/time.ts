@@ -235,10 +235,22 @@ export function formatDayAndMonth(date: Date): string {
   return formatDate(date, { day: "numeric", month: "long" });
 }
 
-/** "3 to 14 March", or "27 February to 2 March" across months. */
-export function formatDayRange(start: Date, end: Date): string {
-  const sameMonth = start.getFullYear() === end.getFullYear() && start.getMonth() === end.getMonth();
-  return `${sameMonth ? String(start.getDate()) : formatDayAndMonth(start)} to ${formatDayAndMonth(end)}`;
+/**
+ * "3 to 14 March", or "27 February to 2 March" across months, in the order
+ * of the user's region, so "March 3 to 14" in the US. `withYear` adds the
+ * year, both years across one.
+ */
+export function formatDayRange(start: Date, end: Date, withYear = false): string {
+  const day = (date: Date, year: boolean) =>
+    formatDate(date, year ? { day: "numeric", month: "long", year: "numeric" } : { day: "numeric", month: "long" });
+  const sameYear = start.getFullYear() === end.getFullYear();
+  if (!sameYear || start.getMonth() !== end.getMonth()) {
+    return `${day(start, withYear && !sameYear)} to ${day(end, withYear)}`;
+  }
+  // Whether the region writes the month first, read from any day it formats.
+  const monthFirst = /^\D/.test(formatDayAndMonth(new Date(2000, 0, 2)));
+  if (!monthFirst) return `${start.getDate()} to ${day(end, withYear)}`;
+  return `${formatDayAndMonth(start)} to ${end.getDate()}${withYear ? `, ${end.getFullYear()}` : ""}`;
 }
 
 /** "14:10", in the regional clock. */
