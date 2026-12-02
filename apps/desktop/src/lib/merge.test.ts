@@ -4,7 +4,7 @@
 import { describe, expect, it } from "vitest";
 import { at } from "@/test/sessions";
 import type { MergePreview } from "@/lib/types";
-import { mergeChangesSomething, mergeDone, mergeHeadline, mergeNotes } from "./merge";
+import { backupHint, mergeChangesSomething, mergeDone, mergeHeadline, mergeNotes } from "./merge";
 
 const preview: MergePreview = {
   backup_path: "C:/backups/laptop",
@@ -74,6 +74,31 @@ describe("merge text", () => {
       "1 session you removed here stays away.",
       "3 sessions are here already.",
     ]);
+  });
+
+  it("says what stays of sessions that went on there and fail their check", () => {
+    const failing = (session_id: string) => ({
+      session_id,
+      game_title: "Hades",
+      started_at_wall: at(2026, 10, 1, 18),
+      reason: "update_fails_check" as const,
+    });
+    expect(mergeNotes({ ...preview, conflicts: [failing("a")] })).toEqual([
+      "1 session went on there but fails its check, so the copy here stays.",
+    ]);
+    expect(mergeNotes({ ...preview, conflicts: [failing("a"), failing("b")] })).toEqual([
+      "2 sessions went on there but fail their check, so the copies here stay.",
+    ]);
+  });
+
+  it("says when another PC's newest backup comes in", () => {
+    const pc = { backup_created_at: at(2026, 10, 3, 12), sessions_count: 12, merged_before: true, newer: true };
+    expect(backupHint({ ...pc, merged_before: false })).toMatch(/12 sessions\. After the first merge, newer backups come in by themselves\.$/);
+    expect(backupHint(pc)).toMatch(/It comes in by itself within the hour\.$/);
+    expect(backupHint({ ...pc, newer: false })).toMatch(/Merged\.$/);
+    const waits = { device_id: "laptop", name: "Laptop", backup_id: "b", sessions_added: 0, sessions_grown: 0 };
+    expect(backupHint(pc, { ...waits, outcome: "failing" })).toMatch(/fail their check, so it waits for you\.$/);
+    expect(backupHint(pc, { ...waits, outcome: "merged" })).toMatch(/within the hour\.$/);
   });
 
   it("says when a merge from the cloud counts only the keys a PC registered there", () => {

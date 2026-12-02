@@ -97,7 +97,9 @@ export function mergeNotes(preview: MergePreview, { fromCloud = false } = {}): s
   const failingUpdates = preview.conflicts.length - changed;
   if (failingUpdates > 0) {
     notes.push(
-      `${plural(failingUpdates, "session")} went on there but ${failingUpdates === 1 ? "fails" : "fail"} its check, so the copy here stays.`,
+      failingUpdates === 1
+        ? "1 session went on there but fails its check, so the copy here stays."
+        : `${plural(failingUpdates, "session")} went on there but fail their check, so the copies here stay.`,
     );
   }
   if (preview.running_there > 0) {
