@@ -141,12 +141,15 @@ pub fn read(
 }
 
 /// Where the first read of this device starts for each package: at the
-/// newest end of a session read before of that package, which any device
-/// here recorded, so a phone set up again under a new id never writes the
-/// days its earlier install read once that one's backup came here. Empty
-/// once this device read a session itself, as after a restore, where
-/// `covered` keeps the restored sessions out. An end past `now_ms` counts as
-/// none, like a place past it.
+/// newest end of a session read before of that package by a device of this
+/// one's name, so a phone set up again under a new id never writes the days
+/// its earlier install read once that one's backup came here. The name is
+/// the maker and the model unless the player gave one, and a new install
+/// starts with it again, so a tablet's play never hides this phone's own.
+/// Two phones of one model and name count as one here, and a phone that was
+/// given another name gets no floor until it takes that name again. Empty once this device read a session itself, as after a
+/// restore, where `covered` keeps the restored sessions out. An end past
+/// `now_ms` counts as none, like a place past it.
 fn first_read_floors(
     conn: &Connection,
     device_id: &str,
@@ -159,11 +162,13 @@ fn first_read_floors(
                   ORDER BY ended.sequence LIMIT 1)
            FROM session_events started
            JOIN sessions ON sessions.id = started.session_id
+           JOIN devices ON devices.id = sessions.device_id
           WHERE started.event_type = 'started'
-            AND json_extract(started.payload_json, '$.source') = ?1",
+            AND json_extract(started.payload_json, '$.source') = ?1
+            AND devices.name = (SELECT name FROM devices WHERE id = ?2)",
     )?;
     let rows = stmt
-        .query_map([USAGE_SOURCE], |row| {
+        .query_map(params![USAGE_SOURCE, device_id], |row| {
             Ok((
                 row.get::<_, String>(0)?,
                 row.get::<_, Option<String>>(1)?,

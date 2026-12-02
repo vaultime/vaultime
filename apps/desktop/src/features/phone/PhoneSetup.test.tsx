@@ -67,6 +67,8 @@ describe("the setup of a phone", () => {
       setVisibility("visible");
     });
     expect(await screen.findByRole("heading", { name: "Pick your games" })).toBeTruthy();
+    // A device set up again pairs or joins first, so no day counts twice.
+    expect(screen.getByText(/Setting Vaultime up again on this device\? Tap Not now/)).toBeTruthy();
     // The apps that call themselves games start picked, every app on request.
     expect(screen.queryByText("Notes")).toBeNull();
     fireEvent.click(screen.getByRole("checkbox", { name: /Show every app/ }));

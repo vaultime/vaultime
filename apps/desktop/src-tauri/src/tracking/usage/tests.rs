@@ -628,13 +628,31 @@ fn drop_read_until(db: &Database) {
 #[test]
 fn a_phone_set_up_again_starts_each_game_after_what_its_earlier_install_read() {
     const EARLIER: &str = "earlier-install";
+    const TABLET: &str = "tablet";
     let (db, _) = phone_with(&[GAME]);
-    devices::ensure_device(&db, EARLIER, "android", "0.8.0").unwrap();
+    // A new install takes the same maker and model as its name.
+    for (device, name) in [
+        (PHONE, "Google Pixel 8"),
+        (EARLIER, "Google Pixel 8"),
+        (TABLET, "Google Pixel Tablet"),
+    ] {
+        devices::ensure_device(&db, device, "android", "0.8.0").unwrap();
+        devices::rename_device(&db, device, name).unwrap();
+    }
     // The earlier install read the game from 20:00 to 20:40, and its backup
     // came here with its game and that session.
     let earlier = [resumed(at(0), GAME), paused(at(40), GAME)];
     assert_eq!(
         read(&db, EARLIER, None, &earlier, at(60)).unwrap().sessions,
+        1
+    );
+    // A tablet played it later, which keeps none of this phone's play out.
+    let tablet = [resumed(at(95), GAME), paused(at(105), GAME)];
+    let fetched_from = read_until(&db).unwrap();
+    assert_eq!(
+        read(&db, TABLET, fetched_from, &tablet, at(120))
+            .unwrap()
+            .sessions,
         1
     );
     db.with_conn(|conn| {
