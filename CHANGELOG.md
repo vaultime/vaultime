@@ -41,6 +41,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Interface
 
 - **More room for the sentences of the journal.** The tools to note or correct a session now show under its trust badge when you point at it, so the sentence and your note no longer wrap every few words in a small window.
+- **Back returns to where you were.** Back and forward bring a page back to where you left it, so back from a game no longer starts at the top of a long library or journal.
 - **Dialogs keep their place.** Discover no longer jumps when a scan finds games: it opens near the top and grows down, and its scan button stays at its foot. The buttons of a dialog taller than the window stay in view, and every command in the command palette shows an icon, so the names line up.
 - **Narrow windows read better.** In a narrow window the year's days show as twelve month calendars, and a setting puts a wide control or a long value under its label instead of squeezing the label beside it.
 - **Made for touch screens too.** On a touch screen without a mouse, like a tablet without its keyboard, every control takes a whole fingertip, rows and fields grow to match, and the tools that showed only under the mouse, like a game's menu or removing a cover, show there as well.
