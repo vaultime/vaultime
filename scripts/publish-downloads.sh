@@ -8,8 +8,8 @@
 #
 #   scripts/publish-downloads.sh [--check] <version> <folder with the release files>
 #
-# The folder holds what the builds made: the installers and their .sig
-# files. latest.json is written into it, for the GitHub release as well.
+# The folder holds what the builds made: the installers, their .sig files
+# and the Android app. latest.json is written into it, for the GitHub release as well.
 # --check stops before the upload, so a manual run tests everything else.
 # Needs rsync, jq and an SSH key that signs in as the upload user. The
 # server limits that user to its download folder, so remote paths are
@@ -96,6 +96,11 @@ for kind in "${!installers[@]}"; do
       '.platforms[$platform] = {signature: ($signature | rtrimstr("\n")), url: $url}' <<<"$manifest")
   done
 done
+# The Android app updates through what installed it, so it is no updater
+# platform and carries no signature of the updater.
+apk=$(one "*_${version}_android.apk")
+cp "$apk" "$stage/$version/"
+cp "$apk" "$stage/latest/Vaultime.apk"
 jq -S . <<<"$manifest" >"$source/latest.json"
 cp "$source/latest.json" "$stage/latest.json"
 echo "latest.json for $version: $(jq -r '.platforms | keys | join(", ")' "$source/latest.json")"

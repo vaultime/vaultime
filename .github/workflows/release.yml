@@ -4,8 +4,8 @@
 name: Release
 
 # A version tag runs the CI checks, publishes the server image, builds the
-# Windows and Linux installers and a macOS preview, installs the Linux
-# packages on several distros, then uploads the installers to the download server and makes the
+# Windows and Linux installers, the Android app and a macOS preview,
+# installs the Linux packages on several distros, then uploads the installers to the download server and makes the
 # GitHub release once everything passed. The builds only keep their files as
 # workflow artifacts, so the release is made once, by the publish job. A
 # manual run does all of it but the server image, the upload and the release.
@@ -225,6 +225,69 @@ jobs:
           packages=(pkg/**/*.${{ matrix.package }})
           bash packaging/linux/smoke-test.sh "${packages[0]}"
 
+  # The Android app for phones and Chromebooks, signed with the release key,
+  # so each update installs over the one before. A manual run without the key
+  # signs it with the debug key, which only installs for tests.
+  android:
+    name: Build (Android)
+    needs: checks
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: apps/desktop/package-lock.json
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        with:
+          cache-provider: basic
+      # Only the pinned Rust stays, as the runner's own would split the cache
+      # key whenever an image update moves it.
+      - run: rustup toolchain install && rustup toolchain uninstall stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: apps/desktop/src-tauri
+          # Caches saved by a tag run only that tag could restore.
+          save-if: ${{ github.ref_type != 'tag' }}
+      - name: Check the signing key
+        env:
+          KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$KEYSTORE" ]; then
+            printf '%s' "$KEYSTORE" | base64 -d > "$RUNNER_TEMP/release.jks"
+            echo "VAULTIME_ANDROID_KEYSTORE=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
+          elif [ "$GITHUB_REF_TYPE" = "tag" ]; then
+            echo "::error::Add the ANDROID_KEYSTORE_BASE64 and ANDROID_KEYSTORE_PASSWORD secrets before tagging a release."
+            exit 1
+          fi
+      - name: Build the APK
+        env:
+          VAULTIME_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          export JAVA_HOME="$JAVA_HOME_17_X64" NDK_HOME="$ANDROID_NDK_LATEST_HOME"
+          # Maven Central turns busy shared runners away now and then, and the
+          # Gradle cache misses once the Gradle files changed.
+          for attempt in 1 2 3; do
+            if bash packaging/android/build.sh aarch64 x86_64 | tee "$RUNNER_TEMP/android-build.log"; then
+              break
+            fi
+            [ "$attempt" -lt 3 ] || exit 1
+            sleep 60
+          done
+          version=$(jq -r .version apps/desktop/src-tauri/tauri.conf.json)
+          mkdir -p apk
+          cp "$(tail -n 1 "$RUNNER_TEMP/android-build.log")" "apk/Vaultime_${version}_android.apk"
+      - name: Keep the APK
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: vaultime-android
+          path: apk/*.apk
+          if-no-files-found: error
+
   # A preview for Apple silicon and Intel Macs, kept as a workflow artifact
   # and never published until someone tested its tracking on a real Mac. It
   # is signed only ad hoc, so macOS asks before it opens the first time, and
@@ -281,7 +344,7 @@ jobs:
 
   publish:
     name: Publish release
-    needs: [windows, linux, linux-smoke]
+    needs: [windows, linux, linux-smoke, android]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
