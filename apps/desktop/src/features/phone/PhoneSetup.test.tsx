@@ -79,6 +79,24 @@ describe("the setup of a phone", () => {
     expect(mocked.readUsage).toHaveBeenCalledTimes(1);
   });
 
+  it("adds only the picks the list shows", async () => {
+    mocked.usageAccess.mockResolvedValue(true);
+    mocked.listGames.mockResolvedValue([]);
+    render(<PhoneSetupGate>Library</PhoneSetupGate>);
+    const everyApp = await screen.findByRole("checkbox", { name: /Show every app/ });
+    fireEvent.click(everyApp);
+    fireEvent.click(screen.getByRole("button", { name: "Notes" }));
+    expect(screen.getByRole("button", { name: "Add 3 games" })).toBeTruthy();
+
+    fireEvent.click(everyApp);
+    fireEvent.click(screen.getByRole("button", { name: "Add 2 games" }));
+    expect(await screen.findByText("Library")).toBeTruthy();
+    expect(mocked.addPhoneGames).toHaveBeenCalledWith([
+      { package: "com.example.drift", label: "Drift" },
+      { package: "com.example.puzzle", label: "Puzzle" },
+    ]);
+  });
+
   it("can wait for the next start", async () => {
     mocked.usageAccess.mockResolvedValue(false);
     mocked.listGames.mockResolvedValue([]);

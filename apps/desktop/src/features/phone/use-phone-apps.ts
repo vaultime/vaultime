@@ -47,9 +47,9 @@ export function usePhoneApps(active: boolean) {
     });
   }, []);
 
-  /** Adds the picked apps as games and reads their recent play. True once they are in. */
+  /** Adds the picked apps the list shows as games and reads their recent play. True once they are in. */
   const add = useCallback(async (): Promise<boolean> => {
-    const chosen = (apps ?? []).filter((app) => picked.has(app.package) && !app.in_library);
+    const chosen = chosenOf(apps, picked, everyApp);
     if (chosen.length === 0) return true;
     setAdding(true);
     setError(null);
@@ -63,9 +63,18 @@ export function usePhoneApps(active: boolean) {
     } finally {
       setAdding(false);
     }
-  }, [apps, picked]);
+  }, [apps, picked, everyApp]);
 
-  const shown = (apps ?? []).filter((app) => everyApp || app.game || app.in_library);
-  const pickedCount = (apps ?? []).filter((app) => picked.has(app.package) && !app.in_library).length;
+  const shown = (apps ?? []).filter((app) => shows(app, everyApp));
+  const pickedCount = chosenOf(apps, picked, everyApp).length;
   return { apps, shown, picked, toggle, everyApp, setEveryApp, add, adding, pickedCount, error };
+}
+
+function shows(app: PhoneApp, everyApp: boolean): boolean {
+  return everyApp || app.game || app.in_library;
+}
+
+/** The picks to add, which leaves out apps the list hides once "Show every app" is off. */
+function chosenOf(apps: PhoneApp[] | null, picked: Set<string>, everyApp: boolean): PhoneApp[] {
+  return (apps ?? []).filter((app) => shows(app, everyApp) && picked.has(app.package) && !app.in_library);
 }
