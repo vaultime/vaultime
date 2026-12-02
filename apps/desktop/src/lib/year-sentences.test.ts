@@ -71,6 +71,11 @@ describe("stats sentences", () => {
     expect(streakSentence({ days: 1, start: new Date(2026, 0, 1), end: new Date(2026, 0, 1) }, 1, true)).toBe(
       "No two days in a row yet.",
     );
+    // A year that is over waits for nothing.
+    expect(streakSentence({ days: 1, start: new Date(2024, 0, 1), end: new Date(2024, 0, 1) }, 0, false)).toBe(
+      "No two days in a row that year.",
+    );
+    expect(streakSentence(null, 0, false)).toBe("No days played that year.");
   });
 
   it("compares weekdays and weekends per day", () => {
