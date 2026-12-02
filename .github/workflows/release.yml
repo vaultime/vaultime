@@ -21,7 +21,7 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
   # What the release says, on GitHub and in the updater.
-  RELEASE_NOTES: The changes in this version are in the changelog at https://vaultime.codfishcloud.de/changelog.html.
+  RELEASE_NOTES: The changes in this version are in the changelog at https://vaultime.org/changelog.html.
 
 jobs:
   # In seconds, before the long checks: the tag has to be the version every
@@ -350,7 +350,7 @@ jobs:
       contents: write
     env:
       # Public host key of the download server.
-      KNOWN_HOST: vaultime.codfishcloud.de ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEwdueLrdL1ZgF5dR8eOO48VWq/Zi46bFk7uBLJZ/8Is
+      KNOWN_HOST: vaultime.org ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEwdueLrdL1ZgF5dR8eOO48VWq/Zi46bFk7uBLJZ/8Is
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:

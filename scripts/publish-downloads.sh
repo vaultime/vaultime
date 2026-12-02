@@ -26,8 +26,8 @@ usage="usage: publish-downloads.sh [--check] <version> <folder>"
 version=${1:?$usage}
 version=${version#v}
 source=${2:?$usage}
-host=${VAULTIME_RELEASE_HOST:-vaultime-release@vaultime.codfishcloud.de}
-base=${VAULTIME_DOWNLOADS_URL:-https://vaultime.codfishcloud.de/downloads}
+host=${VAULTIME_RELEASE_HOST:-vaultime-release@vaultime.org}
+base=${VAULTIME_DOWNLOADS_URL:-https://vaultime.org/downloads}
 notes=${VAULTIME_RELEASE_NOTES:-}
 
 # Exactly one file matches each pattern, or the release is incomplete.
