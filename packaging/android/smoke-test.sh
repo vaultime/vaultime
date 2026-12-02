@@ -284,6 +284,17 @@ type_into() {
   hide_keyboard
 }
 
+# Waits for the fingerprint of the test server's certificate. adb sometimes
+# loses the port it carries back to the runner right after the emulator
+# booted, and the page then finds no server, so a first try that shows none
+# carries the port again and connects once more.
+show_fingerprint() {
+  local fingerprint=${VAULTIME_TEST_FINGERPRINT:-no fingerprint}
+  show_node "$(named "$fingerprint")" down "$change_budget" && return 0
+  adb reverse "tcp:${VAULTIME_TEST_SERVER##*:}" "tcp:${VAULTIME_TEST_SERVER##*:}" >/dev/null || true
+  tap_node "$(named Connect)" && show_node "$(named "$fingerprint")" down "$change_budget"
+}
+
 adb wait-for-device
 adb install -r "$apk"
 # A fresh emulator still works through its boot and install broadcasts,
@@ -508,7 +519,7 @@ if [ -n "${VAULTIME_TEST_SERVER:-}" ]; then
     echo "the Cloud page could not be opened"
   elif ! type_into 'Server address' "$VAULTIME_TEST_SERVER" || ! tap_node "$(named Connect)"; then
     echo "Connect could not be tapped"
-  elif ! show_node "$(named "${VAULTIME_TEST_FINGERPRINT:-no fingerprint}")" down "$change_budget"; then
+  elif ! show_fingerprint; then
     echo "the page did not show the fingerprint the server logged"
   elif ! tap_node "$(named 'Trust this certificate')"; then
     echo "the certificate could not be trusted"
