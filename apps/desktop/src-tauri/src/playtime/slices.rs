@@ -999,7 +999,8 @@ pub fn rebuild_aside_around_spans(db: &Database, spans: &[(String, String, Strin
 /// Works out the slices of a session again. An open session keeps none, its
 /// time is placed when it is asked for.
 pub fn rebuild_session(conn: &Connection, session_id: &str) -> Result<()> {
-    rebuild_session_within(conn, session_id, None)
+    clear_session(conn, session_id)?;
+    place_session(conn, session_id, None)
 }
 
 /// `rebuild_session` in a batch that shares `longest`.
@@ -1008,20 +1009,27 @@ fn rebuild_session_with(
     session_id: &str,
     longest: &mut LongestBeside,
 ) -> Result<()> {
-    rebuild_session_within(conn, session_id, Some(longest))
+    clear_session(conn, session_id)?;
+    place_session(conn, session_id, Some(longest))
 }
 
-fn rebuild_session_within(
+/// Removes the slices and stretches of a session.
+fn clear_session(conn: &Connection, session_id: &str) -> Result<()> {
+    for statement in [
+        "DELETE FROM play_slices WHERE session_id = ?1",
+        "DELETE FROM play_spans WHERE session_id = ?1",
+    ] {
+        conn.prepare_cached(statement)?.execute([session_id])?;
+    }
+    Ok(())
+}
+
+/// Stores the slices and stretches of a session that has none.
+fn place_session(
     conn: &Connection,
     session_id: &str,
     longest: Option<&mut LongestBeside>,
 ) -> Result<()> {
-    for table in ["play_slices", "play_spans"] {
-        conn.execute(
-            &format!("DELETE FROM {table} WHERE session_id = ?1"),
-            [session_id],
-        )?;
-    }
     let session = stored_session(conn, session_id).optional()?;
     let Some(session) = session.filter(|session| session.ended_at_wall.is_some()) else {
         return Ok(());
@@ -1113,7 +1121,7 @@ pub fn rebuild_all(db: &Database) -> Result<usize> {
         };
         let mut longest = LongestBeside::default();
         for id in &ids {
-            rebuild_session_with(conn, id, &mut longest)?;
+            place_session(conn, id, Some(&mut longest))?;
         }
         conn.execute(
             "INSERT INTO settings (key, value, updated_at)
