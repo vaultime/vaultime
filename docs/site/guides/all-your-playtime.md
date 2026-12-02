@@ -50,4 +50,4 @@ How each launcher shows your playtime and what it counts:
 
 ## Your data stays on your PC
 
-Vaultime keeps everything in one folder on your PC. It goes online only to look for updates and, if you use it, for cloud backup. See [Your data and privacy](../docs/data-and-privacy.md).
+Vaultime keeps everything in one folder on your PC. It goes online only to look for updates and, if you use them, for cloud backup and the devices you paired at home. See [Your data and privacy](../docs/data-and-privacy.md).

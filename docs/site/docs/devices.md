@@ -22,7 +22,7 @@ Three ways bring your devices together, and you can use more than one at a time.
 1. Install Vaultime on the phone and give it usage access when it asks, so it can read how long your games ran.
 2. Bring it together with your PC:
    - At home: on the PC, open Settings, Devices at home, pick **Add a device** and **Show the code**. On the phone, open Settings, Devices at home and pick **Scan a code**. Pick **Let it pair** on the PC.
-   - With cloud backup: on a PC that is signed in, open Cloud, pick **Add a phone** under Your devices and **Show the code**. On the phone, open Cloud and pick **Scan a code**. Pick **Let it in** on the PC once both show the same digits.
+   - With cloud backup: on a PC that is signed in, open Cloud, pick **Add a phone** under Your devices and **Show the code**. On the phone, turn on **Use cloud backup** under Settings, Cloud backup, then open Cloud and pick **Scan a code**. Pick **Let it in** on the PC once both show the same digits.
 3. The phone syncs each time Vaultime comes to the front and every 15 minutes while it stays there. Android stops Vaultime behind other apps, so open it now and then.
 
 A phone is a device of its own. Its play shows on your PCs beside theirs, and it never takes the place of another device.

@@ -84,7 +84,7 @@ Pick **Forgot your password?** under Sign in on the Cloud page and set a new one
 
 ### The email of an account of 0.7 does not sign in
 
-An account made with Vaultime 0.7 signs in with its email only once a PC still signed in to it with 0.7 moved it, see [Moving from 0.7](backups.md#moving-from-07). Until then the sign-in says the username or password is wrong. Update Vaultime on such a PC and pick **Move your account** there. If no PC is still signed in with 0.7, the account cannot move: create a new account.
+An account made with Vaultime 0.7 signs in with its email only once a PC still signed in to it with 0.7 moved it, see [Moving from 0.7](backups.md#moving-from-07). Until then the sign-in says the username or password is wrong. Install the newest Vaultime from the [website](https://vaultime.org/#download) on such a PC and pick **Move your account** there. If no PC is still signed in with 0.7, the account cannot move: create a new account.
 
 ### I forgot the backup passphrase of 0.7
 
