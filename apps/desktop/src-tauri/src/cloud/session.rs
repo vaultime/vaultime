@@ -297,7 +297,7 @@ impl Online {
                 .json(&json!({ "refresh_token": presented.refresh_token })),
         )?;
         let writes = writes();
-        let still_kept = kept()?.is_some_and(|now| {
+        let still_kept = once_more(kept)?.is_some_and(|now| {
             now.account_id == presented.account_id && now.refresh_token == presented.refresh_token
         });
         let tokens = match renewed {
@@ -322,16 +322,28 @@ impl Online {
             refresh_expires_at: tokens.refresh_expires_at,
             ..presented
         };
-        secure_storage::store_account_session(&to_json(&next)?)?;
-        drop(writes);
         if runs_out_soon(&next) && !clock_ahead().swap(true, Ordering::Relaxed) {
             log::warn!(
                 "this device's clock runs ahead of the cloud server's, so the sign-in is renewed only when the server asks"
             );
         }
-        *self.stored.lock().unwrap_or_else(PoisonError::into_inner) = next;
+        // This request goes on with the new tokens even when the store fails.
+        *self.stored.lock().unwrap_or_else(PoisonError::into_inner) = next.clone();
+        let json = to_json(&next)?;
+        once_more(|| secure_storage::store_account_session(&json))?;
+        drop(writes);
         Ok(())
     }
+}
+
+/// Runs `step` on the credential store once more when it fails. A renewal
+/// whose new tokens are lost keeps the old refresh token, which signs this
+/// device out once the server's short grace for it ran out.
+fn once_more<T>(step: impl Fn() -> Result<T>) -> Result<T> {
+    step().or_else(|error| {
+        log::warn!("the credential store failed during a renewal, trying once more: {error}");
+        step()
+    })
 }
 
 /// Tells the server at `path` that the sign-in of `refresh_token` ended, as
@@ -466,6 +478,17 @@ mod tests {
         };
         keep(&ahead, &key).unwrap();
         assert_eq!(Online::open().unwrap().tokens().access_token, "new-access");
+        assert_eq!(kept().unwrap().unwrap().refresh_token, "new-refresh");
+        served.join().unwrap();
+    }
+
+    #[test]
+    fn renewed_tokens_are_kept_through_a_credential_store_that_fails_once() {
+        let (address, served) = serve(vec![("200 OK", tokens())]);
+        signed_in(&address, TimeDelta::seconds(5));
+        secure_storage::fail_next(1, false);
+        let online = Online::open().unwrap();
+        assert_eq!(online.tokens().refresh_token, "new-refresh");
         assert_eq!(kept().unwrap().unwrap().refresh_token, "new-refresh");
         served.join().unwrap();
     }
