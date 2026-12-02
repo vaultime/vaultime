@@ -112,14 +112,15 @@ pub(crate) fn read_now(usage: &Usage, db: &Database, context: &AppContext) -> Re
         });
     }
     let now_ms = chrono::Utc::now().timestamp_millis();
+    let cursor = usage::read_until(db)?;
     // A place past now, from a clock that ran ahead, counts as none, as in
     // `usage::read`.
-    let from_ms = usage::read_until(db)?
+    let from_ms = cursor
         .filter(|until| *until <= now_ms)
         .unwrap_or(now_ms - USAGE_FIRST_READ_MS);
     let mut events = journal::read(&journal_dir, from_ms);
     events.extend(usage.events(from_ms, now_ms, &packages)?);
-    let read = usage::read(db, &context.device_id, &events, now_ms)?;
+    let read = usage::read(db, &context.device_id, cursor, &events, now_ms)?;
     if let Some(read_until_ms) = read.read_until_ms {
         journal::prune(&journal_dir, read_until_ms);
     }

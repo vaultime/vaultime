@@ -55,8 +55,9 @@ fn wall(minutes: i64) -> String {
     integrity::format_timestamp(chrono::DateTime::from_timestamp_millis(at(minutes)).unwrap())
 }
 
+/// A read of `events`, fetched from where the last read stopped.
 fn read_at(db: &Database, events: &[RawUsageEvent], minutes: i64) -> UsageRead {
-    read(db, PHONE, events, at(minutes)).unwrap()
+    read(db, PHONE, read_until(db).unwrap(), events, at(minutes)).unwrap()
 }
 
 fn all_sessions(db: &Database) -> Vec<Session> {
@@ -532,6 +533,47 @@ fn play_across_midnight_is_one_session_on_both_days() {
     };
     assert_eq!(session.runtime_ms, 70 * MINUTE);
     assert_sound(&db, session);
+}
+
+#[test]
+fn a_read_whose_place_moved_since_its_events_were_fetched_writes_nothing() {
+    let (db, ids) = phone_with(&[GAME]);
+    read_at(&db, &[], -60);
+    let fetched_from = read_until(&db).unwrap();
+    assert_eq!(fetched_from, Some(at(-60)));
+    let history = [resumed(at(-90), GAME), paused(at(-70), GAME)];
+
+    // A restore dropped the place while the events were on their way, so
+    // they leave out the play the restored history lacks.
+    db.with_conn(|conn| {
+        conn.execute(
+            "DELETE FROM settings WHERE key = ?1",
+            [USAGE_READ_UNTIL_SETTING],
+        )?;
+        Ok(())
+    })
+    .unwrap();
+    let late = read(&db, PHONE, fetched_from, &history[1..], at(0)).unwrap();
+    assert_eq!(
+        late,
+        UsageRead {
+            sessions: 0,
+            read_until_ms: None
+        }
+    );
+    assert!(all_sessions(&db).is_empty());
+    assert_eq!(read_until(&db).unwrap(), None);
+
+    // The next read starts over and finds it.
+    assert_eq!(read_at(&db, &history, 0).sessions, 1);
+    assert_eq!(all_sessions(&db)[0].game_id, ids[0]);
+
+    // Another read that moved the place on first leaves it where it put it.
+    let moved = read_until(&db).unwrap();
+    let stale = read(&db, PHONE, fetched_from, &history, at(10)).unwrap();
+    assert_eq!(stale.sessions, 0);
+    assert_eq!(stale.read_until_ms, moved);
+    assert_eq!(read_until(&db).unwrap(), moved);
 }
 
 #[test]

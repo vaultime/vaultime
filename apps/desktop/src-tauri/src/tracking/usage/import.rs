@@ -55,10 +55,14 @@ pub fn read_until(db: &Database) -> Result<Option<i64>> {
 /// game already covers is never written again. Without phone games nothing
 /// moves, so the first games picked bring the history before them along.
 /// A place past `now_ms`, left by a clock that ran ahead, counts as none,
-/// so the play after the clock came back is read.
+/// so the play after the clock came back is read. `fetched_from` is the
+/// place `events` were fetched from, as `read_until` gave it. Once a restore
+/// or another read moved it, nothing is written and the next read starts
+/// over.
 pub fn read(
     db: &Database,
     device_id: &str,
+    fetched_from: Option<i64>,
     events: &[RawUsageEvent],
     now_ms: i64,
 ) -> Result<UsageRead> {
@@ -66,7 +70,14 @@ pub fn read(
     // and gives up again when it fails.
     let _ledger = crate::backup::ledger_moves();
     let read = db.with_transaction(|conn| {
-        let since = read_until_in(conn)?.filter(|since| *since <= now_ms);
+        let stored = read_until_in(conn)?;
+        let since = stored.filter(|since| *since <= now_ms);
+        if stored != fetched_from {
+            return Ok(UsageRead {
+                sessions: 0,
+                read_until_ms: since,
+            });
+        }
         let games = phone_games(conn, device_id)?;
         if games.is_empty() {
             return Ok(UsageRead {
