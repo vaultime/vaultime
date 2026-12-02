@@ -38,6 +38,7 @@ use rusqlite::Connection;
 use rusqlite::params;
 use serde::{Deserialize, Serialize};
 
+use super::cloud_merge::automatic_choices;
 use super::{
     LocalBackupManifest, auto, cleanup_staging_dir, create_dir, load_and_validate_manifest,
     open_staged_database, resolve_backup_dir, table_columns,
@@ -351,7 +352,46 @@ fn apply_checked(
     let _ledger = crate::backup::ledger_moves();
     let mut staged = Staged::open(app_context, backup_path)?;
     let plan = plan(db, &staged, trust_new_keys, registered)?;
-    let links = chosen_links(db, &plan, choices)?;
+    apply_planned(db, asset_manager, app_context, &mut staged, &plan, choices)
+}
+
+/// Merges the backup at `backup_path` without the player, or says why it
+/// waits for them: `new_key` when it brings keys only the player can vouch
+/// for, `failing` when sessions in it fail their check. A new game links
+/// only as `automatic_choices` says. `registered` works as in
+/// `apply_from_cloud`, for a backup from the cloud. One staged copy and one
+/// plan serve both the check and the merge.
+pub(crate) fn apply_by_itself(
+    db: &Database,
+    asset_manager: &AssetManager,
+    app_context: &AppContext,
+    backup_path: &Path,
+    registered: Option<&HashSet<String>>,
+) -> Result<std::result::Result<MergeSummary, &'static str>> {
+    let _ledger = crate::backup::ledger_moves();
+    let mut staged = Staged::open(app_context, backup_path)?;
+    let plan = plan(db, &staged, false, registered)?;
+    if plan.preview.unknown_keys {
+        return Ok(Err("new_key"));
+    }
+    if plan.preview.failing > 0 || plan.preview.own_failing > 0 {
+        return Ok(Err("failing"));
+    }
+    let choices = automatic_choices(&plan.preview);
+    apply_planned(db, asset_manager, app_context, &mut staged, &plan, &choices).map(Ok)
+}
+
+/// Merges what `plan` takes in from `staged`, with `choices` for the games
+/// that come along.
+fn apply_planned(
+    db: &Database,
+    asset_manager: &AssetManager,
+    app_context: &AppContext,
+    staged: &mut Staged,
+    plan: &Plan,
+    choices: &[GameChoice],
+) -> Result<MergeSummary> {
+    let links = chosen_links(db, plan, choices)?;
     let source = staged.manifest.source_device_id.clone();
     let mut summary = MergeSummary {
         device_id: source.clone(),
@@ -377,7 +417,7 @@ fn apply_checked(
         // itself with keys nobody looked at.
         if !plan.trust.first_merge() {
             remember_merged(db, &source, &staged.manifest.created_at);
-            remember_head(db, &source, &plan);
+            remember_head(db, &source, plan);
         }
         return Ok(summary);
     }
@@ -397,7 +437,7 @@ fn apply_checked(
     let copied_assets = copy_from(db, &staged.db_path, |conn| {
         copy_in(
             conn,
-            &plan,
+            plan,
             &links,
             &source,
             &staged.manifest.backup_id,
@@ -407,8 +447,8 @@ fn apply_checked(
     // Checks remembered for the sessions that grew or were vouched for go by
     // themselves, as these gained events or ledger entries.
     remember_merged(db, &source, &staged.manifest.created_at);
-    remember_head(db, &source, &plan);
-    copy_artwork(&staged, asset_manager, &copied_assets);
+    remember_head(db, &source, plan);
+    copy_artwork(staged, asset_manager, &copied_assets);
     // Quarter hours are a cache, worked out in small batches after the copy.
     let merged: Vec<String> = plan
         .sessions

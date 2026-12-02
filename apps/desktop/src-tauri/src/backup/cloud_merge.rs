@@ -314,24 +314,7 @@ fn merge_by_itself(
     folder: &Path,
     registered: &HashSet<String>,
 ) -> Result<std::result::Result<MergeSummary, &'static str>> {
-    let preview = merge::preview_from_cloud(db, app_context, folder, false, registered)?;
-    if preview.unknown_keys {
-        return Ok(Err("new_key"));
-    }
-    if preview.failing > 0 || preview.own_failing > 0 {
-        return Ok(Err("failing"));
-    }
-    let choices = automatic_choices(&preview);
-    merge::apply_from_cloud(
-        db,
-        asset_manager,
-        app_context,
-        folder,
-        &choices,
-        false,
-        registered,
-    )
-    .map(Ok)
+    merge::apply_by_itself(db, asset_manager, app_context, folder, Some(registered))
 }
 
 /// A new game links to the game the preview suggests only on the same

@@ -187,6 +187,38 @@ fn a_session_rewritten_in_the_backup_comes_in_suspicious() {
 }
 
 #[test]
+fn a_merge_by_itself_waits_for_the_player_where_it_needs_them() {
+    let desktop = Pc::new("desktop");
+    let ours = desktop.game("Hades", Some("1145360"));
+    let laptop = Pc::new("laptop");
+    let theirs = laptop.game("Hades", Some("1145360"));
+    let first = laptop.play(&theirs, 20);
+    let rewritten = laptop.play(&theirs, 20);
+    let by_itself = |backup: &Path| {
+        desktop.act();
+        apply_by_itself(&desktop.db, &desktop.assets, &desktop.context, backup, None).unwrap()
+    };
+
+    let backup = laptop.back_up();
+    rewrite(&backup, |conn| lengthen(conn, &rewritten));
+    assert_eq!(by_itself(&backup).unwrap_err(), "failing");
+    assert_eq!(desktop.status(&first), "missing");
+
+    // As it is on the laptop, it comes in, linked by its launcher id.
+    let summary = by_itself(&laptop.back_up()).unwrap();
+    assert_eq!((summary.sessions_added, summary.games_linked), (2, 1));
+    assert!(summary.safety_backup_path.is_some());
+    assert_eq!(games::links(&desktop.db).unwrap().get(&theirs), Some(&ours));
+
+    // A second ledger that claims to be the laptop.
+    ledger::act_as(Some(&ledger::test_pc("laptop")));
+    let session = sessions::create_session(&laptop.db, &theirs, "laptop").unwrap();
+    sessions::end_session(&laptop.db, &session.id, MINUTE, MINUTE, 0, STATUS_LOCAL).unwrap();
+    assert_eq!(by_itself(&laptop.back_up()).unwrap_err(), "new_key");
+    assert_eq!(desktop.status(&session.id), "missing");
+}
+
+#[test]
 fn a_session_the_other_pcs_ledger_does_not_know_is_not_vouched_for() {
     let desktop = Pc::new("desktop");
     let laptop = Pc::new("laptop");

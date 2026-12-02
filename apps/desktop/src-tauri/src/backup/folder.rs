@@ -21,7 +21,7 @@ use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
 use log::{info, warn};
 use serde::{Deserialize, Serialize};
 
-use super::cloud_merge::{AutoMerge, automatic_choices};
+use super::cloud_merge::AutoMerge;
 use super::merge::{self, GameChoice, MergePreview, MergeSummary, instant};
 use super::{
     BACKUP_MANIFEST_FILE, LocalBackupManifest, LocalBackupSummary, cleanup_staging_dir, create_dir,
@@ -613,15 +613,7 @@ pub(super) fn merge_by_itself(
     app_context: &AppContext,
     staged: &Path,
 ) -> Result<std::result::Result<MergeSummary, &'static str>> {
-    let preview = merge::preview(db, app_context, staged, false)?;
-    if preview.unknown_keys {
-        return Ok(Err("new_key"));
-    }
-    if preview.failing > 0 || preview.own_failing > 0 {
-        return Ok(Err("failing"));
-    }
-    let choices = automatic_choices(&preview);
-    merge::apply(db, asset_manager, app_context, staged, &choices, false).map(Ok)
+    merge::apply_by_itself(db, asset_manager, app_context, staged, None)
 }
 
 /// Clears what an earlier run left in staging.
