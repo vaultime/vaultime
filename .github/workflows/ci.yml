@@ -185,8 +185,14 @@ jobs:
             || [ -z "$BEFORE" ] || [ "$BEFORE" = 0000000000000000000000000000000000000000 ] \
             || ! git fetch -q --no-tags --depth=1 origin "$BEFORE"; then
             echo "run=true" >> "$GITHUB_OUTPUT"
-          elif git diff --name-only "$BEFORE" HEAD | grep -qE \
-            '^(apps/api/|apps/desktop/src-tauri/(src/(backup|integrity|cloud)/|src/constants\.rs|Cargo\.(toml|lock))|scripts/cloud-e2e\.sh|rust-toolchain\.toml)'; then
+            exit 0
+          fi
+          # Read whole before grep looks at it, as grep -q stops reading at
+          # its first match and pipefail would count the cut-off git as a miss.
+          changed=$(git diff --name-only "$BEFORE" HEAD)
+          if grep -qE \
+            '^(apps/api/|apps/desktop/src-tauri/(src/(backup|integrity|cloud)/|src/constants\.rs|Cargo\.(toml|lock))|scripts/cloud-e2e\.sh|rust-toolchain\.toml)' \
+            <<<"$changed"; then
             echo "run=true" >> "$GITHUB_OUTPUT"
           fi
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
