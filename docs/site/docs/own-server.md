@@ -13,7 +13,7 @@ Cloud backup runs on a Vaultime server that you set up, for yourself or for you 
 ## Set it up
 
 1. Download [compose.yaml](https://github.com/vaultime/vaultime/blob/main/deploy/server/compose.yaml) and [.env.example](https://github.com/vaultime/vaultime/blob/main/deploy/server/.env.example) into a folder of their own on the machine.
-2. Copy `.env.example` to `.env`. Set `VAULTIME_DOMAIN` to the address, fill in each of the three secrets with a random value of its own, made with `openssl rand -hex 32`, and pick a sign-up code for `VAULTIME_SIGNUP_CODE`, at least 8 characters, such as three words of your choice.
+2. Copy `.env.example` to `.env`. Set `VAULTIME_DOMAIN` to the address players type in Vaultime. Only Caddy reads it, to get a certificate for it, but Docker Compose asks for it in every setup. Fill in each of the three secrets with a random value of its own, made with `openssl rand -hex 32`, and pick a sign-up code for `VAULTIME_SIGNUP_CODE`, at least 8 characters, such as three words of your choice.
 3. Start the server in one of the three ways below.
 4. In Vaultime, turn on **Use cloud backup** under Settings, Cloud backup. On the Cloud page, type the address under **Your server**, pick **Connect** and create your account with the sign-up code.
 
