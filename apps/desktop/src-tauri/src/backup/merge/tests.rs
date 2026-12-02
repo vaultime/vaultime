@@ -362,6 +362,39 @@ fn a_session_changed_on_both_pcs_stays_as_it_is_here() {
 }
 
 #[test]
+fn a_restore_of_another_pc_leaves_its_games_out_of_the_tracker() {
+    let desktop = Pc::new("desktop");
+    let celeste = desktop.game("Celeste", None);
+    desktop.play(&celeste, 5);
+    let laptop = Pc::new("laptop");
+    let hades = laptop.game("Hades", None);
+    laptop.play(&hades, 20);
+    // So the laptop's backup holds a game of the desktop too.
+    laptop.merge(&desktop.back_up(), &[]);
+    let backup = laptop.back_up();
+
+    desktop.act();
+    import_local_backup(
+        &desktop.db,
+        &desktop.assets,
+        &desktop.context,
+        &backup,
+        true,
+    )
+    .unwrap();
+    desktop.act();
+    let origin = |game: &str| games::get_game(&desktop.db, game).unwrap().origin_device_id;
+    assert_eq!(origin(&hades).as_deref(), Some("laptop"));
+    assert_eq!(origin(&celeste), None);
+    let tracked: Vec<String> = games::list_local_games(&desktop.db)
+        .unwrap()
+        .into_iter()
+        .map(|game| game.id)
+        .collect();
+    assert_eq!(tracked, [celeste]);
+}
+
+#[test]
 fn sessions_removed_here_do_not_come_back() {
     let desktop = Pc::new("desktop");
     let laptop = Pc::new("laptop");

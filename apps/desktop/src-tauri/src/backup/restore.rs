@@ -237,6 +237,14 @@ fn take_in_restored(
                AND linked_game_id NOT IN (SELECT id FROM games WHERE origin_device_id = ?1)",
             [&this],
         )?;
+        // The games of a backup of another PC are that PC's, as after a
+        // merge, so the tracker here never takes them for this PC's.
+        conn.execute(
+            "UPDATE games SET origin_device_id = ?1
+             WHERE origin_device_id IS NULL AND ?1 != ?2
+               AND id NOT IN (SELECT game_id FROM sessions WHERE device_id = ?2)",
+            rusqlite::params![manifest.source_device_id, this],
+        )?;
         conn.execute(
             "UPDATE games SET origin_device_id = NULL WHERE origin_device_id = ?1",
             [&this],
