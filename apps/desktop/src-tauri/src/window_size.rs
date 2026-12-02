@@ -9,8 +9,8 @@
 //! resizable again on the first configure, and a window manager that gets the
 //! same size for both cannot resize or maximize it.
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, PoisonError};
 
 use log::warn;
 use serde::Serialize;
@@ -309,8 +309,29 @@ pub fn build_state(choice: &str, screen: Option<Screen>) -> WindowSizeState {
     }
 }
 
+/// The choice saved on this PC, held so the main thread sizes the window
+/// without waiting for the database, which an upkeep or a restore may hold
+/// for seconds.
+pub struct SavedSize(Mutex<&'static str>);
+
+impl SavedSize {
+    pub fn load(db: &Database) -> Self {
+        Self(Mutex::new(saved_choice(db)))
+    }
+
+    pub fn choice(&self) -> &'static str {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Holds `choice` once it is saved.
+    pub fn keep(&self, choice: &str) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) =
+            parse_choice(Some(choice), default_choice());
+    }
+}
+
 /// The choice saved on this PC.
-pub fn saved_choice(db: &Database) -> &'static str {
+fn saved_choice(db: &Database) -> &'static str {
     let saved = settings::get_setting(db, WINDOW_SIZE_SETTING)
         .inspect_err(|error| warn!("failed to read the window size: {error}"))
         .ok()
@@ -523,13 +544,12 @@ fn report(result: tauri::Result<()>, action: &str) {
 
 /// Sizes the main window for the choice saved on this PC.
 pub fn fit_main_window<R: Runtime>(app: &AppHandle<R>, opening: bool) {
-    let (Some(window), Some(db)) = (
-        app.get_webview_window("main"),
-        app.try_state::<Arc<Database>>(),
-    ) else {
+    let (Some(window), Some(saved)) =
+        (app.get_webview_window("main"), app.try_state::<SavedSize>())
+    else {
         return;
     };
-    apply(&window, saved_choice(&db), opening);
+    apply(&window, saved.choice(), opening);
 }
 
 #[cfg(test)]

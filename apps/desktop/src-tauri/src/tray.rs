@@ -4,6 +4,7 @@
 //! Tray icon, so tracking keeps running while the window is closed.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use chrono::{DateTime, Local, TimeDelta, Utc};
 use log::{debug, info, warn};
@@ -351,16 +352,36 @@ pub fn put_main_window_away<R: Runtime>(app: &AppHandle<R>) {
     }
 }
 
+/// Whether the player lets closing the window keep Vaultime running, held
+/// so the close button never waits for the database.
+pub struct CloseToTray(AtomicBool);
+
+impl CloseToTray {
+    pub fn load(db: &Database) -> Self {
+        let saved = settings::get_setting(db, CLOSE_TO_TRAY_SETTING)
+            .ok()
+            .flatten();
+        Self(AtomicBool::new(closes_to_tray(saved.as_deref())))
+    }
+}
+
+fn closes_to_tray(saved: Option<&str>) -> bool {
+    saved.is_none_or(|value| value != "false")
+}
+
+/// Holds a setting the page saved that the tray reads.
+pub fn setting_saved<R: Runtime>(app: &AppHandle<R>, key: &str, value: &str) {
+    if let (CLOSE_TO_TRAY_SETTING, Some(held)) = (key, app.try_state::<CloseToTray>()) {
+        held.0.store(closes_to_tray(Some(value)), Ordering::Relaxed);
+    }
+}
+
 /// Whether closing the window should keep Vaultime running instead of quitting.
 pub fn close_to_tray<R: Runtime>(app: &AppHandle<R>) -> bool {
-    if !app.state::<TrayState>().available {
-        return false;
-    }
-    let db = app.state::<std::sync::Arc<Database>>();
-    settings::get_setting(&db, CLOSE_TO_TRAY_SETTING)
-        .ok()
-        .flatten()
-        .is_none_or(|value| value != "false")
+    app.state::<TrayState>().available
+        && app
+            .try_state::<CloseToTray>()
+            .is_none_or(|held| held.0.load(Ordering::Relaxed))
 }
 
 /// Linux shows tray icons through `AppIndicator`, which is not installed
@@ -523,6 +544,13 @@ mod tests {
             status_lines(&db, &live, &here, start + TimeDelta::minutes(180)).unwrap();
         assert_eq!(lines.playing, "Playing Client, 2h 00m");
         assert_eq!(running, [session.id]);
+    }
+
+    #[test]
+    fn closing_keeps_vaultime_running_unless_the_player_said_no() {
+        assert!(closes_to_tray(None));
+        assert!(closes_to_tray(Some("true")));
+        assert!(!closes_to_tray(Some("false")));
     }
 
     #[test]

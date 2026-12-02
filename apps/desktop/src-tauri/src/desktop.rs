@@ -72,6 +72,8 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     }
     let database = Arc::clone(&core.database);
     app.manage(window_look::WindowLookState::load(&database));
+    app.manage(window_size::SavedSize::load(&database));
+    app.manage(tray::CloseToTray::load(&database));
 
     let live = Arc::new(LiveSessions::default());
     let engine = TrackingEngine::start(
@@ -124,7 +126,6 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     } else {
         tray::show_main_window(app.handle());
     }
-    // Last, as the window takes its size from the database.
     boot::start_upkeep(app.handle().clone(), database);
 
     Ok(())

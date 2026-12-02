@@ -7,7 +7,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use serde::Serialize;
-use tauri::State;
+use tauri::{AppHandle, State};
 
 use crate::AppContext;
 use crate::constants::POLL_INTERVAL;
@@ -74,6 +74,7 @@ pub fn list_settings(db: State<'_, Arc<Database>>) -> Result<Vec<Setting>, Vault
 
 #[tauri::command]
 pub fn set_setting(
+    app: AppHandle,
     db: State<'_, Arc<Database>>,
     key: String,
     value: String,
@@ -84,6 +85,10 @@ pub fn set_setting(
         )));
     }
     settings::set_setting(&db, &key, &value)?;
+    #[cfg(desktop)]
+    crate::tray::setting_saved(&app, &key, &value);
+    #[cfg(mobile)]
+    let _ = app;
     Ok(true)
 }
 

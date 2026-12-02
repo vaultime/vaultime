@@ -11,7 +11,7 @@ use crate::constants::WINDOW_SIZE_SETTING;
 use crate::db::connection::Database;
 use crate::db::repo::settings;
 use crate::error::VaultimeError;
-use crate::window_size::{self, WindowSizeState};
+use crate::window_size::{self, SavedSize, WindowSizeState};
 
 /// Where closing the window leaves Vaultime: in the tray, minimized on a
 /// desktop that shows no tray icons, or quit without a tray.
@@ -41,12 +41,9 @@ pub fn protect_window(app: AppHandle, protected: bool) -> Result<(), VaultimeErr
 #[tauri::command]
 pub fn get_window_size(
     app: AppHandle,
-    db: State<'_, Arc<Database>>,
+    saved: State<'_, SavedSize>,
 ) -> Result<WindowSizeState, VaultimeError> {
-    Ok(window_size::state(
-        &main_window(&app)?,
-        window_size::saved_choice(&db),
-    ))
+    Ok(window_size::state(&main_window(&app)?, saved.choice()))
 }
 
 /// Saves a window size for this PC and gives the window that size right away.
@@ -54,6 +51,7 @@ pub fn get_window_size(
 pub fn set_window_size(
     app: AppHandle,
     db: State<'_, Arc<Database>>,
+    saved: State<'_, SavedSize>,
     choice: String,
 ) -> Result<WindowSizeState, VaultimeError> {
     if !window_size::is_choice(&choice) {
@@ -62,5 +60,6 @@ pub fn set_window_size(
         )));
     }
     settings::set_setting(&db, WINDOW_SIZE_SETTING, &choice)?;
+    saved.keep(&choice);
     Ok(window_size::apply(&main_window(&app)?, &choice, false))
 }
