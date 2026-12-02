@@ -41,7 +41,7 @@ docker run --rm \
       --exclude=apps/desktop/src-tauri/gen/android/app/build \
       --exclude=apps/desktop/src-tauri/gen/android/.gradle -cf - . | tar -C /build -xf -
     gen=/build/apps/desktop/src-tauri/gen/android
-    kept="tauri.settings.gradle app/tauri.build.gradle.kts app/proguard-tauri.pro app/src/main/java/com/vaultime/app/generated"
+    kept="tauri.settings.gradle app/tauri.build.gradle.kts app/proguard-tauri.pro app/src/main/java/org/vaultime/app/generated"
     # Only a full set goes back. Without one the build scripts run and write
     # it all anew, which a set kept by an older list needs.
     if (cd /kept && ls -d $kept >/dev/null 2>&1); then cp -a /kept/. "$gen/"; fi

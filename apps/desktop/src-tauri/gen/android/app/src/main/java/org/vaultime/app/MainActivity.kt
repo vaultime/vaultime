@@ -1,4 +1,4 @@
-package com.vaultime.app
+package org.vaultime.app
 
 import android.content.res.Configuration
 import android.graphics.Color

@@ -296,7 +296,7 @@ jobs:
           # build that runs no script still has them, like the keep rules
           # without which R8 strips what the core calls.
           cache-directories: |
-            apps/desktop/src-tauri/gen/android/app/src/main/java/com/vaultime/app/generated
+            apps/desktop/src-tauri/gen/android/app/src/main/java/org/vaultime/app/generated
             apps/desktop/src-tauri/gen/android/tauri.settings.gradle
             apps/desktop/src-tauri/gen/android/app/tauri.build.gradle.kts
             apps/desktop/src-tauri/gen/android/app/proguard-tauri.pro

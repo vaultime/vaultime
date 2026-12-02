@@ -70,7 +70,7 @@ const START_NOTICES: Record<string, StartNotice> = {
   },
   restored: {
     kind: "restored",
-    note: `Vaultime started from the automatic backup of ${BACKUP_SAVED}.\n\nThe database it could not open is kept as /data/user/0/com.vaultime.app/vaultime.db.damaged-20261201T091500Z.`,
+    note: `Vaultime started from the automatic backup of ${BACKUP_SAVED}.\n\nThe database it could not open is kept as /data/user/0/org.vaultime.app/vaultime.db.damaged-20261201T091500Z.`,
   },
 };
 // What a phone build of the preview says before the library, `start=asks`, `stopped` or `restored`.

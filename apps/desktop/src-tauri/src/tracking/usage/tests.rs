@@ -109,7 +109,7 @@ fn the_phone_reads_the_kinds_and_writes_the_journal_the_core_expects() {
         USAGE_FIRST_READ_MS, USAGE_JOURNAL_DIR, USAGE_JOURNAL_EXTENSION, USAGE_PACKAGES_FILE,
     };
     let kotlin = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("gen/android/app/src/main/java/com/vaultime/app");
+        .join("gen/android/app/src/main/java/org/vaultime/app");
     let history = std::fs::read_to_string(kotlin.join("UsageHistory.kt")).unwrap();
     let kinds_of = |name: &str| -> Vec<i32> {
         let start = history.find(&format!("val {name} = setOf(")).unwrap();

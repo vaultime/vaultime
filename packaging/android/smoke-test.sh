@@ -27,7 +27,7 @@ shot=${2:-vaultime-android.png}
 home_shot=${shot%.png}-home.png
 large_text_shot=${shot%.png}-large-text.png
 cloud_shot=${shot%.png}-cloud.png
-package=com.vaultime.app
+package=org.vaultime.app
 # Starts it by its name, where the launcher's icon cannot be tapped.
 launcher=(-a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n "$package/.MainActivity")
 # How long the core may take to register the device, in seconds.

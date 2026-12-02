@@ -22,7 +22,7 @@ pub(crate) fn plugin() -> TauriPlugin<Wry> {
         .setup(|app, api| {
             #[cfg(target_os = "android")]
             app.manage(Network(
-                api.register_android_plugin("com.vaultime.app", "NetworkPlugin")?,
+                api.register_android_plugin("org.vaultime.app", "NetworkPlugin")?,
             ));
             #[cfg(not(target_os = "android"))]
             let _ = (app, api);
