@@ -60,7 +60,7 @@ export function JoinByCodeSection({ onDone }: { onDone: (message: string) => voi
 }
 
 function JoinByCode({ onJoined }: { onJoined: (username: string) => void }) {
-  const { joinLink, claimLink } = useCloudSession();
+  const { joinLink, claimLink, homeNetwork } = useCloudSession();
   const [step, setStep] = useState<Step>({ kind: "scan" });
   const [hint, setHint] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -129,7 +129,17 @@ function JoinByCode({ onJoined }: { onJoined: (username: string) => void }) {
     }
   }
 
-  const problem = error && <Notice tone="warning">{error}</Notice>;
+  const problem = error && (
+    <Notice tone="warning">
+      {error}
+      {homeNetwork === "refused" && (
+        <Button size="sm" onClick={() => void openAppSettings().catch(() => {})}>
+          <Settings className="size-3.5" />
+          Open settings
+        </Button>
+      )}
+    </Notice>
+  );
   const cancel = <DialogClose render={<Button variant="ghost" />}>Cancel</DialogClose>;
 
   if (step.kind === "found") {

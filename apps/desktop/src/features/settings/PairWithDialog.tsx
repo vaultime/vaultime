@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { type FormEvent, useEffect, useRef, useState } from "react";
-import { Keyboard, Link2, Loader2, ScanLine, Settings } from "lucide-react";
+import { Keyboard, Link2, Loader2, RefreshCw, ScanLine, Settings } from "lucide-react";
 import { Notice } from "@/components/layout/Page";
 import { Button } from "@/components/ui/button";
 import {
@@ -33,7 +33,7 @@ type Step =
   | { kind: "scan" }
   | { kind: "type" }
   | { kind: "waiting" }
-  | { kind: "refused" };
+  | { kind: "refused"; retry: () => void };
 
 /**
  * Pairs this device with a computer over the network at home: a phone by
@@ -86,7 +86,7 @@ function PairWith({
       at &&
       !(await allowServer(`http://${at}`).catch(() => false))
     ) {
-      setStep({ kind: "refused" });
+      setStep({ kind: "refused", retry: () => void pair(at, join) });
       return;
     }
     setStep({ kind: "waiting" });
@@ -162,9 +162,13 @@ function PairWith({
         </DialogHeader>
         <DialogFooter>
           {cancel}
-          <Button onClick={() => void openAppSettings().catch(() => {})}>
+          <Button variant="outline" onClick={() => void openAppSettings().catch(() => {})}>
             <Settings className="size-4" />
             Open settings
+          </Button>
+          <Button onClick={step.retry}>
+            <RefreshCw className="size-4" />
+            Try again
           </Button>
         </DialogFooter>
       </>

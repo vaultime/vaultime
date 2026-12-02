@@ -38,8 +38,9 @@ vi.mock("./scan", async (original) => {
   };
 });
 
-function renderSection(claims: ClaimStatus[]) {
+function renderSection(claims: ClaimStatus[], homeNetwork: string | null = null) {
   const cloud = {
+    homeNetwork,
     joinLink: vi.fn(async () => "482915"),
     claimLink: vi.fn(async () => (claims.length > 1 ? claims.shift() : claims[0])),
   };
@@ -57,6 +58,7 @@ describe("joining by code", () => {
   beforeEach(() => {
     camera.state = "on";
     core.cloudScanCode.mockReset();
+    core.openAppSettings.mockClear();
   });
 
   it("joins the account of the code once the computer let this device in", async () => {
@@ -124,6 +126,16 @@ describe("joining by code", () => {
     renderSection(["waiting"]);
     expect(await screen.findByText("That is no code of Vaultime.")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Join" })).toBeNull();
+  });
+
+  it("leads to Android's settings when the network at home is not allowed", async () => {
+    core.cloudScanCode.mockResolvedValue(PREVIEW);
+    const { cloud } = renderSection(["waiting"], "refused");
+    cloud.joinLink.mockRejectedValueOnce(new Error("Android keeps Vaultime from your server at home."));
+    fireEvent.click(await screen.findByRole("button", { name: "Join" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Open settings" }));
+    expect(core.openAppSettings).toHaveBeenCalledOnce();
+    expect(screen.getByRole("button", { name: "Join" })).toBeTruthy();
   });
 
   it("leads to Android's settings when the camera is not allowed", async () => {
