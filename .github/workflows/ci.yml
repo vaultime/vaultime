@@ -306,8 +306,9 @@ jobs:
             apps/desktop/src-tauri/gen/android/tauri.settings.gradle
             apps/desktop/src-tauri/gen/android/app/tauri.build.gradle.kts
             apps/desktop/src-tauri/gen/android/app/proguard-tauri.pro
-          # Raised with every change of the list above, so no build starts
-          # from a snapshot that lacks part of it.
+          # Raised with every change of the list above, which the Android build
+          # of release.yml keeps too, so no build starts from a snapshot that
+          # lacks part of it.
           key: kept-2
       - name: Build the APK
         run: |

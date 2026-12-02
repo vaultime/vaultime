@@ -253,6 +253,16 @@ jobs:
           workspaces: apps/desktop/src-tauri
           # Caches saved by a tag run only that tag could restore.
           save-if: ${{ github.ref_type != 'tag' }}
+          # The files the build scripts write, kept with the build as in the
+          # Android app job of ci.yml, which says why. Without the keep rules
+          # R8 strips what the core calls.
+          cache-directories: |
+            apps/desktop/src-tauri/gen/android/app/src/main/java/org/vaultime/app/generated
+            apps/desktop/src-tauri/gen/android/tauri.settings.gradle
+            apps/desktop/src-tauri/gen/android/app/tauri.build.gradle.kts
+            apps/desktop/src-tauri/gen/android/app/proguard-tauri.pro
+          # Raised with the key there, whenever the list changes.
+          key: kept-2
       - name: Check the signing key
         env:
           KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
