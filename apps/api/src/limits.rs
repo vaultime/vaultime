@@ -33,8 +33,7 @@ pub struct Limits {
     /// Sign-in tries per account name from one client address, a quick
     /// stop before the wait per name that `failures.rs` keeps.
     sign_ins_by_name_and_client: RateLimiter,
-    /// The same over a day. Anyone who could fill it has enough addresses
-    /// to make the owner wait without it, so a full one lets tries through.
+    /// The same over a day.
     daily_sign_ins_by_name_and_client: RateLimiter,
     /// Password hashes running at the same time. One takes about 19 MiB.
     pub hashing: Semaphore,
@@ -45,25 +44,15 @@ impl Limits {
     pub fn new() -> Self {
         let window = Duration::from_secs(RATE_WINDOW_SECS);
         Self {
-            auth_by_client: RateLimiter::new(
-                window,
-                AUTH_REQUESTS_PER_WINDOW_PER_CLIENT,
-                WhenFull::LetThrough,
-            ),
-            links_by_client: RateLimiter::new(
-                window,
-                LINK_REQUESTS_PER_WINDOW_PER_CLIENT,
-                WhenFull::LetThrough,
-            ),
+            auth_by_client: RateLimiter::new(window, AUTH_REQUESTS_PER_WINDOW_PER_CLIENT),
+            links_by_client: RateLimiter::new(window, LINK_REQUESTS_PER_WINDOW_PER_CLIENT),
             sign_ins_by_name_and_client: RateLimiter::new(
                 window,
                 LOGIN_FAILURES_PER_WINDOW_PER_NAME_AND_CLIENT,
-                WhenFull::Refuse,
             ),
             daily_sign_ins_by_name_and_client: RateLimiter::new(
                 Duration::from_secs(SIGN_IN_FAILURES_FORGOTTEN_SECS.unsigned_abs()),
                 LOGIN_FAILURES_PER_DAY_PER_NAME_AND_CLIENT,
-                WhenFull::LetThrough,
             ),
             hashing: Semaphore::new(MAX_CONCURRENT_PASSWORD_HASHES),
             uploads: AccountLocks::default(),
@@ -137,31 +126,19 @@ pub fn spawn_pruning(limits: Arc<Limits>) {
     });
 }
 
-/// What a limiter does with a new key once it tracks `RATE_LIMIT_MAX_KEYS`.
-#[derive(Clone, Copy)]
-pub enum WhenFull {
-    /// Lets it through uncounted, so a flood of addresses cannot lock
-    /// everyone else out.
-    LetThrough,
-    /// Refuses it, so a flood cannot switch the limit off for an account.
-    Refuse,
-}
-
 /// Counts requests per key in fixed windows. Keys are kept as hashes, so a
 /// long key costs no more memory than a short one.
 pub struct RateLimiter {
     window: Duration,
     max: u32,
-    when_full: WhenFull,
     entries: Mutex<HashMap<[u8; 32], (Instant, u32)>>,
 }
 
 impl RateLimiter {
-    pub fn new(window: Duration, max: u32, when_full: WhenFull) -> Self {
+    pub fn new(window: Duration, max: u32) -> Self {
         Self {
             window,
             max,
-            when_full,
             entries: Mutex::new(HashMap::new()),
         }
     }
@@ -183,11 +160,11 @@ impl RateLimiter {
     fn count(&self, key: &str, now: Instant) -> u32 {
         let key = digest(key);
         let mut entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
+        // A full limiter lets new keys through uncounted. Refusing them would
+        // let a flood of addresses lock out every owner, while the wait per
+        // name in the database still holds guessing at a name back.
         if entries.len() >= RATE_LIMIT_MAX_KEYS && !entries.contains_key(&key) {
-            return match self.when_full {
-                WhenFull::LetThrough => 0,
-                WhenFull::Refuse => u32::MAX,
-            };
+            return 0;
         }
         let entry = entries.entry(key).or_insert((now, 0));
         if now.duration_since(entry.0) >= self.window {
@@ -297,7 +274,7 @@ mod tests {
 
     #[test]
     fn limits_each_key_within_its_window() {
-        let limiter = RateLimiter::new(Duration::from_secs(60), 2, WhenFull::LetThrough);
+        let limiter = RateLimiter::new(Duration::from_secs(60), 2);
         let start = Instant::now();
         assert_eq!(limiter.count("a", start), 1);
         assert_eq!(limiter.count("a", start), 2);
@@ -365,8 +342,27 @@ mod tests {
     }
 
     #[test]
+    fn a_full_limiter_never_locks_out_sign_ins() {
+        let limits = Limits::new();
+        let now = Instant::now();
+        for limiter in [
+            &limits.sign_ins_by_name_and_client,
+            &limits.daily_sign_ins_by_name_and_client,
+        ] {
+            let mut entries = limiter.entries.lock().unwrap();
+            for n in 0..RATE_LIMIT_MAX_KEYS {
+                let mut key = [0_u8; 32];
+                key[..8].copy_from_slice(&n.to_le_bytes());
+                entries.insert(key, (now, 1));
+            }
+        }
+        assert!(limits.try_sign_in("anna", "10.0.0.1"));
+        assert!(limits.try_recovery("anna", "10.0.0.1"));
+    }
+
+    #[test]
     fn pruning_forgets_expired_counts() {
-        let limiter = RateLimiter::new(Duration::from_secs(60), 2, WhenFull::Refuse);
+        let limiter = RateLimiter::new(Duration::from_secs(60), 2);
         let start = Instant::now();
         limiter.count("a", start);
         limiter.prune(start + Duration::from_secs(61));
