@@ -646,7 +646,7 @@ async fn remove_pending_files(state: &AppState, removed: Vec<(Uuid, String)>) {
 /// it is the newest of the PC that made it. Rotation keeps those, so every PC
 /// can merge the latest of every other one. Only a PC that registered its
 /// ledger keys has a newest backup, so the number kept this way stays as
-/// limited as those PCs.
+/// limited as those PCs. A backup that names no PC is no PC's newest.
 async fn complete_backups(
     state: &AppState,
     account_id: Uuid,
@@ -654,13 +654,13 @@ async fn complete_backups(
     Ok(sqlx::query_as::<_, (Uuid, String, bool)>(
         r#"
         SELECT id, storage_key,
-               metadata_json->>$2 IN (
+               (metadata_json->>$2 IN (
                    SELECT ledger_device_id FROM cloud_ledger_keys WHERE account_id = $1
                )
                AND ROW_NUMBER() OVER (
                    PARTITION BY metadata_json->>$2
                    ORDER BY uploaded_at DESC, id DESC
-               ) = 1
+               ) = 1) IS TRUE
         FROM cloud_backups
         WHERE account_id = $1 AND status = 'complete'
         ORDER BY uploaded_at DESC, id DESC
@@ -1126,6 +1126,28 @@ mod db_tests {
             .send(Method::GET, "/v1/backups", Some(&token), None)
             .await;
         assert_eq!(ids(&list), [a3.as_str(), b1.as_str()]);
+    }
+
+    #[sqlx::test]
+    async fn a_backup_that_names_no_pc_never_stops_rotation(db: PgPool) {
+        let server = Server::with(db, |config| {
+            config.max_complete_backups_per_account = 1;
+            config.min_backup_interval_secs = 0;
+        });
+        let token = server.sign_up("player@example.com").await.access;
+        register_keys(&server, &token, "pc-a", 'a').await;
+        let mut nameless = backup_of("pc-a", b"none");
+        nameless["metadata_json"] = Value::Null;
+        let (_, created) = create(&server, &token, nameless).await;
+        let (status, _) = upload(&server, &token, created["id"].as_str().unwrap(), b"none").await;
+        assert_eq!(status, StatusCode::OK);
+
+        back_up(&server, &token, "pc-a", b"a1").await;
+        let a2 = back_up(&server, &token, "pc-a", b"a2").await;
+        let (_, list) = server
+            .send(Method::GET, "/v1/backups", Some(&token), None)
+            .await;
+        assert_eq!(ids(&list), [a2.as_str()]);
     }
 
     #[sqlx::test]
