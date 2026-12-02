@@ -395,10 +395,10 @@ jobs:
       DATABASE_URL: postgres://vaultime:tests@127.0.0.1:5432/vaultime
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      # The dev helpers, the Linux and Android package scripts and the install script of the website.
+      # The dev helpers, the Linux, Android and macOS package scripts and the install script of the website.
       - name: Shell scripts
         working-directory: .
-        run: shellcheck scripts/*.sh scripts/linux-check/check.sh packaging/linux/*.sh packaging/android/*.sh deploy/vps/install-site.sh
+        run: shellcheck scripts/*.sh scripts/linux-check/check.sh packaging/linux/*.sh packaging/android/*.sh packaging/macos/*.sh deploy/vps/install-site.sh
       # Only the pinned Rust stays, as the runner's own would split the cache
       # key whenever an image update moves it.
       - run: rustup toolchain install && rustup toolchain uninstall stable
