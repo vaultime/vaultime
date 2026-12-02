@@ -698,13 +698,21 @@ pub const LINK_CODE_DIGITS: u32 = 6;
 /// of the page is smaller, see `SCAN_FRAME_WIDTH_PX` in `constants.ts`.
 pub const MAX_SCAN_FRAME_PIXELS: usize = 4_000_000;
 
+/// How long a pairing code stays open.
+pub const PAIRING_CODE_SECS: u64 = 5 * 60;
+/// Failed handshakes after which a pairing code ends.
+pub const PAIRING_CODE_TRIES: u32 = 5;
 /// The most addresses of the host a pairing's QR code names.
 pub const PAIRING_CODE_ADDRESSES: usize = 4;
 /// Characters of a typed pairing code before its check character, five
 /// bits each, so 130 bits.
 pub const PAIRING_TYPED_SYMBOLS: usize = 26;
+/// How long the host waits for the player to let a device pair.
+pub const PAIRING_APPROVE_SECS: u64 = 2 * 60;
 /// Characters of a typed pairing code between two spaces.
 pub const PAIRING_CODE_GROUP_CHARS: usize = 4;
+/// The most an introduction of a device that pairs may take.
+pub const PAIRING_INTRODUCTION_BYTES: usize = 16 * 1024;
 
 // Appearance
 

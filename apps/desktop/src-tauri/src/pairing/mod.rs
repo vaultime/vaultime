@@ -15,8 +15,12 @@ use crate::error::{Result, VaultimeError};
 use crate::secure_storage;
 
 pub mod code;
+pub mod pair;
 pub mod pins;
 pub mod wire;
+
+#[cfg(test)]
+mod tests;
 
 /// This install's static key for pairings, made on first use and kept in
 /// the credential store, so no backup carries it.

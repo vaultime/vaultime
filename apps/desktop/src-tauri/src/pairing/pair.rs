@@ -1,0 +1,436 @@
+// SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Pairing itself. The host opens a code, the guest dials with it and
+//! introduces itself, the player lets it in on the host, the host
+//! introduces itself back and the guest accepts it. The host pins the guest
+//! and says so, and only then does the guest pin the host, as a pin only
+//! the side that listens keeps costs nothing. Each side trusts the other's
+//! ledger keys, as the player vouched for the pairing, but never for this
+//! device's own id or one it trusts other keys for.
+
+use std::collections::HashSet;
+use std::io::{Read, Write};
+use std::net::SocketAddr;
+use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
+
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+
+use super::code::{ScanCode, TypedCode};
+use super::pins::{self, Pin, Role, key_text};
+use super::wire::{Channel, Key, Pattern};
+use crate::assets::is_plain_name;
+use crate::constants::{
+    PAIRING_APPROVE_SECS, PAIRING_CODE_SECS, PAIRING_CODE_TRIES, PAIRING_INTRODUCTION_BYTES,
+};
+use crate::error::{Result, VaultimeError};
+
+/// Frames of a pairing.
+const ASK: u8 = 1;
+const WELCOME: u8 = 2;
+const TURNED_AWAY: u8 = 3;
+const ACCEPTED: u8 = 4;
+const KEPT: u8 = 5;
+
+/// What each side tells the other when they pair.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Introduction {
+    pub device_id: String,
+    pub name: String,
+    pub platform: String,
+    pub app_version: String,
+    pub ledger_keys: Vec<String>,
+    /// Where a host listens, for the guest to dial next time.
+    #[serde(default)]
+    pub addresses: Vec<String>,
+}
+
+/// The ledger, as far as a pairing reads and writes it.
+pub trait Ledger {
+    /// The keys this device trusts for `device_id`, `None` for one it has
+    /// seen without trusting any.
+    fn known(&self, device_id: &str) -> Result<Option<HashSet<String>>>;
+    fn trust(&self, device_id: &str, keys: &HashSet<String>) -> Result<()>;
+}
+
+/// Whether `other` may pair with `me`: never as this device, and only with
+/// all the keys this device trusts for it. A device seen without keys may,
+/// as the player vouches for it by pairing.
+fn may_pair(me: &Introduction, other: &Introduction, ledger: &dyn Ledger) -> Result<bool> {
+    if other.device_id == me.device_id || !is_plain_name(&other.device_id) {
+        return Ok(false);
+    }
+    let offered: HashSet<String> = other.ledger_keys.iter().cloned().collect();
+    Ok(ledger
+        .known(&other.device_id)?
+        .is_none_or(|known| known.is_subset(&offered)))
+}
+
+/// How the code a host opened is going.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export, rename = "PairingStatus"))]
+pub enum Status {
+    Open,
+    /// A device asks to pair, waiting for the player.
+    Asking {
+        name: String,
+        platform: String,
+    },
+    Paired {
+        name: String,
+    },
+    Ended {
+        reason: End,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export, rename = "PairingEnd"))]
+pub enum End {
+    Expired,
+    /// Too many tries with a wrong code.
+    Tries,
+    TurnedAway,
+    /// The device is this one or known here by other keys.
+    KnownDevice,
+    /// The device stopped answering after the player let it in.
+    Lost,
+}
+
+/// The code a host shows, as the page shows it.
+#[derive(Clone, Debug)]
+pub struct Shown {
+    pub scan: ScanCode,
+    pub typed: TypedCode,
+    pub expires_at: DateTime<Utc>,
+}
+
+/// The code a host opened and how it is going.
+struct Open {
+    /// Which code this is, so a connection to one never changes another.
+    code: u64,
+    shown: Shown,
+    me: Introduction,
+    deadline: Instant,
+    failed: u32,
+    status: Status,
+    answer: Option<bool>,
+}
+
+static OPEN: Mutex<Option<Open>> = Mutex::new(None);
+static NEXT_CODE: AtomicU64 = AtomicU64::new(1);
+static ANSWERED: Condvar = Condvar::new();
+
+fn open_code() -> MutexGuard<'static, Option<Open>> {
+    OPEN.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Opens a new code in place of any other, for `addresses` of this host
+/// with its key `host`.
+pub fn open(addresses: Vec<SocketAddr>, host: Key, me: Introduction) -> Result<Shown> {
+    let mut secret = [0; 32];
+    getrandom::fill(&mut secret)
+        .map_err(|error| VaultimeError::Invalid(format!("no randomness for a code: {error}")))?;
+    let lasts = Duration::from_secs(PAIRING_CODE_SECS);
+    let me = Introduction {
+        addresses: addresses.iter().map(ToString::to_string).collect(),
+        ..me
+    };
+    let shown = Shown {
+        scan: ScanCode {
+            addresses,
+            host,
+            secret,
+        },
+        typed: TypedCode::new()?,
+        expires_at: Utc::now() + lasts,
+    };
+    *open_code() = Some(Open {
+        code: NEXT_CODE.fetch_add(1, Ordering::Relaxed),
+        shown: shown.clone(),
+        me,
+        deadline: Instant::now() + lasts,
+        failed: 0,
+        status: Status::Open,
+        answer: None,
+    });
+    ANSWERED.notify_all();
+    Ok(shown)
+}
+
+/// How the open code is going, none when no code is open.
+pub fn status() -> Option<Status> {
+    let mut guard = open_code();
+    let open = guard.as_mut()?;
+    if open.status == Status::Open && Instant::now() > open.deadline {
+        open.status = Status::Ended {
+            reason: End::Expired,
+        };
+    }
+    Some(open.status.clone())
+}
+
+/// The player's answer to the device that asks.
+pub fn answer(allow: bool) -> Result<()> {
+    let mut guard = open_code();
+    let open = guard
+        .as_mut()
+        .filter(|open| matches!(open.status, Status::Asking { .. }))
+        .ok_or_else(|| VaultimeError::Invalid("No device waits to pair.".into()))?;
+    open.answer = Some(allow);
+    ANSWERED.notify_all();
+    Ok(())
+}
+
+/// Ends the open code.
+pub fn close() {
+    *open_code() = None;
+    ANSWERED.notify_all();
+}
+
+/// Whether a code is open that takes `pattern`: which code it is and its
+/// secret.
+pub fn secret_for(pattern: Pattern) -> Option<(u64, Key)> {
+    let guard = open_code();
+    let open = guard.as_ref()?;
+    if open.status != Status::Open || Instant::now() > open.deadline {
+        return None;
+    }
+    let secret = match pattern {
+        Pattern::Scanned => open.shown.scan.secret,
+        Pattern::Typed => open.shown.typed.psk(),
+        Pattern::Sync => return None,
+    };
+    Some((open.code, secret))
+}
+
+/// Counts a handshake or first frame that failed, which ends the code after
+/// a few. Only one that did not decrypt counts, as only a wrong code does
+/// that: a device that merely hangs up guessed nothing.
+pub fn failed_try(error: &VaultimeError) {
+    if !matches!(error, VaultimeError::Invalid(_)) {
+        return;
+    }
+    if let Some(open) = open_code()
+        .as_mut()
+        .filter(|open| open.status == Status::Open)
+    {
+        open.failed += 1;
+        if open.failed >= PAIRING_CODE_TRIES {
+            open.status = Status::Ended { reason: End::Tries };
+        }
+    }
+}
+
+/// Sets the status of the code `code`, while it is the one open.
+fn set_status(code: u64, status: Status) {
+    if let Some(open) = open_code().as_mut().filter(|open| open.code == code) {
+        open.status = status;
+    }
+}
+
+fn introduction(data: &[u8]) -> Result<Introduction> {
+    if data.len() > PAIRING_INTRODUCTION_BYTES {
+        return Err(VaultimeError::Invalid(
+            "An introduction too long to read.".into(),
+        ));
+    }
+    serde_json::from_slice(data)
+        .map_err(|_| VaultimeError::Invalid("The other device sent no introduction.".into()))
+}
+
+fn json(value: &impl Serialize) -> Vec<u8> {
+    serde_json::to_vec(value).expect("an introduction always serializes")
+}
+
+/// Serves a guest that finished a pairing handshake with the code `code`:
+/// asks the player, then pins it. `proven` runs once the guest's first
+/// frame came in sealed with the code.
+pub fn serve<S: Read + Write>(
+    mut channel: Channel<S>,
+    app_dir: &Path,
+    ledger: &dyn Ledger,
+    code: u64,
+    proven: impl FnOnce() -> Result<()>,
+) -> Result<()> {
+    let guest = match channel.receive() {
+        Ok((ASK, data)) => introduction(&data)?,
+        Ok(_) => {
+            return Err(VaultimeError::Invalid(
+                "A pairing without a request.".into(),
+            ));
+        }
+        Err(error) => {
+            // Only a frame sealed with the code proves it was known.
+            failed_try(&error);
+            return Err(error);
+        }
+    };
+    proven()?;
+    let me = {
+        let mut guard = open_code();
+        let open = guard
+            .as_mut()
+            .filter(|open| open.code == code && open.status == Status::Open)
+            .ok_or_else(|| VaultimeError::Invalid("The code ended meanwhile.".into()))?;
+        if !may_pair(&open.me, &guest, ledger)? {
+            open.status = Status::Ended {
+                reason: End::KnownDevice,
+            };
+            drop(guard);
+            return channel.send(TURNED_AWAY, b"known device");
+        }
+        open.status = Status::Asking {
+            name: guest.name.clone(),
+            platform: guest.platform.clone(),
+        };
+        open.answer = None;
+        open.me.clone()
+    };
+    if !wait_for_the_player(code) {
+        set_status(
+            code,
+            Status::Ended {
+                reason: End::TurnedAway,
+            },
+        );
+        return channel.send(TURNED_AWAY, b"turned away");
+    }
+    // From the player's yes on, every way out ends the code, so the page
+    // never waits on a device that is gone.
+    let welcomed = welcome(&mut channel, &me, &guest, app_dir, ledger);
+    set_status(
+        code,
+        match &welcomed {
+            Ok(true) => Status::Paired {
+                name: guest.name.clone(),
+            },
+            Ok(false) => Status::Ended {
+                reason: End::KnownDevice,
+            },
+            Err(_) => Status::Ended { reason: End::Lost },
+        },
+    );
+    welcomed.map(|_| ())
+}
+
+/// Introduces the host to the guest the player let in, and pins it once it
+/// accepts. False when the guest turned the host away.
+fn welcome<S: Read + Write>(
+    channel: &mut Channel<S>,
+    me: &Introduction,
+    guest: &Introduction,
+    app_dir: &Path,
+    ledger: &dyn Ledger,
+) -> Result<bool> {
+    channel.send(WELCOME, &json(me))?;
+    match channel.receive()?.0 {
+        ACCEPTED => {}
+        TURNED_AWAY => return Ok(false),
+        _ => {
+            return Err(VaultimeError::Invalid(
+                "The other device sent no answer.".into(),
+            ));
+        }
+    }
+    ledger.trust(
+        &guest.device_id,
+        &guest.ledger_keys.iter().cloned().collect(),
+    )?;
+    pins::update(app_dir, |pins| {
+        pins.pin(pin_of(Role::Guest, guest, channel.remote()));
+    })?;
+    channel.send(KEPT, &[])?;
+    Ok(true)
+}
+
+/// Waits until the player answers the device that asks for the code
+/// `code`, or that code ends.
+fn wait_for_the_player(code: u64) -> bool {
+    let until = Instant::now() + Duration::from_secs(PAIRING_APPROVE_SECS);
+    let mut guard = open_code();
+    loop {
+        match guard.as_ref() {
+            Some(open) if open.code == code && matches!(open.status, Status::Asking { .. }) => {
+                if let Some(allow) = open.answer {
+                    return allow;
+                }
+            }
+            _ => return false,
+        }
+        let left = until.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return false;
+        }
+        guard = ANSWERED
+            .wait_timeout(guard, left)
+            .unwrap_or_else(PoisonError::into_inner)
+            .0;
+    }
+}
+
+fn pin_of(role: Role, other: &Introduction, key: &Key) -> Pin {
+    Pin {
+        role,
+        device_id: other.device_id.clone(),
+        name: other.name.clone(),
+        platform: other.platform.clone(),
+        key: key_text(key),
+        addresses: other.addresses.clone(),
+        paired_at: Utc::now().to_rfc3339(),
+        last_sync: None,
+        last_error: None,
+    }
+}
+
+/// Pairs as the guest over a channel that finished its handshake, and pins
+/// the host once the host pinned this device. Returns the host's pin.
+pub fn ask<S: Read + Write>(
+    mut channel: Channel<S>,
+    me: &Introduction,
+    dialed: SocketAddr,
+    app_dir: &Path,
+    ledger: &dyn Ledger,
+) -> Result<Pin> {
+    channel.send(ASK, &json(me))?;
+    let host = match channel.receive()? {
+        (WELCOME, data) => introduction(&data)?,
+        (TURNED_AWAY, _) => {
+            return Err(VaultimeError::Invalid(
+                "The computer did not let this device pair.".into(),
+            ));
+        }
+        _ => {
+            return Err(VaultimeError::Invalid(
+                "The computer sent no answer.".into(),
+            ));
+        }
+    };
+    if !may_pair(me, &host, ledger)? {
+        let _ = channel.send(TURNED_AWAY, b"known device");
+        return Err(VaultimeError::Invalid(
+            "That computer is known here by other keys, so this device does not pair with it."
+                .into(),
+        ));
+    }
+    channel.send(ACCEPTED, &[])?;
+    if channel.receive()?.0 != KEPT {
+        return Err(VaultimeError::Invalid(
+            "The computer did not finish the pairing.".into(),
+        ));
+    }
+    ledger.trust(&host.device_id, &host.ledger_keys.iter().cloned().collect())?;
+    let mut pin = pin_of(Role::Host, &host, channel.remote());
+    // The address that answered first, the others after.
+    let dialed = dialed.to_string();
+    pin.addresses.retain(|address| *address != dialed);
+    pin.addresses.insert(0, dialed);
+    pins::update(app_dir, |pins| pins.pin(pin.clone()))?;
+    Ok(pin)
+}
