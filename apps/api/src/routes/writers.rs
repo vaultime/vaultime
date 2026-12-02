@@ -24,7 +24,7 @@ use axum::body::Bytes;
 use axum::extract::State;
 use axum::http::{HeaderMap, Method, StatusCode, Uri};
 use ed25519_dalek::VerifyingKey;
-use sqlx::{Postgres, Transaction};
+use sqlx::{PgExecutor, PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
 use super::devices::lock_account;
@@ -69,6 +69,114 @@ pub(super) struct Head {
     pub hash: String,
 }
 
+/// A backup's move of its PC's ledger, signed by the key it names.
+struct Step<'a> {
+    pc: &'a str,
+    writer_key: String,
+    base: Entry,
+    head: Entry,
+    handover: Option<&'a str>,
+}
+
+impl<'a> Step<'a> {
+    fn of(account_id: Uuid, request: &'a LedgerMoveRequest, checksum: &str) -> AppResult<Self> {
+        let pc = pc_name(&request.ledger_device_id)?;
+        let (writer_key, key) = writer_key(&request.writer_key)?;
+        let head = Entry::of(request.head_sequence, request.head_hash.trim())?;
+        let (Some(base_sequence), Some(base_hash)) =
+            (request.base_sequence, request.base_hash.as_deref())
+        else {
+            return Err(AppError::bad_request(
+                "base_sequence and base_hash name the entry the backup continues",
+            ));
+        };
+        let base = Entry::of(base_sequence, base_hash.trim())?;
+        let message = format!(
+            "vaultime backup v1\n{account_id}\n{pc}\n{}\n{}\n{checksum}",
+            base.named(),
+            head.named(),
+        );
+        verify_signed(
+            &key,
+            message.as_bytes(),
+            &request.writer_signature,
+            "the backup is not signed by its writer key",
+        )?;
+        Ok(Self {
+            pc,
+            writer_key,
+            base,
+            head,
+            handover: request.handover_signature.as_deref(),
+        })
+    }
+
+    /// Checks that the step continues from the PC's newest entry, with its
+    /// writer key or with a key that one handed over to. Returns whether the
+    /// key is new.
+    async fn follows<'e>(
+        &self,
+        executor: impl PgExecutor<'e>,
+        account_id: Uuid,
+    ) -> AppResult<bool> {
+        let current = sqlx::query_as::<_, (String, i64, String)>(
+            "SELECT writer_key, head_sequence, head_hash FROM cloud_writers
+             WHERE account_id = $1 AND ledger_device_id = $2",
+        )
+        .bind(account_id)
+        .bind(self.pc)
+        .fetch_optional(executor)
+        .await?;
+        let Some((current_key, sequence, hash)) = current else {
+            return Err(AppError::writer_moved(
+                "the account registers this PC before its first backup",
+            ));
+        };
+        let (base, head) = (&self.base, &self.head);
+        if *base != (Entry { sequence, hash }) {
+            return Err(moved());
+        }
+        if current_key == self.writer_key {
+            if head.sequence < base.sequence || (head.sequence == base.sequence && head != base) {
+                return Err(AppError::bad_request(
+                    "the backup's ledger is behind the entry it continues",
+                ));
+            }
+            return Ok(false);
+        }
+        let Some(handover) = self.handover else {
+            return Err(moved());
+        };
+        let message = format!(
+            "vaultime handover v1\n{account_id}\n{}\n{}\n{}",
+            self.pc,
+            base.named(),
+            self.writer_key,
+        );
+        verify_signed(
+            &public_key("writer_key", &current_key)?,
+            message.as_bytes(),
+            handover,
+            "the handover is not signed by the PC's writer key",
+        )?;
+        Ok(true)
+    }
+}
+
+/// Checks a backup's move of its PC's ledger before anything changes, so
+/// only the PC's writer gets as far as dropping its unfinished upload.
+/// `advance` checks it again under the lock.
+pub(super) async fn check(
+    db: &PgPool,
+    account_id: Uuid,
+    request: &LedgerMoveRequest,
+    checksum: &str,
+) -> AppResult<()> {
+    let step = Step::of(account_id, request, checksum)?;
+    step.follows(db, account_id).await?;
+    Ok(())
+}
+
 /// Checks a backup's move of its PC's ledger and makes it, inside the
 /// transaction that creates the backup, so both happen or neither.
 pub(super) async fn advance(
@@ -77,76 +185,17 @@ pub(super) async fn advance(
     request: &LedgerMoveRequest,
     checksum: &str,
 ) -> AppResult<Head> {
-    let pc = pc_name(&request.ledger_device_id)?;
-    let (writer_key, key) = writer_key(&request.writer_key)?;
-    let head = Entry::of(request.head_sequence, request.head_hash.trim())?;
-    let (Some(base_sequence), Some(base_hash)) =
-        (request.base_sequence, request.base_hash.as_deref())
-    else {
-        return Err(AppError::bad_request(
-            "base_sequence and base_hash name the entry the backup continues",
-        ));
-    };
-    let base = Entry::of(base_sequence, base_hash.trim())?;
-    let message = format!(
-        "vaultime backup v1\n{account_id}\n{pc}\n{}\n{}\n{checksum}",
-        base.named(),
-        head.named(),
-    );
-    verify_signed(
-        &key,
-        message.as_bytes(),
-        &request.writer_signature,
-        "the backup is not signed by its writer key",
-    )?;
-
+    let step = Step::of(account_id, request, checksum)?;
     // One move at a time per account, so the counts of keys hold.
     lock_account(tx, "writers", account_id).await?;
-    let current = sqlx::query_as::<_, (String, i64, String)>(
-        "SELECT writer_key, head_sequence, head_hash FROM cloud_writers
-         WHERE account_id = $1 AND ledger_device_id = $2",
-    )
-    .bind(account_id)
-    .bind(pc)
-    .fetch_optional(&mut **tx)
-    .await?;
-    let Some((current_key, sequence, hash)) = current else {
-        return Err(AppError::writer_moved(
-            "the account registers this PC before its first backup",
-        ));
-    };
-    let current_head = Entry { sequence, hash };
-    if base != current_head {
-        return Err(moved());
+    if step.follows(&mut **tx, account_id).await? {
+        make_room_for_key(tx, account_id, step.pc, &step.writer_key).await?;
     }
-    if current_key == writer_key {
-        if head.sequence < base.sequence || (head.sequence == base.sequence && head != base) {
-            return Err(AppError::bad_request(
-                "the backup's ledger is behind the entry it continues",
-            ));
-        }
-    } else {
-        let Some(handover) = request.handover_signature.as_deref() else {
-            return Err(moved());
-        };
-        let message = format!(
-            "vaultime handover v1\n{account_id}\n{pc}\n{}\n{writer_key}",
-            base.named(),
-        );
-        verify_signed(
-            &public_key("writer_key", &current_key)?,
-            message.as_bytes(),
-            handover,
-            "the handover is not signed by the PC's writer key",
-        )?;
-        make_room_for_key(tx, account_id, pc, &writer_key).await?;
-    }
-
-    set_writer(tx, account_id, pc, &writer_key, &head).await?;
+    set_writer(tx, account_id, step.pc, &step.writer_key, &step.head).await?;
     Ok(Head {
-        writer_key,
-        sequence: head.sequence,
-        hash: head.hash,
+        writer_key: step.writer_key,
+        sequence: step.head.sequence,
+        hash: step.head.hash,
     })
 }
 
@@ -521,6 +570,37 @@ mod db_tests {
         assert_eq!(pc.back_up(&writer, 3, 5).await.0, StatusCode::CREATED);
         assert_eq!(pc.back_up(&writer, 3, 6).await.0, StatusCode::CONFLICT);
         assert_eq!(pc.back_up(&writer, 5, 5).await.0, StatusCode::CREATED);
+    }
+
+    #[sqlx::test]
+    async fn only_the_pcs_writer_drops_its_unfinished_upload(db: PgPool) {
+        let server = Server::new(db);
+        let anna = NewAccount::new("anna");
+        let pc = Device::of(&server, server.sign_up_device(&anna).await.access).await;
+        let phone = Device {
+            token: server.add_device(&anna, "phone-anna").await.access,
+            ..pc.clone()
+        };
+        let writer = key("writer");
+        pc.register(&anna, &writer, 1).await;
+        let (status, unfinished) = pc.back_up(&writer, 1, 3).await;
+        assert_eq!(status, StatusCode::CREATED, "{unfinished}");
+        let path = format!("/v2/backups/{}", unfinished["id"].as_str().unwrap());
+
+        // A session without the PC's key leaves its upload alone.
+        let mut forged = backup(pc.account, &writer, 3, 4, b"4");
+        forged["writer_signature"] = json!("00".repeat(64));
+        assert_eq!(phone.create(forged).await.0, StatusCode::FORBIDDEN);
+        assert_eq!(
+            phone.back_up(&key("other"), 3, 4).await.0,
+            StatusCode::CONFLICT
+        );
+        assert_eq!(pc.get(&path).await["status"], "pending");
+
+        // The PC itself starts over without it.
+        assert_eq!(pc.back_up(&writer, 3, 4).await.0, StatusCode::CREATED);
+        let (status, _) = server.send(Method::GET, &path, Some(&pc.token), None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
     }
 
     #[sqlx::test]

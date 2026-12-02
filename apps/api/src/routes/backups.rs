@@ -113,6 +113,13 @@ pub async fn create_device_backup(
             "metadata_json.{SOURCE_PC_FIELD} must name the PC of the ledger"
         )));
     }
+    writers::check(
+        &state.db,
+        session.account_id,
+        &payload.ledger,
+        &backup.checksum,
+    )
+    .await?;
     let _upload = start_upload(&state, session.account_id, backup.source_pc.as_deref()).await?;
 
     let mut transaction = state.db.begin().await?;
