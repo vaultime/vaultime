@@ -349,7 +349,7 @@ fn apply_checked(
 ) -> Result<MergeSummary> {
     // A restore swaps the database, which a merge must not plan on before
     // and copy into after.
-    let _ledger = crate::backup::ledger_moves();
+    let _ledger = crate::backup::ledger_moves(db);
     let mut staged = Staged::open(app_context, backup_path)?;
     let plan = plan(db, &staged, trust_new_keys, registered)?;
     apply_planned(db, asset_manager, app_context, &mut staged, &plan, choices)
@@ -368,7 +368,7 @@ pub(crate) fn apply_by_itself(
     backup_path: &Path,
     registered: Option<&HashSet<String>>,
 ) -> Result<std::result::Result<MergeSummary, &'static str>> {
-    let _ledger = crate::backup::ledger_moves();
+    let _ledger = crate::backup::ledger_moves(db);
     let mut staged = Staged::open(app_context, backup_path)?;
     let plan = plan(db, &staged, false, registered)?;
     if plan.preview.unknown_keys {

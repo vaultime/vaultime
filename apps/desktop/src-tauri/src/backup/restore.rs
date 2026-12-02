@@ -31,7 +31,7 @@ pub(super) fn restore_from_staging(
     artwork: &[String],
     take_over: bool,
 ) -> Result<Option<integrity::ledger::Takeover>> {
-    let _ledger = super::ledger_moves();
+    let _ledger = super::ledger_moves(db);
     let staged_assets = staging_dir.join(ASSET_CACHE_DIR);
     create_dir(&staged_assets)?;
     for relative_path in artwork {

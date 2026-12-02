@@ -33,6 +33,11 @@ pub struct Database {
     /// The data version `notice_outside_writes` saw last, `i64::MIN` before
     /// the first look.
     data_version: AtomicI64,
+    /// Held while the ledger moves, see `backup::ledger_moves`.
+    ledger_moves: Mutex<()>,
+    /// Held by a full listing of the sessions, see
+    /// `sessions::list_sessions_checked`.
+    full_listing: Mutex<()>,
 }
 
 impl Database {
@@ -74,6 +79,8 @@ impl Database {
             path: Some(path.to_path_buf()),
             revision: AtomicU64::new(0),
             data_version: AtomicI64::new(i64::MIN),
+            ledger_moves: Mutex::new(()),
+            full_listing: Mutex::new(()),
         };
 
         migrate::run_migrations(&db)?;
@@ -95,6 +102,8 @@ impl Database {
             path: None,
             revision: AtomicU64::new(0),
             data_version: AtomicI64::new(i64::MIN),
+            ledger_moves: Mutex::new(()),
+            full_listing: Mutex::new(()),
         };
 
         migrate::run_migrations(&db)?;
@@ -105,6 +114,18 @@ impl Database {
     /// The database file, none for a database in memory.
     pub fn path(&self) -> Option<&Path> {
         self.path.as_deref()
+    }
+
+    /// The lock `backup::ledger_moves` takes. The app opens its database
+    /// once, in the folder that holds the ledger's key files, so this is one
+    /// lock for that folder.
+    pub(crate) fn ledger_lock(&self) -> &Mutex<()> {
+        &self.ledger_moves
+    }
+
+    /// The lock a full listing of the sessions takes.
+    pub(crate) fn listing_lock(&self) -> &Mutex<()> {
+        &self.full_listing
     }
 
     /// A read-only connection to the database file, for reads beside the

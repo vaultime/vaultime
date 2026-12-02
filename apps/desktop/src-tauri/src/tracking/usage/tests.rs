@@ -753,7 +753,7 @@ fn a_read_waits_while_the_ledger_moves() {
     let (db, _) = phone_with(&[GAME]);
     let history = [resumed(at(0), GAME), paused(at(30), GAME)];
     // As a restore holds it while it swaps this device's key.
-    let moving = crate::backup::ledger_moves();
+    let moving = crate::backup::ledger_moves(&db);
     std::thread::scope(|scope| {
         let reading = scope.spawn(|| {
             integrity::ledger::act_as(Some(&phone));

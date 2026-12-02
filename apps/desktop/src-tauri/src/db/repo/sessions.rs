@@ -4,7 +4,7 @@
 //! Queries for the `sessions` table. Every write also appends a session event.
 
 use std::collections::HashMap;
-use std::sync::{Mutex, PoisonError};
+use std::sync::PoisonError;
 
 use log::warn;
 use rusqlite::{Connection, OptionalExtension, Row, params};
@@ -607,9 +607,11 @@ pub enum Checks {
 pub fn list_sessions_checked(db: &Database, checks: Checks) -> Result<(Vec<Session>, Vec<String>)> {
     // One full listing at a time, so a second one waits for the checks of
     // the first and takes them as remembered.
-    static FULL_LISTING: Mutex<()> = Mutex::new(());
-    let _full = (checks == Checks::All)
-        .then(|| FULL_LISTING.lock().unwrap_or_else(PoisonError::into_inner));
+    let _full = (checks == Checks::All).then(|| {
+        db.listing_lock()
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    });
     // Every row in one read with the checks remembered for them, so a row and
     // its check are compared as of the same moment. The tracker waits for
     // this read, tens of milliseconds even for a history of years. An open

@@ -76,7 +76,7 @@ pub fn read(
 ) -> Result<UsageRead> {
     // The sessions are pinned with this device's key, which a restore swaps
     // and gives up again when it fails.
-    let _ledger = crate::backup::ledger_moves();
+    let _ledger = crate::backup::ledger_moves(db);
     let read = db.with_transaction(|conn| {
         let stored = read_until_in(conn)?;
         let since = stored.filter(|since| *since <= now_ms);

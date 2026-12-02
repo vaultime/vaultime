@@ -542,7 +542,7 @@ fn upload(
     client_device_id: Option<&str>,
     label: Option<&str>,
 ) -> Result<RemoteBackupUploadResult> {
-    let _ledger = super::ledger_moves();
+    let _ledger = super::ledger_moves(db);
     let staging_dir = create_staging_dir(&app_context.app_dir, "upload")?;
 
     let result = (|| {
@@ -757,7 +757,7 @@ fn register_writer(online: &Online, pc: &str, key: &str, head: (i64, &str)) -> R
 /// once the player says this is the one they use: the account lets this
 /// PC's key write its ledger on from the newest entry it holds.
 pub fn reclaim_pc(db: &Database, online: &Online) -> Result<()> {
-    let _ledger = super::ledger_moves();
+    let _ledger = super::ledger_moves(db);
     let head = db
         .with_transaction(|conn| {
             ledger::begin_this_key(conn)?;

@@ -21,7 +21,7 @@ use std::io::ErrorKind;
 use std::path::Path;
 #[cfg(test)]
 use std::path::PathBuf;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{MutexGuard, PoisonError};
 
 use log::warn;
 use rusqlite::Connection;
@@ -38,11 +38,13 @@ use crate::integrity;
 /// from its export to the server's answer, a restore, which starts a new
 /// key, and taking the PC's place back. So none signs from a ledger another
 /// one is changing, and two uploads never continue the same entry. A merge
-/// holds it too, so it never copies into a database a restore replaced.
-static LEDGER_MOVES: Mutex<()> = Mutex::new(());
-
-pub(crate) fn ledger_moves() -> MutexGuard<'static, ()> {
-    LEDGER_MOVES.lock().unwrap_or_else(PoisonError::into_inner)
+/// holds it too, so it never copies into a database a restore replaced, and
+/// so do the backup for paired devices and the phone's usage read. It is
+/// the lock of `db`, the app's own database, never of a staged copy.
+pub(crate) fn ledger_moves(db: &Database) -> MutexGuard<'_, ()> {
+    db.ledger_lock()
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
 }
 
 mod checks;

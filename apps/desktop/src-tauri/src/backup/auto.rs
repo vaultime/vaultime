@@ -176,7 +176,7 @@ pub fn for_paired(
     min_age: Duration,
 ) -> Result<PathBuf> {
     // A restore moves the ledger, which a backup must not read halfway.
-    let _ledger = super::ledger_moves();
+    let _ledger = super::ledger_moves(db);
     let _running = RUNNING.lock().unwrap_or_else(PoisonError::into_inner);
     let folder = made_folder(db, app_context)?;
     let device = this_pc(app_context);
