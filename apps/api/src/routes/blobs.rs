@@ -99,7 +99,7 @@ pub async fn upload_blob<A: AccountSession>(
     };
     fs::rename(&temp_path, &final_path).await?;
 
-    let inserted = sqlx::query(
+    let inserted = match sqlx::query(
         "INSERT INTO cloud_blobs (account_id, id, storage_key, size_bytes)
          VALUES ($1, $2, $3, $4)
          ON CONFLICT (account_id, id) DO NOTHING",
@@ -109,8 +109,17 @@ pub async fn upload_blob<A: AccountSession>(
     .bind(&storage_key)
     .bind(size_bytes)
     .execute(&state.db)
-    .await?
-    .rows_affected();
+    .await
+    {
+        Ok(done) => done.rows_affected(),
+        Err(error) => {
+            // Its name is new, so without a row no cleanup would find it.
+            if let Err(cleanup_error) = remove_file_if_present(&final_path).await {
+                tracing::error!(error = %cleanup_error, "failed to remove artwork without a row");
+            }
+            return Err(error.into());
+        }
+    };
 
     // Another upload of the same image won the race, its copy stays.
     if inserted == 0 {
@@ -539,6 +548,27 @@ mod db_tests {
                 "40000 artwork files of this backup are not on the server"
             )
         );
+    }
+
+    #[sqlx::test]
+    async fn artwork_whose_row_fails_leaves_no_file(db: PgPool) {
+        let server = Server::new(db);
+        let token = server.sign_up("player@example.com").await.access;
+        sqlx::query("ALTER TABLE cloud_blobs ADD CONSTRAINT refused CHECK (size_bytes < 0)")
+            .execute(&server.db)
+            .await
+            .unwrap();
+        assert_eq!(
+            put(&server, &token, &id(1), b"cover art").await,
+            StatusCode::INTERNAL_SERVER_ERROR
+        );
+        let account = sqlx::query_scalar::<_, Uuid>("SELECT id FROM cloud_accounts")
+            .fetch_one(&server.db)
+            .await
+            .unwrap();
+        let folder = server.state.config.backup_root.join(account.to_string());
+        let left = std::fs::read_dir(folder.join("blobs")).unwrap().count();
+        assert_eq!(left, 0);
     }
 
     #[sqlx::test]
