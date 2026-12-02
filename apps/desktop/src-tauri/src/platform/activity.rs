@@ -466,43 +466,43 @@ mod imp {
     }
 }
 
+/// macOS answers both without a permission prompt, where asking System
+/// Events would need the player to allow automation.
 #[cfg(target_os = "macos")]
 mod imp {
-    use std::process::Command;
     use std::time::Duration;
+
+    use objc2::rc::autoreleasepool;
+    use objc2_app_kit::NSWorkspace;
+    use objc2_core_graphics::{CGEventSource, CGEventSourceStateID, CGEventType};
+
+    /// `kCGAnyInputEventType`, which the bindings leave out.
+    const ANY_INPUT: CGEventType = CGEventType(u32::MAX);
 
     pub fn foreground_strategy() -> &'static str {
         "macos_system"
     }
 
     pub fn idle_strategy() -> &'static str {
-        "macos_ioreg"
+        "macos_input"
     }
 
     pub fn foreground_pid() -> Option<u32> {
-        let script = "tell application \"System Events\" to unix id of first application process whose frontmost is true";
-        run("osascript", &["-e", script])?.trim().parse().ok()
-    }
-
-    pub fn idle_duration() -> Option<Duration> {
-        let output = run("ioreg", &["-c", "IOHIDSystem"])?;
-        output.lines().find_map(|line| {
-            if !line.contains("HIDIdleTime") {
-                return None;
-            }
-            line.split('=')
-                .nth(1)
-                .and_then(|value| value.trim().parse().ok())
-                .map(Duration::from_nanos)
+        // The tracker's thread has no pool of its own to release what AppKit hands back.
+        autoreleasepool(|_| {
+            let app = NSWorkspace::sharedWorkspace().frontmostApplication()?;
+            u32::try_from(app.processIdentifier())
+                .ok()
+                .filter(|&pid| pid != 0)
         })
     }
 
-    fn run(program: &str, args: &[&str]) -> Option<String> {
-        let output = Command::new(program).args(args).output().ok()?;
-        if !output.status.success() {
-            return None;
-        }
-        String::from_utf8(output.stdout).ok()
+    pub fn idle_duration() -> Option<Duration> {
+        let seconds = CGEventSource::seconds_since_last_event_type(
+            CGEventSourceStateID::CombinedSessionState,
+            ANY_INPUT,
+        );
+        Duration::try_from_secs_f64(seconds).ok()
     }
 }
 
@@ -638,6 +638,14 @@ mod tests {
         run("xdotool", &["key", "shift"]);
         sleep(settle);
         assert!(idle() < away, "input reaches the new connection");
+    }
+
+    /// A CI runner has a desktop session, so macOS answers both there too.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_reads_the_frontmost_app_and_the_idle_time() {
+        assert!(imp::foreground_pid().is_some(), "an app is in front");
+        assert!(imp::idle_duration().is_some(), "macOS counts the idle time");
     }
 
     #[test]

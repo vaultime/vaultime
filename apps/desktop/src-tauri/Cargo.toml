@@ -76,6 +76,12 @@ libloading = "0.9"
 x11rb = { version = "0.14", features = ["res", "screensaver", "xinput"] }
 zbus = "5"
 
+# Already in the build through Tauri, for the frontmost app and the idle time.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "libc", "NSRunningApplication", "NSWorkspace"] }
+objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGEventSource", "CGEventTypes"] }
+
 [target.'cfg(windows)'.dependencies]
 # Already in the build through Tauri, for the shell's shortcut interfaces.
 windows = { version = "0.62", features = [
