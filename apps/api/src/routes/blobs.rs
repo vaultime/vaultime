@@ -58,7 +58,6 @@ pub async fn upload_blob<A: AccountSession>(
     }
 
     // The declared length turns a hopeless upload away before it starts.
-    let room = artwork_room(&state, auth.account_id()).await?;
     let declared = request
         .headers()
         .get(CONTENT_LENGTH)
@@ -67,6 +66,7 @@ pub async fn upload_blob<A: AccountSession>(
     if declared.is_some_and(|bytes| bytes > max_blob_bytes) {
         return Err(too_large(max_blob_bytes));
     }
+    let room = artwork_room(&state, auth.account_id(), declared).await?;
     if room <= 0 || declared.is_some_and(|bytes| bytes > room) {
         return Err(storage_full(state.config.max_account_bytes));
     }
@@ -259,8 +259,9 @@ fn room_beside(config: &Config, usage: i64) -> i64 {
 /// What an artwork upload may add. Up to the account's storage anything
 /// goes, as a backup's artwork arrives before the backup that refers to it.
 /// Past it only while the artwork no backup refers to stays within one
-/// backup's worth.
-async fn artwork_room(state: &AppState, account_id: Uuid) -> AppResult<i64> {
+/// backup's worth. An upload `declared` to fit below the storage, the usual
+/// case, needs no sum of that artwork.
+async fn artwork_room(state: &AppState, account_id: Uuid, declared: Option<i64>) -> AppResult<i64> {
     let usage = sqlx::query_scalar::<_, i64>(
         "SELECT
              COALESCE((SELECT SUM(size_bytes) FROM cloud_backups WHERE account_id = $1), 0)::BIGINT
@@ -269,9 +270,12 @@ async fn artwork_room(state: &AppState, account_id: Uuid) -> AppResult<i64> {
     .bind(account_id)
     .fetch_one(&state.db)
     .await?;
-    let unreferenced = unreferenced_usage(state, account_id).await?;
     let config = &state.config;
     let below_storage = config.max_account_bytes.saturating_sub(usage);
+    if declared.is_some_and(|bytes| bytes < below_storage) {
+        return Ok(below_storage);
+    }
+    let unreferenced = unreferenced_usage(state, account_id).await?;
     let past_storage = config.max_backup_bytes.saturating_sub(unreferenced);
     Ok(room_beside(config, usage).min(below_storage.max(past_storage)))
 }

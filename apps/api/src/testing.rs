@@ -195,7 +195,8 @@ impl Server {
         (status, answer)
     }
 
-    /// A request with a body of any type, answered as bytes.
+    /// A request with a body of any type, answered as bytes. It declares its
+    /// length, as an app does.
     pub async fn raw(
         &self,
         method: Method,
@@ -204,7 +205,10 @@ impl Server {
         content_type: &str,
         body: Vec<u8>,
     ) -> (StatusCode, Vec<u8>) {
-        let mut request = Request::builder().method(method).uri(path);
+        let mut request = Request::builder()
+            .method(method)
+            .uri(path)
+            .header(header::CONTENT_LENGTH, body.len());
         if let Some(token) = token {
             request = request.header(header::AUTHORIZATION, format!("Bearer {token}"));
         }
