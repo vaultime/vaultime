@@ -625,8 +625,8 @@ pub const ARCHIVE_FILE_MODE: u32 = 0o644;
 pub const HASH_BUFFER_BYTES: usize = 64 * 1024;
 /// Plaintext size of one encrypted cloud backup chunk.
 pub const ENCRYPTION_CHUNK_BYTES: usize = 256 * 1024;
-/// Longest time one backup or artwork upload or download may take. Small
-/// requests keep the HTTP client's default limit.
+/// Longest time one backup or artwork upload or download may take. Other
+/// requests take `CLOUD_REQUEST_TIMEOUT`.
 pub const CLOUD_TRANSFER_TIMEOUT: Duration = Duration::from_mins(30);
 /// Longest time a request the page sends to the cloud server through the
 /// core may take, its answer included.

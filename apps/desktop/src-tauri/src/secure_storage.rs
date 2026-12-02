@@ -149,8 +149,8 @@ fn load_cloud_backup_key_encoded(account_id: &str) -> Result<Option<String>> {
 }
 
 /// The system's credential store: the Windows Credential Manager, the
-/// Secret Service on Linux, or on Android a file of its own sealed with a
-/// key in the Keystore.
+/// Secret Service on Linux, the Keychain on macOS, or on Android a file of
+/// its own sealed with a key in the Keystore.
 mod keyring_store {
     #[cfg(desktop)]
     use keyring::Entry;

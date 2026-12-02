@@ -1,7 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Cloud backup: the sign-in in the OS credential store and backups on the server.
+//! Cloud backup: the server, its certificate, and the backups, devices and
+//! PCs of the account this device is signed in to.
 
 use std::sync::Arc;
 
@@ -135,8 +136,9 @@ pub async fn cloud_merge_due(app: AppHandle) -> Result<Vec<AutoMerge>, VaultimeE
     on_blocking_pool(move || signed_in(|cloud| merge_due(&app, cloud))).await
 }
 
-/// Uploads this PC's automatic cloud backup when it is on, the newest one is
-/// a day old and something changed since the last upload.
+/// Uploads this device's automatic cloud backup when it is on, something
+/// changed since the last upload and the newest one is a day old on a PC, or
+/// past the server's floor between two backups on a phone.
 #[tauri::command]
 pub async fn cloud_back_up_if_due(
     app: AppHandle,
