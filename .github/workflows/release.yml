@@ -4,11 +4,12 @@
 name: Release
 
 # A version tag runs the CI checks, publishes the server image, builds the
-# Windows and Linux installers, the Android app and a macOS preview,
-# installs the Linux packages on several distros, then uploads the installers to the download server and makes the
-# GitHub release once everything passed. The builds only keep their files as
-# workflow artifacts, so the release is made once, by the publish job. A
-# manual run does all of it but the server image, the upload and the release.
+# Windows and Linux installers, the Android app and a macOS preview, and
+# installs the Linux packages on several distros. Once all of that passed, the
+# server image included, it uploads the installers to the download server and
+# makes the GitHub release. The builds only keep their files as workflow
+# artifacts, so the release is made once, by the publish job. A manual run
+# does all of it but the server image, the upload and the release.
 
 on:
   push:
@@ -352,9 +353,13 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  # An app of this version turns an older server away, so the release waits
+  # for the server image too. A manual run skips the image and still checks
+  # its files here.
   publish:
     name: Publish release
-    needs: [windows, linux, linux-smoke, android]
+    needs: [windows, linux, linux-smoke, android, server-image]
+    if: ${{ !failure() && !cancelled() }}
     runs-on: ubuntu-24.04
     permissions:
       contents: write
