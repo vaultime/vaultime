@@ -27,6 +27,9 @@ pub(crate) enum Restore {
     Rebuilt,
     /// Keeps this PC's rows.
     Kept,
+    /// Keeps this PC's rows, which a backup of this PC restored into a new
+    /// database brings back, like the settings of `Scope::ThisPc`.
+    ThisPc,
 }
 
 /// How the fingerprint of an automatic backup reads a table.
@@ -123,7 +126,7 @@ const TABLES: &[Table] = &[
     table("play_spans", Restore::Rebuilt, Fingerprint::Otherwise, true),
     table(
         "offered_programs",
-        Restore::Kept,
+        Restore::ThisPc,
         Fingerprint::EveryRow,
         true,
     ),

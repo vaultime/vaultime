@@ -534,6 +534,27 @@ fn keeps_the_look_of_this_pc() {
 }
 
 #[test]
+fn a_backup_of_this_pc_brings_back_the_programs_it_offered_into_a_new_database() {
+    use crate::db::repo::offered;
+    use crate::paths::path_key;
+    let fixture = Fixture::new();
+    offered::remember(&fixture.db, &["/games/a/a.exe".into()]).unwrap();
+    let fixture = fixture.back_up();
+
+    let fresh = Database::open_in_memory().unwrap();
+    take_device_settings(&fresh, &fixture.backup_dir).unwrap();
+    assert_eq!(
+        offered::keys(&fresh).unwrap(),
+        std::collections::HashSet::from([path_key("/games/a/a.exe")])
+    );
+    // A restore keeps this PC's own, as it is this PC's.
+    offered::remember(&fixture.db, &["/games/b/b.exe".into()]).unwrap();
+    fixture.restore().unwrap();
+    assert_eq!(offered::keys(&fixture.db).unwrap().len(), 2);
+    fixture.finish();
+}
+
+#[test]
 fn drops_where_the_usage_history_was_read_until() {
     use crate::constants::USAGE_READ_UNTIL_SETTING;
     let fixture = Fixture::new();

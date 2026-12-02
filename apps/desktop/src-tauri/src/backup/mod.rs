@@ -302,18 +302,17 @@ pub fn import_local_backup(
     Ok(summary)
 }
 
-/// Writes the settings that stay with a PC from a backup into `db`, as a
-/// restore keeps them from the database it replaces. For a backup of this PC
-/// restored into a new database, which has none of its own.
+/// Writes the settings and rows that stay with a PC from a backup into `db`,
+/// as a restore keeps them from the database it replaces. For a backup of
+/// this PC restored into a new database, which has none of its own.
 pub(crate) fn take_device_settings(db: &Database, backup_path: &Path) -> Result<()> {
+    use crate::db::roles::{self, Restore};
     use rusqlite::OptionalExtension;
     let backup_dir = resolve_backup_dir(backup_path)?;
-    let conn = Connection::open_with_flags(
-        backup_dir.join(DATABASE_FILE),
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-    )
-    .map_err(|error| VaultimeError::Backup(format!("failed to open the backup: {error}")))?;
-    for key in crate::db::roles::settings_of_this_pc() {
+    let backup_db = backup_dir.join(DATABASE_FILE);
+    let conn = Connection::open_with_flags(&backup_db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .map_err(|error| VaultimeError::Backup(format!("failed to open the backup: {error}")))?;
+    for key in roles::settings_of_this_pc() {
         let value: Option<String> = conn
             .query_row("SELECT value FROM settings WHERE key = ?1", [key], |row| {
                 row.get(0)
@@ -323,7 +322,33 @@ pub(crate) fn take_device_settings(db: &Database, backup_path: &Path) -> Result<
             crate::db::repo::settings::set_setting(db, key, &value)?;
         }
     }
-    Ok(())
+    db.with_conn(|conn| {
+        conn.execute(
+            "ATTACH DATABASE ?1 AS device_backup",
+            [backup_db.to_string_lossy()],
+        )?;
+        let copied = roles::tables_restored(Restore::ThisPc).try_for_each(|table| {
+            let theirs = table_columns(conn, "device_backup", table)?;
+            let columns: Vec<String> = table_columns(conn, "main", table)?
+                .into_iter()
+                .filter(|column| theirs.contains(column))
+                .collect();
+            if !columns.is_empty() {
+                let columns = columns.join(", ");
+                conn.execute(
+                    &format!(
+                        "INSERT OR IGNORE INTO main.{table} ({columns})
+                         SELECT {columns} FROM device_backup.{table}"
+                    ),
+                    [],
+                )?;
+            }
+            Ok::<_, VaultimeError>(())
+        });
+        let detached = conn.execute_batch("DETACH DATABASE device_backup");
+        copied?;
+        detached.map_err(crate::db::repo::map_db)
+    })
 }
 
 /// Removes a staging folder. It can hold a decrypted backup, so a failure is logged.
