@@ -63,4 +63,24 @@ describe("the places of the pages", () => {
     act(() => void go("/library"));
     expect(place()).toBe(0);
   });
+
+  it("returns to the place of the same page with another query, and keeps it for a dialog or an anchor", () => {
+    render(
+      <MemoryRouter initialEntries={["/library"]}>
+        <Shell />
+      </MemoryRouter>,
+    );
+    scrollTo(2000);
+    act(() => void go("/library?favorites=1"));
+    expect(place()).toBe(0);
+    act(() => void go(-1));
+    expect(place()).toBe(2000);
+
+    act(() => void go("/library?discover=1", { replace: true }));
+    expect(place()).toBe(2000);
+    act(() => void go("/library", { replace: true }));
+    expect(place()).toBe(2000);
+    act(() => void go("/library#top"));
+    expect(place()).toBe(2000);
+  });
 });

@@ -38,7 +38,7 @@ export function ScrollPlaces({ scroller }: { scroller: RefObject<HTMLElement | n
     const samePage = before.pathname === pathname;
     const dialog = samePage && [before.search, search].some((each) => otherDialogOpen(new URLSearchParams(each), false));
     const area = scroller.current;
-    if (!area || hash || dialog || (samePage && navigationType !== NavigationType.Push)) return;
+    if (!area || hash || dialog || (samePage && navigationType === NavigationType.Replace)) return;
     const left = navigationType === NavigationType.Pop ? (places.get(key) ?? 0) : 0;
     // The page may still grow to where it was left, as its parts come in.
     const until = performance.now() + SCROLL_RESTORE_MS;
