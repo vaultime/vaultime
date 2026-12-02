@@ -426,7 +426,7 @@ mod tests {
         SIGN_IN_FAILURES_BEFORE_WAIT,
     };
     use crate::failures;
-    use crate::testing::{NewAccount, PASSWORD, Server, error_of};
+    use crate::testing::{NewAccount, Server, Session, error_of};
 
     #[sqlx::test]
     async fn a_device_signs_in_with_the_login_key_and_its_signed_registration(db: PgPool) {
@@ -628,11 +628,14 @@ mod tests {
     async fn a_signed_in_app_of_0_7_moves_its_account_once(db: PgPool) {
         let server = Server::new(db);
         let desk = server.sign_up("anna@example.com").await;
-        let login = json!({ "email": "anna@example.com", "password": PASSWORD });
-        let (status, laptop) = server
-            .send(Method::POST, "/v1/auth/login", None, Some(login.clone()))
+        // What the move reads first: a renewed sign-in and the old backups.
+        let (status, renewed) = server.refresh(&desk.refresh).await;
+        assert_eq!(status, StatusCode::OK, "{renewed}");
+        let desk = Session::of(&renewed);
+        let (status, _) = server
+            .send(Method::GET, "/v1/backups", Some(&desk.access), None)
             .await;
-        assert_eq!(status, StatusCode::OK, "{laptop}");
+        assert_eq!(status, StatusCode::OK);
         let keys = NewAccount::new("anna@example.com");
         let upgrade = |signature: String| {
             let (server, token, body) = (&server, desk.access.clone(), keys.body().clone());
@@ -667,15 +670,15 @@ mod tests {
             .await;
         assert_eq!(status, StatusCode::UNAUTHORIZED);
         assert!(error_of(&answer).1.starts_with("this account moved"));
-        let laptop_refresh = laptop["refresh_token"].as_str().unwrap();
         assert_eq!(
-            server.refresh(laptop_refresh).await.0,
+            server.refresh(&desk.refresh).await.0,
             StatusCode::UNAUTHORIZED
         );
-        let (status, _) = server
-            .send(Method::POST, "/v1/auth/login", None, Some(login))
-            .await;
-        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        let passwords: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM cloud_account_passwords")
+            .fetch_one(&server.db)
+            .await
+            .unwrap();
+        assert_eq!(passwords, 0);
         let (status, _) = server.log_in("anna@example.com", &keys.login_key()).await;
         assert_eq!(status, StatusCode::OK);
         let (status, _) = upgrade(keys.signature_as("vaultime upgrade v1")).await;

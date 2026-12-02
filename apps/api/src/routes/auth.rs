@@ -12,16 +12,14 @@ use uuid::Uuid;
 
 use crate::AppState;
 use crate::auth::{
-    AuthenticatedAccount, check_password_length, check_signup_code, create_access_token,
-    generate_refresh_token, hash_password, hash_refresh_token, normalize_email,
-    refresh_token_expiry, run_hash, verify_against_dummy, verify_password,
+    check_password_length, check_signup_code, create_access_token, generate_refresh_token,
+    hash_password, hash_refresh_token, normalize_email, refresh_token_expiry, run_hash,
 };
 use crate::error::{AppError, AppResult};
-use crate::failures;
 use crate::limits::client_key;
 use crate::models::{
-    AccountPasswordRow, AuthResponse, AuthUserResponse, ChangePasswordRequest, LoginRequest,
-    LogoutRequest, LogoutResponse, RefreshRequest, RefreshTokenAccountRow, SignUpRequest,
+    AuthResponse, AuthUserResponse, LogoutRequest, LogoutResponse, RefreshRequest,
+    RefreshTokenAccountRow, SignUpRequest,
 };
 
 /// Why a sign-up is turned away while the server takes no new accounts.
@@ -113,61 +111,6 @@ pub async fn sign_up(
     let session = issue_session(&state, account_id, &email, user_agent(&headers)).await?;
 
     Ok((StatusCode::CREATED, Json(session)))
-}
-
-pub async fn login(
-    State(state): State<AppState>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    headers: HeaderMap,
-    Json(payload): Json<LoginRequest>,
-) -> AppResult<Json<AuthResponse>> {
-    let email = normalize_email(&payload.email)?;
-    let client = client_key(&state.config, peer, &headers);
-    let limits = &state.limits;
-    // Counted before the hash, which may turn the try away when its queue is full.
-    if !limits.auth_by_client.allow(&client) || !limits.try_sign_in(&email, &client) {
-        return Err(AppError::too_many_requests());
-    }
-    let failures_key = failures::name_key(&email);
-    failures::attempt(&state.db, &failures_key).await?;
-    let invalid_credentials = || AppError::unauthorized("invalid email or password");
-
-    let row = sqlx::query_as::<_, AccountPasswordRow>(
-        r#"
-        SELECT a.id, a.username, a.access_state, p.password_hash
-        FROM cloud_accounts a
-        JOIN cloud_account_passwords p ON p.account_id = a.id
-        WHERE a.username = $1
-        "#,
-    )
-    .bind(&email)
-    .fetch_optional(&state.db)
-    .await?;
-    let password = payload.password;
-    let Some(row) = row else {
-        run_hash(&state, move || verify_against_dummy(&password)).await?;
-        return Err(invalid_credentials());
-    };
-
-    // The password is checked first so the access state is only revealed to the owner.
-    let stored_hash = row.password_hash.clone();
-    if !run_hash(&state, move || verify_password(&password, &stored_hash)).await? {
-        return Err(invalid_credentials());
-    }
-    failures::forget(&state.db, &failures_key).await?;
-    limits.signed_in(&email, &client);
-    if row.access_state != "active" {
-        return Err(AppError::forbidden("this account is locked"));
-    }
-
-    sqlx::query("UPDATE cloud_accounts SET last_login_at = NOW() WHERE id = $1")
-        .bind(row.id)
-        .execute(&state.db)
-        .await?;
-
-    let session = issue_session(&state, row.id, &row.username, user_agent(&headers)).await?;
-
-    Ok(Json(session))
 }
 
 pub async fn refresh(
@@ -367,89 +310,6 @@ pub async fn logout(
     Ok(Json(LogoutResponse { success: true }))
 }
 
-/// Replaces the password and signs out every device. The caller gets a new session back so it
-/// stays signed in.
-pub async fn change_password(
-    State(state): State<AppState>,
-    account: AuthenticatedAccount,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    headers: HeaderMap,
-    Json(payload): Json<ChangePasswordRequest>,
-) -> AppResult<Json<AuthResponse>> {
-    let client = client_key(&state.config, peer, &headers);
-    if !state.limits.auth_by_client.allow(&client) {
-        return Err(AppError::too_many_requests());
-    }
-    check_password_length(&payload.new_password)?;
-    let row = sqlx::query_as::<_, AccountPasswordRow>(
-        r#"
-        SELECT a.id, a.username, a.access_state, p.password_hash
-        FROM cloud_accounts a
-        JOIN cloud_account_passwords p ON p.account_id = a.id
-        WHERE a.id = $1
-        "#,
-    )
-    .bind(account.account_id)
-    .fetch_optional(&state.db)
-    .await?
-    .ok_or_else(|| AppError::unauthorized("access token is invalid or expired"))?;
-
-    // Not 401, the client would take that for an expired access token.
-    let (current, stored_hash) = (payload.current_password, row.password_hash.clone());
-    if !run_hash(&state, move || verify_password(&current, &stored_hash)).await? {
-        return Err(AppError::forbidden("the current password is wrong"));
-    }
-    let new_password = payload.new_password;
-    let password_hash = run_hash(&state, move || hash_password(&new_password)).await?;
-
-    let refresh_token = generate_refresh_token()?;
-    let refresh_expires_at = refresh_token_expiry();
-    let mut tx = state.db.begin().await?;
-
-    // Waits for refreshes of this account to finish, so the revocation below
-    // also sees the tokens they just handed out.
-    sqlx::query("SELECT id FROM cloud_accounts WHERE id = $1 FOR UPDATE")
-        .bind(row.id)
-        .execute(&mut *tx)
-        .await?;
-
-    sqlx::query(
-        "UPDATE cloud_account_passwords SET password_hash = $2, password_updated_at = NOW() WHERE account_id = $1",
-    )
-    .bind(row.id)
-    .bind(password_hash)
-    .execute(&mut *tx)
-    .await?;
-
-    sqlx::query(
-        "UPDATE cloud_refresh_tokens SET revoked_at = NOW() WHERE account_id = $1 AND revoked_at IS NULL",
-    )
-    .bind(row.id)
-    .execute(&mut *tx)
-    .await?;
-
-    insert_refresh_token(
-        &mut *tx,
-        row.id,
-        Uuid::new_v4(),
-        &hash_refresh_token(&refresh_token, &state.config.refresh_token_pepper),
-        user_agent(&headers),
-        refresh_expires_at,
-        None,
-    )
-    .await?;
-
-    tx.commit().await?;
-
-    Ok(Json(auth_response(
-        &state,
-        row.id,
-        &row.username,
-        refresh_token,
-        refresh_expires_at,
-    )?))
-}
-
 async fn issue_session(
     state: &AppState,
     account_id: Uuid,
@@ -535,40 +395,22 @@ mod tests {
     use serde_json::json;
     use sqlx::PgPool;
 
-    use crate::testing::{PASSWORD, Server, Session, error_of};
+    use crate::testing::{NewAccount, PASSWORD, Server, Session, error_of};
 
     #[sqlx::test]
-    async fn an_account_signs_up_once_and_signs_in_with_its_password(db: PgPool) {
+    async fn an_email_signs_up_once_on_the_route_of_0_7(db: PgPool) {
         let server = Server::new(db);
         server.sign_up("player@example.com").await;
 
         let again = json!({ "email": " Player@Example.com ", "password": PASSWORD });
         let (status, answer) = server
-            .send(Method::POST, "/v1/auth/signup", None, Some(again.clone()))
+            .send(Method::POST, "/v1/auth/signup", None, Some(again))
             .await;
         assert_eq!(status, StatusCode::CONFLICT, "{answer}");
-
-        let (status, answer) = server
-            .send(Method::POST, "/v1/auth/login", None, Some(again))
-            .await;
-        assert_eq!(status, StatusCode::OK, "{answer}");
-        assert_eq!(answer["user"]["email"], "player@example.com");
-
-        for (email, password) in [
-            ("player@example.com", "wrong horse battery"),
-            ("nobody@example.com", PASSWORD),
-        ] {
-            let (status, answer) = server
-                .send(
-                    Method::POST,
-                    "/v1/auth/login",
-                    None,
-                    Some(json!({ "email": email, "password": password })),
-                )
-                .await;
-            assert_eq!(status, StatusCode::UNAUTHORIZED, "{answer}");
-            assert_eq!(error_of(&answer).1, "invalid email or password");
-        }
+        assert_eq!(
+            error_of(&answer).1,
+            "an account with that email already exists"
+        );
     }
 
     #[sqlx::test]
@@ -577,7 +419,7 @@ mod tests {
         let (_, health) = server.send(Method::GET, "/healthz", None, None).await;
         assert_eq!(health["signups_open"], true);
         server.sign_up("first@example.com").await;
-        server.sign_up("second@example.com").await;
+        let second = server.sign_up("second@example.com").await;
 
         let (status, answer) = server
             .send(
@@ -592,58 +434,38 @@ mod tests {
         let (_, health) = server.send(Method::GET, "/healthz", None, None).await;
         assert_eq!(health["signups_open"], false);
 
-        let (status, answer) = server
-            .send(
-                Method::POST,
-                "/v1/auth/login",
-                None,
-                Some(json!({ "email": "second@example.com", "password": PASSWORD })),
-            )
-            .await;
+        let (status, answer) = server.refresh(&second.refresh).await;
         assert_eq!(
             status,
             StatusCode::OK,
-            "accounts that exist keep signing in: {answer}"
+            "accounts that exist keep working: {answer}"
         );
     }
 
     #[sqlx::test]
     async fn wrong_passwords_make_a_name_wait_across_restarts(db: PgPool) {
-        let login = |email: &str, password: &str| json!({ "email": email, "password": password });
         let server = Server::new(db.clone());
-        server.sign_up("player@example.com").await;
-        for email in ["player@example.com", "nobody@example.com"] {
+        let anna = NewAccount::new("anna");
+        server.sign_up_device(&anna).await;
+        let wrong = NewAccount::new("ben").login_key();
+        for name in ["anna", "nobody"] {
             sqlx::query(
                 "INSERT INTO cloud_sign_in_failures (name_hash, failures, last_failed_at)
                  VALUES ($1, $2, NOW())",
             )
-            .bind(crate::failures::name_key(email))
+            .bind(crate::failures::name_key(name))
             .bind(crate::constants::SIGN_IN_FAILURES_BEFORE_WAIT - 1)
             .execute(&db)
             .await
             .unwrap();
-            let (status, _) = server
-                .send(
-                    Method::POST,
-                    "/v1/auth/login",
-                    None,
-                    Some(login(email, "wrong horse battery")),
-                )
-                .await;
+            let (status, _) = server.log_in(name, &wrong).await;
             assert_eq!(status, StatusCode::UNAUTHORIZED);
         }
 
         // A server started anew keeps the wait, names of no account alike.
         let restarted = Server::new(db.clone());
-        for email in ["player@example.com", "nobody@example.com"] {
-            let (status, answer) = restarted
-                .send(
-                    Method::POST,
-                    "/v1/auth/login",
-                    None,
-                    Some(login(email, PASSWORD)),
-                )
-                .await;
+        for name in ["anna", "nobody"] {
+            let (status, answer) = restarted.log_in(name, &anna.login_key()).await;
             assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{answer}");
             assert_eq!(
                 error_of(&answer).1,
@@ -656,20 +478,13 @@ mod tests {
             .execute(&db)
             .await
             .unwrap();
-        let (status, answer) = restarted
-            .send(
-                Method::POST,
-                "/v1/auth/login",
-                None,
-                Some(login("player@example.com", PASSWORD)),
-            )
-            .await;
+        let (status, answer) = restarted.log_in("anna", &anna.login_key()).await;
         assert_eq!(status, StatusCode::OK, "{answer}");
         let kept: Vec<String> = sqlx::query_scalar("SELECT name_hash FROM cloud_sign_in_failures")
             .fetch_all(&db)
             .await
             .unwrap();
-        assert_eq!(kept, [crate::failures::name_key("nobody@example.com")]);
+        assert_eq!(kept, [crate::failures::name_key("nobody")]);
     }
 
     #[sqlx::test]
@@ -713,122 +528,80 @@ mod tests {
     #[sqlx::test]
     async fn signing_out_ends_only_that_session(db: PgPool) {
         let server = Server::new(db);
-        let first = server.sign_up("player@example.com").await;
-        let (_, answer) = server
-            .send(
-                Method::POST,
-                "/v1/auth/login",
-                None,
-                Some(json!({ "email": "player@example.com", "password": PASSWORD })),
-            )
-            .await;
-        let other = Session::of(&answer);
+        let anna = NewAccount::new("anna");
+        let pc = server.sign_up_device(&anna).await;
+        let phone = server.add_device(&anna, "phone-anna").await;
+        let old = server.sign_up("player@example.com").await;
+        let refresh = |path: &'static str, token: String| {
+            let server = &server;
+            async move {
+                let body = json!({ "refresh_token": token });
+                server.send(Method::POST, path, None, Some(body)).await.0
+            }
+        };
 
-        let (status, answer) = server
-            .send(
-                Method::POST,
-                "/v1/auth/logout",
-                None,
-                Some(json!({ "refresh_token": first.refresh })),
-            )
-            .await;
-        assert_eq!(status, StatusCode::OK, "{answer}");
-        let (status, _) = server.refresh(&first.refresh).await;
-        assert_eq!(status, StatusCode::UNAUTHORIZED);
-        let (status, _) = server.refresh(&other.refresh).await;
-        assert_eq!(status, StatusCode::OK);
+        for (path, token) in [
+            ("/v2/auth/logout", pc.refresh.clone()),
+            ("/v1/auth/logout", old.refresh.clone()),
+        ] {
+            let body = json!({ "refresh_token": token });
+            let (status, answer) = server.send(Method::POST, path, None, Some(body)).await;
+            assert_eq!(status, StatusCode::OK, "{answer}");
+        }
+        assert_eq!(
+            refresh("/v2/auth/refresh", pc.refresh).await,
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            refresh("/v1/auth/refresh", old.refresh).await,
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            refresh("/v2/auth/refresh", phone.refresh).await,
+            StatusCode::OK
+        );
     }
 
     #[sqlx::test]
-    async fn a_new_password_signs_out_every_other_session(db: PgPool) {
+    async fn a_locked_account_can_neither_sign_in_nor_go_on(db: PgPool) {
         let server = Server::new(db);
-        let first = server.sign_up("player@example.com").await;
-        let change =
-            |current: &str, new: &str| json!({ "current_password": current, "new_password": new });
-
-        let (status, answer) = server
-            .send(
-                Method::POST,
-                "/v1/auth/password",
-                Some(&first.access),
-                Some(change("wrong horse battery", "a much newer password")),
-            )
-            .await;
-        assert_eq!(status, StatusCode::FORBIDDEN, "{answer}");
-        let (status, _) = server
-            .send(
-                Method::POST,
-                "/v1/auth/password",
-                Some(&first.access),
-                Some(change(PASSWORD, "short")),
-            )
-            .await;
-        assert_eq!(status, StatusCode::BAD_REQUEST);
-
-        let (status, answer) = server
-            .send(
-                Method::POST,
-                "/v1/auth/password",
-                Some(&first.access),
-                Some(change(PASSWORD, "a much newer password")),
-            )
-            .await;
-        assert_eq!(status, StatusCode::OK, "{answer}");
-        let kept = Session::of(&answer);
-
-        let (status, _) = server.refresh(&first.refresh).await;
-        assert_eq!(status, StatusCode::UNAUTHORIZED);
-        let (status, _) = server.refresh(&kept.refresh).await;
-        assert_eq!(status, StatusCode::OK);
-        let login = |password: &str| json!({ "email": "player@example.com", "password": password });
-        let (status, _) = server
-            .send(Method::POST, "/v1/auth/login", None, Some(login(PASSWORD)))
-            .await;
-        assert_eq!(status, StatusCode::UNAUTHORIZED);
-        let (status, _) = server
-            .send(
-                Method::POST,
-                "/v1/auth/login",
-                None,
-                Some(login("a much newer password")),
-            )
-            .await;
-        assert_eq!(status, StatusCode::OK);
-    }
-
-    #[sqlx::test]
-    async fn a_locked_account_can_neither_sign_in_nor_renew(db: PgPool) {
-        let server = Server::new(db);
-        let session = server.sign_up("player@example.com").await;
+        let anna = NewAccount::new("anna");
+        let pc = server.sign_up_device(&anna).await;
+        let old = server.sign_up("player@example.com").await;
         sqlx::query("UPDATE cloud_accounts SET access_state = 'locked'")
             .execute(&server.db)
             .await
             .unwrap();
 
-        let (status, answer) = server
-            .send(
-                Method::POST,
-                "/v1/auth/login",
-                None,
-                Some(json!({ "email": "player@example.com", "password": PASSWORD })),
-            )
-            .await;
+        let (status, answer) = server.log_in("anna", &anna.login_key()).await;
         assert_eq!(status, StatusCode::FORBIDDEN, "{answer}");
         assert_eq!(error_of(&answer).1, "this account is locked");
-        let (status, _) = server.refresh(&session.refresh).await;
-        assert_eq!(status, StatusCode::FORBIDDEN);
+        let renew = |token: &str| json!({ "refresh_token": token });
         let (status, _) = server
-            .send(Method::GET, "/v1/devices", Some(&session.access), None)
+            .send(
+                Method::POST,
+                "/v2/auth/refresh",
+                None,
+                Some(renew(&pc.refresh)),
+            )
             .await;
         assert_eq!(status, StatusCode::FORBIDDEN);
+        let (status, _) = server.refresh(&old.refresh).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        for (path, token) in [("/v2/devices", &pc.access), ("/v1/backups", &old.access)] {
+            let (status, _) = server.send(Method::GET, path, Some(token), None).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{path}");
+        }
     }
 
     #[sqlx::test]
     async fn requests_without_a_valid_token_are_refused(db: PgPool) {
         let server = Server::new(db);
-        for token in [None, Some("not-a-token")] {
-            let (status, _) = server.send(Method::GET, "/v1/devices", token, None).await;
-            assert_eq!(status, StatusCode::UNAUTHORIZED);
+        for path in ["/v1/backups", "/v2/backups"] {
+            for token in [None, Some("not-a-token")] {
+                let (status, _) = server.send(Method::GET, path, token, None).await;
+                assert_eq!(status, StatusCode::UNAUTHORIZED);
+            }
         }
     }
 }

@@ -152,8 +152,8 @@ second=$(curl -fsS -X POST "$url/v1/auth/refresh" -H "content-type: application/
   -d "{\"refresh_token\":\"$first\"}" | field refresh_token)
 [ "$(refresh "$first")" = 401 ] || { echo "a used refresh token was taken again"; exit 1; }
 [ "$(refresh "$second")" = 401 ] || { echo "reusing a token did not end its session"; exit 1; }
-[ "$(curl -s -o /dev/null -w '%{http_code}' -X POST "$url/v1/auth/login" -H "content-type: application/json" \
-  -d '{"email":"nobody@example.com","password":"wrong-password-1"}')" = 401 ] \
+[ "$(curl -s -o /dev/null -w '%{http_code}' -X POST "$url/v2/auth/login" -H "content-type: application/json" \
+  -d "{\"username\":\"nobody\",\"login_key\":\"$(secret)\"}")" = 401 ] \
   || { echo "an unknown account did not get 401"; exit 1; }
 
 echo "== running the desktop round trip"
@@ -288,8 +288,8 @@ print("old backups made room")
 EOF
 
 echo "== a refresh retried right after it renewed"
-session=$(curl -fsS -X POST "$small_url/v1/auth/login" -H "content-type: application/json" \
-  -d '{"email":"rotation@example.com","password":"e2e-password-1234"}')
+session=$(curl -fsS -X POST "$small_url/v1/auth/signup" -H "content-type: application/json" \
+  -d '{"email":"retry@example.com","password":"e2e-password-1234"}')
 renew() { curl -s -w '\n%{http_code}' -X POST "$small_url/v1/auth/refresh" \
   -H "content-type: application/json" -d "{\"refresh_token\":\"$1\"}"; }
 first=$(field refresh_token <<<"$session")

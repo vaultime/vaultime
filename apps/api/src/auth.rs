@@ -1,11 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-use std::sync::OnceLock;
-
 use argon2::Argon2;
-use argon2::password_hash::phc::PasswordHash;
-use argon2::password_hash::{Error as PasswordHashError, PasswordHasher, PasswordVerifier};
+use argon2::password_hash::PasswordHasher;
 use axum::extract::FromRequestParts;
 use axum::http::header;
 use axum::http::request::Parts;
@@ -112,35 +109,6 @@ pub async fn run_hash<T: Send + 'static>(
     tokio::task::spawn_blocking(work)
         .await
         .map_err(|error| AppError::internal(format!("hashing failed: {error}")))?
-}
-
-/// Verifies a password against a throwaway hash, so an unknown email takes
-/// as long to reject as a wrong password.
-pub fn verify_against_dummy(password: &str) -> AppResult<()> {
-    static DUMMY_HASH: OnceLock<String> = OnceLock::new();
-    let hash = DUMMY_HASH.get_or_init(|| {
-        Argon2::default()
-            .hash_password(b"vaultime-unknown-account")
-            .map(|hash| hash.to_string())
-            .unwrap_or_default()
-    });
-    if !hash.is_empty() {
-        verify_password(password, hash)?;
-    }
-    Ok(())
-}
-
-/// The Argon2 parameters come from the stored PHC string, so hashes created with older defaults
-/// keep verifying.
-pub fn verify_password(password: &str, stored_hash: &str) -> AppResult<bool> {
-    let parsed = PasswordHash::new(stored_hash)
-        .map_err(|error| AppError::internal(format!("stored password hash is invalid: {error}")))?;
-
-    match Argon2::default().verify_password(password.as_bytes(), &parsed) {
-        Ok(()) => Ok(true),
-        Err(PasswordHashError::PasswordInvalid) => Ok(false),
-        Err(error) => Err(error.into()),
-    }
 }
 
 /// Surrounding spaces from `.env` or a pasted message do not count.
@@ -346,15 +314,11 @@ impl FromRequestParts<AppState> for AuthenticatedAccount {
 mod tests {
     use super::*;
 
-    // Known answers computed with argon2 0.5, sha2 0.10 and jsonwebtoken 9, so a dependency
-    // update that changes how stored hashes and tokens verify fails here. The refresh vector also
-    // matches Python hashlib, and ACCESS_TOKEN comes from Python hmac.
+    // Known answers computed with sha2 0.10 and jsonwebtoken 9, so a dependency update that
+    // changes how stored tokens verify fails here. The refresh vector also matches Python
+    // hashlib, and ACCESS_TOKEN comes from Python hmac.
     const REFRESH_HASH: &str = "a7cd44fe97cd3560610062a1b4f308a6c24e4e7fe06c7ec0d42421475929140d";
     const PASSWORD: &str = "correct horse battery";
-    const PASSWORD_HASHES: [&str; 2] = [
-        "$argon2id$v=19$m=19456,t=2,p=1$c2FsdHNhbHRzYWx0c2FsdA$iPOQ5f2O21FsjnBvo1AiFcDuSXciCnKUrXFO+yfgNoM",
-        "$argon2id$v=19$m=19456,t=2,p=1$IEwE8AixcRI3RoMdp+C9IA$mrpXCTXBgs8ZvrjuLgA7Fok6qdUhdewblGqYoW6KzYs",
-    ];
     const ACCESS_SECRET: &str = "test-access-secret";
     const PINNED_ACCOUNT_ID: &str = "7f1c1f5e-3c1a-4f7e-9d3b-2a4c5e6f7a8b";
     const ACCESS_TOKEN: &str = "eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzI1NiJ9.eyJzdWIiOiI3ZjFjMWY1ZS0zYzFhLTRmN2UtOWQzYi0yYTRjNWU2ZjdhOGIiLCJlbWFpbCI6InBsYXllckBleGFtcGxlLmNvbSIsImV4cCI6NDEwMjQ0NDgwMCwiaWF0IjoxNzY3MjI1NjAwfQ.HWeMqSOstH2WqjkUHuAmhC3GLFUs_S2pAOPCQr-tm5E";
@@ -386,18 +350,9 @@ mod tests {
     }
 
     #[test]
-    fn verifies_existing_password_hashes() {
-        for stored in PASSWORD_HASHES {
-            assert!(verify_password(PASSWORD, stored).unwrap());
-            assert!(!verify_password("wrong horse battery", stored).unwrap());
-        }
-    }
-
-    #[test]
-    fn new_password_hashes_round_trip() {
+    fn new_password_hashes_keep_the_settings_of_0_7() {
         let stored = hash_password(PASSWORD).unwrap();
         assert!(stored.starts_with("$argon2id$v=19$m=19456,t=2,p=1$"));
-        assert!(verify_password(PASSWORD, &stored).unwrap());
     }
 
     #[test]

@@ -18,12 +18,6 @@ pub struct SignUpRequest {
 }
 
 #[derive(Debug, Deserialize)]
-pub struct LoginRequest {
-    pub email: String,
-    pub password: String,
-}
-
-#[derive(Debug, Deserialize)]
 pub struct KdfSettingsRequest {
     pub username: String,
 }
@@ -195,12 +189,6 @@ pub struct LogoutRequest {
     pub refresh_token: String,
 }
 
-#[derive(Debug, Deserialize)]
-pub struct ChangePasswordRequest {
-    pub current_password: String,
-    pub new_password: String,
-}
-
 #[derive(Debug, Serialize)]
 pub struct AuthResponse {
     pub access_token: String,
@@ -360,14 +348,6 @@ pub struct HealthResponse {
     /// The server's version, from 0.8 on, for its operator and for apps
     /// that need a newer server.
     pub version: &'static str,
-}
-
-#[derive(Debug, FromRow)]
-pub struct AccountPasswordRow {
-    pub id: Uuid,
-    pub username: String,
-    pub access_state: String,
-    pub password_hash: String,
 }
 
 #[derive(Debug, FromRow)]
