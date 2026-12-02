@@ -49,6 +49,28 @@ updates:
       api-crates:
         patterns: ["*"]
 
+  # A new Rust image brings a new toolchain, so the same change moves
+  # rust-toolchain.toml and fixes the new clippy lints.
+  - package-ecosystem: docker
+    directory: /apps/api
+    schedule:
+      interval: monthly
+    commit-message:
+      prefix: api/Dockerfile
+    groups:
+      api-images:
+        patterns: ["*"]
+
+  - package-ecosystem: docker
+    directory: /packaging/android
+    schedule:
+      interval: monthly
+    commit-message:
+      prefix: packaging/android
+    groups:
+      android-image:
+        patterns: ["*"]
+
   - package-ecosystem: gradle
     directory: /apps/desktop/src-tauri/gen/android
     schedule:
