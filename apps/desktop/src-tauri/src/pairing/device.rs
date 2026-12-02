@@ -238,20 +238,17 @@ fn sync_once(local: &Local, pin: &Pin) -> Result<(Synced, Vec<String>)> {
     let host_key = pin
         .key()
         .ok_or_else(|| VaultimeError::Invalid("The pin of that device is damaged.".into()))?;
-    let (stream, dialed) = dial_any(&pin.addresses, Duration::from_secs(PAIRING_IDLE_SECS))?;
-    let mut channel = wire::dial(
-        stream,
-        Pattern::Sync,
-        &super::own_key()?,
-        Some(&host_key),
-        None,
-    )?;
+    // Before the dial, as the host gives the first frame only seconds and
+    // the database or the credential store may make this device wait.
+    let own = super::own_key()?;
     let since = paired::since(
         &local.db,
         &local.app.app_dir,
         &pin.device_id,
         pin.waiting.is_some(),
     );
+    let (stream, dialed) = dial_any(&pin.addresses, Duration::from_secs(PAIRING_IDLE_SECS))?;
+    let mut channel = wire::dial(stream, Pattern::Sync, &own, Some(&host_key), None)?;
     let (hello, took) = sync::ask(
         &mut channel,
         // The guest syncs when it wants its play to go, so it always hands

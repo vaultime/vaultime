@@ -121,13 +121,15 @@ fn join(
     host: Option<&Key>,
     psk: &Key,
 ) -> Result<PairedDevice, VaultimeError> {
+    // Before the dial, as the host gives the first frame only seconds.
+    let own = own_key()?;
+    let me = device::introduction(&local.db)?;
     // The host's answer waits for the player.
     let (stream, dialed) = device::dial_any(
         addresses,
         Duration::from_secs(PAIRING_APPROVE_SECS + PAIRING_IDLE_SECS),
     )?;
-    let channel = wire::dial(stream, pattern, &own_key()?, host, Some(psk))?;
-    let me = device::introduction(&local.db)?;
+    let channel = wire::dial(stream, pattern, &own, host, Some(psk))?;
     let pin = pair::ask(channel, &me, dialed, &local.app.app_dir, &*local.db)?;
     Ok(PairedDevice::from(&pin))
 }

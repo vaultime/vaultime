@@ -4,7 +4,9 @@
 use std::net::TcpListener;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc;
 use std::thread;
+use std::time::{Duration, Instant};
 
 use chrono::Utc;
 
@@ -151,6 +153,63 @@ fn paired_devices_hand_each_other_their_play_and_then_only_whats_new() {
     assert_eq!(third.merged, None);
     assert_eq!((host.sessions(), guest.sessions()), (3, 3));
     assert_eq!(host.merges.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+fn a_guest_reads_its_database_before_it_dials() {
+    // Long enough for a dial to show, far below the host's handshake time.
+    const HELD: Duration = Duration::from_millis(300);
+    let host = Device::new("host", HOST_KEY);
+    // A key of its own, as the host lets each key sync once at a time.
+    let guest = Device::new("guest", [7; 32]);
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    host.pin(&guest, Role::Guest, Vec::new());
+    guest.pin(
+        &host,
+        Role::Host,
+        vec![listener.local_addr().unwrap().to_string()],
+    );
+    listener.set_nonblocking(true).unwrap();
+    let (held, holding) = mpsc::channel();
+
+    thread::scope(|scope| {
+        // Holds the guest's database as an upkeep at start does, and takes
+        // a dial that comes meanwhile.
+        let holder = scope.spawn(|| {
+            guest
+                .local
+                .db
+                .with_conn(|_| {
+                    held.send(()).unwrap();
+                    let until = Instant::now() + HELD;
+                    while Instant::now() < until {
+                        if let Ok((stream, _)) = listener.accept() {
+                            return Ok(Some(stream));
+                        }
+                        thread::sleep(Duration::from_millis(5));
+                    }
+                    Ok(None)
+                })
+                .unwrap()
+        });
+        holding.recv().unwrap();
+        let synced = scope.spawn(|| {
+            guest.act();
+            device::sync_with(&guest.local, "host")
+        });
+        // Dropped at once, so a guest that dialed early fails fast.
+        let dialed_early = holder.join().unwrap().is_some();
+        assert!(
+            !dialed_early,
+            "the guest dialed while its database was held"
+        );
+        listener.set_nonblocking(false).unwrap();
+        host.act();
+        let (stream, _) = listener.accept().unwrap();
+        stream.set_nonblocking(false).unwrap();
+        host::serve_one(stream, &host.local).unwrap();
+        synced.join().unwrap().unwrap();
+    });
 }
 
 #[test]
