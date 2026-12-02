@@ -94,8 +94,9 @@ function RecoveryKeyContent({
       <DialogHeader>
         <DialogTitle>Your recovery key</DialogTitle>
         <DialogDescription>
-          It sets a new password if you forget yours. Without the password or this key nobody can open your
-          backups, whoever runs the server included. Vaultime shows it only this once.
+          It sets a new password if you forget yours. Without the password, this key or a device signed in to
+          the account nobody can open your backups, whoever runs the server included. Vaultime shows it only this
+          once.
           {replaced && " Your earlier recovery key no longer works."}
         </DialogDescription>
       </DialogHeader>
