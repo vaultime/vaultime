@@ -49,6 +49,16 @@ updates:
       api-crates:
         patterns: ["*"]
 
+  - package-ecosystem: gradle
+    directory: /apps/desktop/src-tauri/gen/android
+    schedule:
+      interval: monthly
+    commit-message:
+      prefix: desktop/android
+    groups:
+      android-libraries:
+        patterns: ["*"]
+
   - package-ecosystem: github-actions
     directory: /
     schedule:
