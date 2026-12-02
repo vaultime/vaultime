@@ -42,9 +42,15 @@ impl Core {
         AssetManager::new(self.asset_cache_dir.clone())
     }
 
-    /// Hands the database, the artwork, the backgrounds and the context to
-    /// the commands.
+    /// Hands the database, the artwork, the backgrounds, the context and
+    /// the pairing to the commands.
     pub fn manage<R: Runtime>(self, app: &AppHandle<R>) {
+        app.manage(crate::pairing::device::Local::new(
+            app,
+            Arc::clone(&self.database),
+            self.assets(),
+            self.context.clone(),
+        ));
         app.manage(self.context);
         app.manage(self.database);
         app.manage(AssetManager::new(self.asset_cache_dir));

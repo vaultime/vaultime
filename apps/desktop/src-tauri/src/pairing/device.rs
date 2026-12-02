@@ -21,7 +21,10 @@ use crate::AppContext;
 use crate::assets::AssetManager;
 use crate::backup::cloud_merge::AutoMerge;
 use crate::backup::paired;
-use crate::constants::{PAIRING_CONNECTION_SECS, PAIRING_HANDSHAKE_SECS, PAIRING_IDLE_SECS};
+use crate::constants::{
+    LIBRARY_CHANGED_EVENT, PAIRING_CONNECTION_SECS, PAIRING_GUEST_SYNC_SECS,
+    PAIRING_HANDSHAKE_SECS, PAIRING_IDLE_SECS,
+};
 use crate::db::connection::Database;
 use crate::db::repo::devices;
 use crate::error::{Result, VaultimeError};
@@ -34,6 +37,27 @@ pub struct Local {
     pub app: AppContext,
     /// Tells the pages that a merge brought play in.
     pub merged: Box<dyn Fn() + Send + Sync>,
+}
+
+impl Local {
+    /// The pairing of the app, which tells the pages when a merge brought
+    /// play in.
+    pub fn new<R: tauri::Runtime>(
+        app: &tauri::AppHandle<R>,
+        db: std::sync::Arc<Database>,
+        assets: AssetManager,
+        context: AppContext,
+    ) -> std::sync::Arc<Self> {
+        let app = app.clone();
+        std::sync::Arc::new(Self {
+            db,
+            assets,
+            app: context,
+            merged: Box::new(move || {
+                let _ = tauri::Emitter::emit(&app, LIBRARY_CHANGED_EVENT, ());
+            }),
+        })
+    }
 }
 
 impl Ledger for Database {
@@ -133,6 +157,41 @@ pub fn sync_with(local: &Local, device_id: &str) -> Result<Synced> {
         (local.merged)();
     }
     Ok(synced)
+}
+
+/// Syncs with every host this device paired with as a guest, one after
+/// another. A host that does not answer is noted on its pin.
+pub fn sync_all(local: &Local) -> Result<Vec<Synced>> {
+    let hosts: Vec<String> = pins::load(&local.app.app_dir)?
+        .hosts()
+        .map(|pin| pin.device_id.clone())
+        .collect();
+    let mut synced = Vec::new();
+    for host in hosts {
+        match sync_with(local, &host) {
+            Ok(done) => synced.push(done),
+            Err(error) => warn!("could not sync with the paired device {host}: {error}"),
+        }
+    }
+    Ok(synced)
+}
+
+/// Syncs a PC with the hosts it paired with as a guest at start and every
+/// `PAIRING_GUEST_SYNC_SECS`.
+pub fn start_guest_syncs(local: std::sync::Arc<Local>) {
+    let spawned = std::thread::Builder::new()
+        .name("vaultime-paired-sync".into())
+        .spawn(move || {
+            loop {
+                if let Err(error) = sync_all(&local) {
+                    warn!("could not sync with the paired devices: {error}");
+                }
+                std::thread::sleep(Duration::from_secs(PAIRING_GUEST_SYNC_SECS));
+            }
+        });
+    if let Err(error) = spawned {
+        warn!("could not start syncing with the paired devices: {error}");
+    }
 }
 
 fn sync_once(local: &Local, pin: &Pin) -> Result<(Synced, Vec<String>)> {

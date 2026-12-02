@@ -96,6 +96,9 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
 
     let first_start = core.first_start;
     core.manage(app.handle());
+    let pairing = Arc::clone(&app.state::<Arc<crate::pairing::device::Local>>());
+    crate::pairing::listener::ensure(&pairing);
+    crate::pairing::device::start_guest_syncs(pairing);
     app.manage(engine);
     app.manage(live);
 

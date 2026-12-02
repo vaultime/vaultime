@@ -744,12 +744,20 @@ pub const PAIRING_ARTWORK_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 /// A host makes a backup for its guests again at most this often, so a
 /// guest that syncs often costs it little.
 pub const PAIRING_BACKUP_MIN_AGE_SECS: u64 = 15 * 60;
+/// How often a PC syncs with the PCs it paired with as a guest.
+pub const PAIRING_GUEST_SYNC_SECS: u64 = 60 * 60;
 /// Characters of a typed pairing code between two spaces.
 pub const PAIRING_CODE_GROUP_CHARS: usize = 4;
 /// The most an introduction of a device that pairs may take.
 pub const PAIRING_INTRODUCTION_BYTES: usize = 16 * 1024;
 /// The most a greeting or a list of wanted files of a sync may take.
 pub const PAIRING_MESSAGE_BYTES: usize = 1024 * 1024;
+/// How often the listener for paired devices looks for a connection.
+pub const PAIRING_LISTEN_TICK_MS: u64 = 250;
+/// How often the listener checks whether the address at home changed.
+pub const PAIRING_ADDRESS_CHECK_SECS: u64 = 30;
+/// A connection the listener refused is logged at most this often.
+pub const PAIRING_LOG_EVERY_SECS: u64 = 60;
 
 // Appearance
 
