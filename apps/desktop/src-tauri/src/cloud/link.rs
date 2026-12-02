@@ -368,7 +368,8 @@ pub enum LinkEnd {
     SecondPhone,
     /// The phone's request could not be read.
     Unreadable,
-    /// The phone named this PC or a device this PC knows by other keys.
+    /// The phone named this PC, a device this PC knows by other keys or one
+    /// it has seen without trusting any, which a pairing lets in.
     KnownDevice,
 }
 
@@ -541,8 +542,8 @@ fn read_request(
     else {
         return Ok(Err(LinkEnd::Unreadable));
     };
-    // A phone never takes the place of this PC or of a device known by
-    // other keys, which would merge its play as theirs.
+    // A phone never takes the place of this PC, of a device known by other
+    // keys or of one seen without any, which would merge its play as theirs.
     let offered: HashSet<String> = request.ledger_keys.iter().cloned().collect();
     let known = known(&request.device_id)?;
     if request.device_id == own.device_id || !known.is_some_and(|keys| keys.is_subset(&offered)) {
@@ -852,7 +853,18 @@ fn refused_link(refusal: Refusal) -> VaultimeError {
 
 #[cfg(test)]
 mod tests {
+    use chrono::TimeDelta;
+
+    use super::super::fake::{serve, serve_for};
     use super::*;
+
+    /// The link a PC opened and the code a phone read are one each for the
+    /// whole app, so the tests that use them take turns.
+    static TURN: Mutex<()> = Mutex::new(());
+
+    fn turn() -> MutexGuard<'static, ()> {
+        TURN.lock().unwrap_or_else(PoisonError::into_inner)
+    }
 
     fn code(pin: Option<&str>) -> LinkCode {
         LinkCode {
@@ -973,6 +985,7 @@ mod tests {
 
     #[test]
     fn the_code_a_pc_shows_reads_back_from_a_camera_frame() {
+        let _turn = turn();
         let code = code(Some(&pin_text(&[7; KEY_BYTES])));
         let rows = qr_rows(&code.text()).unwrap();
         assert!(rows.iter().all(|row| row.len() == rows.len()));
@@ -996,6 +1009,339 @@ mod tests {
         let (pc, _) = one_time_key().unwrap();
         let heard = transcript("code", &[0; KEY_BYTES], b"request");
         assert!(Agreement::new(&pc, &[0; KEY_BYTES], &[9; KEY_BYTES], heard).is_err());
+    }
+
+    fn device(device_id: &str, key: &str) -> OwnLedger {
+        OwnLedger {
+            device_id: device_id.into(),
+            keys: HashSet::from([key.repeat(64)]),
+        }
+    }
+
+    /// A link a PC opened for the account of `key` at `server`, which trusts
+    /// the certificate of `pin` there.
+    fn opened_link(server: &str, key: &AccountKey, pin: Option<String>) -> Opened {
+        let (own, pc_key) = one_time_key().unwrap();
+        let code = LinkCode {
+            server: server.into(),
+            account_id: "account-1".into(),
+            username: "anna".into(),
+            key_id: key.key_id(),
+            pc_key,
+            secret: random().unwrap(),
+            pin,
+        };
+        let text = code.text();
+        let id = link_id(&token(&code.secret));
+        Opened {
+            code,
+            text,
+            own,
+            id,
+            joined: None,
+        }
+    }
+
+    /// The join of `phone` with the code of `link`, and the request it seals.
+    fn joined_by(link: &Opened, phone: &OwnLedger) -> (Joining, String) {
+        let joining = start_join(link.code.clone(), &link.text, phone, "Pixel").unwrap();
+        let request = joining.body["request"].as_str().unwrap().to_owned();
+        (joining, request)
+    }
+
+    /// Knows no other device.
+    fn nobody(_: &str) -> Result<Option<HashSet<String>>> {
+        Ok(Some(HashSet::new()))
+    }
+
+    /// The device a PC lets ask with `sealed`, or why it does not.
+    fn asks(
+        link: &Opened,
+        sealed: Option<&str>,
+        known: Known<'_>,
+    ) -> std::result::Result<String, LinkEnd> {
+        read_request(link, sealed, &device("pc-1", "a"), known)
+            .unwrap()
+            .map(|(request, _)| request.device_id)
+    }
+
+    #[test]
+    fn a_pc_lets_ask_only_a_phone_it_can_read_that_takes_no_known_place() {
+        let key = AccountKey::new().unwrap();
+        let link = opened_link("https://vaultime.example.com", &key, None);
+        let phone = device("phone-1", "b");
+        let (joining, request) = joined_by(&link, &phone);
+        let (_, agreement) = read_request(&link, Some(&request), &device("pc-1", "a"), &nobody)
+            .unwrap()
+            .unwrap();
+        assert_eq!(agreement.digits, joining.agreement.digits);
+        let same = |_: &str| Ok(Some(phone.keys.clone()));
+        assert_eq!(asks(&link, Some(&request), &same), Ok("phone-1".into()));
+
+        // A device known here by other keys, or seen without any, and this
+        // PC itself keep their places.
+        let other = |_: &str| Ok(Some(HashSet::from(["c".repeat(64)])));
+        let unvouched = |_: &str| Ok(None);
+        let (_, as_pc) = joined_by(&link, &device("pc-1", "b"));
+        for (sealed, known) in [
+            (&request, &other as Known<'_>),
+            (&request, &unvouched),
+            (&as_pc, &nobody),
+        ] {
+            assert_eq!(asks(&link, Some(sealed), known), Err(LinkEnd::KnownDevice));
+        }
+
+        // Nothing, a request for another code, one that is not a request
+        // and one with a key of low order cannot be read.
+        let (_, elsewhere) = joined_by(&opened_link(&link.code.server, &key, None), &phone);
+        let seal = |raw: &[u8]| seal_request(&link.text, &link.code.secret, raw).unwrap();
+        let low = PhoneRequest {
+            ephemeral: encode_key(&[0; KEY_BYTES]),
+            ..serde_json::from_slice(
+                &open_request(&link.text, &link.code.secret, &request).unwrap(),
+            )
+            .unwrap()
+        };
+        for sealed in [
+            None,
+            Some(elsewhere),
+            Some(seal(b"no request")),
+            Some(seal(&serde_json::to_vec(&low).unwrap())),
+        ] {
+            assert_eq!(
+                asks(&link, sealed.as_deref(), &nobody),
+                Err(LinkEnd::Unreadable)
+            );
+        }
+    }
+
+    /// A PC signed in to the account of `key` at `server`.
+    fn signed_in(server: &str, key: &AccountKey) -> Online {
+        let stored = session::Stored {
+            server: server.into(),
+            account_id: "account-1".into(),
+            username: "anna".into(),
+            device_id: "device-1".into(),
+            access_token: "access".into(),
+            refresh_token: "refresh".into(),
+            expires_at: Utc::now() + TimeDelta::minutes(15),
+            refresh_expires_at: Utc::now() + TimeDelta::days(30),
+        };
+        session::keep(&stored, key).unwrap();
+        Online::open().unwrap()
+    }
+
+    fn state(state: &str, request: Option<&str>) -> (&'static str, String) {
+        (
+            "200 OK",
+            json!({ "state": state, "request": request }).to_string(),
+        )
+    }
+
+    #[test]
+    fn a_pc_trusts_the_keys_of_the_phone_it_let_in_once_it_claimed() {
+        let _turn = turn();
+        let key = AccountKey::new().unwrap();
+        let link = opened_link("https://vaultime.example.com", &key, None);
+        let phone = device("phone-1", "b");
+        let (joining, request) = joined_by(&link, &phone);
+        let (address, served) = serve(vec![
+            state("waiting", None),
+            state("joined", Some(&request)),
+            state("approved", Some(&request)),
+            state("claimed", Some(&request)),
+        ]);
+        let online = signed_in(&address, &key);
+        *opened() = Some(link);
+        let mut trusted = Vec::new();
+        let mut trust = |device: &str, keys: &HashSet<String>| -> Result<()> {
+            trusted.push((device.to_owned(), keys.clone()));
+            Ok(())
+        };
+        let name = || "Pixel".to_owned();
+        let seen: Vec<LinkStatus> = (0..5)
+            .map(|_| status(&online, &device("pc-1", "a"), &nobody, &mut trust).unwrap())
+            .collect();
+        assert_eq!(
+            seen,
+            [
+                LinkStatus::Waiting,
+                LinkStatus::Asking {
+                    name: name(),
+                    digits: joining.agreement.digits.clone()
+                },
+                LinkStatus::LettingIn { name: name() },
+                LinkStatus::Joined { name: name() },
+                ended(LinkEnd::Expired),
+            ]
+        );
+        assert_eq!(trusted, [("phone-1".to_owned(), phone.keys.clone())]);
+        assert_eq!(served.join().unwrap().len(), 4);
+    }
+
+    #[test]
+    fn a_pc_ends_the_link_of_a_phone_that_takes_a_known_place_on_the_server_too() {
+        let _turn = turn();
+        let key = AccountKey::new().unwrap();
+        let link = opened_link("https://vaultime.example.com", &key, None);
+        let id = link.id.clone();
+        let (_, request) = joined_by(&link, &device("phone-1", "b"));
+        let (address, served) = serve(vec![
+            state("joined", Some(&request)),
+            ("200 OK", "{}".into()),
+        ]);
+        let online = signed_in(&address, &key);
+        *opened() = Some(link);
+        let other = |_: &str| Ok(Some(HashSet::from(["c".repeat(64)])));
+        let mut trust = |_: &str, _: &HashSet<String>| -> Result<()> { panic!("trusted") };
+        let pc = device("pc-1", "a");
+        assert_eq!(
+            status(&online, &pc, &other, &mut trust).unwrap(),
+            ended(LinkEnd::KnownDevice)
+        );
+        assert_eq!(
+            status(&online, &pc, &other, &mut trust).unwrap(),
+            ended(LinkEnd::Expired)
+        );
+        let requests = served.join().unwrap();
+        assert!(
+            requests[1]
+                .head
+                .starts_with(&format!("DELETE /v2/links/{id} ")),
+            "{}",
+            requests[1].head
+        );
+    }
+
+    #[test]
+    fn a_link_the_server_ended_or_forgot_ends_on_the_pc() {
+        let _turn = turn();
+        let key = AccountKey::new().unwrap();
+        let (address, served) = serve(vec![
+            state("ended", None),
+            ("404 Not Found", r#"{"error":{"message":"gone"}}"#.into()),
+        ]);
+        let online = signed_in(&address, &key);
+        let mut trust = |_: &str, _: &HashSet<String>| -> Result<()> { panic!("trusted") };
+        for reason in [LinkEnd::SecondPhone, LinkEnd::Expired] {
+            *opened() = Some(opened_link(&address, &key, None));
+            let seen = status(&online, &device("pc-1", "a"), &nobody, &mut trust).unwrap();
+            assert_eq!(seen, ended(reason));
+            assert!(opened().is_none());
+        }
+        assert_eq!(served.join().unwrap().len(), 2);
+    }
+
+    /// The keys a device trusted, by device.
+    type Trusted = Vec<(String, HashSet<String>)>;
+    /// Makes the server's answer to a claim.
+    type ClaimAnswer = Box<dyn FnOnce(&Agreement, Grant, Value) -> String>;
+
+    /// The answer to a claim: the session the server hands out and the
+    /// grant sealed with `agreement`.
+    fn claim_answer(agreement: &Agreement, grant: &Grant, session: &Value) -> String {
+        json!({ "session": session, "grant": agreement.seal_grant(grant).unwrap() }).to_string()
+    }
+
+    /// How the claim of a phone that joined the account of a PC goes, when
+    /// `answer` makes the server's answer of the grant the PC sealed and the
+    /// session the server hands out. Hands back the server's address, how
+    /// the claim went and the keys the phone trusted.
+    fn claimed(
+        answer: impl FnOnce(&Agreement, Grant, Value) -> String,
+    ) -> (String, Result<ClaimStatus>, Trusted) {
+        let phone = device("phone-1", "b");
+        let pc = device("pc-1", "a");
+        let key = AccountKey::new().unwrap();
+        let (address, served) = serve_for(|address| {
+            let link = opened_link(address, &key, Some(pin_text(&[7; KEY_BYTES])));
+            let (started, request) = joined_by(&link, &phone);
+            let (_, agreement) = read_request(&link, Some(&request), &pc, &nobody)
+                .unwrap()
+                .unwrap();
+            *joining() = Some(PhoneLink::Joined(Box::new(started)));
+            let grant = Grant {
+                account_key: key.stored(),
+                device_id: pc.device_id.clone(),
+                ledger_keys: pc.sorted_keys(),
+            };
+            let session = json!({
+                "access_token": "access",
+                "refresh_token": "refresh",
+                "expires_at": Utc::now() + TimeDelta::minutes(15),
+                "refresh_expires_at": Utc::now() + TimeDelta::days(30),
+                "account": { "id": "account-1", "username": "anna" },
+                "device": { "id": "device-9", "client_device_id": "phone-1" },
+            });
+            vec![("200 OK", answer(&agreement, grant, session))]
+        });
+        let mut trusted = Vec::new();
+        let claimed = claim(&phone, &mut |device, keys| {
+            trusted.push((device.to_owned(), keys.clone()));
+            Ok(())
+        });
+        assert_eq!(served.join().unwrap().len(), 1);
+        (address, claimed, trusted)
+    }
+
+    #[test]
+    fn a_phone_keeps_the_sign_in_and_the_keys_of_the_grant_it_claimed() {
+        let _turn = turn();
+        let (address, claimed, trusted) =
+            claimed(|agreement, grant, session| claim_answer(agreement, &grant, &session));
+        assert_eq!(claimed.unwrap(), ClaimStatus::Joined);
+        assert_eq!(
+            trusted,
+            [("pc-1".to_owned(), HashSet::from(["a".repeat(64)]))]
+        );
+        let kept = session::kept().unwrap().unwrap();
+        assert_eq!(
+            (kept.server.as_str(), kept.device_id.as_str()),
+            (address.as_str(), "device-9")
+        );
+        assert_eq!(
+            secure_storage::load_server_certificate(&address).unwrap(),
+            Some(pin_text(&[7; KEY_BYTES]))
+        );
+    }
+
+    #[test]
+    fn a_phone_keeps_nothing_of_a_grant_for_another_account_or_device() {
+        let _turn = turn();
+        let changed = |change: fn(&mut Grant, &mut Value)| {
+            move |agreement: &Agreement, mut grant: Grant, mut session: Value| {
+                change(&mut grant, &mut session);
+                claim_answer(agreement, &grant, &session)
+            }
+        };
+        let answers: [ClaimAnswer; 6] = [
+            // A grant that does not open.
+            Box::new(|_, _, session| json!({ "session": session, "grant": "00ff" }).to_string()),
+            Box::new(changed(|grant, _| {
+                grant.account_key = AccountKey::new().unwrap().stored();
+            })),
+            Box::new(changed(|_, session| {
+                session["account"]["id"] = json!("account-2");
+            })),
+            Box::new(changed(|_, session| {
+                session["account"]["username"] = json!("bob");
+            })),
+            Box::new(changed(|_, session| {
+                session["device"]["client_device_id"] = json!("phone-2");
+            })),
+            Box::new(changed(|grant, _| grant.device_id = "phone-1".into())),
+        ];
+        for answer in answers {
+            let (address, claimed, trusted) = claimed(answer);
+            let error = claimed.unwrap_err();
+            assert!(error.to_string().contains("another account"), "{error}");
+            assert!(trusted.is_empty());
+            assert_eq!(session::kept().unwrap(), None);
+            assert_eq!(
+                secure_storage::load_server_certificate(&address).unwrap(),
+                None
+            );
+        }
     }
 
     /// The keys a phone trusts once the PC let it in.
