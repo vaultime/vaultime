@@ -1109,7 +1109,11 @@ pub(crate) fn stats_totals<Tz: TimeZone>(
 #[cfg(test)]
 mod tests {
     use chrono::{FixedOffset, TimeDelta};
-    use chrono_tz::{America::New_York, Asia::Kathmandu, Europe::Berlin};
+    use chrono_tz::{
+        America::{New_York, Santiago},
+        Asia::Kathmandu,
+        Europe::Berlin,
+    };
 
     use super::*;
     use crate::db::models::CreateGame;
@@ -1291,6 +1295,19 @@ mod tests {
             by_bucket(&days),
             vec![("2026-03-04".into(), 15), ("2026-03-05".into(), 45)]
         );
+    }
+
+    #[test]
+    fn a_day_whose_midnight_never_came_starts_at_its_first_hour() {
+        // Santiago's clocks jump from midnight to 01:00 on this day.
+        let start = day_start_ms(&Santiago, date("2026-09-06"));
+        assert_eq!(start, utc("2026-09-06T04:00:00Z").timestamp_millis());
+        assert_eq!(
+            day_start_ms(&Santiago, date("2026-09-05")),
+            utc("2026-09-05T04:00:00Z").timestamp_millis()
+        );
+        let next = day_start_ms(&Santiago, date("2026-09-07"));
+        assert_eq!(next - start, 23 * 60 * MINUTE);
     }
 
     #[test]
