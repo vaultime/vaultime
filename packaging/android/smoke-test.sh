@@ -212,7 +212,7 @@ scroll_page() {
 # scrolled away is in the tree too, without a size, so it counts as nowhere,
 # and a swipe that leaves the screen as it was turns the search around.
 show_node() {
-  local way=${2:-down} tries=${3:-$scroll_tries} after=${4:-} tree seen= found node left top right bottom width height
+  local way=${2:-down} tries=${3:-$scroll_tries} after=${4:-} tree seen='' found node left top right bottom width height
   read -r width height <<<"$(screen_size)"
   for _ in $(seq "$tries"); do
     tree=$(screen | sed 's/></>\n</g')
