@@ -230,6 +230,10 @@ mod tests {
             16,
             "d6daed8cf899739d2ccd1ceeda83a2a654f95d188c8b97a7ce91c457318751969ea2c65f22ad347a65df310b8ae7e500",
         ),
+        (
+            17,
+            "27f70d556923d4907ed91a2debc75035ef70a021156968ef541655087894e7180f3b69cc69456f35b06d72f2eae6bdcc",
+        ),
     ];
 
     #[test]
