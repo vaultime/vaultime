@@ -6,6 +6,7 @@
 use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::path::{Component, Path};
+use std::time::{Duration, Instant};
 
 #[cfg(not(windows))]
 use sysinfo::UpdateKind;
@@ -55,9 +56,12 @@ impl RunningProcess {
 /// and command line read again when the path changed and while the process
 /// is young.
 pub struct ProcessList {
-    /// Measures the CPU usage of game processes, where it stands in for
+    /// Measures the CPU time of game processes, where it stands in for
     /// input, and lists the processes outside Windows.
     system: System,
+    /// The CPU time in milliseconds each measured process had used, and
+    /// when that was read.
+    cpu_times: HashMap<u32, (u64, Instant)>,
     #[cfg(windows)]
     known: HashMap<u32, Known>,
     /// Takes the paths read, kept between ticks.
@@ -111,6 +115,7 @@ impl Default for ProcessList {
             // sysinfo fails only on systems it does not support, and Windows
             // and Linux never do.
             system: System::new().expect("sysinfo supports this system"),
+            cpu_times: HashMap::new(),
             #[cfg(windows)]
             known: HashMap::new(),
             #[cfg(windows)]
@@ -149,8 +154,9 @@ impl ProcessList {
         // A launcher script that ends in `exec` hands its id and start time
         // to the game, which sysinfo takes for the same process, so the path
         // is read at every tick. sysinfo reads the name and command line only
-        // for a new process. CPU usage is left out, reading it for every
-        // process costs twice as much as the whole list.
+        // for a new process. CPU time is measured for the game processes
+        // alone, as reading it for every process costs twice as much as the
+        // whole list.
         self.system.refresh_processes_specifics(
             ProcessesToUpdate::All,
             true,
@@ -212,8 +218,10 @@ impl ProcessList {
             .collect()
     }
 
-    /// CPU usage in percent of the given processes since their previous
-    /// measurement. A process measured for the first time reads 0.
+    /// CPU usage of the given processes in percent of one core, since the
+    /// last call that measured them. A process measured for the first time
+    /// reads 0. It comes from the CPU time each process used, as the list
+    /// refresh moves the start of sysinfo's own measure on Linux.
     pub fn cpu_usage(&mut self, pids: &[u32]) -> HashMap<u32, f32> {
         let pids: Vec<Pid> = pids.iter().copied().map(Pid::from_u32).collect();
         self.system.refresh_processes_specifics(
@@ -221,9 +229,27 @@ impl ProcessList {
             false,
             ProcessRefreshKind::nothing().with_cpu(),
         );
-        pids.iter()
-            .filter_map(|pid| Some((pid.as_u32(), self.system.process(*pid)?.cpu_usage())))
-            .collect()
+        let now = Instant::now();
+        let before = std::mem::take(&mut self.cpu_times);
+        let mut usage = HashMap::with_capacity(pids.len());
+        for pid in pids {
+            let Some(process) = self.system.process(pid) else {
+                continue;
+            };
+            let (pid, used_ms) = (pid.as_u32(), process.accumulated_cpu_time());
+            let percent = before.get(&pid).map_or(0.0, |&(used_before_ms, at)| {
+                let elapsed = now.saturating_duration_since(at);
+                let used = Duration::from_millis(used_ms.saturating_sub(used_before_ms));
+                if elapsed.is_zero() {
+                    0.0
+                } else {
+                    used.div_duration_f32(elapsed) * 100.0
+                }
+            });
+            self.cpu_times.insert(pid, (used_ms, now));
+            usage.insert(pid, percent);
+        }
+        usage
     }
 }
 
@@ -1331,6 +1357,27 @@ mod tests {
         assert_eq!(game.command.as_deref(), Some("sleep"));
         child.kill().unwrap();
         child.wait().unwrap();
+    }
+
+    #[test]
+    fn cpu_usage_counts_the_time_between_two_ticks() {
+        let mut list = ProcessList::default();
+        let me = std::process::id();
+        list.refresh();
+        list.cpu_usage(&[me]);
+        // A busy core until the next tick, which lists the processes before
+        // it measures, as a tick does.
+        let busy_until = Instant::now() + Duration::from_millis(300);
+        let mut spins = 0_u64;
+        while Instant::now() < busy_until {
+            spins = std::hint::black_box(spins + 1);
+        }
+        list.refresh();
+        let usage = list.cpu_usage(&[me])[&me];
+        assert!(
+            usage >= crate::constants::PROCESS_ACTIVITY_CPU_PERCENT,
+            "{usage}"
+        );
     }
 
     #[test]
