@@ -43,13 +43,14 @@ body:
         - Linux on X11
         - Linux on Wayland with GNOME
         - Linux on Wayland with another desktop
+        - macOS (preview)
     validations:
       required: true
   - type: input
     id: details
     attributes:
       label: Distribution, desktop and how you installed it
-      description: For Linux, for example "Fedora 42, KDE, .rpm" or "Ubuntu 24.04, GNOME, AppImage".
+      description: For Linux, for example "Fedora 42, KDE, .rpm" or "Ubuntu 24.04, GNOME, AppImage". For macOS, its version and the chip, for example "macOS 26, Apple M2".
   - type: input
     id: game
     attributes:
@@ -60,6 +61,6 @@ body:
     attributes:
       label: Log
       description: |
-        The part of the newest log around the problem. Logs are in `%LOCALAPPDATA%\com.vaultime.app\logs` on Windows and `~/.local/share/com.vaultime.app/logs` on Linux.
+        The part of the newest log around the problem. Logs are in `%LOCALAPPDATA%\com.vaultime.app\logs` on Windows, `~/.local/share/com.vaultime.app/logs` on Linux and `~/Library/Logs/com.vaultime.app` on macOS.
         They show game paths and names, so remove anything you do not want to share publicly.
       render: text
