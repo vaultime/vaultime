@@ -109,7 +109,7 @@ The first backup after the move uploads every image again, as the account's new 
 - Your password never leaves your PC. Vaultime stretches it with Argon2id into a key that signs you in and a key that opens your account's key. The server keeps only a hash of the first and your account's key locked with the second.
 - The sign-in and the account's key stay in your system's keychain, so daily backups run without asking.
 - **Back up every day** uploads a backup of this PC once a day while you are signed in, once something changed since the last one, whatever your other PCs upload. On a phone the switch is **Back up automatically**, and it backs up when Vaultime opens and while it stays open, at most every 15 minutes, once something changed. **Back up now** uploads one right away.
-- Artwork is stored once per account, so unchanged covers are not uploaded again.
+- Artwork is stored once per account, so unchanged covers are not uploaded again. A merge downloads only the images it takes in.
 - **Restore** on a backup works like a local restore, after you confirm.
 - **Your devices** lists every PC and phone signed in to your account, by the name you gave it. A PC from a version before 0.7 shows as Vaultime Windows Desktop or Vaultime Linux Desktop. **Remove** signs out a device you no longer use and frees its place, and its backups stay.
 - **Change password** asks for the current password and a new one. **Sign out my other PCs** is on by default, so a password that got out stops working everywhere else. Your backups stay as they are.

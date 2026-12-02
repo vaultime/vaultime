@@ -20,7 +20,7 @@ use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
 use log::{info, warn};
 use serde::Serialize;
 
-use super::merge::{self, GameChoice, MergePreview, MergeSummary, instant};
+use super::merge::{self, FromCloud, GameChoice, MergePreview, MergeSummary, instant};
 use super::remote::{
     self, CLOUD_STAGING_DIR, Cloud, PC_NAME_FIELD, RemoteBackupRecord, SOURCE_PC_FIELD,
 };
@@ -174,6 +174,7 @@ pub fn merge_cloud_backup(
     let _staging = staging();
     let (folder, source) = staged(app_context, cloud, backup_id)?;
     let registered = registered_keys_of(cloud, &source)?;
+    let fetch = |folder: &Path, paths: &[String]| remote::fetch_artwork(cloud, folder, paths);
     let summary = merge::apply_from_cloud(
         db,
         asset_manager,
@@ -181,7 +182,10 @@ pub fn merge_cloud_backup(
         &folder,
         choices,
         trust_new_keys,
-        &registered,
+        FromCloud {
+            registered: &registered,
+            fetch_artwork: &fetch,
+        },
     );
     discard(app_context, backup_id);
     summary
@@ -267,7 +271,12 @@ fn merge_one(
             )));
         }
         let keys = registered.get(&source).cloned().unwrap_or_default();
-        merge_by_itself(db, asset_manager, app_context, &folder, &keys)
+        let fetch = |folder: &Path, paths: &[String]| remote::fetch_artwork(cloud, folder, paths);
+        let cloud = FromCloud {
+            registered: &keys,
+            fetch_artwork: &fetch,
+        };
+        merge::apply_by_itself(db, asset_manager, app_context, &folder, Some(cloud))
     });
     discard(app_context, &pc.backup_id);
     let mut outcome = AutoMerge {
@@ -305,18 +314,6 @@ fn merge_one(
     Some(outcome)
 }
 
-/// Merges the staged backup in `folder` without the player, or says why it
-/// needs them: `new_key` or `failing`.
-fn merge_by_itself(
-    db: &Database,
-    asset_manager: &AssetManager,
-    app_context: &AppContext,
-    folder: &Path,
-    registered: &HashSet<String>,
-) -> Result<std::result::Result<MergeSummary, &'static str>> {
-    merge::apply_by_itself(db, asset_manager, app_context, folder, Some(registered))
-}
-
 /// A new game links to the game the preview suggests only on the same
 /// launcher id, and stays on its own otherwise.
 pub(crate) fn automatic_choices(preview: &MergePreview) -> Vec<GameChoice> {
@@ -346,7 +343,7 @@ fn staged(app_context: &AppContext, cloud: &Cloud, backup_id: &str) -> Result<(P
             VaultimeError::Backup(format!("failed to stage the backup: {error}"))
         })?;
         let fetched =
-            remote::fetch_backup(cloud, backup_id, &download).and_then(|(_, extracted)| {
+            remote::fetch_backup(cloud, backup_id, &download, false).and_then(|(_, extracted)| {
                 fs::rename(&extracted, &backup).map_err(|error| {
                     VaultimeError::Backup(format!("failed to stage the backup: {error}"))
                 })
@@ -695,6 +692,19 @@ mod tests {
         )
         .unwrap()
         .id;
+        let cover = laptop.assets.cache_dir().join(&hades).join("cover.jpg");
+        fs::create_dir_all(cover.parent().unwrap()).unwrap();
+        fs::write(&cover, b"hades cover").unwrap();
+        crate::db::repo::game_assets::create_asset(
+            &laptop.db,
+            &hades,
+            "cover",
+            "scanned_local",
+            "/games/cover.jpg",
+            Some(&cover.to_string_lossy()),
+            None,
+        )
+        .unwrap();
         let first = laptop.play(&hades);
         let uploaded = laptop.upload(&cloud);
 
@@ -734,6 +744,11 @@ mod tests {
         )
         .unwrap();
         assert_eq!(merged.sessions_added, 1);
+        // The image of the game that came in on its own came down with it.
+        assert_eq!(
+            fs::read(desktop.assets.cache_dir().join(&hades).join("cover.jpg")).unwrap(),
+            b"hades cover"
+        );
         assert!(
             !staging_folder(&desktop.context, &pc.backup_id)
                 .unwrap()

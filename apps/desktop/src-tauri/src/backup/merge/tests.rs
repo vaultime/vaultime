@@ -85,6 +85,87 @@ fn link(game: &str, to: Option<&str>) -> GameChoice {
     }
 }
 
+/// The artwork fetch for a backup that holds all of its images.
+fn nothing_to_fetch(_: &Path, _: &[String]) -> crate::error::Result<()> {
+    Ok(())
+}
+
+/// Gives `game` of `pc` a cover in its artwork cache.
+fn give_cover(pc: &Pc, game: &str) {
+    let cached = pc.assets.cache_dir().join(game).join("cover.jpg");
+    fs::create_dir_all(cached.parent().unwrap()).unwrap();
+    fs::write(&cached, format!("cover of {game}")).unwrap();
+    crate::db::repo::game_assets::create_asset(
+        &pc.db,
+        game,
+        "cover",
+        "scanned_local",
+        "/games/cover.jpg",
+        Some(&cached.to_string_lossy()),
+        None,
+    )
+    .unwrap();
+}
+
+#[test]
+fn a_backup_without_its_images_fetches_only_those_of_games_on_their_own() {
+    let laptop = Pc::new("laptop");
+    let linked = laptop.game("Hades", Some("1145360"));
+    let alone = laptop.game("Celeste", None);
+    for game in [&linked, &alone] {
+        laptop.play(game, 20);
+        give_cover(&laptop, game);
+    }
+    laptop.act();
+    let registered = ledger::own_keys().unwrap();
+    let backup = laptop.back_up();
+    // As the cloud hands it out, the images listed but not there.
+    let held = laptop.context.app_dir.join("held");
+    fs::rename(backup.join(ASSET_CACHE_DIR), &held).unwrap();
+    let alone_cover = format!("{ASSET_CACHE_DIR}/{alone}/cover.jpg");
+
+    for (name, damaged) in [("desktop", false), ("other", true)] {
+        let desktop = Pc::new(name);
+        let ours = desktop.game("Hades", Some("1145360"));
+        let asked = std::cell::RefCell::new(Vec::new());
+        let fetch = |folder: &Path, paths: &[String]| {
+            asked.borrow_mut().extend_from_slice(paths);
+            for path in paths {
+                let target = folder.join(path);
+                fs::create_dir_all(target.parent().unwrap()).unwrap();
+                fs::copy(
+                    held.join(path.trim_start_matches(&format!("{ASSET_CACHE_DIR}/"))),
+                    &target,
+                )
+                .unwrap();
+                if damaged {
+                    fs::write(&target, "changed on the way").unwrap();
+                }
+            }
+            Ok(())
+        };
+        desktop.act();
+        apply_from_cloud(
+            &desktop.db,
+            &desktop.assets,
+            &desktop.context,
+            &backup,
+            &[link(&linked, Some(&ours)), link(&alone, None)],
+            false,
+            FromCloud {
+                registered: &registered,
+                fetch_artwork: &fetch,
+            },
+        )
+        .unwrap();
+        assert_eq!(*asked.borrow(), std::slice::from_ref(&alone_cover));
+        let merged = desktop.assets.cache_dir().join(&alone).join("cover.jpg");
+        assert_eq!(merged.is_file(), !damaged);
+        assert!(!desktop.assets.cache_dir().join(&linked).exists());
+        let _ = fs::remove_dir_all(backup.join(ASSET_CACHE_DIR));
+    }
+}
+
 #[test]
 fn takes_in_another_pcs_sessions_byte_for_byte_and_vouches_for_them() {
     let desktop = Pc::new("desktop");
@@ -840,7 +921,10 @@ fn a_cloud_merge_takes_only_the_keys_the_pc_registered_at_their_word() {
         &backup,
         &[],
         false,
-        &registered,
+        FromCloud {
+            registered: &registered,
+            fetch_artwork: &nothing_to_fetch,
+        },
     )
     .unwrap();
     assert_eq!(desktop.status(&session), STATUS_LOCAL);
@@ -1037,7 +1121,10 @@ fn merge_from_cloud(pc: &Pc, from: &Pc, backup: &Path) -> crate::error::Result<M
         backup,
         &[],
         false,
-        &registered,
+        FromCloud {
+            registered: &registered,
+            fetch_artwork: &nothing_to_fetch,
+        },
     )
 }
 

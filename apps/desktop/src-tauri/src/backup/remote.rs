@@ -786,7 +786,7 @@ pub fn restore_remote_backup(
     let staging_dir = create_staging_dir(&app_context.app_dir, "restore")?;
 
     let result = (|| {
-        let (backup, extracted_dir) = fetch_backup(cloud, backup_id, &staging_dir)?;
+        let (backup, extracted_dir) = fetch_backup(cloud, backup_id, &staging_dir, true)?;
 
         // The manifest check in the import confirms every artwork file too.
         let local_summary =
@@ -820,12 +820,15 @@ const WRONG_PASSPHRASE: &str = concat!(
 );
 
 /// Downloads the complete cloud backup `backup_id` into `staging_dir`,
-/// checks and decrypts it and puts its artwork in place. Returns its record
-/// and the folder of the backup, ready to restore or merge.
+/// checks and decrypts it and, `with_artwork`, puts its artwork in place.
+/// Without, the index of its artwork stays in the folder for
+/// `fetch_artwork`. Returns its record and the folder of the backup, ready
+/// to restore or merge.
 pub(crate) fn fetch_backup(
     cloud: &Cloud,
     backup_id: &str,
     staging_dir: &Path,
+    with_artwork: bool,
 ) -> Result<(RemoteBackupRecord, PathBuf)> {
     // The id comes from the server and ends up in request paths.
     let backup_id = uuid::Uuid::parse_str(backup_id)
@@ -858,8 +861,33 @@ pub(crate) fn fetch_backup(
 
     let extracted_dir = staging_dir.join("extracted");
     extract_archive(&decrypted_archive_path, &extracted_dir)?;
-    restore_artwork(&api, &keys, &extracted_dir, staging_dir)?;
+    if with_artwork {
+        let index = read_artwork_index(&extracted_dir)?;
+        fs::remove_file(extracted_dir.join(ARTWORK_INDEX_FILE)).map_err(map_backup_io)?;
+        put_artwork(&api, &keys, &extracted_dir, &index, staging_dir)?;
+    }
     Ok((backup, extracted_dir))
+}
+
+/// Puts the artwork files `paths` of the backup in `backup_dir`, fetched
+/// without its artwork, in place from the index it holds.
+pub(crate) fn fetch_artwork(cloud: &Cloud, backup_dir: &Path, paths: &[String]) -> Result<()> {
+    let wanted: HashSet<&str> = paths.iter().map(String::as_str).collect();
+    let index: BTreeMap<String, String> = read_artwork_index(backup_dir)?
+        .into_iter()
+        .filter(|(path, _)| wanted.contains(path.as_str()))
+        .collect();
+    let sealed_dir = backup_dir.join(".artwork");
+    fs::create_dir_all(&sealed_dir).map_err(map_backup_io)?;
+    let put = put_artwork(
+        &Api::new(cloud)?,
+        &Keys::of(cloud)?,
+        backup_dir,
+        &index,
+        &sealed_dir,
+    );
+    let _ = fs::remove_dir_all(&sealed_dir);
+    put
 }
 
 /// Every backup of the account, the newest upload first.
@@ -1059,18 +1087,26 @@ fn upload_missing_artwork(
     Ok(missing.len())
 }
 
-/// Puts the artwork a backup lists into the extracted backup folder.
-fn restore_artwork(api: &Api, keys: &Keys, extracted_dir: &Path, staging_dir: &Path) -> Result<()> {
-    let index_path = extracted_dir.join(ARTWORK_INDEX_FILE);
-    let index: BTreeMap<String, String> = serde_json::from_slice(
-        &fs::read(&index_path).map_err(map_backup_io)?,
+/// The artwork index of an extracted backup: each file's path and blob id.
+fn read_artwork_index(extracted_dir: &Path) -> Result<BTreeMap<String, String>> {
+    serde_json::from_slice(
+        &fs::read(extracted_dir.join(ARTWORK_INDEX_FILE)).map_err(map_backup_io)?,
     )
-    .map_err(|error| VaultimeError::Backup(format!("the artwork index is damaged: {error}")))?;
-    fs::remove_file(&index_path).map_err(map_backup_io)?;
+    .map_err(|error| VaultimeError::Backup(format!("the artwork index is damaged: {error}")))
+}
 
+/// Puts the artwork of `index` into the extracted backup folder, each image
+/// downloaded once, through a sealed file in `staging_dir`.
+fn put_artwork(
+    api: &Api,
+    keys: &Keys,
+    extracted_dir: &Path,
+    index: &BTreeMap<String, String>,
+    staging_dir: &Path,
+) -> Result<()> {
     let sealed = staging_dir.join("artwork.enc");
     let mut restored: HashMap<&str, PathBuf> = HashMap::new();
-    for (path, blob_id) in &index {
+    for (path, blob_id) in index {
         let target = artwork_target(extracted_dir, path)?;
         if let Some(parent) = target.parent() {
             fs::create_dir_all(parent).map_err(map_backup_io)?;

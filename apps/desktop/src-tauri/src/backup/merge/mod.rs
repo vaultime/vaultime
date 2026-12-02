@@ -40,12 +40,14 @@ use serde::{Deserialize, Serialize};
 
 use super::cloud_merge::automatic_choices;
 use super::{
-    LocalBackupManifest, auto, cleanup_staging_dir, create_dir, load_and_validate_manifest,
-    open_staged_database, resolve_backup_dir, table_columns,
+    LocalBackupManifest, auto, cleanup_staging_dir, create_dir, intact_artwork,
+    load_and_validate_manifest, open_staged_database, resolve_backup_dir, table_columns,
 };
 use crate::AppContext;
 use crate::assets::AssetManager;
-use crate::constants::{DATABASE_FILE, MERGED_BACKUPS_SETTING, MERGED_HEADS_SETTING};
+use crate::constants::{
+    ASSET_CACHE_DIR, DATABASE_FILE, MERGED_BACKUPS_SETTING, MERGED_HEADS_SETTING,
+};
 use crate::db::connection::Database;
 use crate::db::models::Session;
 #[cfg(test)]
@@ -316,8 +318,20 @@ pub fn apply(
     )
 }
 
-/// `apply` for a backup from the cloud, with the keys its PC registered as
-/// in `preview_from_cloud`.
+/// Puts artwork files of a backup in its folder, which lists them only
+/// until then: the folder and the paths in it.
+pub(crate) type FetchArtwork<'a> = &'a dyn Fn(&Path, &[String]) -> Result<()>;
+
+/// What a merge of a backup from the cloud has besides the backup.
+#[derive(Clone, Copy)]
+pub(crate) struct FromCloud<'a> {
+    /// The keys its PC registered with the server, as in `preview_from_cloud`.
+    pub(crate) registered: &'a HashSet<String>,
+    /// Fetches the images the backup came without.
+    pub(crate) fetch_artwork: FetchArtwork<'a>,
+}
+
+/// `apply` for a backup from the cloud.
 pub(crate) fn apply_from_cloud(
     db: &Database,
     asset_manager: &AssetManager,
@@ -325,7 +339,7 @@ pub(crate) fn apply_from_cloud(
     backup_path: &Path,
     choices: &[GameChoice],
     trust_new_keys: bool,
-    registered: &HashSet<String>,
+    cloud: FromCloud,
 ) -> Result<MergeSummary> {
     apply_checked(
         db,
@@ -334,7 +348,7 @@ pub(crate) fn apply_from_cloud(
         backup_path,
         choices,
         trust_new_keys,
-        Some(registered),
+        Some(cloud),
     )
 }
 
@@ -345,32 +359,41 @@ fn apply_checked(
     backup_path: &Path,
     choices: &[GameChoice],
     trust_new_keys: bool,
-    registered: Option<&HashSet<String>>,
+    cloud: Option<FromCloud>,
 ) -> Result<MergeSummary> {
     // A restore swaps the database, which a merge must not plan on before
     // and copy into after.
     let _ledger = crate::backup::ledger_moves(db);
     let mut staged = Staged::open(app_context, backup_path)?;
+    let registered = cloud.map(|cloud| cloud.registered);
     let plan = plan(db, &staged, trust_new_keys, registered)?;
-    apply_planned(db, asset_manager, app_context, &mut staged, &plan, choices)
+    let fetch = cloud.map(|cloud| cloud.fetch_artwork);
+    apply_planned(
+        db,
+        asset_manager,
+        app_context,
+        &mut staged,
+        &plan,
+        choices,
+        fetch,
+    )
 }
 
 /// Merges the backup at `backup_path` without the player, or says why it
 /// waits for them: `new_key` when it brings keys only the player can vouch
 /// for, `failing` when sessions in it fail their check. A new game links
-/// only as `automatic_choices` says. `registered` works as in
-/// `apply_from_cloud`, for a backup from the cloud. One staged copy and one
-/// plan serve both the check and the merge.
+/// only as `automatic_choices` says. One staged copy and one plan serve both
+/// the check and the merge.
 pub(crate) fn apply_by_itself(
     db: &Database,
     asset_manager: &AssetManager,
     app_context: &AppContext,
     backup_path: &Path,
-    registered: Option<&HashSet<String>>,
+    cloud: Option<FromCloud>,
 ) -> Result<std::result::Result<MergeSummary, &'static str>> {
     let _ledger = crate::backup::ledger_moves(db);
     let mut staged = Staged::open(app_context, backup_path)?;
-    let plan = plan(db, &staged, false, registered)?;
+    let plan = plan(db, &staged, false, cloud.map(|cloud| cloud.registered))?;
     if plan.preview.unknown_keys {
         return Ok(Err("new_key"));
     }
@@ -378,11 +401,21 @@ pub(crate) fn apply_by_itself(
         return Ok(Err("failing"));
     }
     let choices = automatic_choices(&plan.preview);
-    apply_planned(db, asset_manager, app_context, &mut staged, &plan, &choices).map(Ok)
+    let fetch = cloud.map(|cloud| cloud.fetch_artwork);
+    apply_planned(
+        db,
+        asset_manager,
+        app_context,
+        &mut staged,
+        &plan,
+        &choices,
+        fetch,
+    )
+    .map(Ok)
 }
 
 /// Merges what `plan` takes in from `staged`, with `choices` for the games
-/// that come along.
+/// that come along, and `fetch` for the artwork the staged backup only lists.
 fn apply_planned(
     db: &Database,
     asset_manager: &AssetManager,
@@ -390,6 +423,7 @@ fn apply_planned(
     staged: &mut Staged,
     plan: &Plan,
     choices: &[GameChoice],
+    fetch: Option<FetchArtwork>,
 ) -> Result<MergeSummary> {
     let links = chosen_links(db, plan, choices)?;
     let source = staged.manifest.source_device_id.clone();
@@ -448,6 +482,9 @@ fn apply_planned(
     // themselves, as these gained events or ledger entries.
     remember_merged(db, &source, &staged.manifest.created_at);
     remember_head(db, &source, plan);
+    if let Some(fetch) = fetch {
+        fetch_missing_artwork(staged, &copied_assets, fetch);
+    }
     copy_artwork(staged, asset_manager, &copied_assets);
     // Quarter hours are a cache, worked out in small batches after the copy.
     let merged: Vec<String> = plan
@@ -471,6 +508,26 @@ fn apply_planned(
         }
     }
     Ok(summary)
+}
+
+/// Fetches the artwork files of `copied` that `staged` lists but does not
+/// hold, as a backup from the cloud comes without its images, and takes
+/// those that arrive as its manifest lists them. A file that fails only
+/// leaves its game without the picture.
+fn fetch_missing_artwork(staged: &mut Staged, copied: &[(String, String)], fetch: FetchArtwork) {
+    let wanted: Vec<String> = copied
+        .iter()
+        .map(|(game_id, name)| format!("{ASSET_CACHE_DIR}/{game_id}/{name}"))
+        .filter(|path| !staged.artwork.contains(path))
+        .collect();
+    if wanted.is_empty() {
+        return;
+    }
+    if let Err(error) = fetch(&staged.backup_dir, &wanted) {
+        warn!("artwork of the merged games not fetched: {error}");
+    }
+    let arrived = intact_artwork(&staged.backup_dir, &staged.manifest, &wanted);
+    staged.artwork.extend(arrived);
 }
 
 /// When the newest backup of each PC that was merged here was made, by PC.

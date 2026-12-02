@@ -64,6 +64,7 @@ use files::is_artwork_path;
 use files::resolve_backup_dir;
 use files::resolve_manifest_file_path;
 use files::summary_from_manifest;
+use manifest::intact_artwork;
 use manifest::load_and_validate_manifest;
 use manifest::read_manifest;
 use manifest::write_manifest;

@@ -4,10 +4,10 @@
 use super::files::{
     compute_overall_checksum, hash_file, is_artwork_path, resolve_manifest_file_path,
 };
-use super::{BACKUP_MANIFEST_FILE, LocalBackupManifest};
+use super::{BACKUP_MANIFEST_FILE, BackupFileEntry, LocalBackupManifest};
 use crate::constants::{BACKUP_VERSION, DATABASE_FILE};
 use crate::error::{Result, VaultimeError};
-use log::warn;
+use log::{info, warn};
 use std::fs::{self};
 use std::path::Path;
 
@@ -83,8 +83,9 @@ pub(super) fn read_manifest(backup_dir: &Path) -> Result<LocalBackupManifest> {
 
 /// Checks the listed files. The database must be listed and intact. Artwork
 /// that fails its check is left out with a warning, so one damaged cover
-/// does not block a restore. Only regular files count, never links, and
-/// anything the manifest does not list is ignored.
+/// does not block a restore, and artwork that is missing is left out, as a
+/// backup from the cloud is merged without its images. Only regular files
+/// count, never links, and anything the manifest does not list is ignored.
 fn validate_manifest_files(
     backup_dir: &Path,
     manifest: &LocalBackupManifest,
@@ -95,22 +96,54 @@ fn validate_manifest_files(
         ));
     }
     let mut artwork = Vec::new();
+    let mut missing = 0;
     for file in &manifest.files {
         let resolved_path = resolve_manifest_file_path(backup_dir, &file.path)?;
-        let intact = fs::symlink_metadata(&resolved_path).is_ok_and(|meta| meta.is_file())
-            && hash_file(&resolved_path)
-                .is_ok_and(|(bytes, sha256)| bytes == file.bytes && sha256 == file.sha256);
+        let intact = is_intact(&resolved_path, file);
         if file.path == DATABASE_FILE {
             if !intact {
                 return Err(VaultimeError::Backup(
                     "the backup database does not match its checksum".into(),
                 ));
             }
+        } else if !intact && fs::symlink_metadata(&resolved_path).is_err() {
+            missing += 1;
         } else if !intact {
             warn!("left out backup file {} that failed its check", file.path);
         } else if is_artwork_path(&file.path) {
             artwork.push(file.path.clone());
         }
     }
+    if missing > 0 {
+        info!(
+            "{missing} files of the backup in {} are not there",
+            backup_dir.display()
+        );
+    }
     Ok(artwork)
+}
+
+/// Whether the file at `path` is a regular file that matches `file`.
+fn is_intact(path: &Path, file: &BackupFileEntry) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file())
+        && hash_file(path).is_ok_and(|(bytes, sha256)| bytes == file.bytes && sha256 == file.sha256)
+}
+
+/// The artwork among `paths` that the manifest lists and that is in place
+/// and intact now, as after it was fetched on its own.
+pub(super) fn intact_artwork(
+    backup_dir: &Path,
+    manifest: &LocalBackupManifest,
+    paths: &[String],
+) -> Vec<String> {
+    manifest
+        .files
+        .iter()
+        .filter(|file| is_artwork_path(&file.path) && paths.contains(&file.path))
+        .filter(|file| {
+            resolve_manifest_file_path(backup_dir, &file.path)
+                .is_ok_and(|path| is_intact(&path, file))
+        })
+        .map(|file| file.path.clone())
+        .collect()
 }
