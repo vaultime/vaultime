@@ -92,7 +92,7 @@ impl LinkCode {
         }
         let pairs: HashMap<String, String> = url.query_pairs().into_owned().collect();
         let field = |name: &str| pairs.get(name).filter(|value| !value.is_empty()).cloned();
-        let server = field("s").filter(|server| server.starts_with("https://"))?;
+        let server = field("s").filter(|server| over_https(server))?;
         Some(Self {
             server,
             account_id: field("a")?,
@@ -106,6 +106,12 @@ impl LinkCode {
             },
         })
     }
+}
+
+/// Whether `address` is reached over https, its scheme in any case, as a
+/// checked address keeps it as typed.
+fn over_https(address: &str) -> bool {
+    Url::parse(address).is_ok_and(|url| url.scheme() == "https")
 }
 
 fn key_of(text: &str) -> Option<[u8; KEY_BYTES]> {
@@ -396,7 +402,7 @@ struct LinkReply {
 /// ending any other this PC opened.
 pub fn open(online: &Online) -> Result<OpenedLink> {
     let address = online.server.address();
-    if !address.starts_with("https://") {
+    if !over_https(address) {
         return Err(VaultimeError::Invalid(
             "A phone joins only a server reached over https.".into(),
         ));
@@ -871,6 +877,15 @@ mod tests {
             );
             assert_eq!(LinkCode::parse(&format!(" {text}\n")), Some(made));
         }
+    }
+
+    #[test]
+    fn a_server_typed_with_capitals_is_still_reached_over_https() {
+        let mut made = code(None);
+        made.server = "Https://NAS.local:8443".into();
+        assert_eq!(LinkCode::parse(&made.text()), Some(made));
+        assert!(over_https("HTTPS://192.168.1.20:8080"));
+        assert!(!over_https("HTTP://127.0.0.1:8080"));
     }
 
     #[test]
