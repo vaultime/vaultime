@@ -72,6 +72,16 @@ describe("joining by code", () => {
     expect(cloud.claimLink).toHaveBeenCalledTimes(2);
   });
 
+  it("waits for the computer again once a claim that failed is tried again", async () => {
+    core.cloudScanCode.mockResolvedValue(PREVIEW);
+    const { cloud } = renderSection(["waiting"]);
+    cloud.claimLink.mockRejectedValueOnce({ kind: "cloud", message: "the server could not answer." });
+    fireEvent.click(await screen.findByRole("button", { name: "Join" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Try again" }));
+    expect(await screen.findByText("Waiting for your computer")).toBeTruthy();
+    expect(screen.queryByText("The server could not answer.")).toBeNull();
+  });
+
   it("says when the link ended and scans again", async () => {
     core.cloudScanCode.mockResolvedValue(PREVIEW);
     renderSection(["ended"]);

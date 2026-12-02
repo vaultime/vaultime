@@ -91,6 +91,7 @@ function JoinByCode({ onJoined }: { onJoined: (username: string) => void }) {
       try {
         const status = await claimLink();
         if (stopped) return;
+        setError(null);
         claimed(status, preview);
         if (status !== "waiting") return;
       } catch (claimError) {
@@ -163,7 +164,13 @@ function JoinByCode({ onJoined }: { onJoined: (username: string) => void }) {
         {error ? (
           <Notice tone="warning">
             {error}
-            <Button size="sm" onClick={() => setStep({ ...step })}>
+            <Button
+              size="sm"
+              onClick={() => {
+                setError(null);
+                setStep({ ...step });
+              }}
+            >
               Try again
             </Button>
           </Notice>
