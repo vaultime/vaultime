@@ -24,7 +24,7 @@ use super::merge::{self, GameChoice, MergePreview, MergeSummary, instant};
 use super::remote::{
     self, CLOUD_STAGING_DIR, Cloud, PC_NAME_FIELD, RemoteBackupRecord, SOURCE_PC_FIELD,
 };
-use super::{cleanup_staging_dir, crypto, load_and_validate_manifest};
+use super::{BACKUP_MANIFEST_FILE, cleanup_staging_dir, crypto, load_and_validate_manifest};
 use crate::AppContext;
 use crate::assets::AssetManager;
 use crate::constants::BACKUP_KEY_BYTES;
@@ -242,7 +242,8 @@ pub fn merge_due_cloud_backups(
 }
 
 /// Merges the newest backup of `pc` without the player, as far as it can.
-/// Nothing when the backup could not be read.
+/// Nothing while a preview the player has open keeps the copy it shows,
+/// which the next check merges once the player merged it or let it go.
 fn merge_one(
     db: &Database,
     asset_manager: &AssetManager,
@@ -251,6 +252,11 @@ fn merge_one(
     registered: &HashMap<String, HashSet<String>>,
     pc: CloudPc,
 ) -> Option<AutoMerge> {
+    if staging_folder(app_context, &pc.backup_id)
+        .is_ok_and(|folder| folder.join("backup").join(BACKUP_MANIFEST_FILE).is_file())
+    {
+        return None;
+    }
     let merged = staged(app_context, cloud, &pc.backup_id).and_then(|(folder, source)| {
         // The listing names the PC its uploader gave. The keys go by the PC
         // the backup itself names, and the two have to agree.
@@ -1044,6 +1050,40 @@ mod tests {
         .unwrap();
         assert!(desktop.merge_due(cloud).is_empty());
         assert!(WAITING.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn an_automatic_merge_leaves_the_copy_a_preview_shows() {
+        let folder = crate::test_support::scratch("held-preview");
+        let context = AppContext {
+            app_dir: folder.to_path_buf(),
+            device_id: "device".into(),
+            app_version: "0.8.0".into(),
+        };
+        let backup_id = uuid::Uuid::new_v4().to_string();
+        let held = staging_folder(&context, &backup_id).unwrap().join("backup");
+        fs::create_dir_all(&held).unwrap();
+        fs::write(held.join(BACKUP_MANIFEST_FILE), "{}").unwrap();
+        // Nothing may be asked of this server.
+        let cloud = Cloud::Token {
+            api_base_url: "http://127.0.0.1:9",
+            access_token: "token",
+            key: &KEY,
+        };
+        let pc = CloudPc {
+            device_id: "laptop".into(),
+            name: None,
+            backup_id,
+            backup_created_at: "2026-10-19T10:00:00Z".into(),
+            sessions_count: 1,
+            merged_before: true,
+            newer: true,
+        };
+
+        let assets = AssetManager::new(folder.join(crate::constants::ASSET_CACHE_DIR));
+        let outcome = merge_one(&database(), &assets, &context, &cloud, &HashMap::new(), pc);
+        assert_eq!(outcome, None);
+        assert!(held.join(BACKUP_MANIFEST_FILE).is_file());
     }
 
     #[test]
