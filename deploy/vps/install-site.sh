@@ -9,11 +9,24 @@
 # Optional files next to the script: site.tar.gz replaces the website, and
 # release-upload.pub is the key the release workflow uploads installers with.
 #
-#   install-site.sh <domain>     the public host, for example vaultime.example.com
+#   install-site.sh <domain> [other ...]
+#
+# domain is the public host, for example vaultime.example.com. Every other
+# name, like a www name or an old address, sends visitors to it but still
+# answers /downloads/ itself, as installed apps keep asking for updates at
+# the address they came with.
 
 set -euo pipefail
 
-domain=${1:?usage: install-site.sh <domain>}
+domain=${1:?usage: install-site.sh <domain> [other ...]}
+for name in "$@"; do
+  # Host names only, as they go into the Caddy config as they are.
+  case $name in
+    "" | .* | *[!a-z0-9.-]*) echo "not a host name: $name" >&2; exit 1 ;;
+  esac
+done
+others=$(printf '%s, ' "${@:2}")
+others=${others%, }
 here=$(cd "$(dirname "$0")" && pwd)
 # How long browsers remember to use https only, one year in seconds.
 hsts_max_age_secs=31536000
@@ -106,6 +119,29 @@ $domain {
 	}
 }
 EOF
+if [ -n "$others" ]; then
+  cat >>"$caddy_site" <<EOF
+
+$others {
+	header {
+		Strict-Transport-Security "max-age=$hsts_max_age_secs"
+		X-Content-Type-Options nosniff
+	}
+	handle_path /downloads/* {
+		root * $downloads
+		header Cache-Control no-cache
+		file_server
+	}
+	handle {
+		redir https://$domain{uri} permanent
+	}
+	# A download that is not here leads to the page on the site that says so.
+	handle_errors {
+		redir https://$domain{uri}
+	}
+}
+EOF
+fi
 chmod 0644 "$caddy_site"
 if ! grep -qxF "import $caddy_site" "$caddyfile"; then
   # Earlier installs wrote the site into the Caddyfile itself.
@@ -133,7 +169,7 @@ if cmp -s "$caddyfile" "$caddyfile.before-vaultime" \
   echo "Caddy config unchanged"
 else
   systemctl reload caddy
-  echo "Caddy now serves $domain"
+  echo "Caddy now serves $domain${others:+ and sends $others there}"
 fi
 rm -f "$caddyfile.before-vaultime" "$caddy_site.before-vaultime"
 

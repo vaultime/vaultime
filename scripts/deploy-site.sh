@@ -5,16 +5,28 @@
 # Builds the website and installs it on the server, next to the folder the
 # release workflow uploads installers to.
 #
-#   VAULTIME_DEPLOY_HOST=root@server scripts/deploy-site.sh [domain]
+#   VAULTIME_DEPLOY_HOST=root@server scripts/deploy-site.sh [domain [other ...]]
 #
-# domain defaults to vaultime.codfishcloud.de. On Windows, set SSH and SCP to the
-# Windows OpenSSH binaries when the key lives in the Windows ssh-agent. When
-# ~/.ssh/vaultime-release-upload.pub exists (or VAULTIME_RELEASE_KEY names
-# another public key), the release workflow may upload installers with it.
+# The site answers at domain, and every other name sends visitors there (see
+# deploy/vps/install-site.sh). Without names it is vaultime.org, with its www
+# name, vaultime.net, www.vaultime.net and codfishcloud.de as the others. On
+# Windows, set SSH and SCP to the Windows OpenSSH binaries when the key lives
+# in the Windows ssh-agent. When ~/.ssh/vaultime-release-upload.pub exists (or
+# VAULTIME_RELEASE_KEY names another public key), the release workflow may
+# upload installers with it.
 set -euo pipefail
 
 host=${VAULTIME_DEPLOY_HOST:?set VAULTIME_DEPLOY_HOST, for example root@your-server}
-domain=${1:-vaultime.codfishcloud.de}
+names=("$@")
+if [ ${#names[@]} -eq 0 ]; then
+  names=(vaultime.org www.vaultime.org vaultime.net www.vaultime.net codfishcloud.de)
+fi
+for name in "${names[@]}"; do
+  # They reach a root shell on the server, so host names only.
+  case $name in
+    "" | .* | *[!a-z0-9.-]*) echo "not a host name: $name" >&2; exit 1 ;;
+  esac
+done
 ssh_cmd=${SSH:-ssh}
 scp_cmd=${SCP:-scp}
 
@@ -44,4 +56,5 @@ local_path() { cygpath -w "$1" 2>/dev/null || echo "$1"; }
 files=()
 for file in "${payload[@]}"; do files+=("$(local_path "$stage/$file")"); done
 "$scp_cmd" -q "${files[@]}" "$host:$remote_dir/"
-"$ssh_cmd" "$host" "bash '$remote_dir/install-site.sh' '$domain'; status=\$?; rm -rf '$remote_dir'; exit \$status"
+quoted_names=$(printf " '%s'" "${names[@]}")
+"$ssh_cmd" "$host" "bash '$remote_dir/install-site.sh'$quoted_names; status=\$?; rm -rf '$remote_dir'; exit \$status"
