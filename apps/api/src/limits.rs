@@ -79,9 +79,12 @@ impl Limits {
     }
 
     /// The same for a recovery key, counted apart, so wrong passwords never
-    /// lock the recovery key out.
+    /// lock the recovery key out. Only the quick stop counts: the key is too
+    /// long to guess, so a day's stop would only let someone at the same
+    /// address keep the owner from it.
     pub fn try_recovery(&self, name: &str, client: &str) -> bool {
-        self.try_sign_in_at(&recovery_key(name, client), Instant::now())
+        let limiter = &self.sign_ins_by_name_and_client;
+        limiter.count(&recovery_key(name, client), Instant::now()) <= limiter.max
     }
 
     fn try_sign_in_at(&self, key: &str, now: Instant) -> bool {
@@ -347,6 +350,17 @@ mod tests {
         assert!(!limits.try_recovery("anna", "10.0.0.1"));
         limits.signed_in("anna", "10.0.0.1");
         assert!(limits.try_sign_in("anna", "10.0.0.1"));
+        assert!(limits.try_recovery("anna", "10.0.0.1"));
+    }
+
+    #[test]
+    fn a_full_day_never_stops_the_recovery_key() {
+        let limits = Limits::new();
+        let key = recovery_key("anna", "10.0.0.1");
+        let day = &limits.daily_sign_ins_by_name_and_client;
+        for _ in 0..=day.max {
+            day.count(&key, Instant::now());
+        }
         assert!(limits.try_recovery("anna", "10.0.0.1"));
     }
 
