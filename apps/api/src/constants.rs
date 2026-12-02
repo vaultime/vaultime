@@ -106,8 +106,9 @@ pub const LINK_REQUESTS_PER_WINDOW_PER_CLIENT: u32 = 600;
 /// Failed sign-ins per account name and window from one client address.
 pub const LOGIN_FAILURES_PER_WINDOW_PER_NAME_AND_CLIENT: u32 = 10;
 /// Failed sign-ins per account name from one client address within
-/// `SIGN_IN_FAILURES_FORGOTTEN_SECS`, well below `SIGN_IN_FAILURES_BEFORE_WAIT`,
-/// so one address alone needs days to make the owner wait.
+/// `SIGN_IN_FAILURES_FORGOTTEN_SECS`. Less than half of
+/// `SIGN_IN_FAILURES_BEFORE_WAIT`, as one day of a name's count can span two
+/// of an address, so one address alone never makes the owner wait.
 pub const LOGIN_FAILURES_PER_DAY_PER_NAME_AND_CLIENT: u32 = 30;
 /// Keys a rate limiter tracks at most, so a flood of addresses cannot fill the memory.
 pub const RATE_LIMIT_MAX_KEYS: usize = 100_000;
@@ -160,16 +161,17 @@ pub const MAINTENANCE_INTERVAL_SECS: u64 = 60 * 60;
 //
 // Kept in the database per account name. See `failures.rs`.
 
-/// Sign-in tries in a row for one account name before each further try
-/// waits. Well above what one address may try in a window, so one client
-/// alone cannot make the owner wait.
+/// Sign-in tries for one account name, within a day of the first, before
+/// each further try waits. More than twice what one address may try at it
+/// in a day, so one address alone never makes the owner wait.
 pub const SIGN_IN_FAILURES_BEFORE_WAIT: i32 = 100;
 /// The first wait after that many, in seconds. Each further wrong password doubles it.
 pub const SIGN_IN_FIRST_WAIT_SECS: i64 = 60;
-/// The longest wait between two tries, in seconds, which keeps a name that
-/// waits to about two dozen guesses a day.
+/// The longest wait between two tries, in seconds. With the count starting
+/// over each day, a name tried all day long takes about 130 guesses a day.
 pub const SIGN_IN_LONGEST_WAIT_SECS: i64 = 60 * 60;
-/// How long a count of wrong passwords that nobody adds to is kept, in seconds.
+/// How long a name's count of wrong passwords runs before it starts over,
+/// in seconds. Also the day over which one address's tries at a name count.
 pub const SIGN_IN_FAILURES_FORGOTTEN_SECS: i64 = 24 * 60 * 60;
 
 // Backup limits

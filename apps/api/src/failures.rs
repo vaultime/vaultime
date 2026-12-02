@@ -4,7 +4,9 @@
 //! Sign-in tries in a row per account name, kept in the database. After
 //! `SIGN_IN_FAILURES_BEFORE_WAIT` of them each further try waits twice as
 //! long as the last, so guessing stays slow across restarts. A right
-//! password or recovery key forgets the count.
+//! password or recovery key forgets the count, and it starts over a day
+//! after it began, so one address, held to a few tries a day in memory,
+//! never makes the owner wait alone.
 
 use chrono::{DateTime, Duration, Utc};
 use sha2::{Digest, Sha256};
@@ -38,26 +40,31 @@ pub async fn attempt(db: &PgPool, key: &str) -> AppResult<()> {
     .bind(key)
     .execute(&mut *tx)
     .await?;
-    let (failures, retry_after) = sqlx::query_as::<_, (i32, Option<DateTime<Utc>>)>(
-        "SELECT failures, retry_after FROM cloud_sign_in_failures
-         WHERE name_hash = $1 FOR UPDATE",
-    )
-    .bind(key)
-    .fetch_one(&mut *tx)
-    .await?;
+    let (mut failures, mut retry_after, mut counting_since) =
+        sqlx::query_as::<_, (i32, Option<DateTime<Utc>>, DateTime<Utc>)>(
+            "SELECT failures, retry_after, counting_since FROM cloud_sign_in_failures
+             WHERE name_hash = $1 FOR UPDATE",
+        )
+        .bind(key)
+        .fetch_one(&mut *tx)
+        .await?;
     let now = Utc::now();
+    if counting_since + Duration::seconds(SIGN_IN_FAILURES_FORGOTTEN_SECS) <= now {
+        (failures, retry_after, counting_since) = (0, None, now);
+    }
     if let Some(at) = retry_after.filter(|at| *at > now) {
         return Err(waiting((at - now).num_seconds()));
     }
     let failures = failures.saturating_add(1);
     sqlx::query(
         "UPDATE cloud_sign_in_failures
-         SET failures = $2, last_failed_at = NOW(), retry_after = $3
+         SET failures = $2, last_failed_at = NOW(), retry_after = $3, counting_since = $4
          WHERE name_hash = $1",
     )
     .bind(key)
     .bind(failures)
     .bind(wait_secs(failures).map(|wait| now + Duration::seconds(wait)))
+    .bind(counting_since)
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
@@ -73,9 +80,10 @@ pub async fn forget<'e>(db: impl PgExecutor<'e>, key: &str) -> AppResult<()> {
     Ok(())
 }
 
-/// Drops counts nobody added to for a day, names of no account included.
+/// Drops counts that began over a day ago, names of no account included, as
+/// the next try would start them over anyway.
 pub async fn prune<'e>(db: impl PgExecutor<'e>) -> AppResult<()> {
-    sqlx::query("DELETE FROM cloud_sign_in_failures WHERE last_failed_at < $1")
+    sqlx::query("DELETE FROM cloud_sign_in_failures WHERE counting_since < $1")
         .bind(Utc::now() - Duration::seconds(SIGN_IN_FAILURES_FORGOTTEN_SECS))
         .execute(db)
         .await?;
@@ -113,6 +121,13 @@ mod tests {
         assert_eq!(wait_secs(before + 3), Some(SIGN_IN_FIRST_WAIT_SECS * 8));
         assert_eq!(wait_secs(before + 40), Some(SIGN_IN_LONGEST_WAIT_SECS));
         assert_eq!(wait_secs(i32::MAX), Some(SIGN_IN_LONGEST_WAIT_SECS));
+    }
+
+    #[test]
+    fn one_address_alone_never_reaches_the_wait() {
+        // One day of a name's count can span two days of an address's tries.
+        let per_day = i32::try_from(crate::constants::LOGIN_FAILURES_PER_DAY_PER_NAME_AND_CLIENT);
+        assert!(2 * per_day.unwrap() < SIGN_IN_FAILURES_BEFORE_WAIT);
     }
 
     #[test]

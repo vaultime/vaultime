@@ -567,6 +567,64 @@ mod tests {
     }
 
     #[sqlx::test]
+    async fn a_names_count_starts_over_a_day_after_it_began(db: PgPool) {
+        let server = Server::new(db.clone());
+        let anna = NewAccount::new("anna");
+        server.sign_up_device(&anna).await;
+        let waiting_since = |began: &'static str| {
+            let db = db.clone();
+            async move {
+                for name in ["anna", "nobody"] {
+                    sqlx::query(
+                        "INSERT INTO cloud_sign_in_failures
+                             (name_hash, failures, last_failed_at, retry_after, counting_since)
+                         VALUES ($1, $2, NOW(), NOW() + INTERVAL '1 hour', NOW() - $3::INTERVAL)
+                         ON CONFLICT (name_hash) DO UPDATE
+                         SET failures = EXCLUDED.failures, retry_after = EXCLUDED.retry_after,
+                             counting_since = EXCLUDED.counting_since",
+                    )
+                    .bind(failures::name_key(name))
+                    .bind(SIGN_IN_FAILURES_BEFORE_WAIT)
+                    .bind(began)
+                    .execute(&db)
+                    .await
+                    .unwrap();
+                }
+            }
+        };
+        let wrong = "00".repeat(32);
+
+        waiting_since("23 hours").await;
+        let (status, _) = server.log_in("anna", &anna.login_key()).await;
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+
+        // A day after the count began, the wait is over and the count is new.
+        waiting_since("1 day 1 minute").await;
+        let (status, _) = server.log_in("nobody", &wrong).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        let (failed, fresh): (i32, bool) = sqlx::query_as(
+            "SELECT failures, counting_since > NOW() - INTERVAL '1 minute'
+             FROM cloud_sign_in_failures WHERE name_hash = $1",
+        )
+        .bind(failures::name_key("nobody"))
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        assert_eq!((failed, fresh), (1, true));
+        let (status, _) = server.log_in("anna", &anna.login_key()).await;
+        assert_eq!(status, StatusCode::OK);
+
+        // Pruning drops counts that would start over anyway.
+        waiting_since("1 day 1 minute").await;
+        failures::prune(&db).await.unwrap();
+        let left: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM cloud_sign_in_failures")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        assert_eq!(left, 0);
+    }
+
+    #[sqlx::test]
     async fn a_signed_in_app_of_0_7_moves_its_account_once(db: PgPool) {
         let server = Server::new(db);
         let desk = server.sign_up("anna@example.com").await;
