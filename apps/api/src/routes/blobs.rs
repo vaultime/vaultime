@@ -223,20 +223,19 @@ pub(super) async fn collect_unreferenced_blobs(
     Ok(())
 }
 
-/// Bytes an account stores, backups and artwork together.
-pub(super) async fn account_usage(state: &AppState, account_id: Uuid) -> AppResult<i64> {
-    let (backup_bytes, artwork_bytes) = usage_parts(state, account_id).await?;
-    Ok(backup_bytes.saturating_add(artwork_bytes))
-}
-
-/// What an upload may still add. While a new backup comes in, an account may
-/// go past its storage by up to one backup, since the oldest backups make
-/// room only once the new one is stored. A failed upload so never costs an
-/// old backup.
+/// What a backup's content may still add. While a new backup comes in, an
+/// account may go past its storage by up to one backup, since the oldest
+/// backups make room only once the new one is stored. A failed upload so
+/// never costs an old backup. Artwork no backup refers to counts only past
+/// one backup's worth, so made-up artwork cannot take the room the next
+/// backup needs, and an account holds at most its storage and two backups.
 pub(super) async fn upload_room(state: &AppState, account_id: Uuid) -> AppResult<i64> {
+    let config = &state.config;
+    let stray = unreferenced_usage(state, account_id).await?;
+    let counted = stray.saturating_sub(config.max_backup_bytes).max(0);
     Ok(room_beside(
-        &state.config,
-        account_usage(state, account_id).await?,
+        config,
+        kept_usage(state, account_id).await?.saturating_add(counted),
     ))
 }
 
@@ -251,26 +250,36 @@ fn room_beside(config: &Config, usage: i64) -> i64 {
 /// What an artwork upload may add. Up to the account's storage anything
 /// goes, as a backup's artwork arrives before the backup that refers to it.
 /// Past it only while the artwork no backup refers to stays within one
-/// backup's worth, so a session that uploads made-up artwork cannot take the
-/// room past the storage that the next backup needs.
+/// backup's worth.
 async fn artwork_room(state: &AppState, account_id: Uuid) -> AppResult<i64> {
-    let (usage, unreferenced) = sqlx::query_as::<_, (i64, i64)>(
+    let usage = sqlx::query_scalar::<_, i64>(
         "SELECT
              COALESCE((SELECT SUM(size_bytes) FROM cloud_backups WHERE account_id = $1), 0)::BIGINT
-           + COALESCE((SELECT SUM(size_bytes) FROM cloud_blobs WHERE account_id = $1), 0)::BIGINT,
-             COALESCE((SELECT SUM(b.size_bytes) FROM cloud_blobs b
-                       WHERE b.account_id = $1 AND NOT EXISTS (
-                           SELECT 1 FROM cloud_backup_blobs r
-                           WHERE r.account_id = b.account_id AND r.blob_id = b.id
-                       )), 0)::BIGINT",
+           + COALESCE((SELECT SUM(size_bytes) FROM cloud_blobs WHERE account_id = $1), 0)::BIGINT",
     )
     .bind(account_id)
     .fetch_one(&state.db)
     .await?;
+    let unreferenced = unreferenced_usage(state, account_id).await?;
     let config = &state.config;
     let below_storage = config.max_account_bytes.saturating_sub(usage);
     let past_storage = config.max_backup_bytes.saturating_sub(unreferenced);
     Ok(room_beside(config, usage).min(below_storage.max(past_storage)))
+}
+
+/// Storage taken by artwork no backup refers to, as a backup's artwork
+/// arrives before the backup or a backup that referred to it went.
+async fn unreferenced_usage(state: &AppState, account_id: Uuid) -> AppResult<i64> {
+    Ok(sqlx::query_scalar::<_, i64>(
+        "SELECT COALESCE(SUM(b.size_bytes), 0)::BIGINT FROM cloud_blobs b
+         WHERE b.account_id = $1 AND NOT EXISTS (
+             SELECT 1 FROM cloud_backup_blobs r
+             WHERE r.account_id = b.account_id AND r.blob_id = b.id
+         )",
+    )
+    .bind(account_id)
+    .fetch_one(&state.db)
+    .await?)
 }
 
 /// Storage the account keeps: its backups and the artwork they refer to.
@@ -547,22 +556,44 @@ mod db_tests {
         // Past it only within one backup's worth, 1024 bytes, of artwork no
         // backup refers to.
         assert_eq!(put_art(5).await, StatusCode::PAYLOAD_TOO_LARGE);
-
-        // So a backup still finds its room past the storage.
-        let content = vec![9_u8; 1000];
-        let backup = Uuid::new_v4();
+        let backup_of_pc = |status: &'static str, content: &[u8]| {
+            let (db, checksum) = (server.db.clone(), hex::encode(Sha256::digest(content)));
+            async move {
+                let backup = Uuid::new_v4();
+                sqlx::query(
+                    "INSERT INTO cloud_backups (id, account_id, device_id, storage_key, checksum,
+                         size_bytes, backup_created_at, status)
+                     SELECT $1, account_id, id,
+                         account_id::text || '/' || $1::text || '.vaultime.enc',
+                         $2, 0, NOW(), $3
+                     FROM cloud_devices WHERE client_device_id = 'pc-anna'",
+                )
+                .bind(backup)
+                .bind(checksum)
+                .bind(status)
+                .execute(&db)
+                .await
+                .unwrap();
+                backup
+            }
+        };
+        // Once a backup refers to all of it, made-up artwork may take that
+        // one backup's worth.
+        let stored = backup_of_pc("complete", b"").await;
         sqlx::query(
-            "INSERT INTO cloud_backups (id, account_id, storage_key, checksum, size_bytes,
-                 backup_created_at, status)
-             SELECT $1, id, id::text || '/' || $1::text || '.vaultime.enc', $2, 0, NOW(),
-                 'pending'
-             FROM cloud_accounts WHERE username = 'anna'",
+            "INSERT INTO cloud_backup_blobs (backup_id, account_id, blob_id)
+             SELECT $1, account_id, id FROM cloud_blobs",
         )
-        .bind(backup)
-        .bind(hex::encode(Sha256::digest(&content)))
+        .bind(stored)
         .execute(&server.db)
         .await
         .unwrap();
+        assert_eq!(put_art(5).await, StatusCode::CREATED);
+        assert_eq!(put_art(6).await, StatusCode::PAYLOAD_TOO_LARGE);
+
+        // That artwork leaves the next backup its room past the storage.
+        let content = vec![9_u8; 1000];
+        let backup = backup_of_pc("pending", &content).await;
         let path = format!("/v2/backups/{backup}/content");
         let octets = "application/octet-stream";
         let (status, answer) = server
@@ -574,6 +605,55 @@ mod db_tests {
             "{}",
             String::from_utf8_lossy(&answer)
         );
+    }
+
+    #[sqlx::test]
+    async fn artwork_no_backup_needs_counts_against_a_backup_past_one_backup(db: PgPool) {
+        let server = Server::new(db);
+        let anna = NewAccount::new("anna");
+        let pc = server.sign_up_device(&anna).await.access;
+        let octets = "application/octet-stream";
+        // Made-up artwork may fill the storage, 4096 bytes here.
+        for index in 1..=4 {
+            let path = format!("/v2/blobs/{}", id(index));
+            let (status, _) = server
+                .raw(Method::PUT, &path, Some(&pc), octets, vec![7_u8; 1000])
+                .await;
+            assert_eq!(status, StatusCode::CREATED);
+        }
+        let content = vec![9_u8; 1000];
+        let backup = |status: &'static str, size: i64, content: &[u8]| {
+            let (db, checksum) = (server.db.clone(), hex::encode(Sha256::digest(content)));
+            async move {
+                let backup = Uuid::new_v4();
+                sqlx::query(
+                    "INSERT INTO cloud_backups (id, account_id, device_id, storage_key, checksum,
+                         size_bytes, backup_created_at, status)
+                     SELECT $1, account_id, id,
+                         account_id::text || '/' || $1::text || '.vaultime.enc',
+                         $2, $3, NOW(), $4
+                     FROM cloud_devices WHERE client_device_id = 'pc-anna'",
+                )
+                .bind(backup)
+                .bind(checksum)
+                .bind(size)
+                .bind(status)
+                .execute(&db)
+                .await
+                .unwrap();
+                backup
+            }
+        };
+        // Past one backup's worth, 1024 bytes, it counts against what a
+        // backup adds, so the account never holds more than the storage and
+        // two backups.
+        backup("complete", 1200, b"").await;
+        let pending = backup("pending", 0, &content).await;
+        let path = format!("/v2/backups/{pending}/content");
+        let (status, _) = server
+            .raw(Method::PUT, &path, Some(&pc), octets, content)
+            .await;
+        assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
     }
 
     #[sqlx::test]
