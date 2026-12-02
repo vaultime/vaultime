@@ -19,7 +19,17 @@ use windows::Win32::UI::Shell::{
     FOLDERID_Desktop, FOLDERID_Programs, FOLDERID_RoamingAppData, IShellLinkW, KF_FLAG_DEFAULT,
     SHCNE_UPDATEITEM, SHCNF_PATHW, SHChangeNotify, SHGetKnownFolderPath, ShellLink,
 };
-use windows::core::{GUID, HSTRING, Interface, PCWSTR};
+use windows::core::{GUID, HRESULT, HSTRING, Interface, PCWSTR};
+use windows_sys::Win32::Foundation::{
+    ERROR_CLOUD_FILE_ACCESS_DENIED, ERROR_CLOUD_FILE_AUTHENTICATION_FAILED,
+    ERROR_CLOUD_FILE_IN_USE, ERROR_CLOUD_FILE_INSUFFICIENT_RESOURCES,
+    ERROR_CLOUD_FILE_NETWORK_UNAVAILABLE, ERROR_CLOUD_FILE_PROPERTY_LOCK_CONFLICT,
+    ERROR_CLOUD_FILE_PROVIDER_NOT_RUNNING, ERROR_CLOUD_FILE_PROVIDER_TERMINATED,
+    ERROR_CLOUD_FILE_REQUEST_ABORTED, ERROR_CLOUD_FILE_REQUEST_CANCELED,
+    ERROR_CLOUD_FILE_REQUEST_TIMEOUT, ERROR_CLOUD_FILE_UNSUCCESSFUL,
+    ERROR_CLOUD_FILE_US_MESSAGE_TIMEOUT, ERROR_LOCK_VIOLATION, ERROR_SHARING_VIOLATION,
+    STG_E_LOCKVIOLATION, STG_E_SHAREVIOLATION, WIN32_ERROR,
+};
 
 use crate::constants::{SHORTCUT_PATH_UNITS, SHORTCUT_SEARCH_DEPTH};
 use crate::paths::path_key;
@@ -30,6 +40,26 @@ const ICON_PREFIX: &str = "shortcut-icon-";
 const ICON_EXTENSIONS: [&str; 2] = ["ico", "partial"];
 /// The pinned taskbar buttons, in the roaming app data folder.
 const TASKBAR_PINS: &str = r"Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar";
+/// What loading a shortcut answers that may load on a later start: one
+/// another program holds or locks, or one kept online only that its cloud
+/// provider does not hand over now.
+const LOADS_LATER: [WIN32_ERROR; 15] = [
+    ERROR_SHARING_VIOLATION,
+    ERROR_LOCK_VIOLATION,
+    ERROR_CLOUD_FILE_ACCESS_DENIED,
+    ERROR_CLOUD_FILE_AUTHENTICATION_FAILED,
+    ERROR_CLOUD_FILE_IN_USE,
+    ERROR_CLOUD_FILE_INSUFFICIENT_RESOURCES,
+    ERROR_CLOUD_FILE_NETWORK_UNAVAILABLE,
+    ERROR_CLOUD_FILE_PROPERTY_LOCK_CONFLICT,
+    ERROR_CLOUD_FILE_PROVIDER_NOT_RUNNING,
+    ERROR_CLOUD_FILE_PROVIDER_TERMINATED,
+    ERROR_CLOUD_FILE_REQUEST_ABORTED,
+    ERROR_CLOUD_FILE_REQUEST_CANCELED,
+    ERROR_CLOUD_FILE_REQUEST_TIMEOUT,
+    ERROR_CLOUD_FILE_UNSUCCESSFUL,
+    ERROR_CLOUD_FILE_US_MESSAGE_TIMEOUT,
+];
 
 /// Puts back the icon of every shortcut that shows an icon file of an
 /// earlier version, off the calling thread. Without such a file it does
@@ -41,7 +71,12 @@ pub fn restore(appearance_dir: PathBuf) {
     let spawned = std::thread::Builder::new()
         .name("shortcut-icon".into())
         .spawn(move || {
-            let _com = Com::start();
+            let com = Com::start();
+            // Without COM no shortcut loads, which says nothing about them.
+            if !com.0 {
+                warn!("could not start COM to put back the shortcut icons");
+                return;
+            }
             restore_shortcuts(&shortcut_folders(), &appearance_dir);
         });
     if let Err(error) = spawned {
@@ -99,8 +134,9 @@ fn known_folder(id: &GUID) -> Option<PathBuf> {
 /// Points every shortcut in `folders` that shows an icon file of an earlier
 /// version at the icon of the program it starts, then removes the files no
 /// shortcut that could not be changed still shows. A shortcut that does not
-/// open, as one that is locked or kept online only, may show any of them,
-/// so then they all stay for a later start. Returns the shortcuts changed.
+/// open for now, as one that is locked or kept online only, may show any of
+/// them, so then they all stay for a later start. One that never opens, as
+/// a damaged file, shows none. Returns the shortcuts changed.
 fn restore_shortcuts(folders: &[(PathBuf, usize)], appearance_dir: &Path) -> Vec<PathBuf> {
     let icons: Vec<(PathBuf, String)> = old_icons(appearance_dir)
         .into_iter()
@@ -112,12 +148,27 @@ fn restore_shortcuts(folders: &[(PathBuf, usize)], appearance_dir: &Path) -> Vec
     let mut changed = Vec::new();
     let mut still_used = Vec::new();
     let mut unopened = false;
+    let unread = std::cell::Cell::new(false);
     let shortcuts = folders.iter().flat_map(|(folder, depth)| {
         walkdir::WalkDir::new(folder)
             .max_depth(*depth)
             .follow_links(false)
             .into_iter()
-            .filter_map(std::result::Result::ok)
+            .filter_map(|entry| {
+                // A folder that is not there holds no shortcut, one that does
+                // not open now may hold one showing an old icon.
+                entry
+                    .map_err(|error| {
+                        if error
+                            .io_error()
+                            .is_none_or(|io| io.kind() != std::io::ErrorKind::NotFound)
+                        {
+                            warn!("could not read a shortcut folder for now: {error}");
+                            unread.set(true);
+                        }
+                    })
+                    .ok()
+            })
             .filter(|entry| {
                 entry.file_type().is_file()
                     && entry
@@ -128,10 +179,20 @@ fn restore_shortcuts(folders: &[(PathBuf, usize)], appearance_dir: &Path) -> Vec
             .map(walkdir::DirEntry::into_path)
     });
     for shortcut in shortcuts {
-        let Some(link) = Shortcut::open(&shortcut) else {
-            warn!("could not open {}", shortcut.display());
-            unopened = true;
-            continue;
+        let link = match Shortcut::open(&shortcut) {
+            Ok(link) => link,
+            Err(error) if loads_later(&error) => {
+                warn!("could not open {} for now: {error}", shortcut.display());
+                unopened = true;
+                continue;
+            }
+            Err(error) => {
+                warn!(
+                    "{} does not open as a shortcut: {error}",
+                    shortcut.display()
+                );
+                continue;
+            }
         };
         let Some(current) = link.icon().map(|icon| path_key(&icon)) else {
             continue;
@@ -162,6 +223,7 @@ fn restore_shortcuts(folders: &[(PathBuf, usize)], appearance_dir: &Path) -> Vec
     }
     for (icon, key) in &icons {
         if !unopened
+            && !unread.get()
             && !still_used.contains(key)
             && let Err(error) = fs::remove_file(icon)
         {
@@ -178,19 +240,17 @@ struct Shortcut {
 }
 
 impl Shortcut {
-    fn open(path: &Path) -> Option<Self> {
+    fn open(path: &Path) -> windows::core::Result<Self> {
         // SAFETY: COM is started on this thread, and the interfaces live as
         // long as this value.
         unsafe {
-            let link: IShellLinkW =
-                CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).ok()?;
-            let file: IPersistFile = link.cast().ok()?;
+            let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
+            let file: IPersistFile = link.cast()?;
             let name = HSTRING::from(path.as_os_str());
             // One that cannot be written is still read, so its icon file stays.
             file.Load(&name, STGM_READWRITE)
-                .or_else(|_| file.Load(&name, STGM_READ))
-                .ok()?;
-            Some(Self { link, file })
+                .or_else(|_| file.Load(&name, STGM_READ))?;
+            Ok(Self { link, file })
         }
     }
 
@@ -239,6 +299,16 @@ fn text_of(buffer: &[u16]) -> Option<String> {
     (end > 0).then(|| String::from_utf16_lossy(&buffer[..end]))
 }
 
+/// Whether a shortcut that did not load may load on a later start.
+fn loads_later(error: &windows::core::Error) -> bool {
+    let code = error.code();
+    code == HRESULT(STG_E_SHAREVIOLATION)
+        || code == HRESULT(STG_E_LOCKVIOLATION)
+        || LOADS_LATER
+            .iter()
+            .any(|later| code == HRESULT::from_win32(*later))
+}
+
 /// COM for this thread, as long as the value lives.
 struct Com(bool);
 
@@ -261,6 +331,8 @@ impl Drop for Com {
 
 #[cfg(test)]
 mod tests {
+    use std::os::windows::fs::OpenOptionsExt;
+
     use windows::Win32::Storage::FileSystem::GetShortPathNameW;
 
     use super::*;
@@ -397,9 +469,16 @@ mod tests {
         fs::remove_dir_all(root).unwrap();
     }
 
-    #[test]
-    fn every_old_icon_stays_while_a_shortcut_does_not_open() {
-        let _com = Com::start();
+    /// A folder of shortcuts and an appearance folder with two old icons,
+    /// with a shortcut to the program showing the first. Returns the root,
+    /// the folders to look through, the program, the icons and the shortcut.
+    fn two_old_icons() -> (
+        crate::test_support::Scratch,
+        [(PathBuf, usize); 1],
+        PathBuf,
+        [PathBuf; 2],
+        PathBuf,
+    ) {
         let root = folder();
         let (programs, appearance) = (root.join("Programs"), root.join("appearance"));
         fs::create_dir_all(&programs).unwrap();
@@ -413,11 +492,24 @@ mod tests {
         }
         let shortcut = programs.join("Vaultime.lnk");
         make_shortcut(&shortcut, &ours, &teal);
-        // One that does not load, as a locked one or one kept online only.
-        let unread = programs.join("Pinned.lnk");
-        fs::write(&unread, b"not a shortcut").unwrap();
+        let folders = [(programs, SHORTCUT_SEARCH_DEPTH)];
+        (root, folders, ours, [teal, orange], shortcut)
+    }
 
-        let folders = [(programs.clone(), SHORTCUT_SEARCH_DEPTH)];
+    #[test]
+    fn every_old_icon_stays_while_a_shortcut_is_locked() {
+        let _com = Com::start();
+        let (root, folders, ours, [teal, orange], shortcut) = two_old_icons();
+        let appearance = root.join("appearance");
+        // One another program holds, as one that syncs or a backup reads.
+        let locked = folders[0].0.join("Pinned.lnk");
+        make_shortcut(&locked, &ours, &orange);
+        let lock = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&locked)
+            .unwrap();
+
         assert_eq!(
             restore_shortcuts(&folders, &appearance),
             std::slice::from_ref(&shortcut)
@@ -425,8 +517,26 @@ mod tests {
         assert!(teal.exists() && orange.exists());
 
         // A later start that opens every shortcut lets them go.
-        fs::remove_file(&unread).unwrap();
-        assert!(restore_shortcuts(&folders, &appearance).is_empty());
+        drop(lock);
+        assert_eq!(
+            restore_shortcuts(&folders, &appearance),
+            std::slice::from_ref(&locked)
+        );
+        assert!(old_icons(&appearance).is_empty());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_damaged_shortcut_keeps_no_old_icon() {
+        let _com = Com::start();
+        let (root, folders, _, _, shortcut) = two_old_icons();
+        let appearance = root.join("appearance");
+        fs::write(folders[0].0.join("Broken.lnk"), b"not a shortcut").unwrap();
+
+        assert_eq!(
+            restore_shortcuts(&folders, &appearance),
+            std::slice::from_ref(&shortcut)
+        );
         assert!(old_icons(&appearance).is_empty());
         fs::remove_dir_all(root).unwrap();
     }
