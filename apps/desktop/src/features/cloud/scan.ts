@@ -44,8 +44,29 @@ export function useCameraFrames(
 ): { video: RefObject<HTMLVideoElement | null>; camera: CameraState } {
   const video = useRef<HTMLVideoElement>(null);
   const [state, setState] = useState<CameraState>("starting");
+  // Counts starts, so the camera starts again after a refusal.
+  const [attempt, setAttempt] = useState(0);
   const supported = typeof navigator !== "undefined" && typeof navigator.mediaDevices?.getUserMedia === "function";
   const onFrame = useEffectEvent(read);
+
+  // Android asks no more once refused, so the player allows the camera in
+  // its settings, and coming back from there starts it again. Only a return
+  // after a refusal counts, as Android's own question may hide the page too.
+  useEffect(() => {
+    if (state !== "refused") return;
+    let left = false;
+    const again = () => {
+      if (document.visibilityState !== "visible") {
+        left = true;
+        return;
+      }
+      if (!left) return;
+      setState("starting");
+      setAttempt((count) => count + 1);
+    };
+    document.addEventListener("visibilitychange", again);
+    return () => document.removeEventListener("visibilitychange", again);
+  }, [state]);
 
   useEffect(() => {
     if (!active || !supported) return;
@@ -96,7 +117,7 @@ export function useCameraFrames(
       window.clearTimeout(timer);
       if (stream) stop(stream);
     };
-  }, [active, supported]);
+  }, [active, supported, attempt]);
 
   return { video, camera: supported ? state : "missing" };
 }
