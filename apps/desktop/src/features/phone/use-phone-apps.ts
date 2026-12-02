@@ -28,8 +28,9 @@ export function usePhoneApps(active: boolean) {
         setApps(found);
         // Games not in the library yet start picked.
         setPicked(new Set(found.filter((app) => app.game && !app.in_library).map((app) => app.package)));
-        // A phone without any app that calls itself a game shows them all.
-        setEveryApp(!found.some((app) => app.game));
+        // A phone without any app that calls itself a game shows them all,
+        // and a tick given while the list loaded stays.
+        setEveryApp((shown) => shown || !found.some((app) => app.game));
       })
       .catch((listError) => {
         if (!cancelled) setError(describeError(listError));

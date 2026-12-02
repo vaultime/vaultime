@@ -70,6 +70,7 @@ describe("the setup of a phone", () => {
     // A device set up again pairs or joins first, so no day counts twice.
     expect(screen.getByText(/Setting Vaultime up again on this device\? Tap Not now/)).toBeTruthy();
     // The apps that call themselves games start picked, every app on request.
+    await screen.findByRole("button", { name: "Drift" });
     expect(screen.queryByText("Notes")).toBeNull();
     fireEvent.click(screen.getByRole("checkbox", { name: /Show every app/ }));
     expect(screen.getByText("Notes")).toBeTruthy();
@@ -85,7 +86,8 @@ describe("the setup of a phone", () => {
     mocked.usageAccess.mockResolvedValue(true);
     mocked.listGames.mockResolvedValue([]);
     render(<PhoneSetupGate>Library</PhoneSetupGate>);
-    const everyApp = await screen.findByRole("checkbox", { name: /Show every app/ });
+    await screen.findByRole("button", { name: "Drift" });
+    const everyApp = screen.getByRole("checkbox", { name: /Show every app/ });
     fireEvent.click(everyApp);
     fireEvent.click(screen.getByRole("button", { name: "Notes" }));
     expect(screen.getByRole("button", { name: "Add 3 games" })).toBeTruthy();
@@ -97,6 +99,17 @@ describe("the setup of a phone", () => {
       { package: "com.example.drift", label: "Drift" },
       { package: "com.example.puzzle", label: "Puzzle" },
     ]);
+  });
+
+  it("keeps Show every app ticked while the list loads", async () => {
+    let listed: (found: PhoneApp[]) => void = () => {};
+    mocked.listPhoneApps.mockReturnValue(new Promise((resolve) => (listed = resolve)));
+    mocked.usageAccess.mockResolvedValue(true);
+    mocked.listGames.mockResolvedValue([]);
+    render(<PhoneSetupGate>Library</PhoneSetupGate>);
+    fireEvent.click(await screen.findByRole("checkbox", { name: /Show every app/ }));
+    await act(async () => listed(apps));
+    expect(screen.getByRole("button", { name: "Notes" })).toBeTruthy();
   });
 
   it("can wait for the next start", async () => {
