@@ -29,7 +29,7 @@ Behind a reverse proxy you already run, such as the one of your NAS, run `docker
 
 A server only your home network reaches has no address a certificate authority signs. Set `VAULTIME_OWN_CERTIFICATE=true` and `VAULTIME_LISTEN=0.0.0.0` in `.env`, set `VAULTIME_DOMAIN` to the machine's address with the port, such as `192.168.1.20:8080`, and run `docker compose up -d`. The server then answers over https itself, with a certificate it makes once and keeps with the backups. `docker compose logs server` shows the certificate's fingerprint.
 
-When you pick **Connect**, Vaultime shows the fingerprint of the certificate the server answered with. Pick **Trust this certificate** only if it is the same as the one in the log. Each device asks once, and from then on it trusts that one certificate for that address and no other. A phone first asks for Nearby devices, which Android needs before an app reaches a device at home. If you delete the certificate's folder, the server makes a new one, and every device has to sign out and connect again to trust it.
+When you pick **Connect**, Vaultime shows the fingerprint of the certificate the server answered with. Pick **Trust this certificate** only if it is the same as the one in the log. Each device asks once, and from then on it trusts that one certificate for that address and no other. On Android 17 and later, a phone first asks for Nearby devices, which Android needs before an app reaches a device at home. If you delete the certificate's folder, the server makes a new one, and every device has to sign out and connect again to trust it.
 
 ## Accounts for friends
 
