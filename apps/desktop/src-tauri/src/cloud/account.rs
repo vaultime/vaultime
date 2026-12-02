@@ -174,6 +174,7 @@ pub fn sign_up(
     signup_code: Option<&str>,
     device: &ThisDevice,
 ) -> Result<String> {
+    store_answers()?;
     let server = Server::new(address)?;
     let key = AccountKey::new()?;
     let recovery = RecoveryKey::new()?;
@@ -414,6 +415,7 @@ fn forget_old(account_id: &str) {
 
 /// Signs this device in with the password.
 pub fn sign_in(address: &str, username: &str, password: &str, device: &ThisDevice) -> Result<()> {
+    store_answers()?;
     let server = Server::new(address)?;
     let (reply, keys, settings) = log_in(&server, username, password)?;
     let key = AccountKey::open_password_wrap(&reply.password_wrap, &keys, &settings, &reply.key_id)
@@ -435,6 +437,7 @@ pub fn recover(
             "this is not the recovery key. Check each group of four characters.".into(),
         )
     })?;
+    store_answers()?;
     let server = Server::new(address)?;
     let answer: Answer<RecoveryReply> = server.send(
         server
@@ -646,6 +649,13 @@ fn register(server: &Server, challenge: &str, key: &AccountKey, device: &ThisDev
     keep_session(server, reply, key)
 }
 
+/// Fails while the credential store does not answer, before the server
+/// makes an account or a sign-in this device could not keep, whose recovery
+/// key would never show.
+fn store_answers() -> Result<()> {
+    secure_storage::load_account_session().map(drop)
+}
+
 pub(super) fn keep_session(server: &Server, reply: SessionReply, key: &AccountKey) -> Result<()> {
     let stored = Stored {
         server: server.address().to_owned(),
@@ -782,6 +792,22 @@ mod tests {
             signature,
         );
         assert!(session::Online::open().unwrap().key == key);
+    }
+
+    #[test]
+    fn a_credential_store_that_does_not_answer_stops_a_sign_in_before_the_server_hears_of_it() {
+        let (address, served) = serve(Vec::new());
+        let recovery = RecoveryKey::new().unwrap().display();
+        secure_storage::fail_next(usize::MAX, true);
+        for error in [
+            sign_up(&address, "anna", PASSWORD, None, &device()).unwrap_err(),
+            sign_in(&address, "anna", PASSWORD, &device()).unwrap_err(),
+            recover(&address, "anna", &recovery, PASSWORD, &device()).unwrap_err(),
+        ] {
+            assert!(error.to_string().contains("secure storage"), "{error}");
+        }
+        secure_storage::fail_next(0, false);
+        assert!(served.join().unwrap().is_empty());
     }
 
     #[test]

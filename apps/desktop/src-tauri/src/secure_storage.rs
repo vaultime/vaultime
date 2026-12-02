@@ -218,22 +218,41 @@ mod keyring_store {
 }
 
 #[cfg(test)]
-pub use memory_store::{share, shared};
+pub use memory_store::{fail_next, share, shared};
 
 /// Secrets of the test thread, so tests never touch the system's store. A
 /// test that runs on more threads hands them on with `shared` and `share`.
 #[cfg(test)]
 mod memory_store {
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
     use std::collections::HashMap;
     use std::sync::{Arc, Mutex, PoisonError};
 
-    use crate::error::Result;
+    use crate::error::{Result, VaultimeError};
 
     pub type Secrets = Arc<Mutex<HashMap<String, String>>>;
 
     thread_local! {
         static SECRETS: RefCell<Secrets> = RefCell::default();
+        /// The calls of this thread left to fail, and whether reads count.
+        static FAILING: Cell<(usize, bool)> = const { Cell::new((0, false)) };
+    }
+
+    /// Makes the next `count` writes of this thread fail, and its reads too
+    /// with `reads`, as a store that stops answering.
+    pub fn fail_next(count: usize, reads: bool) {
+        FAILING.set((count, reads));
+    }
+
+    fn answers(read: bool) -> Result<()> {
+        let (count, reads) = FAILING.get();
+        if count == 0 || (read && !reads) {
+            return Ok(());
+        }
+        FAILING.set((count - 1, reads));
+        Err(VaultimeError::Cloud(
+            "secure storage error: the store did not answer".into(),
+        ))
     }
 
     /// The secrets of this thread, for another thread of the same test.
@@ -253,15 +272,18 @@ mod memory_store {
     }
 
     pub(super) fn get(account: &str) -> Result<Option<String>> {
+        answers(true)?;
         Ok(with(|secrets| secrets.get(account).cloned()))
     }
 
     pub(super) fn set(account: &str, value: &str) -> Result<()> {
+        answers(false)?;
         with(|secrets| secrets.insert(account.into(), value.into()));
         Ok(())
     }
 
     pub(super) fn delete(account: &str) -> Result<()> {
+        answers(false)?;
         with(|secrets| secrets.remove(account));
         Ok(())
     }
