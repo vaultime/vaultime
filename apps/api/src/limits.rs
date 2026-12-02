@@ -16,8 +16,9 @@ use uuid::Uuid;
 
 use crate::constants::{
     AUTH_REQUESTS_PER_WINDOW_PER_CLIENT, LINK_REQUESTS_PER_WINDOW_PER_CLIENT,
-    LOGIN_FAILURES_PER_WINDOW_PER_NAME_AND_CLIENT, MAX_CONCURRENT_PASSWORD_HASHES,
-    RATE_LIMIT_MAX_KEYS, RATE_WINDOW_SECS, UPLOAD_LOCK_WAIT_SECS,
+    LOGIN_FAILURES_PER_DAY_PER_NAME_AND_CLIENT, LOGIN_FAILURES_PER_WINDOW_PER_NAME_AND_CLIENT,
+    MAX_CONCURRENT_PASSWORD_HASHES, RATE_LIMIT_MAX_KEYS, RATE_WINDOW_SECS,
+    SIGN_IN_FAILURES_FORGOTTEN_SECS, UPLOAD_LOCK_WAIT_SECS,
 };
 use crate::error::{AppError, AppResult};
 
@@ -28,9 +29,12 @@ pub struct Limits {
     /// the sign-ins, so a phone asking every few seconds holds up no
     /// sign-in of the PC beside it.
     pub links_by_client: RateLimiter,
-    /// Failed sign-ins per account name from one client address, a quick
+    /// Sign-in tries per account name from one client address, a quick
     /// stop before the wait per name that `failures.rs` keeps.
-    pub failures_by_name_and_client: RateLimiter,
+    sign_ins_by_name_and_client: RateLimiter,
+    /// The same over a day. Anyone who could fill it has enough addresses
+    /// to make the owner wait without it, so a full one lets tries through.
+    daily_sign_ins_by_name_and_client: RateLimiter,
     /// Password hashes running at the same time. One takes about 19 MiB.
     pub hashing: Semaphore,
     pub uploads: AccountLocks,
@@ -50,14 +54,44 @@ impl Limits {
                 LINK_REQUESTS_PER_WINDOW_PER_CLIENT,
                 WhenFull::LetThrough,
             ),
-            failures_by_name_and_client: RateLimiter::new(
+            sign_ins_by_name_and_client: RateLimiter::new(
                 window,
                 LOGIN_FAILURES_PER_WINDOW_PER_NAME_AND_CLIENT,
                 WhenFull::Refuse,
             ),
+            daily_sign_ins_by_name_and_client: RateLimiter::new(
+                Duration::from_secs(SIGN_IN_FAILURES_FORGOTTEN_SECS.unsigned_abs()),
+                LOGIN_FAILURES_PER_DAY_PER_NAME_AND_CLIENT,
+                WhenFull::LetThrough,
+            ),
             hashing: Semaphore::new(MAX_CONCURRENT_PASSWORD_HASHES),
             uploads: AccountLocks::default(),
         }
+    }
+
+    /// Counts a sign-in try at `name` from `client` and says whether that
+    /// address may still try the name. Counted before the password is
+    /// checked, so tries sent at once cannot all slip through, and a right
+    /// password or recovery key gives them back through `signed_in`.
+    pub fn try_sign_in(&self, name: &str, client: &str) -> bool {
+        self.try_sign_in_at(&format!("{name} {client}"), Instant::now())
+    }
+
+    fn try_sign_in_at(&self, key: &str, now: Instant) -> bool {
+        // Both count, so tries refused by the quick stop use up the day too.
+        let quick = self.sign_ins_by_name_and_client.count(key, now)
+            <= self.sign_ins_by_name_and_client.max;
+        let daily = self.daily_sign_ins_by_name_and_client.count(key, now)
+            <= self.daily_sign_ins_by_name_and_client.max;
+        quick && daily
+    }
+
+    /// Forgets the tries at `name` from `client` after a right password or
+    /// recovery key.
+    pub fn signed_in(&self, name: &str, client: &str) {
+        let key = format!("{name} {client}");
+        self.sign_ins_by_name_and_client.forget(&key);
+        self.daily_sign_ins_by_name_and_client.forget(&key);
     }
 
     /// Forgets counts whose window has passed and upload locks nobody holds.
@@ -65,7 +99,8 @@ impl Limits {
         for limiter in [
             &self.auth_by_client,
             &self.links_by_client,
-            &self.failures_by_name_and_client,
+            &self.sign_ins_by_name_and_client,
+            &self.daily_sign_ins_by_name_and_client,
         ] {
             limiter.prune(Instant::now());
         }
@@ -119,23 +154,12 @@ impl RateLimiter {
         self.count(key, Instant::now()) <= self.max
     }
 
-    /// Whether `key` used up its limit, without counting this call.
-    pub fn blocked(&self, key: &str) -> bool {
-        let now = Instant::now();
-        let entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
-        match entries.get(&digest(key)) {
-            Some((started, count)) => {
-                now.duration_since(*started) < self.window && *count >= self.max
-            }
-            None => {
-                entries.len() >= RATE_LIMIT_MAX_KEYS && matches!(self.when_full, WhenFull::Refuse)
-            }
-        }
-    }
-
-    /// Counts one event for `key`, such as a failed sign-in.
-    pub fn record(&self, key: &str) {
-        self.count(key, Instant::now());
+    /// Forgets the count of `key`.
+    fn forget(&self, key: &str) {
+        self.entries
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&digest(key));
     }
 
     /// Counts for `key` and returns the count in the current window.
@@ -265,14 +289,36 @@ mod tests {
     }
 
     #[test]
-    fn failures_block_only_once_used_up() {
-        let limiter = RateLimiter::new(Duration::from_secs(60), 2, WhenFull::Refuse);
-        assert!(!limiter.blocked("player@example.com"));
-        limiter.record("player@example.com");
-        assert!(!limiter.blocked("player@example.com"));
-        limiter.record("player@example.com");
-        assert!(limiter.blocked("player@example.com"));
-        assert!(!limiter.blocked("other@example.com"));
+    fn one_address_gets_a_few_tries_at_a_name_each_day() {
+        let limits = Limits::new();
+        let start = Instant::now();
+        let window = Duration::from_secs(RATE_WINDOW_SECS);
+        let quick = LOGIN_FAILURES_PER_WINDOW_PER_NAME_AND_CLIENT;
+        let windows = LOGIN_FAILURES_PER_DAY_PER_NAME_AND_CLIENT.div_ceil(quick) + 2;
+        let mut taken = 0;
+        for round in 0..windows {
+            for _ in 0..quick {
+                if limits.try_sign_in_at("anna 10.0.0.1", start + window * round) {
+                    taken += 1;
+                }
+            }
+        }
+        assert_eq!(taken, LOGIN_FAILURES_PER_DAY_PER_NAME_AND_CLIENT);
+        assert!(limits.try_sign_in_at("anna 10.0.0.2", start));
+        assert!(limits.try_sign_in_at("ben 10.0.0.1", start));
+        let day = Duration::from_secs(SIGN_IN_FAILURES_FORGOTTEN_SECS.unsigned_abs());
+        assert!(limits.try_sign_in_at("anna 10.0.0.1", start + day));
+    }
+
+    #[test]
+    fn a_right_password_gives_the_tries_back() {
+        let limits = Limits::new();
+        for _ in 0..LOGIN_FAILURES_PER_WINDOW_PER_NAME_AND_CLIENT {
+            assert!(limits.try_sign_in("anna", "10.0.0.1"));
+        }
+        assert!(!limits.try_sign_in("anna", "10.0.0.1"));
+        limits.signed_in("anna", "10.0.0.1");
+        assert!(limits.try_sign_in("anna", "10.0.0.1"));
     }
 
     #[test]

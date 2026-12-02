@@ -46,15 +46,12 @@ pub async fn recover(
     Json(payload): Json<RecoverRequest>,
 ) -> AppResult<Json<RecoveryResponse>> {
     let name = sign_in_name(&payload.username)?;
+    let presented = login_hash(&LoginKind::Recovery, &payload.recovery_login_key)?;
     let client = client_key(peer, &headers);
-    let name_and_client = format!("{name} {client}");
     let limits = &state.limits;
-    if !limits.auth_by_client.allow(&client)
-        || limits.failures_by_name_and_client.blocked(&name_and_client)
-    {
+    if !limits.auth_by_client.allow(&client) || !limits.try_sign_in(&name, &client) {
         return Err(AppError::too_many_requests());
     }
-    let presented = login_hash(&LoginKind::Recovery, &payload.recovery_login_key)?;
     let row = sqlx::query_as::<_, (Uuid, String, String, String)>(
         "SELECT a.id, k.recovery_hash, k.recovery_wrap, k.key_id
          FROM cloud_accounts a
@@ -67,10 +64,10 @@ pub async fn recover(
     let Some((account_id, _, recovery_wrap, key_id)) =
         row.filter(|row| same_hash(&row.1, &presented))
     else {
-        limits.failures_by_name_and_client.record(&name_and_client);
         return Err(AppError::unauthorized("invalid username or recovery key"));
     };
     failures::forget(&state.db, &failures::name_key(&name)).await?;
+    limits.signed_in(&name, &client);
     let challenge = issue(&state.db, account_id, Purpose::Recovery).await?;
     Ok(Json(RecoveryResponse {
         account_id,

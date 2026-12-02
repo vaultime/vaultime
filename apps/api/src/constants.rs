@@ -105,6 +105,10 @@ pub const AUTH_REQUESTS_PER_WINDOW_PER_CLIENT: u32 = 60;
 pub const LINK_REQUESTS_PER_WINDOW_PER_CLIENT: u32 = 600;
 /// Failed sign-ins per account name and window from one client address.
 pub const LOGIN_FAILURES_PER_WINDOW_PER_NAME_AND_CLIENT: u32 = 10;
+/// Failed sign-ins per account name from one client address within
+/// `SIGN_IN_FAILURES_FORGOTTEN_SECS`, well below `SIGN_IN_FAILURES_BEFORE_WAIT`,
+/// so one address alone needs days to make the owner wait.
+pub const LOGIN_FAILURES_PER_DAY_PER_NAME_AND_CLIENT: u32 = 30;
 /// Keys a rate limiter tracks at most, so a flood of addresses cannot fill the memory.
 pub const RATE_LIMIT_MAX_KEYS: usize = 100_000;
 /// Password hashes computed at the same time.

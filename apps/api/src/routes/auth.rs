@@ -123,22 +123,14 @@ pub async fn login(
 ) -> AppResult<Json<AuthResponse>> {
     let email = normalize_email(&payload.email)?;
     let client = client_key(peer, &headers);
-    let email_and_client = format!("{email} {client}");
     let limits = &state.limits;
-    if !limits.auth_by_client.allow(&client)
-        || limits
-            .failures_by_name_and_client
-            .blocked(&email_and_client)
-    {
+    // Counted before the hash, which may turn the try away when its queue is full.
+    if !limits.auth_by_client.allow(&client) || !limits.try_sign_in(&email, &client) {
         return Err(AppError::too_many_requests());
     }
     let failures_key = failures::name_key(&email);
     failures::attempt(&state.db, &failures_key).await?;
-    // Only failures count here, a right password forgets the stored count.
-    let invalid_credentials = || async {
-        limits.failures_by_name_and_client.record(&email_and_client);
-        Ok::<_, AppError>(AppError::unauthorized("invalid email or password"))
-    };
+    let invalid_credentials = || AppError::unauthorized("invalid email or password");
 
     let row = sqlx::query_as::<_, AccountPasswordRow>(
         r#"
@@ -154,15 +146,16 @@ pub async fn login(
     let password = payload.password;
     let Some(row) = row else {
         run_hash(&state, move || verify_against_dummy(&password)).await?;
-        return Err(invalid_credentials().await?);
+        return Err(invalid_credentials());
     };
 
     // The password is checked first so the access state is only revealed to the owner.
     let stored_hash = row.password_hash.clone();
     if !run_hash(&state, move || verify_password(&password, &stored_hash)).await? {
-        return Err(invalid_credentials().await?);
+        return Err(invalid_credentials());
     }
     failures::forget(&state.db, &failures_key).await?;
+    limits.signed_in(&email, &client);
     if row.access_state != "active" {
         return Err(AppError::forbidden("this account is locked"));
     }

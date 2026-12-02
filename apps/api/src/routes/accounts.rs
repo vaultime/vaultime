@@ -304,11 +304,8 @@ pub async fn login(
     // address that keeps one client from making the owner wait.
     let presented = login_hash(&LoginKind::Password, &payload.login_key)?;
     let client = client_key(peer, &headers);
-    let name_and_client = format!("{name} {client}");
     let limits = &state.limits;
-    if !limits.auth_by_client.allow(&client)
-        || limits.failures_by_name_and_client.blocked(&name_and_client)
-    {
+    if !limits.auth_by_client.allow(&client) || !limits.try_sign_in(&name, &client) {
         return Err(AppError::too_many_requests());
     }
     let failures_key = failures::name_key(&name);
@@ -327,10 +324,10 @@ pub async fn login(
     let Some((account_id, access_state, _, password_wrap, key_id)) =
         row.filter(|row| same_hash(&row.2, &presented))
     else {
-        limits.failures_by_name_and_client.record(&name_and_client);
         return Err(AppError::unauthorized("invalid username or password"));
     };
     failures::forget(&state.db, &failures_key).await?;
+    limits.signed_in(&name, &client);
     if access_state != "active" {
         return Err(AppError::forbidden("this account is locked"));
     }
