@@ -30,8 +30,9 @@ use crate::AppState;
 use crate::auth::{AccountSession, AuthenticatedAccount, DeviceSession};
 use crate::challenges::signed_by_session;
 use crate::constants::{
-    BYTES_PER_MIB, DOWNLOAD_CHUNK_BYTES, MAX_BLOB_IDS_PER_BACKUP, MAX_DEVICES_PER_ACCOUNT,
-    SECS_PER_MINUTE, UPLOAD_IDLE_SECS, UPLOAD_WRITE_BUFFER_BYTES,
+    BYTES_PER_MIB, DOWNLOAD_CHUNK_BYTES, MAX_BACKUP_METADATA_BYTES, MAX_BLOB_IDS_PER_BACKUP,
+    MAX_DEVICE_FIELD_CHARS, MAX_DEVICES_PER_ACCOUNT, SECS_PER_MINUTE, UPLOAD_IDLE_SECS,
+    UPLOAD_WRITE_BUFFER_BYTES,
 };
 use crate::error::{AppError, AppResult};
 use crate::models::{BackupRecordResponse, CreateBackupRequest, CreateDeviceBackupRequest};
@@ -165,17 +166,23 @@ impl NewBackup {
             ));
         }
         let metadata_json = payload.metadata_json.clone().unwrap_or_default();
+        if metadata_json.to_string().len() > MAX_BACKUP_METADATA_BYTES {
+            return Err(AppError::bad_request("metadata_json is too large"));
+        }
         let source_pc = metadata_json
             .get(SOURCE_PC_FIELD)
             .and_then(Value::as_str)
             .map(str::to_owned);
+        let label = payload
+            .label
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty());
+        if label.is_some_and(|label| label.chars().count() > MAX_DEVICE_FIELD_CHARS) {
+            return Err(AppError::bad_request("label is too long"));
+        }
         Ok(Self {
-            label: payload
-                .label
-                .as_deref()
-                .map(str::trim)
-                .filter(|value| !value.is_empty())
-                .map(str::to_owned),
+            label: label.map(str::to_owned),
             checksum: checksum.to_owned(),
             backup_created_at: payload.backup_created_at,
             metadata_json,
@@ -807,12 +814,33 @@ pub(super) fn is_sha256_hex(value: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
 
     fn scratch_dir(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("vaultime-api-{name}-{}", Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn backup_metadata_and_labels_have_a_size_limit() {
+        let request = |label: &str, metadata_json: Value| CreateBackupRequest {
+            label: Some(label.to_owned()),
+            checksum: "a".repeat(64),
+            backup_created_at: Utc::now(),
+            metadata_json: Some(metadata_json),
+            client_device_id: None,
+            blob_ids: Vec::new(),
+        };
+        let fits = "x".repeat(MAX_BACKUP_METADATA_BYTES - r#"{"note":""}"#.len());
+        assert!(NewBackup::of(&request("Evening", json!({ "note": fits }))).is_ok());
+        let over = json!({ "note": format!("{fits}x") });
+        assert!(NewBackup::of(&request("Evening", over)).is_err());
+        let longest = "é".repeat(MAX_DEVICE_FIELD_CHARS);
+        assert!(NewBackup::of(&request(&longest, Value::Null)).is_ok());
+        assert!(NewBackup::of(&request(&format!("{longest}a"), Value::Null)).is_err());
     }
 
     #[test]

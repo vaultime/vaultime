@@ -137,8 +137,12 @@ pub const MAX_DEVICES_PER_ACCOUNT: i64 = 50;
 /// backups are gone, and a reinstalled phone is a new one, so this is well
 /// above the PCs backed up at a time.
 pub const MAX_LEDGER_PCS_PER_ACCOUNT: i64 = 500;
-/// Longest device id, name, platform or app version, in characters.
+/// Longest device id, name, platform, app version or backup label, in
+/// characters.
 pub const MAX_DEVICE_FIELD_CHARS: usize = 200;
+/// Largest metadata of a backup, as JSON, in bytes. The app sends well
+/// under 1 KiB, and it counts toward no storage, so it stays small.
+pub const MAX_BACKUP_METADATA_BYTES: usize = 64 * 1024;
 /// Longest sealed PC name, in hex characters. A nonce, a tag and a name of
 /// 40 characters of four bytes each come to 400.
 pub const MAX_SEALED_NAME_CHARS: usize = 512;
