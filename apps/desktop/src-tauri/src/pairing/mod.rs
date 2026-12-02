@@ -6,4 +6,5 @@
 //! each pinning the other's key. Every backup that comes in goes through the
 //! merge checks like one from the sync folder.
 
+pub mod code;
 pub mod wire;

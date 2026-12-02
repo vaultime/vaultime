@@ -698,6 +698,14 @@ pub const LINK_CODE_DIGITS: u32 = 6;
 /// of the page is smaller, see `SCAN_FRAME_WIDTH_PX` in `constants.ts`.
 pub const MAX_SCAN_FRAME_PIXELS: usize = 4_000_000;
 
+/// The most addresses of the host a pairing's QR code names.
+pub const PAIRING_CODE_ADDRESSES: usize = 4;
+/// Characters of a typed pairing code before its check character, five
+/// bits each, so 130 bits.
+pub const PAIRING_TYPED_SYMBOLS: usize = 26;
+/// Characters of a typed pairing code between two spaces.
+pub const PAIRING_CODE_GROUP_CHARS: usize = 4;
+
 // Appearance
 
 /// Setting with dark, light or the system's mode. Same as
