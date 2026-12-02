@@ -233,6 +233,16 @@ pub async fn claim(
     let id = link_id(&payload.token)?;
     let presented = hex::encode(Sha256::digest(secret_bytes(&payload.claim, "claim")?));
     let mut tx = state.db.begin().await?;
+    // The account before the link, in the order a password change takes them.
+    let owner = sqlx::query_scalar::<_, Uuid>("SELECT account_id FROM cloud_links WHERE id = $1")
+        .bind(&id)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or_else(gone)?;
+    sqlx::query("SELECT 1 FROM cloud_accounts WHERE id = $1 FOR NO KEY UPDATE")
+        .bind(owner)
+        .execute(&mut *tx)
+        .await?;
     let row = sqlx::query_as::<
         _,
         (
