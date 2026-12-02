@@ -589,14 +589,7 @@ fn a_read_whose_place_moved_since_its_events_were_fetched_writes_nothing() {
 
     // A restore dropped the place while the events were on their way, so
     // they leave out the play the restored history lacks.
-    db.with_conn(|conn| {
-        conn.execute(
-            "DELETE FROM settings WHERE key = ?1",
-            [USAGE_READ_UNTIL_SETTING],
-        )?;
-        Ok(())
-    })
-    .unwrap();
+    drop_read_until(&db);
     let late = read(&db, PHONE, fetched_from, &history[1..], at(0)).unwrap();
     assert_eq!(
         late,
@@ -618,6 +611,86 @@ fn a_read_whose_place_moved_since_its_events_were_fetched_writes_nothing() {
     assert_eq!(stale.sessions, 0);
     assert_eq!(stale.read_until_ms, moved);
     assert_eq!(read_until(&db).unwrap(), moved);
+}
+
+/// Drops where the last read stopped, as a restore does.
+fn drop_read_until(db: &Database) {
+    db.with_conn(|conn| {
+        conn.execute(
+            "DELETE FROM settings WHERE key = ?1",
+            [USAGE_READ_UNTIL_SETTING],
+        )?;
+        Ok(())
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_phone_set_up_again_starts_each_game_after_what_its_earlier_install_read() {
+    const EARLIER: &str = "earlier-install";
+    let (db, _) = phone_with(&[GAME]);
+    devices::ensure_device(&db, EARLIER, "android", "0.8.0").unwrap();
+    // The earlier install read the game from 20:00 to 20:40, and its backup
+    // came here with its game and that session.
+    let earlier = [resumed(at(0), GAME), paused(at(40), GAME)];
+    assert_eq!(
+        read(&db, EARLIER, None, &earlier, at(60)).unwrap().sessions,
+        1
+    );
+    db.with_conn(|conn| {
+        conn.execute("UPDATE games SET origin_device_id = ?1", [EARLIER])?;
+        Ok(())
+    })
+    .unwrap();
+    drop_read_until(&db);
+
+    // Set up again, the player picks the game anew and the puzzle too.
+    let game = add_game(&db, GAME);
+    let puzzle = add_game(&db, PUZZLE);
+    let mut history = vec![resumed(at(-60), PUZZLE), paused(at(-30), PUZZLE)];
+    history.extend(earlier);
+    history.extend([resumed(at(70), GAME), paused(at(90), GAME)]);
+    assert_eq!(read_at(&db, &history, 120).sessions, 2);
+    let mut mine: Vec<(String, String)> = all_sessions(&db)
+        .into_iter()
+        .filter(|session| session.device_id == PHONE)
+        .map(|session| (session.game_id, session.started_at_wall))
+        .collect();
+    mine.sort();
+    let mut expected = vec![(game, wall(70)), (puzzle, wall(-60))];
+    expected.sort();
+    assert_eq!(mine, expected);
+}
+
+#[test]
+fn a_restore_on_a_phone_that_read_play_itself_reads_its_days_again() {
+    const TABLET: &str = "tablet";
+    let (db, ids) = phone_with(&[GAME]);
+    devices::ensure_device(&db, TABLET, "android", "0.8.0").unwrap();
+    let first = [resumed(at(0), GAME), paused(at(20), GAME)];
+    assert_eq!(read_at(&db, &first, 60).sessions, 1);
+    // The tablet's later play of the same game, as a merge brings it.
+    let tablet = [resumed(at(100), GAME), paused(at(130), GAME)];
+    let fetched_from = read_until(&db).unwrap();
+    assert_eq!(
+        read(&db, TABLET, fetched_from, &tablet, at(150))
+            .unwrap()
+            .sessions,
+        1
+    );
+
+    // A restore drops the place while play from 21:10 to 21:30 here is not
+    // read yet. It is read, and the session read before is not read twice.
+    drop_read_until(&db);
+    let mut history = first.to_vec();
+    history.extend([resumed(at(70), GAME), paused(at(90), GAME)]);
+    assert_eq!(read_at(&db, &history, 160).sessions, 1);
+    let mine: Vec<String> = all_sessions(&db)
+        .into_iter()
+        .filter(|session| session.device_id == PHONE && session.game_id == ids[0])
+        .map(|session| session.started_at_wall)
+        .collect();
+    assert_eq!(mine, [wall(0), wall(70)]);
 }
 
 #[test]

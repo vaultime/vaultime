@@ -60,13 +60,13 @@ pub fn reread_from(read_until_ms: i64) -> i64 {
 /// stretch can join it: its last stretch ended `USAGE_JOIN_GAP_MS` before
 /// `now_ms` and no stretch of its game is still open. The next read starts
 /// at the first stretch that waits, so none is cut in two, and a session
-/// that one of its game already covers is never written again. Without
-/// phone games nothing moves, so the first games picked bring the history
-/// before them along. A place past `now_ms`, left by a clock that ran ahead,
-/// counts as none, so the play after the clock came back is read.
-/// `fetched_from` is the place `events` were fetched from, as `read_until`
-/// gave it. Once a restore or another read moved it, nothing is written and
-/// the next read starts over.
+/// that one of its game already covers is never written again, nor play a
+/// first read finds before `first_read_floors`. Without phone games nothing
+/// moves, so the first games picked bring the history before them along. A
+/// place past `now_ms`, left by a clock that ran ahead, counts as none, so
+/// the play after the clock came back is read. `fetched_from` is the place
+/// `events` were fetched from, as `read_until` gave it. Once a restore or
+/// another read moved it, nothing is written and the next read starts over.
 pub fn read(
     db: &Database,
     device_id: &str,
@@ -94,11 +94,19 @@ pub fn read(
             });
         }
         let tracked: HashSet<String> = games.keys().cloned().collect();
+        let floors = if since.is_none() {
+            first_read_floors(conn, device_id, now_ms)?
+        } else {
+            HashMap::new()
+        };
         let mut seen = HashSet::new();
         let mut events: Vec<RawUsageEvent> = events
             .iter()
             .filter(|event| {
                 since.is_none_or(|since| event.at_ms >= reread_from(since))
+                    && floors
+                        .get(&event.package)
+                        .is_none_or(|floor| event.at_ms >= *floor)
                     && event.at_ms <= now_ms
                     && DateTime::from_timestamp_millis(event.at_ms).is_some()
             })
@@ -130,6 +138,54 @@ pub fn read(
         info!("wrote {} sessions from the usage history", read.sessions);
     }
     Ok(read)
+}
+
+/// Where the first read of this device starts for each package: at the
+/// newest end of a session read before of that package, which any device
+/// here recorded, so a phone set up again under a new id never writes the
+/// days its earlier install read once that one's backup came here. Empty
+/// once this device read a session itself, as after a restore, where
+/// `covered` keeps the restored sessions out. An end past `now_ms` counts as
+/// none, like a place past it.
+fn first_read_floors(
+    conn: &Connection,
+    device_id: &str,
+    now_ms: i64,
+) -> Result<HashMap<String, i64>> {
+    let mut stmt = conn.prepare(
+        "SELECT sessions.device_id, json_extract(started.payload_json, '$.package'),
+                (SELECT ended.event_time_wall FROM session_events ended
+                  WHERE ended.session_id = started.session_id AND ended.event_type = 'ended'
+                  ORDER BY ended.sequence LIMIT 1)
+           FROM session_events started
+           JOIN sessions ON sessions.id = started.session_id
+          WHERE started.event_type = 'started'
+            AND json_extract(started.payload_json, '$.source') = ?1",
+    )?;
+    let rows = stmt
+        .query_map([USAGE_SOURCE], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, Option<String>>(1)?,
+                row.get::<_, Option<String>>(2)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    if rows.iter().any(|(device, _, _)| device == device_id) {
+        return Ok(HashMap::new());
+    }
+    let mut floors: HashMap<String, i64> = HashMap::new();
+    for (_, package, ended) in rows {
+        let (Some(package), Some(end)) = (package, ended.as_deref().and_then(slices::wall_ms))
+        else {
+            continue;
+        };
+        if end <= now_ms {
+            let floor = floors.entry(package).or_insert(end);
+            *floor = (*floor).max(end);
+        }
+    }
+    Ok(floors)
 }
 
 fn read_until_in(conn: &Connection) -> Result<Option<i64>> {
