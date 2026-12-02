@@ -19,6 +19,8 @@ use super::client::{Answer, Refusal, Server};
 use super::keys::{AccountKey, KdfSettings, KdfWire, PasswordKeys, RecoveryKey, stretch};
 use super::session::{self, Online, Stored, Tokens};
 use crate::backup::crypto::seal_pc_name;
+#[cfg(unix)]
+use crate::constants::RECOVERY_KEY_FILE_MODE;
 use crate::constants::{BACKUP_KEY_BYTES, MIN_PASSWORD_CHARS, MIN_PASSWORD_DISTINCT_CHARS};
 use crate::error::{Result, VaultimeError};
 use crate::hex;
@@ -581,8 +583,14 @@ fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let mut options = fs::OpenOptions::new();
     options.write(true).create(true).truncate(true);
     #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    options.open(path)?.write_all(bytes)
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, RECOVERY_KEY_FILE_MODE);
+    let mut file = options.open(path)?;
+    // The mode above is only for a file it makes.
+    #[cfg(unix)]
+    file.set_permissions(
+        <fs::Permissions as std::os::unix::fs::PermissionsExt>::from_mode(RECOVERY_KEY_FILE_MODE),
+    )?;
+    file.write_all(bytes)
 }
 
 /// Asks the server for the account's settings and its sign-in with the
@@ -1226,11 +1234,17 @@ mod tests {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let mode = fs::metadata(dir.join("typed without one.txt"))
-                .unwrap()
-                .permissions()
-                .mode();
-            assert_eq!(mode & 0o777, 0o600);
+            let mode = |name: &str| fs::metadata(dir.join(name)).unwrap().permissions().mode();
+            assert_eq!(mode("typed without one.txt") & 0o777, 0o600);
+            // A file that was there and others could read is closed to them.
+            fs::write(dir.join("there before.txt"), "").unwrap();
+            fs::set_permissions(
+                dir.join("there before.txt"),
+                fs::Permissions::from_mode(0o644),
+            )
+            .unwrap();
+            save_recovery_key(&dir.join("there before.txt"), &key).unwrap();
+            assert_eq!(mode("there before.txt") & 0o777, 0o600);
         }
 
         let stored = Stored {

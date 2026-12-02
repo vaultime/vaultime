@@ -19,7 +19,7 @@ use sha2::{Digest, Sha256};
 use crate::constants::{
     ACCOUNT_KEY_BYTES, DEFAULT_KDF_LANES, DEFAULT_KDF_MEMORY_KIB, DEFAULT_KDF_PASSES,
     KDF_OUTPUT_BYTES, KDF_SALT_BYTES, KEY_ID_BYTES, LOGIN_KEY_BYTES, MAX_KDF_LANES,
-    MAX_KDF_MEMORY_KIB, MAX_KDF_PASSES, RECOVERY_KEY_BYTES,
+    MAX_KDF_MEMORY_KIB, MAX_KDF_PASSES, RECOVERY_GROUP_CHARS, RECOVERY_KEY_BYTES,
 };
 use crate::error::{Result, VaultimeError};
 use crate::hex;
@@ -44,7 +44,6 @@ const BASE32_BITS: u32 = 5;
 const RECOVERY_DATA_CHARS: usize = 26;
 /// Characters of the check that catches a typo before the server is asked.
 const RECOVERY_CHECK_CHARS: usize = 2;
-const RECOVERY_GROUP_CHARS: usize = 4;
 
 /// How a password is stretched with Argon2id. The server hands out the
 /// settings of an account before sign-in, so they are checked here: weaker
