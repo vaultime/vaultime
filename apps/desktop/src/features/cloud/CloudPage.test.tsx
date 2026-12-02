@@ -7,7 +7,14 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { LibraryContext } from "@/features/library/library-context";
 import { SettingsContext } from "@/features/settings/settings-context";
 import { getThisPc } from "@/lib/tauri";
-import type { CloudAccount, CloudBackupRecord, CloudBackupRestoreResult, OldAccount, ThisPc } from "@/lib/types";
+import type {
+  CloudAccount,
+  CloudBackupRecord,
+  CloudBackupRestoreResult,
+  CloudDevice,
+  OldAccount,
+  ThisPc,
+} from "@/lib/types";
 import { CloudSessionContext, type CloudSessionContextValue } from "./cloud-context";
 import { CloudPage } from "./CloudPage";
 import { fakeSettings } from "@/test/settings";
@@ -71,6 +78,7 @@ function renderPage(
     account: ACCOUNT,
     oldAccount: null,
     writerMoved: null,
+    homeNetwork: null,
     autoBackup: true,
     autoBackupError: null,
     setAutoBackup: vi.fn(),
@@ -82,16 +90,19 @@ function renderPage(
     ...change,
   } as unknown as CloudSessionContextValue;
   const library = { refresh, thisDeviceId: "this-pc" } as unknown as NonNullable<ContextType<typeof LibraryContext>>;
-  render(
+  const page = (value: CloudSessionContextValue) => (
     <SettingsContext.Provider value={fakeSettings()}>
       <LibraryContext.Provider value={library}>
-        <CloudSessionContext.Provider value={cloud}>
+        <CloudSessionContext.Provider value={value}>
           <CloudPage />
         </CloudSessionContext.Provider>
       </LibraryContext.Provider>
-    </SettingsContext.Provider>,
+    </SettingsContext.Provider>
   );
-  return { refresh, restoreRemoteBackup };
+  const view = render(page(cloud));
+  /** Shows the page again with `more` changed in the cloud. */
+  const update = (more: Partial<CloudSessionContextValue>) => view.rerender(page({ ...cloud, ...more }));
+  return { refresh, restoreRemoteBackup, update };
 }
 
 function thisPc(fresh: boolean): ThisPc {
@@ -215,5 +226,31 @@ describe("the account on the Cloud page", () => {
     expect(await screen.findByText("Sign in again.")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Reload" }));
     expect(await screen.findByText(/not reachable. Showing the cloud backups it listed last time/)).toBeTruthy();
+  });
+
+  it("reads the backups and devices again once a phone may reach its server at home", async () => {
+    const refused = new Error("Android keeps Vaultime from your server at home until you allow Nearby devices for it.");
+    const listBackups = vi.fn().mockRejectedValueOnce(refused).mockResolvedValue([cloudBackup("this-pc")]);
+    const desk: CloudDevice = {
+      this_device: true,
+      id: "desk",
+      client_device_id: "this-pc",
+      device_name: "Desk",
+      platform: "windows",
+      app_version: "0.8.0",
+      registered_at: "2026-10-01T10:00:00.000Z",
+      last_seen_at: "2026-10-19T10:00:00.000Z",
+    };
+    const listDevices = vi.fn().mockRejectedValueOnce(refused).mockResolvedValue([desk]);
+    const { update } = renderPage(cloudBackup("this-pc"), restored(null), { listBackups, listDevices });
+    expect(await screen.findByText(refused.message)).toBeTruthy();
+    expect(screen.queryByText("No backups on the server yet.")).toBeNull();
+
+    update({ homeNetwork: "ask" });
+    expect(listBackups).toHaveBeenCalledOnce();
+    update({ homeNetwork: null });
+    expect(await screen.findByText("Before the reinstall")).toBeTruthy();
+    expect(await screen.findByText("Your devices")).toBeTruthy();
+    expect(screen.queryByText(refused.message)).toBeNull();
   });
 });

@@ -25,6 +25,7 @@ describe("the PCs signed in to the account", () => {
     const removeDevice = vi.fn(async () => {});
     const cloud = {
       account: { server: "https://vaultime.example.com", username: "player", account_id: "account-1" },
+      homeNetwork: null,
       listDevices: vi.fn(async () => [pc("this", "Desktop", true), pc("old", "Old laptop")]),
       removeDevice,
     } as unknown as CloudSessionContextValue;

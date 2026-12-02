@@ -36,6 +36,7 @@ export function CloudPage() {
     autoBackupError,
     deleteBackup,
     getStorage,
+    homeNetwork,
     initializing,
     listBackups,
     newRecoveryKey,
@@ -59,6 +60,9 @@ export function CloudPage() {
   const [passwordDialogOpen, setPasswordDialogOpen] = useState(false);
   const [restoreDialogOpen, setRestoreDialogOpen] = useState(false);
   const [remoteBackups, setRemoteBackups] = useState<CloudBackupRecord[]>([]);
+  // Whether the server listed the backups, now or last time, so a list that
+  // failed never reads as a server without any.
+  const [listed, setListed] = useState(false);
   const [restoreTarget, setRestoreTarget] = useState<CloudBackupRecord | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<CloudBackupRecord | null>(null);
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
@@ -84,6 +88,7 @@ export function CloudPage() {
     return listBackups()
       .then((backups) => {
         setRemoteBackups(backups);
+        setListed(true);
         persistCachedBackups(accountId, backups);
       })
       .catch((error: unknown) => {
@@ -91,6 +96,7 @@ export function CloudPage() {
         const cached = coreErrorKind(error) === "offline" ? loadCachedBackups(accountId) : null;
         if (cached) {
           setRemoteBackups(cached);
+          setListed(true);
           setStatusMessage(
             "The cloud server is not reachable. Showing the cloud backups it listed last time.",
           );
@@ -110,21 +116,28 @@ export function CloudPage() {
     void requestBackups(accountId);
   });
 
-  // Reset during render when the account changes so one account never shows another's backups.
+  // Reset during render when the account changes so one account never shows
+  // another's backups. On a phone, a server at home is out of reach until the
+  // player allows Nearby devices, and the list is read again once it is.
   const accountId = account?.account_id ?? null;
-  const [backupsAccountId, setBackupsAccountId] = useState<string | null>(null);
-  if (backupsAccountId !== accountId) {
-    setBackupsAccountId(accountId);
-    setRemoteBackups([]);
-    setStorage(null);
-    setBackupsLoading(accountId !== null);
+  const reachable = homeNetwork === null;
+  const [readFor, setReadFor] = useState({ accountId: null as string | null, reachable: true });
+  if (readFor.accountId !== accountId || readFor.reachable !== reachable) {
+    setReadFor({ accountId, reachable });
+    if (readFor.accountId !== accountId) {
+      setRemoteBackups([]);
+      setListed(false);
+      setStorage(null);
+    }
+    if (accountId !== null && reachable) setErrorMessage(null);
+    setBackupsLoading(accountId !== null && reachable);
   }
 
   useEffect(() => {
-    if (accountId) {
+    if (accountId && reachable) {
       loadBackups(accountId);
     }
-  }, [accountId]);
+  }, [accountId, reachable]);
 
   function showDone(message: string) {
     setErrorMessage(null);
@@ -430,7 +443,7 @@ export function CloudPage() {
                     Loading backups
                   </p>
                 ) : remoteBackups.length === 0 ? (
-                  <p className="py-3 text-sm text-faint">No backups on the server yet.</p>
+                  listed && <p className="py-3 text-sm text-faint">No backups on the server yet.</p>
                 ) : (
                   remoteBackups.map((backup) => (
                     <BackupRow

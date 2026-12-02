@@ -15,16 +15,18 @@ import { PhoneLinkDialog } from "./PhoneLinkDialog";
 
 /** Every PC signed in to the account, and signing out the ones gone. */
 export function RegisteredPcsSection({ onError }: { onError: (message: string | null) => void }) {
-  const { account, listDevices, removeDevice } = useCloudSession();
+  const { account, homeNetwork, listDevices, removeDevice } = useCloudSession();
   const [devices, setDevices] = useState<CloudDevice[] | null>(null);
   const [removing, setRemoving] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
   // Counts phones that joined, so the list is read again.
   const [joined, setJoined] = useState(0);
 
-  // Read again for another account.
+  // Read again for another account, and on a phone once its server at home is in reach.
   const accountId = account?.account_id ?? null;
+  const reachable = homeNetwork === null;
   useEffect(() => {
+    if (!reachable) return;
     let cancelled = false;
     listDevices()
       .then((listed) => {
@@ -36,7 +38,7 @@ export function RegisteredPcsSection({ onError }: { onError: (message: string | 
     return () => {
       cancelled = true;
     };
-  }, [accountId, joined, listDevices, onError]);
+  }, [accountId, reachable, joined, listDevices, onError]);
 
   async function remove(id: string) {
     onError(null);
