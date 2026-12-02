@@ -99,8 +99,9 @@ pub const RATE_WINDOW_SECS: u64 = 10 * 60;
 /// make per window. The app refreshes about four times an hour.
 pub const AUTH_REQUESTS_PER_WINDOW_PER_CLIENT: u32 = 60;
 /// Requests of phones joining by QR code one client address may make per
-/// window. A phone asks every 2 seconds for at most 5 minutes, 150 times,
-/// and a few phones of one home share an address.
+/// window. A phone claims every 2 seconds, `LINK_POLL_MS` in the desktop
+/// pages' `constants.ts`, for at most a link's lifetime of 5 minutes, 150
+/// times, and a few phones of one home share an address.
 pub const LINK_REQUESTS_PER_WINDOW_PER_CLIENT: u32 = 600;
 /// Failed sign-ins per account name and window from one client address.
 pub const LOGIN_FAILURES_PER_WINDOW_PER_NAME_AND_CLIENT: u32 = 10;
@@ -137,7 +138,7 @@ pub const LEDGER_KEY_HEX_CHARS: usize = 64;
 /// again, so a handful is normal.
 pub const MAX_LEDGER_KEYS_PER_PC: i64 = 64;
 /// How long a link for a phone to join by QR code stays open, in seconds.
-/// Same as `LINK_LIFETIME_SECS` in the desktop core's `constants.rs`.
+/// The app takes it from the link's `expires_at`, so only the server sets it.
 pub const LINK_LIFETIME_SECS: i64 = 5 * 60;
 /// A link's token, its claim secret and their hashes, as hex: 32 bytes each.
 pub const LINK_SECRET_HEX_CHARS: usize = 64;
