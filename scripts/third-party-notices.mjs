@@ -101,6 +101,11 @@ function npmPackages() {
   });
 }
 
+// Artwork the pages draw under terms of its own, credited as those ask.
+const ARTWORK = [
+  "The Android robot is reproduced or modified from work created and shared by Google and used according to terms described in the Creative Commons 3.0 Attribution License, https://creativecommons.org/licenses/by/3.0/. Android is a trademark of Google LLC.",
+];
+
 const byName = (a, b) => a.name.localeCompare(b.name) || a.version.localeCompare(b.version);
 const groups = [
   ["Fonts and frontend libraries", npmPackages().sort(byName)],
@@ -124,10 +129,10 @@ const lines = [
   "Third-party notices for Vaultime",
   "",
   "Vaultime is free software under the GNU General Public License, version 3",
-  "or later. It bundles the fonts and libraries below, each under its own",
-  "license. Each package names its license and where it comes from, and the",
-  "license texts the packages carry follow after the list. A package without",
-  "a text of its own is under the license it names.",
+  "or later. It bundles the fonts, libraries and artwork below, each under",
+  "its own license. Each package names its license and where it comes from,",
+  "and the license texts the packages carry follow after the list. A package",
+  "without a text of its own is under the license it names.",
   "",
 ];
 for (const [title, packages] of groups) {
@@ -135,6 +140,7 @@ for (const [title, packages] of groups) {
   for (const pkg of packages) lines.push(`${pkg.name} ${pkg.version}, ${pkg.license}, ${pkg.home}`);
   lines.push("");
 }
+lines.push(`Artwork (${ARTWORK.length})`, "", ...ARTWORK, "");
 lines.push(`License texts (${texts.size})`, "");
 for (const { text, users } of texts.values()) {
   lines.push("-".repeat(RULE_CHARS), `For ${users.join(", ")}:`, "", text, "");

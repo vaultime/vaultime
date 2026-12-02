@@ -544,7 +544,9 @@ App logs: `%LOCALAPPDATA%\com.vaultime.app\logs` on Windows and
   Files that cannot carry the lines, such as JSON, Markdown, images and lock
   files, are listed in `REUSE.toml`, the logo files and the app icons under
   `LicenseRef-Vaultime-Brand`, as the licenses do not cover the name and the
-  logo. The AppStream metadata is `CC0-1.0`. `LICENSES/` holds the text of
+  logo. The AppStream metadata is `CC0-1.0`. The Android robot that marks
+  phone games is Google's, `CC-BY-3.0` in a file of its own, and the
+  third-party notices credit it as its terms ask. `LICENSES/` holds the text of
   every license in use. CI checks it all with `reuse lint`, locally
   `uvx --from "reuse[charset-normalizer]" reuse lint`, as reuse needs that
   extra on Windows.

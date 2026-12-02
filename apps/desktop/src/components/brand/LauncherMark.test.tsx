@@ -3,6 +3,7 @@
 
 import { render } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
+import { ANDROID_LAUNCHER } from "@/lib/constants";
 import { launcherName } from "@/lib/links";
 import { LauncherMark } from "./LauncherMark";
 
@@ -26,6 +27,10 @@ describe("LauncherMark", () => {
       expect(launcherName(launcher), launcher).not.toBeNull();
       expect(drawsBrandMark(launcher), launcher).toBe(true);
     }
+  });
+
+  it("draws the Android robot for the games of a phone", () => {
+    expect(drawsBrandMark(ANDROID_LAUNCHER)).toBe(true);
   });
 
   it("shows a shop for the launchers without a free mark", () => {
