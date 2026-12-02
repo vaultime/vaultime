@@ -13,7 +13,7 @@ use uuid::Uuid;
 use crate::AppState;
 use crate::auth::{
     check_password_length, check_signup_code, create_access_token, generate_refresh_token,
-    hash_password, hash_refresh_token, normalize_email, refresh_token_expiry, run_hash,
+    hash_refresh_token, normalize_email, refresh_token_expiry,
 };
 use crate::error::{AppError, AppResult};
 use crate::limits::client_key;
@@ -58,8 +58,8 @@ pub async fn sign_up(
     if !state.limits.auth_by_client.allow(&client) {
         return Err(AppError::too_many_requests());
     }
-    // Before any lookup or hash, so a closed server tells nothing about its
-    // accounts and spends no work.
+    // Before any lookup, so a closed server tells nothing about its accounts
+    // and spends no work.
     if !state.config.open_signups {
         return Err(AppError::forbidden(NO_NEW_ACCOUNTS));
     }
@@ -84,10 +84,8 @@ pub async fn sign_up(
         ));
     }
 
-    let password = payload.password;
-    let password_hash = run_hash(&state, move || hash_password(&password)).await?;
-
-    // The hash ran before, so the transaction holds its connection only briefly.
+    // The password is checked as 0.7 asked for it but kept nowhere, as no
+    // route signs in with it any more.
     let mut tx = state.db.begin().await?;
     lock_sign_ups(&mut tx).await?;
     if !below_account_cap(&mut *tx, state.config.max_accounts).await? {
@@ -99,13 +97,6 @@ pub async fn sign_up(
     .bind(&email)
     .fetch_one(&mut *tx)
     .await?;
-
-    sqlx::query("INSERT INTO cloud_account_passwords (account_id, password_hash) VALUES ($1, $2)")
-        .bind(account_id)
-        .bind(password_hash)
-        .execute(&mut *tx)
-        .await?;
-
     tx.commit().await?;
 
     let session = issue_session(&state, account_id, &email, user_agent(&headers)).await?;

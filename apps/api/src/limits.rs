@@ -11,15 +11,14 @@ use std::time::{Duration, Instant};
 
 use axum::http::HeaderMap;
 use sha2::{Digest, Sha256};
-use tokio::sync::{OwnedMutexGuard, Semaphore};
+use tokio::sync::OwnedMutexGuard;
 use uuid::Uuid;
 
 use crate::config::Config;
 use crate::constants::{
     AUTH_REQUESTS_PER_WINDOW_PER_CLIENT, LINK_REQUESTS_PER_WINDOW_PER_CLIENT,
     LOGIN_FAILURES_PER_DAY_PER_NAME_AND_CLIENT, LOGIN_FAILURES_PER_WINDOW_PER_NAME_AND_CLIENT,
-    MAX_CONCURRENT_PASSWORD_HASHES, RATE_LIMIT_MAX_KEYS, RATE_WINDOW_SECS,
-    SIGN_IN_FAILURES_FORGOTTEN_SECS, UPLOAD_LOCK_WAIT_SECS,
+    RATE_LIMIT_MAX_KEYS, RATE_WINDOW_SECS, SIGN_IN_FAILURES_FORGOTTEN_SECS, UPLOAD_LOCK_WAIT_SECS,
 };
 use crate::error::{AppError, AppResult};
 
@@ -35,8 +34,6 @@ pub struct Limits {
     sign_ins_by_name_and_client: RateLimiter,
     /// The same over a day.
     daily_sign_ins_by_name_and_client: RateLimiter,
-    /// Password hashes running at the same time. One takes about 19 MiB.
-    pub hashing: Semaphore,
     pub uploads: AccountLocks,
 }
 
@@ -54,7 +51,6 @@ impl Limits {
                 Duration::from_secs(SIGN_IN_FAILURES_FORGOTTEN_SECS.unsigned_abs()),
                 LOGIN_FAILURES_PER_DAY_PER_NAME_AND_CLIENT,
             ),
-            hashing: Semaphore::new(MAX_CONCURRENT_PASSWORD_HASHES),
             uploads: AccountLocks::default(),
         }
     }

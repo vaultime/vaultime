@@ -10,7 +10,6 @@ description = "Self-hosted API for Vaultime cloud backup"
 license = "AGPL-3.0-or-later"
 
 [dependencies]
-argon2 = "0.6"
 axum = "0.8"
 base64 = { version = "0.23", default-features = false, features = ["std"] }
 chrono = { version = "0.4", features = ["serde"] }

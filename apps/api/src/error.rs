@@ -146,12 +146,6 @@ impl From<std::io::Error> for AppError {
     }
 }
 
-impl From<argon2::password_hash::Error> for AppError {
-    fn from(error: argon2::password_hash::Error) -> Self {
-        Self::internal(format!("password hash error: {error}"))
-    }
-}
-
 impl From<getrandom::Error> for AppError {
     fn from(error: getrandom::Error) -> Self {
         Self::internal(format!("system random source failed: {error}"))

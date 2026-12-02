@@ -114,10 +114,6 @@ pub const LOGIN_FAILURES_PER_DAY_PER_NAME_AND_CLIENT: u32 = 30;
 /// Keys a rate limiter tracks at most, so a flood of addresses cannot fill
 /// the memory. Past it new keys go uncounted.
 pub const RATE_LIMIT_MAX_KEYS: usize = 100_000;
-/// Password hashes computed at the same time.
-pub const MAX_CONCURRENT_PASSWORD_HASHES: usize = 4;
-/// Longest wait for a free hashing slot before a sign-in is turned away, in seconds.
-pub const HASH_QUEUE_WAIT_SECS: u64 = 10;
 /// Longest wait for another upload of the same account to finish, in seconds.
 pub const UPLOAD_LOCK_WAIT_SECS: u64 = 60;
 /// Longest pause between two parts of an upload before it counts as stalled, in seconds.

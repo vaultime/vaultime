@@ -680,6 +680,14 @@ mod tests {
     async fn a_signed_in_app_of_0_7_moves_its_account_once(db: PgPool) {
         let server = Server::new(db);
         let desk = server.sign_up("anna@example.com").await;
+        // The password hash a server of 0.7 kept, which the move removes.
+        sqlx::query(
+            "INSERT INTO cloud_account_passwords (account_id, password_hash)
+             SELECT id, '$argon2id$v=19$m=19456,t=2,p=1$c2FsdA$aGFzaA' FROM cloud_accounts",
+        )
+        .execute(&server.db)
+        .await
+        .unwrap();
         // What the move reads first: a renewed sign-in and the old backups.
         let (status, renewed) = server.refresh(&desk.refresh).await;
         assert_eq!(status, StatusCode::OK, "{renewed}");

@@ -1,8 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-use argon2::Argon2;
-use argon2::password_hash::PasswordHasher;
 use axum::extract::FromRequestParts;
 use axum::http::header;
 use axum::http::request::Parts;
@@ -17,8 +15,8 @@ use uuid::Uuid;
 use crate::AppState;
 use crate::config::Config;
 use crate::constants::{
-    ACCESS_TOKEN_TTL_MINUTES, EMAIL_MAX_CHARS, HASH_QUEUE_WAIT_SECS, MIN_PASSWORD_CHARS,
-    REFRESH_TOKEN_BYTES, REFRESH_TOKEN_TTL_DAYS,
+    ACCESS_TOKEN_TTL_MINUTES, EMAIL_MAX_CHARS, MIN_PASSWORD_CHARS, REFRESH_TOKEN_BYTES,
+    REFRESH_TOKEN_TTL_DAYS,
 };
 use crate::error::{AppError, AppResult};
 
@@ -93,31 +91,6 @@ pub fn check_password_length(password: &str) -> AppResult<()> {
         )));
     }
     Ok(())
-}
-
-pub fn hash_password(password: &str) -> AppResult<String> {
-    check_password_length(password)?;
-    Ok(Argon2::default()
-        .hash_password(password.as_bytes())?
-        .to_string())
-}
-
-/// Runs a password hash on the blocking pool, a few at a time, so
-/// a burst of sign-ins cannot stall the other requests or the memory.
-pub async fn run_hash<T: Send + 'static>(
-    state: &AppState,
-    work: impl FnOnce() -> AppResult<T> + Send + 'static,
-) -> AppResult<T> {
-    let _permit = tokio::time::timeout(
-        std::time::Duration::from_secs(HASH_QUEUE_WAIT_SECS),
-        state.limits.hashing.acquire(),
-    )
-    .await
-    .map_err(|_| AppError::too_many_requests())?
-    .map_err(|error| AppError::internal(format!("hashing is closed: {error}")))?;
-    tokio::task::spawn_blocking(work)
-        .await
-        .map_err(|error| AppError::internal(format!("hashing failed: {error}")))?
 }
 
 /// Surrounding spaces from `.env` or a pasted message do not count.
@@ -327,7 +300,6 @@ mod tests {
     // changes how stored tokens verify fails here. The refresh vector also matches Python
     // hashlib, and ACCESS_TOKEN comes from Python hmac.
     const REFRESH_HASH: &str = "a7cd44fe97cd3560610062a1b4f308a6c24e4e7fe06c7ec0d42421475929140d";
-    const PASSWORD: &str = "correct horse battery";
     const ACCESS_SECRET: &str = "test-access-secret";
     const PINNED_ACCOUNT_ID: &str = "7f1c1f5e-3c1a-4f7e-9d3b-2a4c5e6f7a8b";
     const ACCESS_TOKEN: &str = "eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzI1NiJ9.eyJzdWIiOiI3ZjFjMWY1ZS0zYzFhLTRmN2UtOWQzYi0yYTRjNWU2ZjdhOGIiLCJlbWFpbCI6InBsYXllckBleGFtcGxlLmNvbSIsImV4cCI6NDEwMjQ0NDgwMCwiaWF0IjoxNzY3MjI1NjAwfQ.HWeMqSOstH2WqjkUHuAmhC3GLFUs_S2pAOPCQr-tm5E";
@@ -359,17 +331,12 @@ mod tests {
     }
 
     #[test]
-    fn new_password_hashes_keep_the_settings_of_0_7() {
-        let stored = hash_password(PASSWORD).unwrap();
-        assert!(stored.starts_with("$argon2id$v=19$m=19456,t=2,p=1$"));
-    }
-
-    #[test]
     fn rejects_short_passwords() {
         assert!(matches!(
-            hash_password("too-short"),
+            check_password_length("too-short"),
             Err(AppError::BadRequest(_))
         ));
+        assert!(check_password_length("correct horse battery").is_ok());
     }
 
     #[test]
