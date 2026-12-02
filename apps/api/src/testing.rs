@@ -32,6 +32,9 @@ const MAX_ANSWER_BYTES: usize = 64 * 1024 * 1024;
 pub struct Server {
     router: Router,
     pub db: PgPool,
+    /// What the routes share, for a test that holds an upload lock or runs
+    /// the maintenance.
+    pub state: AppState,
     backup_root: PathBuf,
 }
 
@@ -153,11 +156,12 @@ impl Server {
             db: db.clone(),
             limits: Arc::new(Limits::new()),
         };
-        let router = crate::routes::router(state)
+        let router = crate::routes::router(state.clone())
             .layer(MockConnectInfo(SocketAddr::from(([127, 0, 0, 1], 40_000))));
         Self {
             router,
             db,
+            state,
             backup_root,
         }
     }

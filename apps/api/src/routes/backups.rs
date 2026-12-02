@@ -340,7 +340,8 @@ pub async fn upload_backup_content<A: AccountSession>(
     .fetch_optional(&state.db)
     .await?;
 
-    // The row can vanish while the body streams in, for example through a parallel delete.
+    // The row can vanish while the body streams in, as when the operator
+    // deletes the account.
     let Some(row) = row else {
         remove_file_if_present(&final_path).await?;
         return Err(AppError::not_found("backup not found"));
@@ -442,10 +443,19 @@ pub async fn delete_signed_backup(
     drop_backup(&state, session.account_id, backup_id).await
 }
 
+/// Removes a backup, but not an unfinished one while an upload of its
+/// account runs, which may be writing its content.
 async fn drop_backup(state: &AppState, account_id: Uuid, backup_id: Uuid) -> AppResult<StatusCode> {
+    let upload = state.limits.uploads.try_lock(account_id);
     let backup = find_backup(state, account_id, backup_id).await?;
+    if upload.is_none() && backup.status != "complete" {
+        return Err(AppError::conflict("this backup is still uploading"));
+    }
     remove_backup(state, account_id, backup.id, &backup.storage_key).await?;
-    if let Err(error) = collect_unreferenced_blobs(state, account_id).await {
+    // A running upload may be referring a new backup to that artwork.
+    if upload.is_some()
+        && let Err(error) = collect_unreferenced_blobs(state, account_id).await
+    {
         tracing::error!(%account_id, error = %error, "artwork cleanup failed");
     }
 
@@ -1142,19 +1152,20 @@ mod db_tests {
         assert_eq!(status, StatusCode::OK);
     }
 
-    /// A finished backup of the account `username`, as the uploads of 0.8
-    /// will leave one.
-    async fn stored_backup(server: &Server, username: &str) -> String {
+    /// A backup of the account `username` in `status`, as the uploads of 0.8
+    /// leave one.
+    async fn stored_backup(server: &Server, username: &str, status: &str) -> String {
         let id = Uuid::new_v4();
         sqlx::query(
             "INSERT INTO cloud_backups (id, account_id, storage_key, checksum, size_bytes,
-                 backup_created_at)
-             SELECT $1, id, id::text || '/' || $1::text || '.vaultime.enc', $2, 0, NOW()
+                 backup_created_at, status)
+             SELECT $1, id, id::text || '/' || $1::text || '.vaultime.enc', $2, 0, NOW(), $4
              FROM cloud_accounts WHERE username = $3",
         )
         .bind(id)
         .bind(checksum(b""))
         .bind(username)
+        .bind(status)
         .execute(&server.db)
         .await
         .unwrap();
@@ -1162,11 +1173,38 @@ mod db_tests {
     }
 
     #[sqlx::test]
+    async fn an_unfinished_backup_stays_while_an_upload_runs(db: PgPool) {
+        let server = Server::new(db);
+        let anna = NewAccount::new("anna");
+        let pc = server.sign_up_device(&anna).await;
+        let pending = stored_backup(&server, "anna", "pending").await;
+        let complete = stored_backup(&server, "anna", "complete").await;
+        let account = sqlx::query_scalar::<_, Uuid>("SELECT id FROM cloud_accounts")
+            .fetch_one(&server.db)
+            .await
+            .unwrap();
+        let (pending, complete) = (
+            format!("/v2/backups/{pending}"),
+            format!("/v2/backups/{complete}"),
+        );
+
+        let upload = server.state.limits.uploads.try_lock(account).unwrap();
+        let (status, answer) = server.delete_signed(&anna, &pc.access, &pending).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{answer}");
+        assert_eq!(error_of(&answer).1, "this backup is still uploading");
+        let (status, answer) = server.delete_signed(&anna, &pc.access, &complete).await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{answer}");
+        drop(upload);
+        let (status, answer) = server.delete_signed(&anna, &pc.access, &pending).await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{answer}");
+    }
+
+    #[sqlx::test]
     async fn a_device_reads_backups_and_deletes_only_what_the_account_signs(db: PgPool) {
         let server = Server::new(db);
         let anna = NewAccount::new("anna");
         let pc = server.sign_up_device(&anna).await;
-        let backup = stored_backup(&server, "anna").await;
+        let backup = stored_backup(&server, "anna", "complete").await;
         let (status, list) = server
             .send(Method::GET, "/v2/backups", Some(&pc.access), None)
             .await;
