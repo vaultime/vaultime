@@ -1,6 +1,6 @@
 # Your data and privacy
 
-Everything Vaultime records stays in one folder on your PC. It has no analytics and no telemetry, and it only reaches out to look for updates and, if you use them, for cloud backup and the devices you paired at home.
+Everything Vaultime records stays in one folder on your device. It has no analytics and no telemetry, and it only reaches out to look for updates and, if you use them, for cloud backup and the devices you paired at home.
 
 ## Where your data lives
 
@@ -8,6 +8,8 @@ Everything Vaultime records stays in one folder on your PC. It has no analytics 
 |---|---|---|
 | Library and history | `%APPDATA%\com.vaultime.app` | `~/.local/share/com.vaultime.app` |
 | Log files | `%LOCALAPPDATA%\com.vaultime.app\logs` | `~/.local/share/com.vaultime.app/logs` |
+
+On Android both live in the app's own storage, which other apps cannot read and which uninstalling Vaultime removes.
 
 Inside the data folder:
 
@@ -22,6 +24,9 @@ Inside the data folder:
 
 `appearance`
 : The background picture, if you set one.
+
+`usage-journal`, `app-icons`
+: On a phone, the daily copies of Android's usage history of your games until Vaultime has read them, and the covers made from the icons of your games.
 
 `device-id`, `device-key`, `device-key-previous`, `device-keys`
 : This PC's random id, the key that signs its ledger, the keys that restores replaced and the list of keys it has signed with. See [The ledger and integrity](ledger.md).
@@ -59,10 +64,12 @@ Nothing else
 
 The [privacy policy](../../legal/privacy-policy.md) has the full details.
 
-## What Vaultime reads on your PC
+## What Vaultime reads on your devices
 
 To find games and tell active from idle time, Vaultime reads which programs run, which window is in front and when you last used the keyboard, mouse or a controller. It keeps only that input happened, never which key or button. Of a program from your game folders that runs in front without being in your library, it notes the path, a title made from its folder or file name and how long it ran in front, so Discover can offer it. It notes no program outside those folders, and these notes stay on this PC, out of backups. To find games it reads the install lists of your launchers, and for the Steam import it reads Steam's playtime file. For the journal it reads Steam's list of your screenshots and their small copies, and copies none of them.
 
+On a phone, Vaultime reads the list of apps your launcher shows, so you can pick your games, and with the usage access you give it, Android's usage history. Of that history it keeps only when the games you picked came to the front and left it, and when the screen went off or the phone shut down or started. It copies those once a day into `usage-journal` in its data folder, as Android keeps them only about ten days, and removes each day's copy once it has read it.
+
 ## Remove your data
 
-Delete the data folder to remove your library and history from this PC. Backups you saved elsewhere are not touched. To delete an account on a cloud server with all its backups, ask whoever runs the server.
+Delete the data folder to remove your library and history from this PC, or uninstall Vaultime on a phone. Backups you saved elsewhere are not touched. To delete an account on a cloud server with all its backups, ask whoever runs the server.

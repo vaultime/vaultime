@@ -5,7 +5,7 @@ Every session carries a label that tells how much its record can be trusted. A l
 ## The labels
 
 Local
-: Recorded normally on this PC, with no sign of a change since.
+: Recorded normally on this PC, with no sign of a change since. A phone's sessions are Local too. They are written from Android's usage history after the fact, so the clock checks of a PC do not apply to them.
 
 Suspicious
 : Something about the record does not add up: the system clock jumped while the game ran, or the record was changed outside Vaultime. The session keeps its time, but the label stays.

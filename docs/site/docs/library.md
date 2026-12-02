@@ -19,6 +19,10 @@ The rail on the left lists Home, the journal and the stats, then your library:
 
 The **+** next to Library opens **Discover games**. Settings sits at the foot of the rail, with Cloud while cloud backup is on, beside the game Vaultime is tracking.
 
+## On a phone or in a narrow window
+
+A window narrower than 600 pixels or lower than 480, as on a phone, shows tabs at its foot for Home, Journal, Stats and Library instead of the rail. Settings, and Cloud while cloud backup is on, are the icons at the top of those four pages, beside the search. A window from 600 to 839 pixels wide, as on a tablet held upright, shows a narrow rail with the same four places, and Settings and Cloud at its foot as in the wide rail.
+
 ## Launchers
 
 A launcher's row opens its games: the ones with a copy from that launcher. Above them a sentence says how long you played through it and names the game with most of that time, for example *Eight hundred ten hours through Steam, most of it in Elden Ring.*
