@@ -219,9 +219,11 @@ export function CommandPalette({
 
   const active = Math.min(selected, Math.max(results.length - 1, 0));
 
-  function close(next: boolean) {
-    onOpenChange(next);
-    if (!next) {
+  // Start over every time it closes, also by Ctrl+K, which the shell handles.
+  const [wasOpen, setWasOpen] = useState(open);
+  if (open !== wasOpen) {
+    setWasOpen(open);
+    if (!open) {
       setQuery("");
       setSelected(0);
       setFailure(null);
@@ -231,7 +233,7 @@ export function CommandPalette({
   async function run(command: Command | undefined) {
     if (!command || running) return;
     if (command.to) {
-      close(false);
+      onOpenChange(false);
       // The page it goes to shows how it went, like Settings, About for the update check.
       if (command.run) void command.run().catch(logFailure(command.label));
       // A dialog of the page in front takes its place in the history, so
@@ -246,7 +248,7 @@ export function CommandPalette({
     setFailure(null);
     try {
       await command.run?.();
-      close(false);
+      onOpenChange(false);
     } catch (error) {
       setFailure(`That did not work. ${describeError(error)}`);
     } finally {
@@ -268,7 +270,7 @@ export function CommandPalette({
   }
 
   return (
-    <Dialog open={open} onOpenChange={close}>
+    <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogPrimitive.Portal>
         <DialogPrimitive.Backdrop className="fixed inset-0 z-50 bg-ink/80 data-open:animate-in data-open:fade-in-0 data-closed:animate-out data-closed:fade-out-0" />
         <DialogPrimitive.Popup

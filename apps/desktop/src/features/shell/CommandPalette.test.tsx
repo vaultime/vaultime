@@ -35,4 +35,15 @@ describe("the command palette", () => {
     act(() => navigate(-1));
     await waitFor(() => expect(at()).toBe("/home"));
   });
+
+  it("starts over when Ctrl+K closes it", { timeout: 20_000 }, async () => {
+    openApp("/journal");
+    await heading("This week");
+    ctrlK();
+    fireEvent.change(await field(), { target: { value: "eld" } });
+    ctrlK();
+    await waitFor(() => expect(palette()).toBeNull());
+    ctrlK();
+    expect(((await field()) as HTMLInputElement).value).toBe("");
+  });
 });
