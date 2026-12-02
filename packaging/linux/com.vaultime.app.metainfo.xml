@@ -23,7 +23,7 @@
     </ul>
   </description>
   <launchable type="desktop-id">Vaultime.desktop</launchable>
-  <url type="homepage">https://vaultime.codfishcloud.de</url>
+  <url type="homepage">https://vaultime.org</url>
   <developer id="io.github.vaultime">
     <name>Dominik Schwimmbeck</name>
   </developer>
