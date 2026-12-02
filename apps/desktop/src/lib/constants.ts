@@ -104,8 +104,11 @@ export const PHONE_CLOUD_CHECK_MS = 15 * MINUTE_MS;
 /** Age of a phone's newest cloud backup at which another is due. Same as PHONE_CLOUD_BACKUP_INTERVAL_SECS in the core. */
 export const PHONE_CLOUD_BACKUP_INTERVAL_MS = 20 * MINUTE_MS;
 
-/** How often the page asks the core how a phone's link to the account goes, on the PC and on the phone. */
-export const LINK_POLL_MS = SECOND_MS;
+/**
+ * How often the page asks the core how a phone's link to the account goes, on the PC and on the phone.
+ * `LINK_REQUESTS_PER_WINDOW_PER_CLIENT` in `apps/api/src/constants.rs` counts on a phone asking this often.
+ */
+export const LINK_POLL_MS = 2 * SECOND_MS;
 
 /** How often the page asks the core how the code this PC opened for pairing goes. */
 export const PAIRING_POLL_MS = SECOND_MS;
