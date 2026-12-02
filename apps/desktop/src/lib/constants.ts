@@ -110,6 +110,9 @@ export const LINK_POLL_MS = SECOND_MS;
 /** How often the page asks the core how the code this PC opened for pairing goes. */
 export const PAIRING_POLL_MS = SECOND_MS;
 
+/** How often a phone syncs with the computers it paired with while Vaultime is in front. */
+export const PHONE_PAIRED_SYNC_MS = 15 * MINUTE_MS;
+
 /** How often a phone reads a frame of its camera for a QR code. */
 export const SCAN_FRAME_MS = 250;
 

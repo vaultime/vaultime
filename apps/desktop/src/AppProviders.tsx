@@ -6,9 +6,11 @@ import { AppearanceProvider } from "@/features/appearance/AppearanceProvider";
 import { AwayTimerProvider } from "@/features/away/AwayTimerProvider";
 import { CloudSessionProvider } from "@/features/cloud/CloudSessionProvider";
 import { LibraryProvider } from "@/features/library/LibraryProvider";
+import { PairedSyncs } from "@/features/settings/PairedSyncs";
 import { SettingsProvider } from "@/features/settings/SettingsProvider";
 import { SyncFolderProvider } from "@/features/settings/SyncFolderProvider";
 import { UpdateProvider } from "@/features/updates/UpdateProvider";
+import { CAN, PHONE } from "@/lib/platform";
 
 /** Every provider the pages read, in the order they depend on each other. */
 export function AppProviders({ children }: { children: ReactNode }) {
@@ -19,7 +21,10 @@ export function AppProviders({ children }: { children: ReactNode }) {
           <LibraryProvider>
             <SyncFolderProvider>
               <AwayTimerProvider>
-                <UpdateProvider>{children}</UpdateProvider>
+                <UpdateProvider>
+                  {PHONE && CAN.pairDevices && <PairedSyncs />}
+                  {children}
+                </UpdateProvider>
               </AwayTimerProvider>
             </SyncFolderProvider>
           </LibraryProvider>
