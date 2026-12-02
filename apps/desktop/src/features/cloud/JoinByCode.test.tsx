@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import { useState } from "react";
+import { flushSync } from "react-dom";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ClaimStatus, LinkPreview } from "@/lib/types";
@@ -70,6 +72,30 @@ describe("joining by code", () => {
     expect(cloud.joinLink).toHaveBeenCalledWith(PREVIEW.server);
     await waitFor(() => expect(onDone).toHaveBeenCalledWith("Signed in as player."));
     expect(cloud.claimLink).toHaveBeenCalledTimes(2);
+  });
+
+  it("says who signed in though the account takes the section away as it comes", async () => {
+    core.cloudScanCode.mockResolvedValue(PREVIEW);
+    const onDone = vi.fn();
+    function Page() {
+      const [signedIn, setSignedIn] = useState(false);
+      const cloud = {
+        joinLink: async () => "482915",
+        claimLink: async () => {
+          flushSync(() => setSignedIn(true));
+          return "joined";
+        },
+      };
+      return (
+        <CloudSessionContext.Provider value={cloud as unknown as CloudSessionContextValue}>
+          {signedIn ? <p>Signed in</p> : <JoinByCodeSection onDone={onDone} />}
+        </CloudSessionContext.Provider>
+      );
+    }
+    render(<Page />);
+    fireEvent.click(screen.getByRole("button", { name: "Scan a code" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Join" }));
+    await waitFor(() => expect(onDone).toHaveBeenCalledWith("Signed in as player."));
   });
 
   it("waits for the computer again once a claim that failed is tried again", async () => {

@@ -90,6 +90,9 @@ function JoinByCode({ onJoined }: { onJoined: (username: string) => void }) {
     const poll = async () => {
       try {
         const status = await claimLink();
+        // The account comes in with the claim, which may take the section
+        // away first, and the page still says who signed in.
+        if (status === "joined") return claimed(status, preview);
         if (stopped) return;
         setError(null);
         claimed(status, preview);
