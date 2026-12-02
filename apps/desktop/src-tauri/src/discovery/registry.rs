@@ -87,9 +87,11 @@ pub(crate) fn by_publisher(programs: &[InstalledProgram]) -> Vec<Candidate> {
 }
 
 /// Uninstallers make good icons too, only a game program in the folder counts.
+/// Whole folder names compare, so a sibling that starts like the folder does
+/// not count.
 fn is_game_program_in(program: &str, folder: &str) -> bool {
     let path = Path::new(program);
-    path_key(program).starts_with(&path_key(folder))
+    Path::new(&path_key(program)).starts_with(path_key(folder))
         && path
             .file_name()
             .is_some_and(|name| metadata::is_likely_game_executable(&name.to_string_lossy()))
@@ -683,6 +685,18 @@ mod tests {
             games[0].program.as_deref(),
             Some(r"E:\BlizzardLibrary\Diablo IV\Diablo IV.exe")
         );
+    }
+
+    #[test]
+    fn an_icon_counts_only_from_inside_the_install_folder() {
+        let program = r"D:\Games\GTAV\PlayGTAV.exe";
+        assert!(is_game_program_in(program, r"D:\Games\GTAV"));
+        assert!(is_game_program_in(program, r"d:\games\gtav\"));
+        assert!(!is_game_program_in(program, r"D:\Games\GTA"));
+        assert!(!is_game_program_in(
+            r"D:\Games\GTAV\unins000.exe",
+            r"D:\Games\GTAV"
+        ));
     }
 
     #[test]
