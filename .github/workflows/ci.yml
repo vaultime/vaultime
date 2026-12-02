@@ -420,6 +420,16 @@ jobs:
         run: cargo fmt --check
       - name: Clippy
         run: cargo clippy --locked --all-targets --features db-tests -- -D warnings
+      # The test databases are thrown away, so PostgreSQL need not wait for
+      # the disk, as in scripts/api-tests.sh. A service takes no command, so
+      # the settings come in at runtime.
+      - name: Fast test database
+        run: >-
+          psql "$DATABASE_URL"
+          -c "ALTER SYSTEM SET fsync = off"
+          -c "ALTER SYSTEM SET synchronous_commit = off"
+          -c "ALTER SYSTEM SET full_page_writes = off"
+          -c "SELECT pg_reload_conf()"
       - name: Test
         run: cargo test --locked --features db-tests
 
