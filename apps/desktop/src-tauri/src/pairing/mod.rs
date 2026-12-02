@@ -15,11 +15,15 @@ use crate::error::{Result, VaultimeError};
 use crate::secure_storage;
 
 pub mod code;
+pub mod device;
+pub mod host;
 pub mod pair;
 pub mod pins;
 pub mod sync;
 pub mod wire;
 
+#[cfg(test)]
+mod sync_tests;
 #[cfg(test)]
 mod tests;
 
@@ -27,6 +31,10 @@ mod tests;
 /// the credential store, so no backup carries it.
 pub fn own_key() -> Result<wire::Key> {
     static KEY: Mutex<Option<wire::Key>> = Mutex::new(None);
+    #[cfg(test)]
+    if let Some(key) = tests::TEST_KEY.get() {
+        return Ok(key);
+    }
     let mut held = KEY.lock().unwrap_or_else(PoisonError::into_inner);
     if let Some(key) = *held {
         return Ok(key);

@@ -386,6 +386,7 @@ fn pin_of(role: Role, other: &Introduction, key: &Key) -> Pin {
         paired_at: Utc::now().to_rfc3339(),
         last_sync: None,
         last_error: None,
+        waiting: None,
     }
 }
 

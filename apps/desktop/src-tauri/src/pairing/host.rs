@@ -1,0 +1,283 @@
+// SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The host's side of a connection from a guest: a pairing while a code is
+//! open and a sync of a pinned guest, nothing else. A connection holds one
+//! of a few places for handshakes, and only the handshake's time, until the
+//! guest's first frame decrypts. Then it takes one of a few places for
+//! syncs and pairings and the time a whole sync may take. A guest that
+//! syncs already gets no second one.
+
+use std::collections::HashSet;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream, UdpSocket};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Mutex, PoisonError};
+use std::time::{Duration, Instant};
+
+use chrono::Utc;
+
+use super::device::Local;
+use super::pins::{self, key_text};
+use super::sync::{self, Hello};
+use super::wire::{self, Key, Limits, Pattern, Timed};
+use super::{own_key, pair};
+use crate::backup::cloud_merge::AutoMerge;
+use crate::backup::paired;
+use crate::constants::{
+    PAIRING_BACKUP_MIN_AGE_SECS, PAIRING_CONNECTION_SECS, PAIRING_HANDSHAKE_SECS,
+    PAIRING_HANDSHAKES_AT_ONCE, PAIRING_IDLE_SECS, PAIRING_PORT_HIGHEST, PAIRING_PORT_LOWEST,
+    PAIRING_SYNCS_AT_ONCE,
+};
+use crate::error::{Result, VaultimeError};
+
+/// An address in a range no network routes, to find the one this PC sends
+/// from without sending anything.
+const PROBE: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1)), 9);
+
+static HANDSHAKES: AtomicUsize = AtomicUsize::new(0);
+static SYNCS: AtomicUsize = AtomicUsize::new(0);
+/// The guests syncing now, by key.
+static SYNCING: Mutex<Option<HashSet<Key>>> = Mutex::new(None);
+
+/// This PC's address in the network at home: the one it sends from on its
+/// default route, when that is a private one. Mesh VPN ranges and link-local
+/// addresses are left out, and so are adapters without a default route,
+/// like those of virtual machines.
+pub fn home_address() -> Option<Ipv4Addr> {
+    let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).ok()?;
+    socket.connect(PROBE).ok()?;
+    match socket.local_addr().ok()?.ip() {
+        IpAddr::V4(address) if address.is_private() => Some(address),
+        _ => None,
+    }
+}
+
+/// The port this PC listens on, picked once from a range most programs
+/// leave free.
+pub fn port(app_dir: &std::path::Path) -> Result<u16> {
+    if let Some(port) = pins::load(app_dir)?.port {
+        return Ok(port);
+    }
+    pins::update(app_dir, |pins| {
+        *pins.port.get_or_insert_with(|| {
+            let mut bytes = [0; 2];
+            let _ = getrandom::fill(&mut bytes);
+            let span = PAIRING_PORT_HIGHEST - PAIRING_PORT_LOWEST + 1;
+            PAIRING_PORT_LOWEST + u16::from_be_bytes(bytes) % span
+        })
+    })
+}
+
+/// Holds one of a few places, given back when dropped.
+pub struct Place(&'static AtomicUsize);
+
+impl Place {
+    fn take(count: &'static AtomicUsize, most: usize) -> Option<Self> {
+        count
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |taken| {
+                (taken < most).then_some(taken + 1)
+            })
+            .ok()
+            .map(|_| Self(count))
+    }
+}
+
+impl Drop for Place {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// A place for one more connection in its handshake, none while all are
+/// taken.
+pub fn handshake_place() -> Option<Place> {
+    Place::take(&HANDSHAKES, PAIRING_HANDSHAKES_AT_ONCE)
+}
+
+/// Serves one connection as the listener would.
+#[cfg(test)]
+pub(crate) fn serve_one(stream: TcpStream, local: &Local) -> Result<()> {
+    let place = handshake_place().expect("a free place");
+    serve(stream, local, place)
+}
+
+/// What a connection holds until the guest's first frame proves it, and
+/// after.
+struct Proving {
+    handshake: Option<Place>,
+    syncing: Option<Place>,
+    limits: Limits,
+    accepted: Instant,
+}
+
+impl Proving {
+    /// Trades the place in the handshakes for one in the syncs, and gives
+    /// the connection the time a whole sync may take.
+    fn proven(&mut self) -> Result<()> {
+        self.syncing = Some(
+            Place::take(&SYNCS, PAIRING_SYNCS_AT_ONCE)
+                .ok_or_else(|| VaultimeError::Busy("Too many devices sync at once.".into()))?,
+        );
+        self.handshake = None;
+        self.limits.set(
+            Duration::from_secs(PAIRING_IDLE_SECS),
+            self.accepted + Duration::from_secs(PAIRING_CONNECTION_SECS),
+        );
+        Ok(())
+    }
+}
+
+pub fn serve(stream: TcpStream, local: &Local, handshake: Place) -> Result<()> {
+    let accepted = Instant::now();
+    let shake = Duration::from_secs(PAIRING_HANDSHAKE_SECS);
+    let limits = Limits::new(shake, accepted + shake);
+    let stream = Timed::new(stream, limits.clone())?;
+    let own = own_key()?;
+    let guests: HashSet<String> = pins::load(&local.app.app_dir)?
+        .guests()
+        .map(|pin| pin.key.clone())
+        .collect();
+    let mut asked = None;
+    let mut code = None;
+    let answered = wire::answer(
+        stream,
+        &own,
+        |pattern| {
+            asked = Some(pattern);
+            pair::secret_for(pattern).map(|(open, secret)| {
+                code = Some(open);
+                secret
+            })
+        },
+        |pattern, key| pattern != Pattern::Sync || guests.contains(&key_text(key)),
+    );
+    let (pattern, channel) = match answered {
+        Ok(answered) => answered,
+        Err(error) => {
+            if matches!(asked, Some(Pattern::Scanned | Pattern::Typed)) {
+                pair::failed_try(&error);
+            }
+            return Err(error);
+        }
+    };
+    let mut proving = Proving {
+        handshake: Some(handshake),
+        syncing: None,
+        limits,
+        accepted,
+    };
+    match (pattern, code) {
+        (Pattern::Sync, _) => serve_sync(channel, local, &mut proving),
+        (_, Some(code)) => pair::serve(channel, &local.app.app_dir, &*local.db, code, || {
+            proving.proven()
+        }),
+        _ => Err(VaultimeError::Invalid(
+            "No code is open to pair with.".into(),
+        )),
+    }
+}
+
+/// What a pin notes of a backup it handed over that did not merge.
+pub(super) const NOT_MERGED: &str =
+    "What it handed over did not merge here. The next sync tries again, and the log says why.";
+
+/// Notes on the pin of a sync that went through how the backup it handed
+/// over fared, `merged` none when nothing came or it waits as it did.
+pub(super) fn note_merged(pin: &mut pins::Pin, merged: Option<&AutoMerge>, now: String) {
+    pin.last_sync = Some(now);
+    pin.last_error = merged
+        .filter(|merged| merged.outcome == "error")
+        .map(|_| NOT_MERGED.to_owned());
+    if let Some(merged) = merged {
+        pin.waiting =
+            (!matches!(merged.outcome, "merged" | "error")).then(|| merged.outcome.to_owned());
+    }
+}
+
+/// Lets a guest's key go when its sync ends.
+struct Syncing(Key);
+
+impl Drop for Syncing {
+    fn drop(&mut self) {
+        if let Some(syncing) = SYNCING
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_mut()
+        {
+            syncing.remove(&self.0);
+        }
+    }
+}
+
+fn serve_sync(
+    mut channel: wire::Channel<Timed>,
+    local: &Local,
+    proving: &mut Proving,
+) -> Result<()> {
+    let key = *channel.remote();
+    let pin = pins::load(&local.app.app_dir)?
+        .guest_with(&key)
+        .cloned()
+        .ok_or_else(|| VaultimeError::Invalid("A device that is no longer paired.".into()))?;
+    let addresses = home_address()
+        .map(|address| {
+            port(&local.app.app_dir).map(|port| vec![SocketAddr::from((address, port)).to_string()])
+        })
+        .transpose()?
+        .unwrap_or_default();
+    let since = paired::since(
+        &local.db,
+        &local.app.app_dir,
+        &pin.device_id,
+        pin.waiting.is_some(),
+    );
+    let mut syncing = None;
+    let took = sync::serve(
+        &mut channel,
+        &Hello { addresses },
+        || {
+            // Only now did the guest prove itself, so only now does it count.
+            let mut guard = SYNCING.lock().unwrap_or_else(PoisonError::into_inner);
+            if !guard.get_or_insert_with(HashSet::new).insert(key) {
+                return Err(VaultimeError::Busy("That device syncs already.".into()));
+            }
+            syncing = Some(Syncing(key));
+            drop(guard);
+            proving.proven()?;
+            paired::outgoing(
+                &local.db,
+                &local.assets,
+                &local.app,
+                Duration::from_secs(PAIRING_BACKUP_MIN_AGE_SECS),
+            )
+        },
+        &local.app.app_dir,
+        &pin.device_id,
+        since,
+    )?;
+    drop(channel);
+    let merged = took.and_then(|_| {
+        paired::merge_received(
+            &local.db,
+            &local.assets,
+            &local.app,
+            &pin.device_id,
+            Some(pin.name.clone()),
+        )
+    });
+    drop(syncing);
+    let now = Utc::now().to_rfc3339();
+    pins::update(&local.app.app_dir, |pins| {
+        if let Some(kept) = pins
+            .devices
+            .iter_mut()
+            .find(|kept| kept.role == pin.role && kept.device_id == pin.device_id)
+        {
+            note_merged(kept, merged.as_ref(), now);
+        }
+    })?;
+    if merged.is_some_and(|merged| merged.sessions_added + merged.sessions_grown > 0) {
+        (local.merged)();
+    }
+    Ok(())
+}

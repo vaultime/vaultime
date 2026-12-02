@@ -51,6 +51,10 @@ pub struct Pin {
     /// Why the last sync failed, cleared by one that worked.
     #[serde(default)]
     pub last_error: Option<String>,
+    /// Why the backup it handed over waits for the player, `new_key` or
+    /// `failing`, as an automatic merge says.
+    #[serde(default)]
+    pub waiting: Option<String>,
 }
 
 impl Pin {
@@ -160,6 +164,7 @@ mod tests {
             paired_at: "2026-12-03T01:00:00Z".into(),
             last_sync: None,
             last_error: None,
+            waiting: None,
         }
     }
 

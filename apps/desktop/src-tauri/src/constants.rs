@@ -718,14 +718,32 @@ pub const PAIRING_CODE_ADDRESSES: usize = 4;
 /// Characters of a typed pairing code before its check character, five
 /// bits each, so 130 bits.
 pub const PAIRING_TYPED_SYMBOLS: usize = 26;
+/// How long a pairing's handshake may take.
+pub const PAIRING_HANDSHAKE_SECS: u64 = 10;
+/// How long one side of a pairing waits for the next frame.
+pub const PAIRING_IDLE_SECS: u64 = 30;
+/// How long one connection between paired devices may last.
+pub const PAIRING_CONNECTION_SECS: u64 = 10 * 60;
 /// How long the host waits for the player to let a device pair.
 pub const PAIRING_APPROVE_SECS: u64 = 2 * 60;
+/// Syncs a host serves at once.
+pub const PAIRING_SYNCS_AT_ONCE: usize = 4;
+/// Connections a host takes at once that have not finished the handshake.
+pub const PAIRING_HANDSHAKES_AT_ONCE: usize = 8;
+/// The range a host picks its port from once, below the dynamic range,
+/// where Hyper-V and WSL reserve blocks.
+pub const PAIRING_PORT_LOWEST: u16 = 20_000;
+/// The highest port a host picks.
+pub const PAIRING_PORT_HIGHEST: u16 = 49_151;
 /// The largest manifest of a backup a paired device takes.
 pub const PAIRING_MANIFEST_BYTES: u64 = 8 * 1024 * 1024;
 /// The largest database of a backup a paired device takes.
 pub const PAIRING_DATABASE_BYTES: u64 = 512 * 1024 * 1024;
 /// The most images of a backup a paired device takes in one sync.
 pub const PAIRING_ARTWORK_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+/// A host makes a backup for its guests again at most this often, so a
+/// guest that syncs often costs it little.
+pub const PAIRING_BACKUP_MIN_AGE_SECS: u64 = 15 * 60;
 /// Characters of a typed pairing code between two spaces.
 pub const PAIRING_CODE_GROUP_CHARS: usize = 4;
 /// The most an introduction of a device that pairs may take.

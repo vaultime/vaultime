@@ -1,0 +1,181 @@
+// SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+use std::net::TcpListener;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::thread;
+
+use chrono::Utc;
+
+use super::device::{self, Local};
+use super::host;
+use super::pair::Ledger;
+use super::pins::{self, Pin, Role, key_text};
+use super::tests::TEST_KEY;
+use super::wire::{self, Key};
+use crate::assets::AssetManager;
+use crate::backup::testing::Pc;
+use crate::constants::{ASSET_CACHE_DIR, DATABASE_FILE};
+use crate::db::connection::Database;
+use crate::db::repo::map_db;
+
+const HOST_KEY: Key = [5; 32];
+const GUEST_KEY: Key = [6; 32];
+
+/// One device of a sync test: a PC with its ledger, its pairing key and
+/// what the listener hands a sync.
+struct Device {
+    pc: Pc,
+    key: Key,
+    local: Arc<Local>,
+    merges: Arc<AtomicUsize>,
+}
+
+impl Device {
+    fn new(id: &str, key: Key) -> Self {
+        let pc = Pc::new(id);
+        let merges = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&merges);
+        let local = Arc::new(Local {
+            db: Arc::new(Database::open(&pc.context.app_dir.join(DATABASE_FILE)).unwrap()),
+            assets: AssetManager::new(pc.context.app_dir.join(ASSET_CACHE_DIR)),
+            app: pc.context.clone(),
+            merged: Box::new(move || {
+                counted.fetch_add(1, Ordering::SeqCst);
+            }),
+        });
+        Self {
+            pc,
+            key,
+            local,
+            merges,
+        }
+    }
+
+    fn act(&self) {
+        self.pc.act();
+        TEST_KEY.set(Some(self.key));
+    }
+
+    fn sessions(&self) -> i64 {
+        self.local
+            .db
+            .with_conn(|conn| {
+                conn.query_row("SELECT COUNT(*) FROM sessions", [], |row| row.get(0))
+                    .map_err(map_db)
+            })
+            .unwrap()
+    }
+
+    /// Pins `other` as pairing would, trusting its ledger keys.
+    fn pin(&self, other: &Self, role: Role, addresses: Vec<String>) {
+        other.act();
+        let them = device::introduction(&other.local.db).unwrap();
+        self.act();
+        self.local
+            .db
+            .trust(&them.device_id, &them.ledger_keys.into_iter().collect())
+            .unwrap();
+        pins::update(&self.local.app.app_dir, |pins| {
+            pins.pin(Pin {
+                role,
+                device_id: them.device_id,
+                name: them.name,
+                platform: them.platform,
+                key: key_text(&wire::public_of(&other.key)),
+                addresses,
+                paired_at: Utc::now().to_rfc3339(),
+                last_sync: None,
+                last_error: None,
+                waiting: None,
+            });
+        })
+        .unwrap();
+    }
+}
+
+/// Lets `host` serve one connection on a loopback port and has `guest` sync
+/// with it.
+fn sync(host: &Device, guest: &Device, listener: &TcpListener) -> device::Synced {
+    thread::scope(|scope| {
+        let served = scope.spawn(|| {
+            host.act();
+            let (stream, _) = listener.accept().unwrap();
+            host::serve_one(stream, &host.local)
+        });
+        guest.act();
+        let synced = device::sync_with(&guest.local, "host").unwrap();
+        served.join().unwrap().unwrap();
+        synced
+    })
+}
+
+#[test]
+fn paired_devices_hand_each_other_their_play_and_then_only_whats_new() {
+    let host = Device::new("host", HOST_KEY);
+    let guest = Device::new("guest", GUEST_KEY);
+    host.act();
+    let game = host.pc.game("Velvet Static", None);
+    host.pc.play(&game, 40);
+    guest.act();
+    let other = guest.pc.game("Lantern Rows", None);
+    guest.pc.play(&other, 25);
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap().to_string();
+    host.pin(&guest, Role::Guest, Vec::new());
+    guest.pin(&host, Role::Host, vec![address.clone()]);
+
+    let first = sync(&host, &guest, &listener);
+    let merged = first.merged.expect("the host handed over its play");
+    assert_eq!((merged.outcome, merged.sessions_added), ("merged", 1));
+    assert_eq!((host.sessions(), guest.sessions()), (2, 2));
+    assert_eq!(host.merges.load(Ordering::SeqCst), 1);
+    let kept = pins::load(&guest.local.app.app_dir).unwrap();
+    let pin = kept.hosts().next().unwrap();
+    assert!(pin.last_sync.is_some() && pin.last_error.is_none());
+    assert_eq!(pin.addresses[0], address);
+
+    // Nothing changed, so nothing goes either way.
+    let second = sync(&host, &guest, &listener);
+    assert_eq!(second.merged, None);
+    assert_eq!(host.merges.load(Ordering::SeqCst), 1);
+
+    // A new session of the guest reaches the host alone.
+    guest.act();
+    guest.pc.play(&other, 10);
+    let third = sync(&host, &guest, &listener);
+    assert_eq!(third.merged, None);
+    assert_eq!((host.sessions(), guest.sessions()), (3, 3));
+    assert_eq!(host.merges.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+fn a_guest_the_host_did_not_pin_gets_nothing_and_notes_why() {
+    let host = Device::new("host", HOST_KEY);
+    let guest = Device::new("guest", GUEST_KEY);
+    host.act();
+    let game = host.pc.game("Velvet Static", None);
+    host.pc.play(&game, 40);
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    guest.pin(
+        &host,
+        Role::Host,
+        vec![listener.local_addr().unwrap().to_string()],
+    );
+
+    thread::scope(|scope| {
+        let served = scope.spawn(|| {
+            host.act();
+            let (stream, _) = listener.accept().unwrap();
+            host::serve_one(stream, &host.local)
+        });
+        guest.act();
+        assert!(device::sync_with(&guest.local, "host").is_err());
+        assert!(served.join().unwrap().is_err());
+    });
+    assert_eq!(guest.sessions(), 0);
+    let kept = pins::load(&guest.local.app.app_dir).unwrap();
+    assert!(kept.hosts().next().unwrap().last_error.is_some());
+}

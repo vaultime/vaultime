@@ -19,6 +19,11 @@ const SOON: Duration = Duration::from_secs(10);
 const HOST_KEY: Key = [1; 32];
 const GUEST_KEY: Key = [2; 32];
 
+thread_local! {
+    /// The pairing key of the device a test thread plays.
+    pub(super) static TEST_KEY: std::cell::Cell<Option<Key>> = const { std::cell::Cell::new(None) };
+}
+
 /// The open code is one for the whole app, so its tests take turns.
 static TURN: Mutex<()> = Mutex::new(());
 
