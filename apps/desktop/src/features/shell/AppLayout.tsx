@@ -112,7 +112,12 @@ export function AppLayout() {
       </div>
       {compact && <CompactTimerBar />}
       {compact ? <TabBar onReselect={() => scroller.current?.scrollTo({ top: 0 })} /> : <LiveBar />}
-      <CommandPalette open={paletteOpen} onOpenChange={setPaletteOpen} fullScreen={compact} />
+      <CommandPalette
+        open={paletteOpen}
+        onOpenChange={setPaletteOpen}
+        fullScreen={compact}
+        listLaunchers={windowClass !== "expanded"}
+      />
       <DiscoverGamesDialog
         open={found !== null}
         found={found}

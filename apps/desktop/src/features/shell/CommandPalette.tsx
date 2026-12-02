@@ -98,10 +98,13 @@ export function CommandPalette({
   open,
   onOpenChange,
   fullScreen = false,
+  listLaunchers = false,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   fullScreen?: boolean;
+  /** Whether it lists the launchers before a search, as no rail of the window does. */
+  listLaunchers?: boolean;
 }) {
   const navigate = useNavigate();
   const location = useLocation();
@@ -130,9 +133,8 @@ export function CommandPalette({
         to: `/library/${game.id}`,
         cover: { title: game.title, src: cover },
       }));
-    // The rail lists them already, so they come up only for a search, or
-    // in a compact window, which has no rail.
-    const launchers: Command[] = query.trim() || fullScreen
+    // The wide rail lists them already, so there they come up only for a search.
+    const launchers: Command[] = query.trim() || listLaunchers
       ? launcherCounts(summaries)
           .map(({ launcher, count }) => ({
             id: `launcher-${launcher}`,
@@ -216,7 +218,7 @@ export function CommandPalette({
       ...launchers,
       ...fixed.filter((command) => matches(command.label) || matches(command.hint)),
     ];
-  }, [query, fullScreen, summaries, pageGame, setStatus, setFavorite, refresh, updates.check, updates.managedBy, cloudEnabled]);
+  }, [query, listLaunchers, summaries, pageGame, setStatus, setFavorite, refresh, updates.check, updates.managedBy, cloudEnabled]);
 
   const active = Math.min(selected, Math.max(results.length - 1, 0));
 
