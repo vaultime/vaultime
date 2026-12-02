@@ -803,7 +803,9 @@ mod tests {
         kept["server"] = json!(api);
         secure_storage::store_cloud_session(&kept.to_string()).unwrap();
         secure_storage::store_cloud_backup_key(&account_id, "an old passphrase", None).unwrap();
-        let legacy = secure_storage::load_cloud_backup_key(&account_id).unwrap();
+        let legacy = secure_storage::find_cloud_backup_key(&account_id)
+            .unwrap()
+            .unwrap();
 
         let laptop = Pc::new("laptop-old-e2e", "Laptop");
         laptop.act();

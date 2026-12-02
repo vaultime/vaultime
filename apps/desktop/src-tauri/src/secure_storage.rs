@@ -110,14 +110,6 @@ pub fn store_cloud_backup_key(
     Ok(())
 }
 
-pub fn load_cloud_backup_key(account_id: &str) -> Result<[u8; BACKUP_KEY_BYTES]> {
-    find_cloud_backup_key(account_id)?.ok_or_else(|| {
-        VaultimeError::Cloud(
-            "No backup passphrase is configured for this account on this device.".into(),
-        )
-    })
-}
-
 /// The account's backup key, None while no passphrase is set on this PC.
 pub fn find_cloud_backup_key(account_id: &str) -> Result<Option<[u8; BACKUP_KEY_BYTES]>> {
     let Some(encoded) = load_cloud_backup_key_encoded(account_id)? else {
@@ -341,11 +333,10 @@ mod tests {
     #[test]
     fn keeps_a_backup_key_per_account() {
         assert_eq!(find_cloud_backup_key(ACCOUNT).unwrap(), None);
-        assert!(load_cloud_backup_key(ACCOUNT).is_err());
         store_cloud_backup_key(ACCOUNT, PASSPHRASE, None).unwrap();
         assert_eq!(
-            load_cloud_backup_key(ACCOUNT).unwrap(),
-            derive_cloud_backup_key(ACCOUNT, PASSPHRASE).unwrap()
+            find_cloud_backup_key(ACCOUNT).unwrap(),
+            Some(derive_cloud_backup_key(ACCOUNT, PASSPHRASE).unwrap())
         );
         assert_eq!(find_cloud_backup_key("account-2").unwrap(), None);
 
@@ -360,7 +351,7 @@ mod tests {
         assert!(store_cloud_backup_key(ACCOUNT, "wrong passphrase", Some(&check)).is_err());
         assert_eq!(find_cloud_backup_key(ACCOUNT).unwrap(), None);
         store_cloud_backup_key(ACCOUNT, PASSPHRASE, Some(&check)).unwrap();
-        assert_eq!(load_cloud_backup_key(ACCOUNT).unwrap(), key);
+        assert_eq!(find_cloud_backup_key(ACCOUNT).unwrap(), Some(key));
     }
 
     #[test]

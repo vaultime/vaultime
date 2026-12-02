@@ -123,30 +123,28 @@ impl VaultimeError {
     /// The message for the page: without the category the logs carry, and
     /// starting with a capital letter.
     pub fn user_message(&self) -> String {
-        if let Self::UntrustedCertificate { pinned, .. } = self {
-            let message = match pinned {
-                None => UNTRUSTED_CERTIFICATE,
-                Some(PinnedBy::ThisDevice) => CHANGED_CERTIFICATE,
-                Some(PinnedBy::Code) => CODE_CERTIFICATE,
-            };
-            return message.into();
-        }
-        let (Self::Database(message)
-        | Self::Backup(message)
-        | Self::Tracking(message)
-        | Self::Integrity(message)
-        | Self::Asset(message)
-        | Self::Cloud(message)
-        | Self::Offline(message)
-        | Self::SignedOut(message)
-        | Self::WriterMoved(message)
-        | Self::NotFound(message)
-        | Self::Busy(message)
-        | Self::Invalid(message)
-        | Self::UntrustedCertificate {
-            fingerprint: message,
-            ..
-        }) = self;
+        let message = match self {
+            Self::UntrustedCertificate { pinned, .. } => {
+                return match pinned {
+                    None => UNTRUSTED_CERTIFICATE,
+                    Some(PinnedBy::ThisDevice) => CHANGED_CERTIFICATE,
+                    Some(PinnedBy::Code) => CODE_CERTIFICATE,
+                }
+                .into();
+            }
+            Self::Database(message)
+            | Self::Backup(message)
+            | Self::Tracking(message)
+            | Self::Integrity(message)
+            | Self::Asset(message)
+            | Self::Cloud(message)
+            | Self::Offline(message)
+            | Self::SignedOut(message)
+            | Self::WriterMoved(message)
+            | Self::NotFound(message)
+            | Self::Busy(message)
+            | Self::Invalid(message) => message,
+        };
         let mut chars = message.chars();
         chars.next().map_or_else(String::new, |first| {
             first.to_uppercase().chain(chars).collect()
