@@ -283,12 +283,9 @@ mockIPC((cmd, payload) => {
   switch (cmd) {
     case "get_app_version":
       return "0.7.1";
-    case "get_platform":
-      return PHONE ? "android" : "windows";
     case "is_development_build":
       return false;
     case "get_device_id":
-    case "get_backup_device_id":
       return "preview";
     case "get_this_pc":
       return thisPc;

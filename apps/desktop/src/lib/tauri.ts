@@ -82,11 +82,6 @@ export async function getDeviceId(): Promise<string> {
   return invoke<string>("get_device_id");
 }
 
-/** The PC this one's backups name, which a restore that takes over another PC changes before the restart. */
-export async function getBackupDeviceId(): Promise<string> {
-  return invoke<string>("get_backup_device_id");
-}
-
 /** This PC's name and what its ledger says. */
 export async function getThisPc(): Promise<ThisPc> {
   return invoke<ThisPc>("get_this_pc");
@@ -373,11 +368,6 @@ export async function cloudMergeDue(): Promise<AutoMerge[]> {
 
 export async function getAppVersion(): Promise<string> {
   return invoke<string>("get_app_version");
-}
-
-/** The system the core runs on, like "windows", "linux" or "android". */
-export async function getPlatform(): Promise<string> {
-  return invoke<string>("get_platform");
 }
 
 /** On a phone, what to tell the player before the library shows. */
