@@ -27,10 +27,13 @@ pub fn spawn_maintenance(state: AppState) {
 }
 
 async fn run(state: &AppState) -> AppResult<()> {
+    // Looks for one row of each account, not at every image of the server.
     let accounts = sqlx::query_scalar::<_, Uuid>(
-        "SELECT account_id FROM cloud_backups WHERE status = 'pending'
-         UNION
-         SELECT account_id FROM cloud_blobs",
+        "SELECT a.id FROM cloud_accounts a
+         WHERE EXISTS (
+                   SELECT 1 FROM cloud_backups b WHERE b.account_id = a.id AND b.status = 'pending'
+               )
+            OR EXISTS (SELECT 1 FROM cloud_blobs b WHERE b.account_id = a.id)",
     )
     .fetch_all(&state.db)
     .await?;
@@ -57,4 +60,71 @@ async fn run(state: &AppState) -> AppResult<()> {
         .execute(&state.db)
         .await?;
     Ok(())
+}
+
+#[cfg(all(test, feature = "db-tests"))]
+mod db_tests {
+    use std::path::PathBuf;
+
+    use sqlx::PgPool;
+    use uuid::Uuid;
+
+    use super::run;
+    use crate::testing::Server;
+
+    /// An upload of a new account that began two hours ago and never
+    /// finished, with the part file it left.
+    async fn stale_upload(server: &Server, email: &str) -> (Uuid, PathBuf) {
+        server.sign_up(email).await;
+        let (account, backup) = sqlx::query_as::<_, (Uuid, Uuid)>(
+            "INSERT INTO cloud_backups (account_id, storage_key, checksum, size_bytes,
+                 backup_created_at, uploaded_at, status)
+             SELECT id, id::text || '/' || gen_random_uuid()::text || '.vaultime.enc',
+                 repeat('a', 64), 0, NOW(), NOW() - INTERVAL '2 hours', 'pending'
+             FROM cloud_accounts WHERE username = $1
+             RETURNING account_id, id",
+        )
+        .bind(email)
+        .fetch_one(&server.db)
+        .await
+        .unwrap();
+        let folder = server.state.config.backup_root.join(account.to_string());
+        std::fs::create_dir_all(&folder).unwrap();
+        let part = folder.join(format!("{backup}.part"));
+        std::fs::write(&part, b"half").unwrap();
+        (account, part)
+    }
+
+    async fn uploads(server: &Server, account: Uuid) -> i64 {
+        sqlx::query_scalar("SELECT COUNT(*) FROM cloud_backups WHERE account_id = $1")
+            .bind(account)
+            .fetch_one(&server.db)
+            .await
+            .unwrap()
+    }
+
+    #[sqlx::test]
+    async fn maintenance_removes_stale_uploads_but_not_one_that_runs(db: PgPool) {
+        let server = Server::new(db);
+        let (idle, idle_part) = stale_upload(&server, "idle@example.com").await;
+        let (busy, busy_part) = stale_upload(&server, "busy@example.com").await;
+
+        let upload = server.state.limits.uploads.try_lock(busy).unwrap();
+        run(&server.state).await.unwrap();
+        assert_eq!(
+            (uploads(&server, idle).await, idle_part.exists()),
+            (0, false)
+        );
+        assert_eq!(
+            (uploads(&server, busy).await, busy_part.exists()),
+            (1, true)
+        );
+
+        drop(upload);
+        run(&server.state).await.unwrap();
+        assert_eq!(
+            (uploads(&server, busy).await, busy_part.exists()),
+            (0, false)
+        );
+    }
 }
