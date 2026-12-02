@@ -37,7 +37,8 @@ use crate::integrity;
 /// Held while this PC's ledger moves, here or on the server: a cloud upload
 /// from its export to the server's answer, a restore, which starts a new
 /// key, and taking the PC's place back. So none signs from a ledger another
-/// one is changing, and two uploads never continue the same entry.
+/// one is changing, and two uploads never continue the same entry. A merge
+/// holds it too, so it never copies into a database a restore replaced.
 static LEDGER_MOVES: Mutex<()> = Mutex::new(());
 
 pub(crate) fn ledger_moves() -> MutexGuard<'static, ()> {

@@ -346,6 +346,9 @@ fn apply_checked(
     trust_new_keys: bool,
     registered: Option<&HashSet<String>>,
 ) -> Result<MergeSummary> {
+    // A restore swaps the database, which a merge must not plan on before
+    // and copy into after.
+    let _ledger = crate::backup::ledger_moves();
     let mut staged = Staged::open(app_context, backup_path)?;
     let plan = plan(db, &staged, trust_new_keys, registered)?;
     let links = chosen_links(db, &plan, choices)?;
