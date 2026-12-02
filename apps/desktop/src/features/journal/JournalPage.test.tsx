@@ -3,6 +3,7 @@
 
 import { act, fireEvent, screen } from "@testing-library/react";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
+import { toDayKey } from "@/lib/time";
 import { failing, loadSampleData, openApp } from "@/test/app";
 
 beforeAll(() => loadSampleData());
@@ -34,6 +35,23 @@ describe("the journal", () => {
     await heading("Recent sessions", 2);
     act(() => navigate(-1));
     expect((await heading(/^Week of /)).textContent).toBe(paged);
+  });
+
+  it("goes to a typed day only once it is whole", { timeout: 20_000 }, async () => {
+    await openJournal();
+    fireEvent.click(screen.getByRole("button", { name: "Go to a day" }));
+    const field = screen.getAllByLabelText("Go to a day").find((element) => element.tagName === "INPUT")!;
+    // The year field holds its first digit, which makes it year 2.
+    fireEvent.change(field, { target: { value: "0002-03-14" } });
+    fireEvent.keyDown(field, { key: "Enter" });
+    expect(screen.getByRole("heading", { level: 1, name: "This week" })).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Go to a day" }));
+    const lastWeek = new Date();
+    lastWeek.setDate(lastWeek.getDate() - 7);
+    fireEvent.change(field, { target: { value: toDayKey(lastWeek) } });
+    fireEvent.blur(field);
+    await heading("Last week");
   });
 
   it("keeps the header and its steps when a week cannot be read", { timeout: 20_000 }, async () => {

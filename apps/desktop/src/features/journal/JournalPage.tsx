@@ -238,6 +238,12 @@ export function JournalPage() {
     return (session && byGame.get(session.game_id)?.game.title) ?? "";
   };
   const asked = parseVaultimeDate(monday);
+  const goToTyped = (day: string) => {
+    if (!typingDay) return;
+    setTypingDay(false);
+    const whole = /^\d{4}-\d{2}-\d{2}$/.test(day) && earliest !== null;
+    if (whole && day >= toDayKey(earliest) && day <= toDayKey(now)) goToDay(day);
+  };
   const canGoBack = earliest !== null && startOfWeek(earliest) < asked;
   const now = new Date();
   const [top] = play.game_times;
@@ -304,12 +310,15 @@ export function JournalPage() {
               }
               min={earliest ? toDayKey(earliest) : undefined}
               max={toDayKey(now)}
+              // A picker hands over a whole day. A field typed in has one as
+              // soon as each part holds a digit, so it goes on Enter or blur.
               onChange={(event) => {
-                if (!event.target.value) return;
-                goToDay(event.target.value);
-                setTypingDay(false);
+                if (!typingDay && event.target.value) goToDay(event.target.value);
               }}
-              onBlur={() => setTypingDay(false)}
+              onKeyDown={(event) => {
+                if (event.key === "Enter") goToTyped(event.currentTarget.value);
+              }}
+              onBlur={(event) => goToTyped(event.currentTarget.value)}
             />
             <StepButton
               label="Previous week"
