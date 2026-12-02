@@ -535,6 +535,26 @@ fn play_across_midnight_is_one_session_on_both_days() {
 }
 
 #[test]
+fn a_read_waits_while_the_ledger_moves() {
+    let phone = integrity::ledger::test_pc(PHONE);
+    let (db, _) = phone_with(&[GAME]);
+    let history = [resumed(at(0), GAME), paused(at(30), GAME)];
+    // As a restore holds it while it swaps this device's key.
+    let moving = crate::backup::ledger_moves();
+    std::thread::scope(|scope| {
+        let reading = scope.spawn(|| {
+            integrity::ledger::act_as(Some(&phone));
+            read_at(&db, &history, 60)
+        });
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        assert!(!reading.is_finished());
+        assert!(all_sessions(&db).is_empty());
+        drop(moving);
+        assert_eq!(reading.join().unwrap().sessions, 1);
+    });
+}
+
+#[test]
 fn a_session_longer_than_a_pin_interval_passes_the_ledger_check() {
     let (db, _) = phone_with(&[GAME]);
     let history = [

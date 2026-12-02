@@ -62,6 +62,9 @@ pub fn read(
     events: &[RawUsageEvent],
     now_ms: i64,
 ) -> Result<UsageRead> {
+    // The sessions are pinned with this device's key, which a restore swaps
+    // and gives up again when it fails.
+    let _ledger = crate::backup::ledger_moves();
     let read = db.with_transaction(|conn| {
         let since = read_until_in(conn)?.filter(|since| *since <= now_ms);
         let games = phone_games(conn, device_id)?;
