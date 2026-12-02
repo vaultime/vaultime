@@ -14,11 +14,10 @@ use serde_json::{Value, json};
 use super::events::RawUsageEvent;
 use super::stretches::{self, InFront};
 use crate::constants::{
-    ANDROID_SOURCE, CHECKPOINT_PIN_INTERVAL_SECS, USAGE_JOIN_GAP_MS, USAGE_READ_UNTIL_SETTING,
+    CHECKPOINT_PIN_INTERVAL_SECS, USAGE_JOIN_GAP_MS, USAGE_READ_UNTIL_SETTING,
     USAGE_REREAD_MARGIN_MS,
 };
 use crate::db::connection::Database;
-use crate::db::models::GameMetadata;
 use crate::db::repo::settings;
 use crate::error::{Result, VaultimeError};
 use crate::integrity::{self, STATUS_LOCAL};
@@ -87,7 +86,7 @@ pub fn read(
                 read_until_ms: since,
             });
         }
-        let games = phone_games(conn, device_id)?;
+        let games = super::games::by_package(conn, Some(device_id))?;
         if games.is_empty() {
             return Ok(UsageRead {
                 sessions: 0,
@@ -203,38 +202,6 @@ fn read_until_in(conn: &Connection) -> Result<Option<i64>> {
         )
         .optional()?;
     Ok(value.and_then(|value| value.trim().parse().ok()))
-}
-
-/// The phone games of this device by their package, the first one added
-/// where two name the same package. Games that came with another device's
-/// sessions stay out, as only their own device records their time.
-fn phone_games(conn: &Connection, device_id: &str) -> Result<HashMap<String, String>> {
-    let mut stmt = conn.prepare(
-        "SELECT id, metadata_json, origin_device_id FROM games
-             WHERE launcher_source = ?1 ORDER BY created_at, id",
-    )?;
-    let rows = stmt
-        .query_map([ANDROID_SOURCE], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, Option<String>>(2)?,
-            ))
-        })?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    let mut games = HashMap::new();
-    for (id, metadata, origin) in rows {
-        if origin.is_some_and(|origin| origin != device_id) {
-            continue;
-        }
-        let package = serde_json::from_str::<GameMetadata>(&metadata)
-            .ok()
-            .and_then(|metadata| metadata.launcher_id);
-        if let Some(package) = package.filter(|package| !package.is_empty()) {
-            games.entry(package).or_insert(id);
-        }
-    }
-    Ok(games)
 }
 
 /// The stretches of one game that make one session.

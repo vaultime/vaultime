@@ -3,15 +3,17 @@
 
 //! The games of a phone: apps the player picked, known by their package.
 
+use std::collections::HashMap;
 use std::path::Path;
 
 use log::warn;
+use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 
 use crate::assets::{AssetManager, app_icon};
 use crate::constants::ANDROID_SOURCE;
 use crate::db::connection::Database;
-use crate::db::models::{CreateGame, Game};
+use crate::db::models::{CreateGame, Game, GameMetadata};
 use crate::db::repo::games;
 use crate::error::Result;
 use crate::integrity;
@@ -29,37 +31,61 @@ pub struct PhoneApp {
     pub in_library: bool,
 }
 
-/// The phone games of this device, oldest first.
-fn phone_games(db: &Database) -> Result<Vec<Game>> {
+/// The ids of the phone games of `device_id` by their package, the first
+/// one added where two name the same package. Games that came with another
+/// device's sessions stay out, as only their own device records their time.
+/// Without a device only the games that came with none count.
+pub(super) fn by_package(
+    conn: &Connection,
+    device_id: Option<&str>,
+) -> Result<HashMap<String, String>> {
+    let mut stmt = conn.prepare(
+        "SELECT id, metadata_json, origin_device_id FROM games
+             WHERE launcher_source = ?1 ORDER BY created_at, id",
+    )?;
+    let rows = stmt
+        .query_map([ANDROID_SOURCE], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, Option<String>>(2)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut games = HashMap::new();
+    for (id, metadata, origin) in rows {
+        if origin.is_some() && origin.as_deref() != device_id {
+            continue;
+        }
+        let package = serde_json::from_str::<GameMetadata>(&metadata)
+            .ok()
+            .and_then(|metadata| metadata.launcher_id);
+        if let Some(package) = package.filter(|package| !package.is_empty()) {
+            games.entry(package).or_insert(id);
+        }
+    }
+    Ok(games)
+}
+
+/// The phone games of this device by their package, see `by_package`.
+fn this_phones(db: &Database) -> Result<HashMap<String, String>> {
     let this = integrity::ledger::this_device().ok();
-    let mut found: Vec<Game> = games::list_all_games(db)?
-        .into_iter()
-        .filter(|game| {
-            game.launcher_source.as_deref() == Some(ANDROID_SOURCE)
-                && (game.origin_device_id.is_none() || game.origin_device_id == this)
-        })
-        .collect();
-    found.sort_by(|a, b| (&a.created_at, &a.id).cmp(&(&b.created_at, &b.id)));
-    Ok(found)
+    db.with_conn(|conn| by_package(conn, this.as_deref()))
 }
 
 /// The game of this phone for `package`, the first one added where two name
 /// it.
 pub fn find(db: &Database, package: &str) -> Result<Option<Game>> {
-    Ok(phone_games(db)?
-        .into_iter()
-        .find(|game| games::launcher_id(game).as_deref() == Some(package)))
+    this_phones(db)?
+        .remove(package)
+        .map(|id| games::get_game(db, &id))
+        .transpose()
 }
 
 /// The packages of this phone's games, each once.
 pub fn packages(db: &Database) -> Result<Vec<String>> {
-    let mut packages: Vec<String> = phone_games(db)?
-        .iter()
-        .filter_map(games::launcher_id)
-        .filter(|package| !package.is_empty())
-        .collect();
+    let mut packages: Vec<String> = this_phones(db)?.into_keys().collect();
     packages.sort();
-    packages.dedup();
     Ok(packages)
 }
 
@@ -182,6 +208,16 @@ mod tests {
         devices::ensure_device(&db, "phone", "android", "0.8.0").unwrap();
         let assets = AssetManager::new(dir.join(ASSET_CACHE_DIR));
         add(&db, &assets, &dir, "com.example.drift", "Drift", None).unwrap();
+        // The same app as a game of a tablet, which only that tablet counts.
+        let tablet = add(&db, &assets, &dir, "com.example.puzzle", "Puzzle", None).unwrap();
+        db.with_conn(|conn| {
+            conn.execute(
+                "UPDATE games SET origin_device_id = 'tablet' WHERE id = ?1",
+                [&tablet.id],
+            )?;
+            Ok(())
+        })
+        .unwrap();
         let app = |package: &str, label: &str, game: bool| PhoneApp {
             package: package.into(),
             label: label.into(),
@@ -213,6 +249,7 @@ mod tests {
             ]
         );
         assert_eq!(packages(&db).unwrap(), ["com.example.drift"]);
+        assert!(find(&db, "com.example.puzzle").unwrap().is_none());
     }
 
     #[test]
