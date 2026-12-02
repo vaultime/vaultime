@@ -9,8 +9,13 @@
 use std::sync::{Arc, Mutex, PoisonError};
 
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
+use rustls::client::verify_server_cert_signed_by_trust_anchor;
+use rustls::crypto::CryptoProvider;
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
-use rustls::{CertificateError, ClientConfig, DigitallySignedStruct, SignatureScheme};
+use rustls::server::ParsedCertificate;
+use rustls::{
+    CertificateError, ClientConfig, DigitallySignedStruct, RootCertStore, SignatureScheme,
+};
 use sha2::{Digest, Sha256};
 
 use crate::backup::remote::checked_base_url;
@@ -60,6 +65,7 @@ pub fn pinned(pin: Option<String>) -> Result<(ClientConfig, Refused)> {
     let refused = Refused::default();
     let verifier = Pinned {
         system,
+        provider: Arc::clone(&provider),
         pin,
         refused: refused.clone(),
     };
@@ -92,8 +98,30 @@ pub fn fingerprint(cert: &CertificateDer<'_>) -> String {
 #[derive(Debug)]
 struct Pinned {
     system: rustls_platform_verifier::Verifier,
+    provider: Arc<CryptoProvider>,
     pin: Option<String>,
     refused: Refused,
+}
+
+impl Pinned {
+    /// Whether `cert` would pass with itself as its only authority: signed
+    /// by its own key and valid now. Its name stays aside, as the other
+    /// systems refuse the issuer before they look at the name.
+    fn vouches_for_itself(&self, cert: &CertificateDer<'_>, now: UnixTime) -> bool {
+        let mut roots = RootCertStore::empty();
+        let Ok(parsed) = ParsedCertificate::try_from(cert) else {
+            return false;
+        };
+        roots.add(cert.clone()).is_ok()
+            && verify_server_cert_signed_by_trust_anchor(
+                &parsed,
+                &roots,
+                &[],
+                now,
+                self.provider.signature_verification_algorithms.all,
+            )
+            .is_ok()
+    }
 }
 
 impl ServerCertVerifier for Pinned {
@@ -120,8 +148,16 @@ impl ServerCertVerifier for Pinned {
         );
         // Only a certificate no authority vouches for, as a server's own
         // is, may be trusted by its fingerprint. An expired or misnamed one
-        // of a public server stays refused.
-        if let Err(rustls::Error::InvalidCertificate(CertificateError::UnknownIssuer)) = checked {
+        // of a public server stays refused. macOS says no authority vouches
+        // only by a code of its own, which arrives as another refusal.
+        let unknown_issuer = match &checked {
+            Err(rustls::Error::InvalidCertificate(CertificateError::UnknownIssuer)) => true,
+            Err(rustls::Error::InvalidCertificate(CertificateError::Other(_))) => {
+                self.vouches_for_itself(end_entity, now)
+            }
+            _ => false,
+        };
+        if unknown_issuer {
             *self
                 .refused
                 .0
@@ -199,6 +235,28 @@ mod tests {
         let api = Server::new(address).unwrap();
         let request = api.send::<serde_json::Value>(api.request(Method::GET, "/healthz", None));
         [check, request.err().and_then(refusal)]
+    }
+
+    #[test]
+    fn a_certificate_of_its_own_vouches_for_itself_while_it_is_valid() {
+        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+        let pinned = Pinned {
+            system: rustls_platform_verifier::Verifier::new(Arc::clone(&provider)).unwrap(),
+            provider,
+            pin: None,
+            refused: Refused::default(),
+        };
+        let now = UnixTime::now();
+        let own = rcgen::generate_simple_self_signed(vec!["vaultime".to_owned()]).unwrap();
+        assert!(pinned.vouches_for_itself(&CertificateDer::from(own.cert.der().to_vec()), now));
+
+        let mut params = rcgen::CertificateParams::new(vec!["vaultime".to_owned()]).unwrap();
+        params.not_before = rcgen::date_time_ymd(2019, 1, 1);
+        params.not_after = rcgen::date_time_ymd(2020, 1, 1);
+        let expired = params
+            .self_signed(&rcgen::KeyPair::generate().unwrap())
+            .unwrap();
+        assert!(!pinned.vouches_for_itself(&CertificateDer::from(expired.der().to_vec()), now));
     }
 
     #[test]
