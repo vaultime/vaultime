@@ -101,6 +101,8 @@ A phone joins without a password. On a PC that is signed in, pick **Add a phone*
 
 A PC still signed in with Vaultime 0.7 shows **Move your account** on the Cloud page. Choose a new password of at least 15 characters. Your backup passphrase works too if it is that long. The backups you made with 0.7 stay readable, as the PC takes the key of your backup passphrase along into the account. A PC where the passphrase was never entered asks for it when the account has backups. Vaultime then shows your recovery key, and your other PCs sign in with the new password. **Sign out instead** forgets the sign-in of 0.7 on this PC and with it the key of your backup passphrase, after it asks. The account and its backups stay on the server, and another PC still signed in with 0.7 can move it. Until one does, this version cannot sign in to it. If no PC is still signed in with 0.7, the account cannot move: create a new account.
 
+The first backup after the move uploads every image again, as the account's new key names them anew, while the backups of 0.7 keep their copies until they rotate out. An account near its space limit may then hear that its cloud storage is full: delete backups of 0.7 you no longer need on the Cloud page and back up again.
+
 ### How it works
 
 - Backups are encrypted on your PC with your account's key before they are uploaded, so the server only stores data it cannot read.
