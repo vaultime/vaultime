@@ -92,16 +92,14 @@ pub type Answer<T> = std::result::Result<T, Refusal>;
 
 impl Server {
     pub fn new(address: &str) -> Result<Self> {
-        let address = checked_base_url(address)?;
-        let (tls, refused) = certificate::tls_for(&address)?;
-        Self::with_tls(address, tls, refused)
+        Self::with_pin(address, None)
     }
 
     /// The server at `address`, trusting the certificate of `pin` for these
-    /// requests only.
+    /// requests only, else the one the player trusted for the address.
     pub fn with_pin(address: &str, pin: Option<String>) -> Result<Self> {
         let address = checked_base_url(address)?;
-        let (tls, refused) = certificate::pinned(pin)?;
+        let (tls, refused) = certificate::tls_for(&address, pin)?;
         Self::with_tls(address, tls, refused)
     }
 

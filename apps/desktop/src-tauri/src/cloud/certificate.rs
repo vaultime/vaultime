@@ -52,19 +52,22 @@ impl Refused {
 }
 
 /// TLS for the server at `address`, a checked base address, with the
-/// certificate the player trusted for it, if any. A store that cannot be
-/// read leaves only the system's checks, so most servers still answer.
-pub fn tls_for(address: &str) -> Result<(ClientConfig, Refused)> {
-    let pin = secure_storage::load_server_certificate(address).unwrap_or_else(|error| {
-        log::warn!("the trusted certificate of {address} could not be read: {error}");
-        None
+/// certificate of `pin`, as a QR code passes it on before the player trusts
+/// it for good, else the one the player trusted for the address, if any. A
+/// store that cannot be read leaves only the system's checks, so most
+/// servers still answer.
+pub fn tls_for(address: &str, pin: Option<String>) -> Result<(ClientConfig, Refused)> {
+    let pin = pin.or_else(|| {
+        secure_storage::load_server_certificate(address).unwrap_or_else(|error| {
+            log::warn!("the trusted certificate of {address} could not be read: {error}");
+            None
+        })
     });
     pinned(pin)
 }
 
-/// TLS with the system's checks and, if any, the certificate of `pin`, as
-/// a QR code passes it on before the player trusts it for good.
-pub fn pinned(pin: Option<String>) -> Result<(ClientConfig, Refused)> {
+/// TLS with the system's checks and, if any, the certificate of `pin`.
+fn pinned(pin: Option<String>) -> Result<(ClientConfig, Refused)> {
     #[cfg(target_os = "android")]
     if !crate::phone::android::certificate_checks_ready() {
         return Err(VaultimeError::Cloud(
@@ -310,6 +313,27 @@ mod tests {
             [Some(fingerprint.clone()), Some(fingerprint.clone())]
         );
         assert_eq!(refused(&address), [None, None]);
+        assert_eq!(served.join().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn a_qr_code_without_a_certificate_takes_the_one_trusted_for_its_address() {
+        let (address, fingerprint, served) = serve_tls(vec![health(), health()]);
+        let check = |pin: Option<&str>| {
+            let api = Server::with_pin(&address, pin.map(str::to_owned)).unwrap();
+            api.send::<serde_json::Value>(api.request(Method::GET, "/healthz", None))
+                .map(|_| ())
+        };
+        assert!(check(None).is_err());
+        trust(&address, &fingerprint).unwrap();
+        assert!(check(None).is_ok());
+        // The code's own certificate comes first.
+        let (_, other, _) = serve_tls(Vec::new());
+        assert!(matches!(
+            check(Some(&other)),
+            Err(VaultimeError::UntrustedCertificate { changed: true, .. })
+        ));
+        assert!(check(Some(&fingerprint)).is_ok());
         assert_eq!(served.join().unwrap().len(), 2);
     }
 
