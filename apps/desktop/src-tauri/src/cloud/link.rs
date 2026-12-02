@@ -22,6 +22,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use x25519_dalek::{PublicKey, StaticSecret};
+use zeroize::{Zeroize, Zeroizing};
 
 use super::account::{SessionReply, keep_session, plain_label_for};
 use super::client::{Refusal, Server, read as read_json};
@@ -55,6 +56,12 @@ pub struct LinkCode {
     /// The fingerprint of the server's own certificate the PC trusts, in
     /// the form `certificate::fingerprint` writes.
     pub pin: Option<String>,
+}
+
+impl Drop for LinkCode {
+    fn drop(&mut self) {
+        self.secret.zeroize();
+    }
 }
 
 impl LinkCode {
@@ -204,7 +211,7 @@ impl Agreement {
                 "the other device sent a key that cannot be used".into(),
             ));
         }
-        let ikm = [shared.as_bytes().as_slice(), secret].concat();
+        let ikm = Zeroizing::new([shared.as_bytes().as_slice(), secret].concat());
         let code: [u8; 4] = derive(Some(&transcript), &ikm, b"vaultime link code v1");
         let digits = u32::from_be_bytes(code) % 10_u32.pow(LINK_CODE_DIGITS);
         Ok(Self {
@@ -226,6 +233,12 @@ impl Agreement {
 
     fn grant_aad(&self) -> Vec<u8> {
         format!("vaultime link grant v1\n{}", hex::encode(&self.transcript)).into_bytes()
+    }
+}
+
+impl Drop for Agreement {
+    fn drop(&mut self) {
+        self.seal_key.zeroize();
     }
 }
 
@@ -618,6 +631,12 @@ struct Joining {
     body: Value,
     claim: [u8; KEY_BYTES],
     agreement: Agreement,
+}
+
+impl Drop for Joining {
+    fn drop(&mut self) {
+        self.claim.zeroize();
+    }
 }
 
 static JOINING: Mutex<Option<PhoneLink>> = Mutex::new(None);

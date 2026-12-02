@@ -15,6 +15,7 @@ use hkdf::Hkdf;
 use hmac::{Hmac, Mac};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::constants::{
     ACCOUNT_KEY_BYTES, DEFAULT_KDF_LANES, DEFAULT_KDF_MEMORY_KIB, DEFAULT_KDF_PASSES,
@@ -139,22 +140,35 @@ pub fn stretch(password: &str, settings: &KdfSettings) -> Result<PasswordKeys> {
         Some(KDF_OUTPUT_BYTES),
     )
     .map_err(|error| VaultimeError::Cloud(format!("invalid stretch settings: {error}")))?;
-    let mut stretched = [0_u8; KDF_OUTPUT_BYTES];
+    let mut stretched = Zeroizing::new([0_u8; KDF_OUTPUT_BYTES]);
     Argon2::new(Algorithm::Argon2id, Version::V0x13, params)
-        .hash_password_into(password.as_bytes(), &settings.salt, &mut stretched)
+        .hash_password_into(password.as_bytes(), &settings.salt, &mut *stretched)
         .map_err(|error| {
             VaultimeError::Cloud(format!("failed to stretch the password: {error}"))
         })?;
     Ok(PasswordKeys {
-        login_key: expand(&stretched, LOGIN_KEY_INFO),
-        key_encryption: expand(&stretched, KEY_ENCRYPTION_INFO),
+        login_key: expand(&*stretched, LOGIN_KEY_INFO),
+        key_encryption: expand(&*stretched, KEY_ENCRYPTION_INFO),
     })
+}
+
+impl Drop for PasswordKeys {
+    fn drop(&mut self) {
+        self.login_key.zeroize();
+        self.key_encryption.zeroize();
+    }
 }
 
 /// The key that sets a new password when the old one is forgotten: 128
 /// random bits the player keeps on paper or in a file.
 #[derive(Clone, PartialEq, Eq)]
 pub struct RecoveryKey([u8; RECOVERY_KEY_BYTES]);
+
+impl Drop for RecoveryKey {
+    fn drop(&mut self) {
+        self.0.zeroize();
+    }
+}
 
 impl RecoveryKey {
     pub fn new() -> Result<Self> {
@@ -233,6 +247,13 @@ impl RecoveryKey {
 pub struct AccountKey {
     key: [u8; ACCOUNT_KEY_BYTES],
     legacy: Option<[u8; ACCOUNT_KEY_BYTES]>,
+}
+
+impl Drop for AccountKey {
+    fn drop(&mut self) {
+        self.key.zeroize();
+        self.legacy.zeroize();
+    }
 }
 
 /// The kind of key a wrap is opened with.
@@ -342,7 +363,7 @@ impl AccountKey {
     }
 
     pub fn from_stored(text: &str) -> Option<Self> {
-        Self::from_plain(&hex::decode(text.trim())?)
+        Self::from_plain(&Zeroizing::new(hex::decode(text.trim())?))
     }
 
     fn wrap(&self, wrapper: &Wrapper) -> Result<String> {
@@ -368,21 +389,25 @@ impl AccountKey {
             return None;
         }
         let (nonce, sealed) = rest.split_at_checked(WRAP_NONCE_BYTES)?;
-        let plain = XChaCha20Poly1305::new(&wrapper.key().into())
-            .decrypt(
-                &XNonce::from(<[u8; WRAP_NONCE_BYTES]>::try_from(nonce).ok()?),
-                Payload {
-                    msg: sealed,
-                    aad: &wrapper.aad(),
-                },
-            )
-            .ok()?;
+        let plain = Zeroizing::new(
+            XChaCha20Poly1305::new(&wrapper.key().into())
+                .decrypt(
+                    &XNonce::from(<[u8; WRAP_NONCE_BYTES]>::try_from(nonce).ok()?),
+                    Payload {
+                        msg: sealed,
+                        aad: &wrapper.aad(),
+                    },
+                )
+                .ok()?,
+        );
         let key = Self::from_plain(&plain)?;
         (key.key_id().eq_ignore_ascii_case(key_id)).then_some(key)
     }
 
-    fn plain(&self) -> Vec<u8> {
-        let mut plain = self.key.to_vec();
+    fn plain(&self) -> Zeroizing<Vec<u8>> {
+        // Room for both, so no copy is left behind when it grows.
+        let mut plain = Zeroizing::new(Vec::with_capacity(2 * ACCOUNT_KEY_BYTES));
+        plain.extend_from_slice(&self.key);
         if let Some(legacy) = &self.legacy {
             plain.extend_from_slice(legacy);
         }

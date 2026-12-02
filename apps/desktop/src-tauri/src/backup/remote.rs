@@ -26,6 +26,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use walkdir::WalkDir;
+use zeroize::Zeroize;
 use zip::CompressionMethod;
 use zip::write::SimpleFileOptions;
 
@@ -335,6 +336,14 @@ struct Keys {
     legacy: Option<[u8; BACKUP_KEY_BYTES]>,
     /// None for a sign-in of 0.7, whose files are not bound.
     account: Option<String>,
+}
+
+impl Drop for Keys {
+    fn drop(&mut self) {
+        self.encrypt.zeroize();
+        self.names.zeroize();
+        self.legacy.zeroize();
+    }
 }
 
 impl Keys {

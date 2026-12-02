@@ -6072,6 +6072,7 @@ dependencies = [
  "x11rb",
  "x25519-dalek",
  "zbus",
+ "zeroize",
  "zip",
 ]
 
