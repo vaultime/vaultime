@@ -25,8 +25,9 @@ pub const ACCESS_TOKEN_TTL_MINUTES: i64 = 15;
 pub const REFRESH_TOKEN_TTL_DAYS: i64 = 30;
 /// Random bytes in a refresh token, before base64url encoding.
 pub const REFRESH_TOKEN_BYTES: usize = 32;
-/// Shortest accepted password, in characters. Same as
-/// `MIN_CLOUD_PASSWORD_CHARS` in `apps/desktop/src/lib/constants.ts`.
+/// Shortest password the sign-up of 0.7 takes, in characters, as 0.7 asked
+/// for it. From 0.8 on the server never sees the password, so only the app
+/// checks it.
 pub const MIN_PASSWORD_CHARS: usize = 10;
 /// Longest email address an account takes, the limit of the address format.
 pub const EMAIL_MAX_CHARS: usize = 254;
