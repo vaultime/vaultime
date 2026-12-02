@@ -121,6 +121,8 @@ export function CloudPage() {
   }
 
   async function fetchBackups(accountId: string) {
+    // Its answer would be dropped, so the spinner would never stop.
+    if (shownAccount.current !== accountId) return;
     setBackupsLoading(true);
     await requestBackups(accountId);
   }
@@ -209,8 +211,11 @@ export function CloudPage() {
     setErrorMessage(null);
     setStatusMessage(null);
 
+    // The player may sign out or into another account meanwhile, whose page this answer is not for.
+    const stillShown = () => shownAccount.current === accountId;
     try {
       const result = await uploadRemoteBackup();
+      if (!stillShown()) return;
       setRemoteBackups((current) => {
         const next = [
           result.backup,
@@ -225,7 +230,7 @@ export function CloudPage() {
         `Cloud backup uploaded with ${result.payload_summary.games_count} games and ${result.payload_summary.sessions_count} sessions.`,
       );
     } catch (error) {
-      setErrorMessage(describeError(error));
+      if (stillShown()) setErrorMessage(describeError(error));
       return;
     } finally {
       setRemoteBackupBusy(false);
@@ -271,8 +276,10 @@ export function CloudPage() {
     setErrorMessage(null);
     setStatusMessage(null);
 
+    const stillShown = () => shownAccount.current === accountId;
     try {
       await deleteBackup(target.id);
+      if (!stillShown()) return;
       setRemoteBackups((current) => {
         const next = current.filter((backup) => backup.id !== target.id);
         persistCachedBackups(accountId, next);
@@ -280,7 +287,7 @@ export function CloudPage() {
       });
       setStatusMessage("Cloud backup deleted.");
     } catch (error) {
-      setErrorMessage(describeError(error));
+      if (stillShown()) setErrorMessage(describeError(error));
     } finally {
       setDeleteDialogOpen(false);
       setRemoteBackupBusy(false);

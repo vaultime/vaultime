@@ -17,6 +17,7 @@ import type {
 } from "@/lib/types";
 import { CloudSessionContext, type CloudSessionContextValue } from "./cloud-context";
 import { CloudPage } from "./CloudPage";
+import { loadCachedBackups } from "./backups";
 import { fakeSettings } from "@/test/settings";
 
 vi.mock("@tauri-apps/plugin-log", () => ({ warn: vi.fn(async () => {}) }));
@@ -283,5 +284,24 @@ describe("the account on the Cloud page", () => {
 
     await act(async () => answer([]));
     expect(screen.getByText("Just now")).toBeTruthy();
+  });
+
+  it("leaves the account shown alone when an upload of the one before answers late", async () => {
+    window.localStorage.clear();
+    let upload: (result: unknown) => void = () => {};
+    const uploadRemoteBackup = vi.fn().mockReturnValueOnce(new Promise((resolve) => (upload = resolve)));
+    const { update } = renderPage(cloudBackup("this-pc"), restored(null), { uploadRemoteBackup });
+    expect(await screen.findByText("Before the reinstall")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Back up now" }));
+    await waitFor(() => expect(uploadRemoteBackup).toHaveBeenCalledOnce());
+
+    update({ account: { ...ACCOUNT, account_id: "account-2" }, listBackups: vi.fn(async () => []) });
+    expect(await screen.findByText("No backups on the server yet.")).toBeTruthy();
+    const uploaded = { ...cloudBackup("this-pc"), id: "backup-2", label: "Just now" };
+    await act(async () => upload({ backup: uploaded, payload_summary: { games_count: 7, sessions_count: 38 } }));
+    expect(screen.queryByText("Just now")).toBeNull();
+    expect(screen.queryByText("Loading backups")).toBeNull();
+    expect(screen.getByRole<HTMLButtonElement>("button", { name: "Reload" }).disabled).toBe(false);
+    expect(loadCachedBackups("account-1")?.map((backup) => backup.id)).toEqual(["backup-1"]);
   });
 });
