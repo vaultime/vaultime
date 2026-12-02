@@ -2,10 +2,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 // Writes the notices of the software and fonts the app bundles, for the
-// installers and Settings, About. Run by `npm run dev` and `npm run build`.
+// installers and Settings, About. Tauri runs it before every dev and build
+// run, as beforeDevCommand and beforeBuildCommand in tauri.conf.json.
 //   node scripts/third-party-notices.mjs [--frontend <file>]
 // With --frontend it writes only the npm packages into <file>, for the demo
-// on the website, which runs the frontend alone.
+// on the website and the sample UI of the layout checks, which run the
+// frontend alone.
 // Reads the Rust crates through `cargo metadata`, those every platform build
 // links in, and the npm packages the frontend ships from package-lock.json.
 // Each license text appears once, with every package that comes with it.
