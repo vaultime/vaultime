@@ -123,6 +123,8 @@ jobs:
             os: ubuntu-24.04
           - platform: Windows
             os: windows-latest
+          - platform: macOS
+            os: macos-latest
     runs-on: ${{ matrix.os }}
     defaults:
       run:
