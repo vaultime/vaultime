@@ -122,17 +122,28 @@ struct NewPassword {
 
 impl NewPassword {
     fn of(password: &str, key: &AccountKey, sign_out_others: bool) -> Result<Self> {
+        Self::with_keys(password, key, sign_out_others).map(|(new, _, _)| new)
+    }
+
+    /// The same with the keys the password gives and how it was stretched,
+    /// for a sign-in with it right after.
+    fn with_keys(
+        password: &str,
+        key: &AccountKey,
+        sign_out_others: bool,
+    ) -> Result<(Self, PasswordKeys, KdfSettings)> {
         if let Some(problem) = new_password_problem(password) {
             return Err(VaultimeError::Invalid(problem));
         }
         let settings = KdfSettings::new()?;
         let keys = stretch(password, &settings)?;
-        Ok(Self {
+        let new = Self {
             kdf: settings.wire(),
             login_key: hex::encode(&keys.login_key),
             password_wrap: key.wrap_with_password(&keys, &settings)?,
             sign_out_others,
-        })
+        };
+        Ok((new, keys, settings))
     }
 }
 
@@ -418,9 +429,21 @@ pub fn sign_in(address: &str, username: &str, password: &str, device: &ThisDevic
     store_answers()?;
     let server = Server::new(address)?;
     let (reply, keys, settings) = log_in(&server, username, password)?;
-    let key = AccountKey::open_password_wrap(&reply.password_wrap, &keys, &settings, &reply.key_id)
+    open_and_register(&server, &reply, &keys, &settings, device)
+}
+
+/// Opens the account key a sign-in handed out with the password's `keys`
+/// and registers this device with it.
+fn open_and_register(
+    server: &Server,
+    reply: &SignInReply,
+    keys: &PasswordKeys,
+    settings: &KdfSettings,
+    device: &ThisDevice,
+) -> Result<()> {
+    let key = AccountKey::open_password_wrap(&reply.password_wrap, keys, settings, &reply.key_id)
         .ok_or_else(foreign_key)?;
-    register(&server, &reply.challenge, &key, device)
+    register(server, &reply.challenge, &key, device)
 }
 
 /// Sets a new password with the recovery key and signs this device in with
@@ -456,7 +479,7 @@ pub fn recover(
     })?;
     let key = AccountKey::open_recovery_wrap(&reply.recovery_wrap, &recovery, &reply.key_id)
         .ok_or_else(foreign_key)?;
-    let body = NewPassword::of(new_password, &key, false)?;
+    let (body, keys, settings) = NewPassword::with_keys(new_password, &key, false)?;
     let _: () = server
         .signed(
             Method::POST,
@@ -466,7 +489,10 @@ pub fn recover(
             (&reply.challenge, &key.signing_key()),
         )?
         .map_err(Refusal::into_error)?;
-    sign_in(address, username, new_password, device)
+    // This device just stretched the new password, so it signs in with
+    // those keys instead of asking how to stretch it.
+    let signed_in = log_in_with(&server, username.trim(), &keys)?;
+    open_and_register(&server, &signed_in, &keys, &settings, device)
 }
 
 /// Sets a new password from this signed-in device, after the current one is
@@ -614,12 +640,17 @@ fn log_in(
     )?;
     let settings = KdfSettings::from_wire(&wire)?;
     let keys = stretch(password, &settings)?;
+    Ok((log_in_with(server, username, &keys)?, keys, settings))
+}
+
+/// Asks the server for the sign-in with the login key of `keys`.
+fn log_in_with(server: &Server, username: &str, keys: &PasswordKeys) -> Result<SignInReply> {
     let answer: Answer<SignInReply> = server.send(
         server
             .request(Method::POST, "/v2/auth/login", None)
             .json(&json!({ "username": username, "login_key": hex::encode(&keys.login_key) })),
     )?;
-    let reply = answer.map_err(|refusal| {
+    answer.map_err(|refusal| {
         if refusal.status != StatusCode::UNAUTHORIZED {
             return refusal.into_error();
         }
@@ -630,8 +661,7 @@ fn log_in(
             ""
         };
         VaultimeError::Invalid(format!("the username or password is wrong.{hint}"))
-    })?;
-    Ok((reply, keys, settings))
+    })
 }
 
 /// Registers this device with a challenge of the sign-in and keeps its
@@ -874,7 +904,8 @@ mod tests {
             "recovery_wrap": key.wrap_with_recovery(&recovery).unwrap(),
             "key_id": key.key_id(),
         });
-        // The sign-in after it ends at a server that went away meanwhile.
+        // The sign-in after it, with the keys of the new password, ends at
+        // a server that went away meanwhile.
         let (address, served) = serve(vec![
             ("200 OK", reply.to_string()),
             ("204 No Content", String::new()),
@@ -892,6 +923,8 @@ mod tests {
         let body = requests[1].json();
         assert_eq!(body["sign_out_others"], false);
         opens_with(&body, new, &key);
+        assert!(requests[2].head.starts_with("POST /v2/auth/login "));
+        assert_eq!(requests[2].json()["login_key"], body["login_key"]);
         let (challenge, signature) = requests[1]
             .header("vaultime-signature")
             .unwrap()
