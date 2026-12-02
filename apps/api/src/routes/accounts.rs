@@ -300,6 +300,9 @@ pub async fn login(
     Json(payload): Json<LoginKeyRequest>,
 ) -> AppResult<Json<SignInResponse>> {
     let name = sign_in_name(&payload.username)?;
+    // Before the try counts, as a malformed key never reaches the limit per
+    // address that keeps one client from making the owner wait.
+    let presented = login_hash(&LoginKind::Password, &payload.login_key)?;
     let client = client_key(peer, &headers);
     let name_and_client = format!("{name} {client}");
     let limits = &state.limits;
@@ -310,7 +313,6 @@ pub async fn login(
     }
     let failures_key = failures::name_key(&name);
     failures::attempt(&state.db, &failures_key).await?;
-    let presented = login_hash(&LoginKind::Password, &payload.login_key)?;
 
     let row = sqlx::query_as::<_, (Uuid, String, String, String, String)>(
         "SELECT a.id, a.access_state, k.login_hash, k.password_wrap, k.key_id
@@ -645,6 +647,9 @@ mod tests {
             .sign_up_with_keys(&anna, anna.signature_of_body())
             .await;
         server.sign_up("player@example.com").await;
+        // A malformed key is refused before it counts.
+        let (status, _) = server.log_in("carol", "x").await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
         let wrong = NewAccount::new("ben").login_key();
         for (name, key) in [
             ("anna", wrong.clone()),
