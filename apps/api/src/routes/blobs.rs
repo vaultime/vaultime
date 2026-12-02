@@ -19,6 +19,7 @@ use uuid::Uuid;
 use super::backups::{is_sha256_hex, receive_body, remove_file_if_present, stored_file_response};
 use crate::AppState;
 use crate::auth::AccountSession;
+use crate::config::Config;
 use crate::constants::{BYTES_PER_GIB, BYTES_PER_MIB, MAX_BLOB_IDS_PER_REQUEST};
 use crate::error::{AppError, AppResult};
 use crate::models::{MissingBlobsRequest, MissingBlobsResponse, StorageResponse};
@@ -57,7 +58,7 @@ pub async fn upload_blob<A: AccountSession>(
     }
 
     // The declared length turns a hopeless upload away before it starts.
-    let room = upload_room(&state, auth.account_id()).await?;
+    let room = artwork_room(&state, auth.account_id()).await?;
     let declared = request
         .headers()
         .get(CONTENT_LENGTH)
@@ -233,11 +234,43 @@ pub(super) async fn account_usage(state: &AppState, account_id: Uuid) -> AppResu
 /// room only once the new one is stored. A failed upload so never costs an
 /// old backup.
 pub(super) async fn upload_room(state: &AppState, account_id: Uuid) -> AppResult<i64> {
-    Ok(state
-        .config
+    Ok(room_beside(
+        &state.config,
+        account_usage(state, account_id).await?,
+    ))
+}
+
+/// What an upload may add to an account that stores `usage` bytes.
+fn room_beside(config: &Config, usage: i64) -> i64 {
+    config
         .max_account_bytes
-        .saturating_add(state.config.max_backup_bytes)
-        .saturating_sub(account_usage(state, account_id).await?))
+        .saturating_add(config.max_backup_bytes)
+        .saturating_sub(usage)
+}
+
+/// What an artwork upload may add. Up to the account's storage anything
+/// goes, as a backup's artwork arrives before the backup that refers to it.
+/// Past it only while the artwork no backup refers to stays within one
+/// backup's worth, so a session that uploads made-up artwork cannot take the
+/// room past the storage that the next backup needs.
+async fn artwork_room(state: &AppState, account_id: Uuid) -> AppResult<i64> {
+    let (usage, unreferenced) = sqlx::query_as::<_, (i64, i64)>(
+        "SELECT
+             COALESCE((SELECT SUM(size_bytes) FROM cloud_backups WHERE account_id = $1), 0)::BIGINT
+           + COALESCE((SELECT SUM(size_bytes) FROM cloud_blobs WHERE account_id = $1), 0)::BIGINT,
+             COALESCE((SELECT SUM(b.size_bytes) FROM cloud_blobs b
+                       WHERE b.account_id = $1 AND NOT EXISTS (
+                           SELECT 1 FROM cloud_backup_blobs r
+                           WHERE r.account_id = b.account_id AND r.blob_id = b.id
+                       )), 0)::BIGINT",
+    )
+    .bind(account_id)
+    .fetch_one(&state.db)
+    .await?;
+    let config = &state.config;
+    let below_storage = config.max_account_bytes.saturating_sub(usage);
+    let past_storage = config.max_backup_bytes.saturating_sub(unreferenced);
+    Ok(room_beside(config, usage).min(below_storage.max(past_storage)))
 }
 
 /// Storage the account keeps: its backups and the artwork they refer to.
@@ -351,7 +384,9 @@ mod tests {
 mod db_tests {
     use axum::http::{Method, StatusCode};
     use serde_json::{Value, json};
+    use sha2::{Digest, Sha256};
     use sqlx::PgPool;
+    use uuid::Uuid;
 
     use crate::testing::{NewAccount, Server, error_of};
 
@@ -485,6 +520,60 @@ mod db_tests {
             .await;
         assert_eq!(status, StatusCode::NOT_FOUND);
         assert_eq!(missing(&server, &other, &[id(4)]).await, json!([id(4)]));
+    }
+
+    #[sqlx::test]
+    async fn artwork_no_backup_needs_keeps_the_room_a_backup_needs(db: PgPool) {
+        let server = Server::new(db);
+        let anna = NewAccount::new("anna");
+        let pc = server.sign_up_device(&anna).await.access;
+        let art = vec![7_u8; 1000];
+        let put_art = |index: u8| {
+            let (server, pc, art) = (&server, pc.clone(), art.clone());
+            async move {
+                let path = format!("/v2/blobs/{}", id(index));
+                let octets = "application/octet-stream";
+                server
+                    .raw(Method::PUT, &path, Some(&pc), octets, art)
+                    .await
+                    .0
+            }
+        };
+
+        // Up to the storage, 4096 bytes here, artwork comes in before its backup.
+        for index in 1..=4 {
+            assert_eq!(put_art(index).await, StatusCode::CREATED);
+        }
+        // Past it only within one backup's worth, 1024 bytes, of artwork no
+        // backup refers to.
+        assert_eq!(put_art(5).await, StatusCode::PAYLOAD_TOO_LARGE);
+
+        // So a backup still finds its room past the storage.
+        let content = vec![9_u8; 1000];
+        let backup = Uuid::new_v4();
+        sqlx::query(
+            "INSERT INTO cloud_backups (id, account_id, storage_key, checksum, size_bytes,
+                 backup_created_at, status)
+             SELECT $1, id, id::text || '/' || $1::text || '.vaultime.enc', $2, 0, NOW(),
+                 'pending'
+             FROM cloud_accounts WHERE username = 'anna'",
+        )
+        .bind(backup)
+        .bind(hex::encode(Sha256::digest(&content)))
+        .execute(&server.db)
+        .await
+        .unwrap();
+        let path = format!("/v2/backups/{backup}/content");
+        let octets = "application/octet-stream";
+        let (status, answer) = server
+            .raw(Method::PUT, &path, Some(&pc), octets, content)
+            .await;
+        assert_eq!(
+            status,
+            StatusCode::OK,
+            "{}",
+            String::from_utf8_lossy(&answer)
+        );
     }
 
     #[sqlx::test]
