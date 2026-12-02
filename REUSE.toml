@@ -50,6 +50,16 @@ SPDX-FileCopyrightText = [
 ]
 SPDX-License-Identifier = "Apache-2.0 OR MIT"
 
+# The rules that keep Vaultime's data out of Android's own backups, written
+# for Vaultime and not from a template.
+[[annotations]]
+path = [
+  "apps/desktop/src-tauri/gen/android/app/src/main/res/xml/backup_rules.xml",
+  "apps/desktop/src-tauri/gen/android/app/src/main/res/xml/data_extraction_rules.xml",
+]
+SPDX-FileCopyrightText = "2026 Dominik Schwimmbeck"
+SPDX-License-Identifier = "GPL-3.0-or-later"
+
 # The Gradle wrapper.
 [[annotations]]
 path = [
