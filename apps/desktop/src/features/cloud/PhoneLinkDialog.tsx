@@ -67,6 +67,8 @@ function PhoneLinkContent({ onClose, onJoined }: { onClose: () => void; onJoined
   // A link the server may still hold, which closing the dialog ends.
   const linkOpen = useRef(false);
   const closed = useRef(false);
+  // The protection `showCode` took before the code's first frame, until the effect below takes it over.
+  const handedHold = useRef(false);
   const state = status?.state ?? (link ? "waiting" : null);
   const live = state !== null && LIVE.has(state);
   const showingCode = state === "waiting";
@@ -81,13 +83,15 @@ function PhoneLinkContent({ onClose, onJoined }: { onClose: () => void; onJoined
     return () => {
       closed.current = true;
       endOnClose();
+      if (handedHold.current) void protectWindow(false).catch(() => {});
     };
   }, []);
 
-  // `showCode` protects the window before the code's first frame, this lifts it once the code goes.
+  // Holds the protection while the code shows, the one `showCode` handed over or its own.
   useEffect(() => {
     if (!showingCode) return;
-    void protectWindow(true).catch(() => {});
+    if (handedHold.current) handedHold.current = false;
+    else void protectWindow(true).catch(() => {});
     return () => void protectWindow(false).catch(() => {});
   }, [showingCode]);
 
@@ -141,10 +145,8 @@ function PhoneLinkContent({ onClose, onJoined }: { onClose: () => void; onJoined
       if (closed.current) return endLink();
       // The code holds the link's secret, so no frame of it reaches a shared screen.
       await protectWindow(true).catch(() => {});
-      if (closed.current) {
-        void protectWindow(false).catch(() => {});
-        return;
-      }
+      if (closed.current) return void protectWindow(false).catch(() => {});
+      handedHold.current = true;
       setLink(opened);
     });
 

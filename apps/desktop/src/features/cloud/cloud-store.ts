@@ -42,6 +42,7 @@ import {
   discardCloudMerge as discardCloudMergeCommand,
   isDevelopmentBuild,
   mayReachServer,
+  protectWindow,
   trustServerCertificate,
 } from "@/lib/tauri";
 import type { AutoMerge, CloudAccount, CloudServerInfo, GameChoice, OldAccount } from "@/lib/types";
@@ -347,13 +348,24 @@ export class CloudStore {
     await this.readAccount();
   }
 
-  /** Shows a new recovery key until the player says they saved it. */
-  private showRecoveryKey(key: string, replaced: boolean) {
+  /**
+   * Shows a new recovery key until the player says they saved it. The key
+   * sets a new password on its own, so on a desktop the window is out of
+   * shared screens before its first frame and until it closes.
+   */
+  private async showRecoveryKey(key: string, replaced: boolean) {
+    if (!PHONE) {
+      await protectWindow(true).catch(() => {});
+      // A key shown meanwhile holds the protection already.
+      if (this.state.recoveryKey) void protectWindow(false).catch(() => {});
+    }
     this.set({ recoveryKey: { key, replaced } });
   }
 
   readonly dismissRecoveryKey = () => {
+    if (!this.state.recoveryKey) return;
     this.set({ recoveryKey: null });
+    if (!PHONE) void protectWindow(false).catch(() => {});
   };
 
   readonly signIn = async (server: string, username: string, password: string) => {
@@ -371,7 +383,7 @@ export class CloudStore {
       throw error;
     });
     // Shown before anything else can fail, as the account exists from here.
-    this.showRecoveryKey(recoveryKey, false);
+    await this.showRecoveryKey(recoveryKey, false);
     await this.signedInAnew();
   };
 
@@ -391,7 +403,7 @@ export class CloudStore {
       if (coreErrorKind(error) === "signed_out") await this.readAccount().catch(logFailure("reading the cloud sign-in again"));
       throw error;
     }
-    this.showRecoveryKey(recoveryKey, false);
+    await this.showRecoveryKey(recoveryKey, false);
     await this.signedInAnew();
   };
 
@@ -401,7 +413,7 @@ export class CloudStore {
 
   /** Replaces the recovery key and shows the new one. */
   readonly newRecoveryKey = async () => {
-    this.showRecoveryKey(await this.signedIn(cloudNewRecoveryKey), true);
+    await this.showRecoveryKey(await this.signedIn(cloudNewRecoveryKey), true);
   };
 
   readonly signOut = async () => {

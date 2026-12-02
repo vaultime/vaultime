@@ -8,10 +8,7 @@ import { RecoveryKeyDialog } from "./RecoveryKeyDialog";
 
 const platform = vi.hoisted(() => ({ saveFileDialog: vi.fn<() => Promise<string | null>>() }));
 vi.mock("@/lib/platform", async (original) => ({ ...(await original<object>()), ...platform, CAN: { useFiles: true } }));
-const core = vi.hoisted(() => ({
-  cloudSaveRecoveryKey: vi.fn(async (path: string) => path),
-  protectWindow: vi.fn(async (protect: boolean) => void protect),
-}));
+const core = vi.hoisted(() => ({ cloudSaveRecoveryKey: vi.fn(async (path: string) => path) }));
 vi.mock("@/lib/tauri", async (original) => ({ ...(await original<object>()), ...core }));
 
 const KEY = "7KQ2-M9XT-RAH4-WP3N-ZD8B-VC6F-EJ1G";
@@ -33,15 +30,6 @@ function renderKey(replaced = false) {
 }
 
 describe("the recovery key", () => {
-  it("keeps the window out of shared screens while it shows", async () => {
-    core.protectWindow.mockClear();
-    renderKey();
-    await waitFor(() => expect(core.protectWindow).toHaveBeenLastCalledWith(true));
-    fireEvent.click(screen.getByRole("checkbox"));
-    fireEvent.click(screen.getByRole("button", { name: "Done" }));
-    await waitFor(() => expect(core.protectWindow).toHaveBeenLastCalledWith(false));
-  });
-
   it("closes only once the player says they keep it", () => {
     const dismiss = renderKey();
     expect(screen.getByLabelText("Recovery key").textContent).toBe(KEY);

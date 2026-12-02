@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { OpenedPairing, PairingStatus } from "@/lib/types";
 import { AddDeviceDialog } from "./AddDeviceDialog";
@@ -50,6 +50,8 @@ function renderDialog(next: (answered: boolean | null) => PairingStatus | null) 
 }
 
 const code = () => screen.queryByRole("img", { name: "Code for your device" });
+/** Holds of the window's protection taken and not let go of. */
+const held = () => core.protectWindow.mock.calls.reduce((holds, [protect]) => holds + (protect ? 1 : -1), 0);
 
 describe("adding a device", () => {
   beforeEach(() => {
@@ -66,8 +68,32 @@ describe("adding a device", () => {
     await waitFor(() => expect(code()).not.toBeNull());
     expect(screen.getByText("192.168.1.20:41234")).toBeTruthy();
     expect(screen.getByText("7K2M 9QXA 4TRB WJ5N 8HCP 3DYF E6V")).toBeTruthy();
-    await waitFor(() => expect(core.protectWindow).toHaveBeenLastCalledWith(true));
     await waitFor(() => expect(core.pairingStatus).toHaveBeenCalled());
+    expect(held()).toBe(1);
+  });
+
+  it("protects the window before the code paints", async () => {
+    let protect = () => {};
+    core.protectWindow.mockImplementationOnce(() => new Promise((resolve) => (protect = () => resolve(undefined))));
+    renderDialog(() => ({ state: "open" }));
+    fireEvent.click(screen.getByRole("button", { name: "Show the code" }));
+    await waitFor(() => expect(core.protectWindow).toHaveBeenCalledWith(true));
+    expect(code()).toBeNull();
+    expect(screen.queryByText("7K2M 9QXA 4TRB WJ5N 8HCP 3DYF E6V")).toBeNull();
+    await act(async () => protect());
+    expect(code()).not.toBeNull();
+  });
+
+  it("lifts the protection when the dialog closes before the code shows", async () => {
+    let protect = () => {};
+    core.protectWindow.mockImplementationOnce(() => new Promise((resolve) => (protect = () => resolve(undefined))));
+    const { close } = renderDialog(() => ({ state: "open" }));
+    fireEvent.click(screen.getByRole("button", { name: "Show the code" }));
+    await waitFor(() => expect(core.protectWindow).toHaveBeenCalledWith(true));
+    close();
+    await act(async () => protect());
+    expect(held()).toBe(0);
+    expect(core.pairingClose).toHaveBeenCalledOnce();
   });
 
   it("pairs a device only once the player lets it", async () => {
@@ -77,7 +103,7 @@ describe("adding a device", () => {
     fireEvent.click(screen.getByRole("button", { name: "Show the code" }));
     expect(await screen.findByText("Let Pixel 9 pair?")).toBeTruthy();
     expect(code()).toBeNull();
-    await waitFor(() => expect(core.protectWindow).toHaveBeenLastCalledWith(false));
+    await waitFor(() => expect(held()).toBe(0));
     expect(core.pairingAnswer).not.toHaveBeenCalled();
 
     fireEvent.click(screen.getByRole("button", { name: "Let it pair" }));
@@ -99,6 +125,7 @@ describe("adding a device", () => {
     await waitFor(() => expect(code()).not.toBeNull());
     open.close();
     await waitFor(() => expect(core.pairingClose).toHaveBeenCalledTimes(2));
+    expect(held()).toBe(0);
   });
 
   it("says why a code ended and offers a new one", async () => {

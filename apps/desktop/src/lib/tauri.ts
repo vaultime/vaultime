@@ -189,9 +189,17 @@ export async function cloudDescribeDevice(): Promise<void> {
   return invoke<void>("cloud_describe_device");
 }
 
-/** On a desktop, keeps the window out of screenshots and shared screens while it shows a secret. */
+// Dialogs that show a secret can overlap, so one closing must not lift the protection another needs.
+let windowHolds = 0;
+
+/**
+ * On a desktop, keeps the window out of screenshots and shared screens while
+ * it shows a secret. Every call with true holds the protection until one call
+ * with false lets go of it, and the window stays protected while any hold it.
+ */
 export async function protectWindow(protect: boolean): Promise<void> {
-  return invoke<void>("protect_window", { protected: protect });
+  windowHolds = Math.max(0, windowHolds + (protect ? 1 : -1));
+  return invoke<void>("protect_window", { protected: windowHolds > 0 });
 }
 
 /** The devices this one paired with over the network at home. */

@@ -17,6 +17,7 @@ import {
   cloudSignOut,
   cloudSignUp,
   isDevelopmentBuild,
+  protectWindow,
   trustServerCertificate,
 } from "@/lib/tauri";
 import type { AutoMerge, CloudAccount, CloudServerInfo } from "@/lib/types";
@@ -212,6 +213,33 @@ describe("the recovery key", () => {
     fireEvent.click(screen.getByRole("checkbox"));
     fireEvent.click(screen.getByRole("button", { name: "Done" }));
     await waitFor(() => expect(seen.current?.recoveryKey).toBeNull());
+  });
+
+  it("keeps the window out of shared screens from before its first frame until it closes", async () => {
+    vi.mocked(cloudAccount).mockResolvedValueOnce(null);
+    vi.mocked(cloudSignUp).mockResolvedValueOnce("7KQ2-M9XT-RAH4-WP3N-ZD8B-VC6F-EJ1G");
+    let protect = () => {};
+    vi.mocked(protectWindow)
+      .mockClear()
+      .mockImplementationOnce(() => new Promise((resolve) => (protect = () => resolve())));
+    const { seen, element } = watch();
+    start({ cloud_backup: "true" }, true, element);
+    await waitFor(() => expect(seen.current?.initializing).toBe(false));
+    let signedUp = Promise.resolve();
+    act(() => {
+      signedUp = seen.current!.signUp(ACCOUNT.server, "player", "four words in a row", null);
+    });
+    await waitFor(() => expect(protectWindow).toHaveBeenCalledWith(true));
+    expect(screen.queryByRole("dialog")).toBeNull();
+
+    await act(async () => {
+      protect();
+      await signedUp;
+    });
+    expect((await screen.findByRole("dialog")).textContent).toContain("7KQ2-M9XT-RAH4-WP3N-ZD8B-VC6F-EJ1G");
+    fireEvent.click(screen.getByRole("checkbox"));
+    fireEvent.click(screen.getByRole("button", { name: "Done" }));
+    expect(vi.mocked(protectWindow).mock.calls).toEqual([[true], [false]]);
   });
 
   it("shows even when reading the new sign-in fails, as the account exists", async () => {

@@ -35,6 +35,8 @@ function renderDialog(answer: (approved: boolean) => LinkStatus) {
 }
 
 const code = () => screen.queryByRole("img", { name: "Code for your phone" });
+/** Holds of the window's protection taken and not let go of. */
+const held = () => core.protectWindow.mock.calls.reduce((holds, [protect]) => holds + (protect ? 1 : -1), 0);
 
 describe("adding a phone", () => {
   beforeEach(() => core.protectWindow.mockClear());
@@ -49,8 +51,8 @@ describe("adding a phone", () => {
     expect(code()?.querySelector("path")?.getAttribute("d")).toBe(
       "M0 0h1v1h-1zM2 0h1v1h-1zM1 1h1v1h-1zM0 2h1v1h-1zM2 2h1v1h-1z",
     );
-    await waitFor(() => expect(core.protectWindow).toHaveBeenLastCalledWith(true));
     await waitFor(() => expect(cloud.linkStatus).toHaveBeenCalled());
+    expect(held()).toBe(1);
   });
 
   it("protects the window before the code paints", async () => {
@@ -72,7 +74,7 @@ describe("adding a phone", () => {
     await waitFor(() => expect(core.protectWindow).toHaveBeenCalledWith(true));
     close();
     await act(async () => protect());
-    expect(core.protectWindow).toHaveBeenLastCalledWith(false);
+    expect(held()).toBe(0);
   });
 
   it("ends a link that opened after the dialog closed", async () => {
@@ -94,7 +96,7 @@ describe("adding a phone", () => {
     expect(await screen.findByLabelText("Digits 4 8 2 9 1 5")).toBeTruthy();
     expect(screen.getByText("Let Pixel 9 in?")).toBeTruthy();
     expect(code()).toBeNull();
-    await waitFor(() => expect(core.protectWindow).toHaveBeenLastCalledWith(false));
+    await waitFor(() => expect(held()).toBe(0));
     expect(cloud.approveLink).not.toHaveBeenCalled();
 
     fireEvent.click(screen.getByRole("button", { name: "Let it in" }));
@@ -117,7 +119,7 @@ describe("adding a phone", () => {
     await waitFor(() => expect(code()).not.toBeNull());
     waiting.close();
     await waitFor(() => expect(waiting.cloud.closeLink).toHaveBeenCalledOnce());
-    await waitFor(() => expect(core.protectWindow).toHaveBeenLastCalledWith(false));
+    expect(held()).toBe(0);
   });
 
   it("says why a link ended and offers a new code", async () => {

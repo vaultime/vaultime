@@ -83,6 +83,9 @@ function AddDeviceContent({
   const [error, setError] = useState<string | null>(null);
   const codeOpen = useRef(false);
   const mounted = useRef(true);
+  // The protection `showCode` took before the code's first frame, until the
+  // effect below takes it over.
+  const handedHold = useRef(false);
   const state = status?.state ?? (code ? "open" : null);
   const live = state !== null && LIVE.has(state);
   const showingCode = state === "open";
@@ -97,12 +100,16 @@ function AddDeviceContent({
     return () => {
       mounted.current = false;
       endOnClose();
+      if (handedHold.current) void protectWindow(false).catch(() => {});
     };
   }, []);
 
+  // Holds the protection while the code shows, the one `showCode` handed over
+  // or its own.
   useEffect(() => {
     if (!showingCode) return;
-    void protectWindow(true).catch(() => {});
+    if (handedHold.current) handedHold.current = false;
+    else void protectWindow(true).catch(() => {});
     return () => void protectWindow(false).catch(() => {});
   }, [showingCode]);
 
@@ -157,6 +164,10 @@ function AddDeviceContent({
       codeOpen.current = true;
       // The dialog closed while the code opened.
       if (!mounted.current) return endCode();
+      // The code pairs a device, so no frame of it reaches a shared screen.
+      await protectWindow(true).catch(() => {});
+      if (!mounted.current) return void protectWindow(false).catch(() => {});
+      handedHold.current = true;
       setCode(opened);
     });
 
