@@ -11,7 +11,7 @@ import { RadioGroup } from "@/components/ui/radio-group";
 import { Switch } from "@/components/ui/switch";
 import { useAppearance } from "@/features/appearance/appearance-context";
 import { useLibrary } from "@/features/library/library-context";
-import { HOUR_MS, SHARE_COPIED_NOTE_MS, SHARE_FORMATS, SHARE_TOP_GAMES } from "@/lib/constants";
+import { SHARE_COPIED_NOTE_MS, SHARE_FORMATS, SHARE_TOP_GAMES } from "@/lib/constants";
 import { CAN, DEVICE, saveFileDialog } from "@/lib/platform";
 import { radioTabIndex } from "@/lib/radio-group";
 import {
@@ -32,7 +32,7 @@ import * as api from "@/lib/tauri";
 import type { ThemeMode } from "@/lib/theme";
 import { formatHoursShort } from "@/lib/time";
 import { cn, describeError } from "@/lib/utils";
-import { plural } from "@/lib/words";
+import { amountWords, plural } from "@/lib/words";
 import { drawShareCard, type CardLook } from "./share-card-draw";
 
 const FORMAT_NAMES: Record<ShareFormat, { label: string; hint: string }> = {
@@ -247,7 +247,7 @@ export function ShareYearDialog({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="h-[min(760px,calc(100dvh-2rem))] w-[min(1180px,calc(100%-2rem))] max-w-none grid-cols-1 grid-rows-[minmax(0,1fr)] gap-0 overflow-hidden p-0 sm:max-w-none [&>[data-slot=dialog-close]]:z-20">
         <div className="grid min-h-0 grid-cols-[minmax(0,1fr)_300px]">
-          <CardPreview card={card} options={options} look={look} year={stats.year}>
+          <CardPreview card={card} options={options} look={look} year={stats.year} now={year.now}>
             <SidePanel
               year={stats.year}
               format={format}
@@ -296,12 +296,14 @@ function CardPreview({
   options,
   look,
   year,
+  now,
   children,
 }: {
   card: ShareCard | null;
   options: ShareOptions;
   look: CardLook;
   year: number;
+  now: Date;
   children: ReactNode;
 }) {
   const frame = useRef<HTMLDivElement>(null);
@@ -340,7 +342,7 @@ function CardPreview({
   const { width, height } = SHARE_FORMATS[format];
   const scale = previewScale(format, box.width, box.height);
   const summary = card
-    ? `${card.year} in play: ${Math.floor(card.activeMs / HOUR_MS)} hours of active play on ${plural(card.daysPlayed, "day")}.`
+    ? `${card.year} in play: ${amountWords(card.activeMs)} of active play on ${plural(card.daysPlayed, "day")}.`
     : "";
 
   return (
@@ -363,10 +365,16 @@ function CardPreview({
             />
           ) : (
             <div className="max-w-[420px] text-center">
-              <p className="font-display text-2xl leading-tight">Nothing to share for {year} yet</p>
-              <p className="font-prose mt-3 text-story-sm leading-snug text-soft">
-                Once you play, your year fills in here, day by day.
-              </p>
+              {year < now.getFullYear() ? (
+                <p className="font-display text-2xl leading-tight">Nothing played in {year}</p>
+              ) : (
+                <>
+                  <p className="font-display text-2xl leading-tight">Nothing to share for {year} yet</p>
+                  <p className="font-prose mt-3 text-story-sm leading-snug text-soft">
+                    Once you play, your year fills in here, day by day.
+                  </p>
+                </>
+              )}
             </div>
           )}
         </div>
@@ -552,7 +560,9 @@ function SidePanel({
           </Notice>
         )}
       </div>
-      {!empty && <div className="flex flex-col gap-2 border-t border-rule px-6 py-4 [&>button]:w-full">{actions}</div>}
+      {!empty && actions && (
+        <div className="flex flex-col gap-2 border-t border-rule px-6 py-4 [&>button]:w-full">{actions}</div>
+      )}
     </div>
   );
 }
