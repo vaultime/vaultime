@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ArchiveRestore, FolderSync, GitMerge } from "lucide-react";
 import { Notice, PageRow, PageSection } from "@/components/layout/Page";
 import { Button } from "@/components/ui/button";
@@ -29,6 +29,15 @@ function pcHint(pc: FolderPc, waiting: AutoMerge | undefined): string {
   return backupHint(pc, waiting);
 }
 
+/**
+ * Lets go of the copy a merge or restore preview put together. The hourly
+ * merge leaves a PC out while its copy is there, so every way out of a
+ * preview lets it go.
+ */
+function letGo(deviceId: string): Promise<void> {
+  return api.discardSyncMerge(deviceId).catch(() => {});
+}
+
 /** The sync folder: where it is, the backups of this PC and the others in it, their merges and restores. */
 export function SyncFolderSection({
   onError,
@@ -51,6 +60,12 @@ export function SyncFolderSection({
   const [restoring, setRestoring] = useState<{ deviceId: string; summary: LocalBackupSummary } | null>(null);
   // Taking over the backup's PC is right when this PC is that one set up again.
   const [takeOver, setTakeOver] = useState(true);
+  // The PCs whose previews are open, let go when Settings closes.
+  const open = useRef<string[]>([]);
+  useEffect(() => {
+    open.current = [restoring?.deviceId, pending?.deviceId].filter((id) => id !== undefined);
+  }, [restoring, pending]);
+  useEffect(() => () => open.current.forEach((id) => void letGo(id)), []);
 
   // Read again whenever the sessions change, as a merge changes what is due.
   useEffect(() => {
@@ -97,8 +112,15 @@ export function SyncFolderSection({
       );
     });
 
+  async function closeRestore() {
+    if (!restoring) return;
+    setRestoring(null);
+    await letGo(restoring.deviceId);
+  }
+
   const stop = () =>
     run("folder", async () => {
+      await closeRestore();
       await api.setSyncFolder(null);
       setFolder(null);
       setPcs([]);
@@ -107,12 +129,13 @@ export function SyncFolderSection({
 
   const merge = (pc: FolderPc) =>
     run(`merge:${pc.device_id}`, async () => {
-      setRestoring(null);
+      await closeRestore();
       setPending({ deviceId: pc.device_id, preview: await api.previewSyncMerge(pc.device_id) });
     });
 
   const inspect = (pc: FolderPc) =>
     run(`restore:${pc.device_id}`, async () => {
+      await closeRestore();
       setRestoring({ deviceId: pc.device_id, summary: await api.inspectSyncBackup(pc.device_id) });
       setTakeOver(true);
     });
@@ -192,10 +215,7 @@ export function SyncFolderSection({
           busy={busy !== null}
           onTakeOverChange={setTakeOver}
           onRestore={restore}
-          onCancel={() => {
-            void api.discardSyncMerge(restoring.deviceId).catch(() => {});
-            setRestoring(null);
-          }}
+          onCancel={() => void closeRestore()}
         />
       )}
       {pending && (
@@ -204,7 +224,7 @@ export function SyncFolderSection({
           readAgain={(trustNewKeys) => api.previewSyncMerge(pending.deviceId, trustNewKeys)}
           mergeWith={(choices, trustNewKeys) => api.mergeSyncBackup(pending.deviceId, choices, trustNewKeys)}
           onClose={() => {
-            void api.discardSyncMerge(pending.deviceId).catch(() => {});
+            void letGo(pending.deviceId);
             setPending(null);
           }}
           onMerged={(done) => {

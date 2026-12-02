@@ -69,7 +69,7 @@ function renderSection(values: Record<string, string> = {}, waiting: AutoMerge[]
     thisDeviceId: "desktop",
   } as unknown as NonNullable<ContextType<typeof LibraryContext>>;
   const onRestartRequired = vi.fn();
-  render(
+  const { unmount } = render(
     <SettingsContext.Provider value={fakeSettings(values)}>
       <LibraryContext.Provider value={library}>
         <SyncFolderContext.Provider value={{ waiting }}>
@@ -78,7 +78,7 @@ function renderSection(values: Record<string, string> = {}, waiting: AutoMerge[]
       </LibraryContext.Provider>
     </SettingsContext.Provider>,
   );
-  return { onRestartRequired };
+  return { onRestartRequired, unmount };
 }
 
 describe("the sync folder in Settings", () => {
@@ -86,6 +86,7 @@ describe("the sync folder in Settings", () => {
     vi.mocked(api.getSyncFolder).mockReset();
     vi.mocked(api.setSyncFolder).mockReset();
     vi.mocked(api.listSyncFolderPcs).mockReset();
+    vi.mocked(api.discardSyncMerge).mockClear();
   });
 
   it("copies a backup into the folder the player chooses and lists the PCs there", async () => {
@@ -176,6 +177,53 @@ describe("the sync folder in Settings", () => {
     expect(api.inspectSyncBackup).toHaveBeenCalledWith("laptop");
     expect(api.restoreSyncBackup).toHaveBeenCalledWith("laptop", true);
     expect(onRestartRequired).toHaveBeenCalled();
+  });
+
+  it("lets go of a restore preview's copy on every way out of it", async () => {
+    vi.mocked(api.getSyncFolder).mockResolvedValue(FOLDER);
+    vi.mocked(api.listSyncFolderPcs).mockResolvedValue([pc("deck", "Steam Deck"), pc("laptop", "Laptop")]);
+    vi.mocked(api.inspectSyncBackup).mockResolvedValue(laptopBackup(false));
+    vi.mocked(api.previewSyncMerge).mockRejectedValue(new Error("still syncing"));
+    vi.mocked(api.setSyncFolder).mockResolvedValue(null);
+    const { unmount } = renderSection();
+    const [deckRestore, laptopRestore] = await screen.findAllByRole("button", { name: /Restore/ });
+    const discarded = () => vi.mocked(api.discardSyncMerge).mock.calls.map(([id]) => id);
+    const preview = () => screen.findByRole("button", { name: /Replace with this backup/ });
+
+    fireEvent.click(laptopRestore);
+    await preview();
+    fireEvent.click(deckRestore);
+    await waitFor(() => expect(discarded()).toEqual(["laptop"]));
+    await preview();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(discarded()).toEqual(["laptop", "deck"]));
+
+    fireEvent.click(laptopRestore);
+    await preview();
+    fireEvent.click(screen.getAllByRole("button", { name: /Merge/ })[0]);
+    await waitFor(() => expect(discarded()).toEqual(["laptop", "deck", "laptop"]));
+    await waitFor(() => expect(api.previewSyncMerge).toHaveBeenCalledWith("deck"));
+
+    fireEvent.click(laptopRestore);
+    await preview();
+    fireEvent.click(screen.getByRole("button", { name: "Stop" }));
+    await screen.findByText("Not set");
+    expect(discarded()).toEqual(["laptop", "deck", "laptop", "laptop"]);
+    unmount();
+    expect(discarded()).toHaveLength(4);
+  });
+
+  it("lets go of an open preview's copy when Settings closes", async () => {
+    vi.mocked(api.getSyncFolder).mockResolvedValue(FOLDER);
+    vi.mocked(api.listSyncFolderPcs).mockResolvedValue([pc("laptop", "Laptop")]);
+    vi.mocked(api.inspectSyncBackup).mockResolvedValue(laptopBackup(false));
+    const { unmount } = renderSection();
+
+    fireEvent.click(await screen.findByRole("button", { name: /Restore/ }));
+    await screen.findByRole("button", { name: /Replace with this backup/ });
+    expect(api.discardSyncMerge).not.toHaveBeenCalled();
+    unmount();
+    expect(api.discardSyncMerge).toHaveBeenCalledWith("laptop");
   });
 
   it("stops using the folder and leaves its backups there", async () => {
