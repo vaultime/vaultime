@@ -383,6 +383,15 @@ fn apply_checked(
     }
     summary.safety_backup_path =
         Some(auto::back_up_before_merge(db, asset_manager, app_context)?.backup_path);
+    // A session that grew may have been cut short there, so the sessions
+    // that stepped aside for it here are built again where it ended before.
+    let grown: Vec<&str> = plan
+        .sessions
+        .iter()
+        .filter(|planned| matches!(planned.take, Take::Grown { .. }))
+        .map(|planned| planned.session.id.as_str())
+        .collect();
+    let before = slices::closed_spans_beside(db, &grown)?;
 
     staged.close();
     let copied_assets = copy_from(db, &staged.db_path, |conn| {
@@ -408,7 +417,9 @@ fn apply_checked(
         .map(|planned| planned.session.id.clone())
         .collect();
     // The merge is done. Should this fail, the next start builds every slice.
-    if let Err(error) = slices::rebuild_merged(db, &merged) {
+    if let Err(error) = slices::rebuild_aside_around_spans(db, &before)
+        .and_then(|()| slices::rebuild_merged(db, &merged))
+    {
         warn!("play slices not rebuilt after the merge: {error}");
     }
 

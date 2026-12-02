@@ -1167,6 +1167,47 @@ fn a_launcher_steps_aside_only_for_games_on_its_own_pc() {
 }
 
 #[test]
+fn a_launcher_counts_again_where_a_merged_session_was_cut_short() {
+    let desktop = Pc::new("desktop");
+    let laptop = Pc::new("laptop");
+    let client = laptop.game("Client", None);
+    laptop.act();
+    games::set_steps_aside(&laptop.db, &client, true).unwrap();
+    let game = laptop.game("Match", None);
+    let match_session = laptop.play_at(&game, "2026-10-02T18:00:00Z", 180);
+    let launcher = laptop.play_at(&client, "2026-10-02T19:30:00Z", 60);
+    desktop.merge(&laptop.back_up(), &[]);
+    let counted = |pc: &Pc| -> i64 {
+        pc.db
+            .with_conn(|conn| {
+                conn.query_row(
+                    "SELECT COALESCE(SUM(runtime_ms), 0) FROM play_slices WHERE session_id = ?1",
+                    [&launcher],
+                    |row| row.get::<_, i64>(0),
+                )
+                .map_err(map_db)
+            })
+            .unwrap()
+            / MINUTE
+    };
+    assert_eq!(counted(&desktop), 0);
+
+    // Cut to end before the launcher started, so it counts in full there.
+    laptop.act();
+    corrections::trim_session(
+        &laptop.db,
+        &match_session,
+        "2026-10-02T19:00:00.000Z",
+        "Left it on",
+    )
+    .unwrap();
+    assert_eq!(counted(&laptop), 60);
+    let summary = desktop.merge(&laptop.back_up(), &[]);
+    assert_eq!(summary.sessions_grown, 1);
+    assert_eq!(counted(&desktop), 60);
+}
+
+#[test]
 fn a_launcher_steps_aside_for_another_pcs_running_game_up_to_its_last_event() {
     let desktop = Pc::new("desktop");
     let mine = desktop.game("Celeste", None);

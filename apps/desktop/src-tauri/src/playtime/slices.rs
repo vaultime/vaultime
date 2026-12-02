@@ -957,6 +957,23 @@ pub fn spans_beside(db: &Database, game_id: &str) -> Result<Vec<(String, String,
     })
 }
 
+/// The clock spans and PCs of the closed sessions among `ids` whose games do
+/// not step aside, so the sessions that stepped aside for them there can be
+/// built again once they changed.
+pub fn closed_spans_beside(db: &Database, ids: &[&str]) -> Result<Vec<(String, String, String)>> {
+    db.with_conn(|conn| {
+        let mut spans = Vec::new();
+        for id in ids {
+            if let Some((start, Some(end), game_id, device)) = span_of(conn, id)?
+                && !steps_aside(conn, &game_id)?
+            {
+                spans.push((start, end, device));
+            }
+        }
+        Ok(spans)
+    })
+}
+
 /// Builds again, once each, the slices of the sessions that step aside
 /// around any of `spans`, each a start, an end and a PC.
 pub fn rebuild_aside_around_spans(db: &Database, spans: &[(String, String, String)]) -> Result<()> {
