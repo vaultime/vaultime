@@ -3,7 +3,9 @@
 
 //! Recorded usage histories read into sessions, as a phone would hand them over.
 
+use super::events::STRETCH_KINDS;
 use super::events::testing::*;
+use super::import::USAGE_SOURCE;
 use super::*;
 use crate::constants::{
     ANDROID_SOURCE, USAGE_JOIN_GAP_MS, USAGE_READ_UNTIL_SETTING, USAGE_REREAD_MARGIN_MS,

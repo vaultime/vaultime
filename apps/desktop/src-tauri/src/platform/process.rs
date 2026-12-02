@@ -521,7 +521,9 @@ impl InstallFolder {
         Self { keys }
     }
 
-    /// Whether the process runs a program from inside the folder, at any depth.
+    /// Whether the process runs a program from inside the folder, at any
+    /// depth. The tracker asks a `FolderIndex`, which the tests hold to this.
+    #[cfg(test)]
     pub fn contains(&self, process: &RunningProcess) -> bool {
         let Some(exe) = &process.exe_key else {
             return false;
@@ -756,6 +758,7 @@ fn is_mount_point(_path: &str) -> bool {
 }
 
 /// True when `path` lies below `folder`, both given as path keys.
+#[cfg(test)]
 fn is_inside(path: &str, folder: &str) -> bool {
     !folder.is_empty()
         && path.len() > folder.len()

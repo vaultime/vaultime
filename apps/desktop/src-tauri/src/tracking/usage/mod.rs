@@ -14,5 +14,5 @@ mod stretches;
 #[cfg(test)]
 mod tests;
 
-pub use events::{RawUsageEvent, STRETCH_KINDS};
-pub use import::{USAGE_SOURCE, UsageRead, read, read_until, reread_from};
+pub use events::RawUsageEvent;
+pub use import::{UsageRead, read, read_until, reread_from};
