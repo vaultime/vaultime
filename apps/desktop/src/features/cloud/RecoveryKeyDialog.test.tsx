@@ -8,23 +8,40 @@ import { RecoveryKeyDialog } from "./RecoveryKeyDialog";
 
 const platform = vi.hoisted(() => ({ saveFileDialog: vi.fn<() => Promise<string | null>>() }));
 vi.mock("@/lib/platform", async (original) => ({ ...(await original<object>()), ...platform, CAN: { useFiles: true } }));
-const core = vi.hoisted(() => ({ cloudSaveRecoveryKey: vi.fn(async (path: string) => path) }));
+const core = vi.hoisted(() => ({
+  cloudSaveRecoveryKey: vi.fn(async (path: string) => path),
+  protectWindow: vi.fn(async (protect: boolean) => void protect),
+}));
 vi.mock("@/lib/tauri", async (original) => ({ ...(await original<object>()), ...core }));
 
 const KEY = "7KQ2-M9XT-RAH4-WP3N-ZD8B-VC6F-EJ1G";
 
 function renderKey(replaced = false) {
   const dismissRecoveryKey = vi.fn();
-  const cloud = { recoveryKey: { key: KEY, replaced }, dismissRecoveryKey } as unknown as CloudSessionContextValue;
-  render(
-    <CloudSessionContext.Provider value={cloud}>
-      <RecoveryKeyDialog />
-    </CloudSessionContext.Provider>,
-  );
+  const dialog = (shown: boolean) => {
+    const recoveryKey = shown ? { key: KEY, replaced } : null;
+    const cloud = { recoveryKey, dismissRecoveryKey } as unknown as CloudSessionContextValue;
+    return (
+      <CloudSessionContext.Provider value={cloud}>
+        <RecoveryKeyDialog />
+      </CloudSessionContext.Provider>
+    );
+  };
+  const view = render(dialog(true));
+  dismissRecoveryKey.mockImplementation(() => view.rerender(dialog(false)));
   return dismissRecoveryKey;
 }
 
 describe("the recovery key", () => {
+  it("keeps the window out of shared screens while it shows", async () => {
+    core.protectWindow.mockClear();
+    renderKey();
+    await waitFor(() => expect(core.protectWindow).toHaveBeenLastCalledWith(true));
+    fireEvent.click(screen.getByRole("checkbox"));
+    fireEvent.click(screen.getByRole("button", { name: "Done" }));
+    await waitFor(() => expect(core.protectWindow).toHaveBeenLastCalledWith(false));
+  });
+
   it("closes only once the player says they keep it", () => {
     const dismiss = renderKey();
     expect(screen.getByLabelText("Recovery key").textContent).toBe(KEY);

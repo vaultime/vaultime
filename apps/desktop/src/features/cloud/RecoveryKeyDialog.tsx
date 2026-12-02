@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Check, Copy, Download } from "lucide-react";
 import { Notice } from "@/components/layout/Page";
 import { Button } from "@/components/ui/button";
@@ -13,8 +13,8 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { CAN, saveFileDialog } from "@/lib/platform";
-import { cloudSaveRecoveryKey } from "@/lib/tauri";
+import { CAN, PHONE, saveFileDialog } from "@/lib/platform";
+import { cloudSaveRecoveryKey, protectWindow } from "@/lib/tauri";
 import { describeError } from "@/lib/utils";
 import { useCloudSession } from "./cloud-context";
 
@@ -57,6 +57,13 @@ function RecoveryKeyContent({
   const [copied, setCopied] = useState(false);
   const [savedTo, setSavedTo] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+
+  // The key sets a new password on its own, so it stays off shared screens.
+  useEffect(() => {
+    if (PHONE) return;
+    void protectWindow(true).catch(() => {});
+    return () => void protectWindow(false).catch(() => {});
+  }, []);
 
   async function copy() {
     setError(null);

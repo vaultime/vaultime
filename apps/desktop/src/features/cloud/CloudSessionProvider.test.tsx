@@ -39,6 +39,7 @@ vi.mock("@/lib/tauri", () => ({
   cloudSignOut: vi.fn(async () => {}),
   cloudSignUp: vi.fn(),
   isDevelopmentBuild: vi.fn(async () => false),
+  protectWindow: vi.fn(async () => {}),
   trustServerCertificate: vi.fn(async () => {}),
 }));
 
