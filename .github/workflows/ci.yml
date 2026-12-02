@@ -11,8 +11,10 @@ on:
   # The release workflow runs these checks before it builds anything.
   workflow_call:
 
+# Keyed by the workflow too, which is the caller's in a release, so its
+# checks never replace a push's run waiting on the same branch.
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
