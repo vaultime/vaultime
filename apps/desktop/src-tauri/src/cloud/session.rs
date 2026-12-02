@@ -220,12 +220,8 @@ impl Online {
             *self.stored.lock().unwrap_or_else(PoisonError::into_inner) = kept;
             return Ok(());
         }
-        if kept.refresh_expires_at <= Utc::now() {
-            forget()?;
-            return Err(VaultimeError::SignedOut(
-                "your cloud sign-in ran out. Sign in again.".into(),
-            ));
-        }
+        // The server says when the sign-in ran out, as this device's clock
+        // may be set ahead.
         let renewed: Answer<Tokens> = self.server.send(
             self.server
                 .request(Method::POST, "/v2/auth/refresh", None)
@@ -354,6 +350,20 @@ mod tests {
         signed_in(&address, TimeDelta::seconds(5));
         let online = Online::open().unwrap();
         assert_eq!(online.tokens().access_token, "new-access");
+        served.join().unwrap();
+    }
+
+    #[test]
+    fn a_clock_set_ahead_still_asks_the_server_to_renew() {
+        let (address, served) = serve(vec![("200 OK", tokens())]);
+        let (stored, key) = signed_in(&address, TimeDelta::seconds(5));
+        let ahead = Stored {
+            refresh_expires_at: Utc::now() - TimeDelta::days(1),
+            ..stored
+        };
+        keep(&ahead, &key).unwrap();
+        assert_eq!(Online::open().unwrap().tokens().access_token, "new-access");
+        assert_eq!(kept().unwrap().unwrap().refresh_token, "new-refresh");
         served.join().unwrap();
     }
 
