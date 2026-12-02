@@ -504,7 +504,7 @@ mockIPC((cmd, payload) => {
         typeof args.launcher === "string" ? args.launcher : null,
       );
     case "updates_managed_by":
-      return PHONE ? "the app you installed Vaultime with" : null;
+      return PHONE ? "a new download from the website" : null;
     case "get_start_notice":
       return mockStart.notice();
     case "start_from_backup":

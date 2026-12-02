@@ -33,12 +33,12 @@ pub fn get_app_version(app_context: State<'_, AppContext>) -> Result<String, Vau
 }
 
 /// What brings Vaultime's updates when a distribution package installed it,
-/// so the app leaves them alone. A phone app always updates through the
-/// store app that installed it.
+/// so the app leaves them alone. The phone app is a download from the
+/// website, and the browser that installed it brings no updates.
 #[tauri::command]
 pub fn updates_managed_by() -> Option<String> {
     if cfg!(mobile) {
-        return Some("the app you installed Vaultime with".into());
+        return Some("a new download from the website".into());
     }
     // The preview for macOS ships no signed updates until a tester checked it.
     if cfg!(target_os = "macos") {
