@@ -6,6 +6,7 @@
 //! server refuses renews the sign-in once and goes again, and a renewal the
 //! server refuses signs this device out.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use chrono::{DateTime, TimeDelta, Utc};
@@ -34,6 +35,29 @@ static WRITES: Mutex<()> = Mutex::new(());
 
 fn writes() -> MutexGuard<'static, ()> {
     WRITES.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Set once a renewal brought tokens that look run out by this device's
+/// clock, which then runs ahead of the server's. Every token would look run
+/// out at once, so from then on only the server's refusal renews one.
+#[cfg(not(test))]
+fn clock_ahead() -> &'static AtomicBool {
+    static CLOCK_AHEAD: AtomicBool = AtomicBool::new(false);
+    &CLOCK_AHEAD
+}
+
+/// The same for each test thread, as each keeps a credential store of its own.
+#[cfg(test)]
+fn clock_ahead() -> &'static AtomicBool {
+    thread_local! {
+        static CLOCK_AHEAD: &'static AtomicBool = Box::leak(Box::default());
+    }
+    CLOCK_AHEAD.with(|flag| *flag)
+}
+
+/// Whether the access token of `stored` runs out soon by this device's clock.
+fn runs_out_soon(stored: &Stored) -> bool {
+    stored.expires_at <= Utc::now() + TimeDelta::seconds(TOKEN_RENEWAL_MARGIN_SECS)
 }
 
 /// What the credential store keeps of a sign-in.
@@ -136,8 +160,7 @@ impl Online {
             key,
             stored: Mutex::new(stored),
         };
-        let margin = TimeDelta::seconds(TOKEN_RENEWAL_MARGIN_SECS);
-        if online.tokens().expires_at <= Utc::now() + margin {
+        if !clock_ahead().load(Ordering::Relaxed) && runs_out_soon(&online.tokens()) {
             online.renew()?;
         }
         Ok(online)
@@ -301,6 +324,11 @@ impl Online {
         };
         secure_storage::store_account_session(&to_json(&next)?)?;
         drop(writes);
+        if runs_out_soon(&next) && !clock_ahead().swap(true, Ordering::Relaxed) {
+            log::warn!(
+                "this device's clock runs ahead of the cloud server's, so the sign-in is renewed only when the server asks"
+            );
+        }
         *self.stored.lock().unwrap_or_else(PoisonError::into_inner) = next;
         Ok(())
     }
@@ -348,10 +376,14 @@ mod tests {
     }
 
     fn tokens() -> String {
+        tokens_until(Utc::now() + TimeDelta::minutes(15))
+    }
+
+    fn tokens_until(expires_at: DateTime<Utc>) -> String {
         json!({
             "access_token": "new-access",
             "refresh_token": "new-refresh",
-            "expires_at": Utc::now() + TimeDelta::minutes(15),
+            "expires_at": expires_at,
             "refresh_expires_at": Utc::now() + TimeDelta::days(30),
         })
         .to_string()
@@ -436,6 +468,44 @@ mod tests {
         assert_eq!(Online::open().unwrap().tokens().access_token, "new-access");
         assert_eq!(kept().unwrap().unwrap().refresh_token, "new-refresh");
         served.join().unwrap();
+    }
+
+    #[test]
+    fn a_clock_far_ahead_renews_once_and_then_when_the_server_asks() {
+        // Fresh tokens of a server whose clock runs a day behind this one's.
+        let behind = || ("200 OK", tokens_until(Utc::now() - TimeDelta::days(1)));
+        let storage = || ("200 OK", r#"{"backup_bytes":1}"#.to_owned());
+        let (address, served) = serve(vec![
+            behind(),
+            storage(),
+            storage(),
+            expired(),
+            behind(),
+            storage(),
+        ]);
+        signed_in(&address, -TimeDelta::days(1));
+        for _ in 0..3 {
+            Online::open()
+                .unwrap()
+                .call::<Value>(Method::GET, "/v2/storage", None::<&()>)
+                .unwrap();
+        }
+        let requests = served.join().unwrap();
+        let sent: Vec<&str> = requests
+            .iter()
+            .map(|request| request.head.split(" HTTP/").next().unwrap())
+            .collect();
+        assert_eq!(
+            sent,
+            [
+                "POST /v2/auth/refresh",
+                "GET /v2/storage",
+                "GET /v2/storage",
+                "GET /v2/storage",
+                "POST /v2/auth/refresh",
+                "GET /v2/storage",
+            ]
+        );
     }
 
     #[test]
