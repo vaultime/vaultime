@@ -85,7 +85,8 @@ const images = new Map<string, Promise<HTMLImageElement | null>>();
 /**
  * A decoded image, null when it cannot be read. A card to save gets covers as
  * data URLs, so its canvas stays clean. The preview, only shown, may draw art
- * of the app's scheme.
+ * of the app's scheme. Only those are kept, and one that failed is dropped, as
+ * the dialog holds the data URLs and a cover that failed may come later.
  */
 function loadImage(src: string): Promise<HTMLImageElement | null> {
   let image = images.get(src);
@@ -98,10 +99,11 @@ function loadImage(src: string): Promise<HTMLImageElement | null> {
         await element.decode();
         return element;
       } catch {
+        images.delete(src);
         return null;
       }
     })();
-    images.set(src, image);
+    if (!src.startsWith("data:")) images.set(src, image);
   }
   return image;
 }

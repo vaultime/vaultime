@@ -16,6 +16,7 @@ import { CAN, DEVICE, saveFileDialog } from "@/lib/platform";
 import { radioTabIndex } from "@/lib/radio-group";
 import {
   buildShareCard,
+  gamesFor,
   previewScale,
   SHARE_FORMAT_IDS,
   shareChoices,
@@ -101,7 +102,7 @@ export function ShareYearDialog({
   const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   const [canCopy, setCanCopy] = useState(clipboardTakesImages);
-  // The covers of games a saved card showed, read once each while the dialog is open.
+  // The covers of the games a saved or copied card shows, read once each while the dialog is open.
   const exportCovers = useRef(new Map<string, string | null>());
 
   useEffect(() => {
@@ -174,7 +175,9 @@ export function ShareYearDialog({
   async function drawForExport(): Promise<HTMLCanvasElement> {
     if (!card) throw new Error("there is no card to draw");
     const kept = exportCovers.current;
-    const missing = card.games.filter((game) => game.cover && !kept.has(game.gameId)).map((game) => game.gameId);
+    const missing = gamesFor(card, format)
+      .filter((game) => game.cover && !kept.has(game.gameId))
+      .map((game) => game.gameId);
     if (missing.length > 0) {
       const dataUrls = await api.getCoverDataUrls(missing);
       for (const gameId of missing) kept.set(gameId, dataUrls[gameId] ?? null);
