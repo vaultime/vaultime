@@ -172,6 +172,17 @@ pub(super) async fn rotate(
 
     let mut tx = state.db.begin().await?;
 
+    // Holds the account before the token, in the order a password change
+    // takes them, so the two never deadlock.
+    sqlx::query(
+        "SELECT a.id FROM cloud_refresh_tokens t
+         JOIN cloud_accounts a ON a.id = t.account_id
+         WHERE t.token_hash = $1 AND t.expires_at > NOW()
+         FOR SHARE OF a",
+    )
+    .bind(&presented_hash)
+    .execute(&mut *tx)
+    .await?;
     let row = sqlx::query_as::<_, RefreshTokenAccountRow>(
         r#"
         SELECT t.id, t.family_id, t.revoked_at, t.replaced_at, t.account_id,
@@ -180,7 +191,7 @@ pub(super) async fn rotate(
         JOIN cloud_accounts a ON a.id = t.account_id
         WHERE t.token_hash = $1
           AND t.expires_at > NOW()
-        FOR UPDATE OF t FOR SHARE OF a
+        FOR UPDATE OF t
         "#,
     )
     .bind(&presented_hash)
@@ -523,6 +534,31 @@ mod tests {
         assert_eq!(status, StatusCode::UNAUTHORIZED);
         let (status, _) = server.refresh(&newest.refresh).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED);
+    }
+
+    #[sqlx::test]
+    async fn a_refresh_waits_for_a_password_change_without_holding_its_token(db: PgPool) {
+        let server = Server::new(db.clone());
+        let desk = server.sign_up_device(&NewAccount::new("anna")).await;
+
+        // A password change holds the account, then signs the others out.
+        let mut change = db.begin().await.unwrap();
+        sqlx::query("SELECT id FROM cloud_accounts FOR UPDATE")
+            .execute(&mut *change)
+            .await
+            .unwrap();
+        let body = json!({ "refresh_token": desk.refresh });
+        let refresh = server.send(Method::POST, "/v2/auth/refresh", None, Some(body));
+        let sign_out = async {
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            sqlx::query("UPDATE cloud_refresh_tokens SET revoked_at = NOW()")
+                .execute(&mut *change)
+                .await
+                .unwrap();
+            change.commit().await.unwrap();
+        };
+        let ((status, answer), ()) = tokio::join!(refresh, sign_out);
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{answer}");
     }
 
     #[sqlx::test]
