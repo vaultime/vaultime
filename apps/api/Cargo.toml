@@ -40,3 +40,21 @@ db-tests = []
 
 [dev-dependencies]
 tower = { version = "0.5", features = ["util"] }
+
+# The tests sign, verify and hash with every request and log in to
+# PostgreSQL many times, which is slow unoptimized. Only these crates build
+# optimized there.
+[profile.dev.package.sha2]
+opt-level = 3
+
+[profile.dev.package.hmac]
+opt-level = 3
+
+[profile.dev.package.curve25519-dalek]
+opt-level = 3
+
+[profile.dev.package.ed25519-dalek]
+opt-level = 3
+
+[profile.dev.package.sqlx-postgres]
+opt-level = 3
