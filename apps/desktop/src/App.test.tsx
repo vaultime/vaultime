@@ -1,62 +1,17 @@
 // SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { matchPath, MemoryRouter } from "react-router";
+import { act, fireEvent, screen, waitFor } from "@testing-library/react";
+import { matchPath } from "react-router";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { App } from "@/App";
-import { AppProviders } from "@/AppProviders";
 import { SAMPLE_PAGES } from "@/dev/sample-pages";
 import { PLACES, ROUTES } from "@/features/shell/pages";
 import { COUNTED_ON_ANDROID } from "@/lib/launchers";
 import { COMPACT_QUERY } from "@/lib/window-class";
+import { loadSampleData, openApp as open } from "@/test/app";
 
-// Pages and the sample data draw art on canvases, which happy-dom leaves
-// without a drawing context. One that draws nothing is enough here.
-function blankContext(canvas: HTMLCanvasElement) {
-  const fixed: Record<PropertyKey, unknown> = {
-    canvas,
-    measureText: (text: string) => ({ width: text.length * 6 }),
-    getImageData: (_x: number, _y: number, width: number, height: number) => ({
-      data: new Uint8ClampedArray(Math.max(1, width * height) * 4),
-      width,
-      height,
-    }),
-    createLinearGradient: () => ({ addColorStop() {} }),
-    createRadialGradient: () => ({ addColorStop() {} }),
-    createPattern: () => ({}),
-  };
-  return new Proxy(fixed, {
-    get: (target, key) => (key in target ? target[key] : () => {}),
-    set: (target, key, value) => {
-      target[key] = value;
-      return true;
-    },
-  });
-}
-
-beforeAll(async () => {
-  HTMLCanvasElement.prototype.getContext = function getContext(this: HTMLCanvasElement) {
-    return blankContext(this);
-  } as never;
-  HTMLCanvasElement.prototype.toDataURL = () => "data:image/png;base64,";
-  // Titles fit themselves again once the fonts are in, which happy-dom has none of.
-  Object.defineProperty(document, "fonts", { value: { ready: Promise.resolve() }, configurable: true });
-  // The sample data and the core's commands of the browser preview, with the
-  // last two games picked among a phone's apps.
-  window.history.replaceState(null, "", "/?android=1");
-  await import("@/dev/mock-ipc");
-});
-
-function open(path: string) {
-  return render(
-    <MemoryRouter initialEntries={[path]}>
-      <AppProviders>
-        <App />
-      </AppProviders>
-    </MemoryRouter>,
-  );
-}
+// The last two games of the sample are picked among a phone's apps.
+beforeAll(() => loadSampleData("?android=1"));
 
 const routeOf = (path: string) => ROUTES.find((route) => matchPath(`/${route.path}`, path.split("?")[0]));
 
