@@ -81,6 +81,8 @@ function AddDeviceContent({
   const [status, setStatus] = useState<PairingStatus | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // The player let the device pair, which the core still calls asking until it paired.
+  const [allowed, setAllowed] = useState(false);
   const codeOpen = useRef(false);
   const mounted = useRef(true);
   // The protection `showCode` took before the code's first frame, until the
@@ -160,6 +162,7 @@ function AddDeviceContent({
     act(async () => {
       setStatus(null);
       setCode(null);
+      setAllowed(false);
       const opened = await pairingOpen();
       codeOpen.current = true;
       // The dialog closed while the code opened.
@@ -174,13 +177,31 @@ function AddDeviceContent({
   const answer = (allow: boolean) =>
     act(async () => {
       await pairingAnswer(allow);
-      if (!allow) {
+      if (allow) {
+        setAllowed(true);
+      } else {
         endCode();
         onClose();
       }
     });
 
   const problem = error && <Notice tone="warning">{error}</Notice>;
+
+  if (status?.state === "asking" && allowed) {
+    return (
+      <>
+        <DialogHeader>
+          <DialogTitle>Pairing with {status.name || "the device"}</DialogTitle>
+          <DialogDescription>Waiting for the device to finish.</DialogDescription>
+        </DialogHeader>
+        <p role="status" className="flex items-center gap-2 text-sm text-faint">
+          <Loader2 className="size-4 animate-spin" />
+          Pairing
+        </p>
+        {problem}
+      </>
+    );
+  }
 
   if (status?.state === "asking") {
     const name = status.name || "The device";

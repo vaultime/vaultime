@@ -112,6 +112,16 @@ describe("adding a device", () => {
     expect(onPaired).toHaveBeenCalledWith("Pixel 9");
   });
 
+  it("offers no way to turn a device away once the player let it pair", async () => {
+    const { onPaired } = renderDialog(() => ({ state: "asking", name: "Pixel 9", platform: "android" }));
+    fireEvent.click(screen.getByRole("button", { name: "Show the code" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Let it pair" }));
+    expect(await screen.findByText("Pairing with Pixel 9")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Turn it away" })).toBeNull();
+    expect(core.pairingClose).not.toHaveBeenCalled();
+    expect(onPaired).not.toHaveBeenCalled();
+  });
+
   it("ends the code when the player turns a device away or closes the dialog", async () => {
     const asking = renderDialog(() => ({ state: "asking", name: "Pixel 9", platform: "android" }));
     fireEvent.click(screen.getByRole("button", { name: "Show the code" }));
