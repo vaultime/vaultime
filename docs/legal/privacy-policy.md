@@ -2,7 +2,7 @@
 
 **Effective date:** December 3, 2026
 
-Vaultime is a local-first desktop application for tracking PC game playtime. This policy explains what data it keeps, where, and why.
+Vaultime is a local-first application for Windows, Linux and Android that tracks how long you play games. This policy explains what data it keeps, where, and why.
 
 The controller responsible for this data under the GDPR is Dominik Schwimmbeck, reachable at [vaultime@outlook.de](mailto:vaultime@outlook.de).
 
@@ -17,6 +17,7 @@ Everything below stays on your device unless you choose to back it up to a sync 
 - **Artwork.** Images found in your game folders or imported by you, plus cached thumbnails.
 - **Programs seen running.** For a program from your game folders that runs in front without being in your library: its path, a title made from its folder or file name, how long it ran in front and when it was first and last seen, so Discover can offer it. This stays on your device and is left out of backups.
 - **Programs Discover offered.** The paths of the programs Discover showed you, so it offers each one only once.
+- **On a phone.** The apps you picked as games with their icons, and Android's record of when they came to the front and left it and when the screen went off or the phone shut down or started. Vaultime copies that record once a day into its data folder, as Android keeps it only about ten days, and removes each day's copy once it has read it. The copies stay on the phone. The games, their covers and the sessions made from the record go into your backups like those of a PC.
 - **Settings.** Tracking preferences such as the idle threshold.
 - **Device identity.** A random ID created on the first start, used to tell your devices apart in your history.
 - **Paired devices.** For each phone or PC you paired at home: its random ID, the name and system it gave, the key it proves itself with, for a PC its address in your network, and when it last synced. This list is left out of backups.
@@ -50,7 +51,7 @@ The server does not store IP addresses in its database. To slow down password gu
 - No crash reports.
 - No advertising identifiers or behavioral profiling.
 - No cookies and no tracking on the website. It loads nothing from other services, its fonts come from the same server.
-- No data from other programs. To detect games and tell active from idle time, Vaultime reads which programs run, which window is in front and when you last used the keyboard, mouse or a controller. It keeps only that input happened, never which key or button, and stores nothing from it but the resulting active and idle time. To find games it reads the install lists of game launchers, and when you import earlier playtime it reads Steam's playtime file once. It keeps only what belongs to games in your library and the programs seen running listed in section 1, and it notes no program outside your game folders.
+- No data from other programs. To detect games and tell active from idle time, Vaultime reads which programs run, which window is in front and when you last used the keyboard, mouse or a controller. It keeps only that input happened, never which key or button, and stores nothing from it but the resulting active and idle time. To find games it reads the install lists of game launchers, and when you import earlier playtime it reads Steam's playtime file once. It keeps only what belongs to games in your library and the programs seen running listed in section 1, and it notes no program outside your game folders. On a phone it reads the list of apps your launcher shows, so you can pick your games, and with the usage access you give it, Android's usage history. Of that history it keeps only the record listed in section 1, nothing about other apps.
 
 ## 4. Third Parties
 

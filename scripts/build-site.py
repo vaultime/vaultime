@@ -66,7 +66,7 @@ FONT_FILES = {
 # page. A page without a description stays out of search results.
 PAGES = [
     ("privacy.html", "Privacy policy", ROOT / "docs/legal/privacy-policy.md",
-     "What Vaultime keeps on your PC, what a cloud backup server stores and how to reach the person responsible for the website."),
+     "What Vaultime keeps on your PC and your phone, what a cloud backup server stores and how to reach the person responsible for the website."),
     ("changelog.html", "Changelog", ROOT / "CHANGELOG.md",
      "Every Vaultime release and what changed in it, newest first."),
     ("download-soon.html", "Download not available", SITE / "pages/download-soon.md", None),
