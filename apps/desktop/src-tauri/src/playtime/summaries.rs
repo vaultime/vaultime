@@ -25,8 +25,8 @@ use crate::integrity;
 use crate::playtime::journal::{GameTime, local_day};
 use crate::playtime::slices::slices_from;
 use crate::playtime::totals::{
-    Bucket, LauncherPlay, PlayTotal, day_start_ms, day_totals, fill_set_aside, launcher_play,
-    open_session_spans, open_sessions, placed_until, play_totals,
+    LauncherPlay, PlayTotal, StatsTotals, day_start_ms, day_totals, fill_set_aside,
+    open_session_spans, open_sessions, placed_until, stats_totals,
 };
 use crate::tracking::live::LiveSessions;
 
@@ -295,14 +295,18 @@ fn play_between<Tz: TimeZone>(
     today: NaiveDate,
     now_ms: i64,
 ) -> Result<YearPlay> {
-    let totals = day_totals(db, live, tz, first, next, now_ms)?;
+    let links = games::links(db)?;
+    let StatsTotals {
+        days: totals,
+        hours,
+        launchers,
+    } = stats_totals(db, live, tz, &links, (first, next), now_ms)?;
     let played_days: BTreeSet<NaiveDate> = totals
         .days_played()
         .into_iter()
         .filter_map(date_of)
         .collect();
     let started = started_sessions(db, live, tz, first, Some(next), now_ms)?;
-    let links = games::links(db)?;
     let mut sessions_by_game: BTreeMap<String, usize> = BTreeMap::new();
     let mut session_lengths = [0; 5];
     for session in &started {
@@ -311,7 +315,7 @@ fn play_between<Tz: TimeZone>(
         session_lengths[length_class(shown_runtime(session))] += 1;
     }
     Ok(YearPlay {
-        hours: play_totals(db, live, tz, first, next, Bucket::HourOfWeek, None, now_ms)?,
+        hours,
         played_ms: totals.played_ms(),
         days_played: played_days.len(),
         longest_streak: longest_run(&played_days),
@@ -322,7 +326,7 @@ fn play_between<Tz: TimeZone>(
         sessions_by_game,
         session_lengths,
         longest_session_id: longest_of(&started),
-        launchers: launcher_play(db, live, tz, first, next, now_ms)?,
+        launchers,
     })
 }
 
@@ -458,6 +462,7 @@ mod tests {
     use super::*;
     use crate::db::repo::games;
     use crate::playtime::testing::{MINUTE, database, game, played, utc};
+    use crate::playtime::totals::{Bucket, play_totals};
 
     fn date(text: &str) -> NaiveDate {
         NaiveDate::parse_from_str(text, "%Y-%m-%d").unwrap()

@@ -199,9 +199,10 @@ fn range_rows<T>(
 }
 
 /// The slices of the quarter hours from `from_ms` up to `to_ms`, and with
-/// `with_spans` the stretches with time in them, of every game or of
-/// `game_id` and the games linked to it. One snapshot for all reads, so a
-/// session that ends in between counts once, as running or as stored.
+/// `spans_from` the stretches with time from then up to `to_ms`, of every
+/// game or of `game_id` and the games linked to it. One snapshot for all
+/// reads, so a session that ends in between counts once, as running or as
+/// stored.
 #[expect(clippy::too_many_arguments)]
 fn range_play(
     db: &Database,
@@ -211,7 +212,7 @@ fn range_play(
     to_ms: i64,
     game_id: Option<&str>,
     now_ms: i64,
-    with_spans: bool,
+    spans_from: Option<i64>,
 ) -> Result<RangePlay> {
     db.with_transaction(|conn| {
         let mut stmt = conn.prepare_cached(&range_sql(
@@ -235,7 +236,7 @@ fn range_play(
             })?;
         let shown = |game: String| links.get(&game).cloned().unwrap_or(game);
         let mut spans = Vec::new();
-        if with_spans {
+        if let Some(spans_from) = spans_from {
             let mut stmt = conn.prepare_cached(&range_sql(
                 "play_spans",
                 "play_spans.span_start, play_spans.span_end, play_spans.runtime_ms,
@@ -243,7 +244,7 @@ fn range_play(
                 "play_spans.span_end >= ?1 AND play_spans.span_start < ?2",
                 game_id.is_some(),
             ))?;
-            let rows = range_rows(&mut stmt, (from_ms, to_ms), game_id, |row| {
+            let rows = range_rows(&mut stmt, (spans_from, to_ms), game_id, |row| {
                 Ok((
                     row.get::<_, String>(0)?,
                     Span {
@@ -268,12 +269,12 @@ fn range_play(
                     .filter(|slice| slice.start_ms >= from_ms && slice.start_ms < to_ms)
                     .map(|slice| (session.game_id.clone(), slice)),
             );
-            if with_spans {
+            if let Some(spans_from) = spans_from {
                 let game = shown(session.game_id.clone());
                 spans.extend(
                     placed
                         .into_iter()
-                        .filter(|span| span.end_ms >= from_ms && span.start_ms < to_ms)
+                        .filter(|span| span.end_ms >= spans_from && span.start_ms < to_ms)
                         .map(|span| (game.clone(), span)),
                 );
             }
@@ -863,7 +864,7 @@ pub fn play_totals<Tz: TimeZone>(
         day_start_ms(tz, to),
         game_id,
         now_ms,
-        false,
+        None,
     )?;
     Ok(bucketed(tz, &once_at_a_time(&range.slices, &links), bucket))
 }
@@ -899,14 +900,22 @@ pub fn launcher_play<Tz: TimeZone>(
         day_start_ms(tz, to),
         None,
         now_ms,
-        false,
+        None,
     )?;
+    launchers_of(db, &range.slices, &links)
+}
+
+/// Each launcher's time in `slices`, as `launcher_play` gives it.
+fn launchers_of(
+    db: &Database,
+    slices: &[(String, Slice)],
+    links: &HashMap<String, String>,
+) -> Result<Vec<LauncherPlay>> {
     let launcher_of: HashMap<String, Option<String>> = games::list_all_games(db)?
         .into_iter()
         .map(|game| (game.id, game.launcher_source))
         .collect();
-    let shown: Vec<(&str, Slice)> = range
-        .slices
+    let shown: Vec<(&str, Slice)> = slices
         .iter()
         .map(|(game, slice)| {
             (
@@ -916,7 +925,7 @@ pub fn launcher_play<Tz: TimeZone>(
         })
         .collect();
     let mut by_launcher: BTreeMap<Option<String>, i64> = BTreeMap::new();
-    for ((recorded, _), slice) in range.slices.iter().zip(counted_once(&shown)) {
+    for ((recorded, _), slice) in slices.iter().zip(counted_once(&shown)) {
         let launcher = launcher_of.get(recorded).cloned().flatten();
         *by_launcher.entry(launcher).or_default() += slice.runtime_ms;
     }
@@ -964,7 +973,17 @@ pub(crate) fn counted_until(
 ) -> Result<i64> {
     let quarter = slice_of(moment_ms);
     let end = quarter + PLAY_SLICE_MS;
-    let range = range_play(db, live, links, i64::MIN, end, Some(game_id), now_ms, true)?;
+    // Only the stretches in the quarter hour of the moment are read.
+    let range = range_play(
+        db,
+        live,
+        links,
+        i64::MIN,
+        end,
+        Some(game_id),
+        now_ms,
+        Some(quarter),
+    )?;
     let (mut whole, mut cut) = (0, 0);
     for ((_, start_ms), [runtime_ms, _, _]) in once_at_a_time(&range.slices, links) {
         if start_ms < quarter {
@@ -992,7 +1011,7 @@ pub(crate) fn counted_until(
 
 /// Each game's time per local day, and the clock time with a game running on
 /// each, games side by side counted once.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct DayTotals {
     /// By day, oldest first, as `play_totals` gives them.
     pub games: Vec<PlayTotal>,
@@ -1027,28 +1046,80 @@ pub fn day_totals<Tz: TimeZone>(
     now_ms: i64,
 ) -> Result<DayTotals> {
     let links = games::links(db)?;
+    let from_ms = day_start_ms(tz, from);
     let range = range_play(
         db,
         live,
         &links,
-        day_start_ms(tz, from),
+        from_ms,
         day_start_ms(tz, to),
         None,
         now_ms,
-        true,
+        Some(from_ms),
     )?;
-    let once = once_at_a_time(&range.slices, &links);
+    Ok(days_of(
+        tz,
+        &once_at_a_time(&range.slices, &links),
+        &range.spans,
+    ))
+}
+
+/// `DayTotals` of `once`, each shown game's time per quarter hour, and the
+/// stretches it was placed from.
+fn days_of<Tz: TimeZone>(
+    tz: &Tz,
+    once: &BTreeMap<(String, i64), [i64; 3]>,
+    spans: &[(String, Span)],
+) -> DayTotals {
     let mut played: BTreeMap<String, i64> = BTreeMap::new();
-    for (start_ms, ms) in played_by_slice(&once, &range.spans) {
+    for (start_ms, ms) in played_by_slice(once, spans) {
         if let Some(day) = bucket_of(tz, start_ms, Bucket::Day)
             && ms > 0
         {
             *played.entry(day).or_default() += ms;
         }
     }
-    Ok(DayTotals {
-        games: bucketed(tz, &once, Bucket::Day),
+    DayTotals {
+        games: bucketed(tz, once, Bucket::Day),
         played,
+    }
+}
+
+/// The days, the hours of the week and the launchers of the stats page for
+/// the local days `from` up to but not including `to`, as `day_totals`,
+/// `play_totals` and `launcher_play` give them, from one read.
+pub(crate) struct StatsTotals {
+    pub days: DayTotals,
+    pub hours: Vec<PlayTotal>,
+    pub launchers: Vec<LauncherPlay>,
+}
+
+/// `StatsTotals` from the local day `from` up to but not including `to`.
+/// Running sessions count up to the tracker's latest tick, at `now_ms`.
+pub(crate) fn stats_totals<Tz: TimeZone>(
+    db: &Database,
+    live: &LiveSessions,
+    tz: &Tz,
+    links: &HashMap<String, String>,
+    (from, to): (NaiveDate, NaiveDate),
+    now_ms: i64,
+) -> Result<StatsTotals> {
+    let from_ms = day_start_ms(tz, from);
+    let range = range_play(
+        db,
+        live,
+        links,
+        from_ms,
+        day_start_ms(tz, to),
+        None,
+        now_ms,
+        Some(from_ms),
+    )?;
+    let once = once_at_a_time(&range.slices, links);
+    Ok(StatsTotals {
+        days: days_of(tz, &once, &range.spans),
+        hours: bucketed(tz, &once, Bucket::HourOfWeek),
+        launchers: launchers_of(db, &range.slices, links)?,
     })
 }
 
