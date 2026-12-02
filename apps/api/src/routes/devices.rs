@@ -180,8 +180,6 @@ async fn remove_row(db: &PgPool, account_id: Uuid, device_id: Uuid) -> AppResult
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// Waits for and holds, until `tx` ends, the lock of `what` for the account,
-/// so counts read in `tx` stay true until it commits.
 /// Checks that the account has a place for the device `client_device_id`,
 /// as a device it knows or a new one below the cap. Holds the account's
 /// device lock until `tx` ends, so two registrations at once cannot both
@@ -209,6 +207,8 @@ pub(super) async fn has_room_for(
     Ok(())
 }
 
+/// Waits for and holds, until `tx` ends, the lock of `what` for the account,
+/// so counts read in `tx` stay true until it commits.
 pub(super) async fn lock_account(
     tx: &mut Transaction<'_, Postgres>,
     what: &str,
