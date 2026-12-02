@@ -29,6 +29,7 @@ import { GameStatusIcon } from "@/components/status/GameStatusIcon";
 import { useCloudSession } from "@/features/cloud/cloud-context";
 import { useLibrary } from "@/features/library/library-context";
 import { useUpdates } from "@/features/updates/update-context";
+import { anchorOf } from "@/lib/anchors";
 import { PALETTE_GAMES_IDLE, PALETTE_GAMES_SEARCHING } from "@/lib/constants";
 import { otherDialogOpen } from "@/lib/found-games";
 import { GAME_STATUS_LABELS, GAME_STATUSES } from "@/lib/game-status";
@@ -79,8 +80,8 @@ const FIXED: Command[] = [
   { id: "action-whats-new", icon: Sparkles, label: "What's new", hint: "The changes in this version of Vaultime", kind: "Action", to: "/settings?do=whats-new#about", needs: "goOnline" },
   { id: "action-export-json", icon: FileJson, label: "Export as JSON", hint: "Sessions, games, statuses and earlier playtime", kind: "Action", to: "/settings?do=export-json#export", needs: "useFiles" },
   { id: "setting-idle", label: "Idle time", hint: "When time stops counting as active", kind: "Setting", to: "/settings#tracking", needs: "trackLive" },
-  { id: "setting-this-pc", label: `This ${DEVICE}`, hint: "Its name and the ledger of its sessions", kind: "Setting", to: "/settings#this-pc", needs: "meetOtherPcs" },
-  { id: "setting-other-pcs", label: `Other ${DEVICE}s`, hint: `Merge the sessions of another ${DEVICE} from its backup`, kind: "Setting", to: "/settings#other-pcs", needs: "meetOtherPcs" },
+  { id: "setting-this-pc", label: `This ${DEVICE}`, hint: "Its name and the ledger of its sessions", kind: "Setting", to: `/settings#${anchorOf(`This ${DEVICE}`)}`, needs: "meetOtherPcs" },
+  { id: "setting-other-pcs", label: `Other ${DEVICE}s`, hint: `Merge the sessions of another ${DEVICE} from its backup`, kind: "Setting", to: `/settings#${anchorOf(`Other ${DEVICE}s`)}`, needs: "meetOtherPcs" },
   { id: "setting-devices-at-home", label: "Devices at home", hint: "Pair a phone or another device over your network at home", kind: "Setting", to: "/settings#devices-at-home", needs: "pairDevices" },
   { id: "setting-backups", label: "Local backups", hint: "Save, restore and where daily backups go", kind: "Setting", to: "/settings#local-backups", needs: "useFiles" },
   { id: "setting-cloud", label: "Cloud backup", hint: "Turn the Cloud page on or off", kind: "Setting", to: "/settings#cloud-backup", needs: "cloudBackup" },

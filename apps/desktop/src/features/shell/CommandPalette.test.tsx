@@ -2,10 +2,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
-import { beforeAll, describe, expect, it } from "vitest";
-import { loadSampleData, openApp } from "@/test/app";
+import { afterEach, beforeAll, describe, expect, it } from "vitest";
+import { failing, loadSampleData, openApp } from "@/test/app";
 
-beforeAll(() => loadSampleData());
+// Settings shows ignored programs only once there is one.
+beforeAll(() => loadSampleData("?ignored=1"));
+
+afterEach(() => failing.clear());
 
 const ctrlK = () => fireEvent.keyDown(window, { key: "k", ctrlKey: true });
 const field = () => screen.findByLabelText("Search games, pages and actions");
@@ -21,6 +24,24 @@ async function pick(label: string) {
 }
 
 describe("the command palette", () => {
+  it("links every setting to a section of Settings", { timeout: 20_000 }, async () => {
+    const { at } = openApp("/settings");
+    await heading("Ignored programs", 2);
+    ctrlK();
+    const settings = within(await screen.findByRole("listbox"))
+      .getAllByRole("option")
+      .filter((option) => option.lastElementChild?.textContent === "Setting")
+      .map((option) => option.querySelector("span > span")!.textContent!);
+    expect(settings).toContain("This PC");
+    fireEvent.keyDown(await field(), { key: "Escape" });
+
+    for (const label of settings) {
+      await pick(label);
+      const anchor = at().split("#")[1];
+      expect(document.getElementById(anchor), label).not.toBeNull();
+    }
+  });
+
   it("opens a view of the page in front as a new page and a dialog in its place", { timeout: 20_000 }, async () => {
     const { at, navigate } = openApp("/home");
     act(() => navigate("/library"));
@@ -45,5 +66,16 @@ describe("the command palette", () => {
     await waitFor(() => expect(palette()).toBeNull());
     ctrlK();
     expect(((await field()) as HTMLInputElement).value).toBe("");
+  });
+
+  it("stays open with the reason when an action fails", { timeout: 20_000 }, async () => {
+    openApp("/library/game-2");
+    await heading("Recent sessions", 2);
+    failing.add("update_game");
+    ctrlK();
+    fireEvent.change(await field(), { target: { value: "Hide" } });
+    fireEvent.keyDown(await field(), { key: "Enter" });
+    expect((await screen.findByRole("alert")).textContent).toMatch(/^That did not work\./);
+    expect(palette()).not.toBeNull();
   });
 });
