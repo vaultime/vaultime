@@ -219,11 +219,20 @@ export class CloudStore {
    * core decides. Then the newer backups of PCs merged here before come in.
    */
   readonly checkCloud = () => {
-    this.cloudCheck ??= this.runCloudCheck().finally(() => {
+    this.cloudCheck ??= this.runCloudChecks().finally(() => {
       this.cloudCheck = null;
     });
     return this.cloudCheck;
   };
+
+  /** Checks again for an account that signed in meanwhile, as its first check joined this one. */
+  private async runCloudChecks() {
+    let generation: number;
+    do {
+      generation = this.generation;
+      await this.runCloudCheck();
+    } while (generation !== this.generation && this.state.account);
+  }
 
   private async runCloudCheck() {
     const generation = this.generation;

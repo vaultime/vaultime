@@ -19,7 +19,7 @@ import {
   isDevelopmentBuild,
   trustServerCertificate,
 } from "@/lib/tauri";
-import type { CloudAccount, CloudServerInfo } from "@/lib/types";
+import type { AutoMerge, CloudAccount, CloudServerInfo } from "@/lib/types";
 import { useCloudSession, type CloudSessionContextValue } from "./cloud-context";
 import { CloudSessionProvider } from "./CloudSessionProvider";
 import { ServerForm } from "./ServerForm";
@@ -138,6 +138,31 @@ describe("the daily cloud backup", () => {
     await act(async () => finish());
     await act(async () => seen.current!.setAutoBackup(false));
     await waitFor(() => expect(cloudMergeDue).toHaveBeenCalledTimes(2));
+  });
+
+  it("checks again for an account that signed in while a check ran", async () => {
+    let finish = () => {};
+    const waits: AutoMerge = {
+      device_id: "laptop",
+      name: "Laptop",
+      backup_id: "backup-1",
+      outcome: "new_key",
+      sessions_added: 0,
+      sessions_grown: 0,
+    };
+    vi.mocked(cloudMergeDue)
+      .mockImplementationOnce(() => new Promise((resolve) => (finish = () => resolve([waits]))))
+      .mockResolvedValueOnce([waits]);
+    const { seen, element } = watch();
+    start({ cloud_backup: "true" }, true, element);
+    await waitFor(() => expect(cloudMergeDue).toHaveBeenCalledOnce());
+    await act(async () => seen.current!.signOut());
+    await act(async () => seen.current!.signIn(ACCOUNT.server, "player", "four words in a row"));
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 10)));
+
+    await act(async () => finish());
+    await waitFor(() => expect(cloudMergeDue).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(seen.current?.waitingMerges).toEqual([waits]));
   });
 
   it("shows this PC signed out once the server ended its sign-in", async () => {
