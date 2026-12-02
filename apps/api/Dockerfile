@@ -8,6 +8,11 @@
 FROM rust:1.98-slim-trixie AS builder
 WORKDIR /build
 
+# For the notices of the crates, written after the build.
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends python3 \
+ && rm -rf /var/lib/apt/lists/*
+
 # Dependencies build in a layer of their own, so a change to the sources only
 # rebuilds the server itself.
 COPY Cargo.toml Cargo.lock ./
@@ -21,6 +26,9 @@ COPY migrations migrations
 # The copied sources can be older than the placeholder build.
 RUN touch src/main.rs \
  && cargo build --release --locked
+
+COPY third_party_notices.py ./
+RUN python3 third_party_notices.py third-party-notices.txt
 
 FROM debian:trixie-slim
 
@@ -38,6 +46,7 @@ RUN groupadd --gid 10001 vaultime \
 
 COPY --from=builder /build/target/release/vaultime-api /usr/local/bin/vaultime-api
 COPY LICENSE /usr/share/doc/vaultime-server/LICENSE
+COPY --from=builder /build/third-party-notices.txt /usr/share/doc/vaultime-server/third-party-notices.txt
 
 ENV VAULTIME_API_BIND=0.0.0.0:8080 \
     VAULTIME_BACKUP_ROOT=/data
