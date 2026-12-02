@@ -117,7 +117,7 @@ The first backup after the move uploads every image again, as the account's new 
 
 ### Space and rotation
 
-Every account on a server gets the same space, by default 1 GiB for backups and artwork, and keeps up to 30 backups. Whoever runs the server can [change the limits](own-server.md#limits). **Space used** on the Cloud page shows how much is taken. When there are 30 backups or the space is full, a new backup replaces the oldest ones once it is safely stored. The newest backup of each PC always stays, so your other PCs can merge it. The server refuses a backup larger than 512 MiB or one that does not fit the space beside the newest backups of your other PCs. It also refuses a new backup of a PC less than 15 minutes after that PC's last one. The limits are there so that no account can fill the server.
+Every account on a server gets the same space, by default 1 GiB for backups and artwork, and keeps up to 30 backups. Whoever runs the server can [change the limits](own-server.md#limits). **Space used** on the Cloud page shows how much is taken. When there are 30 backups or the space is full, a new backup replaces the oldest ones once it is safely stored. The newest backup of each PC always stays, so your other PCs can merge it. An account keeps backups of up to 50 PCs, phones included. Past that, a new PC backs up once you delete the backups of one you no longer use on the Cloud page. The server refuses a backup larger than 512 MiB or one that does not fit the space beside the newest backups of your other PCs. It also refuses a new backup of a PC less than 15 minutes after that PC's last one. The limits are there so that no account can fill the server.
 
 ### What the server sees
 

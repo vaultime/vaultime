@@ -14,7 +14,8 @@ use axum::http::StatusCode;
 use crate::AppState;
 use crate::auth::{AccountSession, AuthenticatedAccount};
 use crate::constants::{
-    LEDGER_KEY_HEX_CHARS, MAX_DEVICE_FIELD_CHARS, MAX_DEVICES_PER_ACCOUNT, MAX_LEDGER_KEYS_PER_PC,
+    LEDGER_KEY_HEX_CHARS, MAX_DEVICE_FIELD_CHARS, MAX_LEDGER_KEYS_PER_PC,
+    MAX_LEDGER_PCS_PER_ACCOUNT,
 };
 use crate::error::{AppError, AppResult};
 use crate::models::{LedgerKeysResponse, RegisterLedgerKeysRequest};
@@ -58,9 +59,9 @@ pub async fn register(
     .bind(&keys)
     .fetch_one(&mut *tx)
     .await?;
-    if !known_pc && pcs >= MAX_DEVICES_PER_ACCOUNT {
+    if !known_pc && pcs >= MAX_LEDGER_PCS_PER_ACCOUNT {
         return Err(AppError::conflict(format!(
-            "an account can register keys for up to {MAX_DEVICES_PER_ACCOUNT} PCs"
+            "an account can keep keys of up to {MAX_LEDGER_PCS_PER_ACCOUNT} PCs"
         )));
     }
     let new = i64::try_from(keys.len()).unwrap_or(i64::MAX) - already;

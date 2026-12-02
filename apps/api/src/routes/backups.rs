@@ -30,8 +30,8 @@ use crate::AppState;
 use crate::auth::{AccountSession, AuthenticatedAccount, DeviceSession};
 use crate::challenges::signed_by_session;
 use crate::constants::{
-    BYTES_PER_MIB, DOWNLOAD_CHUNK_BYTES, SECS_PER_MINUTE, UPLOAD_IDLE_SECS,
-    UPLOAD_WRITE_BUFFER_BYTES,
+    BYTES_PER_MIB, DOWNLOAD_CHUNK_BYTES, MAX_DEVICES_PER_ACCOUNT, SECS_PER_MINUTE,
+    UPLOAD_IDLE_SECS, UPLOAD_WRITE_BUFFER_BYTES,
 };
 use crate::error::{AppError, AppResult};
 use crate::models::{BackupRecordResponse, CreateBackupRequest, CreateDeviceBackupRequest};
@@ -497,34 +497,47 @@ async fn enforce_backup_limits(
     account_id: Uuid,
     source_pc: Option<&str>,
 ) -> AppResult<()> {
-    // A PC counts on its own only once it registered its ledger keys, which
-    // an account can do for a limited number of PCs. Any other name a backup
-    // gives waits for the account's last backup.
-    let (pending_backups, last_complete_at) = sqlx::query_as::<_, (i64, Option<DateTime<Utc>>)>(
-        r#"
+    // A PC counts on its own only once it registered its ledger keys. Any
+    // other name a backup gives waits for the account's last backup. The
+    // newest backup of each PC that counts stays, so only so many may have
+    // one at a time, and deleting a PC's backups frees its place.
+    let (pending_backups, last_complete_at, new_pc, pcs_backed_up) =
+        sqlx::query_as::<_, (i64, Option<DateTime<Utc>>, bool, i64)>(
+            r#"
+        WITH counted AS (
+            SELECT DISTINCT ledger_device_id AS pc FROM cloud_ledger_keys WHERE account_id = $1
+        ), own AS (
+            SELECT EXISTS(SELECT 1 FROM counted WHERE pc = $2) AS counts
+        )
         SELECT
             COUNT(*) FILTER (WHERE status = 'pending'),
             MAX(uploaded_at) FILTER (
                 WHERE status = 'complete'
-                  AND (metadata_json->>$3 = $2 OR NOT EXISTS (
-                      SELECT 1 FROM cloud_ledger_keys
-                      WHERE account_id = $1 AND ledger_device_id = $2
-                  ))
-            )
+                  AND (metadata_json->>$3 = $2 OR NOT (SELECT counts FROM own))
+            ),
+            (SELECT counts FROM own)
+                AND NOT COALESCE(BOOL_OR(metadata_json->>$3 = $2), FALSE),
+            COUNT(DISTINCT metadata_json->>$3)
+                FILTER (WHERE metadata_json->>$3 IN (SELECT pc FROM counted))
         FROM cloud_backups
         WHERE account_id = $1
         "#,
-    )
-    .bind(account_id)
-    .bind(source_pc)
-    .bind(SOURCE_PC_FIELD)
-    .fetch_one(&state.db)
-    .await?;
+        )
+        .bind(account_id)
+        .bind(source_pc)
+        .bind(SOURCE_PC_FIELD)
+        .fetch_one(&state.db)
+        .await?;
 
     if pending_backups >= state.config.max_pending_backups_per_account {
         return Err(AppError::conflict(
             "a backup upload is already pending for this account",
         ));
+    }
+    if new_pc && pcs_backed_up >= MAX_DEVICES_PER_ACCOUNT {
+        return Err(AppError::conflict(format!(
+            "an account can keep backups of up to {MAX_DEVICES_PER_ACCOUNT} PCs, delete those of one it no longer uses"
+        )));
     }
 
     let min_interval_secs = state.config.min_backup_interval_secs;
@@ -850,6 +863,7 @@ mod db_tests {
     use sqlx::PgPool;
     use uuid::Uuid;
 
+    use crate::constants::MAX_DEVICES_PER_ACCOUNT;
     use crate::testing::{NewAccount, Server, error_of};
 
     fn checksum(content: &[u8]) -> String {
@@ -1060,6 +1074,30 @@ mod db_tests {
             .send(Method::GET, "/v1/backups", Some(&token), None)
             .await;
         assert_eq!(ids(&list), [a3.as_str(), b1.as_str()]);
+    }
+
+    #[sqlx::test]
+    async fn so_many_pcs_keep_backups_until_one_is_deleted(db: PgPool) {
+        let server = Server::with(db, |config| config.min_backup_interval_secs = 0);
+        let token = server.sign_up("player@example.com").await.access;
+        for n in 1..=MAX_DEVICES_PER_ACCOUNT {
+            let pc = format!("pc-{n}");
+            register_keys(&server, &token, &pc, 'a').await;
+            back_up(&server, &token, &pc, pc.as_bytes()).await;
+        }
+        register_keys(&server, &token, "pc-new", 'a').await;
+        let (status, answer) = create(&server, &token, backup_of("pc-new", b"new")).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{answer}");
+
+        // PCs the account backs up go on, and so does a name without keys.
+        back_up(&server, &token, "pc-1", b"again").await;
+        back_up(&server, &token, "unregistered", b"other").await;
+
+        sqlx::query("DELETE FROM cloud_backups WHERE metadata_json->>'source_device_id' = 'pc-2'")
+            .execute(&server.db)
+            .await
+            .unwrap();
+        back_up(&server, &token, "pc-new", b"new").await;
     }
 
     #[sqlx::test]

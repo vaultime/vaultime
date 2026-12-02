@@ -31,7 +31,9 @@ use super::devices::lock_account;
 use crate::AppState;
 use crate::auth::DeviceSession;
 use crate::challenges::signed_by_session;
-use crate::constants::{MAX_DEVICE_FIELD_CHARS, MAX_DEVICES_PER_ACCOUNT, MAX_LEDGER_KEYS_PER_PC};
+use crate::constants::{
+    MAX_DEVICE_FIELD_CHARS, MAX_LEDGER_KEYS_PER_PC, MAX_LEDGER_PCS_PER_ACCOUNT,
+};
 use crate::error::{AppError, AppResult};
 use crate::keys::{public_key, verify_signed};
 use crate::models::{LedgerMoveRequest, MoveWriterRequest, WriterResponse};
@@ -282,7 +284,7 @@ async fn set_writer(
     Ok(())
 }
 
-/// Refuses a new PC for an account that backs up as many as it may.
+/// Refuses a new PC for an account that keeps the keys of as many as it may.
 async fn make_room_for_pc(
     tx: &mut Transaction<'_, Postgres>,
     account_id: Uuid,
@@ -299,9 +301,9 @@ async fn make_room_for_pc(
     .bind(pc)
     .fetch_one(&mut **tx)
     .await?;
-    if !known && pcs >= MAX_DEVICES_PER_ACCOUNT {
+    if !known && pcs >= MAX_LEDGER_PCS_PER_ACCOUNT {
         return Err(AppError::conflict(format!(
-            "an account can back up up to {MAX_DEVICES_PER_ACCOUNT} PCs"
+            "an account can keep keys of up to {MAX_LEDGER_PCS_PER_ACCOUNT} PCs"
         )));
     }
     Ok(())
@@ -364,7 +366,7 @@ mod db_tests {
     use sqlx::PgPool;
     use uuid::Uuid;
 
-    use crate::constants::{MAX_DEVICES_PER_ACCOUNT, MAX_LEDGER_KEYS_PER_PC};
+    use crate::constants::{MAX_LEDGER_KEYS_PER_PC, MAX_LEDGER_PCS_PER_ACCOUNT};
     use crate::testing::{NewAccount, Server, error_of};
 
     const PC: &str = "pc-anna";
@@ -745,7 +747,7 @@ mod db_tests {
                     .0
             }
         };
-        fill("", 1, MAX_DEVICES_PER_ACCOUNT).await;
+        fill("", 1, MAX_LEDGER_PCS_PER_ACCOUNT).await;
         assert_eq!(
             register(move_to(&key("writer"), 1)).await,
             StatusCode::CONFLICT

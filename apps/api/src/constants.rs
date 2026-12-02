@@ -131,8 +131,12 @@ pub const DOWNLOAD_CHUNK_BYTES: usize = 64 * 1024;
 /// seconds, for an app that never got the answer to that refresh. Within it
 /// the unused replacement is revoked instead of the whole session.
 pub const DEFAULT_REFRESH_REUSE_GRACE_SECS: i64 = 30;
-/// Devices one account may register.
+/// Devices one account may register, and PCs it keeps backups of at a time.
 pub const MAX_DEVICES_PER_ACCOUNT: i64 = 50;
+/// PCs whose ledger keys one account keeps. Keys stay for merges once a PC's
+/// backups are gone, and a reinstalled phone is a new one, so this is well
+/// above the PCs backed up at a time.
+pub const MAX_LEDGER_PCS_PER_ACCOUNT: i64 = 500;
 /// Longest device id, name, platform or app version, in characters.
 pub const MAX_DEVICE_FIELD_CHARS: usize = 200;
 /// Longest sealed PC name, in hex characters. A nonce, a tag and a name of
