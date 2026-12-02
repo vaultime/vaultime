@@ -7,7 +7,7 @@ Cloud backup runs on a Vaultime server that you set up, for yourself or for you 
 
 ## What you need
 
-- A machine that runs Docker with Docker Compose, such as a small rented Linux server or a NAS.
+- A machine that runs Docker with Docker Compose 2.24 or later, such as a small rented Linux server or a NAS. `docker compose version` shows the version, and an older one refuses the optional `.env` that `compose.yaml` names.
 - An address that reaches it over https, such as `vaultime.example.com`, or a machine at home that answers with [its own certificate](#at-home-without-an-address-of-its-own). Vaultime talks to servers over https only, and over plain http only to a server on the same PC.
 
 ## Set it up
@@ -24,6 +24,8 @@ With ports 80 and 443 free and the address pointing at the machine, run `docker 
 ### Behind a reverse proxy
 
 Behind a reverse proxy you already run, such as the one of your NAS, run `docker compose up -d` and point the proxy at `http://127.0.0.1:8080`. `VAULTIME_PORT` in `.env` picks another port. On a NAS, its container app takes the two files as a project, and its reverse proxy with a certificate gives the server its https address.
+
+The server counts its limits on sign-ins and sign-ups per player address, which it takes from the last address in `X-Forwarded-For`. So the proxy has to add the address of each player to that header and reach the server from this machine or a private network, as Caddy, nginx with `$proxy_add_x_forwarded_for` and the proxies of NAS systems do. A proxy that passes the header on as it got it lets anyone pick their own address and guess the sign-up code without limit. A proxy at another address, such as one of Tailscale, makes all players share one address and its limits.
 
 ### At home, without an address of its own
 
@@ -60,13 +62,15 @@ Every account gets the same limits, so that no account can fill the server. Add 
 | `VAULTIME_MAX_BACKUP_BYTES` | 512 MiB for one backup, `536870912` |
 | `VAULTIME_MIN_BACKUP_INTERVAL_SECONDS` | 15 minutes between two backups of a PC, `900` |
 
+A new backup comes in before the oldest make room for it, so an account can briefly take its storage and about two backups more, 2 GiB in all with the defaults. Plan the disk for that.
+
 ## Updates
 
 `docker compose pull` and then `docker compose up -d` bring the newest server. It updates its database by itself when it starts. Update the server before the apps, as Vaultime 0.8 and later turn away a server older than 0.8. To stay on one version, set `VAULTIME_VERSION` in `.env`. A server that ran 0.8 does not go back to 0.7, as its database names accounts by username from then on.
 
 ## Backups of the server
 
-Everything on the server comes from the PCs. Each PC keeps its whole history and uploads a new backup once something changed, so a lost server costs only the accounts: create them again and each PC uploads anew. To keep a copy of the server anyway, stop it with `docker compose stop` and copy the Docker volumes `vaultime_db` and `vaultime_backups`.
+Everything on the server comes from the PCs. Each PC keeps its whole history and uploads a new backup once something changed, so a lost server costs only the accounts: create them again and each PC uploads anew. To keep a copy of the server anyway, stop it with `docker compose stop`, copy the Docker volumes `vaultime_db` and `vaultime_backups` and keep `.env` with them. The database opens only with the password in it, and a new `VAULTIME_REFRESH_TOKEN_PEPPER` signs every device out.
 
 The server does not run as root. The volumes in `compose.yaml` need nothing, but a folder of your own mounted at `/data` instead has to belong to user and group 10001, for example with `chown -R 10001:10001` on it, or every upload fails.
 
