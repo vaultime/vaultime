@@ -39,6 +39,7 @@ pub mod integrity;
 #[cfg(target_os = "linux")]
 pub mod launcher_icon;
 pub mod library;
+pub mod pairing;
 pub mod paths;
 #[cfg(mobile)]
 mod phone;
