@@ -1,0 +1,60 @@
+# Adding and replacing devices
+
+Vaultime keeps one history across your PCs and phones. Each device records its own play, and the others take it in, so every device shows all of it. This page helps you pick how they share it, set up a new device and replace an old one.
+
+## Pick a way to share
+
+Three ways bring your devices together, and you can use more than one at a time. Each backup that comes in goes through the same checks as a [merge](several-pcs.md#which-sessions-count), whichever way it took.
+
+| | Devices at home | Sync folder | Cloud backup |
+|---|---|---|---|
+| Needs | Both devices in your network at home | A folder a sync service or a NAS keeps the same | A [Vaultime server](own-server.md) you run |
+| Phones | Yes | No | Yes |
+| Away from home | No | Wherever the folder syncs | Yes |
+| Encrypted | On the way between the devices | No | Yes, before it leaves the device |
+
+- [Devices at home](backups.md#devices-at-home) pairs a phone or another PC with a PC over your network at home. It needs no server and no account, only both devices at home with Vaultime running.
+- A [sync folder](backups.md#sync-folder) suits PCs that share a folder already, like one in Syncthing or on a NAS. A phone cannot use one.
+- [Cloud backup](backups.md#cloud-backup) works from anywhere, on a server you run on a rented server or a NAS.
+
+## Add a phone
+
+1. Install Vaultime on the phone and give it usage access when it asks, so it can read how long your games ran.
+2. Bring it together with your PC:
+   - At home: on the PC, open Settings, Devices at home, pick **Add a device** and **Show the code**. On the phone, open Settings, Devices at home and pick **Scan a code**. Pick **Let it pair** on the PC.
+   - With cloud backup: on a PC that is signed in, open Cloud, pick **Add a phone** under Your devices and **Show the code**. On the phone, open Cloud and pick **Scan a code**. Pick **Let it in** on the PC once both show the same digits.
+3. The phone syncs each time Vaultime comes to the front and every 15 minutes while it stays there. Android stops Vaultime behind other apps, so open it now and then.
+
+A phone is a device of its own. Its play shows on your PCs beside theirs, and it never takes the place of another device.
+
+## Add another PC
+
+1. Install Vaultime on the new PC.
+2. Bring it together with your other PCs in one of the ways above: pick **Pair with another PC** under Devices at home and type the address and the code the first PC shows, choose the same sync folder, or sign in to the same cloud account.
+3. A PC that paired takes in the other one's play by itself. From a sync folder or the cloud, the first merge of each other PC waits for you: pick **Merge** on its row. After that its newer play comes in by itself.
+
+## Replace a PC
+
+1. On the old PC, make sure its newest play is in a backup: pick **Save a backup** under Settings, Local backups, or let the sync folder or the cloud take one.
+2. On the new PC, install Vaultime and restore that backup before you play: from a local backup under Local backups, from the sync folder with **Restore** on the old PC's row, or from the Cloud page. Keep the switch that says this PC is the old one, set up again. The new install then [continues as that PC](several-pcs.md#setting-a-pc-up-again), with its sessions as its own.
+3. Pair your devices at home again. A pairing belongs to the install, not to its backups, so the new PC pairs as any new device. As it continues as the old PC, its new pairing takes the old one's place on each device, so there is nothing to remove.
+4. With cloud backup, sign in on the new PC, and once the old one is gone, pick **Remove** on it under Your devices.
+
+## Replace a phone
+
+1. Sync the old phone one last time. Android keeps the usage history on the phone itself, so play that no PC took in yet goes with the old phone.
+2. On the new phone, install Vaultime, give it usage access and add it as in Add a phone.
+3. Remove the old phone on your PC under Devices at home, and under Your devices on the Cloud page.
+
+The old phone's play stays in the history of your PCs and comes over to the new phone with the next sync.
+
+## Retire a device
+
+Sync it one last time, then remove it on the devices that paired with it and under Your devices on the Cloud page. Its play stays in the history of the others. Remove the pairing on both devices, as each side keeps its own.
+
+## When play does not come over
+
+- Under Devices at home, each device says when it last synced and why the last sync failed. A PC must be in your network at home with Vaultime running, and its system must let Vaultime take connections. On Android 17 and later, allow Nearby devices for Vaultime.
+- A backup that brings a key the device does not know yet, or sessions that fail their check, waits for you with **Merge** on its row.
+- A backup a sync service is still bringing in waits for the next look.
+- More in [Troubleshooting](troubleshooting.md).

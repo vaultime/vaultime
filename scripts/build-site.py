@@ -79,6 +79,7 @@ DOCS_NAV = [
     ("Start", [
         ("index.md", "Overview"),
         ("getting-started.md", "Getting started"),
+        ("devices.md", "Adding and replacing devices"),
         ("library.md", "Home and the library"),
     ]),
     ("Playtime", [

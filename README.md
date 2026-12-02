@@ -38,7 +38,7 @@ Vaultime notices when a game starts, from any launcher, and keeps the time it wa
 - **Stats for every year.** A calendar of every day, the hours you play and your games month by month, and a picture of your year to share.
 - **Your artwork, your look.** Covers from your own game folders, framed the way you like, and any accent color.
 - **Honest trust labels.** Clock jumps, crashes and most edits made outside Vaultime show up instead of hiding in a total.
-- **Several PCs, one history.** Merge another PC's sessions from its backup.
+- **Several devices, one history.** Pair a phone or another PC over your network at home, or merge another PC's sessions from its backup.
 - **Backups.** Daily local backups, a sync folder for your other PCs and optional encrypted cloud backup to a server you run.
 
 ## Download
