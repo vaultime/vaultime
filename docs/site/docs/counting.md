@@ -65,6 +65,13 @@ Time counts on the day it happened. A session from 23:00 to 02:00 counts one hou
 
 While a game runs, Vaultime notes its time whenever it switches between active and idle, and at least every 30 seconds. If Vaultime or the PC goes down while a game runs, the session is closed on the next start and labeled [Recovered](trust-labels.md). It keeps its time up to the last note, so at most 30 seconds are lost.
 
+## On a phone
+
+A phone sees no game run. Each time Vaultime comes to the front, it reads from Android's usage history how long each of your games was in front and writes those sessions after the fact.
+
+- A game counts from when one of its screens comes to the front until none of them is there, the screen turns off or the phone shuts down. In split screen it keeps counting while another app shows beside it.
+- On a Chromebook, and in Android's desktop windows, a game window left open beside other windows keeps counting the same way, until you close or minimize it or the screen turns off.
+
 ## Playtime from before Vaultime
 
 Settings, Earlier playtime, **Import from Steam** reads how long Steam says you played each of your Steam games. That time counts toward each game's total and shows as **Before Vaultime** on its page, minus the time Steam and Vaultime both counted, so nothing counts twice.
