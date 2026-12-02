@@ -66,6 +66,7 @@ function PhoneLinkContent({ onClose, onJoined }: { onClose: () => void; onJoined
   const [error, setError] = useState<string | null>(null);
   // A link the server may still hold, which closing the dialog ends.
   const linkOpen = useRef(false);
+  const closed = useRef(false);
   const state = status?.state ?? (link ? "waiting" : null);
   const live = state !== null && LIVE.has(state);
   const showingCode = state === "waiting";
@@ -75,8 +76,15 @@ function PhoneLinkContent({ onClose, onJoined }: { onClose: () => void; onJoined
     linkOpen.current = false;
   }
   const endOnClose = useEffectEvent(endLink);
-  useEffect(() => () => endOnClose(), []);
+  useEffect(() => {
+    closed.current = false;
+    return () => {
+      closed.current = true;
+      endOnClose();
+    };
+  }, []);
 
+  // `showCode` protects the window before the code's first frame, this lifts it once the code goes.
   useEffect(() => {
     if (!showingCode) return;
     void protectWindow(true).catch(() => {});
@@ -129,6 +137,13 @@ function PhoneLinkContent({ onClose, onJoined }: { onClose: () => void; onJoined
       setLink(null);
       const opened = await openLink();
       linkOpen.current = true;
+      // The code holds the link's secret, so no frame of it reaches a shared screen.
+      if (closed.current) return;
+      await protectWindow(true).catch(() => {});
+      if (closed.current) {
+        void protectWindow(false).catch(() => {});
+        return;
+      }
       setLink(opened);
     });
 

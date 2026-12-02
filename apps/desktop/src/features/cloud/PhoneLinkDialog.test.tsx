@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { LinkStatus, OpenedLink } from "@/lib/types";
 import { CloudSessionContext, type CloudSessionContextValue } from "./cloud-context";
@@ -51,6 +51,28 @@ describe("adding a phone", () => {
     );
     await waitFor(() => expect(core.protectWindow).toHaveBeenLastCalledWith(true));
     await waitFor(() => expect(cloud.linkStatus).toHaveBeenCalled());
+  });
+
+  it("protects the window before the code paints", async () => {
+    let protect = () => {};
+    core.protectWindow.mockImplementationOnce(() => new Promise((resolve) => (protect = () => resolve(undefined))));
+    renderDialog(() => ({ state: "waiting" }));
+    fireEvent.click(screen.getByRole("button", { name: "Show the code" }));
+    await waitFor(() => expect(core.protectWindow).toHaveBeenCalledWith(true));
+    expect(code()).toBeNull();
+    await act(async () => protect());
+    expect(code()).not.toBeNull();
+  });
+
+  it("lifts the protection when the dialog closes before the code shows", async () => {
+    let protect = () => {};
+    core.protectWindow.mockImplementationOnce(() => new Promise((resolve) => (protect = () => resolve(undefined))));
+    const { close } = renderDialog(() => ({ state: "waiting" }));
+    fireEvent.click(screen.getByRole("button", { name: "Show the code" }));
+    await waitFor(() => expect(core.protectWindow).toHaveBeenCalledWith(true));
+    close();
+    await act(async () => protect());
+    expect(core.protectWindow).toHaveBeenLastCalledWith(false);
   });
 
   it("lets a phone in only once the player compared the digits", async () => {
