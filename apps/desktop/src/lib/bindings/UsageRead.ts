@@ -9,7 +9,7 @@ export type UsageRead = {
  */
 sessions: number, 
 /**
- * Where the next read starts, in milliseconds since 1970, None while
- * no read counted yet.
+ * Up to where the usage history is read, in milliseconds since 1970,
+ * None while no read counted yet.
  */
 read_until_ms: number | null, };

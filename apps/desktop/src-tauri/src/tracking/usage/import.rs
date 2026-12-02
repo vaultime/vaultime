@@ -15,6 +15,7 @@ use super::events::RawUsageEvent;
 use super::stretches::{self, InFront};
 use crate::constants::{
     ANDROID_SOURCE, CHECKPOINT_PIN_INTERVAL_SECS, USAGE_JOIN_GAP_MS, USAGE_READ_UNTIL_SETTING,
+    USAGE_REREAD_MARGIN_MS,
 };
 use crate::db::connection::Database;
 use crate::db::models::GameMetadata;
@@ -33,32 +34,39 @@ pub const USAGE_SOURCE: &str = "android_usage";
 pub struct UsageRead {
     /// The sessions it wrote.
     pub sessions: usize,
-    /// Where the next read starts, in milliseconds since 1970, None while
-    /// no read counted yet.
+    /// Up to where the usage history is read, in milliseconds since 1970,
+    /// None while no read counted yet.
     pub read_until_ms: Option<i64>,
 }
 
-/// Where the next read of the usage history starts, in milliseconds since
-/// 1970, None before the first.
+/// Up to where this device read its usage history, in milliseconds since
+/// 1970, None before the first read. The next read starts `reread_from` it.
 pub fn read_until(db: &Database) -> Result<Option<i64>> {
     db.with_conn(read_until_in)
 }
 
+/// Where a read starts again after one that stopped at `read_until_ms`: a
+/// margin before it, as Android moves its stored history when the clock is
+/// corrected. A session read before in that margin is covered already.
+pub fn reread_from(read_until_ms: i64) -> i64 {
+    read_until_ms.saturating_sub(USAGE_REREAD_MARGIN_MS)
+}
+
 /// Writes the sessions of this device's phone games that `events` finish,
 /// with where the next read starts, in one transaction. `events` hold the
-/// usage history from where the last read stopped up to `now_ms`, in the
-/// order the phone recorded them, from one source or more, so the same
-/// event may come twice. A session is written once no later stretch can
-/// join it: its last stretch ended `USAGE_JOIN_GAP_MS` before `now_ms` and
-/// no stretch of its game is still open. The next read starts at the first
-/// stretch that waits, so none is cut in two, and a session that one of its
-/// game already covers is never written again. Without phone games nothing
-/// moves, so the first games picked bring the history before them along.
-/// A place past `now_ms`, left by a clock that ran ahead, counts as none,
-/// so the play after the clock came back is read. `fetched_from` is the
-/// place `events` were fetched from, as `read_until` gave it. Once a restore
-/// or another read moved it, nothing is written and the next read starts
-/// over.
+/// usage history from `reread_from` the place the last read stopped up to
+/// `now_ms`, in the order the phone recorded them, from one source or more,
+/// so the same event may come twice. A session is written once no later
+/// stretch can join it: its last stretch ended `USAGE_JOIN_GAP_MS` before
+/// `now_ms` and no stretch of its game is still open. The next read starts
+/// at the first stretch that waits, so none is cut in two, and a session
+/// that one of its game already covers is never written again. Without
+/// phone games nothing moves, so the first games picked bring the history
+/// before them along. A place past `now_ms`, left by a clock that ran ahead,
+/// counts as none, so the play after the clock came back is read.
+/// `fetched_from` is the place `events` were fetched from, as `read_until`
+/// gave it. Once a restore or another read moved it, nothing is written and
+/// the next read starts over.
 pub fn read(
     db: &Database,
     device_id: &str,
@@ -90,7 +98,7 @@ pub fn read(
         let mut events: Vec<RawUsageEvent> = events
             .iter()
             .filter(|event| {
-                since.is_none_or(|since| event.at_ms >= since)
+                since.is_none_or(|since| event.at_ms >= reread_from(since))
                     && event.at_ms <= now_ms
                     && DateTime::from_timestamp_millis(event.at_ms).is_some()
             })

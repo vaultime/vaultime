@@ -15,4 +15,4 @@ mod stretches;
 mod tests;
 
 pub use events::{RawUsageEvent, STRETCH_KINDS};
-pub use import::{USAGE_SOURCE, UsageRead, read, read_until};
+pub use import::{USAGE_SOURCE, UsageRead, read, read_until, reread_from};

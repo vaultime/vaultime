@@ -5,7 +5,9 @@
 
 use super::events::testing::*;
 use super::*;
-use crate::constants::{ANDROID_SOURCE, USAGE_JOIN_GAP_MS, USAGE_READ_UNTIL_SETTING};
+use crate::constants::{
+    ANDROID_SOURCE, USAGE_JOIN_GAP_MS, USAGE_READ_UNTIL_SETTING, USAGE_REREAD_MARGIN_MS,
+};
 use crate::db::connection::Database;
 use crate::db::models::{CreateGame, Session};
 use crate::db::repo::{corrections, devices, games, session_events, sessions, settings};
@@ -386,8 +388,9 @@ fn a_read_session_shortened_by_hand_brings_none_of_its_time_back() {
     assert_eq!(session.runtime_ms, 52 * MINUTE);
     corrections::trim_session(&db, &session.id, &wall(30), "Left it in front").unwrap();
     // A later read that starts after the trimmed end meets the last stretch alone.
-    settings::set_setting(&db, USAGE_READ_UNTIL_SETTING, &at(52).to_string()).unwrap();
-    let again = read_at(&db, &history, 90);
+    let margin = USAGE_REREAD_MARGIN_MS / MINUTE;
+    settings::set_setting(&db, USAGE_READ_UNTIL_SETTING, &at(52 + margin).to_string()).unwrap();
+    let again = read_at(&db, &history, 90 + margin);
     assert_eq!(again.sessions, 0);
     let [trimmed] = all_sessions(&db).try_into().unwrap();
     assert_eq!(trimmed.game_id, ids[0]);
@@ -448,40 +451,81 @@ fn the_first_games_picked_bring_the_history_before_them() {
 
 #[test]
 fn a_game_added_later_counts_from_where_the_last_read_stopped() {
+    let margin = USAGE_REREAD_MARGIN_MS / MINUTE;
     let (db, _) = phone_with(&[GAME]);
-    read_at(&db, &[resumed(at(0), PUZZLE), paused(at(20), PUZZLE)], 60);
-    assert_eq!(read_until(&db).unwrap(), Some(at(60)));
+    let earlier = [resumed(at(0), PUZZLE), paused(at(20), PUZZLE)];
+    read_at(&db, &earlier, 60 + margin);
+    assert_eq!(read_until(&db).unwrap(), Some(at(60 + margin)));
 
     let id = add_game(&db, PUZZLE);
-    let history = [resumed(at(70), PUZZLE), paused(at(90), PUZZLE)];
-    read_at(&db, &history, 120);
+    let mut history = earlier.to_vec();
+    history.extend([
+        resumed(at(70 + margin), PUZZLE),
+        paused(at(90 + margin), PUZZLE),
+    ]);
+    read_at(&db, &history, 120 + margin);
     let [session] = &all_sessions(&db)[..] else {
         panic!("one session, the one after the last read");
     };
     assert_eq!(session.game_id, id);
+    assert_eq!(session.started_at_wall, wall(70 + margin));
 }
 
 #[test]
 fn history_before_the_last_read_and_after_now_is_left_alone() {
+    let margin = USAGE_REREAD_MARGIN_MS / MINUTE;
     let (db, _) = phone_with(&[GAME]);
-    settings::set_setting(&db, USAGE_READ_UNTIL_SETTING, &at(50).to_string()).unwrap();
+    settings::set_setting(&db, USAGE_READ_UNTIL_SETTING, &at(50 + margin).to_string()).unwrap();
     let history = [
-        // Read before.
+        // Read before, more than the margin before the last read stopped.
         resumed(at(0), GAME),
         paused(at(40), GAME),
         // Recorded after the moment of this read, as by a clock that moved.
-        resumed(at(200), GAME),
-        paused(at(230), GAME),
+        resumed(at(200 + margin), GAME),
+        paused(at(230 + margin), GAME),
     ];
-    let read = read_at(&db, &history, 120);
+    let read = read_at(&db, &history, 120 + margin);
     assert_eq!(
         read,
         UsageRead {
             sessions: 0,
-            read_until_ms: Some(at(120))
+            read_until_ms: Some(at(120 + margin))
         }
     );
     assert!(all_sessions(&db).is_empty());
+}
+
+#[test]
+fn a_clock_set_back_never_loses_the_stretch_the_read_waits_on() {
+    const SECOND: i64 = 1_000;
+    let (db, ids) = phone_with(&[GAME]);
+    // Played from 20:00 to 20:30 and read at 20:35, while it could still join.
+    let first = read_at(&db, &[resumed(at(0), GAME), paused(at(30), GAME)], 35);
+    assert_eq!(first.read_until_ms, Some(at(0)));
+
+    // The network sets the clock back three seconds, and Android moves its
+    // stored history with it, so the start lies before where the read waits.
+    let moved = [
+        resumed(at(0) - 3 * SECOND, GAME),
+        paused(at(30) - 3 * SECOND, GAME),
+    ];
+    let later = read_at(&db, &moved, 41);
+    assert_eq!(later.sessions, 1);
+    let [session] = &all_sessions(&db)[..] else {
+        panic!("one session");
+    };
+    assert_eq!(session.game_id, ids[0]);
+    assert_eq!(session.runtime_ms, 30 * MINUTE);
+    assert_eq!(read_until(&db).unwrap(), Some(at(41)));
+
+    // Moved once more and read again within the margin, it is not written
+    // twice.
+    let again = [
+        resumed(at(0) - 5 * SECOND, GAME),
+        paused(at(30) - 5 * SECOND, GAME),
+    ];
+    assert_eq!(read_at(&db, &again, 60).sessions, 0);
+    assert_eq!(all_sessions(&db).len(), 1);
 }
 
 #[test]

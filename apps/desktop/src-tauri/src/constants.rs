@@ -288,6 +288,11 @@ pub const USAGE_SEAMLESS_GAP_MS: i64 = 3_000;
 /// back as far as Android keeps the history and brings in what the restored
 /// sessions lack.
 pub const USAGE_READ_UNTIL_SETTING: &str = "usage_read_until";
+/// How far before the place the last read stopped a read of the usage
+/// history starts again. Android moves its stored history by the difference
+/// whenever the clock is corrected, so without it a correction back would
+/// leave the start of the stretch that place waits on before it.
+pub const USAGE_REREAD_MARGIN_MS: i64 = 60 * 60 * 1000;
 /// How far back the first read of a phone's usage history goes, as far as
 /// Android keeps it. The phone's journal worker copies as far back at most,
 /// as `KEPT_DAYS` in `UsageJournalWorker.kt`, which a test checks.
