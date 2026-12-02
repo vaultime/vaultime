@@ -9,12 +9,13 @@ import { PhraseText } from "@/components/media/PhraseText";
 import { useAppearance } from "@/features/appearance/appearance-context";
 import { useLibrary, usePlaying } from "@/features/library/library-context";
 import { useSettings } from "@/features/settings/settings-context";
-import { JOURNAL_LINK_FLASH_MS, LIVE_TOTALS_REFRESH_MS } from "@/lib/constants";
+import { useHistoryState } from "@/features/shell/history";
+import { DAYS_PER_WEEK, JOURNAL_LINK_FLASH_MS, LIVE_TOTALS_REFRESH_MS } from "@/lib/constants";
 import { markColors, tintForTitle } from "@/lib/game-tint";
 import { weekSentence } from "@/lib/sentences";
 import { SETTINGS } from "@/lib/settings";
 import * as api from "@/lib/tauri";
-import { formatDate, isoWeekNumber, isoWeekYear, parseVaultimeDate, startOfWeek, toDayKey } from "@/lib/time";
+import { formatDate, isoWeekNumber, isoWeekYear, parseVaultimeDate, startOfDay, startOfWeek, toDayKey } from "@/lib/time";
 import type { DayShare, JournalWeekPlay, Session, SessionEvent, SessionScreenshots } from "@/lib/types";
 import { useRefreshWhile } from "@/lib/use-refresh-while";
 import { scrollMotion } from "@/lib/anchors";
@@ -37,6 +38,11 @@ function hasSession(day: JournalDay, sessionId: string): boolean {
 
 const NO_SHARES: DayShare[] = [];
 
+/** The Monday of the week of `day` ("2026-09-28"), not after this week's, or this week's without a day. */
+function mondayOf(day: string | null): string {
+  return toDayKey(weekStart(weeksBack(day), new Date()));
+}
+
 /** Play history week by week, one sentence per session. */
 export function JournalPage() {
   // A running session's line takes its times from the poll on its own.
@@ -44,14 +50,16 @@ export function JournalPage() {
   const playing = usePlaying().size > 0;
   const { get: setting } = useSettings();
   const { accentHues, mode } = useAppearance();
-  // 0 is this week, -1 the week before and so on. `?day=2026-09-28` opens
-  // the week of that day and goes to the day, as the stats page asks for.
+  // The Monday of the week asked for. `?day=2026-09-28` opens the week of
+  // that day and goes to the day, as the stats page asks for, unless back or
+  // forward return to a week paged to.
   const [params] = useSearchParams();
-  const askedDay = params.get("day");
-  const [offset, setOffset] = useState(() => weeksBack(askedDay));
+  const [monday, setMonday, returned] = useHistoryState("journal-week", () => mondayOf(params.get("day")));
+  const askedDay = returned ? null : params.get("day");
+  const thisWeek = monday === mondayOf(null);
   // The week on the page as the core worked it out. It stays until the next
   // one comes, so moving between weeks does not flash an empty page.
-  const [shown, setShown] = useState<{ offset: number; start: Date; play: JournalWeekPlay } | null>(null);
+  const [shown, setShown] = useState<{ monday: string; start: Date; play: JournalWeekPlay } | null>(null);
   const [weekError, setWeekError] = useState<string | null>(null);
   const [events, setEvents] = useState<SessionEvent[]>([]);
   const dateInput = useRef<HTMLInputElement>(null);
@@ -61,15 +69,14 @@ export function JournalPage() {
   // Read again when a session starts or ends, when a status changes, on a
   // new day, and while a game runs and this week is on the page, as its time
   // grows.
-  const refreshed = useRefreshWhile(playing && offset === 0, LIVE_TOTALS_REFRESH_MS);
+  const refreshed = useRefreshWhile(playing && thisWeek, LIVE_TOTALS_REFRESH_MS);
   useEffect(() => {
     let cancelled = false;
-    const start = weekStart(offset, new Date());
     api
-      .getJournalWeek(toDayKey(start))
+      .getJournalWeek(monday)
       .then((play) => {
         if (cancelled) return;
-        setShown({ offset, start, play });
+        setShown({ monday, start: parseVaultimeDate(monday), play });
         setWeekError(null);
       })
       .catch((error) => {
@@ -78,7 +85,7 @@ export function JournalPage() {
     return () => {
       cancelled = true;
     };
-  }, [offset, sessions, statusChanges, today, refreshed]);
+  }, [monday, sessions, statusChanges, today, refreshed]);
 
   const byGame = useMemo(() => new Map(summaries.map((summary) => [summary.game.id, summary])), [summaries]);
   // Kept between polls, so session lines can reuse their sentences.
@@ -105,24 +112,30 @@ export function JournalPage() {
   // The day whose name is marked for a moment after a jump to it.
   const [flashedDay, setFlashedDay] = useState<string | null>(askedDay);
   const dayFlashTimer = useRef<number | undefined>(undefined);
-  const goToDay = useCallback((dayKey: string) => {
-    jumpTarget.current = dayId(dayKey);
-    setOffset(weeksBack(dayKey));
-    setFlashedDay(dayKey);
-  }, []);
-  const jumpTo = useCallback((sessionId: string, day: Date) => {
-    const dayKey = toDayKey(day);
-    jumpTarget.current = entryId(sessionId, dayKey);
-    setOffset(weeksBack(dayKey));
-    setLinked(sessionId);
-    window.clearTimeout(flashTimer.current);
-    flashTimer.current = window.setTimeout(
-      () => setLinked((current) => (current === sessionId ? null : current)),
-      JOURNAL_LINK_FLASH_MS,
-    );
-  }, []);
+  const goToDay = useCallback(
+    (dayKey: string) => {
+      jumpTarget.current = dayId(dayKey);
+      setMonday(mondayOf(dayKey));
+      setFlashedDay(dayKey);
+    },
+    [setMonday],
+  );
+  const jumpTo = useCallback(
+    (sessionId: string, day: Date) => {
+      const dayKey = toDayKey(day);
+      jumpTarget.current = entryId(sessionId, dayKey);
+      setMonday(mondayOf(dayKey));
+      setLinked(sessionId);
+      window.clearTimeout(flashTimer.current);
+      flashTimer.current = window.setTimeout(
+        () => setLinked((current) => (current === sessionId ? null : current)),
+        JOURNAL_LINK_FLASH_MS,
+      );
+    },
+    [setMonday, setLinked],
+  );
   useEffect(() => {
-    if (!jumpTarget.current || shown?.offset !== offset) return;
+    if (!jumpTarget.current || shown?.monday !== monday) return;
     const day = jumpTarget.current.startsWith(dayId(""));
     const target = document.getElementById(jumpTarget.current);
     jumpTarget.current = null;
@@ -223,12 +236,14 @@ export function JournalPage() {
   }
   if (!shown) return null;
 
-  const { play, start, offset: shownOffset } = shown;
+  const { play, start } = shown;
+  const shownOffset = weeksBack(shown.monday);
   const titleOfSession = (sessionId: string | undefined) => {
     const session = sessionId ? sessionsById.get(sessionId) : undefined;
     return (session && byGame.get(session.game_id)?.game.title) ?? "";
   };
-  const canGoBack = earliest !== null && startOfWeek(earliest) < start;
+  const asked = parseVaultimeDate(monday);
+  const canGoBack = earliest !== null && startOfWeek(earliest) < asked;
   const now = new Date();
   const [top] = play.game_times;
   const gamesMs = play.game_times.reduce((sum, game) => sum + game.runtime_ms, 0);
@@ -301,10 +316,18 @@ export function JournalPage() {
               }}
               onBlur={() => setTypingDay(false)}
             />
-            <StepButton label="Previous week" disabled={!canGoBack} onClick={() => setOffset(shownOffset - 1)}>
+            <StepButton
+              label="Previous week"
+              disabled={!canGoBack}
+              onClick={() => setMonday(toDayKey(startOfDay(asked, -DAYS_PER_WEEK)))}
+            >
               <ChevronLeft className="size-[18px]" strokeWidth={1.8} />
             </StepButton>
-            <StepButton label="Next week" disabled={shownOffset >= 0} onClick={() => setOffset(shownOffset + 1)}>
+            <StepButton
+              label="Next week"
+              disabled={thisWeek}
+              onClick={() => setMonday(toDayKey(startOfDay(asked, DAYS_PER_WEEK)))}
+            >
               <ChevronRight className="size-[18px]" strokeWidth={1.8} />
             </StepButton>
           </>

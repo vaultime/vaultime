@@ -15,6 +15,7 @@ import { PhraseText } from "@/components/media/PhraseText";
 import { Button } from "@/components/ui/button";
 import { useAppearance } from "@/features/appearance/appearance-context";
 import { useLibrary, usePlaying, type GameSummary } from "@/features/library/library-context";
+import { useHistoryState } from "@/features/shell/history";
 import {
   SESSION_LONG_MAX_MS,
   SESSION_PLAIN_MAX_MS,
@@ -110,14 +111,13 @@ export function StatsPage() {
   // Opened from the button or the command palette, which also shows the year.
   const sharing = params.get("share") === "1";
   const setSharing = (open: boolean) => setParams(open ? { share: "1" } : {}, { replace: true });
-  const [chosenView, setView] = useState<View>("year");
+  // The view and the year asked for, which back and forward return to.
+  const [chosenView, setView] = useHistoryState<View>("stats-view", () => "year");
   const view: View = sharing ? "year" : chosenView;
-  // 0 is this year, -1 the year before and so on.
-  const [offset, setOffset] = useState(0);
+  const thisYear = new Date().getFullYear();
+  const [year, setYear] = useHistoryState("stats-year", () => thisYear);
   const [play, setPlay] = useState<{ key: string; play: YearPlay } | null>(null);
   const [playError, setPlayError] = useState<string | null>(null);
-  const now = new Date();
-  const year = now.getFullYear() + offset;
   const key = view === "all" ? "all" : String(year);
   // Reads again while a game runs and the window is seen, and when it shows again.
   const refreshed = useRefreshWhile(playing, STATS_REFRESH_MS);
@@ -185,7 +185,7 @@ export function StatsPage() {
 
   const { all, year: yearShown, now: shownAt } = shown;
   const stats = all ?? yearShown;
-  const current = offset === 0;
+  const current = year === thisYear;
   const top = stats.games[0];
   const sentence = all
     ? allTimeSentence({
@@ -223,7 +223,7 @@ export function StatsPage() {
     <div className="pb-16">
       <PageHeader
         overline={all ? (all.firstDay ? `Stats, since ${all.firstDay.getFullYear()}` : "Stats") : `Stats, ${year}`}
-        title={all ? "All time" : current ? "This year" : offset === -1 ? "Last year" : String(year)}
+        title={all ? "All time" : current ? "This year" : year === thisYear - 1 ? "Last year" : String(year)}
         aside={
           <>
             <div role="group" aria-label="Show stats for" className="segmented mr-1">
@@ -251,10 +251,10 @@ export function StatsPage() {
                     Share your year
                   </Button>
                 )}
-                <StepButton label="Previous year" disabled={earliest >= year} onClick={() => setOffset((value) => value - 1)}>
+                <StepButton label="Previous year" disabled={earliest >= year} onClick={() => setYear((value) => value - 1)}>
                   <ChevronLeft className="size-[18px]" strokeWidth={1.8} />
                 </StepButton>
-                <StepButton label="Next year" disabled={current} onClick={() => setOffset((value) => value + 1)}>
+                <StepButton label="Next year" disabled={current} onClick={() => setYear((value) => value + 1)}>
                   <ChevronRight className="size-[18px]" strokeWidth={1.8} />
                 </StepButton>
               </>

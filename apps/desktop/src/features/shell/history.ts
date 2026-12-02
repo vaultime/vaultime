@@ -1,10 +1,32 @@
 // SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { useEffect } from "react";
+import { useEffect, useState, type Dispatch, type SetStateAction } from "react";
 import { useLocation, useNavigationType, type NavigationType } from "react-router";
 import { DEMO } from "@/lib/demo";
 import { notePlace } from "./tabs";
+
+/** What pages kept at each place of the history, by the page's name and the key of the place. */
+const kept = new Map<string, unknown>();
+
+/**
+ * State a page keeps at its place in the history, like the journal's week,
+ * so back and forward show the page as it was left, as `ScrollPlaces` does
+ * with where it was scrolled. The third value says whether the place had
+ * kept one, read once as the page opens.
+ */
+export function useHistoryState<T>(name: string, initial: () => T): [T, Dispatch<SetStateAction<T>>, boolean] {
+  const { key } = useLocation();
+  const id = `${name} ${key}`;
+  const [opened] = useState(() =>
+    kept.has(id) ? { value: kept.get(id) as T, restored: true } : { value: initial(), restored: false },
+  );
+  const [value, setValue] = useState(opened.value);
+  useEffect(() => {
+    kept.set(id, value);
+  }, [id, value]);
+  return [value, setValue, opened.restored];
+}
 
 /** The pages the demo went through, as its router keeps its place to itself. */
 const demoPages: string[] = [];
