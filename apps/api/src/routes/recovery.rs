@@ -168,6 +168,12 @@ async fn set_password(
     payload.kdf.check()?;
     let login = login_hash(&LoginKind::Password, &payload.login_key)?;
     check_wrap("password_wrap", &payload.password_wrap)?;
+    // Waits for refreshes of this account to finish, so signing the others
+    // out also sees the tokens they just handed out.
+    sqlx::query("SELECT id FROM cloud_accounts WHERE id = $1 FOR UPDATE")
+        .bind(account_id)
+        .execute(&mut **tx)
+        .await?;
     sqlx::query(
         "UPDATE cloud_account_keys
          SET kdf_salt = $2, kdf_memory_kib = $3, kdf_passes = $4, kdf_lanes = $5,
@@ -208,6 +214,7 @@ mod tests {
     use axum::http::{Method, StatusCode};
     use serde_json::{Value, json};
     use sqlx::PgPool;
+    use uuid::Uuid;
 
     use crate::constants::MAX_OPEN_CHALLENGES_PER_ACCOUNT;
     use crate::testing::{NewAccount, Server, error_of};
@@ -493,6 +500,51 @@ mod tests {
             )
             .await;
         assert_eq!(status, StatusCode::FORBIDDEN);
+    }
+
+    #[sqlx::test]
+    async fn a_new_password_also_signs_out_a_refresh_running_meanwhile(db: PgPool) {
+        let server = Server::new(db.clone());
+        let anna = NewAccount::new("anna");
+        let desk = server.sign_up_device(&anna).await.access;
+        let account: Uuid = sqlx::query_scalar("SELECT id FROM cloud_accounts")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+
+        // A refresh holds the account as it hands out a token, as `rotate` does.
+        let mut refresh = db.begin().await.unwrap();
+        sqlx::query("SELECT id FROM cloud_accounts WHERE id = $1 FOR SHARE")
+            .bind(account)
+            .execute(&mut *refresh)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO cloud_refresh_tokens (account_id, family_id, token_hash, expires_at)
+             VALUES ($1, $2, 'handed out meanwhile', NOW() + INTERVAL '1 day')",
+        )
+        .bind(account)
+        .bind(Uuid::new_v4())
+        .execute(&mut *refresh)
+        .await
+        .unwrap();
+        let (body, _) = new_password("anna alone", true);
+        let change = server.change(&anna, &desk, Method::POST, "/v2/account/password", &body);
+        let finish = async {
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            refresh.commit().await.unwrap();
+        };
+        let ((status, answer), ()) = tokio::join!(change, finish);
+        assert_eq!(status, StatusCode::NO_CONTENT, "{answer}");
+
+        let revoked: bool = sqlx::query_scalar(
+            "SELECT revoked_at IS NOT NULL FROM cloud_refresh_tokens
+             WHERE token_hash = 'handed out meanwhile'",
+        )
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        assert!(revoked);
     }
 
     #[sqlx::test]
