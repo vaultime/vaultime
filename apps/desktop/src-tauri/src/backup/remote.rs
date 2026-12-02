@@ -560,6 +560,9 @@ fn upload(
             }
             Cloud::Device(_) => None,
         };
+        if let Cloud::Device(_) = cloud {
+            db.with_transaction(ledger::begin_this_key)?;
+        }
         let export_root = staging_dir.join("export");
         fs::create_dir_all(&export_root).map_err(map_backup_io)?;
 
@@ -756,8 +759,13 @@ fn register_writer(online: &Online, pc: &str, key: &str, head: (i64, &str)) -> R
 pub fn reclaim_pc(db: &Database, online: &Online) -> Result<()> {
     let _ledger = super::ledger_moves();
     let head = db
-        .with_conn(ledger::this_tail)?
-        .ok_or_else(|| VaultimeError::Integrity("the ledger of this PC is empty".into()))?;
+        .with_transaction(|conn| {
+            ledger::begin_this_key(conn)?;
+            ledger::this_tail(conn)
+        })?
+        .ok_or_else(|| {
+            VaultimeError::Integrity(concat!("the ledger of this ", device!(), " is empty").into())
+        })?;
     register_writer(
         online,
         &ledger::this_device()?,
@@ -1420,21 +1428,12 @@ mod tests {
         );
     }
 
-    #[test]
-    fn this_pc_takes_its_place_back_from_its_newest_ledger_entry() {
-        use crate::cloud::fake::serve;
+    /// This device signed in to the server at `address`.
+    fn signed_in(address: String) -> Online {
         use crate::cloud::keys::AccountKey;
         use crate::cloud::session::{self, Stored};
         use chrono::{TimeDelta, Utc};
 
-        ledger::act_as(Some(&ledger::test_pc("desk")));
-        let db = crate::playtime::testing::database();
-        db.with_transaction(|conn| ledger::begin_if_empty(conn, "first_start"))
-            .unwrap();
-        let (address, served) = serve(vec![
-            ("200 OK", r#"{"challenge":"c1"}"#.into()),
-            ("200 OK", "{}".into()),
-        ]);
         let stored = Stored {
             server: address,
             account_id: "account-1".into(),
@@ -1446,7 +1445,57 @@ mod tests {
             refresh_expires_at: Utc::now() + TimeDelta::days(30),
         };
         session::keep(&stored, &AccountKey::new().unwrap()).unwrap();
-        reclaim_pc(&db, &Online::open().unwrap()).unwrap();
+        Online::open().unwrap()
+    }
+
+    #[test]
+    fn a_new_key_after_a_damaged_key_file_backs_up_and_takes_the_place_back() {
+        use crate::cloud::fake::serve;
+
+        let (_root, context, db, assets) = pc("new-key");
+        ledger::act_as(Some(&ledger::test_pc("desk")));
+        db.with_transaction(|conn| ledger::begin_if_empty(conn, "first_start"))
+            .unwrap();
+        // The key file was damaged, so the PC goes on under a new key.
+        ledger::act_as(Some(&ledger::test_pc("desk")));
+        let (address, served) = serve(vec![
+            ("500 Internal Server Error", "{}".into()),
+            ("200 OK", r#"{"challenge":"c1"}"#.into()),
+            ("200 OK", "{}".into()),
+        ]);
+        let online = signed_in(address);
+
+        // The upload gets as far as the server.
+        let cloud = Cloud::Device(&online);
+        let refused = upload_remote_backup(&db, &assets, &context, &cloud, None, None).unwrap_err();
+        assert_ne!(refused.kind(), "integrity", "{refused}");
+        reclaim_pc(&db, &online).unwrap();
+
+        let requests = served.join().unwrap();
+        assert!(requests[0].head.starts_with("GET /v2/writers "));
+        let tail = db.with_conn(ledger::this_tail).unwrap().unwrap();
+        assert_eq!(tail.0, 1);
+        assert_eq!(
+            requests[2].json()["writer_key"],
+            json!(ledger::key_id().unwrap())
+        );
+        assert_eq!(requests[2].json()["head_hash"], json!(tail.1));
+        ledger::act_as(None);
+    }
+
+    #[test]
+    fn this_pc_takes_its_place_back_from_its_newest_ledger_entry() {
+        use crate::cloud::fake::serve;
+
+        ledger::act_as(Some(&ledger::test_pc("desk")));
+        let db = crate::playtime::testing::database();
+        db.with_transaction(|conn| ledger::begin_if_empty(conn, "first_start"))
+            .unwrap();
+        let (address, served) = serve(vec![
+            ("200 OK", r#"{"challenge":"c1"}"#.into()),
+            ("200 OK", "{}".into()),
+        ]);
+        reclaim_pc(&db, &signed_in(address)).unwrap();
 
         let requests = served.join().unwrap();
         assert!(requests[1].head.starts_with("POST /v2/writers "));

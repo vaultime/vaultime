@@ -607,6 +607,36 @@ fn begins_with_the_sessions_it_finds() {
     );
 }
 
+#[test]
+fn a_key_without_entries_begins_a_ledger_of_its_own_once() {
+    let (db, game) = setup();
+    let older = played(&db, &game);
+    let entries = |db: &Database| -> i64 {
+        db.with_conn(|conn| {
+            conn.query_row("SELECT COUNT(*) FROM ledger_entries", [], |row| row.get(0))
+                .map_err(map_db)
+        })
+        .unwrap()
+    };
+    let before = entries(&db);
+    db.with_transaction(begin_this_key).unwrap();
+    assert_eq!(entries(&db), before);
+
+    // A new key, as after a damaged key file.
+    act_as(Some(&test_pc(DEVICE)));
+    db.with_transaction(begin_this_key).unwrap();
+    db.with_transaction(begin_this_key).unwrap();
+    assert_eq!(entries(&db), before + 1);
+    assert_eq!(db.with_conn(this_tail).unwrap().unwrap().0, 1);
+
+    // An empty ledger begins as on a first start, with its sessions.
+    outside(&db, "DELETE FROM ledger_entries");
+    db.with_transaction(begin_this_key).unwrap();
+    integrity::forget_checks();
+    assert_eq!(problem(&db, &older), None);
+    act_as(None);
+}
+
 /// The ledgers as a check from every first entry sees them.
 fn checked_in_full(db: &Database) -> LedgerState {
     db.with_conn(|conn| state_of(conn, &check_ledgers(conn)?))

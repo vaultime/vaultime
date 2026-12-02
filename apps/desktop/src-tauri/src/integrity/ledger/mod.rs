@@ -79,6 +79,7 @@ pub(crate) use lifecycle::TakingOver;
 pub(crate) use lifecycle::backup_head;
 pub use lifecycle::begin_if_empty;
 pub(crate) use lifecycle::begin_new_key;
+pub(crate) use lifecycle::begin_this_key;
 #[cfg(test)]
 pub(crate) use lifecycle::fresh_install;
 pub(crate) use lifecycle::holds;

@@ -105,6 +105,21 @@ pub fn this_tail(conn: &Connection) -> Result<Option<(i64, String)>> {
     tail(conn, &key_id()?)
 }
 
+/// Begins the ledger of the key this PC signs with when it holds no entry of
+/// it yet, as after a damaged key file gave the PC a new key, so there is a
+/// newest entry to bind a backup to and to take the PC's place back at.
+pub(crate) fn begin_this_key(conn: &Connection) -> Result<()> {
+    if begin_if_empty(conn, "first_start")?.is_some() || this_tail(conn)?.is_some() {
+        return Ok(());
+    }
+    append(
+        conn,
+        ENTRY_BEGAN,
+        None,
+        &json!({ "device_id": this_device()?, "reason": "first_entry" }),
+    )
+}
+
 /// One entry of one key's ledger.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Head {
