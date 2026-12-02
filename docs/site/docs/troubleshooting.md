@@ -70,6 +70,10 @@ Sessions the ledger knows are gone from the history without a note that you remo
 
 Check the address for typing errors and that the server runs. Vaultime reaches servers over https only, so the address needs a certificate, as [Your own server](own-server.md) sets up. Plain http works only for a server on the same PC.
 
+### This server runs an older Vaultime
+
+This version of Vaultime needs a server of 0.8 or later, and until the server is updated it cannot connect, sign in or back up there. Whoever runs the server updates it, see [Your own server](own-server.md#updates). Your local history and local backups are not affected.
+
 ### Signing in fails on Linux
 
 The sign-in is kept in the system keyring. If an error mentions secure storage, install and start a keyring service such as GNOME Keyring or KWallet.
