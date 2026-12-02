@@ -20,15 +20,18 @@ use crate::playtime::slices;
 /// whether they step aside follows the game shown.
 pub fn link_game(db: &Database, game_id: &str, linked_game_id: Option<&str>) -> Result<()> {
     games::link_game(db, game_id, linked_game_id)?;
-    let shown = db.with_conn(|conn| games::shown_id(conn, game_id))?;
-    slices::rebuild_for_game(db, &shown)
+    let shown = db.with_conn(|conn| games::shown_id(conn, game_id));
+    stale_unless(
+        db,
+        shown.and_then(|shown| slices::rebuild_for_game(db, &shown)),
+    )
 }
 
 /// Makes a game count only while no other game runs, like a launcher, or
 /// always again, and works out where all play fell once more.
 pub fn set_steps_aside(db: &Database, game_id: &str, steps_aside: bool) -> Result<Game> {
     let game = games::set_steps_aside(db, game_id, steps_aside)?;
-    slices::rebuild_for_game(db, game_id)?;
+    stale_unless(db, slices::rebuild_for_game(db, game_id))?;
     Ok(game)
 }
 
@@ -37,14 +40,21 @@ pub fn set_steps_aside(db: &Database, game_id: &str, steps_aside: bool) -> Resul
 pub fn delete_game(db: &Database, asset_manager: &AssetManager, game_id: &str) -> Result<bool> {
     let spans = slices::spans_beside(db, game_id)?;
     let deleted = assets::delete_game(db, asset_manager, game_id)?;
-    if let Err(error) = slices::rebuild_aside_around_spans(db, &spans) {
-        // The game is gone either way, so the next start builds every slice.
-        warn!("slices beside a deleted game not rebuilt: {error}");
+    // The game is gone either way.
+    let _ = stale_unless(db, slices::rebuild_aside_around_spans(db, &spans));
+    Ok(deleted)
+}
+
+/// Passes on `rebuilt`, the slices worked out again after a change that is
+/// saved already. Should that have failed, the next start builds every slice.
+fn stale_unless(db: &Database, rebuilt: Result<()>) -> Result<()> {
+    if let Err(error) = &rebuilt {
+        warn!("slices not rebuilt after a change to the library: {error}");
         if let Err(error) = settings::set_setting(db, PLAY_SLICES_VERSION_SETTING, "0") {
             warn!("slices not marked for a rebuild: {error}");
         }
     }
-    Ok(deleted)
+    rebuilt
 }
 
 #[cfg(test)]
@@ -111,6 +121,46 @@ mod tests {
         set_steps_aside(&db, &client, true).unwrap();
         assert_eq!(runtime_of(&db, &store), 30 * MINUTE);
         ledger::act_as(None);
+    }
+
+    #[test]
+    fn a_rebuild_that_fails_after_a_change_leaves_every_slice_to_the_next_start() {
+        let db = database();
+        let (client, match_game) = (game(&db, "Client"), game(&db, "Match"));
+        let (steam, gog) = (game(&db, "Steam copy"), game(&db, "GOG copy"));
+        played(&db, &client, "2026-09-28T16:00:00Z", 180);
+        played(&db, &match_game, "2026-09-28T16:30:00Z", 150);
+        played(&db, &gog, "2026-09-28T20:00:00Z", 30);
+        slices::ensure_current(&db).unwrap();
+        // As when the disk is full.
+        let failing = |on: bool| {
+            db.with_conn(|conn| {
+                conn.execute_batch(if on {
+                    "CREATE TEMP TRIGGER full BEFORE INSERT ON play_slices
+                     BEGIN SELECT RAISE(ABORT, 'disk full'); END;"
+                } else {
+                    "DROP TRIGGER full;"
+                })
+                .map_err(crate::db::repo::map_db)
+            })
+            .unwrap();
+        };
+
+        failing(true);
+        assert!(set_steps_aside(&db, &client, true).is_err());
+        failing(false);
+        assert!(
+            db.with_conn(|conn| slices::steps_aside(conn, &client))
+                .unwrap()
+        );
+        assert_eq!(slices::ensure_current(&db).unwrap(), 3);
+        assert_eq!(runtime_of(&db, &client), 30 * MINUTE);
+
+        failing(true);
+        assert!(link_game(&db, &gog, Some(&steam)).is_err());
+        failing(false);
+        assert_eq!(games::links(&db).unwrap().get(&gog), Some(&steam));
+        assert_eq!(slices::ensure_current(&db).unwrap(), 3);
     }
 
     #[test]
