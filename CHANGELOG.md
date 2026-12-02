@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Android
+
+- **Vaultime on your phone.** An app for Android 10 and later counts how long your games were in front from Android's usage history, shows the same library, journal and stats as on a PC, and joins your backups as one more device, through a PC at home or your cloud server.
+
 ### Cloud backup
 
 - **Update the server first.** Cloud backup needs a Vaultime server of 0.8 or later. This version turns an older server away and says its owner needs to update it, so update the server before the apps.

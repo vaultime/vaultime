@@ -51,6 +51,7 @@ Get the latest version from [vaultime.codfishcloud.de](https://vaultime.codfishc
 | Debian, Ubuntu, Linux Mint, Pop!_OS | `.deb` |
 | Fedora | `.rpm` |
 | Arch, openSUSE and any other | `.AppImage` |
+| Android 10 and later | `Vaultime.apk` |
 
 ## Documentation
 

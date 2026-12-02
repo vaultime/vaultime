@@ -1,6 +1,6 @@
 # Platforms and Linux
 
-Windows and Linux are both supported in full. Every feature works on both, and every release is tested on both before it goes out.
+Windows and Linux are both supported in full. Every feature works on both, and every release is tested on both before it goes out. The Android app counts your phone games and joins your backups as one more device.
 
 ## Support at a glance
 
@@ -9,6 +9,7 @@ Windows and Linux are both supported in full. Every feature works on both, and e
 | Windows 10 and 11 | Supported |
 | Linux on X11 | Supported |
 | Linux on Wayland | Works for games that run through XWayland, which most games do, Proton games included. Native Wayland windows and idle time can be misread. |
+| Android 10 and later | Supported, from Android's usage history |
 | macOS | A preview in testing, not offered for download yet |
 
 Settings, Detection shows what Vaultime uses on your PC right now: how it tells which window is in front, how it tells whether you are there, whether it sees controllers and how often it checks.
@@ -43,6 +44,10 @@ Steam, Heroic, Lutris and itch.io installed through Flatpak are found by discove
 - The tray icon needs `libayatana-appindicator3`. GNOME shows tray icons only with an AppIndicator extension, which Ubuntu ships. Without one, closing the window minimizes Vaultime instead of hiding it.
 - The app menu and the dock show the logo the package installed. Vaultime 0.7 put a copy in the accent into your own icon folder, `~/.local/share/icons/hicolor`, and later versions remove those `vaultime.png` files when they start.
 - Cloud backup keeps your sign-in and your account's key in the system keyring, and Devices at home the key this PC pairs with, so both need a keyring service such as GNOME Keyring or KWallet. Most desktops ship one.
+
+## Android
+
+Download `Vaultime.apk` from the [download section](https://vaultime.codfishcloud.de/#download) and open it. Android asks once whether your browser may install apps. Vaultime then asks for usage access, which lets it read how long each app was in front. It reads that history each time it comes to the front, so it never runs in the background, and [writes your phone sessions after the fact](counting.md#on-a-phone). It runs on phones, tablets and Chromebooks with a 64-bit ARM or x86 chip. A newer version comes as a new download, which installs over the one you have.
 
 ## macOS
 
