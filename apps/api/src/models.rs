@@ -357,6 +357,9 @@ pub struct HealthResponse {
     pub signups_open: bool,
     pub signup_code_required: bool,
     pub sign_in: u32,
+    /// The server's version, from 0.8 on, for its operator and for apps
+    /// that need a newer server.
+    pub version: &'static str,
 }
 
 #[derive(Debug, FromRow)]

@@ -145,6 +145,7 @@ async fn health(State(state): State<AppState>) -> Json<HealthResponse> {
         signups_open: below_cap,
         signup_code_required: state.config.signup_code_digest.is_some(),
         sign_in: SIGN_IN_VERSION,
+        version: env!("CARGO_PKG_VERSION"),
     })
 }
 
@@ -184,7 +185,10 @@ mod tests {
         let health = send(address, "GET /healthz", "").await;
         assert!(
             health.ends_with(
-                r#"{"status":"ok","service":"vaultime-api","signups_open":false,"signup_code_required":false,"sign_in":2}"#
+                &format!(
+                    r#"{{"status":"ok","service":"vaultime-api","signups_open":false,"signup_code_required":false,"sign_in":2,"version":"{}"}}"#,
+                    env!("CARGO_PKG_VERSION")
+                )
             ),
             "{health}"
         );
@@ -213,7 +217,7 @@ mod tests {
 
         let health = send(address, "GET /healthz", "").await;
         assert!(
-            health.ends_with(r#""signups_open":true,"signup_code_required":true,"sign_in":2}"#),
+            health.contains(r#""signups_open":true,"signup_code_required":true,"sign_in":2,"#),
             "{health}"
         );
         for (body, message) in [
