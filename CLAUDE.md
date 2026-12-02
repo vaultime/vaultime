@@ -9,12 +9,12 @@ gitignored `PLAN.md`. Read it first when it exists, and never commit it.
 
 ## Product
 
-Vaultime is a local-first desktop app that tracks PC game playtime across
-launchers and standalone games. It should feel like a polished game library
-with trustworthy session history. Cloud backup is optional and runs on a
-Vaultime server that players set up themselves, on a rented server or a NAS.
-The project runs no cloud service. Its VPS only hosts the website and the
-downloads.
+Vaultime is a local-first desktop and Android app that tracks game playtime,
+on a PC across launchers and standalone games, on a phone from the system's
+usage history. It should feel like a polished game library with trustworthy
+session history. Cloud backup is optional and runs on a Vaultime server that
+players set up themselves, on a rented server or a NAS. The project runs no
+cloud service. Its VPS only hosts the website and the downloads.
 
 ## Stack
 
@@ -90,6 +90,7 @@ deploy/vps/         Install script of the website and downloads on our VPS
 docs/               Privacy policy, landing page and documentation (docs/site)
 packaging/linux/    Linux build image, AppStream metadata and package smoke test
 packaging/android/  Android build image, APK build and emulator smoke test
+packaging/macos/    Smoke test of the macOS disk image
 packaging/aur/      PKGBUILD of the vaultime-bin AUR package, made from the deb
 packaging/winget/   winget manifests of the latest release
 scripts/            Dev helpers: Linux checks, packaging, cloud round trip, site
@@ -117,8 +118,9 @@ Frontend, from `apps/desktop`:
   UTC days fails somewhere. Component tests are `*.test.tsx`, render with
   Testing Library in happy-dom and run once. The logic tests share one module
   cache, so one that mocks a module imports it and the code under test after
-  `vi.resetModules()`, as `cloud-api.test.ts` does. A new page goes into
-  `features/shell/pages.tsx`, which routes, the rail and the palette read.
+  `vi.resetModules()`, as `platform.test.ts` and `tauri.test.ts` do. A new
+  page goes into `features/shell/pages.tsx`, which routes, the rail and the
+  palette read.
   `App.test.tsx` opens every route on the sample data of `dev/mock-ipc.ts`,
   fails on any logged error and fails for a route that `dev/sample-pages.ts`
   leaves out, the list the layout checks measure too.
@@ -515,12 +517,12 @@ App logs: `%LOCALAPPDATA%\com.vaultime.app\logs` on Windows and
 - Focus on local tracking, a strong UI, local artwork and backups.
 - Defer social features, plugins, an iOS app and deep launcher integrations.
   iOS lets no app read how long other apps ran, and it cannot ship for free.
-- Next platforms: an Android app that counts phone games from the system's
-  usage history and joins backups as one more device, then a macOS build
-  that CI makes and tests, released as a preview once someone has tested its
-  tracking on a real Mac. Android sessions read from the usage history are
-  written after the fact, so they keep the `Local` label with a note on
-  where they came from.
+- The Android app, which counts phone games from the system's usage history
+  and joins backups as one more device, ships with the next release. The
+  macOS build stays a preview until someone has tested its tracking on a
+  real Mac. Android sessions read from the usage history are written after
+  the fact, so they keep the `Local` label with a note on where they came
+  from.
 
 ## Code style
 
@@ -570,8 +572,10 @@ App logs: `%LOCALAPPDATA%\com.vaultime.app\logs` on Windows and
   download and a link to the documentation. No build steps, stack tables,
   infrastructure or internal structure.
 - The user documentation is one Markdown file per page in `docs/site/docs`,
-  with its sidebar in `DOCS_NAV` in `scripts/build-site.py`. Keep it accurate
-  to the code and never overstate what the trust checks guarantee.
+  with its sidebar in `DOCS_NAV` in `scripts/build-site.py`, and the guides to
+  the playtime of each launcher are the same in `docs/site/guides`, with
+  `GUIDES_NAV`. Keep both accurate to the code and never overstate what the
+  trust checks guarantee.
 - Developer and maintainer information goes into `PLAN.md` (local, gitignored),
   or into `CLAUDE.md` when it is a general rule that is safe to publish.
 - `CHANGELOG.md` records user-visible changes per release.
