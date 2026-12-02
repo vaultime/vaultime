@@ -7,5 +7,5 @@ contact_links:
     url: https://github.com/vaultime/vaultime/security/advisories/new
     about: Report it privately, not as a public issue.
   - name: Setting up a server of your own
-    url: https://vaultime.codfishcloud.de/docs/own-server/
+    url: https://vaultime.org/docs/own-server/
     about: How to run a server for cloud backup on a rented server or a NAS.

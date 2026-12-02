@@ -55,6 +55,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Legacy Games has its mark.** Games from Legacy Games show its mark wherever Vaultime names their launcher, instead of a plain shop.
 - **The taskbar and the shortcuts keep the Vaultime logo.** They no longer take your accent, as Windows and Linux desktops show them from the installed files and often kept an old color. Shortcuts and the Linux app menu that wore an accent get the installed logo back. The tray icon still takes the accent.
 
+### Website
+
+- **A new address.** The website, its downloads and the update check moved to [vaultime.org](https://vaultime.org). Vaultime 0.7 and earlier look for updates at the old address, which is gone, so install this version once from the website.
+
 ### Fixes
 
 - **Games that a script starts on Linux.** When Vaultime checked at the very moment a launcher script handed over to the game, it kept the script's name and an empty command line for the game, so a Wine game could go unseen for the whole session. It now looks at the game again on the next checks, also when Wine renames it in its first seconds.
@@ -220,7 +224,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Website
 
-- **Documentation.** The website explains how Vaultime counts playtime, what the trust labels and the ledger mean, how several PCs and backups work, where your data lives and what to know on Linux, at [vaultime.codfishcloud.de/docs](https://vaultime.codfishcloud.de/docs/).
+- **Documentation.** The website explains how Vaultime counts playtime, what the trust labels and the ledger mean, how several PCs and backups work, where your data lives and what to know on Linux, at [vaultime.org/docs](https://vaultime.org/docs/).
 
 ## [0.4.0] - 2026-10-03
 

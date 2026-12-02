@@ -92,7 +92,7 @@ Moving an account of 0.7 asks for it only on a PC where it was never entered. Mo
 
 ### A backup comes from a newer Vaultime
 
-Vaultime reads backups of a newer version, from a file, a sync folder or the cloud, as long as that version changed nothing in what backups hold. When it did, Vaultime says so and leaves the backup alone. Update Vaultime on this PC from the [website](https://vaultime.codfishcloud.de/#download) and try again.
+Vaultime reads backups of a newer version, from a file, a sync folder or the cloud, as long as that version changed nothing in what backups hold. When it did, Vaultime says so and leaves the backup alone. Update Vaultime on this PC from the [website](https://vaultime.org/#download) and try again.
 
 ## Starting
 
@@ -106,7 +106,7 @@ The database file is damaged, or a program keeps Vaultime from reading it. When 
 
 ### Vaultime says it is older than the one that last used its data
 
-A newer version of Vaultime changed the database, and an older one would not keep what it added. Install the newest version from the [website](https://vaultime.codfishcloud.de/#download).
+A newer version of Vaultime changed the database, and an older one would not keep what it added. Install the newest version from the [website](https://vaultime.org/#download).
 
 ## Window
 

@@ -4,7 +4,7 @@ Install Vaultime, let it find your games and play the way you always do. It noti
 
 ## Install
 
-Vaultime is free. Get it from the [download section](https://vaultime.codfishcloud.de/#download) of this site or from the [releases on GitHub](https://github.com/vaultime/vaultime/releases/latest), which have the same installers.
+Vaultime is free. Get it from the [download section](https://vaultime.org/#download) of this site or from the [releases on GitHub](https://github.com/vaultime/vaultime/releases/latest), which have the same installers.
 
 ### Windows
 

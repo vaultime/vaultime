@@ -43,7 +43,7 @@ Vaultime notices when a game starts, from any launcher, and keeps the time it wa
 
 ## Download
 
-Get the latest version from [vaultime.codfishcloud.de](https://vaultime.codfishcloud.de/#download) or from the [releases on GitHub](https://github.com/vaultime/vaultime/releases/latest). Vaultime updates itself on one click.
+Get the latest version from [vaultime.org](https://vaultime.org/#download) or from the [releases on GitHub](https://github.com/vaultime/vaultime/releases/latest). Vaultime updates itself on one click.
 
 | System | Package |
 |---|---|
@@ -55,7 +55,7 @@ Get the latest version from [vaultime.codfishcloud.de](https://vaultime.codfishc
 
 ## Documentation
 
-How playtime is counted, what the trust labels mean, how the ledger and merging several PCs work, backups, where your data lives and Linux notes are all in the **[documentation](https://vaultime.codfishcloud.de/docs/)**.
+How playtime is counted, what the trust labels mean, how the ledger and merging several PCs work, backups, where your data lives and Linux notes are all in the **[documentation](https://vaultime.org/docs/)**.
 
 Vaultime has no analytics and no telemetry. See the [privacy policy](docs/legal/privacy-policy.md).
 

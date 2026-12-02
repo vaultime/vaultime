@@ -44,7 +44,7 @@ FONTS = DESKTOP / "node_modules/@fontsource-variable"
 DEMO_COVERS = ROOT / "assets/mock-covers"
 DEMO_SHOTS = ROOT / "assets/mock-screenshots"
 REPO_URL = "https://github.com/vaultime/vaultime"
-SITE_URL = "https://vaultime.codfishcloud.de"
+SITE_URL = "https://vaultime.org"
 SOCIAL_PREVIEW = ROOT / "assets/social-preview.png"
 TAURI_CONFIG = ROOT / "apps/desktop/src-tauri/tauri.conf.json"
 
