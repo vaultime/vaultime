@@ -1059,16 +1059,17 @@ fn rebuild_session_within(
 
 /// Builds again the slices that depend on whether `game_id` steps aside:
 /// its own sessions and those of the games linked to it, and those
-/// of games that step aside around them.
+/// of games that step aside around them, open ones up to now.
 pub fn rebuild_for_game(db: &Database, game_id: &str) -> Result<()> {
     db.with_transaction(|conn| {
+        let now = integrity::now_timestamp();
         let mut spans: Vec<(String, String, String, String)> = Vec::new();
         for id in crate::db::repo::games::with_linked(conn, game_id)? {
             let mut stmt = conn.prepare_cached(
-                "SELECT id, started_at_wall, ended_at_wall, device_id FROM sessions
-                     WHERE game_id = ?1 AND ended_at_wall IS NOT NULL",
+                "SELECT id, started_at_wall, COALESCE(ended_at_wall, ?2), device_id FROM sessions
+                     WHERE game_id = ?1",
             )?;
-            let rows = stmt.query_map([&id], |row| {
+            let rows = stmt.query_map(params![id, now], |row| {
                 Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
             })?;
             for row in rows {

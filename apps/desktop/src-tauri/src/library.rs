@@ -91,6 +91,29 @@ mod tests {
     }
 
     #[test]
+    fn a_launcher_counts_again_once_the_running_game_beside_it_steps_aside() {
+        use crate::integrity::ledger;
+        let db = database();
+        ledger::act_as(Some(&ledger::test_pc("device")));
+        let (client, store) = (game(&db, "Client"), game(&db, "Store"));
+        set_steps_aside(&db, &store, true).unwrap();
+        crate::db::repo::sessions::create_session_at(
+            &db,
+            &client,
+            "device",
+            utc("2026-09-28T16:00:00Z"),
+        )
+        .unwrap();
+        played(&db, &store, "2026-09-28T16:30:00Z", 30);
+        assert_eq!(runtime_of(&db, &store), 0);
+
+        // Games that step aside never set time aside for each other.
+        set_steps_aside(&db, &client, true).unwrap();
+        assert_eq!(runtime_of(&db, &store), 30 * MINUTE);
+        ledger::act_as(None);
+    }
+
+    #[test]
     fn a_linked_install_counts_once_beside_the_game_it_counts_as() {
         let db = database();
         let (steam, gog) = (game(&db, "Steam copy"), game(&db, "GOG copy"));
