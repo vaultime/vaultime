@@ -1,6 +1,6 @@
 # How Vaultime works
 
-Vaultime counts how long you play your PC games, keeps active and idle time apart and writes every session down like a journal. These pages explain how it counts, what its labels mean and where your data lives.
+Vaultime counts how long you play your games on your PC and your phone, keeps active and idle time apart and writes every session down like a journal. These pages explain how it counts, what its labels mean and where your data lives.
 
 ![Vaultime's Home with the game playing now, the past week in numbers and the games to continue](../../../assets/screenshots/library.webp "Home leads with the game you play now, tinted from its cover.")
 
@@ -15,7 +15,7 @@ Three kinds of time
 A history you can check
 : Every session keeps a log that only grows, and each PC keeps a signed ledger of its sessions. Changes made outside Vaultime show up as a label. See [Trust labels](trust-labels.md).
 
-Windows and Linux
-: Both are supported the same way, with notes for Wayland in [Platforms and Linux](platforms.md).
+Windows, Linux and Android
+: Windows and Linux are supported the same way, with notes for Wayland, and the Android app counts your phone games from Android's usage history. See [Platforms and Linux](platforms.md).
 
 ::: contents

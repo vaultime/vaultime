@@ -7,7 +7,7 @@
 
 <p align="center">
   <strong>Your game library and a playtime tracker you can trust.</strong><br />
-  Local-first. Windows and Linux. Free.
+  Local-first. Windows, Linux and Android. Free.
 </p>
 
 <p align="center">
@@ -16,7 +16,7 @@
   <a href="https://github.com/vaultime/vaultime/releases"><img src="https://img.shields.io/github/downloads/vaultime/vaultime/total?label=downloads&color=17181a" alt="Downloads from GitHub releases"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0--or--later-17181a" alt="GPL-3.0-or-later license"></a>
   <a href="https://api.reuse.software/info/github.com/vaultime/vaultime"><img src="https://api.reuse.software/badge/github.com/vaultime/vaultime" alt="REUSE compliance"></a>
-  <img src="https://img.shields.io/badge/platform-Windows%20%7C%20Linux-555" alt="Windows and Linux">
+  <img src="https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20Android-555" alt="Windows, Linux and Android">
 </p>
 
 <p align="center">
@@ -43,7 +43,7 @@ Vaultime notices when a game starts, from any launcher, and keeps the time it wa
 
 ## Download
 
-Get the latest version from [vaultime.org](https://vaultime.org/#download) or from the [releases on GitHub](https://github.com/vaultime/vaultime/releases/latest). Vaultime updates itself on one click.
+Get the latest version from [vaultime.org](https://vaultime.org/#download) or from the [releases on GitHub](https://github.com/vaultime/vaultime/releases/latest). Vaultime updates itself on one click on Windows and Linux.
 
 | System | Package |
 |---|---|

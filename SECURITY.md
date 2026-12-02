@@ -18,8 +18,9 @@ named for finding it.
 
 ## What counts
 
-- The desktop app on Windows and Linux, including its updates, which are
-  signed and come from `https://vaultime.org/downloads/`.
+- The app on Windows, Linux and Android, including the updates of the
+  desktop app, which are signed and come from
+  `https://vaultime.org/downloads/`.
 - The cloud server in `apps/api` and its setup in `deploy/server`, as
   anyone runs it.
 - The website and its setup in `deploy/vps`.

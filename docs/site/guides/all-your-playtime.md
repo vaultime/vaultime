@@ -12,7 +12,7 @@ Most launchers count only their own games, and not every launcher shows a number
 
 ## Count every game with Vaultime
 
-Vaultime is a free app for Windows and Linux that watches which game runs and counts it, wherever it came from.
+Vaultime is a free app for Windows and Linux that watches which game runs and counts it, wherever it came from. Its Android app counts the games on your phone too.
 
 1. [Download Vaultime](/#download) and install it. You need no account.
 2. Pick **Discover games**. Vaultime reads what Steam, the Xbox app, Epic, GOG, EA, Ubisoft Connect, Battle.net, Riot, HoYoPlay and other launchers installed on Windows, and Steam, Heroic, Lutris and itch.io on Linux, and looks through the usual game folders. You check the games you want, and you can add any game by hand.
@@ -29,7 +29,7 @@ Vaultime is a free app for Windows and Linux that watches which game runs and co
 
 ## What it cannot see
 
-- Play on a console, a phone or another device without Vaultime. You can add such a session by hand, and it is labeled Manual.
+- Play on a console or another device without Vaultime. You can add such a session by hand, and it is labeled Manual. A phone with the Android app counts its own games and [joins your history](../docs/devices.md#add-a-phone).
 - Hours from before you installed it, except the totals Steam reports for installed games.
 - Your launcher accounts. Vaultime never signs in to a launcher and reads only what is on your PC.
 
