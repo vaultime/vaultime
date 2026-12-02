@@ -388,6 +388,29 @@ fn tells_removed_sessions_from_missing_ones() {
 }
 
 #[test]
+fn the_report_reads_the_ledger_under_every_key_of_this_pc() {
+    act_as(Some(&test_pc(DEVICE)));
+    let (db, game) = setup();
+    played(&db, &game);
+    let before = ledger_report(&db);
+    assert_eq!(before.entries, 3);
+
+    // A restore starts a new key, handed over by the old one.
+    let key = NewKey::begin().unwrap();
+    let handover = key.handover(DEVICE).unwrap();
+    db.with_transaction(|conn| begin_new_key(conn, &handover, "restore"))
+        .unwrap();
+    key.keep();
+    played(&db, &game);
+    let after = ledger_report(&db);
+    assert_ne!(after.key_id, before.key_id);
+    assert_eq!(after.began_at, before.began_at);
+    assert_eq!(after.entries, before.entries + 3);
+    assert_eq!(after.covered_sessions, 2);
+    act_as(None);
+}
+
+#[test]
 fn a_damaged_key_file_is_set_aside_for_a_new_key() {
     let dir = crate::test_support::scratch("key");
     fs::create_dir_all(&dir).unwrap();

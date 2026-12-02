@@ -9,11 +9,12 @@ export type LedgerReport = {
  */
 key_id: string, 
 /**
- * When this PC's ledger began, if it has.
+ * When this PC's ledger began under the first of the keys it counts as
+ * its own, if it has.
  */
 began_at: string | null, 
 /**
- * Entries in this PC's ledger.
+ * Entries in this PC's ledger, under every key it counts as its own.
  */
 entries: number, 
 /**

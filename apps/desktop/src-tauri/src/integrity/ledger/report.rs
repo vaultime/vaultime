@@ -5,7 +5,7 @@ use super::checks::ledger_state;
 use super::identity::{key_id, own_keys};
 use super::ledger_error;
 use crate::error::{Result, VaultimeError};
-use rusqlite::{Connection, OptionalExtension};
+use rusqlite::Connection;
 use serde::Serialize;
 #[cfg(test)]
 use serde_json::json;
@@ -16,9 +16,10 @@ use serde_json::json;
 pub struct LedgerReport {
     /// This PC's public key in hex, which names its ledger.
     pub key_id: String,
-    /// When this PC's ledger began, if it has.
+    /// When this PC's ledger began under the first of the keys it counts as
+    /// its own, if it has.
     pub began_at: Option<String>,
-    /// Entries in this PC's ledger.
+    /// Entries in this PC's ledger, under every key it counts as its own.
     pub entries: i64,
     /// Sessions that this PC's ledger covers.
     pub covered_sessions: i64,
@@ -35,18 +36,20 @@ pub fn report(conn: &Connection) -> Result<LedgerReport> {
     let mine = own_keys()?;
     let mine_json = serde_json::to_string(&mine)
         .map_err(|error| VaultimeError::Integrity(format!("ledger keys: {error}")))?;
+    // Every restore starts a new key, so both read over all of them.
     let began_at = conn
         .query_row(
-            "SELECT recorded_at FROM ledger_entries WHERE key_id = ?1 AND sequence = 1",
-            [&key_id],
+            "SELECT MIN(recorded_at) FROM ledger_entries
+             WHERE sequence = 1 AND key_id IN (SELECT value FROM json_each(?1))",
+            [&mine_json],
             |row| row.get(0),
         )
-        .optional()
         .map_err(ledger_error)?;
     let entries = conn
         .query_row(
-            "SELECT COUNT(*) FROM ledger_entries WHERE key_id = ?1",
-            [&key_id],
+            "SELECT COUNT(*) FROM ledger_entries
+             WHERE key_id IN (SELECT value FROM json_each(?1))",
+            [&mine_json],
             |row| row.get(0),
         )
         .map_err(ledger_error)?;
