@@ -87,7 +87,7 @@ On the Cloud page, type the address of the server under **Your server** and pick
 Vaultime then shows your recovery key once. Copy it or save it as a file, keep it where only you can reach it, and tick that you did. With it you can set a new password when you forget yours.
 
 > [!CAUTION]
-> Your password and your recovery key are the only ways into your cloud backups. Nobody can reset them for you, whoever runs the server included. Your local backups depend on neither.
+> Your password, your recovery key and the devices signed in to your account are the only ways into your cloud backups. A signed-in device makes a new recovery key without asking for the password, so keep your devices locked. Nobody else can let you in, whoever runs the server included. Your local backups depend on none of them.
 
 ### Signing in
 

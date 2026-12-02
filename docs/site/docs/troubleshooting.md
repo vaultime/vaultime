@@ -76,7 +76,7 @@ The sign-in is kept in the system keyring. If an error mentions secure storage, 
 
 ### I forgot my password
 
-Pick **Forgot your password?** under Sign in on the Cloud page and set a new one with your recovery key. Without the recovery key nobody can open your cloud backups, whoever runs the server included. Your local history and local backups depend on neither.
+Pick **Forgot your password?** under Sign in on the Cloud page and set a new one with your recovery key. Lost the recovery key too? On a device that is still signed in, pick **New recovery key** under Account, then set the new password with that key. Without the recovery key or a signed-in device nobody can open your cloud backups, whoever runs the server included. Your local history and local backups depend on neither.
 
 ### I forgot the backup passphrase of 0.7
 
