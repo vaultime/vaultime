@@ -32,6 +32,9 @@ export function launcherWhere(launcher: string): string {
   return `through ${launcherTitle(launcher)}`;
 }
 
+/** How a game picked among a phone's apps is tracked, as it has no program. */
+export const COUNTED_ON_ANDROID = "Counted from Android's record of what was in front.";
+
 /** The time a game counts on a launcher: what its copies from there recorded and what the launcher counted before Vaultime. */
 export function timeOnLauncher(
   game: { launcherMs: Record<string, number>; earlier: EarlierPlaytime | null },

@@ -22,7 +22,8 @@ import { AddSessionDialog } from "@/features/game-details/AddSessionDialog";
 import { GameHistory } from "@/features/game-details/GameHistory";
 import { FavoriteButton, StatusPicker } from "@/features/game-details/StatusPicker";
 import { SessionLine } from "@/features/sessions/components/SessionLine";
-import { GAME_RECENT_SESSIONS, MINUTE_MS } from "@/lib/constants";
+import { ANDROID_LAUNCHER, GAME_RECENT_SESSIONS, MINUTE_MS } from "@/lib/constants";
+import { COUNTED_ON_ANDROID } from "@/lib/launchers";
 import { countedBySteam, launchersOf, whereFrom } from "@/lib/links";
 import { runtimeByHour } from "@/lib/play-totals";
 import { gamePlaytime } from "@/lib/sentences";
@@ -380,12 +381,15 @@ function GamePage({ gameId }: { gameId: string }) {
             gameTitle={game.title}
             assets={assets}
             onChanged={onAssetsChanged}
-            scannable={!game.origin_device_id}
+            scannable={!game.origin_device_id && Boolean(game.install_folder || game.executable_path)}
+            foreign={Boolean(game.origin_device_id)}
           />
 
           <AsideSection title="Tracking">
             {game.origin_device_id ? (
               <ForeignGameRows game={game} />
+            ) : game.launcher_source === ANDROID_LAUNCHER ? (
+              <p className="text-ui text-faint">{COUNTED_ON_ANDROID}</p>
             ) : game.executable_path ? (
               <>
                 <div className="font-mono text-xs leading-relaxed break-all text-soft">{game.executable_path}</div>

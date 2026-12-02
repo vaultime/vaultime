@@ -24,13 +24,16 @@ export function CoverPicker({
   assets,
   onChanged,
   scannable = true,
+  foreign = false,
 }: {
   gameId: string;
   gameTitle: string;
   assets: GameAssetView[];
   onChanged: (assets: GameAssetView[]) => void;
-  /** False for a game of another PC, whose folder is not on this PC. */
+  /** False for a game with no folder on this PC, like one of another PC or a phone's app. */
   scannable?: boolean;
+  /** A game of another PC, whose images came with its sessions. */
+  foreign?: boolean;
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -114,8 +117,10 @@ export function CoverPicker({
             onDelete={setDeleting}
           />
           <CoverGroup
-            title={scannable ? `Found on this ${DEVICE}` : "Came with its sessions"}
-            empty={scannable ? "Nothing found. Scan the folder to look again." : "None came along."}
+            title={foreign ? "Came with its sessions" : `Found on this ${DEVICE}`}
+            empty={
+              foreign ? "None came along." : scannable ? "Nothing found. Scan the folder to look again." : "Nothing found."
+            }
             noun="found image"
             assets={found}
             busy={busy}
@@ -128,6 +133,7 @@ export function CoverPicker({
       {toDelete && (
         <DeleteCoverConfirm
           asset={toDelete}
+          scannable={scannable}
           busy={busy}
           onDelete={() => remove(toDelete)}
           onKeep={() => setDeleting(null)}
@@ -242,11 +248,13 @@ function CoverGroup({
 /** Asks before an image goes, in the section rather than a dialog. */
 function DeleteCoverConfirm({
   asset,
+  scannable,
   busy,
   onDelete,
   onKeep,
 }: {
   asset: GameAssetView;
+  scannable: boolean;
   busy: boolean;
   onDelete: () => void;
   onKeep: () => void;
@@ -254,7 +262,7 @@ function DeleteCoverConfirm({
   const keep = useRef<HTMLButtonElement>(null);
   // The safe answer has the focus, so Enter keeps the image.
   useEffect(() => keep.current?.focus(), [asset.id]);
-  const found = asset.source !== PLAYER_ARTWORK_SOURCE;
+  const found = scannable && asset.source !== PLAYER_ARTWORK_SOURCE;
 
   return (
     // eslint-disable-next-line jsx-a11y-x/no-noninteractive-element-interactions -- Escape on either button keeps the image

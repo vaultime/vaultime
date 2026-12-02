@@ -8,6 +8,7 @@ import { App } from "@/App";
 import { AppProviders } from "@/AppProviders";
 import { SAMPLE_PAGES } from "@/dev/sample-pages";
 import { PLACES, ROUTES } from "@/features/shell/pages";
+import { COUNTED_ON_ANDROID } from "@/lib/launchers";
 import { COMPACT_QUERY } from "@/lib/window-class";
 
 // Pages and the sample data draw art on canvases, which happy-dom leaves
@@ -41,7 +42,9 @@ beforeAll(async () => {
   HTMLCanvasElement.prototype.toDataURL = () => "data:image/png;base64,";
   // Titles fit themselves again once the fonts are in, which happy-dom has none of.
   Object.defineProperty(document, "fonts", { value: { ready: Promise.resolve() }, configurable: true });
-  // The sample data and the core's commands of the browser preview.
+  // The sample data and the core's commands of the browser preview, with the
+  // last two games picked among a phone's apps.
+  window.history.replaceState(null, "", "/?android=1");
   await import("@/dev/mock-ipc");
 });
 
@@ -76,6 +79,15 @@ describe("every page", () => {
     expect((await screen.findAllByText(new RegExp(text), undefined, { timeout: 8000 })).length).toBeGreaterThan(0);
     await waitFor(() => expect(screen.queryByText(/did not load/)).toBeNull());
     expect(errors).not.toHaveBeenCalled();
+  });
+});
+
+describe("a game picked among a phone's apps", () => {
+  it("has no folder to scan and says how it counts", { timeout: 20_000 }, async () => {
+    open("/library/game-6");
+    expect(await screen.findByText(COUNTED_ON_ANDROID, undefined, { timeout: 8000 })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Scan folder" })).toBeNull();
+    expect(screen.queryByText(/No program set/)).toBeNull();
   });
 });
 

@@ -8,7 +8,9 @@ import { Switch } from "@/components/ui/switch";
 import { EditGameDialog, type EditableGame } from "@/features/library/components/EditGameDialog";
 import { GameLinkPicker } from "@/features/library/components/GameLinkPicker";
 import { useLibrary } from "@/features/library/library-context";
+import { ANDROID_LAUNCHER } from "@/lib/constants";
 import { pcName } from "@/lib/devices";
+import { COUNTED_ON_ANDROID } from "@/lib/launchers";
 import { linkTargets, linkedTo, whereFrom } from "@/lib/links";
 import * as api from "@/lib/tauri";
 import { formatHoursMinutes } from "@/lib/time";
@@ -153,7 +155,10 @@ export function LinkedGameRows({ gameId }: { gameId: string }) {
               <div className="min-w-0 flex-1">
                 <p className="text-ui text-soft">{name}</p>
                 <p className="mt-0.5 font-mono text-xs leading-relaxed break-all text-faint">
-                  {install.executable_path ?? "No program set, so it is not tracked."}
+                  {install.executable_path ??
+                    (install.launcher_source === ANDROID_LAUNCHER
+                      ? COUNTED_ON_ANDROID
+                      : "No program set, so it is not tracked.")}
                 </p>
               </div>
               <Button
