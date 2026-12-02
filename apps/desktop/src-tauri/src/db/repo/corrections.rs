@@ -75,15 +75,18 @@ fn gap_ms_between(
         .and_then(Iterator::collect::<rusqlite::Result<Vec<_>>>)?;
     let mut total = 0;
     for (resumed_at, payload) in gaps {
-        let (Ok(resumed_at), Some(gap_ms)) = (
-            parse_time(&resumed_at),
-            serde_json::from_str::<Value>(&payload)
-                .ok()
-                .and_then(|payload| payload["wall_gap_ms"].as_i64()),
-        ) else {
+        let Ok(resumed_at) = parse_time(&resumed_at) else {
             continue;
         };
-        let gap_start = resumed_at - chrono::Duration::milliseconds(gap_ms);
+        // A gap too long for the clock is left out like one that does not read.
+        let Some(gap_start) = serde_json::from_str::<Value>(&payload)
+            .ok()
+            .and_then(|payload| payload["wall_gap_ms"].as_i64())
+            .and_then(chrono::TimeDelta::try_milliseconds)
+            .and_then(|gap| resumed_at.checked_sub_signed(gap))
+        else {
+            continue;
+        };
         let overlap = resumed_at.min(to) - gap_start.max(from);
         total += overlap.num_milliseconds().max(0);
     }
@@ -909,6 +912,33 @@ mod tests {
         // The real end lies a few milliseconds after the times of this test.
         assert!((trimmed.runtime_ms - 50 * MINUTE).abs() < 1_000);
         assert_eq!(validated(&db, &id).integrity_status, STATUS_EDITED);
+    }
+
+    #[test]
+    fn a_gap_too_long_for_the_clock_is_left_out_of_a_trim() {
+        let (db, game) = setup();
+        let session = played(&db, &game, 60, 60);
+        let end = session.ended_at_wall.clone().unwrap();
+        // As a damaged or made up record could hold them.
+        db.with_conn(|conn| {
+            for gap in [i64::MIN, 9_000_000_000_000_000, i64::MAX] {
+                integrity::append_session_event(
+                    conn,
+                    &session.id,
+                    "tracking_gap",
+                    &end,
+                    Some(60 * MINUTE),
+                    &json!({ "wall_gap_ms": gap }).to_string(),
+                )?;
+            }
+            Ok(())
+        })
+        .unwrap();
+
+        let start = parse_time(&session.started_at_wall).unwrap();
+        let cut = integrity::format_timestamp(start + chrono::Duration::minutes(30));
+        let preview = preview_trim(&db, &session.id, &cut).unwrap();
+        assert!((preview.runtime_ms - 30 * MINUTE).abs() < 1_000);
     }
 
     #[test]
