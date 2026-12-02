@@ -40,6 +40,10 @@ pub fn updates_managed_by() -> Option<String> {
     if cfg!(mobile) {
         return Some("the app you installed Vaultime with".into());
     }
+    // The preview for macOS ships no signed updates until a tester checked it.
+    if cfg!(target_os = "macos") {
+        return Some("the website".into());
+    }
     crate::updates::managed_by(&std::env::current_exe().ok()?)
 }
 

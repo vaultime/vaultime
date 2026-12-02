@@ -28,7 +28,13 @@ downloads.
 
 - Windows and Linux are both first-class. Every feature has to work on both
   and CI checks both.
-- macOS code paths may stay, but nothing builds or tests them.
+- macOS is a preview. CI checks the core on a Mac runner, and the release
+  workflow builds a universal disk image, signed only ad hoc, starts it
+  (`packaging/macos/smoke-test.sh`) and keeps it as a workflow artifact,
+  never published until someone tested its tracking on a real Mac. It reads
+  the frontmost app from AppKit and the idle time from Quartz, neither of
+  which asks for a permission, sees no controllers yet and leaves updates to
+  the website.
 - The Android app is the same core and pages. `boot` is the start every app
   shares. The desktop shell in `desktop.rs` adds the tracker, discovery, the
   tray, the window and the login item on top, the phone shell in `phone/`

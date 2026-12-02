@@ -9,7 +9,7 @@ Windows and Linux are both supported in full. Every feature works on both, and e
 | Windows 10 and 11 | Supported |
 | Linux on X11 | Supported |
 | Linux on Wayland | Works for games that run through XWayland, which most games do, Proton games included. Native Wayland windows and idle time can be misread. |
-| macOS | Not available yet |
+| macOS | A preview in testing, not offered for download yet |
 
 Settings, Detection shows what Vaultime uses on your PC right now: how it tells which window is in front, how it tells whether you are there, whether it sees controllers and how often it checks.
 
@@ -46,4 +46,9 @@ Steam, Heroic, Lutris and itch.io installed through Flatpak are found by discove
 
 ## macOS
 
-There is no macOS version yet. Parts of the code are ready for it, but nothing is built or tested for it.
+A preview for Apple silicon and Intel Macs is built and started with every release, but it is not offered for download until someone has tested its tracking on a real Mac. If you would like to test it, say so in an issue on [GitHub](https://github.com/vaultime/vaultime/issues).
+
+- Vaultime asks macOS which app is in front and how long ago you last used the keyboard, mouse or trackpad. Neither needs a permission.
+- Controllers do not count as activity on a Mac yet, so a game you play only with a controller turns idle.
+- The preview is not signed by Apple, so macOS asks before it opens the first time. Open it from System Settings, Privacy & Security, with **Open Anyway**.
+- It does not update itself. A newer preview comes as a new download.
