@@ -158,9 +158,19 @@ def page_urls():
 
 URL_FOR_SOURCE = page_urls()
 
+# Links to a section of a page, as the page's address (None for the page
+# the link is on), the section's id and the link as written, checked once
+# every page is rendered, so a renamed heading fails the build.
+SECTION_LINKS = []
+# The ids of the headings of every rendered page, by its address.
+PAGE_IDS = {}
+
 
 def link_target(target):
-    if re.match(r"[a-z]+:", target) or target.startswith(("/", "#")):
+    if re.match(r"[a-z]+:", target) or target.startswith("/"):
+        return target
+    if target.startswith("#"):
+        SECTION_LINKS.append((None, target[1:], target))
         return target
     path, _, anchor = target.partition("#")
     name = Path(path).name
@@ -172,6 +182,8 @@ def link_target(target):
     if name.endswith(".md") and name not in URL_FOR_SOURCE:
         raise SystemExit(f"Link to a page the site does not have: {target}")
     url = URL_FOR_SOURCE.get(name, path)
+    if anchor and name in URL_FOR_SOURCE:
+        SECTION_LINKS.append((url, anchor, target))
     return url + (f"#{anchor}" if anchor else "")
 
 
@@ -368,6 +380,22 @@ def markdown(text, anchors=False, rendered=None):
     return out
 
 
+def render(source, address, anchors=False):
+    """The page at `address` from the Markdown file `source`, with the ids of
+    its headings and the sections it links to kept for `check_section_links`."""
+    first = len(SECTION_LINKS)
+    rendered = markdown(source.read_text(encoding="utf8"), anchors)
+    SECTION_LINKS[first:] = [(page or address, section, target, address) for page, section, target in SECTION_LINKS[first:]]
+    PAGE_IDS[address] = rendered.ids
+    return rendered
+
+
+def check_section_links():
+    missing = [f"{target} on {source}" for page, section, target, source in SECTION_LINKS if section not in PAGE_IDS.get(page, ())]
+    if missing:
+        raise SystemExit("Links to a section the page does not have: " + ", ".join(missing))
+
+
 def set_content(head, attribute, value):
     """Sets the content of the one meta tag with `attribute` in `head`."""
     head, count = re.subn(
@@ -497,7 +525,7 @@ def build_docs(template, nav=DOCS_NAV, folder=DOCS, url=doc_url, name="Docs", in
     """The pages of one section of the site, the docs or the guides."""
     home = url("index.md")
     order = [(group, source, label) for group, entries in nav for source, label in entries]
-    pages = {source: markdown((folder / source).read_text(encoding="utf8"), anchors=True) for _, source, _ in order}
+    pages = {source: render(folder / source, url(source), anchors=True) for _, source, _ in order}
     for position, (group, source, label) in enumerate(order):
         rendered = pages[source]
         body = "\n".join(rendered.blocks).replace("<!--contents-->", docs_contents(pages, nav, url))
@@ -608,10 +636,11 @@ def main():
     template = (SITE / "index.html").read_text(encoding="utf8")
     (OUT / "index.html").write_text(landing_page(template), encoding="utf8", newline="\n")
     for name, title, source, description in PAGES:
-        body = "\n".join(markdown(source.read_text(encoding="utf8")).blocks)
+        body = "\n".join(render(source, f"/{name}").blocks)
         (OUT / name).write_text(text_page(template, title, body, f"/{name}", description), encoding="utf8", newline="\n")
     build_docs(template)
     build_docs(template, GUIDES_NAV, GUIDES, guide_url, "Guides", "Playtime guides")
+    check_section_links()
     build_demo()
     version_assets()
     (OUT / "sitemap.xml").write_text(sitemap(), encoding="utf8", newline="\n")
