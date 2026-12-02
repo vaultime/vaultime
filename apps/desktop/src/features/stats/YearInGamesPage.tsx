@@ -214,7 +214,9 @@ function YearStory() {
           </div>
         )}
       </div>
-      {told && <ShareYearDialog open={sharing} onOpenChange={setSharing} stats={told.stats} now={told.now} />}
+      {told && CAN.shareImages && (
+        <ShareYearDialog open={sharing} onOpenChange={setSharing} stats={told.stats} now={told.now} />
+      )}
     </div>
   );
 }
