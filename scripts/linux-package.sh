@@ -16,6 +16,8 @@ export MSYS_NO_PATHCONV=1
 if [ "${1:-}" != "--test" ]; then
   docker build -q -t vaultime-linux-build "$repo/packaging/linux" >/dev/null
   mkdir -p "$out"
+  # What git ignores stays out of the copy, as a fresh checkout lacks it too.
+  ignored=$(git -c core.quotepath=off -C "$repo" ls-files --others --ignored --exclude-standard --directory)
 
   # The sources are copied into the container so the Windows node_modules and
   # target folders stay untouched.
@@ -26,10 +28,12 @@ if [ "${1:-}" != "--test" ]; then
     -v vaultime-linux-registry:/opt/cargo/registry \
     -v vaultime-linux-npm:/root/.npm \
     -v vaultime-linux-bundle-rustup:/opt/rustup \
+    -e IGNORED="$ignored" \
     vaultime-linux-build bash -c '
       set -euo pipefail
-      tar -C /src --exclude=node_modules --exclude=target --exclude=dist \
-        --exclude=dist-linux --exclude=.git -cf - . | tar -C /build -xf -
+      printf "%s\n" "$IGNORED" | sed "/^$/d; s#^#./#; s#/\$##" > /tmp/ignored
+      tar -C /src --anchored --no-wildcards --exclude=./.git --exclude-from=/tmp/ignored \
+        -cf - . | tar -C /build -xf -
       cd /build/apps/desktop/src-tauri && rustup toolchain install >/dev/null
       cd /build/apps/desktop && npm ci --no-audit --no-fund >/dev/null
       # Bundles of earlier versions stay in the cached target folder otherwise.

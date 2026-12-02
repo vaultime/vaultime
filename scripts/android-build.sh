@@ -16,6 +16,8 @@ export MSYS_NO_PATHCONV=1
 
 docker build -q -t vaultime-android-build "$repo/packaging/android" >/dev/null
 mkdir -p "$out"
+# What git ignores stays out of the copy, as a fresh checkout lacks it too.
+ignored=$(git -c core.quotepath=off -C "$repo" ls-files --others --ignored --exclude-standard --directory)
 
 # The sources are copied into the container so the Windows node_modules and
 # build folders stay untouched. Gradle and cargo keep their caches in volumes.
@@ -34,12 +36,12 @@ docker run --rm \
   -v vaultime-android-npm:/root/.npm \
   -v vaultime-android-gradle:/root/.gradle \
   -v vaultime-android-debug-key:/root/.android \
+  -e IGNORED="$ignored" \
   vaultime-android-build bash -c '
     set -euo pipefail
-    tar -C /src --exclude=node_modules --exclude=target --exclude=dist --exclude="dist-*" \
-      --exclude=.git --exclude=art-drafts --exclude=research \
-      --exclude=apps/desktop/src-tauri/gen/android/app/build \
-      --exclude=apps/desktop/src-tauri/gen/android/.gradle -cf - . | tar -C /build -xf -
+    printf "%s\n" "$IGNORED" | sed "/^$/d; s#^#./#; s#/\$##" > /tmp/ignored
+    tar -C /src --anchored --no-wildcards --exclude=./.git --exclude-from=/tmp/ignored \
+      -cf - . | tar -C /build -xf -
     gen=/build/apps/desktop/src-tauri/gen/android
     kept="tauri.settings.gradle app/tauri.build.gradle.kts app/proguard-tauri.pro app/src/main/java/org/vaultime/app/generated"
     # Only a full set goes back. Without one the build scripts run and write
