@@ -38,7 +38,7 @@ import { GAME_GROUPS, groupGames, type GameGroup } from "@/lib/game-groups";
 import { GAME_SORTS, sortGames, type GameSort } from "@/lib/game-sort";
 import { GAME_STATUS_LABELS, GAME_STATUSES } from "@/lib/game-status";
 import { launcherTitle, launcherWhere } from "@/lib/launchers";
-import { CAN } from "@/lib/platform";
+import { CAN, DEVICE, PHONE } from "@/lib/platform";
 import { launcherPlaytime } from "@/lib/sentences";
 import { matchesGame } from "@/lib/search";
 import { SETTINGS } from "@/lib/settings";
@@ -266,7 +266,9 @@ export function GameGrid({
         <p className="mt-6 max-w-[56ch] text-sm text-faint">
           {favorites
             ? "No favorites yet. The heart on a game's page or in the menu of its cover makes it one."
-            : "No games yet. Discover the games your launchers installed, or add any game by hand."}
+            : PHONE
+              ? `No games yet. Pick your games among the apps on this ${DEVICE}.`
+              : "No games yet. Discover the games your launchers installed, or add any game by hand."}
         </p>
       )}
       {sorted.length === 0 && query && (
