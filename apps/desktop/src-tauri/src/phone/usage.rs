@@ -118,8 +118,8 @@ pub(crate) fn read_now(usage: &Usage, db: &Database, context: &AppContext) -> Re
     let from_ms = cursor
         .filter(|until| *until <= now_ms)
         .map_or(now_ms - USAGE_FIRST_READ_MS, usage::reread_from);
-    let mut events = journal::read(&journal_dir, from_ms);
-    events.extend(usage.events(from_ms, now_ms, &packages)?);
+    let live = usage.events(from_ms, now_ms, &packages)?;
+    let events = journal::read_before(&journal_dir, from_ms, live);
     let read = usage::read(db, &context.device_id, cursor, &events, now_ms)?;
     if let Some(read_until_ms) = read.read_until_ms {
         journal::prune(&journal_dir, usage::reread_from(read_until_ms));

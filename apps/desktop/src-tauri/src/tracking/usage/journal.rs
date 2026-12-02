@@ -48,12 +48,27 @@ fn events_in(path: &Path) -> Vec<RawUsageEvent> {
 }
 
 /// The journal's events from `since_ms` on, in the order it holds them.
-pub fn read(dir: &Path, since_ms: i64) -> Vec<RawUsageEvent> {
+fn read(dir: &Path, since_ms: i64) -> Vec<RawUsageEvent> {
     day_files(dir)
         .iter()
         .flat_map(|path| events_in(path))
         .filter(|event| event.at_ms >= since_ms)
         .collect()
+}
+
+/// The journal's events from `since_ms` on that lie before the first of
+/// `live`, the events Android still holds, followed by those. Android moves
+/// its stored history when the clock is corrected while the journal keeps
+/// the times it copied, so where both hold the same play, Android's copy in
+/// the current time counts.
+pub fn read_before(dir: &Path, since_ms: i64, live: Vec<RawUsageEvent>) -> Vec<RawUsageEvent> {
+    let first_live = live.iter().map(|event| event.at_ms).min();
+    let mut events: Vec<RawUsageEvent> = read(dir, since_ms)
+        .into_iter()
+        .filter(|event| first_live.is_none_or(|first| event.at_ms < first))
+        .collect();
+    events.extend(live);
+    events
 }
 
 /// Removes the files whose every event lies before `read_until_ms`, which
@@ -127,6 +142,32 @@ mod tests {
             [paused(200, "a"), resumed(300, "b"), paused(400, "b")]
         );
         assert!(read(&dir.join("missing"), 0).is_empty());
+    }
+
+    #[test]
+    fn the_journal_counts_only_before_what_android_still_holds() {
+        let dir = crate::test_support::scratch("usage-journal-live");
+        fs::create_dir_all(&dir).unwrap();
+        write_day(
+            &dir,
+            "2026-11-29",
+            &[
+                resumed(100, "a"),
+                paused(200, "a"),
+                resumed(300, "b"),
+                paused(400, "b"),
+            ],
+        );
+        // Android still holds the second stretch, moved back by a clock
+        // correction after the worker copied it.
+        let live = vec![resumed(297, "b"), paused(397, "b")];
+        assert_eq!(
+            read_before(&dir, 150, live),
+            [paused(200, "a"), resumed(297, "b"), paused(397, "b")]
+        );
+        // With nothing from Android the journal counts whole.
+        assert_eq!(read_before(&dir, 0, Vec::new()), read(&dir, 0));
+        assert_eq!(read(&dir, 0).len(), 4);
     }
 
     #[test]
