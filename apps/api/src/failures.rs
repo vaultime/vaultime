@@ -11,8 +11,8 @@ use sha2::{Digest, Sha256};
 use sqlx::{PgExecutor, PgPool};
 
 use crate::constants::{
-    SIGN_IN_FAILURES_BEFORE_WAIT, SIGN_IN_FAILURES_FORGOTTEN_SECS, SIGN_IN_FIRST_WAIT_SECS,
-    SIGN_IN_LONGEST_WAIT_SECS,
+    SECS_PER_MINUTE, SIGN_IN_FAILURES_BEFORE_WAIT, SIGN_IN_FAILURES_FORGOTTEN_SECS,
+    SIGN_IN_FIRST_WAIT_SECS, SIGN_IN_LONGEST_WAIT_SECS,
 };
 use crate::error::{AppError, AppResult};
 
@@ -93,7 +93,7 @@ fn wait_secs(failures: i32) -> Option<i64> {
 }
 
 fn waiting(seconds: i64) -> AppError {
-    let minutes = (seconds + 59) / 60;
+    let minutes = (seconds + SECS_PER_MINUTE - 1) / SECS_PER_MINUTE;
     let unit = if minutes == 1 { "minute" } else { "minutes" };
     AppError::TooManyRequests(format!(
         "too many wrong passwords for this account. Try again in {minutes} {unit}."
@@ -130,6 +130,7 @@ mod tests {
             other => panic!("{other:?}"),
         };
         assert!(message(30).ends_with("in 1 minute."));
+        assert!(message(60).ends_with("in 1 minute."));
         assert!(message(61).ends_with("in 2 minutes."));
     }
 }
