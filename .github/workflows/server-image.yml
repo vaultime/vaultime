@@ -47,8 +47,12 @@ jobs:
           context: apps/api
           platforms: linux/${{ matrix.arch }}
           outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
-          cache-from: type=gha,scope=server-${{ matrix.arch }}
-          cache-to: type=gha,mode=max,scope=server-${{ matrix.arch }}
+          # CI fills e2e-server on x86 from main with the same Dockerfile. A
+          # tag writes no cache, as only that tag could read it back.
+          cache-from: |
+            type=gha,scope=server-${{ matrix.arch }}
+            type=gha,scope=e2e-server
+          cache-to: ${{ github.ref_type != 'tag' && format('type=gha,mode=max,scope=server-{0}', matrix.arch) || '' }}
       - name: Keep the digest
         env:
           DIGEST: ${{ steps.build.outputs.digest }}
