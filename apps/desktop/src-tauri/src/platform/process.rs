@@ -112,8 +112,8 @@ struct Known {
 impl Default for ProcessList {
     fn default() -> Self {
         Self {
-            // sysinfo fails only on systems it does not support, and Windows
-            // and Linux never do.
+            // sysinfo fails only on systems it does not support, and it
+            // supports Windows, Linux and macOS.
             system: System::new().expect("sysinfo supports this system"),
             cpu_times: HashMap::new(),
             #[cfg(windows)]

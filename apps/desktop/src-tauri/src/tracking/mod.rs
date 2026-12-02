@@ -1,7 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Session tracking: process detection, session lifecycle and active or idle time.
+//! Session tracking: process detection, session lifecycle and active or idle
+//! time, the timer for play away, play read from a phone's usage history and
+//! the programs seen running outside the library.
 
 pub mod away;
 pub mod engine;

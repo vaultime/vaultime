@@ -119,7 +119,7 @@ mod imp {
 
     /// `XInput` only reports the current state, so connected controllers are
     /// read often enough to catch short presses. Empty slots are checked once
-    /// per tracking tick.
+    /// every `POLL_INTERVAL`, on a timer of the sampler's own.
     fn sample_forever() {
         let mut last_probe: Option<Instant> = None;
         loop {

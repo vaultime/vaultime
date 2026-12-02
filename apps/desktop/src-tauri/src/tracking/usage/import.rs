@@ -58,7 +58,8 @@ pub fn reread_from(read_until_ms: i64) -> i64 {
 /// `now_ms`, in the order the phone recorded them, from one source or more,
 /// so the same event may come twice. A session is written once no later
 /// stretch can join it: its last stretch ended `USAGE_JOIN_GAP_MS` before
-/// `now_ms` and no stretch of its game is still open. The next read starts
+/// `now_ms` and no stretch of its game that is still open began within
+/// `USAGE_JOIN_GAP_MS` of that end. The next read starts
 /// at the first stretch that waits, so none is cut in two, and a session
 /// that one of its game already covers is never written again, nor play a
 /// first read finds before `first_read_floors`. Without phone games nothing

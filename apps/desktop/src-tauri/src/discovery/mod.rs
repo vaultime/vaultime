@@ -128,7 +128,8 @@ pub struct DiscoveredGame {
     pub source: String,
     /// Launcher app id, for example the Steam app id.
     pub source_id: Option<String>,
-    /// True when the library already has a game with this executable.
+    /// True when the library already has a game with this executable or
+    /// with this install folder.
     pub already_added: bool,
     /// The library game this is most likely another install of, through
     /// another launcher. Adding it links it to that game, unless the player

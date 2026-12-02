@@ -19,7 +19,8 @@ source: string,
  */
 source_id: string | null, 
 /**
- * True when the library already has a game with this executable.
+ * True when the library already has a game with this executable or
+ * with this install folder.
  */
 already_added: boolean, 
 /**

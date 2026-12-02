@@ -74,8 +74,10 @@ pub(super) fn apply_observation(
 
     // The previous tick, where a checkpoint that closes a stretch belongs.
     let previous_wall = session.last_wall_at;
-    // The clocks move on only once the writes before them went through, so
-    // a tick whose write fails is taken again in full by the next one.
+    // The clocks move on only once the checkpoint or gap before them was
+    // stored, so a tick whose checkpoint or gap fails to store is taken
+    // again in full by the next one. The flag comes after them, and one that
+    // fails to store is lost unless a later tick finds a reason of its own.
     let move_clocks = |session: &mut ActiveSession, tick_at: Instant| {
         session.last_tick_at = tick_at;
         session.last_wall_at = current_wall;
