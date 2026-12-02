@@ -62,7 +62,12 @@ fn leave_out_this_pc(snapshot: &Path) -> Result<()> {
         .and_then(|conn| conn.execute_batch(&statements))
         .map_err(|error| {
             VaultimeError::Backup(format!(
-                "failed to leave this PC's programs out of the backup: {error}"
+                concat!(
+                    "failed to leave this ",
+                    device!(),
+                    "'s programs out of the backup: {}"
+                ),
+                error
             ))
         })
 }

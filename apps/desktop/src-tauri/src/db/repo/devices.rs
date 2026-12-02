@@ -91,7 +91,9 @@ pub fn describe_this_device(db: &Database, id: &str, key_id: &str, name: &str) -
 pub fn rename_device(db: &Database, id: &str, name: &str) -> Result<Device> {
     let name = clean_name(name);
     if name.is_empty() {
-        return Err(VaultimeError::Invalid("A PC needs a name.".into()));
+        return Err(VaultimeError::Invalid(
+            concat!("A ", device!(), " needs a name.").into(),
+        ));
     }
     db.with_conn(|conn| {
         conn.execute(
@@ -163,5 +165,17 @@ mod tests {
         assert_eq!(clean_name("  Desk\u{7}top\n "), "Desktop");
         let long = "x".repeat(DEVICE_NAME_MAX_CHARS * 2);
         assert_eq!(clean_name(&long).chars().count(), DEVICE_NAME_MAX_CHARS);
+    }
+
+    #[test]
+    fn a_name_that_cleans_to_nothing_is_refused_as_the_build_calls_the_device() {
+        let db = Database::open_in_memory().unwrap();
+        ensure_device(&db, "pc", "linux", "0.8.0").unwrap();
+        let refused = rename_device(&db, "pc", " \u{7}\n").unwrap_err();
+        assert_eq!(
+            refused.to_string(),
+            concat!("A ", device!(), " needs a name.")
+        );
+        assert_eq!(get_device(&db, "pc").unwrap().name, None);
     }
 }

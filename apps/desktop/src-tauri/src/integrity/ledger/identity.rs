@@ -179,9 +179,9 @@ fn write_private(path: &Path, contents: &str) -> Result<()> {
 #[cfg(not(test))]
 fn with_identity<T>(f: impl FnOnce(&mut Identity) -> T) -> Result<T> {
     let mut held = IDENTITY.lock().unwrap_or_else(PoisonError::into_inner);
-    let identity = held
-        .as_mut()
-        .ok_or_else(|| VaultimeError::Integrity("this PC's ledger key is not loaded".into()))?;
+    let identity = held.as_mut().ok_or_else(|| {
+        VaultimeError::Integrity(concat!("this ", device!(), "'s ledger key is not loaded").into())
+    })?;
     Ok(f(identity))
 }
 
