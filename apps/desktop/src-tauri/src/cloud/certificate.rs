@@ -6,7 +6,7 @@
 //! player trusted by its fingerprint. A refused certificate of an unknown
 //! issuer is kept, so the page can show its fingerprint and ask.
 
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::client::verify_server_cert_signed_by_trust_anchor;
@@ -54,11 +54,17 @@ impl Refused {
 
 /// TLS for the server at `address`, a checked base address, with the
 /// certificate of `pin`, as a QR code passes it on before the player trusts
-/// it for good, else the one the player trusted for the address, if any. A
-/// store that cannot be read leaves only the system's checks, so most
-/// servers still answer.
+/// it for good, else the one the player trusted for the address, if any.
 pub fn tls_for(address: &str, pin: Option<String>) -> Result<(ClientConfig, Refused)> {
-    let pin = match pin {
+    tls_with(pin_for(address, pin))
+}
+
+/// The certificate the checks for `address` trust by its fingerprint, with
+/// where it came from: `pin` from a QR code, else the one the player trusted
+/// for the address. A store that cannot be read leaves only the system's
+/// checks, so most servers still answer.
+pub fn pin_for(address: &str, pin: Option<String>) -> Option<(String, PinnedBy)> {
+    match pin {
         Some(pin) => Some((pin, PinnedBy::Code)),
         None => secure_storage::load_server_certificate(address)
             .unwrap_or_else(|error| {
@@ -66,22 +72,37 @@ pub fn tls_for(address: &str, pin: Option<String>) -> Result<(ClientConfig, Refu
                 None
             })
             .map(|pin| (pin, PinnedBy::ThisDevice)),
-    };
-    pinned(pin)
+    }
+}
+
+/// The system's checks and the cryptography they use.
+type System = (Arc<CryptoProvider>, Arc<rustls_platform_verifier::Verifier>);
+
+/// The system's checks, made once, as on Linux they read and parse every
+/// root certificate of the system.
+fn system() -> Result<System> {
+    static SYSTEM: OnceLock<System> = OnceLock::new();
+    if let Some(system) = SYSTEM.get() {
+        return Ok(system.clone());
+    }
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let verifier = rustls_platform_verifier::Verifier::new(Arc::clone(&provider))
+        .map_err(|error| failed(&error))?;
+    Ok(SYSTEM
+        .get_or_init(|| (provider, Arc::new(verifier)))
+        .clone())
 }
 
 /// TLS with the system's checks and, if any, the certificate of `pin`, with
 /// where it came from.
-fn pinned(pin: Option<(String, PinnedBy)>) -> Result<(ClientConfig, Refused)> {
+pub fn tls_with(pin: Option<(String, PinnedBy)>) -> Result<(ClientConfig, Refused)> {
     #[cfg(target_os = "android")]
     if !crate::phone::android::certificate_checks_ready() {
         return Err(VaultimeError::Cloud(
             "the certificate checks of this device did not start, so it reaches no server".into(),
         ));
     }
-    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
-    let system = rustls_platform_verifier::Verifier::new(Arc::clone(&provider))
-        .map_err(|error| failed(&error))?;
+    let (provider, system) = system()?;
     let refused = Refused {
         pinned: pin.as_ref().map(|(_, by)| *by),
         ..Refused::default()
@@ -120,7 +141,7 @@ pub fn fingerprint(cert: &CertificateDer<'_>) -> String {
 
 #[derive(Debug)]
 struct Pinned {
-    system: rustls_platform_verifier::Verifier,
+    system: Arc<rustls_platform_verifier::Verifier>,
     provider: Arc<CryptoProvider>,
     pin: Option<String>,
     refused: Refused,
@@ -272,7 +293,9 @@ mod tests {
     fn a_certificate_of_its_own_vouches_for_itself_while_it_is_valid() {
         let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
         let pinned = Pinned {
-            system: rustls_platform_verifier::Verifier::new(Arc::clone(&provider)).unwrap(),
+            system: Arc::new(
+                rustls_platform_verifier::Verifier::new(Arc::clone(&provider)).unwrap(),
+            ),
             provider,
             pin: None,
             refused: Refused::default(),

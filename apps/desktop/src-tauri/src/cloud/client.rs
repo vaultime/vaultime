@@ -5,6 +5,8 @@
 //! account carries a signature of the account key over a challenge the
 //! server handed out once, the request's path and its body.
 
+use std::sync::{Mutex, PoisonError};
+
 use ed25519_dalek::{Signer, SigningKey};
 use log::warn;
 use reqwest::blocking::{Client, RequestBuilder, Response};
@@ -17,13 +19,25 @@ use sha2::{Digest, Sha256};
 use crate::backup::remote::{USER_AGENT, checked_base_url};
 use crate::cloud::certificate::{self, Refused};
 use crate::constants::CLOUD_REQUEST_TIMEOUT;
-use crate::error::{Result, VaultimeError};
+use crate::error::{PinnedBy, Result, VaultimeError};
 use crate::hex;
 
 /// Header of a signed request. Same as `SIGNATURE_HEADER` in the API.
 const SIGNATURE_HEADER: &str = "vaultime-signature";
 /// Error code of the server when another install now writes as this PC.
 const WRITER_MOVED: &str = "writer_moved";
+
+/// The client of the server this device reached last, with the checks it
+/// made for it, so the next requests there reuse its connections and the
+/// thread it runs them on.
+struct Reused {
+    address: String,
+    pin: Option<(String, PinnedBy)>,
+    http: Client,
+    refused: Refused,
+}
+
+static REUSED: Mutex<Option<Reused>> = Mutex::new(None);
 
 /// A server at one address.
 pub struct Server {
@@ -99,8 +113,31 @@ impl Server {
     /// requests only, else the one the player trusted for the address.
     pub fn with_pin(address: &str, pin: Option<String>) -> Result<Self> {
         let address = checked_base_url(address)?;
-        let (tls, refused) = certificate::tls_for(&address, pin)?;
-        Self::with_tls(address, tls, refused)
+        let pin = certificate::pin_for(&address, pin);
+        let mut last = REUSED.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(kept) = last
+            .as_ref()
+            .filter(|kept| kept.address == address && kept.pin == pin)
+        {
+            return Ok(Self {
+                http: kept.http.clone(),
+                refused: kept.refused.clone(),
+                address,
+            });
+        }
+        let (tls, refused) = certificate::tls_with(pin.clone())?;
+        let server = Self::with_tls(address, tls, refused)?;
+        let before = last.replace(Reused {
+            address: server.address.clone(),
+            pin,
+            http: server.http.clone(),
+            refused: server.refused.clone(),
+        });
+        // The client before waits for its thread when it goes, so it goes
+        // without holding the others up.
+        drop(last);
+        drop(before);
+        Ok(server)
     }
 
     fn with_tls(address: String, tls: rustls::ClientConfig, refused: Refused) -> Result<Self> {
