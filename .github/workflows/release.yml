@@ -24,8 +24,24 @@ env:
   RELEASE_NOTES: The changes in this version are in the changelog at https://vaultime.codfishcloud.de/changelog.html.
 
 jobs:
+  # In seconds, before the long checks: the tag has to be the version every
+  # file names, and a manual run checks that they agree.
+  version:
+    name: Version
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Check the version
+        run: |
+          if [ "$GITHUB_REF_TYPE" = "tag" ]; then
+            python3 scripts/release-version.py --check "$GITHUB_REF_NAME"
+          else
+            python3 scripts/release-version.py --check "$(jq -r .version apps/desktop/src-tauri/tauri.conf.json)"
+          fi
+
   checks:
     name: Checks
+    needs: version
     uses: ./.github/workflows/ci.yml
 
   # Players pull latest, so a tag that fails the checks publishes no image.

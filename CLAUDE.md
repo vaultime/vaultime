@@ -87,8 +87,8 @@ packaging/android/  Android build image, APK build and emulator smoke test
 packaging/aur/      PKGBUILD of the vaultime-bin AUR package, made from the deb
 packaging/winget/   winget manifests of the latest release
 scripts/            Dev helpers: Linux checks, packaging, cloud round trip, site
-                    deploy, release upload, logo, UI screenshots, layout
-                    checks, social preview
+                    deploy, release version and upload, logo, UI
+                    screenshots, layout checks, social preview
 assets/             Brand assets, the README screenshots and the social preview
 LICENSES/           The text of every license in use
 REUSE.toml          Licenses of the files without SPDX lines
@@ -561,7 +561,10 @@ App logs: `%LOCALAPPDATA%\com.vaultime.app\logs` on Windows and
   replace the committer.
 - In a release, the release commit with the version bump and the dated
   `CHANGELOG.md` entry comes last. Re-create it when fixes come in. Push
-  `main` and wait for CI before the tag.
+  `main` and wait for CI before the tag. `python
+  scripts/release-version.py <version>` writes the version everywhere, the
+  server included, and refuses one whose tag exists. The release workflow
+  checks the tag against every file first.
 - Ask the maintainer before every `v*` tag push. A tag publishes the update
   to every installed app and the server image, and a ruleset keeps `v*` tags
   from being moved or deleted.
