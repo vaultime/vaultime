@@ -327,7 +327,7 @@ jobs:
             curl -fsSk https://127.0.0.1:8443/healthz > /dev/null && break
             sleep 1
           done
-          fingerprint=$(grep -oE "([0-9A-F]{2}:){31}[0-9A-F]{2}" "$RUNNER_TEMP/vaultime-server.log" | head -n 1)
+          fingerprint=$(grep -oE "([0-9A-F]{2}:){31}[0-9A-F]{2}" "$RUNNER_TEMP/vaultime-server.log" | head -n 1 || true)
           [ -n "$fingerprint" ] || { cat "$RUNNER_TEMP/vaultime-server.log"; exit 1; }
           echo "VAULTIME_TEST_FINGERPRINT=$fingerprint" >> "$GITHUB_ENV"
       # The emulator needs the runner's KVM.
