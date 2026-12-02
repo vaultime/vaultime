@@ -61,16 +61,6 @@ updates:
       api-images:
         patterns: ["*"]
 
-  - package-ecosystem: docker
-    directory: /packaging/android
-    schedule:
-      interval: monthly
-    commit-message:
-      prefix: packaging/android
-    groups:
-      android-image:
-        patterns: ["*"]
-
   - package-ecosystem: gradle
     directory: /apps/desktop/src-tauri/gen/android
     schedule:

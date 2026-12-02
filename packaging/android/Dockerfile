@@ -2,7 +2,9 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 # Build image for the Android app: JDK 17, the Android SDK and NDK, Rust and
-# Node, at the versions the Android project and the CI job use.
+# Node, at the versions the Android project and the CI job use. It stays on
+# an Ubuntu LTS release, whose tag takes in its fixes, and moves to the next
+# one on purpose.
 FROM ubuntu:24.04
 
 RUN apt-get update \
