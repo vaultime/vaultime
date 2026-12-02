@@ -84,7 +84,7 @@ Cloud backup is off on a new install, and the menu has no Cloud page. Turn on **
 
 On the Cloud page, type the address of the server under **Your server** and pick **Connect**. Vaultime checks that a Vaultime server answers there, remembers it for this PC and says whether it takes new accounts and whether they need a sign-up code. **Create an account** asks for a username and a password of at least 15 characters, and for the sign-up code on a server that has one. Whoever runs the server gives you the code. A few words in a row make a password that is long and easy to remember.
 
-Vaultime then shows your recovery key once. Copy it or save it as a file, keep it where only you can reach it, and tick that you did. With it you can set a new password when you forget yours.
+Vaultime then shows your recovery key once. Copy it or save it as a file, keep it where only you can reach it, and tick that you did. With it you can set a new password when you forget yours. On Windows the window stays out of screenshots and shared screens while it shows the key.
 
 > [!CAUTION]
 > Your password, your recovery key and the devices signed in to your account are the only ways into your cloud backups. A signed-in device makes a new recovery key without asking for the password, so keep your devices locked. Nobody else can let you in, whoever runs the server included. Your local backups depend on none of them.
