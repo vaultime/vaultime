@@ -164,8 +164,16 @@ pub async fn describe_current(
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// Takes the account, then the links, then the device with its sessions, in
+/// the order a refresh, a claim and a new link take them, so none of them
+/// deadlocks with it.
 async fn remove_row(db: &PgPool, account_id: Uuid, device_id: Uuid) -> AppResult<StatusCode> {
     let mut tx = db.begin().await?;
+    sqlx::query("SELECT 1 FROM cloud_accounts WHERE id = $1 FOR NO KEY UPDATE")
+        .bind(account_id)
+        .execute(&mut *tx)
+        .await?;
+    super::links::end_all(&mut *tx, account_id).await?;
     let removed = sqlx::query("DELETE FROM cloud_devices WHERE id = $1 AND account_id = $2")
         .bind(device_id)
         .bind(account_id)
@@ -175,7 +183,6 @@ async fn remove_row(db: &PgPool, account_id: Uuid, device_id: Uuid) -> AppResult
     if removed == 0 {
         return Err(AppError::not_found("device not found"));
     }
-    super::links::end_all(&mut *tx, account_id).await?;
     tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -273,6 +280,7 @@ mod db_tests {
     use axum::http::{Method, StatusCode};
     use serde_json::{Value, json};
     use sqlx::PgPool;
+    use uuid::Uuid;
 
     use crate::constants::MAX_DEVICES_PER_ACCOUNT;
     use crate::testing::{NewAccount, Server, error_of};
@@ -459,5 +467,57 @@ mod db_tests {
             .await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(list.as_array().unwrap().len(), 1);
+    }
+
+    #[sqlx::test]
+    async fn removing_a_device_waits_for_its_refresh(db: PgPool) {
+        let server = Server::new(db.clone());
+        let anna = NewAccount::new("anna");
+        let pc = server.sign_up_device(&anna).await;
+        server.add_device(&anna, "phone-anna").await;
+        let phone: Uuid = sqlx::query_scalar(
+            "SELECT id FROM cloud_devices WHERE client_device_id = 'phone-anna'",
+        )
+        .fetch_one(&db)
+        .await
+        .unwrap();
+
+        // A refresh of the phone holds the account and its token, then adds
+        // the token that replaces it, as `rotate` does.
+        let mut refresh = db.begin().await.unwrap();
+        sqlx::query("SELECT 1 FROM cloud_accounts FOR SHARE")
+            .execute(&mut *refresh)
+            .await
+            .unwrap();
+        sqlx::query("SELECT 1 FROM cloud_refresh_tokens WHERE device_id = $1 FOR UPDATE")
+            .bind(phone)
+            .execute(&mut *refresh)
+            .await
+            .unwrap();
+        let path = format!("/v2/devices/{phone}");
+        let remove = server.delete_signed(&anna, &pc.access, &path);
+        let renew = async {
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            sqlx::query(
+                "INSERT INTO cloud_refresh_tokens (account_id, family_id, token_hash, expires_at,
+                     device_id)
+                 SELECT account_id, family_id, 'renewed', expires_at, device_id
+                 FROM cloud_refresh_tokens WHERE device_id = $1",
+            )
+            .bind(phone)
+            .execute(&mut *refresh)
+            .await
+            .unwrap();
+            refresh.commit().await.unwrap();
+        };
+        let ((status, answer), ()) = tokio::join!(remove, renew);
+        assert_eq!(status, StatusCode::NO_CONTENT, "{answer}");
+        let left: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM cloud_refresh_tokens WHERE device_id = $1")
+                .bind(phone)
+                .fetch_one(&db)
+                .await
+                .unwrap();
+        assert_eq!(left, 0, "the renewed token went with the device");
     }
 }
