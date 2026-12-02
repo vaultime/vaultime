@@ -114,7 +114,7 @@ pub const SESSION_SPREAD_MAX_MS: i64 = 366 * 24 * 60 * 60 * 1_000;
 pub const SESSION_TIME_MAX_MS: i64 = 10 * 366 * 24 * 60 * 60 * 1_000;
 /// How slices and stretches are worked out. Bump it when that changes, and
 /// every PC rebuilds them on its next start.
-pub const PLAY_SLICES_VERSION: i64 = 2;
+pub const PLAY_SLICES_VERSION: i64 = 3;
 /// Two neighboring stretches of a session become one when their runtime,
 /// active and idle time per millisecond on the clock each differ by at most
 /// this, in thousandths of a millisecond.

@@ -457,6 +457,13 @@ pub fn spans_of(
     points.retain(|point| point.wall_ms <= end);
     if let Some((wall_ms, counters)) = live {
         points.push(Point { wall_ms, counters });
+    } else if !points.iter().any(|point| point.wall_ms == end) {
+        // A correction that moved the end before the last point ends the
+        // record where it says, with what it left.
+        points.push(Point {
+            wall_ms: end,
+            counters: totals,
+        });
     }
 
     let mut spans: Vec<Span> = Vec::new();
@@ -1455,6 +1462,83 @@ mod tests {
             slices
                 .iter()
                 .all(|slice| slice.start_ms < ms(&at(19, 0, 0)))
+        );
+    }
+
+    #[test]
+    fn a_trimmed_session_added_by_hand_still_steps_aside() {
+        // Added from 18:00 to 21:00, trimmed to 20:30, a game beside it
+        // from 19:00 to 20:00.
+        let events = [event(
+            1,
+            "added_manually",
+            &at(21, 5, 0),
+            &serde_json::json!({
+                "started_at_wall": at(18, 0, 0),
+                "ended_at_wall": at(21, 0, 0),
+                "runtime_ms": 180 * MINUTE,
+                "active_ms": 180 * MINUTE,
+                "idle_ms": 0,
+            }),
+        )];
+        let trimmed = session(
+            &at(18, 0, 0),
+            Some(&at(20, 30, 0)),
+            [150 * MINUTE, 150 * MINUTE, 0],
+        );
+        let aside = [(ms(&at(19, 0, 0)), ms(&at(20, 0, 0)))];
+
+        let slices = slices_of(&trimmed, &events, None, &aside);
+        assert_eq!(sum_of(&slices), [90 * MINUTE, 90 * MINUTE, 0]);
+        assert!(slices.iter().all(|slice| {
+            slice.start_ms < ms(&at(19, 0, 0)) || slice.start_ms >= ms(&at(20, 0, 0))
+        }));
+    }
+
+    #[test]
+    fn a_session_trimmed_between_checkpoints_keeps_its_time_where_it_fell() {
+        // Active from 18:00 to 19:00, then idle until 20:00, trimmed to 19:30.
+        let events = [
+            event(1, "started", &at(18, 0, 0), &serde_json::json!({})),
+            event(
+                2,
+                "heartbeat",
+                &at(19, 0, 0),
+                &counters(60 * MINUTE, 60 * MINUTE, 0),
+            ),
+            event(
+                3,
+                "ended",
+                &at(20, 0, 0),
+                &counters(120 * MINUTE, 60 * MINUTE, 60 * MINUTE),
+            ),
+            event(
+                4,
+                "corrected",
+                &at(21, 0, 0),
+                &counters(90 * MINUTE, 60 * MINUTE, 30 * MINUTE),
+            ),
+        ];
+        let trimmed = session(
+            &at(18, 0, 0),
+            Some(&at(19, 30, 0)),
+            [90 * MINUTE, 60 * MINUTE, 30 * MINUTE],
+        );
+
+        let spans = spans_of(&trimmed, &events, None, &[]);
+        assert_eq!(
+            spans.last(),
+            Some(&Span {
+                start_ms: ms(&at(19, 0, 0)),
+                end_ms: ms(&at(19, 30, 0)),
+                runtime_ms: 30 * MINUTE,
+                active_ms: 0,
+                idle_ms: 30 * MINUTE
+            })
+        );
+        assert_eq!(
+            sum_of(&slices_from(&spans)),
+            [90 * MINUTE, 60 * MINUTE, 30 * MINUTE]
         );
     }
 
