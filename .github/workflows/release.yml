@@ -269,13 +269,15 @@ jobs:
           images=(apps/desktop/src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg)
           bash packaging/macos/smoke-test.sh "${images[0]}"
 
-      # Named apart from the vaultime-* artifacts the publish job gathers.
+      # Named apart from the vaultime-* artifacts the publish job gathers, and
+      # kept only a week, as anyone signed in to GitHub may download it.
       - name: Keep the disk image
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: macos-preview
           path: apps/desktop/src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg
           if-no-files-found: error
+          retention-days: 7
 
   publish:
     name: Publish release
