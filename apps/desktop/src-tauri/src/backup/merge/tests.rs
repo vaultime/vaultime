@@ -1063,6 +1063,31 @@ fn a_cloud_backup_of_a_new_key_waits_for_the_player_instead() {
 }
 
 #[test]
+fn a_key_merged_without_vouching_never_makes_the_pcs_own_backups_older() {
+    let desktop = Pc::new("desktop");
+    let laptop = Pc::new("laptop");
+    let game = laptop.game("Hades", None);
+    laptop.play(&game, 20);
+    merge_from_cloud(&desktop, &laptop, &laptop.back_up()).unwrap();
+    let seen = merged_heads(&desktop.db)["laptop"].clone();
+
+    // Another install that backs up as the laptop, merged without vouching
+    // for its key, so its play comes in unvouched.
+    let impostor = Pc::new("laptop");
+    let its_game = impostor.game("Hades", None);
+    impostor.play(&its_game, 120);
+    let summary = merge_from_cloud(&desktop, &impostor, &impostor.back_up()).unwrap();
+    assert_eq!(summary.failing, 1);
+    assert_eq!(merged_heads(&desktop.db)["laptop"], seen);
+
+    // The laptop's next backup still comes after the one merged before.
+    let later = laptop.play(&game, 10);
+    merge_from_cloud(&desktop, &laptop, &laptop.back_up()).unwrap();
+    assert_eq!(desktop.status(&later), STATUS_LOCAL);
+    assert_ne!(merged_heads(&desktop.db)["laptop"], seen);
+}
+
+#[test]
 fn refuses_to_merge_while_this_pcs_ledger_fails_its_check() {
     let desktop = Pc::new("desktop");
     let laptop = Pc::new("laptop");

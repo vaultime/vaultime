@@ -377,7 +377,7 @@ fn apply_checked(
         // itself with keys nobody looked at.
         if !plan.trust.first_merge() {
             remember_merged(db, &source, &staged.manifest.created_at);
-            remember_head(db, &source, plan.head.as_ref());
+            remember_head(db, &source, &plan);
         }
         return Ok(summary);
     }
@@ -398,7 +398,7 @@ fn apply_checked(
     // Checks remembered for the sessions that grew or were vouched for go by
     // themselves, as these gained events or ledger entries.
     remember_merged(db, &source, &staged.manifest.created_at);
-    remember_head(db, &source, plan.head.as_ref());
+    remember_head(db, &source, &plan);
     copy_artwork(&staged, asset_manager, &copied_assets);
     // Quarter hours are a cache, worked out in small batches after the copy.
     let merged: Vec<String> = plan
@@ -467,11 +467,17 @@ pub(crate) fn merged_heads(db: &Database) -> HashMap<String, ledger::Head> {
         .unwrap_or_default()
 }
 
-/// Notes `head`, the newest ledger entry of the merged cloud backup of
-/// `device_id`, so the server cannot hand out an older one later. The merge
-/// itself is done, so a failure here only costs that check.
-fn remember_head(db: &Database, device_id: &str, head: Option<&ledger::Head>) {
-    let Some(head) = head else {
+/// Notes the newest ledger entry of the merged cloud backup of `device_id`,
+/// so the server cannot hand out an older one later. Only a key that counted
+/// for the merge becomes the reference, so a key nobody vouched for never
+/// makes the PC's own later backups look older. The merge itself is done, so
+/// a failure here only costs that check.
+fn remember_head(db: &Database, device_id: &str, plan: &Plan) {
+    let Some(head) = plan
+        .head
+        .as_ref()
+        .filter(|head| plan.trust.source_keys().contains(&head.key))
+    else {
         return;
     };
     let mut heads = merged_heads(db);
