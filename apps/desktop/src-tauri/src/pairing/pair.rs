@@ -211,8 +211,9 @@ pub fn secret_for(pattern: Pattern) -> Option<(u64, Key)> {
 }
 
 /// Counts a handshake or first frame that failed, which ends the code after
-/// a few. Only one that did not decrypt counts, as only a wrong code does
-/// that: a device that merely hangs up guessed nothing.
+/// a few. Only what the checks refuse counts, as a wrong code is refused,
+/// like a key of low order or a handshake with data in it. A device that
+/// merely hangs up guessed nothing.
 pub fn failed_try(error: &VaultimeError) {
     if !matches!(error, VaultimeError::Invalid(_)) {
         return;
@@ -273,13 +274,21 @@ pub fn serve<S: Read + Write>(
         }
     };
     proven()?;
-    let me = {
+    let ended = || VaultimeError::Invalid("The code ended meanwhile.".into());
+    let me = open_code()
+        .as_ref()
+        .filter(|open| open.code == code && open.status == Status::Open)
+        .map(|open| open.me.clone())
+        .ok_or_else(ended)?;
+    // Without the code's lock, as the ledger may wait for the database.
+    let may = may_pair(&me, &guest, ledger)?;
+    {
         let mut guard = open_code();
         let open = guard
             .as_mut()
             .filter(|open| open.code == code && open.status == Status::Open)
-            .ok_or_else(|| VaultimeError::Invalid("The code ended meanwhile.".into()))?;
-        if !may_pair(&open.me, &guest, ledger)? {
+            .ok_or_else(ended)?;
+        if !may {
             open.status = Status::Ended {
                 reason: End::KnownDevice,
             };
@@ -291,8 +300,7 @@ pub fn serve<S: Read + Write>(
             platform: guest.platform.clone(),
         };
         open.answer = None;
-        open.me.clone()
-    };
+    }
     if !wait_for_the_player(code) {
         set_status(
             code,

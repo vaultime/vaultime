@@ -4,7 +4,7 @@
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::net::{SocketAddr, TcpListener, TcpStream};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Mutex, MutexGuard, PoisonError, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -40,6 +40,14 @@ struct FakeLedger {
 
 impl Ledger for FakeLedger {
     fn known(&self, device_id: &str) -> Result<Option<HashSet<String>>> {
+        // The ledger may wait for the database, which must hold up neither
+        // the page nor the listener asking how the code goes.
+        let (sent, asked) = mpsc::channel();
+        thread::spawn(move || sent.send(pair::status()));
+        assert!(
+            asked.recv_timeout(SOON).is_ok(),
+            "the code stayed locked while the ledger was read"
+        );
         Ok(self
             .known
             .get(device_id)
