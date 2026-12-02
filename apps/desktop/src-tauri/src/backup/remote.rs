@@ -395,11 +395,15 @@ impl Keys {
     }
 }
 
-/// The key that opens the PC names of the account's devices and backups.
-pub(crate) fn names_key(cloud: &Cloud) -> [u8; BACKUP_KEY_BYTES] {
+/// The keys that open the PC names of the account's backups. An account
+/// that moved from 0.7 has backups whose names its 0.7 key sealed.
+pub(crate) fn names_keys(cloud: &Cloud) -> Vec<[u8; BACKUP_KEY_BYTES]> {
     match *cloud {
-        Cloud::Token { key, .. } => *key,
-        Cloud::Device(online) => online.key.names_key(),
+        Cloud::Token { key, .. } => vec![*key],
+        Cloud::Device(online) => [Some(online.key.names_key()), online.key.legacy().copied()]
+            .into_iter()
+            .flatten()
+            .collect(),
     }
 }
 
@@ -1380,6 +1384,31 @@ mod tests {
         assert!(!due_after("2026-12-02T11:46:00Z"));
         assert!(!due_after("2026-12-02T11:41:00Z"));
         assert!(due_after("2026-12-02T11:39:00Z"));
+    }
+
+    #[test]
+    fn names_of_an_account_that_moved_from_0_7_open_with_its_old_key_too() {
+        use crate::cloud::keys::AccountKey;
+        use crate::cloud::session::{self, Stored};
+        use chrono::{TimeDelta, Utc};
+
+        let key = AccountKey::keeping([4; BACKUP_KEY_BYTES]).unwrap();
+        let stored = Stored {
+            server: "https://cloud.example.com".into(),
+            account_id: "account-1".into(),
+            username: "anna".into(),
+            device_id: "device-1".into(),
+            access_token: "access".into(),
+            refresh_token: "refresh".into(),
+            expires_at: Utc::now() + TimeDelta::minutes(15),
+            refresh_expires_at: Utc::now() + TimeDelta::days(30),
+        };
+        session::keep(&stored, &key).unwrap();
+        let online = Online::open().unwrap();
+        assert_eq!(
+            names_keys(&Cloud::Device(&online)),
+            [key.names_key(), [4; BACKUP_KEY_BYTES]]
+        );
     }
 
     #[test]

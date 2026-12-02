@@ -86,14 +86,14 @@ pub struct AutoMerge {
 /// The newest cloud backup of every other PC of the account.
 pub fn list_cloud_pcs(db: &Database, cloud: &Cloud) -> Result<Vec<CloudPc>> {
     let backups = remote::list_backups(cloud)?;
-    cloud_pcs(db, &backups, &remote::names_key(cloud))
+    cloud_pcs(db, &backups, &remote::names_keys(cloud))
 }
 
 /// `list_cloud_pcs` from the backup records.
 fn cloud_pcs(
     db: &Database,
     backups: &[RemoteBackupRecord],
-    key: &[u8; BACKUP_KEY_BYTES],
+    keys: &[[u8; BACKUP_KEY_BYTES]],
 ) -> Result<Vec<CloudPc>> {
     let this = ledger::this_device()?;
     let merged = merge::last_merged(db);
@@ -122,7 +122,10 @@ fn cloud_pcs(
             CloudPc {
                 device_id: device.to_owned(),
                 name: metadata_text(backup, PC_NAME_FIELD)
-                    .and_then(|sealed| crypto::open_pc_name(sealed, key))
+                    .and_then(|sealed| {
+                        keys.iter()
+                            .find_map(|key| crypto::open_pc_name(sealed, key))
+                    })
                     .or_else(|| here.and_then(|device| device.name.clone())),
                 backup_id: backup.id.clone(),
                 backup_created_at: backup.backup_created_at.clone(),
@@ -212,7 +215,7 @@ pub fn merge_due_cloud_backups(
     let mut waiting = WAITING.lock().unwrap_or_else(PoisonError::into_inner);
     let mut done = Vec::new();
     let mut due = Vec::new();
-    for pc in cloud_pcs(db, &backups, &remote::names_key(cloud))? {
+    for pc in cloud_pcs(db, &backups, &remote::names_keys(cloud))? {
         if !(pc.merged_before && pc.newer) {
             continue;
         }
@@ -487,7 +490,7 @@ mod tests {
     fn lists_the_newest_backup_of_every_other_pc() {
         let db = database();
         ledger::act_as(Some(&ledger::test_pc("device")));
-        let pcs = cloud_pcs(&db, &backups(), &KEY).unwrap();
+        let pcs = cloud_pcs(&db, &backups(), &[KEY]).unwrap();
         let listed: Vec<(&str, Option<&str>, &str, bool, bool)> = pcs
             .iter()
             .map(|pc| {
@@ -519,7 +522,7 @@ mod tests {
             .map_err(crate::db::repo::map_db)
         })
         .unwrap();
-        let deck = cloud_pcs(&db, &backups(), &KEY).unwrap().remove(1);
+        let deck = cloud_pcs(&db, &backups(), &[KEY]).unwrap().remove(1);
         assert_eq!(deck.device_id, "deck");
         assert!(!deck.merged_before && deck.newer);
 
@@ -530,7 +533,7 @@ mod tests {
             r#"{"laptop":"2026-10-19T10:00:00.000Z"}"#,
         )
         .unwrap();
-        let laptop = cloud_pcs(&db, &backups(), &KEY).unwrap().remove(0);
+        let laptop = cloud_pcs(&db, &backups(), &[KEY]).unwrap().remove(0);
         assert!(laptop.merged_before && !laptop.newer);
         settings::set_setting(
             &db,
@@ -538,7 +541,7 @@ mod tests {
             r#"{"laptop":"2026-10-18T10:00:00.000Z"}"#,
         )
         .unwrap();
-        let laptop = cloud_pcs(&db, &backups(), &KEY).unwrap().remove(0);
+        let laptop = cloud_pcs(&db, &backups(), &[KEY]).unwrap().remove(0);
         assert!(laptop.merged_before && laptop.newer);
         ledger::act_as(None);
     }
@@ -548,9 +551,18 @@ mod tests {
         let db = database();
         ledger::act_as(Some(&ledger::test_pc("device")));
         devices::rename_device(&db, "laptop", "Old laptop").unwrap();
-        let pcs = cloud_pcs(&db, &backups(), &[6; BACKUP_KEY_BYTES]).unwrap();
+        let pcs = cloud_pcs(&db, &backups(), &[[6; BACKUP_KEY_BYTES]]).unwrap();
         let laptop = pcs.iter().find(|pc| pc.device_id == "laptop").unwrap();
         assert_eq!(laptop.name.as_deref(), Some("Old laptop"));
+        ledger::act_as(None);
+    }
+
+    #[test]
+    fn a_name_sealed_with_the_key_of_0_7_opens_with_it_after_the_move() {
+        let db = database();
+        ledger::act_as(Some(&ledger::test_pc("device")));
+        let pcs = cloud_pcs(&db, &backups(), &[[6; BACKUP_KEY_BYTES], KEY]).unwrap();
+        assert_eq!(pcs[0].name.as_deref(), Some("Laptop"));
         ledger::act_as(None);
     }
 
@@ -713,7 +725,7 @@ mod tests {
 
         // The desktop merges the laptop by hand the first time.
         desktop.act();
-        let pcs = cloud_pcs(&desktop.db, &listed, &remote::names_key(&cloud)).unwrap();
+        let pcs = cloud_pcs(&desktop.db, &listed, &remote::names_keys(&cloud)).unwrap();
         let pc = pcs.iter().find(|pc| pc.device_id == "laptop-e2e").unwrap();
         assert_eq!(pc.name.as_deref(), Some("Laptop"));
         assert!(!pc.merged_before && pc.newer);
@@ -900,7 +912,7 @@ mod tests {
 
         desktop.act();
         let listed = remote::list_backups(&cloud).unwrap();
-        let pcs = cloud_pcs(&desktop.db, &listed, &remote::names_key(&cloud)).unwrap();
+        let pcs = cloud_pcs(&desktop.db, &listed, &remote::names_keys(&cloud)).unwrap();
         let pc = pcs
             .iter()
             .find(|pc| pc.device_id == "laptop-device-e2e")
