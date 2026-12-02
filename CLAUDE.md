@@ -253,6 +253,20 @@ App logs: `%LOCALAPPDATA%\com.vaultime.app\logs` on Windows and
   page asks. A phone syncs while Vaultime is in front: at once each time it
   comes back and every 15 minutes, backing up once something changed and
   its newest backup is past the server's 15 minutes between two.
+- Pairing over the network at home (`pairing/`) needs no server. A PC
+  opens a code, a QR code for a phone and 130 bits to type for a PC or a
+  phone without a camera, and the device that takes it pairs once the
+  player lets it in on the PC. The handshakes are Noise from snow: IKpsk2
+  for the QR code, XXpsk3 for the typed code, IK for every sync. Each side
+  pins the other's static key in `paired-devices.json` next to the
+  database, which no backup carries, keeps its own in the credential store
+  and trusts the other's ledger keys in the ledger. The PC listens only
+  while a code is open or a guest is paired, on its private address with a
+  default route, and answers a pairing only while a code is open and a sync
+  only from a pinned key. A sync hands each side the other's backup for
+  paired devices, only one newer than the one it holds and only the images
+  it lacks, into `paired-backups/`, where it merges as a sync folder backup
+  does, and only when it is the pinned device's own.
 - A phone also joins an account by the QR code a signed-in PC shows
   (`cloud/link.rs`). The code holds the server, the account and a one-time
   secret the server never sees. Both screens show digits the player

@@ -39,6 +39,19 @@ A backup the sync service is still bringing in fails its check and waits for the
 > [!NOTE]
 > The sync folder holds your play history unencrypted, like a local backup. Anyone who can open the folder can read it.
 
+## Devices at home
+
+Settings, Devices at home pairs a phone or another PC with this PC over your network at home. Paired devices hand each other their newest backup directly, without a server or a sync folder, and every backup that comes in goes through the same checks as a merge.
+
+On the PC, **Add a device** shows a code for a few minutes: a QR code for a phone, and the same pairing as an address and a code to type. On a phone, pick **Scan a code** under Devices at home and hold the camera over the QR code, or pick **Type the code** and type the address and the code. On another PC, pick **Pair with another PC** and type them. The PC then names the device that asks, and it pairs only once you pick **Let it pair**. A code works for one device, and five tries with a wrong code end it. On Windows the window stays out of screenshots and shared screens while it shows the code.
+
+The device that took the code syncs with the PC: a phone each time Vaultime comes to the front and every 15 minutes while it stays there, a PC when Vaultime starts and every hour, and either one when you pick **Sync now**. Each side takes only a backup newer than the one it has, and only the images it lacks. A backup that brings a key this device does not know yet, or sessions that fail their check, waits for you with **Merge**, as in the sync folder. **Remove** ends the pairing on this side only, so remove it on the other device too.
+
+The PC listens only while a code shows or a device is paired, and only on its address in your network at home. It answers a device only while a code shows or once that device paired, and each side proves itself with a key the other one kept when they paired. The connection is encrypted with the Noise protocol. The first time, your system may ask whether Vaultime may take connections. Allow it for your network at home, or a paired device cannot reach the PC. On Android 17 and later, Vaultime asks for Nearby devices when it pairs.
+
+> [!NOTE]
+> Pairing works only while both devices are in the same network at home and Vaultime runs on both. Away from home, use cloud backup.
+
 ## What a backup holds
 
 A backup holds your games, every session with its full log, the ledger, your settings and the cached artwork.
