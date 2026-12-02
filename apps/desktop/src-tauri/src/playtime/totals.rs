@@ -428,25 +428,27 @@ pub fn fill_set_aside(
         }
         // Closed sessions read what their slices count, which the running
         // sessions the live bar asks for every few seconds do not need.
-        let any_closed = sessions
+        let closed: Vec<&str> = sessions
             .iter()
-            .any(|session| session.ended_at_wall.is_some() && stepping.contains(&session.game_id));
-        let counted: HashMap<String, [i64; 3]> = if any_closed {
-            let mut stmt = conn.prepare_cached(&format!(
-                "SELECT play_slices.session_id, SUM(play_slices.runtime_ms),
-                            SUM(play_slices.active_ms), SUM(play_slices.idle_ms)
+            .filter(|session| {
+                session.ended_at_wall.is_some() && stepping.contains(&session.game_id)
+            })
+            .map(|session| session.id.as_str())
+            .collect();
+        let counted: HashMap<String, [i64; 3]> = if closed.is_empty() {
+            HashMap::new()
+        } else {
+            let mut stmt = conn.prepare_cached(
+                "SELECT session_id, SUM(runtime_ms), SUM(active_ms), SUM(idle_ms)
                      FROM play_slices
-                     JOIN sessions ON sessions.id = play_slices.session_id
-                     JOIN games ON games.id = sessions.game_id
-                     WHERE {STEPS_ASIDE}
-                     GROUP BY play_slices.session_id"
-            ))?;
-            let rows = stmt.query_map([], |row| {
+                     WHERE session_id IN (SELECT value FROM json_each(?1))
+                     GROUP BY session_id",
+            )?;
+            let ids = serde_json::to_string(&closed).unwrap_or_default();
+            let rows = stmt.query_map([ids], |row| {
                 Ok((row.get(0)?, [row.get(1)?, row.get(2)?, row.get(3)?]))
             })?;
             rows.collect::<rusqlite::Result<_>>()?
-        } else {
-            HashMap::new()
         };
         for session in sessions
             .iter_mut()
@@ -595,9 +597,12 @@ fn once_at_a_time(
     summed
 }
 
-/// Stored slices in quarter hours that copies of one shown game fill past
-/// their length, each with its session and its shown game.
-fn stored_shared_slices(conn: &rusqlite::Connection) -> Result<Vec<(String, String, Slice)>> {
+/// Stored slices from `from_ms` on in quarter hours that copies of one shown
+/// game fill past their length, each with its session and its shown game.
+fn stored_shared_slices(
+    conn: &rusqlite::Connection,
+    from_ms: i64,
+) -> Result<Vec<(String, String, Slice)>> {
     let mut stmt = conn.prepare_cached(
         "WITH placed AS (
                  SELECT play_slices.session_id, play_slices.slice_start, play_slices.runtime_ms,
@@ -606,7 +611,7 @@ fn stored_shared_slices(conn: &rusqlite::Connection) -> Result<Vec<(String, Stri
                  FROM play_slices
                  JOIN sessions ON sessions.id = play_slices.session_id
                  LEFT JOIN game_links ON game_links.game_id = sessions.game_id
-                 WHERE play_slices.runtime_ms <= ?1),
+                 WHERE play_slices.runtime_ms <= ?1 AND play_slices.slice_start >= ?2),
              shared AS (
                  SELECT game, slice_start FROM placed
                  GROUP BY game, slice_start HAVING SUM(runtime_ms) > ?1)
@@ -614,7 +619,7 @@ fn stored_shared_slices(conn: &rusqlite::Connection) -> Result<Vec<(String, Stri
                     placed.active_ms, placed.idle_ms
              FROM placed JOIN shared USING (game, slice_start)",
     )?;
-    let rows = stmt.query_map([PLAY_SLICE_MS], |row| {
+    let rows = stmt.query_map([PLAY_SLICE_MS, from_ms], |row| {
         Ok((
             row.get(0)?,
             row.get(1)?,
@@ -753,7 +758,7 @@ pub fn fill_copy_overlap(
             }
         };
         if any_closed {
-            for (session, game, slice) in stored_shared_slices(conn)? {
+            for (session, game, slice) in stored_shared_slices(conn, from_ms)? {
                 add(session, game, slice);
             }
         }
