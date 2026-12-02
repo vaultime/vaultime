@@ -54,22 +54,25 @@ pub async fn recover(
     if !limits.auth_by_client.allow(&client) || !limits.try_recovery(&name, &client) {
         return Err(AppError::too_many_requests());
     }
-    let row = sqlx::query_as::<_, (Uuid, String, String, String)>(
-        "SELECT a.id, k.recovery_hash, k.recovery_wrap, k.key_id
+    let row = sqlx::query_as::<_, (Uuid, String, String, String, String)>(
+        "SELECT a.id, a.access_state, k.recovery_hash, k.recovery_wrap, k.key_id
          FROM cloud_accounts a
          JOIN cloud_account_keys k ON k.account_id = a.id
-         WHERE a.username = $1 AND a.access_state = 'active'",
+         WHERE a.username = $1",
     )
     .bind(&name)
     .fetch_optional(&state.db)
     .await?;
-    let Some((account_id, _, recovery_wrap, key_id)) =
-        row.filter(|row| same_hash(&row.1, &presented))
+    let Some((account_id, access_state, _, recovery_wrap, key_id)) =
+        row.filter(|row| same_hash(&row.2, &presented))
     else {
         return Err(AppError::unauthorized("invalid username or recovery key"));
     };
     failures::forget(&state.db, &failures::name_key(&name)).await?;
     limits.signed_in(&name, &client);
+    if access_state != "active" {
+        return Err(AppError::forbidden("this account is locked"));
+    }
     let challenge = issue(&state.db, account_id, Purpose::Recovery).await?;
     Ok(Json(RecoveryResponse {
         account_id,
@@ -335,6 +338,30 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(counted, 0);
+    }
+
+    #[sqlx::test]
+    async fn the_right_recovery_key_of_a_locked_account_reads_as_locked(db: PgPool) {
+        let server = Server::new(db);
+        let (anna, _) = signed_up(&server, "anna").await;
+        sqlx::query("UPDATE cloud_accounts SET access_state = 'locked'")
+            .execute(&server.db)
+            .await
+            .unwrap();
+        let recover = |key: String| {
+            let server = &server;
+            async move {
+                let body = json!({ "username": "anna", "recovery_login_key": key });
+                server
+                    .send(Method::POST, "/v2/auth/recover", None, Some(body))
+                    .await
+            }
+        };
+        let (status, answer) = recover(anna.recovery_login_key()).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{answer}");
+        assert_eq!(error_of(&answer).1, "this account is locked");
+        let (status, _) = recover(NewAccount::new("ben").recovery_login_key()).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
     }
 
     #[sqlx::test]
