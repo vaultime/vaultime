@@ -10,6 +10,10 @@ use std::time::Duration;
 /// How often the tracker polls running processes. The frontend polls at the
 /// same rate, see `ACTIVE_POLL_MS` in `lib/constants.ts`.
 pub const POLL_INTERVAL: Duration = Duration::from_secs(5);
+/// Age in seconds below which a process's name and command line are read
+/// again at every tick outside Windows, two poll intervals, as a loader like
+/// Wine renames its process and rewrites its command line early in its start.
+pub const PROCESS_SETTLED_SECS: u64 = 2 * POLL_INTERVAL.as_secs();
 /// Ticks in a row a game has to be missing from the process list before its
 /// session ends, so a game that restarts itself or one bad process list does
 /// not split a session in two.

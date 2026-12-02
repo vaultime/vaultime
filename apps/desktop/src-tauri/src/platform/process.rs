@@ -11,6 +11,8 @@ use std::path::{Component, Path};
 use sysinfo::UpdateKind;
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
 
+#[cfg(not(windows))]
+use crate::constants::PROCESS_SETTLED_SECS;
 use crate::paths::{file_name, path_key};
 
 /// A snapshot of a running process relevant for game matching.
@@ -50,7 +52,8 @@ impl RunningProcess {
 /// id that still names the program it named before is the same process, so
 /// only new processes are opened, once, for the path Windows shows for their
 /// program. Elsewhere sysinfo reads the list and each path, with each name
-/// and command line read again only when the path changed.
+/// and command line read again when the path changed and while the process
+/// is young.
 pub struct ProcessList {
     /// Measures the CPU usage of game processes, where it stands in for
     /// input, and lists the processes outside Windows.
@@ -74,6 +77,22 @@ struct Program {
     name: String,
     exe_path: Option<String>,
     command: Option<String>,
+}
+
+#[cfg(not(windows))]
+impl Program {
+    /// Whether a tick keeps what it saw of a process before: it started at
+    /// the same time and runs the same path, with a command line once it
+    /// runs one. A tick in the middle of an `exec` sees the new path before
+    /// the new name and command line, and a loader like Wine renames its
+    /// process and moves the game's path over its command line early in its
+    /// start, so a process younger than `PROCESS_SETTLED_SECS` is read again.
+    fn holds(&self, started: u64, exe_path: Option<&str>, run_time_secs: u64) -> bool {
+        self.started == started
+            && self.exe_path.as_deref() == exe_path
+            && (self.command.is_some() || exe_path.is_none())
+            && run_time_secs >= PROCESS_SETTLED_SECS
+    }
 }
 
 /// A process seen in an earlier tick.
@@ -145,19 +164,15 @@ impl ProcessList {
             let exe_path = process.exe().map(|exe| exe.to_string_lossy().into_owned());
             let started = process.start_time();
             let program = match before.remove(&pid) {
-                // A tick in the middle of an `exec` sees the new path before
-                // the new name and command line, so an empty one is read
-                // again.
                 Some(program)
-                    if program.started == started
-                        && program.exe_path == exe_path
-                        && (program.command.is_some() || exe_path.is_none()) =>
+                    if program.holds(started, exe_path.as_deref(), process.run_time()) =>
                 {
                     program
                 }
-                // The same process runs another program now, or the id names
-                // a new process. Read from `/proc`, as a start time that moved
-                // with the clock leaves sysinfo's own copy as it was.
+                // The same process runs another program now, is still young,
+                // or the id names a new process. Read from `/proc`, as sysinfo
+                // reads them once and a start time that moved with the clock
+                // leaves its own copy as it was.
                 Some(_) => Program {
                     started,
                     name: proc_file(pid, "comm").map_or_else(
@@ -165,21 +180,21 @@ impl ProcessList {
                         |comm| comm.trim_end().to_owned(),
                     ),
                     exe_path,
-                    command: proc_file(pid, "cmdline").and_then(|line| {
-                        line.split('\0')
-                            .next()
-                            .filter(|arg| !arg.is_empty())
-                            .map(str::to_owned)
-                    }),
+                    command: proc_file(pid, "cmdline").map_or_else(
+                        || first_arg(process.cmd()),
+                        |line| {
+                            line.split('\0')
+                                .next()
+                                .filter(|arg| !arg.is_empty())
+                                .map(str::to_owned)
+                        },
+                    ),
                 },
                 None => Program {
                     started,
                     name: process.name().to_string_lossy().into_owned(),
                     exe_path,
-                    command: process
-                        .cmd()
-                        .first()
-                        .map(|arg| arg.to_string_lossy().into_owned()),
+                    command: first_arg(process.cmd()),
                 },
             };
             self.programs.insert(pid, program);
@@ -210,6 +225,12 @@ impl ProcessList {
             .filter_map(|pid| Some((pid.as_u32(), self.system.process(*pid)?.cpu_usage())))
             .collect()
     }
+}
+
+/// The first word of a command line as sysinfo read it.
+#[cfg(not(windows))]
+fn first_arg(cmd: &[std::ffi::OsString]) -> Option<String> {
+    cmd.first().map(|arg| arg.to_string_lossy().into_owned())
 }
 
 /// A file of a process in `/proc`, none once the process ended.
@@ -1236,6 +1257,33 @@ mod tests {
             );
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn what_a_tick_saw_of_a_young_process_is_read_again() {
+        let preloader = Program {
+            started: 100,
+            name: "wine64-preloade".into(),
+            exe_path: Some("/usr/bin/wine64-preloader".into()),
+            command: Some("/usr/bin/wine64-preloader".into()),
+        };
+        let exe = preloader.exe_path.clone();
+        let exe = exe.as_deref();
+        // Wine renames it and moves the game's path over its command line
+        // within its first ticks.
+        assert!(!preloader.holds(100, exe, 0));
+        assert!(!preloader.holds(100, exe, PROCESS_SETTLED_SECS - 1));
+        assert!(preloader.holds(100, exe, PROCESS_SETTLED_SECS));
+        // Another start or program under the id is read at any age.
+        assert!(!preloader.holds(101, exe, 3_600));
+        assert!(!preloader.holds(100, Some("/usr/bin/sleep"), 3_600));
+        // So is a command line still empty while there is a path.
+        let empty = Program {
+            command: None,
+            ..preloader
+        };
+        assert!(!empty.holds(100, exe, 3_600));
     }
 
     #[cfg(target_os = "linux")]
