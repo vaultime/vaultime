@@ -7,7 +7,7 @@
 
 import { parseOklchList, type Oklch } from "@/lib/color";
 import { DAYS_PER_WEEK, MINUTE_MS, SHARE_CALENDAR_CELL_SHARE, SHARE_FORMATS, SHARE_TOP_GAMES } from "@/lib/constants";
-import { markColors, type ArtColor } from "@/lib/game-tint";
+import { markColors, tintForTitle, type ArtColor } from "@/lib/game-tint";
 import { mostActiveFirst } from "@/lib/play-totals";
 import type { Phrase } from "@/lib/sentences";
 import { daysSoFar, heatLevel, type YearStats } from "@/lib/stats";
@@ -145,7 +145,7 @@ export function buildShareCard({
 
   // Marks as the stats page gives them, so a game keeps its color.
   const marks = markColors(
-    stats.games.map((game) => gameInfo(game.gameId)?.colors ?? []),
+    stats.games.map((game) => gameInfo(game.gameId)?.colors ?? tintForTitle("").colors),
     accentHues,
     options.mode,
   );
