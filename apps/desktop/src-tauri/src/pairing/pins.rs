@@ -9,6 +9,7 @@
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, PoisonError};
 
 use base64::Engine;
@@ -22,6 +23,14 @@ pub const PINS_FILE: &str = "paired-devices.json";
 
 /// Held while the file is read and written again.
 static WRITING: Mutex<()> = Mutex::new(());
+
+/// Moves with every write of the pins in this run. Only the app writes
+/// them, so a reader reads them again once it moved.
+static REVISION: AtomicU64 = AtomicU64::new(0);
+
+pub fn revision() -> u64 {
+    REVISION.load(Ordering::Acquire)
+}
 
 /// What the other device is to this one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -147,6 +156,7 @@ pub fn update<T>(app_dir: &Path, change: impl FnOnce(&mut Pins) -> T) -> Result<
         })
         .and_then(|()| fs::rename(&staged, &path))
         .map_err(|error| failed(&path, error))?;
+    REVISION.fetch_add(1, Ordering::AcqRel);
     Ok(changed)
 }
 
