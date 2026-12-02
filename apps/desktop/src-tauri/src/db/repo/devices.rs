@@ -81,7 +81,7 @@ pub fn get_device(db: &Database, id: &str) -> Result<Device> {
 pub fn describe_this_device(db: &Database, id: &str, key_id: &str, name: &str) -> Result<()> {
     db.with_conn(|conn| {
         conn.execute(
-            "UPDATE devices SET key_id = ?1, name = COALESCE(name, ?2) WHERE id = ?3",
+            "UPDATE devices SET key_id = ?1, name = COALESCE(name, NULLIF(?2, '')) WHERE id = ?3",
             params![key_id, clean_name(name), id],
         )?;
         Ok(())
@@ -147,7 +147,7 @@ pub(crate) fn clean_names(conn: &rusqlite::Connection) -> Result<()> {
     };
     for (id, name) in names {
         let clean = clean_name(&name);
-        if clean != name {
+        if clean != name || clean.is_empty() {
             conn.execute(
                 "UPDATE main.devices SET name = ?1 WHERE id = ?2",
                 params![(!clean.is_empty()).then_some(clean), id],
@@ -178,5 +178,22 @@ mod tests {
             concat!("A ", device!(), " needs a name.")
         );
         assert_eq!(get_device(&db, "pc").unwrap().name, None);
+    }
+
+    #[test]
+    fn a_name_with_nothing_in_it_is_no_name() {
+        let db = Database::open_in_memory().unwrap();
+        ensure_device(&db, "pc", "linux", "0.8.0").unwrap();
+        describe_this_device(&db, "pc", "key", " \u{7}").unwrap();
+        assert_eq!(get_device(&db, "pc").unwrap().name, None);
+
+        // As a backup could bring it.
+        ensure_device(&db, "laptop", "linux", "0.8.0").unwrap();
+        db.with_conn(|conn| {
+            conn.execute("UPDATE devices SET name = '' WHERE id = 'laptop'", [])?;
+            clean_names(conn)
+        })
+        .unwrap();
+        assert_eq!(get_device(&db, "laptop").unwrap().name, None);
     }
 }
