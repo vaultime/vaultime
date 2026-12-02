@@ -538,15 +538,15 @@ impl InstallFolder {
 /// Executables by file name, so a process is checked only against the ones
 /// it could be: those named like its program, its process or, for a loader
 /// such as Wine, the program at the start of its command line.
-pub struct ExecutableIndex<'a> {
-    paths: Vec<&'a str>,
+pub struct ExecutableIndex {
+    paths: Vec<String>,
     by_name: HashMap<String, Vec<usize>>,
 }
 
-impl<'a> ExecutableIndex<'a> {
+impl ExecutableIndex {
     /// Indexes each executable under its position in `paths`. An empty path
     /// keeps its position and matches nothing.
-    pub fn new(paths: impl IntoIterator<Item = &'a str>) -> Self {
+    pub fn new<'a>(paths: impl IntoIterator<Item = &'a str>) -> Self {
         let mut index = Self {
             paths: Vec::new(),
             by_name: HashMap::new(),
@@ -559,7 +559,7 @@ impl<'a> ExecutableIndex<'a> {
                     .or_default()
                     .push(index.paths.len());
             }
-            index.paths.push(path);
+            index.paths.push(path.to_owned());
         }
         index
     }
@@ -581,7 +581,7 @@ impl<'a> ExecutableIndex<'a> {
             .collect();
         found.sort_unstable();
         found.dedup();
-        found.retain(|&position| matches_executable(process, self.paths[position]));
+        found.retain(|&position| matches_executable(process, &self.paths[position]));
         found
     }
 

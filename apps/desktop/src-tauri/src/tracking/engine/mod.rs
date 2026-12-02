@@ -35,9 +35,9 @@ use crate::platform;
 use crate::platform::activity::ActivitySnapshot;
 #[cfg(test)]
 use crate::platform::activity::capture_activity_snapshot;
-use crate::platform::process::ProcessList;
 #[cfg(test)]
 use crate::platform::process::RunningProcess;
+use crate::platform::process::{ExecutableIndex, ProcessList};
 use crate::tracking::live::{LiveCounters, LiveSessions};
 use crate::tracking::seen::SeenPrograms;
 
@@ -58,9 +58,8 @@ use counting::parse_wall_timestamp;
 use counting::should_count_as_active;
 use observe::FolderCache;
 pub use observe::FolderMatch;
+use observe::GameIndex;
 pub use observe::folder_match;
-#[cfg(test)]
-use observe::game_processes;
 #[cfg(test)]
 use observe::observe_games;
 #[cfg(test)]
@@ -207,36 +206,50 @@ impl TrackingSettings {
     }
 }
 
-/// What a tick reads of the library, kept until the database changes.
+/// What a tick reads of the library, kept until the database changes, with
+/// the indexes a tick matches processes by.
 struct Library {
     /// The revision of the database it was read at.
     revision: u64,
     settings: TrackingSettings,
     games: Vec<Game>,
     /// Programs the player said are no game.
-    ignored: Vec<String>,
+    ignored: ExecutableIndex,
+    index: GameIndex,
 }
 
 impl Library {
     /// The library as of now: `kept` while the database has not changed
-    /// since it was read, else read again.
-    fn current(db: &Database, kept: Option<Self>) -> crate::error::Result<Self> {
+    /// since it was read, else read again. Its index is built again when
+    /// `folders` resolved its folders anew.
+    fn current(
+        db: &Database,
+        kept: Option<Self>,
+        folders: &mut FolderCache,
+    ) -> crate::error::Result<Self> {
         // While the window is closed only the tracker looks for the writes of
         // a database tool.
         db.notice_outside_writes()?;
         // Read first, so a change that lands meanwhile moves it past this one.
         let revision = db.revision();
-        if let Some(kept) = kept.filter(|kept| kept.revision == revision) {
+        if let Some(mut kept) = kept.filter(|kept| kept.revision == revision) {
+            if !kept.index.is_current(folders) {
+                kept.index = GameIndex::new(&kept.games, folders);
+            }
             return Ok(kept);
         }
         // A read that fails fails the tick, as defaults or a list kept empty
         // until the next change would count time by other rules than the
         // player chose.
+        let settings = TrackingSettings::load(db)?;
+        let games = games::list_local_games(db)?;
+        let ignored = ExecutableIndex::new(ignored::paths(db)?.iter().map(String::as_str));
         Ok(Self {
             revision,
-            settings: TrackingSettings::load(db)?,
-            games: games::list_local_games(db)?,
-            ignored: ignored::paths(db)?,
+            settings,
+            index: GameIndex::new(&games, folders),
+            games,
+            ignored,
         })
     }
 }

@@ -16,17 +16,18 @@ use serde::Serialize;
 use std::collections::HashMap;
 use std::time::Instant;
 
-/// What each tracked game with an executable is doing right now.
+/// What each tracked game with an executable is doing right now. `index`
+/// is the one of `games`.
 pub(super) fn observe_games(
     games: &[Game],
+    index: &GameIndex,
     processes: &[RunningProcess],
     activity_snapshot: &ActivitySnapshot,
     list: &mut ProcessList,
-    folders: &mut FolderCache,
 ) -> HashMap<String, GameObservation> {
     let matched: Vec<(&str, Vec<&RunningProcess>)> = games
         .iter()
-        .zip(game_processes(games, processes, folders))
+        .zip(index.processes_of(processes))
         .filter(|(game, _)| game.executable_path.is_some())
         .map(|(game, found)| (game.id.as_str(), found))
         .collect();
@@ -54,41 +55,68 @@ pub(super) fn observe_games(
         .collect()
 }
 
-/// The running processes of each game, in the order of `games`: those that
-/// run its executable and, where its launcher gives it a folder of its own,
-/// the game programs in that folder. A game without an executable has none.
-pub(super) fn game_processes<'a>(
-    games: &[Game],
-    processes: &'a [RunningProcess],
-    folders: &mut FolderCache,
-) -> Vec<Vec<&'a RunningProcess>> {
-    let executables = ExecutableIndex::new(
-        games
-            .iter()
-            .map(|game| game.executable_path.as_deref().unwrap_or_default()),
-    );
-    let mut own_folders = FolderIndex::default();
-    for (position, game) in games.iter().enumerate() {
-        if game.executable_path.is_some()
-            && let Some(folder) = own_folder(game)
-        {
-            own_folders.add(position, folders.get(folder));
+/// The programs of the library's games and the install folders of their
+/// own, indexed to match processes against. Built when the library is read
+/// and again once its folders are resolved anew.
+pub(super) struct GameIndex {
+    games: usize,
+    executables: ExecutableIndex,
+    own_folders: FolderIndex,
+    /// When `FolderCache` resolved the folders it holds.
+    resolved_at: Instant,
+}
+
+impl GameIndex {
+    pub(super) fn new(games: &[Game], folders: &mut FolderCache) -> Self {
+        let executables = ExecutableIndex::new(
+            games
+                .iter()
+                .map(|game| game.executable_path.as_deref().unwrap_or_default()),
+        );
+        let mut own_folders = FolderIndex::default();
+        for (position, game) in games.iter().enumerate() {
+            if game.executable_path.is_some()
+                && let Some(folder) = own_folder(game)
+            {
+                own_folders.add(position, folders.get(folder));
+            }
+        }
+        Self {
+            games: games.len(),
+            executables,
+            own_folders,
+            resolved_at: folders.resolved_at,
         }
     }
-    let mut found = vec![Vec::new(); games.len()];
-    for process in processes {
-        let mut positions = executables.matches(process);
-        let in_own_folders = own_folders.containing(process);
-        if !in_own_folders.is_empty() && runs_a_game_program(process) {
-            positions.extend(in_own_folders);
-            positions.sort_unstable();
-            positions.dedup();
-        }
-        for position in positions {
-            found[position].push(process);
-        }
+
+    /// Whether its folders are the ones `folders` holds now.
+    pub(super) fn is_current(&self, folders: &FolderCache) -> bool {
+        self.resolved_at == folders.resolved_at
     }
-    found
+
+    /// The running processes of each game, in the order of the games: those
+    /// that run its executable and, where its launcher gives it a folder of
+    /// its own, the game programs in that folder. A game without an
+    /// executable has none.
+    pub(super) fn processes_of<'a>(
+        &self,
+        processes: &'a [RunningProcess],
+    ) -> Vec<Vec<&'a RunningProcess>> {
+        let mut found = vec![Vec::new(); self.games];
+        for process in processes {
+            let mut positions = self.executables.matches(process);
+            let in_own_folders = self.own_folders.containing(process);
+            if !in_own_folders.is_empty() && runs_a_game_program(process) {
+                positions.extend(in_own_folders);
+                positions.sort_unstable();
+                positions.dedup();
+            }
+            for position in positions {
+                found[position].push(process);
+            }
+        }
+        found
+    }
 }
 
 /// Whether the program a process runs is named like a game. Its file name

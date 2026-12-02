@@ -145,7 +145,7 @@ fn games_are_matched_as_one_by_one() {
         ),
     ];
     let mut folders = FolderCache::default();
-    let found = game_processes(&library, &processes, &mut folders);
+    let found = GameIndex::new(&library, &mut folders).processes_of(&processes);
     let pids =
         |list: &[&RunningProcess]| list.iter().map(|process| process.pid).collect::<Vec<_>>();
     for (game, found) in library.iter().zip(&found) {
@@ -204,18 +204,37 @@ fn a_game_added_while_tracking_counts_from_the_next_tick() {
 #[test]
 fn a_changed_tracking_setting_reaches_the_kept_library() {
     let db = Database::open_in_memory().unwrap();
-    let library = Library::current(&db, None).unwrap();
+    let folders = &mut FolderCache::default();
+    let library = Library::current(&db, None, folders).unwrap();
     let revision = library.revision;
     settings::set_setting(&db, crate::constants::LIBRARY_SORT_SETTING, "title").unwrap();
-    let library = Library::current(&db, Some(library)).unwrap();
+    let library = Library::current(&db, Some(library), folders).unwrap();
     assert_eq!(library.revision, revision, "kept for another setting");
 
     settings::set_setting(&db, IDLE_THRESHOLD_SETTING, "60").unwrap();
-    let library = Library::current(&db, Some(library)).unwrap();
+    let library = Library::current(&db, Some(library), folders).unwrap();
     assert_eq!(library.settings.idle_threshold, Duration::from_secs(60));
     settings::set_setting(&db, BACKGROUND_ACTIVE_SETTING, "true").unwrap();
-    let library = Library::current(&db, Some(library)).unwrap();
+    let library = Library::current(&db, Some(library), folders).unwrap();
     assert!(library.settings.treat_background_as_active);
+}
+
+#[test]
+fn the_kept_library_indexes_its_games_again_once_the_folders_are_resolved_anew() {
+    let (db, _) = library_with("Indexed Game");
+    let mut folders = FolderCache::default();
+    let library = Library::current(&db, None, &mut folders).unwrap();
+    let revision = library.revision;
+    assert!(library.index.is_current(&folders));
+
+    folders.resolved_at = Instant::now()
+        .checked_sub(crate::constants::INSTALL_FOLDER_REFRESH)
+        .unwrap();
+    folders.expire();
+    assert!(!library.index.is_current(&folders));
+    let library = Library::current(&db, Some(library), &mut folders).unwrap();
+    assert_eq!(library.revision, revision, "the library itself is kept");
+    assert!(library.index.is_current(&folders));
 }
 
 #[test]
@@ -224,7 +243,8 @@ fn the_tracker_reads_what_a_database_tool_wrote() {
     std::fs::create_dir_all(&folder).unwrap();
     let path = folder.join("vaultime.db");
     let db = Database::open(&path).unwrap();
-    let library = Library::current(&db, None).unwrap();
+    let folders = &mut FolderCache::default();
+    let library = Library::current(&db, None, folders).unwrap();
     let tool = rusqlite::Connection::open(&path).unwrap();
     tool.execute(
         "UPDATE settings SET value = '60' WHERE key = ?1",
@@ -232,7 +252,7 @@ fn the_tracker_reads_what_a_database_tool_wrote() {
     )
     .unwrap();
     drop(tool);
-    let library = Library::current(&db, Some(library)).unwrap();
+    let library = Library::current(&db, Some(library), folders).unwrap();
     assert_eq!(library.settings.idle_threshold, Duration::from_secs(60));
     drop(db);
     std::fs::remove_dir_all(&folder).unwrap();
@@ -246,7 +266,7 @@ fn a_failed_read_of_the_settings_fails_the_tick() {
         Ok(())
     })
     .unwrap();
-    assert!(Library::current(&db, None).is_err());
+    assert!(Library::current(&db, None, &mut FolderCache::default()).is_err());
 }
 
 /// Starts a real installed game and checks that a session opens and closes.
@@ -360,10 +380,10 @@ fn tick_timings() {
     time("ignored", &mut || {
         ignored::paths(&db).unwrap();
     });
-    let kept_library = Library::current(&db, None).unwrap();
+    let kept_library = Library::current(&db, None, &mut folders).unwrap();
     let mut kept_library = Some(kept_library);
     time("library kept", &mut || {
-        kept_library = Some(Library::current(&db, kept_library.take()).unwrap());
+        kept_library = Some(Library::current(&db, kept_library.take(), &mut folders).unwrap());
     });
     time("processes", &mut || {
         list.refresh();
@@ -375,8 +395,12 @@ fn tick_timings() {
     let processes = list.refresh();
     let snapshot = capture_activity_snapshot();
     println!("{} processes", processes.len());
+    time("index", &mut || {
+        GameIndex::new(&tracked, &mut folders);
+    });
+    let index = GameIndex::new(&tracked, &mut folders);
     time("observe", &mut || {
-        observe_games(&tracked, &processes, &snapshot, &mut list, &mut folders);
+        observe_games(&tracked, &index, &processes, &snapshot, &mut list);
     });
     let live = LiveSessions::default();
     let mut active = HashMap::new();

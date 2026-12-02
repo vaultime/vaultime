@@ -10,7 +10,7 @@ use crate::db::repo::sessions;
 use crate::error::VaultimeError;
 use crate::integrity;
 use crate::platform::activity::{ActivitySnapshot, capture_activity_snapshot};
-use crate::platform::process::{ExecutableIndex, RunningProcess};
+use crate::platform::process::RunningProcess;
 use crate::tracking::live::LiveSessions;
 use crate::tracking::seen::SeenPrograms;
 use chrono::{DateTime, Utc};
@@ -26,7 +26,8 @@ pub(super) fn poll_tick(
     seen: &mut SeenPrograms,
     active: &mut HashMap<String, ActiveSession>,
 ) -> crate::error::Result<()> {
-    let library = Library::current(db, kept.library.take())?;
+    kept.folders.expire();
+    let library = Library::current(db, kept.library.take(), &mut kept.folders)?;
     let processes = kept.processes.refresh();
     // Vaultime itself always runs, so an empty list failed to load. Ending
     // every session on it would split them all.
@@ -37,20 +38,18 @@ pub(super) fn poll_tick(
     }
     // Programs the player said are no game never count, whatever matches
     // them. They are recognized the way games are, through links and Wine.
-    let ignored = ExecutableIndex::new(library.ignored.iter().map(String::as_str));
     let processes: Vec<RunningProcess> = processes
         .into_iter()
-        .filter(|process| !ignored.any(process))
+        .filter(|process| !library.ignored.any(process))
         .collect();
     let activity_snapshot = capture_activity_snapshot();
 
-    kept.folders.expire();
     let observed_games = observe_games(
         &library.games,
+        &library.index,
         &processes,
         &activity_snapshot,
         &mut kept.processes,
-        &mut kept.folders,
     );
 
     let game_in_front = observed_games
