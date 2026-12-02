@@ -143,6 +143,31 @@ impl Server {
         read_answer(self.exchange(request)?)
     }
 
+    /// Sends a change the server makes once. When the request may have
+    /// reached the server and its answer got lost, the error says `lost`,
+    /// which tells the player what to check, as the change may have gone
+    /// through.
+    pub fn send_once<T: DeserializeOwned>(
+        &self,
+        request: RequestBuilder,
+        lost: &str,
+    ) -> Result<Answer<T>> {
+        let response = match request.send() {
+            Ok(response) => response,
+            // Nothing left this device before a connection stood.
+            Err(error) if error.is_connect() => {
+                return Err(self.refused.explain(unreachable(error)));
+            }
+            Err(error) => return Err(lost_answer(unreachable(error), lost)),
+        };
+        if !response.status().is_success() {
+            return Ok(Err(Refusal::of(response)));
+        }
+        read(response)
+            .map(Ok)
+            .map_err(|error| lost_answer(error, lost))
+    }
+
     /// Sends `request` and hands back the answer as it comes, as for a
     /// download.
     pub fn exchange(&self, request: RequestBuilder) -> Result<Answer<Response>> {
@@ -178,8 +203,20 @@ impl Server {
         path: &str,
         token: Option<&str>,
         body: Option<&impl Serialize>,
-        (challenge, signer): (&str, &SigningKey),
+        signature: (&str, &SigningKey),
     ) -> Result<Answer<T>> {
+        self.send(self.signed_request(method, path, token, body, signature)?)
+    }
+
+    /// The request `signed` sends.
+    pub fn signed_request(
+        &self,
+        method: Method,
+        path: &str,
+        token: Option<&str>,
+        body: Option<&impl Serialize>,
+        (challenge, signer): (&str, &SigningKey),
+    ) -> Result<RequestBuilder> {
         let bytes = match body {
             Some(body) => serde_json::to_vec(body).map_err(|error| {
                 VaultimeError::Cloud(format!("failed to write a request: {error}"))
@@ -193,17 +230,19 @@ impl Server {
         if body.is_some() {
             request = request.header(CONTENT_TYPE, "application/json").body(bytes);
         }
-        self.send(request)
+        Ok(request)
     }
 
     /// Sends a body the new keys of an account sign under `label`, as a
-    /// sign-up or the move of an account of 0.7 does.
+    /// sign-up or the move of an account of 0.7 does. The server makes
+    /// either once, so a lost answer fails with `lost`.
     pub fn self_signed<T: DeserializeOwned>(
         &self,
         path: &str,
         token: Option<&str>,
         body: &impl Serialize,
         (label, signer): (&str, &SigningKey),
+        lost: &str,
     ) -> Result<Answer<T>> {
         let bytes = serde_json::to_vec(body)
             .map_err(|error| VaultimeError::Cloud(format!("failed to write a request: {error}")))?;
@@ -212,7 +251,15 @@ impl Server {
             .header(SIGNATURE_HEADER, body_signature(signer, label, &bytes))
             .header(CONTENT_TYPE, "application/json")
             .body(bytes);
-        self.send(request)
+        self.send_once(request, lost)
+    }
+}
+
+/// `error` saying `lost` instead, of the same kind.
+fn lost_answer(error: VaultimeError, lost: &str) -> VaultimeError {
+    match error {
+        VaultimeError::Offline(_) => VaultimeError::Offline(lost.into()),
+        _ => VaultimeError::Cloud(lost.into()),
     }
 }
 
@@ -387,6 +434,7 @@ mod tests {
                 None,
                 &body,
                 ("vaultime signup v1", &signer),
+                "lost",
             )
             .unwrap();
         let sent = &served.join().unwrap()[0];

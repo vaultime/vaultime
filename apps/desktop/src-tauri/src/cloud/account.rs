@@ -151,6 +151,18 @@ pub fn new_password_problem(password: &str) -> Option<String> {
     }
 }
 
+// What a change the server makes once says when its answer got lost, as
+// it may have gone through.
+const SIGN_UP_LOST: &str = "the server's answer got lost, so the account may have been made. \
+    Try to sign in with it, and if that works, make a new recovery key.";
+const MOVE_LOST: &str = "the server's answer got lost, so the account may have moved. \
+    Try again, and if Vaultime says it moved, sign in with the new password and make a new \
+    recovery key.";
+const PASSWORD_LOST: &str = "the server's answer got lost, so the password may have changed. \
+    If the old one no longer works, use the new one.";
+const RECOVERY_KEY_LOST: &str = "the server's answer got lost, so the recovery key you saved \
+    may no longer work. Make a new one now.";
+
 /// Makes an account with new keys and signs this device in. Returns the
 /// recovery key to show once.
 pub fn sign_up(
@@ -172,6 +184,7 @@ pub fn sign_up(
             None,
             &body,
             ("vaultime signup v1", &key.signing_key()),
+            SIGN_UP_LOST,
         )?
         .map_err(Refusal::into_error)?;
     keep_session(&server, reply, &key)?;
@@ -288,6 +301,7 @@ pub fn move_old_account(
             Some(&access_token),
             &body,
             ("vaultime upgrade v1", &key.signing_key()),
+            MOVE_LOST,
         )?
         .map_err(Refusal::into_error)?;
     keep_session(&server, reply, &key)?;
@@ -468,7 +482,12 @@ pub fn change_password(current: &str, new: &str, sign_out_others: bool) -> Resul
     }
     let body = NewPassword::of(new, &online.key, sign_out_others)?;
     online
-        .change::<()>(Method::POST, "/v2/account/password", Some(&body))?
+        .change_once::<()>(
+            Method::POST,
+            "/v2/account/password",
+            Some(&body),
+            PASSWORD_LOST,
+        )?
         .map_err(Refusal::into_error)
 }
 
@@ -494,7 +513,12 @@ pub fn new_recovery_key() -> Result<String> {
         "recovery_wrap": online.key.wrap_with_recovery(&recovery)?,
     });
     online
-        .change::<()>(Method::POST, "/v2/account/recovery", Some(&body))?
+        .change_once::<()>(
+            Method::POST,
+            "/v2/account/recovery",
+            Some(&body),
+            RECOVERY_KEY_LOST,
+        )?
         .map_err(Refusal::into_error)?;
     Ok(recovery.display())
 }
@@ -638,7 +662,7 @@ mod tests {
     use serde_json::Value;
     use sha2::{Digest, Sha256};
 
-    use super::super::fake::serve;
+    use super::super::fake::{NO_ANSWER, serve};
     use super::*;
 
     const PASSWORD: &str = "correct horse battery staple";
@@ -926,6 +950,61 @@ mod tests {
             &key.key_id(),
         );
         assert!(opened == Some(key));
+    }
+
+    #[test]
+    fn a_lost_answer_says_the_change_may_have_gone_through() {
+        let lost = || (NO_ANSWER, String::new());
+        let says = |error: VaultimeError, what: &str| {
+            assert_eq!(error.kind(), "offline", "{error}");
+            assert!(error.to_string().contains(what), "{error}");
+        };
+
+        let (address, served) = serve(vec![lost()]);
+        says(
+            sign_up(&address, "anna", PASSWORD, None, &device()).unwrap_err(),
+            "account may have been made",
+        );
+        served.join().unwrap();
+        assert_eq!(session::kept().unwrap(), None);
+
+        let key = AccountKey::new().unwrap();
+        let (address, served) = serve(vec![("200 OK", r#"{"challenge":"c5"}"#.into()), lost()]);
+        signed_in(&address, &key);
+        says(new_recovery_key().unwrap_err(), "Make a new one now");
+        served.join().unwrap();
+
+        let settings = KdfSettings::new().unwrap();
+        let keys = stretch(PASSWORD, &settings).unwrap();
+        let login = json!({
+            "challenge": "s2",
+            "password_wrap": key.wrap_with_password(&keys, &settings).unwrap(),
+            "key_id": key.key_id(),
+        });
+        let (address, served) = serve(vec![
+            ("200 OK", serde_json::to_string(&settings.wire()).unwrap()),
+            ("200 OK", login.to_string()),
+            ("200 OK", r#"{"challenge":"c6"}"#.into()),
+            lost(),
+        ]);
+        signed_in(&address, &key);
+        says(
+            change_password(PASSWORD, NEW_PASSWORD, false).unwrap_err(),
+            "password may have changed",
+        );
+        served.join().unwrap();
+
+        let (address, served) = serve(vec![
+            ("200 OK", r#"{"access_token":"renewed"}"#.into()),
+            lost(),
+        ]);
+        signed_in_with_old(&address);
+        says(
+            move_old_account(NEW_PASSWORD, None, &device()).unwrap_err(),
+            "account may have moved",
+        );
+        served.join().unwrap();
+        assert!(old_account().unwrap().is_some());
     }
 
     #[test]

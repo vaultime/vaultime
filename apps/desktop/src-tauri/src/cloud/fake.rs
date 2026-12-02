@@ -27,6 +27,10 @@ impl Request {
     }
 }
 
+/// A status line of `answers` that hangs up instead, as when an answer gets
+/// lost.
+pub const NO_ANSWER: &str = "";
+
 /// Answers each request with the next of `answers`, a status line and a
 /// body, and hands back the requests once all are answered.
 pub fn serve(answers: Vec<(&'static str, String)>) -> (String, thread::JoinHandle<Vec<Request>>) {
@@ -50,12 +54,14 @@ pub fn serve_with(
                 let (mut stream, _) = listener.accept().unwrap();
                 let request = read_request(&mut stream);
                 meanwhile(index);
-                write!(
-                    stream,
-                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                    body.len()
-                )
-                .unwrap();
+                if status != NO_ANSWER {
+                    write!(
+                        stream,
+                        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    )
+                    .unwrap();
+                }
                 request
             })
             .collect()

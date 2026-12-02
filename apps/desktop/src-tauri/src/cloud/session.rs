@@ -193,17 +193,43 @@ impl Online {
         path: &str,
         body: Option<&impl Serialize>,
     ) -> Result<Answer<T>> {
+        self.change_with(method, path, body, None)
+    }
+
+    /// The same for a change the server makes once, failing with `lost`
+    /// when its answer got lost, see `Server::send_once`.
+    pub fn change_once<T: DeserializeOwned>(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<&impl Serialize>,
+        lost: &str,
+    ) -> Result<Answer<T>> {
+        self.change_with(method, path, body, Some(lost))
+    }
+
+    fn change_with<T: DeserializeOwned>(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<&impl Serialize>,
+        lost: Option<&str>,
+    ) -> Result<Answer<T>> {
         let signer = self.key.signing_key();
         let attempt = || -> Result<Answer<T>> {
             let challenge: Challenge =
                 self.call(Method::GET, "/v2/account/challenge", None::<&()>)?;
-            self.server.signed(
+            let request = self.server.signed_request(
                 method.clone(),
                 path,
                 Some(&self.token()),
                 body,
                 (&challenge.challenge, &signer),
-            )
+            )?;
+            match lost {
+                Some(lost) => self.server.send_once(request, lost),
+                None => self.server.send(request),
+            }
         };
         match attempt()? {
             Err(refusal) if refusal.status == StatusCode::UNAUTHORIZED => {
