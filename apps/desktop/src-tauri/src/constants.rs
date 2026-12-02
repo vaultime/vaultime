@@ -702,9 +702,9 @@ pub const KEY_ID_BYTES: usize = 16;
 pub const RECOVERY_KEY_BYTES: usize = 16;
 /// Characters of a recovery key between two dashes, as it is shown.
 pub const RECOVERY_GROUP_CHARS: usize = 4;
-/// Unix permissions of the note a recovery key is saved in, which only its
-/// owner may read.
-pub const RECOVERY_KEY_FILE_MODE: u32 = 0o600;
+/// Unix permissions of files only their owner may read: the note a recovery
+/// key is saved in and the paired devices with their keys.
+pub const PRIVATE_FILE_MODE: u32 = 0o600;
 /// Least characters of a new cloud password, which the server never sees,
 /// so only the app checks it. The page checks the same.
 pub const MIN_PASSWORD_CHARS: usize = 15;

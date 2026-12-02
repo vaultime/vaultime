@@ -17,6 +17,8 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde::{Deserialize, Serialize};
 
 use super::wire::Key;
+#[cfg(unix)]
+use crate::constants::PRIVATE_FILE_MODE;
 use crate::error::{Result, VaultimeError};
 
 pub const PINS_FILE: &str = "paired-devices.json";
@@ -147,7 +149,7 @@ pub fn update<T>(app_dir: &Path, change: impl FnOnce(&mut Pins) -> T) -> Result<
     let mut options = fs::OpenOptions::new();
     options.write(true).create(true).truncate(true);
     #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, PRIVATE_FILE_MODE);
     options
         .open(&staged)
         .and_then(|mut file| {

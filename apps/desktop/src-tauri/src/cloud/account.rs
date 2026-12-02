@@ -20,7 +20,7 @@ use super::keys::{AccountKey, KdfSettings, KdfWire, PasswordKeys, RecoveryKey, s
 use super::session::{self, Online, Stored, Tokens};
 use crate::backup::crypto::seal_pc_name;
 #[cfg(unix)]
-use crate::constants::RECOVERY_KEY_FILE_MODE;
+use crate::constants::PRIVATE_FILE_MODE;
 use crate::constants::{BACKUP_KEY_BYTES, MIN_PASSWORD_CHARS, MIN_PASSWORD_DISTINCT_CHARS};
 use crate::error::{Result, VaultimeError};
 use crate::hex;
@@ -614,12 +614,12 @@ fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let mut options = fs::OpenOptions::new();
     options.write(true).create(true).truncate(true);
     #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, RECOVERY_KEY_FILE_MODE);
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, PRIVATE_FILE_MODE);
     let mut file = options.open(path)?;
     // The mode above is only for a file it makes.
     #[cfg(unix)]
     file.set_permissions(
-        <fs::Permissions as std::os::unix::fs::PermissionsExt>::from_mode(RECOVERY_KEY_FILE_MODE),
+        <fs::Permissions as std::os::unix::fs::PermissionsExt>::from_mode(PRIVATE_FILE_MODE),
     )?;
     file.write_all(bytes)
 }
