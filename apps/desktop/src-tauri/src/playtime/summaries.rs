@@ -121,7 +121,7 @@ fn longest_run(days: &BTreeSet<NaiveDate>) -> Option<Streak> {
 /// not including `to`. Running sessions keep no slices yet. A day has play
 /// when a quarter hour of it does, also where copies of a game share one.
 fn open_days_with_play<Tz: TimeZone>(
-    db: &Database,
+    conn: &rusqlite::Connection,
     live: &LiveSessions,
     tz: &Tz,
     from: NaiveDate,
@@ -129,45 +129,41 @@ fn open_days_with_play<Tz: TimeZone>(
     now_ms: i64,
 ) -> Result<BTreeSet<NaiveDate>> {
     let (from_ms, to_ms) = (day_start_ms(tz, from), day_start_ms(tz, to));
-    db.with_transaction(|conn| {
-        let mut days = BTreeSet::new();
-        for session in open_sessions(conn, None)? {
-            if placed_until(conn, live, &session)?.is_none_or(|until| until < from_ms) {
-                continue;
-            }
-            let spans = open_session_spans(conn, live, &session, now_ms)?;
-            days.extend(
-                slices_from(&spans)
-                    .into_iter()
-                    .filter(|slice| {
-                        slice.start_ms >= from_ms && slice.start_ms < to_ms && slice.runtime_ms > 0
-                    })
-                    .filter_map(|slice| local_day(tz, slice.start_ms)),
-            );
+    let mut days = BTreeSet::new();
+    for session in open_sessions(conn, None)? {
+        if placed_until(conn, live, &session)?.is_none_or(|until| until < from_ms) {
+            continue;
         }
-        Ok(days)
-    })
+        let spans = open_session_spans(conn, live, &session, now_ms)?;
+        days.extend(
+            slices_from(&spans)
+                .into_iter()
+                .filter(|slice| {
+                    slice.start_ms >= from_ms && slice.start_ms < to_ms && slice.runtime_ms > 0
+                })
+                .filter_map(|slice| local_day(tz, slice.start_ms)),
+        );
+    }
+    Ok(days)
 }
 
 /// Local days with play in the stored slices from `from_ms` on. Quicker than
 /// totals, as only the days count.
 fn stored_days_with_play<Tz: TimeZone>(
-    db: &Database,
+    conn: &rusqlite::Connection,
     tz: &Tz,
     from_ms: i64,
 ) -> Result<BTreeSet<NaiveDate>> {
-    db.with_conn(|conn| {
-        let mut stmt = conn.prepare_cached(
-            "SELECT DISTINCT slice_start FROM play_slices
-                 WHERE slice_start >= ?1 AND runtime_ms > 0",
-        )?;
-        let rows = stmt.query_map([from_ms], |row| row.get::<_, i64>(0))?;
-        let mut days = BTreeSet::new();
-        for row in rows {
-            days.extend(local_day(tz, row?));
-        }
-        Ok(days)
-    })
+    let mut stmt = conn.prepare_cached(
+        "SELECT DISTINCT slice_start FROM play_slices
+             WHERE slice_start >= ?1 AND runtime_ms > 0",
+    )?;
+    let rows = stmt.query_map([from_ms], |row| row.get::<_, i64>(0))?;
+    let mut days = BTreeSet::new();
+    for row in rows {
+        days.extend(local_day(tz, row?));
+    }
+    Ok(days)
 }
 
 /// Days in a row with play up to `today`, or up to the day before while
@@ -208,17 +204,21 @@ fn current_streak<Tz: TimeZone>(
     let mut look = first_look;
     loop {
         let from = today - TimeDelta::days(look);
-        let mut days = stored_days_with_play(db, tz, day_start_ms(tz, from))?;
-        // Days before `from` never decide the streak, so a session another
-        // PC left open long ago is not placed.
-        days.extend(open_days_with_play(
-            db,
-            live,
-            tz,
-            open_from.max(from),
-            today + TimeDelta::days(1),
-            now_ms,
-        )?);
+        // One snapshot, so a session that ends in between counts once.
+        let days = db.with_transaction(|conn| {
+            let mut days = stored_days_with_play(conn, tz, day_start_ms(tz, from))?;
+            // Days before `from` never decide the streak, so a session
+            // another PC left open long ago is not placed.
+            days.extend(open_days_with_play(
+                conn,
+                live,
+                tz,
+                open_from.max(from),
+                today + TimeDelta::days(1),
+                now_ms,
+            )?);
+            Ok(days)
+        })?;
         let mut day = if days.contains(&today) {
             today
         } else {
@@ -771,6 +771,38 @@ mod tests {
             current_streak(&db, &live, &Berlin, (today, now), 400).unwrap(),
             5
         );
+    }
+
+    #[test]
+    fn a_current_streak_counts_today_while_a_game_runs() {
+        use crate::integrity::ledger;
+        let db = database();
+        ledger::act_as(Some(&ledger::test_pc("device")));
+        let one = game(&db, "One");
+        played(&db, &one, "2026-10-09T18:00:00Z", 30);
+        let running = crate::db::repo::sessions::create_session_at(
+            &db,
+            &one,
+            "device",
+            utc("2026-10-10T18:00:00Z"),
+        )
+        .unwrap();
+        let live = LiveSessions::default();
+        live.update(
+            &running.id,
+            crate::tracking::live::LiveCounters {
+                runtime_ms: 30 * MINUTE,
+                active_ms: 30 * MINUTE,
+                idle_ms: 0,
+            },
+            utc("2026-10-10T18:30:00Z"),
+        );
+        let now = utc("2026-10-10T18:30:00Z").timestamp_millis();
+        assert_eq!(
+            current_streak(&db, &live, &Berlin, (date("2026-10-10"), now), 2).unwrap(),
+            2
+        );
+        ledger::act_as(None);
     }
 
     /// A session of `game_id` the laptop left open after `minutes` of play
