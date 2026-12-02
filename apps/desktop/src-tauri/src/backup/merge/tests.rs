@@ -2289,6 +2289,73 @@ fn a_fresh_install_that_declines_the_takeover_stays_the_pc_it_is() {
 }
 
 #[test]
+fn a_fresh_install_never_continues_as_a_pc_whose_ledger_does_not_hold() {
+    let laptop = Pc::new("laptop");
+    let game = laptop.game("Hades", None);
+    laptop.play(&game, 20);
+    let fresh = Pc::new("fresh");
+    let offered = |backup: &Path| {
+        fresh.act();
+        crate::backup::inspect_local_backup(&fresh.db, backup)
+            .unwrap()
+            .continues_as
+    };
+    let backup = laptop.back_up();
+    assert!(offered(&backup).is_some());
+
+    // A ledger that names no key of the laptop.
+    let without = laptop.back_up();
+    rewrite(&without, |conn| {
+        conn.execute("DELETE FROM ledger_entries", []).unwrap();
+    });
+    assert!(offered(&without).is_none());
+
+    // A changed entry breaks the laptop's ledger.
+    rewrite(&backup, |conn| {
+        conn.execute(
+            "UPDATE ledger_entries SET payload_json = '{}' WHERE sequence = 1",
+            [],
+        )
+        .unwrap();
+    });
+    assert!(offered(&backup).is_none());
+    let summary =
+        import_local_backup(&fresh.db, &fresh.assets, &fresh.context, &backup, true).unwrap();
+    assert_eq!(summary.continues_as, None);
+    fresh.act();
+    assert_eq!(ledger::this_device().unwrap(), "fresh");
+}
+
+#[test]
+fn sessions_of_a_pc_seen_without_keys_count_only_through_a_pc_trusted_before() {
+    let deck = Pc::new("deck");
+    let game = deck.game("Celeste", None);
+    deck.play(&game, 20);
+    let laptop = Pc::new("laptop");
+    laptop.merge(&deck.back_up(), &[]);
+    let desktop = Pc::new("desktop");
+    desktop.merge(&laptop.back_up(), &[]);
+
+    // The desktop knows the deck only through the laptop, without keys.
+    let later = deck.play(&game, 10);
+    laptop.merge(&deck.back_up(), &[]);
+    let tablet = Pc::new("tablet");
+    tablet.merge(&deck.back_up(), &[]);
+    let through_tablet = desktop.preview(&tablet.back_up()).unwrap();
+    assert_eq!(
+        (through_tablet.new_sessions, through_tablet.failing),
+        (1, 1)
+    );
+    let through_laptop = desktop.preview(&laptop.back_up()).unwrap();
+    assert_eq!(
+        (through_laptop.new_sessions, through_laptop.failing),
+        (1, 0)
+    );
+    desktop.merge(&laptop.back_up(), &[]);
+    assert!(desktop.adopted(&later));
+}
+
+#[test]
 fn a_fresh_install_never_continues_as_a_phone() {
     let phone = Pc::new("phone");
     let game = phone.game("Balatro", None);

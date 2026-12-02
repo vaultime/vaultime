@@ -965,6 +965,20 @@ mod tests {
     }
 
     #[test]
+    fn a_payload_part_that_does_not_read_leaves_the_other_part() {
+        let status_kept = EventFields::read(
+            r#"{"runtime_ms":"x","active_ms":1,"idle_ms":2,"integrity_status":"local"}"#,
+        );
+        assert_eq!(status_kept.amounts, None);
+        assert_eq!(status_kept.integrity_status.as_deref(), Some("local"));
+
+        let amounts_kept =
+            EventFields::read(r#"{"runtime_ms":3,"active_ms":1,"idle_ms":2,"integrity_status":7}"#);
+        assert_eq!(amounts_kept.amounts, Some([Some(3), Some(1), Some(2)]));
+        assert_eq!(amounts_kept.integrity_status, None);
+    }
+
+    #[test]
     fn event_hash_changes_with_sequence() {
         let first = compute_event_hash(
             "session",
