@@ -3,7 +3,7 @@
 
 //! Polls running processes and turns them into game sessions.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -30,6 +30,7 @@ use crate::db::repo::{games, ignored, sessions, settings};
 use crate::discovery::metadata::is_likely_game_executable;
 use crate::error::VaultimeError;
 use crate::integrity;
+use crate::paths::path_key;
 use crate::platform;
 #[cfg(test)]
 use crate::platform::activity::ActivitySnapshot;
@@ -213,6 +214,8 @@ struct Library {
     revision: u64,
     settings: TrackingSettings,
     games: Vec<Game>,
+    /// `path_key` of each game's program.
+    programs: HashSet<String>,
     /// Programs the player said are no game.
     ignored: ExecutableIndex,
     index: GameIndex,
@@ -248,6 +251,11 @@ impl Library {
             revision,
             settings,
             index: GameIndex::new(&games, folders),
+            programs: games
+                .iter()
+                .filter_map(|game| game.executable_path.as_deref())
+                .map(path_key)
+                .collect(),
             games,
             ignored,
         })

@@ -10,7 +10,7 @@
 //! discovery finds their games, and a Windows game that Wine runs shows as
 //! Wine and is left out too.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -18,7 +18,6 @@ use log::warn;
 
 use crate::constants::{POLL_INTERVAL, SEEN_ROOTS_REFRESH, SEEN_RUNNING_FLUSH};
 use crate::db::connection::Database;
-use crate::db::models::Game;
 use crate::db::repo::seen;
 use crate::discovery::metadata::{infer_title, is_likely_game_executable};
 use crate::discovery::scanner::default_scan_paths;
@@ -46,14 +45,15 @@ impl SeenPrograms {
     }
 
     /// Counts one tick for the program in front, when it lies in a game
-    /// folder, looks like a game and is no game of the library.
+    /// folder, looks like a game and is no game of the library, whose
+    /// programs `library` holds by `path_key`.
     pub fn note(
         &mut self,
         db: &Database,
         processes: &[RunningProcess],
         snapshot: &ActivitySnapshot,
         game_in_front: bool,
-        library: &[Game],
+        library: &HashSet<String>,
     ) {
         if game_in_front || !snapshot.foreground_known {
             return;
@@ -90,14 +90,7 @@ impl SeenPrograms {
         let looks_like_game = Path::new(&path)
             .file_name()
             .is_some_and(|name| is_likely_game_executable(&name.to_string_lossy()));
-        if !in_game_folder
-            || !looks_like_game
-            || library.iter().any(|game| {
-                game.executable_path
-                    .as_deref()
-                    .is_some_and(|executable| path_key(executable) == key)
-            })
-        {
+        if !in_game_folder || !looks_like_game || library.contains(&key) {
             return;
         }
         let entry = self.unwritten.entry(key).or_insert_with(|| (path, 0));
@@ -180,8 +173,20 @@ mod tests {
         minutes: u64,
         game_in_front: bool,
     ) {
+        run_beside(seen, db, processes, minutes, game_in_front, &HashSet::new());
+    }
+
+    /// `run` beside a library of the programs `library` holds by key.
+    fn run_beside(
+        seen: &mut SeenPrograms,
+        db: &Database,
+        processes: &[RunningProcess],
+        minutes: u64,
+        game_in_front: bool,
+        library: &HashSet<String>,
+    ) {
         for _ in 0..minutes * 60 / POLL_INTERVAL.as_secs() {
-            seen.note(db, processes, &front(1), game_in_front, &[]);
+            seen.note(db, processes, &front(1), game_in_front, library);
         }
     }
 
@@ -245,6 +250,23 @@ mod tests {
             &[process(1, &steam.join("Tunic").join("Tunic.exe"))],
             30,
             false,
+        );
+        // A game of the library, whatever case its path is written in here.
+        let library = HashSet::from([path_key(
+            &games.join("Hades").join("hades.exe").to_string_lossy(),
+        )]);
+        let hades = if cfg!(windows) {
+            "HADES.exe"
+        } else {
+            "hades.exe"
+        };
+        run_beside(
+            &mut seen,
+            &db,
+            &[process(1, &games.join("Hades").join(hades))],
+            30,
+            false,
+            &library,
         );
         assert!(offered(&db).is_empty());
     }

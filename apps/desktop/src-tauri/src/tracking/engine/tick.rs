@@ -60,7 +60,7 @@ pub(super) fn poll_tick(
         &processes,
         &activity_snapshot,
         game_in_front,
-        &library.games,
+        &library.programs,
     );
 
     start_sessions(db, device_id, live, active, &observed_games);
