@@ -23,7 +23,8 @@ use crate::constants::{
 use crate::error::{AppError, AppResult};
 
 pub struct Limits {
-    /// Sign-up, sign-in, refresh and password changes per client address.
+    /// Asks for the password settings, sign-ups, sign-ins, refreshes and
+    /// recoveries per client address.
     pub auth_by_client: RateLimiter,
     /// Calls of phones joining by QR code per client address, apart from
     /// the sign-ins, so a phone asking every few seconds holds up no

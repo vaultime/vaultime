@@ -1,9 +1,10 @@
 // SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! The public keys each PC's ledger signs with. The app registers its own
-//! with every upload, and a PC that merges another one's backup counts that
-//! PC's keys only when they are here. A registered key stays.
+//! The public keys each PC's ledger signs with. An app of 0.7 registers its
+//! own here with every upload, from 0.8 on a key enters as the writer of its
+//! PC's ledger (`writers.rs`). A PC that merges another one's backup counts
+//! that PC's keys only when they are here. A registered key stays.
 
 use std::collections::BTreeSet;
 

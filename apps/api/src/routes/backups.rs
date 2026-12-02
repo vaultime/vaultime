@@ -79,8 +79,8 @@ pub async fn create_backup(
         .map(str::trim)
         .filter(|value| !value.is_empty());
 
-    // A device removed since, still running, keeps backing up without one
-    // until it registers again.
+    // An app of 0.7 can no longer register a device, so a backup names one
+    // only while the account still lists the device it registered before.
     let device_id = match client_device_id {
         None => None,
         Some(client_device_id) => {

@@ -96,8 +96,9 @@ pub const MIN_SIGNUP_CODE_CHARS: usize = 8;
 
 /// Window the rate limits count requests in, in seconds.
 pub const RATE_WINDOW_SECS: u64 = 10 * 60;
-/// Sign-up, sign-in, refresh and password requests one client address may
-/// make per window. The app refreshes about four times an hour.
+/// Asks for the password settings, sign-ups, sign-ins, refreshes and
+/// recoveries one client address may make per window. The app refreshes
+/// about four times an hour.
 pub const AUTH_REQUESTS_PER_WINDOW_PER_CLIENT: u32 = 60;
 /// Requests of phones joining by QR code one client address may make per
 /// window. A phone claims every 2 seconds, `LINK_POLL_MS` in the desktop
