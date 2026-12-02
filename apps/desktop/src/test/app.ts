@@ -3,7 +3,7 @@
 
 import { createElement, useEffect } from "react";
 import { render } from "@testing-library/react";
-import { MemoryRouter, useNavigate, type NavigateFunction } from "react-router";
+import { MemoryRouter, useLocation, useNavigate, type Location, type NavigateFunction } from "react-router";
 import { App } from "@/App";
 import { AppProviders } from "@/AppProviders";
 
@@ -54,18 +54,23 @@ export async function loadSampleData(search = "") {
   internals.invoke = (cmd, ...rest) => (failing.has(cmd) ? Promise.reject(`${cmd} failed`) : answer(cmd, ...rest));
 }
 
-const router: { navigate: NavigateFunction } = { navigate: () => {} };
+const router: { navigate: NavigateFunction; location: Location | null } = { navigate: () => {}, location: null };
 
-/** Keeps the router's navigate, for back and forward the test asks for. */
+/** Keeps the router's navigate and where it is, for the test to go and look. */
 function Navigator() {
   const navigate = useNavigate();
+  const location = useLocation();
   useEffect(() => {
     router.navigate = navigate;
-  }, [navigate]);
+    router.location = location;
+  }, [navigate, location]);
   return null;
 }
 
-/** The whole app at `path`, with a navigate that goes where the test asks, `-1` for back. */
+/**
+ * The whole app at `path`, with a navigate that goes where the test asks,
+ * `-1` for back, and the address it is at.
+ */
 export function openApp(path: string) {
   const rendered = render(
     createElement(
@@ -75,5 +80,9 @@ export function openApp(path: string) {
       createElement(AppProviders, null, createElement(App)),
     ),
   );
-  return { ...rendered, navigate: (to: string | number) => void router.navigate(to as never) };
+  return {
+    ...rendered,
+    navigate: (to: string | number) => void router.navigate(to as never),
+    at: () => `${router.location?.pathname}${router.location?.search}${router.location?.hash}`,
+  };
 }

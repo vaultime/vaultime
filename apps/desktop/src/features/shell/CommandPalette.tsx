@@ -30,6 +30,7 @@ import { useCloudSession } from "@/features/cloud/cloud-context";
 import { useLibrary } from "@/features/library/library-context";
 import { useUpdates } from "@/features/updates/update-context";
 import { PALETTE_GAMES_IDLE, PALETTE_GAMES_SEARCHING } from "@/lib/constants";
+import { otherDialogOpen } from "@/lib/found-games";
 import { GAME_STATUS_LABELS, GAME_STATUSES } from "@/lib/game-status";
 import { launcherCounts, launcherTitle } from "@/lib/launchers";
 import { CAN, DEVICE, PHONE, type Capabilities } from "@/lib/platform";
@@ -235,7 +236,10 @@ export function CommandPalette({
       if (command.run) void command.run().catch(logFailure(command.label));
       // A dialog of the page in front takes its place in the history, so
       // closing it, also with Android's back, leaves no step behind.
-      navigate(command.to, { replace: new URL(command.to, window.location.origin).pathname === location.pathname });
+      const target = new URL(command.to, window.location.origin);
+      navigate(command.to, {
+        replace: target.pathname === location.pathname && otherDialogOpen(target.searchParams, false),
+      });
       return;
     }
     setRunning(true);
