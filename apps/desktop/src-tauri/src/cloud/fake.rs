@@ -30,14 +30,26 @@ impl Request {
 /// Answers each request with the next of `answers`, a status line and a
 /// body, and hands back the requests once all are answered.
 pub fn serve(answers: Vec<(&'static str, String)>) -> (String, thread::JoinHandle<Vec<Request>>) {
+    serve_with(answers, |_| {})
+}
+
+/// Like `serve`, running `meanwhile` with the number of each request once it
+/// came and before its answer goes, as for a change made while an answer is
+/// on its way.
+pub fn serve_with(
+    answers: Vec<(&'static str, String)>,
+    mut meanwhile: impl FnMut(usize) + Send + 'static,
+) -> (String, thread::JoinHandle<Vec<Request>>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = format!("http://{}", listener.local_addr().unwrap());
     let served = thread::spawn(move || {
         answers
             .into_iter()
-            .map(|(status, body)| {
+            .enumerate()
+            .map(|(index, (status, body))| {
                 let (mut stream, _) = listener.accept().unwrap();
                 let request = read_request(&mut stream);
+                meanwhile(index);
                 write!(
                     stream,
                     "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",

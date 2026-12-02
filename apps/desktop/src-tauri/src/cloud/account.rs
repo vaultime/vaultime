@@ -502,10 +502,10 @@ pub fn new_recovery_key() -> Result<String> {
 /// Signs this device out and forgets its keys. The server ends the session
 /// when it can be reached.
 pub fn sign_out() -> Result<()> {
-    if let Some(kept) = session::kept().ok().flatten() {
-        end_on_server(&kept.server, "/v2/auth/logout", &kept.refresh_token);
+    // Forgotten first, so a renewal that ends meanwhile ends its own tokens.
+    if let Some(ended) = session::forget()? {
+        end_on_server(&ended.server, "/v2/auth/logout", &ended.refresh_token);
     }
-    session::forget()?;
     // A sign-in of 0.7 that never moved goes as well.
     if let Some(old) = old_session().ok().flatten() {
         end_on_server(&old.server, "/v1/auth/logout", &old.refresh_token);
@@ -514,18 +514,9 @@ pub fn sign_out() -> Result<()> {
     Ok(())
 }
 
-/// Tells the server a sign-in ended, as far as it can be reached.
 fn end_on_server(address: &str, path: &str, refresh_token: &str) {
-    let Ok(server) = Server::new(address) else {
-        return;
-    };
-    let ended: Result<Answer<serde_json::Value>> = server.send(
-        server
-            .request(Method::POST, path, None)
-            .json(&json!({ "refresh_token": refresh_token })),
-    );
-    if let Err(error) = ended {
-        log::warn!("the server did not hear of the sign-out: {error}");
+    if let Ok(server) = Server::new(address) {
+        session::end_on_server(&server, path, refresh_token);
     }
 }
 

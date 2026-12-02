@@ -217,29 +217,52 @@ mod keyring_store {
     }
 }
 
-/// Secrets of the test thread, so tests never touch the system's store.
+#[cfg(test)]
+pub use memory_store::{share, shared};
+
+/// Secrets of the test thread, so tests never touch the system's store. A
+/// test that runs on more threads hands them on with `shared` and `share`.
 #[cfg(test)]
 mod memory_store {
     use std::cell::RefCell;
     use std::collections::HashMap;
+    use std::sync::{Arc, Mutex, PoisonError};
 
     use crate::error::Result;
 
+    pub type Secrets = Arc<Mutex<HashMap<String, String>>>;
+
     thread_local! {
-        static SECRETS: RefCell<HashMap<String, String>> = RefCell::default();
+        static SECRETS: RefCell<Secrets> = RefCell::default();
+    }
+
+    /// The secrets of this thread, for another thread of the same test.
+    pub fn shared() -> Secrets {
+        SECRETS.with_borrow(Arc::clone)
+    }
+
+    /// Makes `secrets` the ones of this thread.
+    pub fn share(secrets: Secrets) {
+        SECRETS.set(secrets);
+    }
+
+    fn with<T>(change: impl FnOnce(&mut HashMap<String, String>) -> T) -> T {
+        SECRETS.with_borrow(|secrets| {
+            change(&mut secrets.lock().unwrap_or_else(PoisonError::into_inner))
+        })
     }
 
     pub(super) fn get(account: &str) -> Result<Option<String>> {
-        Ok(SECRETS.with_borrow(|secrets| secrets.get(account).cloned()))
+        Ok(with(|secrets| secrets.get(account).cloned()))
     }
 
     pub(super) fn set(account: &str, value: &str) -> Result<()> {
-        SECRETS.with_borrow_mut(|secrets| secrets.insert(account.into(), value.into()));
+        with(|secrets| secrets.insert(account.into(), value.into()));
         Ok(())
     }
 
     pub(super) fn delete(account: &str) -> Result<()> {
-        SECRETS.with_borrow_mut(|secrets| secrets.remove(account));
+        with(|secrets| secrets.remove(account));
         Ok(())
     }
 }

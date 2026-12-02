@@ -6,7 +6,7 @@
 //! server refuses renews the sign-in once and goes again, and a renewal the
 //! server refuses signs this device out.
 
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use chrono::{DateTime, TimeDelta, Utc};
 use reqwest::blocking::{RequestBuilder, Response};
@@ -27,6 +27,14 @@ pub const NOT_SIGNED_IN: &str = "sign in to use cloud backup.";
 /// Renewals one at a time, so two requests never spend the same refresh
 /// token, which the server takes for a stolen copy.
 static RENEWAL: Mutex<()> = Mutex::new(());
+
+/// Held over every write of the sign-in, so a renewal that ends late never
+/// writes over a sign-out or another sign-in.
+static WRITES: Mutex<()> = Mutex::new(());
+
+fn writes() -> MutexGuard<'static, ()> {
+    WRITES.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 /// What the credential store keeps of a sign-in.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -58,6 +66,7 @@ struct Challenge {
 
 /// Keeps a new sign-in, replacing any before it.
 pub fn keep(stored: &Stored, key: &AccountKey) -> Result<()> {
+    let _writes = writes();
     // The key of an account signed in before stays nowhere.
     if let Some(before) = kept().ok().flatten()
         && before.account_id != stored.account_id
@@ -79,14 +88,21 @@ pub fn kept() -> Result<Option<Stored>> {
         .transpose()
 }
 
-/// Forgets the sign-in and the account key on this device.
-pub fn forget() -> Result<()> {
+/// Forgets the sign-in and the account key on this device. Returns the
+/// sign-in it forgot, for the server to end.
+pub fn forget() -> Result<Option<Stored>> {
+    let _writes = writes();
+    forget_kept()
+}
+
+/// The same, for a caller that holds `WRITES`.
+fn forget_kept() -> Result<Option<Stored>> {
     let kept = kept().ok().flatten();
     secure_storage::clear_account_session()?;
-    if let Some(kept) = kept {
+    if let Some(kept) = &kept {
         secure_storage::clear_account_key(&kept.account_id)?;
     }
-    Ok(())
+    Ok(kept)
 }
 
 /// This device's sign-in, ready for requests.
@@ -102,15 +118,17 @@ pub struct Online {
 impl Online {
     /// The sign-in, renewed first when its token is about to run out.
     pub fn open() -> Result<Self> {
+        let writes = writes();
         let stored = kept()?.ok_or_else(|| VaultimeError::SignedOut(NOT_SIGNED_IN.into()))?;
         let Some(key) = secure_storage::load_account_key(&stored.account_id)?
             .and_then(|text| AccountKey::from_stored(&text))
         else {
             // A sign-in without its key opens nothing, so the page shows this
             // device signed out instead of failing every call.
-            forget()?;
+            forget_kept()?;
             return Err(VaultimeError::SignedOut(NOT_SIGNED_IN.into()));
         };
+        drop(writes);
         let online = Self {
             server: Server::new(&stored.server)?,
             account_id: stored.account_id.clone(),
@@ -208,16 +226,18 @@ impl Online {
     }
 
     /// Renews the tokens. Another request may have renewed them already, and
-    /// then the kept ones are newer than this one's.
+    /// then the kept ones are newer than this one's. A sign-out or another
+    /// sign-in while the answer was on its way stays, and the server ends
+    /// the tokens it handed out.
     fn renew(&self) -> Result<()> {
         let _turn = RENEWAL.lock().unwrap_or_else(PoisonError::into_inner);
         let ours = self.tokens();
-        let kept = kept()?.ok_or_else(|| VaultimeError::SignedOut(NOT_SIGNED_IN.into()))?;
-        if kept.account_id != ours.account_id {
+        let presented = kept()?.ok_or_else(|| VaultimeError::SignedOut(NOT_SIGNED_IN.into()))?;
+        if presented.account_id != ours.account_id {
             return Err(VaultimeError::SignedOut(NOT_SIGNED_IN.into()));
         }
-        if kept.refresh_token != ours.refresh_token {
-            *self.stored.lock().unwrap_or_else(PoisonError::into_inner) = kept;
+        if presented.refresh_token != ours.refresh_token {
+            *self.stored.lock().unwrap_or_else(PoisonError::into_inner) = presented;
             return Ok(());
         }
         // The server says when the sign-in ran out, as this device's clock
@@ -225,12 +245,23 @@ impl Online {
         let renewed: Answer<Tokens> = self.server.send(
             self.server
                 .request(Method::POST, "/v2/auth/refresh", None)
-                .json(&json!({ "refresh_token": kept.refresh_token })),
+                .json(&json!({ "refresh_token": presented.refresh_token })),
         )?;
+        let writes = writes();
+        let still_kept = kept()?.is_some_and(|now| {
+            now.account_id == presented.account_id && now.refresh_token == presented.refresh_token
+        });
         let tokens = match renewed {
-            Ok(tokens) => tokens,
+            Ok(tokens) if still_kept => tokens,
+            Ok(tokens) => {
+                drop(writes);
+                end_on_server(&self.server, "/v2/auth/logout", &tokens.refresh_token);
+                return Err(VaultimeError::SignedOut(NOT_SIGNED_IN.into()));
+            }
             Err(refusal) if refusal.status == StatusCode::UNAUTHORIZED => {
-                forget()?;
+                if still_kept {
+                    forget_kept()?;
+                }
                 return Err(VaultimeError::SignedOut(refusal.message));
             }
             Err(refusal) => return Err(refusal.into_error()),
@@ -240,11 +271,25 @@ impl Online {
             refresh_token: tokens.refresh_token,
             expires_at: tokens.expires_at,
             refresh_expires_at: tokens.refresh_expires_at,
-            ..kept
+            ..presented
         };
         secure_storage::store_account_session(&to_json(&next)?)?;
+        drop(writes);
         *self.stored.lock().unwrap_or_else(PoisonError::into_inner) = next;
         Ok(())
+    }
+}
+
+/// Tells the server at `path` that the sign-in of `refresh_token` ended, as
+/// far as it can be reached.
+pub(super) fn end_on_server(server: &Server, path: &str, refresh_token: &str) {
+    let ended: Result<Answer<serde_json::Value>> = server.send(
+        server
+            .request(Method::POST, path, None)
+            .json(&json!({ "refresh_token": refresh_token })),
+    );
+    if let Err(error) = ended {
+        log::warn!("the server did not hear of the sign-out: {error}");
     }
 }
 
@@ -257,7 +302,7 @@ fn to_json(stored: &Stored) -> Result<String> {
 mod tests {
     use serde_json::Value;
 
-    use super::super::fake::serve;
+    use super::super::fake::{Request, serve, serve_with};
     use super::*;
 
     fn signed_in(server: &str, expires_in: TimeDelta) -> (Stored, AccountKey) {
@@ -395,6 +440,61 @@ mod tests {
         );
     }
 
+    /// Opens a sign-in about to run out, while `meanwhile` changes the kept
+    /// one before the server's answer to the renewal comes. Hands back what
+    /// the open did and what the server heard.
+    fn renewed_while(
+        answers: Vec<(&'static str, String)>,
+        meanwhile: impl FnOnce() + Send + 'static,
+    ) -> (Result<Online>, Vec<Request>) {
+        let secrets = secure_storage::shared();
+        let mut meanwhile = Some(meanwhile);
+        let (address, served) = serve_with(answers, move |index| {
+            if let (0, Some(change)) = (index, meanwhile.take()) {
+                secure_storage::share(secrets.clone());
+                change();
+            }
+        });
+        signed_in(&address, TimeDelta::seconds(5));
+        let opened = Online::open();
+        (opened, served.join().unwrap())
+    }
+
+    #[test]
+    fn a_renewal_that_ends_after_a_sign_out_ends_its_new_tokens_too() {
+        let ended = ("200 OK", r#"{"success":true}"#.to_owned());
+        let (opened, requests) = renewed_while(vec![("200 OK", tokens()), ended], || {
+            forget().unwrap();
+        });
+        assert_eq!(opened.err().map(|error| error.kind()), Some("signed_out"));
+        assert!(requests[1].head.starts_with("POST /v2/auth/logout "));
+        assert_eq!(requests[1].json()["refresh_token"], "new-refresh");
+        assert_eq!(kept().unwrap(), None);
+    }
+
+    #[test]
+    fn a_renewal_that_ends_after_another_sign_in_leaves_it_alone() {
+        let ended = ("200 OK", r#"{"success":true}"#.to_owned());
+        for answers in [vec![("200 OK", tokens()), ended], vec![expired()]] {
+            let other = Stored {
+                account_id: "account-2".into(),
+                refresh_token: "other-refresh".into(),
+                ..signed_in("https://cloud.example.com", TimeDelta::minutes(15)).0
+            };
+            let key = AccountKey::new().unwrap();
+            let signed_in_again = (other.clone(), key.clone());
+            let (opened, _) = renewed_while(answers, move || {
+                keep(&signed_in_again.0, &signed_in_again.1).unwrap();
+            });
+            assert_eq!(opened.err().map(|error| error.kind()), Some("signed_out"));
+            assert_eq!(kept().unwrap(), Some(other));
+            assert_eq!(
+                secure_storage::load_account_key("account-2").unwrap(),
+                Some(key.stored())
+            );
+        }
+    }
+
     #[test]
     fn tokens_another_request_renewed_meanwhile_are_taken_as_they_are() {
         let (address, served) = serve(vec![expired(), ("200 OK", r#"{"backup_bytes":2}"#.into())]);
@@ -457,8 +557,8 @@ mod tests {
     fn signing_out_forgets_the_tokens_and_the_key() {
         let (stored, _) = signed_in("https://cloud.example.com", TimeDelta::minutes(10));
         assert_eq!(kept().unwrap(), Some(stored.clone()));
-        forget().unwrap();
-        forget().unwrap();
+        assert_eq!(forget().unwrap(), Some(stored.clone()));
+        assert_eq!(forget().unwrap(), None);
         assert_eq!(kept().unwrap(), None);
         assert_eq!(
             secure_storage::load_account_key(&stored.account_id).unwrap(),
