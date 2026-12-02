@@ -3,12 +3,12 @@
 Cloud backup runs on a Vaultime server that you set up, for yourself or for you and your friends. It runs on a rented server or on a NAS at home, anywhere Docker runs, on x86 and 64-bit ARM machines alike. Nobody runs a server for you, and everyone sets one up the same way.
 
 > [!NOTE]
-> Cloud backup is optional. Vaultime works fully without it, and a [sync folder](backups.md#sync-folder) keeps your backups on your other PCs without any server.
+> Cloud backup is optional. Vaultime works fully without it, and a [sync folder](backups.md#sync-folder) or [Devices at home](backups.md#devices-at-home) bring your play to your other devices without any server.
 
 ## What you need
 
 - A machine that runs Docker with Docker Compose, such as a small rented Linux server or a NAS.
-- An address that reaches it over https, such as `vaultime.example.com`. Vaultime talks to servers over https only, and over plain http only to a server on the same PC.
+- An address that reaches it over https, such as `vaultime.example.com`, or a machine at home that answers with [its own certificate](#at-home-without-an-address-of-its-own). Vaultime talks to servers over https only, and over plain http only to a server on the same PC.
 
 ## Set it up
 
