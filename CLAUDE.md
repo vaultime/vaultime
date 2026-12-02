@@ -579,12 +579,16 @@ App logs: `%LOCALAPPDATA%\com.vaultime.app\logs` on Windows and
   `desktop/tracking: skip time while the machine sleeps` or
   `CLAUDE.md: add commit rules`. The message is lowercase and imperative. A
   plain body is optional.
+- Work reaches `main` only through a branch, so CI on `main` stays green.
+  Push the branch, run CI on it with `gh workflow run ci.yml --ref <branch>`,
+  and once it passes open a pull request whose description says what changed,
+  why, and how it was checked.
 - Author and committer are the local git identity. Merge pull requests by
   fast-forwarding `main` locally and pushing, because the GitHub merge buttons
   replace the committer.
 - In a release, the release commit with the version bump and the dated
-  `CHANGELOG.md` entry comes last. Re-create it when fixes come in. Push
-  `main` and wait for CI before the tag. `python
+  `CHANGELOG.md` entry comes last. Re-create it when fixes come in. Land it on
+  `main` through a pull request and wait for CI on `main` before the tag. `python
   scripts/release-version.py <version>` writes the version everywhere, the
   server included, and refuses one whose tag exists. The release workflow
   checks the tag against every file first.
