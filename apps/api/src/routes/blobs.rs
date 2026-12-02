@@ -555,6 +555,48 @@ mod db_tests {
     }
 
     #[sqlx::test]
+    async fn the_cleanup_keeps_new_artwork_and_what_an_unfinished_backup_needs(db: PgPool) {
+        let server = Server::new(db);
+        let token = server.sign_up("player@example.com").await.access;
+        for index in 1..=3 {
+            assert_eq!(
+                put(&server, &token, &id(index), b"art").await,
+                StatusCode::CREATED
+            );
+        }
+        // Only the third is within the grace period, the second is what an
+        // unfinished backup refers to.
+        sqlx::query(
+            "UPDATE cloud_blobs SET uploaded_at = NOW() - INTERVAL '2 hours' WHERE id <> $1",
+        )
+        .bind(id(3))
+        .execute(&server.db)
+        .await
+        .unwrap();
+        let (status, answer) = server
+            .send(
+                Method::POST,
+                "/v1/backups",
+                Some(&token),
+                Some(backup_with(&[id(2)])),
+            )
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{answer}");
+
+        let account = sqlx::query_scalar::<_, Uuid>("SELECT id FROM cloud_accounts")
+            .fetch_one(&server.db)
+            .await
+            .unwrap();
+        super::collect_unreferenced_blobs(&server.state, account)
+            .await
+            .unwrap();
+        let all = [id(1), id(2), id(3)];
+        assert_eq!(missing(&server, &token, &all).await, json!([id(1)]));
+        let folder = server.state.config.backup_root.join(account.to_string());
+        assert_eq!(std::fs::read_dir(folder.join("blobs")).unwrap().count(), 2);
+    }
+
+    #[sqlx::test]
     async fn artwork_whose_row_fails_leaves_no_file(db: PgPool) {
         let server = Server::new(db);
         let token = server.sign_up("player@example.com").await.access;

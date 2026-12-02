@@ -1129,6 +1129,39 @@ mod db_tests {
     }
 
     #[sqlx::test]
+    async fn a_backup_that_does_not_fit_beside_the_newest_of_every_pc_goes(db: PgPool) {
+        let server = Server::with(db, |config| config.min_backup_interval_secs = 0);
+        let token = server.sign_up("player@example.com").await.access;
+        // Four PCs of 1000 bytes each fill most of the 4096 bytes of storage.
+        let mut newest = Vec::new();
+        for (n, pc) in (1_u8..).zip(["pc-a", "pc-b", "pc-c", "pc-d"]) {
+            register_keys(&server, &token, pc, 'a').await;
+            newest.insert(0, back_up(&server, &token, pc, &[n; 1000]).await);
+        }
+
+        // A fifth PC does not fit beside them, and they all stay.
+        register_keys(&server, &token, "pc-e", 'e').await;
+        let (_, created) = create(&server, &token, backup_of("pc-e", &[5; 1000])).await;
+        let id = created["id"].as_str().unwrap();
+        let (status, answer) = upload(&server, &token, id, &[5; 1000]).await;
+        assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE, "{answer}");
+        assert_eq!(error_of(&answer).0, "storage_full");
+        let (_, list) = server
+            .send(Method::GET, "/v1/backups", Some(&token), None)
+            .await;
+        assert_eq!(ids(&list), newest);
+
+        // A PC that has a backup there makes room with its own older one.
+        let again = back_up(&server, &token, "pc-a", &[6; 1000]).await;
+        newest.pop();
+        newest.insert(0, again);
+        let (_, list) = server
+            .send(Method::GET, "/v1/backups", Some(&token), None)
+            .await;
+        assert_eq!(ids(&list), newest);
+    }
+
+    #[sqlx::test]
     async fn a_backup_that_names_no_pc_never_stops_rotation(db: PgPool) {
         let server = Server::with(db, |config| {
             config.max_complete_backups_per_account = 1;
