@@ -64,7 +64,12 @@ fn processes_one_by_one<'a>(
         .filter(|process| {
             crate::platform::process::matches_executable(process, exe_path)
                 || own_folder.as_ref().is_some_and(|folder| {
-                    folder.contains(process) && is_likely_game_executable(&process.name)
+                    folder.contains(process)
+                        && process
+                            .exe_path
+                            .as_deref()
+                            .and_then(crate::paths::file_name)
+                            .is_some_and(is_likely_game_executable)
                 })
         })
         .collect()
@@ -132,6 +137,12 @@ fn games_are_matched_as_one_by_one() {
         running(7, "other.exe", Some(file("Loose/other.exe"))),
         running(8, "game.exe", Some(file("Steam/Nothing/game.exe"))),
         running(9, "explorer.exe", Some(file("Windows/explorer.exe"))),
+        // Linux cut its name to 15 characters, which left out "launcher".
+        running(
+            10,
+            "EmberGameLaunch",
+            Some(file("Steam/Ember/EmberGameLauncher")),
+        ),
     ];
     let mut folders = FolderCache::default();
     let found = game_processes(&library, &processes, &mut folders);

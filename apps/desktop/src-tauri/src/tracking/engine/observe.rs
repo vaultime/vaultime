@@ -7,6 +7,7 @@ use crate::constants::{
 };
 use crate::db::models::Game;
 use crate::discovery::metadata::is_likely_game_executable;
+use crate::paths::file_name;
 use crate::platform::activity::ActivitySnapshot;
 use crate::platform::process::{
     ExecutableIndex, FolderIndex, InstallFolder, ProcessList, RunningProcess,
@@ -78,7 +79,7 @@ pub(super) fn game_processes<'a>(
     for process in processes {
         let mut positions = executables.matches(process);
         let in_own_folders = own_folders.containing(process);
-        if !in_own_folders.is_empty() && is_likely_game_executable(&process.name) {
+        if !in_own_folders.is_empty() && runs_a_game_program(process) {
             positions.extend(in_own_folders);
             positions.sort_unstable();
             positions.dedup();
@@ -88,6 +89,16 @@ pub(super) fn game_processes<'a>(
         }
     }
     found
+}
+
+/// Whether the program a process runs is named like a game. Its file name
+/// decides, as Linux cuts the process name to 15 characters.
+fn runs_a_game_program(process: &RunningProcess) -> bool {
+    process
+        .exe_path
+        .as_deref()
+        .and_then(file_name)
+        .is_some_and(is_likely_game_executable)
 }
 
 /// The install folder whose game programs count for the game too, as its
