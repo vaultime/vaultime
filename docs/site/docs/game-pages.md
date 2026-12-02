@@ -28,7 +28,7 @@ The heart next to the status makes the game one of your [favorites](library.md#f
 
 ### Where covers come from
 
-Steam games get Steam's own cover from its library cache. For other games Vaultime looks through the install folder and the program's folder, three levels deep, and prefers files named like a cover, capsule, poster or banner over logos and screenshots. **Scan folder** looks again.
+Steam games get Steam's own cover from its library cache. For other games Vaultime looks through the install folder and the program's folder, three levels deep, and prefers files named like a cover, capsule, poster or banner over logos and screenshots. **Scan folder** looks again. Images it no longer finds go once it finds another, so a scan that finds nothing, as for a game whose folder moved or a phone's game, keeps the cover.
 
 The **Cover** section groups images into **Added by you** and **Found on this PC**. Click one to make it the cover.
 

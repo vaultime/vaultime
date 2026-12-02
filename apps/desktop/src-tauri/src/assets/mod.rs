@@ -284,7 +284,7 @@ pub fn scan_game_assets(
         .collect();
 
     // Images found before and found again stay, with their ids, so the cover
-    // in use stays. Images no longer found go.
+    // in use stays. Images no longer found go once the scan found another.
     let (kept, gone): (Vec<GameAsset>, Vec<GameAsset>) = found.into_iter().partition(|asset| {
         candidate_paths.contains(&asset.file_path)
             && asset
@@ -292,10 +292,7 @@ pub fn scan_game_assets(
                 .as_deref()
                 .is_some_and(|path| Path::new(path).is_file())
     });
-    for asset in &gone {
-        game_assets::delete_asset(db, &asset.id)?;
-    }
-    cleanup_assets(asset_manager, &gone);
+    let gone_ids: HashSet<&str> = gone.iter().map(|asset| asset.id.as_str()).collect();
 
     for candidate in &candidates {
         let path = candidate.path.to_string_lossy();
@@ -359,9 +356,18 @@ pub fn scan_game_assets(
     let best_found = candidates.iter().find_map(|candidate| {
         all_assets.iter().find(|asset| {
             asset.source != PLAYER_ARTWORK_SOURCE
+                && !gone_ids.contains(asset.id.as_str())
                 && asset.file_path == candidate.path.to_string_lossy().as_ref()
         })
     });
+    // A scan that finds nothing, as for a game whose folder is gone or a
+    // phone's game, which has none, keeps every image the game has.
+    if best_found.is_some() {
+        for asset in &gone {
+            game_assets::delete_asset(db, &asset.id)?;
+        }
+        cleanup_assets(asset_manager, &gone);
+    }
     ensure_preferred_asset(db, game_id, best_found.map(|asset| asset.id.as_str()))?;
 
     list_game_assets(db, asset_manager, game_id)
@@ -1707,6 +1713,39 @@ mod tests {
                 .unwrap()
                 .is_preferred
         );
+
+        fs::remove_dir_all(asset_manager.cache_dir()).unwrap();
+    }
+
+    #[test]
+    fn a_scan_that_finds_nothing_keeps_the_cover() {
+        let db = Database::open_in_memory().unwrap();
+        let (_scratch, asset_manager) = test_cache();
+        // A phone's game: no folder, a cover made from its app icon.
+        let phone_game = create_game(&db);
+        let icon = asset_manager.cache_dir().join("icon.png");
+        write_logo(&icon);
+        add_cover(
+            &db,
+            &asset_manager,
+            &phone_game.id,
+            &icon.to_string_lossy(),
+            None,
+            crate::constants::APP_ICON_SOURCE,
+        )
+        .unwrap();
+        // A game whose folder is gone.
+        let (moved, cover) = scanned_game(&db, &asset_manager);
+        fs::remove_dir_all(cover.parent().unwrap()).unwrap();
+
+        for game in [&phone_game, &moved] {
+            let before = list_game_assets(&db, &asset_manager, &game.id).unwrap();
+            let after = scan_game_assets(&db, &asset_manager, &game.id).unwrap();
+            assert_eq!(after.len(), 1);
+            assert_eq!(after[0].id, before[0].id);
+            assert!(after[0].is_preferred);
+            assert!(Path::new(after[0].cache_path.as_deref().unwrap()).is_file());
+        }
 
         fs::remove_dir_all(asset_manager.cache_dir()).unwrap();
     }
