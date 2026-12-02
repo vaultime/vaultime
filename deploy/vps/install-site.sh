@@ -172,9 +172,3 @@ else
   echo "Caddy now serves $domain${others:+ and sends $others there}"
 fi
 rm -f "$caddyfile.before-vaultime" "$caddy_site.before-vaultime"
-
-# The hosted cloud API of earlier installs gets no requests from Caddy any
-# more. Its data stays until the operator removes it.
-if [ -f /etc/systemd/system/vaultime-api.service ]; then
-  echo "The old vaultime-api service is still installed but no longer reachable"
-fi
