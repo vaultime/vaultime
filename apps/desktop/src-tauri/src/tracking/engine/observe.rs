@@ -10,7 +10,7 @@ use crate::discovery::metadata::is_likely_game_executable;
 use crate::paths::file_name;
 use crate::platform::activity::ActivitySnapshot;
 use crate::platform::process::{
-    ExecutableIndex, FolderIndex, InstallFolder, ProcessList, RunningProcess,
+    ExecutableIndex, FolderIndex, InstallFolder, Mounts, ProcessList, RunningProcess,
 };
 use serde::Serialize;
 use std::collections::HashMap;
@@ -173,6 +173,8 @@ pub fn folder_match(game: &Game) -> FolderMatch {
 /// system calls. Links are resolved again after `INSTALL_FOLDER_REFRESH`.
 pub(super) struct FolderCache {
     pub(super) folders: HashMap<String, InstallFolder>,
+    /// The mounts the folders are resolved against, read with the first.
+    mounts: Option<Mounts>,
     pub(super) resolved_at: Instant,
 }
 
@@ -180,6 +182,7 @@ impl Default for FolderCache {
     fn default() -> Self {
         Self {
             folders: HashMap::new(),
+            mounts: None,
             resolved_at: Instant::now(),
         }
     }
@@ -189,14 +192,18 @@ impl FolderCache {
     pub(super) fn expire(&mut self) {
         if self.resolved_at.elapsed() >= INSTALL_FOLDER_REFRESH {
             self.folders.clear();
+            self.mounts = None;
             self.resolved_at = Instant::now();
         }
     }
 
     pub(super) fn get(&mut self, folder: &str) -> &InstallFolder {
         if !self.folders.contains_key(folder) {
-            self.folders
-                .insert(folder.to_owned(), InstallFolder::new(folder));
+            let mounts = self.mounts.get_or_insert_with(Mounts::read);
+            self.folders.insert(
+                folder.to_owned(),
+                InstallFolder::with_mounts(folder, mounts),
+            );
         }
         &self.folders[folder]
     }

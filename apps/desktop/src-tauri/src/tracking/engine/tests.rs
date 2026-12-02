@@ -348,14 +348,18 @@ fn tick_timings() {
     const ROUNDS: u32 = 50;
     let db = Database::open_in_memory().unwrap();
     devices::ensure_device(&db, "device", "test", "0.1.0").unwrap();
+    // Folders that do not exist, named as this system names them.
+    let games_root = if cfg!(windows) { r"C:\Games" } else { "/games" };
     for index in 0..GAMES {
         let steam = index % 2 == 0;
+        let folder = std::path::Path::new(games_root).join(format!("Game {index}"));
+        let program = folder.join("Bin").join(format!("game{index}.exe"));
         games::create_game(
             &db,
             &CreateGame {
                 title: format!("Game {index}"),
-                executable_path: Some(format!(r"C:\Games\Game {index}\Bin\game{index}.exe")),
-                install_folder: Some(format!(r"C:\Games\Game {index}")),
+                executable_path: Some(program.to_string_lossy().into_owned()),
+                install_folder: Some(folder.to_string_lossy().into_owned()),
                 launcher_source: steam.then(|| "steam".into()),
             },
         )
@@ -397,6 +401,9 @@ fn tick_timings() {
     println!("{} processes", processes.len());
     time("index", &mut || {
         GameIndex::new(&tracked, &mut folders);
+    });
+    time("index, folders resolved anew", &mut || {
+        GameIndex::new(&tracked, &mut FolderCache::default());
     });
     let index = GameIndex::new(&tracked, &mut folders);
     time("observe", &mut || {

@@ -494,6 +494,12 @@ pub struct InstallFolder {
 
 impl InstallFolder {
     pub fn new(folder: &str) -> Self {
+        Self::with_mounts(folder, &Mounts::read())
+    }
+
+    /// `new` against the mounts read once for all the folders resolved
+    /// together.
+    pub fn with_mounts(folder: &str, mounts: &Mounts) -> Self {
         // The root of a drive or share holds every program on it, so it
         // never counts as a game's folder, also where a link leads there.
         if !below_a_root(folder) {
@@ -504,7 +510,7 @@ impl InstallFolder {
             .map(|path| strip_verbatim_prefix(&path.to_string_lossy()).to_owned());
         // A share that is not open now still names its folder.
         let checked = resolved.as_deref().unwrap_or(folder);
-        if is_mount_point(checked) || is_network_place(checked) {
+        if is_mount_point(checked, mounts) || is_network_place(checked) {
             return Self { keys: Vec::new() };
         }
         let resolved = resolved.filter(|path| below_a_root(path));
@@ -644,19 +650,44 @@ fn below_a_root(path: &str) -> bool {
         .any(|component| matches!(component, Component::Normal(_)))
 }
 
+/// The mounts install folders are checked against, read once for all the
+/// folders resolved together. Only Linux lists them in one table, elsewhere
+/// each folder is asked on its own.
+#[derive(Default)]
+pub struct Mounts {
+    /// The mount points of the table, none where it cannot be read.
+    #[cfg(target_os = "linux")]
+    points: Option<Vec<String>>,
+}
+
+impl Mounts {
+    pub fn read() -> Self {
+        Self {
+            #[cfg(target_os = "linux")]
+            points: std::fs::read_to_string("/proc/self/mountinfo")
+                .ok()
+                .map(|table| mount_points(&table).collect()),
+        }
+    }
+}
+
 /// Whether a drive or share is mounted at `path`. Linux lists every mount in
 /// its mount table, where a btrfs subvolume that was never mounted is a
 /// folder like any other.
 #[cfg(target_os = "linux")]
-fn is_mount_point(path: &str) -> bool {
-    std::fs::read_to_string("/proc/self/mountinfo").map_or_else(
-        |_| on_another_device(path),
-        |table| mount_points(&table).any(|point| Path::new(&point) == Path::new(path)),
+fn is_mount_point(path: &str, mounts: &Mounts) -> bool {
+    mounts.points.as_ref().map_or_else(
+        || on_another_device(path),
+        |points| {
+            points
+                .iter()
+                .any(|point| Path::new(point) == Path::new(path))
+        },
     )
 }
 
 #[cfg(all(unix, not(target_os = "linux")))]
-fn is_mount_point(path: &str) -> bool {
+fn is_mount_point(path: &str, _mounts: &Mounts) -> bool {
     on_another_device(path)
 }
 
@@ -729,7 +760,7 @@ fn is_network_place(path: &str) -> bool {
 /// Whether a drive is mounted at `path`: the folder is the root of the volume
 /// it lies on, as a drive letter's root is, or a folder a drive is mounted at.
 #[cfg(windows)]
-fn is_mount_point(path: &str) -> bool {
+fn is_mount_point(path: &str, _mounts: &Mounts) -> bool {
     use windows_sys::Win32::Storage::FileSystem::GetVolumePathNameW;
     let wide: Vec<u16> = path.encode_utf16().chain([0]).collect();
     // The root is the path or a part of it, with a backslash at the end.
@@ -750,7 +781,7 @@ fn is_mount_point(path: &str) -> bool {
 }
 
 #[cfg(not(any(unix, windows)))]
-fn is_mount_point(_path: &str) -> bool {
+fn is_mount_point(_path: &str, _mounts: &Mounts) -> bool {
     false
 }
 
@@ -980,13 +1011,14 @@ mod tests {
     #[test]
     fn the_root_of_a_volume_is_a_mount_point_and_a_folder_on_it_is_not() {
         let drive = std::env::var("SystemDrive").unwrap();
-        assert!(is_mount_point(&format!(r"{drive}\")));
+        assert!(is_mount_point(&format!(r"{drive}\"), &Mounts::default()));
         let folder = crate::test_support::scratch("mount");
         std::fs::create_dir(&folder).unwrap();
         let resolved = std::fs::canonicalize(&folder).unwrap();
-        assert!(!is_mount_point(strip_verbatim_prefix(
-            &resolved.to_string_lossy()
-        )));
+        assert!(!is_mount_point(
+            strip_verbatim_prefix(&resolved.to_string_lossy()),
+            &Mounts::default()
+        ));
         let game = running(&format!(r"{}\game.exe", folder.display()));
         assert!(runs_from_folder(&game, &folder.to_string_lossy()));
         std::fs::remove_dir(&folder).unwrap();
@@ -1001,6 +1033,21 @@ mod tests {
         std::fs::create_dir(&folder).unwrap();
         let game = running(&format!("{}/game", folder.display()));
         assert!(runs_from_folder(&game, &folder.to_string_lossy()));
+        std::fs::remove_dir(&folder).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn folders_resolved_together_go_by_the_mount_table_read_for_them() {
+        let folder = crate::test_support::scratch("mounted");
+        std::fs::create_dir(&folder).unwrap();
+        let path = folder.to_string_lossy().into_owned();
+        assert!(!InstallFolder::with_mounts(&path, &Mounts::read()).is_refused());
+        let resolved = std::fs::canonicalize(&folder).unwrap();
+        let mounted = Mounts {
+            points: Some(vec![resolved.to_string_lossy().into_owned()]),
+        };
+        assert!(InstallFolder::with_mounts(&path, &mounted).is_refused());
         std::fs::remove_dir(&folder).unwrap();
     }
 
