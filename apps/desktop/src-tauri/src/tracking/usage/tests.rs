@@ -712,6 +712,40 @@ fn a_restore_on_a_phone_that_read_play_itself_reads_its_days_again() {
 }
 
 #[test]
+fn a_phone_that_read_play_itself_takes_no_floor_from_its_earlier_install() {
+    const EARLIER: &str = "earlier-install";
+    let (db, ids) = phone_with(&[GAME]);
+    for device in [PHONE, EARLIER] {
+        devices::ensure_device(&db, device, "android", "0.8.0").unwrap();
+        devices::rename_device(&db, device, "Google Pixel 8").unwrap();
+    }
+    let first = [resumed(at(0), GAME), paused(at(20), GAME)];
+    assert_eq!(read_at(&db, &first, 30).sessions, 1);
+    // The earlier install read the game up to 21:40, as a merge brings it.
+    let earlier = [resumed(at(80), GAME), paused(at(100), GAME)];
+    let fetched_from = read_until(&db).unwrap();
+    assert_eq!(
+        read(&db, EARLIER, fetched_from, &earlier, at(120))
+            .unwrap()
+            .sessions,
+        1
+    );
+
+    // After a restore, play from 20:40 to 21:00 here is read, though it lies
+    // before where the earlier install stopped.
+    drop_read_until(&db);
+    let mut history = first.to_vec();
+    history.extend([resumed(at(40), GAME), paused(at(60), GAME)]);
+    assert_eq!(read_at(&db, &history, 130).sessions, 1);
+    let mine: Vec<String> = all_sessions(&db)
+        .into_iter()
+        .filter(|session| session.device_id == PHONE && session.game_id == ids[0])
+        .map(|session| session.started_at_wall)
+        .collect();
+    assert_eq!(mine, [wall(0), wall(40)]);
+}
+
+#[test]
 fn a_read_waits_while_the_ledger_moves() {
     let phone = integrity::ledger::test_pc(PHONE);
     let (db, _) = phone_with(&[GAME]);
