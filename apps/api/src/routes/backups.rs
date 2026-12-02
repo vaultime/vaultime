@@ -1187,11 +1187,29 @@ mod db_tests {
     async fn so_many_pcs_keep_backups_until_one_is_deleted(db: PgPool) {
         let server = Server::with(db, |config| config.min_backup_interval_secs = 0);
         let token = server.sign_up("player@example.com").await.access;
-        for n in 1..=MAX_DEVICES_PER_ACCOUNT {
-            let pc = format!("pc-{n}");
-            register_keys(&server, &token, &pc, 'a').await;
-            back_up(&server, &token, &pc, pc.as_bytes()).await;
-        }
+        // All PCs but the last come in by SQL, as their requests would only
+        // take time.
+        sqlx::query(
+            "WITH pcs AS (
+                 SELECT a.id AS account_id, 'pc-' || n AS pc
+                 FROM cloud_accounts a, generate_series(1, $1 - 1) AS n
+             ), keys AS (
+                 INSERT INTO cloud_ledger_keys (account_id, ledger_device_id, public_key)
+                 SELECT account_id, pc, repeat('a', 64) FROM pcs
+             )
+             INSERT INTO cloud_backups (account_id, storage_key, checksum, size_bytes,
+                 backup_created_at, uploaded_at, metadata_json)
+             SELECT account_id, account_id::text || '/' || pc || '.vaultime.enc', repeat('a', 64),
+                 0, NOW(), NOW() - INTERVAL '1 hour', jsonb_build_object('source_device_id', pc)
+             FROM pcs",
+        )
+        .bind(MAX_DEVICES_PER_ACCOUNT)
+        .execute(&server.db)
+        .await
+        .unwrap();
+        let last = format!("pc-{MAX_DEVICES_PER_ACCOUNT}");
+        register_keys(&server, &token, &last, 'a').await;
+        back_up(&server, &token, &last, b"last").await;
         register_keys(&server, &token, "pc-new", 'a').await;
         let (status, answer) = create(&server, &token, backup_of("pc-new", b"new")).await;
         assert_eq!(status, StatusCode::CONFLICT, "{answer}");
