@@ -25,8 +25,11 @@ Inside the data folder:
 `appearance`
 : The background picture, if you set one.
 
-`usage-journal`, `app-icons`
-: On a phone, the daily copies of Android's usage history of your games until Vaultime has read them, and the covers made from the icons of your games.
+`usage-journal`
+: On a phone, a file for each daily copy of Android's usage history of your games, `packages`, the games you picked by their package names, which the copy reads, and `copied-until`, when the last copy ended. [What Vaultime reads](#what-vaultime-reads-on-your-devices) says which copies stay.
+
+`app-icons`
+: On a phone, the covers made from the icons of your games.
 
 `device-id`, `device-key`, `device-key-previous`, `device-keys`
 : This PC's random id, the key that signs its ledger, the keys that restores replaced and the list of keys it has signed with. See [The ledger and integrity](ledger.md).
@@ -68,7 +71,7 @@ The [privacy policy](../../legal/privacy-policy.md) has the full details.
 
 To find games and tell active from idle time, Vaultime reads which programs run, which window is in front and when you last used the keyboard, mouse or a controller. It keeps only that input happened, never which key or button. Of a program from your game folders that runs in front without being in your library, it notes the path, a title made from its folder or file name and how long it ran in front, so Discover can offer it. It notes no program outside those folders, and these notes stay on this PC, out of backups. To find games it reads the install lists of your launchers, and for the Steam import it reads Steam's playtime file. For the journal it reads Steam's list of your screenshots and their small copies, and copies none of them.
 
-On a phone, Vaultime reads the list of apps your launcher shows, so you can pick your games, and with the usage access you give it, Android's usage history. Of that history it keeps only when the games you picked came to the front and left it, and when the screen went off or the phone shut down or started. It copies those once a day into `usage-journal` in its data folder, as Android keeps them only about ten days, and removes each day's copy once it has read it.
+On a phone, Vaultime reads the list of apps your launcher shows, so you can pick your games, and with the usage access you give it, Android's usage history. Of that history it keeps only when the games you picked came to the front and left it, and when the screen went off or the phone shut down or started. It copies those once a day into `usage-journal` in its data folder, as Android keeps them only about ten days. Each time it reads them into sessions, it removes the files of the copy whose events all lie more than an hour before where that read stopped, but never the newest one.
 
 ## Remove your data
 
