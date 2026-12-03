@@ -109,10 +109,18 @@ fn watch(controller: &GCController, gamepad: &GCExtendedGamepad) {
     let state = RefCell::new(Pad::new(pressed, axes, AXES));
     let handler = RcBlock::new(
         move |gamepad: NonNull<GCExtendedGamepad>, _element: NonNull<GCControllerElement>| {
+            let mut pad = state.borrow_mut();
+            // A read takes some 25 calls, hundreds of times a second for a
+            // moving stick, and until the next tick takes it, one input is
+            // as good as many.
+            if INPUT.load(Ordering::Relaxed) {
+                pad.missed();
+                return;
+            }
             // SAFETY: GameController passes the gamepad that changed, alive
             // for the call.
             let (pressed, axes) = read(unsafe { gamepad.as_ref() });
-            if state.borrow_mut().changed(pressed, axes) {
+            if pad.changed(pressed, axes) {
                 INPUT.store(true, Ordering::Relaxed);
             }
         },

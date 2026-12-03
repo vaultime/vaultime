@@ -76,6 +76,8 @@ impl Axis {
 struct Pad<const AXES: usize> {
     pressed: u32,
     axes: [Axis; AXES],
+    /// Changes went unread since the last read.
+    missed: bool,
 }
 
 #[cfg(any(target_os = "macos", test))]
@@ -88,12 +90,26 @@ impl<const AXES: usize> Pad<AXES> {
                 let (minimum, maximum) = ranges[index];
                 Axis::new(values[index], minimum, maximum)
             }),
+            missed: false,
         }
+    }
+
+    /// Notes a change left unread, so the next read takes the axes from where
+    /// they are then, as a stick that went back to rest meanwhile is no
+    /// input. Buttons carry no noise, so one that differs still counts.
+    fn missed(&mut self) {
+        self.missed = true;
     }
 
     /// Whether the pad changed since the last input it counted.
     fn changed(&mut self, pressed: u32, values: [i64; AXES]) -> bool {
         let buttons = std::mem::replace(&mut self.pressed, pressed) != pressed;
+        if std::mem::take(&mut self.missed) {
+            for (axis, value) in self.axes.iter_mut().zip(values) {
+                axis.anchor = value;
+            }
+            return buttons;
+        }
         let mut moved = false;
         for (axis, value) in self.axes.iter_mut().zip(values) {
             moved |= axis.moved_to(value);
@@ -539,6 +555,35 @@ mod tests {
         assert!(pad.changed(0, [20_000, 1_500]));
         assert!(pad.changed(0, [20_000, 30_000]));
         assert!(!pad.changed(0, [19_000, 29_000]));
+    }
+
+    #[test]
+    fn pads_start_over_after_changes_left_unread() {
+        const BUTTON_A: u32 = 1;
+        let mut pad = super::Pad::new(0, [0], [(-32_767, 32_767)]);
+        assert!(pad.changed(0, [20_000]));
+        // The stick went back to rest while its changes went unread.
+        pad.missed();
+        assert!(!pad.changed(0, [300]), "where it rests now");
+        assert!(!pad.changed(0, [900]), "noise around it");
+        assert!(pad.changed(BUTTON_A, [900]));
+        assert!(pad.changed(BUTTON_A, [20_000]));
+    }
+
+    #[test]
+    fn pads_count_a_press_that_comes_after_changes_left_unread() {
+        const BUTTON_A: u32 = 1;
+        let mut pad = super::Pad::new(0, [0], [(-32_767, 32_767)]);
+        assert!(pad.changed(0, [20_000]));
+        pad.missed();
+        assert!(
+            pad.changed(BUTTON_A, [300]),
+            "a press, while the stick came to rest unread"
+        );
+        assert!(
+            !pad.changed(BUTTON_A, [900]),
+            "noise around where the stick rests now"
+        );
     }
 
     #[cfg(windows)]
