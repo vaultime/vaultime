@@ -134,7 +134,7 @@ function YearStory() {
     <div className="flex min-h-full flex-col px-(--gutter) pt-4 pb-8">
       <div className="grid flex-1 grid-cols-[minmax(0,1fr)] items-center gap-x-12 gap-y-8 lg:grid-cols-[minmax(240px,320px)_minmax(0,1fr)]">
         <div className="self-start lg:self-center">
-          <Link to="/stats" className="label-small transition-colors hover:text-text">
+          <Link to="/stats" aria-label="Year in games, back to Stats" className="label-small transition-colors hover:text-text">
             Year in games
           </Link>
           <h1 className="font-display mt-1.5 text-headline leading-[1.02]">Your {year}</h1>

@@ -49,7 +49,7 @@ function playedOn(key: string, days: Map<string, BucketPlay>, played: Map<string
  * played, the time the journal shows for the day: a row of weeks, or in a
  * narrow box twelve month calendars, whose days stay large enough to see and
  * to tap. Pointing at a day, or moving to it with the arrow keys, shows what
- * was played. A click or Enter opens its week in the journal.
+ * was played. A click or Enter opens the day in the journal.
  */
 export const YearHeatmap = memo(function YearHeatmap({
   year,
@@ -172,7 +172,7 @@ export const YearHeatmap = memo(function YearHeatmap({
             play={days.get(toDayKey(shown.day))}
             playedMs={playedOn(toDayKey(shown.day), days, played)}
             labelOf={labelOf}
-            hint={shown.byKeyboard ? "Enter opens this week in the journal" : "Click to open this week in the journal"}
+            hint={shown.byKeyboard ? "Enter opens this day in the journal" : "Click to open this day in the journal"}
             style={shown.style}
           />
         )}
