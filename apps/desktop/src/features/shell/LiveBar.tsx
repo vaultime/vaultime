@@ -41,6 +41,7 @@ export function LiveBar() {
   const countedAt = useCountedAt();
   const current = useCurrentSession();
   const { timer, stop } = useAwayTimer();
+  const timedTitle = timer ? games.find((game) => game.id === timer.game_id)?.title : undefined;
   const typing = useKeyboardUp();
 
   // Counted by the core at each poll, as the journal counts the day.
@@ -128,11 +129,13 @@ export function LiveBar() {
           <button
             type="button"
             onClick={stop}
-            title={`Stop the timer for ${games.find((g) => g.id === timer.game_id)?.title ?? "a game"}`}
+            // Named by what it does, not by the clock inside it.
+            aria-label={`Stop the timer for ${timedTitle ?? "a game"}`}
+            title={`Stop the timer for ${timedTitle ?? "a game"}`}
             className="flex min-w-0 items-center gap-2 rounded-lg px-2 py-1.5 text-soft transition-colors hover:bg-raised hover:text-text focus-visible:ring-2 focus-visible:ring-accent/60 focus-visible:outline-none"
           >
             <Timer className="size-3.5 shrink-0 text-accent" />
-            <span className="hidden truncate xl:inline">{games.find((g) => g.id === timer.game_id)?.title}</span>
+            <span className="hidden truncate xl:inline">{timedTitle}</span>
             <RunningClock small runtimeMs={0} since={parseVaultimeDate(timer.started_at).getTime()} />
             <Square className="size-2.5 shrink-0" fill="currentColor" />
           </button>
