@@ -30,7 +30,7 @@ describe("what a build can do", () => {
     expect(Object.keys(can).filter((name) => can[name as keyof typeof can]).sort()).toEqual(["readSteam", "shareImages", "trackLive"]);
   });
 
-  it("leaves out the tray, window sizes, programs, Steam, live tracking, updates, files and sharing on a phone", async () => {
+  it("leaves out the tray, window sizes, programs, Steam, live tracking, updates and folders on a phone", async () => {
     const can = await capabilities(false, "android");
     const left = Object.entries(can)
       .filter(([, yes]) => !yes)
@@ -39,7 +39,6 @@ describe("what a build can do", () => {
       [
         "readSteam",
         "runInBackground",
-        "shareImages",
         "sizeWindow",
         "trackLive",
         "updateItself",

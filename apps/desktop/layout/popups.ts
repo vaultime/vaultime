@@ -122,7 +122,6 @@ export const SAMPLE_POPUPS: SamplePopup[] = [
     text: "Longest streak",
     sources: ["features/stats/ShareYearDialog.tsx"],
     open: none,
-    only: "desktop",
   },
   { name: "notices", path: "/settings", text: "Appearance", sources: ["features/settings/NoticesDialog.tsx"], open: click(/Third-party notices/) },
   { name: "what's new", path: "/settings", text: "Appearance", sources: ["features/updates/WhatsNewDialog.tsx"], open: click(/What's new/) },

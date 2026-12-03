@@ -112,7 +112,7 @@ Games on the card
 Look
 : Dark or light, always in your ground and accent. Behind it lies the cover of the game you played most, blurred, or without a cover that game's colors, and the colors of your accent on a card that names no game.
 
-**Save as PNG** saves the picture, and **Copy image** puts it on the clipboard to paste into a post, where your system allows it. Vaultime draws the picture on your PC and uploads nothing.
+**Save as PNG** saves the picture, and **Copy image** puts it on the clipboard to paste into a post, where your system allows it. On a phone, **Save as PNG** saves it where you pick in Android's file picker, and there is no **Copy image**. Vaultime draws the picture on your device and uploads nothing.
 
 ### What the stats count
 

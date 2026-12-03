@@ -72,9 +72,8 @@ export interface Capabilities {
  * The desktop app does it all. The demo on the website stays in its page and
  * leaves nothing behind. A phone has no tray, window sizes or programs to
  * watch, colors its bars where a desktop colors its title bar, sees no game
- * run, has no Steam, updates through its store app, makes no picture of the
- * year yet, and saves and opens single files only through its file picker,
- * never folders.
+ * run, has no Steam, updates through its store app, and saves and opens
+ * single files only through its file picker, never folders.
  */
 export const CAN: Capabilities = {
   useFiles: !DEMO && !PHONE,
@@ -90,7 +89,7 @@ export const CAN: Capabilities = {
   keepLocalData: !DEMO,
   colorWindow: !DEMO,
   trackLive: !PHONE,
-  shareImages: !PHONE,
+  shareImages: true,
   readSteam: !PHONE,
 };
 
