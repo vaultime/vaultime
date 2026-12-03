@@ -175,6 +175,35 @@ fn a_clock_set_within_the_margin_writes_nothing_twice() {
 }
 
 #[test]
+fn seconds_of_drift_keep_the_clock_android_keeps() {
+    const SECOND: i64 = 1_000;
+    let (db, ids) = phone_with(&[GAME]);
+    let steady = clock(BOOT, 0);
+    let drifted = |ms| PhoneClock {
+        started_ms: steady.started_ms + ms,
+        ..steady
+    };
+    assert_eq!(read_on(&db, steady, &[], 20).sessions, 0);
+
+    // The clock drifts a second and a half, which Android leaves alone, so
+    // the read counts in the clock kept before and notes that one.
+    let evening = [resumed(at(25), GAME), paused(at(30), GAME)];
+    assert_eq!(read_on(&db, drifted(1_500), &evening, 45).sessions, 1);
+    let started = &events_of(&db, &ids[0])[0];
+    let payload: serde_json::Value = serde_json::from_str(&started.payload_json).unwrap();
+    assert_eq!(payload["read_clock"], serde_json::json!(steady));
+
+    // Another second and a half makes three, which Android applies to its
+    // whole history, and the read follows from the clock it kept.
+    assert_eq!(
+        read_start(&db, Some(drifted(3_000)), at(60))
+            .unwrap()
+            .from_ms,
+        at(45) + 3 * SECOND - crate::constants::USAGE_REREAD_FOLLOWED_MS
+    );
+}
+
+#[test]
 fn a_restart_between_two_reads_moves_nothing() {
     let (db, _) = phone_with(&[GAME]);
     // Started at 19:20, played from 20:00 to 20:30 and read at 20:45.

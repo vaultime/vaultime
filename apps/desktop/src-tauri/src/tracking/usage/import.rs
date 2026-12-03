@@ -67,6 +67,8 @@ pub struct ReadStart {
     since: Option<i64>,
     /// How far Android moved its stored history since the last read.
     moved_ms: i64,
+    /// The phone's clock the read counts in.
+    clock: Option<PhoneClock>,
     /// Where the history is fetched from.
     pub from_ms: i64,
 }
@@ -77,15 +79,20 @@ pub struct ReadStart {
 /// starts `USAGE_REREAD_FOLLOWED_MS` before it. Otherwise it starts
 /// `reread_from` the place. A place past `now_ms`, left by a clock that ran
 /// ahead, counts as none, so the play after the clock came back is read.
+/// While the clock lies no more than `USAGE_CLOCK_SET_MS` from the one kept
+/// with the place, the read counts in that one, as Android moves nothing
+/// until the difference grows past it.
 pub fn read_start(db: &Database, clock: Option<PhoneClock>, now_ms: i64) -> Result<ReadStart> {
     db.with_conn(|conn| read_start_in(conn, clock, now_ms))
 }
 
 fn read_start_in(conn: &Connection, clock: Option<PhoneClock>, now_ms: i64) -> Result<ReadStart> {
-    let followed = match (clock, clock::stored_in(conn)?) {
+    let kept = clock::stored_in(conn)?;
+    let followed = match (clock, kept) {
         (Some(clock), Some(earlier)) => clock.set_since(earlier),
         _ => None,
     };
+    let clock = if followed == Some(0) { kept } else { clock };
     let moved_ms = followed.unwrap_or(0);
     let since = read_until_in(conn)?
         .map(|place| place.saturating_add(moved_ms))
@@ -98,12 +105,13 @@ fn read_start_in(conn: &Connection, clock: Option<PhoneClock>, now_ms: i64) -> R
     Ok(ReadStart {
         since,
         moved_ms,
+        clock,
         from_ms,
     })
 }
 
 /// Writes the sessions of this device's phone games that `events` finish,
-/// with where the next read starts and the phone's `clock`, in one
+/// with where the next read starts and the clock it counts in, in one
 /// transaction. `events` hold the usage history from `start` up to `now_ms`,
 /// in the order the phone recorded them, from one source or more, so the
 /// same event may come twice. A session is written once no later stretch
@@ -179,17 +187,24 @@ pub fn read(
                 continue;
             };
             let span = (session.start_ms(), session.end_ms());
-            if covered(conn, game_id, device_id, span, clock, current.moved_ms)? {
+            if covered(
+                conn,
+                game_id,
+                device_id,
+                span,
+                current.clock,
+                current.moved_ms,
+            )? {
                 continue;
             }
-            write_session(conn, game_id, device_id, session, clock, now_ms)?;
+            write_session(conn, game_id, device_id, session, current.clock, now_ms)?;
             written += 1;
         }
         // Even before the place, as a read that follows the clock starts
         // only a minute before it.
         let read_until_ms = waiting_from;
         settings::put_setting(conn, USAGE_READ_UNTIL_SETTING, &read_until_ms.to_string())?;
-        clock::store_in(conn, clock)?;
+        clock::store_in(conn, current.clock)?;
         Ok(UsageRead {
             sessions: written,
             read_until_ms: Some(read_until_ms),
