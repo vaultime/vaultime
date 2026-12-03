@@ -50,8 +50,9 @@ export function StatusPicker({
   return (
     <DropdownMenu>
       <DropdownMenuTrigger
-        // Its parts wrap inside it where a phone's large text leaves no room on one line.
-        className="inline-flex min-h-[34px] flex-wrap items-center gap-x-2 rounded-lg border px-3.5 py-1 text-left text-ui font-medium transition-colors hover:bg-glint/5 focus-visible:ring-2 focus-visible:ring-accent/60 focus-visible:outline-none"
+        // Its parts wrap inside it where a phone's large text leaves no room on one line. Its
+        // lines are snug, so at a larger text one line stays as tall as the heart beside it.
+        className="inline-flex min-h-[34px] flex-wrap items-center gap-x-2 rounded-lg border px-3.5 py-1 text-left text-ui leading-snug font-medium transition-colors hover:bg-glint/5 focus-visible:ring-2 focus-visible:ring-accent/60 focus-visible:outline-none"
         style={{ borderColor: tint.edge, color: tint.ink }}
       >
         {status ? <GameStatusIcon status={status} className="size-3.5" /> : <Plus className="size-3.5" />}
