@@ -76,19 +76,27 @@ export function PageRow({
   label,
   hint,
   htmlFor,
+  field = false,
   children,
 }: {
   label: ReactNode;
   hint?: ReactNode;
   /** Id of the control, so the label focuses it. */
   htmlFor?: string;
+  /** Holds a text field, which goes under the label in a row under 28em and fills the line with `@max-[28em]:w-full`. */
+  field?: boolean;
   children?: ReactNode;
 }) {
   const Label = htmlFor ? "label" : "div";
   return (
     // The control goes under the label once beside it the label would get narrower than its basis.
     // In a grid, as in a dialog, the row narrows past that basis too.
-    <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-8 gap-y-3 border-b border-rule py-4 first:pt-0 last:border-b-0">
+    <div
+      className={cn(
+        "flex min-w-0 flex-wrap items-center justify-between gap-x-8 gap-y-3 border-b border-rule py-4 first:pt-0 last:border-b-0",
+        field && "@container",
+      )}
+    >
       <div className="min-w-0 flex-1 basis-[calc(150px*var(--body-growth))]">
         <Label htmlFor={htmlFor} className="text-row text-text">
           {label}
@@ -96,7 +104,11 @@ export function PageRow({
         {hint && <p className="mt-1 max-w-[calc(520px*var(--body-growth))] text-ui leading-relaxed text-faint">{hint}</p>}
       </div>
       {/* A long word breaks where no line could hold it, as a cipher's name at a phone's largest text. */}
-      {children !== undefined && <div className="ml-auto max-w-full shrink-0 text-right [overflow-wrap:anywhere]">{children}</div>}
+      {children !== undefined && (
+        <div className={cn("ml-auto max-w-full shrink-0 text-right [overflow-wrap:anywhere]", field && "@max-[28em]:w-full")}>
+          {children}
+        </div>
+      )}
     </div>
   );
 }

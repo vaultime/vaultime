@@ -55,10 +55,10 @@ export function ThisPcSection({ onError }: { onError: (message: string | null) =
   const sound = !pc.ledger.broken && pc.ledger.missing_sessions === 0;
   return (
     <PageSection title={`This ${DEVICE}`} description="Helps you notice sessions changed or removed outside Vaultime.">
-      <PageRow label="Name" htmlFor="pc-name" hint={`How this ${DEVICE} shows up on your other ${DEVICE}s.`}>
+      <PageRow label="Name" htmlFor="pc-name" hint={`How this ${DEVICE} shows up on your other ${DEVICE}s.`} field>
         <Input
           id="pc-name"
-          className="w-56"
+          className="w-56 @max-[28em]:w-full"
           value={name}
           maxLength={DEVICE_NAME_MAX_CHARS}
           onChange={(event) => setName(event.target.value)}
