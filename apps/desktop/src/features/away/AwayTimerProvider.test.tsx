@@ -10,6 +10,7 @@ import * as api from "@/lib/tauri";
 import type { AwayTimer, GameLink } from "@/lib/types";
 import { useAwayTimer } from "./away-timer-context";
 import { AwayTimerProvider } from "./AwayTimerProvider";
+import { settle, waitUntil } from "@/test/waits";
 
 vi.mock("@tauri-apps/plugin-log", () => ({ warn: vi.fn(async () => {}) }));
 vi.mock("@/lib/tauri", () => ({
@@ -110,8 +111,8 @@ describe("the timer for play away from this PC", () => {
 
   it("asks about a timer it cannot show only once", async () => {
     renderWith({ game_id: "kept", started_at: new Date().toISOString() });
-    await waitFor(() => expect(api.getAwayTimer).toHaveBeenCalledTimes(2));
-    await new Promise((settle) => setTimeout(settle, 50));
+    await waitUntil(() => expect(api.getAwayTimer).toHaveBeenCalledTimes(2));
+    await settle();
     expect(api.getAwayTimer).toHaveBeenCalledTimes(2);
   });
 
