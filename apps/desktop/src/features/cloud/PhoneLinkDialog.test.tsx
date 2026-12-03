@@ -93,7 +93,7 @@ describe("adding a phone", () => {
     const { cloud, onJoined } = renderDialog((approved) => (approved ? { state: "joined", name: "Pixel 9" } : ASKING));
     fireEvent.click(screen.getByRole("button", { name: "Show the code" }));
 
-    expect(await screen.findByLabelText("Digits 4 8 2 9 1 5")).toBeTruthy();
+    expect(await screen.findByText("Digits 4 8 2 9 1 5")).toBeTruthy();
     expect(screen.getByText("Let Pixel 9 in?")).toBeTruthy();
     expect(code()).toBeNull();
     await waitFor(() => expect(held()).toBe(0));

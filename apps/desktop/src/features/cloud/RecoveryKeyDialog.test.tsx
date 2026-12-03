@@ -32,7 +32,7 @@ function renderKey(replaced = false) {
 describe("the recovery key", () => {
   it("closes only once the player says they keep it", () => {
     const dismiss = renderKey();
-    expect(screen.getByLabelText("Recovery key").textContent).toBe(KEY);
+    expect(screen.getByText(KEY).previousElementSibling?.textContent).toBe("Recovery key");
     expect(screen.queryByRole("button", { name: "Close" })).toBeNull();
     const done = screen.getByRole("button", { name: "Done" });
     expect(done).toHaveProperty("disabled", true);

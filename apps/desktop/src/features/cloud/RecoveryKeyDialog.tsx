@@ -94,12 +94,12 @@ function RecoveryKeyContent({
           {replaced && " Your earlier recovery key no longer works."}
         </DialogDescription>
       </DialogHeader>
-      <p
-        className="rounded-lg border border-hairline bg-ink/40 px-4 py-3 text-center font-mono text-base tracking-wide select-all"
-        aria-label="Recovery key"
-      >
-        {recoveryKey}
-      </p>
+      <div>
+        <span className="sr-only">Recovery key</span>
+        <p className="rounded-lg border border-hairline bg-ink/40 px-4 py-3 text-center font-mono text-base tracking-wide select-all">
+          {recoveryKey}
+        </p>
+      </div>
       <div className="flex flex-wrap gap-2">
         <Button variant="outline" size="sm" onClick={() => void copy()}>
           {copied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}

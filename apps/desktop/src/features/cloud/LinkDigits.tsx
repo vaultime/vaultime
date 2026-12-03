@@ -5,11 +5,12 @@
 export function LinkDigits({ digits }: { digits: string }) {
   const half = Math.ceil(digits.length / 2);
   return (
-    <p
-      className="rounded-lg border border-hairline bg-ink/40 px-4 py-3 text-center font-mono text-2xl tracking-widest tabular-nums"
-      aria-label={`Digits ${digits.split("").join(" ")}`}
-    >
-      {digits.slice(0, half)} {digits.slice(half)}
+    <p className="rounded-lg border border-hairline bg-ink/40 px-4 py-3 text-center font-mono text-2xl tracking-widest tabular-nums">
+      {/* A paragraph takes no name, so a reader gets the digits one by one from a text of their own. */}
+      <span className="sr-only">Digits {digits.split("").join(" ")}</span>
+      <span aria-hidden="true">
+        {digits.slice(0, half)} {digits.slice(half)}
+      </span>
     </p>
   );
 }

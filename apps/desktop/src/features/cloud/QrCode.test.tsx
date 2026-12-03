@@ -18,6 +18,7 @@ describe("a QR code", () => {
 describe("the digits to compare", () => {
   it("shows them in two groups and reads them one by one", () => {
     render(<LinkDigits digits="482915" />);
-    expect(screen.getByLabelText("Digits 4 8 2 9 1 5").textContent).toBe("482 915");
+    expect(screen.getByText("Digits 4 8 2 9 1 5")).toBeTruthy();
+    expect(screen.getByText("482 915").getAttribute("aria-hidden")).toBe("true");
   });
 });

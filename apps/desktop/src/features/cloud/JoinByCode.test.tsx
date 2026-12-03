@@ -70,7 +70,7 @@ describe("joining by code", () => {
     expect(cloud.joinLink).not.toHaveBeenCalled();
 
     fireEvent.click(screen.getByRole("button", { name: "Join" }));
-    expect(await screen.findByLabelText("Digits 4 8 2 9 1 5")).toBeTruthy();
+    expect(await screen.findByText("Digits 4 8 2 9 1 5")).toBeTruthy();
     expect(cloud.joinLink).toHaveBeenCalledWith(PREVIEW.server);
     await waitFor(() => expect(onDone).toHaveBeenCalledWith("Signed in as player."));
     expect(cloud.claimLink).toHaveBeenCalledTimes(2);
