@@ -79,6 +79,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### macOS preview
 
 - **Controllers count on a Mac.** From macOS 11.3, the buttons, sticks and triggers of the controllers macOS supports count as activity, also while a game is in front, so a game played on a controller no longer turns idle.
+- **macOS says why Vaultime reaches your network at home.** On macOS 15 and later, the request for the local network that pairing and a server at home need now explains what Vaultime does there.
 
 ### Website
 
