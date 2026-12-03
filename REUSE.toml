@@ -14,8 +14,6 @@ path = [
   "docs/site/google*.html",
   "apps/desktop/*.json",
   "apps/desktop/src-tauri/*.json",
-  # Tauri merges it into the app's own on a Mac.
-  "apps/desktop/src-tauri/Info.plist",
   "apps/desktop/src-tauri/capabilities/*.json",
   "apps/desktop/src-tauri/Cargo.lock",
   # Written by cargo test from the Rust types.
