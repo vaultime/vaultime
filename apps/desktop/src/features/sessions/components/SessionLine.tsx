@@ -1,7 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { useMemo, useState, type FormEvent, type ReactNode } from "react";
+import { useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { flushSync } from "react-dom";
 import { Award, NotebookPen, Scissors } from "lucide-react";
 import { EntryRow } from "@/components/layout/EntryRow";
 import { PhraseText } from "@/components/media/PhraseText";
@@ -88,6 +89,7 @@ export function SessionLine({
   const merged = isMergedPc(devices, session.device_id);
   const correctable = Boolean(onCorrected) && !live && !merged && !session.still_running_on;
   const [editing, setEditing] = useState(false);
+  const noteButton = useRef<HTMLButtonElement>(null);
   const [draft, setDraft] = useState("");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -99,13 +101,19 @@ export function SessionLine({
     setEditing(true);
   }
 
+  /** Closes the note editor, with the focus back on the button that opened it. */
+  function closeEditor() {
+    flushSync(() => setEditing(false));
+    noteButton.current?.focus();
+  }
+
   async function save(event: FormEvent) {
     event.preventDefault();
     if (!onSaveNote) return;
     setSaving(true);
     try {
       await onSaveNote(draft);
-      setEditing(false);
+      closeEditor();
     } catch (saveError) {
       setError(describeError(saveError));
     } finally {
@@ -127,6 +135,7 @@ export function SessionLine({
             <span className="flex opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100 pointer-coarse:opacity-100">
               {onSaveNote && (
                 <Button
+                  ref={noteButton}
                   variant="ghost"
                   size="icon-sm"
                   aria-label={note ? "Edit the note" : "Add a note"}
@@ -192,7 +201,7 @@ export function SessionLine({
             value={draft}
             onChange={(event) => setDraft(event.target.value)}
             onKeyDown={(event) => {
-              if (event.key === "Escape") setEditing(false);
+              if (event.key === "Escape") closeEditor();
             }}
             maxLength={SESSION_NOTE_MAX_CHARS}
             placeholder="A line about this session"
@@ -204,7 +213,7 @@ export function SessionLine({
           <Button type="submit" size="sm" disabled={saving}>
             Save
           </Button>
-          <Button type="button" variant="ghost" size="sm" onClick={() => setEditing(false)}>
+          <Button type="button" variant="ghost" size="sm" onClick={closeEditor}>
             Cancel
           </Button>
           {error && <p className="w-full text-ui text-amber">{error}</p>}

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { useEffect, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import { Crop, ImagePlus, Loader2, RefreshCw, Trash2, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { CoverCropDialog, type CropTarget } from "@/features/game-details/CoverCropDialog";
@@ -39,6 +40,9 @@ export function CoverPicker({
   const [error, setError] = useState<string | null>(null);
   const [cropTarget, setCropTarget] = useState<CropTarget | null>(null);
   const [deleting, setDeleting] = useState<string | null>(null);
+  // The delete button that asked, and the buttons under the images, which take the focus after.
+  const asker = useRef<HTMLElement | null>(null);
+  const buttons = useRef<HTMLDivElement>(null);
   const withPreview = assets.filter((asset) => asset.thumb_url);
   const inUse = withPreview.find((asset) => asset.is_preferred);
   const added = withPreview.filter((asset) => asset.source === PLAYER_ARTWORK_SOURCE);
@@ -87,12 +91,23 @@ export function CoverPicker({
       });
       return null;
     }, "Could not open the cover");
-  const remove = (asset: GameAssetView) =>
-    run(async () => {
+  const askDelete = (assetId: string) => {
+    asker.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    setDeleting(assetId);
+  };
+  const closeConfirm = () => {
+    flushSync(() => setDeleting(null));
+    (asker.current?.isConnected ? asker.current : buttons.current?.querySelector("button"))?.focus();
+  };
+  const remove = async (asset: GameAssetView) => {
+    let removed = false;
+    await run(async () => {
       const next = await api.deleteGameAsset(gameId, asset.id);
-      setDeleting(null);
+      removed = true;
       return next;
     }, "Could not delete the image");
+    if (removed) closeConfirm();
+  };
 
   return (
     <AsideSection title="Cover">
@@ -114,7 +129,7 @@ export function CoverPicker({
             busy={busy}
             deleting={deleting}
             onChoose={choose}
-            onDelete={setDeleting}
+            onDelete={askDelete}
           />
           <CoverGroup
             title={foreign ? "Came with its sessions" : `Found on this ${DEVICE}`}
@@ -126,7 +141,7 @@ export function CoverPicker({
             busy={busy}
             deleting={deleting}
             onChoose={choose}
-            onDelete={setDeleting}
+            onDelete={askDelete}
           />
         </div>
       )}
@@ -135,11 +150,11 @@ export function CoverPicker({
           asset={toDelete}
           scannable={scannable}
           busy={busy}
-          onDelete={() => remove(toDelete)}
-          onKeep={() => setDeleting(null)}
+          onDelete={() => void remove(toDelete)}
+          onKeep={closeConfirm}
         />
       )}
-      <div className="mt-3 flex flex-wrap gap-2">
+      <div ref={buttons} className="mt-3 flex flex-wrap gap-2">
         {scannable && (
           <Button variant="outline" size="sm" onClick={rescan} disabled={busy}>
             {busy ? <Loader2 className="size-3.5 animate-spin" /> : <RefreshCw className="size-3.5" />}

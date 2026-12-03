@@ -5,6 +5,7 @@ import { useState } from "react";
 import { Download, Loader2, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useUpdates } from "@/features/updates/update-context";
+import { focusPage } from "@/lib/anchors";
 
 export function UpdateBanner() {
   const { status, version, error, install } = useUpdates();
@@ -34,7 +35,10 @@ export function UpdateBanner() {
         </Button>
         <button
           type="button"
-          onClick={() => setDismissed(version)}
+          onClick={() => {
+            focusPage();
+            setDismissed(version);
+          }}
           aria-label="Dismiss"
           className="rounded-full p-1.5 text-faint hover:bg-glint/10 hover:text-text"
         >

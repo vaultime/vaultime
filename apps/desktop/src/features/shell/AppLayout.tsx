@@ -10,6 +10,7 @@ import { useLibrary } from "@/features/library/library-context";
 import { useFoundGames } from "@/features/library/use-found-games";
 import { UsageReads } from "@/features/phone/UsageReads";
 import { WhatsNewBanner } from "@/features/updates/WhatsNewBanner";
+import { PAGE_ID } from "@/lib/anchors";
 import { requestFind } from "@/lib/find";
 import { otherDialogOpen } from "@/lib/found-games";
 import { PHONE } from "@/lib/platform";
@@ -98,7 +99,10 @@ export function AppLayout() {
             the whole app up. */}
         <main
           ref={scroller}
-          className="relative min-h-0 flex-1 overflow-y-auto"
+          id={PAGE_ID}
+          // Takes the focus from a banner that goes, but is no stop of Tab.
+          tabIndex={-1}
+          className="relative min-h-0 flex-1 overflow-y-auto outline-none"
           onScroll={(event) => setScrolled(event.currentTarget.scrollTop > 0)}
         >
           {compact ? (

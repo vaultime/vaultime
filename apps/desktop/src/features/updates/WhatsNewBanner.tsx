@@ -6,6 +6,7 @@ import { Sparkles, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useLibrary } from "@/features/library/library-context";
 import { useSettings } from "@/features/settings/settings-context";
+import { focusPage } from "@/lib/anchors";
 import { SETTINGS } from "@/lib/settings";
 import * as api from "@/lib/tauri";
 import { loadReleaseNotes, type Release } from "@/lib/whats-new";
@@ -52,6 +53,7 @@ export function WhatsNewBanner() {
 
   if (!release || !version) return null;
   const done = () => {
+    focusPage();
     setOpen(false);
     save(SETTINGS.whatsNewSeen, version).catch(() => {});
   };

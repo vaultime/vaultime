@@ -25,3 +25,11 @@ export function useScrollToAnchor(ready: boolean) {
     document.getElementById(decodeURIComponent(hash.slice(1)))?.scrollIntoView({ block: "start" });
   }, [hash, ready]);
 }
+
+/** The id of the page's scroller, which takes the focus from a part that goes. */
+export const PAGE_ID = "page";
+
+/** Gives the page the focus, before the control that has it goes away. */
+export function focusPage() {
+  document.getElementById(PAGE_ID)?.focus({ preventScroll: true });
+}

@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, Navigate, useNavigate, useParams } from "react-router";
 import { Eye, EyeOff, Pencil, Plus, Square, Timer, Trash2 } from "lucide-react";
 import { Notice } from "@/components/layout/Page";
@@ -77,6 +77,7 @@ function GamePage({ gameId }: { gameId: string }) {
   // What went wrong with the last change made on the page, like hiding the game.
   const [actionError, setActionError] = useState<string | null>(null);
   const [steppingError, setSteppingError] = useState<string | null>(null);
+  const hideButton = useRef<HTMLButtonElement>(null);
 
   const summary = summaries.find((entry) => entry.game.id === gameId);
   const sessions = useMemo(
@@ -190,13 +191,15 @@ function GamePage({ gameId }: { gameId: string }) {
     }
   }
 
-  async function setHidden(hidden: boolean) {
+  async function setHidden(hidden: boolean): Promise<boolean> {
     try {
       setActionError(null);
       await api.updateGame(game.id, { is_hidden: hidden });
       await refresh();
+      return true;
     } catch (error) {
       setActionError(describeError(error));
+      return false;
     }
   }
 
@@ -273,7 +276,12 @@ function GamePage({ gameId }: { gameId: string }) {
                 <Notice>
                   Hidden from the library. Vaultime still tracks it, and its sessions count in the journal and your
                   totals.
-                  <Button variant="outline" size="sm" onClick={() => void setHidden(false)}>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    // The notice goes with the button, so the focus goes to Hide.
+                    onClick={() => void setHidden(false).then((shown) => shown && hideButton.current?.focus())}
+                  >
                     <Eye className="size-3.5" />
                     Show in library
                   </Button>
@@ -423,7 +431,13 @@ function GamePage({ gameId }: { gameId: string }) {
                   Edit
                 </Button>
               )}
-              <Button variant="ghost" size="sm" className="text-faint" onClick={() => void setHidden(!game.is_hidden)}>
+              <Button
+                ref={hideButton}
+                variant="ghost"
+                size="sm"
+                className="text-faint"
+                onClick={() => void setHidden(!game.is_hidden)}
+              >
                 {game.is_hidden ? <Eye className="size-3.5" /> : <EyeOff className="size-3.5" />}
                 {game.is_hidden ? "Unhide" : "Hide"}
               </Button>
