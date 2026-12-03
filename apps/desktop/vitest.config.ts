@@ -16,6 +16,31 @@ const TIME_ZONES = [
   "UTC",
 ];
 
+// Logic tests of code that reads no date, time or clock, which one zone
+// covers. A file whose code formats, parses, compares or counts days stays
+// out of this list, or it loses the check in the other zones.
+const ZONE_FREE = [
+  "src/dev/mock-art.test.ts",
+  "src/features/cloud/credentials.test.ts",
+  "src/features/cloud/scan.test.ts",
+  "src/lib/crop.test.ts",
+  "src/lib/found-games.test.ts",
+  "src/lib/game-metadata.test.ts",
+  "src/lib/game-tint.test.ts",
+  "src/lib/ipc-commands.test.ts",
+  "src/lib/platform.test.ts",
+  "src/lib/radio-group.test.ts",
+  "src/lib/search.test.ts",
+  "src/lib/settings.test.ts",
+  "src/lib/still-blur.test.ts",
+  "src/lib/tauri.test.ts",
+  "src/lib/theme-boot.test.ts",
+  "src/lib/theme.test.ts",
+  "src/lib/utils.test.ts",
+  "src/lib/whats-new.test.ts",
+  "src/lib/words.test.ts",
+];
+
 // Only the path aliases come from the app's config, not its React and
 // Tailwind plugins. Test files of one time zone share their modules to start
 // faster, so a test must not leave stubs or other global state behind.
@@ -37,10 +62,20 @@ export default defineConfig({
         test: {
           name: zone,
           include: ["src/**/*.test.ts"],
+          exclude: ZONE_FREE,
           setupFiles: ["src/test/setup.ts"],
           env: { TZ: zone },
         },
       })),
+      {
+        extends: true,
+        test: {
+          name: "any zone",
+          include: ZONE_FREE,
+          setupFiles: ["src/test/setup.ts"],
+          env: { TZ: TIME_ZONES[0] },
+        },
+      },
       {
         extends: true,
         test: {

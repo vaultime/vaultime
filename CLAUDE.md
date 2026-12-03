@@ -116,17 +116,18 @@ Frontend, from `apps/desktop`:
 - `npm run typecheck`, `npm run lint`, `npm test` and `npm run build`
 - Tests live next to the code as `*.test.ts` and run in six time zones (see
   `vitest.config.ts`) with a German locale, so code that mixes up local and
-  UTC days fails somewhere. Component tests are `*.test.tsx`, render with
-  Testing Library in happy-dom and run once. The logic tests share one module
-  cache, so one that mocks a module imports it and the code under test after
-  `vi.resetModules()` and resets them again in `afterEach`, as
+  UTC days fails somewhere. Only files whose code reads no date, time or clock
+  run in one, listed in `ZONE_FREE` there. Component tests are `*.test.tsx`,
+  render with Testing Library in happy-dom and run once. The logic tests share
+  one module cache, so one that mocks a module imports it and the code under
+  test after `vi.resetModules()` and resets them again in `afterEach`, as
   `platform.test.ts` and `tauri.test.ts` do, or the next file imports the
-  mocked copies. A new page takes its route in `features/shell/pages.tsx`
-  and its place, which the rail, the tabs and the palette read, in
-  `features/shell/places.ts`.
-  `App.test.tsx` opens every route on the sample data of `dev/mock-ipc.ts`,
-  fails on any logged error and fails for a route that `dev/sample-pages.ts`
-  leaves out, the list the layout checks measure too.
+  mocked copies. A new page takes its route in `features/shell/pages.tsx` and
+  its place, which the rail, the tabs and the palette read, in
+  `features/shell/places.ts`. `App.test.tsx` opens every route on the sample
+  data of `dev/mock-ipc.ts`, fails on any logged error and fails for a route
+  that `dev/sample-pages.ts` leaves out, the list the layout checks measure
+  too.
 - `bash ../../scripts/layout-check.sh` runs the layout checks in `layout/`:
   every sample page, measured screen by screen by `layout/probe.ts` at the
   smallest free window and each preset in Edge on Windows and in WebKit, and
