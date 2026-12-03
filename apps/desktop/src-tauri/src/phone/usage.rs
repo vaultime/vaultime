@@ -157,6 +157,24 @@ pub fn open_usage_access(usage: State<'_, Usage>) -> Result<()> {
     Ok(())
 }
 
+/// Whether Android pauses Vaultime once it stays unopened for months, which
+/// stops the daily copy of the usage history.
+#[tauri::command(async)]
+pub fn pauses_when_unused(usage: State<'_, Usage>) -> Result<bool> {
+    #[derive(Deserialize)]
+    struct Pauses {
+        pauses: bool,
+    }
+    Ok(usage.run::<Pauses>("pausesWhenUnused", json!({}))?.pauses)
+}
+
+/// Opens the switch in Android's settings that lets it pause Vaultime.
+#[tauri::command(async)]
+pub fn open_pause_settings(usage: State<'_, Usage>) -> Result<()> {
+    usage.run::<IgnoredAny>("openPauseSettings", json!({}))?;
+    Ok(())
+}
+
 /// Reads play from the usage history since the last read.
 #[tauri::command(async)]
 pub fn read_usage(

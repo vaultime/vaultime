@@ -390,6 +390,16 @@ export async function openUsageAccess(): Promise<void> {
   return invoke<void>("open_usage_access");
 }
 
+/** On a phone, whether Android pauses Vaultime once it stays unopened for months, which stops the daily copy. */
+export async function pausesWhenUnused(): Promise<boolean> {
+  return invoke<boolean>("pauses_when_unused");
+}
+
+/** On a phone, opens the switch in Android's settings that lets it pause Vaultime. */
+export async function openPauseSettings(): Promise<void> {
+  return invoke<void>("open_pause_settings");
+}
+
 /** On a phone, whether Vaultime may reach the server at `address` without asking the player. */
 export async function mayReachServer(address: string): Promise<boolean> {
   return invoke<boolean>("may_reach_server", { address });

@@ -513,6 +513,9 @@ mockIPC((cmd, payload) => {
       return mockPhone.openAccess();
     case "read_usage":
       return mockPhone.read();
+    case "pauses_when_unused":
+      // So the layout checks measure the line that says so.
+      return true;
     case "may_reach_server":
     case "allow_server":
       return true;

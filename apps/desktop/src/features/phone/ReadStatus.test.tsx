@@ -7,7 +7,7 @@ import * as api from "@/lib/tauri";
 import { ReadStatus, ReadStatusLine } from "./ReadStatus";
 import { noteUsage } from "./usage-status";
 
-vi.mock("@/lib/tauri", () => ({ openUsageAccess: vi.fn(async () => {}) }));
+vi.mock("@/lib/tauri", () => ({ openUsageAccess: vi.fn(async () => {}), pausesWhenUnused: vi.fn(async () => false) }));
 
 const EVENING = new Date(2026, 10, 28, 20, 14).getTime();
 

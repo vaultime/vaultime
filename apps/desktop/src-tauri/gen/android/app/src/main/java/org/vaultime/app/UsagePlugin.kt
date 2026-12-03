@@ -16,6 +16,9 @@ import android.os.SystemClock
 import android.provider.Settings
 import android.util.Base64
 import android.webkit.WebView
+import androidx.core.content.IntentCompat
+import androidx.core.content.PackageManagerCompat
+import androidx.core.content.UnusedAppRestrictionsConstants
 import app.tauri.annotation.Command
 import app.tauri.annotation.InvokeArg
 import app.tauri.annotation.TauriPlugin
@@ -97,6 +100,37 @@ class UsagePlugin(private val activity: Activity) : Plugin(activity) {
       ?.toLongOrNull()
       ?.let { clocks.put("boot", it) }
     invoke.resolve(clocks)
+  }
+
+  /**
+   * Whether Android pauses Vaultime once it stays unopened for a few months,
+   * which from Android 12 on stops the daily copy of the usage history.
+   * Earlier versions only take back permissions, which the copy needs none of.
+   */
+  @Command
+  fun pausesWhenUnused(invoke: Invoke) {
+    val status = PackageManagerCompat.getUnusedAppRestrictionsStatus(activity)
+    status.addListener({
+      try {
+        invoke.resolve(JSObject().put("pauses", status.get() == UnusedAppRestrictionsConstants.API_31))
+      } catch (error: Exception) {
+        invoke.reject(error.message ?: error.javaClass.name)
+      }
+    }, background)
+  }
+
+  /** Opens the switch that lets Android pause Vaultime, or Vaultime's page where a phone lacks it. */
+  @Command
+  fun openPauseSettings(invoke: Invoke) {
+    try {
+      activity.startActivity(IntentCompat.createManageUnusedAppRestrictionsIntent(activity, activity.packageName))
+    } catch (_: RuntimeException) {
+      // Thrown where the feature is missing or no settings page takes the intent.
+      activity.startActivity(
+        Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${activity.packageName}")),
+      )
+    }
+    invoke.resolve()
   }
 
   @Command
