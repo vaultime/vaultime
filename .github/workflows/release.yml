@@ -394,10 +394,10 @@ jobs:
           find artifacts -type f -exec mv -t release {} +
           ls -l release
 
-      # A tag publishes its own version, a manual run checks the version it
-      # built.
+      # A pushed tag publishes its own version. A manual run, on a tag too,
+      # checks the version it built.
       - name: Check the release files
-        if: github.ref_type != 'tag'
+        if: github.event_name != 'push' || github.ref_type != 'tag'
         env:
           VAULTIME_RELEASE_NOTES: ${{ env.RELEASE_NOTES }}
         run: bash scripts/publish-downloads.sh --check "$(jq -r .version apps/desktop/src-tauri/tauri.conf.json)" release
@@ -405,7 +405,7 @@ jobs:
       # Installed apps look for updates on the download server, so the
       # release is only made once its files are there.
       - name: Upload to the download server
-        if: github.ref_type == 'tag'
+        if: github.event_name == 'push' && github.ref_type == 'tag'
         env:
           SSH_KEY: ${{ secrets.VAULTIME_RELEASE_SSH_KEY }}
           VAULTIME_RELEASE_NOTES: ${{ env.RELEASE_NOTES }}
@@ -423,7 +423,7 @@ jobs:
 
       # A rerun finds the release of an earlier try and fills it in.
       - name: Make the release
-        if: github.ref_type == 'tag'
+        if: github.event_name == 'push' && github.ref_type == 'tag'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
