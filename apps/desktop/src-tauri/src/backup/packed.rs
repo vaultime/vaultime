@@ -196,6 +196,52 @@ mod tests {
         assert!(staging_is_empty(&pc));
     }
 
+    /// Zips the backup `folder` with its name as another tool does, with
+    /// `separator` between names and the empty files and folders `extra`.
+    fn zip_as_a_tool(folder: &Path, file: &Path, separator: &str, extra: &[String]) {
+        use std::io::Write;
+        let top = folder.file_name().unwrap().to_string_lossy().into_owned();
+        let options = zip::write::SimpleFileOptions::default();
+        let mut archive = zip::ZipWriter::new(fs::File::create(file).unwrap());
+        for entry in walkdir::WalkDir::new(folder).min_depth(1) {
+            let entry = entry.unwrap();
+            if entry.file_type().is_file() {
+                let relative = super::super::files::relative_path(folder, entry.path()).unwrap();
+                let name = format!("{top}/{relative}").replace('/', separator);
+                archive.start_file(name, options).unwrap();
+                archive.write_all(&fs::read(entry.path()).unwrap()).unwrap();
+            }
+        }
+        for name in extra {
+            if name.ends_with(['/', '\\']) {
+                archive.add_directory(name.as_str(), options).unwrap();
+            } else {
+                archive.start_file(name.as_str(), options).unwrap();
+            }
+        }
+        archive.finish().unwrap();
+    }
+
+    #[test]
+    fn a_backup_folder_zipped_by_powershell_or_the_finder_reads_too() {
+        let pc = played();
+        let folder = pc.back_up();
+        let top = folder.file_name().unwrap().to_string_lossy().into_owned();
+        let file = pc.context.app_dir.join("tool.zip");
+        // PowerShell 5.1 writes `\` between names.
+        zip_as_a_tool(&folder, &file, "\\", &[format!("{top}\\asset-cache\\")]);
+        assert_eq!(inspect(&pc, &file).unwrap().asset_file_count, 1);
+        assert!(staging_is_empty(&pc));
+        // The Finder adds its metadata in a folder beside the backup.
+        let metadata = [
+            "__MACOSX/".to_owned(),
+            format!("__MACOSX/{top}/._{BACKUP_MANIFEST_FILE}"),
+        ];
+        zip_as_a_tool(&folder, &file, "/", &metadata);
+        assert_eq!(inspect(&pc, &file).unwrap().asset_file_count, 1);
+        assert!(staging_is_empty(&pc));
+    }
+
     #[test]
     fn a_cut_off_backup_file_is_refused_and_leaves_nothing() {
         let pc = played();

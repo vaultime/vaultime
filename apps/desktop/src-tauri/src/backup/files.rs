@@ -16,6 +16,9 @@ use walkdir::WalkDir;
 use zip::CompressionMethod;
 use zip::write::SimpleFileOptions;
 
+/// The folder the macOS Finder adds beside what it zips, for file metadata.
+const MACOS_METADATA_DIR: &str = "__MACOSX";
+
 /// `asset-cache/<game id>/<file>`, the only shape cached artwork has. A
 /// thumbnail or colors made from an image never count, even in a backup that
 /// lists them, as the app makes them again from the image.
@@ -273,7 +276,9 @@ pub(super) fn extract_capped(
     let mut unpacked = 0_u64;
     for index in 0..archive.len() {
         let mut entry = archive.by_index(index).map_err(archive_error)?;
-        let name = String::from_utf8_lossy(entry.name_raw()).into_owned();
+        // Some tools, like PowerShell's Compress-Archive, write `\` between
+        // names.
+        let name = String::from_utf8_lossy(entry.name_raw()).replace('\\', "/");
         // Plain names below the folder only, as `resolve_manifest_file_path`
         // takes them from a manifest.
         let target_path = entry
@@ -285,6 +290,9 @@ pub(super) fn extract_capped(
                 ))
             })?;
 
+        if name.split('/').next() == Some(MACOS_METADATA_DIR) {
+            continue;
+        }
         if entry.is_dir() {
             fs::create_dir_all(&target_path).map_err(archive_io)?;
             continue;
@@ -442,9 +450,12 @@ mod tests {
         for name in [
             "../evil.txt",
             "/evil.txt",
+            "\\evil.txt",
             "C:/evil.txt",
+            "C:\\evil.txt",
             "asset-cache\\..\\..\\evil.txt",
             "asset-cache/../../evil.txt",
+            "__MACOSX/../../evil.txt",
         ] {
             zip_of(&archive, &[(BACKUP_MANIFEST_FILE, b"{}"), (name, b"evil")]);
             let into = root.join("into").join("deeper");

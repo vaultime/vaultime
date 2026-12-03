@@ -31,7 +31,7 @@ Save a backup
 : Saves a backup right now as one zip file, where you pick.
 
 Restore from a file
-: Opens such a file, made on this phone or saved from a PC's backup folder as a zip, and shows what is inside it. Only **Replace with this backup** replaces the history on the phone with it.
+: Opens such a file, made on this phone or saved from a PC's backup folder as a zip, as Windows, macOS or Linux zip a folder, and shows what is inside it. Only **Replace with this backup** replaces the history on the phone with it.
 
 The phone keeps its daily backups in its data folder, which uninstalling Vaultime deletes, so save a file now and then or back up to a PC or a server. Android's own backup leaves Vaultime out, as the key that signs a phone's ledger must never reach another phone.
 
