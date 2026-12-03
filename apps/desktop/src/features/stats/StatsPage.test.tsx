@@ -36,11 +36,12 @@ describe("the stats page", () => {
     await heading("Last year");
   });
 
-  it("keeps the header and its steps when a year cannot be read", { timeout: 20_000 }, async () => {
+  it("heads a view that cannot be read and keeps its steps", { timeout: 20_000 }, async () => {
     await openStats();
     failing.add("get_all_time_play");
     fireEvent.click(screen.getByRole("button", { name: "All time" }));
     expect(await screen.findByText(/Your play could not be read/)).toBeTruthy();
+    expect(screen.getByRole("heading", { level: 1, name: "All time" })).toBeTruthy();
 
     failing.clear();
     fireEvent.click(screen.getByRole("button", { name: "Year" }));

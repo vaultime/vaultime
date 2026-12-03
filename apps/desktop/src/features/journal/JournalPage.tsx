@@ -66,7 +66,7 @@ export function JournalPage() {
   const thisWeek = monday === mondayOf(null);
   // The week on the page as the core worked it out. It stays until the next
   // one comes, so moving between weeks does not flash an empty page.
-  const [shown, setShown] = useState<{ monday: string; start: Date; play: JournalWeekPlay } | null>(null);
+  const [shown, setShown] = useState<{ monday: string; play: JournalWeekPlay } | null>(null);
   const [weekError, setWeekError] = useState<string | null>(null);
   const [events, setEvents] = useState<SessionEvent[]>([]);
   const dateInput = useRef<HTMLInputElement>(null);
@@ -83,7 +83,7 @@ export function JournalPage() {
       .getJournalWeek(monday)
       .then((play) => {
         if (cancelled) return;
-        setShown({ monday, start: parseVaultimeDate(monday), play });
+        setShown({ monday, play });
         setWeekError(null);
       })
       .catch((error) => {
@@ -235,11 +235,14 @@ export function JournalPage() {
 
   const failed = weekError && <Notice tone="warning">The week could not be read: {weekError}</Notice>;
   if (!loaded) return null;
-  // Once a week was shown, the header and its steps stay and a failure shows under them.
+  // Once a week was shown, the header and its steps stay. A week that could
+  // not be read heads its notice in place of the week, so the steps go on from it.
   if (!shown) return failed ? <div className="px-(--gutter) pt-12">{failed}</div> : null;
 
-  const { play, start } = shown;
-  const shownOffset = weeksBack(shown.monday);
+  const { play } = shown;
+  const headed = failed ? monday : shown.monday;
+  const start = parseVaultimeDate(headed);
+  const shownOffset = weeksBack(headed);
   const titleOfSession = (sessionId: string | undefined) => {
     const session = sessionId ? sessionsById.get(sessionId) : undefined;
     return (session && byGame.get(session.game_id)?.game.title) ?? "";
@@ -344,19 +347,22 @@ export function JournalPage() {
           </>
         }
       >
-        <PhraseText phrase={sentence} />
+        {!failed && <PhraseText phrase={sentence} />}
       </PageHeader>
 
       <div className="px-(--gutter)">
-        {failed && <div className="mt-6">{failed}</div>}
-        <WeekGames
-          games={play.game_times}
-          byGame={byGame}
-          fillOf={fillOf}
-          longestDay={longestDay}
-          onDay={goToDay}
-        />
-        {days.map((day) => (
+        {failed ? (
+          <div className="mt-6">{failed}</div>
+        ) : (
+          <WeekGames
+            games={play.game_times}
+            byGame={byGame}
+            fillOf={fillOf}
+            longestDay={longestDay}
+            onDay={goToDay}
+          />
+        )}
+        {(failed ? [] : days).map((day) => (
           <DaySection
             key={day.start.getTime()}
             day={day}

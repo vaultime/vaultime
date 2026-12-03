@@ -181,12 +181,14 @@ export function StatsPage() {
     </Notice>
   );
   if (!loaded) return null;
-  // Once play was shown, the header and its steps stay and a failure shows under them.
+  // Once play was shown, the header and its steps stay. A view that could not
+  // be read heads its notice in place of the play, so the steps go on from it.
   if (!shown) return failed ? <div className="px-(--gutter) pt-12">{failed}</div> : null;
 
   const { all, year: yearShown, now: shownAt } = shown;
   const stats = all ?? yearShown;
-  const year = yearShown?.year ?? askedYear;
+  const allHeaded = failed ? view === "all" : all !== null;
+  const year = failed ? askedYear : (yearShown?.year ?? askedYear);
   const current = year === thisYear;
   const top = stats.games[0];
   const sentence = all
@@ -224,8 +226,8 @@ export function StatsPage() {
   return (
     <div className="pb-16">
       <PageHeader
-        overline={all ? (all.firstDay ? `Stats, since ${all.firstDay.getFullYear()}` : "Stats") : `Stats, ${year}`}
-        title={all ? "All time" : current ? "This year" : year === thisYear - 1 ? "Last year" : String(year)}
+        overline={allHeaded ? (all?.firstDay ? `Stats, since ${all.firstDay.getFullYear()}` : "Stats") : `Stats, ${year}`}
+        title={allHeaded ? "All time" : current ? "This year" : year === thisYear - 1 ? "Last year" : String(year)}
         aside={
           <>
             <div role="group" aria-label="Show stats for" className="segmented mr-1">
@@ -272,7 +274,7 @@ export function StatsPage() {
           </>
         }
       >
-        <PhraseText phrase={sentence} />
+        {!failed && <PhraseText phrase={sentence} />}
       </PageHeader>
 
       {yearShown && CAN.shareImages && (
@@ -281,7 +283,7 @@ export function StatsPage() {
 
       {failed && <div className="px-(--gutter) pt-6">{failed}</div>}
 
-      {stats.sessionsCount > 0 && (
+      {!failed && stats.sessionsCount > 0 && (
         <>
           <StatTiles
             label={all ? "All time in numbers" : `${year} in numbers`}

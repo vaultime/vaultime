@@ -54,12 +54,12 @@ describe("the journal", () => {
     await heading("Last week");
   });
 
-  it("keeps the header and its steps when a week cannot be read", { timeout: 20_000 }, async () => {
+  it("heads a week that cannot be read and steps on from it", { timeout: 20_000 }, async () => {
     await openJournal();
     failing.add("get_journal_week");
     fireEvent.click(screen.getByRole("button", { name: "Previous week" }));
     expect(await screen.findByText(/The week could not be read/)).toBeTruthy();
-    expect(screen.getByRole("heading", { level: 1, name: "This week" })).toBeTruthy();
+    expect(screen.getByRole("heading", { level: 1, name: "Last week" })).toBeTruthy();
 
     failing.clear();
     fireEvent.click(screen.getByRole("button", { name: "Previous week" }));
