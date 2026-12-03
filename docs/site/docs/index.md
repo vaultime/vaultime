@@ -7,7 +7,7 @@ Vaultime counts how long you play your games on your PC and your phone, keeps ac
 ## The short version
 
 Local first
-: Everything stays on your PC. There is no account to make and nothing to set up. Cloud backup is an optional extra.
+: Everything stays on your devices. There is no account to make and nothing to set up. Cloud backup is an optional extra.
 
 Three kinds of time
 : Runtime is how long a game was open, active time is how long you actually played and idle time is the rest. See [How playtime is counted](counting.md).
