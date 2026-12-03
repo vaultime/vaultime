@@ -99,6 +99,8 @@ packaging/macos/    Smoke test of the macOS disk image
 packaging/windows/  Smoke test of the Windows setup
 packaging/aur/      PKGBUILD of the vaultime-bin AUR package, made from the deb
 packaging/winget/   winget manifests of the latest release
+fastlane/           Store texts, icon and pictures of the Android app, where
+                    F-Droid looks, drawn by scripts/store-pictures.mjs
 scripts/            Dev helpers: Linux checks, packaging, cloud round trip, site
                     deploy, release version and upload, logo, UI
                     screenshots, layout checks, social preview

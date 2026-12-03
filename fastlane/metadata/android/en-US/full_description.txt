@@ -1,0 +1,20 @@
+Vaultime counts how long you play your games and keeps that history on your own devices. On a phone it reads Android's usage history: each time Vaultime comes to the front, it works out how long each of your games was on screen and writes those sessions after the fact.
+
+What you get
+
+* A library of your games with their covers and the time you played each one.
+* A journal that tells your play week by week in plain sentences.
+* Stats for every year: a calendar of every day, the hours you play and your games month by month.
+* Honest labels. Every session shows where it came from, and a change you make keeps the old values and your reason instead of overwriting the record.
+* One history across devices. Pair the phone with a PC at home over your own network, without a server, or back up to a Vaultime server you run yourself. Each device records its own play and takes in the play of the others.
+* A timer for play away from your devices, like a game on a console.
+
+What it needs
+
+Vaultime asks for usage access, which lets it read how long each app was in front, and you pick which apps are your games. Android keeps its usage history for about ten days, so once a day Vaultime copies the history of your games, and it shows nothing while it does.
+
+What it leaves out
+
+Vaultime needs no account, shows no ads and has no analytics or telemetry. It works offline. Your play leaves the phone only in the backups you make, and a cloud backup is encrypted on the phone before it reaches a server you set up.
+
+Vaultime is free software under the GNU GPL 3.0 or later. The same app runs on Windows and Linux, where it notices when a game starts from any launcher.

@@ -21,6 +21,7 @@ const TIME_ZONES = [
 // out of this list, or it loses the check in the other zones.
 const ZONE_FREE = [
   "src/dev/mock-art.test.ts",
+  "src/dev/store-texts.test.ts",
   "src/features/cloud/credentials.test.ts",
   "src/features/cloud/scan.test.ts",
   "src/lib/crop.test.ts",
