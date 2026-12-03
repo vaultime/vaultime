@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { COMPACT_QUERY } from "@/lib/window-class";
 import { loadSampleData, openApp } from "@/test/app";
@@ -98,6 +98,18 @@ describe("the keys of the app", () => {
     expect(at()).toBe("/journal");
     fireEvent.keyDown(search, { key: "Escape" });
     await heading("This week");
+  });
+
+  it("open a tab's page in the compact shell as its tab does", { timeout: 20_000 }, async () => {
+    compactWindow();
+    const { at, navigate } = openApp("/journal");
+    await heading("This week");
+    ctrl("3");
+    await heading("This year");
+    // In place of the journal, as the tab opens it, so back leaves the stats where they are.
+    act(() => navigate(-1));
+    await heading("This year");
+    expect(at()).toBe("/stats");
   });
 
   it("list the shortcuts in a sheet that leaves no step behind", { timeout: 20_000 }, async () => {

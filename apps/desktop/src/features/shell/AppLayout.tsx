@@ -21,11 +21,12 @@ import { CommandPalette } from "./CommandPalette";
 import { useTabPlaces } from "./history";
 import { CompactTimerBar, LiveBar } from "./LiveBar";
 import { NarrowRail } from "./NarrowRail";
-import { PLACES } from "./places";
+import { PLACES, TABS } from "./places";
 import { Rail } from "./Rail";
 import { ScrollPlaces } from "./ScrollPlaces";
 import { keyIsTaken, opensShortcuts, placeOf } from "./shortcuts";
 import { ShortcutsDialog } from "./ShortcutsDialog";
+import { useGoToTab } from "./tab-link";
 import { TabBar } from "./TabBar";
 import { TopBar } from "./TopBar";
 import { UpdateBanner } from "./UpdateBanner";
@@ -70,12 +71,17 @@ export function AppLayout() {
       { replace: true },
     );
 
+  const goToTab = useGoToTab(() => scroller.current?.scrollTo({ top: 0 }));
+  // Where tabs lead to their pages, as in the tabs, the narrow rail and the rail of a phone, so do their keys.
+  const tabsLead = windowClass !== "expanded" || PHONE;
+
   // The places and the list of shortcuts, which leave fields, menus and dialogs their keys.
   const onShortcut = useEffectEvent((event: KeyboardEvent) => {
     const place = PLACES.find((each) => each.id === placeOf(event));
     if ((!place && !opensShortcuts(event)) || keyIsTaken(event)) return;
     event.preventDefault();
     if (!place) setShortcutsOpen(true);
+    else if (tabsLead && TABS.some((tab) => tab.place === place.id)) goToTab(place.to);
     else if (`${location.pathname}${location.search}` !== place.to) void navigate(place.to);
   });
 
