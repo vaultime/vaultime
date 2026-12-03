@@ -518,12 +518,15 @@ fn library_executables(db: &Database) -> Result<HashSet<String>> {
 
 /// Picks the most likely game binary in an install folder.
 ///
-/// A Mac game is its app bundle, whose own program runs. Else the game
-/// binary is usually the biggest program, so size is the base score.
-/// An Unreal `-Shipping` build always wins, a name that matches the title gets
-/// a big head start and files in the top folder a small one.
+/// On a Mac a game is its app bundle, whose own program runs, and elsewhere
+/// nothing in a bundle runs. Else the game binary is usually the biggest
+/// program, so size is the base score. An Unreal `-Shipping` build always
+/// wins, a name that matches the title gets a big head start and files in the
+/// top folder a small one.
 pub(crate) fn find_main_executable(install_dir: &Path, title: &str) -> Option<PathBuf> {
-    if let Some(program) = bundle::in_folder(install_dir).and_then(|app| bundle::program(&app)) {
+    if ON_MAC
+        && let Some(program) = bundle::in_folder(install_dir).and_then(|app| bundle::program(&app))
+    {
         return Some(program);
     }
     let title_words = significant_words(title);
@@ -531,6 +534,7 @@ pub(crate) fn find_main_executable(install_dir: &Path, title: &str) -> Option<Pa
         .max_depth(EXECUTABLE_SCAN_DEPTH)
         .follow_links(false)
         .into_iter()
+        .filter_entry(|entry| ON_MAC || !bundle::is_bundle(entry.path()))
         .filter_map(std::result::Result::ok)
         .filter(|entry| entry.file_type().is_file() && is_executable(entry.path()))
         .filter(|entry| metadata::is_likely_game_executable(&entry.file_name().to_string_lossy()))
@@ -552,6 +556,10 @@ pub(crate) fn find_main_executable(install_dir: &Path, title: &str) -> Option<Pa
         })
         .map(walkdir::DirEntry::into_path)
 }
+
+/// Whether this build runs on macOS, the only system that runs what an app
+/// bundle holds. Games built for every system ship a `.app` beside the `.exe`.
+pub(crate) const ON_MAC: bool = cfg!(target_os = "macos");
 
 /// Lowercase letters and digits only, "Hades II" gives "hadesii".
 fn normalize(text: &str) -> String {
@@ -1046,6 +1054,7 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
+    #[cfg(target_os = "macos")]
     #[test]
     fn a_mac_game_is_the_program_of_its_bundle() {
         let root = crate::test_support::scratch("exe-bundle");
@@ -1056,6 +1065,41 @@ mod tests {
         )
         .unwrap();
         assert_eq!(find_main_executable(&root, "Celeste"), Some(program));
+    }
+
+    /// A game built for every system keeps the program that runs here beside
+    /// its Mac bundle.
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn the_program_beside_a_mac_bundle_stays_the_game() {
+        let root = crate::test_support::scratch("exe-beside-bundle");
+        let mac = bundle::write_bundle(&root.join("Celeste.app"), "Celeste");
+        let program = root.join(if cfg!(windows) {
+            "Celeste.exe"
+        } else {
+            "Celeste.x86_64"
+        });
+        std::fs::File::create(&program)
+            .unwrap()
+            .set_len(1_000_000)
+            .unwrap();
+        // Big enough to win on size alone where the execute bit makes it a
+        // program, as on a Mac.
+        std::fs::File::create(&mac)
+            .unwrap()
+            .set_len(200_000_000)
+            .unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&mac, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+
+        assert_eq!(find_main_executable(&root, "Celeste"), Some(program));
+        assert_eq!(
+            find_main_executable(&root.join("Celeste.app"), "Celeste"),
+            None
+        );
     }
 
     #[test]

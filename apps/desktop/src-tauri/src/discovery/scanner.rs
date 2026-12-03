@@ -14,7 +14,7 @@ use crate::db::connection::Database;
 use crate::error::Result;
 use crate::paths::path_key;
 
-use super::{DiscoveredGame, bundle, is_executable, library_executables, metadata};
+use super::{DiscoveredGame, ON_MAC, bundle, is_executable, library_executables, metadata};
 
 /// Scans the given folders for game executables.
 ///
@@ -61,7 +61,8 @@ struct Found {
 }
 
 /// The programs in `root`. Of a macOS app bundle only the program its
-/// `Info.plist` names, never the helpers and libraries inside it.
+/// `Info.plist` names, never the helpers and libraries inside it, and off a
+/// Mac none.
 fn programs_in(root: &Path) -> Vec<Found> {
     let mut found = Vec::new();
     let mut walk = WalkDir::new(root)
@@ -73,7 +74,7 @@ fn programs_in(root: &Path) -> Vec<Found> {
         let path = entry.path();
         if entry.file_type().is_dir() && bundle::is_bundle(path) {
             walk.skip_current_dir();
-            if let Some(program) = bundle::program(path) {
+            if ON_MAC && let Some(program) = bundle::program(path) {
                 let name = path.file_stem().unwrap_or_default().to_string_lossy();
                 found.push(Found {
                     program,
@@ -195,6 +196,7 @@ mod tests {
         );
     }
 
+    #[cfg(target_os = "macos")]
     #[test]
     fn takes_only_the_program_an_app_bundle_names() {
         let root = crate::test_support::scratch("scan-bundle");
@@ -222,6 +224,33 @@ mod tests {
             found[0].folder.as_deref(),
             Some(root.join("Velvet_Static.app").as_path())
         );
+    }
+
+    /// A game built for every system ships its Mac bundle beside the program
+    /// that runs here, and nothing in the bundle runs off a Mac.
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn offers_nothing_from_an_app_bundle_off_a_mac() {
+        let root = crate::test_support::scratch("scan-beside-bundle");
+        let mac = bundle::write_bundle(&root.join("Velvet_Static.app"), "VelvetStatic");
+        let program = root.join(if cfg!(windows) {
+            "VelvetStatic.exe"
+        } else {
+            "VelvetStatic.x86_64"
+        });
+        std::fs::write(&program, b"").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&mac, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+
+        let found: Vec<_> = programs_in(&root)
+            .into_iter()
+            .map(|found| found.program)
+            .collect();
+        assert_eq!(found, [program]);
+        assert!(mac.is_file());
     }
 
     #[cfg(windows)]
