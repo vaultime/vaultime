@@ -42,7 +42,7 @@ describe("the command palette", () => {
     }
   });
 
-  it("opens a view of the page in front as a new page and a dialog in its place", { timeout: 20_000 }, async () => {
+  it("opens a view of the page in front as a new page, and the page and a dialog in its place", { timeout: 20_000 }, async () => {
     const { at, navigate } = openApp("/home");
     act(() => navigate("/library"));
     await heading("All games");
@@ -50,6 +50,8 @@ describe("the command palette", () => {
     expect(at()).toBe("/library?favorites=1");
     act(() => navigate(-1));
     await waitFor(() => expect(at()).toBe("/library"));
+    await pick("All games");
+    expect(at()).toBe("/library");
 
     await pick("Discover games");
     expect(at()).toBe("/library?discover=1");

@@ -239,12 +239,12 @@ export function CommandPalette({
       onOpenChange(false);
       // The page it goes to shows how it went, like Settings, About for the update check.
       if (command.run) void command.run().catch(logFailure(command.label));
-      // A dialog of the page in front takes its place in the history, so
-      // closing it, also with Android's back, leaves no step behind.
+      // The page in front and a dialog of it take its place in the history,
+      // so going on or closing it, also with Android's back, leaves no step behind.
       const target = new URL(command.to, window.location.origin);
-      navigate(command.to, {
-        replace: target.pathname === location.pathname && otherDialogOpen(target.searchParams, false),
-      });
+      const here = target.pathname === location.pathname;
+      const same = here && target.search === location.search && target.hash === location.hash;
+      navigate(command.to, { replace: same || (here && otherDialogOpen(target.searchParams, false)) });
       return;
     }
     setRunning(true);
