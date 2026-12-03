@@ -17,7 +17,7 @@ const badgeVariants = cva(
         secondary: "border-faint text-faint",
         amber: "border-amber text-amber",
         sky: "border-sky text-sky",
-        outline: "border-hairline text-soft",
+        outline: "border-faint text-soft",
       },
     },
     defaultVariants: {
