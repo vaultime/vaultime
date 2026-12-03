@@ -19,10 +19,11 @@ export function WeekClock({ weekClock }: { weekClock: number[][] }) {
 
   return (
     // Each dot is a picture of its own, so a screen reader reads its time.
+    // Capped, so in a wide window the dots and the chart stay in proportion.
     <div
       role="group"
       aria-label="Active time by weekday and hour"
-      className="grid gap-y-1"
+      className="grid max-w-[48rem] gap-y-1"
       style={{ gridTemplateColumns: `auto repeat(${hours}, minmax(0, 1fr))` }}
     >
       {weekClock.map((row, weekday) => [
