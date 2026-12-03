@@ -3,12 +3,13 @@
 
 import { useEffect, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router";
-import { ExternalLink, Eye, RotateCcw, ScrollText, Sparkles } from "lucide-react";
+import { Eye, RotateCcw } from "lucide-react";
 import { Notice, PageHeader, PageRow, PageSection } from "@/components/layout/Page";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import { useLibrary } from "@/features/library/library-context";
 import { useSettings, type SettingsState } from "@/features/settings/settings-context";
+import { AboutSection } from "@/features/settings/AboutSection";
 import { AppearanceSection } from "@/features/settings/AppearanceSection";
 import { CloudBackupSection } from "@/features/settings/CloudBackupSection";
 import { DetectionSection } from "@/features/settings/DetectionSection";
@@ -17,20 +18,13 @@ import { ExportSection } from "@/features/settings/ExportSection";
 import { IdleStepper } from "@/features/settings/IdleStepper";
 import { IgnoredSection } from "@/features/settings/IgnoredSection";
 import { LocalBackupsSection } from "@/features/settings/LocalBackupsSection";
-import { NoticesDialog } from "@/features/settings/NoticesDialog";
-import { UpdatesRow } from "@/features/settings/UpdatesRow";
 import { OtherPcsSection } from "@/features/settings/OtherPcsSection";
 import { PairedDevicesSection } from "@/features/settings/PairedDevicesSection";
 import { SyncFolderSection } from "@/features/settings/SyncFolderSection";
 import { ThisPcSection } from "@/features/settings/ThisPcSection";
 import { WindowSection } from "@/features/settings/WindowSection";
-import { WhatsNewDialog } from "@/features/updates/WhatsNewDialog";
-import {
-  COPYRIGHT_NOTICE,
-  IDLE_SAVE_DELAY_MS,
-  VAULTIME_URL,
-} from "@/lib/constants";
-import { autostartEnabled, CAN, DEVICE, disableAutostart, enableAutostart, MAC, openUrl, relaunch } from "@/lib/platform";
+import { IDLE_SAVE_DELAY_MS } from "@/lib/constants";
+import { autostartEnabled, CAN, DEVICE, disableAutostart, enableAutostart, MAC, relaunch } from "@/lib/platform";
 import { SETTINGS, type SettingSpec } from "@/lib/settings";
 import * as api from "@/lib/tauri";
 import type { BackupSnapshot, TrackingDiagnostics, TrayStatus } from "@/lib/types";
@@ -47,12 +41,6 @@ const TRAY_HINTS: Record<TrayStatus, string> = {
   hidden: "No tray icons here, so closing minimizes Vaultime.",
   none: "No tray here, so closing quits Vaultime.",
 };
-
-const LINKS = [
-  { label: "Website", url: VAULTIME_URL },
-  { label: "Changelog", url: `${VAULTIME_URL}/changelog.html` },
-  { label: "Privacy policy", url: `${VAULTIME_URL}/privacy.html` },
-];
 
 /** What the switches of the page show for the saved settings. */
 function switchesFrom(get: SettingsState["get"]) {
@@ -93,7 +81,6 @@ export function SettingsPage() {
   });
   const [appVersion, setAppVersion] = useState<string | null>(null);
   const [restartRequired, setRestartRequired] = useState(false);
-  const [showingNotices, setShowingNotices] = useState(false);
   const [release, setRelease] = useState<Release | null>(null);
   const [showingWhatsNew, setShowingWhatsNew] = useState(false);
   const [tray, setTray] = useState<TrayStatus>("none");
@@ -424,45 +411,12 @@ export function SettingsPage() {
         )}
 
         {CAN.goOnline && (
-          <>
-            <PageSection title="About">
-              <PageRow label="Version">
-                <span className="font-mono">{appVersion ?? "unknown"}</span>
-              </PageRow>
-              <UpdatesRow />
-              <PageRow label="Copyright">{COPYRIGHT_NOTICE}</PageRow>
-              <PageRow label="License">GPL 3.0 or later</PageRow>
-              <div className="mt-5 flex flex-wrap gap-2">
-                {LINKS.map((link) => (
-                  <Button key={link.url} variant="outline" size="sm" onClick={() => openUrl(link.url).catch(logFailure(`opening ${link.url}`))}>
-                    <ExternalLink className="size-3.5" />
-                    {link.label}
-                  </Button>
-                ))}
-                {release && (
-                  <Button variant="outline" size="sm" onClick={() => setShowingWhatsNew(true)}>
-                    <Sparkles className="size-3.5" />
-                    What's new
-                  </Button>
-                )}
-                <Button variant="outline" size="sm" onClick={() => setShowingNotices(true)}>
-                  <ScrollText className="size-3.5" />
-                  Third-party notices
-                </Button>
-              </div>
-              {showingNotices && <NoticesDialog onClose={() => setShowingNotices(false)} />}
-              {release && showingWhatsNew && (
-                <WhatsNewDialog
-                  release={release}
-                  onClose={() => {
-                    setShowingWhatsNew(false);
-                    // Seen here, the line over the page goes too.
-                    save(SETTINGS.whatsNewSeen, release.version).catch(() => {});
-                  }}
-                />
-              )}
-            </PageSection>
-          </>
+          <AboutSection
+            version={appVersion}
+            release={release}
+            showingWhatsNew={showingWhatsNew}
+            onShowWhatsNew={setShowingWhatsNew}
+          />
         )}
       </div>
     </div>
