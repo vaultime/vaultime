@@ -45,7 +45,6 @@ import {
   type GameSummary,
 } from "./library-context";
 
-/** Games, sessions, covers and the live session, shared by the shell and pages. */
 /** Where the window loads each game's cover from, at one of its sizes. */
 function urlsByGame(assets: GameAssetView[], size: "thumb_url" | "image_url"): Record<string, string> {
   return Object.fromEntries(
@@ -80,6 +79,7 @@ function tintsOfCovers(assets: GameAssetView[], current: Record<string, ArtTintO
   return same ? current : next;
 }
 
+/** Games, sessions, covers and the live session, shared by the shell and pages. */
 export function LibraryProvider({ children }: { children: ReactNode }) {
   const [games, setGames] = useState<Game[]>([]);
   const [sessions, setSessions] = useState<Session[]>([]);

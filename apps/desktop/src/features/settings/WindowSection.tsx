@@ -43,7 +43,7 @@ export function WindowSection() {
 
   async function choose(choice: WindowSizeChoice) {
     // The radios stay enabled while the window changes, so the focus stays on
-    // them, and a second change waits for the first.
+    // them, and a second change meanwhile is left out.
     if (busy) return;
     setBusy(true);
     setError(null);

@@ -36,7 +36,7 @@ export function yearSentence({
   return { before: `${lead} `, em: topTitle, after: ` led with ${amountWords(topMs)}.` };
 }
 
-/** "Four hundred hours on 210 days since March 2024. *Elden Ring* led with ninety hours." */
+/** "Four hundred hours on two hundred ten days since March 2024. *Elden Ring* led with ninety hours." */
 export function allTimeSentence({
   playedMs,
   daysPlayed,

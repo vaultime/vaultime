@@ -160,7 +160,7 @@ describe("buildShareCard", () => {
     expect(phraseString(card.sentence)).toBe("A quiet year of two days, all of it in Celeste.");
   });
 
-  it("lights each day of the year by its active time and leaves days to come dark", () => {
+  it("lights each day of the year by its time with a game running and leaves days to come dark", () => {
     const card = cardFor([
       session(at(2026, 1, 1, 10), 20, { id: "short" }),
       session(at(2026, 1, 2, 10), 300, { id: "long" }),

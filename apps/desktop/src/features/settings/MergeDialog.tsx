@@ -94,7 +94,7 @@ export function MergeDialog({
   }
 
   return (
-    // A merge that runs holds the downloaded backup, so the dialog stays until it ends.
+    // A merge that runs reads the copy its preview put together, so the dialog stays until it ends.
     <Dialog open onOpenChange={(open) => !open && !merging && onClose()}>
       <DialogContent className="sm:max-w-xl">
         <DialogHeader>

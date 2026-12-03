@@ -13,7 +13,7 @@ import { useCloudSession } from "./cloud-context";
 import { DEVICE, PHONE } from "@/lib/platform";
 import { PhoneLinkDialog } from "./PhoneLinkDialog";
 
-/** Every PC signed in to the account, and signing out the ones gone. */
+/** Every device signed in to the account, and signing out the ones gone. */
 export function RegisteredPcsSection({ onError }: { onError: (message: string | null) => void }) {
   const { account, homeNetwork, listDevices, removeDevice } = useCloudSession();
   const [devices, setDevices] = useState<CloudDevice[] | null>(null);

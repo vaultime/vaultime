@@ -75,7 +75,7 @@ export const LIVE_TICK_MS = SECOND_MS;
  */
 export const MAX_TICK_GAP_MS = 60 * SECOND_MS;
 
-/** Idle threshold shown until the settings load. Same as DEFAULT_IDLE_THRESHOLD_SECS in constants.rs. */
+/** Idle threshold for a missing or unreadable setting. Same as DEFAULT_IDLE_THRESHOLD_SECS in constants.rs. */
 export const DEFAULT_IDLE_THRESHOLD_SECS = 300;
 
 /** Lowest idle threshold the settings accept. Same as MIN_IDLE_THRESHOLD_SECS in constants.rs. */

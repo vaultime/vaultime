@@ -88,9 +88,11 @@ export const PLACES: Place[] = [
 ];
 
 /**
- * The tabs of the compact shell, in order: the pages a phone switches
- * between, each named for what it holds. Settings and Cloud open from the
- * app bar.
+ * The places a phone switches between, in order, each named for what it
+ * holds: the tabs of the compact shell, where Settings and Cloud open from
+ * the app bar, the narrow rail of a medium window, with Settings and Cloud
+ * at its foot, and the links of a phone's rail, which lead there as the
+ * tabs do.
  */
 export const TABS: { place: string; label: string }[] = [
   { place: "page-home", label: "Home" },
