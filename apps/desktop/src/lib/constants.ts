@@ -97,6 +97,8 @@ export const DOWNLOAD_PAGE_URL = `${VAULTIME_URL}/#download`;
 
 /** The bug report form on GitHub, opened plain, as the details the player copies stay out of the address. */
 export const ISSUE_FORM_URL = "https://github.com/vaultime/vaultime/issues/new?template=bug_report.yml";
+/** How long Settings, About says the details were copied and where they go, long enough to read it. */
+export const REPORT_COPIED_NOTE_MS = 8_000;
 
 /** Copyright notice in the rail and in Settings, the holder of the SPDX headers. */
 export const COPYRIGHT_NOTICE = "© 2026 Dominik Schwimmbeck";

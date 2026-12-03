@@ -417,7 +417,6 @@ export function SettingsPage() {
             release={release}
             showingWhatsNew={showingWhatsNew}
             onShowWhatsNew={setShowingWhatsNew}
-            onError={setError}
           />
         )}
       </div>

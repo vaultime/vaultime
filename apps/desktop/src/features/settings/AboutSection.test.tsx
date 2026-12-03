@@ -1,11 +1,12 @@
 // SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { AppearanceContext } from "@/features/appearance/appearance-context";
 import { SettingsContext } from "@/features/settings/settings-context";
 import { UpdateContext, type UpdateState } from "@/features/updates/update-context";
+import { REPORT_COPIED_NOTE_MS } from "@/lib/constants";
 import { openUrl } from "@/lib/platform";
 import * as api from "@/lib/tauri";
 import { fakeSettings } from "@/test/settings";
@@ -25,7 +26,7 @@ const updates: UpdateState = {
   install: vi.fn(async () => {}),
 };
 
-function renderSection(onError = vi.fn()) {
+function renderSection() {
   render(
     <SettingsContext.Provider value={fakeSettings({})}>
       <AppearanceContext.Provider value={{ appearance: { textSize: 130 } } as never}>
@@ -45,13 +46,11 @@ function renderSection(onError = vi.fn()) {
             release={null}
             showingWhatsNew={false}
             onShowWhatsNew={vi.fn()}
-            onError={onError}
           />
         </UpdateContext.Provider>
       </AppearanceContext.Provider>
     </SettingsContext.Provider>,
   );
-  return onError;
 }
 
 describe("AboutSection", () => {
@@ -89,10 +88,37 @@ describe("AboutSection", () => {
     expect(api.openLogFolder).toHaveBeenCalledOnce();
   });
 
-  it("says so when the clipboard is refused", async () => {
+  it("says in the row when the log folder does not open, until the next try", async () => {
+    vi.mocked(api.openLogFolder).mockRejectedValueOnce(new Error("could not open the log folder: no file manager"));
+    renderSection();
+    fireEvent.click(screen.getByRole("button", { name: "Open the log folder" }));
+    expect((await screen.findByText("Could not open the log folder: no file manager")).className).toContain("text-amber");
+    fireEvent.click(screen.getByRole("button", { name: "Open the log folder" }));
+    await waitFor(() => expect(screen.queryByText(/no file manager/)).toBeNull());
+    expect(screen.getByText(/^What Vaultime did/)).toBeTruthy();
+  });
+
+  it("says in the row when the clipboard is refused", async () => {
     writeText.mockRejectedValueOnce(new Error("denied"));
-    const onError = renderSection();
+    renderSection();
     fireEvent.click(screen.getByRole("button", { name: "Copy details" }));
-    await waitFor(() => expect(onError).toHaveBeenCalledWith("This system does not let Vaultime use the clipboard."));
+    const refused = await screen.findByText("This system does not let Vaultime use the clipboard.");
+    expect(refused.className).toContain("text-amber");
+    expect(refused.getAttribute("role")).toBe("status");
+  });
+
+  it("lets the note of a copy go again after a while", async () => {
+    vi.useFakeTimers();
+    try {
+      renderSection();
+      fireEvent.click(screen.getByRole("button", { name: "Copy details" }));
+      await act(async () => {});
+      expect(screen.getByText(/^Copied\./)).toBeTruthy();
+      act(() => vi.advanceTimersByTime(REPORT_COPIED_NOTE_MS));
+      expect(screen.queryByText(/^Copied\./)).toBeNull();
+      expect(screen.getByText(/^Copy the details of this PC first/)).toBeTruthy();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

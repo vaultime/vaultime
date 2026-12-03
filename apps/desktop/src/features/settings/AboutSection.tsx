@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Bug, Copy, ExternalLink, FolderOpen, ScrollText, Sparkles } from "lucide-react";
 import { PageRow, PageSection } from "@/components/layout/Page";
 import { Button } from "@/components/ui/button";
@@ -10,7 +10,7 @@ import { useSettings } from "@/features/settings/settings-context";
 import { NoticesDialog } from "@/features/settings/NoticesDialog";
 import { UpdatesRow } from "@/features/settings/UpdatesRow";
 import { WhatsNewDialog } from "@/features/updates/WhatsNewDialog";
-import { COPYRIGHT_NOTICE, ISSUE_FORM_URL, VAULTIME_URL } from "@/lib/constants";
+import { COPYRIGHT_NOTICE, ISSUE_FORM_URL, REPORT_COPIED_NOTE_MS, VAULTIME_URL } from "@/lib/constants";
 import { windowSize } from "@/lib/page-environment";
 import { DEVICE, openUrl, PHONE } from "@/lib/platform";
 import { reportDetails } from "@/lib/report";
@@ -39,7 +39,6 @@ export function AboutSection({
   release,
   showingWhatsNew,
   onShowWhatsNew,
-  onError,
 }: {
   version: string | null;
   diagnostics: TrackingDiagnostics | null;
@@ -47,13 +46,20 @@ export function AboutSection({
   release: Release | null;
   showingWhatsNew: boolean;
   onShowWhatsNew: (showing: boolean) => void;
-  onError: (message: string) => void;
 }) {
   const { save } = useSettings();
   const { appearance } = useAppearance();
   const windowClass = useWindowClass();
   const [showingNotices, setShowingNotices] = useState(false);
-  const [copied, setCopied] = useState(false);
+  // How the last copy went, a new one each time so its note shows anew. Its row says so, in view of the button.
+  const [copy, setCopy] = useState<{ copied: boolean } | null>(null);
+  const [logsFailure, setLogsFailure] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!copy?.copied) return;
+    const timer = setTimeout(() => setCopy(null), REPORT_COPIED_NOTE_MS);
+    return () => clearTimeout(timer);
+  }, [copy]);
 
   async function copyDetails() {
     const size = windowSize() ?? { width: window.innerWidth, height: window.innerHeight };
@@ -68,10 +74,15 @@ export function AboutSection({
     });
     try {
       await navigator.clipboard.writeText(text);
-      setCopied(true);
+      setCopy({ copied: true });
     } catch {
-      onError("This system does not let Vaultime use the clipboard.");
+      setCopy({ copied: false });
     }
+  }
+
+  function openLogs() {
+    setLogsFailure(null);
+    api.openLogFolder().catch((error) => setLogsFailure(describeError(error)));
   }
 
   return (
@@ -83,9 +94,13 @@ export function AboutSection({
       <PageRow
         label="Report a problem"
         hint={
-          copied
-            ? "Copied. Paste them into the form under Details from Vaultime."
-            : `Copy the details of this ${DEVICE} first and paste them into the form on GitHub. They name no games, folders or accounts.`
+          <span role="status" className={copy?.copied === false ? "text-amber" : undefined}>
+            {copy === null
+              ? `Copy the details of this ${DEVICE} first and paste them into the form on GitHub. They name no games, folders or accounts.`
+              : copy.copied
+                ? "Copied. Paste them into the form under Details from Vaultime."
+                : "This system does not let Vaultime use the clipboard."}
+          </span>
         }
       >
         <span className="flex flex-wrap justify-end gap-2">
@@ -100,12 +115,15 @@ export function AboutSection({
         </span>
       </PageRow>
       {!PHONE && (
-        <PageRow label="Logs" hint="What Vaultime did, for a report. They name games and folders, so look through them before you share them.">
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => api.openLogFolder().catch((error) => onError(describeError(error)))}
-          >
+        <PageRow
+          label="Logs"
+          hint={
+            <span role="status" className={logsFailure ? "text-amber" : undefined}>
+              {logsFailure ?? "What Vaultime did, for a report. They name games and folders, so look through them before you share them."}
+            </span>
+          }
+        >
+          <Button variant="outline" size="sm" onClick={openLogs}>
             <FolderOpen className="size-3.5" />
             Open the log folder
           </Button>
