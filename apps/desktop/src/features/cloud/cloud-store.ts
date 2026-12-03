@@ -259,7 +259,11 @@ export class CloudStore {
     }
     try {
       const done = await this.signedIn(cloudMergeDue);
-      this.setFor(generation, { waitingMerges: done.filter((merge) => merge.outcome !== "merged") });
+      const waiting = done.filter((merge) => merge.outcome !== "merged");
+      // The same list again keeps the one there, so a check that changed nothing draws nothing.
+      if (JSON.stringify(waiting) !== JSON.stringify(this.state.waitingMerges)) {
+        this.setFor(generation, { waitingMerges: waiting });
+      }
     } catch (error) {
       void warn(`automatic merge from the cloud failed: ${describeError(error)}`);
     }
