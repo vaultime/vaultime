@@ -31,19 +31,18 @@ class UsageJournalWorker(context: Context, params: WorkerParameters) : Worker(co
       return Result.success()
     }
     val now = System.currentTimeMillis()
+    val clock = UsageHistory.clock(context, now)
     // From where the last copy ended, as Android may hold a run back for
-    // days, but never before the oldest history Android keeps. A clock that
-    // ran ahead left a place past now, which counts as none.
+    // days, moved as Android moved its history since.
     val copiedFile = File(dir, COPIED_UNTIL_FILE)
     val oldest = now - TimeUnit.DAYS.toMillis(KEPT_DAYS)
-    val copiedUntil = copiedFile.takeIf { it.isFile }?.readText()?.trim()?.toLongOrNull()
-    val from = copiedUntil?.takeIf { it <= now }?.coerceAtLeast(oldest) ?: oldest
-    val events = UsageHistory.read(context, from, now, packages)
+    val start = CopiedUntil.start(copiedFile.takeIf { it.isFile }?.readText(), clock, now, oldest)
+    val events = UsageHistory.read(context, start.fromMs, now, packages)
     if (events.isNotEmpty()) {
       val day = File(dir, "${LocalDate.now()}.$JOURNAL_EXTENSION")
       day.appendText(events.joinToString(separator = "\n", postfix = "\n") { it.toString() })
     }
-    copiedFile.writeText(now.toString())
+    copiedFile.writeText(CopiedUntil.line(now, start.clock))
     return Result.success()
   }
 
@@ -54,8 +53,8 @@ class UsageJournalWorker(context: Context, params: WorkerParameters) : Worker(co
     const val JOURNAL_EXTENSION = "jsonl"
     const val PACKAGES_FILE = "packages"
 
-    // Where the last copy ended, in milliseconds since 1970. The core reads
-    // an event that two copies hold once.
+    // Where the last copy ended, in milliseconds since 1970, with the clock
+    // it counted in. The core reads an event that two copies hold once.
     private const val COPIED_UNTIL_FILE = "copied-until"
     // How far back Android keeps the usage history, as USAGE_FIRST_READ_MS
     // in the core's constants.rs.

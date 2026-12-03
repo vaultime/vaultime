@@ -26,7 +26,7 @@ Inside the data folder:
 : The background picture, if you set one.
 
 `usage-journal`
-: On a phone, a file for each daily copy of Android's usage history of your games, `packages`, the games you picked by their package names, which the copy reads, and `copied-until`, when the last copy ended. [What Vaultime reads](#what-vaultime-reads-on-your-devices) says which copies stay.
+: On a phone, a file for each daily copy of Android's usage history of your games, `packages`, the games you picked by their package names, which the copy reads, and `copied-until`, when the last copy ended, with Android's count of the phone's starts and when the phone started by its clock, so the next copy can follow a clock you set. [What Vaultime reads](#what-vaultime-reads-on-your-devices) says which copies stay.
 
 `app-icons`
 : On a phone, the covers made from the icons of your games.

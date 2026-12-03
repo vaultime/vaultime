@@ -298,7 +298,8 @@ pub const USAGE_READ_UNTIL_SETTING: &str = "usage_read_until";
 pub const USAGE_READ_CLOCK_SETTING: &str = "usage_read_clock";
 /// Largest change of a phone's clock that a read leaves alone, keeping the
 /// clock it counted in before, as Android moves its stored usage history
-/// only for a larger one.
+/// only for a larger one. Same as `CLOCK_SET_MS` in `PhoneClock.kt`, which
+/// the journal worker follows the clock with.
 pub const USAGE_CLOCK_SET_MS: i64 = 2_000;
 /// How far before the place the last read stopped a read of the usage
 /// history starts again when it cannot tell how far the phone's clock was

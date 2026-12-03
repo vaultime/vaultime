@@ -95,9 +95,7 @@ class UsagePlugin(private val activity: Activity) : Plugin(activity) {
       .put("wallMs", System.currentTimeMillis())
       .put("sinceBootMs", SystemClock.elapsedRealtime())
     // A phone that keeps no count leaves it out, and the core follows nothing.
-    Settings.Global.getString(activity.contentResolver, Settings.Global.BOOT_COUNT)
-      ?.toLongOrNull()
-      ?.let { clocks.put("boot", it) }
+    UsageHistory.bootCount(activity)?.let { clocks.put("boot", it) }
     invoke.resolve(clocks)
   }
 

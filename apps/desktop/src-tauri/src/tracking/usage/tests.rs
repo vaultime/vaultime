@@ -151,6 +151,14 @@ fn the_phone_reads_the_kinds_and_writes_the_journal_the_core_expects() {
         worker.contains(&format!("const val KEPT_DAYS = {kept_days}L")),
         "the worker copies as far back as the first read goes"
     );
+    let clock = std::fs::read_to_string(kotlin.join("PhoneClock.kt")).unwrap();
+    assert!(
+        clock.contains(&format!(
+            "const val CLOCK_SET_MS = {}L",
+            crate::constants::USAGE_CLOCK_SET_MS
+        )),
+        "the worker follows the clock as a read does"
+    );
 }
 
 #[test]
