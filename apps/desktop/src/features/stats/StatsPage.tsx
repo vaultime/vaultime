@@ -255,20 +255,23 @@ export function StatsPage() {
                     Share your year
                   </Button>
                 )}
-                <StepButton
-                  label="Previous year"
-                  disabled={earliest >= askedYear}
-                  onClick={() => goToYear(askedYear - 1)}
-                >
-                  <ChevronLeft className="size-[18px]" strokeWidth={1.8} />
-                </StepButton>
-                <StepButton
-                  label="Next year"
-                  disabled={askedYear >= thisYear}
-                  onClick={() => goToYear(askedYear + 1)}
-                >
-                  <ChevronRight className="size-[18px]" strokeWidth={1.8} />
-                </StepButton>
+                {/* The two steps wrap as a pair. */}
+                <span className="flex gap-2.5">
+                  <StepButton
+                    label="Previous year"
+                    disabled={earliest >= askedYear}
+                    onClick={() => goToYear(askedYear - 1)}
+                  >
+                    <ChevronLeft className="size-[18px]" strokeWidth={1.8} />
+                  </StepButton>
+                  <StepButton
+                    label="Next year"
+                    disabled={askedYear >= thisYear}
+                    onClick={() => goToYear(askedYear + 1)}
+                  >
+                    <ChevronRight className="size-[18px]" strokeWidth={1.8} />
+                  </StepButton>
+                </span>
               </>
             )}
           </>
