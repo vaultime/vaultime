@@ -17,7 +17,6 @@ import app.tauri.plugin.Plugin
 import java.io.File
 import java.io.FileNotFoundException
 import java.io.IOException
-import java.io.InputStream
 import java.io.OutputStream
 import java.util.concurrent.Executors
 
@@ -84,15 +83,20 @@ class DocumentsPlugin(private val activity: Activity) : Plugin(activity) {
     }
   }
 
-  /** Copies the document at `uri`, which the player picked to open, to the file at `path`. */
+  /**
+   * Copies the document at `uri`, which the player picked to open, to the
+   * file at `path`, at most `maxBytes` of it. One its provider names as
+   * larger is refused before any of it is copied.
+   */
   @Command
   fun openFrom(invoke: Invoke) {
     val args = invoke.parseArgs(DocumentArgs::class.java)
     inBackground(invoke) {
       val uri = Uri.parse(args.uri)
+      val size = queried(uri, OpenableColumns.SIZE) { it.getLong(0) }
       val input = granted { activity.contentResolver.openInputStream(uri) }
         ?: throw IOException("Android did not let Vaultime read the file you picked.")
-      input.use { copyAtMost(it, File(args.path), args.maxBytes) }
+      input.use { BoundedCopy.copy(it, size, args.maxBytes) { File(args.path).outputStream() } }
       invoke.resolve(JSObject().put("name", displayName(uri)))
     }
   }
@@ -116,20 +120,6 @@ class DocumentsPlugin(private val activity: Activity) : Plugin(activity) {
     } catch (_: IllegalArgumentException) {
       null
     }
-
-  private fun copyAtMost(input: InputStream, target: File, maxBytes: Long) {
-    target.outputStream().use { output ->
-      val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
-      var copied = 0L
-      while (true) {
-        val read = input.read(buffer)
-        if (read < 0) break
-        copied += read
-        if (copied > maxBytes) throw IOException("The file you picked is too large to be a Vaultime backup.")
-        output.write(buffer, 0, read)
-      }
-    }
-  }
 
   /** The name the picker showed for `uri`, where its provider tells it. */
   private fun displayName(uri: Uri): String? = queried(uri, OpenableColumns.DISPLAY_NAME) { it.getString(0) }
