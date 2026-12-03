@@ -44,11 +44,12 @@ done
 
 cd "$repo/apps/desktop"
 test -d node_modules || npm ci --no-audit --no-fund >/dev/null
-npx tauri android build --ci --apk --target "$@"
-# The Rust of each target is built already, so this only packs it again.
+# Gradle packs the APK of each target in the same run, as a second run of
+# Tauri would build the pages again and with them the Rust of every target.
 if [ "$#" -gt 1 ]; then
-  npx tauri android build --ci --apk --split-per-abi --target "$@"
+  export ORG_GRADLE_PROJECT_vaultimeApkPerTarget=true
 fi
+npx tauri android build --ci --apk --target "$@"
 # The Kotlin tests, of what needs no phone.
 (cd src-tauri/gen/android && ./gradlew --console=plain --quiet testUniversalDebugUnitTest)
 

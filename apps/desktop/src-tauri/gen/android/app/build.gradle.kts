@@ -89,6 +89,17 @@ rust {
     rootDirRel = "../../../"
 }
 
+// With vaultimeApkPerTarget the APK for every target Tauri builds comes with
+// one for each of them, which is smaller, from the same build of the core.
+if (providers.gradleProperty("vaultimeApkPerTarget").isPresent) {
+    afterEvaluate {
+        val targets = (findProperty("archList") as? String)?.split(',').orEmpty()
+        tasks.named("assembleUniversalRelease") {
+            dependsOn(targets.map { "assemble${it.replaceFirstChar(Char::uppercase)}Release" })
+        }
+    }
+}
+
 // The Kotlin half of the core's certificate checks, published by its crate
 // next to the code and asked for nothing else.
 repositories {
