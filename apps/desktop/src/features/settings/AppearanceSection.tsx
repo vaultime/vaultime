@@ -70,7 +70,7 @@ function StackedRow({ label, hint, children }: { label: string; hint?: ReactNode
   return (
     <div className="border-b border-rule py-5 first:pt-0 last:border-b-0">
       <div className="text-row text-text">{label}</div>
-      {hint && <p className="mt-1 max-w-[520px] text-ui leading-relaxed text-faint">{hint}</p>}
+      {hint && <p className="mt-1 max-w-[calc(520px*var(--body-growth))] text-ui leading-relaxed text-faint">{hint}</p>}
       <div className="mt-4">{children}</div>
     </div>
   );

@@ -63,12 +63,12 @@ export function RestorePreview({
         </div>
       )}
       {PHONE && summary.source_device_id !== thisDeviceId && (
-        <p className="mt-3 max-w-[560px] text-ui leading-relaxed text-soft">
+        <p className="mt-3 max-w-[calc(560px*var(--body-growth))] text-ui leading-relaxed text-soft">
           This {DEVICE} never takes the place of another: the backup&apos;s sessions stay those of the {ANY_DEVICE} that
           made it, and this {DEVICE} goes on as itself.
         </p>
       )}
-      <p className="mt-3 max-w-[560px] text-ui leading-relaxed text-faint">
+      <p className="mt-3 max-w-[calc(560px*var(--body-growth))] text-ui leading-relaxed text-faint">
         Restoring replaces the library, sessions, event logs and covers on this {DEVICE}.
         {/* A phone tracks nothing live, so it needs no restart. */}
         {!PHONE && " Close running games first. Vaultime asks for a restart afterwards so tracking picks up cleanly."}
