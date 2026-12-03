@@ -47,7 +47,7 @@ Steam, Heroic, Lutris and itch.io installed through Flatpak are found by discove
 
 ## Android
 
-Download `Vaultime.apk` from the [download section](https://vaultime.org/#download) and open it. Android asks once whether your browser may install apps. Vaultime then asks for usage access, which lets it read how long each app was in front. Each time it comes to the front it reads that history and [writes your phone sessions after the fact](counting.md#on-a-phone). In the background it does one thing: once a day it copies the usage history of the games you picked, as Android keeps it for about ten days, and it shows nothing while it does. It runs on phones, tablets and Chromebooks with a 64-bit ARM or x86 chip. A newer version comes as a new download, which installs over the one you have.
+Download `Vaultime.apk` from the [download section](https://vaultime.org/#download) and open it. Android asks once whether your browser may install apps. Vaultime then asks for usage access, which lets it read how long each app was in front. Each time it comes to the front it reads that history and [writes your phone sessions after the fact](counting.md#on-a-phone). The only work it schedules for when it is closed is a copy, once a day, of the usage history of the games you picked, as Android keeps it for about ten days, and it shows nothing while it does. While Android still keeps Vaultime in memory after you leave it, its daily local backup may run too. It runs on phones, tablets and Chromebooks with a 64-bit ARM or x86 chip. A newer version comes as a new download, which installs over the one you have.
 
 ## macOS
 
