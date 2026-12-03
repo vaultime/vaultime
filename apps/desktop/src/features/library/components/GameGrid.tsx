@@ -174,12 +174,13 @@ export function GameGrid({
               </button>
             )}
           </div>
-          <Button variant="outline" onClick={onDiscover}>
+          {/* As tall as the field beside them, which a touch screen makes 48px. */}
+          <Button variant="outline" className="pointer-coarse:h-12" onClick={onDiscover}>
             <Search className="size-4" strokeWidth={1.8} />
             Discover
           </Button>
           {CAN.useFiles && (
-            <Button onClick={onAdd}>
+            <Button className="pointer-coarse:h-12" onClick={onAdd}>
               <Plus className="size-4" strokeWidth={1.8} />
               Add a game
             </Button>
