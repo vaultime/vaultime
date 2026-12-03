@@ -3,7 +3,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { FOUND_GAMES_EVENT } from "@/lib/constants";
-import { listen } from "@/lib/platform";
+import { CAN, listen } from "@/lib/platform";
 import * as api from "@/lib/tauri";
 import type { NewGames } from "@/lib/types";
 import { usePageVisible } from "@/lib/use-page-visible";
@@ -12,7 +12,7 @@ import { usePageVisible } from "@/lib/use-page-visible";
  * The games the core found at start, once the window is on screen and no
  * other dialog is open. A window that started in the tray offers them the
  * next time it is shown. Offered games are remembered as they are shown,
- * so they come once.
+ * so they come once. A build that watches no programs finds none.
  */
 export function useFoundGames(otherDialogOpen: boolean): { found: NewGames | null; dismiss: () => void } {
   const visible = usePageVisible();
@@ -32,7 +32,7 @@ export function useFoundGames(otherDialogOpen: boolean): { found: NewGames | nul
   }, []);
 
   useEffect(() => {
-    if (!visible || otherDialogOpen || found) return;
+    if (!visible || otherDialogOpen || found || !CAN.watchPrograms) return;
     let current = true;
     void (async () => {
       try {
