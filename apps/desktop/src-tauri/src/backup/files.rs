@@ -14,6 +14,7 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use walkdir::WalkDir;
 use zip::CompressionMethod;
+use zip::result::ZipError;
 use zip::write::SimpleFileOptions;
 
 /// The folder the macOS Finder adds beside what it zips, for file metadata.
@@ -258,6 +259,17 @@ pub(super) fn extract_archive(archive_path: &Path, destination_dir: &Path) -> Re
     )
 }
 
+/// Whether the file at `path` opens as a zip archive Vaultime reads, as a
+/// file picked for a restore may be anything, a cut off download included.
+pub(super) fn holds_archive(path: &Path) -> Result<bool> {
+    let file = File::open(path).map_err(archive_io)?;
+    match zip::ZipArchive::new(file) {
+        Ok(_) => Ok(true),
+        Err(ZipError::InvalidArchive(_) | ZipError::UnsupportedArchive(_)) => Ok(false),
+        Err(error) => Err(archive_error(error)),
+    }
+}
+
 /// `extract_archive` with caps of its own: how many entries it may hold,
 /// and how many bytes one entry and all of them may unpack to.
 pub(super) fn extract_capped(
@@ -326,7 +338,7 @@ fn archive_io(error: std::io::Error) -> VaultimeError {
     VaultimeError::Backup(error.to_string())
 }
 
-fn archive_error(error: zip::result::ZipError) -> VaultimeError {
+fn archive_error(error: ZipError) -> VaultimeError {
     VaultimeError::Backup(format!("archive error: {error}"))
 }
 

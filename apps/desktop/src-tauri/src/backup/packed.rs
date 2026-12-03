@@ -9,7 +9,8 @@ use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use super::files::{create_archive, extract_archive};
+use super::files::{create_archive, extract_archive, holds_archive};
+use super::manifest::not_a_backup;
 use super::{BACKUP_MANIFEST_FILE, LocalBackupSummary, cleanup_staging_dir, export_local_backup};
 use crate::AppContext;
 use crate::assets::AssetManager;
@@ -66,6 +67,9 @@ pub fn unpacked(
 ) -> Result<LocalBackupSummary> {
     if !is_backup_file(path) {
         return read(path);
+    }
+    if !holds_archive(path)? {
+        return Err(not_a_backup());
     }
     let staging_dir = staging_dir(app_dir)?;
     let result =
@@ -242,12 +246,28 @@ mod tests {
         assert!(staging_is_empty(&pc));
     }
 
+    /// What the page says of a file that holds no backup.
+    const NOT_A_BACKUP: &str = "This is not a Vaultime backup.";
+
+    /// What the page says of a refusal.
+    fn refusal(result: Result<LocalBackupSummary>) -> String {
+        result.err().unwrap().user_message()
+    }
+
     #[test]
     fn a_file_that_is_no_zip_or_holds_no_backup_is_refused_and_leaves_nothing() {
         let pc = played();
         let photo = pc.context.app_dir.join("photo.jpg");
+        let empty = pc.context.app_dir.join("empty.zip");
         fs::write(&photo, b"not a zip at all").unwrap();
-        assert!(inspect(&pc, &photo).is_err());
+        fs::write(&empty, b"").unwrap();
+        for file in [&photo, &empty] {
+            assert_eq!(refusal(inspect(&pc, file)), NOT_A_BACKUP);
+            let restored = unpacked(&pc.context.app_dir, file, |dir| {
+                import_local_backup(&pc.db, &pc.assets, &pc.context, dir, false)
+            });
+            assert_eq!(refusal(restored), NOT_A_BACKUP);
+        }
         assert!(staging_is_empty(&pc));
 
         let notes = pc.context.app_dir.join("notes.zip");
@@ -256,8 +276,7 @@ mod tests {
         fs::write(folder.join("photos").join("a.jpg"), b"a").unwrap();
         fs::write(folder.join("todo.txt"), b"b").unwrap();
         create_archive(&folder, &notes, |_| true).unwrap();
-        let refused = inspect(&pc, &notes).err().unwrap().to_string();
-        assert!(refused.contains("not a Vaultime backup"), "{refused}");
+        assert_eq!(refusal(inspect(&pc, &notes)), NOT_A_BACKUP);
         assert!(staging_is_empty(&pc));
     }
 
@@ -268,7 +287,7 @@ mod tests {
         export_backup_file(&pc.db, &pc.assets, &pc.context, &file).unwrap();
         let bytes = fs::read(&file).unwrap();
         fs::write(&file, &bytes[..bytes.len() / 2]).unwrap();
-        assert!(inspect(&pc, &file).is_err());
+        assert_eq!(refusal(inspect(&pc, &file)), NOT_A_BACKUP);
         assert!(staging_is_empty(&pc));
     }
 

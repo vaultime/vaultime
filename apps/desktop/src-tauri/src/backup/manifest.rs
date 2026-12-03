@@ -66,12 +66,17 @@ pub(super) fn load_and_validate_manifest(
     Ok((manifest, artwork))
 }
 
+/// What a restore says of a folder or a file that holds no backup.
+pub(super) fn not_a_backup() -> VaultimeError {
+    VaultimeError::Invalid("This is not a Vaultime backup.".into())
+}
+
 /// Reads the manifest in `backup_dir` without checking the files it lists.
 pub(super) fn read_manifest(backup_dir: &Path) -> Result<LocalBackupManifest> {
     let manifest_path = backup_dir.join(BACKUP_MANIFEST_FILE);
     let manifest_json = fs::read_to_string(&manifest_path).map_err(|error| {
         warn!("no backup manifest at {}: {error}", manifest_path.display());
-        VaultimeError::Invalid("This is not a Vaultime backup.".into())
+        not_a_backup()
     })?;
     serde_json::from_str(&manifest_json).map_err(|error| {
         VaultimeError::Backup(format!(
