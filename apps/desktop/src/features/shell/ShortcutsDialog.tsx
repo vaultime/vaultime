@@ -3,7 +3,7 @@
 
 import { Fragment } from "react";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { shortcutLabel } from "@/lib/platform";
+import { CAN, shortcutLabel } from "@/lib/platform";
 import { TABS } from "./places";
 import { PLACE_KEYS, SHORTCUTS_KEY } from "./shortcuts";
 
@@ -13,14 +13,16 @@ interface Row {
   keys: string[];
 }
 
+const GO_TO = {
+  title: "Go to",
+  rows: [
+    ...TABS.map(({ place, label }) => ({ label, keys: [shortcutLabel(PLACE_KEYS[place])] })),
+    { label: "Settings", keys: [shortcutLabel(PLACE_KEYS["page-settings"])] },
+  ],
+};
+
 const GROUPS: { title: string; rows: Row[] }[] = [
-  {
-    title: "Go to",
-    rows: [
-      ...TABS.map(({ place, label }) => ({ label, keys: [shortcutLabel(PLACE_KEYS[place])] })),
-      { label: "Settings", keys: [shortcutLabel(PLACE_KEYS["page-settings"])] },
-    ],
-  },
+  ...(CAN.openPlacesByKey ? [GO_TO] : []),
   {
     title: "Find",
     rows: [

@@ -76,7 +76,7 @@ const FIXED: Command[] = [
     to,
     cloud,
     icon,
-    shortcut: PLACE_KEYS[id],
+    shortcut: CAN.openPlacesByKey ? PLACE_KEYS[id] : undefined,
   })),
   { id: "action-add", icon: Plus, label: "Add a game", hint: "Pick its program by hand", kind: "Action", to: "/library?add=1", needs: "useFiles" },
   {

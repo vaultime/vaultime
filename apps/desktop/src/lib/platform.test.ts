@@ -25,7 +25,7 @@ describe("what a build can do", () => {
     }
   });
 
-  it("is nothing that leaves the page in the demo", async () => {
+  it("is nothing that leaves the page or takes the keys of the browser's tabs in the demo", async () => {
     const can = await capabilities(true);
     expect(Object.keys(can).filter((name) => can[name as keyof typeof can]).sort()).toEqual(["readSteam", "shareImages", "trackLive"]);
   });

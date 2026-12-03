@@ -66,14 +66,17 @@ export interface Capabilities {
   shareImages: boolean;
   /** Read Steam's folders, like its screenshots, of which the demo has sample ones. */
   readSteam: boolean;
+  /** Open the places with Ctrl and a digit or the comma, which a browser keeps for its tabs and settings. */
+  openPlacesByKey: boolean;
 }
 
 /**
- * The desktop app does it all. The demo on the website stays in its page and
- * leaves nothing behind. A phone has no tray, window sizes or programs to
- * watch, colors its bars where a desktop colors its title bar, sees no game
- * run, has no Steam, updates through its store app, and saves and opens
- * single files only through its file picker, never folders.
+ * The desktop app does it all. The demo on the website stays in its page,
+ * leaves nothing behind and leaves the browser the keys of its tabs. A phone
+ * has no tray, window sizes or programs to watch, colors its bars where a
+ * desktop colors its title bar, sees no game run, has no Steam, updates
+ * through its store app, and saves and opens single files only through its
+ * file picker, never folders.
  */
 export const CAN: Capabilities = {
   useFiles: !DEMO && !PHONE,
@@ -91,6 +94,7 @@ export const CAN: Capabilities = {
   trackLive: !PHONE,
   shareImages: true,
   readSteam: !PHONE,
+  openPlacesByKey: !DEMO,
 };
 
 export { onBackButtonPress } from "@tauri-apps/api/app";

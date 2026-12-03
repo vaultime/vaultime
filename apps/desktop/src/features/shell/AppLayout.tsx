@@ -13,7 +13,7 @@ import { WhatsNewBanner } from "@/features/updates/WhatsNewBanner";
 import { PAGE_ID } from "@/lib/anchors";
 import { requestFind } from "@/lib/find";
 import { otherDialogOpen } from "@/lib/found-games";
-import { PHONE } from "@/lib/platform";
+import { CAN, PHONE } from "@/lib/platform";
 import { cn } from "@/lib/utils";
 import { useWindowClass } from "@/lib/window-class";
 import { AppBar } from "./AppBar";
@@ -77,7 +77,7 @@ export function AppLayout() {
 
   // The places and the list of shortcuts, which leave fields, menus and dialogs their keys.
   const onShortcut = useEffectEvent((event: KeyboardEvent) => {
-    const place = PLACES.find((each) => each.id === placeOf(event));
+    const place = CAN.openPlacesByKey ? PLACES.find((each) => each.id === placeOf(event)) : undefined;
     if ((!place && !opensShortcuts(event)) || keyIsTaken(event)) return;
     event.preventDefault();
     if (!place) setShortcutsOpen(true);
