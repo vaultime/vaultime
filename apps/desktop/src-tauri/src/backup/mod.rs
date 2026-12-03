@@ -38,7 +38,8 @@ use crate::integrity;
 /// from its export to the server's answer, a restore, which starts a new
 /// key, and taking the PC's place back. So none signs from a ledger another
 /// one is changing, and two uploads never continue the same entry. A merge
-/// holds it too, so it never copies into a database a restore replaced, and
+/// holds it too, so it never copies into a database a restore replaced,
+/// though not while a cloud merge downloads the images of its games, and
 /// so do the backup for paired devices and the phone's usage read. It is
 /// the lock of `db`, the app's own database, never of a staged copy.
 pub(crate) fn ledger_moves(db: &Database) -> MutexGuard<'_, ()> {

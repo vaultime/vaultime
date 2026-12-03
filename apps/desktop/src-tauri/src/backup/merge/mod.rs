@@ -29,6 +29,7 @@
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::MutexGuard;
 
 use chrono::{DateTime, Utc};
 use log::warn;
@@ -363,13 +364,14 @@ fn apply_checked(
 ) -> Result<MergeSummary> {
     // A restore swaps the database, which a merge must not plan on before
     // and copy into after.
-    let _ledger = crate::backup::ledger_moves(db);
+    let ledger = crate::backup::ledger_moves(db);
     let mut staged = Staged::open(app_context, backup_path)?;
     let registered = cloud.map(|cloud| cloud.registered);
     let plan = plan(db, &staged, trust_new_keys, registered)?;
     let fetch = cloud.map(|cloud| cloud.fetch_artwork);
     apply_planned(
         db,
+        ledger,
         asset_manager,
         app_context,
         &mut staged,
@@ -391,7 +393,7 @@ pub(crate) fn apply_by_itself(
     backup_path: &Path,
     cloud: Option<FromCloud>,
 ) -> Result<std::result::Result<MergeSummary, &'static str>> {
-    let _ledger = crate::backup::ledger_moves(db);
+    let ledger = crate::backup::ledger_moves(db);
     let mut staged = Staged::open(app_context, backup_path)?;
     let plan = plan(db, &staged, false, cloud.map(|cloud| cloud.registered))?;
     if plan.preview.unknown_keys {
@@ -404,6 +406,7 @@ pub(crate) fn apply_by_itself(
     let fetch = cloud.map(|cloud| cloud.fetch_artwork);
     apply_planned(
         db,
+        ledger,
         asset_manager,
         app_context,
         &mut staged,
@@ -416,8 +419,11 @@ pub(crate) fn apply_by_itself(
 
 /// Merges what `plan` takes in from `staged`, with `choices` for the games
 /// that come along, and `fetch` for the artwork the staged backup only lists.
-fn apply_planned(
-    db: &Database,
+/// `ledger` is the lock of `ledger_moves`, which the downloads go without.
+#[expect(clippy::too_many_arguments)]
+fn apply_planned<'db>(
+    db: &'db Database,
+    ledger: MutexGuard<'db, ()>,
     asset_manager: &AssetManager,
     app_context: &AppContext,
     staged: &mut Staged,
@@ -482,9 +488,16 @@ fn apply_planned(
     // themselves, as these gained events or ledger entries.
     remember_merged(db, &source, &staged.manifest.created_at);
     remember_head(db, &source, plan);
-    if let Some(fetch) = fetch {
-        fetch_missing_artwork(staged, &copied_assets, fetch);
-    }
+    // The images download without the lock. Should a restore come
+    // meanwhile, those of games it took away go at the next start.
+    let _ledger = match fetch {
+        Some(fetch) => {
+            drop(ledger);
+            fetch_missing_artwork(staged, &copied_assets, fetch);
+            crate::backup::ledger_moves(db)
+        }
+        None => ledger,
+    };
     copy_artwork(staged, asset_manager, &copied_assets);
     // Quarter hours are a cache, worked out in small batches after the copy.
     let merged: Vec<String> = plan

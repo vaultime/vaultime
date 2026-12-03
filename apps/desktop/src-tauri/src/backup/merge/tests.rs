@@ -129,6 +129,8 @@ fn a_backup_without_its_images_fetches_only_those_of_games_on_their_own() {
         let ours = desktop.game("Hades", Some("1145360"));
         let asked = std::cell::RefCell::new(Vec::new());
         let fetch = |folder: &Path, paths: &[String]| {
+            // The downloads hold up no upload or usage read.
+            assert!(desktop.db.ledger_lock().try_lock().is_ok());
             asked.borrow_mut().extend_from_slice(paths);
             for path in paths {
                 let target = folder.join(path);
