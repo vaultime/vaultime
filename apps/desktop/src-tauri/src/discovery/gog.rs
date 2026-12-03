@@ -80,7 +80,8 @@ fn parse_info(
     {
         return None;
     }
-    // What runs of a Mac game is the program its bundle names.
+    // What runs of a Mac game is the program its bundle names, also where
+    // the play task names the bundle.
     let executable = if bundle::is_bundle(folder) {
         bundle::program(folder)?
     } else {
@@ -89,7 +90,7 @@ fn parse_info(
             .iter()
             .find(|task| task.is_primary && task.kind == "FileTask")
             .and_then(|task| task.path.as_deref())?;
-        folder.join(relative.replace(['/', '\\'], MAIN_SEPARATOR_STR))
+        bundle::resolve(folder.join(relative.replace(['/', '\\'], MAIN_SEPARATOR_STR)))
     };
     Some(DiscoveredGame::new(
         existing,
@@ -264,6 +265,22 @@ mod tests {
         assert_eq!(
             game.install_folder.as_deref(),
             Some(game_bundle.to_string_lossy().as_ref())
+        );
+    }
+
+    #[test]
+    fn takes_the_program_of_a_bundle_its_play_task_names() {
+        let folder = folder_with(&[(
+            "goggame-1453375253.info",
+            &STARDEW.replace("Stardew Valley.exe", "Stardew Valley.app"),
+        )]);
+        let program = bundle::write_bundle(&folder.join("Stardew Valley.app"), "StardewValley");
+
+        let game = game_from_folder(&folder, "gog", &HashSet::new()).unwrap();
+        assert_eq!(game.executable_path, program.to_string_lossy());
+        assert_eq!(
+            game.install_folder.as_deref(),
+            Some(folder.to_string_lossy().as_ref())
         );
     }
 
