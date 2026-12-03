@@ -11,12 +11,14 @@ export interface StatTile {
   accent?: boolean;
 }
 
-// Hairlines and padding per cell, for one column, two from 17em on and four from lg on.
+// Hairlines and padding per cell, for one column, two from 17em on and four
+// from 46em on, as in a window from 1024px. The cells at the sides take the
+// page's gutter, so every hairline runs to the edge.
 const CELL_BORDERS = [
-  "border-b @min-[17em]:border-r lg:border-b-0",
-  "border-b @min-[17em]:pl-6 lg:border-b-0 lg:border-r",
-  "border-b @min-[17em]:border-r @min-[17em]:border-b-0 lg:pl-6",
-  "@min-[17em]:pl-6",
+  "border-b px-(--gutter) @min-[17em]:border-r @min-[17em]:pr-6 @min-[46em]:border-b-0",
+  "border-b px-(--gutter) @min-[17em]:pl-6 @min-[46em]:border-b-0 @min-[46em]:border-r @min-[46em]:pr-6",
+  "border-b px-(--gutter) @min-[17em]:border-r @min-[17em]:border-b-0 @min-[17em]:pr-6 @min-[46em]:pl-6",
+  "px-(--gutter) @min-[17em]:pl-6",
 ];
 
 /** "17h 06m" with the units smaller than the figures, so the number reads first. */
@@ -43,9 +45,9 @@ export function Figures({ text }: { text: string }) {
 export function StatTiles({ label, tiles }: { label: string; tiles: StatTile[] }) {
   return (
     <div className="@container">
-      <section aria-label={label} className="grid grid-cols-1 border-b border-rule px-(--gutter) @min-[17em]:grid-cols-2 lg:grid-cols-4">
+      <section aria-label={label} className="grid grid-cols-1 border-b border-rule @min-[17em]:grid-cols-2 @min-[46em]:grid-cols-4">
         {tiles.map((tile, index) => (
-          <div key={tile.label} className={cn("min-w-0 border-rule py-6 pr-6", CELL_BORDERS[index])}>
+          <div key={tile.label} className={cn("min-w-0 border-rule py-6", CELL_BORDERS[index])}>
             <div className="label-small">{tile.label}</div>
             <div
               className={cn(
