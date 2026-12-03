@@ -146,7 +146,8 @@ fn cloud_pcs(
 }
 
 /// What merging the cloud backup `backup_id` would bring in. The backup
-/// stays downloaded until it is merged or discarded.
+/// stays downloaded until it is merged or discarded, and goes at once when
+/// the preview fails, as the automatic merge leaves a downloaded copy alone.
 pub fn preview_cloud_merge(
     db: &Database,
     app_context: &AppContext,
@@ -155,9 +156,14 @@ pub fn preview_cloud_merge(
     trust_new_keys: bool,
 ) -> Result<MergePreview> {
     let _staging = staging();
-    let (folder, source) = staged(app_context, cloud, backup_id)?;
-    let registered = registered_keys_of(cloud, &source)?;
-    merge::preview_from_cloud(db, app_context, &folder, trust_new_keys, &registered)
+    let preview = staged(app_context, cloud, backup_id).and_then(|(folder, source)| {
+        let registered = registered_keys_of(cloud, &source)?;
+        merge::preview_from_cloud(db, app_context, &folder, trust_new_keys, &registered)
+    });
+    if preview.is_err() {
+        discard(app_context, backup_id);
+    }
+    preview
 }
 
 /// Merges the cloud backup `backup_id` with the player's choices, as
@@ -1082,6 +1088,34 @@ mod tests {
         let outcome = merge_one(&database(), &assets, &context, &cloud, &HashMap::new(), pc);
         assert_eq!(outcome, None);
         assert!(held.join(BACKUP_MANIFEST_FILE).is_file());
+    }
+
+    #[test]
+    fn a_preview_that_fails_after_the_download_lets_the_copy_go() {
+        let laptop = crate::backup::testing::Pc::new("laptop");
+        let backup = laptop.back_up();
+        let desktop = crate::backup::testing::Pc::new("desktop");
+        let backup_id = uuid::Uuid::new_v4().to_string();
+        let staged = staging_folder(&desktop.context, &backup_id).unwrap();
+        fs::create_dir_all(&staged).unwrap();
+        fs::rename(&backup, staged.join("backup")).unwrap();
+        // The keys the laptop registered never come.
+        let (address, served) = crate::cloud::fake::serve(vec![(
+            "500 Internal Server Error",
+            r#"{"error":{"message":"down"}}"#.into(),
+        )]);
+        let cloud = Cloud::Token {
+            api_base_url: &address,
+            access_token: "token",
+            key: &KEY,
+        };
+
+        desktop.act();
+        assert!(
+            preview_cloud_merge(&desktop.db, &desktop.context, &cloud, &backup_id, false).is_err()
+        );
+        served.join().unwrap();
+        assert!(!staged.exists());
     }
 
     #[test]

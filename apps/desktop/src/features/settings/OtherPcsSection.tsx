@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { CloudDownload, Laptop } from "lucide-react";
 import { Notice, PageRow, PageSection } from "@/components/layout/Page";
 import { Button } from "@/components/ui/button";
@@ -36,6 +36,18 @@ export function OtherPcsSection({ onError }: { onError: (message: string | null)
   const [cloudPcs, setCloudPcs] = useState<CloudPc[] | null>(null);
   const [cloudError, setCloudError] = useState<string | null>(null);
   const cloudReady = cloud.enabled && cloud.account !== null;
+  // The open preview, let go when Settings closes, and false once it closed.
+  const open = useRef<PendingMerge | null | false>(null);
+  useEffect(() => {
+    open.current = pending;
+  }, [pending]);
+  useEffect(
+    () => () => {
+      if (open.current) open.current.dismiss?.();
+      open.current = false;
+    },
+    [],
+  );
 
   const others = useMemo(() => {
     const counts = new Map<string, number>();
@@ -88,11 +100,14 @@ export function OtherPcsSection({ onError }: { onError: (message: string | null)
     setMessage(null);
     setBusy(pc.backup_id);
     try {
+      const dismiss = () => void cloud.discardCloudMerge(pc.backup_id).catch(() => {});
+      const preview = await cloud.previewCloudMerge(pc.backup_id, false);
+      if (open.current === false) return dismiss();
       setPending({
-        preview: await cloud.previewCloudMerge(pc.backup_id, false),
+        preview,
         readAgain: (trustNewKeys) => cloud.previewCloudMerge(pc.backup_id, trustNewKeys),
         mergeWith: (choices, trustNewKeys) => cloud.mergeCloudBackup(pc.backup_id, choices, trustNewKeys),
-        dismiss: () => void cloud.discardCloudMerge(pc.backup_id).catch(() => {}),
+        dismiss,
         fromCloud: true,
       });
     } catch (error) {

@@ -2,21 +2,59 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import type { ContextType } from "react";
-import { render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { CloudSessionContext, type CloudSessionContextValue } from "@/features/cloud/cloud-context";
 import { LibraryContext } from "@/features/library/library-context";
+import type { CloudPc, MergePreview } from "@/lib/types";
 import { OtherPcsSection } from "./OtherPcsSection";
 
 const can = vi.hoisted(() => ({ useFiles: true }));
 vi.mock("@/lib/platform", async (original) => ({ ...(await original<object>()), CAN: can }));
 
-function renderSection() {
-  const library = { devices: [], thisDeviceId: "this", sessions: [], refresh: vi.fn() } as unknown as ContextType<
+const LAPTOP: CloudPc = {
+  device_id: "laptop",
+  name: "Laptop",
+  backup_id: "6f1c2a4e-1d1b-4b3a-9c1e-2f3a4b5c6d7e",
+  backup_created_at: "2026-10-20T10:00:00.000Z",
+  sessions_count: 2,
+  merged_before: false,
+  newer: true,
+};
+
+const PREVIEW: MergePreview = {
+  backup_path: "",
+  backup_created_at: LAPTOP.backup_created_at,
+  device_id: "laptop",
+  device_name: "Laptop",
+  new_sessions: 2,
+  grown_sessions: 0,
+  already_here: 0,
+  newer_here: 0,
+  removed_here: 0,
+  running_there: 0,
+  failing: 0,
+  unknown_keys: false,
+  first_merge: true,
+  vouched_now: 0,
+  own_failing: 0,
+  overlapping_manual: 0,
+  conflicts: [],
+  games: [],
+};
+
+function renderSection(signedIn: Partial<CloudSessionContextValue> = {}) {
+  const library = { devices: [], games: [], thisDeviceId: "this", sessions: [], refresh: vi.fn() } as unknown as ContextType<
     typeof LibraryContext
   >;
-  const cloud = { enabled: false, session: null, backupKeyReady: false, waitingMerges: [] } as unknown as CloudSessionContextValue;
-  render(
+  const cloud = {
+    enabled: false,
+    session: null,
+    backupKeyReady: false,
+    waitingMerges: [],
+    ...signedIn,
+  } as unknown as CloudSessionContextValue;
+  return render(
     <LibraryContext.Provider value={library}>
       <CloudSessionContext.Provider value={cloud}>
         <OtherPcsSection onError={vi.fn()} />
@@ -37,5 +75,39 @@ describe("the backups of other devices", () => {
     renderSection();
     expect(screen.queryByRole("button", { name: "Pick a backup" })).toBeNull();
     expect(screen.getByText(/come in from the cloud, once cloud backup is on/)).toBeDefined();
+  });
+
+  it("let go of a cloud preview's copy that comes after Settings closed", async () => {
+    let previewed: (preview: MergePreview) => void = () => {};
+    const discardCloudMerge = vi.fn(() => Promise.resolve());
+    const { unmount } = renderSection({
+      enabled: true,
+      account: { username: "anna" },
+      listCloudPcs: () => Promise.resolve([LAPTOP]),
+      previewCloudMerge: () => new Promise((resolve) => (previewed = resolve)),
+      discardCloudMerge,
+    } as unknown as Partial<CloudSessionContextValue>);
+
+    fireEvent.click(await screen.findByRole("button", { name: /^Merge/ }));
+    unmount();
+    expect(discardCloudMerge).not.toHaveBeenCalled();
+    await act(async () => previewed(PREVIEW));
+    expect(discardCloudMerge).toHaveBeenCalledWith(LAPTOP.backup_id);
+  });
+
+  it("let go of an open cloud preview's copy when Settings closes", async () => {
+    const discardCloudMerge = vi.fn(() => Promise.resolve());
+    const { unmount } = renderSection({
+      enabled: true,
+      account: { username: "anna" },
+      listCloudPcs: () => Promise.resolve([LAPTOP]),
+      previewCloudMerge: () => Promise.resolve(PREVIEW),
+      discardCloudMerge,
+    } as unknown as Partial<CloudSessionContextValue>);
+
+    fireEvent.click(await screen.findByRole("button", { name: /^Merge/ }));
+    await screen.findByRole("dialog");
+    unmount();
+    expect(discardCloudMerge).toHaveBeenCalledWith(LAPTOP.backup_id);
   });
 });
