@@ -18,6 +18,9 @@ Save a backup
 Restore from a backup
 : Shows what is inside a backup, and only **Replace with this backup** replaces your history with it.
 
+Restore from a file
+: The same for a backup saved as one zip file, like one a phone saved.
+
 **History** lists the latest backups with their time.
 
 ### On a phone

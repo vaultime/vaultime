@@ -34,6 +34,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Backups
 
+- **Restore a backup file on a PC.** Settings, Local backups, **Restore from a file** opens a backup saved as one zip file, like one a phone saved, with the same preview as a backup folder.
 - **Pair your phone or another PC at home.** Settings, Devices at home pairs a phone or another PC with this one over your network at home, by a QR code or a code to type, once you let it pair. Paired devices then hand each other their newest play directly, encrypted and without a server: a phone while Vaultime is in front, a PC every hour, and either one when you pick Sync now.
 - **Backups of a newer Vaultime.** A backup, a sync folder or a cloud backup from a PC with a newer Vaultime came in only once this PC had every update that one had, even an update that only made lookups faster. From this version on, such backups come in, and only a backup whose data this Vaultime cannot read waits for the update.
 - **The privacy policy covers pairing.** It now says what paired devices hand each other and keep, and what a server keeps for the few minutes a phone joins by QR code.

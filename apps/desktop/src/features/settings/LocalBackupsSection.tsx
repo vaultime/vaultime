@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { useEffect, useState } from "react";
-import { Download, Loader2, Upload } from "lucide-react";
+import { Download, FileArchive, Loader2, Upload } from "lucide-react";
 import { Notice, PageRow, PageSection } from "@/components/layout/Page";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
@@ -30,8 +30,9 @@ async function chooseFolder(title: string): Promise<string | null> {
 }
 
 /**
- * Automatic backups, saving and restoring a backup folder, and the backups so
- * far. A phone, which picks no folders, saves and restores one file instead.
+ * Automatic backups, saving and restoring a backup folder or file, and the
+ * backups so far. A phone, which picks no folders, saves and restores one
+ * file only.
  */
 export function LocalBackupsSection({
   initial,
@@ -131,15 +132,16 @@ export function LocalBackupsSection({
       setFolder(await api.getAutoBackupFolder());
     });
 
-  const chooseRestore = () =>
+  const chooseRestore = (from: "folder" | "file") =>
     run(async () => {
-      if (CAN.useFiles) {
+      if (from === "folder") {
         const picked = await chooseFolder("Choose a Vaultime backup folder");
         if (!picked) return;
         closePreview();
         setRestorePreview(await api.inspectLocalBackup(picked));
       } else {
-        const file = await openFile({ title: "Choose a Vaultime backup file", filters: BACKUP_FILE_TYPES });
+        const filters = CAN.useFiles ? BACKUP_FILE : BACKUP_FILE_TYPES;
+        const file = await openFile({ title: "Choose a Vaultime backup file", filters });
         if (!file) return;
         closePreview();
         try {
@@ -204,9 +206,16 @@ export function LocalBackupsSection({
           {busy ? <Loader2 className="size-4 animate-spin" /> : <Download className="size-4" />}
           Save a backup
         </Button>
-        <Button variant="outline" onClick={chooseRestore} disabled={busy}>
-          <Upload className="size-4" />
-          {CAN.useFiles ? "Restore from a backup" : "Restore from a file"}
+        {CAN.useFiles && (
+          <Button variant="outline" onClick={() => chooseRestore("folder")} disabled={busy}>
+            <Upload className="size-4" />
+            Restore from a backup
+          </Button>
+        )}
+        {/* A backup saved as one file, like a phone's, on a PC too. */}
+        <Button variant="outline" onClick={() => chooseRestore("file")} disabled={busy}>
+          <FileArchive className="size-4" />
+          Restore from a file
         </Button>
       </div>
       {message && <Notice className="mt-5">{message}</Notice>}

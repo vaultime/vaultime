@@ -4,6 +4,7 @@
 import type { ContextType } from "react";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import * as dialog from "@tauri-apps/plugin-dialog";
 import { LibraryContext } from "@/features/library/library-context";
 import { SettingsContext } from "@/features/settings/settings-context";
 import * as api from "@/lib/tauri";
@@ -93,6 +94,23 @@ describe("restoring a local backup", () => {
     await screen.findByText("Backup restored.");
     expect(api.importLocalBackup).toHaveBeenCalledWith(BACKUP_PATH, false);
     await waitFor(() => expect(refresh).toHaveBeenCalled());
+  });
+
+  it("restores a backup saved as one file, like a phone's", async () => {
+    const file = "D:\\Phone\\vaultime-backup-2026-12-04.zip";
+    vi.mocked(dialog.open).mockResolvedValueOnce(file);
+    vi.mocked(api.inspectLocalBackup).mockResolvedValue({ ...backup(null), backup_path: file });
+    vi.mocked(api.importLocalBackup).mockResolvedValue({ ...backup(null, true), backup_path: file });
+    renderSection();
+
+    fireEvent.click(screen.getByRole("button", { name: /Restore from a file/ }));
+    fireEvent.click(await screen.findByRole("button", { name: /Replace with this backup/ }));
+    await screen.findByText("Backup restored.");
+    expect(dialog.open).toHaveBeenLastCalledWith(
+      expect.objectContaining({ directory: false, filters: [{ name: "Vaultime backup", extensions: ["zip"] }] }),
+    );
+    expect(api.inspectLocalBackup).toHaveBeenCalledWith(file);
+    expect(api.importLocalBackup).toHaveBeenCalledWith(file, false);
   });
 
   it("shows the restored automatic backup setting and keeps saying what happened", async () => {
