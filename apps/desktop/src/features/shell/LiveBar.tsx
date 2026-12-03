@@ -102,12 +102,15 @@ export function LiveBar() {
           </span>
           <span className="flex items-center gap-2 text-xs text-faint">
             <span className="size-1.5 shrink-0 rounded-full bg-accent ring-3 ring-accent/25" />
-            <span className="truncate">
-              Since {startedAt}
-              <span aria-hidden="true" className="mx-1.5 opacity-60">
+            {/* The time gives way first, as the trust label always shows whole. */}
+            <span className="flex min-w-0 items-baseline">
+              <span className="truncate">Since {startedAt}</span>
+              <span aria-hidden="true" className="mx-1.5 shrink-0 opacity-60">
                 ·
               </span>
-              {trust}
+              <span data-layout-whole className="shrink-0 whitespace-nowrap">
+                {trust}
+              </span>
             </span>
           </span>
         </div>

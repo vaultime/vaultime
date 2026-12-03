@@ -96,6 +96,14 @@ describe("the live bar", () => {
     expect(clocks()).toEqual(["00:10:25"]);
   });
 
+  it("keeps the trust label whole, where the time beside it may shorten", () => {
+    show({ active: [{ ...hades, integrity_status: "suspicious" }], countedAt: { [hades.id]: NOW.getTime() } });
+    const trust = screen.getByText("Suspicious");
+    expect(trust.hasAttribute("data-layout-whole")).toBe(true);
+    expect(trust.className).toContain("shrink-0");
+    expect(screen.getByText("Since 20:50").className).toContain("truncate");
+  });
+
   it("stops at most MAX_TICK_GAP_MS past the last count", () => {
     show({ active: [hades], countedAt: { [hades.id]: NOW.getTime() } });
     wait(MAX_TICK_GAP_MS - SECOND_MS);
