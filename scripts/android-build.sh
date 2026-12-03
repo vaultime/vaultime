@@ -44,9 +44,11 @@ docker run --rm \
       -cf - . | tar -C /build -xf -
     gen=/build/apps/desktop/src-tauri/gen/android
     kept="tauri.settings.gradle app/tauri.build.gradle.kts app/proguard-tauri.pro app/src/main/java/org/vaultime/app/generated"
-    # Only a full set goes back. Without one the build scripts run and write
-    # it all anew, which a set kept by an older list needs.
-    if (cd /kept && ls -d $kept >/dev/null 2>&1); then cp -a /kept/. "$gen/"; fi
+    # Only a full set goes back, and only the listed paths, never what an
+    # older list kept beside them, like the generated code of the package
+    # the app had before. Without a full set the build scripts run and write
+    # it all anew.
+    if (cd /kept && ls -d $kept >/dev/null 2>&1); then (cd /kept && cp -a --parents $kept "$gen/"); fi
     if ! bash /build/packaging/android/build.sh "$@" >/tmp/android-build.log 2>&1; then
       tail -n 60 /tmp/android-build.log
       exit 1
