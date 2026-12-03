@@ -1,12 +1,13 @@
 // SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import type { ReactNode } from "react";
+import { useRef, type ReactNode } from "react";
 import { useNavigate } from "react-router";
 import { Button } from "@/components/ui/button";
-import { DAYS_PER_WEEK, MONTHS_PER_YEAR } from "@/lib/constants";
+import { DAYS_PER_WEEK, HEATMAP_MONTHS_BELOW_PX, MONTHS_PER_YEAR } from "@/lib/constants";
 import { CAN, DEVICE } from "@/lib/platform";
 import { calendarDaysAgo, formatDate, startOfDay, startOfWeek, weekdayOf } from "@/lib/time";
+import { useTextWidth } from "@/lib/use-width";
 import { cn } from "@/lib/utils";
 
 /**
@@ -85,9 +86,59 @@ function EmptyWeek() {
   );
 }
 
-/** The days of this year as squares, a column a week under its month, today marked. */
+/**
+ * The days of this year as squares, today marked: a column a week under its
+ * month, or in a narrow box twelve month calendars, as the year's heatmap
+ * shows them once there is play.
+ */
 function EmptyYear() {
+  const box = useRef<HTMLDivElement>(null);
+  const byMonth = useTextWidth(box) < HEATMAP_MONTHS_BELOW_PX;
   const today = startOfDay(new Date());
+  return (
+    <div ref={box} className="@container max-w-[calc(760px*var(--body-growth))]">
+      {byMonth ? <EmptyMonths today={today} /> : <EmptyWeeks today={today} />}
+    </div>
+  );
+}
+
+/** The year as twelve month calendars, a week to a row. */
+function EmptyMonths({ today }: { today: Date }) {
+  const year = today.getFullYear();
+  return (
+    <div className="grid grid-cols-3 gap-x-4 gap-y-3 @min-[420px]:grid-cols-4">
+      {Array.from({ length: MONTHS_PER_YEAR }, (_, month) => {
+        const first = new Date(year, month, 1);
+        // Empty squares before the first, so each day sits under its weekday.
+        const lead = weekdayOf(first);
+        const length = new Date(year, month + 1, 0).getDate();
+        return (
+          <div key={month} className="flex min-w-0 flex-col gap-1.5">
+            <span className="truncate text-meta text-faint">{formatDate(first, { month: "short" })}</span>
+            <div className="grid grid-cols-7 gap-[2px]">
+              {Array.from({ length: lead + length }, (_, index) => {
+                const date = index - lead + 1;
+                return (
+                  <div
+                    key={index}
+                    className={cn(
+                      "aspect-square rounded-[2px] bg-glint/6",
+                      index < lead && "invisible",
+                      month === today.getMonth() && date === today.getDate() && "bg-accent/70",
+                    )}
+                  />
+                );
+              })}
+            </div>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+/** The year as a row of weeks, a column a week under its month. */
+function EmptyWeeks({ today }: { today: Date }) {
   const year = today.getFullYear();
   const firstMonday = startOfWeek(new Date(year, 0, 1));
   const at = (day: Date) => calendarDaysAgo(firstMonday, day);
@@ -95,7 +146,7 @@ function EmptyYear() {
   const [first, last, now] = [at(new Date(year, 0, 1)), at(new Date(year, 11, 31)), at(today)];
   const columns = { gridTemplateColumns: `repeat(${weeks}, minmax(0, 1fr))` };
   return (
-    <div className="flex max-w-[calc(760px*var(--body-growth))] flex-col gap-1.5">
+    <div className="flex flex-col gap-1.5">
       <div className="grid text-meta text-faint" style={columns}>
         {Array.from({ length: MONTHS_PER_YEAR }, (_, month) => (
           <span
