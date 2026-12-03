@@ -43,6 +43,11 @@ function mondayOf(day: string | null): string {
   return toDayKey(weekStart(weeksBack(day), new Date()));
 }
 
+/** The week of `day` to keep, null for this week, which moves on with the clock. */
+function keptWeek(day: string | null): string | null {
+  return weeksBack(day) === 0 ? null : mondayOf(day);
+}
+
 /** Play history week by week, one sentence per session. */
 export function JournalPage() {
   // A running session's line takes its times from the poll on its own.
@@ -50,12 +55,14 @@ export function JournalPage() {
   const playing = usePlaying().size > 0;
   const { get: setting } = useSettings();
   const { accentHues, mode } = useAppearance();
-  // The Monday of the week asked for. `?day=2026-09-28` opens the week of
-  // that day and goes to the day, as the stats page asks for, unless back or
+  // The Monday of the week asked for, null for this week, so a page left
+  // open moves on with a new week. `?day=2026-09-28` opens the week of that
+  // day and goes to the day, as the stats page asks for, unless back or
   // forward return to a week paged to.
   const [params] = useSearchParams();
-  const [monday, setMonday, returned] = useHistoryState("journal-week", () => mondayOf(params.get("day")));
+  const [pickedWeek, setPickedWeek, returned] = useHistoryState("journal-week", () => keptWeek(params.get("day")));
   const askedDay = returned ? null : params.get("day");
+  const monday = pickedWeek ?? mondayOf(null);
   const thisWeek = monday === mondayOf(null);
   // The week on the page as the core worked it out. It stays until the next
   // one comes, so moving between weeks does not flash an empty page.
@@ -115,16 +122,16 @@ export function JournalPage() {
   const goToDay = useCallback(
     (dayKey: string) => {
       jumpTarget.current = dayId(dayKey);
-      setMonday(mondayOf(dayKey));
+      setPickedWeek(keptWeek(dayKey));
       setFlashedDay(dayKey);
     },
-    [setMonday],
+    [setPickedWeek],
   );
   const jumpTo = useCallback(
     (sessionId: string, day: Date) => {
       const dayKey = toDayKey(day);
       jumpTarget.current = entryId(sessionId, dayKey);
-      setMonday(mondayOf(dayKey));
+      setPickedWeek(keptWeek(dayKey));
       setLinked(sessionId);
       window.clearTimeout(flashTimer.current);
       flashTimer.current = window.setTimeout(
@@ -132,7 +139,7 @@ export function JournalPage() {
         JOURNAL_LINK_FLASH_MS,
       );
     },
-    [setMonday, setLinked],
+    [setPickedWeek, setLinked],
   );
   useEffect(() => {
     if (!jumpTarget.current || shown?.monday !== monday) return;
@@ -323,14 +330,14 @@ export function JournalPage() {
             <StepButton
               label="Previous week"
               disabled={!canGoBack}
-              onClick={() => setMonday(toDayKey(startOfDay(asked, -DAYS_PER_WEEK)))}
+              onClick={() => setPickedWeek(keptWeek(toDayKey(startOfDay(asked, -DAYS_PER_WEEK))))}
             >
               <ChevronLeft className="size-[18px]" strokeWidth={1.8} />
             </StepButton>
             <StepButton
               label="Next week"
               disabled={thisWeek}
-              onClick={() => setMonday(toDayKey(startOfDay(asked, DAYS_PER_WEEK)))}
+              onClick={() => setPickedWeek(keptWeek(toDayKey(startOfDay(asked, DAYS_PER_WEEK))))}
             >
               <ChevronRight className="size-[18px]" strokeWidth={1.8} />
             </StepButton>

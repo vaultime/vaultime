@@ -115,7 +115,10 @@ export function StatsPage() {
   const [chosenView, setView] = useHistoryState<View>("stats-view", () => "year");
   const view: View = sharing ? "year" : chosenView;
   const thisYear = new Date().getFullYear();
-  const [askedYear, setAskedYear] = useHistoryState("stats-year", () => thisYear);
+  // Null for this year, so a page left open moves on with a new year.
+  const [pickedYear, setPickedYear] = useHistoryState<number | null>("stats-year", () => null);
+  const askedYear = pickedYear ?? thisYear;
+  const goToYear = (year: number) => setPickedYear(year === thisYear ? null : year);
   // The play on the page, which stays until the next comes, so the header
   // and its steps stay while another year is read.
   const [play, setPlay] = useState<{ key: string; play: YearPlay } | null>(null);
@@ -253,14 +256,14 @@ export function StatsPage() {
                 <StepButton
                   label="Previous year"
                   disabled={earliest >= askedYear}
-                  onClick={() => setAskedYear((value) => value - 1)}
+                  onClick={() => goToYear(askedYear - 1)}
                 >
                   <ChevronLeft className="size-[18px]" strokeWidth={1.8} />
                 </StepButton>
                 <StepButton
                   label="Next year"
                   disabled={askedYear >= thisYear}
-                  onClick={() => setAskedYear((value) => value + 1)}
+                  onClick={() => goToYear(askedYear + 1)}
                 >
                   <ChevronRight className="size-[18px]" strokeWidth={1.8} />
                 </StepButton>
