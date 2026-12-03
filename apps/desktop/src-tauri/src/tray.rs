@@ -22,13 +22,16 @@ use crate::db::repo::{map_db, settings};
 use crate::error::Result;
 use crate::playtime::{summaries, totals};
 use crate::tracking::live::LiveSessions;
-use crate::window_look::draw_icon;
+use crate::window_look::{draw_icon, draw_menu_bar_icon};
 
 /// Passed by the login item, so Vaultime starts in the tray.
 pub const MINIMIZED_ARG: &str = "--minimized";
 
 const TRAY_ID: &str = "main";
 const TOOLTIP: &str = "Vaultime";
+/// Whether the icon sits in the menu bar of a Mac, which shows the mark in
+/// one color like the system's own glyphs.
+const MENU_BAR: bool = cfg!(target_os = "macos");
 
 /// Whether this system can show a tray icon at all.
 pub struct TrayState {
@@ -143,7 +146,9 @@ fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<StatusItems<R>> {
                 show_main_window(tray.app_handle());
             }
         });
-    if let Some(icon) = app.default_window_icon() {
+    if MENU_BAR && let Some(icon) = draw_menu_bar_icon() {
+        tray = tray.icon_templated(icon);
+    } else if let Some(icon) = app.default_window_icon() {
         tray = tray.icon(icon.clone());
     }
     tray.build(app)?;
@@ -305,8 +310,12 @@ pub fn show_main_window<R: Runtime>(app: &AppHandle<R>) {
 }
 
 /// Puts the logo in `accent` on the tray, or the bundled logo until the page
-/// has told the core its accent.
+/// has told the core its accent. The mark in the menu bar of a Mac keeps the
+/// color of the bar.
 pub fn show_icon<R: Runtime>(app: &AppHandle<R>, accent: Option<&str>) {
+    if MENU_BAR {
+        return;
+    }
     let icon = accent
         .and_then(draw_icon)
         .or_else(|| app.default_window_icon().cloned());

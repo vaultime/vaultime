@@ -831,6 +831,9 @@ pub const MERGED_BACKUPS_SETTING: &str = "merged_backups";
 pub const MERGED_HEADS_SETTING: &str = "merged_heads";
 /// Size the tray icon is drawn at, the size Tauri takes from `icons/icon.ico`.
 pub const WINDOW_ICON_PX: u32 = 256;
+/// Size the menu bar glyph of a Mac is drawn at: twice the 22 points of the
+/// bar, for a Retina screen, which macOS shows 22 points high.
+pub const MENU_BAR_ICON_PX: u32 = 44;
 /// Name of this program's icon in the icon theme, as the desktop entry of the
 /// Linux packages gives it.
 pub const LAUNCHER_ICON_NAME: &str = "vaultime";

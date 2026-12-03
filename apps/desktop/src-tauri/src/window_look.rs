@@ -3,13 +3,14 @@
 
 //! The window around the page in the look the player picked. The logo in the
 //! tray takes the accent of the page in its frame and hands, as the logo in
-//! the app does. The window's own icon, which the taskbar and the shortcuts
-//! show, stays the bundled logo, as no desktop lets a program recolor its
-//! shortcuts and launchers alike. On Windows the title bar follows dark or
-//! light mode, and Windows 11 gives it the window tone and the window border
-//! the accent. On a Mac the title bar lies see-through over the window, which
-//! takes the window tone, and its buttons follow the mode. Linux leaves the
-//! title bar to the desktop.
+//! the app does, while the menu bar of a Mac shows the mark in one color, as
+//! a template that macOS colors like the bar. The window's own icon, which
+//! the taskbar and the shortcuts show, stays the bundled logo, as no desktop
+//! lets a program recolor its shortcuts and launchers alike. On Windows the
+//! title bar follows dark or light mode, and Windows 11 gives it the window
+//! tone and the window border the accent. On a Mac the title bar lies
+//! see-through over the window, which takes the window tone, and its buttons
+//! follow the mode. Linux leaves the title bar to the desktop.
 
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -20,7 +21,7 @@ use tauri::image::Image;
 use tauri::{AppHandle, Manager, Runtime, State};
 
 use crate::color::rgb;
-use crate::constants::{WINDOW_ICON_PX, WINDOW_LOOK_SETTING};
+use crate::constants::{MENU_BAR_ICON_PX, WINDOW_ICON_PX, WINDOW_LOOK_SETTING};
 use crate::db::connection::Database;
 use crate::db::repo::settings;
 use crate::error::VaultimeError;
@@ -31,6 +32,9 @@ use crate::error::VaultimeError;
 const ICON_SVG: &str = include_str!("../../../../assets/vaultime-icon-accent.svg");
 /// The color of the frame and hands in that file, which the accent replaces.
 const ACCENT_PLACEHOLDER: &str = "#9D7CFF";
+/// The mark alone in one color, as `scripts/build-brand.py` writes it for the
+/// menu bar of a Mac.
+const MENU_BAR_SVG: &str = include_str!("../../../../assets/vaultime-menu-bar.svg");
 
 /// Dark or light mode of the title bar, or the system's.
 #[cfg_attr(
@@ -166,16 +170,24 @@ pub fn redraw<R: Runtime>(app: &AppHandle<R>) {
 
 /// The logo in an accent.
 pub fn draw_icon(accent: &str) -> Option<Image<'static>> {
-    let rgba = draw_logo(accent, WINDOW_ICON_PX)?;
+    // Only a plain color goes into the SVG.
+    rgb(accent)?;
+    let rgba = draw_svg(
+        &ICON_SVG.replace(ACCENT_PLACEHOLDER, accent),
+        WINDOW_ICON_PX,
+    )?;
     Some(Image::new_owned(rgba, WINDOW_ICON_PX, WINDOW_ICON_PX))
 }
 
-/// The logo in an accent as RGBA, `size` pixels square.
-fn draw_logo(accent: &str, size: u32) -> Option<Vec<u8>> {
-    // Only a plain color goes into the SVG.
-    rgb(accent)?;
-    let svg = ICON_SVG.replace(ACCENT_PLACEHOLDER, accent);
-    let tree = usvg::Tree::from_str(&svg, &usvg::Options::default())
+/// The mark for the menu bar of a Mac, which only its alpha draws.
+pub fn draw_menu_bar_icon() -> Option<Image<'static>> {
+    let rgba = draw_svg(MENU_BAR_SVG, MENU_BAR_ICON_PX)?;
+    Some(Image::new_owned(rgba, MENU_BAR_ICON_PX, MENU_BAR_ICON_PX))
+}
+
+/// A square SVG as RGBA, `size` pixels square.
+fn draw_svg(svg: &str, size: u32) -> Option<Vec<u8>> {
+    let tree = usvg::Tree::from_str(svg, &usvg::Options::default())
         .inspect_err(|error| warn!("failed to read the logo: {error}"))
         .ok()?;
     let mut pixmap = tiny_skia::Pixmap::new(size, size)?;
@@ -349,6 +361,26 @@ mod tests {
         assert_eq!(fields.remove("titleBarStyle"), Some("Transparent".into()));
         assert_eq!(fields.remove("hiddenTitle"), Some(true.into()));
         assert_eq!(mac, window(include_str!("../tauri.conf.json")));
+    }
+
+    #[test]
+    fn draws_the_menu_bar_mark_in_one_color_with_room_around_it() {
+        let icon = draw_menu_bar_icon().unwrap();
+        let size = MENU_BAR_ICON_PX as usize;
+        assert_eq!(
+            (icon.width(), icon.height()),
+            (MENU_BAR_ICON_PX, MENU_BAR_ICON_PX)
+        );
+        let pixels = icon.rgba().as_chunks::<4>().0;
+        // A template keeps only its alpha, so every pixel is black.
+        assert!(pixels.iter().all(|pixel| pixel[..3] == [0, 0, 0]));
+        let drawn = |x: usize, y: usize| pixels[y * size + x][3] > 0;
+        // The corners stay clear, as the frame takes 16 of the 22 points.
+        assert!(!drawn(1, 1) && !drawn(size - 2, size - 2));
+        // The frame's left side and the pivot, inside it.
+        let middle = size / 2;
+        assert!((0..middle / 2).any(|x| drawn(x, middle)));
+        assert!(drawn(middle, middle));
     }
 
     #[test]

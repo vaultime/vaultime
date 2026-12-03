@@ -28,7 +28,8 @@ ic_launcher_round.png, into src-tauri/gen/android/app/src/main/res.
 
 The app draws the tray icon from vaultime-icon-accent.svg, its frame and
 hands in the accent in use instead of the placeholder violet, like the logo in
-the app.
+the app. In the menu bar of a Mac it draws vaultime-menu-bar.svg instead, the
+mark alone in one color, as a template image that macOS colors like the bar.
 """
 
 import io
@@ -80,6 +81,10 @@ LOGO_FRAME_WIDTH = 4.5
 LOGO_HAND_WIDTH = 6.5
 LOGO_PIVOT_RADIUS = 3.4
 
+# The menu bar of a Mac is 22 points high, and its glyphs take about 16.
+MENU_BAR_HEIGHT_PT = 22
+MENU_BAR_GLYPH_PT = 16
+
 
 def mark(ink, pivot, frame_width=FRAME_WIDTH, hand_width=5.5, pivot_radius=PIVOT[2]):
     x, y, w, h, r = FRAME
@@ -125,6 +130,19 @@ def foreground_svg(size, margin=ADAPTIVE_MARGIN):
     return (
         f'<svg xmlns="http://www.w3.org/2000/svg" width="{size}" height="{size}" viewBox="0 0 {size} {size}">'
         f'<g transform="translate({offset:.1f} {offset:.1f}) scale({scale:.4f})">{mark(GREY, NEUTRAL_LIGHT)}</g>'
+        "</svg>\n"
+    )
+
+
+def menu_bar_svg(size):
+    """The mark alone in one color with the strokes of Logo.tsx, as small
+    sizes need, its frame as high as a glyph of the menu bar."""
+    margin = (1 - MENU_BAR_GLYPH_PT / MENU_BAR_HEIGHT_PT) / 2
+    scale, offset = framed(size, margin, LOGO_FRAME_WIDTH)
+    drawn = mark("#000000", "#000000", LOGO_FRAME_WIDTH, LOGO_HAND_WIDTH, LOGO_PIVOT_RADIUS)
+    return (
+        f'<svg xmlns="http://www.w3.org/2000/svg" width="{size}" height="{size}" viewBox="0 0 {size} {size}">'
+        f'<g transform="translate({offset:.1f} {offset:.1f}) scale({scale:.4f})">{drawn}</g>'
         "</svg>\n"
     )
 
@@ -188,6 +206,7 @@ def main():
     (ASSETS / "vaultime-avatar.svg").write_text(tile_svg(1024, rounded=False), encoding="utf8")
     (ASSETS / "vaultime-icon-foreground.svg").write_text(foreground_svg(1024), encoding="utf8")
     (ASSETS / "vaultime-icon-accent.svg").write_text(tile_svg(1024, ink=ACCENT_PLACEHOLDER), encoding="utf8")
+    (ASSETS / "vaultime-menu-bar.svg").write_text(menu_bar_svg(1024), encoding="utf8")
     (ASSETS / "vaultime-lockup-light.svg").write_text(lockup_svg(GREY, NEUTRAL_LIGHT), encoding="utf8")
     (ASSETS / "vaultime-lockup-dark.svg").write_text(lockup_svg(GREY_ON_LIGHT, TEXT_ON_LIGHT), encoding="utf8")
     print("wrote", ", ".join(sorted(p.name for p in ASSETS.glob("vaultime-*.svg"))))

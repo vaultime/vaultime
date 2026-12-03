@@ -515,7 +515,9 @@ App logs: `%LOCALAPPDATA%\com.vaultime.app\logs` on Windows and
   (`font-wordmark`), and `scripts/build-brand.py` outlines it for the logo
   files. The lockups keep the proportions of the
   logo in the app, the mark a little taller than the letters. The app draws
-  the tray icon from those files in the accent of the window. The window's
+  the tray icon from those files in the accent of the window, and in the
+  menu bar of a Mac the mark alone in one color, as a template image that
+  macOS colors like the bar. The window's
   own icon, which the taskbar, the shortcuts and the Linux launcher show,
   stays the bundled logo, as desktops show those from the installed files.
 - Show integrity state clearly without exaggerated security claims.
