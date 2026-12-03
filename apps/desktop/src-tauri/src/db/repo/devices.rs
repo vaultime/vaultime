@@ -77,11 +77,12 @@ pub fn get_device(db: &Database, id: &str) -> Result<Device> {
 }
 
 /// Records the key this PC signs its ledger with, and gives the PC a first
-/// name when it has none.
+/// name when it has none, or an empty one an older version kept.
 pub fn describe_this_device(db: &Database, id: &str, key_id: &str, name: &str) -> Result<()> {
     db.with_conn(|conn| {
         conn.execute(
-            "UPDATE devices SET key_id = ?1, name = COALESCE(name, NULLIF(?2, '')) WHERE id = ?3",
+            "UPDATE devices SET key_id = ?1, name = COALESCE(NULLIF(name, ''), NULLIF(?2, ''))
+             WHERE id = ?3",
             params![key_id, clean_name(name), id],
         )?;
         Ok(())
@@ -195,5 +196,21 @@ mod tests {
         })
         .unwrap();
         assert_eq!(get_device(&db, "laptop").unwrap().name, None);
+    }
+
+    #[test]
+    fn an_empty_name_an_older_version_kept_takes_the_host_name() {
+        let db = Database::open_in_memory().unwrap();
+        ensure_device(&db, "pc", "linux", "0.8.0").unwrap();
+        db.with_conn(|conn| {
+            conn.execute("UPDATE devices SET name = '' WHERE id = 'pc'", [])?;
+            Ok(())
+        })
+        .unwrap();
+        describe_this_device(&db, "pc", "key", "Desktop").unwrap();
+        assert_eq!(
+            get_device(&db, "pc").unwrap().name.as_deref(),
+            Some("Desktop")
+        );
     }
 }
