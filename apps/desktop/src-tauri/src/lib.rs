@@ -133,6 +133,12 @@ pub fn run() {
                 }
                 boot::back_up_on_quit(app);
             }
+            // The Dock icon, or opening Vaultime again in the Finder, asks
+            // the running app to reopen and starts no second instance.
+            #[cfg(target_os = "macos")]
+            if let RunEvent::Reopen { .. } = event {
+                tray::show_main_window(app);
+            }
         });
 }
 
