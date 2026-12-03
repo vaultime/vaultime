@@ -41,6 +41,21 @@ pub fn export_backup_file(
     packed
 }
 
+/// Whether `path` is a backup file, not a backup folder or its manifest.
+pub fn is_backup_file(path: &Path) -> bool {
+    path.is_file() && path.file_name() != Some(OsStr::new(BACKUP_MANIFEST_FILE))
+}
+
+/// Where the history of backups says a backup went or came from: a backup
+/// file by its name, as a phone reads and writes a copy of its own, and a
+/// folder by its path.
+pub fn history_location(path: &Path, summary: &LocalBackupSummary) -> String {
+    match path.file_name() {
+        Some(name) if is_backup_file(path) => name.to_string_lossy().into_owned(),
+        _ => summary.backup_path.clone(),
+    }
+}
+
 /// Runs `read` on the backup at `path`, which is a backup folder, its
 /// manifest or a backup file. A file is unpacked into a staging folder
 /// first, which goes afterwards, and the summary names the file again.
@@ -49,7 +64,7 @@ pub fn unpacked(
     path: &Path,
     read: impl FnOnce(&Path) -> Result<LocalBackupSummary>,
 ) -> Result<LocalBackupSummary> {
-    if !path.is_file() || path.file_name() == Some(OsStr::new(BACKUP_MANIFEST_FILE)) {
+    if !is_backup_file(path) {
         return read(path);
     }
     let staging_dir = staging_dir(app_dir)?;
@@ -136,6 +151,7 @@ mod tests {
         let file = pc.context.app_dir.join("vaultime-backup.zip");
         let saved = export_backup_file(&pc.db, &pc.assets, &pc.context, &file).unwrap();
         assert_eq!(saved.backup_path, file.to_string_lossy());
+        assert_eq!(history_location(&file, &saved), "vaultime-backup.zip");
         assert_eq!((saved.sessions_count, saved.asset_file_count), (1, 1));
         assert!(staging_is_empty(&pc));
 
@@ -165,6 +181,7 @@ mod tests {
         for path in [folder.clone(), folder.join(BACKUP_MANIFEST_FILE)] {
             let summary = inspect(&pc, &path).unwrap();
             assert_eq!(summary.backup_path, folder.to_string_lossy());
+            assert_eq!(history_location(&path, &summary), summary.backup_path);
         }
     }
 

@@ -73,15 +73,11 @@ pub fn export_backup_file(
     let destination = Path::new(&destination);
     let summary =
         backup::packed::export_backup_file(&db, &asset_manager, &app_context, destination)?;
-    // Only its name, as a phone saves it through a copy of its own.
-    let name = destination
-        .file_name()
-        .map(|name| name.to_string_lossy().into_owned());
     record_snapshot(
         &db,
         &app_context.device_id,
         &summary.overall_checksum,
-        name.as_deref().unwrap_or(&summary.backup_path),
+        &backup::packed::history_location(destination, &summary),
         "Saved backup",
     );
     Ok(summary)
@@ -118,7 +114,7 @@ pub fn import_local_backup(
         &db,
         &summary.source_device_id,
         &summary.overall_checksum,
-        &summary.backup_path,
+        &backup::packed::history_location(Path::new(&path), &summary),
         "Local restore",
     );
 

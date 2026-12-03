@@ -14,6 +14,7 @@ use tauri::plugin::{PluginHandle, TauriPlugin};
 use tauri::{AppHandle, Manager, Runtime, State, Wry};
 
 use crate::assets::is_plain_name;
+use crate::backup::BACKUP_MANIFEST_FILE;
 use crate::constants::{DOCUMENTS_CACHE_DIR, OPENED_DOCUMENT_MAX_BYTES};
 use crate::error::{Result, VaultimeError};
 
@@ -160,10 +161,24 @@ pub fn open_document(
 ) -> Result<OpenedDocument> {
     let path = stage(&app, UNNAMED)?;
     match documents.copy("openFrom", &uri, &path) {
-        Ok(name) => Ok(OpenedDocument {
-            path: path.to_string_lossy().into_owned(),
-            name: name.unwrap_or_else(|| UNNAMED.into()),
-        }),
+        Ok(name) => {
+            let name = name.unwrap_or_else(|| UNNAMED.into());
+            // Under the document's own name, which the history of backups
+            // shows, though never as the manifest of a backup folder.
+            let named = path.with_file_name(&name);
+            let path = if is_plain_name(&name)
+                && name != BACKUP_MANIFEST_FILE
+                && fs::rename(&path, &named).is_ok()
+            {
+                named
+            } else {
+                path
+            };
+            Ok(OpenedDocument {
+                path: path.to_string_lossy().into_owned(),
+                name,
+            })
+        }
         Err(error) => {
             if let Some(folder) = path.parent() {
                 discard(folder);
