@@ -27,19 +27,24 @@ export function ScreenshotViewer({
 }) {
   const shot = index === null ? undefined : shots[index];
   const [full, setFull] = useState<{ file: string; url: string } | null>(null);
+  // A closed viewer keeps no picture.
+  if (!shot && full) setFull(null);
+  // Read by the screenshot, as the journal hands over new objects whenever its sessions change.
+  const appId = shot?.app_id;
+  const file = shot?.file;
   useEffect(() => {
-    if (!shot) return;
+    if (appId === undefined || file === undefined) return;
     let cancelled = false;
     api
-      .getSteamScreenshot(shot.app_id, shot.file)
+      .getSteamScreenshot(appId, file)
       .then((url) => {
-        if (!cancelled) setFull({ file: shot.file, url });
+        if (!cancelled) setFull({ file, url });
       })
       .catch(logFailure("opening a Steam screenshot"));
     return () => {
       cancelled = true;
     };
-  }, [shot]);
+  }, [appId, file]);
 
   const at = index ?? 0;
   const step = (by: number) => {
