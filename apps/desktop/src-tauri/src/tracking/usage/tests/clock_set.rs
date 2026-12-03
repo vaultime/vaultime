@@ -88,7 +88,38 @@ fn play_read_beside_a_stretch_that_waits_is_covered_where_it_moved() {
     let ahead = moved(&evening, 40);
     assert_eq!(read_on(&db, clock(BOOT, 40), &ahead, 90).sessions, 0);
     assert_eq!(read_until(&db).unwrap(), Some(at(40)));
+
+    // Read again at 21:45 with the clock as it was at 21:30, the game still
+    // in front, so the puzzle is read again where Android moved it.
+    assert_eq!(read_on(&db, clock(BOOT, 40), &ahead, 105).sessions, 0);
+    assert_eq!(read_until(&db).unwrap(), Some(at(40)));
     assert_eq!(starts(&db), [wall(10)]);
+}
+
+#[test]
+fn a_read_without_the_phone_clock_between_two_reads_writes_nothing_twice() {
+    let (db, ids) = phone_with(&[GAME]);
+    let evening = [resumed(at(0), GAME), paused(at(30), GAME)];
+    assert_eq!(read_on(&db, clock(BOOT, 0), &evening, 45).sessions, 1);
+    let started = &events_of(&db, &ids[0])[0];
+    let payload: serde_json::Value = serde_json::from_str(&started.payload_json).unwrap();
+    assert_eq!(
+        serde_json::from_value::<PhoneClock>(payload["read_clock"].clone()).unwrap(),
+        clock(BOOT, 0),
+        "the start notes the clock it was read in"
+    );
+
+    // The phone tells no clock at 21:00, so that read keeps none.
+    let start = read_start(&db, None, at(60)).unwrap();
+    let read = read(&db, PHONE, start, None, &evening, at(60)).unwrap();
+    assert_eq!(read.sessions, 0);
+
+    // Set forty minutes ahead at 21:05 and read at 21:50 on the clock. With
+    // no clock kept the read rereads the hour before its place, where the
+    // evening lies moved by as far as the clock it was read in.
+    let ahead = moved(&evening, 40);
+    assert_eq!(read_on(&db, clock(BOOT, 40), &ahead, 110).sessions, 0);
+    assert_eq!(starts(&db), [wall(0)]);
 }
 
 #[test]

@@ -38,15 +38,20 @@ impl PhoneClock {
     /// its stored history: nothing for a change Android leaves alone. None
     /// when the phone started again since, as nothing tells how far then.
     pub(super) fn set_since(self, earlier: Self) -> Option<i64> {
-        if self.boot != earlier.boot {
-            return None;
-        }
-        let set = self.started_ms.saturating_sub(earlier.started_ms);
-        Some(if set.abs() > USAGE_CLOCK_SET_MS {
-            set
-        } else {
-            0
+        self.moved_since(earlier).map(|set| {
+            if set.abs() > USAGE_CLOCK_SET_MS {
+                set
+            } else {
+                0
+            }
         })
+    }
+
+    /// How far Android moved what it recorded while the clock was
+    /// `earlier`: every change since, as it applies each in turn. None when
+    /// the phone started again since.
+    pub(super) fn moved_since(self, earlier: Self) -> Option<i64> {
+        (self.boot == earlier.boot).then(|| self.started_ms.saturating_sub(earlier.started_ms))
     }
 }
 
@@ -100,6 +105,12 @@ mod tests {
         assert_eq!(later(7, START + 3_600_000, 60_000), Some(3_540_000));
         assert_eq!(later(7, START - 3_600_000, 60_000), Some(-3_660_000));
         assert_eq!(later(8, START + 9_000_000, 1_000), None, "a restart");
+
+        // What Android recorded moves by every change, small ones included.
+        let moved = |boot, started_ms| PhoneClock { boot, started_ms }.moved_since(clock);
+        assert_eq!(moved(7, START + 1_500), Some(1_500));
+        assert_eq!(moved(7, START - 3_600_000), Some(-3_600_000));
+        assert_eq!(moved(8, START), None, "a restart");
     }
 
     #[test]
