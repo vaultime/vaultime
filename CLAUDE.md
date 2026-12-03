@@ -380,7 +380,10 @@ App logs: `%LOCALAPPDATA%\com.vaultime.app\logs` on Windows and
   packages link this way, never a PC game or a title. A restore keeps a
   phone game that the backup links to another device's game of its package
   one game with it, linked the other way round, and drops its other links
-  to games of other devices.
+  to games of other devices. A merge lets a phone game of another device
+  that is new here follow the first game of other devices of its package,
+  here already or coming along, as it follows the game it counts as there
+  (`merge/linking.rs`), so every device shows the app once.
 - Every schema change is a new migration. Never edit a shipped migration.
 - Every table and setting has its role in `db/roles.rs`: what a restore
   does with it, how the fingerprint of an automatic backup reads it, whether

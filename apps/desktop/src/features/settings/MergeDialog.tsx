@@ -142,9 +142,11 @@ export function MergeDialog({
                     </p>
                   </div>
                   {game.counts_as ? (
-                    // It follows the game it counts as there, whatever that one counts as here.
+                    // It follows the game it counts as there, or another device's game of its app, whatever that one counts as here.
                     <span className="max-w-64 shrink-0 truncate text-right text-ui text-faint">
-                      Same game as {game.counts_as_title ?? "another game"} there
+                      {game.same_app
+                        ? `Same Android app as ${game.counts_as_title ?? "another game"}`
+                        : `Same game as ${game.counts_as_title ?? "another game"} there`}
                     </span>
                   ) : (
                     <GameLinkPicker
