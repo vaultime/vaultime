@@ -309,7 +309,7 @@ jobs:
           # Raised with every change of the list above, which the Android build
           # of release.yml keeps too, so no build starts from a snapshot that
           # lacks part of it.
-          key: kept-2
+          key: kept-3
       - name: Build the APK
         run: |
           export JAVA_HOME="$JAVA_HOME_17_X64" NDK_HOME="$ANDROID_NDK_LATEST_HOME"

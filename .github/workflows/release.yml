@@ -271,7 +271,7 @@ jobs:
             apps/desktop/src-tauri/gen/android/app/tauri.build.gradle.kts
             apps/desktop/src-tauri/gen/android/app/proguard-tauri.pro
           # Raised with the key there, whenever the list changes.
-          key: kept-2
+          key: kept-3
       - name: Check the signing key
         env:
           KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
