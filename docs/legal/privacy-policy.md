@@ -1,6 +1,6 @@
 # Privacy Policy
 
-**Effective date:** December 3, 2026
+**Effective date:** December 4, 2026
 
 Vaultime is a local-first application for Windows, Linux and Android that tracks how long you play games. This policy explains what data it keeps, where, and why.
 
