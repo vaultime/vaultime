@@ -252,22 +252,25 @@ pub(super) fn extract_archive(archive_path: &Path, destination_dir: &Path) -> Re
     extract_capped(
         archive_path,
         destination_dir,
+        ARCHIVE_MAX_ENTRIES,
         ARCHIVE_ENTRY_MAX_BYTES,
         ARCHIVE_MAX_BYTES,
     )
 }
 
-/// `extract_archive` with caps of its own, in bytes.
+/// `extract_archive` with caps of its own: how many entries it may hold,
+/// and how many bytes one entry and all of them may unpack to.
 pub(super) fn extract_capped(
     archive_path: &Path,
     destination_dir: &Path,
+    entries_max: usize,
     entry_max: u64,
     total_max: u64,
 ) -> Result<()> {
     fs::create_dir_all(destination_dir).map_err(archive_io)?;
     let archive_file = File::open(archive_path).map_err(archive_io)?;
     let mut archive = zip::ZipArchive::new(archive_file).map_err(archive_error)?;
-    if archive.len() > ARCHIVE_MAX_ENTRIES {
+    if archive.len() > entries_max {
         return Err(VaultimeError::Backup(
             "the backup archive holds too many files".into(),
         ));
@@ -474,16 +477,69 @@ mod tests {
 
         zip_of(&archive, &[("a", &[0; 11])]);
         assert!(
-            extract_capped(&archive, &into, 10, 100).is_err(),
+            extract_capped(&archive, &into, 2, 10, 100).is_err(),
             "one entry too large"
         );
         zip_of(&archive, &[("a", &[0; 6]), ("b", &[0; 6])]);
         assert!(
-            extract_capped(&archive, &into, 10, 10).is_err(),
+            extract_capped(&archive, &into, 2, 10, 10).is_err(),
             "too large in all"
         );
         zip_of(&archive, &[("a", &[0; 5]), ("b", &[0; 5])]);
-        extract_capped(&archive, &into, 10, 10).unwrap();
+        extract_capped(&archive, &into, 2, 10, 10).unwrap();
         assert_eq!(fs::read(into.join("b")).unwrap(), [0; 5]);
+    }
+
+    #[test]
+    fn unpacks_no_archive_of_more_entries_than_the_cap() {
+        let root = crate::test_support::scratch("zip-entries");
+        fs::create_dir_all(&root).unwrap();
+        let archive = root.join("many.zip");
+        let into = root.join("into");
+        zip_of(&archive, &[("a", b"a"), ("b", b"b"), ("c", b"c")]);
+
+        let refused = extract_capped(&archive, &into, 2, 10, 10).err().unwrap();
+        assert!(refused.to_string().contains("too many files"), "{refused}");
+        assert!(
+            fs::read_dir(&into).unwrap().next().is_none(),
+            "nothing unpacked"
+        );
+        extract_capped(&archive, &into, 3, 10, 10).unwrap();
+        assert_eq!(fs::read(into.join("c")).unwrap(), b"c");
+    }
+
+    #[test]
+    fn a_symlink_entry_unpacks_as_a_plain_file_and_leads_nowhere() {
+        let root = crate::test_support::scratch("zip-symlink");
+        fs::create_dir_all(&root).unwrap();
+        let outside = root.join("outside.txt");
+        fs::write(&outside, b"kept").unwrap();
+        let target = outside.to_string_lossy().into_owned();
+        let archive = root.join("links.zip");
+        let into = root.join("into");
+        let options = SimpleFileOptions::default();
+
+        let mut zip = zip::ZipWriter::new(File::create(&archive).unwrap());
+        zip.add_symlink("cover.png", &target, options).unwrap();
+        zip.finish().unwrap();
+        extract_archive(&archive, &into).unwrap();
+        let unpacked = into.join("cover.png");
+        assert!(
+            fs::symlink_metadata(&unpacked)
+                .unwrap()
+                .file_type()
+                .is_file()
+        );
+        assert_eq!(fs::read_to_string(&unpacked).unwrap(), target);
+
+        // A link to a folder outside, then a file through it.
+        let mut zip = zip::ZipWriter::new(File::create(&archive).unwrap());
+        let up = root.to_string_lossy().into_owned();
+        zip.add_symlink("asset-cache", &up, options).unwrap();
+        zip.start_file("asset-cache/outside.txt", options).unwrap();
+        zip.write_all(b"evil").unwrap();
+        zip.finish().unwrap();
+        assert!(extract_archive(&archive, &root.join("again")).is_err());
+        assert_eq!(fs::read(&outside).unwrap(), b"kept");
     }
 }

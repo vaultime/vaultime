@@ -243,6 +243,25 @@ mod tests {
     }
 
     #[test]
+    fn a_file_that_is_no_zip_or_holds_no_backup_is_refused_and_leaves_nothing() {
+        let pc = played();
+        let photo = pc.context.app_dir.join("photo.jpg");
+        fs::write(&photo, b"not a zip at all").unwrap();
+        assert!(inspect(&pc, &photo).is_err());
+        assert!(staging_is_empty(&pc));
+
+        let notes = pc.context.app_dir.join("notes.zip");
+        let folder = pc.context.app_dir.join("notes");
+        fs::create_dir_all(folder.join("photos")).unwrap();
+        fs::write(folder.join("photos").join("a.jpg"), b"a").unwrap();
+        fs::write(folder.join("todo.txt"), b"b").unwrap();
+        create_archive(&folder, &notes, |_| true).unwrap();
+        let refused = inspect(&pc, &notes).err().unwrap().to_string();
+        assert!(refused.contains("not a Vaultime backup"), "{refused}");
+        assert!(staging_is_empty(&pc));
+    }
+
+    #[test]
     fn a_cut_off_backup_file_is_refused_and_leaves_nothing() {
         let pc = played();
         let file = pc.context.app_dir.join("cut.zip");

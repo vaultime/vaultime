@@ -71,7 +71,7 @@ pub(super) fn read_manifest(backup_dir: &Path) -> Result<LocalBackupManifest> {
     let manifest_path = backup_dir.join(BACKUP_MANIFEST_FILE);
     let manifest_json = fs::read_to_string(&manifest_path).map_err(|error| {
         warn!("no backup manifest at {}: {error}", manifest_path.display());
-        VaultimeError::Invalid("This folder is not a Vaultime backup.".into())
+        VaultimeError::Invalid("This is not a Vaultime backup.".into())
     })?;
     serde_json::from_str(&manifest_json).map_err(|error| {
         VaultimeError::Backup(format!(
