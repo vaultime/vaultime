@@ -300,10 +300,18 @@ pub const USAGE_READ_CLOCK_SETTING: &str = "usage_read_clock";
 /// alone, as Android moves its stored usage history only for a larger one.
 pub const USAGE_CLOCK_SET_MS: i64 = 2_000;
 /// How far before the place the last read stopped a read of the usage
-/// history starts again. Android moves its stored history by the difference
-/// whenever the clock is corrected, so without it a correction back would
-/// leave the start of the stretch that place waits on before it.
+/// history starts again when it cannot tell how far the phone's clock was
+/// set since, as after a restart. Android moves its stored history by the
+/// difference whenever the clock is set while the phone runs, so without it
+/// a correction back would leave the start of the stretch that place waits
+/// on before it.
 pub const USAGE_REREAD_MARGIN_MS: i64 = 60 * 60 * 1000;
+/// How far before the place the last read stopped, moved as the phone's
+/// clock was set since, a read starts again: enough for the few seconds by
+/// which Android and the read may count changes under `USAGE_CLOCK_SET_MS`
+/// apart. More would read play from before the clock was set again, at
+/// times the sessions stored then no longer match.
+pub const USAGE_REREAD_FOLLOWED_MS: i64 = 60 * 1000;
 /// How far back the first read of a phone's usage history goes, as far as
 /// Android keeps it. The phone's journal worker copies as far back at most,
 /// as `KEPT_DAYS` in `UsageJournalWorker.kt`, which a test checks.

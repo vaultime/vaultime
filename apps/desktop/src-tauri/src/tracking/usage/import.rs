@@ -16,7 +16,7 @@ use super::events::RawUsageEvent;
 use super::stretches::{self, InFront};
 use crate::constants::{
     CHECKPOINT_PIN_INTERVAL_SECS, USAGE_FIRST_READ_MS, USAGE_JOIN_GAP_MS, USAGE_READ_UNTIL_SETTING,
-    USAGE_REREAD_MARGIN_MS,
+    USAGE_REREAD_FOLLOWED_MS, USAGE_REREAD_MARGIN_MS,
 };
 use crate::db::connection::Database;
 use crate::db::repo::settings;
@@ -40,14 +40,16 @@ pub struct UsageRead {
 }
 
 /// Up to where this device read its usage history, in milliseconds since
-/// 1970, None before the first read. The next read starts `reread_from` it.
+/// 1970, None before the first read. The next read starts a little before
+/// it, see `read_start`.
 pub fn read_until(db: &Database) -> Result<Option<i64>> {
     db.with_conn(read_until_in)
 }
 
-/// Where a read starts again after one that stopped at `read_until_ms`: a
-/// margin before it, as Android moves its stored history when the clock is
-/// corrected. A session read before in that margin is covered already.
+/// Where a read starts again after one that stopped at `read_until_ms`
+/// when it cannot tell how far the phone's clock was set since: a margin
+/// before it, as Android moves its stored history when the clock is set. A
+/// session read before in that margin is covered already.
 pub fn reread_from(read_until_ms: i64) -> i64 {
     read_until_ms.saturating_sub(USAGE_REREAD_MARGIN_MS)
 }
@@ -68,7 +70,8 @@ pub struct ReadStart {
 /// Where a read at `now_ms` starts, with the phone's clock at `clock`. Within
 /// one start of the phone the place the last read stopped moves as far as
 /// the clock was set since, as Android moved its history, and the read
-/// starts `reread_from` it. A place past `now_ms`, left by a clock that ran
+/// starts `USAGE_REREAD_FOLLOWED_MS` before it. Otherwise it starts
+/// `reread_from` the place. A place past `now_ms`, left by a clock that ran
 /// ahead, counts as none, so the play after the clock came back is read.
 pub fn read_start(db: &Database, clock: Option<PhoneClock>, now_ms: i64) -> Result<ReadStart> {
     db.with_conn(|conn| read_start_in(conn, clock, now_ms))
@@ -83,7 +86,11 @@ fn read_start_in(conn: &Connection, clock: Option<PhoneClock>, now_ms: i64) -> R
     let since = read_until_in(conn)?
         .map(|place| place.saturating_add(moved_ms))
         .filter(|since| *since <= now_ms);
-    let from_ms = since.map_or(now_ms.saturating_sub(USAGE_FIRST_READ_MS), reread_from);
+    let from_ms = match (since, followed) {
+        (None, _) => now_ms.saturating_sub(USAGE_FIRST_READ_MS),
+        (Some(since), Some(_)) => since.saturating_sub(USAGE_REREAD_FOLLOWED_MS),
+        (Some(since), None) => reread_from(since),
+    };
     Ok(ReadStart {
         since,
         moved_ms,

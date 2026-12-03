@@ -43,23 +43,29 @@ fn starts(db: &Database) -> Vec<String> {
 }
 
 #[test]
-fn a_clock_set_a_day_ahead_writes_no_play_twice() {
+fn a_clock_set_a_day_ahead_and_back_writes_no_play_twice() {
     let (db, _) = phone_with(&[GAME, PUZZLE]);
     // Played from 20:00 to 20:30 and read at 20:45.
     let evening = [resumed(at(0), GAME), paused(at(30), GAME)];
     assert_eq!(read_on(&db, clock(BOOT, 0), &evening, 45).sessions, 1);
 
     // At 20:50 the phone is set a day ahead, as a time skip in a game asks
-    // for, and the skip is played from 20:55 to 21:00. Read at 21:15.
+    // for. Read at 21:00 and, with the skip played, again at 21:30, when
+    // the hour before the place still holds the evening.
+    let ahead = clock(BOOT, DAY);
     let mut history = moved(&evening, DAY);
-    history.extend([resumed(at(DAY + 55), PUZZLE), paused(at(DAY + 60), PUZZLE)]);
-    assert_eq!(
-        read_on(&db, clock(BOOT, DAY), &history, DAY + 75).sessions,
-        1
-    );
+    assert_eq!(read_on(&db, ahead, &history, DAY + 60).sessions, 0);
+    history.extend([resumed(at(DAY + 65), PUZZLE), paused(at(DAY + 75), PUZZLE)]);
+    assert_eq!(read_on(&db, ahead, &history, DAY + 90).sessions, 1);
+
+    // Set back at 21:35 and read at 21:50, the place lies ahead of now on
+    // the clock and the history moved back the same.
+    let back = moved(&history, -DAY);
+    assert_eq!(read_on(&db, clock(BOOT, 0), &back, 110).sessions, 0);
+    assert_eq!(read_until(&db).unwrap(), Some(at(110)));
 
     // The skip keeps the time the phone's clock gave it when it was read.
-    assert_eq!(starts(&db), [wall(0), wall(DAY + 55)]);
+    assert_eq!(starts(&db), [wall(0), wall(DAY + 65)]);
     for session in all_sessions(&db) {
         assert_sound(&db, &session);
     }
@@ -159,6 +165,33 @@ fn a_restart_between_two_reads_moves_nothing() {
     history.extend([startup(at(50)), resumed(at(60), GAME), paused(at(70), GAME)]);
     assert_eq!(read_on(&db, after, &history, 150).sessions, 1);
     assert_eq!(starts(&db), [wall(0), wall(60)]);
+}
+
+#[test]
+fn a_read_without_a_change_of_the_clock_reads_on_from_its_place() {
+    let (db, _) = phone_with(&[GAME, PUZZLE]);
+    let steady = clock(BOOT, 0);
+    let mut history = vec![
+        resumed(at(0), GAME),
+        paused(at(30), GAME),
+        resumed(at(40), PUZZLE),
+    ];
+    assert_eq!(read_on(&db, steady, &history, 45).sessions, 1);
+    assert_eq!(read_until(&db).unwrap(), Some(at(40)));
+    assert_eq!(
+        read_start(&db, Some(steady), at(70)).unwrap().from_ms,
+        at(40) - crate::constants::USAGE_REREAD_FOLLOWED_MS
+    );
+
+    history.push(paused(at(55), PUZZLE));
+    assert_eq!(read_on(&db, steady, &history, 70).sessions, 1);
+    assert_eq!(read_on(&db, steady, &history, 85).sessions, 0);
+    assert_eq!(read_until(&db).unwrap(), Some(at(85)));
+    let puzzle = all_sessions(&db)
+        .into_iter()
+        .find(|session| session.started_at_wall == wall(40))
+        .expect("the puzzle whole, from where the read waited");
+    assert_eq!(puzzle.runtime_ms, 15 * MINUTE);
 }
 
 #[test]
