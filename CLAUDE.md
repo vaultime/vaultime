@@ -121,9 +121,9 @@ Frontend, from `apps/desktop`:
   cache, so one that mocks a module imports it and the code under test after
   `vi.resetModules()` and resets them again in `afterEach`, as
   `platform.test.ts` and `tauri.test.ts` do, or the next file imports the
-  mocked copies. A new
-  page goes into `features/shell/pages.tsx`, which routes, the rail and the
-  palette read.
+  mocked copies. A new page takes its route in `features/shell/pages.tsx`
+  and its place, which the rail, the tabs and the palette read, in
+  `features/shell/places.ts`.
   `App.test.tsx` opens every route on the sample data of `dev/mock-ipc.ts`,
   fails on any logged error and fails for a route that `dev/sample-pages.ts`
   leaves out, the list the layout checks measure too.
@@ -464,7 +464,7 @@ App logs: `%LOCALAPPDATA%\com.vaultime.app\logs` on Windows and
 - A window narrower than 600 or lower than 480 CSS pixels, Material's compact
   class, as on a phone, takes the compact shell instead (`useCompactWindow`):
   tabs at the foot for Home, Journal, Stats and Library (`TABS` in
-  `pages.tsx`), which give way to the keyboard while it is up, and an app
+  `places.ts`), which give way to the keyboard while it is up, and an app
   bar over the page with Up on pages opened from a
   tab, the page's title once it scrolled away, search, which then fills the
   window, and the rail's foot on the pages of the tabs. A tab goes back to

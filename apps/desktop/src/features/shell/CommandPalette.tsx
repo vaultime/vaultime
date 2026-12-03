@@ -41,7 +41,7 @@ import * as api from "@/lib/tauri";
 import { formatHoursShort } from "@/lib/time";
 import { cn, describeError, logFailure } from "@/lib/utils";
 import { plural } from "@/lib/words";
-import { PLACES } from "./pages";
+import { PLACES } from "./places";
 
 interface Command {
   id: string;

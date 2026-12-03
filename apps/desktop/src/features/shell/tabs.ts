@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { PLACES, TABS } from "./pages";
+import { PLACES, TABS } from "./places";
 
 /** The tab a page belongs to: its own, or the tab of the pages it opens from. */
 export function tabOf(pathname: string): string | null {

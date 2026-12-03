@@ -5,7 +5,7 @@ import type { ComponentType, ReactNode } from "react";
 import { Link } from "react-router";
 import { useKeyboardUp } from "@/lib/page-environment";
 import { cn } from "@/lib/utils";
-import { PLACES, TABS } from "./pages";
+import { PLACES, TABS } from "./places";
 import { useTabLink } from "./tab-link";
 
 /**

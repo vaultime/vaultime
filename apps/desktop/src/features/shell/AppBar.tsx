@@ -7,7 +7,7 @@ import { ArrowLeft, Search } from "lucide-react";
 import { useCloudSession } from "@/features/cloud/cloud-context";
 import { cn } from "@/lib/utils";
 import { useHistoryPlace } from "./history";
-import { PLACES } from "./pages";
+import { PLACES } from "./places";
 import { isTabRoot, parentOf } from "./tabs";
 
 /**

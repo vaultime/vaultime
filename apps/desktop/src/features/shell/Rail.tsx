@@ -17,7 +17,7 @@ import { launcherCounts, launcherTitle } from "@/lib/launchers";
 import { PHONE } from "@/lib/platform";
 import { cn } from "@/lib/utils";
 import { plural } from "@/lib/words";
-import { PLACES, TABS } from "./pages";
+import { PLACES, TABS } from "./places";
 import { useTabLink } from "./tab-link";
 
 // As tall as a touch on a touch screen, so a row's touches never reach the row above.

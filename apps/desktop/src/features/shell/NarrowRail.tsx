@@ -5,7 +5,7 @@ import { NavLink } from "react-router";
 import { LogoMark } from "@/components/brand/Logo";
 import { useCloudSession } from "@/features/cloud/cloud-context";
 import { cn } from "@/lib/utils";
-import { PLACES, TABS } from "./pages";
+import { PLACES, TABS } from "./places";
 import { TabFace, TabLink } from "./TabBar";
 
 /**
