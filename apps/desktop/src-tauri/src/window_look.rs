@@ -7,7 +7,9 @@
 //! show, stays the bundled logo, as no desktop lets a program recolor its
 //! shortcuts and launchers alike. On Windows the title bar follows dark or
 //! light mode, and Windows 11 gives it the window tone and the window border
-//! the accent. Linux leaves the title bar to the desktop.
+//! the accent. On a Mac the title bar lies see-through over the window, which
+//! takes the window tone, and its buttons follow the mode. Linux leaves the
+//! title bar to the desktop.
 
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -31,7 +33,10 @@ const ICON_SVG: &str = include_str!("../../../../assets/vaultime-icon-accent.svg
 const ACCENT_PLACEHOLDER: &str = "#9D7CFF";
 
 /// Dark or light mode of the title bar, or the system's.
-#[cfg_attr(not(windows), allow(dead_code, reason = "only Windows sets the mode"))]
+#[cfg_attr(
+    not(any(windows, target_os = "macos")),
+    allow(dead_code, reason = "only Windows and macOS set the mode")
+)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 #[cfg_attr(test, derive(ts_rs::TS), ts(export))]
@@ -59,7 +64,10 @@ pub struct WindowLook {
     /// The mode of the title bar. Looks stored before it had one follow the
     /// system.
     #[serde(default)]
-    #[cfg_attr(not(windows), allow(dead_code, reason = "only Windows sets the mode"))]
+    #[cfg_attr(
+        not(any(windows, target_os = "macos")),
+        allow(dead_code, reason = "only Windows and macOS set the mode")
+    )]
     pub theme: WindowTheme,
 }
 
@@ -181,18 +189,48 @@ fn draw_logo(accent: &str, size: u32) -> Option<Vec<u8>> {
     Some(pixmap.take_demultiplied())
 }
 
-/// Paints the title bar and the border of the main window. Only Windows lets
-/// an app pick their mode, and only Windows 11 their colors. Linux is left
-/// alone: tao has no way back to the desktop's mode once one is set, it
-/// writes GTK's dark preference off, and System mode then shows light on a
-/// dark desktop.
+/// Paints the title bar and the border of the main window. Windows and macOS
+/// let an app pick their mode, Windows 11 their colors, and a Mac the color
+/// of the window under its see-through title bar. Linux is left alone: tao
+/// has no way back to the desktop's mode once one is set, it writes GTK's
+/// dark preference off, and System mode then shows light on a dark desktop.
 fn paint_title_bar<R: Runtime>(app: &AppHandle<R>, look: &WindowLook) {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     if let Some(window) = app.get_webview_window("main") {
+        if let Err(error) = window.set_theme(theme_of(look.theme)) {
+            warn!("failed to set the title bar mode: {error}");
+        }
+        #[cfg(windows)]
         paint_windows_title_bar(&window, look);
+        #[cfg(target_os = "macos")]
+        paint_mac_title_bar(&window, look);
     }
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "macos")))]
     let _ = (app, look);
+}
+
+/// The mode a window takes, none for the system's.
+#[cfg(any(windows, target_os = "macos"))]
+fn theme_of(theme: WindowTheme) -> Option<tauri::Theme> {
+    match theme {
+        WindowTheme::Dark => Some(tauri::Theme::Dark),
+        WindowTheme::Light => Some(tauri::Theme::Light),
+        WindowTheme::System => None,
+    }
+}
+
+/// Colors the window under the title bar, which `tauri.macos.conf.json` makes
+/// see-through. Only the window takes it, as the page draws its own ground.
+#[cfg(target_os = "macos")]
+fn paint_mac_title_bar<R: Runtime>(window: &tauri::WebviewWindow<R>, look: &WindowLook) {
+    let Some([red, green, blue]) = rgb(&look.title_bar) else {
+        return;
+    };
+    let webview: &tauri::Webview<R> = window.as_ref();
+    let color = tauri::window::Color(red, green, blue, u8::MAX);
+    if let Err(error) = webview.window().set_background_color(Some(color)) {
+        warn!("failed to color the title bar: {error}");
+    }
 }
 
 #[cfg(windows)]
@@ -200,14 +238,6 @@ fn paint_windows_title_bar<R: Runtime>(window: &tauri::WebviewWindow<R>, look: &
     use windows_sys::Win32::Graphics::Dwm::{
         DWMWA_BORDER_COLOR, DWMWA_CAPTION_COLOR, DWMWA_TEXT_COLOR, DwmSetWindowAttribute,
     };
-    let theme = match look.theme {
-        WindowTheme::Dark => Some(tauri::Theme::Dark),
-        WindowTheme::Light => Some(tauri::Theme::Light),
-        WindowTheme::System => None,
-    };
-    if let Err(error) = window.set_theme(theme) {
-        warn!("failed to set the title bar mode: {error}");
-    }
     let Ok(hwnd) = window.hwnd() else {
         return;
     };
@@ -304,6 +334,21 @@ mod tests {
             .filter(|pixel| **pixel == [0xf0, 0x8a, 0x2c, 0xff])
             .count();
         assert!(accent_pixels > rgba.len() / 4 / 20, "{accent_pixels}");
+    }
+
+    #[test]
+    fn a_mac_window_is_the_desktop_window_under_a_see_through_title_bar() {
+        // A platform file replaces the whole list of windows, so the Mac's
+        // keeps the rest of the window the same.
+        let window = |config: &str| {
+            let config: serde_json::Value = serde_json::from_str(config).unwrap();
+            config["app"]["windows"][0].clone()
+        };
+        let mut mac = window(include_str!("../tauri.macos.conf.json"));
+        let fields = mac.as_object_mut().unwrap();
+        assert_eq!(fields.remove("titleBarStyle"), Some("Transparent".into()));
+        assert_eq!(fields.remove("hiddenTitle"), Some(true.into()));
+        assert_eq!(mac, window(include_str!("../tauri.conf.json")));
     }
 
     #[test]
