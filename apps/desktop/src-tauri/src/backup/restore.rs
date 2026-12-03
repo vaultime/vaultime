@@ -11,6 +11,7 @@ use crate::db::connection::Database;
 use crate::db::repo::{devices, sessions};
 use crate::error::{Result, VaultimeError};
 use crate::integrity;
+use crate::tracking::usage;
 use log::warn;
 use std::collections::HashMap;
 use std::fs::{self};
@@ -230,7 +231,10 @@ fn take_in_restored(
         // This PC's own games and sessions stay its own, also in a backup
         // of a PC that merged them. Their links to games of that PC go.
         // Links between games of this PC, like two installs of one game,
-        // stay, and so do links of other games to them.
+        // stay, and so do links of other games to them. A phone game linked
+        // to another device's game of its package stays one game with it,
+        // linked the other way round, as when the player picks it here.
+        let phone_links = usage::games::linked_to_others_in(conn, &this)?;
         conn.execute(
             "DELETE FROM game_links
              WHERE game_id IN (SELECT id FROM games WHERE origin_device_id = ?1)
@@ -249,6 +253,9 @@ fn take_in_restored(
             "UPDATE games SET origin_device_id = NULL WHERE origin_device_id = ?1",
             [&this],
         )?;
+        for (ours, other) in &phone_links {
+            usage::games::link_to_ours_in(conn, other, ours)?;
+        }
         conn.execute("UPDATE devices SET merged_at = NULL WHERE id = ?1", [&this])?;
         // A backup of another PC leaves its sessions to that PC, as a merge
         // does, so only that PC corrects them.

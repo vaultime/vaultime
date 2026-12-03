@@ -109,7 +109,7 @@ fn link_others_in(conn: &Connection, package: &str, game_id: &str) -> Result<usi
 /// a game of this device, is shown as, and the games that count as `other`
 /// along with it. A game that counts as one of this device already stays
 /// as it is linked. Whether it linked.
-fn link_to_ours_in(conn: &Connection, other: &str, ours: &str) -> Result<bool> {
+pub(crate) fn link_to_ours_in(conn: &Connection, other: &str, ours: &str) -> Result<bool> {
     let this = integrity::ledger::this_device().ok();
     let of_this = |id: &str| -> Result<bool> {
         let origin = conn
@@ -132,6 +132,26 @@ fn link_to_ours_in(conn: &Connection, other: &str, ours: &str) -> Result<bool> {
     }
     games::link_in(conn, &shown, Some(&target))?;
     Ok(true)
+}
+
+/// The phone games of `this` device that count as a game another device
+/// recorded for the same package, as that device's backup links them, each
+/// with that game, the first added first. In such a backup the games of
+/// this device name it as the device they came from.
+pub(crate) fn linked_to_others_in(conn: &Connection, this: &str) -> Result<Vec<(String, String)>> {
+    let phone = phone_games(conn)?;
+    let links = games::links_in(conn)?;
+    let by_id: HashMap<&str, &PhoneGame> =
+        phone.iter().map(|game| (game.id.as_str(), game)).collect();
+    Ok(phone
+        .iter()
+        .filter(|ours| ours.origin.as_deref() == Some(this))
+        .filter_map(|ours| {
+            let other = by_id.get(links.get(&ours.id)?.as_str())?;
+            (other.package == ours.package && other.origin.as_deref() != Some(this))
+                .then(|| (ours.id.clone(), other.id.clone()))
+        })
+        .collect())
 }
 
 /// The phone games of this device by their package, see `by_package`.
@@ -444,6 +464,44 @@ mod tests {
             assert_eq!(shown_of(new), [ours]);
             assert_eq!(history(new), before);
         }
+    }
+
+    #[test]
+    fn a_restore_keeps_this_phones_game_one_game_with_another_phones() {
+        let new = phone("new-phone");
+        let ours = pick(&new, DRIFT);
+        new.play(&ours, 30);
+        let puzzle = pick(&new, "com.example.puzzle");
+        new.play(&puzzle, 15);
+        let tablet = phone("tablet");
+        let theirs = pick(&tablet, DRIFT);
+        tablet.play(&theirs, 20);
+        let other_app = pick(&tablet, "com.example.puzzle.hd");
+        tablet.play(&other_app, 10);
+        // The tablet links the phone's game by its package, and the player
+        // links another one to an app of another package by hand.
+        let backup = new.back_up();
+        tablet.act();
+        merge::apply_by_itself(&tablet.db, &tablet.assets, &tablet.context, &backup, None)
+            .unwrap()
+            .unwrap();
+        tablet.act();
+        crate::library::link_game(&tablet.db, &puzzle, Some(&other_app)).unwrap();
+        assert_eq!(
+            links_of(&tablet),
+            HashMap::from([
+                (ours.clone(), theirs.clone()),
+                (puzzle.clone(), other_app.clone())
+            ])
+        );
+
+        // Restored on the phone, only the link by the package stays, now
+        // to the phone's own game.
+        restore(&new, &tablet.back_up());
+        assert_eq!(links_of(&new), HashMap::from([(theirs, ours.clone())]));
+        assert_eq!(shown_of(&new).len(), 3);
+        let found = find(&new.db, DRIFT).unwrap().map(|game| game.id);
+        assert_eq!(found, Some(ours));
     }
 
     fn icon_png() -> Vec<u8> {

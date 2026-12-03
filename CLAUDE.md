@@ -377,7 +377,10 @@ App logs: `%LOCALAPPDATA%\com.vaultime.app\logs` on Windows and
   session. A phone game the player picks takes in the games other devices
   recorded for the same package, linked to it (`usage/games.rs`), only when
   it is created, so a game the player unlinked stays apart. Only Android
-  packages link this way, never a PC game or a title.
+  packages link this way, never a PC game or a title. A restore keeps a
+  phone game that the backup links to another device's game of its package
+  one game with it, linked the other way round, and drops its other links
+  to games of other devices.
 - Every schema change is a new migration. Never edit a shipped migration.
 - Every table and setting has its role in `db/roles.rs`: what a restore
   does with it, how the fingerprint of an automatic backup reads it, whether
