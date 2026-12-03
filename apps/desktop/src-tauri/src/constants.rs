@@ -849,6 +849,10 @@ pub const TEXT_SIZE_SETTING: &str = "text_size";
 /// Setting with the version whose changes the player saw or set aside. Same
 /// as `SETTINGS.whatsNewSeen` in `lib/settings.ts`.
 pub const WHATS_NEW_SEEN_SETTING: &str = "whats_new_seen";
+/// Setting that hides the line on a phone that Android may pause Vaultime,
+/// as some phones never do. Same as `SETTINGS.pauseNoticeHidden` in
+/// `lib/settings.ts`.
+pub const PAUSE_NOTICE_HIDDEN_SETTING: &str = "pause_notice_hidden";
 /// Folder in Vaultime's data folder for the background picture. Backups
 /// leave it out.
 pub const APPEARANCE_DIR: &str = "appearance";

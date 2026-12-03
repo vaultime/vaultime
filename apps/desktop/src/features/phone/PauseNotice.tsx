@@ -3,22 +3,28 @@
 
 import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
+import { useSettings } from "@/features/settings/settings-context";
+import { SETTINGS } from "@/lib/settings";
 import * as api from "@/lib/tauri";
 import { usePageVisible } from "@/lib/use-page-visible";
 import { cn, logFailure } from "@/lib/utils";
 
 /**
- * That Android would pause Vaultime once it stays unopened for months, which
- * stops its daily copy of the usage history, with the way to the switch.
- * Shown only while Android would, and asked again each time Vaultime comes
- * back, as from that switch.
+ * That Android may pause Vaultime once it stays unopened for months, which
+ * would stop its daily copy of the usage history, with the way to the
+ * switch. Shown only while Android says it would, and asked again each time
+ * Vaultime comes back, as from that switch. Some phones never pause apps
+ * although Android says so and hide the switch, so the player may hide the
+ * line for good.
  */
 export function PauseNotice({ className }: { className?: string }) {
   const visible = usePageVisible();
+  const { get, save } = useSettings();
+  const hidden = get(SETTINGS.pauseNoticeHidden);
   const [pauses, setPauses] = useState(false);
 
   useEffect(() => {
-    if (!visible) return;
+    if (!visible || hidden) return;
     let cancelled = false;
     api.pausesWhenUnused().then(
       (answer) => !cancelled && setPauses(answer === true),
@@ -27,22 +33,31 @@ export function PauseNotice({ className }: { className?: string }) {
     return () => {
       cancelled = true;
     };
-  }, [visible]);
+  }, [visible, hidden]);
 
-  if (!pauses) return null;
+  if (!pauses || hidden) return null;
   return (
     <div className={cn("flex flex-wrap items-center gap-x-4 gap-y-2 text-ui text-soft", className)}>
       <p className="min-w-0 flex-1 basis-60">
-        Android pauses apps left unopened for a few months. That stops Vaultime&apos;s daily copy of the usage history,
-        which Android keeps only about ten days. Turn off pausing for Vaultime to keep the copy going.
+        Android may pause apps left unopened for a few months. That would stop Vaultime&apos;s daily copy of the usage
+        history, which Android keeps only about ten days. Turn off pausing for Vaultime to keep the copy going.
       </p>
-      <Button
-        variant="outline"
-        size="sm"
-        onClick={() => void api.openPauseSettings().catch(logFailure("opening the switch for pausing apps"))}
-      >
-        Open settings
-      </Button>
+      <div className="flex flex-wrap gap-2">
+        <Button
+          variant="outline"
+          size="sm"
+          onClick={() => void api.openPauseSettings().catch(logFailure("opening the switch for pausing apps"))}
+        >
+          Open settings
+        </Button>
+        <Button
+          variant="ghost"
+          size="sm"
+          onClick={() => void save(SETTINGS.pauseNoticeHidden, true).catch(logFailure("hiding the line about pausing"))}
+        >
+          Hide
+        </Button>
+      </div>
     </div>
   );
 }

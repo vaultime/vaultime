@@ -129,6 +129,8 @@ export const SETTINGS = {
   textSize: numberChoice("text_size", TEXT_SIZE_CHOICES_PERCENT, DEFAULT_APPEARANCE.textSize),
   /** The version whose changes the player saw or set aside. */
   whatsNewSeen: text("whats_new_seen"),
+  /** The player hid the line on a phone that Android may pause Vaultime. */
+  pauseNoticeHidden: flag("pause_notice_hidden", false),
 } as const;
 
 type StoredValues = Record<string, string | undefined>;
