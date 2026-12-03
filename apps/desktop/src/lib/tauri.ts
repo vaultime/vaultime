@@ -603,6 +603,11 @@ export async function updatesManagedBy(): Promise<string | null> {
   return invoke<string | null>("updates_managed_by");
 }
 
+/** The version the website offers when it is newer, for a build whose updates come from there. */
+export async function newerRelease(): Promise<string | null> {
+  return invoke<string | null>("newer_release");
+}
+
 /** Opens the folder of the app's logs in the file manager, on a desktop. */
 export async function openLogFolder(): Promise<void> {
   return invoke<void>("open_log_folder");

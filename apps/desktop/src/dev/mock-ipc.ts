@@ -505,6 +505,9 @@ mockIPC((cmd, payload) => {
       return PHONE ? "a new download from the website" : null;
     case "open_log_folder":
       return null;
+    case "newer_release":
+      // A phone learns of a newer version from the website.
+      return PHONE ? "0.9.0" : null;
     case "get_start_notice":
       return mockStart.notice();
     case "start_from_backup":

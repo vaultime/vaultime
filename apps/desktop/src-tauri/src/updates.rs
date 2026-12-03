@@ -3,12 +3,23 @@
 
 //! Updates a distribution package brings itself. Such a package names what
 //! updates it in `PACKAGE_MANAGER_FILE`, and the app then never replaces the
-//! files the package manager owns.
+//! files the package manager owns. A build without the updater, a phone and
+//! the preview for macOS, learns of a newer version from the website.
 
 use std::fs;
 use std::path::Path;
 
-use crate::constants::{PACKAGE_MANAGER_FILE, PACKAGE_MANAGER_NAME_MAX_CHARS};
+use reqwest::blocking::Client;
+use reqwest::redirect::Policy;
+use serde::Deserialize;
+
+use crate::backup::remote::USER_AGENT;
+use crate::cloud::certificate;
+use crate::constants::{
+    PACKAGE_MANAGER_FILE, PACKAGE_MANAGER_NAME_MAX_CHARS, RELEASE_CHECK_TIMEOUT,
+    RELEASE_MANIFEST_URL,
+};
+use crate::error::{Result, VaultimeError};
 
 /// What brings the updates of the program at `program`, like "the AUR",
 /// when a package says so. The file sits below the folder above the
@@ -21,9 +32,81 @@ pub fn managed_by(program: &Path) -> Option<String> {
         .then(|| name.to_owned())
 }
 
+/// Whether this build's updates come from the website, as it has no updater.
+pub fn from_website() -> bool {
+    cfg!(mobile) || cfg!(target_os = "macos")
+}
+
+/// The part of the website's `latest.json` read here, which the desktop's
+/// updater reads in full.
+#[derive(Deserialize)]
+struct Manifest {
+    version: String,
+}
+
+/// The version the website offers, when it is newer than `current`.
+pub fn newer_release(current: &str) -> Result<Option<String>> {
+    let (tls, _) = certificate::tls_with(None)?;
+    let failed = |error: reqwest::Error| {
+        VaultimeError::Offline(format!("the website did not answer: {error}"))
+    };
+    let manifest = Client::builder()
+        .tls_backend_preconfigured(tls)
+        .timeout(RELEASE_CHECK_TIMEOUT)
+        .redirect(Policy::none())
+        .user_agent(USER_AGENT)
+        .build()
+        .map_err(failed)?
+        .get(RELEASE_MANIFEST_URL)
+        .send()
+        .and_then(reqwest::blocking::Response::error_for_status)
+        .and_then(reqwest::blocking::Response::text)
+        .map_err(failed)?;
+    Ok(newer_in(&manifest, current))
+}
+
+/// The version `manifest` names, when it reads as one newer than `current`.
+fn newer_in(manifest: &str, current: &str) -> Option<String> {
+    let offered = serde_json::from_str::<Manifest>(manifest).ok()?.version;
+    let offered = semver::Version::parse(offered.trim().trim_start_matches('v')).ok()?;
+    (offered > semver::Version::parse(current).ok()?).then(|| offered.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_website_names_a_newer_version_only_when_there_is_one() {
+        let manifest = |version: &str| format!(r#"{{"version":"{version}","platforms":{{}}}}"#);
+        assert_eq!(
+            newer_in(&manifest("0.9.0"), "0.8.0").as_deref(),
+            Some("0.9.0")
+        );
+        assert_eq!(
+            newer_in(&manifest("v0.10.0"), "0.9.3").as_deref(),
+            Some("0.10.0")
+        );
+        assert_eq!(newer_in(&manifest("0.8.0"), "0.8.0"), None);
+        assert_eq!(newer_in(&manifest("0.7.1"), "0.8.0"), None);
+        // A test build is older than the release it leads to.
+        assert_eq!(
+            newer_in(&manifest("0.8.0"), "0.8.0-rc.1").as_deref(),
+            Some("0.8.0")
+        );
+        assert_eq!(newer_in(&manifest("soon"), "0.8.0"), None);
+        assert_eq!(newer_in("<html>", "0.8.0"), None);
+    }
+
+    #[test]
+    fn the_address_is_the_one_the_updater_reads() {
+        let config: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        assert_eq!(
+            config["plugins"]["updater"]["endpoints"][0].as_str(),
+            Some(RELEASE_MANIFEST_URL)
+        );
+    }
 
     #[test]
     fn a_package_names_what_brings_its_updates() {

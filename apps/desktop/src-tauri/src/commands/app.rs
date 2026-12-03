@@ -39,6 +39,17 @@ pub fn updates_managed_by() -> Option<String> {
     crate::updates::managed_by(&std::env::current_exe().ok()?)
 }
 
+/// The version the website offers when it is newer than this one, for a
+/// build whose updates come from there. The page asks only while About is
+/// open, so the website hears nothing from an app in the background.
+#[tauri::command(async)]
+pub fn newer_release(app_context: State<'_, AppContext>) -> Result<Option<String>, VaultimeError> {
+    if !crate::updates::from_website() {
+        return Ok(None);
+    }
+    crate::updates::newer_release(&app_context.app_version)
+}
+
 /// Opens the folder of the app's logs in the file manager, for a report.
 #[cfg(desktop)]
 #[tauri::command(async)]

@@ -353,6 +353,11 @@ pub const AUTO_DISCOVER_SETTING: &str = "auto_discover_on_start";
 pub const PACKAGE_MANAGER_FILE: &str = "lib/vaultime/package-manager";
 /// Longest name read from `PACKAGE_MANAGER_FILE`.
 pub const PACKAGE_MANAGER_NAME_MAX_CHARS: usize = 40;
+/// Where the website names its newest version, the updater's endpoint in
+/// `tauri.conf.json`, which a test keeps the same.
+pub const RELEASE_MANIFEST_URL: &str = "https://vaultime.org/downloads/latest.json";
+/// Longest time asking the website for its newest version may take.
+pub const RELEASE_CHECK_TIMEOUT: Duration = Duration::from_secs(15);
 /// Setting that keeps Steam screenshots out of the journal with `false`.
 /// Same as `SETTINGS.journalScreenshots` in `lib/settings.ts`.
 pub const JOURNAL_SCREENSHOTS_SETTING: &str = "journal_steam_screenshots";
