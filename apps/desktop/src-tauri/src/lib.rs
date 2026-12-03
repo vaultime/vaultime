@@ -247,6 +247,7 @@ fn command_handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'sta
         commands::backups::get_auto_backup_folder,
         commands::backups::export_local_backup,
         commands::backups::export_backup_file,
+        commands::backups::record_saved_backup,
         commands::backups::inspect_local_backup,
         commands::backups::import_local_backup,
         commands::sync_folder::get_sync_folder,

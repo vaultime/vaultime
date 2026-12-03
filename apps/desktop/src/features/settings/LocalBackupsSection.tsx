@@ -105,10 +105,13 @@ export function LocalBackupsSection({
         savedTo = (await api.exportLocalBackup(picked)).backup_path;
       } else {
         const defaultPath = `vaultime-backup-${toDayKey(new Date())}.zip`;
+        let checksum = "";
         savedTo = await saveFile({ defaultPath, filters: BACKUP_FILE }, async (path) => {
-          await api.exportBackupFile(path);
+          checksum = (await api.exportBackupFile(path)).overall_checksum;
         });
         if (!savedTo) return;
+        // Only a file that arrived, under the name the player gave it.
+        await api.recordSavedBackup(checksum, savedTo);
       }
       setMessage(`Saved to ${savedTo}`);
       closePreview();

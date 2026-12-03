@@ -744,6 +744,11 @@ export async function exportBackupFile(destination: string): Promise<LocalBackup
   return invoke<LocalBackupSummary>("export_backup_file", { destination });
 }
 
+/** Lists a saved backup file in the history once it reached its place, under the name it got there. */
+export async function recordSavedBackup(checksum: string, name: string): Promise<void> {
+  return invoke<void>("record_saved_backup", { checksum, name });
+}
+
 /** What the backup folder or backup file at `path` holds. */
 export async function inspectLocalBackup(
   path: string,

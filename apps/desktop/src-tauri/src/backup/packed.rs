@@ -46,9 +46,9 @@ pub fn is_backup_file(path: &Path) -> bool {
     path.is_file() && path.file_name() != Some(OsStr::new(BACKUP_MANIFEST_FILE))
 }
 
-/// Where the history of backups says a backup went or came from: a backup
-/// file by its name, as a phone reads and writes a copy of its own, and a
-/// folder by its path.
+/// Where the history of backups says a restored backup came from: a backup
+/// file by its name, as a phone reads a copy of its own, and a folder by
+/// its path.
 pub fn history_location(path: &Path, summary: &LocalBackupSummary) -> String {
     match path.file_name() {
         Some(name) if is_backup_file(path) => name.to_string_lossy().into_owned(),

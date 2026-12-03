@@ -33,7 +33,8 @@ vi.mock("@/lib/platform", async (original) => {
   };
 });
 const core = vi.hoisted(() => ({
-  exportBackupFile: vi.fn(async () => ({})),
+  exportBackupFile: vi.fn(async () => ({ overall_checksum: "saved-checksum" })),
+  recordSavedBackup: vi.fn(async () => {}),
   inspectLocalBackup: vi.fn(),
   importLocalBackup: vi.fn(),
   listBackupSnapshots: vi.fn(async () => []),
@@ -59,7 +60,7 @@ function backup(): LocalBackupSummary {
   };
 }
 
-function renderSection() {
+function renderSection(onError = vi.fn()) {
   const library = { refresh: vi.fn(async () => {}), thisDeviceId: "phone" } as unknown as NonNullable<
     ContextType<typeof LibraryContext>
   >;
@@ -69,7 +70,7 @@ function renderSection() {
         <LocalBackupsSection
           initial={{ autoBackup: true, folder: "", snapshots: [] }}
           start={false}
-          onError={vi.fn()}
+          onError={onError}
           onRestartRequired={vi.fn()}
         />
       </LibraryContext.Provider>
@@ -101,6 +102,20 @@ describe("local backups on a phone", () => {
     expect(await screen.findByText("Saved to vaultime-backup-2026-12-04.zip")).toBeTruthy();
     expect(platform.saveFile.mock.calls[0][0].defaultPath).toMatch(/^vaultime-backup-\d{4}-\d{2}-\d{2}\.zip$/);
     expect(core.exportBackupFile).toHaveBeenCalledWith(STAGED);
+    expect(core.recordSavedBackup).toHaveBeenCalledWith("saved-checksum", "vaultime-backup-2026-12-04.zip");
+  });
+
+  it("lists no saved backup when the copy fails", async () => {
+    platform.saveFile.mockImplementationOnce(async (_options, write) => {
+      await write(STAGED);
+      throw new Error("the file could not be saved");
+    });
+    const onError = vi.fn();
+    renderSection(onError);
+    fireEvent.click(screen.getByRole("button", { name: /Save a backup/ }));
+    await waitFor(() => expect(onError).toHaveBeenLastCalledWith("The file could not be saved"));
+    expect(core.exportBackupFile).toHaveBeenCalledWith(STAGED);
+    expect(core.recordSavedBackup).not.toHaveBeenCalled();
   });
 
   it("restores a file of another device without taking its place, then lets the copy go", async () => {

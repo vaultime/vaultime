@@ -62,7 +62,9 @@ pub fn export_local_backup(
     Ok(summary)
 }
 
-/// Saves a backup of everything as one file at `destination`.
+/// Saves a backup of everything as one file at `destination`. The history
+/// lists it only once `record_saved_backup` says it reached its place, as a
+/// phone copies the file there afterwards.
 #[tauri::command(async)]
 pub fn export_backup_file(
     db: State<'_, Arc<Database>>,
@@ -70,17 +72,25 @@ pub fn export_backup_file(
     app_context: State<'_, AppContext>,
     destination: String,
 ) -> Result<LocalBackupSummary, VaultimeError> {
-    let destination = Path::new(&destination);
-    let summary =
-        backup::packed::export_backup_file(&db, &asset_manager, &app_context, destination)?;
+    backup::packed::export_backup_file(&db, &asset_manager, &app_context, Path::new(&destination))
+}
+
+/// Lists a backup file in the history once it reached the place the player
+/// picked, under the name it got there.
+#[tauri::command(async)]
+pub fn record_saved_backup(
+    db: State<'_, Arc<Database>>,
+    app_context: State<'_, AppContext>,
+    checksum: String,
+    name: String,
+) {
     record_snapshot(
         &db,
         &app_context.device_id,
-        &summary.overall_checksum,
-        &backup::packed::history_location(destination, &summary),
+        &checksum,
+        &name,
         "Saved backup",
     );
-    Ok(summary)
 }
 
 /// What the backup folder or backup file at `path` holds.
