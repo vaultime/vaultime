@@ -37,6 +37,8 @@
 // The fourth game has a GOG install linked to it, and ?discover=1&scan=1&same=1
 // shows a discovered Xbox copy of it marked as the same game.
 // ?loadfail=1 fails to load the library, as the core reports it.
+// ?pausing=0 has Android never pause Vaultime, so a phone's Home leaves out
+// the line about it, as the store pictures show it.
 // ?offline=1 leaves the cloud server out of reach. ?cloud=off turns cloud
 // backup off, so the Cloud page leaves the menu, and ?cloudfresh=1 leaves the
 // switch unset, as on a PC from before it.
@@ -520,7 +522,7 @@ mockIPC((cmd, payload) => {
       return mockPhone.read();
     case "pauses_when_unused":
       // So the layout checks measure the line that says so.
-      return true;
+      return params.get("pausing") !== "0";
     case "may_reach_server":
     case "allow_server":
       return true;
