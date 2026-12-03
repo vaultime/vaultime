@@ -61,6 +61,13 @@ FIRST_PLAY_PAGES.forEach(([path, text], index) => {
   });
 });
 
+// The bar while only the timer for play away runs, which a running session
+// takes the place of in the sample library, in the smallest window at each text size.
+test("timer for play away", async ({ page }, info) => {
+  const sizes = [DESKTOP_SIZES[0], ...DESKTOP_TEXT_SCALES.map((textScale) => ({ ...DESKTOP_SIZES[0], textScale }))];
+  await checkPage(page, info, withState("/library", "mock=unplayed&away=1"), "All games", sizes, { phone: false, gate: true });
+});
+
 // The smallest free window and the compact preset squeeze a dialog most, and
 // the smallest at the largest text even more.
 const SQUEEZING = ["free minimum", "compact"];
