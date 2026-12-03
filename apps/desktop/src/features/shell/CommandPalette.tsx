@@ -357,9 +357,9 @@ export function CommandPalette({
                 )}
                 {!command.cover && !command.launcher && <CommandIcon command={command} />}
                 <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-                  {/* Filling a phone's window, a row wraps rather than cut what it says. */}
-                  <span className={cn("text-sm text-text", fullScreen ? "break-words" : "truncate")}>{command.label}</span>
-                  <span className={cn("text-xs text-faint", fullScreen ? "break-words" : "truncate")}>{command.hint}</span>
+                  {/* A row wraps rather than cut what it says, as a larger text makes a long hint reach past it. */}
+                  <span className="text-sm break-words text-text">{command.label}</span>
+                  <span className="text-xs break-words text-faint">{command.hint}</span>
                 </span>
                 <span
                   className="text-xs text-faint"

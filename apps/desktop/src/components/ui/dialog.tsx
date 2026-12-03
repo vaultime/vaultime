@@ -118,7 +118,9 @@ function DialogFooter({ className, ...props }: React.ComponentProps<"div">) {
       data-slot="dialog-footer"
       className={cn(
         // Sticks to the foot of a dialog taller than the window, so its buttons stay in view.
+        // A label too long for a narrow window at a large text size takes a second line.
         "sticky -bottom-6 z-10 -mx-6 -mb-6 flex flex-col-reverse gap-2 rounded-b-2xl border-t border-rule bg-surface px-6 py-4 sm:flex-row sm:justify-end",
+        "*:data-[slot=button]:h-auto *:data-[slot=button]:min-h-[34px] *:data-[slot=button]:py-1.5 *:data-[slot=button]:whitespace-normal",
         className
       )}
       {...props}
