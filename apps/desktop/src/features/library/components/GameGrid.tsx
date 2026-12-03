@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router";
 import {
   ArrowDownUp,
@@ -316,7 +316,8 @@ function launcherSentence(summaries: GameSummary[], launcher: string) {
   return launcherPlaytime(launcherWhere(launcher), trackedMs, top, { launcher: launcherTitle(launcher), ms: earlierMs });
 }
 
-function GameTile({
+// Its props stay the same across the grid's minute tick, so a tile draws again only for its own change.
+const GameTile = memo(function GameTile({
   summary,
   playing,
   onEdit,
@@ -427,4 +428,4 @@ function GameTile({
       </DropdownMenu>
     </li>
   );
-}
+});
