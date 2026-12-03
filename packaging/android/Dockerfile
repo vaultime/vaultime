@@ -3,7 +3,7 @@
 
 # Build image for the Android app: JDK 17, the Android SDK and NDK, Rust and
 # Node, at the versions the Android project and the CI job use.
-FROM ubuntu:24.04
+FROM ubuntu:25.10
 
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
