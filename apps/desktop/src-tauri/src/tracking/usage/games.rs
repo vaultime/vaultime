@@ -472,6 +472,59 @@ mod tests {
         assert_eq!(found, Some(ours));
     }
 
+    #[test]
+    fn a_restore_keeps_the_first_of_two_games_of_an_app_one_game_with_another_phones() {
+        let new = Pc::phone("new-phone");
+        let ours = new.pick(DRIFT);
+        new.play(&ours, 30);
+        // A second game of this phone that names the app, added later.
+        let input = CreateGame {
+            title: "Neon Drift".into(),
+            executable_path: None,
+            install_folder: None,
+            launcher_source: Some(ANDROID_SOURCE.into()),
+        };
+        let second = games::create_game(&new.db, &input).unwrap().id;
+        games::set_launcher_id(&new.db, &second, DRIFT).unwrap();
+        new.db
+            .with_conn(|conn| {
+                conn.execute(
+                    "UPDATE games SET created_at = datetime(created_at, '+1 minute') WHERE id = ?1",
+                    [&second],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        new.play(&second, 15);
+        let tablet = Pc::phone("tablet");
+        let theirs = tablet.pick(DRIFT);
+        tablet.play(&theirs, 20);
+        let backup = new.back_up();
+        tablet.act();
+        merge::apply_by_itself(&tablet.db, &tablet.assets, &tablet.context, &backup, None)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            links_of(&tablet),
+            HashMap::from([
+                (ours.clone(), theirs.clone()),
+                (second.clone(), theirs.clone())
+            ])
+        );
+
+        // Restored on the phone, the tablet's game follows the first one,
+        // and the second stays as the phone had it.
+        restore(&new, &tablet.back_up());
+        assert_eq!(links_of(&new), HashMap::from([(theirs, ours.clone())]));
+        let mut shown = shown_of(&new);
+        shown.sort();
+        let mut expected = vec![ours.clone(), second];
+        expected.sort();
+        assert_eq!(shown, expected);
+        let found = find(&new.db, DRIFT).unwrap().map(|game| game.id);
+        assert_eq!(found, Some(ours));
+    }
+
     fn icon_png() -> Vec<u8> {
         let mut png = std::io::Cursor::new(Vec::new());
         RgbaImage::from_pixel(96, 96, Rgba([30, 160, 90, 255]))
