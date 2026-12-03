@@ -186,70 +186,76 @@ export function AppearanceSection() {
 
       <StackedRow label="Accent" hint="The color of active time and buttons, by default from the art of your game.">
         <div className="flex flex-wrap items-center gap-3">
-          <RadioGroup aria-label="Accent" className="flex flex-wrap items-center gap-3">
-            <button
-              type="button"
-              role="radio"
-              aria-checked={appearance.accent === GAME_ACCENT}
-              tabIndex={radioTabIndex(appearance.accent === GAME_ACCENT, 0, !custom)}
-              aria-label="From your game"
-              title="From your game"
-              onClick={() => change({ accent: GAME_ACCENT })}
-              className={cn(
-                "flex size-8 items-center justify-center rounded-full transition-shadow focus-visible:ring-2 focus-visible:ring-accent/70 focus-visible:ring-offset-2 focus-visible:ring-offset-ink focus-visible:outline-none",
-                appearance.accent === GAME_ACCENT && "ring-2 ring-text ring-offset-2 ring-offset-ink",
-              )}
-              style={{ background: formatOklch(accentColor(gameAccent, mode)) }}
+          {/* Four by two where the eight colors do not fit on one line, your own color in the free place of the group. */}
+          <div className="grid w-fit grid-cols-4 gap-3 @min-[22rem]:grid-cols-8">
+            <RadioGroup
+              aria-label="Accent"
+              className="col-span-4 col-start-1 row-span-2 row-start-1 grid grid-cols-subgrid grid-rows-subgrid @min-[22rem]:col-span-7 @min-[22rem]:row-span-1"
             >
-              <Gamepad2 className="size-4 text-accent-ink" strokeWidth={2.2} />
-            </button>
-            {ACCENT_SWATCH_IDS.map((swatch, swatchIndex) => {
-              const index = swatchIndex + 1;
-              const selected = appearance.accent === swatch;
-              return (
-                <button
-                  key={swatch}
-                  type="button"
-                  role="radio"
-                  aria-checked={selected}
-                  tabIndex={radioTabIndex(selected, index, !custom)}
-                  aria-label={ACCENT_NAMES[swatch]}
-                  title={ACCENT_NAMES[swatch]}
-                  onClick={() => change({ accent: swatch })}
-                  className={cn(
-                    "flex size-8 items-center justify-center rounded-full transition-shadow focus-visible:ring-2 focus-visible:ring-accent/70 focus-visible:ring-offset-2 focus-visible:ring-offset-ink focus-visible:outline-none",
-                    selected && "ring-2 ring-text ring-offset-2 ring-offset-ink",
-                  )}
-                  style={{ background: formatOklch(accentColor(swatch, mode)) }}
-                >
-                  {selected && <Check className="size-4 text-accent-ink" strokeWidth={2.4} />}
-                </button>
-              );
-            })}
-          </RadioGroup>
-          <label
-            title="Your own color"
-            className={cn(
-              "relative flex size-8 cursor-pointer items-center justify-center rounded-full focus-within:ring-2 focus-within:ring-accent/70 focus-within:ring-offset-2 focus-within:ring-offset-ink",
-              custom && "ring-2 ring-text ring-offset-2 ring-offset-ink",
-            )}
-            style={{
-              background: custom ? formatOklch(accentColor(appearance.accent, mode)) : `conic-gradient(${wheel.join(", ")})`,
-            }}
-          >
-            <input
-              type="color"
-              aria-label={custom ? `Your own color, ${appearance.accent}, in use` : "Your own color"}
-              value={custom ? appearance.accent : oklchToHex(accentColor(accent, mode))}
-              onChange={(event) => change({ accent: event.target.value.toLowerCase() }, { gradual: true })}
-              className="absolute inset-0 size-full cursor-pointer opacity-0"
-            />
-            {custom ? (
-              <Check className="pointer-events-none size-4 text-accent-ink" strokeWidth={2.4} />
-            ) : (
-              <Pipette className="pointer-events-none size-3.5 text-ink" strokeWidth={2} />
-            )}
-          </label>
+              <button
+                type="button"
+                role="radio"
+                aria-checked={appearance.accent === GAME_ACCENT}
+                tabIndex={radioTabIndex(appearance.accent === GAME_ACCENT, 0, !custom)}
+                aria-label="From your game"
+                title="From your game"
+                onClick={() => change({ accent: GAME_ACCENT })}
+                className={cn(
+                  "flex size-8 items-center justify-center rounded-full transition-shadow focus-visible:ring-2 focus-visible:ring-accent/70 focus-visible:ring-offset-2 focus-visible:ring-offset-ink focus-visible:outline-none",
+                  appearance.accent === GAME_ACCENT && "ring-2 ring-text ring-offset-2 ring-offset-ink",
+                )}
+                style={{ background: formatOklch(accentColor(gameAccent, mode)) }}
+              >
+                <Gamepad2 className="size-4 text-accent-ink" strokeWidth={2.2} />
+              </button>
+              {ACCENT_SWATCH_IDS.map((swatch, swatchIndex) => {
+                const index = swatchIndex + 1;
+                const selected = appearance.accent === swatch;
+                return (
+                  <button
+                    key={swatch}
+                    type="button"
+                    role="radio"
+                    aria-checked={selected}
+                    tabIndex={radioTabIndex(selected, index, !custom)}
+                    aria-label={ACCENT_NAMES[swatch]}
+                    title={ACCENT_NAMES[swatch]}
+                    onClick={() => change({ accent: swatch })}
+                    className={cn(
+                      "flex size-8 items-center justify-center rounded-full transition-shadow focus-visible:ring-2 focus-visible:ring-accent/70 focus-visible:ring-offset-2 focus-visible:ring-offset-ink focus-visible:outline-none",
+                      selected && "ring-2 ring-text ring-offset-2 ring-offset-ink",
+                    )}
+                    style={{ background: formatOklch(accentColor(swatch, mode)) }}
+                  >
+                    {selected && <Check className="size-4 text-accent-ink" strokeWidth={2.4} />}
+                  </button>
+                );
+              })}
+            </RadioGroup>
+            <label
+              title="Your own color"
+              className={cn(
+                "relative col-start-4 row-start-2 flex size-8 cursor-pointer items-center justify-center rounded-full focus-within:ring-2 focus-within:ring-accent/70 focus-within:ring-offset-2 focus-within:ring-offset-ink @min-[22rem]:col-start-8 @min-[22rem]:row-start-1",
+                custom && "ring-2 ring-text ring-offset-2 ring-offset-ink",
+              )}
+              style={{
+                background: custom ? formatOklch(accentColor(appearance.accent, mode)) : `conic-gradient(${wheel.join(", ")})`,
+              }}
+            >
+              <input
+                type="color"
+                aria-label={custom ? `Your own color, ${appearance.accent}, in use` : "Your own color"}
+                value={custom ? appearance.accent : oklchToHex(accentColor(accent, mode))}
+                onChange={(event) => change({ accent: event.target.value.toLowerCase() }, { gradual: true })}
+                className="absolute inset-0 size-full cursor-pointer opacity-0"
+              />
+              {custom ? (
+                <Check className="pointer-events-none size-4 text-accent-ink" strokeWidth={2.4} />
+              ) : (
+                <Pipette className="pointer-events-none size-3.5 text-ink" strokeWidth={2} />
+              )}
+            </label>
+          </div>
           {custom && <span className="ml-1 font-mono text-ui text-faint">{appearance.accent}</span>}
         </div>
       </StackedRow>
