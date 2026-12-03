@@ -20,7 +20,11 @@ const TIME_ZONES = [
 // Tailwind plugins. Test files of one time zone share their modules to start
 // faster, so a test must not leave stubs or other global state behind.
 // Component tests (*.test.tsx) render pages in a browser-like document, once,
-// each file with modules of its own, as they mock the core's commands.
+// each file with modules of its own, as they mock the core's commands. Each
+// file gets a fresh VM context in a worker that stays, rather than a process
+// of its own, which starts the files in about half the time. A VM context
+// costs more memory, and an `instanceof` against a class of Node's own fails
+// across contexts.
 export default defineConfig({
   resolve: viteConfig.resolve,
   test: {
@@ -43,6 +47,7 @@ export default defineConfig({
           name: "components",
           include: ["src/**/*.test.tsx"],
           environment: "happy-dom",
+          pool: "vmForks",
           isolate: true,
           setupFiles: ["src/test/setup-dom.ts"],
           env: { TZ: TIME_ZONES[0] },
