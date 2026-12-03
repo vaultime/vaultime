@@ -30,7 +30,8 @@ pub const MINIMIZED_ARG: &str = "--minimized";
 const TRAY_ID: &str = "main";
 const TOOLTIP: &str = "Vaultime";
 /// Whether the icon sits in the menu bar of a Mac, which shows the mark in
-/// one color like the system's own glyphs.
+/// one color like the system's own glyphs and opens the menu on a left
+/// click. Elsewhere a left click opens the window and a right click the menu.
 const MENU_BAR: bool = cfg!(target_os = "macos");
 
 /// Whether this system can show a tray icon at all.
@@ -130,18 +131,19 @@ fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<StatusItems<R>> {
     let mut tray = TrayIconBuilder::with_id(TRAY_ID)
         .tooltip(TOOLTIP)
         .menu(&menu)
-        .show_menu_on_left_click(false)
+        .show_menu_on_left_click(MENU_BAR)
         .on_menu_event(|app, event| match event.id().as_ref() {
             "open" => show_main_window(app),
             "quit" => app.exit(0),
             _ => {}
         })
         .on_tray_icon_event(|tray, event| {
-            if let TrayIconEvent::Click {
-                button: MouseButton::Left,
-                button_state: MouseButtonState::Up,
-                ..
-            } = event
+            if !MENU_BAR
+                && let TrayIconEvent::Click {
+                    button: MouseButton::Left,
+                    button_state: MouseButtonState::Up,
+                    ..
+                } = event
             {
                 show_main_window(tray.app_handle());
             }

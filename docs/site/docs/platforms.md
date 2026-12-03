@@ -55,6 +55,6 @@ A preview for Apple silicon and Intel Macs is built and started with every relea
 
 - Vaultime asks macOS which app is in front and how long ago you last used the keyboard, mouse or trackpad. Neither needs a permission.
 - Controllers do not count as activity on a Mac yet, so a game you play only with a controller turns idle.
-- With its window closed, Vaultime waits in the menu bar, where its mark takes the color of the bar instead of your accent.
+- With its window closed, Vaultime waits in the menu bar, where its mark takes the color of the bar instead of your accent. A click on the mark opens its menu.
 - The preview is not signed by Apple, so macOS asks before it opens the first time. Open it from System Settings, Privacy & Security, with **Open Anyway**.
 - It does not update itself. A newer preview comes as a new download.
