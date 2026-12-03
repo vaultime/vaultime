@@ -645,8 +645,10 @@ App logs: `%LOCALAPPDATA%\com.vaultime.app\logs` on Windows and
   `CHANGELOG.md` entry comes last. Re-create it when fixes come in. Land it on
   `main` through a pull request and wait for CI on `main` before the tag. `python
   scripts/release-version.py <version>` writes the version everywhere, the
-  server included, and refuses one whose tag exists. The release workflow
-  checks the tag against every file first.
+  server included, and refuses one whose tag exists or that lacks its store
+  notes, `fastlane/metadata/android/en-US/changelogs/<version code>.txt`.
+  The release workflow checks the tag against every file and those notes
+  first.
 - Ask the maintainer before every `v*` tag push. A tag publishes the update
   to every installed app and the server image, and a ruleset keeps `v*` tags
   from being moved or deleted.

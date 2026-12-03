@@ -3,6 +3,8 @@
 
 import { describe, expect, it } from "vitest";
 
+import { version } from "../../src-tauri/tauri.conf.json";
+
 // The store texts of the Android app, in the layout F-Droid reads.
 const texts = import.meta.glob<string>("../../../../fastlane/metadata/android/*/**/*.txt", {
   query: "?raw",
@@ -31,5 +33,15 @@ describe("store texts", () => {
       expect(text.trimEnd().length, name).toBeLessThanOrEqual(limit![1]);
       expect(text, name).not.toMatch(/[\u2013\u2014]/);
     }
+  });
+
+  // Tauri numbers an Android version as major * 1000000 + minor * 1000 + patch,
+  // and every release from the first Android one, 0.8.0, has its notes.
+  it("tell what the version of the app brings", () => {
+    const [major, minor, patch] = version.split(".").map(Number);
+    if (major === 0 && minor < 8) return;
+    const code = major * 1_000_000 + minor * 1_000 + patch;
+    const notes = Object.keys(texts).filter((name) => name.endsWith(`/changelogs/${code}.txt`));
+    expect(notes, `changelogs/${code}.txt for ${version}`).not.toEqual([]);
   });
 });
