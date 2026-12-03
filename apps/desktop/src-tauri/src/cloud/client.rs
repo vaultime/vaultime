@@ -18,7 +18,7 @@ use sha2::{Digest, Sha256};
 
 use crate::backup::remote::{USER_AGENT, checked_base_url};
 use crate::cloud::certificate::{self, Refused};
-use crate::constants::CLOUD_REQUEST_TIMEOUT;
+use crate::constants::{CLOUD_IDLE_CONNECTION_TIMEOUT, CLOUD_REQUEST_TIMEOUT};
 use crate::error::{PinnedBy, Result, VaultimeError};
 use crate::hex;
 
@@ -144,6 +144,7 @@ impl Server {
         let http = Client::builder()
             .tls_backend_preconfigured(tls)
             .timeout(CLOUD_REQUEST_TIMEOUT)
+            .pool_idle_timeout(CLOUD_IDLE_CONNECTION_TIMEOUT)
             // The API never redirects, and a redirect would take a token or
             // a login key elsewhere.
             .redirect(reqwest::redirect::Policy::none())

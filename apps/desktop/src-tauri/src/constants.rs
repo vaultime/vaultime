@@ -631,6 +631,10 @@ pub const CLOUD_TRANSFER_TIMEOUT: Duration = Duration::from_mins(30);
 /// Longest time a request the page sends to the cloud server through the
 /// core may take, its answer included.
 pub const CLOUD_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long a connection to the cloud server stays open for the next
+/// request. Short, as one kept over a sleep or a network change fails or
+/// hangs until `CLOUD_REQUEST_TIMEOUT`.
+pub const CLOUD_IDLE_CONNECTION_TIMEOUT: Duration = Duration::from_secs(15);
 /// Cloud backup key length, as `XChaCha20Poly1305` requires.
 pub const BACKUP_KEY_BYTES: usize = 32;
 /// How often the tray menu updates the running game and the recent play.
