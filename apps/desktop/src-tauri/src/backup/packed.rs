@@ -53,12 +53,30 @@ pub fn unpacked(
         return read(path);
     }
     let staging_dir = staging_dir(app_dir)?;
-    let result = extract_archive(path, &staging_dir).and_then(|()| read(&staging_dir));
+    let result =
+        extract_archive(path, &staging_dir).and_then(|()| read(&backup_root(&staging_dir)));
     cleanup_staging_dir(&staging_dir);
     Ok(LocalBackupSummary {
         backup_path: path.to_string_lossy().into_owned(),
         ..result?
     })
+}
+
+/// Where an unpacked backup starts: the folder itself, or the one folder in
+/// it, as a system zips a backup folder with its name.
+fn backup_root(unpacked: &Path) -> PathBuf {
+    if unpacked.join(BACKUP_MANIFEST_FILE).is_file() {
+        return unpacked.to_path_buf();
+    }
+    let entries: Vec<_> = fs::read_dir(unpacked)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .collect();
+    match entries.as_slice() {
+        [only] if only.path().is_dir() => only.path(),
+        _ => unpacked.to_path_buf(),
+    }
 }
 
 /// Clears what an earlier run left in the staging folder.
@@ -148,6 +166,17 @@ mod tests {
             let summary = inspect(&pc, &path).unwrap();
             assert_eq!(summary.backup_path, folder.to_string_lossy());
         }
+    }
+
+    #[test]
+    fn a_backup_folder_zipped_with_its_name_reads_too() {
+        let pc = played();
+        let folder = pc.back_up();
+        let file = pc.context.app_dir.join("zipped.zip");
+        create_archive(folder.parent().unwrap(), &file, |_| true).unwrap();
+        let summary = inspect(&pc, &file).unwrap();
+        assert_eq!(summary.sessions_count, 1);
+        assert!(staging_is_empty(&pc));
     }
 
     #[test]
