@@ -270,7 +270,8 @@ App logs: `%LOCALAPPDATA%\com.vaultime.app\logs` on Windows and
   (`cloud/home.rs`), and while it may not, its checks wait and the Cloud
   page asks. A phone syncs while Vaultime is in front: at once each time it
   comes back and every 15 minutes, backing up once something changed and
-  its newest backup is past the server's 15 minutes between two.
+  its newest backup is 20 minutes old, past the server's 15 minutes between
+  two with room for a clock that runs ahead.
 - Pairing over the network at home (`pairing/`) needs no server. A PC
   opens a code, a QR code for a phone and 130 bits to type for a PC or a
   phone without a camera, and the device that takes it pairs once the
