@@ -118,6 +118,8 @@ describe("the keys of the app", () => {
     key({ key: "/", ctrlKey: true, shiftKey: true });
     const sheet = await screen.findByRole("dialog", { name: "Keyboard shortcuts" });
     expect(at()).toBe("/stats?shortcuts=1");
+    // The search and the find work from fields and dialogs too.
+    expect(sheet.textContent).toContain("All but Ctrl K and Ctrl F wait while a field, menu or dialog has the focus.");
     expect(within(sheet).getByText("Journal").nextElementSibling?.textContent).toBe("Ctrl 2");
     expect(within(sheet).getByText("Settings").nextElementSibling?.textContent).toBe("Ctrl ,");
     fireEvent.keyDown(sheet, { key: "Escape" });

@@ -45,7 +45,9 @@ export function ShortcutsDialog({ open, onOpenChange }: { open: boolean; onOpenC
       <DialogContent className="sm:max-w-lg">
         <DialogHeader>
           <DialogTitle>Keyboard shortcuts</DialogTitle>
-          <DialogDescription>They work while no field, menu or dialog has the focus.</DialogDescription>
+          <DialogDescription>
+            All but {shortcutLabel("K")} and {shortcutLabel("F")} wait while a field, menu or dialog has the focus.
+          </DialogDescription>
         </DialogHeader>
         <div className="flex flex-col gap-5">
           {GROUPS.map(({ title, rows }) => (
