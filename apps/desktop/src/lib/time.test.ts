@@ -10,6 +10,7 @@ import {
   compareTimes,
   formatCalendarDay,
   formatClock,
+  formatClockTime,
   formatDate,
   formatDayPart,
   formatDayRange,
@@ -198,6 +199,23 @@ describe("daylight saving", () => {
     expect(clockPercent(new Date(2026, 9, 25, 23, 0), day)).toBeCloseTo((23 / 24) * 100);
     expect(clockPercent(new Date(2026, 9, 24, 23, 0), day)).toBe(0);
     expect(clockPercent(new Date(2026, 9, 26, 0, 30), day)).toBe(100);
+  });
+});
+
+describe("formatClockTime", () => {
+  it("keeps a time and its day period on one line", () => {
+    // Chromium writes a plain space before PM, where Node writes a narrow no-break space.
+    // `format` is a getter that hands out a function, which TypeScript takes for a method.
+    const prototype = Intl.DateTimeFormat.prototype as unknown as { format: unknown };
+    const format = vi.spyOn(prototype, "format", "get").mockReturnValue(() => "03:14 PM");
+    try {
+      expect(formatClockTime(new Date(2026, 9, 17, 15, 14))).toBe("03:14\u00a0PM");
+      expect(formatSpanOnDay(new Date(2026, 9, 17, 15, 14), new Date(2026, 9, 17, 16, 49), new Date(2026, 9, 17))).toBe(
+        "03:14\u00a0PM to 03:14\u00a0PM",
+      );
+    } finally {
+      format.mockRestore();
+    }
   });
 });
 

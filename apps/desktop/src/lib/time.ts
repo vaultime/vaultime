@@ -253,9 +253,9 @@ export function formatDayRange(start: Date, end: Date, withYear = false): string
   return `${formatDayAndMonth(start)} to ${end.getDate()}${withYear ? `, ${end.getFullYear()}` : ""}`;
 }
 
-/** "14:10", in the regional clock. */
+/** "14:10", in the regional clock. "02:10 PM" never breaks before its day period. */
 export function formatClockTime(value: Date): string {
-  return formatDate(value, { hour: "2-digit", minute: "2-digit" });
+  return formatDate(value, { hour: "2-digit", minute: "2-digit" }).replaceAll(" ", "\u00a0");
 }
 
 /** "Sun" for a day within a week of `day`, "3 Oct" further away. */
