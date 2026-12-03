@@ -696,6 +696,12 @@ export async function exportLocalBackup(
   return invoke<LocalBackupSummary>("export_local_backup", { destinationDir });
 }
 
+/** Saves a backup of everything as one file at `destination`. */
+export async function exportBackupFile(destination: string): Promise<LocalBackupSummary> {
+  return invoke<LocalBackupSummary>("export_backup_file", { destination });
+}
+
+/** What the backup folder or backup file at `path` holds. */
 export async function inspectLocalBackup(
   path: string,
 ): Promise<LocalBackupSummary> {

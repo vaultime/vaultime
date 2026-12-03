@@ -642,6 +642,9 @@ pub const ARCHIVE_ENTRY_MAX_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 pub const ARCHIVE_MAX_BYTES: u64 = 8 * 1024 * 1024 * 1024;
 /// Most files a backup archive may hold.
 pub const ARCHIVE_MAX_ENTRIES: usize = 100_000;
+/// Folder in Vaultime's data folder where a backup file is packed or
+/// unpacked, cleared at every start.
+pub const BACKUP_FILE_STAGING_DIR: &str = ".backup-file-staging";
 /// Read buffer size for hashing backup files.
 pub const HASH_BUFFER_BYTES: usize = 64 * 1024;
 /// Plaintext size of one encrypted cloud backup chunk.

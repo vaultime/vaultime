@@ -1,0 +1,181 @@
+// SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! A backup as one file: the folder of a local backup in a zip archive, for
+//! a device that saves and opens single files only, like a phone through its
+//! file picker.
+
+use std::ffi::OsStr;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use super::files::{create_archive, extract_archive};
+use super::{BACKUP_MANIFEST_FILE, LocalBackupSummary, cleanup_staging_dir, export_local_backup};
+use crate::AppContext;
+use crate::assets::AssetManager;
+use crate::constants::BACKUP_FILE_STAGING_DIR;
+use crate::db::connection::Database;
+use crate::error::{Result, VaultimeError};
+
+/// Writes a backup of everything into the archive `destination`.
+pub fn export_backup_file(
+    db: &Database,
+    asset_manager: &AssetManager,
+    app_context: &AppContext,
+    destination: &Path,
+) -> Result<LocalBackupSummary> {
+    let staging_dir = staging_dir(&app_context.app_dir)?;
+    let packed =
+        export_local_backup(db, asset_manager, app_context, &staging_dir).and_then(|summary| {
+            create_archive(Path::new(&summary.backup_path), destination, |_| true).inspect_err(
+                |_| {
+                    let _ = fs::remove_file(destination);
+                },
+            )?;
+            Ok(LocalBackupSummary {
+                backup_path: destination.to_string_lossy().into_owned(),
+                ..summary
+            })
+        });
+    cleanup_staging_dir(&staging_dir);
+    packed
+}
+
+/// Runs `read` on the backup at `path`, which is a backup folder, its
+/// manifest or a backup file. A file is unpacked into a staging folder
+/// first, which goes afterwards, and the summary names the file again.
+pub fn unpacked(
+    app_dir: &Path,
+    path: &Path,
+    read: impl FnOnce(&Path) -> Result<LocalBackupSummary>,
+) -> Result<LocalBackupSummary> {
+    if !path.is_file() || path.file_name() == Some(OsStr::new(BACKUP_MANIFEST_FILE)) {
+        return read(path);
+    }
+    let staging_dir = staging_dir(app_dir)?;
+    let result = extract_archive(path, &staging_dir).and_then(|()| read(&staging_dir));
+    cleanup_staging_dir(&staging_dir);
+    Ok(LocalBackupSummary {
+        backup_path: path.to_string_lossy().into_owned(),
+        ..result?
+    })
+}
+
+/// Clears what an earlier run left in the staging folder.
+pub fn sweep(app_dir: &Path) {
+    cleanup_staging_dir(&app_dir.join(BACKUP_FILE_STAGING_DIR));
+}
+
+/// A new folder of its own in the staging folder.
+fn staging_dir(app_dir: &Path) -> Result<PathBuf> {
+    let staging_dir = app_dir
+        .join(BACKUP_FILE_STAGING_DIR)
+        .join(uuid::Uuid::new_v4().to_string());
+    fs::create_dir_all(&staging_dir).map_err(|error| {
+        VaultimeError::Backup(format!(
+            "failed to create {}: {error}",
+            staging_dir.display()
+        ))
+    })?;
+    Ok(staging_dir)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::backup::testing::Pc;
+    use crate::backup::{import_local_backup, inspect_local_backup};
+    use crate::constants::{ASSET_CACHE_DIR, BACKUP_VERSION};
+    use crate::db::repo::{games, sessions};
+
+    /// A PC with one game, a session of it and its cover.
+    fn played() -> Pc {
+        let pc = Pc::new("file-pc");
+        let game = pc.game("Velvet Static", None);
+        pc.play(&game, 30);
+        let covers = pc.context.app_dir.join(ASSET_CACHE_DIR).join(&game);
+        fs::create_dir_all(&covers).unwrap();
+        fs::write(covers.join("cover.png"), b"not really a png").unwrap();
+        pc
+    }
+
+    fn inspect(pc: &Pc, file: &Path) -> Result<LocalBackupSummary> {
+        pc.act();
+        unpacked(&pc.context.app_dir, file, |dir| {
+            inspect_local_backup(&pc.db, dir)
+        })
+    }
+
+    /// Whether the staging folder holds nothing, or is gone.
+    fn staging_is_empty(pc: &Pc) -> bool {
+        fs::read_dir(pc.context.app_dir.join(BACKUP_FILE_STAGING_DIR))
+            .map_or(true, |mut entries| entries.next().is_none())
+    }
+
+    #[test]
+    fn a_backup_file_restores_what_it_holds() {
+        let pc = played();
+        let file = pc.context.app_dir.join("vaultime-backup.zip");
+        let saved = export_backup_file(&pc.db, &pc.assets, &pc.context, &file).unwrap();
+        assert_eq!(saved.backup_path, file.to_string_lossy());
+        assert_eq!((saved.sessions_count, saved.asset_file_count), (1, 1));
+        assert!(staging_is_empty(&pc));
+
+        let seen = inspect(&pc, &file).unwrap();
+        assert_eq!(seen.backup_id, saved.backup_id);
+        assert_eq!(
+            seen.backup_path, saved.backup_path,
+            "the file, not its staging folder"
+        );
+
+        let game = games::list_all_games(&pc.db).unwrap().remove(0);
+        games::delete_game(&pc.db, &game.id).unwrap();
+        let restored = unpacked(&pc.context.app_dir, &file, |dir| {
+            import_local_backup(&pc.db, &pc.assets, &pc.context, dir, false)
+        })
+        .unwrap();
+        assert_eq!(restored.backup_path, saved.backup_path);
+        assert_eq!(games::list_all_games(&pc.db).unwrap().len(), 1);
+        assert_eq!(sessions::list_all_sessions(&pc.db).unwrap().len(), 1);
+        assert!(staging_is_empty(&pc));
+    }
+
+    #[test]
+    fn a_folder_or_its_manifest_is_read_where_it_is() {
+        let pc = played();
+        let folder = pc.back_up();
+        for path in [folder.clone(), folder.join(BACKUP_MANIFEST_FILE)] {
+            let summary = inspect(&pc, &path).unwrap();
+            assert_eq!(summary.backup_path, folder.to_string_lossy());
+        }
+    }
+
+    #[test]
+    fn a_cut_off_backup_file_is_refused_and_leaves_nothing() {
+        let pc = played();
+        let file = pc.context.app_dir.join("cut.zip");
+        export_backup_file(&pc.db, &pc.assets, &pc.context, &file).unwrap();
+        let bytes = fs::read(&file).unwrap();
+        fs::write(&file, &bytes[..bytes.len() / 2]).unwrap();
+        assert!(inspect(&pc, &file).is_err());
+        assert!(staging_is_empty(&pc));
+    }
+
+    #[test]
+    fn a_backup_file_of_a_newer_backup_version_is_refused_as_newer() {
+        let pc = played();
+        let folder = pc.back_up();
+        let manifest = folder.join(BACKUP_MANIFEST_FILE);
+        let current = format!("\"backup_version\": {BACKUP_VERSION}");
+        let higher = format!("\"backup_version\": {}", BACKUP_VERSION + 1);
+        let text = fs::read_to_string(&manifest).unwrap();
+        assert!(text.contains(&current));
+        fs::write(&manifest, text.replace(&current, &higher)).unwrap();
+        let file = pc.context.app_dir.join("newer.zip");
+        create_archive(&folder, &file, |_| true).unwrap();
+
+        let refused = inspect(&pc, &file).err().unwrap().to_string();
+        assert!(refused.contains("newer Vaultime"), "{refused}");
+        assert!(staging_is_empty(&pc));
+    }
+}
