@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 use super::events::RawUsageEvent;
 use super::stretches::{self, InFront};
 use crate::constants::{
-    CHECKPOINT_PIN_INTERVAL_SECS, USAGE_JOIN_GAP_MS, USAGE_READ_UNTIL_SETTING,
+    CHECKPOINT_PIN_INTERVAL_SECS, USAGE_FIRST_READ_MS, USAGE_JOIN_GAP_MS, USAGE_READ_UNTIL_SETTING,
     USAGE_REREAD_MARGIN_MS,
 };
 use crate::db::connection::Database;
@@ -51,26 +51,48 @@ pub fn reread_from(read_until_ms: i64) -> i64 {
     read_until_ms.saturating_sub(USAGE_REREAD_MARGIN_MS)
 }
 
+/// Where a read of the usage history starts, from where the last read
+/// stopped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReadStart {
+    /// Where the last read stopped, None for a first read.
+    since: Option<i64>,
+    /// Where the history is fetched from.
+    pub from_ms: i64,
+}
+
+/// Where a read at `now_ms` starts: `reread_from` the place the last read
+/// stopped. A place past `now_ms`, left by a clock that ran ahead, counts
+/// as none, so the play after the clock came back is read.
+pub fn read_start(db: &Database, now_ms: i64) -> Result<ReadStart> {
+    db.with_conn(|conn| read_start_in(conn, now_ms))
+}
+
+fn read_start_in(conn: &Connection, now_ms: i64) -> Result<ReadStart> {
+    let since = read_until_in(conn)?.filter(|since| *since <= now_ms);
+    let from_ms = since.map_or(now_ms.saturating_sub(USAGE_FIRST_READ_MS), reread_from);
+    Ok(ReadStart { since, from_ms })
+}
+
 /// Writes the sessions of this device's phone games that `events` finish,
 /// with where the next read starts, in one transaction. `events` hold the
-/// usage history from `reread_from` the place the last read stopped up to
-/// `now_ms`, in the order the phone recorded them, from one source or more,
-/// so the same event may come twice. A session is written once no later
-/// stretch can join it: its last stretch ended `USAGE_JOIN_GAP_MS` before
-/// `now_ms` and no stretch of its game that is still open began within
-/// `USAGE_JOIN_GAP_MS` of that end. The next read starts
+/// usage history from `start` up to `now_ms`, in the order the phone
+/// recorded them, from one source or more, so the same event may come
+/// twice. A session is written once no later stretch can join it: its last
+/// stretch ended `USAGE_JOIN_GAP_MS` before `now_ms` and no stretch of its
+/// game that is still open began within `USAGE_JOIN_GAP_MS` of that end.
+/// The next read starts
 /// at the first stretch that waits, so none is cut in two, and a session
 /// that one of its game already covers is never written again, nor play a
 /// first read finds before `first_read_floors`. Without phone games nothing
-/// moves, so the first games picked bring the history before them along. A
-/// place past `now_ms`, left by a clock that ran ahead, counts as none, so
-/// the play after the clock came back is read. `fetched_from` is the place
-/// `events` were fetched from, as `read_until` gave it. Once a restore or
-/// another read moved it, nothing is written and the next read starts over.
+/// moves, so the first games picked bring the history before them along.
+/// `start` is what `read_start` gave for `now_ms` when `events` were
+/// fetched. Once a restore or another read changed it, nothing is written
+/// and the next read starts over.
 pub fn read(
     db: &Database,
     device_id: &str,
-    fetched_from: Option<i64>,
+    start: ReadStart,
     events: &[RawUsageEvent],
     now_ms: i64,
 ) -> Result<UsageRead> {
@@ -78,9 +100,9 @@ pub fn read(
     // and gives up again when it fails.
     let _ledger = crate::backup::ledger_moves(db);
     let read = db.with_transaction(|conn| {
-        let stored = read_until_in(conn)?;
-        let since = stored.filter(|since| *since <= now_ms);
-        if stored != fetched_from {
+        let current = read_start_in(conn, now_ms)?;
+        let since = current.since;
+        if current != start {
             return Ok(UsageRead {
                 sessions: 0,
                 read_until_ms: since,
@@ -103,7 +125,7 @@ pub fn read(
         let mut events: Vec<RawUsageEvent> = events
             .iter()
             .filter(|event| {
-                since.is_none_or(|since| event.at_ms >= reread_from(since))
+                (since.is_none() || event.at_ms >= current.from_ms)
                     && floors
                         .get(&event.package)
                         .is_none_or(|floor| event.at_ms >= *floor)

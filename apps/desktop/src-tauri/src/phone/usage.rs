@@ -17,7 +17,7 @@ use tauri::{Manager, State, Wry};
 
 use crate::AppContext;
 use crate::assets::AssetManager;
-use crate::constants::{APP_ICON_DRAW_PX, APP_ICONS_DIR, USAGE_FIRST_READ_MS, USAGE_JOURNAL_DIR};
+use crate::constants::{APP_ICON_DRAW_PX, APP_ICONS_DIR, USAGE_JOURNAL_DIR};
 use crate::db::connection::Database;
 use crate::db::models::Game;
 use crate::error::{Result, VaultimeError};
@@ -112,15 +112,10 @@ pub(crate) fn read_now(usage: &Usage, db: &Database, context: &AppContext) -> Re
         });
     }
     let now_ms = chrono::Utc::now().timestamp_millis();
-    let cursor = usage::read_until(db)?;
-    // A place past now, from a clock that ran ahead, counts as none, as in
-    // `usage::read`.
-    let from_ms = cursor
-        .filter(|until| *until <= now_ms)
-        .map_or(now_ms - USAGE_FIRST_READ_MS, usage::reread_from);
-    let live = usage.events(from_ms, now_ms, &packages)?;
-    let events = journal::read_before(&journal_dir, from_ms, live);
-    let read = usage::read(db, &context.device_id, cursor, &events, now_ms)?;
+    let start = usage::read_start(db, now_ms)?;
+    let live = usage.events(start.from_ms, now_ms, &packages)?;
+    let events = journal::read_before(&journal_dir, start.from_ms, live);
+    let read = usage::read(db, &context.device_id, start, &events, now_ms)?;
     if let Some(read_until_ms) = read.read_until_ms {
         journal::prune(&journal_dir, usage::reread_from(read_until_ms));
     }

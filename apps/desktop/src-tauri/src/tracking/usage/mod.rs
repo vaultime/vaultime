@@ -15,4 +15,4 @@ mod stretches;
 mod tests;
 
 pub use events::RawUsageEvent;
-pub use import::{UsageRead, read, read_until, reread_from};
+pub use import::{ReadStart, UsageRead, read, read_start, read_until, reread_from};
