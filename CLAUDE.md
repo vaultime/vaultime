@@ -33,8 +33,12 @@ cloud service. Its VPS only hosts the website and the downloads.
   (`packaging/macos/smoke-test.sh`) and keeps it as a workflow artifact,
   never published until someone tested its tracking on a real Mac. It reads
   the frontmost app from AppKit and the idle time from Quartz, neither of
-  which asks for a permission, reads controllers through GameController
-  and leaves updates to the website.
+  which asks for a permission, and reads controllers through
+  GameController. Pairing and a server at home make macOS 15 and later
+  ask for the network at home, and `src-tauri/Info.plist`, which Tauri
+  merges into the app's own, says why. It leaves updates to the website,
+  whose `latest.json` Settings, About reads while it is open, as on a
+  phone (`updates.rs`).
 - The Android app is the same core and pages. `boot` is the start every app
   shares. The desktop shell in `desktop.rs` adds the tracker, discovery, the
   tray, the window and the login item on top, the phone shell in `phone/`
@@ -44,7 +48,12 @@ cloud service. Its VPS only hosts the website and the downloads.
   its crates and its capability in `desktop.json`. The pages know a phone
   build by `PHONE` and a Mac build by `MAC` in `lib/platform.ts`, from the
   platform the Tauri CLI builds for, and `CAN` leaves out what a phone
-  cannot do. The pages call the device they run on `DEVICE` and the core's
+  cannot do. A phone picks no folders or programs (`CAN.useFiles`) but
+  saves and opens single files (`CAN.saveFiles`) through Android's
+  picker, which `saveFile` and `openFile` in `lib/platform.ts` choose,
+  copied to and from its cache by `phone/documents.rs`. So a backup also
+  goes as one zip file, which every device restores (`backup/packed.rs`).
+  The pages call the device they run on `DEVICE` and the core's
   messages `device!()`, a PC on Windows and Linux, a Mac on macOS and a
   device on Android. Devices in general and the other ones, which may be
   PCs beside a Mac too, are `ANY_DEVICE` and `any_device!()`, a PC on a
@@ -432,7 +441,8 @@ App logs: `%LOCALAPPDATA%\com.vaultime.app\logs` on Windows and
   `cn` the names. Only sizes bound to one drawing stay in pixels. On a
   phone they grow with its text size, on a desktop with the one picked in
   Settings, Appearance (`--app-text-scale`, set before the first paint by
-  `theme-boot.js`), both as `--body-growth`, sentences about
+  `theme-boot.js`, a setting that stays with the PC as it suits its
+  screen), both as `--body-growth`, sentences about
   play and titles at half the rate (`--display-growth`), while spacing and
   boxes keep their size. Nothing on a phone is smaller than fine print
   (`text-fine`, 11px): chart ticks take its size on a touch screen, and the
