@@ -137,3 +137,12 @@ if (coverStep) {
   setTimeout(() => press(coverStep === "adjust" ? "Adjust" : "Add image"), 700);
   if (params.has("save")) setTimeout(() => press("Use as cover"), 1500);
 }
+
+// ?chapter=<n> turns Year in games to its n-th chapter.
+const chapterStep = Number(params.get("chapter"));
+if (chapterStep > 0) {
+  setTimeout(() => {
+    const chapters = document.querySelector("ol[aria-label=Chapters]")?.querySelectorAll("button");
+    chapters?.[chapterStep - 1]?.click();
+  }, 900);
+}

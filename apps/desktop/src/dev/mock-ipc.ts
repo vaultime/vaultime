@@ -30,7 +30,8 @@
 // ?posters=1 draws a poster for every game, for screenshots of the README.
 // /stats?share=1 opens the year card, ?shareformat=square|story picks a
 // format and ?sharegames=0 leaves titles and covers off. ?quiet=1 leaves a
-// year with little play.
+// year with little play. /stats/year?chapter=<n> shows the n-th chapter of
+// Year in games.
 // ?autodiscover=1 offers games the look at start found since last time, and
 // ?autodiscover=first as on the first look. They come once, as in the app.
 // The fourth game has a GOG install linked to it, and ?discover=1&scan=1&same=1
