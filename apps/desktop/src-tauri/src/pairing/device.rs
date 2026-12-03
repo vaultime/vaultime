@@ -169,6 +169,15 @@ pub fn sync_with(local: &Local, device_id: &str) -> Result<Synced> {
         .cloned()
         .ok_or_else(|| VaultimeError::NotFound("That device is not paired.".into()))?;
     let result = sync_once(local, &pin);
+    // Play that came in reaches the pages even when the pins fail to write.
+    if let Ok((synced, _)) = &result
+        && synced
+            .merged
+            .as_ref()
+            .is_some_and(|merged| merged.sessions_added + merged.sessions_grown > 0)
+    {
+        (local.merged)();
+    }
     let now = Utc::now().to_rfc3339();
     pins::update(&local.app.app_dir, |pins| {
         let Some(kept) = pins
@@ -188,15 +197,7 @@ pub fn sync_with(local: &Local, device_id: &str) -> Result<Synced> {
             Err(error) => kept.last_error = Some(error.user_message()),
         }
     })?;
-    let synced = result.map(|(synced, _)| synced)?;
-    if synced
-        .merged
-        .as_ref()
-        .is_some_and(|merged| merged.sessions_added + merged.sessions_grown > 0)
-    {
-        (local.merged)();
-    }
-    Ok(synced)
+    result.map(|(synced, _)| synced)
 }
 
 /// Syncs with every host this device paired with as a guest, one after

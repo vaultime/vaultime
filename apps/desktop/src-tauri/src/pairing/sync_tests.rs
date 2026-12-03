@@ -156,6 +156,39 @@ fn paired_devices_hand_each_other_their_play_and_then_only_whats_new() {
 }
 
 #[test]
+fn play_that_came_in_reaches_the_pages_when_the_pins_cannot_be_written() {
+    let host = Device::new("host", HOST_KEY);
+    // A key of its own, as the host lets each key sync once at a time.
+    let guest = Device::new("guest", [8; 32]);
+    host.act();
+    let game = host.pc.game("Velvet Static", None);
+    host.pc.play(&game, 40);
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    host.pin(&guest, Role::Guest, Vec::new());
+    guest.pin(
+        &host,
+        Role::Host,
+        vec![listener.local_addr().unwrap().to_string()],
+    );
+    // A folder where the pins are staged, so they cannot be written.
+    let staged = format!("{}.new", pins::PINS_FILE);
+    std::fs::create_dir(guest.local.app.app_dir.join(staged)).unwrap();
+
+    thread::scope(|scope| {
+        let served = scope.spawn(|| {
+            host.act();
+            let (stream, _) = listener.accept().unwrap();
+            host::serve_one(stream, &host.local)
+        });
+        guest.act();
+        assert!(device::sync_with(&guest.local, "host").is_err());
+        served.join().unwrap().unwrap();
+    });
+    assert_eq!(guest.sessions(), 1);
+    assert_eq!(guest.merges.load(Ordering::SeqCst), 1);
+}
+
+#[test]
 fn a_guest_reads_its_database_before_it_dials() {
     // Long enough for a dial to show, far below the host's handshake time.
     const HELD: Duration = Duration::from_millis(300);
