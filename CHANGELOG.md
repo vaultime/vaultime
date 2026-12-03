@@ -87,6 +87,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Back after deleting a game.** Back no longer leads to a page saying the game is not in the library. The library takes the game's place in the history.
 - **Signing out of a cloud server.** An answer that arrived after you signed out could still show a PC or unlocked backups, and signing in after the server was out of reach at start registered this PC twice. Both are fixed.
 - **A desktop shortcut you deleted stays deleted.** Every update of a Vaultime installed from the `.msi` package brought it back. Updates now bring it back only if it was still there.
+- **Discover shows whole program paths.** A long path wraps instead of losing its end, the name of the program.
 - **Sessions of a PC whose backup you restored.** After restoring another PC's backup without continuing as that PC, this PC could cut or remove that PC's sessions, and later merges of that PC then kept both copies apart. Only the PC that recorded them corrects them now, as after a merge.
 
 ## [0.7.1] - 2026-11-18
