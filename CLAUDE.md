@@ -203,8 +203,8 @@ From a Windows machine, with Docker:
 
 The Android project is `src-tauri/gen/android`, which `tauri android init`
 wrote once and git keeps, and `tauri.android.conf.json` holds what a phone
-build changes. The phone app is `org.vaultime.app`, its package on Google
-Play, which never changes once published, while the desktop keeps
+build changes. The phone app is `org.vaultime.app`, the package it
+publishes under, which never changes once published, while the desktop keeps
 `com.vaultime.app`, the name of its data folders and keyring entries.
 `bash scripts/android-build.sh [target ...]` builds the APK in
 Docker into `dist-android/`, for phones (aarch64) unless told x86_64 for the
