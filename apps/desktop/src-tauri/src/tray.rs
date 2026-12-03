@@ -302,6 +302,7 @@ fn format_hours_minutes(ms: i64) -> String {
 pub fn show_main_window<R: Runtime>(app: &AppHandle<R>) {
     if let Some(window) = app.get_webview_window("main") {
         let webview: &Webview<R> = window.as_ref();
+        set_webview_memory(webview, false);
         let _ = webview.show();
         let _ = window.show();
         let _ = window.unminimize();
@@ -334,8 +335,44 @@ pub fn hide_main_window<R: Runtime>(app: &AppHandle<R>) {
         let _ = window.hide();
         let webview: &Webview<R> = window.as_ref();
         let _ = webview.hide();
+        set_webview_memory(webview, true);
     }
 }
+
+/// Lets the webview give back the memory it can spare while the window sits in
+/// the tray, and take what it needs again before it shows. The page keeps
+/// running, so its hourly checks still do.
+#[cfg(windows)]
+fn set_webview_memory<R: Runtime>(webview: &Webview<R>, low: bool) {
+    use webview2_com::Microsoft::Web::WebView2::Win32::{
+        COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL,
+        ICoreWebView2_19,
+    };
+    use windows::core::Interface;
+
+    let level = if low {
+        COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW
+    } else {
+        COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL
+    };
+    let _ = webview.with_webview(move |platform| {
+        // SAFETY: the controller is this webview's own, used on its thread.
+        let set = unsafe {
+            platform
+                .controller()
+                .CoreWebView2()
+                .and_then(|core| core.cast::<ICoreWebView2_19>())
+                .and_then(|core| core.SetMemoryUsageTargetLevel(level))
+        };
+        // A runtime older than the setting keeps its memory as it was.
+        if let Err(error) = set {
+            debug!("webview memory target not set: {error}");
+        }
+    });
+}
+
+#[cfg(not(windows))]
+fn set_webview_memory<R: Runtime>(_webview: &Webview<R>, _low: bool) {}
 
 /// Starts Vaultime out of sight for a login item: in the tray, or minimized
 /// where the desktop shows no tray icons, so it never runs without a window

@@ -88,6 +88,8 @@ objc2-app-kit = { version = "0.3", default-features = false, features = ["std", 
 objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGEventSource", "CGEventTypes"] }
 
 [target.'cfg(windows)'.dependencies]
+# Already in the build through Tauri, for the webview's memory in the tray.
+webview2-com = "0.39"
 # Already in the build through Tauri, for the shell's shortcut interfaces.
 windows = { version = "0.62", features = [
     "Win32_Storage_FileSystem",
