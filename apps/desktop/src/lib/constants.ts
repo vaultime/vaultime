@@ -92,6 +92,9 @@ export const IDLE_SAVE_DELAY_MS = 600;
 /** Address of the website. Same as WEBSITE_URL in constants.rs. */
 export const VAULTIME_URL = "https://vaultime.org";
 
+/** The bug report form on GitHub, opened plain, as the details the player copies stay out of the address. */
+export const ISSUE_FORM_URL = "https://github.com/vaultime/vaultime/issues/new?template=bug_report.yml";
+
 /** Copyright notice in the rail and in Settings, the holder of the SPDX headers. */
 export const COPYRIGHT_NOTICE = "© 2026 Dominik Schwimmbeck";
 

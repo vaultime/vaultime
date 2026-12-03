@@ -30,6 +30,7 @@ const ZONE_FREE = [
   "src/lib/ipc-commands.test.ts",
   "src/lib/platform.test.ts",
   "src/lib/radio-group.test.ts",
+  "src/lib/report.test.ts",
   "src/lib/search.test.ts",
   "src/lib/settings.test.ts",
   "src/lib/still-blur.test.ts",

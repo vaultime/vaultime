@@ -503,6 +503,8 @@ mockIPC((cmd, payload) => {
       );
     case "updates_managed_by":
       return PHONE ? "a new download from the website" : null;
+    case "open_log_folder":
+      return null;
     case "get_start_notice":
       return mockStart.notice();
     case "start_from_backup":
@@ -579,8 +581,8 @@ mockIPC((cmd, payload) => {
     case "get_tracking_diagnostics":
       // A Mac build answers as the core on a Mac, which reads no controllers yet.
       return MAC
-        ? { platform: "macos", running: true, foreground_detection: "macos_system", idle_detection: "macos_input", controller_detection: "none", controllers_connected: 0, poll_interval_seconds: 5 }
-        : { platform: "windows", running: true, foreground_detection: "win32_api", idle_detection: "win32_api", controller_detection: "xinput_hid", controllers_connected: 1, poll_interval_seconds: 5 };
+        ? { platform: "macos", arch: "aarch64", running: true, foreground_detection: "macos_system", idle_detection: "macos_input", controller_detection: "none", controllers_connected: 0, poll_interval_seconds: 5 }
+        : { platform: "windows", arch: "x86_64", running: true, foreground_detection: "win32_api", idle_detection: "win32_api", controller_detection: "xinput_hid", controllers_connected: 1, poll_interval_seconds: 5 };
     case "check_cloud_server": {
       if (params.get("server") === "missing") throw { kind: "cloud", message: "no Vaultime server answers at that address." };
       const typed = String(args.address).trim().replace(/\/+$/, "");

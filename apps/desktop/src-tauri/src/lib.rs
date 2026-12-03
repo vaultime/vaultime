@@ -162,6 +162,8 @@ fn command_handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'sta
         commands::app::get_app_version,
         commands::app::get_device_id,
         commands::app::updates_managed_by,
+        #[cfg(desktop)]
+        commands::app::open_log_folder,
         commands::app::is_development_build,
         commands::pcs::get_this_pc,
         commands::pcs::rename_this_pc,

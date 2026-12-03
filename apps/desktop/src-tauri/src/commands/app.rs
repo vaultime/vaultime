@@ -39,6 +39,24 @@ pub fn updates_managed_by() -> Option<String> {
     crate::updates::managed_by(&std::env::current_exe().ok()?)
 }
 
+/// Opens the folder of the app's logs in the file manager, for a report.
+#[cfg(desktop)]
+#[tauri::command(async)]
+pub fn open_log_folder(app: AppHandle) -> Result<(), VaultimeError> {
+    use tauri::Manager;
+    use tauri_plugin_opener::OpenerExt;
+
+    let failed = |error: &dyn std::fmt::Display| {
+        VaultimeError::Invalid(format!("could not open the log folder: {error}"))
+    };
+    let folder = app.path().app_log_dir().map_err(|error| failed(&error))?;
+    // The log makes it on its first line, which may not be written yet.
+    std::fs::create_dir_all(&folder).map_err(|error| failed(&error))?;
+    app.opener()
+        .open_path(folder.to_string_lossy(), None::<&str>)
+        .map_err(|error| failed(&error))
+}
+
 /// Whether this is a development build. It keeps its cloud sign-in apart
 /// from the installed app's but shares its settings, so what its own
 /// sign-in says must not decide a setting for both.
@@ -81,6 +99,8 @@ pub fn set_setting(
 #[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct TrackingDiagnostics {
     pub platform: String,
+    /// The processor family the app was built for, like `x86_64`.
+    pub arch: String,
     pub running: bool,
     pub foreground_detection: String,
     pub idle_detection: String,
@@ -95,6 +115,7 @@ pub fn get_tracking_diagnostics(
 ) -> Result<TrackingDiagnostics, VaultimeError> {
     Ok(TrackingDiagnostics {
         platform: std::env::consts::OS.into(),
+        arch: std::env::consts::ARCH.into(),
         running: engine.is_running(),
         foreground_detection: foreground_detection_strategy().into(),
         idle_detection: idle_detection_strategy().into(),

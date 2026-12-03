@@ -413,9 +413,11 @@ export function SettingsPage() {
         {CAN.goOnline && (
           <AboutSection
             version={appVersion}
+            diagnostics={diagnostics}
             release={release}
             showingWhatsNew={showingWhatsNew}
             onShowWhatsNew={setShowingWhatsNew}
+            onError={setError}
           />
         )}
       </div>

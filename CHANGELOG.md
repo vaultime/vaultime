@@ -79,6 +79,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **The library loads faster on a long history.** Looking for copies of a game that ran side by side now reads only the quarter hours that hold more than one session, so Home and the library load sooner after every session.
 - **The journal reads only its week.** To explain a flagged session, a week of the journal reads the events of its own sessions instead of those of its games' whole history.
 - **Less memory in the tray on Windows.** While Vaultime waits in the tray, its window gives back the memory it can spare, and takes it again when it opens.
+- **Report a problem from Settings.** Settings, About copies the details a report needs, the version, the system and how Vaultime detects play, without any game, folder or account, opens the bug report form on GitHub and, on a PC, the folder of the log files.
 - **Screen readers name more.** Repeated pickers and the buttons of a row say which row they belong to, the live bar's stop button says what it stops, each hour of the week clock has a name, and the focus moves on when the control that held it goes away.
 
 ### macOS preview
