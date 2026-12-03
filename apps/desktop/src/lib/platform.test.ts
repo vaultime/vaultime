@@ -50,6 +50,81 @@ describe("what a build can do", () => {
   });
 });
 
+describe("files saved and opened through the system's picker", () => {
+  async function files(platform: string, picked: string | null) {
+    vi.resetModules();
+    vi.stubEnv("TAURI_ENV_PLATFORM", platform);
+    const dialog = { save: vi.fn(async () => picked), open: vi.fn(async () => picked) };
+    const core = {
+      stageDocument: vi.fn(async (name: string) => `/cache/documents/1/${name}`),
+      saveDocument: vi.fn(async () => "My sessions.csv"),
+      openDocument: vi.fn(async () => ({ path: "/cache/documents/2/document", name: "backup.zip" })),
+      discardDocument: vi.fn(async () => {}),
+    };
+    vi.doMock("@tauri-apps/plugin-dialog", () => dialog);
+    vi.doMock("./tauri", () => core);
+    return { ...(await import("./platform")), dialog, core };
+  }
+  const options = { defaultPath: "sessions.csv" };
+
+  afterEach(() => {
+    vi.doUnmock("@tauri-apps/plugin-dialog");
+    vi.doUnmock("./tauri");
+    vi.unstubAllEnvs();
+    vi.resetModules();
+  });
+
+  it("writes where the player picked on a desktop", async () => {
+    const { saveFile, core } = await files("windows", "C:\\Exports\\sessions.csv");
+    const write = vi.fn(async () => {});
+    expect(await saveFile(options, write)).toBe("C:\\Exports\\sessions.csv");
+    expect(write).toHaveBeenCalledWith("C:\\Exports\\sessions.csv");
+    expect(await saveFile(options, async () => "C:\\Exports\\sessions.csv.txt")).toBe("C:\\Exports\\sessions.csv.txt");
+    expect(core.stageDocument).not.toHaveBeenCalled();
+  });
+
+  it("writes into the cache on a phone and copies that into the picked document", async () => {
+    const { saveFile, core } = await files("android", "content://downloads/7");
+    const write = vi.fn(async () => {});
+    expect(await saveFile(options, write)).toBe("My sessions.csv");
+    expect(write).toHaveBeenCalledWith("/cache/documents/1/sessions.csv");
+    expect(core.saveDocument).toHaveBeenCalledWith("content://downloads/7", "/cache/documents/1/sessions.csv");
+    expect(core.discardDocument).not.toHaveBeenCalled();
+  });
+
+  it("clears the staged file when the core could not write it", async () => {
+    const { saveFile, core } = await files("android", "content://downloads/7");
+    await expect(saveFile(options, async () => Promise.reject(new Error("disk full")))).rejects.toThrow("disk full");
+    expect(core.saveDocument).not.toHaveBeenCalled();
+    expect(core.discardDocument).toHaveBeenCalledWith("/cache/documents/1/sessions.csv");
+  });
+
+  it("writes nothing when the player cancels", async () => {
+    const { saveFile, openFile, core } = await files("android", null);
+    const write = vi.fn(async () => {});
+    expect(await saveFile(options, write)).toBeNull();
+    expect(await openFile({})).toBeNull();
+    expect(write).not.toHaveBeenCalled();
+    expect(core.stageDocument).not.toHaveBeenCalled();
+    expect(core.openDocument).not.toHaveBeenCalled();
+  });
+
+  it("opens a copy in the cache on a phone and lets it go once read", async () => {
+    const { openFile, dialog, core } = await files("android", "content://downloads/9");
+    const opened = await openFile({ filters: [{ name: "Backup", extensions: ["zip"] }] });
+    expect(dialog.open).toHaveBeenCalledWith(expect.objectContaining({ multiple: false, directory: false }));
+    expect(opened).toMatchObject({ path: "/cache/documents/2/document", name: "backup.zip" });
+    await opened?.release();
+    expect(core.discardDocument).toHaveBeenCalledWith("/cache/documents/2/document");
+  });
+
+  it("opens the picked file where it is on a desktop", async () => {
+    const { openFile, core } = await files("linux", "/home/anna/backup.zip");
+    expect(await openFile({})).toMatchObject({ path: "/home/anna/backup.zip", name: "/home/anna/backup.zip" });
+    expect(core.openDocument).not.toHaveBeenCalled();
+  });
+});
+
 describe("the label of a shortcut", () => {
   afterEach(() => {
     vi.unstubAllEnvs();
