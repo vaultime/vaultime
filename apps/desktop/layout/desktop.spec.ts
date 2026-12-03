@@ -4,7 +4,19 @@
 import fs from "node:fs";
 import { expect, test } from "@playwright/test";
 import { SAMPLE_PAGES } from "../src/dev/sample-pages";
-import { checkFocus, checkPage, checkPopup, DESKTOP_SIZES, DESKTOP_STATES, popupSizes, startingAt, withState } from "./pages";
+import {
+  checkFocus,
+  checkPage,
+  checkPopup,
+  DESKTOP_SIZES,
+  DESKTOP_STATES,
+  DESKTOP_TEXT_SCALES,
+  DESKTOP_WORST_TEXT,
+  popupSizes,
+  startingAt,
+  withDesktopTextScales,
+  withState,
+} from "./pages";
 import { POPUP_MARKS, POPUP_PARTS, SAMPLE_POPUPS } from "./popups";
 
 SAMPLE_PAGES.forEach(([path, text], index) => {
@@ -16,6 +28,23 @@ SAMPLE_PAGES.forEach(([path, text], index) => {
   }
 });
 
+// The larger text sizes of Settings, each page opened once.
+SAMPLE_PAGES.forEach(([path, text], index) => {
+  test(`${path} with larger text`, async ({ page }, info) => {
+    await checkPage(page, info, withState(path, DESKTOP_STATES[0]), text, withDesktopTextScales(index), { phone: false, gate: true });
+  });
+});
+
+test("every page and every window size meets each larger text size", () => {
+  const all = [...DESKTOP_TEXT_SCALES].sort();
+  const measured = SAMPLE_PAGES.map((_, index) => withDesktopTextScales(index));
+  for (const sizes of measured) expect([...new Set(sizes.map((size) => size.textScale))].sort()).toEqual(all);
+  for (const { name } of DESKTOP_SIZES) {
+    const scales = new Set(measured.flatMap((sizes) => sizes.filter((size) => size.name === name).map((size) => size.textScale)));
+    expect([...scales].sort(), name).toEqual(all);
+  }
+});
+
 // Every stop of the keyboard shows the focus, at the standard window.
 const standard = DESKTOP_SIZES.find((size) => size.name === "standard")!;
 SAMPLE_PAGES.forEach(([path, text]) => {
@@ -24,13 +53,14 @@ SAMPLE_PAGES.forEach(([path, text]) => {
   });
 });
 
-// The smallest free window and the compact preset squeeze a dialog most.
+// The smallest free window and the compact preset squeeze a dialog most, and
+// the smallest at the largest text even more.
 const SQUEEZING = ["free minimum", "compact"];
 const desktopPopups = SAMPLE_POPUPS.filter((popup) => popup.only !== "phone");
 
 desktopPopups.forEach((popup, index) => {
   test(`${popup.name} popup`, async ({ page }, info) => {
-    const sizes = popupSizes(DESKTOP_SIZES, SQUEEZING, index);
+    const sizes = [...popupSizes(DESKTOP_SIZES, SQUEEZING, index), DESKTOP_WORST_TEXT];
     await checkPopup(page, info, popup, withState(popup.path, DESKTOP_STATES[0]), sizes, { phone: false, gate: true });
   });
 });

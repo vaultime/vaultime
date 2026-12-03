@@ -133,7 +133,9 @@ Frontend, from `apps/desktop`:
   too.
 - `bash ../../scripts/layout-check.sh` runs the layout checks in `layout/`:
   every sample page, measured screen by screen by `layout/probe.ts` at the
-  smallest free window and each preset in Edge on Windows and in WebKit, and
+  smallest free window and each preset in Edge on Windows and in WebKit,
+  once more at the two largest text sizes of Settings in turn, the smallest
+  window at the largest always, and
   as the Android app in Chromium: phones, tablets and foldables by touch and
   Chromebook windows by mouse, at Android's text scales in turn, so every
   page meets every scale and every size meets every scale. A page opens once
@@ -154,7 +156,8 @@ Frontend, from `apps/desktop`:
   `data-layout-allow="<rule> -- <reason>"`, though never for the length of
   a line. The popups of `layout/popups.ts`, every dialog, menu and
   chart card, open from their pages as a player opens them and are measured
-  alone, at the sizes that squeeze them most and one more in turn, and again
+  alone, at the sizes that squeeze them most and one more in turn, on a
+  desktop also the smallest window at the largest text, and again
   at their end when they scroll. A test fails for a file that draws more
   popups than that list opens from it. Every page is walked with Tab, in a
   desktop window and in the compact shell of a Chromebook window, and a
