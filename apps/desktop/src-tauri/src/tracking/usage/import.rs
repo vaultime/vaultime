@@ -140,6 +140,12 @@ pub fn read(
                 read_until_ms: since,
             });
         }
+        if current.moved_ms != 0 {
+            info!(
+                "the phone's clock was set by {} s since the last read, which follows it",
+                current.moved_ms / 1000
+            );
+        }
         let tracked: HashSet<String> = games.keys().cloned().collect();
         let floors = if since.is_none() {
             first_read_floors(conn, device_id, now_ms)?

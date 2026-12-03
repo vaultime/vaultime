@@ -12,6 +12,7 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.net.Uri
 import android.os.Build
+import android.os.SystemClock
 import android.provider.Settings
 import android.util.Base64
 import android.webkit.WebView
@@ -79,6 +80,23 @@ class UsagePlugin(private val activity: Activity) : Plugin(activity) {
       activity.startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))
     }
     invoke.resolve()
+  }
+
+  /**
+   * Which start of the phone this is, by Android's count of them, with the
+   * wall clock and the time since that start read together, so the core
+   * can follow a clock set between two reads.
+   */
+  @Command
+  fun clock(invoke: Invoke) {
+    val clocks = JSObject()
+      .put("wallMs", System.currentTimeMillis())
+      .put("sinceBootMs", SystemClock.elapsedRealtime())
+    // A phone that keeps no count leaves it out, and the core follows nothing.
+    Settings.Global.getString(activity.contentResolver, Settings.Global.BOOT_COUNT)
+      ?.toLongOrNull()
+      ?.let { clocks.put("boot", it) }
+    invoke.resolve(clocks)
   }
 
   @Command

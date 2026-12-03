@@ -22,7 +22,7 @@ use crate::db::connection::Database;
 use crate::db::models::Game;
 use crate::error::{Result, VaultimeError};
 use crate::tracking::usage::games::PhoneApp;
-use crate::tracking::usage::{self, RawUsageEvent, UsageRead, games, journal};
+use crate::tracking::usage::{self, PhoneClock, RawUsageEvent, UsageRead, games, journal};
 
 /// The Kotlin side of the plugin.
 pub(crate) struct Usage(PluginHandle<Wry>);
@@ -54,6 +54,21 @@ impl Usage {
             granted: bool,
         }
         Ok(self.run::<Access>("access", json!({}))?.granted)
+    }
+
+    /// The phone's clock, None on a phone that keeps no count of its starts.
+    fn clock(&self) -> Result<Option<PhoneClock>> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Clocks {
+            boot: Option<i64>,
+            wall_ms: i64,
+            since_boot_ms: i64,
+        }
+        let clocks = self.run::<Clocks>("clock", json!({}))?;
+        Ok(clocks
+            .boot
+            .map(|boot| PhoneClock::new(boot, clocks.wall_ms, clocks.since_boot_ms)))
     }
 
     fn events(&self, from_ms: i64, to_ms: i64, packages: &[String]) -> Result<Vec<RawUsageEvent>> {
@@ -112,10 +127,17 @@ pub(crate) fn read_now(usage: &Usage, db: &Database, context: &AppContext) -> Re
         });
     }
     let now_ms = chrono::Utc::now().timestamp_millis();
-    let start = usage::read_start(db, None, now_ms)?;
+    // Without the clock the read still counts, it only follows no clock set
+    // since the last one.
+    let clock = usage
+        .clock()
+        .inspect_err(|error| log::warn!("{error}"))
+        .ok()
+        .flatten();
+    let start = usage::read_start(db, clock, now_ms)?;
     let live = usage.events(start.from_ms, now_ms, &packages)?;
     let events = journal::read_before(&journal_dir, start.from_ms, live);
-    let read = usage::read(db, &context.device_id, start, None, &events, now_ms)?;
+    let read = usage::read(db, &context.device_id, start, clock, &events, now_ms)?;
     if let Some(read_until_ms) = read.read_until_ms {
         journal::prune(&journal_dir, usage::reread_from(read_until_ms));
     }

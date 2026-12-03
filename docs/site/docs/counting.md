@@ -72,7 +72,7 @@ A phone sees no game run. Each time Vaultime comes to the front, it reads from A
 - A game counts from when one of its screens comes to the front until none of them is there, the screen turns off or the phone shuts down. In split screen it keeps counting while another app shows beside it.
 - On a Chromebook, and in Android's desktop windows, a game window left open beside other windows keeps counting the same way, until you close or minimize it or the screen turns off.
 - Android keeps its usage history for about ten days, so a new install brings in the play of those days only. Once a day Vaultime copies the history of your games in the background, so play stays when Vaultime is not opened for longer than that. The copy starts once you opened Vaultime after installing it. Force stopping Vaultime stops it until you open Vaultime again, and so does Android's hibernation of apps not used for a few months.
-- Android moves the times in its usage history when the clock changes. After you set the phone's clock by hand, play from before the change can show twice, so let the phone set its time by itself.
+- Android moves the times in its whole usage history when you set the phone's clock. Vaultime follows that while the phone keeps running, so setting the clock ahead for a time skip in a game and back again writes no play twice. Play Vaultime had not read yet when you set the clock keeps the times Android moved it to, so open Vaultime before you set the clock to keep that play at its real times. When the phone restarts between setting the clock and opening Vaultime, Vaultime cannot tell how far the times moved, and play from before the change can show twice. Changing the time zone moves nothing.
 
 ## Playtime from before Vaultime
 

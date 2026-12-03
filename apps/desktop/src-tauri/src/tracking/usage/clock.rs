@@ -118,4 +118,17 @@ mod tests {
         })
         .unwrap();
     }
+
+    #[test]
+    fn the_phone_hands_over_the_clocks_the_core_reads() {
+        // The names `Clocks` in phone/usage.rs reads, which builds for Android only.
+        let plugin = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("gen/android/app/src/main/java/org/vaultime/app/UsagePlugin.kt"),
+        )
+        .unwrap();
+        for name in ["boot", "wallMs", "sinceBootMs"] {
+            assert!(plugin.contains(&format!(".put(\"{name}\"")), "{name}");
+        }
+    }
 }
