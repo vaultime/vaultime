@@ -50,6 +50,7 @@ The server does not store IP addresses in its database. To slow down password gu
 - No analytics or telemetry.
 - No crash reports.
 - No advertising identifiers or behavioral profiling.
+- No camera pictures. On a phone the camera runs only while you scan a code to join your cloud account or to pair with a PC, and only with the camera permission you give it. Vaultime reads each frame for the code on the phone and keeps none of them.
 - No cookies and no tracking on the website. It loads nothing from other services, its fonts come from the same server.
 - No data from other programs. To detect games and tell active from idle time, Vaultime reads which programs run, which window is in front and when you last used the keyboard, mouse or a controller. It keeps only that input happened, never which key or button, and stores nothing from it but the resulting active and idle time. To find games it reads the install lists of game launchers, and when you import earlier playtime it reads Steam's playtime file once. It keeps only what belongs to games in your library and the programs seen running listed in section 1, and it notes no program outside your game folders. On a phone it reads the list of apps your launcher shows, so you can pick your games, and with the usage access you give it, Android's usage history. Of that history it keeps only the record listed in section 1, nothing about other apps.
 
