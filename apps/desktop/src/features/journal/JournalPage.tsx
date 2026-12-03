@@ -4,6 +4,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "react-router";
 import { CalendarDays, ChevronLeft, ChevronRight } from "lucide-react";
+import { FirstPlay } from "@/components/layout/FirstPlay";
 import { Notice, PageHeader, StepButton } from "@/components/layout/Page";
 import { PhraseText } from "@/components/media/PhraseText";
 import { useAppearance } from "@/features/appearance/appearance-context";
@@ -365,7 +366,7 @@ export function JournalPage() {
       <div className="px-(--gutter)">
         {failed ? (
           <div className="mt-6">{failed}</div>
-        ) : (
+        ) : earliest === null ? null : (
           <WeekGames
             games={play.game_times}
             byGame={byGame}
@@ -374,7 +375,7 @@ export function JournalPage() {
             onDay={goToDay}
           />
         )}
-        {(failed ? [] : days).map((day) => (
+        {(failed || earliest === null ? [] : days).map((day) => (
           <DaySection
             key={day.start.getTime()}
             day={day}
@@ -398,6 +399,12 @@ export function JournalPage() {
           />
         ))}
       </div>
+      {!failed && earliest === null && (
+        <FirstPlay shape="week" title="Your first session starts the journal" hasGames={summaries.length > 0}>
+          Each session you play becomes a sentence here, on the day it ran, with how long it took and how much of
+          it was active.
+        </FirstPlay>
+      )}
       <ScreenshotViewer
         title={titleOfSession(viewing?.sessionId)}
         shots={(viewing && screenshots.get(viewing.sessionId)?.shots) ?? []}

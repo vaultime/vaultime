@@ -3,7 +3,7 @@
 
 import fs from "node:fs";
 import { expect, test } from "@playwright/test";
-import { SAMPLE_PAGES } from "../src/dev/sample-pages";
+import { FIRST_PLAY_PAGES, SAMPLE_PAGES } from "../src/dev/sample-pages";
 import {
   checkFocus,
   checkPage,
@@ -50,6 +50,14 @@ const standard = DESKTOP_SIZES.find((size) => size.name === "standard")!;
 SAMPLE_PAGES.forEach(([path, text]) => {
   test(`${path} shows where the keyboard is`, async ({ page }) => {
     await checkFocus(page, withState(path, DESKTOP_STATES[0]), text, standard);
+  });
+});
+
+// A fresh install's pages before the first session, every size and the keyboard.
+FIRST_PLAY_PAGES.forEach(([path, text], index) => {
+  test(`${path} of a fresh install`, async ({ page }, info) => {
+    await checkPage(page, info, withState(path, "mock=empty"), text, startingAt(DESKTOP_SIZES, index), { phone: false, gate: true });
+    await checkFocus(page, withState(path, "mock=empty"), text, standard);
   });
 });
 

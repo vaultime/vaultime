@@ -6,6 +6,8 @@ The journal tells your play week by week in plain sentences. The stats page look
 
 ## The journal
 
+Before your first session, the journal and the stats say what will fill them and offer **Discover games**.
+
 The journal opens on this week. **Previous week** and **Next week** move through your history, and **Go to a day** jumps to any date and scrolls to it. A sentence at the top sums up the week and names the game that took most of it, when one did. Below it the week's games stand with their covers and hours, the most played first, each with a bar in its color, and its longest day, which jumps to that day.
 
 Each day shows its total and a strip of 24 hours in the colors of the games you played. Below it every session is a sentence beside the game's cover, with its start and end time and how much of it was active and idle:
@@ -90,13 +92,13 @@ Left running
 
 ### Year in games
 
-**Year in games**, at the top of the stats page or in the command palette, tells a year in chapters, one card at a time: the year in numbers, your game of the year, your top five, the longest session, the week you played most, when in the day you play, the launchers your hours came from and the games you finished. A chapter with nothing to tell is left out. Games are ranked by active time, as on the picture you share, so a game left running while you were away does not win. Space or the arrow keys move on, and **Share your year** on the page makes a picture of the year to post.
+**Year in games**, at the top of the stats page for a year with play or in the command palette, tells a year in chapters, one card at a time: the year in numbers, your game of the year, your top five, the longest session, the week you played most, when in the day you play, the launchers your hours came from and the games you finished. A chapter with nothing to tell is left out. Games are ranked by active time, as on the picture you share, so a game left running while you were away does not win. Space or the arrow keys move on, and **Share your year** on the page makes a picture of the year to post.
 
 Like the stats page, it counts every PC whose sessions you merged, the time each launcher's copy of a game recorded and play while offline. Hidden games count in the hours but never show. Vaultime works it out on your PC from your journal and uploads nothing.
 
 ### Share your year
 
-**Share your year**, at the top of the stats page or in the command palette, makes a picture of the year to post. It shows your hours of active play, the days you played, your longest streak, the busiest month, the year calendar, your most played games with their covers and colors, and a line about the year.
+**Share your year**, at the top of the stats page for a year with play or in the command palette, makes a picture of the year to post. It shows your hours of active play, the days you played, your longest streak, the busiest month, the year calendar, your most played games with their covers and colors, and a line about the year.
 
 Format
 : **Wide** at 1200 by 675 for X, Discord and Mastodon, **Square** at 1080 by 1080 for feeds, **Story** at 1080 by 1920.
