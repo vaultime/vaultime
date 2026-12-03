@@ -153,6 +153,13 @@ pub fn update<T>(app_dir: &Path, change: impl FnOnce(&mut Pins) -> T) -> Result<
     options
         .open(&staged)
         .and_then(|mut file| {
+            // The mode above is only for a file it makes.
+            #[cfg(unix)]
+            file.set_permissions(
+                <fs::Permissions as std::os::unix::fs::PermissionsExt>::from_mode(
+                    PRIVATE_FILE_MODE,
+                ),
+            )?;
             file.write_all(text.as_bytes())?;
             file.sync_all()
         })
@@ -213,5 +220,22 @@ mod tests {
         fs::write(dir.join(PINS_FILE), "{ not json").unwrap();
         assert!(load(&dir).is_err());
         assert!(update(&dir, |pins| pins.port = Some(1)).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn pins_written_over_a_leftover_staged_file_stay_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = crate::test_support::scratch("pins-mode");
+        fs::create_dir_all(&*dir).unwrap();
+        let staged = dir.join(format!("{PINS_FILE}.new"));
+        fs::write(&staged, "").unwrap();
+        fs::set_permissions(&staged, fs::Permissions::from_mode(0o644)).unwrap();
+        update(&dir, |pins| pins.port = Some(1)).unwrap();
+        let mode = fs::metadata(dir.join(PINS_FILE))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, PRIVATE_FILE_MODE);
     }
 }
