@@ -18,7 +18,6 @@ import android.util.Base64
 import android.webkit.WebView
 import androidx.core.content.IntentCompat
 import androidx.core.content.PackageManagerCompat
-import androidx.core.content.UnusedAppRestrictionsConstants
 import app.tauri.annotation.Command
 import app.tauri.annotation.InvokeArg
 import app.tauri.annotation.TauriPlugin
@@ -104,19 +103,15 @@ class UsagePlugin(private val activity: Activity) : Plugin(activity) {
 
   /**
    * Whether Android pauses Vaultime once it stays unopened for a few months,
-   * which from Android 12 on stops the daily copy of the usage history.
-   * Earlier versions only take back permissions, which the copy needs none of.
+   * which stops the daily copy of the usage history. An answer that does not
+   * come in time fails the call, so it never holds a thread of the core.
    */
   @Command
-  fun pausesWhenUnused(invoke: Invoke) {
-    val status = PackageManagerCompat.getUnusedAppRestrictionsStatus(activity)
-    status.addListener({
-      try {
-        invoke.resolve(JSObject().put("pauses", status.get() == UnusedAppRestrictionsConstants.API_31))
-      } catch (error: Exception) {
-        invoke.reject(error.message ?: error.javaClass.name)
-      }
-    }, background)
+  fun pausesWhenUnused(invoke: Invoke) = inBackground(invoke) {
+    val pauses = PauseCheck.pauses(Build.VERSION.SDK_INT, PAUSE_CHECK_TIMEOUT_MS) {
+      PackageManagerCompat.getUnusedAppRestrictionsStatus(activity)
+    }
+    invoke.resolve(JSObject().put("pauses", pauses))
   }
 
   /** Opens the switch that lets Android pause Vaultime, or Vaultime's page where a phone lacks it. */
@@ -201,5 +196,8 @@ class UsagePlugin(private val activity: Activity) : Plugin(activity) {
   private companion object {
     // PNG ignores the quality, which Android still asks for.
     const val PNG_QUALITY = 100
+    // How long the check whether Android pauses Vaultime waits for androidx,
+    // which answers at once from Android 12 on.
+    const val PAUSE_CHECK_TIMEOUT_MS = 5_000L
   }
 }

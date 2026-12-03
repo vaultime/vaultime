@@ -4,7 +4,8 @@
 
 # Builds the Android app as one APK for every target named, like aarch64 for
 # phones or x86_64 for the emulator, and for more than one target an APK of
-# each beside it, which is smaller. Needs JAVA_HOME, ANDROID_HOME and
+# each beside it, which is smaller, then runs its Kotlin tests in
+# app/src/test. Needs JAVA_HOME, ANDROID_HOME and
 # NDK_HOME. Runs in the build image of scripts/android-build.sh and in CI.
 # The last line names the APK for all targets, the lines before it the one of
 # each target, as app-arm64-release.apk. Release builds are signed with the key at
@@ -48,6 +49,8 @@ npx tauri android build --ci --apk --target "$@"
 if [ "$#" -gt 1 ]; then
   npx tauri android build --ci --apk --split-per-abi --target "$@"
 fi
+# The Kotlin tests, of what needs no phone.
+(cd src-tauri/gen/android && ./gradlew --console=plain --quiet testUniversalDebugUnitTest)
 
 apks="$PWD/src-tauri/gen/android/app/build/outputs/apk"
 find "$apks" -name "*.apk" ! -path "$apks/universal/*" -print
