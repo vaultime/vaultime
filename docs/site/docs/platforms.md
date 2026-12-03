@@ -51,7 +51,7 @@ Download `Vaultime.apk` from the [download section](https://vaultime.org/#downlo
 
 ## macOS
 
-A preview for Apple silicon and Intel Macs is built and started with every release, but it is not offered for download until someone has tested its tracking on a real Mac. If you would like to test it, say so in an issue on [GitHub](https://github.com/vaultime/vaultime/issues).
+A preview for Apple silicon and Intel Macs is built and started with every release, but it is not offered for download until someone has tested its tracking on a real Mac. If you would like to test it, say so in an issue on [GitHub](https://github.com/vaultime/vaultime/issues). The list below says how the preview is meant to work, which no one has checked on a Mac yet.
 
 - Vaultime asks macOS which app is in front and how long ago you last used the keyboard, mouse or trackpad. Neither needs a permission.
 - Controllers count as activity from macOS 11.3, also while a game is in front: Xbox, PlayStation and the other controllers macOS supports, through Apple's Game Controller framework. Their buttons, sticks and triggers count, their motion sensors do not. macOS 15.4 kept controller input from apps in the background, which macOS 15.5 fixed.
