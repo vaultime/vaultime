@@ -10,7 +10,7 @@ import { cn } from "@/lib/utils";
  * where the accent is a grey close to the text color. */
 export function LogoMark({
   className,
-  pivotClassName = "fill-accent",
+  pivotClassName = "fill-text",
 }: {
   className?: string;
   pivotClassName?: string;
@@ -44,7 +44,7 @@ export function LogoMark({
 export function Logo({ className }: { className?: string }) {
   return (
     <span className={cn("inline-flex items-center gap-2 text-accent transition-colors duration-500", className)}>
-      <LogoMark className="size-[22px] shrink-0" pivotClassName="fill-text" />
+      <LogoMark className="size-[22px] shrink-0" />
       <span
         className="font-wordmark text-[19.5px] leading-none"
         data-layout-allow="near-miss, tiny-text -- the word is drawn as part of the logo, so it keeps its size as a phone's text grows, and the mark, wider than the icons beside the labels, lines up with them, so the word starts a little after the labels"

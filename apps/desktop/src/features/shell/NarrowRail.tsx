@@ -17,7 +17,7 @@ export function NarrowRail({ onReselect }: { onReselect?: () => void }) {
   const { enabled: cloudEnabled } = useCloudSession();
   return (
     <nav aria-label="Main" className="panel flex min-h-0 min-w-20 flex-col items-center px-1 pt-4 pb-2">
-      <LogoMark className="size-7 shrink-0 text-accent" pivotClassName="fill-text" />
+      <LogoMark className="size-7 shrink-0 text-accent" />
       <div className="mt-5 flex w-full flex-col gap-1">
         {TABS.map(({ place, label }) => {
           const tab = PLACES.find((each) => each.id === place);

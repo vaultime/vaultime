@@ -141,7 +141,7 @@ export function StoryCard({
         ))}
       </div>
       <div className="flex items-center justify-between px-5 pt-2.5 text-control text-soft">
-        <span className="flex items-center gap-1.5 text-text">
+        <span className="flex items-center gap-1.5 text-accent">
           <LogoMark className="size-4" />
           <span
             className="font-wordmark text-[14px] leading-none"

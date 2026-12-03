@@ -346,12 +346,12 @@ class Painter {
     this.font(MONA, size * 0.86, 700, { stretch: true, tracking: -0.03 });
     ctx.textBaseline = "middle";
     ctx.textAlign = "right";
-    ctx.fillStyle = colors.text;
+    ctx.fillStyle = colors.accent;
     ctx.fillText("Vaultime", right, middle + size * 0.04);
     const textWidth = ctx.measureText("Vaultime").width;
     ctx.textAlign = "left";
     const markLeft = right - textWidth - size * 0.36 - size;
-    drawLogoMark(ctx, markLeft, middle - size / 2, size, colors.text, colors.accent);
+    drawLogoMark(ctx, markLeft, middle - size / 2, size, colors.accent, colors.text);
   }
 
   yearBlock(year: number, x: number): Block {
