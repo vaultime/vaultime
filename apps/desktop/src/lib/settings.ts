@@ -123,7 +123,7 @@ export const SETTINGS = {
   whatsNewSeen: text("whats_new_seen"),
 } as const;
 
-export type StoredValues = Record<string, string | undefined>;
+type StoredValues = Record<string, string | undefined>;
 
 export type SaveSetting = <T>(setting: SettingSpec<T>, value: T) => Promise<void>;
 

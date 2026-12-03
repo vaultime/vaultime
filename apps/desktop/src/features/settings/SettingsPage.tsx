@@ -108,7 +108,6 @@ export function SettingsPage() {
     setCloseToTray(restored.closeToTray);
     setAutoDiscover(restored.autoDiscover);
     setJournalScreenshots(restored.journalScreenshots);
-    setBackups((shown) => ({ ...shown, autoBackup: restored.autoBackup }));
   }
 
   useEffect(() => {
