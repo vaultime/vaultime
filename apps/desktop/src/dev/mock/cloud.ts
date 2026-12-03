@@ -6,6 +6,7 @@
 
 import { DAY_MS, HOUR_MS, MINUTE_MS } from "@/lib/constants";
 import { iso, now, params, signedIn, takeoverPreview } from "@/dev/mock/scenario";
+import { MAC } from "@/lib/platform";
 import type { CloudAccount, CloudBackupRecord, CloudDevice, OldAccount } from "@/lib/types";
 
 export const MOCK_CLOUD_PASSWORD = "correct horse battery";
@@ -73,7 +74,7 @@ const cloudDevice: CloudDevice = {
   id: "device-1",
   client_device_id: "preview",
   device_name: "Desktop",
-  platform: "windows",
+  platform: MAC ? "macos" : "windows",
   app_version: "0.1.0",
   registered_at: iso(now - 40 * DAY_MS),
   last_seen_at: iso(now),

@@ -5,7 +5,7 @@
 
 import { ANDROID_LAUNCHER, DAY_MS, HOUR_MS, MINUTE_MS, SECOND_MS } from "@/lib/constants";
 import { DEMO } from "@/lib/demo";
-import { PHONE } from "@/lib/platform";
+import { MAC, PHONE } from "@/lib/platform";
 import { ASSETS, iso, now, params, scenario } from "@/dev/mock/scenario";
 import type { CreateGameInput, Device, Game, GameLink, SameGame, Session, SessionScreenshots } from "@/lib/types";
 
@@ -232,7 +232,7 @@ export const allGames = scenario === "empty" ? [] : games;
 export const devices: Device[] = [
   {
     id: "preview",
-    platform: "windows",
+    platform: MAC ? "macos" : "windows",
     app_version: "0.3.0",
     key_id: null,
     registered_at: iso(now - 400 * DAY_MS),

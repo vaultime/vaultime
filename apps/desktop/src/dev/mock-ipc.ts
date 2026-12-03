@@ -62,7 +62,7 @@ import {
   takeoverPreview,
 } from "@/dev/mock/scenario";
 import { mockPhone } from "@/dev/mock/phone";
-import { PHONE } from "@/lib/platform";
+import { MAC, PHONE } from "@/lib/platform";
 import {
   addGame,
   allGames,
@@ -569,7 +569,10 @@ mockIPC((cmd, payload) => {
         ...[...appearanceValues].map(([key, value]) => ({ key, value, updated_at: iso(now) })),
       ];
     case "get_tracking_diagnostics":
-      return { platform: "windows", running: true, foreground_detection: "win32_api", idle_detection: "win32_api", controller_detection: "xinput_hid", controllers_connected: 1, poll_interval_seconds: 5 };
+      // A Mac build answers as the core on a Mac, which reads no controllers yet.
+      return MAC
+        ? { platform: "macos", running: true, foreground_detection: "macos_system", idle_detection: "macos_input", controller_detection: "none", controllers_connected: 0, poll_interval_seconds: 5 }
+        : { platform: "windows", running: true, foreground_detection: "win32_api", idle_detection: "win32_api", controller_detection: "xinput_hid", controllers_connected: 1, poll_interval_seconds: 5 };
     case "check_cloud_server": {
       if (params.get("server") === "missing") throw { kind: "cloud", message: "no Vaultime server answers at that address." };
       const typed = String(args.address).trim().replace(/\/+$/, "");
