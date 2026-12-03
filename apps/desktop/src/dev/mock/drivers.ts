@@ -19,6 +19,20 @@ function clickButton(text: string) {
   [...document.querySelectorAll("button")].find((button) => button.textContent?.trim() === text)?.click();
 }
 
+/**
+ * Hands what `find` finds to `act` once the page shows it, looking again
+ * every tenth of a second for ten seconds, as a busy PC renders late.
+ */
+function whenShown<T>(find: () => T | undefined, act: (found: T) => void) {
+  let tries = 100;
+  const look = () => {
+    const found = find();
+    if (found) act(found);
+    else if (--tries > 0) setTimeout(look, 100);
+  };
+  look();
+}
+
 const passwordStep = params.get("password");
 if (passwordStep) {
   setTimeout(() => clickButton("Change password"), 800);
@@ -80,16 +94,16 @@ if (recoverStep) {
 
 // ?scan=1 presses "Start the scan" in the discover dialog, open it with ?discover=1.
 if (params.get("scan") === "1") {
-  setTimeout(() => {
-    const start = [...document.querySelectorAll("button")].find((button) => button.textContent?.includes("Start the scan"));
-    start?.click();
-  }, 800);
+  whenShown(
+    () => [...document.querySelectorAll("button")].find((button) => button.textContent?.includes("Start the scan")),
+    (start) => start.click(),
+  );
   // ?same=1 then scrolls to the game marked as another install of a library game.
   if (params.get("same") === "1") {
-    setTimeout(() => {
-      const marked = [...document.querySelectorAll("label")].find((label) => label.textContent?.startsWith("Same game as"));
-      marked?.scrollIntoView({ block: "center" });
-    }, 1400);
+    whenShown(
+      () => [...document.querySelectorAll("label")].find((label) => label.textContent?.startsWith("Same game as")),
+      (marked) => marked.scrollIntoView({ block: "center" }),
+    );
   }
 }
 
@@ -132,10 +146,14 @@ if (deleteStep || params.get("focus") === "delete") {
 
 const coverStep = params.get("cover");
 if (coverStep) {
-  const press = (label: string) =>
-    [...document.querySelectorAll("button")].find((button) => button.textContent?.trim() === label)?.click();
-  setTimeout(() => press(coverStep === "adjust" ? "Adjust" : "Add image"), 700);
-  if (params.has("save")) setTimeout(() => press("Use as cover"), 1500);
+  const button = (label: string) => [...document.querySelectorAll("button")].find((candidate) => candidate.textContent?.trim() === label);
+  whenShown(
+    () => button(coverStep === "adjust" ? "Adjust" : "Add image"),
+    (open) => {
+      open.click();
+      if (params.has("save")) setTimeout(() => button("Use as cover")?.click(), 800);
+    },
+  );
 }
 
 // ?chapter=<n> turns Year in games to its n-th chapter.
