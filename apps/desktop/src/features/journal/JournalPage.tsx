@@ -70,6 +70,7 @@ export function JournalPage() {
   const [weekError, setWeekError] = useState<string | null>(null);
   const [events, setEvents] = useState<SessionEvent[]>([]);
   const dateInput = useRef<HTMLInputElement>(null);
+  const goButton = useRef<HTMLButtonElement>(null);
   // Shown as a field to type a day in where the webview has no date picker.
   const [typingDay, setTypingDay] = useState(false);
 
@@ -294,6 +295,7 @@ export function JournalPage() {
         aside={
           <>
             <StepButton
+              ref={goButton}
               label="Go to a day"
               disabled={!earliest}
               onClick={() => {
@@ -325,8 +327,9 @@ export function JournalPage() {
               onChange={(event) => {
                 if (!typingDay && event.target.value) goToDay(event.target.value);
               }}
+              // Enter leaves the field for its button, and the blur goes to the day.
               onKeyDown={(event) => {
-                if (event.key === "Enter") goToTyped(event.currentTarget.value);
+                if (event.key === "Enter") goButton.current?.focus();
               }}
               onBlur={(event) => goToTyped(event.currentTarget.value)}
             />

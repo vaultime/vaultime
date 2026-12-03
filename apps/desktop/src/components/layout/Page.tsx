@@ -4,7 +4,7 @@
 // Building blocks for pages that read like a document: a header, sections
 // with their title on the left, and rows separated by hairlines.
 
-import type { ReactNode } from "react";
+import type { ReactNode, Ref } from "react";
 import { cn } from "@/lib/utils";
 import { anchorOf } from "@/lib/anchors";
 
@@ -108,15 +108,18 @@ export function StepButton({
   onClick,
   className,
   children,
+  ref,
 }: {
   label: string;
   disabled: boolean;
   onClick: () => void;
   className?: string;
   children: ReactNode;
+  ref?: Ref<HTMLButtonElement>;
 }) {
   return (
     <button
+      ref={ref}
       type="button"
       aria-label={label}
       title={label}

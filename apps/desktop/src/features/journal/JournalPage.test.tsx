@@ -37,14 +37,16 @@ describe("the journal", () => {
     expect((await heading(/^Week of /)).textContent).toBe(paged);
   });
 
-  it("goes to a typed day only once it is whole", { timeout: 20_000 }, async () => {
+  it("goes to a typed day only once it is whole, back from its button", { timeout: 20_000 }, async () => {
     await openJournal();
     fireEvent.click(screen.getByRole("button", { name: "Go to a day" }));
     const field = screen.getAllByLabelText("Go to a day").find((element) => element.tagName === "INPUT")!;
     // The year field holds its first digit, which makes it year 2.
     fireEvent.change(field, { target: { value: "0002-03-14" } });
     fireEvent.keyDown(field, { key: "Enter" });
-    expect(screen.getByRole("heading", { level: 1, name: "This week" })).toBeTruthy();
+    // A jump would let the step forward go at once.
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Go to a day" }));
+    expect(screen.getByRole("button", { name: "Next week" }).getAttribute("aria-disabled")).toBe("true");
 
     fireEvent.click(screen.getByRole("button", { name: "Go to a day" }));
     const lastWeek = new Date();
