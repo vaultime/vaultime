@@ -2,12 +2,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { JOURNAL_TICK_HOURS, WEEK_CLOCK_MIN_DOT_PERCENT } from "@/lib/constants";
-import { formatHoursMinutes } from "@/lib/time";
+import { formatClockTime, formatHoursMinutes } from "@/lib/time";
 
 const WEEKDAYS = ["Mondays", "Tuesdays", "Wednesdays", "Thursdays", "Fridays", "Saturdays", "Sundays"];
 const WEEKDAY_LABELS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 
-const hourLabel = (hour: number) => `${String(hour).padStart(2, "0")}:00`;
+const hourLabel = (hour: number) => formatClockTime(new Date(2000, 0, 1, hour));
 
 /**
  * When in the week the play happens: one dot per weekday and hour, its area
@@ -18,8 +18,9 @@ export function WeekClock({ weekClock }: { weekClock: number[][] }) {
   const hours = weekClock[0]?.length ?? 0;
 
   return (
+    // Each dot is a picture of its own, so a screen reader reads its time.
     <div
-      role="img"
+      role="group"
       aria-label="Active time by weekday and hour"
       className="grid gap-y-1"
       style={{ gridTemplateColumns: `auto repeat(${hours}, minmax(0, 1fr))` }}
@@ -31,10 +32,13 @@ export function WeekClock({ weekClock }: { weekClock: number[][] }) {
         ...row.map((ms, hour) => {
           const size =
             ms > 0 ? WEEK_CLOCK_MIN_DOT_PERCENT + (100 - WEEK_CLOCK_MIN_DOT_PERCENT) * Math.sqrt(ms / max) : 0;
+          const label = `${WEEKDAYS[weekday]} ${hourLabel(hour)} to ${hourLabel(hour + 1)}: ${ms > 0 ? `${formatHoursMinutes(ms)} active` : "no play"}`;
           return (
             <span
               key={`${weekday}-${hour}`}
-              title={`${WEEKDAYS[weekday]} ${hourLabel(hour)} to ${hourLabel(hour + 1)}: ${ms > 0 ? `${formatHoursMinutes(ms)} active` : "no play"}`}
+              role="img"
+              aria-label={label}
+              title={label}
               className="flex aspect-square items-center justify-center"
             >
               {size > 0 ? (
@@ -48,7 +52,7 @@ export function WeekClock({ weekClock }: { weekClock: number[][] }) {
       ])}
       <span />
       {Array.from({ length: hours }, (_, hour) => (
-        <span key={`tick-${hour}`} className="mt-1 font-mono text-tick text-faint">
+        <span key={`tick-${hour}`} aria-hidden="true" className="mt-1 font-mono text-tick text-faint">
           {hour % JOURNAL_TICK_HOURS === 0 ? String(hour).padStart(2, "0") : ""}
         </span>
       ))}
