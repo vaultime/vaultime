@@ -54,7 +54,7 @@ Times are in your time zone and durations in seconds.
 ## What goes online
 
 Updates
-: Vaultime asks the Vaultime website whether a new version is out when it starts and every few hours, unless a package manager brings its updates. Updates are signed, and Vaultime only installs ones that carry the right signature.
+: On Windows and Linux, Vaultime asks the Vaultime website whether a new version is out when it starts and every few hours, unless a package manager brings its updates. Updates are signed, and Vaultime only installs ones that carry the right signature. A phone never asks: a newer version comes as a new download.
 
 Cloud backup
 : Only when you turn it on, and only to the server you chose: a check of its address when you enter it, then backups once you sign in. Backups are encrypted on your PC before they are uploaded, see [Backups](backups.md#cloud-backup).
