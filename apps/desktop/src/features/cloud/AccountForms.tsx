@@ -20,7 +20,7 @@ import {
   signupCodeProblem,
   usernameProblem,
 } from "@/features/cloud/credentials";
-import { DEVICE } from "@/lib/platform";
+import { ANY_DEVICE, DEVICE } from "@/lib/platform";
 import type { OldAccount } from "@/lib/types";
 import { describeError } from "@/lib/utils";
 
@@ -325,7 +325,7 @@ export function MoveAccountForm({ oldAccount, onDone }: { oldAccount: OldAccount
       {confirmingSignOut && (
         <Notice tone="warning">
           Signing out forgets the sign-in of the older Vaultime on this {DEVICE} and the key of your backup
-          passphrase. The backups made with 0.7 can then move only from another {DEVICE} still signed in with it.
+          passphrase. The backups made with 0.7 can then move only from another {ANY_DEVICE} still signed in with it.
           <div className="flex flex-wrap gap-2">
             <Button type="button" size="sm" variant="outline" onClick={() => void signOutNow()} disabled={signingOut || form.busy}>
               {signingOut && <Loader2 className="size-3.5 animate-spin" />}

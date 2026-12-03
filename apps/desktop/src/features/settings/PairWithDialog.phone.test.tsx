@@ -12,7 +12,7 @@ const core = vi.hoisted(() => ({
   pairingJoinTyped: vi.fn(async (): Promise<PairedDevice | undefined> => undefined),
 }));
 vi.mock("@/lib/tauri", async (original) => ({ ...(await original<object>()), ...core }));
-vi.mock("@/lib/platform", async (original) => ({ ...(await original<object>()), PHONE: true, DEVICE: "device" }));
+vi.mock("@/lib/platform", async (original) => ({ ...(await original<object>()), PHONE: true, DEVICE: "device", ANY_DEVICE: "device" }));
 vi.mock("@/features/cloud/scan", () => ({ useCameraFrames: () => ({ video: { current: null }, camera: "missing" }) }));
 
 describe("pairing a phone with a computer", () => {

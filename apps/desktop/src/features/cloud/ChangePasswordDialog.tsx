@@ -19,7 +19,7 @@ import { Switch } from "@/components/ui/switch";
 import { useCheckedForm } from "@/features/cloud/checked-form";
 import { useCloudSession } from "@/features/cloud/cloud-context";
 import { PASSWORD_HINT, enteredPasswordProblem, newPasswordProblem, repeatProblem } from "@/features/cloud/credentials";
-import { DEVICE } from "@/lib/platform";
+import { ANY_DEVICE } from "@/lib/platform";
 
 export function ChangePasswordDialog({
   open,
@@ -37,7 +37,7 @@ export function ChangePasswordDialog({
         <DialogHeader>
           <DialogTitle>Change password</DialogTitle>
           <DialogDescription>
-            Your backups stay as they are. The new password opens them on every {DEVICE} that signs in with it.
+            Your backups stay as they are. The new password opens them on every {ANY_DEVICE} that signs in with it.
           </DialogDescription>
         </DialogHeader>
         {/* The content unmounts when the dialog closes, so every opening starts empty. */}
@@ -112,7 +112,7 @@ function ChangePasswordForm({
         />
       </Field>
       <PageRow
-        label={`Sign out my other ${DEVICE}s`}
+        label={`Sign out my other ${ANY_DEVICE}s`}
         htmlFor="cloud-sign-out-others"
         hint="They sign in again with the new password."
       >

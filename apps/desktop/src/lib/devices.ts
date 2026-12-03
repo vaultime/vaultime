@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import type { Device, PcTakeover, Session } from "@/lib/types";
-import { DEVICE } from "@/lib/platform";
+import { ANY_DEVICE, DEVICE } from "@/lib/platform";
 
 /** The name a PC goes by, or its id when it has none. */
 export function pcName(devices: Device[], id: string): string {
@@ -17,7 +17,7 @@ export function recordedElsewhere(session: Session, devices: Device[], thisDevic
 
 /** "This PC continues as Desktop.", for a restore that makes this PC continue as the PC of the backup. */
 export function continuesAs(takeover: PcTakeover): string {
-  return `This ${DEVICE} continues as ${takeover.name ?? `the ${DEVICE} that made this backup`}.`;
+  return `This ${DEVICE} continues as ${takeover.name ?? `the ${ANY_DEVICE} that made this backup`}.`;
 }
 
 /** The choice to take over the PC of a backup: "This is Desktop, set up again". */
@@ -29,7 +29,7 @@ export function setUpAgain(takeover: PcTakeover | null): string {
 
 /** Said in place of the takeover note while the player declines it. */
 export const TAKEOVER_DECLINED =
-  `The history then comes in as another ${DEVICE}'s, and a second ${DEVICE} is usually set up by merging that ${DEVICE}'s backup under Settings, Other ${DEVICE}s instead.`;
+  `The history then comes in as another ${ANY_DEVICE}'s, and a second ${ANY_DEVICE} is usually set up by merging that ${ANY_DEVICE}'s backup under Settings, Other ${ANY_DEVICE}s instead.`;
 
 /** Whether sessions of the PC came here by merge, so only that PC can correct them. */
 export function isMergedPc(devices: Device[], id: string): boolean {

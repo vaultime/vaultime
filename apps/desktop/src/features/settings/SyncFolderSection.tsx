@@ -13,7 +13,7 @@ import { useSyncFolder } from "@/features/settings/sync-folder-context";
 import { useFinishRestore } from "@/features/settings/use-finish-restore";
 import { SYNC_BACKUP_KEEP } from "@/lib/constants";
 import { backupHint } from "@/lib/merge";
-import { DEVICE, openFileDialog } from "@/lib/platform";
+import { ANY_DEVICE, DEVICE, openFileDialog } from "@/lib/platform";
 import { SETTINGS } from "@/lib/settings";
 import * as api from "@/lib/tauri";
 import { formatLongDate } from "@/lib/time";
@@ -113,8 +113,8 @@ export function SyncFolderSection({
       // A PC that played nothing yet copies nothing, so a new one can restore first.
       setMessage(
         found.some((pc) => pc.this_pc)
-          ? `A backup of this ${DEVICE} is in the folder now. Choose the same folder on your other ${DEVICE}s.`
-          : `Once you play, a backup of this ${DEVICE} goes into the folder. Choose the same folder on your other ${DEVICE}s.`,
+          ? `A backup of this ${DEVICE} is in the folder now. Choose the same folder on your other ${ANY_DEVICE}s.`
+          : `Once you play, a backup of this ${DEVICE} goes into the folder. Choose the same folder on your other ${ANY_DEVICE}s.`,
       );
     });
 
@@ -162,7 +162,7 @@ export function SyncFolderSection({
     });
 
   return (
-    <PageSection title="Sync folder" description={`Your ${DEVICE}s share backups and play through a folder that syncs.`}>
+    <PageSection title="Sync folder" description={`Your ${ANY_DEVICE}s share backups and play through a folder that syncs.`}>
       <PageRow
         label={
           <>
@@ -170,7 +170,7 @@ export function SyncFolderSection({
             <span className="mt-1 block font-mono text-xs break-all text-soft">{folder ?? "Not set"}</span>
           </>
         }
-        hint={`Choose the same folder on every ${DEVICE}.`}
+        hint={`Choose the same folder on every ${ANY_DEVICE}.`}
       >
         <span className="flex gap-2">
           <Button variant="outline" size="sm" onClick={choose} disabled={busy !== null}>
@@ -195,11 +195,11 @@ export function SyncFolderSection({
           ? waiting.find((merge) => merge.device_id === pc.device_id && merge.backup_id === pc.backup_id)
           : undefined;
         // Read with the buttons, which repeat on every row.
-        const name = <span className="sr-only"> {pc.name ?? (pc.this_pc ? `this ${DEVICE}` : `another ${DEVICE}`)}</span>;
+        const name = <span className="sr-only"> {pc.name ?? (pc.this_pc ? `this ${DEVICE}` : `another ${ANY_DEVICE}`)}</span>;
         return (
           <PageRow
             key={pc.device_id}
-            label={pc.this_pc ? `${pc.name ?? `This ${DEVICE}`}, this ${DEVICE}` : (pc.name ?? `Another ${DEVICE}`)}
+            label={pc.this_pc ? `${pc.name ?? `This ${DEVICE}`}, this ${DEVICE}` : (pc.name ?? `Another ${ANY_DEVICE}`)}
             hint={pcHint(pc, waits)}
           >
             <span className="flex gap-2">

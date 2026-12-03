@@ -20,7 +20,7 @@ import { formatHoursMinutes } from "@/lib/time";
 import type { GameChoice, MergePreview, MergeSummary } from "@/lib/types";
 import { describeError } from "@/lib/utils";
 import { plural } from "@/lib/words";
-import { DEVICE } from "@/lib/platform";
+import { ANY_DEVICE, DEVICE } from "@/lib/platform";
 
 /** What a merge of another PC's backup brings, which game each of its games counts as, and the merge. */
 export function MergeDialog({
@@ -114,7 +114,7 @@ export function MergeDialog({
               <span className="block text-ui text-text">This backup comes from my {sourceName(preview)}</span>
               <span className="mt-1 block text-xs leading-relaxed text-faint">
                 Only if you saved it there. Its key may be new here because its key file was lost or because its
-                sessions came through another {DEVICE} before. That key then vouches for its sessions here, also for
+                sessions came through another {ANY_DEVICE} before. That key then vouches for its sessions here, also for
                 those that came in Suspicious before.
               </span>
             </span>

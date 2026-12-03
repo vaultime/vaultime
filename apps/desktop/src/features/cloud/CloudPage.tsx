@@ -13,7 +13,7 @@ import { useCloudSession } from "@/features/cloud/cloud-context";
 import { useLibrary } from "@/features/library/library-context";
 import { useFinishRestore } from "@/features/settings/use-finish-restore";
 import { MINUTE_MS, PHONE_CLOUD_BACKUP_INTERVAL_MS } from "@/lib/constants";
-import { DEVICE, PHONE, relaunch } from "@/lib/platform";
+import { ANY_DEVICE, DEVICE, PHONE, relaunch } from "@/lib/platform";
 import type { CloudBackupRecord, CloudStorage } from "@/lib/types";
 import { getThisPc } from "@/lib/tauri";
 import { coreErrorKind, describeError } from "@/lib/utils";
@@ -360,7 +360,7 @@ export function CloudPage() {
         {!account && oldAccount ? (
           <PageSection
             title="Move your account"
-            description={`This ${DEVICE} is signed in to ${oldAccount.username} on ${formatServerAddress(oldAccount.server)} with an older Vaultime. Choose a new password to keep the account and its backups. Your other ${DEVICE}s then sign in with it.`}
+            description={`This ${DEVICE} is signed in to ${oldAccount.username} on ${formatServerAddress(oldAccount.server)} with an older Vaultime. Choose a new password to keep the account and its backups. Your other ${ANY_DEVICE}s then sign in with it.`}
           >
             <MoveAccountForm oldAccount={oldAccount} onDone={showDone} />
           </PageSection>
@@ -525,7 +525,7 @@ export function CloudPage() {
         open={passwordDialogOpen}
         onOpenChange={setPasswordDialogOpen}
         onChanged={(signedOutOthers) =>
-          showDone(signedOutOthers ? `Password changed. Your other ${DEVICE}s are signed out.` : "Password changed.")
+          showDone(signedOutOthers ? `Password changed. Your other ${ANY_DEVICE}s are signed out.` : "Password changed.")
         }
       />
 

@@ -17,7 +17,7 @@ import { AddDeviceDialog } from "@/features/settings/AddDeviceDialog";
 import { MergeDialog } from "@/features/settings/MergeDialog";
 import { PairWithDialog } from "@/features/settings/PairWithDialog";
 import { pairedHint, pairedName, WAITING } from "@/lib/pairing";
-import { DEVICE, PHONE } from "@/lib/platform";
+import { ANY_DEVICE, DEVICE, PHONE } from "@/lib/platform";
 import * as api from "@/lib/tauri";
 import type { MergePreview, PairedDevice, PairedSync } from "@/lib/types";
 import { describeError } from "@/lib/utils";
@@ -124,7 +124,7 @@ export function PairedDevicesSection({
       description={
         PHONE
           ? "Sync this device with your computer over your network at home, without a server. On the computer, open Settings in Vaultime, choose Add a device, then scan the code it shows."
-          : `Pair a phone or another ${DEVICE} over your network at home. Paired devices hand each other their play directly, without a server.`
+          : `Pair a phone or another ${ANY_DEVICE} over your network at home. Paired devices hand each other their play directly, without a server.`
       }
     >
       {devices.map((device) => {
@@ -188,7 +188,7 @@ export function PairedDevicesSection({
             </Button>
             <Button variant="outline" onClick={() => setJoining(true)}>
               <Link2 className="size-4" />
-              Pair with another {DEVICE}
+              Pair with another {ANY_DEVICE}
             </Button>
           </>
         )}

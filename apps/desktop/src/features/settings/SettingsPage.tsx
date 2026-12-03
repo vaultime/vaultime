@@ -30,7 +30,7 @@ import {
   IDLE_SAVE_DELAY_MS,
   VAULTIME_URL,
 } from "@/lib/constants";
-import { autostartEnabled, CAN, DEVICE, disableAutostart, enableAutostart, openUrl, relaunch } from "@/lib/platform";
+import { autostartEnabled, CAN, DEVICE, disableAutostart, enableAutostart, MAC, openUrl, relaunch } from "@/lib/platform";
 import { SETTINGS, type SettingSpec } from "@/lib/settings";
 import * as api from "@/lib/tauri";
 import type { BackupSnapshot, TrackingDiagnostics, TrayStatus } from "@/lib/types";
@@ -39,8 +39,11 @@ import { useScrollToAnchor } from "@/lib/anchors";
 import { loadReleaseNotes, type Release } from "@/lib/whats-new";
 import { numberWords, platformName } from "@/lib/words";
 
+/** Where Vaultime waits while its window is closed: the menu bar on a Mac, the tray elsewhere. */
+const TRAY = MAC ? "menu bar" : "tray";
+
 const TRAY_HINTS: Record<TrayStatus, string> = {
-  shown: "Vaultime stays in the tray. Quit it from the tray menu.",
+  shown: `Vaultime stays in the ${TRAY}. Quit it from its menu there.`,
   hidden: "No tray icons here, so closing minimizes Vaultime.",
   none: "No tray here, so closing quits Vaultime.",
 };
@@ -310,7 +313,7 @@ export function SettingsPage() {
               htmlFor="autostart"
               hint={
                 tray === "shown"
-                  ? "Starts in the tray, so your first game counts too."
+                  ? `Starts in the ${TRAY}, so your first game counts too.`
                   : "Starts without a window. Start Vaultime again to open it."
               }
             >

@@ -11,7 +11,7 @@ import {
   SHARE_WORDS_SMALL,
 } from "@/lib/constants";
 import { UI_LOCALE, type DayPart } from "@/lib/time";
-import { DEVICE } from "@/lib/platform";
+import { ANY_DEVICE, DEVICE } from "@/lib/platform";
 
 const ONES = [
   "zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten",
@@ -99,7 +99,7 @@ export function sentence(text: string): string {
 /** "this PC" or "another PC", or null while the id of this PC is not known. */
 export function whichPc(deviceId: string | null | undefined, thisDeviceId: string | null): string | null {
   if (!deviceId || !thisDeviceId) return null;
-  return deviceId === thisDeviceId ? `this ${DEVICE}` : `another ${DEVICE}`;
+  return deviceId === thisDeviceId ? `this ${DEVICE}` : `another ${ANY_DEVICE}`;
 }
 
 /** "1 game", "3 games". */

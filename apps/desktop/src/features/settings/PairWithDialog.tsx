@@ -18,7 +18,7 @@ import { Field } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { useCameraFrames } from "@/features/cloud/scan";
 import { firstAddressOf } from "@/lib/pairing";
-import { DEVICE, PHONE } from "@/lib/platform";
+import { ANY_DEVICE, DEVICE, PHONE } from "@/lib/platform";
 import {
   allowServer,
   openAppSettings,
@@ -133,7 +133,7 @@ function PairWith({
     <DialogClose render={<Button variant="ghost" />}>Cancel</DialogClose>
   );
   // A phone pairs with a computer, a PC with another PC.
-  const other = PHONE ? "your computer" : `the other ${DEVICE}`;
+  const other = PHONE ? "your computer" : `the other ${ANY_DEVICE}`;
   const where = `On ${other}, open Settings in Vaultime and choose Add a device.`;
 
   if (step.kind === "waiting") {
@@ -144,7 +144,7 @@ function PairWith({
             Let this {DEVICE} pair on {other}
           </DialogTitle>
           <DialogDescription>
-            {PHONE ? "Your computer" : `The other ${DEVICE}`} asks whether this{" "}
+            {PHONE ? "Your computer" : `The other ${ANY_DEVICE}`} asks whether this{" "}
             {DEVICE} may pair. Choose Let it pair there.
           </DialogDescription>
         </DialogHeader>
@@ -187,7 +187,7 @@ function PairWith({
       <form onSubmit={submit} className="contents">
         <DialogHeader>
           <DialogTitle>
-            {PHONE ? "Pair with your computer" : `Pair with another ${DEVICE}`}
+            {PHONE ? "Pair with your computer" : `Pair with another ${ANY_DEVICE}`}
           </DialogTitle>
           <DialogDescription>
             {where} Type the address and the code it shows.

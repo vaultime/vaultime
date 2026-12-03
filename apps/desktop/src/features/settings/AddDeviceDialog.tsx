@@ -16,7 +16,7 @@ import {
 } from "@/components/ui/dialog";
 import { QrCode } from "@/features/cloud/QrCode";
 import { PAIRING_POLL_MS } from "@/lib/constants";
-import { DEVICE } from "@/lib/platform";
+import { ANY_DEVICE, DEVICE } from "@/lib/platform";
 import {
   pairingAnswer,
   pairingClose,
@@ -257,8 +257,8 @@ function AddDeviceContent({
           {status?.state === "ended"
             ? ENDED[status.reason]
             : code
-              ? `Scan this code with Vaultime on your phone, or type it on another ${DEVICE}. It works for one device and only for a few minutes.`
-              : `A phone or another ${DEVICE} pairs with this one over your network at home and syncs its play with it, without a server. Your system may ask whether Vaultime may take connections. Allow it for your network at home.`}
+              ? `Scan this code with Vaultime on your phone, or type it on another ${ANY_DEVICE}. It works for one device and only for a few minutes.`
+              : `A phone or another ${ANY_DEVICE} pairs with this one over your network at home and syncs its play with it, without a server. Your system may ask whether Vaultime may take connections. Allow it for your network at home.`}
         </DialogDescription>
       </DialogHeader>
       {showingCode && code && (

@@ -17,7 +17,7 @@ import { formatSessionStart } from "@/lib/time";
 import type { CloudBackupRecord } from "@/lib/types";
 import { plural, whichPc } from "@/lib/words";
 import { backupSize, backupSource, formatTimestamp } from "./backups";
-import { DEVICE } from "@/lib/platform";
+import { ANY_DEVICE, DEVICE } from "@/lib/platform";
 
 /** One backup on the server, with buttons to restore or delete it. */
 export function BackupRow({
@@ -132,7 +132,7 @@ export function RestoreBackupDialog({
                 onCheckedChange={onTakeOverChange}
               >
                 <p className="text-row">
-                  This {DEVICE} has no history of its own yet, so it continues as the {DEVICE} that made this backup, as long as
+                  This {DEVICE} has no history of its own yet, so it continues as the {ANY_DEVICE} that made this backup, as long as
                   the backup&apos;s ledger is sound.
                 </p>
               </TakeoverChoice>

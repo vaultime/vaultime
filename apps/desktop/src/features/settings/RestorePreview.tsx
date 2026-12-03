@@ -9,7 +9,7 @@ import { continuesAs } from "@/lib/devices";
 import { formatLongDate } from "@/lib/time";
 import type { LocalBackupSummary } from "@/lib/types";
 import { plural, whichPc } from "@/lib/words";
-import { DEVICE } from "@/lib/platform";
+import { ANY_DEVICE, DEVICE } from "@/lib/platform";
 
 /** A backup about to be restored: what it holds, whether this PC takes over its PC, and the restore. */
 export function RestorePreview({
@@ -54,9 +54,9 @@ export function RestorePreview({
             <p className="text-row leading-relaxed">
               {continuesAs(summary.continues_as)}{" "}
               <span className="text-ui text-faint">
-                This {DEVICE} has no history of its own yet, so it takes over the backup&apos;s {DEVICE}: its sessions count as
+                This {DEVICE} has no history of its own yet, so it takes over the backup&apos;s {ANY_DEVICE}: its sessions count as
                 this {DEVICE}&apos;s own, and so do sessions it played after the backup that come in by merge, as long as
-                that {DEVICE} checked them only with this {DEVICE}&apos;s keys.
+                that {ANY_DEVICE} checked them only with this {DEVICE}&apos;s keys.
               </span>
             </p>
           </TakeoverChoice>

@@ -20,7 +20,7 @@ describe("what a build can do", () => {
   });
 
   it("is everything in the desktop app", async () => {
-    for (const platform of ["windows", "linux"]) {
+    for (const platform of ["windows", "linux", "darwin"]) {
       expect(Object.values(await capabilities(false, platform)).every(Boolean)).toBe(true);
     }
   });
@@ -80,15 +80,28 @@ describe("the word for a device that keeps playtime", () => {
     vi.resetModules();
   });
 
-  it("is PC on a desktop and device on Android", async () => {
+  it("is PC on Windows and Linux, Mac on macOS and device on Android", async () => {
     for (const [platform, word] of [
       ["windows", "PC"],
       ["linux", "PC"],
+      ["darwin", "Mac"],
       ["android", "device"],
     ]) {
       vi.resetModules();
       vi.stubEnv("TAURI_ENV_PLATFORM", platform);
       expect((await import("./platform")).DEVICE).toBe(word);
+    }
+  });
+
+  it("stays PC for other devices beside a Mac", async () => {
+    for (const [platform, word] of [
+      ["windows", "PC"],
+      ["darwin", "PC"],
+      ["android", "device"],
+    ]) {
+      vi.resetModules();
+      vi.stubEnv("TAURI_ENV_PLATFORM", platform);
+      expect((await import("./platform")).ANY_DEVICE).toBe(word);
     }
   });
 

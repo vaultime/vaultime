@@ -12,7 +12,7 @@ import { GAME_STATUS_LABELS, GAME_STATUSES } from "@/lib/game-status";
 import { launcherCounts, launcherTitle } from "@/lib/launchers";
 import { parseVaultimeDate } from "@/lib/time";
 import type { Device, Game, GameLink, GameStatus } from "@/lib/types";
-import { DEVICE } from "@/lib/platform";
+import { ANY_DEVICE, DEVICE } from "@/lib/platform";
 import { capitalize } from "@/lib/words";
 
 export const GAME_GROUPS = {
@@ -20,7 +20,7 @@ export const GAME_GROUPS = {
   launcher: "Launcher",
   played: "Last played",
   status: "Status",
-  pc: capitalize(DEVICE),
+  pc: capitalize(ANY_DEVICE),
 } as const;
 
 export type GameGroup = keyof typeof GAME_GROUPS;

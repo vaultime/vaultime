@@ -34,7 +34,7 @@ import { PALETTE_GAMES_IDLE, PALETTE_GAMES_SEARCHING } from "@/lib/constants";
 import { otherDialogOpen } from "@/lib/found-games";
 import { GAME_STATUS_LABELS, GAME_STATUSES } from "@/lib/game-status";
 import { launcherCounts, launcherTitle } from "@/lib/launchers";
-import { CAN, DEVICE, PHONE, type Capabilities } from "@/lib/platform";
+import { CAN, ANY_DEVICE, DEVICE, PHONE, type Capabilities } from "@/lib/platform";
 import { matchesGame, matchesSearch } from "@/lib/search";
 import { stepsAside } from "@/lib/game-metadata";
 import * as api from "@/lib/tauri";
@@ -81,7 +81,7 @@ const FIXED: Command[] = [
   { id: "action-export-json", icon: FileJson, label: "Export as JSON", hint: "Sessions, games, statuses and earlier playtime", kind: "Action", to: "/settings?do=export-json#export", needs: "useFiles" },
   { id: "setting-idle", label: "Idle time", hint: "When time stops counting as active", kind: "Setting", to: "/settings#tracking", needs: "trackLive" },
   { id: "setting-this-pc", label: `This ${DEVICE}`, hint: "Its name and the ledger of its sessions", kind: "Setting", to: `/settings#${anchorOf(`This ${DEVICE}`)}`, needs: "meetOtherPcs" },
-  { id: "setting-other-pcs", label: `Other ${DEVICE}s`, hint: `Merge the sessions of another ${DEVICE} from its backup`, kind: "Setting", to: `/settings#${anchorOf(`Other ${DEVICE}s`)}`, needs: "meetOtherPcs" },
+  { id: "setting-other-pcs", label: `Other ${ANY_DEVICE}s`, hint: `Merge the sessions of another ${ANY_DEVICE} from its backup`, kind: "Setting", to: `/settings#${anchorOf(`Other ${ANY_DEVICE}s`)}`, needs: "meetOtherPcs" },
   { id: "setting-devices-at-home", label: "Devices at home", hint: "Pair a phone or another device over your network at home", kind: "Setting", to: "/settings#devices-at-home", needs: "pairDevices" },
   { id: "setting-backups", label: "Local backups", hint: "Save, restore and where daily backups go", kind: "Setting", to: "/settings#local-backups", needs: "useFiles" },
   { id: "setting-cloud", label: "Cloud backup", hint: "Turn the Cloud page on or off", kind: "Setting", to: "/settings#cloud-backup", needs: "cloudBackup" },

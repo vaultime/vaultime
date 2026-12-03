@@ -7,7 +7,7 @@ import { Notice, PageRow, PageSection } from "@/components/layout/Page";
 import { Button } from "@/components/ui/button";
 import { useCloudSession } from "@/features/cloud/cloud-context";
 import { useLibrary } from "@/features/library/library-context";
-import { CAN, DEVICE, openFileDialog } from "@/lib/platform";
+import { CAN, ANY_DEVICE, openFileDialog } from "@/lib/platform";
 import * as api from "@/lib/tauri";
 import { formatLongDate } from "@/lib/time";
 import type { CloudPc, GameChoice, MergePreview, MergeSummary } from "@/lib/types";
@@ -79,7 +79,7 @@ export function OtherPcsSection({ onError }: { onError: (message: string | null)
   async function pickBackup() {
     onError(null);
     setMessage(null);
-    const selected = await openFileDialog({ multiple: false, directory: true, title: `Pick a backup of another ${DEVICE}` });
+    const selected = await openFileDialog({ multiple: false, directory: true, title: `Pick a backup of another ${ANY_DEVICE}` });
     if (typeof selected !== "string") return;
     setBusy("file");
     try {
@@ -118,7 +118,7 @@ export function OtherPcsSection({ onError }: { onError: (message: string | null)
   }
 
   return (
-    <PageSection title={`Other ${DEVICE}s`} description={`Bring in play from another ${DEVICE}'s backup.`}>
+    <PageSection title={`Other ${ANY_DEVICE}s`} description={`Bring in play from another ${ANY_DEVICE}'s backup.`}>
       {others.map(({ device, sessions: count }) => (
         <PageRow
           key={device.id}
@@ -133,7 +133,7 @@ export function OtherPcsSection({ onError }: { onError: (message: string | null)
           const waiting = cloud.waitingMerges.find((merge) => merge.device_id === pc.device_id);
           const offer = !pc.merged_before || waiting !== undefined || pc.newer;
           return (
-            <PageRow key={pc.device_id} label={`${pc.name ?? `Another ${DEVICE}`} in the cloud`} hint={backupHint(pc, waiting)}>
+            <PageRow key={pc.device_id} label={`${pc.name ?? `Another ${ANY_DEVICE}`} in the cloud`} hint={backupHint(pc, waiting)}>
               {offer && (
                 <Button
                   variant="outline"
@@ -143,17 +143,17 @@ export function OtherPcsSection({ onError }: { onError: (message: string | null)
                 >
                   <CloudDownload className="size-3.5" />
                   {busy === pc.backup_id ? "Downloading…" : pc.merged_before && !waiting ? "Merge now" : "Merge"}
-                  <span className="sr-only"> {pc.name ?? `another ${DEVICE}`}</span>
+                  <span className="sr-only"> {pc.name ?? `another ${ANY_DEVICE}`}</span>
                 </Button>
               )}
             </PageRow>
           );
         })}
-      {cloudReady && cloudError && <Notice tone="warning">The cloud backups of other {DEVICE}s could not be read: {cloudError}</Notice>}
+      {cloudReady && cloudError && <Notice tone="warning">The cloud backups of other {ANY_DEVICE}s could not be read: {cloudError}</Notice>}
       {CAN.useFiles ? (
         <PageRow
-          label={`Merge a backup of another ${DEVICE}`}
-          hint={`Pick a backup made on the other ${DEVICE} to see what comes in.`}
+          label={`Merge a backup of another ${ANY_DEVICE}`}
+          hint={`Pick a backup made on the other ${ANY_DEVICE} to see what comes in.`}
         >
           <Button variant="outline" size="sm" disabled={busy !== null} onClick={() => void pickBackup()}>
             <Laptop className="size-3.5" />
@@ -163,7 +163,7 @@ export function OtherPcsSection({ onError }: { onError: (message: string | null)
       ) : (
         !cloudReady && (
           <p className="text-sm text-faint">
-            Backups of your other {DEVICE}s come in from the cloud, once cloud backup is on.
+            Backups of your other {ANY_DEVICE}s come in from the cloud, once cloud backup is on.
           </p>
         )
       )}

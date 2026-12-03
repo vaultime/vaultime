@@ -22,10 +22,14 @@ export function shortcutLabel(key: string): string {
 }
 
 /**
- * What the pages call a device that keeps playtime: a PC on a desktop, and a
- * device on Android, which may be a phone, a tablet or a Chromebook.
+ * What the pages call devices that keep playtime in general and the other
+ * ones, which may be PCs beside a Mac too: a PC on a desktop, and a device on
+ * Android, which may be a phone, a tablet or a Chromebook.
  */
-export const DEVICE = PHONE ? "device" : "PC";
+export const ANY_DEVICE = PHONE ? "device" : "PC";
+
+/** What the pages call the device they run on: a Mac on macOS, else as any other. */
+export const DEVICE = MAC ? "Mac" : ANY_DEVICE;
 
 /** What a build of the app can do. A page shows a control only when the build can do what it needs. */
 export interface Capabilities {

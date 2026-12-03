@@ -4,7 +4,7 @@
 import { formatLongDate } from "@/lib/time";
 import type { AutoMerge, CloudPc, MergePreview, MergeSummary } from "@/lib/types";
 import { capitalize, plural } from "@/lib/words";
-import { DEVICE } from "@/lib/platform";
+import { ANY_DEVICE, DEVICE } from "@/lib/platform";
 
 /** Why an automatic merge left a PC's newest backup for the player. */
 const WAITING: Record<Exclude<AutoMerge["outcome"], "merged">, string> = {
@@ -63,7 +63,7 @@ export function mergeNotes(preview: MergePreview, { fromCloud = false } = {}): s
     notes.push(
       fromCloud
         ? `Vaultime has not seen ${from} before, so it takes its ledger at its word for the keys ${from} registered with the cloud.`
-        : `Vaultime has not seen ${from} before, so it takes its ledger at its word, as it does for any new ${DEVICE}.`,
+        : `Vaultime has not seen ${from} before, so it takes its ledger at its word, as it does for any new ${ANY_DEVICE}.`,
     );
   }
   if (preview.failing > 0) {
@@ -92,7 +92,7 @@ export function mergeNotes(preview: MergePreview, { fromCloud = false } = {}): s
   }
   const changed = preview.conflicts.filter((conflict) => conflict.reason === "changed_on_both").length;
   if (changed > 0) {
-    notes.push(`${plural(changed, "session")} went on differently on both ${DEVICE}s and ${changed === 1 ? "stays" : "stay"} as here.`);
+    notes.push(`${plural(changed, "session")} went on differently on both ${ANY_DEVICE}s and ${changed === 1 ? "stays" : "stay"} as here.`);
   }
   const failingUpdates = preview.conflicts.length - changed;
   if (failingUpdates > 0) {

@@ -15,7 +15,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { LINK_POLL_MS } from "@/lib/constants";
-import { DEVICE } from "@/lib/platform";
+import { ANY_DEVICE, DEVICE } from "@/lib/platform";
 import { protectWindow } from "@/lib/tauri";
 import type { LinkEnd, LinkStatus, OpenedLink } from "@/lib/types";
 import { describeError } from "@/lib/utils";
@@ -199,7 +199,7 @@ function PhoneLinkContent({ onClose, onJoined }: { onClose: () => void; onJoined
           <DialogTitle>{joined ? `${name} joined` : `Letting ${status.name || "the phone"} in`}</DialogTitle>
           <DialogDescription>
             {joined
-              ? `It backs up as a device of its own, and its play comes in like that of your ${DEVICE}s.`
+              ? `It backs up as a device of its own, and its play comes in like that of your ${ANY_DEVICE}s.`
               : "Waiting for the phone to sign in."}
           </DialogDescription>
         </DialogHeader>
