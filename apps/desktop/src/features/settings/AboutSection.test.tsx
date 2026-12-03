@@ -3,6 +3,7 @@
 
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { AppearanceContext } from "@/features/appearance/appearance-context";
 import { SettingsContext } from "@/features/settings/settings-context";
 import { UpdateContext, type UpdateState } from "@/features/updates/update-context";
 import { openUrl } from "@/lib/platform";
@@ -27,25 +28,27 @@ const updates: UpdateState = {
 function renderSection(onError = vi.fn()) {
   render(
     <SettingsContext.Provider value={fakeSettings({})}>
-      <UpdateContext.Provider value={updates}>
-        <AboutSection
-          version="0.8.0"
-          diagnostics={{
-            platform: "linux",
-            arch: "x86_64",
-            running: true,
-            foreground_detection: "x11",
-            idle_detection: "gnome_dbus",
-            controller_detection: "evdev",
-            controllers_connected: 1,
-            poll_interval_seconds: 5,
-          }}
-          release={null}
-          showingWhatsNew={false}
-          onShowWhatsNew={vi.fn()}
-          onError={onError}
-        />
-      </UpdateContext.Provider>
+      <AppearanceContext.Provider value={{ appearance: { textSize: 130 } } as never}>
+        <UpdateContext.Provider value={updates}>
+          <AboutSection
+            version="0.8.0"
+            diagnostics={{
+              platform: "linux",
+              arch: "x86_64",
+              running: true,
+              foreground_detection: "x11",
+              idle_detection: "gnome_dbus",
+              controller_detection: "evdev",
+              controllers_connected: 1,
+              poll_interval_seconds: 5,
+            }}
+            release={null}
+            showingWhatsNew={false}
+            onShowWhatsNew={vi.fn()}
+            onError={onError}
+          />
+        </UpdateContext.Provider>
+      </AppearanceContext.Provider>
     </SettingsContext.Provider>,
   );
   return onError;
@@ -68,6 +71,7 @@ describe("AboutSection", () => {
     expect(text).toContain("System: Linux, x86_64");
     expect(text).toContain("Idle: gnome_dbus");
     expect(text).toContain("Controllers: evdev, 1 connected");
+    expect(text).toContain("Text size: 130 %");
     // No folder, home or account ever goes along.
     expect(text).not.toMatch(/[\\/]|@|home|users/i);
     expect(await screen.findByText(/Copied\./)).toBeTruthy();

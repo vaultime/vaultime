@@ -122,7 +122,7 @@ Install `libayatana-appindicator3`. Without it there is no tray, and closing the
 
 Settings, About has what a report needs.
 
-1. Choose **Copy details**. It copies the version of Vaultime, your system, how Vaultime tells which window is in front, whether you are there and whether it sees controllers, how many controllers it sees and the size of the window. On a phone it says that play comes from the usage history and adds your text size. It names no games, folders or accounts.
+1. Choose **Copy details**. It copies the version of Vaultime, your system, how Vaultime tells which window is in front, whether you are there and whether it sees controllers, how many controllers it sees, the size of the window and your text size. On a phone it says that play comes from the usage history. It names no games, folders or accounts.
 2. Choose **Open the form**. It opens the bug report form on [GitHub](https://github.com/vaultime/vaultime/issues) with nothing filled in, as Vaultime puts nothing about you into the address. Paste the details under **Details from Vaultime**, then say what you expected and what happened.
 3. On a PC, **Open the log folder** shows the log files. Add the part of the newest one around the problem. Logs name your games and their folders, so remove anything you do not want to share publicly.
 

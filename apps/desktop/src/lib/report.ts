@@ -14,8 +14,8 @@ export interface ReportFacts {
   windowClass: WindowClass;
   width: number;
   height: number;
-  /** The text size Android asks for, like "1.3", on a phone. */
-  textScale: string | null;
+  /** The text size: as Android asks for it on a phone, like "1.3", or as Settings picks it on a PC, like "130 %". */
+  textSize: string | null;
 }
 
 /** The details a player copies into a report, one fact a line. */
@@ -36,6 +36,6 @@ export function reportDetails(facts: ReportFacts): string {
     );
   }
   lines.push(`Window: ${facts.windowClass}, ${Math.round(facts.width)} x ${Math.round(facts.height)}`);
-  if (facts.textScale) lines.push(`Text size: ${facts.textScale}`);
+  if (facts.textSize) lines.push(`Text size: ${facts.textSize}`);
   return lines.join("\n");
 }

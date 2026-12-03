@@ -5,6 +5,7 @@ import { useState } from "react";
 import { Bug, Copy, ExternalLink, FolderOpen, ScrollText, Sparkles } from "lucide-react";
 import { PageRow, PageSection } from "@/components/layout/Page";
 import { Button } from "@/components/ui/button";
+import { useAppearance } from "@/features/appearance/appearance-context";
 import { useSettings } from "@/features/settings/settings-context";
 import { NoticesDialog } from "@/features/settings/NoticesDialog";
 import { UpdatesRow } from "@/features/settings/UpdatesRow";
@@ -28,7 +29,6 @@ const LINKS = [
 
 /** The text size a phone asks for, which its activity sets on the root before the page starts. */
 function phoneTextScale(): string | null {
-  if (!PHONE) return null;
   return getComputedStyle(document.documentElement).getPropertyValue("--os-text-scale").trim() || null;
 }
 
@@ -50,6 +50,7 @@ export function AboutSection({
   onError: (message: string) => void;
 }) {
   const { save } = useSettings();
+  const { appearance } = useAppearance();
   const windowClass = useWindowClass();
   const [showingNotices, setShowingNotices] = useState(false);
   const [copied, setCopied] = useState(false);
@@ -62,7 +63,8 @@ export function AboutSection({
       phone: PHONE,
       windowClass,
       ...size,
-      textScale: phoneTextScale(),
+      // A phone follows the text size of its system, a PC the one picked in Appearance.
+      textSize: PHONE ? phoneTextScale() : `${appearance.textSize} %`,
     });
     try {
       await navigator.clipboard.writeText(text);

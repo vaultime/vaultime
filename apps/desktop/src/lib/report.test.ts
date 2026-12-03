@@ -20,11 +20,11 @@ const desktop: ReportFacts = {
   windowClass: "expanded",
   width: 1440,
   height: 899.6,
-  textScale: null,
+  textSize: "130 %",
 };
 
 describe("reportDetails", () => {
-  it("names the version, the system and how the PC detects play", () => {
+  it("names the version, the system, how the PC detects play and its text size", () => {
     expect(reportDetails(desktop)).toBe(
       [
         "Vaultime 0.8.0",
@@ -34,6 +34,7 @@ describe("reportDetails", () => {
         "Idle: win32_api",
         "Controllers: xinput_hid, 2 connected",
         "Window: expanded, 1440 x 900",
+        "Text size: 130 %",
       ].join("\n"),
     );
   });
@@ -46,7 +47,7 @@ describe("reportDetails", () => {
       windowClass: "compact",
       width: 412,
       height: 915,
-      textScale: "1.3",
+      textSize: "1.3",
     });
     expect(text).toContain("System: Android, aarch64");
     expect(text).toContain("Play: read from the usage history");
@@ -57,7 +58,7 @@ describe("reportDetails", () => {
 
   it("still says what it knows when the core did not answer", () => {
     expect(reportDetails({ ...desktop, version: null, diagnostics: null })).toBe(
-      ["Vaultime unknown", "System: unknown", "Window: expanded, 1440 x 900"].join("\n"),
+      ["Vaultime unknown", "System: unknown", "Window: expanded, 1440 x 900", "Text size: 130 %"].join("\n"),
     );
   });
 });
