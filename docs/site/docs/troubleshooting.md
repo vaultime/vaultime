@@ -11,7 +11,7 @@ The game's page
 : Under Tracking it shows the program Vaultime watches and how the game is recognized. The event log lists the newest events recorded for its sessions, such as flags and corrections.
 
 The log files
-: Vaultime writes what it does to log files. On Windows they are in `%LOCALAPPDATA%\com.vaultime.app\logs`, on Linux in `~/.local/share/com.vaultime.app/logs`. A file is rotated at about 2 MB and the last three are kept.
+: Vaultime writes what it does to log files, which Settings, About, **Open the log folder** shows. On Windows they are in `%LOCALAPPDATA%\com.vaultime.app\logs`, on Linux in `~/.local/share/com.vaultime.app/logs`. A file is rotated at about 2 MB and the last three are kept. On Android they stay inside the app.
 
 ## Tracking
 
@@ -118,6 +118,12 @@ Settings, Window picks a fixed size from Compact at 1024 by 640 to Extra large a
 
 Install `libayatana-appindicator3`. Without it there is no tray, and closing the window quits Vaultime, so tracking stops until you start it again. On GNOME you also need an AppIndicator extension for the icon. Without one, closing the window minimizes Vaultime instead, so it keeps counting and stays in the dash. Settings, In the background says which of the two your desktop does.
 
-## Still stuck?
+## Report a problem
 
-Open an issue on [GitHub](https://github.com/vaultime/vaultime/issues) with what you expected, what happened, your system and the log files. Please report security issues privately as described in the [security policy](https://github.com/vaultime/vaultime/security/policy).
+Settings, About has what a report needs.
+
+1. Choose **Copy details**. It copies the version of Vaultime, your system, how Vaultime tells which window is in front, whether you are there and whether it sees controllers, how many controllers it sees and the size of the window. On a phone it says that play comes from the usage history and adds your text size. It names no games, folders or accounts.
+2. Choose **Open the form**. It opens the bug report form on [GitHub](https://github.com/vaultime/vaultime/issues) with nothing filled in, as Vaultime puts nothing about you into the address. Paste the details under **Details from Vaultime**, then say what you expected and what happened.
+3. On a PC, **Open the log folder** shows the log files. Add the part of the newest one around the problem. Logs name your games and their folders, so remove anything you do not want to share publicly.
+
+Please report security issues privately as described in the [security policy](https://github.com/vaultime/vaultime/security/policy).
