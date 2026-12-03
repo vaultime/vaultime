@@ -64,10 +64,10 @@ fn read_at(db: &Database, events: &[RawUsageEvent], minutes: i64) -> UsageRead {
     read_as(db, PHONE, events, minutes)
 }
 
-/// A read of `events` as `device` would.
+/// A read of `events` as `device` would, of a phone that tells no clock.
 fn read_as(db: &Database, device: &str, events: &[RawUsageEvent], minutes: i64) -> UsageRead {
     let start = read_start(db, at(minutes)).unwrap();
-    read(db, device, start, events, at(minutes)).unwrap()
+    read(db, device, start, None, events, at(minutes)).unwrap()
 }
 
 fn all_sessions(db: &Database) -> Vec<Session> {
@@ -598,7 +598,7 @@ fn a_read_whose_place_moved_since_its_events_were_fetched_writes_nothing() {
     // A restore dropped the place while the events were on their way, so
     // they leave out the play the restored history lacks.
     drop_read_until(&db);
-    let late = read(&db, PHONE, fetched, &history[1..], at(0)).unwrap();
+    let late = read(&db, PHONE, fetched, None, &history[1..], at(0)).unwrap();
     assert_eq!(
         late,
         UsageRead {
@@ -615,7 +615,7 @@ fn a_read_whose_place_moved_since_its_events_were_fetched_writes_nothing() {
 
     // Another read that moved the place on first leaves it where it put it.
     let moved = read_until(&db).unwrap();
-    let stale = read(&db, PHONE, fetched, &history, at(10)).unwrap();
+    let stale = read(&db, PHONE, fetched, None, &history, at(10)).unwrap();
     assert_eq!(stale.sessions, 0);
     assert_eq!(stale.read_until_ms, moved);
     assert_eq!(read_until(&db).unwrap(), moved);

@@ -6,6 +6,7 @@
 //! it is, and what makes a session is decided here, so it runs and is
 //! tested on every platform.
 
+mod clock;
 mod events;
 pub mod games;
 mod import;
@@ -14,5 +15,6 @@ mod stretches;
 #[cfg(test)]
 mod tests;
 
+pub use clock::PhoneClock;
 pub use events::RawUsageEvent;
 pub use import::{ReadStart, UsageRead, read, read_start, read_until, reread_from};

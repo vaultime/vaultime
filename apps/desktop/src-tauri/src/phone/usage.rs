@@ -115,7 +115,7 @@ pub(crate) fn read_now(usage: &Usage, db: &Database, context: &AppContext) -> Re
     let start = usage::read_start(db, now_ms)?;
     let live = usage.events(start.from_ms, now_ms, &packages)?;
     let events = journal::read_before(&journal_dir, start.from_ms, live);
-    let read = usage::read(db, &context.device_id, start, &events, now_ms)?;
+    let read = usage::read(db, &context.device_id, start, None, &events, now_ms)?;
     if let Some(read_until_ms) = read.read_until_ms {
         journal::prune(&journal_dir, usage::reread_from(read_until_ms));
     }

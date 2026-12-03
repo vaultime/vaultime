@@ -11,6 +11,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
 use serde_json::{Value, json};
 
+use super::clock::{self, PhoneClock};
 use super::events::RawUsageEvent;
 use super::stretches::{self, InFront};
 use crate::constants::{
@@ -75,13 +76,13 @@ fn read_start_in(conn: &Connection, now_ms: i64) -> Result<ReadStart> {
 }
 
 /// Writes the sessions of this device's phone games that `events` finish,
-/// with where the next read starts, in one transaction. `events` hold the
-/// usage history from `start` up to `now_ms`, in the order the phone
-/// recorded them, from one source or more, so the same event may come
-/// twice. A session is written once no later stretch can join it: its last
-/// stretch ended `USAGE_JOIN_GAP_MS` before `now_ms` and no stretch of its
-/// game that is still open began within `USAGE_JOIN_GAP_MS` of that end.
-/// The next read starts
+/// with where the next read starts and the phone's `clock`, in one
+/// transaction. `events` hold the usage history from `start` up to `now_ms`,
+/// in the order the phone recorded them, from one source or more, so the
+/// same event may come twice. A session is written once no later stretch
+/// can join it: its last stretch ended `USAGE_JOIN_GAP_MS` before `now_ms`
+/// and no stretch of its game that is still open began within
+/// `USAGE_JOIN_GAP_MS` of that end. The next read starts
 /// at the first stretch that waits, so none is cut in two, and a session
 /// that one of its game already covers is never written again, nor play a
 /// first read finds before `first_read_floors`. Without phone games nothing
@@ -93,6 +94,7 @@ pub fn read(
     db: &Database,
     device_id: &str,
     start: ReadStart,
+    clock: Option<PhoneClock>,
     events: &[RawUsageEvent],
     now_ms: i64,
 ) -> Result<UsageRead> {
@@ -151,6 +153,7 @@ pub fn read(
         }
         let read_until_ms = since.map_or(waiting_from, |since| since.max(waiting_from));
         settings::put_setting(conn, USAGE_READ_UNTIL_SETTING, &read_until_ms.to_string())?;
+        clock::store_in(conn, clock)?;
         Ok(UsageRead {
             sessions: written,
             read_until_ms: Some(read_until_ms),

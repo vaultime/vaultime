@@ -556,18 +556,20 @@ fn a_backup_of_this_pc_brings_back_the_programs_it_offered_into_a_new_database()
 
 #[test]
 fn drops_where_the_usage_history_was_read_until() {
-    use crate::constants::USAGE_READ_UNTIL_SETTING;
+    use crate::constants::{USAGE_READ_CLOCK_SETTING, USAGE_READ_UNTIL_SETTING};
+    use crate::db::repo::settings::{get_setting, set_setting};
+    let clock = r#"{"boot":3,"started_ms":100}"#;
     let fixture = Fixture::new();
-    crate::db::repo::settings::set_setting(&fixture.db, USAGE_READ_UNTIL_SETTING, "100").unwrap();
+    set_setting(&fixture.db, USAGE_READ_UNTIL_SETTING, "100").unwrap();
+    set_setting(&fixture.db, USAGE_READ_CLOCK_SETTING, clock).unwrap();
     let fixture = fixture.back_up();
-    crate::db::repo::settings::set_setting(&fixture.db, USAGE_READ_UNTIL_SETTING, "200").unwrap();
+    set_setting(&fixture.db, USAGE_READ_UNTIL_SETTING, "200").unwrap();
 
     fixture.restore().unwrap();
     // The next read goes back as far as Android keeps the history.
-    assert_eq!(
-        crate::db::repo::settings::get_setting(&fixture.db, USAGE_READ_UNTIL_SETTING).unwrap(),
-        None
-    );
+    for key in [USAGE_READ_UNTIL_SETTING, USAGE_READ_CLOCK_SETTING] {
+        assert_eq!(get_setting(&fixture.db, key).unwrap(), None, "{key}");
+    }
     fixture.finish();
 }
 
