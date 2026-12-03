@@ -16,6 +16,7 @@ import { Button } from "@/components/ui/button";
 import { useAppearance } from "@/features/appearance/appearance-context";
 import { useLibrary, usePlaying, type GameSummary } from "@/features/library/library-context";
 import { useHistoryState } from "@/features/shell/history";
+import { useStepKeys } from "@/features/shell/shortcuts";
 import {
   SESSION_LONG_MAX_MS,
   SESSION_PLAIN_MAX_MS,
@@ -174,6 +175,10 @@ export function StatsPage() {
     (min, session) => Math.min(min, parseVaultimeDate(session.started_at_wall).getFullYear()),
     askedYear,
   );
+  const stepYear = (by: -1 | 1) => {
+    if (view === "year" && (by < 0 ? earliest < askedYear : askedYear < thisYear)) goToYear(askedYear + by);
+  };
+  useStepKeys(stepYear);
 
   const failed = playError && (
     <Notice tone="warning">
@@ -260,14 +265,14 @@ export function StatsPage() {
                   <StepButton
                     label="Previous year"
                     disabled={earliest >= askedYear}
-                    onClick={() => goToYear(askedYear - 1)}
+                    onClick={() => stepYear(-1)}
                   >
                     <ChevronLeft className="size-[18px]" strokeWidth={1.8} />
                   </StepButton>
                   <StepButton
                     label="Next year"
                     disabled={askedYear >= thisYear}
-                    onClick={() => goToYear(askedYear + 1)}
+                    onClick={() => stepYear(1)}
                   >
                     <ChevronRight className="size-[18px]" strokeWidth={1.8} />
                   </StepButton>

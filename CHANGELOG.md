@@ -55,6 +55,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Interface
 
+- **Keyboard shortcuts.** Ctrl+1 to Ctrl+4 open Home, the journal, the stats and the library, Ctrl+, opens Settings, and the brackets or the arrow keys step through the weeks of the journal and the years of the stats. On a Mac they take Command. Ctrl+/ lists them all, and the command palette shows a page's shortcut beside it.
 - **More room for the sentences of the journal.** The tools to note or correct a session now show under its trust badge when you point at it, so the sentence and your note no longer wrap every few words in a small window.
 - **Back returns to where you were.** Back and forward bring a page back to where you left it, so back from a game no longer starts at the top of a long library or journal.
 - **Dialogs keep their place.** Discover no longer jumps when a scan finds games: it opens near the top and grows down, and its scan button stays at its foot. The buttons of a dialog taller than the window stay in view, and every command in the command palette shows an icon, so the names line up.

@@ -10,6 +10,7 @@ import { useAppearance } from "@/features/appearance/appearance-context";
 import { useLibrary, usePlaying } from "@/features/library/library-context";
 import { useSettings } from "@/features/settings/settings-context";
 import { useHistoryState } from "@/features/shell/history";
+import { useStepKeys } from "@/features/shell/shortcuts";
 import { DAYS_PER_WEEK, JOURNAL_LINK_FLASH_MS, LIVE_TOTALS_REFRESH_MS } from "@/lib/constants";
 import { markColors, tintForTitle } from "@/lib/game-tint";
 import { weekSentence } from "@/lib/sentences";
@@ -237,6 +238,12 @@ export function JournalPage() {
       }, null),
     [sessions],
   );
+  const asked = parseVaultimeDate(monday);
+  const canGoBack = earliest !== null && startOfWeek(earliest) < asked;
+  const stepWeek = (by: -1 | 1) => {
+    if (by < 0 ? canGoBack : !thisWeek) setPickedWeek(keptWeek(toDayKey(startOfDay(asked, by * DAYS_PER_WEEK))));
+  };
+  useStepKeys(stepWeek);
 
   const failed = weekError && <Notice tone="warning">The week could not be read: {weekError}</Notice>;
   if (!loaded) return null;
@@ -252,14 +259,12 @@ export function JournalPage() {
     const session = sessionId ? sessionsById.get(sessionId) : undefined;
     return (session && byGame.get(session.game_id)?.game.title) ?? "";
   };
-  const asked = parseVaultimeDate(monday);
   const goToTyped = (day: string) => {
     if (!typingDay) return;
     setTypingDay(false);
     const whole = /^\d{4}-\d{2}-\d{2}$/.test(day) && earliest !== null;
     if (whole && day >= toDayKey(earliest) && day <= toDayKey(now)) goToDay(day);
   };
-  const canGoBack = earliest !== null && startOfWeek(earliest) < asked;
   const now = new Date();
   const [top] = play.game_times;
   const gamesMs = play.game_times.reduce((sum, game) => sum + game.runtime_ms, 0);
@@ -340,14 +345,14 @@ export function JournalPage() {
             <StepButton
               label="Previous week"
               disabled={!canGoBack}
-              onClick={() => setPickedWeek(keptWeek(toDayKey(startOfDay(asked, -DAYS_PER_WEEK))))}
+              onClick={() => stepWeek(-1)}
             >
               <ChevronLeft className="size-[18px]" strokeWidth={1.8} />
             </StepButton>
             <StepButton
               label="Next week"
               disabled={thisWeek}
-              onClick={() => setPickedWeek(keptWeek(toDayKey(startOfDay(asked, DAYS_PER_WEEK))))}
+              onClick={() => stepWeek(1)}
             >
               <ChevronRight className="size-[18px]" strokeWidth={1.8} />
             </StepButton>

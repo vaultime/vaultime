@@ -15,6 +15,7 @@ export function otherDialogOpen(search: URLSearchParams, paletteOpen: boolean): 
     search.get("discover") === "1" ||
     search.get("add") === "1" ||
     search.get("share") === "1" ||
+    search.get("shortcuts") === "1" ||
     search.has("do")
   );
 }

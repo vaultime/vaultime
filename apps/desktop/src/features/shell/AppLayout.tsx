@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { useEffect, useRef, useState } from "react";
-import { Outlet, useSearchParams } from "react-router";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
+import { Outlet, useLocation, useNavigate, useSearchParams } from "react-router";
 import { Backdrop } from "@/features/appearance/Backdrop";
 import { useShowGameInFront } from "@/features/appearance/game-in-front";
 import { DiscoverGamesDialog } from "@/features/library/components/DiscoverGamesDialog";
@@ -21,8 +21,11 @@ import { CommandPalette } from "./CommandPalette";
 import { useTabPlaces } from "./history";
 import { CompactTimerBar, LiveBar } from "./LiveBar";
 import { NarrowRail } from "./NarrowRail";
+import { PLACES } from "./places";
 import { Rail } from "./Rail";
 import { ScrollPlaces } from "./ScrollPlaces";
+import { keyIsTaken, opensShortcuts, placeOf } from "./shortcuts";
+import { ShortcutsDialog } from "./ShortcutsDialog";
 import { TabBar } from "./TabBar";
 import { TopBar } from "./TopBar";
 import { UpdateBanner } from "./UpdateBanner";
@@ -49,12 +52,36 @@ export function AppLayout() {
   const windowClass = useWindowClass();
   const compact = windowClass === "compact";
   useTabPlaces();
-  const [searchParams] = useSearchParams();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const navigate = useNavigate();
+  const location = useLocation();
   const { refresh } = useLibrary();
   const { found, dismiss } = useFoundGames(otherDialogOpen(searchParams, paletteOpen));
+  // In the address, as the palette opens it, and in place of the page, so it leaves no step in the history.
+  const shortcutsOpen = searchParams.get("shortcuts") === "1";
+  const setShortcutsOpen = (open: boolean) =>
+    setSearchParams(
+      (current) => {
+        const next = new URLSearchParams(current);
+        if (open) next.set("shortcuts", "1");
+        else next.delete("shortcuts");
+        return next;
+      },
+      { replace: true },
+    );
+
+  // The places and the list of shortcuts, which leave fields, menus and dialogs their keys.
+  const onShortcut = useEffectEvent((event: KeyboardEvent) => {
+    const place = PLACES.find((each) => each.id === placeOf(event));
+    if ((!place && !opensShortcuts(event)) || keyIsTaken(event)) return;
+    event.preventDefault();
+    if (!place) setShortcutsOpen(true);
+    else if (`${location.pathname}${location.search}` !== place.to) void navigate(place.to);
+  });
 
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {
+      onShortcut(event);
       if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey) return;
       const key = event.key.toLowerCase();
       if (key === "k") {
@@ -116,6 +143,7 @@ export function AppLayout() {
       </div>
       {compact && <CompactTimerBar />}
       {compact ? <TabBar onReselect={() => scroller.current?.scrollTo({ top: 0 })} /> : <LiveBar />}
+      <ShortcutsDialog open={shortcutsOpen} onOpenChange={setShortcutsOpen} />
       <CommandPalette
         open={paletteOpen}
         onOpenChange={setPaletteOpen}
