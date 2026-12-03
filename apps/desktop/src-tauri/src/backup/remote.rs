@@ -1095,7 +1095,8 @@ fn read_artwork_index(extracted_dir: &Path) -> Result<BTreeMap<String, String>> 
 }
 
 /// Puts the artwork of `index` into the extracted backup folder, each image
-/// downloaded once, through a sealed file in `staging_dir`.
+/// downloaded once, through a sealed file in `staging_dir`. An image that
+/// does not come leaves only its game without the picture.
 fn put_artwork(
     api: &Api,
     keys: &Keys,
@@ -1119,11 +1120,19 @@ fn put_artwork(
                 "the artwork index names an invalid id for {path}"
             )));
         }
-        api.download(&format!("/blobs/{blob_id}"), &sealed)?;
-        keys.open(&sealed, &target, |account| {
-            crypto::artwork_context(account, blob_id)
-        })?;
-        restored.insert(blob_id, target);
+        let fetched = api
+            .download(&format!("/blobs/{blob_id}"), &sealed)
+            .and_then(|()| {
+                keys.open(&sealed, &target, |account| {
+                    crypto::artwork_context(account, blob_id)
+                })
+            });
+        match fetched {
+            Ok(()) => {
+                restored.insert(blob_id, target);
+            }
+            Err(error) => warn!("the image {path} of the backup did not come: {error}"),
+        }
     }
     let _ = fs::remove_file(&sealed);
     Ok(())
@@ -1374,6 +1383,46 @@ mod tests {
         assert!(artwork_target(root, "vaultime.db").is_err());
         assert!(artwork_target(root, "/etc/passwd").is_err());
         assert!(artwork_target(root, "asset-cache/game/../../x").is_err());
+    }
+
+    #[test]
+    fn an_image_that_does_not_come_down_leaves_the_next_one_to_come() {
+        let folder = crate::test_support::scratch("artwork-fetch");
+        fs::create_dir_all(&*folder).unwrap();
+        let ids = ["a".repeat(64), "b".repeat(64)];
+        let artwork: Vec<ArtworkFile> = ids
+            .iter()
+            .zip(["first", "second"])
+            .map(|(id, game)| ArtworkFile {
+                path: format!("{ASSET_CACHE_DIR}/{game}/cover.jpg"),
+                blob_id: id.clone(),
+                bytes: 1,
+            })
+            .collect();
+        write_artwork_index(&folder, &artwork).unwrap();
+        let refused = || {
+            (
+                "500 Internal Server Error",
+                r#"{"error":{"message":"down"}}"#.to_owned(),
+            )
+        };
+        let (address, served) = crate::cloud::fake::serve(vec![refused(), refused()]);
+        let cloud = Cloud::Token {
+            api_base_url: &address,
+            access_token: "token",
+            key: &[3; BACKUP_KEY_BYTES],
+        };
+        let paths: Vec<String> = artwork.iter().map(|file| file.path.clone()).collect();
+
+        assert!(fetch_artwork(&cloud, &folder, &paths).is_ok());
+        let requests = served.join().unwrap();
+        for (request, id) in requests.iter().zip(&ids) {
+            assert!(
+                request.head.starts_with(&format!("GET /v1/blobs/{id} ")),
+                "{}",
+                request.head
+            );
+        }
     }
 
     /// A complete backup the server took at `uploaded_at`.
