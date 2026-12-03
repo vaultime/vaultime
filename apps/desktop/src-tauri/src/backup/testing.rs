@@ -62,8 +62,40 @@ impl Pc {
         pc
     }
 
+    /// A phone, which counts its games from the usage history.
+    pub(crate) fn phone(device: &str) -> Self {
+        let phone = Self::new(device);
+        phone
+            .db
+            .with_conn(|conn| {
+                conn.execute(
+                    "UPDATE devices SET platform = 'android' WHERE id = ?1",
+                    [device],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        phone
+    }
+
     pub(crate) fn act(&self) {
         ledger::act_as(Some(&self.me));
+    }
+
+    /// The player picks the app `package` as a game on this phone.
+    pub(crate) fn pick(&self, package: &str) -> String {
+        self.act();
+        let icons = self.context.app_dir.join("app-icons");
+        crate::tracking::usage::games::add(
+            &self.db,
+            &self.assets,
+            &icons,
+            package,
+            "Neon Drift",
+            None,
+        )
+        .unwrap()
+        .id
     }
 
     pub(crate) fn game(&self, title: &str, steam: Option<&str>) -> String {

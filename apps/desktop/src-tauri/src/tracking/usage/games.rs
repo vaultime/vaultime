@@ -248,38 +248,6 @@ mod tests {
 
     const DRIFT: &str = "com.example.drift";
 
-    /// A phone for tests of backups that go from one device to another.
-    fn phone(name: &str) -> Pc {
-        let phone = Pc::new(name);
-        phone
-            .db
-            .with_conn(|conn| {
-                conn.execute(
-                    "UPDATE devices SET platform = 'android' WHERE id = ?1",
-                    [name],
-                )?;
-                Ok(())
-            })
-            .unwrap();
-        phone
-    }
-
-    /// The player picks the app `package` as a game on `phone`.
-    fn pick(phone: &Pc, package: &str) -> String {
-        phone.act();
-        let icons = phone.context.app_dir.join("app-icons");
-        add(
-            &phone.db,
-            &phone.assets,
-            &icons,
-            package,
-            "Neon Drift",
-            None,
-        )
-        .unwrap()
-        .id
-    }
-
     /// A phone restores a backup, which never makes it another device.
     fn restore(phone: &Pc, backup: &Path) {
         phone.act();
@@ -325,15 +293,15 @@ mod tests {
 
     #[test]
     fn a_new_phone_counts_the_old_phones_game_as_the_one_it_adds() {
-        let old = phone("old-phone");
-        let theirs = pick(&old, DRIFT);
+        let old = Pc::phone("old-phone");
+        let theirs = old.pick(DRIFT);
         old.play(&theirs, 30);
-        let new = phone("new-phone");
+        let new = Pc::phone("new-phone");
         restore(&new, &old.back_up());
         assert_eq!(shown_of(&new), std::slice::from_ref(&theirs));
         let before = history(&new);
 
-        let ours = pick(&new, DRIFT);
+        let ours = new.pick(DRIFT);
         assert_ne!(ours, theirs);
         assert_eq!(links_of(&new), HashMap::from([(theirs, ours.clone())]));
         assert_eq!(shown_of(&new), std::slice::from_ref(&ours));
@@ -345,14 +313,14 @@ mod tests {
 
     #[test]
     fn the_same_game_comes_out_of_a_merge_in_either_order() {
-        let old = phone("old-phone");
-        let theirs = pick(&old, DRIFT);
+        let old = Pc::phone("old-phone");
+        let theirs = old.pick(DRIFT);
         old.play(&theirs, 30);
         let backup = old.back_up();
 
-        let merged_first = phone("merged-first");
+        let merged_first = Pc::phone("merged-first");
         merged_first.merge(&backup, &[]);
-        let picked = pick(&merged_first, DRIFT);
+        let picked = merged_first.pick(DRIFT);
         assert_eq!(
             links_of(&merged_first),
             HashMap::from([(theirs.clone(), picked)])
@@ -360,8 +328,8 @@ mod tests {
 
         // Picked first, the merge links the old phone's game by its package,
         // also when it comes in by itself.
-        let picked_first = phone("picked-first");
-        let ours = pick(&picked_first, DRIFT);
+        let picked_first = Pc::phone("picked-first");
+        let ours = picked_first.pick(DRIFT);
         let preview = picked_first.preview(&backup).unwrap();
         let coming = preview
             .games
@@ -384,12 +352,12 @@ mod tests {
 
     #[test]
     fn a_game_the_player_unlinked_stays_apart() {
-        let old = phone("old-phone");
-        let theirs = pick(&old, DRIFT);
+        let old = Pc::phone("old-phone");
+        let theirs = old.pick(DRIFT);
         old.play(&theirs, 30);
-        let new = phone("new-phone");
+        let new = Pc::phone("new-phone");
         new.merge(&old.back_up(), &[]);
-        let ours = pick(&new, DRIFT);
+        let ours = new.pick(DRIFT);
         assert_eq!(
             links_of(&new),
             HashMap::from([(theirs.clone(), ours.clone())])
@@ -400,7 +368,7 @@ mod tests {
 
         // Picking the app again, a newer backup of the old phone and a
         // restore all leave the two apart.
-        assert_eq!(pick(&new, DRIFT), ours);
+        assert_eq!(new.pick(DRIFT), ours);
         old.play(&theirs, 10);
         new.merge(&old.back_up(), &[]);
         assert!(links_of(&new).is_empty());
@@ -419,42 +387,42 @@ mod tests {
         let plain = desktop.game("Neon Drift", None);
         desktop.play(&plain, 20);
         // Another app of the same name on another phone.
-        let old = phone("old-phone");
-        let other_app = pick(&old, "com.example.drift.hd");
+        let old = Pc::phone("old-phone");
+        let other_app = old.pick("com.example.drift.hd");
         old.play(&other_app, 10);
-        let new = phone("new-phone");
+        let new = Pc::phone("new-phone");
         new.merge(&desktop.back_up(), &[]);
         new.merge(&old.back_up(), &[]);
 
-        pick(&new, DRIFT);
+        new.pick(DRIFT);
         assert!(links_of(&new).is_empty());
         assert_eq!(shown_of(&new).len(), 4);
     }
 
     #[test]
     fn two_old_phones_of_one_app_count_as_the_game_added_here() {
-        let first = phone("first-phone");
-        let a = pick(&first, DRIFT);
+        let first = Pc::phone("first-phone");
+        let a = first.pick(DRIFT);
         first.play(&a, 30);
         // The second phone took the first one's game in and counts it as
         // its own.
-        let second = phone("second-phone");
+        let second = Pc::phone("second-phone");
         second.merge(&first.back_up(), &[]);
-        let b = pick(&second, DRIFT);
+        let b = second.pick(DRIFT);
         second.play(&b, 20);
         assert_eq!(links_of(&second), HashMap::from([(a.clone(), b.clone())]));
 
         // One new phone sees both apart, another sees them as one game.
-        let apart = phone("apart");
+        let apart = Pc::phone("apart");
         apart.merge(&first.back_up(), &[]);
         apart.merge(&second.back_up(), &[]);
-        let together = phone("together");
+        let together = Pc::phone("together");
         together.merge(&second.back_up(), &[]);
         assert_eq!(links_of(&together), HashMap::from([(a.clone(), b.clone())]));
         for new in [&apart, &together] {
             assert_eq!(shown_of(new).len(), 2 - links_of(new).len());
             let before = history(new);
-            let ours = pick(new, DRIFT);
+            let ours = new.pick(DRIFT);
             let links = links_of(new);
             assert_eq!(
                 links,
@@ -468,15 +436,15 @@ mod tests {
 
     #[test]
     fn a_restore_keeps_this_phones_game_one_game_with_another_phones() {
-        let new = phone("new-phone");
-        let ours = pick(&new, DRIFT);
+        let new = Pc::phone("new-phone");
+        let ours = new.pick(DRIFT);
         new.play(&ours, 30);
-        let puzzle = pick(&new, "com.example.puzzle");
+        let puzzle = new.pick("com.example.puzzle");
         new.play(&puzzle, 15);
-        let tablet = phone("tablet");
-        let theirs = pick(&tablet, DRIFT);
+        let tablet = Pc::phone("tablet");
+        let theirs = tablet.pick(DRIFT);
         tablet.play(&theirs, 20);
-        let other_app = pick(&tablet, "com.example.puzzle.hd");
+        let other_app = tablet.pick("com.example.puzzle.hd");
         tablet.play(&other_app, 10);
         // The tablet links the phone's game by its package, and the player
         // links another one to an app of another package by hand.
