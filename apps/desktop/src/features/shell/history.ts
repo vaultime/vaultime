@@ -22,6 +22,13 @@ export function useHistoryState<T>(name: string, initial: () => T): [T, Dispatch
     kept.has(id) ? { value: kept.get(id) as T, restored: true } : { value: initial(), restored: false },
   );
   const [value, setValue] = useState(opened.value);
+  // A page that stays open from place to place, like one whose dialog has an
+  // address, takes what a place it returns to kept, and keeps its own at a new one.
+  const [place, setPlace] = useState(id);
+  if (place !== id) {
+    setPlace(id);
+    if (kept.has(id)) setValue(kept.get(id) as T);
+  }
   useEffect(() => {
     kept.set(id, value);
   }, [id, value]);

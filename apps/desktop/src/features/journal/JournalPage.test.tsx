@@ -68,4 +68,15 @@ describe("the journal", () => {
     await heading(/^Week of /);
     expect(screen.queryByText(/could not be read/)).toBeNull();
   });
+
+  it("returns to the week a place kept while the page stays open", { timeout: 20_000 }, async () => {
+    const navigate = await openJournal();
+    fireEvent.click(screen.getByRole("button", { name: "Previous week" }));
+    await heading("Last week");
+    act(() => navigate("/journal?again=1"));
+    fireEvent.click(screen.getByRole("button", { name: "Previous week" }));
+    await heading(/^Week of /);
+    act(() => navigate(-1));
+    await heading("Last week");
+  });
 });

@@ -3,7 +3,7 @@
 
 import { createElement, useEffect } from "react";
 import { render } from "@testing-library/react";
-import { MemoryRouter, useLocation, useNavigate, type Location, type NavigateFunction } from "react-router";
+import { MemoryRouter, parsePath, useLocation, useNavigate, type Location, type NavigateFunction } from "react-router";
 import { App } from "@/App";
 import { AppProviders } from "@/AppProviders";
 
@@ -67,15 +67,18 @@ function Navigator() {
   return null;
 }
 
+let opened = 0;
+
 /**
- * The whole app at `path`, with a navigate that goes where the test asks,
- * `-1` for back, and the address it is at.
+ * The whole app at `path`, at a place of the history of its own, with a
+ * navigate that goes where the test asks, `-1` for back, and the address it is at.
  */
 export function openApp(path: string) {
+  opened += 1;
   const rendered = render(
     createElement(
       MemoryRouter,
-      { initialEntries: [path] },
+      { initialEntries: [{ ...parsePath(path), key: `opened-${opened}` }] },
       createElement(Navigator),
       createElement(AppProviders, null, createElement(App)),
     ),
