@@ -228,8 +228,9 @@ publishes under, which never changes once published, while the desktop keeps
 `bash scripts/android-build.sh [target ...]` builds the APK in
 Docker into `dist-android/`, for phones (aarch64) unless told x86_64 for the
 emulator, as the Tauri CLI on Windows needs Developer Mode. With more than
-one target it builds one APK of each beside the one for all, as the release
-does, which keeps the one for phones under the 30 MB some stores take.
+one target it also packs one APK of each from the same build, as the release
+does. The core's library goes in compressed (`app/build.gradle.kts`), which
+keeps the APK for phones under the 30 MB some stores take.
 The build then runs the Kotlin tests in `app/src/test` with JUnit, so
 Kotlin logic that needs no phone sits in plain functions those tests reach.
 `packaging/android/smoke-test.sh` installs and starts an APK with adb, as CI
