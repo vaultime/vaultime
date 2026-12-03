@@ -32,9 +32,10 @@ pub fn updates_managed_by() -> Option<String> {
     if cfg!(mobile) {
         return Some("a new download from the website".into());
     }
-    // The preview for macOS ships no signed updates until a tester checked it.
+    // The preview for macOS ships no signed updates until a tester checked
+    // it, and the website offers no download of it either.
     if cfg!(target_os = "macos") {
-        return Some("the website".into());
+        return Some("a new download of the preview".into());
     }
     crate::updates::managed_by(&std::env::current_exe().ok()?)
 }

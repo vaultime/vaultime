@@ -504,6 +504,7 @@ mockIPC((cmd, payload) => {
         typeof args.launcher === "string" ? args.launcher : null,
       );
     case "updates_managed_by":
+      if (MAC) return "a new download of the preview";
       return PHONE ? "a new download from the website" : null;
     case "open_log_folder":
       return null;
