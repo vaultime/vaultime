@@ -4,7 +4,9 @@
 package org.vaultime.app
 
 import android.app.Activity
+import android.database.Cursor
 import android.net.Uri
+import android.provider.DocumentsContract
 import android.provider.OpenableColumns
 import app.tauri.annotation.Command
 import app.tauri.annotation.InvokeArg
@@ -46,14 +48,39 @@ class DocumentsPlugin(private val activity: Activity) : Plugin(activity) {
     }
   }
 
-  /** Copies the file at `path` into the document at `uri`, which the player picked to save to. */
+  /**
+   * Copies the file at `path` into the document at `uri`, which the player
+   * picked to save to. A copy that fails removes the document, which then
+   * holds part of the file at most.
+   */
   @Command
   fun saveTo(invoke: Invoke) {
     val args = invoke.parseArgs(DocumentArgs::class.java)
     inBackground(invoke) {
       val uri = Uri.parse(args.uri)
-      writer(uri).use { output -> File(args.path).inputStream().use { it.copyTo(output) } }
+      val output = writer(uri)
+      try {
+        output.use { File(args.path).inputStream().use { input -> input.copyTo(it) } }
+      } catch (error: Exception) {
+        remove(uri)
+        throw error
+      }
       invoke.resolve(JSObject().put("name", displayName(uri)))
+    }
+  }
+
+  /**
+   * Removes the document at `uri` that the player picked to save to while
+   * it is still empty, as after a save that failed before the copy. One
+   * that holds anything, like a file the player chose to replace, stays.
+   */
+  @Command
+  fun removeUnsaved(invoke: Invoke) {
+    val args = invoke.parseArgs(DocumentArgs::class.java)
+    inBackground(invoke) {
+      val uri = Uri.parse(args.uri)
+      if (queried(uri, OpenableColumns.SIZE) { it.getLong(0) } == 0L) remove(uri)
+      invoke.resolve()
     }
   }
 
@@ -105,12 +132,24 @@ class DocumentsPlugin(private val activity: Activity) : Plugin(activity) {
   }
 
   /** The name the picker showed for `uri`, where its provider tells it. */
-  private fun displayName(uri: Uri): String? =
+  private fun displayName(uri: Uri): String? = queried(uri, OpenableColumns.DISPLAY_NAME) { it.getString(0) }
+
+  /** What `read` takes from the `column` of `uri`, where its provider tells it. */
+  private fun <T> queried(uri: Uri, column: String, read: (Cursor) -> T): T? =
     try {
       activity.contentResolver
-        .query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
-        ?.use { cursor -> if (cursor.moveToFirst()) cursor.getString(0) else null }
+        .query(uri, arrayOf(column), null, null, null)
+        ?.use { cursor -> if (cursor.moveToFirst() && !cursor.isNull(0)) read(cursor) else null }
     } catch (_: Exception) {
       null
     }
+
+  /** Removes the document at `uri`, where its provider lets Vaultime. */
+  private fun remove(uri: Uri) {
+    try {
+      DocumentsContract.deleteDocument(activity.contentResolver, uri)
+    } catch (_: Exception) {
+      // A provider that refuses keeps the document.
+    }
+  }
 }

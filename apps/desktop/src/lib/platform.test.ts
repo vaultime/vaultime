@@ -59,6 +59,7 @@ describe("files saved and opened through the system's picker", () => {
       saveDocument: vi.fn(async () => "My sessions.csv"),
       openDocument: vi.fn(async () => ({ path: "/cache/documents/2/document", name: "backup.zip" })),
       discardDocument: vi.fn(async () => {}),
+      removeUnsavedDocument: vi.fn(async () => {}),
     };
     vi.doMock("@tauri-apps/plugin-dialog", () => dialog);
     vi.doMock("./tauri", () => core);
@@ -89,13 +90,29 @@ describe("files saved and opened through the system's picker", () => {
     expect(write).toHaveBeenCalledWith("/cache/documents/1/sessions.csv");
     expect(core.saveDocument).toHaveBeenCalledWith("content://downloads/7", "/cache/documents/1/sessions.csv");
     expect(core.discardDocument).not.toHaveBeenCalled();
+    expect(core.removeUnsavedDocument).not.toHaveBeenCalled();
   });
 
-  it("clears the staged file when the core could not write it", async () => {
+  it("clears the staged file and the empty document when the core could not write it", async () => {
     const { saveFile, core } = await files("android", "content://downloads/7");
     await expect(saveFile(options, async () => Promise.reject(new Error("disk full")))).rejects.toThrow("disk full");
     expect(core.saveDocument).not.toHaveBeenCalled();
     expect(core.discardDocument).toHaveBeenCalledWith("/cache/documents/1/sessions.csv");
+    expect(core.removeUnsavedDocument).toHaveBeenCalledWith("content://downloads/7");
+  });
+
+  it("leaves no empty document when staging or the copy fails", async () => {
+    const { saveFile, core } = await files("android", "content://downloads/7");
+    core.saveDocument.mockRejectedValueOnce(new Error("the provider went offline"));
+    await expect(saveFile(options, async () => {})).rejects.toThrow("the provider went offline");
+    expect(core.removeUnsavedDocument).toHaveBeenCalledWith("content://downloads/7");
+
+    core.removeUnsavedDocument.mockClear();
+    core.stageDocument.mockRejectedValueOnce(new Error("no cache folder"));
+    const write = vi.fn(async () => {});
+    await expect(saveFile(options, write)).rejects.toThrow("no cache folder");
+    expect(write).not.toHaveBeenCalled();
+    expect(core.removeUnsavedDocument).toHaveBeenCalledWith("content://downloads/7");
   });
 
   it("writes nothing when the player cancels", async () => {

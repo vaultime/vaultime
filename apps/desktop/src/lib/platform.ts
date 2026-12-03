@@ -11,7 +11,7 @@
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import type { OpenDialogOptions, SaveDialogOptions } from "@tauri-apps/plugin-dialog";
 import { DEMO } from "./demo";
-import { discardDocument, openDocument, saveDocument, stageDocument } from "./tauri";
+import { discardDocument, openDocument, removeUnsavedDocument, saveDocument, stageDocument } from "./tauri";
 
 /** A build for a phone, as the Tauri CLI makes it for Android. */
 export const PHONE = import.meta.env.TAURI_ENV_PLATFORM === "android";
@@ -115,7 +115,9 @@ type SaveFileOptions = SaveDialogOptions & { defaultPath: string };
  * copies that into the document the player picked. Says where the file went
  * as a page names it: the path `write` returns or the one picked on a
  * desktop, the document's name on a phone, or null when the player
- * cancelled.
+ * cancelled. Android makes the document as it is picked, so a save that
+ * fails on a phone removes it again while it is empty, and Android one it
+ * began to write, so no file named like a backup holds none.
  */
 export async function saveFile(
   options: SaveFileOptions,
@@ -124,14 +126,18 @@ export async function saveFile(
   const picked = await saveDialog(options);
   if (!picked) return null;
   if (!PHONE) return (await write(picked)) ?? picked;
-  const staged = await stageDocument(options.defaultPath);
+  const failed = async (error: unknown): Promise<never> => {
+    await removeUnsavedDocument(picked).catch(() => {});
+    throw error;
+  };
+  const staged = await stageDocument(options.defaultPath).catch(failed);
   try {
     await write(staged);
   } catch (error) {
     await discardDocument(staged).catch(() => {});
-    throw error;
+    return failed(error);
   }
-  return saveDocument(picked, staged);
+  return saveDocument(picked, staged).catch(failed);
 }
 
 /** A file the player picked to read: a path the core opens, its name, and how to let it go once read. */

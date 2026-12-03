@@ -350,5 +350,7 @@ fn command_handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'sta
         phone::documents::open_document,
         #[cfg(mobile)]
         phone::documents::discard_document,
+        #[cfg(mobile)]
+        phone::documents::remove_unsaved_document,
     ]
 }

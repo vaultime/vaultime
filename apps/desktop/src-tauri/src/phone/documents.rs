@@ -9,6 +9,7 @@
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
+use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
 use tauri::plugin::{PluginHandle, TauriPlugin};
 use tauri::{AppHandle, Manager, Runtime, State, Wry};
@@ -193,4 +194,19 @@ pub fn open_document(
 pub fn discard_document(app: AppHandle, path: String) -> Result<()> {
     discard(&staged_folder(&app, &path)?);
     Ok(())
+}
+
+/// Removes the document at `uri` the player picked to save to while it is
+/// still empty, so a save that failed leaves no file named like one.
+#[tauri::command(async)]
+pub fn remove_unsaved_document(documents: State<'_, Documents>, uri: String) -> Result<()> {
+    #[derive(Serialize)]
+    struct Picked<'a> {
+        uri: &'a str,
+    }
+    documents
+        .0
+        .run_mobile_plugin::<IgnoredAny>("removeUnsaved", Picked { uri: &uri })
+        .map(|_| ())
+        .map_err(|error| VaultimeError::Invalid(error.to_string()))
 }

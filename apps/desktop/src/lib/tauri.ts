@@ -441,6 +441,11 @@ export async function discardDocument(path: string): Promise<void> {
   return invoke<void>("discard_document", { path });
 }
 
+/** On a phone, removes the document at `uri` the player picked to save to while it is still empty. */
+export async function removeUnsavedDocument(uri: string): Promise<void> {
+  return invoke<void>("remove_unsaved_document", { uri });
+}
+
 /** On a phone, reads play from the usage history since the last read. */
 export async function readUsage(): Promise<UsageRead> {
   return invoke<UsageRead>("read_usage");
