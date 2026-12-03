@@ -298,6 +298,13 @@ describe("the server of the Cloud page", () => {
     ));
   }
 
+  /** The button once it takes a click, as the form stays busy a moment after a check showed it. */
+  async function ready(name: string) {
+    const button = await screen.findByRole("button", { name });
+    await waitFor(() => expect((button as HTMLButtonElement).disabled).toBe(false));
+    return button;
+  }
+
   function connectTo(address: string) {
     fireEvent.change(screen.getByLabelText("Server address"), { target: { value: address } });
     fireEvent.click(screen.getByRole("button", { name: "Connect" }));
@@ -324,7 +331,7 @@ describe("the server of the Cloud page", () => {
       .mockResolvedValueOnce(second);
     startSignedOut();
     connectTo("192.168.1.20:8080");
-    fireEvent.click(await screen.findByRole("button", { name: "Trust this certificate" }));
+    fireEvent.click(await ready("Trust this certificate"));
     expect(screen.getByText(fingerprint)).toBeTruthy();
     expect(await screen.findByText("second.example.com")).toBeTruthy();
     expect(trustServerCertificate).toHaveBeenCalledWith("192.168.1.20:8080", fingerprint);
@@ -343,7 +350,7 @@ describe("the server of the Cloud page", () => {
     expect(await screen.findByText(fingerprint)).toBeTruthy();
     expect(screen.queryByText(/changed since you trusted it/)).toBeNull();
 
-    fireEvent.click(screen.getByRole("button", { name: "Connect" }));
+    fireEvent.click(await ready("Connect"));
     expect(await screen.findByText(/changed since you trusted it/)).toBeTruthy();
     expect(screen.getByRole("button", { name: "Trust this certificate" })).toBeTruthy();
   });
