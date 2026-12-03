@@ -39,14 +39,24 @@ export function opensShortcuts(event: KeyboardEvent): boolean {
   return (event.ctrlKey || event.metaKey) && !event.altKey && event.key === SHORTCUTS_KEY;
 }
 
-/** Which way a key steps through weeks or years: back, on, or 0 for any other key. */
+/**
+ * Which way a key steps through weeks or years: back, on, or 0 for any other
+ * key, for a modifier that gives it another meaning, and while it is held.
+ */
 export function stepOf(event: KeyboardEvent): -1 | 0 | 1 {
-  // AltGr, which types the brackets on many keyboards, reads as Ctrl and Alt on Windows.
+  // A held key would read a week or a year with every repeat.
+  if (event.repeat) return 0;
+  if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
+    // With a modifier an arrow selects text or goes back in the history.
+    if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return 0;
+    return event.key === "ArrowLeft" ? -1 : 1;
+  }
+  if (event.key !== "[" && event.key !== "]") return 0;
+  // A bracket counts however the keyboard types it: AltGr reads as Ctrl and
+  // Alt on Windows, and a Mac types it with Option on many layouts.
   const altGraph = event.getModifierState?.("AltGraph") ?? false;
-  if (!altGraph && (event.ctrlKey || event.metaKey || event.altKey)) return 0;
-  if (event.key === "[" || event.key === "ArrowLeft") return -1;
-  if (event.key === "]" || event.key === "ArrowRight") return 1;
-  return 0;
+  if (!altGraph && (event.ctrlKey || event.metaKey)) return 0;
+  return event.key === "[" ? -1 : 1;
 }
 
 /** Steps a page back or on with [ and ] or the arrow keys, while no field, menu or dialog has the focus. */

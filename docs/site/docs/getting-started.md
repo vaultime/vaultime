@@ -106,7 +106,7 @@ Hiding is for privacy, not for programs that are no games. A hidden game is left
 - ++Ctrl+K++, ++Cmd+K++ on a Mac, or the search at the top of every page, opens the command palette. It finds any game, launcher, page or setting and runs common actions like **Save a backup** or **Check for updates**.
 - ++Ctrl+F++, ++Cmd+F++ on a Mac, finds a game in your library.
 - ++Ctrl+1++ to ++Ctrl+4++ open Home, the journal, the stats and the library, and ++Ctrl+,++ opens Settings, with ++Cmd++ on a Mac. In a narrow window they lead to those four as the tabs do, back to where you left one, so back still leads Home.
-- ++[++ and ++]++, or the left and right arrow keys, step through the weeks of the journal and the years of the stats.
+- ++[++ and ++]++, or the left and right arrow keys, step through the weeks of the journal and the years of the stats, one step each time you press them. The brackets work however your keyboard types them, with ++AltGr++ or with ++Option++ on a Mac.
 - ++Ctrl+/++, ++Cmd+/++ on a Mac, or **Keyboard shortcuts** in the command palette lists every shortcut. The command palette shows a page's shortcut beside it. All but ++Ctrl+K++ and ++Ctrl+F++ wait while you type in a field or a menu or dialog is open.
 - The live bar at the bottom shows the running game with its timer and how much of it was active.
 

@@ -32,6 +32,16 @@ describe("the keys of the app", () => {
     expect(stepOf(press({ key: "ArrowRight" }))).toBe(1);
     expect(stepOf(press({ key: "ArrowLeft", altKey: true }))).toBe(0);
     expect(stepOf(press({ key: "]", ctrlKey: true }))).toBe(0);
+    // Command and a bracket go back and on in a Mac's browser history.
+    expect(stepOf(press({ key: "[", metaKey: true }))).toBe(0);
+    // German and Nordic Macs type the brackets with Option.
+    expect(stepOf(press({ key: "[", altKey: true }))).toBe(-1);
+    expect(stepOf(press({ key: "]", altKey: true }))).toBe(1);
+    // Shift and an arrow select, and a held key steps only once.
+    expect(stepOf(press({ key: "ArrowLeft", shiftKey: true }))).toBe(0);
+    expect(stepOf(press({ key: "ArrowRight", ctrlKey: true, altKey: true, altGraph: true }))).toBe(0);
+    expect(stepOf(press({ key: "ArrowRight", repeat: true }))).toBe(0);
+    expect(stepOf(press({ key: "]", repeat: true }))).toBe(0);
     expect(placeOf(press({ key: "&", code: "Digit1", ctrlKey: true }))).toBe("page-home");
     expect(placeOf(press({ key: ",", metaKey: true }))).toBe("page-settings");
     expect(placeOf(press({ key: "2", ctrlKey: true, shiftKey: true }))).toBeNull();
@@ -70,6 +80,9 @@ describe("the keys of the app", () => {
     await heading("This week");
     key({ key: "[" });
     await heading("Last week");
+    // Held down, the key steps no further.
+    key({ key: "[", repeat: true });
+    key({ key: "ArrowLeft", shiftKey: true });
     key({ key: "ArrowRight" });
     await heading("This week");
     key({ key: "]" });
