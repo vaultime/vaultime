@@ -9,6 +9,7 @@ pub mod amazon;
 pub mod auto;
 #[cfg(windows)]
 mod battlenet;
+mod bundle;
 #[cfg(windows)]
 pub mod ea;
 pub mod epic;
@@ -517,10 +518,14 @@ fn library_executables(db: &Database) -> Result<HashSet<String>> {
 
 /// Picks the most likely game binary in an install folder.
 ///
-/// The game binary is usually the biggest program, so size is the base score.
+/// A Mac game is its app bundle, whose own program runs. Else the game
+/// binary is usually the biggest program, so size is the base score.
 /// An Unreal `-Shipping` build always wins, a name that matches the title gets
 /// a big head start and files in the top folder a small one.
 pub(crate) fn find_main_executable(install_dir: &Path, title: &str) -> Option<PathBuf> {
+    if let Some(program) = bundle::in_folder(install_dir).and_then(|app| bundle::program(&app)) {
+        return Some(program);
+    }
     let title_words = significant_words(title);
     walkdir::WalkDir::new(install_dir)
         .max_depth(EXECUTABLE_SCAN_DEPTH)
@@ -583,7 +588,7 @@ fn is_executable(path: &Path) -> bool {
 
         // Shared libraries often carry the execute bit but are never games.
         let name = path.file_name().map(|n| n.to_string_lossy().to_lowercase());
-        if ext == "so" || name.is_some_and(|n| n.contains(".so.")) {
+        if matches!(ext.as_str(), "so" | "dylib") || name.is_some_and(|n| n.contains(".so.")) {
             return false;
         }
 
@@ -1027,9 +1032,10 @@ mod tests {
         let program = write("Celeste", 1_000_000, 0o755);
         let library = write("libengine.so", 90_000_000, 0o755);
         let versioned = write("libsteam_api.so.1", 80_000_000, 0o755);
+        let mac_library = write("libUnityPlayer.dylib", 85_000_000, 0o755);
         let data = write("content.pak", 70_000_000, 0o644);
         assert!(is_executable(&program));
-        for not_a_program in [&library, &versioned, &data] {
+        for not_a_program in [&library, &versioned, &mac_library, &data] {
             assert!(!is_executable(not_a_program), "{}", not_a_program.display());
         }
         assert_eq!(find_main_executable(&root, "Celeste"), Some(program));
@@ -1038,6 +1044,18 @@ mod tests {
         assert!(is_executable(&write("start.sh", 100, 0o644)));
         assert!(is_executable(&write("Game.x86_64", 100, 0o644)));
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_mac_game_is_the_program_of_its_bundle() {
+        let root = crate::test_support::scratch("exe-bundle");
+        let program = bundle::write_bundle(&root.join("Celeste.app"), "Celeste");
+        std::fs::write(
+            root.join("Celeste.app/Contents/MacOS/Celeste-big-helper"),
+            [0; 64],
+        )
+        .unwrap();
+        assert_eq!(find_main_executable(&root, "Celeste"), Some(program));
     }
 
     #[test]

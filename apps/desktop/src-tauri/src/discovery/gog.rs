@@ -3,7 +3,9 @@
 
 //! GOG games. Every GOG install carries a `goggame-<id>.info` file with the
 //! title and the main program, whether it came from GOG Galaxy, Heroic or an
-//! offline installer. GOG Galaxy lists its installs in the Windows registry.
+//! offline installer. A Mac game keeps it in its app bundle, under
+//! `Contents/Resources`. GOG Galaxy lists its installs in the Windows
+//! registry.
 
 use std::collections::HashSet;
 use std::fs;
@@ -11,7 +13,7 @@ use std::path::{MAIN_SEPARATOR_STR, Path};
 
 use serde::Deserialize;
 
-use super::DiscoveredGame;
+use super::{DiscoveredGame, bundle};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -42,7 +44,12 @@ pub(crate) fn game_from_folder(
     source: &str,
     existing: &HashSet<String>,
 ) -> Option<DiscoveredGame> {
-    fs::read_dir(folder)
+    let info_folder = if bundle::is_bundle(folder) {
+        folder.join("Contents").join("Resources")
+    } else {
+        folder.to_path_buf()
+    };
+    fs::read_dir(info_folder)
         .ok()?
         .filter_map(std::result::Result::ok)
         .map(|entry| entry.path())
@@ -73,13 +80,17 @@ fn parse_info(
     {
         return None;
     }
-    let relative = info
-        .play_tasks
-        .iter()
-        .find(|task| task.is_primary && task.kind == "FileTask")
-        .and_then(|task| task.path.as_deref())?;
-
-    let executable = folder.join(relative.replace(['/', '\\'], MAIN_SEPARATOR_STR));
+    // What runs of a Mac game is the program its bundle names.
+    let executable = if bundle::is_bundle(folder) {
+        bundle::program(folder)?
+    } else {
+        let relative = info
+            .play_tasks
+            .iter()
+            .find(|task| task.is_primary && task.kind == "FileTask")
+            .and_then(|task| task.path.as_deref())?;
+        folder.join(relative.replace(['/', '\\'], MAIN_SEPARATOR_STR))
+    };
     Some(DiscoveredGame::new(
         existing,
         info.name,
@@ -167,5 +178,23 @@ mod tests {
         let folder = folder_with(&[("goggame-2000000000.info", DLC), ("readme.txt", "hello")]);
         assert!(game_from_folder(&folder, "gog", &HashSet::new()).is_none());
         fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn reads_a_mac_bundle_by_its_info_file() {
+        let root = crate::test_support::scratch("gog-mac");
+        let game_bundle = root.join("Stardew Valley.app");
+        let program = bundle::write_bundle(&game_bundle, "StardewValley");
+        let resources = game_bundle.join("Contents").join("Resources");
+        fs::create_dir_all(&resources).unwrap();
+        fs::write(resources.join("goggame-1453375253.info"), STARDEW).unwrap();
+
+        let game = game_from_folder(&game_bundle, "heroic", &HashSet::new()).unwrap();
+        assert_eq!(game.title, "Stardew Valley");
+        assert_eq!(game.executable_path, program.to_string_lossy());
+        assert_eq!(
+            game.install_folder.as_deref(),
+            Some(game_bundle.to_string_lossy().as_ref())
+        );
     }
 }
