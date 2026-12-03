@@ -16,7 +16,7 @@ use std::collections::HashSet;
 /// Shown when the cloud hands out a backup older than one merged here.
 const OLDER: &str = concat!(
     "this backup of the ",
-    device!(),
+    any_device!(),
     " is older than one merged here before. Your server may be handing out an old copy."
 );
 
@@ -32,7 +32,7 @@ pub(super) fn plan(
     // Trust recorded in a ledger that fails its check cannot be relied on.
     if db.with_conn(|conn| ledger::any_broken(conn, &ledger::own_keys()?))? {
         return Err(VaultimeError::Invalid(
-            concat!("This ", device!(), "'s ledger was changed outside Vaultime, so it cannot vouch for sessions of another ", device!(), " now.").into(),
+            concat!("This ", device!(), "'s ledger was changed outside Vaultime, so it cannot vouch for sessions of another ", any_device!(), " now.").into(),
         ));
     }
     // From the cloud, a backup of a PC merged before has to come after the
@@ -311,7 +311,7 @@ fn refuse_unmergeable(
             if !claimed.is_empty() && claimed.is_disjoint(&ours) {
                 concat!(
                     "This backup comes from a ",
-                    device!(),
+                    any_device!(),
                     " that uses the same id as this one, so their sessions cannot be told apart."
                 )
             } else {
@@ -326,7 +326,12 @@ fn refuse_unmergeable(
     }
     if claimed.is_empty() {
         return Err(VaultimeError::Invalid(
-            "The PC this backup comes from keeps no ledger yet. Update Vaultime there and save a new backup.".into(),
+            concat!(
+                "The ",
+                any_device!(),
+                " this backup comes from keeps no ledger yet. Update Vaultime there and save a new backup."
+            )
+            .into(),
         ));
     }
     if ledger::any_broken(staged, trusted)? {

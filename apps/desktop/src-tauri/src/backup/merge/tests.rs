@@ -344,7 +344,7 @@ fn refuses_backups_it_cannot_merge() {
             .preview(&own)
             .unwrap_err()
             .to_string()
-            .contains("this PC")
+            .contains(concat!("this ", device!()))
     );
 
     let changed = laptop.back_up();
@@ -1259,7 +1259,11 @@ fn refuses_to_merge_while_this_pcs_ledger_fails_its_check() {
         .unwrap();
     integrity::forget_checks();
     let refused = desktop.preview(&laptop.back_up()).unwrap_err();
-    assert!(refused.to_string().contains("This PC's ledger"));
+    assert!(
+        refused
+            .to_string()
+            .contains(concat!("This ", device!(), "'s ledger"))
+    );
 }
 
 #[test]
@@ -1826,7 +1830,12 @@ fn play_added_by_hand_here_is_named_when_the_same_play_comes_in() {
         "Elsewhere",
         None,
     );
-    assert!(on_theirs.unwrap_err().to_string().contains("another PC"));
+    assert!(
+        on_theirs
+            .unwrap_err()
+            .to_string()
+            .contains(concat!("another ", any_device!()))
+    );
 }
 
 #[test]

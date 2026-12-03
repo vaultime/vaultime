@@ -123,7 +123,7 @@ fn root_in(picked: &Path) -> PathBuf {
 fn pc_folder(root: &Path, device_id: &str) -> Result<PathBuf> {
     if !is_plain_name(device_id) {
         return Err(VaultimeError::Invalid(
-            concat!("Not a ", device!(), " of the sync folder.").into(),
+            concat!("Not a ", any_device!(), " of the sync folder.").into(),
         ));
     }
     Ok(root.join(device_id))
@@ -337,7 +337,7 @@ pub fn list_pcs(db: &Database) -> Result<Vec<FolderPc>> {
 fn staging_folder(app_context: &AppContext, device_id: &str) -> Result<PathBuf> {
     if !is_plain_name(device_id) {
         return Err(VaultimeError::Invalid(
-            concat!("Not a ", device!(), " of the sync folder.").into(),
+            concat!("Not a ", any_device!(), " of the sync folder.").into(),
         ));
     }
     Ok(app_context.app_dir.join(SYNC_STAGING_DIR).join(device_id))
@@ -360,12 +360,14 @@ fn staged(
     let root = root(db).ok_or_else(|| VaultimeError::Invalid("No sync folder is set.".into()))?;
     let own = pc_folder(&root, device_id)?;
     let (newest, manifest) = newest_backup(&own).ok_or_else(|| {
-        VaultimeError::Invalid("That PC has no backup in the sync folder.".into())
+        VaultimeError::Invalid(
+            concat!("That ", any_device!(), " has no backup in the sync folder.").into(),
+        )
     })?;
     cleanup_staging_dir(&folder);
     let still_coming = concat!(
         "The newest backup of that ",
-        device!(),
+        any_device!(),
         " is not whole in the sync folder yet. It may still be syncing."
     );
     if let Err(error) = put_together(
@@ -420,7 +422,7 @@ pub(super) fn put_together(
             if other_version {
                 concat!(
                     "The newest backup of that ",
-                    device!(),
+                    any_device!(),
                     " comes from a Vaultime this one cannot read. Update Vaultime on this ",
                     device!(),
                     "."
@@ -965,7 +967,11 @@ mod tests {
         assert_ne!(newer, text);
         fs::write(&manifest, newer).unwrap();
         let other = preview_merge(&desktop.db, &desktop.context, "laptop", false).unwrap_err();
-        assert!(other.to_string().contains("Update Vaultime on this PC"));
+        assert!(
+            other
+                .to_string()
+                .contains(concat!("Update Vaultime on this ", device!()))
+        );
     }
 
     #[test]

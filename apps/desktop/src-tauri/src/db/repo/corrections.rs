@@ -311,9 +311,9 @@ fn check_free_for_play(
         return Err(VaultimeError::Invalid(
             concat!(
                 "play of another ",
-                device!(),
+                any_device!(),
                 "'s game is added on that ",
-                device!(),
+                any_device!(),
                 " or to the game here it is linked to"
             )
             .into(),

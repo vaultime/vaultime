@@ -57,9 +57,9 @@ pub fn start(db: &Database, game_id: &str, device_id: &str) -> Result<AwayTimer>
         return Err(VaultimeError::Invalid(
             concat!(
                 "play of another ",
-                device!(),
+                any_device!(),
                 "'s game is timed on that ",
-                device!()
+                any_device!()
             )
             .into(),
         ));

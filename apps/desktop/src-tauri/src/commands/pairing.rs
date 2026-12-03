@@ -69,7 +69,12 @@ fn open(local: &Arc<Local>) -> Result<OpenedPairing, VaultimeError> {
 
     let address = host::home_address().ok_or_else(|| {
         VaultimeError::Offline(
-            "This PC is not in a network at home, so no device can reach it.".into(),
+            concat!(
+                "This ",
+                device!(),
+                " is not in a network at home, so no device can reach it."
+            )
+            .into(),
         )
     })?;
     let address = SocketAddr::from((address, host::port(&local.app.app_dir)?));

@@ -3,13 +3,35 @@
 
 //! Tauri application setup and command registration.
 
-/// What messages call a device that keeps playtime: a PC on a desktop, and a
-/// device on Android, which may be a phone, a tablet or a Chromebook. The
-/// pages say the same with `DEVICE` in `lib/platform.ts`.
+/// What messages call devices that keep playtime in general and the other
+/// ones, which may be PCs beside a Mac too: a PC on a desktop, and a device
+/// on Android, which may be a phone, a tablet or a Chromebook. The pages say
+/// the same with `ANY_DEVICE` in `lib/platform.ts`.
 #[cfg(not(target_os = "android"))]
+macro_rules! any_device {
+    () => {
+        "PC"
+    };
+}
+#[cfg(target_os = "android")]
+macro_rules! any_device {
+    () => {
+        "device"
+    };
+}
+
+/// What messages call the device they run on: a Mac on macOS, else as
+/// `any_device!()`. The pages say the same with `DEVICE`.
+#[cfg(not(any(target_os = "android", target_os = "macos")))]
 macro_rules! device {
     () => {
         "PC"
+    };
+}
+#[cfg(target_os = "macos")]
+macro_rules! device {
+    () => {
+        "Mac"
     };
 }
 #[cfg(target_os = "android")]
