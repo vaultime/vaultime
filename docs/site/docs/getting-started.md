@@ -133,7 +133,7 @@ Logo and tray
 Window
 : Settings, Window picks a fixed window size, from Compact at 1024 by 640 to Extra large at 1920 by 1200, or Free for a window you resize yourself. Under a tiling window manager like i3, Sway or Hyprland, which sizes every window itself, Vaultime starts with Free.
 
-The look, the text size, the background picture and the window size belong to the PC you set them on. A restore keeps this PC's own, and the background picture never goes into a backup. Only a PC that never had its look changed takes the look of the backup it restores.
+The look, the text size, the background picture and the window size belong to the PC you set them on. A restore keeps this PC's own, and the background picture never goes into a backup. Only a PC that never had its look changed takes the look of the backup it restores, and the text size never comes along.
 
 ## More than one device
 

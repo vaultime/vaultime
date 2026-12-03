@@ -172,8 +172,8 @@ pub(crate) enum Scope {
     Library,
     /// With this PC: a restore keeps the local value, so a backup cannot
     /// send the daily backups or their copies to a folder of its choosing,
-    /// the window keeps a size made for this screen, and cloud backup and
-    /// its server stay as this PC's sign-in has them.
+    /// the window and its text keep sizes made for this screen, and cloud
+    /// backup and its server stay as this PC's sign-in has them.
     ThisPc,
     /// The look, which stays with this PC like the background picture that
     /// backups leave out. A PC that never chose one takes the backup's, so a
@@ -222,10 +222,10 @@ const SETTINGS: &[Setting] = &[
     setting(BACKGROUND_BLUR_SETTING, Scope::Look, true, false),
     setting(BACKGROUND_SOURCE_SETTING, Scope::Look, true, false),
     setting(APPEARANCE_GAME_SETTING, Scope::Look, true, false),
-    setting(TEXT_SIZE_SETTING, Scope::Look, true, false),
     setting(WHATS_NEW_SEEN_SETTING, Scope::ThisPc, true, false),
     setting(SYNC_FOLDER_SETTING, Scope::ThisPc, false, false),
     setting(WINDOW_SIZE_SETTING, Scope::ThisPc, false, false),
+    setting(TEXT_SIZE_SETTING, Scope::ThisPc, true, false),
     setting(WINDOW_LOOK_SETTING, Scope::ThisPc, false, false),
     setting(AWAY_TIMER_SETTING, Scope::ThisPc, false, false),
     setting(USAGE_READ_UNTIL_SETTING, Scope::Rebuilt, false, false),

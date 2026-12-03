@@ -608,6 +608,45 @@ fn a_pc_that_never_chose_a_look_takes_the_backups() {
 }
 
 #[test]
+fn the_text_size_stays_with_this_pc_and_is_no_look() {
+    use crate::constants::TEXT_SIZE_SETTING;
+    use crate::db::repo::settings::{get_setting, set_setting};
+    let fixture = Fixture::new();
+    set_setting(&fixture.db, APPEARANCE_ACCENT_SETTING, "teal").unwrap();
+    set_setting(&fixture.db, TEXT_SIZE_SETTING, "150").unwrap();
+    let fixture = fixture.back_up();
+    let forget = |pattern: &str| {
+        fixture
+            .db
+            .with_conn(|conn| {
+                conn.execute("DELETE FROM settings WHERE key LIKE ?1", [pattern])
+                    .map_err(crate::db::repo::map_db)
+            })
+            .unwrap();
+    };
+    // As on a new PC with another screen: a text size of its own and no look.
+    forget("appearance_%");
+    set_setting(&fixture.db, TEXT_SIZE_SETTING, "115").unwrap();
+
+    fixture.restore().unwrap();
+    let setting = |key| get_setting(&fixture.db, key).unwrap();
+    assert_eq!(setting(APPEARANCE_ACCENT_SETTING).as_deref(), Some("teal"));
+    assert_eq!(setting(TEXT_SIZE_SETTING).as_deref(), Some("115"));
+    forget(TEXT_SIZE_SETTING);
+    fixture.restore().unwrap();
+    assert_eq!(setting(TEXT_SIZE_SETTING), None, "never the backup's");
+
+    // A new database of this PC takes it back from this PC's backup.
+    let fresh = Database::open_in_memory().unwrap();
+    take_device_settings(&fresh, &fixture.backup_dir).unwrap();
+    assert_eq!(
+        get_setting(&fresh, TEXT_SIZE_SETTING).unwrap().as_deref(),
+        Some("150")
+    );
+    fixture.finish();
+}
+
+#[test]
 fn a_backup_takes_the_images_and_not_what_is_made_from_them() {
     let root = crate::test_support::scratch("artwork");
     let game = root.join("cache").join("game");
