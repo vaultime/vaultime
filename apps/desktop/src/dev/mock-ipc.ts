@@ -531,6 +531,10 @@ mockIPC((cmd, payload) => {
       const ids = new Set(shownSessions().filter((session) => session.game_id === args.gameId).map((session) => session.id));
       return events.filter((event) => ids.has(event.session_id) && event.event_type !== "heartbeat");
     }
+    case "get_notable_events_for_sessions": {
+      const ids = new Set(Array.isArray(args.sessionIds) ? args.sessionIds.map(String) : []);
+      return events.filter((event) => ids.has(event.session_id) && event.event_type !== "heartbeat");
+    }
     case "get_active_sessions": {
       const running = runningNow();
       const countedAt = Date.now();

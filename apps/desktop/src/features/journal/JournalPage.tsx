@@ -185,19 +185,23 @@ export function JournalPage() {
   const onCorrected = useCallback(() => void refresh(), [refresh]);
   const longestId = useMemo(() => longestSession(days, sessionsById), [days, sessionsById]);
 
-  // Events explain flagged sessions and skipped sleep. Only the games of this week are loaded.
-  const gameIds = [...new Set(days.flatMap((day) => day.parts.map((part) => part.game_id)))].sort().join(",");
+  // Events explain flagged sessions and skipped sleep. Only the sessions of this week are loaded.
+  const weekIds = [
+    ...new Set(days.flatMap((day) => [...day.sessionIds, ...day.parts.map((part) => part.session_id)])),
+  ]
+    .sort()
+    .join(",");
   useEffect(() => {
     let cancelled = false;
-    Promise.all(gameIds ? gameIds.split(",").map((id) => api.getNotableEventsForGame(id)) : [])
-      .then((lists) => {
-        if (!cancelled) setEvents(lists.flat());
+    (weekIds ? api.getNotableEventsForSessions(weekIds.split(",")) : Promise.resolve([]))
+      .then((next) => {
+        if (!cancelled) setEvents(next);
       })
       .catch(logFailure("loading what explains the week's flagged sessions"));
     return () => {
       cancelled = true;
     };
-  }, [gameIds, sessions]);
+  }, [weekIds, sessions]);
 
   // Steam screenshots of the sessions that began in the week, read from Steam's folder each time.
   const [screenshots, setScreenshots] = useState<Map<string, SessionScreenshots>>(() => new Map());

@@ -560,6 +560,11 @@ export async function getNotableEventsForGame(gameId: string): Promise<SessionEv
   return invoke<SessionEvent[]>("get_notable_events_for_game", { gameId });
 }
 
+/** The events of the sessions `sessionIds` without the checkpoints, newest first. */
+export async function getNotableEventsForSessions(sessionIds: string[]): Promise<SessionEvent[]> {
+  return invoke<SessionEvent[]>("get_notable_events_for_sessions", { sessionIds });
+}
+
 /** What brings Vaultime's updates when a distribution package installed it, like "the AUR". */
 export async function updatesManagedBy(): Promise<string | null> {
   return invoke<string | null>("updates_managed_by");

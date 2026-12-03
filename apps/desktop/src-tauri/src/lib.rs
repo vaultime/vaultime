@@ -239,6 +239,7 @@ fn command_handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'sta
         commands::discovery::ignore_program,
         commands::discovery::allow_program,
         commands::sessions::get_notable_events_for_game,
+        commands::sessions::get_notable_events_for_sessions,
         commands::backups::list_backup_snapshots,
         commands::backups::get_auto_backup_folder,
         commands::backups::export_local_backup,

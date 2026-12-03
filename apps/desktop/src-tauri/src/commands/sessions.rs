@@ -139,6 +139,16 @@ pub fn get_notable_events_for_game(
     session_events::list_notable_events_for_game(&db, &game_id)
 }
 
+/// The events of the sessions `session_ids` without the checkpoints, newest
+/// first, so the journal reads only those of the week it shows.
+#[tauri::command(async)]
+pub fn get_notable_events_for_sessions(
+    db: State<'_, Arc<Database>>,
+    session_ids: Vec<String>,
+) -> Result<Vec<SessionEvent>, VaultimeError> {
+    session_events::list_notable_events_for_sessions(&db, &session_ids)
+}
+
 /// Saves every finished session as CSV or JSON and returns how many.
 #[tauri::command(async)]
 pub fn export_sessions(

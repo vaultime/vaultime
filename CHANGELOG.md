@@ -71,6 +71,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Your year in the type of the journal.** The picture Share your year makes sets its line about the year in the serif the journal reads in, as the rest of the app does.
 - **Your year in its own colors.** The picture of your year and the chapters of Year in games no longer glow in the accent. The picture shows more of the art of the game you played most, and where a game has no art, both take its colors as its page does, or the colors of your accent where no game is theirs.
 - **The library loads faster on a long history.** Looking for copies of a game that ran side by side now reads only the quarter hours that hold more than one session, so Home and the library load sooner after every session.
+- **The journal reads only its week.** To explain a flagged session, a week of the journal reads the events of its own sessions instead of those of its games' whole history.
 - **Screen readers name more.** Repeated pickers and the buttons of a row say which row they belong to, the live bar's stop button says what it stops, each hour of the week clock has a name, and the focus moves on when the control that held it goes away.
 
 ### Website
