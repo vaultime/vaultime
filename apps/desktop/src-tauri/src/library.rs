@@ -27,6 +27,12 @@ pub fn link_game(db: &Database, game_id: &str, linked_game_id: Option<&str>) -> 
     )
 }
 
+/// Works out once more where the time of `shown` and every game that counts
+/// as it fell, after games were linked to it outside `link_game`.
+pub(crate) fn rebuild_linked(db: &Database, shown: &str) -> Result<()> {
+    stale_unless(db, slices::rebuild_for_game(db, shown))
+}
+
 /// Makes a game count only while no other game runs, like a launcher, or
 /// always again, and works out where all play fell once more.
 pub fn set_steps_aside(db: &Database, game_id: &str, steps_aside: bool) -> Result<Game> {

@@ -374,7 +374,10 @@ App logs: `%LOCALAPPDATA%\com.vaultime.app\logs` on Windows and
   game is never a target, and linking a target moves its links along. The
   core shows linked games as the game they count as, while rules about a
   launcher, like Steam's earlier playtime, read the game that recorded a
-  session.
+  session. A phone game the player picks takes in the games other devices
+  recorded for the same package, linked to it (`usage/games.rs`), only when
+  it is created, so a game the player unlinked stays apart. Only Android
+  packages link this way, never a PC game or a title.
 - Every schema change is a new migration. Never edit a shipped migration.
 - Every table and setting has its role in `db/roles.rs`: what a restore
   does with it, how the fingerprint of an automatic backup reads it, whether

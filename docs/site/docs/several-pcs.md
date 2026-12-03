@@ -75,6 +75,8 @@ If that backup was made while a game ran, the session is closed as Recovered at 
 
 A game that comes along with a merge is never tracked on this PC. You can let it count as the same game as one you have here, and Vaultime then shows the two as one game in the journal, the stats and on the game's page.
 
+On a phone, a game you pick that another phone recorded already, as the same Android app, counts as one game with it by itself, under the title and cover of the game you picked. A game of another device that only shares the title, or a PC game, stays on its own. **Unlink** on the game's page keeps the two apart, and picking the app again does not link them anew.
+
 If you added play from the other PC here by hand before, the merge names the sessions that overlap what comes in, so you can take them out and nothing counts twice.
 
 ## Corrections
