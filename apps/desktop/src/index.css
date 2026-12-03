@@ -174,6 +174,28 @@
   input::-ms-clear {
     display: none;
   }
+  /* The engines' own steppers in a number field. The arrow keys still step. */
+  input[type="number"] {
+    appearance: textfield;
+  }
+  input::-webkit-inner-spin-button,
+  input::-webkit-outer-spin-button {
+    appearance: none;
+    margin: 0;
+  }
+  /* The part of a date or a time in focus, which WebKit marks in the system's blue. */
+  input::-webkit-datetime-edit-year-field:focus,
+  input::-webkit-datetime-edit-month-field:focus,
+  input::-webkit-datetime-edit-day-field:focus,
+  input::-webkit-datetime-edit-hour-field:focus,
+  input::-webkit-datetime-edit-minute-field:focus,
+  input::-webkit-datetime-edit-meridiem-field:focus,
+  input::-webkit-datetime-edit-ampm-field:focus {
+    border-radius: 3px;
+    background-color: var(--accent);
+    color: var(--accent-ink);
+    outline: none;
+  }
   * {
     @apply border-border outline-ring/50;
   }
