@@ -76,7 +76,7 @@ export function AppLayout() {
         // The foot takes a row of its own only when there is one, as a phone often shows no live bar.
         "relative isolate grid h-screen grid-rows-[minmax(0,1fr)] overflow-hidden bg-window text-text",
         compact
-          ? "grid-cols-[minmax(0,1fr)] [--gutter:1rem] [--top-bar:calc(56px+var(--inset-top,0px))]"
+          ? "grid-cols-[minmax(0,1fr)] [--gutter:1rem] [--strip-bleed:var(--gutter)] [--top-bar:calc(56px+var(--inset-top,0px))]"
           : windowClass === "medium"
             ? "grid-cols-[auto_minmax(0,1fr)] gap-2 p-2"
             : "grid-cols-[248px_minmax(0,1fr)] gap-2 p-2 2xl:grid-cols-[272px_minmax(0,1fr)]",

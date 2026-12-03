@@ -106,13 +106,24 @@
 
 /*
  * A row that scrolls sideways as a strip of its own where it does not fit.
- * Under a coarse pointer it keeps room above and below a segment for the box
- * a control lays past its edges to take a touch, so the strip never scrolls
- * up and down for it.
+ * In the compact shell it reaches over the gutter to the window's edges,
+ * where what scrolls past fades out, so a cut choice reads as one to scroll
+ * to. Choices that fit stay where they were. Under a coarse pointer it keeps
+ * room above and below a segment for the box a control lays past its edges
+ * to take a touch, so the strip never scrolls up and down for it.
  */
 @utility strip {
-  max-width: 100%;
+  max-width: calc(100% + 2 * var(--strip-bleed));
+  margin-inline: calc(-1 * var(--strip-bleed));
+  padding-inline: var(--strip-bleed);
   overflow-x: auto;
+  mask-image: linear-gradient(
+    to right,
+    transparent,
+    black var(--strip-bleed),
+    black calc(100% - var(--strip-bleed)),
+    transparent
+  );
   @media (pointer: coarse) {
     padding-block: calc((var(--touch-target) - var(--segment-height)) / 2);
     margin-block: calc((var(--segment-height) - var(--touch-target)) / 2);
@@ -269,6 +280,8 @@
  */
 :root {
   --gutter: 2rem;
+  /* How far a strip reaches over the gutter, which the compact shell sets. */
+  --strip-bleed: 0px;
 }
 @media (width >= 80rem) {
   :root {
