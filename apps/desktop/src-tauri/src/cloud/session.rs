@@ -330,7 +330,9 @@ impl Online {
         // This request goes on with the new tokens even when the store fails.
         *self.stored.lock().unwrap_or_else(PoisonError::into_inner) = next.clone();
         let json = to_json(&next)?;
-        once_more(|| secure_storage::store_account_session(&json))?;
+        if let Err(error) = once_more(|| secure_storage::store_account_session(&json)) {
+            log::warn!("the renewed sign-in was not kept, so only this request uses it: {error}");
+        }
         drop(writes);
         Ok(())
     }
@@ -490,6 +492,17 @@ mod tests {
         let online = Online::open().unwrap();
         assert_eq!(online.tokens().refresh_token, "new-refresh");
         assert_eq!(kept().unwrap().unwrap().refresh_token, "new-refresh");
+        served.join().unwrap();
+    }
+
+    #[test]
+    fn renewed_tokens_serve_the_request_when_the_credential_store_fails_twice() {
+        let (address, served) = serve(vec![("200 OK", tokens())]);
+        signed_in(&address, TimeDelta::seconds(5));
+        secure_storage::fail_next(2, false);
+        let online = Online::open().unwrap();
+        assert_eq!(online.tokens().access_token, "new-access");
+        assert_eq!(kept().unwrap().unwrap().refresh_token, "old-refresh");
         served.join().unwrap();
     }
 
