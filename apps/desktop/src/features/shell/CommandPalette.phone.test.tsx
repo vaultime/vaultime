@@ -19,7 +19,7 @@ vi.mock("@/lib/platform", async (original) => {
 });
 vi.mock("@/features/library/library-context", async (original) => ({
   ...(await original<object>()),
-  useLibrary: () => ({ visible: [], summaries: [], setStatus: vi.fn(), setFavorite: vi.fn(), refresh: vi.fn() }),
+  useLibrary: () => ({ visible: [], summaries: [], today: "2026-12-04", setStatus: vi.fn(), setFavorite: vi.fn(), refresh: vi.fn() }),
 }));
 vi.mock("@/features/updates/update-context", async (original) => ({
   ...(await original<object>()),

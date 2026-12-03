@@ -80,4 +80,13 @@ describe("the command palette", () => {
     expect((await screen.findByRole("alert")).textContent).toMatch(/^That did not work\./);
     expect(palette()).not.toBeNull();
   });
+
+  it("offers the story and the picture of a year with play", { timeout: 20_000 }, async () => {
+    openApp("/home");
+    await screen.findByText("Active share", undefined, { timeout: 8000 });
+    ctrlK();
+    fireEvent.change(await field(), { target: { value: "year" } });
+    const rows = within(screen.getByRole("listbox")).getAllByRole("option").map((row) => row.textContent ?? "");
+    expect(rows.join()).toMatch(/Year in games.*Share your year|Share your year.*Year in games/);
+  });
 });

@@ -62,6 +62,19 @@ describe("a fresh install", () => {
     expect(screen.getAllByText(formatDate(new Date(year, 1, 1), { month: "narrow" })).length).toBeGreaterThan(0);
   });
 
+  it("leaves the story and the picture of the year out of the palette", { timeout: 20_000 }, async () => {
+    openApp("/journal");
+    await heading("This week");
+    fireEvent.keyDown(window, { key: "k", ctrlKey: true });
+    const search = await screen.findByLabelText("Search games, pages and actions");
+    fireEvent.change(search, { target: { value: "year" } });
+    const rows = within(screen.getByRole("listbox"))
+      .queryAllByRole("option")
+      .map((row) => row.textContent ?? "");
+    expect(rows.join()).toContain("Stats");
+    expect(rows.join()).not.toMatch(/Year in games|Share your year/);
+  });
+
   it("lets go of a share of the palette for a year without play", { timeout: 20_000 }, async () => {
     const { at } = openApp("/stats?share=1");
     await heading("This year");

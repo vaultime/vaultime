@@ -39,7 +39,7 @@ import { CAN, ANY_DEVICE, DEVICE, PHONE, shortcutLabel, type Capabilities } from
 import { matchesGame, matchesSearch } from "@/lib/search";
 import { stepsAside } from "@/lib/game-metadata";
 import * as api from "@/lib/tauri";
-import { formatHoursShort } from "@/lib/time";
+import { formatHoursShort, parseVaultimeDate } from "@/lib/time";
 import { cn, describeError, logFailure } from "@/lib/utils";
 import { plural } from "@/lib/words";
 import { PLACES } from "./places";
@@ -52,6 +52,8 @@ interface Command {
   kind: "Game" | "Launcher" | "Page" | "Action" | "Setting";
   /** Shown only while cloud backup is on. */
   cloud?: boolean;
+  /** Shown only once this year has play. */
+  played?: boolean;
   /** What the build must be able to do for the command to show. */
   needs?: keyof Capabilities;
   /** Where the command goes. */
@@ -68,13 +70,14 @@ interface Command {
 }
 
 const FIXED: Command[] = [
-  ...PLACES.map(({ id, label, hint, to, cloud, icon }) => ({
+  ...PLACES.map(({ id, label, hint, to, cloud, played, icon }) => ({
     id,
     label,
     hint,
     kind: "Page" as const,
     to,
     cloud,
+    played,
     icon,
     shortcut: CAN.openPlacesByKey ? PLACE_KEYS[id] : undefined,
   })),
@@ -87,7 +90,16 @@ const FIXED: Command[] = [
     kind: "Action",
     to: "/library?discover=1",
   },
-  { id: "action-share-year", icon: Share, label: "Share your year", hint: "A picture of your year in play to post", kind: "Action", to: "/stats?share=1", needs: "shareImages" },
+  {
+    id: "action-share-year",
+    icon: Share,
+    label: "Share your year",
+    hint: "A picture of your year in play to post",
+    kind: "Action",
+    to: "/stats?share=1",
+    needs: "shareImages",
+    played: true,
+  },
   {
     id: "action-backup",
     icon: HardDriveDownload,
@@ -142,7 +154,7 @@ export function CommandPalette({
 }) {
   const navigate = useNavigate();
   const location = useLocation();
-  const { visible: summaries, summaries: everyGame, setStatus, setFavorite, refresh } = useLibrary();
+  const { visible: summaries, summaries: everyGame, today, setStatus, setFavorite, refresh } = useLibrary();
   const updates = useUpdates();
   const { enabled: cloudEnabled } = useCloudSession();
   // On a game's page, things to do with that game come first.
@@ -180,9 +192,15 @@ export function CommandPalette({
           }))
           .filter((command) => matches(command.label))
       : [];
+    // Hidden games count in the year as well. A game's newest play ending this year puts play in it.
+    const year = parseVaultimeDate(today).getFullYear();
+    const played = everyGame.some(
+      ({ lastPlayedAt }) => lastPlayedAt !== null && parseVaultimeDate(lastPlayedAt).getFullYear() === year,
+    );
     const fixed: Command[] = [
       ...FIXED.filter(
-        (command) => (cloudEnabled || !command.cloud) && (!command.needs || CAN[command.needs]),
+        (command) =>
+          (cloudEnabled || !command.cloud) && (played || !command.played) && (!command.needs || CAN[command.needs]),
       ),
     ];
     // A phone shows the shortcuts only once a keyboard and a mouse came along.
@@ -266,7 +284,7 @@ export function CommandPalette({
       ...launchers,
       ...fixed.filter((command) => matches(command.label) || matches(command.hint)),
     ];
-  }, [query, listLaunchers, summaries, pageGame, setStatus, setFavorite, refresh, updates.check, updates.managedBy, cloudEnabled, location]);
+  }, [query, listLaunchers, summaries, everyGame, today, pageGame, setStatus, setFavorite, refresh, updates.check, updates.managedBy, cloudEnabled, location]);
 
   const active = Math.min(selected, Math.max(results.length - 1, 0));
 
