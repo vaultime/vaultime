@@ -66,6 +66,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Dates follow your region.** Ranges of days read in the order your region writes dates.
 - **A scan that finds no image keeps the cover.** Scan folder on a game whose folder holds no image leaves its cover as it was.
 - **Faster stats and tray.** A year of stats loads up to three times faster, and the tray answers a click at once even while Vaultime merges, restores or tidies its database.
+- **Your year in the type of the journal.** The picture Share your year makes sets its line about the year in the serif the journal reads in, as the rest of the app does.
 - **Screen readers name more.** Repeated pickers and the buttons of a row say which row they belong to, the live bar's stop button says what it stops, each hour of the week clock has a name, and the focus moves on when the control that held it goes away.
 
 ### Website

@@ -28,6 +28,10 @@ export interface CardLook {
 
 const MONA = "'Mona Sans Variable', system-ui, sans-serif";
 const GEIST = "'Geist Variable', system-ui, sans-serif";
+// Sentences about play, as font-prose in index.css sets them.
+const NEWSREADER = "'Newsreader Variable', Georgia, serif";
+const PROSE_WEIGHT = 420;
+const PROSE_TRACKING = -0.005;
 
 /** Accent shares of the calendar's heat levels, as the YearHeatmap classes have them. */
 const HEAT_ALPHAS = [0, 0.2, 0.35, 0.55, 0.75, 1];
@@ -108,14 +112,28 @@ function loadImage(src: string): Promise<HTMLImageElement | null> {
   return image;
 }
 
-/** Waits for the card's fonts, so the first drawing does not use a fallback. */
-async function cardFontsReady(): Promise<void> {
+/** The words of the card that vary, which may need more of a font than plain Latin. */
+function cardText(card: ShareCard): string {
+  const { before, em, after } = card.sentence;
+  const titles = card.games.map((game) => game.title);
+  return [before, em, after, card.pcName, card.longestSession?.title, ...titles].filter(Boolean).join(" ");
+}
+
+/**
+ * Waits for the card's fonts, so the first drawing does not use a fallback.
+ * Each font comes in parts by script, and the card's own words pick the parts.
+ */
+async function cardFontsReady(text: string): Promise<void> {
   if (typeof document === "undefined" || !document.fonts) return;
-  await Promise.all(
-    [`500 64px ${MONA}`, `italic 450 64px ${MONA}`, `400 64px ${GEIST}`, `600 64px ${GEIST}`].map((font) =>
-      document.fonts.load(font).catch(() => []),
-    ),
-  );
+  const faces = [
+    `500 64px ${MONA}`,
+    `400 64px ${GEIST}`,
+    `600 64px ${GEIST}`,
+    `${PROSE_WEIGHT} 64px ${NEWSREADER}`,
+    `italic ${PROSE_WEIGHT} 64px ${NEWSREADER}`,
+  ];
+  // The wordmark is on every card, so the Latin parts always load.
+  await Promise.all(faces.map((font) => document.fonts.load(font, `Vaultime ${text}`).catch(() => [])));
   await document.fonts.ready;
 }
 
@@ -126,7 +144,7 @@ export async function drawShareCard(
   options: ShareOptions,
   look: CardLook,
 ): Promise<void> {
-  await cardFontsReady();
+  await cardFontsReady(cardText(card));
   const games = gamesFor(card, options.format);
   const covers = new Map<string, HTMLImageElement | null>();
   await Promise.all(
@@ -417,7 +435,7 @@ class Painter {
   }
 
   proseFont(italic: boolean) {
-    this.font(MONA, this.scale.prose, 450, { italic, tracking: -0.01 });
+    this.font(NEWSREADER, this.scale.prose, PROSE_WEIGHT, { italic, tracking: PROSE_TRACKING });
   }
 
   runWidth(run: Run): number {
