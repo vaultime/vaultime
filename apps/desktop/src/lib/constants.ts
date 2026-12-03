@@ -446,6 +446,12 @@ export const TINT_LEVELS = {
   muted: { chroma: 0.06, dark: 0.77, light: 0.45 },
   wash: { chroma: 0.035, dark: 0.19, light: 0.965 },
 };
+/**
+ * The wash of a header in a tint, in percent of its box: its field color at
+ * `x` and `y`, reaching `width` and `height` far, and all wash from
+ * `washFrom` of the way out. The year card draws the same on its canvas.
+ */
+export const TINT_WASH_PERCENT = { x: 90, y: 0, width: 120, height: 150, washFrom: 60 };
 
 /**
  * Lightness of the marks that tell games apart, as in the journal, in dark

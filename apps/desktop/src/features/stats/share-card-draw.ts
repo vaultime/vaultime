@@ -6,7 +6,16 @@
 // type scale, the way index.css holds the app's.
 
 import { oklchToHex, type Oklch } from "@/lib/color";
-import { COVER_ASPECT, HOUR_MS, MINUTE_MS, SHARE_BACKDROP_SHRINK, SHARE_FORMATS, TINT_LEVELS } from "@/lib/constants";
+import {
+  BACKGROUND_SATURATION,
+  COVER_ASPECT,
+  HOUR_MS,
+  MINUTE_MS,
+  SHARE_BACKDROP_SHRINK,
+  SHARE_FORMATS,
+  TINT_LEVELS,
+  TINT_WASH_PERCENT,
+} from "@/lib/constants";
 import type { Phrase } from "@/lib/sentences";
 import {
   calendarGrid,
@@ -17,7 +26,7 @@ import {
   type ShareOptions,
   type StackBlock,
 } from "@/lib/share-card";
-import { accentColor, groundColor, type GroundId, type ThemeMode } from "@/lib/theme";
+import { accentColor, brandTintHue, groundColor, type GroundId, type ThemeMode } from "@/lib/theme";
 import { formatDate, formatHoursMinutes, formatHoursShort } from "@/lib/time";
 
 /** The player's look the card takes its colors from. */
@@ -41,10 +50,12 @@ const FUTURE_ALPHA = 0.4;
 const FEWEST_COVER_SLOTS = 3;
 /** Share of the ground over the blurred cover behind the card, at its top and where it ends, per format and mode. */
 const BACKDROP_DIM = {
-  wide: { dark: [0.8, 0.9], light: [0.84, 0.92] },
-  square: { dark: [0.78, 0.92], light: [0.82, 0.94] },
+  wide: { dark: [0.7, 0.86], light: [0.76, 0.9] },
+  square: { dark: [0.7, 0.9], light: [0.76, 0.92] },
   story: { dark: [0.6, 1], light: [0.7, 1] },
 } as const;
+/** Share of the story's backdrop from where a wash without art fades into the ground at its end. */
+const WASH_FADE_FROM = 0.5;
 
 /** The card's type scale and spacing per format. */
 const SCALES = {
@@ -157,7 +168,10 @@ export async function drawShareCard(
   const ctx = canvas.getContext("2d");
   if (!ctx) return;
   const painter = new Painter(ctx, cardColors(options.mode, look), SCALES[options.format]);
-  painter.background(width, height, games[0] ? (covers.get(games[0].gameId) ?? null) : null, options.format);
+  const lead = games[0];
+  // A card that names no game takes the tint of pages that are not about one.
+  const washHue = lead && lead.title !== null ? lead.hue : brandTintHue(options.mode, look.ground, look.accent);
+  painter.background(width, height, lead ? (covers.get(lead.gameId) ?? null) : null, washHue, options.format);
   const layout = { wide: drawWide, square: drawSquare, story: drawStory }[options.format];
   layout(painter, card, options, games, covers, width, height);
 }
@@ -319,32 +333,53 @@ class Painter {
     if (hasLetterSpacing(ctx)) ctx.letterSpacing = `${tracking * size}px`;
   }
 
-  background(width: number, height: number, cover: HTMLImageElement | null, format: ShareOptions["format"]) {
+  /**
+   * Behind the top of the card the top game's cover, blurred, or without one
+   * the wash of a tint in `washHue`, as a header of the app has it.
+   */
+  background(
+    width: number,
+    height: number,
+    cover: HTMLImageElement | null,
+    washHue: number | null,
+    format: ShareOptions["format"],
+  ) {
     const { ctx, colors } = this;
     ctx.fillStyle = colors.ground;
     ctx.fillRect(0, 0, width, height);
-    // The top game's cover, blurred, behind the top of the card.
     const band = format === "story" ? height * 0.55 : height;
-    if (cover) {
-      ctx.save();
-      ctx.beginPath();
-      ctx.rect(0, 0, width, band);
-      ctx.clip();
-      drawBlurred(ctx, cover, width, band);
-      ctx.restore();
-      const fade = ctx.createLinearGradient(0, 0, 0, band);
-      const [dimTop, dimEnd] = BACKDROP_DIM[format][colors.mode];
-      fade.addColorStop(0, withAlpha(colors.groundOklch, dimTop));
-      fade.addColorStop(1, withAlpha(colors.groundOklch, dimEnd));
-      ctx.fillStyle = fade;
-      ctx.fillRect(0, 0, width, band);
-    }
-    // A glow of the accent from the top corner.
-    const glow = ctx.createRadialGradient(width, 0, 0, width, 0, Math.max(width, height) * 0.8);
-    glow.addColorStop(0, hexAlpha(colors.accent, cover ? 0.14 : 0.2));
-    glow.addColorStop(1, hexAlpha(colors.accent, 0));
-    ctx.fillStyle = glow;
-    ctx.fillRect(0, 0, width, height);
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(0, 0, width, band);
+    ctx.clip();
+    if (cover) drawBlurred(ctx, cover, width, band);
+    else this.tintWash(washHue, width, band);
+    ctx.restore();
+    if (!cover && band === height) return;
+    // Art is dimmed where the words sit, a wash only fades into the ground below it.
+    const [dimTop, dimEnd] = cover ? BACKDROP_DIM[format][colors.mode] : [0, 1];
+    const fade = ctx.createLinearGradient(0, cover ? 0 : band * WASH_FADE_FROM, 0, band);
+    fade.addColorStop(0, withAlpha(colors.groundOklch, dimTop));
+    fade.addColorStop(1, withAlpha(colors.groundOklch, dimEnd));
+    ctx.fillStyle = fade;
+    ctx.fillRect(0, 0, width, band);
+  }
+
+  /** The wash of tintWash in lib/game-tint.ts over a box from the top left. */
+  tintWash(hue: number | null, width: number, height: number) {
+    const { ctx, colors } = this;
+    const { x, y, width: across, height: down, washFrom } = TINT_WASH_PERCENT;
+    const reach = { x: (width * across) / 100, y: (height * down) / 100 };
+    ctx.save();
+    // A unit circle stretched to the ellipse of the CSS gradient.
+    ctx.translate((width * x) / 100, (height * y) / 100);
+    ctx.scale(reach.x, reach.y);
+    const wash = ctx.createRadialGradient(0, 0, 0, 0, 0, 1);
+    wash.addColorStop(0, tintTone("fill", colors.mode, hue));
+    wash.addColorStop(washFrom / 100, tintTone("wash", colors.mode, hue));
+    ctx.fillStyle = wash;
+    ctx.fillRect((-width * x) / 100 / reach.x, (-height * y) / 100 / reach.y, width / reach.x, height / reach.y);
+    ctx.restore();
   }
 
   header(card: ShareCard, x: number, y: number, width: number) {
@@ -737,13 +772,9 @@ class Painter {
     if (image) {
       drawCovering(ctx, image, x, y, width, height);
     } else {
-      const mode = colors.mode;
-      const chroma = game.hue === null ? 0 : 1;
-      const tone = (role: "fill" | "ink") =>
-        oklchToHex({ lightness: TINT_LEVELS[role][mode], chroma: TINT_LEVELS[role].chroma * chroma, hue: game.hue ?? 0 });
-      ctx.fillStyle = tone("fill");
+      ctx.fillStyle = tintTone("fill", colors.mode, game.hue);
       ctx.fillRect(x, y, width, height);
-      ctx.fillStyle = tone("ink");
+      ctx.fillStyle = tintTone("ink", colors.mode, game.hue);
       const size = Math.max(12, width * 0.17);
       this.font(MONA, size, 500, { stretch: true, tracking: -0.015 });
       const lines = wrapWords(ctx, game.title ?? "", width - size, 3);
@@ -838,7 +869,10 @@ function drawBlurred(ctx: CanvasRenderingContext2D, image: HTMLImageElement, wid
   ctx.imageSmoothingEnabled = true;
   ctx.imageSmoothingQuality = "high";
   const radius = Math.round(width / SHARE_BACKDROP_SHRINK);
-  if (typeof (ctx as { filter?: unknown }).filter === "string") ctx.filter = `blur(${radius}px)`;
+  // As colorful as the art behind the app's window.
+  if (typeof (ctx as { filter?: unknown }).filter === "string") {
+    ctx.filter = `blur(${radius}px) saturate(${BACKGROUND_SATURATION})`;
+  }
   // Past the edges, so the blur does not fade out at them.
   ctx.drawImage(source, -radius * 2, -radius * 2, width + radius * 4, height + radius * 4);
   ctx.restore();
@@ -895,6 +929,12 @@ function drawLogoMark(ctx: CanvasRenderingContext2D, x: number, y: number, size:
   ctx.arc(32, 32.5, 3.4, 0, Math.PI * 2);
   ctx.fill();
   ctx.restore();
+}
+
+/** A color of a game's tint in `mode`, as the tint tokens of lib/theme.ts set it, grey without a hue. */
+function tintTone(role: keyof typeof TINT_LEVELS, mode: ThemeMode, hue: number | null): string {
+  const chroma = hue === null ? 0 : TINT_LEVELS[role].chroma;
+  return oklchToHex({ lightness: TINT_LEVELS[role][mode], chroma, hue: hue ?? 0 });
 }
 
 function withAlpha(color: Oklch, alpha: number): string {

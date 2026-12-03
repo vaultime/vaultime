@@ -67,6 +67,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A scan that finds no image keeps the cover.** Scan folder on a game whose folder holds no image leaves its cover as it was.
 - **Faster stats and tray.** A year of stats loads up to three times faster, and the tray answers a click at once even while Vaultime merges, restores or tidies its database.
 - **Your year in the type of the journal.** The picture Share your year makes sets its line about the year in the serif the journal reads in, as the rest of the app does.
+- **Your year in its own colors.** The picture of your year and the chapters of Year in games no longer glow in the accent. The picture shows more of the art of the game you played most, and where a game has no art, both take its colors as its page does, or the colors of your accent where no game is theirs.
 - **Screen readers name more.** Repeated pickers and the buttons of a row say which row they belong to, the live bar's stop button says what it stops, each hour of the week clock has a name, and the focus moves on when the control that held it goes away.
 
 ### Website

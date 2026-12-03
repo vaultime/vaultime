@@ -123,6 +123,12 @@ export function accentHues(accent: string): number[] {
   return color.grey ? [] : [color.hue];
 }
 
+/** The hue of the tint of pages that are not about one game: the accent's, a grey accent the ground's. */
+export function brandTintHue(mode: ThemeMode, groundId: GroundId, accent: string): number {
+  const color = accentColor(accent, mode);
+  return Math.round(color.grey ? GROUNDS[groundId].hue : color.hue);
+}
+
 /** The mode a choice stands for, given whether the system is dark. */
 export function resolveMode(choice: ModeChoice, systemDark: boolean): ThemeMode {
   if (choice === "system") return systemDark ? "dark" : "light";
@@ -172,9 +178,7 @@ export function themeTokens(mode: ThemeMode, groundId: GroundId, accent: string,
     chroma: color.grey ? 0 : levels.inkChroma,
     hue: color.hue,
   });
-  // Tints of pages that are not about one game take the accent's hue, a grey
-  // accent the ground's.
-  tokens["--accent-hue"] = String(Math.round(color.grey ? ground.hue : color.hue));
+  tokens["--accent-hue"] = String(brandTintHue(mode, groundId, accent));
 
   for (const [name, signal] of Object.entries(SIGNAL_LEVELS)) {
     tokens[`--${name}`] = formatOklch(signal[mode]);

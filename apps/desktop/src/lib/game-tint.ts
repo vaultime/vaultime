@@ -12,6 +12,7 @@ import {
   MARK_TINTED_GREY_CHROMA,
   TINT_LEVELS,
   TINT_MIN_ALPHA,
+  TINT_WASH_PERCENT,
   TINT_SAMPLE_PX,
 } from "@/lib/constants";
 import { maxSrgbChroma, srgbToOklab } from "@/lib/color";
@@ -76,6 +77,13 @@ function tintForHue(hue: number): GameTint {
 
 /** The accent color, for pages that are not about one game. */
 export const BRAND_TINT = tintFromHue("var(--accent-hue)", 1, []);
+
+/** The background of a header in `tint`, which a background picture shows through as far as `--header-alpha` lets it. */
+export function tintWash(tint: GameTint): string {
+  const seeThrough = (color: string) => `color-mix(in oklab, ${color} var(--header-alpha), transparent)`;
+  const { x, y, width, height, washFrom } = TINT_WASH_PERCENT;
+  return `radial-gradient(${width}% ${height}% at ${x}% ${y}%, ${seeThrough(tint.fill)} 0%, ${seeThrough(tint.wash)} ${washFrom}%)`;
+}
 
 /** A stable tint per title, for games without artwork. */
 export function tintForTitle(title: string): GameTint {

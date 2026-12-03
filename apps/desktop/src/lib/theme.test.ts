@@ -4,7 +4,7 @@
 import { describe, expect, it } from "vitest";
 import { contrastRatio } from "@/test/contrast";
 import { hexToOklch, oklchToHex, type Oklch } from "./color";
-import { ACCENT_MIN_CHROMA, GAME_ACCENT, TINT_LEVELS } from "./constants";
+import { ACCENT_MIN_CHROMA, GAME_ACCENT, GROUNDS, TINT_LEVELS } from "./constants";
 import { markColors } from "./game-tint";
 import {
   ACCENT_SWATCH_IDS,
@@ -13,6 +13,7 @@ import {
   accentColor,
   accentHues,
   accentInUse,
+  brandTintHue,
   resolveMode,
   themeTokens,
   windowLook,
@@ -183,6 +184,15 @@ describe("accentColor", () => {
 
   it("falls back to the neutral accent for an unknown value", () => {
     expect(accentColor("nonsense", "dark").grey).toBe(true);
+  });
+});
+
+describe("brandTintHue", () => {
+  it("takes the accent's hue, and the ground's for a grey accent", () => {
+    for (const mode of MODES) {
+      expect(brandTintHue(mode, "midnight", "#808080")).toBe(Math.round(GROUNDS.midnight.hue));
+      expect(Math.abs(brandTintHue(mode, "midnight", "#ff0000") - hexToOklch("#ff0000")!.hue)).toBeLessThan(1);
+    }
   });
 });
 
