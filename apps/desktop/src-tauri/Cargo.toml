@@ -132,6 +132,11 @@ cast_possible_wrap = "allow"
 # typed empty array.
 assert_is_empty = "allow"
 
+# The symbol table only serves a debugger, and a panic logs its message and
+# place without it. It was a third of each library in the Android app.
+[profile.release]
+strip = "symbols"
+
 # Tests and `tauri dev` decode, scale and draw artwork too, stretch
 # passwords, sign every ledger entry and run SQLite, which takes many seconds
 # unoptimized. Only these crates build optimized there.
