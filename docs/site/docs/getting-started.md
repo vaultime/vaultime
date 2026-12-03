@@ -103,8 +103,8 @@ Hiding is for privacy, not for programs that are no games. A hidden game is left
 ## Get around
 
 - The rail on the left leads to Home, the journal, the stats and your library by launcher. See [Home and the library](library.md).
-- ++Ctrl+K++, or the search at the top of every page, opens the command palette. It finds any game, launcher, page or setting and runs common actions like **Save a backup** or **Check for updates**.
-- ++Ctrl+F++ finds a game in your library.
+- ++Ctrl+K++, ++Cmd+K++ on a Mac, or the search at the top of every page, opens the command palette. It finds any game, launcher, page or setting and runs common actions like **Save a backup** or **Check for updates**.
+- ++Ctrl+F++, ++Cmd+F++ on a Mac, finds a game in your library.
 - The live bar at the bottom shows the running game with its timer and how much of it was active.
 
 ## In the background

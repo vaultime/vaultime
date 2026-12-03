@@ -13,6 +13,14 @@ import { DEMO } from "./demo";
 /** A build for a phone, as the Tauri CLI makes it for Android. */
 export const PHONE = import.meta.env.TAURI_ENV_PLATFORM === "android";
 
+/** A build for a Mac. */
+export const MAC = import.meta.env.TAURI_ENV_PLATFORM === "darwin";
+
+/** How a shortcut with Ctrl, or Command on a Mac, and `key` reads: "Ctrl K", "⌘K" on a Mac. */
+export function shortcutLabel(key: string): string {
+  return MAC ? `⌘${key}` : `Ctrl ${key}`;
+}
+
 /**
  * What the pages call a device that keeps playtime: a PC on a desktop, and a
  * device on Android, which may be a phone, a tablet or a Chromebook.

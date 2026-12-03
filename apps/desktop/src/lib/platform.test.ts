@@ -50,6 +50,25 @@ describe("what a build can do", () => {
   });
 });
 
+describe("the label of a shortcut", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.resetModules();
+  });
+
+  it("names Command on a Mac and Ctrl elsewhere", async () => {
+    for (const [platform, label] of [
+      ["darwin", "⌘K"],
+      ["windows", "Ctrl K"],
+      ["linux", "Ctrl K"],
+    ]) {
+      vi.resetModules();
+      vi.stubEnv("TAURI_ENV_PLATFORM", platform);
+      expect((await import("./platform")).shortcutLabel("K")).toBe(label);
+    }
+  });
+});
+
 // Lines that mean a PC on every device: the PC a session slept on, a PC
 // with a Steam account and the log.
 const A_PC_ANYWHERE = ["the PC slept", "another PC with your Steam account", "logFailure("];

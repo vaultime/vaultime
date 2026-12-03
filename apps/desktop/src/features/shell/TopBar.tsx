@@ -4,7 +4,7 @@
 import type { ReactNode } from "react";
 import { useNavigate } from "react-router";
 import { ChevronLeft, ChevronRight, Search } from "lucide-react";
-import { PHONE } from "@/lib/platform";
+import { PHONE, shortcutLabel } from "@/lib/platform";
 import { cn } from "@/lib/utils";
 import { useFurthestPlace, useHistoryPlace } from "./history";
 
@@ -37,7 +37,7 @@ export function TopBar({ scrolled, onSearch }: { scrolled: boolean; onSearch: ()
           <span className="block truncate @min-[18em]:hidden">Search</span>
         </span>
         <kbd className="shrink-0 rounded-[5px] px-1.5 py-0.5 font-mono text-fine ring-1 ring-glint/12 ring-inset pointer-coarse:hidden">
-          Ctrl K
+          {shortcutLabel("K")}
         </kbd>
       </button>
       {/* As wide as the two buttons, so the search sits in the middle. */}
