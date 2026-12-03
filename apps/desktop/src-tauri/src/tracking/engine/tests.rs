@@ -1295,6 +1295,43 @@ fn a_failed_write_leaves_the_tick_for_the_next_one() {
 }
 
 #[test]
+fn a_flag_that_fails_to_store_is_raised_again_by_the_next_tick() {
+    let mut d = driven();
+    d.ticks(2, true);
+    let before = (
+        d.session.last_wall_at,
+        d.session.last_tick_at,
+        d.session.runtime_ms,
+    );
+    let run = |db: &Database, sql: &str| {
+        db.with_conn(|conn| conn.execute_batch(sql).map_err(crate::db::repo::map_db))
+            .unwrap();
+    };
+    run(
+        &d.f.db,
+        "CREATE TEMP TRIGGER refuse_flag BEFORE INSERT ON session_events
+         WHEN NEW.event_type = 'integrity_flagged'
+         BEGIN SELECT RAISE(ABORT, 'refused'); END;",
+    );
+
+    // Half a minute more on the wall clock, below the drift a session may
+    // build up, so only this tick's step tells.
+    assert!(d.try_tick(true, chrono::Duration::seconds(35)).is_err());
+    assert_eq!(
+        (
+            d.session.last_wall_at,
+            d.session.last_tick_at,
+            d.session.runtime_ms
+        ),
+        before
+    );
+    run(&d.f.db, "DROP TRIGGER refuse_flag");
+    d.ticks(1, true);
+    assert_eq!(d.session.integrity_status, integrity::STATUS_SUSPICIOUS);
+    assert_eq!(d.events("integrity_flagged").len(), 1);
+}
+
+#[test]
 fn a_gap_stores_the_time_before_it_first() {
     let mut d = driven();
     d.ticks(3, true);

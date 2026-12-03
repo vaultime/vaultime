@@ -74,10 +74,9 @@ pub(super) fn apply_observation(
 
     // The previous tick, where a checkpoint that closes a stretch belongs.
     let previous_wall = session.last_wall_at;
-    // The clocks move on only once the checkpoint or gap before them was
-    // stored, so a tick whose checkpoint or gap fails to store is taken
-    // again in full by the next one. The flag comes after them, and one that
-    // fails to store is lost unless a later tick finds a reason of its own.
+    // The clocks move on only once the checkpoint, gap or flag before them
+    // was stored, so a tick whose write fails is taken again in full by the
+    // next one, which still sees a step of the wall clock.
     let move_clocks = |session: &mut ActiveSession, tick_at: Instant| {
         session.last_tick_at = tick_at;
         session.last_wall_at = current_wall;
@@ -113,31 +112,12 @@ pub(super) fn apply_observation(
     {
         save_checkpoint(db, session, previous_wall, now)?;
     }
-    // Only whole milliseconds count, so the rest stays for the next tick
-    // and the drift check never sees it pile up.
-    let counted_to = session.last_tick_at + Duration::from_millis(delta_ms.unsigned_abs());
-    move_clocks(session, counted_to);
-    session.last_tick_active = Some(active);
-
-    session.runtime_ms += delta_ms;
-    if active {
-        session.active_ms += delta_ms;
-    } else {
-        session.idle_ms += delta_ms;
-    }
-
+    let runtime_ms = session.runtime_ms + delta_ms;
     let wall_elapsed_ms = current_wall
         .signed_duration_since(session.started_at_wall)
         .num_milliseconds()
         .max(0);
-    let drift_ms = wall_elapsed_ms - session.skipped_wall_ms - session.runtime_ms;
-    session.last_checkpoint_fields = Checkpoint {
-        runtime_ms: session.runtime_ms,
-        active_ms: session.active_ms,
-        idle_ms: session.idle_ms,
-        wall_elapsed_ms,
-        drift_ms,
-    };
+    let drift_ms = wall_elapsed_ms - session.skipped_wall_ms - runtime_ms;
 
     let mut flagged = false;
     if let Some(reason) = detect_integrity_reason(wall_delta_ms, delta_ms, drift_ms)
@@ -146,7 +126,7 @@ pub(super) fn apply_observation(
         sessions::flag_session_suspicious(
             db,
             &session.session_id,
-            session.runtime_ms,
+            runtime_ms,
             wall_elapsed_ms,
             drift_ms,
             reason,
@@ -156,6 +136,26 @@ pub(super) fn apply_observation(
         db.bump_revision();
         flagged = true;
     }
+
+    // Only whole milliseconds count, so the rest stays for the next tick
+    // and the drift check never sees it pile up.
+    let counted_to = session.last_tick_at + Duration::from_millis(delta_ms.unsigned_abs());
+    move_clocks(session, counted_to);
+    session.last_tick_active = Some(active);
+
+    session.runtime_ms = runtime_ms;
+    if active {
+        session.active_ms += delta_ms;
+    } else {
+        session.idle_ms += delta_ms;
+    }
+    session.last_checkpoint_fields = Checkpoint {
+        runtime_ms,
+        active_ms: session.active_ms,
+        idle_ms: session.idle_ms,
+        wall_elapsed_ms,
+        drift_ms,
+    };
 
     if flagged || now.saturating_duration_since(session.stored_at) >= CHECKPOINT_INTERVAL {
         save_checkpoint(db, session, current_wall, now)?;
