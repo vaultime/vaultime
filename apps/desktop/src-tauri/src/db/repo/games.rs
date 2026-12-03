@@ -190,24 +190,25 @@ fn link_in(conn: &rusqlite::Connection, game_id: &str, linked_game_id: Option<&s
 }
 
 pub fn create_game(db: &Database, input: &CreateGame) -> Result<Game> {
+    db.with_conn(|conn| create_game_in(conn, input))
+}
+
+/// `create_game` on `conn`, as in a transaction of the caller.
+pub(crate) fn create_game_in(conn: &rusqlite::Connection, input: &CreateGame) -> Result<Game> {
     let id = uuid::Uuid::new_v4().to_string();
-
-    db.with_conn(|conn| {
-        conn.execute(
-            "INSERT INTO games (id, title, executable_path, install_folder, launcher_source)
-             VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![
-                id,
-                input.title,
-                input.executable_path,
-                input.install_folder,
-                input.launcher_source,
-            ],
-        )?;
-
-        conn.query_row("SELECT * FROM games WHERE id = ?1", [&id], row_to_game)
-            .map_err(map_db)
-    })
+    conn.execute(
+        "INSERT INTO games (id, title, executable_path, install_folder, launcher_source)
+         VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![
+            id,
+            input.title,
+            input.executable_path,
+            input.install_folder,
+            input.launcher_source,
+        ],
+    )?;
+    conn.query_row("SELECT * FROM games WHERE id = ?1", [&id], row_to_game)
+        .map_err(map_db)
 }
 
 /// Hidden games included, ordered by title.
@@ -329,7 +330,16 @@ pub fn set_favorite(db: &Database, id: &str, favorite: bool) -> Result<Game> {
 
 /// Stores the launcher's own id for a game. The rest of its metadata stays.
 pub fn set_launcher_id(db: &Database, id: &str, launcher_id: &str) -> Result<Game> {
-    change_metadata(db, id, |metadata| {
+    db.with_transaction(|conn| set_launcher_id_in(conn, id, launcher_id))
+}
+
+/// `set_launcher_id` on `conn`, as in a transaction of the caller.
+pub(crate) fn set_launcher_id_in(
+    conn: &rusqlite::Connection,
+    id: &str,
+    launcher_id: &str,
+) -> Result<Game> {
+    change_metadata_in(conn, id, |metadata| {
         metadata.launcher_id = Some(launcher_id.to_owned());
     })
 }
@@ -349,24 +359,29 @@ pub(crate) fn change_metadata(
     id: &str,
     change: impl FnOnce(&mut GameMetadata),
 ) -> Result<Game> {
-    db.with_transaction(|conn| {
-        let game = conn.query_row("SELECT * FROM games WHERE id = ?1", [id], row_to_game)?;
-        let mut metadata: GameMetadata =
-            serde_json::from_str(&game.metadata_json).unwrap_or_default();
-        let before = serde_json::to_string(&metadata).ok();
-        change(&mut metadata);
-        let metadata_json = serde_json::to_string(&metadata)
-            .map_err(|error| VaultimeError::Database(format!("invalid metadata json: {error}")))?;
-        if before.as_ref() == Some(&metadata_json) {
-            return Ok(game);
-        }
-        conn.execute(
-            "UPDATE games SET metadata_json = ?1, updated_at = datetime('now') WHERE id = ?2",
-            params![metadata_json, id],
-        )?;
-        conn.query_row("SELECT * FROM games WHERE id = ?1", [id], row_to_game)
-            .map_err(map_db)
-    })
+    db.with_transaction(|conn| change_metadata_in(conn, id, change))
+}
+
+fn change_metadata_in(
+    conn: &rusqlite::Connection,
+    id: &str,
+    change: impl FnOnce(&mut GameMetadata),
+) -> Result<Game> {
+    let game = conn.query_row("SELECT * FROM games WHERE id = ?1", [id], row_to_game)?;
+    let mut metadata: GameMetadata = serde_json::from_str(&game.metadata_json).unwrap_or_default();
+    let before = serde_json::to_string(&metadata).ok();
+    change(&mut metadata);
+    let metadata_json = serde_json::to_string(&metadata)
+        .map_err(|error| VaultimeError::Database(format!("invalid metadata json: {error}")))?;
+    if before.as_ref() == Some(&metadata_json) {
+        return Ok(game);
+    }
+    conn.execute(
+        "UPDATE games SET metadata_json = ?1, updated_at = datetime('now') WHERE id = ?2",
+        params![metadata_json, id],
+    )?;
+    conn.query_row("SELECT * FROM games WHERE id = ?1", [id], row_to_game)
+        .map_err(map_db)
 }
 
 #[cfg(test)]

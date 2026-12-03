@@ -120,16 +120,19 @@ pub fn add(
     if let Some(game) = find(db, package)? {
         return Ok(game);
     }
-    let game = games::create_game(
-        db,
-        &CreateGame {
-            title: title.trim().to_owned(),
-            executable_path: None,
-            install_folder: None,
-            launcher_source: Some(ANDROID_SOURCE.into()),
-        },
-    )?;
-    let game = games::set_launcher_id(db, &game.id, package)?;
+    // At once, as a game without its package never matches.
+    let game = db.with_transaction(|conn| {
+        let game = games::create_game_in(
+            conn,
+            &CreateGame {
+                title: title.trim().to_owned(),
+                executable_path: None,
+                install_folder: None,
+                launcher_source: Some(ANDROID_SOURCE.into()),
+            },
+        )?;
+        games::set_launcher_id_in(conn, &game.id, package)
+    })?;
     if let Some(png) = png
         && let Err(error) =
             app_icon::add_icon_cover(db, asset_manager, &game.id, icons_dir, package, png)
@@ -280,5 +283,25 @@ mod tests {
                 .map(|found| found.id),
             Some(game.id)
         );
+    }
+
+    #[test]
+    fn a_game_whose_package_is_not_written_is_not_added() {
+        integrity::ledger::act_as(Some(&integrity::ledger::test_pc("phone")));
+        let dir = crate::test_support::scratch("phone-games-unwritten");
+        let db = Database::open_in_memory().unwrap();
+        devices::ensure_device(&db, "phone", "android", "0.8.0").unwrap();
+        let assets = AssetManager::new(dir.join(ASSET_CACHE_DIR));
+        db.with_conn(|conn| {
+            conn.execute_batch(
+                "CREATE TEMP TRIGGER refuse_package BEFORE UPDATE OF metadata_json ON games
+                 BEGIN SELECT RAISE(ABORT, 'refused'); END;",
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+        assert!(add(&db, &assets, &dir, "com.example.puzzle", "Puzzle", None).is_err());
+        assert!(games::list_all_games(&db).unwrap().is_empty());
     }
 }
