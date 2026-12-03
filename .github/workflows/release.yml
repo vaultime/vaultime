@@ -299,7 +299,24 @@ jobs:
           done
           version=$(jq -r .version apps/desktop/src-tauri/tauri.conf.json)
           mkdir -p apk
+          # The APK for both keeps the name the download links point at.
           cp "$(tail -n 1 "$RUNNER_TEMP/android-build.log")" "apk/Vaultime_${version}_android.apk"
+          for abi in arm64 x86_64; do
+            cp "$(grep -E "^/.*/app-$abi-release\.apk$" "$RUNNER_TEMP/android-build.log")" \
+              "apk/Vaultime_${version}_android-$abi.apk"
+          done
+          ls -l apk
+      # Stores that take the APKs a project builds itself cap one at 30 MB,
+      # so the one for phones stays below that.
+      - name: Check the size of the APK for phones
+        env:
+          APK_MAX_BYTES: 30000000
+        run: |
+          size=$(stat -c %s apk/Vaultime_*_android-arm64.apk)
+          if [ "$size" -gt "$APK_MAX_BYTES" ]; then
+            echo "::error::The APK for phones has $size bytes, more than the $APK_MAX_BYTES stores take."
+            exit 1
+          fi
       - name: Keep the APK
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:

@@ -29,7 +29,7 @@ When a package manager installed Vaultime and its package says so, Vaultime leav
 
 ### Updates
 
-Vaultime looks for a new version when it starts and every few hours. When one is out, a banner offers **Update and restart**. You can also look by hand under Settings, About, with **Check now**. Vaultime 0.7 and earlier look for updates at an address that is gone, so install the newest version once from the [website](https://vaultime.org/#download). On Android a new version comes as a new download. Settings, About says when one is out and leads to the download page, and Vaultime asks the website only when you open Settings, never in the background.
+Vaultime looks for a new version when it starts and every few hours. When one is out, a banner offers **Update and restart**. You can also look by hand under Settings, About, with **Check now**. Vaultime 0.7 and earlier look for updates at an address that is gone, so install the newest version once from the [website](https://vaultime.org/#download). On Android a new version comes as a new download. Settings, About says when one is out and leads to the download page, and Vaultime asks the website only when you open Settings, never in the background. To get new versions without looking, an app like [Obtainium](https://github.com/ImranR98/Obtainium) can watch the releases of `https://github.com/vaultime/vaultime` on GitHub and install each new one. Pick the APK that ends in `android-arm64.apk` for a phone.
 
 After an update, a line over the page offers **See what's new**, the changes of the new version under the covers of the games you played last. It comes once per version and never on a fresh install. **What's new** under Settings, About, or in the command palette shows them again.
 

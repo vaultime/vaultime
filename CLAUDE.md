@@ -218,7 +218,9 @@ publishes under, which never changes once published, while the desktop keeps
 `com.vaultime.app`, the name of its data folders and keyring entries.
 `bash scripts/android-build.sh [target ...]` builds the APK in
 Docker into `dist-android/`, for phones (aarch64) unless told x86_64 for the
-emulator, as the Tauri CLI on Windows needs Developer Mode.
+emulator, as the Tauri CLI on Windows needs Developer Mode. With more than
+one target it builds one APK of each beside the one for all, as the release
+does, which keeps the one for phones under the 30 MB some stores take.
 `packaging/android/smoke-test.sh` installs and starts an APK with adb, as CI
 does in the emulator. A release build signs with the key at
 `VAULTIME_ANDROID_KEYSTORE`, which the release workflow takes from its

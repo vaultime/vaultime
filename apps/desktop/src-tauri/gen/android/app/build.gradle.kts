@@ -71,6 +71,12 @@ android {
     buildFeatures {
         buildConfig = true
     }
+    // Compressed, the core's library takes a third of its size, so the APK
+    // for phones stays well under what stores take. Android unpacks it once
+    // when it installs the app.
+    packaging {
+        jniLibs.useLegacyPackaging = true
+    }
 }
 
 kotlin {
