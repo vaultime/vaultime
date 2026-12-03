@@ -7,10 +7,15 @@
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
+#[cfg(target_os = "macos")]
+mod game_controller;
 #[cfg(any(windows, test))]
 mod hid;
 #[cfg(windows)]
 mod raw_input;
+
+#[cfg(target_os = "macos")]
+use game_controller as imp;
 
 /// Time since the last controller input, `None` until there was some. The
 /// tracker calls this once per tick, which also collects the input.
@@ -36,13 +41,13 @@ pub fn connected_count() -> usize {
 
 /// Sticks and triggers jitter, so an axis only counts once it travels a
 /// real distance from where it last counted.
-#[cfg(any(windows, target_os = "linux", test))]
+#[cfg(any(windows, target_os = "linux", target_os = "macos", test))]
 struct Axis {
     anchor: i64,
     step: u64,
 }
 
-#[cfg(any(windows, target_os = "linux", test))]
+#[cfg(any(windows, target_os = "linux", target_os = "macos", test))]
 impl Axis {
     fn new(value: i64, minimum: i64, maximum: i64) -> Self {
         Self {
@@ -58,6 +63,38 @@ impl Axis {
             self.anchor = value;
         }
         moved
+    }
+}
+
+/// A controller read as a whole: its pressed buttons as bits and its axes.
+/// A changed button counts as input, an axis only past its noise.
+#[cfg(any(target_os = "macos", test))]
+struct Pad<const AXES: usize> {
+    pressed: u32,
+    axes: [Axis; AXES],
+}
+
+#[cfg(any(target_os = "macos", test))]
+impl<const AXES: usize> Pad<AXES> {
+    /// A pad at its current values, each axis with its minimum and maximum.
+    fn new(pressed: u32, values: [i64; AXES], ranges: [(i64, i64); AXES]) -> Self {
+        Self {
+            pressed,
+            axes: std::array::from_fn(|index| {
+                let (minimum, maximum) = ranges[index];
+                Axis::new(values[index], minimum, maximum)
+            }),
+        }
+    }
+
+    /// Whether the pad changed since the last input it counted.
+    fn changed(&mut self, pressed: u32, values: [i64; AXES]) -> bool {
+        let buttons = std::mem::replace(&mut self.pressed, pressed) != pressed;
+        let mut moved = false;
+        for (axis, value) in self.axes.iter_mut().zip(values) {
+            moved |= axis.moved_to(value);
+        }
+        buttons || moved
     }
 }
 
@@ -438,7 +475,7 @@ mod imp {
     pub(super) const TEST_EV_ABS: u16 = EV_ABS;
 }
 
-#[cfg(not(any(windows, target_os = "linux")))]
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 mod imp {
     pub const STRATEGY: &str = "none";
 
@@ -482,6 +519,22 @@ mod tests {
         let mut hat = super::Axis::new(0, -1, 1);
         assert!(hat.moved_to(1));
         assert!(hat.moved_to(0));
+    }
+
+    #[test]
+    fn pads_count_button_changes_and_real_moves_only() {
+        const BUTTON_A: u32 = 1;
+        let mut pad = super::Pad::new(0, [0, 0], [(-32_767, 32_767), (0, 32_767)]);
+        assert!(
+            !pad.changed(0, [900, 1_500]),
+            "noise on a stick and a trigger"
+        );
+        assert!(pad.changed(BUTTON_A, [900, 1_500]));
+        assert!(!pad.changed(BUTTON_A, [900, 1_500]), "a held button");
+        assert!(pad.changed(0, [900, 1_500]), "letting go");
+        assert!(pad.changed(0, [20_000, 1_500]));
+        assert!(pad.changed(0, [20_000, 30_000]));
+        assert!(!pad.changed(0, [19_000, 29_000]));
     }
 
     #[cfg(windows)]

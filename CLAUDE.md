@@ -33,8 +33,8 @@ cloud service. Its VPS only hosts the website and the downloads.
   (`packaging/macos/smoke-test.sh`) and keeps it as a workflow artifact,
   never published until someone tested its tracking on a real Mac. It reads
   the frontmost app from AppKit and the idle time from Quartz, neither of
-  which asks for a permission, sees no controllers yet and leaves updates to
-  the website.
+  which asks for a permission, reads controllers through GameController
+  and leaves updates to the website.
 - The Android app is the same core and pages. `boot` is the start every app
   shares. The desktop shell in `desktop.rs` adds the tracker, discovery, the
   tray, the window and the login item on top, the phone shell in `phone/`
@@ -79,7 +79,9 @@ cloud service. Its VPS only hosts the website and the downloads.
 - Controller input counts as activity: XInput and Raw Input HID reports on
   Windows, with the report layouts of Steam, PlayStation and Switch
   controllers that Steam switches them to, the evdev devices of controllers
-  on Linux. Never open keyboards or mice directly. Raw Input listens only to
+  on Linux, and GameController's extended gamepads on macOS 11.3 and later,
+  read only on the main queue through a handler that sets an atomic for
+  the tracker. Never open keyboards or mice directly. Raw Input listens only to
   the controller usages of Generic Desktop, as vendor pages carry keyboard
   and mouse data too, so Steam controllers are opened by their device path.
 

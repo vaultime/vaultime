@@ -76,6 +76,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Less memory in the tray on Windows.** While Vaultime waits in the tray, its window gives back the memory it can spare, and takes it again when it opens.
 - **Screen readers name more.** Repeated pickers and the buttons of a row say which row they belong to, the live bar's stop button says what it stops, each hour of the week clock has a name, and the focus moves on when the control that held it goes away.
 
+### macOS preview
+
+- **Controllers count on a Mac.** From macOS 11.3, the buttons, sticks and triggers of the controllers macOS supports count as activity, also while a game is in front, so a game played on a controller no longer turns idle.
+
 ### Website
 
 - **A new address.** The website, its downloads and the update check moved to [vaultime.org](https://vaultime.org). Vaultime 0.7 and earlier look for updates at the old address, which is gone, so install this version once from the website.

@@ -22,6 +22,7 @@ const IDLE: Record<string, { title: string; description: string }> = {
 const CONTROLLERS: Record<string, { title: string; description: string }> = {
   xinput_hid: { title: "XInput and HID", description: "Xbox, PlayStation, Steam, Switch and other controllers count as input." },
   evdev: { title: "Controller devices", description: "Every connected controller counts as input." },
+  game_controller: { title: "Game Controller framework", description: "The controllers macOS supports count as input." },
 };
 
 const NO_CONTROLLERS = { title: "Not read", description: "Only the keyboard and mouse count as input here." };

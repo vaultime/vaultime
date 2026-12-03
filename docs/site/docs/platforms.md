@@ -54,7 +54,7 @@ Download `Vaultime.apk` from the [download section](https://vaultime.org/#downlo
 A preview for Apple silicon and Intel Macs is built and started with every release, but it is not offered for download until someone has tested its tracking on a real Mac. If you would like to test it, say so in an issue on [GitHub](https://github.com/vaultime/vaultime/issues).
 
 - Vaultime asks macOS which app is in front and how long ago you last used the keyboard, mouse or trackpad. Neither needs a permission.
-- Controllers do not count as activity on a Mac yet, so a game you play only with a controller turns idle.
+- Controllers count as activity from macOS 11.3, also while a game is in front: Xbox, PlayStation and the other controllers macOS supports, through Apple's Game Controller framework. Their buttons, sticks and triggers count, their motion sensors do not. macOS 15.4 kept controller input from apps in the background, which macOS 15.5 fixed.
 - With its window closed, Vaultime waits in the menu bar, where its mark takes the color of the bar instead of your accent. A click on the mark opens its menu, and a click on Vaultime in the Dock brings the window back.
 - The preview is not signed by Apple, so macOS asks before it opens the first time. Open it from System Settings, Privacy & Security, with **Open Anyway**.
 - It does not update itself. A newer preview comes as a new download.
