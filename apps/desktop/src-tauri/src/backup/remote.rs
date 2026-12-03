@@ -27,10 +27,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use walkdir::WalkDir;
 use zeroize::Zeroize;
-use zip::CompressionMethod;
-use zip::write::SimpleFileOptions;
 
 use super::crypto::{self, ArtworkNamer, Opener};
+use super::files::{create_archive, extract_archive, relative_path};
 use super::fingerprint;
 use super::merge::instant;
 use super::writer::{self, OwnKeys, Step, Writer};
@@ -42,9 +41,9 @@ use crate::backup::{
 use crate::cloud::client::{Answer, Refusal, Server, read, read_answer};
 use crate::cloud::session::Online;
 use crate::constants::{
-    ARCHIVE_FILE_MODE, ASSET_CACHE_DIR, BACKUP_KEY_BYTES, CLOUD_AUTO_BACKUP_INTERVAL_SECS,
-    CLOUD_AUTO_BACKUP_SETTING, CLOUD_TRANSFER_TIMEOUT, CLOUD_UPLOADED_SETTING, DATABASE_FILE,
-    MAX_ARTWORK_IDS_PER_REQUEST, PHONE_CLOUD_BACKUP_INTERVAL_SECS,
+    ASSET_CACHE_DIR, BACKUP_KEY_BYTES, CLOUD_AUTO_BACKUP_INTERVAL_SECS, CLOUD_AUTO_BACKUP_SETTING,
+    CLOUD_TRANSFER_TIMEOUT, CLOUD_UPLOADED_SETTING, DATABASE_FILE, MAX_ARTWORK_IDS_PER_REQUEST,
+    PHONE_CLOUD_BACKUP_INTERVAL_SECS,
 };
 use crate::db::connection::Database;
 use crate::db::repo::{devices, settings};
@@ -1263,98 +1262,8 @@ fn create_staging_dir(app_dir: &Path, operation: &str) -> Result<PathBuf> {
     Ok(staging_dir)
 }
 
-fn relative_path(root: &Path, path: &Path) -> Result<String> {
-    Ok(path
-        .strip_prefix(root)
-        .map_err(|error| {
-            VaultimeError::Backup(format!(
-                "failed to normalize backup path {}: {error}",
-                path.display()
-            ))
-        })?
-        .to_string_lossy()
-        .replace('\\', "/"))
-}
-
-/// Zips the files of `source_dir` whose relative path `include` accepts.
-fn create_archive(
-    source_dir: &Path,
-    destination_path: &Path,
-    include: impl Fn(&str) -> bool,
-) -> Result<()> {
-    let archive_file = File::create(destination_path).map_err(map_backup_io)?;
-    let mut archive = zip::ZipWriter::new(archive_file);
-    let options = SimpleFileOptions::default()
-        .compression_method(CompressionMethod::Deflated)
-        .unix_permissions(ARCHIVE_FILE_MODE);
-
-    for entry in WalkDir::new(source_dir).min_depth(1) {
-        let entry = entry.map_err(|error| {
-            VaultimeError::Backup(format!(
-                "failed to walk backup directory {}: {error}",
-                source_dir.display()
-            ))
-        })?;
-
-        if !entry.file_type().is_file() {
-            continue;
-        }
-
-        let relative_path = relative_path(source_dir, entry.path())?;
-        if !include(&relative_path) {
-            continue;
-        }
-
-        archive
-            .start_file(relative_path, options)
-            .map_err(map_zip_error)?;
-
-        let mut file = File::open(entry.path()).map_err(map_backup_io)?;
-        std::io::copy(&mut file, &mut archive).map_err(map_backup_io)?;
-    }
-
-    archive.finish().map_err(map_zip_error)?;
-    Ok(())
-}
-
-fn extract_archive(archive_path: &Path, destination_dir: &Path) -> Result<()> {
-    fs::create_dir_all(destination_dir).map_err(map_backup_io)?;
-    let archive_file = File::open(archive_path).map_err(map_backup_io)?;
-    let mut archive = zip::ZipArchive::new(archive_file).map_err(map_zip_error)?;
-
-    for index in 0..archive.len() {
-        let mut entry = archive.by_index(index).map_err(map_zip_error)?;
-        let enclosed_name = entry.enclosed_name().ok_or_else(|| {
-            VaultimeError::Backup(format!(
-                "backup archive entry contains an unsafe path: {}",
-                String::from_utf8_lossy(entry.name_raw())
-            ))
-        })?;
-        let target_path = destination_dir.join(enclosed_name);
-
-        if entry.is_dir() {
-            fs::create_dir_all(&target_path).map_err(map_backup_io)?;
-            continue;
-        }
-
-        if let Some(parent) = target_path.parent() {
-            fs::create_dir_all(parent).map_err(map_backup_io)?;
-        }
-
-        let mut file = File::create(&target_path).map_err(map_backup_io)?;
-        std::io::copy(&mut entry, &mut file).map_err(map_backup_io)?;
-        file.flush().map_err(map_backup_io)?;
-    }
-
-    Ok(())
-}
-
 fn map_backup_io(error: std::io::Error) -> VaultimeError {
     VaultimeError::Backup(error.to_string())
-}
-
-fn map_zip_error(error: zip::result::ZipError) -> VaultimeError {
-    VaultimeError::Backup(format!("archive error: {error}"))
 }
 
 #[cfg(test)]

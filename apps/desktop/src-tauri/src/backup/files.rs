@@ -3,13 +3,18 @@
 
 use super::{BACKUP_MANIFEST_FILE, BackupFileEntry, LocalBackupManifest, LocalBackupSummary};
 use crate::assets::is_plain_name;
-use crate::constants::{ASSET_CACHE_DIR, HASH_BUFFER_BYTES};
+use crate::constants::{
+    ARCHIVE_ENTRY_MAX_BYTES, ARCHIVE_FILE_MODE, ARCHIVE_MAX_BYTES, ARCHIVE_MAX_ENTRIES,
+    ASSET_CACHE_DIR, HASH_BUFFER_BYTES,
+};
 use crate::error::{Result, VaultimeError};
 use sha2::{Digest, Sha256};
 use std::fs::{self, File};
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use walkdir::WalkDir;
+use zip::CompressionMethod;
+use zip::write::SimpleFileOptions;
 
 /// `asset-cache/<game id>/<file>`, the only shape cached artwork has. A
 /// thumbnail or colors made from an image never count, even in a backup that
@@ -182,6 +187,138 @@ pub(super) fn resolve_manifest_file_path(
     Ok(backup_dir.join(relative))
 }
 
+/// `path` below `root`, with `/` between names on every system.
+pub(super) fn relative_path(root: &Path, path: &Path) -> Result<String> {
+    Ok(path
+        .strip_prefix(root)
+        .map_err(|error| {
+            VaultimeError::Backup(format!(
+                "failed to normalize backup path {}: {error}",
+                path.display()
+            ))
+        })?
+        .to_string_lossy()
+        .replace('\\', "/"))
+}
+
+/// Zips the files of `source_dir` whose relative path `include` accepts.
+pub(super) fn create_archive(
+    source_dir: &Path,
+    destination_path: &Path,
+    include: impl Fn(&str) -> bool,
+) -> Result<()> {
+    let archive_file = File::create(destination_path).map_err(archive_io)?;
+    let mut archive = zip::ZipWriter::new(archive_file);
+    let options = SimpleFileOptions::default()
+        .compression_method(CompressionMethod::Deflated)
+        .unix_permissions(ARCHIVE_FILE_MODE);
+
+    for entry in WalkDir::new(source_dir).min_depth(1) {
+        let entry = entry.map_err(|error| {
+            VaultimeError::Backup(format!(
+                "failed to walk backup directory {}: {error}",
+                source_dir.display()
+            ))
+        })?;
+
+        if !entry.file_type().is_file() {
+            continue;
+        }
+
+        let relative_path = relative_path(source_dir, entry.path())?;
+        if !include(&relative_path) {
+            continue;
+        }
+
+        archive
+            .start_file(relative_path, options)
+            .map_err(archive_error)?;
+
+        let mut file = File::open(entry.path()).map_err(archive_io)?;
+        std::io::copy(&mut file, &mut archive).map_err(archive_io)?;
+    }
+
+    archive.finish().map_err(archive_error)?;
+    Ok(())
+}
+
+/// Unpacks a backup archive into `destination_dir`. Entries are plain
+/// relative names only, and no entry, nor all of them, may unpack past the
+/// caps, whatever sizes the archive claims.
+pub(super) fn extract_archive(archive_path: &Path, destination_dir: &Path) -> Result<()> {
+    extract_capped(
+        archive_path,
+        destination_dir,
+        ARCHIVE_ENTRY_MAX_BYTES,
+        ARCHIVE_MAX_BYTES,
+    )
+}
+
+/// `extract_archive` with caps of its own, in bytes.
+pub(super) fn extract_capped(
+    archive_path: &Path,
+    destination_dir: &Path,
+    entry_max: u64,
+    total_max: u64,
+) -> Result<()> {
+    fs::create_dir_all(destination_dir).map_err(archive_io)?;
+    let archive_file = File::open(archive_path).map_err(archive_io)?;
+    let mut archive = zip::ZipArchive::new(archive_file).map_err(archive_error)?;
+    if archive.len() > ARCHIVE_MAX_ENTRIES {
+        return Err(VaultimeError::Backup(
+            "the backup archive holds too many files".into(),
+        ));
+    }
+
+    let mut unpacked = 0_u64;
+    for index in 0..archive.len() {
+        let mut entry = archive.by_index(index).map_err(archive_error)?;
+        let name = String::from_utf8_lossy(entry.name_raw()).into_owned();
+        // Plain names below the folder only, as `resolve_manifest_file_path`
+        // takes them from a manifest.
+        let target_path = entry
+            .enclosed_name()
+            .and_then(|_| resolve_manifest_file_path(destination_dir, &name).ok())
+            .ok_or_else(|| {
+                VaultimeError::Backup(format!(
+                    "backup archive entry contains an unsafe path: {name}"
+                ))
+            })?;
+
+        if entry.is_dir() {
+            fs::create_dir_all(&target_path).map_err(archive_io)?;
+            continue;
+        }
+
+        if let Some(parent) = target_path.parent() {
+            fs::create_dir_all(parent).map_err(archive_io)?;
+        }
+
+        let room = entry_max.min(total_max - unpacked);
+        let mut file = File::create(&target_path).map_err(archive_io)?;
+        // One byte past the room tells an entry that is too large.
+        let written =
+            std::io::copy(&mut (&mut entry).take(room + 1), &mut file).map_err(archive_io)?;
+        if written > room {
+            return Err(VaultimeError::Backup(format!(
+                "the backup archive unpacks too large at {name}"
+            )));
+        }
+        unpacked += written;
+        file.flush().map_err(archive_io)?;
+    }
+
+    Ok(())
+}
+
+fn archive_io(error: std::io::Error) -> VaultimeError {
+    VaultimeError::Backup(error.to_string())
+}
+
+fn archive_error(error: zip::result::ZipError) -> VaultimeError {
+    VaultimeError::Backup(format!("archive error: {error}"))
+}
+
 pub(super) fn compute_overall_checksum(
     backup_id: &str,
     created_at: &str,
@@ -279,4 +416,63 @@ pub(super) fn compact_timestamp(value: &str) -> String {
 
 pub(super) fn sqlite_string_literal(value: &str) -> String {
     value.replace('\'', "''")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::backup::BACKUP_MANIFEST_FILE;
+
+    fn zip_of(path: &Path, entries: &[(&str, &[u8])]) {
+        let mut archive = zip::ZipWriter::new(File::create(path).unwrap());
+        for (name, bytes) in entries {
+            archive
+                .start_file(*name, SimpleFileOptions::default())
+                .unwrap();
+            archive.write_all(bytes).unwrap();
+        }
+        archive.finish().unwrap();
+    }
+
+    #[test]
+    fn an_entry_that_climbs_out_is_refused() {
+        let root = crate::test_support::scratch("zip-slip");
+        fs::create_dir_all(&root).unwrap();
+        let archive = root.join("evil.zip");
+        for name in [
+            "../evil.txt",
+            "/evil.txt",
+            "C:/evil.txt",
+            "asset-cache\\..\\..\\evil.txt",
+            "asset-cache/../../evil.txt",
+        ] {
+            zip_of(&archive, &[(BACKUP_MANIFEST_FILE, b"{}"), (name, b"evil")]);
+            let into = root.join("into").join("deeper");
+            assert!(extract_archive(&archive, &into).is_err(), "{name}");
+            assert!(!root.join("evil.txt").exists(), "{name}");
+            assert!(!root.join("into").join("evil.txt").exists(), "{name}");
+        }
+    }
+
+    #[test]
+    fn unpacks_no_entry_and_no_archive_past_the_caps() {
+        let root = crate::test_support::scratch("zip-caps");
+        fs::create_dir_all(&root).unwrap();
+        let archive = root.join("large.zip");
+        let into = root.join("into");
+
+        zip_of(&archive, &[("a", &[0; 11])]);
+        assert!(
+            extract_capped(&archive, &into, 10, 100).is_err(),
+            "one entry too large"
+        );
+        zip_of(&archive, &[("a", &[0; 6]), ("b", &[0; 6])]);
+        assert!(
+            extract_capped(&archive, &into, 10, 10).is_err(),
+            "too large in all"
+        );
+        zip_of(&archive, &[("a", &[0; 5]), ("b", &[0; 5])]);
+        extract_capped(&archive, &into, 10, 10).unwrap();
+        assert_eq!(fs::read(into.join("b")).unwrap(), [0; 5]);
+    }
 }

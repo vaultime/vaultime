@@ -636,6 +636,12 @@ pub const SYNC_BACKUP_KEEP: usize = 3;
 pub const AUTO_BACKUP_UNFINISHED_AGE: Duration = Duration::from_hours(24);
 /// Unix permissions of the files in a cloud backup archive.
 pub const ARCHIVE_FILE_MODE: u32 = 0o644;
+/// Largest file a backup archive unpacks, its database or an image.
+pub const ARCHIVE_ENTRY_MAX_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+/// Most bytes a backup archive unpacks in all.
+pub const ARCHIVE_MAX_BYTES: u64 = 8 * 1024 * 1024 * 1024;
+/// Most files a backup archive may hold.
+pub const ARCHIVE_MAX_ENTRIES: usize = 100_000;
 /// Read buffer size for hashing backup files.
 pub const HASH_BUFFER_BYTES: usize = 64 * 1024;
 /// Plaintext size of one encrypted cloud backup chunk.
