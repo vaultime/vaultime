@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { describe, expect, it } from "vitest";
-import { contrastRatio, hexToOklch, oklchToHex, type Oklch } from "./color";
+import { contrastRatio } from "@/test/contrast";
+import { hexToOklch, oklchToHex, type Oklch } from "./color";
 import { ACCENT_MIN_CHROMA, GAME_ACCENT, TINT_LEVELS } from "./constants";
 import { markColors } from "./game-tint";
 import {

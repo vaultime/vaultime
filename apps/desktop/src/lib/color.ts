@@ -87,18 +87,6 @@ export function oklchToHex(color: Oklch): string {
     .join("")}`;
 }
 
-/** Relative luminance as WCAG defines it, of the color clipped into sRGB. */
-function luminance(color: Oklch): number {
-  const [r, g, b] = toLinearSrgb(color).map((channel) => Math.min(1, Math.max(0, channel)));
-  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
-}
-
-/** WCAG contrast ratio of two colors, from 1 to 21. */
-export function contrastRatio(first: Oklch, second: Oklch): number {
-  const [light, dark] = [luminance(first), luminance(second)].sort((x, y) => y - x);
-  return (light + 0.05) / (dark + 0.05);
-}
-
 /** Every `oklch(l c h)` value in a CSS color or gradient, in order. */
 export function parseOklchList(css: string): Oklch[] {
   return [...css.matchAll(/oklch\(\s*([\d.]+)\s+([\d.]+)\s+([\d.]+)\s*\)/g)].map((match) => ({
