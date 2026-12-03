@@ -63,7 +63,11 @@ function subjectOf(chapter: YearChapter, story: YearStory): { gameId: string; sh
   }
 }
 
-/** One chapter on a card shaped like a story, with a step for each chapter on top. */
+/**
+ * One chapter on a card shaped like a story, with a step for each chapter on
+ * top. The window's height sets its size, and in a box under 480px, as on a
+ * phone held upright, the width does.
+ */
 export function StoryCard({
   chapter,
   position,
@@ -81,7 +85,7 @@ export function StoryCard({
   return (
     <article
       aria-label={`${chapterTitle(chapter, props.story)}, chapter ${position + 1} of ${count}`}
-      className="@container relative isolate flex aspect-[9/16] h-[clamp(380px,calc(100dvh-250px),640px)] max-w-full shrink-0 flex-col overflow-hidden rounded-[18px] bg-surface shadow-2xl ring-1 shadow-scrim/40 ring-glint/8"
+      className="@container relative isolate flex aspect-[9/16] h-[clamp(380px,calc(100dvh-250px),640px)] max-w-full shrink-0 flex-col @max-[480px]:h-auto @max-[480px]:w-full overflow-hidden rounded-[18px] bg-surface shadow-2xl ring-1 shadow-scrim/40 ring-glint/8"
     >
       {art && subject?.sharp ? (
         <img

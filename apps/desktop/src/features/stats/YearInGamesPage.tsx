@@ -183,7 +183,7 @@ function YearStory() {
             {/* eslint-disable-next-line jsx-a11y-x/no-static-element-interactions -- a click on the buttons of the story keeps the focus, see keepFocus */}
             <div
               onMouseDown={keepFocus}
-              className={cn("flex max-w-full items-center justify-center gap-5", compact && "flex-wrap")}
+              className={cn("flex max-w-full items-center justify-center gap-5", compact && "flex-wrap @max-[480px]:w-full")}
             >
               <StepButton label="Previous chapter" disabled={at === 0} onClick={() => go(at - 1)}>
                 <ChevronLeft className="size-[18px]" strokeWidth={1.8} />
