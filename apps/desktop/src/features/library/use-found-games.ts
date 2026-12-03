@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { FOUND_GAMES_EVENT } from "@/lib/constants";
 import { CAN, listen } from "@/lib/platform";
 import * as api from "@/lib/tauri";
@@ -19,10 +19,6 @@ export function useFoundGames(otherDialogOpen: boolean): { found: NewGames | nul
   const [found, setFound] = useState<NewGames | null>(null);
   // Counts the core's reports, each one asks again.
   const [reports, setReports] = useState(0);
-  const blocked = useRef(otherDialogOpen);
-  useEffect(() => {
-    blocked.current = otherDialogOpen;
-  }, [otherDialogOpen]);
 
   useEffect(() => {
     const stop = listen(FOUND_GAMES_EVENT, () => setReports((count) => count + 1));
@@ -37,7 +33,8 @@ export function useFoundGames(otherDialogOpen: boolean): { found: NewGames | nul
     void (async () => {
       try {
         const next = await api.listFoundGames();
-        if (!current || blocked.current || next.games.length === 0) return;
+        // A dialog that opened meanwhile ends this effect, which lets the answer go.
+        if (!current || next.games.length === 0) return;
         setFound(next);
         await api.rememberOfferedGames(next.games.map((game) => game.executable_path));
       } catch (error) {
