@@ -80,7 +80,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Controllers count on a Mac.** From macOS 11.3, the buttons, sticks and triggers of the controllers macOS supports count as activity, also while a game is in front, so a game played on a controller no longer turns idle.
 - **Discover takes the program inside a Mac game.** Games of Steam, Heroic and the itch.io app, Heroic's GOG games included, come in as the program inside their app bundle, which is what runs, rather than a helper or a library beside it.
-- **Epic games on a Mac.** Discover finds the games of the Epic Games Launcher on a Mac too.
+- **Epic and GOG Galaxy games on a Mac.** Discover finds the games of the Epic Games Launcher and of GOG Galaxy on a Mac too.
 - **macOS says why Vaultime reaches your network at home.** On macOS 15 and later, the request for the local network that pairing and a server at home need now explains what Vaultime does there.
 
 ### Website
