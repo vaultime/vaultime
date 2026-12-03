@@ -64,7 +64,7 @@ export function ScreenshotViewer({
       >
         {/* The title starts where the picture does, and the steps go under it where the two do not fit. */}
         <div className="flex min-h-9 flex-wrap items-center gap-x-3 gap-y-1 pr-10">
-          <span className="flex min-w-0 flex-1 basis-40 items-baseline gap-3">
+          <span className="flex min-w-0 flex-1 basis-[calc(10rem*var(--body-growth))] items-baseline gap-3">
             <DialogTitle className="min-w-0 truncate text-row font-medium">{title}</DialogTitle>
             {shot && (
               <span className="shrink-0 font-mono text-xs whitespace-nowrap text-faint">
