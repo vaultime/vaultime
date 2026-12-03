@@ -27,8 +27,11 @@ describe("pairing a phone with a computer", () => {
     expect(core.openAppSettings).toHaveBeenCalledOnce();
 
     core.allowServer.mockResolvedValue(true);
-    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    const again = screen.getByRole("button", { name: "Try again" });
+    fireEvent.click(again);
+    fireEvent.click(again);
     await waitFor(() => expect(core.pairingJoinTyped).toHaveBeenCalledWith("192.168.1.20:41234", "7k2m 9qxa"));
+    expect(core.pairingJoinTyped).toHaveBeenCalledOnce();
     expect(core.allowServer).toHaveBeenLastCalledWith("http://192.168.1.20:41234");
   });
 });

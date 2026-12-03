@@ -33,7 +33,8 @@ type Step =
   | { kind: "scan" }
   | { kind: "type" }
   | { kind: "waiting" }
-  | { kind: "refused"; retry: () => void };
+  // Without a retry while Android is asked again.
+  | { kind: "refused"; retry?: () => void };
 
 /**
  * Pairs this device with a computer over the network at home: a phone by
@@ -86,7 +87,13 @@ function PairWith({
       at &&
       !(await allowServer(`http://${at}`).catch(() => false))
     ) {
-      setStep({ kind: "refused", retry: () => void pair(at, join) });
+      setStep({
+        kind: "refused",
+        retry: () => {
+          setStep({ kind: "refused" });
+          void pair(at, join);
+        },
+      });
       return;
     }
     setStep({ kind: "waiting" });
@@ -166,7 +173,7 @@ function PairWith({
             <Settings className="size-4" />
             Open settings
           </Button>
-          <Button onClick={step.retry}>
+          <Button onClick={step.retry} disabled={!step.retry}>
             <RefreshCw className="size-4" />
             Try again
           </Button>
