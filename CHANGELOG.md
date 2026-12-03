@@ -9,15 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Android
 
-- **Vaultime on your phone.** An app for Android 10 and later counts how long your games were in front from Android's usage history, shows the same library, journal and stats as on a PC, and joins your backups as one more device, through a PC at home or your cloud server.
+- **Vaultime on your phone.** An app for Android 10 and later counts how long your games were in front from Android's usage history, shows the same library, journal and stats as on a PC, and joins your backups as one more device, through a PC at home or your cloud server. The website's `Vaultime.apk` runs on phones as well as on Chromebooks with an Intel or AMD chip, and each release on GitHub also carries a smaller APK for each of the two, which an app like Obtainium can watch to install each new version.
 - **Save your data as files on the phone.** Settings, Local backups saves a backup as one file and restores one through Android's file picker, Settings, Export saves your sessions as CSV or JSON, and the recovery key of a cloud account can be saved as a file, so a phone without a PC or a server keeps a copy where you pick.
 - **The daily copy keeps going.** Android 12 and later pause apps left unopened for a few months, which stops the daily copy of the usage history. While Android may pause Vaultime, Home says so with a button to the switch that turns it off, and **Hide** takes the line away on a phone that never pauses apps.
 - **Share your year on the phone.** Share your year and the share of Year in games now work on a phone too, and save the picture through Android's file picker.
 - **Settings says when a newer version is out.** A phone has no updater, so Settings, About asks the website for its newest version while you look at it, and leads to the download page when one is out. It never asks in the background.
-- **An APK for each kind of chip.** Each release on GitHub carries a smaller APK for phones and one for Chromebooks with an Intel or AMD chip beside `Vaultime.apk`, which keeps working for both. An app like Obtainium can watch those releases and install each new version.
 - **The privacy policy covers the phone.** It now says what the Android app reads with usage access and what it keeps of it, and that it keeps no picture of the camera when it scans a code.
 - **One game across your phones.** A game you pick on a new phone that your old phone recorded already, as the same Android app, counts as one game with the old phone's, so the library shows it once, also after a restore. Your PCs show the games of one app from several phones as one game too. **Unlink** on the game's page keeps the two apart.
-- **Smaller downloads.** The Android app and the Linux packages leave out the symbol table that only a debugger reads, which was a third of the Android app.
 
 ### Cloud backup
 
@@ -85,16 +83,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Report a problem from Settings.** Settings, About copies the details a report needs, the version, the system, how Vaultime detects play and the size of the window and its text, without any game, folder or account, opens the bug report form on GitHub and, on a PC, the folder of the log files.
 - **Screen readers name more.** Repeated pickers and the buttons of a row say which row they belong to, the live bar's stop button says what it stops, each hour of the week clock has a name, and the focus moves on when the control that held it goes away.
 
-### macOS preview
-
-- **Controllers count on a Mac.** From macOS 11.3, the buttons, sticks and triggers of the controllers macOS supports count as activity, also while a game is in front, so a game played on a controller no longer turns idle.
-- **Discover takes the program inside a Mac game.** Games of Steam, Heroic and the itch.io app, Heroic's GOG games included, come in as the program inside their app bundle, which is what runs, rather than a helper or a library beside it. Scanning a folder offers that one program of each app too.
-- **Epic and GOG Galaxy games on a Mac.** Discover finds the games of the Epic Games Launcher and of GOG Galaxy on a Mac too.
-- **macOS says why Vaultime reaches your network at home.** On macOS 15 and later, the request for the local network that pairing and a server at home need now explains what Vaultime does there.
-
 ### Website
 
 - **A new address.** The website, its downloads and the update check moved to [vaultime.org](https://vaultime.org). Vaultime 0.7 and earlier look for updates at the old address, which is gone, so install this version once from the website.
+- **Smaller Linux packages.** The program in the Linux packages leaves out its symbol table, which only a debugger needs.
 
 ### Fixes
 
