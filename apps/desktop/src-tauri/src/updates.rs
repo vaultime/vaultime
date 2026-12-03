@@ -3,8 +3,9 @@
 
 //! Updates a distribution package brings itself. Such a package names what
 //! updates it in `PACKAGE_MANAGER_FILE`, and the app then never replaces the
-//! files the package manager owns. A build without the updater, a phone and
-//! the preview for macOS, learns of a newer version from the website.
+//! files the package manager owns. A phone, which has no updater, learns of
+//! a newer version from the website. The preview for macOS has none either
+//! and asks nothing, as the website offers no download for a Mac yet.
 
 use std::fs;
 use std::path::Path;
@@ -32,9 +33,10 @@ pub fn managed_by(program: &Path) -> Option<String> {
         .then(|| name.to_owned())
 }
 
-/// Whether this build's updates come from the website, as it has no updater.
+/// Whether this build asks the website for its newest version, as it has
+/// no updater and the website has a download for it.
 pub fn from_website() -> bool {
-    cfg!(mobile) || cfg!(target_os = "macos")
+    cfg!(mobile)
 }
 
 /// The part of the website's `latest.json` read here, which the desktop's
@@ -96,6 +98,12 @@ mod tests {
         );
         assert_eq!(newer_in(&manifest("soon"), "0.8.0"), None);
         assert_eq!(newer_in("<html>", "0.8.0"), None);
+    }
+
+    #[test]
+    fn only_a_phone_asks_the_website_for_a_newer_version() {
+        // A Mac would be told of versions it has no download of.
+        assert_eq!(from_website(), cfg!(mobile));
     }
 
     #[test]

@@ -54,7 +54,7 @@ Times are in your time zone and durations in seconds. On a phone, Android's file
 ## What goes online
 
 Updates
-: On Windows and Linux, Vaultime asks the Vaultime website whether a new version is out when it starts and every few hours, unless a package manager brings its updates. Updates are signed, and Vaultime only installs ones that carry the right signature. A phone and the preview for macOS have no updater. They ask the website for its newest version only when you open Settings, so Settings, About can say whether a newer one is out, which comes as a new download.
+: On Windows and Linux, Vaultime asks the Vaultime website whether a new version is out when it starts and every few hours, unless a package manager brings its updates. Updates are signed, and Vaultime only installs ones that carry the right signature. A phone has no updater. It asks the website for its newest version only when you open Settings, so Settings, About can say whether a newer one is out, which comes as a new download. The preview for macOS has no updater either and asks nothing.
 
 Cloud backup
 : Only when you turn it on, and only to the server you chose: a check of its address when you enter it, then backups once you sign in. Backups are encrypted on your PC before they are uploaded, see [Backups](backups.md#cloud-backup).
