@@ -181,6 +181,13 @@ export function StatsPage() {
   };
   useStepKeys(stepYear);
 
+  // A year without play has no picture, so a share the palette asked for goes again.
+  const nothingToShare = sharing && play?.key === key && shown?.year?.sessionsCount === 0;
+  useEffect(() => {
+    if (nothingToShare) setSharing(false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- once it turns true, setSharing is new each render
+  }, [nothingToShare]);
+
   const failed = playError && (
     <Notice tone="warning">
       {view === "all" ? "Your play" : "The year"} could not be read: {playError}

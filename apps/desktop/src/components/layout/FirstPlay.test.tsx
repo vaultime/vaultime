@@ -30,4 +30,11 @@ describe("a fresh install", () => {
     expect(await screen.findByRole("heading", { level: 1, name: "All time" })).toBeDefined();
     expect(screen.getByRole("region", { name: "Your year fills in as you play" })).toBeDefined();
   });
+
+  it("lets go of a share of the palette for a year without play", { timeout: 20_000 }, async () => {
+    const { at } = openApp("/stats?share=1");
+    await heading("This year");
+    await waitFor(() => expect(at()).toBe("/stats"));
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
 });
