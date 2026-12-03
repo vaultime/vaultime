@@ -787,7 +787,8 @@ fn start_join(code: LinkCode, text: &str, me: &OwnLedger, name: &str) -> Result<
 /// Asks for the sign-in the PC let this phone in with. Once it comes, it
 /// checks that it is the account of the code and this device, and with
 /// `known` that the PC takes no place here, as the PC checks the phone. It
-/// then keeps it and records with `trust` the keys of the PC that let it in.
+/// then keeps it and records with `trust` the keys of the PC that let it in,
+/// or ends a sign-in it refuses on the server and forgets the code.
 pub fn claim(me: &OwnLedger, known: Known<'_>, trust: Trust<'_>) -> Result<ClaimStatus> {
     let mut guard = joining();
     let Some(PhoneLink::Joined(joining)) = guard.as_ref() else {
@@ -811,32 +812,19 @@ pub fn claim(me: &OwnLedger, known: Known<'_>, trust: Trust<'_>) -> Result<Claim
         Ok(response) => response,
     };
     let claimed: Claimed = read_json(response)?;
-    let foreign = || VaultimeError::Cloud("the server answered with another account.".into());
-    let grant = joining
-        .agreement
-        .open_grant(&claimed.grant)
-        .ok_or_else(foreign)?;
-    let key = AccountKey::from_stored(&grant.account_key)
-        .filter(|key| key.key_id() == joining.code.key_id)
-        .ok_or_else(foreign)?;
-    let session = &claimed.session;
-    if session.account.id != joining.code.account_id
-        || session.account.username != joining.code.username
-        || session.device.client_device_id != me.device_id
-        || grant.device_id == me.device_id
-    {
-        return Err(foreign());
-    }
-    if takes_a_place(me, &grant.device_id, &grant.ledger_keys, known)? {
-        return Err(VaultimeError::Invalid(
-            concat!(
-                "That computer is known here by other keys, so this ",
-                device!(),
-                " does not join through it."
-            )
-            .into(),
-        ));
-    }
+    let (key, grant) = match take_grant(joining, &claimed, me, known)? {
+        Ok(taken) => taken,
+        Err(refused) => {
+            // The server opened a session for this device that nothing keeps.
+            session::end_on_server(
+                &server,
+                "/v2/auth/logout",
+                &claimed.session.tokens.refresh_token,
+            );
+            *guard = None;
+            return Err(refused);
+        }
+    };
     if let Some(pin) = &joining.code.pin {
         secure_storage::store_server_certificate(&joining.code.server, pin)?;
     }
@@ -847,6 +835,45 @@ pub fn claim(me: &OwnLedger, known: Known<'_>, trust: Trust<'_>) -> Result<Claim
     keep_session(&server, claimed.session, &key)?;
     *guard = None;
     Ok(ClaimStatus::Joined)
+}
+
+/// The account key and the grant of a claim, or why this device refuses
+/// them: a grant for another account or device, or a PC that would take a
+/// place here.
+fn take_grant(
+    joining: &Joining,
+    claimed: &Claimed,
+    me: &OwnLedger,
+    known: Known<'_>,
+) -> Result<std::result::Result<(AccountKey, Grant), VaultimeError>> {
+    let foreign = || VaultimeError::Cloud("the server answered with another account.".into());
+    let Some(grant) = joining.agreement.open_grant(&claimed.grant) else {
+        return Ok(Err(foreign()));
+    };
+    let Some(key) = AccountKey::from_stored(&grant.account_key)
+        .filter(|key| key.key_id() == joining.code.key_id)
+    else {
+        return Ok(Err(foreign()));
+    };
+    let session = &claimed.session;
+    if session.account.id != joining.code.account_id
+        || session.account.username != joining.code.username
+        || session.device.client_device_id != me.device_id
+        || grant.device_id == me.device_id
+    {
+        return Ok(Err(foreign()));
+    }
+    if takes_a_place(me, &grant.device_id, &grant.ledger_keys, known)? {
+        return Ok(Err(VaultimeError::Invalid(
+            concat!(
+                "That computer is known here, but not by the keys it offers, so this ",
+                device!(),
+                " does not join through it."
+            )
+            .into(),
+        )));
+    }
+    Ok(Ok((key, grant)))
 }
 
 fn refuse_while_signed_in() -> Result<()> {
@@ -1268,10 +1295,12 @@ mod tests {
 
     /// How the claim of a phone that joined the account of a PC goes, when
     /// `answer` makes the server's answer of the grant the PC sealed and the
-    /// session the server hands out. Hands back the server's address, how
-    /// the claim went and the keys the phone trusted.
+    /// session the server hands out. A phone that `refuses` the grant ends
+    /// that session on the server and forgets the code. Hands back the
+    /// server's address, how the claim went and the keys the phone trusted.
     fn claimed(
         known: Known<'_>,
+        refuses: bool,
         answer: impl FnOnce(&Agreement, Grant, Value) -> String,
     ) -> (String, Result<ClaimStatus>, Trusted) {
         let phone = device("phone-1", "b");
@@ -1297,14 +1326,26 @@ mod tests {
                 "account": { "id": "account-1", "username": "anna" },
                 "device": { "id": "device-9", "client_device_id": "phone-1" },
             });
-            vec![("200 OK", answer(&agreement, grant, session))]
+            let mut answers = vec![("200 OK", answer(&agreement, grant, session))];
+            if refuses {
+                answers.push(("200 OK", r#"{"success":true}"#.into()));
+            }
+            answers
         });
         let mut trusted = Vec::new();
         let claimed = claim(&phone, known, &mut |device, keys| {
             trusted.push((device.to_owned(), keys.clone()));
             Ok(())
         });
-        assert_eq!(served.join().unwrap().len(), 1);
+        if refuses {
+            assert!(joining().is_none());
+        }
+        let requests = served.join().unwrap();
+        assert_eq!(requests.len(), 1 + usize::from(refuses));
+        if refuses {
+            assert!(requests[1].head.starts_with("POST /v2/auth/logout "));
+            assert_eq!(requests[1].json()["refresh_token"], "refresh");
+        }
         (address, claimed, trusted)
     }
 
@@ -1312,7 +1353,7 @@ mod tests {
     fn a_phone_keeps_the_sign_in_and_the_keys_of_the_grant_it_claimed() {
         let _turn = turn();
         let same = |_: &str| Ok(Some(HashSet::from(["a".repeat(64)])));
-        let (address, claimed, trusted) = claimed(&same, |agreement, grant, session| {
+        let (address, claimed, trusted) = claimed(&same, false, |agreement, grant, session| {
             claim_answer(agreement, &grant, &session)
         });
         assert_eq!(claimed.unwrap(), ClaimStatus::Joined);
@@ -1358,7 +1399,7 @@ mod tests {
             Box::new(changed(|grant, _| grant.device_id = "phone-1".into())),
         ];
         for answer in answers {
-            let (address, claimed, trusted) = claimed(&nobody, answer);
+            let (address, claimed, trusted) = claimed(&nobody, true, answer);
             let error = claimed.unwrap_err();
             assert!(error.to_string().contains("another account"), "{error}");
             assert!(trusted.is_empty());
@@ -1376,7 +1417,7 @@ mod tests {
         let other = |_: &str| Ok(Some(HashSet::from(["c".repeat(64)])));
         let unvouched = |_: &str| Ok(None);
         for known in [&other as Known<'_>, &unvouched] {
-            let (address, claimed, trusted) = claimed(known, |agreement, grant, session| {
+            let (address, claimed, trusted) = claimed(known, true, |agreement, grant, session| {
                 claim_answer(agreement, &grant, &session)
             });
             let error = claimed.unwrap_err();

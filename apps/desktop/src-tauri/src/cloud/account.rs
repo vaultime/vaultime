@@ -79,7 +79,7 @@ pub(super) fn plain_label_for(platform: &str) -> &'static str {
 #[derive(Deserialize)]
 pub(super) struct SessionReply {
     #[serde(flatten)]
-    tokens: Tokens,
+    pub(super) tokens: Tokens,
     pub(super) account: AccountReply,
     pub(super) device: DeviceReply,
 }
