@@ -1,9 +1,10 @@
 // SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { act, fireEvent, screen } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import { toDayKey } from "@/lib/time";
+import type { JournalWeekPlay } from "@/lib/types";
 import { failing, loadSampleData, openApp } from "@/test/app";
 
 beforeAll(() => loadSampleData());
@@ -67,6 +68,34 @@ describe("the journal", () => {
     fireEvent.click(screen.getByRole("button", { name: "Previous week" }));
     await heading(/^Week of /);
     expect(screen.queryByText(/could not be read/)).toBeNull();
+  });
+
+  it("reads the events of the week's sessions only", { timeout: 20_000 }, async () => {
+    type Invoke = (cmd: string, args?: Record<string, unknown>, ...rest: unknown[]) => Promise<unknown>;
+    const internals = (window as unknown as { __TAURI_INTERNALS__: { invoke: Invoke } }).__TAURI_INTERNALS__;
+    const answer = internals.invoke;
+    const weeks: JournalWeekPlay[] = [];
+    const asked: string[][] = [];
+    let wholeGames = 0;
+    internals.invoke = (cmd, args, ...rest) => {
+      const answered = answer(cmd, args, ...rest);
+      if (cmd === "get_journal_week") void Promise.resolve(answered).then((week) => weeks.push(week as JournalWeekPlay));
+      if (cmd === "get_notable_events_for_sessions") asked.push(args?.sessionIds as string[]);
+      if (cmd === "get_notable_events_for_game") wholeGames += 1;
+      return answered;
+    };
+    try {
+      await openJournal();
+      await waitFor(() => expect(asked).not.toEqual([]));
+      const week = new Set(
+        weeks.at(-1)!.days.flatMap((day) => [...day.session_ids, ...day.parts.map((part) => part.session_id)]),
+      );
+      expect(week.size).toBeGreaterThan(0);
+      expect(new Set(asked.at(-1))).toEqual(week);
+      expect(wholeGames).toBe(0);
+    } finally {
+      internals.invoke = answer;
+    }
   });
 
   it("returns to the week a place kept while the page stays open", { timeout: 20_000 }, async () => {
