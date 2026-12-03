@@ -678,11 +678,11 @@ fn register(server: &Server, challenge: &str, key: &AccountKey, device: &ThisDev
     keep_session(server, reply, key)
 }
 
-/// Fails while the credential store does not answer, before the server
+/// Fails while the credential store takes no writes, before the server
 /// makes an account or a sign-in this device could not keep, whose recovery
 /// key would never show.
 fn store_answers() -> Result<()> {
-    secure_storage::load_account_session().map(drop)
+    secure_storage::check_writes()
 }
 
 pub(super) fn keep_session(server: &Server, reply: SessionReply, key: &AccountKey) -> Result<()> {
@@ -824,16 +824,19 @@ mod tests {
     }
 
     #[test]
-    fn a_credential_store_that_does_not_answer_stops_a_sign_in_before_the_server_hears_of_it() {
+    fn a_credential_store_that_takes_no_writes_stops_a_sign_in_before_the_server_hears_of_it() {
         let (address, served) = serve(Vec::new());
         let recovery = RecoveryKey::new().unwrap().display();
-        secure_storage::fail_next(usize::MAX, true);
-        for error in [
-            sign_up(&address, "anna", PASSWORD, None, &device()).unwrap_err(),
-            sign_in(&address, "anna", PASSWORD, &device()).unwrap_err(),
-            recover(&address, "anna", &recovery, PASSWORD, &device()).unwrap_err(),
-        ] {
-            assert!(error.to_string().contains("secure storage"), "{error}");
+        // A store that answers reads but takes no writes is a locked one.
+        for reads in [true, false] {
+            secure_storage::fail_next(usize::MAX, reads);
+            for error in [
+                sign_up(&address, "anna", PASSWORD, None, &device()).unwrap_err(),
+                sign_in(&address, "anna", PASSWORD, &device()).unwrap_err(),
+                recover(&address, "anna", &recovery, PASSWORD, &device()).unwrap_err(),
+            ] {
+                assert!(error.to_string().contains("secure storage"), "{error}");
+            }
         }
         secure_storage::fail_next(0, false);
         assert!(served.join().unwrap().is_empty());

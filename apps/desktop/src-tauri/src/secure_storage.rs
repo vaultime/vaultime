@@ -29,6 +29,8 @@ const ACCOUNT_KEY_ACCOUNT_PREFIX: &str = "cloud-account-key:";
 const SERVER_CERTIFICATE_ACCOUNT_PREFIX: &str = "cloud-server-certificate:";
 /// This install's static key for pairings over the network at home.
 const PAIRING_KEY_ACCOUNT: &str = "pairing-key";
+/// Written and deleted again to see that the store takes writes.
+const WRITE_CHECK_ACCOUNT: &str = "write-check";
 
 #[cfg(not(test))]
 use keyring_store as store;
@@ -88,6 +90,13 @@ pub fn load_pairing_key() -> Result<Option<String>> {
 
 pub fn clear_account_key(account_id: &str) -> Result<()> {
     store::delete(&format!("{ACCOUNT_KEY_ACCOUNT_PREFIX}{account_id}"))
+}
+
+/// Fails while the store takes no writes. A locked Secret Service answers a
+/// read of a missing entry without asking to be unlocked, while a write asks.
+pub fn check_writes() -> Result<()> {
+    store::set(WRITE_CHECK_ACCOUNT, "1")?;
+    store::delete(WRITE_CHECK_ACCOUNT)
 }
 
 /// Stores the key a passphrase gives. With `expected_key_check`, the key check
