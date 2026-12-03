@@ -55,7 +55,7 @@ const DARK_QUERY = "(prefers-color-scheme: dark)";
  * keeps the tokens of both modes, so System mode follows the system at start.
  */
 interface CachedLook {
-  appearance: Appearance;
+  appearance: Pick<Appearance, "mode">;
   tokens: Record<ThemeMode, Record<string, string>>;
 }
 
@@ -168,13 +168,16 @@ export function AppearanceProvider({ children }: { children: ReactNode }) {
     [mode, appearance.ground, accent, contrast],
   );
 
-  useLayoutEffect(() => {
-    applyLook(mode, tokens);
+  // Set again only when the tokens change, not for a step of the background's dim or blur.
+  useLayoutEffect(() => applyLook(mode, tokens), [mode, tokens]);
+
+  // The copy the next start paints first, written when what it holds changes.
+  useEffect(() => {
     // The demo on the website leaves nothing in the visitor's browser.
     if (!CAN.keepLocalData) return;
     try {
       const cached: CachedLook = {
-        appearance,
+        appearance: { mode: appearance.mode },
         tokens: {
           dark: themeTokens("dark", appearance.ground, homeAccent, contrast),
           light: themeTokens("light", appearance.ground, homeAccent, contrast),
@@ -184,7 +187,7 @@ export function AppearanceProvider({ children }: { children: ReactNode }) {
     } catch {
       // Without storage the next start shows the default look for a moment.
     }
-  }, [appearance, homeAccent, mode, tokens, contrast]);
+  }, [appearance.mode, appearance.ground, homeAccent, contrast]);
 
   // Written apart from the look, only when the game changes.
   useEffect(() => {
