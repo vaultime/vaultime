@@ -645,6 +645,12 @@ pub const ARCHIVE_MAX_ENTRIES: usize = 100_000;
 /// Folder in Vaultime's data folder where a backup file is packed or
 /// unpacked, cleared at every start.
 pub const BACKUP_FILE_STAGING_DIR: &str = ".backup-file-staging";
+/// Folder in the phone app's cache where a file the player saves or opens
+/// through Android's file picker waits for its copy, cleared at every start.
+pub const DOCUMENTS_CACHE_DIR: &str = "documents";
+/// Largest file the phone app copies in from Android's file picker, a
+/// backup file.
+pub const OPENED_DOCUMENT_MAX_BYTES: u64 = ARCHIVE_MAX_BYTES;
 /// Read buffer size for hashing backup files.
 pub const HASH_BUFFER_BYTES: usize = 64 * 1024;
 /// Plaintext size of one encrypted cloud backup chunk.

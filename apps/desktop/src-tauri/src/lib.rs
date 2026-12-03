@@ -334,5 +334,13 @@ fn command_handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'sta
         phone::network::allow_server,
         #[cfg(mobile)]
         phone::network::open_app_settings,
+        #[cfg(mobile)]
+        phone::documents::stage_document,
+        #[cfg(mobile)]
+        phone::documents::save_document,
+        #[cfg(mobile)]
+        phone::documents::open_document,
+        #[cfg(mobile)]
+        phone::documents::discard_document,
     ]
 }

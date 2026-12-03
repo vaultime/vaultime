@@ -408,6 +408,29 @@ export async function openAppSettings(): Promise<void> {
   return invoke<void>("open_app_settings");
 }
 
+/** On a phone, a fresh file named `name` in the app's cache for the core to write. */
+export async function stageDocument(name: string): Promise<string> {
+  return invoke<string>("stage_document", { name });
+}
+
+/**
+ * On a phone, copies the staged file at `path` into the document at `uri`
+ * the player picked, removes it and says the document's name.
+ */
+export async function saveDocument(uri: string, path: string): Promise<string> {
+  return invoke<string>("save_document", { uri, path });
+}
+
+/** On a phone, copies the document at `uri` the player picked into a staged file for the core. */
+export async function openDocument(uri: string): Promise<{ path: string; name: string }> {
+  return invoke<{ path: string; name: string }>("open_document", { uri });
+}
+
+/** On a phone, removes a staged file once the core is done with it. */
+export async function discardDocument(path: string): Promise<void> {
+  return invoke<void>("discard_document", { path });
+}
+
 /** On a phone, reads play from the usage history since the last read. */
 export async function readUsage(): Promise<UsageRead> {
   return invoke<UsageRead>("read_usage");
