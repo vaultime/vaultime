@@ -60,12 +60,18 @@ export function SyncFolderSection({
   const [restoring, setRestoring] = useState<{ deviceId: string; summary: LocalBackupSummary } | null>(null);
   // Taking over the backup's PC is right when this PC is that one set up again.
   const [takeOver, setTakeOver] = useState(true);
-  // The PCs whose previews are open, let go when Settings closes.
-  const open = useRef<string[]>([]);
+  // The PCs whose previews are open, let go when Settings closes, and null once it closed.
+  const open = useRef<string[] | null>([]);
   useEffect(() => {
     open.current = [restoring?.deviceId, pending?.deviceId].filter((id) => id !== undefined);
   }, [restoring, pending]);
-  useEffect(() => () => open.current.forEach((id) => void letGo(id)), []);
+  useEffect(
+    () => () => {
+      open.current?.forEach((id) => void letGo(id));
+      open.current = null;
+    },
+    [],
+  );
 
   // Read again whenever the sessions change, as a merge changes what is due.
   useEffect(() => {
@@ -130,13 +136,17 @@ export function SyncFolderSection({
   const merge = (pc: FolderPc) =>
     run(`merge:${pc.device_id}`, async () => {
       await closeRestore();
-      setPending({ deviceId: pc.device_id, preview: await api.previewSyncMerge(pc.device_id) });
+      const preview = await api.previewSyncMerge(pc.device_id);
+      if (!open.current) return letGo(pc.device_id);
+      setPending({ deviceId: pc.device_id, preview });
     });
 
   const inspect = (pc: FolderPc) =>
     run(`restore:${pc.device_id}`, async () => {
       await closeRestore();
-      setRestoring({ deviceId: pc.device_id, summary: await api.inspectSyncBackup(pc.device_id) });
+      const summary = await api.inspectSyncBackup(pc.device_id);
+      if (!open.current) return letGo(pc.device_id);
+      setRestoring({ deviceId: pc.device_id, summary });
       setTakeOver(true);
     });
 

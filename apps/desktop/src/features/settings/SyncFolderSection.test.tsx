@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import type { ContextType } from "react";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { LibraryContext } from "@/features/library/library-context";
 import { SettingsContext } from "@/features/settings/settings-context";
@@ -224,6 +224,20 @@ describe("the sync folder in Settings", () => {
     await screen.findByRole("button", { name: /Replace with this backup/ });
     expect(api.discardSyncMerge).not.toHaveBeenCalled();
     unmount();
+    expect(api.discardSyncMerge).toHaveBeenCalledWith("laptop");
+  });
+
+  it("lets go of a preview's copy that comes after Settings closed", async () => {
+    vi.mocked(api.getSyncFolder).mockResolvedValue(FOLDER);
+    vi.mocked(api.listSyncFolderPcs).mockResolvedValue([pc("laptop", "Laptop")]);
+    let inspected: (summary: LocalBackupSummary) => void = () => {};
+    vi.mocked(api.inspectSyncBackup).mockReturnValueOnce(new Promise((resolve) => (inspected = resolve)));
+    const { unmount } = renderSection();
+
+    fireEvent.click(await screen.findByRole("button", { name: /Restore/ }));
+    unmount();
+    expect(api.discardSyncMerge).not.toHaveBeenCalled();
+    await act(async () => inspected(laptopBackup(false)));
     expect(api.discardSyncMerge).toHaveBeenCalledWith("laptop");
   });
 
