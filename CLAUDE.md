@@ -598,6 +598,10 @@ App logs: `%LOCALAPPDATA%\com.vaultime.app\logs` on Windows and
   `desktop/tracking: skip time while the machine sleeps` or
   `CLAUDE.md: add commit rules`. The message is lowercase and imperative. A
   plain body is optional.
+- A commit holds one behavior with its tests and docs, in about 400 changed
+  lines or fewer, lock files and generated files left out, and builds and
+  passes the checks on its own. Land a larger feature as a series of such
+  steps. Only a pure move of code may be larger.
 - Work reaches `main` only through a branch, so CI on `main` stays green.
   Push the branch, run CI on it with `gh workflow run ci.yml --ref <branch>`,
   and once it passes open a pull request whose description says what changed,
