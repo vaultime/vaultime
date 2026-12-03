@@ -23,6 +23,10 @@ use super::Pad;
 
 pub const STRATEGY: &str = "game_controller";
 
+/// The label below macOS 11.3, where no controller is read, as on a system
+/// without a controller reader.
+pub const NO_STRATEGY: &str = "none";
+
 /// `GameController` reports sticks from -1 to 1 and triggers from 0 to 1.
 /// Scaled to the 16 bits other controller APIs report, the noise rule of
 /// `Axis` works on whole numbers.
@@ -75,8 +79,9 @@ fn refresh() {
 }
 
 /// Whether this macOS lets an app in the background see controller input,
-/// which 11.3 and later only do once asked.
-fn background_events_supported() -> bool {
+/// which 11.3 and later only do once asked. Safe on any thread, as it only
+/// looks up a method.
+pub fn background_events_supported() -> bool {
     GCController::class()
         .class_method(sel!(setShouldMonitorBackgroundEvents:))
         .is_some()
