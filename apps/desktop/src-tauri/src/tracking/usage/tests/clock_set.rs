@@ -199,6 +199,37 @@ fn a_restart_between_two_reads_moves_nothing() {
 }
 
 #[test]
+fn a_restart_after_a_clock_set_back_keeps_the_play_that_waits_from_before_the_place() {
+    let (db, ids) = phone_with(&[GAME, PUZZLE]);
+    assert_eq!(read_on(&db, clock(BOOT, 0), &[], 45).sessions, 0);
+    assert_eq!(read_until(&db).unwrap(), Some(at(45)));
+
+    // Set half an hour back at 20:50, the puzzle played from 20:25 to 20:55
+    // on the clock, the phone started again at 20:56 and read at 21:00, when
+    // the puzzle could still join, so the read waits on it.
+    let history = [
+        resumed(at(25), PUZZLE),
+        paused(at(55), PUZZLE),
+        shutdown(at(55)),
+        startup(at(56)),
+    ];
+    let after = PhoneClock {
+        boot: BOOT + 1,
+        started_ms: at(56),
+    };
+    assert_eq!(read_on(&db, after, &history, 60).sessions, 0);
+    assert_eq!(read_until(&db).unwrap(), Some(at(25)));
+
+    // The next read follows the clock, which moved no more, from a minute
+    // before where the puzzle began.
+    assert_eq!(read_on(&db, after, &history, 80).sessions, 1);
+    let puzzle = &all_sessions(&db)[0];
+    assert_eq!(puzzle.game_id, ids[1]);
+    assert_eq!(puzzle.started_at_wall, wall(25));
+    assert_eq!(puzzle.runtime_ms, 30 * MINUTE);
+}
+
+#[test]
 fn a_read_without_a_change_of_the_clock_reads_on_from_its_place() {
     let (db, _) = phone_with(&[GAME, PUZZLE]);
     let steady = clock(BOOT, 0);

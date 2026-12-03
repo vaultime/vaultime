@@ -185,7 +185,9 @@ pub fn read(
             write_session(conn, game_id, device_id, session, clock, now_ms)?;
             written += 1;
         }
-        let read_until_ms = since.map_or(waiting_from, |since| since.max(waiting_from));
+        // Even before the place, as a read that follows the clock starts
+        // only a minute before it.
+        let read_until_ms = waiting_from;
         settings::put_setting(conn, USAGE_READ_UNTIL_SETTING, &read_until_ms.to_string())?;
         clock::store_in(conn, clock)?;
         Ok(UsageRead {
