@@ -110,9 +110,16 @@ await_api() {
 }
 
 # Fails when the API in container $1 logged an error. Some failures, like a
-# failed artwork cleanup, are only logged.
+# failed artwork cleanup, are only logged. Logs that do not read, as of a
+# container that is gone, fail too.
 no_errors() {
-  if docker logs "$1" 2>&1 | grep "ERROR"; then
+  local logs
+  if ! logs=$(docker logs "$1" 2>&1); then
+    printf '%s\n' "$logs" >&2
+    echo "the logs of $1 did not read" >&2
+    return 1
+  fi
+  if grep "ERROR" <<<"$logs"; then
     echo "$1 logged errors" >&2
     return 1
   fi
