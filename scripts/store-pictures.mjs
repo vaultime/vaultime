@@ -36,7 +36,8 @@ const SHOTS = [
   ["2.png", "/journal", "Journal"],
   ["3.png", "/stats", "Longest streak"],
   ["4.png", "/library", "All games"],
-  ["5.png", "/library/game-6", "Sessions"],
+  // The game with the longest history fills the chart of its last 30 days.
+  ["5.png", "/library/game-1", "Sessions"],
 ];
 
 const server = spawn(process.execPath, [path.join(app, "layout/serve.mjs"), String(desktopPort), String(phonePort)], {
