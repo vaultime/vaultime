@@ -39,10 +39,10 @@ export function WhatsNewDialog({ release, onClose }: { release: Release; onClose
     >
       <DialogContent className="sm:max-w-xl">
         {covers.length > 0 && (
-          // The covers stop short of the close button.
+          // The covers stop short of the close button, and one that does not fit wraps out of sight.
           <div
             aria-hidden="true"
-            className="-mx-6 -mt-6 flex h-32 gap-2 overflow-hidden pt-6 pr-14 pl-6 [mask-image:linear-gradient(to_bottom,black_35%,transparent)]"
+            className="-mx-6 -mt-6 flex h-32 flex-wrap gap-2 overflow-hidden pt-6 pr-14 pl-6 [mask-image:linear-gradient(to_bottom,black_35%,transparent)]"
           >
             {covers.map((summary) => (
               <Cover
