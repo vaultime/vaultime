@@ -9,7 +9,7 @@ import { continuesAs } from "@/lib/devices";
 import { formatLongDate } from "@/lib/time";
 import type { LocalBackupSummary } from "@/lib/types";
 import { plural, whichPc } from "@/lib/words";
-import { ANY_DEVICE, DEVICE } from "@/lib/platform";
+import { ANY_DEVICE, DEVICE, PHONE } from "@/lib/platform";
 
 /** A backup about to be restored: what it holds, whether this PC takes over its PC, and the restore. */
 export function RestorePreview({
@@ -62,9 +62,16 @@ export function RestorePreview({
           </TakeoverChoice>
         </div>
       )}
+      {PHONE && summary.source_device_id !== thisDeviceId && (
+        <p className="mt-3 max-w-[560px] text-ui leading-relaxed text-soft">
+          This {DEVICE} never takes the place of another: the backup&apos;s sessions stay those of the {ANY_DEVICE} that
+          made it, and this {DEVICE} goes on as itself.
+        </p>
+      )}
       <p className="mt-3 max-w-[560px] text-ui leading-relaxed text-faint">
-        Restoring replaces the library, sessions, event logs and covers on this {DEVICE}. Close running games first.
-        Vaultime asks for a restart afterwards so tracking picks up cleanly.
+        Restoring replaces the library, sessions, event logs and covers on this {DEVICE}.
+        {/* A phone tracks nothing live, so it needs no restart. */}
+        {!PHONE && " Close running games first. Vaultime asks for a restart afterwards so tracking picks up cleanly."}
       </p>
       <div className="mt-4 flex items-center gap-4">
         <Button variant="destructive" onClick={onRestore} disabled={busy}>

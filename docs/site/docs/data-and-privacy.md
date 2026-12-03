@@ -49,7 +49,7 @@ Settings, Export saves every finished session:
 - **Export as CSV** for a spreadsheet,
 - **Export as JSON** for other tools. The file names its format, `vaultime-sessions`, and a version.
 
-Times are in your time zone and durations in seconds.
+Times are in your time zone and durations in seconds. On a phone, Android's file picker asks where the file goes.
 
 ## What goes online
 

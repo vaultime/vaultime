@@ -38,6 +38,8 @@ export const DEVICE = MAC ? "Mac" : ANY_DEVICE;
 export interface Capabilities {
   /** Pick and save files and folders with the system's dialogs. */
   useFiles: boolean;
+  /** Save and open single files, through the system's dialogs or, on a phone, its file picker. */
+  saveFiles: boolean;
   /** Open links, reach a cloud server and read what's new. */
   goOnline: boolean;
   /** Back up to a Vaultime server and keep the sign-in in the system's keystore. */
@@ -70,11 +72,13 @@ export interface Capabilities {
  * The desktop app does it all. The demo on the website stays in its page and
  * leaves nothing behind. A phone has no tray, window sizes or programs to
  * watch, colors its bars where a desktop colors its title bar, sees no game
- * run, has no Steam, updates through its store app, and shares pictures and
- * opens files only through the share sheet.
+ * run, has no Steam, updates through its store app, makes no picture of the
+ * year yet, and saves and opens single files only through its file picker,
+ * never folders.
  */
 export const CAN: Capabilities = {
   useFiles: !DEMO && !PHONE,
+  saveFiles: !DEMO,
   goOnline: !DEMO,
   cloudBackup: !DEMO,
   meetOtherPcs: !DEMO,

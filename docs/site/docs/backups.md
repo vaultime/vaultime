@@ -20,6 +20,18 @@ Restore from a backup
 
 **History** lists the latest backups with their time.
 
+### On a phone
+
+A phone picks no folders, so Settings, Local backups there saves and restores one file through Android's file picker, which reaches your phone's storage, Downloads, a USB stick or a cloud drive app you have.
+
+Save a backup
+: Saves a backup right now as one zip file, where you pick.
+
+Restore from a file
+: Opens such a file, made on this phone or saved from a PC's backup folder as a zip, and shows what is inside it. Only **Replace with this backup** replaces the history on the phone with it.
+
+The phone keeps its daily backups in its data folder, which uninstalling Vaultime deletes, so save a file now and then or back up to a PC or a server. Android's own backup leaves Vaultime out, as the key that signs a phone's ledger must never reach another phone.
+
 ## Sync folder
 
 A sync folder is a folder that a sync service or a NAS keeps the same on every PC, such as one in Dropbox, Google Drive, OneDrive or Syncthing. Settings, Sync folder holds it.
@@ -67,7 +79,7 @@ The ledger notes every restore.
 
 A restore takes in only the sessions that pass their check with the keys this PC trusts, or that this PC vouched for before in the same state. A session of this PC that was still running when the backup was made is closed as [Recovered](trust-labels.md) at its last saved time, counting at most five minutes past the last note the ledger holds. A session another PC was still running stays open as that PC recorded it, see [Several PCs](several-pcs.md#running-sessions). A backup of a PC this one has never seen is taken at its word, like a [first merge](several-pcs.md#which-sessions-count). The sessions and games of another PC stay that PC's, as after a merge: only that PC [corrects](several-pcs.md#corrections) its sessions, and this PC never tracks its games.
 
-On a fresh install with no history of its own, restoring a backup of another PC makes this PC continue as that PC. The restore preview asks first, with a switch that is on by default. Turn it off and this PC stays the PC it is, and the backup's sessions come in as another PC's, as on a PC with history of its own. See [Several PCs](several-pcs.md#setting-a-pc-up-again).
+On a fresh install with no history of its own, restoring a backup of another PC makes this PC continue as that PC. The restore preview asks first, with a switch that is on by default. Turn it off and this PC stays the PC it is, and the backup's sessions come in as another PC's, as on a PC with history of its own. See [Several PCs](several-pcs.md#setting-a-pc-up-again). A phone never continues as another device: the sessions of a backup another device made stay that device's, and the phone keeps its own name and keys.
 
 Vaultime refuses a backup that is damaged or holds database parts it never writes.
 
@@ -108,7 +120,7 @@ The first backup after the move uploads every image again, as the account's new 
 - Backups are encrypted on your PC with your account's key before they are uploaded, so the server only stores data it cannot read.
 - Your password never leaves your PC. Vaultime stretches it with Argon2id into a key that signs you in and a key that opens your account's key. The server keeps only a hash of the first and your account's key locked with the second.
 - The sign-in and the account's key stay in your system's keychain, so daily backups run without asking.
-- **Back up every day** uploads a backup of this PC once a day while you are signed in, once something changed since the last one, whatever your other PCs upload. On a phone the switch on the Cloud page is **Back up automatically**, not the one of the same name under Settings, Local backups. While Vaultime is in front, the phone looks when it opens, each time it comes back and every 15 minutes, and backs up once something changed and its newest backup is at least 20 minutes old. **Back up now** uploads one right away.
+- **Back up every day** uploads a backup of this PC once a day while you are signed in, once something changed since the last one, whatever your other PCs upload. On a phone the switch is **Back up automatically** on the Cloud page. While Vaultime is in front, the phone looks when it opens, each time it comes back and every 15 minutes, and backs up once something changed and its newest backup is at least 20 minutes old. **Back up now** uploads one right away.
 - Artwork is stored once per account, so unchanged covers are not uploaded again. A merge downloads only the images it takes in.
 - **Restore** on a backup works like a local restore, after you confirm.
 - **Your devices** lists every PC and phone signed in to your account, by the name you gave it. A PC from a version before 0.7 shows as Vaultime Windows Desktop or Vaultime Linux Desktop. **Remove** signs out a device you no longer use and frees its place, and its backups stay.

@@ -6,8 +6,9 @@ import { describe, expect, it, vi } from "vitest";
 import { CloudSessionContext, type CloudSessionContextValue } from "./cloud-context";
 import { RecoveryKeyDialog } from "./RecoveryKeyDialog";
 
-const platform = vi.hoisted(() => ({ saveFileDialog: vi.fn<() => Promise<string | null>>() }));
-vi.mock("@/lib/platform", async (original) => ({ ...(await original<object>()), ...platform, CAN: { useFiles: true } }));
+const dialog = vi.hoisted(() => ({ save: vi.fn<() => Promise<string | null>>() }));
+vi.mock("@tauri-apps/plugin-dialog", () => dialog);
+vi.mock("@/lib/platform", async (original) => ({ ...(await original<object>()), CAN: { saveFiles: true } }));
 const core = vi.hoisted(() => ({ cloudSaveRecoveryKey: vi.fn(async (path: string) => path) }));
 vi.mock("@/lib/tauri", async (original) => ({ ...(await original<object>()), ...core }));
 
@@ -45,7 +46,7 @@ describe("the recovery key", () => {
   it("copies the key and says where the core saved it", async () => {
     const writeText = vi.fn(async () => {});
     Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
-    platform.saveFileDialog.mockResolvedValueOnce("/home/anna/vaultime");
+    dialog.save.mockResolvedValueOnce("/home/anna/vaultime");
     core.cloudSaveRecoveryKey.mockResolvedValueOnce("/home/anna/vaultime.txt");
     renderKey(true);
     expect(screen.getByText(/earlier recovery key no longer works/)).toBeTruthy();
@@ -61,10 +62,10 @@ describe("the recovery key", () => {
 
   it("saves nothing when the player cancels the save dialog", async () => {
     core.cloudSaveRecoveryKey.mockClear();
-    platform.saveFileDialog.mockResolvedValueOnce(null);
+    dialog.save.mockResolvedValueOnce(null);
     renderKey();
     fireEvent.click(screen.getByRole("button", { name: "Save as file" }));
-    await waitFor(() => expect(platform.saveFileDialog).toHaveBeenCalled());
+    await waitFor(() => expect(dialog.save).toHaveBeenCalled());
     expect(core.cloudSaveRecoveryKey).not.toHaveBeenCalled();
   });
 });

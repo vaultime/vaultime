@@ -402,7 +402,7 @@ export function SettingsPage() {
           </>
         )}
 
-        {CAN.useFiles && (
+        {CAN.saveFiles && (
           <LocalBackupsSection
             initial={backups}
             start={intent === "backup"}
@@ -419,7 +419,7 @@ export function SettingsPage() {
 
         {CAN.cloudBackup && <CloudBackupSection onError={setError} />}
 
-        {CAN.useFiles && (
+        {CAN.saveFiles && (
           <ExportSection start={intent === "export-csv" ? "csv" : intent === "export-json" ? "json" : null} />
         )}
 

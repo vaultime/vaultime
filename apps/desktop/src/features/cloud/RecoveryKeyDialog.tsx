@@ -13,7 +13,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { CAN, saveFileDialog } from "@/lib/platform";
+import { CAN, saveFile } from "@/lib/platform";
 import { cloudSaveRecoveryKey } from "@/lib/tauri";
 import { describeError } from "@/lib/utils";
 import { useCloudSession } from "./cloud-context";
@@ -72,12 +72,11 @@ function RecoveryKeyContent({
   async function saveAsFile() {
     setError(null);
     try {
-      const path = await saveFileDialog({
-        defaultPath: RECOVERY_KEY_FILE,
-        filters: [{ name: "Text", extensions: ["txt"] }],
-      });
-      if (!path) return;
-      setSavedTo(await cloudSaveRecoveryKey(path, recoveryKey));
+      const savedTo = await saveFile(
+        { defaultPath: RECOVERY_KEY_FILE, filters: [{ name: "Text", extensions: ["txt"] }] },
+        (path) => cloudSaveRecoveryKey(path, recoveryKey),
+      );
+      if (savedTo) setSavedTo(savedTo);
     } catch (saveError) {
       setError(describeError(saveError));
     }
@@ -105,7 +104,7 @@ function RecoveryKeyContent({
           {copied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
           {copied ? "Copied" : "Copy"}
         </Button>
-        {CAN.useFiles && (
+        {CAN.saveFiles && (
           <Button variant="outline" size="sm" onClick={() => void saveAsFile()}>
             <Download className="size-3.5" />
             Save as file
