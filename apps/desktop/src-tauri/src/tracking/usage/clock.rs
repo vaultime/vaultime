@@ -1,15 +1,15 @@
 // SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The phone's clock as a read of the usage history keeps it. Android moves
+//! The phone's clock as a read of the usage history needs it. Android moves
 //! its whole stored usage history by the difference whenever the clock is set
-//! while the phone runs, and nothing across a restart, so a read keeps which
-//! start of the phone it ran in and when the phone started on its clock.
+//! while the phone runs, and nothing across a restart, so a read tells how
+//! far by when the phone started on its clock.
 
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
-use crate::constants::USAGE_READ_CLOCK_SETTING;
+use crate::constants::{USAGE_CLOCK_SET_MS, USAGE_READ_CLOCK_SETTING};
 use crate::db::repo::settings;
 use crate::error::{Result, VaultimeError};
 
@@ -33,6 +33,34 @@ impl PhoneClock {
             started_ms: wall_ms.saturating_sub(since_boot_ms),
         }
     }
+
+    /// How far the clock was set since `earlier`, as far as Android moved
+    /// its stored history: nothing for a change Android leaves alone. None
+    /// when the phone started again since, as nothing tells how far then.
+    pub(super) fn set_since(self, earlier: Self) -> Option<i64> {
+        if self.boot != earlier.boot {
+            return None;
+        }
+        let set = self.started_ms.saturating_sub(earlier.started_ms);
+        Some(if set.abs() > USAGE_CLOCK_SET_MS {
+            set
+        } else {
+            0
+        })
+    }
+}
+
+/// The clock of the read that set where the last read stopped, None when
+/// that read had none.
+pub(super) fn stored_in(conn: &Connection) -> Result<Option<PhoneClock>> {
+    let value: Option<String> = conn
+        .query_row(
+            "SELECT value FROM settings WHERE key = ?1",
+            [USAGE_READ_CLOCK_SETTING],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(value.and_then(|value| serde_json::from_str(&value).ok()))
 }
 
 /// Keeps `clock` beside where a read stopped, or drops the one kept before
@@ -57,15 +85,37 @@ mod tests {
     const START: i64 = 1_796_000_000_000;
 
     #[test]
+    fn follows_a_set_clock_within_one_start_only() {
+        let clock = PhoneClock::new(7, START + 5_000, 5_000);
+        assert_eq!(clock.started_ms, START);
+        let later = |boot, wall_ms, since_boot_ms| {
+            PhoneClock::new(boot, wall_ms, since_boot_ms).set_since(clock)
+        };
+        assert_eq!(later(7, START + 65_000, 65_000), Some(0), "no change");
+        assert_eq!(
+            later(7, START + 65_000 + USAGE_CLOCK_SET_MS, 65_000),
+            Some(0),
+            "a change Android leaves alone"
+        );
+        assert_eq!(later(7, START + 3_600_000, 60_000), Some(3_540_000));
+        assert_eq!(later(7, START - 3_600_000, 60_000), Some(-3_660_000));
+        assert_eq!(later(8, START + 9_000_000, 1_000), None, "a restart");
+    }
+
+    #[test]
     fn keeps_the_clock_beside_the_place_and_drops_it_without_one() {
         let db = crate::db::connection::Database::open_in_memory().unwrap();
-        let clock = PhoneClock::new(3, START + 1_000, 1_000);
-        assert_eq!(clock.started_ms, START);
-        let kept = || settings::get_setting(&db, USAGE_READ_CLOCK_SETTING).unwrap();
-        db.with_conn(|conn| store_in(conn, Some(clock))).unwrap();
-        let stored: PhoneClock = serde_json::from_str(&kept().unwrap()).unwrap();
-        assert_eq!(stored, clock);
-        db.with_conn(|conn| store_in(conn, None)).unwrap();
-        assert_eq!(kept(), None);
+        let clock = PhoneClock::new(3, START, 1_000);
+        db.with_conn(|conn| {
+            assert_eq!(stored_in(conn)?, None);
+            store_in(conn, Some(clock))?;
+            assert_eq!(stored_in(conn)?, Some(clock));
+            store_in(conn, None)?;
+            assert_eq!(stored_in(conn)?, None);
+            settings::put_setting(conn, USAGE_READ_CLOCK_SETTING, "not a clock")?;
+            assert_eq!(stored_in(conn)?, None);
+            Ok(())
+        })
+        .unwrap();
     }
 }

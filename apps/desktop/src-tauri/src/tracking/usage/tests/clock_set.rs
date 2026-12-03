@@ -1,0 +1,190 @@
+// SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Reads around a phone clock set by hand, after which Android lists its
+//! whole stored history moved by the same amount.
+
+use super::*;
+
+const BOOT: i64 = 4;
+const DAY: i64 = 24 * 60;
+
+/// The phone's clock in its start `boot`, set `set` minutes away from where
+/// it was at 20:00.
+fn clock(boot: i64, set: i64) -> PhoneClock {
+    PhoneClock {
+        boot,
+        started_ms: at(set - DAY),
+    }
+}
+
+/// A read at `minutes` on the phone's clock, which tells the read `clock`.
+fn read_on(db: &Database, clock: PhoneClock, events: &[RawUsageEvent], minutes: i64) -> UsageRead {
+    let start = read_start(db, Some(clock), at(minutes)).unwrap();
+    read(db, PHONE, start, Some(clock), events, at(minutes)).unwrap()
+}
+
+/// `events` as Android lists them after the clock was set `minutes` away.
+fn moved(events: &[RawUsageEvent], minutes: i64) -> Vec<RawUsageEvent> {
+    events
+        .iter()
+        .map(|event| RawUsageEvent {
+            at_ms: event.at_ms + minutes * MINUTE,
+            ..event.clone()
+        })
+        .collect()
+}
+
+fn starts(db: &Database) -> Vec<String> {
+    all_sessions(db)
+        .into_iter()
+        .map(|session| session.started_at_wall)
+        .collect()
+}
+
+#[test]
+fn a_clock_set_a_day_ahead_writes_no_play_twice() {
+    let (db, _) = phone_with(&[GAME, PUZZLE]);
+    // Played from 20:00 to 20:30 and read at 20:45.
+    let evening = [resumed(at(0), GAME), paused(at(30), GAME)];
+    assert_eq!(read_on(&db, clock(BOOT, 0), &evening, 45).sessions, 1);
+
+    // At 20:50 the phone is set a day ahead, as a time skip in a game asks
+    // for, and the skip is played from 20:55 to 21:00. Read at 21:15.
+    let mut history = moved(&evening, DAY);
+    history.extend([resumed(at(DAY + 55), PUZZLE), paused(at(DAY + 60), PUZZLE)]);
+    assert_eq!(
+        read_on(&db, clock(BOOT, DAY), &history, DAY + 75).sessions,
+        1
+    );
+
+    // The skip keeps the time the phone's clock gave it when it was read.
+    assert_eq!(starts(&db), [wall(0), wall(DAY + 55)]);
+    for session in all_sessions(&db) {
+        assert_sound(&db, &session);
+    }
+}
+
+#[test]
+fn play_read_beside_a_stretch_that_waits_is_covered_where_it_moved() {
+    let (db, _) = phone_with(&[GAME, PUZZLE]);
+    // The game stays in front from 20:00 while the puzzle is played beside
+    // it from 20:10 to 20:20, read at 20:40, so the read waits at 20:00.
+    let evening = [
+        resumed(at(0), GAME),
+        resumed(at(10), PUZZLE),
+        paused(at(20), PUZZLE),
+    ];
+    assert_eq!(read_on(&db, clock(BOOT, 0), &evening, 40).sessions, 1);
+    assert_eq!(read_until(&db).unwrap(), Some(at(0)));
+
+    // Set forty minutes ahead and read at 21:30 on the clock.
+    let ahead = moved(&evening, 40);
+    assert_eq!(read_on(&db, clock(BOOT, 40), &ahead, 90).sessions, 0);
+    assert_eq!(read_until(&db).unwrap(), Some(at(40)));
+    assert_eq!(starts(&db), [wall(10)]);
+}
+
+#[test]
+fn a_clock_set_back_past_the_place_reads_on_from_where_it_moved() {
+    let (db, _) = phone_with(&[GAME, PUZZLE]);
+    // The game from 20:00 to 20:30, and the puzzle in front from 20:40 at the
+    // read at 20:45, so the read waits on it.
+    let evening = [
+        resumed(at(0), GAME),
+        paused(at(30), GAME),
+        resumed(at(40), PUZZLE),
+    ];
+    assert_eq!(read_on(&db, clock(BOOT, 0), &evening, 45).sessions, 1);
+    assert_eq!(read_until(&db).unwrap(), Some(at(40)));
+
+    // Set two hours back at 20:50, the puzzle left at 21:00 and read at
+    // 21:20, which the clock shows as 19:20.
+    let mut history = moved(&evening, -120);
+    history.push(paused(at(-60), PUZZLE));
+    assert_eq!(read_on(&db, clock(BOOT, -120), &history, -40).sessions, 1);
+
+    let puzzle = all_sessions(&db)
+        .into_iter()
+        .find(|session| session.started_at_wall == wall(-80))
+        .expect("the puzzle whole, from where Android moved its start");
+    assert_eq!(puzzle.runtime_ms, 20 * MINUTE);
+    assert_eq!(starts(&db), [wall(-80), wall(0)]);
+}
+
+#[test]
+fn a_clock_set_within_the_margin_writes_nothing_twice() {
+    const SECOND: i64 = 1_000;
+    let (db, _) = phone_with(&[GAME]);
+    let evening = [resumed(at(0), GAME), paused(at(30), GAME)];
+    assert_eq!(read_on(&db, clock(BOOT, 0), &evening, 60).sessions, 1);
+
+    // Forty minutes ahead, less than the margin but more than the session,
+    // so the moved copy meets none of the session read before.
+    let ahead = moved(&evening, 40);
+    assert_eq!(read_on(&db, clock(BOOT, 40), &ahead, 110).sessions, 0);
+    assert_eq!(read_until(&db).unwrap(), Some(at(110)));
+
+    // A second, which Android leaves alone, moves nothing either.
+    let nudged = PhoneClock {
+        started_ms: clock(BOOT, 40).started_ms + SECOND,
+        ..clock(BOOT, 40)
+    };
+    let later = [resumed(at(115), GAME), paused(at(125), GAME)];
+    let mut history = ahead.clone();
+    history.extend(later);
+    assert_eq!(read_on(&db, nudged, &history, 140).sessions, 1);
+    assert_eq!(starts(&db), [wall(0), wall(115)]);
+}
+
+#[test]
+fn a_restart_between_two_reads_moves_nothing() {
+    let (db, _) = phone_with(&[GAME]);
+    // Started at 19:20, played from 20:00 to 20:30 and read at 20:45.
+    let before = PhoneClock {
+        boot: BOOT,
+        started_ms: at(-40),
+    };
+    let evening = [resumed(at(0), GAME), paused(at(30), GAME)];
+    assert_eq!(read_on(&db, before, &evening, 45).sessions, 1);
+
+    // Started again at 20:50, which moves when the phone started by an hour
+    // and a half without anyone setting the clock, then played from 21:00
+    // to 21:10 and read at 22:30.
+    let after = PhoneClock {
+        boot: BOOT + 1,
+        started_ms: at(50),
+    };
+    let mut history = evening.to_vec();
+    history.extend([startup(at(50)), resumed(at(60), GAME), paused(at(70), GAME)]);
+    assert_eq!(read_on(&db, after, &history, 150).sessions, 1);
+    assert_eq!(starts(&db), [wall(0), wall(60)]);
+}
+
+#[test]
+fn a_read_whose_clock_was_kept_since_its_events_were_fetched_writes_nothing() {
+    let (db, _) = phone_with(&[GAME]);
+    let history = [resumed(at(0), GAME), paused(at(30), GAME)];
+    read_on(&db, clock(BOOT, 0), &[resumed(at(0), GAME)], 20);
+    let fetched = read_start(&db, Some(clock(BOOT, 60)), at(110)).unwrap();
+
+    // Another read meanwhile kept the clock as set half an hour ahead, so
+    // the start the late read fetched from no longer holds.
+    read_on(
+        &db,
+        clock(BOOT, 30),
+        &moved(&[resumed(at(0), GAME)], 30),
+        55,
+    );
+    let late = read(
+        &db,
+        PHONE,
+        fetched,
+        Some(clock(BOOT, 60)),
+        &moved(&history, 60),
+        at(110),
+    )
+    .unwrap();
+    assert_eq!(late.sessions, 0);
+    assert!(all_sessions(&db).is_empty());
+}

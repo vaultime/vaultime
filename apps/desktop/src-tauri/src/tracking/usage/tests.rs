@@ -15,6 +15,8 @@ use crate::db::models::{CreateGame, Session};
 use crate::db::repo::{corrections, devices, games, session_events, sessions, settings};
 use crate::integrity;
 
+mod clock_set;
+
 const PHONE: &str = "phone";
 const GAME: &str = "com.example.game";
 const PUZZLE: &str = "com.example.puzzle";
@@ -66,7 +68,7 @@ fn read_at(db: &Database, events: &[RawUsageEvent], minutes: i64) -> UsageRead {
 
 /// A read of `events` as `device` would, of a phone that tells no clock.
 fn read_as(db: &Database, device: &str, events: &[RawUsageEvent], minutes: i64) -> UsageRead {
-    let start = read_start(db, at(minutes)).unwrap();
+    let start = read_start(db, None, at(minutes)).unwrap();
     read(db, device, start, None, events, at(minutes)).unwrap()
 }
 
@@ -592,7 +594,7 @@ fn a_read_whose_place_moved_since_its_events_were_fetched_writes_nothing() {
     let (db, ids) = phone_with(&[GAME]);
     read_at(&db, &[], -60);
     assert_eq!(read_until(&db).unwrap(), Some(at(-60)));
-    let fetched = read_start(&db, at(0)).unwrap();
+    let fetched = read_start(&db, None, at(0)).unwrap();
     let history = [resumed(at(-90), GAME), paused(at(-70), GAME)];
 
     // A restore dropped the place while the events were on their way, so

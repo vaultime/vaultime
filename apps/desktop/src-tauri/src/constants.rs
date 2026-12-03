@@ -293,8 +293,12 @@ pub const USAGE_SEAMLESS_GAP_MS: i64 = 3_000;
 /// sessions lack.
 pub const USAGE_READ_UNTIL_SETTING: &str = "usage_read_until";
 /// Setting with the phone's clock at the read that set
-/// `USAGE_READ_UNTIL_SETTING`. A restore drops it with the place.
+/// `USAGE_READ_UNTIL_SETTING`, so the next read follows a change of the
+/// clock. A restore drops it with the place.
 pub const USAGE_READ_CLOCK_SETTING: &str = "usage_read_clock";
+/// Largest change of a phone's clock between two reads that a read leaves
+/// alone, as Android moves its stored usage history only for a larger one.
+pub const USAGE_CLOCK_SET_MS: i64 = 2_000;
 /// How far before the place the last read stopped a read of the usage
 /// history starts again. Android moves its stored history by the difference
 /// whenever the clock is corrected, so without it a correction back would
