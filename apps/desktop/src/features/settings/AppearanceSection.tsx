@@ -373,7 +373,7 @@ export function AppearanceSection() {
         {backdrop && (
           <div className="mt-6 grid max-w-[520px] gap-5">
             {/* The source is saved along, so a start never takes these for a dim and blur of an earlier version. */}
-            <SliderRow label="Dim" value={`${appearance.dim}%`} hint="Art that would hide the text is dimmed a little more.">
+            <SliderRow label="Dim" value={`${appearance.dim} %`} hint="Art that would hide the text is dimmed a little more.">
               <Slider
                 label="Dim"
                 value={appearance.dim}
