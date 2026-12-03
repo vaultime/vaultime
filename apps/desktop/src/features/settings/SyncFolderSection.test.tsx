@@ -159,7 +159,8 @@ describe("the sync folder in Settings", () => {
     };
     renderSection({}, [waits]);
 
-    expect(await screen.findByText("Laptop")).toBeTruthy();
+    // The row's buttons name its PC.
+    expect(await screen.findByRole("button", { name: "Restore Laptop" })).toBeTruthy();
     expect(screen.queryByText(/brings a key this PC does not know yet/)).toBeNull();
     expect(screen.queryByRole("button", { name: /Merge/ })).toBeNull();
   });

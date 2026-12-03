@@ -112,7 +112,7 @@ export function ForeignGameRows({ game }: { game: Game }) {
       </p>
       <div className="mt-3 flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
         <span className="text-ui text-text">Counts as</span>
-        <GameLinkPicker games={ours} value={null} onChange={(linked) => void link(game.id, linked)} />
+        <GameLinkPicker label="Counts as" games={ours} value={null} onChange={(linked) => void link(game.id, linked)} />
       </div>
       <RowError error={error} />
     </div>
@@ -219,7 +219,7 @@ export function SameGameRow({ game, onLinked }: { game: Game; onLinked: (targetI
     <div className="mt-4 border-t border-rule pt-4">
       <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
         <span className="text-ui text-text">Counts as</span>
-        <GameLinkPicker games={targets} value={null} onChange={(targetId) => void linkTo(targetId)} />
+        <GameLinkPicker label="Counts as" games={targets} value={null} onChange={(targetId) => void linkTo(targetId)} />
       </div>
       <p className="mt-2 text-xs leading-relaxed text-faint">
         For the same game installed twice, like through Steam and GOG. Both stay tracked and show as one game with

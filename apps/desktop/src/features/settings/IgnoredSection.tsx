@@ -47,6 +47,7 @@ export function IgnoredSection({ onError }: { onError: (message: string | null) 
           <Button variant="outline" size="sm" onClick={() => void allow(program)}>
             <Undo2 className="size-3.5" />
             Allow again
+            <span className="sr-only"> {program.title}</span>
           </Button>
         </PageRow>
       ))}

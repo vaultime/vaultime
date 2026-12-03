@@ -148,6 +148,7 @@ export function MergeDialog({
                     </span>
                   ) : (
                     <GameLinkPicker
+                      label={game.title}
                       games={ours}
                       value={choices[game.game_id] ?? null}
                       suggested={game.suggested_game_id}

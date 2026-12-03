@@ -375,6 +375,7 @@ export function SettingsPage() {
                 <Button variant="outline" size="sm" onClick={() => void showInLibrary(game.id)}>
                   <Eye className="size-3.5" />
                   Show in library
+                  <span className="sr-only"> {game.title}</span>
                 </Button>
               </PageRow>
             ))}

@@ -128,6 +128,7 @@ export function OtherPcsSection({ onError }: { onError: (message: string | null)
                 >
                   <CloudDownload className="size-3.5" />
                   {busy === pc.backup_id ? "Downloading…" : pc.merged_before && !waiting ? "Merge now" : "Merge"}
+                  <span className="sr-only"> {pc.name ?? `another ${DEVICE}`}</span>
                 </Button>
               )}
             </PageRow>

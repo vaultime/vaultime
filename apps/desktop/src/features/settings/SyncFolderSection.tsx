@@ -184,6 +184,8 @@ export function SyncFolderSection({
         const waits = pc.newer
           ? waiting.find((merge) => merge.device_id === pc.device_id && merge.backup_id === pc.backup_id)
           : undefined;
+        // Read with the buttons, which repeat on every row.
+        const name = <span className="sr-only"> {pc.name ?? (pc.this_pc ? `this ${DEVICE}` : `another ${DEVICE}`)}</span>;
         return (
           <PageRow
             key={pc.device_id}
@@ -195,11 +197,13 @@ export function SyncFolderSection({
                 <Button variant="outline" size="sm" disabled={busy !== null} onClick={() => void merge(pc)}>
                   <GitMerge className="size-3.5" />
                   {busy === `merge:${pc.device_id}` ? "Reading…" : "Merge"}
+                  {name}
                 </Button>
               )}
               <Button variant="ghost" size="sm" disabled={busy !== null} onClick={() => void inspect(pc)}>
                 <ArchiveRestore className="size-3.5" />
                 {busy === `restore:${pc.device_id}` ? "Reading…" : "Restore"}
+                {name}
               </Button>
             </span>
           </PageRow>
