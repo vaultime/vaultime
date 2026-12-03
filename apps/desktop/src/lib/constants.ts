@@ -371,7 +371,7 @@ export const HEATMAP_STEPS_MS = [30 * MINUTE_MS, HOUR_MS, 2 * HOUR_MS, 4 * HOUR_
  * side would leave days too small to see or to tap.
  */
 export const HEATMAP_MONTHS_BELOW_PX = 540;
-/** The font size of a page at the default text size, which a phone's larger text grows from. Fixed by CSS. */
+/** The font size of a page at the default text size, which a larger text size grows from. Fixed by CSS. */
 export const DEFAULT_FONT_PX = 16;
 /** A game shows among those left running from this much runtime in the year. */
 export const STATS_IDLE_MIN_RUNTIME_MS = 2 * HOUR_MS;
@@ -605,6 +605,10 @@ export const BACKGROUND_SOURCES = ["game", "picture", "none"] as const;
 export const BACKGROUND_DIM_PERCENT = { min: 40, max: 95, default: 55 };
 /** Blur of the background picture, in pixels. */
 export const BACKGROUND_BLUR_PX = { min: 0, max: 64, default: 44 };
+/** The text sizes a desktop offers, in percent. A phone follows the text size of its system. */
+export const TEXT_SIZE_CHOICES_PERCENT = [100, 115, 130, 150] as const;
+/** The text size a desktop starts at, in percent. */
+export const DEFAULT_TEXT_SIZE_PERCENT = 100;
 /** How much more colorful the blurred background picture is drawn, 1 as it is. */
 export const BACKGROUND_SATURATION = 1.5;
 /**

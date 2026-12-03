@@ -118,6 +118,9 @@ On Linux the tray needs `libayatana-appindicator3`, and GNOME shows tray icons o
 Appearance
 : Settings, Appearance picks dark, light or the system's mode, one of six ground tones, the accent and the background. By default both come from your game. The accent takes the strongest color of its art, or a light grey when the art has none. The art of the game you play or played last fills the window behind the panels, and a game page shows its own. Under **Your game** you can pick the game that lights the other pages instead. Art that would make text hard to read, light art in dark mode and dark art in light mode, is dimmed a little more. You can pick a fixed accent, a picture of your own or no background, and set how dim and how soft the background is.
 
+Text size
+: On a PC, Settings, Appearance, Text size makes the text of every page larger, at 115, 130 or 150 percent. Pictures and spacing keep their size, and a part of a page whose text no longer fits beside the rest moves it below, as on a phone with a larger text size. A phone follows the text size of its system.
+
 More contrast
 : Where your system asks apps for more contrast, faint text and lines move closer to the color of the text, the panels hide the art and the art dims further.
 
@@ -127,7 +130,7 @@ Logo and tray
 Window
 : Settings, Window picks a fixed window size, from Compact at 1024 by 640 to Extra large at 1920 by 1200, or Free for a window you resize yourself. Under a tiling window manager like i3, Sway or Hyprland, which sizes every window itself, Vaultime starts with Free.
 
-The look, the background picture and the window size belong to the PC you set them on. A restore keeps this PC's own, and the background picture never goes into a backup. Only a PC that never had its look changed takes the look of the backup it restores.
+The look, the text size, the background picture and the window size belong to the PC you set them on. A restore keeps this PC's own, and the background picture never goes into a backup. Only a PC that never had its look changed takes the look of the backup it restores.
 
 ## More than one device
 

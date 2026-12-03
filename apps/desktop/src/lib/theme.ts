@@ -17,6 +17,7 @@ import {
   CONTRAST_LINE_SHARE,
   CONTRAST_TEXT_SHARE,
   DEFAULT_LOOK,
+  DEFAULT_TEXT_SIZE_PERCENT,
   GAME_ACCENT,
   GLINT_LIGHTNESS,
   GROUND_LEVELS,
@@ -24,6 +25,7 @@ import {
   NO_GAME_ACCENT,
   SCRIM_LIGHTNESS,
   SIGNAL_LEVELS,
+  TEXT_SIZE_CHOICES_PERCENT,
   TINT_LEVELS,
 } from "@/lib/constants";
 import { formatOklch, hexToOklch, maxSrgbChroma, oklchToHex, type Oklch } from "@/lib/color";
@@ -40,6 +42,7 @@ export const GROUND_IDS = Object.keys(GROUNDS) as GroundId[];
 export const ACCENT_SWATCH_IDS = Object.keys(ACCENT_SWATCHES) as AccentSwatch[];
 
 export type BackgroundSource = (typeof BACKGROUND_SOURCES)[number];
+export type TextSize = (typeof TEXT_SIZE_CHOICES_PERCENT)[number];
 
 export interface Appearance {
   mode: ModeChoice;
@@ -54,6 +57,8 @@ export interface Appearance {
   blur: number;
   /** The game that lights the pages not about one, null for the one playing or played last. */
   game: string | null;
+  /** The text size on a desktop, in percent. */
+  textSize: TextSize;
 }
 
 export const DEFAULT_APPEARANCE: Appearance = {
@@ -64,6 +69,7 @@ export const DEFAULT_APPEARANCE: Appearance = {
   dim: BACKGROUND_DIM_PERCENT.default,
   blur: BACKGROUND_BLUR_PX.default,
   game: null,
+  textSize: DEFAULT_TEXT_SIZE_PERCENT,
 };
 
 const HEX_COLOR = /^#[0-9a-f]{6}$/i;

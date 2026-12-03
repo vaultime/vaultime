@@ -821,6 +821,9 @@ pub const BACKGROUND_SOURCE_SETTING: &str = "background_source";
 /// one playing or played last. Same as `SETTINGS.appearanceGame` in
 /// `lib/settings.ts`.
 pub const APPEARANCE_GAME_SETTING: &str = "appearance_game";
+/// Setting with the text size picked on a desktop, in percent. Same as
+/// `SETTINGS.textSize` in `lib/settings.ts`.
+pub const TEXT_SIZE_SETTING: &str = "text_size";
 /// Setting with the version whose changes the player saw or set aside. Same
 /// as `SETTINGS.whatsNewSeen` in `lib/settings.ts`.
 pub const WHATS_NEW_SEEN_SETTING: &str = "whats_new_seen";

@@ -421,7 +421,9 @@ App logs: `%LOCALAPPDATA%\com.vaultime.app\logs` on Windows and
   `text-ui` (13px) and `text-meta` (11.5px), beside Tailwind's `text-xs` to
   `text-2xl`, never pixel classes, and `TEXT_SIZES` in `lib/utils.ts` tells
   `cn` the names. Only sizes bound to one drawing stay in pixels. On a
-  phone they grow with its text size (`--body-growth`), sentences about
+  phone they grow with its text size, on a desktop with the one picked in
+  Settings, Appearance (`--app-text-scale`, set before the first paint by
+  `theme-boot.js`), both as `--body-growth`, sentences about
   play and titles at half the rate (`--display-growth`), while spacing and
   boxes keep their size. Nothing on a phone is smaller than fine print
   (`text-fine`, 11px): chart ticks take its size on a touch screen, and the
@@ -504,7 +506,7 @@ App logs: `%LOCALAPPDATA%\com.vaultime.app\logs` on Windows and
   rows of settings a wide control under the label. A row of choices too
   wide for a phone scrolls as a strip of its own (`strip`), and a row of a
   title and its numbers wraps. The box is measured
-  against its text, in `em` or with `useTextWidth`, so a phone's larger text
+  against its text, in `em` or with `useTextWidth`, so a larger text size
   changes the shape where it no longer fits. Rows keep a least height, never
   a fixed one, and a width capped in pixels grows with `--body-growth`.
 - Write about play in plain sentences ("A long evening in Elden Ring"), not

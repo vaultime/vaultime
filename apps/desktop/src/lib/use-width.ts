@@ -24,7 +24,7 @@ export function useWidth(ref: RefObject<HTMLElement | null>): number {
 
 /**
  * The width of an element as it would be at the default text size: its
- * layout width shrunk by as much as a phone's larger text grew its font. A
+ * layout width shrunk by as much as a larger text size grew its font. A
  * shape picked by it changes where the text no longer fits, and changes
  * again when the text size does, as the element's height follows its text.
  */
