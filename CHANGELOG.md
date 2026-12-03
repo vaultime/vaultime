@@ -22,12 +22,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Add a phone by QR code.** **Add a phone** under Your devices shows a code that Vaultime on a phone scans to join your account without a password. The phone gets in once both screens show the same digits and you let it in on the PC.
 - **A copy of a PC is noticed.** When another copy of Vaultime backs up as this PC, as after copying its data folder, the server turns this one away and the Cloud page asks which one you use. A restore gives this PC a new key that its old one hands over to, and a merge from the cloud refuses a backup older than one it merged before.
 - **The daily backup waits for a change.** A day with nothing new uploads no backup.
+- **A clock far ahead no longer renews the sign-in on every request.** On a PC whose clock ran far ahead, each cloud request renewed the sign-in until the server refused it.
+- **Merges download less.** Merging the cloud backup of another PC downloads only the covers of the games it brings in, not every image of that backup.
 
 ### Backups
 
 - **Pair your phone or another PC at home.** Settings, Devices at home pairs a phone or another PC with this one over your network at home, by a QR code or a code to type, once you let it pair. Paired devices then hand each other their newest play directly, encrypted and without a server: a phone while Vaultime is in front, a PC every hour, and either one when you pick Sync now.
 - **Backups of a newer Vaultime.** A backup, a sync folder or a cloud backup from a PC with a newer Vaultime came in only once this PC had every update that one had, even an update that only made lookups faster. From this version on, such backups come in, and only a backup whose data this Vaultime cannot read waits for the update.
 - **The privacy policy covers pairing.** It now says what paired devices hand each other and keep, and what a server keeps for the few minutes a phone joins by QR code.
+- **The games of a restored PC stay its own.** Restoring the backup of another PC without continuing as it keeps that PC's games out of this PC's tracking, as a merge does.
 
 ### Your own server
 
@@ -43,6 +46,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Tracking
 
 - **Steam, PlayStation and other controllers count on Windows.** Vaultime read only Xbox controllers there, so play on a Steam Controller, a DualSense or another controller counted as idle, above all while Steam Input ran it. It now also reads gamepads, joysticks and wheels as they describe themselves to Windows, and Steam, PlayStation and Switch controllers in the reports Steam switches them to. Their motion sensors do not count, so one lying on the desk stays idle.
+- **A busy game stays active on Linux where no window can be watched.** Where Vaultime reads neither the window in front nor the input, it tells play from idle by the game's CPU use, which read almost nothing for a busy game, so play turned idle. It now measures the CPU time between two checks.
+- **Very long sessions stay Local.** Each check dropped a sliver of a millisecond, so the clock check flagged an honest session as Suspicious after about 125 hours.
+- **Helpers with long names on Linux.** Linux shortens program names to 15 characters, so a helper in a game's folder could pass as the game and keep its session running. Vaultime now tells them apart by their file names.
+- **Discover takes the right program.** A game whose folder name starts like a neighbor's, as GTA beside GTAV, could take the neighbor's program.
 
 ### Interface
 
@@ -55,6 +62,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **The middle of the logo stands apart.** The pin of the clock hands now sits in a small ring cut out of them, so it shows even where the accent is a grey close to white, in the app, its icons and the tray.
 - **Legacy Games has its mark.** Games from Legacy Games show its mark wherever Vaultime names their launcher, instead of a plain shop.
 - **The taskbar and the shortcuts keep the Vaultime logo.** They no longer take your accent, as Windows and Linux desktops show them from the installed files and often kept an old color. Shortcuts and the Linux app menu that wore an accent get the installed logo back. The tray icon still takes the accent.
+- **The journal and stats keep their week and year.** Back and forward return to the week or year you looked at.
+- **Dates follow your region.** Ranges of days read in the order your region writes dates.
+- **A scan that finds no image keeps the cover.** Scan folder on a game whose folder holds no image leaves its cover as it was.
+- **Faster stats and tray.** A year of stats loads up to three times faster, and the tray answers a click at once even while Vaultime merges, restores or tidies its database.
+- **Screen readers name more.** Repeated pickers and the buttons of a row say which row they belong to, the live bar's stop button says what it stops, each hour of the week clock has a name, and the focus moves on when the control that held it goes away.
 
 ### Website
 
