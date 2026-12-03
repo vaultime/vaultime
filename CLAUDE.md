@@ -42,11 +42,14 @@ cloud service. Its VPS only hosts the website and the downloads.
   message boxes. Code that only a desktop has, like the tray, window sizes,
   dialogs, the updater and the login item, sits behind `cfg(desktop)` with
   its crates and its capability in `desktop.json`. The pages know a phone
-  build by `PHONE` in `lib/platform.ts`, from the platform the Tauri CLI
-  builds for, and `CAN` leaves out what a phone cannot do. The pages call
-  the device they run on `DEVICE` and the core's messages `device!()`, a PC
-  on a desktop and a device on Android, and a test fails for a page that
-  says PC itself. CI checks the core with clippy for
+  build by `PHONE` and a Mac build by `MAC` in `lib/platform.ts`, from the
+  platform the Tauri CLI builds for, and `CAN` leaves out what a phone
+  cannot do. The pages call the device they run on `DEVICE` and the core's
+  messages `device!()`, a PC on Windows and Linux, a Mac on macOS and a
+  device on Android. Devices in general and the other ones, which may be
+  PCs beside a Mac too, are `ANY_DEVICE` and `any_device!()`, a PC on a
+  desktop and a device on Android. A test fails for a page that says PC
+  itself. CI checks the core with clippy for
   `aarch64-linux-android`, builds the APK and starts it in the emulator,
   where the app also signs up on a server with a certificate of its own
   on the runner, trusts it by the fingerprint in its log and backs up.
