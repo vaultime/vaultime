@@ -8,6 +8,7 @@ import { SAMPLE_PAGES } from "@/dev/sample-pages";
 import { ROUTES } from "@/features/shell/pages";
 import { PLACES } from "@/features/shell/places";
 import { COUNTED_ON_ANDROID } from "@/lib/launchers";
+import { pausesWhenUnused } from "@/lib/tauri";
 import { COMPACT_QUERY } from "@/lib/window-class";
 import { loadSampleData, openApp as open } from "@/test/app";
 
@@ -35,6 +36,13 @@ describe("every page", () => {
     expect((await screen.findAllByText(new RegExp(text), undefined, { timeout: 8000 })).length).toBeGreaterThan(0);
     await waitFor(() => expect(screen.queryByText(/did not load/)).toBeNull());
     expect(errors).not.toHaveBeenCalled();
+  });
+});
+
+describe("a phone of the sample data", () => {
+  // So the layout checks measure the line on Home that says so.
+  it("may be paused by Android", async () => {
+    expect(await pausesWhenUnused()).toBe(true);
   });
 });
 

@@ -10,13 +10,16 @@ use log::{info, warn};
 use rusqlite::{Connection, OpenFlags};
 use serde::Deserialize;
 
-use super::{DiscoveredGame, find_main_executable};
+use super::{DiscoveredGame, bundle, find_main_executable};
 
-/// butler's name for programs that run natively here.
+/// butler's names for programs that run natively here, in the order they
+/// are tried. A Mac game is mostly an app bundle.
 #[cfg(windows)]
-const NATIVE_FLAVOR: &str = "windows";
-#[cfg(not(windows))]
-const NATIVE_FLAVOR: &str = "linux";
+const NATIVE_FLAVORS: &[&str] = &["windows"];
+#[cfg(target_os = "macos")]
+const NATIVE_FLAVORS: &[&str] = &["app-macos", "macos"];
+#[cfg(not(any(windows, target_os = "macos")))]
+const NATIVE_FLAVORS: &[&str] = &["linux"];
 
 /// The programs butler found when it installed a game.
 #[derive(Deserialize, Default)]
@@ -133,15 +136,17 @@ fn game(install: Install, existing: &HashSet<String>) -> Option<DiscoveredGame> 
 fn verdict_program(verdict: &str, folder: &Path) -> Option<PathBuf> {
     let verdict: Verdict = serde_json::from_str(verdict).ok()?;
     let candidates = verdict.candidates.unwrap_or_default();
-    let candidate = candidates
-        .iter()
-        .find(|candidate| candidate.flavor == NATIVE_FLAVOR)?;
+    let candidate = NATIVE_FLAVORS.iter().find_map(|flavor| {
+        candidates
+            .iter()
+            .find(|candidate| candidate.flavor == *flavor)
+    })?;
     let base = if verdict.base_path.is_empty() {
         folder.to_path_buf()
     } else {
         PathBuf::from(verdict.base_path)
     };
-    Some(base.join(&candidate.path))
+    Some(bundle::resolve(base.join(&candidate.path)))
 }
 
 #[cfg(test)]
@@ -158,11 +163,13 @@ mod tests {
         fs::create_dir_all(&folder).unwrap();
         fs::write(folder.join("Game.exe"), b"").unwrap();
         fs::write(folder.join("game.x86_64"), b"").unwrap();
+        bundle::write_bundle(&folder.join("Some Game.app"), "SomeGameMac");
         let verdict = serde_json::json!({
             "basePath": folder,
             "candidates": [
                 { "path": "Game.exe", "flavor": "windows", "depth": 1 },
-                { "path": "game.x86_64", "flavor": "linux", "depth": 1 }
+                { "path": "game.x86_64", "flavor": "linux", "depth": 1 },
+                { "path": "Some Game.app", "flavor": "app-macos", "depth": 1 }
             ]
         });
         let database = root.join("butler.db");
@@ -203,6 +210,8 @@ mod tests {
         assert_eq!(game.title, "Some Game");
         let native = if cfg!(windows) {
             "Game.exe"
+        } else if cfg!(target_os = "macos") {
+            "SomeGameMac"
         } else {
             "game.x86_64"
         };

@@ -18,11 +18,16 @@ use super::device::Local;
 use super::host::{self, home_address, port};
 use super::{pair, pins};
 use crate::constants::{
-    PAIRING_ADDRESS_CHECK_SECS, PAIRING_LISTEN_TICK_MS, PAIRING_LOG_EVERY_SECS,
+    PAIRING_ADDRESS_CHECK_SECS, PAIRING_GUEST_LISTEN_TICK_MS, PAIRING_HANDSHAKE_SECS,
+    PAIRING_LISTEN_TICK_MS, PAIRING_LOG_EVERY_SECS,
 };
 use crate::error::{Result, VaultimeError};
 
 const TICK: Duration = Duration::from_millis(PAIRING_LISTEN_TICK_MS);
+const GUEST_TICK: Duration = Duration::from_millis(PAIRING_GUEST_LISTEN_TICK_MS);
+// A guest's connection waits through a handshake for its first answer, so
+// a look now and then leaves it most of that time.
+const _: () = assert!(PAIRING_GUEST_LISTEN_TICK_MS * 4 <= PAIRING_HANDSHAKE_SECS * 1_000);
 const ADDRESS_CHECK: Duration = Duration::from_secs(PAIRING_ADDRESS_CHECK_SECS);
 const LOG_EVERY: Duration = Duration::from_secs(PAIRING_LOG_EVERY_SECS);
 
@@ -39,7 +44,7 @@ struct Guests {
 
 impl Guests {
     /// Reads the pins again only once they changed, as the listener asks
-    /// several times a second. Pins that do not read keep the listener
+    /// at every look. Pins that do not read keep the listener
     /// going, which a guest's sync then needs.
     fn paired(&mut self, app_dir: &Path) -> bool {
         let revision = pins::revision();
@@ -56,9 +61,19 @@ impl Guests {
 
 /// Whether a code is open or a guest is paired.
 fn wanted(local: &Local, guests: &mut Guests) -> bool {
+    code_open() || guests.paired(&local.app.app_dir)
+}
+
+fn code_open() -> bool {
     pair::status().is_some_and(|status| {
         status == pair::Status::Open || matches!(status, pair::Status::Asking { .. })
-    }) || guests.paired(&local.app.app_dir)
+    })
+}
+
+/// The wait before the next look, short only while a player waits for a
+/// device to pair, as a PC with a paired phone listens all day.
+fn tick() -> Duration {
+    if code_open() { TICK } else { GUEST_TICK }
 }
 
 /// Starts the listener unless it runs, when a code is open or a guest is
@@ -93,15 +108,15 @@ fn listen(local: &Arc<Local>) -> Result<()> {
             }
         }
         let Some((_, listener)) = &bound else {
-            thread::sleep(TICK);
+            thread::sleep(tick());
             continue;
         };
         match listener.accept() {
             Ok((stream, peer)) => take(stream, peer, local),
-            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => thread::sleep(TICK),
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => thread::sleep(tick()),
             Err(error) => {
                 warn!("the listener for paired devices could not take a connection: {error}");
-                thread::sleep(TICK);
+                thread::sleep(tick());
             }
         }
     }

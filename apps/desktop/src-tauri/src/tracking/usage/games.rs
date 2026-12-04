@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use std::path::Path;
 
 use log::warn;
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
 use crate::assets::{AssetManager, app_icon};
@@ -39,6 +39,25 @@ pub(super) fn by_package(
     conn: &Connection,
     device_id: Option<&str>,
 ) -> Result<HashMap<String, String>> {
+    let mut games = HashMap::new();
+    for game in phone_games(conn)? {
+        if game.origin.is_none() || game.origin.as_deref() == device_id {
+            games.entry(game.package).or_insert(game.id);
+        }
+    }
+    Ok(games)
+}
+
+/// A phone game as its row names it.
+struct PhoneGame {
+    id: String,
+    package: String,
+    /// The device it came from, None for this device's.
+    origin: Option<String>,
+}
+
+/// Every phone game that names its package, the first added first.
+fn phone_games(conn: &Connection) -> Result<Vec<PhoneGame>> {
     let mut stmt = conn.prepare(
         "SELECT id, metadata_json, origin_device_id FROM games
              WHERE launcher_source = ?1 ORDER BY created_at, id",
@@ -52,19 +71,87 @@ pub(super) fn by_package(
             ))
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
-    let mut games = HashMap::new();
-    for (id, metadata, origin) in rows {
-        if origin.is_some() && origin.as_deref() != device_id {
-            continue;
-        }
-        let package = serde_json::from_str::<GameMetadata>(&metadata)
-            .ok()
-            .and_then(|metadata| metadata.launcher_id);
-        if let Some(package) = package.filter(|package| !package.is_empty()) {
-            games.entry(package).or_insert(id);
+    Ok(rows
+        .into_iter()
+        .filter_map(|(id, metadata, origin)| {
+            let package = serde_json::from_str::<GameMetadata>(&metadata)
+                .ok()?
+                .launcher_id
+                .filter(|package| !package.is_empty())?;
+            Some(PhoneGame {
+                id,
+                package,
+                origin,
+            })
+        })
+        .collect())
+}
+
+/// Makes the games other devices recorded for `package` count as `game_id`,
+/// a game of this device, each with the games that count as it, so the
+/// library shows the app once. Returns how many it linked.
+fn link_others_in(conn: &Connection, package: &str, game_id: &str) -> Result<usize> {
+    let this = integrity::ledger::this_device().ok();
+    let mut linked = 0;
+    for other in phone_games(conn)? {
+        if other.package == package
+            && other.origin.is_some()
+            && other.origin != this
+            && link_to_ours_in(conn, &other.id, game_id)?
+        {
+            linked += 1;
         }
     }
-    Ok(games)
+    Ok(linked)
+}
+
+/// Makes `other`, a game of another device, count as the game that `ours`,
+/// a game of this device, is shown as, and the games that count as `other`
+/// along with it. A game that counts as one of this device already stays
+/// as it is linked. Whether it linked.
+pub(crate) fn link_to_ours_in(conn: &Connection, other: &str, ours: &str) -> Result<bool> {
+    let this = integrity::ledger::this_device().ok();
+    let of_this = |id: &str| -> Result<bool> {
+        let origin = conn
+            .query_row(
+                "SELECT origin_device_id FROM games WHERE id = ?1",
+                [id],
+                |row| row.get::<_, Option<String>>(0),
+            )
+            .optional()?;
+        Ok(origin.is_some_and(|origin| origin.is_none() || origin == this))
+    };
+    let target = games::shown_id(conn, ours)?;
+    let shown = games::shown_id(conn, other)?;
+    if shown == target
+        || of_this(&shown)?
+        || !of_this(&target)?
+        || games::shown_id(conn, &target)? != target
+    {
+        return Ok(false);
+    }
+    games::link_in(conn, &shown, Some(&target))?;
+    Ok(true)
+}
+
+/// The phone games of `this` device that count as a game another device
+/// recorded for the same package, as that device's backup links them, each
+/// with that game, the first added first. In such a backup the games of
+/// this device name it as the device they came from.
+pub(crate) fn linked_to_others_in(conn: &Connection, this: &str) -> Result<Vec<(String, String)>> {
+    let phone = phone_games(conn)?;
+    let links = games::links_in(conn)?;
+    let by_id: HashMap<&str, &PhoneGame> =
+        phone.iter().map(|game| (game.id.as_str(), game)).collect();
+    Ok(phone
+        .iter()
+        .filter(|ours| ours.origin.as_deref() == Some(this))
+        .filter_map(|ours| {
+            let other = by_id.get(links.get(&ours.id)?.as_str())?;
+            (other.package == ours.package && other.origin.as_deref() != Some(this))
+                .then(|| (ours.id.clone(), other.id.clone()))
+        })
+        .collect())
 }
 
 /// The phone games of this device by their package, see `by_package`.
@@ -107,8 +194,10 @@ pub fn offer(db: &Database, mut apps: Vec<PhoneApp>) -> Result<Vec<PhoneApp>> {
 
 /// Adds the app `package` as a game called `title`, with its icon `png` as
 /// its first cover, kept in `icons_dir`. An app that is a game already
-/// stays the game it is. A cover that cannot be made leaves the game
-/// without one.
+/// stays the game it is. The games other devices recorded for the app
+/// count as the new game, see `link_others_in`. Only a game added here
+/// links them, so one the player unlinked stays apart. A cover that cannot
+/// be made leaves the game without one.
 pub fn add(
     db: &Database,
     asset_manager: &AssetManager,
@@ -121,7 +210,7 @@ pub fn add(
         return Ok(game);
     }
     // At once, as a game without its package never matches.
-    let game = db.with_transaction(|conn| {
+    let (game, linked) = db.with_transaction(|conn| {
         let game = games::create_game_in(
             conn,
             &CreateGame {
@@ -131,8 +220,14 @@ pub fn add(
                 launcher_source: Some(ANDROID_SOURCE.into()),
             },
         )?;
-        games::set_launcher_id_in(conn, &game.id, package)
+        let game = games::set_launcher_id_in(conn, &game.id, package)?;
+        let linked = link_others_in(conn, package, &game.id)?;
+        Ok((game, linked))
     })?;
+    // The game is in either way, and a failed rebuild waits for the next start.
+    if linked > 0 {
+        let _ = crate::library::rebuild_linked(db, &game.id);
+    }
     if let Some(png) = png
         && let Err(error) =
             app_icon::add_icon_cover(db, asset_manager, &game.id, icons_dir, package, png)
@@ -145,9 +240,290 @@ pub fn add(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::backup::testing::Pc;
+    use crate::backup::{import_local_backup, merge};
     use crate::constants::{APP_ICON_SOURCE, ASSET_CACHE_DIR};
     use crate::db::repo::{devices, game_assets};
     use image::{ImageFormat, Rgba, RgbaImage};
+
+    const DRIFT: &str = "com.example.drift";
+
+    /// A phone restores a backup, which never makes it another device.
+    fn restore(phone: &Pc, backup: &Path) {
+        phone.act();
+        import_local_backup(&phone.db, &phone.assets, &phone.context, backup, false).unwrap();
+    }
+
+    fn links_of(pc: &Pc) -> HashMap<String, String> {
+        pc.act();
+        games::links(&pc.db).unwrap()
+    }
+
+    fn shown_of(pc: &Pc) -> Vec<String> {
+        pc.act();
+        games::list_shown_games(&pc.db)
+            .unwrap()
+            .into_iter()
+            .map(|game| game.id)
+            .collect()
+    }
+
+    /// Every row of the sessions, their events and the ledger, as text.
+    fn history(pc: &Pc) -> Vec<String> {
+        pc.db
+            .with_conn(|conn| {
+                let mut rows = Vec::new();
+                for table in ["sessions", "session_events", "ledger_entries"] {
+                    let mut stmt =
+                        conn.prepare(&format!("SELECT * FROM {table} ORDER BY rowid"))?;
+                    let columns = stmt.column_count();
+                    let mut query = stmt.query([])?;
+                    while let Some(row) = query.next()? {
+                        let mut values = vec![table.to_owned()];
+                        for column in 0..columns {
+                            values.push(format!("{:?}", row.get_ref(column)?));
+                        }
+                        rows.push(values.join("|"));
+                    }
+                }
+                Ok(rows)
+            })
+            .unwrap()
+    }
+
+    #[test]
+    fn a_new_phone_counts_the_old_phones_game_as_the_one_it_adds() {
+        let old = Pc::phone("old-phone");
+        let theirs = old.pick(DRIFT);
+        old.play(&theirs, 30);
+        let new = Pc::phone("new-phone");
+        restore(&new, &old.back_up());
+        assert_eq!(shown_of(&new), std::slice::from_ref(&theirs));
+        let before = history(&new);
+
+        let ours = new.pick(DRIFT);
+        assert_ne!(ours, theirs);
+        assert_eq!(links_of(&new), HashMap::from([(theirs, ours.clone())]));
+        assert_eq!(shown_of(&new), std::slice::from_ref(&ours));
+        assert_eq!(history(&new), before, "no session, event or entry changed");
+        // The usage history of the new phone counts for its own game.
+        let found = find(&new.db, DRIFT).unwrap().map(|game| game.id);
+        assert_eq!(found, Some(ours));
+    }
+
+    #[test]
+    fn the_same_game_comes_out_of_a_merge_in_either_order() {
+        let old = Pc::phone("old-phone");
+        let theirs = old.pick(DRIFT);
+        old.play(&theirs, 30);
+        let backup = old.back_up();
+
+        let merged_first = Pc::phone("merged-first");
+        merged_first.merge(&backup, &[]);
+        let picked = merged_first.pick(DRIFT);
+        assert_eq!(
+            links_of(&merged_first),
+            HashMap::from([(theirs.clone(), picked)])
+        );
+
+        // Picked first, the merge links the old phone's game by its package,
+        // also when it comes in by itself.
+        let picked_first = Pc::phone("picked-first");
+        let ours = picked_first.pick(DRIFT);
+        let preview = picked_first.preview(&backup).unwrap();
+        let coming = preview
+            .games
+            .iter()
+            .find(|game| game.game_id == theirs)
+            .unwrap();
+        assert_eq!(coming.suggested_game_id.as_deref(), Some(ours.as_str()));
+        assert_eq!(coming.suggested_because.as_deref(), Some("launcher"));
+        picked_first.act();
+        let ctx = &picked_first.context;
+        merge::apply_by_itself(&picked_first.db, &picked_first.assets, ctx, &backup, None)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            links_of(&picked_first),
+            HashMap::from([(theirs, ours.clone())])
+        );
+        assert_eq!(shown_of(&picked_first), [ours]);
+    }
+
+    #[test]
+    fn a_game_the_player_unlinked_stays_apart() {
+        let old = Pc::phone("old-phone");
+        let theirs = old.pick(DRIFT);
+        old.play(&theirs, 30);
+        let new = Pc::phone("new-phone");
+        new.merge(&old.back_up(), &[]);
+        let ours = new.pick(DRIFT);
+        assert_eq!(
+            links_of(&new),
+            HashMap::from([(theirs.clone(), ours.clone())])
+        );
+        new.act();
+        crate::library::link_game(&new.db, &theirs, None).unwrap();
+        let unlinked = new.back_up();
+
+        // Picking the app again, a newer backup of the old phone and a
+        // restore all leave the two apart.
+        assert_eq!(new.pick(DRIFT), ours);
+        old.play(&theirs, 10);
+        new.merge(&old.back_up(), &[]);
+        assert!(links_of(&new).is_empty());
+        restore(&new, &unlinked);
+        assert!(links_of(&new).is_empty());
+        assert_eq!(shown_of(&new).len(), 2);
+    }
+
+    #[test]
+    fn only_another_phones_game_of_the_same_app_links() {
+        // A PC game whose launcher id reads like the package, and one of
+        // the same title without an id.
+        let desktop = Pc::new("desktop");
+        let steam = desktop.game("Neon Drift", Some(DRIFT));
+        desktop.play(&steam, 30);
+        let plain = desktop.game("Neon Drift", None);
+        desktop.play(&plain, 20);
+        // Another app of the same name on another phone.
+        let old = Pc::phone("old-phone");
+        let other_app = old.pick("com.example.drift.hd");
+        old.play(&other_app, 10);
+        let new = Pc::phone("new-phone");
+        new.merge(&desktop.back_up(), &[]);
+        new.merge(&old.back_up(), &[]);
+
+        new.pick(DRIFT);
+        assert!(links_of(&new).is_empty());
+        assert_eq!(shown_of(&new).len(), 4);
+    }
+
+    #[test]
+    fn two_old_phones_of_one_app_count_as_the_game_added_here() {
+        let first = Pc::phone("first-phone");
+        let a = first.pick(DRIFT);
+        first.play(&a, 30);
+        // The second phone took the first one's game in and counts it as
+        // its own.
+        let second = Pc::phone("second-phone");
+        second.merge(&first.back_up(), &[]);
+        let b = second.pick(DRIFT);
+        second.play(&b, 20);
+        assert_eq!(links_of(&second), HashMap::from([(a.clone(), b.clone())]));
+
+        // One new phone sees both apart, another sees them as one game.
+        let apart = Pc::phone("apart");
+        apart.merge(&first.back_up(), &[]);
+        apart.merge(&second.back_up(), &[]);
+        let together = Pc::phone("together");
+        together.merge(&second.back_up(), &[]);
+        assert_eq!(links_of(&together), HashMap::from([(a.clone(), b.clone())]));
+        for new in [&apart, &together] {
+            assert_eq!(shown_of(new).len(), 2 - links_of(new).len());
+            let before = history(new);
+            let ours = new.pick(DRIFT);
+            let links = links_of(new);
+            assert_eq!(
+                links,
+                HashMap::from([(a.clone(), ours.clone()), (b.clone(), ours.clone())])
+            );
+            assert!(links.values().all(|target| !links.contains_key(target)));
+            assert_eq!(shown_of(new), [ours]);
+            assert_eq!(history(new), before);
+        }
+    }
+
+    #[test]
+    fn a_restore_keeps_this_phones_game_one_game_with_another_phones() {
+        let new = Pc::phone("new-phone");
+        let ours = new.pick(DRIFT);
+        new.play(&ours, 30);
+        let puzzle = new.pick("com.example.puzzle");
+        new.play(&puzzle, 15);
+        let tablet = Pc::phone("tablet");
+        let theirs = tablet.pick(DRIFT);
+        tablet.play(&theirs, 20);
+        let other_app = tablet.pick("com.example.puzzle.hd");
+        tablet.play(&other_app, 10);
+        // The tablet links the phone's game by its package, and the player
+        // links another one to an app of another package by hand.
+        let backup = new.back_up();
+        tablet.act();
+        merge::apply_by_itself(&tablet.db, &tablet.assets, &tablet.context, &backup, None)
+            .unwrap()
+            .unwrap();
+        tablet.act();
+        crate::library::link_game(&tablet.db, &puzzle, Some(&other_app)).unwrap();
+        assert_eq!(
+            links_of(&tablet),
+            HashMap::from([
+                (ours.clone(), theirs.clone()),
+                (puzzle.clone(), other_app.clone())
+            ])
+        );
+
+        // Restored on the phone, only the link by the package stays, now
+        // to the phone's own game.
+        restore(&new, &tablet.back_up());
+        assert_eq!(links_of(&new), HashMap::from([(theirs, ours.clone())]));
+        assert_eq!(shown_of(&new).len(), 3);
+        let found = find(&new.db, DRIFT).unwrap().map(|game| game.id);
+        assert_eq!(found, Some(ours));
+    }
+
+    #[test]
+    fn a_restore_keeps_the_first_of_two_games_of_an_app_one_game_with_another_phones() {
+        let new = Pc::phone("new-phone");
+        let ours = new.pick(DRIFT);
+        new.play(&ours, 30);
+        // A second game of this phone that names the app, added later.
+        let input = CreateGame {
+            title: "Neon Drift".into(),
+            executable_path: None,
+            install_folder: None,
+            launcher_source: Some(ANDROID_SOURCE.into()),
+        };
+        let second = games::create_game(&new.db, &input).unwrap().id;
+        games::set_launcher_id(&new.db, &second, DRIFT).unwrap();
+        new.db
+            .with_conn(|conn| {
+                conn.execute(
+                    "UPDATE games SET created_at = datetime(created_at, '+1 minute') WHERE id = ?1",
+                    [&second],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        new.play(&second, 15);
+        let tablet = Pc::phone("tablet");
+        let theirs = tablet.pick(DRIFT);
+        tablet.play(&theirs, 20);
+        let backup = new.back_up();
+        tablet.act();
+        merge::apply_by_itself(&tablet.db, &tablet.assets, &tablet.context, &backup, None)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            links_of(&tablet),
+            HashMap::from([
+                (ours.clone(), theirs.clone()),
+                (second.clone(), theirs.clone())
+            ])
+        );
+
+        // Restored on the phone, the tablet's game follows the first one,
+        // and the second stays as the phone had it.
+        restore(&new, &tablet.back_up());
+        assert_eq!(links_of(&new), HashMap::from([(theirs, ours.clone())]));
+        let mut shown = shown_of(&new);
+        shown.sort();
+        let mut expected = vec![ours.clone(), second];
+        expected.sort();
+        assert_eq!(shown, expected);
+        let found = find(&new.db, DRIFT).unwrap().map(|game| game.id);
+        assert_eq!(found, Some(ours));
+    }
 
     fn icon_png() -> Vec<u8> {
         let mut png = std::io::Cursor::new(Vec::new());

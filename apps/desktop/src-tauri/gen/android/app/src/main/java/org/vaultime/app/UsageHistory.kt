@@ -10,6 +10,8 @@ import android.app.usage.UsageStatsManager
 import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Process
+import android.os.SystemClock
+import android.provider.Settings
 import org.json.JSONObject
 
 /**
@@ -39,6 +41,16 @@ object UsageHistory {
       return context.checkSelfPermission(Manifest.permission.PACKAGE_USAGE_STATS) == PackageManager.PERMISSION_GRANTED
     }
     return mode == AppOpsManager.MODE_ALLOWED
+  }
+
+  /** Android's count of the phone's starts, null on a phone that keeps none. */
+  fun bootCount(context: Context): Long? =
+    Settings.Global.getString(context.contentResolver, Settings.Global.BOOT_COUNT)?.toLongOrNull()
+
+  /** The phone's clock with the wall clock at [wallMs], read just before. */
+  fun clock(context: Context, wallMs: Long): PhoneClock? {
+    val sinceBootMs = SystemClock.elapsedRealtime()
+    return bootCount(context)?.let { PhoneClock(it, wallMs - sinceBootMs) }
   }
 
   /**

@@ -7,6 +7,9 @@
 #
 #   scripts/android-build.sh              for phones (aarch64)
 #   scripts/android-build.sh x86_64       for the emulator
+#   scripts/android-build.sh aarch64 x86_64
+#                                         as a release, one APK for both and
+#                                         one of each, like app-arm64-release.apk
 set -euo pipefail
 
 repo="$(cd "$(dirname "$0")/.." && { pwd -W 2>/dev/null || pwd; })"

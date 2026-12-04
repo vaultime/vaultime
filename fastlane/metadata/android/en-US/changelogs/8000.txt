@@ -1,0 +1,1 @@
+The first release for Android. Vaultime counts how long your phone games were in front from Android's usage history and shows the same library, journal and stats as on a PC. Pair the phone with a PC at home, or back up to a Vaultime server you run, to keep one history across your devices. Settings, About says when a newer version is out.

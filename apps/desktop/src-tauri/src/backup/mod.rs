@@ -9,6 +9,7 @@ pub mod crypto;
 pub(crate) mod fingerprint;
 pub mod folder;
 pub mod merge;
+pub mod packed;
 pub mod paired;
 pub mod remote;
 pub mod server;
@@ -148,11 +149,12 @@ pub fn export_local_backup(
     )
 }
 
-/// Clears the staging folders an earlier run of the cloud, the sync folder
-/// and paired devices left.
+/// Clears the staging folders an earlier run of the cloud, the sync folder,
+/// backup files and paired devices left.
 pub fn sweep(app_dir: &Path) {
     cloud_merge::sweep(app_dir);
     folder::sweep(app_dir);
+    packed::sweep(app_dir);
     paired::sweep(app_dir);
 }
 

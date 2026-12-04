@@ -8,12 +8,13 @@ against them.
     python scripts/release-version.py --check 0.8.0
 
 The first form refuses a version whose tag exists already, here or on
-origin, as a ruleset keeps `v*` tags from moving. It writes the app, the
-server, their lock files, the AppStream releases, the sample data and the
-dated heading of CHANGELOG.md, only once every one of them matched, and
-leaves the commit to you. The second form fails when any of them names
-another version, which the release workflow runs first, before the long
-builds.
+origin, as a ruleset keeps `v*` tags from moving, and one without the
+store notes of its Android version code. It writes the app, the server,
+their lock files, the AppStream releases, the sample data and the dated
+heading of CHANGELOG.md, only once every one of them matched, and leaves
+the commit to you. The second form fails when any of them names another
+version or the store notes are missing, which the release workflow runs
+first, before the long builds.
 """
 
 import datetime
@@ -27,6 +28,10 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 DESKTOP = ROOT / "apps/desktop"
 API = ROOT / "apps/api"
 SEMVER = re.compile(r"^\d+\.\d+\.\d+$")
+# What F-Droid and other stores show of each version, by its version code.
+STORE_NOTES = ROOT / "fastlane/metadata/android/en-US/changelogs"
+# The first version with an Android app. Each release from it on has notes.
+FIRST_ANDROID_VERSION = (0, 8, 0)
 
 
 def read(path):
@@ -78,11 +83,24 @@ def written():
     }
 
 
+def missing_store_notes(version):
+    """The file of the store notes `version` needs, when it is missing. Tauri
+    numbers an Android version as major * 1000000 + minor * 1000 + patch."""
+    major, minor, patch = as_tuple(version)
+    if (major, minor, patch) < FIRST_ANDROID_VERSION:
+        return None
+    notes = STORE_NOTES / f"{major * 1_000_000 + minor * 1_000 + patch}.txt"
+    return None if notes.is_file() else notes
+
+
 def check(version):
     wrong = {place: said for place, said in written().items() if said != version}
     for place, said in wrong.items():
         print(f"::error::{place} says {said}, the tag says {version}")
-    if wrong:
+    notes = missing_store_notes(version)
+    if notes:
+        print(f"::error::{notes.relative_to(ROOT).as_posix()} is missing, the store notes of {version}")
+    if wrong or notes:
         sys.exit(1)
     print(f"every place says {version}")
 
@@ -110,6 +128,9 @@ def bump(version):
         sys.exit(f"{version} is not past {old}")
     if tag_exists(version):
         sys.exit(f"the tag v{version} exists already, pick the next version")
+    notes = missing_store_notes(version)
+    if notes:
+        sys.exit(f"write the store notes of {version} into {notes.relative_to(ROOT).as_posix()} first")
     changelog = ROOT / "CHANGELOG.md"
     if "\n## [Unreleased]" not in read(changelog).replace("\r\n", "\n"):
         sys.exit("CHANGELOG.md has no Unreleased entry to date")

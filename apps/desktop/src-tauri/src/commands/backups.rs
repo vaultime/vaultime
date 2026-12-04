@@ -62,12 +62,47 @@ pub fn export_local_backup(
     Ok(summary)
 }
 
+/// Saves a backup of everything as one file at `destination`. The history
+/// lists it only once `record_saved_backup` says it reached its place, as a
+/// phone copies the file there afterwards.
+#[tauri::command(async)]
+pub fn export_backup_file(
+    db: State<'_, Arc<Database>>,
+    asset_manager: State<'_, AssetManager>,
+    app_context: State<'_, AppContext>,
+    destination: String,
+) -> Result<LocalBackupSummary, VaultimeError> {
+    backup::packed::export_backup_file(&db, &asset_manager, &app_context, Path::new(&destination))
+}
+
+/// Lists a backup file in the history once it reached the place the player
+/// picked, under the name it got there.
+#[tauri::command(async)]
+pub fn record_saved_backup(
+    db: State<'_, Arc<Database>>,
+    app_context: State<'_, AppContext>,
+    checksum: String,
+    name: String,
+) {
+    record_snapshot(
+        &db,
+        &app_context.device_id,
+        &checksum,
+        &name,
+        "Saved backup",
+    );
+}
+
+/// What the backup folder or backup file at `path` holds.
 #[tauri::command(async)]
 pub fn inspect_local_backup(
     db: State<'_, Arc<Database>>,
+    app_context: State<'_, AppContext>,
     path: String,
 ) -> Result<LocalBackupSummary, VaultimeError> {
-    backup::inspect_local_backup(&db, Path::new(&path))
+    backup::packed::unpacked(&app_context.app_dir, Path::new(&path), |backup| {
+        backup::inspect_local_backup(&db, backup)
+    })
 }
 
 #[tauri::command(async)]
@@ -80,20 +115,16 @@ pub fn import_local_backup(
     take_over: bool,
 ) -> Result<LocalBackupSummary, VaultimeError> {
     let summary = engine.while_paused(&db, &app_context.device_id, || {
-        backup::import_local_backup(
-            &db,
-            &asset_manager,
-            &app_context,
-            Path::new(&path),
-            take_over,
-        )
+        backup::packed::unpacked(&app_context.app_dir, Path::new(&path), |backup| {
+            backup::import_local_backup(&db, &asset_manager, &app_context, backup, take_over)
+        })
     })?;
 
     record_snapshot(
         &db,
         &summary.source_device_id,
         &summary.overall_checksum,
-        &summary.backup_path,
+        &backup::packed::history_location(Path::new(&path), &summary),
         "Local restore",
     );
 

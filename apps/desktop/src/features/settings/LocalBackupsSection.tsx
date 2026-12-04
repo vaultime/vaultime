@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { useEffect, useState } from "react";
-import { Download, Loader2, Upload } from "lucide-react";
+import { Download, FileArchive, Loader2, Upload } from "lucide-react";
 import { Notice, PageRow, PageSection } from "@/components/layout/Page";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
@@ -11,20 +11,29 @@ import { useSettings } from "@/features/settings/settings-context";
 import { RestorePreview } from "@/features/settings/RestorePreview";
 import { useFinishRestore } from "@/features/settings/use-finish-restore";
 import { AUTO_BACKUP_KEEP } from "@/lib/constants";
-import { openFileDialog } from "@/lib/platform";
+import { CAN, openFile, openFileDialog, saveFile, type OpenedFile } from "@/lib/platform";
 import { SETTINGS } from "@/lib/settings";
 import * as api from "@/lib/tauri";
-import { formatSessionStart } from "@/lib/time";
+import { formatSessionStart, toDayKey } from "@/lib/time";
 import type { BackupSnapshot, LocalBackupSummary } from "@/lib/types";
-import { describeError } from "@/lib/utils";
+import { cn, describeError } from "@/lib/utils";
 import { capitalize, numberWords, whichPc } from "@/lib/words";
+
+/** What a backup file is saved as. */
+const BACKUP_FILE = [{ name: "Vaultime backup", extensions: ["zip"] }];
+/** What the phone's picker offers to restore: zip files, and files whose provider names no type. */
+const BACKUP_FILE_TYPES = [{ name: "Vaultime backup", extensions: ["zip", "application/octet-stream"] }];
 
 async function chooseFolder(title: string): Promise<string | null> {
   const selected = await openFileDialog({ multiple: false, directory: true, title });
   return typeof selected === "string" ? selected : null;
 }
 
-/** Automatic backups, saving and restoring a backup folder, and the backups so far. */
+/**
+ * Automatic backups, saving and restoring a backup folder or file, and the
+ * backups so far. A phone, which picks no folders, saves and restores one
+ * file only.
+ */
 export function LocalBackupsSection({
   initial,
   start,
@@ -53,6 +62,8 @@ export function LocalBackupsSection({
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [restorePreview, setRestorePreview] = useState<LocalBackupSummary | null>(null);
+  // On a phone, the copy of the picked file the preview reads.
+  const [opened, setOpened] = useState<OpenedFile | null>(null);
   // Taking over the backup's PC is right when this PC is that one set up again.
   const [takeOver, setTakeOver] = useState(true);
 
@@ -79,13 +90,31 @@ export function LocalBackupsSection({
     }
   }
 
+  function closePreview() {
+    setRestorePreview(null);
+    void opened?.release();
+    setOpened(null);
+  }
+
   const exportBackup = () =>
     run(async () => {
-      const picked = await chooseFolder("Choose where to save the backup");
-      if (!picked) return;
-      const summary = await api.exportLocalBackup(picked);
-      setMessage(`Saved to ${summary.backup_path}`);
-      setRestorePreview(null);
+      let savedTo: string | null;
+      if (CAN.useFiles) {
+        const picked = await chooseFolder("Choose where to save the backup");
+        if (!picked) return;
+        savedTo = (await api.exportLocalBackup(picked)).backup_path;
+      } else {
+        const defaultPath = `vaultime-backup-${toDayKey(new Date())}.zip`;
+        let checksum = "";
+        savedTo = await saveFile({ defaultPath, filters: BACKUP_FILE }, async (path) => {
+          checksum = (await api.exportBackupFile(path)).overall_checksum;
+        });
+        if (!savedTo) return;
+        // Only a file that arrived, under the name the player gave it.
+        await api.recordSavedBackup(checksum, savedTo);
+      }
+      setMessage(`Saved to ${savedTo}`);
+      closePreview();
       setSnapshots(await api.listBackupSnapshots());
     });
 
@@ -106,11 +135,26 @@ export function LocalBackupsSection({
       setFolder(await api.getAutoBackupFolder());
     });
 
-  const chooseRestore = () =>
+  const chooseRestore = (from: "folder" | "file") =>
     run(async () => {
-      const picked = await chooseFolder("Choose a Vaultime backup folder");
-      if (!picked) return;
-      setRestorePreview(await api.inspectLocalBackup(picked));
+      if (from === "folder") {
+        const picked = await chooseFolder("Choose a Vaultime backup folder");
+        if (!picked) return;
+        closePreview();
+        setRestorePreview(await api.inspectLocalBackup(picked));
+      } else {
+        const filters = CAN.useFiles ? BACKUP_FILE : BACKUP_FILE_TYPES;
+        const file = await openFile({ title: "Choose a Vaultime backup file", filters });
+        if (!file) return;
+        closePreview();
+        try {
+          setRestorePreview(await api.inspectLocalBackup(file.path));
+          setOpened(file);
+        } catch (inspectError) {
+          await file.release();
+          throw inspectError;
+        }
+      }
       setTakeOver(true);
     });
 
@@ -120,43 +164,61 @@ export function LocalBackupsSection({
       // Only a takeover the preview offered, as in the cloud restore.
       const offered = Boolean(restorePreview.continues_as);
       const summary = await api.importLocalBackup(restorePreview.backup_path, takeOver && offered);
-      setRestorePreview(null);
+      closePreview();
       if (summary.restart_required) onRestartRequired();
       setMessage(await finishRestore("Backup", summary));
       setSnapshots(await api.listBackupSnapshots());
     });
 
   return (
-    <PageSection title="Local backups" description="Folders with your games, sessions and artwork.">
-      <PageRow
-        label="Back up automatically"
-        htmlFor="auto-backup"
-        hint={`Once a day and when Vaultime quits. Keeps the newest ${numberWords(AUTO_BACKUP_KEEP)}.`}
-      >
-        <Switch id="auto-backup" checked={autoBackup} onCheckedChange={(checked) => void changeAutoBackup(checked)} />
-      </PageRow>
-      <PageRow
-        label={
-          <>
-            Automatic backups go to
-            <span className="mt-1 block font-mono text-xs break-all text-soft">{folder || "Not set"}</span>
-          </>
-        }
-        hint="Another drive keeps them safe if this one fails."
-      >
-        <Button variant="outline" size="sm" onClick={changeFolder} disabled={busy}>
-          Change
-        </Button>
-      </PageRow>
+    <PageSection
+      title="Local backups"
+      description={
+        CAN.useFiles
+          ? "Folders with your games, sessions and artwork."
+          : "One file with your games, sessions and artwork, saved where you pick."
+      }
+    >
+      {CAN.useFiles && (
+        <>
+          <PageRow
+            label="Back up automatically"
+            htmlFor="auto-backup"
+            hint={`Once a day and when Vaultime quits. Keeps the newest ${numberWords(AUTO_BACKUP_KEEP)}.`}
+          >
+            <Switch id="auto-backup" checked={autoBackup} onCheckedChange={(checked) => void changeAutoBackup(checked)} />
+          </PageRow>
+          <PageRow
+            label={
+              <>
+                Automatic backups go to
+                <span className="mt-1 block font-mono text-xs break-all text-soft">{folder || "Not set"}</span>
+              </>
+            }
+            hint="Another drive keeps them safe if this one fails."
+          >
+            <Button variant="outline" size="sm" onClick={changeFolder} disabled={busy}>
+              Change
+            </Button>
+          </PageRow>
+        </>
+      )}
 
-      <div className="mt-6 flex flex-wrap gap-3">
+      <div className={cn("flex flex-wrap gap-3", CAN.useFiles && "mt-6")}>
         <Button onClick={exportBackup} disabled={busy}>
           {busy ? <Loader2 className="size-4 animate-spin" /> : <Download className="size-4" />}
           Save a backup
         </Button>
-        <Button variant="outline" onClick={chooseRestore} disabled={busy}>
-          <Upload className="size-4" />
-          Restore from a backup
+        {CAN.useFiles && (
+          <Button variant="outline" onClick={() => chooseRestore("folder")} disabled={busy}>
+            <Upload className="size-4" />
+            Restore from a backup
+          </Button>
+        )}
+        {/* A backup saved as one file, like a phone's, on a PC too. */}
+        <Button variant="outline" onClick={() => chooseRestore("file")} disabled={busy}>
+          <FileArchive className="size-4" />
+          Restore from a file
         </Button>
       </div>
       {message && <Notice className="mt-5">{message}</Notice>}
@@ -169,7 +231,7 @@ export function LocalBackupsSection({
           busy={busy}
           onTakeOverChange={setTakeOver}
           onRestore={restore}
-          onCancel={() => setRestorePreview(null)}
+          onCancel={closePreview}
         />
       )}
       <h3 className="label-small mt-8 mb-1">History</h3>

@@ -23,4 +23,9 @@ suggested_because: "launcher" | "title" | null,
  * already. It then counts as whatever that game counts as here, and
  * needs no choice of its own.
  */
-counts_as: string | null, counts_as_title: string | null, };
+counts_as: string | null, counts_as_title: string | null, 
+/**
+ * Whether `counts_as` is another device's game of the same Android
+ * app, rather than the game it counts as on its PC.
+ */
+same_app: boolean, };

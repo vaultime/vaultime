@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+use std::collections::BTreeMap;
+
 use chrono::TimeDelta;
 use serde_json::json;
 
@@ -2774,4 +2776,166 @@ fn restoring_this_pcs_backup_keeps_its_linked_installs() {
     .unwrap();
     assert_eq!(desktop.links()[&gog_copy], steam_copy);
     assert_eq!(desktop.shown(), [steam_copy]);
+}
+
+const DRIFT: &str = "com.example.drift";
+
+/// The sessions the stats count by the game each counts as, and the games
+/// the journal's week of 2026-10-05 lists, as seen on `pc`.
+fn counted(pc: &Pc) -> (BTreeMap<String, usize>, Vec<String>) {
+    use crate::playtime::{journal, summaries};
+    use chrono::NaiveDate;
+    use chrono_tz::Europe::Berlin;
+    pc.act();
+    let live = LiveSessions::default();
+    let now = chrono::DateTime::parse_from_rfc3339("2026-10-09T12:00:00Z")
+        .unwrap()
+        .timestamp_millis();
+    let today = NaiveDate::from_ymd_opt(2026, 10, 9).unwrap();
+    let year = summaries::all_time_play(&pc.db, &live, &Berlin, today, now).unwrap();
+    let monday = NaiveDate::from_ymd_opt(2026, 10, 5).unwrap();
+    let device = &pc.context.device_id;
+    let week = journal::journal_week(&pc.db, &live, &Berlin, monday, device, now).unwrap();
+    let listed = week.game_times.into_iter().map(|time| time.game_id);
+    (year.sessions_by_game, listed.collect())
+}
+
+/// Two phones, each with the app `DRIFT` and a session of it that week.
+fn two_phones() -> (Pc, String, Pc, String) {
+    let old = Pc::phone("old-phone");
+    let theirs = old.pick(DRIFT);
+    old.play_at(&theirs, "2026-10-05T18:00:00Z", 30);
+    let new = Pc::phone("new-phone");
+    let ours = new.pick(DRIFT);
+    new.play_at(&ours, "2026-10-06T18:00:00Z", 20);
+    (old, theirs, new, ours)
+}
+
+#[test]
+fn a_pc_counts_two_phones_games_of_one_app_as_one_game() {
+    let (old, theirs, new, ours) = two_phones();
+    let desktop = Pc::new("desktop");
+    desktop.merge(&old.back_up(), &[]);
+
+    let backup = new.back_up();
+    let preview = desktop.preview(&backup).unwrap();
+    let coming = preview.games.iter().find(|game| game.game_id == ours);
+    let coming = coming.unwrap();
+    assert_eq!(coming.counts_as.as_deref(), Some(theirs.as_str()));
+    assert_eq!(coming.counts_as_title.as_deref(), Some("Neon Drift"));
+    assert!(coming.same_app);
+    assert_eq!(coming.suggested_game_id, None);
+    desktop.merge(&backup, &[]);
+    assert_eq!(desktop.links(), HashMap::from([(ours, theirs.clone())]));
+    assert_eq!(desktop.shown(), std::slice::from_ref(&theirs));
+    let (sessions, week) = counted(&desktop);
+    assert_eq!(sessions, BTreeMap::from([(theirs.clone(), 2)]));
+    assert_eq!(week, [theirs]);
+}
+
+#[test]
+fn the_phone_merged_first_shows_the_app_on_a_pc() {
+    let (old, theirs, new, ours) = two_phones();
+    let desktop = Pc::new("desktop");
+    for backup in [new.back_up(), old.back_up()] {
+        desktop.act();
+        apply_by_itself(
+            &desktop.db,
+            &desktop.assets,
+            &desktop.context,
+            &backup,
+            None,
+        )
+        .unwrap()
+        .unwrap();
+    }
+    assert_eq!(desktop.links(), HashMap::from([(theirs, ours.clone())]));
+    assert_eq!(desktop.shown(), std::slice::from_ref(&ours));
+    let (sessions, week) = counted(&desktop);
+    assert_eq!(sessions, BTreeMap::from([(ours.clone(), 2)]));
+    assert_eq!(week, [ours]);
+}
+
+#[test]
+fn two_phones_games_of_one_app_in_one_backup_count_as_the_first() {
+    let (old, theirs, new, ours) = two_phones();
+    // A PC that keeps them apart, as the player unlinked them there.
+    let tower = Pc::new("tower");
+    tower.merge(&old.back_up(), &[]);
+    tower.merge(&new.back_up(), &[]);
+    tower.act();
+    crate::library::link_game(&tower.db, &ours, None).unwrap();
+    let backup = tower.back_up();
+
+    // Every PC that takes both in at once picks the same game to show.
+    let mut seen = Vec::new();
+    for name in ["desktop", "laptop"] {
+        let pc = Pc::new(name);
+        pc.merge(&backup, &[]);
+        let links = pc.links();
+        assert_eq!(links.len(), 1);
+        let (game, target) = links.into_iter().next().unwrap();
+        assert!([&theirs, &ours].contains(&&game) && [&theirs, &ours].contains(&&target));
+        assert_eq!(pc.shown(), std::slice::from_ref(&target));
+        seen.push(target);
+    }
+    assert_eq!(seen[0], seen[1]);
+}
+
+#[test]
+fn games_one_phone_linked_follow_the_app_here_together() {
+    let tablet = Pc::phone("tablet");
+    let first = tablet.pick(DRIFT);
+    tablet.play(&first, 10);
+    let old = Pc::phone("old-phone");
+    let theirs = old.pick(DRIFT);
+    old.play(&theirs, 30);
+    // The new phone counts the old phone's game as the one it picked.
+    let new = Pc::phone("new-phone");
+    new.merge(&old.back_up(), &[]);
+    let ours = new.pick(DRIFT);
+    new.play(&ours, 20);
+    assert_eq!(new.links(), HashMap::from([(theirs.clone(), ours.clone())]));
+
+    let desktop = Pc::new("desktop");
+    desktop.merge(&tablet.back_up(), &[]);
+    desktop.merge(&new.back_up(), &[]);
+    let links = desktop.links();
+    assert_eq!(
+        links,
+        HashMap::from([(ours, first.clone()), (theirs, first.clone())])
+    );
+    assert!(links.values().all(|target| !links.contains_key(target)));
+    assert_eq!(desktop.shown(), [first]);
+}
+
+#[test]
+fn games_of_pcs_link_only_as_before() {
+    let desktop = Pc::new("desktop");
+    let celeste = desktop.game("Celeste", Some("504230"));
+    let laptop = Pc::new("laptop");
+    let laptop_celeste = laptop.game("Celeste", Some("504230"));
+    laptop.play(&laptop_celeste, 30);
+    let laptop_hades = laptop.game("Hades", Some("1145360"));
+    laptop.play(&laptop_hades, 40);
+    let tower = Pc::new("tower");
+    let tower_hades = tower.game("Hades", Some("1145360"));
+    tower.play(&tower_hades, 50);
+
+    for backup in [laptop.back_up(), tower.back_up()] {
+        desktop.act();
+        apply_by_itself(
+            &desktop.db,
+            &desktop.assets,
+            &desktop.context,
+            &backup,
+            None,
+        )
+        .unwrap()
+        .unwrap();
+    }
+    // The same launcher id links to a game of this PC only, so the Hades of
+    // the two other PCs stay apart.
+    assert_eq!(desktop.links(), HashMap::from([(laptop_celeste, celeste)]));
+    assert_eq!(desktop.shown().len(), 3);
 }

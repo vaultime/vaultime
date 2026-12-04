@@ -1,10 +1,16 @@
 // SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { render, screen } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { fireEvent, render, screen } from "@testing-library/react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { UpdateContext, type UpdateState } from "@/features/updates/update-context";
+import { openUrl } from "@/lib/platform";
+import * as api from "@/lib/tauri";
 import { UpdatesRow } from "./UpdatesRow";
+
+vi.mock("@tauri-apps/plugin-log", () => ({ warn: vi.fn(async () => {}) }));
+vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: vi.fn(async () => {}) }));
+vi.mock("@/lib/tauri", () => ({ newerRelease: vi.fn(async (): Promise<string | null> => null) }));
 
 function renderRow(state: Partial<UpdateState>) {
   const value: UpdateState = {
@@ -25,14 +31,34 @@ function renderRow(state: Partial<UpdateState>) {
 }
 
 describe("UpdatesRow", () => {
-  it("offers to look for a new version", () => {
+  beforeEach(() => vi.mocked(api.newerRelease).mockClear());
+
+  it("offers to look for a new version and never asks the website itself", () => {
     renderRow({});
     expect(screen.getByRole("button", { name: "Check now" })).toBeTruthy();
+    expect(api.newerRelease).not.toHaveBeenCalled();
   });
 
-  it("names the package manager that brings the updates and offers nothing to click", () => {
+  it("names the package manager that brings the updates and offers nothing to click", async () => {
     renderRow({ status: "managed", managedBy: "the AUR" });
     expect(screen.getByText("Updates come through the AUR.")).toBeTruthy();
+    await vi.waitFor(() => expect(api.newerRelease).toHaveBeenCalledOnce());
+    expect(screen.queryByRole("button")).toBeNull();
+  });
+
+  it("says when the website offers a newer version and links to the download page", async () => {
+    vi.mocked(api.newerRelease).mockResolvedValueOnce("0.9.0");
+    renderRow({ status: "managed", managedBy: "a new download from the website" });
+    fireEvent.click(await screen.findByRole("button", { name: "Download page" }));
+    expect(screen.getByText("Version 0.9.0 is out. It installs over this one.")).toBeTruthy();
+    expect(openUrl).toHaveBeenCalledWith("https://vaultime.org/#download");
+  });
+
+  it("stays as it was when the website does not answer", async () => {
+    vi.mocked(api.newerRelease).mockRejectedValueOnce({ kind: "offline", message: "no answer" });
+    renderRow({ status: "managed", managedBy: "a new download from the website" });
+    await vi.waitFor(() => expect(api.newerRelease).toHaveBeenCalledOnce());
+    expect(screen.getByText("Updates come through a new download from the website.")).toBeTruthy();
     expect(screen.queryByRole("button")).toBeNull();
   });
 });

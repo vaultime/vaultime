@@ -25,7 +25,7 @@ export function TakeoverChoice({
   children: ReactNode;
 }) {
   return (
-    <div className="grid max-w-[560px] gap-2">
+    <div className="grid max-w-[calc(560px*var(--body-growth))] gap-2">
       <label htmlFor={id} className="flex items-center justify-between gap-4">
         <span className="min-w-0 text-row">{setUpAgain(takeover)}</span>
         <Switch id={id} checked={checked} disabled={disabled} onCheckedChange={onCheckedChange} />

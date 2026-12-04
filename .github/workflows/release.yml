@@ -75,8 +75,9 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: apps/desktop/src-tauri
-          # Caches saved by a tag run only that tag could restore.
-          save-if: ${{ github.ref_type != 'tag' }}
+          # Saved from main only, which every branch restores, so the caches of
+          # branches and tags never push those of main out of GitHub's 10 GB.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Install frontend dependencies
         working-directory: apps/desktop
@@ -155,8 +156,9 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: apps/desktop/src-tauri
-          # Caches saved by a tag run only that tag could restore.
-          save-if: ${{ github.ref_type != 'tag' }}
+          # Saved from main only, which every branch restores, so the caches of
+          # branches and tags never push those of main out of GitHub's 10 GB.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Install frontend dependencies
         working-directory: apps/desktop
@@ -260,8 +262,9 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: apps/desktop/src-tauri
-          # Caches saved by a tag run only that tag could restore.
-          save-if: ${{ github.ref_type != 'tag' }}
+          # Saved from main only, which every branch restores, so the caches of
+          # branches and tags never push those of main out of GitHub's 10 GB.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
           # The files the build scripts write, kept with the build as in the
           # Android app job of ci.yml, which says why. Without the keep rules
           # R8 strips what the core calls.
@@ -299,7 +302,24 @@ jobs:
           done
           version=$(jq -r .version apps/desktop/src-tauri/tauri.conf.json)
           mkdir -p apk
+          # The APK for both keeps the name the download links point at.
           cp "$(tail -n 1 "$RUNNER_TEMP/android-build.log")" "apk/Vaultime_${version}_android.apk"
+          for abi in arm64 x86_64; do
+            cp "$(grep -E "^/.*/app-$abi-release\.apk$" "$RUNNER_TEMP/android-build.log")" \
+              "apk/Vaultime_${version}_android-$abi.apk"
+          done
+          ls -l apk
+      # Stores that take the APKs a project builds itself cap one at 30 MB,
+      # so the one for phones stays below that.
+      - name: Check the size of the APK for phones
+        env:
+          APK_MAX_BYTES: 30000000
+        run: |
+          size=$(stat -c %s apk/Vaultime_*_android-arm64.apk)
+          if [ "$size" -gt "$APK_MAX_BYTES" ]; then
+            echo "::error::The APK for phones has $size bytes, more than the $APK_MAX_BYTES stores take."
+            exit 1
+          fi
       - name: Keep the APK
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
@@ -315,6 +335,10 @@ jobs:
     name: Build (macOS preview)
     needs: checks
     runs-on: macos-latest
+    env:
+      # The preview keeps its symbol table, so the crash reports of its first
+      # tests on a Mac name the functions.
+      CARGO_PROFILE_RELEASE_STRIP: none
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
@@ -333,8 +357,9 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: apps/desktop/src-tauri
-          # Caches saved by a tag run only that tag could restore.
-          save-if: ${{ github.ref_type != 'tag' }}
+          # Saved from main only, which every branch restores, so the caches of
+          # branches and tags never push those of main out of GitHub's 10 GB.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Install frontend dependencies
         working-directory: apps/desktop

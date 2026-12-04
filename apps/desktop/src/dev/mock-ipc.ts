@@ -30,12 +30,15 @@
 // ?posters=1 draws a poster for every game, for screenshots of the README.
 // /stats?share=1 opens the year card, ?shareformat=square|story picks a
 // format and ?sharegames=0 leaves titles and covers off. ?quiet=1 leaves a
-// year with little play.
+// year with little play. /stats/year?chapter=<n> shows the n-th chapter of
+// Year in games.
 // ?autodiscover=1 offers games the look at start found since last time, and
 // ?autodiscover=first as on the first look. They come once, as in the app.
 // The fourth game has a GOG install linked to it, and ?discover=1&scan=1&same=1
 // shows a discovered Xbox copy of it marked as the same game.
 // ?loadfail=1 fails to load the library, as the core reports it.
+// ?pausing=0 has Android never pause Vaultime, so a phone's Home leaves out
+// the line about it, as the store pictures show it.
 // ?offline=1 leaves the cloud server out of reach. ?cloud=off turns cloud
 // backup off, so the Cloud page leaves the menu, and ?cloudfresh=1 leaves the
 // switch unset, as on a PC from before it.
@@ -282,7 +285,7 @@ mockIPC((cmd, payload) => {
   if (pairingAnswer !== undefined) return pairingAnswer;
   switch (cmd) {
     case "get_app_version":
-      return "0.7.1";
+      return "0.8.0";
     case "is_development_build":
       return false;
     case "get_device_id":
@@ -501,7 +504,13 @@ mockIPC((cmd, payload) => {
         typeof args.launcher === "string" ? args.launcher : null,
       );
     case "updates_managed_by":
+      if (MAC) return "a new download of the preview";
       return PHONE ? "a new download from the website" : null;
+    case "open_log_folder":
+      return null;
+    case "newer_release":
+      // A phone learns of a newer version from the website.
+      return PHONE ? "0.9.0" : null;
     case "get_start_notice":
       return mockStart.notice();
     case "start_from_backup":
@@ -512,6 +521,9 @@ mockIPC((cmd, payload) => {
       return mockPhone.openAccess();
     case "read_usage":
       return mockPhone.read();
+    case "pauses_when_unused":
+      // So the layout checks measure the line that says so.
+      return params.get("pausing") !== "0";
     case "may_reach_server":
     case "allow_server":
       return true;
@@ -528,6 +540,10 @@ mockIPC((cmd, payload) => {
       return `${ASSETS}shots/${String(args.file)}`;
     case "get_notable_events_for_game": {
       const ids = new Set(shownSessions().filter((session) => session.game_id === args.gameId).map((session) => session.id));
+      return events.filter((event) => ids.has(event.session_id) && event.event_type !== "heartbeat");
+    }
+    case "get_notable_events_for_sessions": {
+      const ids = new Set(Array.isArray(args.sessionIds) ? args.sessionIds.map(String) : []);
       return events.filter((event) => ids.has(event.session_id) && event.event_type !== "heartbeat");
     }
     case "get_active_sessions": {
@@ -563,7 +579,7 @@ mockIPC((cmd, payload) => {
       return [
         { key: "idle_threshold_seconds", value: "300", updated_at: iso(now) },
         // ?whatsnew=1: just updated from an older version.
-        { key: "whats_new_seen", value: params.has("whatsnew") ? "0.7.0" : "0.7.1", updated_at: iso(now) },
+        { key: "whats_new_seen", value: params.has("whatsnew") ? "0.7.1" : "0.8.0", updated_at: iso(now) },
         ...(cloudBackupSetting === null ? [] : [{ key: "cloud_backup", value: cloudBackupSetting, updated_at: iso(now) }]),
         ...(cloudServerSetting === null ? [] : [{ key: "cloud_server", value: cloudServerSetting, updated_at: iso(now) }]),
         ...[...appearanceValues].map(([key, value]) => ({ key, value, updated_at: iso(now) })),
@@ -571,8 +587,8 @@ mockIPC((cmd, payload) => {
     case "get_tracking_diagnostics":
       // A Mac build answers as the core on a Mac, which reads no controllers yet.
       return MAC
-        ? { platform: "macos", running: true, foreground_detection: "macos_system", idle_detection: "macos_input", controller_detection: "none", controllers_connected: 0, poll_interval_seconds: 5 }
-        : { platform: "windows", running: true, foreground_detection: "win32_api", idle_detection: "win32_api", controller_detection: "xinput_hid", controllers_connected: 1, poll_interval_seconds: 5 };
+        ? { platform: "macos", arch: "aarch64", running: true, foreground_detection: "macos_system", idle_detection: "macos_input", controller_detection: "none", controllers_connected: 0, poll_interval_seconds: 5 }
+        : { platform: "windows", arch: "x86_64", running: true, foreground_detection: "win32_api", idle_detection: "win32_api", controller_detection: "xinput_hid", controllers_connected: 1, poll_interval_seconds: 5 };
     case "check_cloud_server": {
       if (params.get("server") === "missing") throw { kind: "cloud", message: "no Vaultime server answers at that address." };
       const typed = String(args.address).trim().replace(/\/+$/, "");

@@ -162,6 +162,9 @@ fn command_handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'sta
         commands::app::get_app_version,
         commands::app::get_device_id,
         commands::app::updates_managed_by,
+        commands::app::newer_release,
+        #[cfg(desktop)]
+        commands::app::open_log_folder,
         commands::app::is_development_build,
         commands::pcs::get_this_pc,
         commands::pcs::rename_this_pc,
@@ -239,9 +242,12 @@ fn command_handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'sta
         commands::discovery::ignore_program,
         commands::discovery::allow_program,
         commands::sessions::get_notable_events_for_game,
+        commands::sessions::get_notable_events_for_sessions,
         commands::backups::list_backup_snapshots,
         commands::backups::get_auto_backup_folder,
         commands::backups::export_local_backup,
+        commands::backups::export_backup_file,
+        commands::backups::record_saved_backup,
         commands::backups::inspect_local_backup,
         commands::backups::import_local_backup,
         commands::sync_folder::get_sync_folder,
@@ -321,6 +327,10 @@ fn command_handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'sta
         #[cfg(mobile)]
         phone::usage::open_usage_access,
         #[cfg(mobile)]
+        phone::usage::pauses_when_unused,
+        #[cfg(mobile)]
+        phone::usage::open_pause_settings,
+        #[cfg(mobile)]
         phone::usage::read_usage,
         #[cfg(mobile)]
         phone::usage::list_phone_apps,
@@ -332,5 +342,15 @@ fn command_handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'sta
         phone::network::allow_server,
         #[cfg(mobile)]
         phone::network::open_app_settings,
+        #[cfg(mobile)]
+        phone::documents::stage_document,
+        #[cfg(mobile)]
+        phone::documents::save_document,
+        #[cfg(mobile)]
+        phone::documents::open_document,
+        #[cfg(mobile)]
+        phone::documents::discard_document,
+        #[cfg(mobile)]
+        phone::documents::remove_unsaved_document,
     ]
 }

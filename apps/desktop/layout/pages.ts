@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { expect, type Page, type TestInfo } from "@playwright/test";
+import { TEXT_SIZE_CHOICES_PERCENT } from "../src/lib/constants";
 import { CARD_ROOT, POPUP_ROOT, type SamplePopup } from "./popups";
 import { probe, type Finding } from "./probe";
 
@@ -9,7 +10,11 @@ export interface Size {
   name: string;
   width: number;
   height: number;
-  /** The text size of an Android phone, as `--os-text-scale` tells the page. */
+  /**
+   * The text size of an Android phone, as `--os-text-scale` tells the page.
+   * A desktop pass tells it the size picked in Settings the same way, as
+   * both grow the text alike.
+   */
   textScale?: number;
   /**
    * The keyboard's height in CSS pixels. The window is the size without it,
@@ -26,6 +31,28 @@ export const DESKTOP_SIZES: Size[] = [
   { name: "large", width: 1536, height: 960 },
   { name: "extra large", width: 1920, height: 1200 },
 ];
+
+/**
+ * The two largest text sizes a desktop offers, which squeeze a page most.
+ * The smaller ones lie between them and the default.
+ */
+export const DESKTOP_TEXT_SCALES = TEXT_SIZE_CHOICES_PERCENT.slice(-2).map((percent) => percent / 100);
+
+/** The smallest window at the largest text, which squeezes a page and a popup most. */
+export const DESKTOP_WORST_TEXT: Size = { ...DESKTOP_SIZES[0], textScale: Math.max(...DESKTOP_TEXT_SCALES) };
+
+/**
+ * The window sizes for the nth page, each at one of those text sizes in
+ * turn, so every page and every size meets both, and the worst case always.
+ */
+export function withDesktopTextScales(n: number): Size[] {
+  const scaled = startingAt(DESKTOP_SIZES, n).map((size, i) => ({
+    ...size,
+    textScale: DESKTOP_TEXT_SCALES[(n + i) % DESKTOP_TEXT_SCALES.length],
+  }));
+  const worst = scaled.some((size) => size.name === DESKTOP_WORST_TEXT.name && size.textScale === DESKTOP_WORST_TEXT.textScale);
+  return worst ? scaled : [...scaled, DESKTOP_WORST_TEXT];
+}
 
 /** The sample data each page opens with. */
 export const DESKTOP_STATES = ["mock=fictional"];

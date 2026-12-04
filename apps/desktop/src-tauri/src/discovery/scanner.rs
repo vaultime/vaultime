@@ -14,7 +14,7 @@ use crate::db::connection::Database;
 use crate::error::Result;
 use crate::paths::path_key;
 
-use super::{DiscoveredGame, is_executable, library_executables, metadata};
+use super::{DiscoveredGame, ON_MAC, bundle, is_executable, library_executables, metadata};
 
 /// Scans the given folders for game executables.
 ///
@@ -28,30 +28,21 @@ pub fn scan_folders(db: &Database, paths: &[String]) -> Result<Vec<DiscoveredGam
     for root in paths.iter().map(Path::new).filter(|root| root.is_dir()) {
         info!("scanning folder for games: {}", root.display());
 
-        let entries = WalkDir::new(root)
-            .max_depth(DISCOVERY_SCAN_DEPTH)
-            .follow_links(false)
-            .into_iter()
-            .filter_map(std::result::Result::ok)
-            .filter(|entry| entry.file_type().is_file() && is_executable(entry.path()))
-            .filter(|entry| {
-                metadata::is_likely_game_executable(&entry.file_name().to_string_lossy())
-            });
-
-        for entry in entries {
-            let exe_path = entry.path().to_string_lossy().into_owned();
-            if !seen.insert(path_key(&exe_path)) {
+        for found in programs_in(root) {
+            let exe_path = found.program.to_string_lossy().into_owned();
+            let name = found.program.file_name().unwrap_or_default();
+            if !metadata::is_likely_game_executable(&name.to_string_lossy())
+                || !seen.insert(path_key(&exe_path))
+            {
                 continue;
             }
-
             results.push(DiscoveredGame::new(
                 &existing,
-                metadata::infer_title(&exe_path),
-                entry.path(),
-                entry
-                    .path()
-                    .parent()
-                    .map(|parent| parent.to_string_lossy().into_owned()),
+                found.title,
+                &found.program,
+                found
+                    .folder
+                    .map(|folder| folder.to_string_lossy().into_owned()),
                 "folder_scan",
                 None,
             ));
@@ -60,6 +51,46 @@ pub fn scan_folders(db: &Database, paths: &[String]) -> Result<Vec<DiscoveredGam
 
     info!("folder scan found {} candidate(s)", results.len());
     Ok(results)
+}
+
+/// A program a folder scan found, with the title and the folder it gives it.
+struct Found {
+    program: PathBuf,
+    title: String,
+    folder: Option<PathBuf>,
+}
+
+/// The programs in `root`. Of a macOS app bundle only the program its
+/// `Info.plist` names, never the helpers and libraries inside it, and off a
+/// Mac none.
+fn programs_in(root: &Path) -> Vec<Found> {
+    let mut found = Vec::new();
+    let mut walk = WalkDir::new(root)
+        .max_depth(DISCOVERY_SCAN_DEPTH)
+        .follow_links(false)
+        .into_iter();
+    while let Some(entry) = walk.next() {
+        let Ok(entry) = entry else { continue };
+        let path = entry.path();
+        if entry.file_type().is_dir() && bundle::is_bundle(path) {
+            walk.skip_current_dir();
+            if ON_MAC && let Some(program) = bundle::program(path) {
+                let name = path.file_stem().unwrap_or_default().to_string_lossy();
+                found.push(Found {
+                    program,
+                    title: metadata::clean_title(&name),
+                    folder: Some(path.to_path_buf()),
+                });
+            }
+        } else if entry.file_type().is_file() && is_executable(path) {
+            found.push(Found {
+                program: path.to_path_buf(),
+                title: metadata::infer_title(&path.to_string_lossy()),
+                folder: path.parent().map(Path::to_path_buf),
+            });
+        }
+    }
+    found
 }
 
 /// Default folders to scan on this platform. Only existing folders are returned.
@@ -163,6 +194,63 @@ mod tests {
             existing_folders(vec![here.clone(), gone]),
             [here.to_string_lossy().into_owned()]
         );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn takes_only_the_program_an_app_bundle_names() {
+        let root = crate::test_support::scratch("scan-bundle");
+        let program = bundle::write_bundle(&root.join("Velvet_Static.app"), "VelvetStatic");
+        let helpers = root.join("Velvet_Static.app/Contents/Frameworks/Helper.app/Contents/MacOS");
+        std::fs::create_dir_all(&helpers).unwrap();
+        for helper in [
+            root.join("Velvet_Static.app/Contents/MacOS/crashpad_handler"),
+            helpers.join("Helper"),
+        ] {
+            std::fs::write(&helper, b"").unwrap();
+            // Runnable where the execute bit says so, as helpers are on a Mac.
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o755)).unwrap();
+            }
+        }
+
+        let found = programs_in(&root);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].program, program);
+        assert_eq!(found[0].title, "Velvet Static");
+        assert_eq!(
+            found[0].folder.as_deref(),
+            Some(root.join("Velvet_Static.app").as_path())
+        );
+    }
+
+    /// A game built for every system ships its Mac bundle beside the program
+    /// that runs here, and nothing in the bundle runs off a Mac.
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn offers_nothing_from_an_app_bundle_off_a_mac() {
+        let root = crate::test_support::scratch("scan-beside-bundle");
+        let mac = bundle::write_bundle(&root.join("Velvet_Static.app"), "VelvetStatic");
+        let program = root.join(if cfg!(windows) {
+            "VelvetStatic.exe"
+        } else {
+            "VelvetStatic.x86_64"
+        });
+        std::fs::write(&program, b"").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&mac, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+
+        let found: Vec<_> = programs_in(&root)
+            .into_iter()
+            .map(|found| found.program)
+            .collect();
+        assert_eq!(found, [program]);
+        assert!(mac.is_file());
     }
 
     #[cfg(windows)]

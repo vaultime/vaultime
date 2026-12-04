@@ -5,7 +5,7 @@ import { useEffect, useState } from "react";
 import { Braces, FileSpreadsheet, Loader2 } from "lucide-react";
 import { Notice, PageSection } from "@/components/layout/Page";
 import { Button } from "@/components/ui/button";
-import { saveFileDialog } from "@/lib/platform";
+import { saveFile } from "@/lib/platform";
 import { toDayKey } from "@/lib/time";
 import * as api from "@/lib/tauri";
 import type { ExportFormat } from "@/lib/types";
@@ -27,14 +27,19 @@ export function ExportSection({ start }: { start?: ExportFormat | null }) {
     setMessage(null);
     setError(null);
     try {
-      const path = await saveFileDialog({
-        defaultPath: `vaultime-sessions-${toDayKey(new Date())}.${format}`,
-        filters: [{ name: filter, extensions: [format] }],
-      });
-      if (!path) return;
-      setBusy(format);
-      const count = await api.exportSessions(path, format);
-      setMessage(`Saved ${plural(count, "session")} to ${path}.`);
+      let count = 0;
+      const savedTo = await saveFile(
+        {
+          defaultPath: `vaultime-sessions-${toDayKey(new Date())}.${format}`,
+          filters: [{ name: filter, extensions: [format] }],
+        },
+        async (path) => {
+          setBusy(format);
+          count = await api.exportSessions(path, format);
+        },
+      );
+      if (!savedTo) return;
+      setMessage(`Saved ${plural(count, "session")} to ${savedTo}.`);
     } catch (exportError) {
       setError(describeError(exportError));
     } finally {

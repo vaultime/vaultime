@@ -57,7 +57,8 @@ const TITLE_SUFFIXES: &[&str] = &[
     " launcher",
 ];
 
-fn clean_title(raw: &str) -> String {
+/// A title from a folder or program name, without build suffixes and separators.
+pub(crate) fn clean_title(raw: &str) -> String {
     let title = strip_title_suffixes(raw).replace(['_', '-', '.'], " ");
 
     let parts: Vec<&str> = title.split_whitespace().collect();

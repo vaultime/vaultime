@@ -12,7 +12,7 @@ import { Switch } from "@/components/ui/switch";
 import { useAppearance } from "@/features/appearance/appearance-context";
 import { useLibrary } from "@/features/library/library-context";
 import { SHARE_COPIED_NOTE_MS, SHARE_FORMATS, SHARE_TOP_GAMES } from "@/lib/constants";
-import { CAN, DEVICE, saveFileDialog } from "@/lib/platform";
+import { CAN, DEVICE, PHONE, saveFile } from "@/lib/platform";
 import { radioTabIndex } from "@/lib/radio-group";
 import {
   buildShareCard,
@@ -106,7 +106,8 @@ export function ShareYearDialog({
   const [cardMode, setCardMode] = useState<ThemeMode>(mode);
   const [pcName, setPcName] = useState<string | null>(null);
   const [busy, setBusy] = useState<"save" | "copy" | null>(null);
-  const [canCopy, setCanCopy] = useState(clipboardTakesImages);
+  // A phone saves through its file picker only.
+  const [canCopy, setCanCopy] = useState(() => !PHONE && clipboardTakesImages());
   // The covers of the games a saved or copied card shows, read once each while the dialog is open.
   const exportCovers = useRef(new Map<string, string | null>());
 
@@ -201,16 +202,20 @@ export function ShareYearDialog({
   async function save() {
     reset();
     try {
-      const picked = await saveFileDialog({
-        defaultPath: shareFileName(stats.year),
-        // GTK on Linux matches extensions with their case.
-        filters: [{ name: "PNG image", extensions: ["png", "PNG"] }],
-      });
-      if (!picked) return;
-      const path = /\.png$/i.test(picked) ? picked : `${picked}.png`;
-      setBusy("save");
-      await api.saveShareImage(path, await canvasBase64(await drawForExport()));
-      setMessage(`Saved to ${path}.`);
+      const savedTo = await saveFile(
+        {
+          defaultPath: shareFileName(stats.year),
+          // GTK on Linux matches extensions with their case.
+          filters: [{ name: "PNG image", extensions: ["png", "PNG"] }],
+        },
+        async (picked) => {
+          const path = /\.png$/i.test(picked) ? picked : `${picked}.png`;
+          setBusy("save");
+          await api.saveShareImage(path, await canvasBase64(await drawForExport()));
+          return path;
+        },
+      );
+      if (savedTo) setMessage(`Saved to ${savedTo}.`);
     } catch (saveError) {
       setError(describeError(saveError));
     } finally {
@@ -245,8 +250,9 @@ export function ShareYearDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="h-[min(760px,calc(100dvh-2rem))] w-[min(1180px,calc(100%-2rem))] max-w-none grid-cols-1 grid-rows-[minmax(0,1fr)] gap-0 overflow-hidden p-0 sm:max-w-none [&>[data-slot=dialog-close]]:z-20">
-        <div className="grid min-h-0 grid-cols-[minmax(0,1fr)_300px]">
+      <DialogContent className="@container h-[min(760px,calc(100dvh-2rem))] w-[min(1180px,calc(100%-2rem))] max-w-none grid-cols-1 grid-rows-[minmax(0,1fr)] gap-0 overflow-hidden p-0 sm:max-w-none [&>[data-slot=dialog-close]]:z-20">
+        {/* In a narrow window, as on a phone, the card stands over the options. */}
+        <div className="grid min-h-0 grid-cols-[minmax(0,1fr)_300px] @max-2xl:grid-cols-1 @max-2xl:grid-rows-[minmax(0,2fr)_minmax(0,3fr)]">
           <CardPreview card={card} options={options} look={look} year={stats.year} now={year.now}>
             <SidePanel
               year={stats.year}
@@ -265,7 +271,7 @@ export function ShareYearDialog({
               setCardMode={setCardMode}
               empty={!card}
               actions={
-                !CAN.useFiles ? null : (
+                !CAN.saveFiles ? null : (
                   <>
                     <Button onClick={() => void save()} disabled={!card || busy !== null}>
                       {busy === "save" ? <Loader2 className="animate-spin" /> : <Download />}
@@ -347,7 +353,7 @@ function CardPreview({
 
   return (
     <>
-      <div className="flex min-h-0 min-w-0 flex-col bg-ink p-6 short:p-4">
+      <div className="flex min-h-0 min-w-0 flex-col bg-ink p-6 short:p-4 @max-2xl:p-4">
         <div ref={frame} className="flex min-h-0 flex-1 items-center justify-center">
           {card ? (
             <canvas
@@ -424,7 +430,7 @@ function SidePanel({
   error: string | null;
 }) {
   return (
-    <div className="flex min-h-0 flex-col border-l border-rule">
+    <div className="flex min-h-0 flex-col border-l border-rule @max-2xl:border-t @max-2xl:border-l-0">
       <div className="min-h-0 flex-1 overflow-y-auto px-6 pb-5">
         {/* Stays on top, so the options scroll under it, not under the close button. */}
         <div className="sticky top-0 z-10 -mx-6 bg-surface px-6 pt-7 pb-2 short:pt-5">

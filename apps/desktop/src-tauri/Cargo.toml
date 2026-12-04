@@ -3,7 +3,7 @@
 
 [package]
 name = "vaultime"
-version = "0.7.1"
+version = "0.8.0"
 description = "Game library and playtime tracker"
 authors = ["schwimmbeck"]
 license = "GPL-3.0-or-later"
@@ -46,6 +46,7 @@ rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", 
 rustls-platform-verifier = "0.7"
 rqrr = { version = "0.11", default-features = false }
 rusqlite = { version = "0.43", features = ["bundled"] }
+semver = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
 sha2 = "0.11"
@@ -80,14 +81,20 @@ x11rb = { version = "0.14", features = ["res", "screensaver", "xinput"] }
 zbus = "5"
 
 # Already in the build through Tauri, for the frontmost app and the idle
-# time. The clocks come through libc.
+# time. The clocks come through libc. Controllers come through Apple's
+# GameController framework, on the main queue.
 [target.'cfg(target_os = "macos")'.dependencies]
+block2 = { version = "0.6", default-features = false, features = ["std"] }
+dispatch2 = { version = "0.3", default-features = false, features = ["std"] }
 libc = "0.2"
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "libc", "NSRunningApplication", "NSWorkspace"] }
 objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGEventSource", "CGEventTypes"] }
+objc2-game-controller = { version = "0.3", default-features = false, features = ["std", "block2", "GCController", "GCControllerAxisInput", "GCControllerButtonInput", "GCControllerDirectionPad", "GCControllerElement", "GCDevice", "GCExtendedGamepad", "GCPhysicalInputProfile"] }
 
 [target.'cfg(windows)'.dependencies]
+# Already in the build through Tauri, for the webview's memory in the tray.
+webview2-com = "0.39"
 # Already in the build through Tauri, for the shell's shortcut interfaces.
 windows = { version = "0.62", features = [
     "Win32_Storage_FileSystem",
@@ -131,6 +138,13 @@ cast_possible_wrap = "allow"
 # Tests read `assert!(list.is_empty())` more plainly than a compare with a
 # typed empty array.
 assert_is_empty = "allow"
+
+# The symbol table only names functions in a debugger and a crash report, and
+# a panic logs its message and place without it. It was a third of each
+# library in the Android app. The release workflow keeps it for the macOS
+# preview, whose first tests on a Mac may crash.
+[profile.release]
+strip = "symbols"
 
 # Tests and `tauri dev` decode, scale and draw artwork too, stretch
 # passwords, sign every ledger entry and run SQLite, which takes many seconds

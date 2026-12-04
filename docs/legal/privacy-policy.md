@@ -1,6 +1,6 @@
 # Privacy Policy
 
-**Effective date:** December 3, 2026
+**Effective date:** December 4, 2026
 
 Vaultime is a local-first application for Windows, Linux and Android that tracks how long you play games. This policy explains what data it keeps, where, and why.
 
@@ -17,7 +17,7 @@ Everything below stays on your device unless you choose to back it up to a sync 
 - **Artwork.** Images found in your game folders or imported by you, plus cached thumbnails.
 - **Programs seen running.** For a program from your game folders that runs in front without being in your library: its path, a title made from its folder or file name, how long it ran in front and when it was first and last seen, so Discover can offer it. This stays on your device and is left out of backups.
 - **Programs Discover offered.** The paths of the programs Discover showed you, so it offers each one only once.
-- **On a phone.** The apps you picked as games with their icons, and Android's record of when they came to the front and left it and when the screen went off or the phone shut down or started. Vaultime copies that record once a day into its data folder, a file for each day it copies, as Android keeps it only about ten days. Each time it reads the record into sessions, it removes the files whose events all lie more than an hour before where that read stopped, but never the newest file. The copies stay on the phone. The games, their covers and the sessions made from the record go into your backups like those of a PC.
+- **On a phone.** The apps you picked as games with their icons, and Android's record of when they came to the front and left it and when the screen went off or the phone shut down or started. Vaultime copies that record once a day into its data folder, a file for each day it copies, as Android keeps it only about ten days. Each time it reads the record into sessions, it removes the files whose events all lie more than an hour before where that read stopped, but never the newest file. The copies stay on the phone. The games, their covers and the sessions made from the record go into your backups like those of a PC. Each of those sessions notes Android's count of the phone's starts and when the phone started by its clock, so a later read can follow a clock you set.
 - **Settings.** Tracking preferences such as the idle threshold.
 - **Device identity.** A random ID created on the first start, used to tell your devices apart in your history.
 - **Paired devices.** For each phone or PC you paired at home: its random ID, the name and system it gave, the key it proves itself with, for a PC its address in your network, and when it last synced. This list is left out of backups.

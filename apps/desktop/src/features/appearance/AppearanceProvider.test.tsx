@@ -263,6 +263,41 @@ describe("the window look", () => {
   });
 });
 
+/** Shows the text size and picks the largest. */
+function TextSizeProbe() {
+  const { appearance, change } = useAppearance();
+  return (
+    <button type="button" onClick={() => change({ textSize: 150 })}>
+      {appearance.textSize}
+    </button>
+  );
+}
+
+describe("the text size", () => {
+  it("grows the text from the stored size, keeps it for the next start and saves a new one", async () => {
+    vi.mocked(api.listSettings).mockResolvedValueOnce([
+      { key: SETTINGS.textSize.key, value: "130", updated_at: "2026-12-01T20:00:00.000Z" },
+    ]);
+    vi.mocked(api.setSetting).mockClear();
+    render(
+      <SettingsProvider>
+        <AppearanceProvider>
+          <TextSizeProbe />
+        </AppearanceProvider>
+      </SettingsProvider>,
+    );
+    const root = document.documentElement.style;
+    const stored = await screen.findByRole("button", { name: "130" });
+    expect(root.getPropertyValue("--app-text-scale")).toBe("1.3");
+    fireEvent.click(stored);
+    expect(await screen.findByRole("button", { name: "150" })).toBeDefined();
+    expect(root.getPropertyValue("--app-text-scale")).toBe("1.5");
+    await waitFor(() => expect(JSON.parse(localStorage.getItem(APPEARANCE_CACHE_KEY)!).textScale).toBe(1.5));
+    expect(api.setSetting).toHaveBeenCalledWith(SETTINGS.textSize.key, "150");
+    root.removeProperty("--app-text-scale");
+  });
+});
+
 describe("the look after a restore", () => {
   it("follows the settings the restore brought", async () => {
     vi.mocked(api.listSettings)

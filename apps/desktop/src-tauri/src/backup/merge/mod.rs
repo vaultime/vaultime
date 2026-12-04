@@ -15,7 +15,8 @@
 //! there replaces the copy here only when that copy is the start of it.
 //! Games that come along are never tracked here. Each can be linked to a
 //! game of this PC, which it then counts as. A game that counts as another
-//! one on its PC, like a second install there, follows that game here.
+//! one on its PC, like a second install there, follows that game here, and
+//! a phone game follows the first game of other devices of its app.
 //!
 //! The other PC's keys are the ones its ledgers name. This PC trusts them
 //! when it has never seen that PC, the way any new PC is taken at its word,
@@ -100,6 +101,9 @@ pub struct MergeGame {
     /// needs no choice of its own.
     pub counts_as: Option<String>,
     pub counts_as_title: Option<String>,
+    /// Whether `counts_as` is another device's game of the same Android
+    /// app, rather than the game it counts as on its PC.
+    pub same_app: bool,
 }
 
 /// A session that stays as it is here.

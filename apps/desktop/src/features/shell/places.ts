@@ -30,6 +30,8 @@ export interface Place {
   rail?: RailPlace;
   /** Shown only while cloud backup is on. */
   cloud?: boolean;
+  /** Offered only once this year has play, as a year without it has nothing to tell. */
+  played?: boolean;
 }
 
 export const PLACES: Place[] = [
@@ -45,7 +47,14 @@ export const PLACES: Place[] = [
   },
   { id: "page-journal", label: "Journal", hint: "Your play, week by week", to: "/journal", icon: BookOpen, rail: "top" },
   { id: "page-stats", label: "Stats", hint: "Your year in numbers", to: "/stats", icon: ChartNoAxesColumn, rail: "top" },
-  { id: "page-year-in-games", label: "Year in games", hint: "Your year told in chapters", to: "/stats/year", icon: CalendarRange },
+  {
+    id: "page-year-in-games",
+    label: "Year in games",
+    hint: "Your year told in chapters",
+    to: "/stats/year",
+    icon: CalendarRange,
+    played: true,
+  },
   {
     id: "page-cloud",
     label: "Cloud",

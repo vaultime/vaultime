@@ -33,8 +33,12 @@ cloud service. Its VPS only hosts the website and the downloads.
   (`packaging/macos/smoke-test.sh`) and keeps it as a workflow artifact,
   never published until someone tested its tracking on a real Mac. It reads
   the frontmost app from AppKit and the idle time from Quartz, neither of
-  which asks for a permission, sees no controllers yet and leaves updates to
-  the website.
+  which asks for a permission, and reads controllers through
+  GameController. Pairing and a server at home make macOS 15 and later
+  ask for the network at home, and `src-tauri/Info.plist`, which Tauri
+  merges into the app's own, says why. It leaves updates to the website,
+  whose `latest.json` Settings, About reads while it is open, as on a
+  phone (`updates.rs`).
 - The Android app is the same core and pages. `boot` is the start every app
   shares. The desktop shell in `desktop.rs` adds the tracker, discovery, the
   tray, the window and the login item on top, the phone shell in `phone/`
@@ -44,7 +48,12 @@ cloud service. Its VPS only hosts the website and the downloads.
   its crates and its capability in `desktop.json`. The pages know a phone
   build by `PHONE` and a Mac build by `MAC` in `lib/platform.ts`, from the
   platform the Tauri CLI builds for, and `CAN` leaves out what a phone
-  cannot do. The pages call the device they run on `DEVICE` and the core's
+  cannot do. A phone picks no folders or programs (`CAN.useFiles`) but
+  saves and opens single files (`CAN.saveFiles`) through Android's
+  picker, which `saveFile` and `openFile` in `lib/platform.ts` choose,
+  copied to and from its cache by `phone/documents.rs`. So a backup also
+  goes as one zip file, which every device restores (`backup/packed.rs`).
+  The pages call the device they run on `DEVICE` and the core's
   messages `device!()`, a PC on Windows and Linux, a Mac on macOS and a
   device on Android. Devices in general and the other ones, which may be
   PCs beside a Mac too, are `ANY_DEVICE` and `any_device!()`, a PC on a
@@ -79,7 +88,9 @@ cloud service. Its VPS only hosts the website and the downloads.
 - Controller input counts as activity: XInput and Raw Input HID reports on
   Windows, with the report layouts of Steam, PlayStation and Switch
   controllers that Steam switches them to, the evdev devices of controllers
-  on Linux. Never open keyboards or mice directly. Raw Input listens only to
+  on Linux, and GameController's extended gamepads on macOS 11.3 and later,
+  read only on the main queue through a handler that sets an atomic for
+  the tracker. Never open keyboards or mice directly. Raw Input listens only to
   the controller usages of Generic Desktop, as vendor pages carry keyboard
   and mouse data too, so Steam controllers are opened by their device path.
 
@@ -97,6 +108,8 @@ packaging/macos/    Smoke test of the macOS disk image
 packaging/windows/  Smoke test of the Windows setup
 packaging/aur/      PKGBUILD of the vaultime-bin AUR package, made from the deb
 packaging/winget/   winget manifests of the latest release
+fastlane/           Store texts, icon and pictures of the Android app, where
+                    F-Droid looks, drawn by scripts/store-pictures.mjs
 scripts/            Dev helpers: Linux checks, packaging, cloud round trip, site
                     deploy, release version and upload, logo, UI
                     screenshots, layout checks, social preview
@@ -133,7 +146,9 @@ Frontend, from `apps/desktop`:
   too.
 - `bash ../../scripts/layout-check.sh` runs the layout checks in `layout/`:
   every sample page, measured screen by screen by `layout/probe.ts` at the
-  smallest free window and each preset in Edge on Windows and in WebKit, and
+  smallest free window and each preset in Edge on Windows and in WebKit,
+  once more at the two largest text sizes of Settings in turn, the smallest
+  window at the largest always, and
   as the Android app in Chromium: phones, tablets and foldables by touch and
   Chromebook windows by mouse, at Android's text scales in turn, so every
   page meets every scale and every size meets every scale. A page opens once
@@ -154,7 +169,8 @@ Frontend, from `apps/desktop`:
   `data-layout-allow="<rule> -- <reason>"`, though never for the length of
   a line. The popups of `layout/popups.ts`, every dialog, menu and
   chart card, open from their pages as a player opens them and are measured
-  alone, at the sizes that squeeze them most and one more in turn, and again
+  alone, at the sizes that squeeze them most and one more in turn, on a
+  desktop also the smallest window at the largest text, and again
   at their end when they scroll. A test fails for a file that draws more
   popups than that list opens from it. Every page is walked with Tab, in a
   desktop window and in the compact shell of a Chromebook window, and a
@@ -211,7 +227,12 @@ publishes under, which never changes once published, while the desktop keeps
 `com.vaultime.app`, the name of its data folders and keyring entries.
 `bash scripts/android-build.sh [target ...]` builds the APK in
 Docker into `dist-android/`, for phones (aarch64) unless told x86_64 for the
-emulator, as the Tauri CLI on Windows needs Developer Mode.
+emulator, as the Tauri CLI on Windows needs Developer Mode. With more than
+one target it also packs one APK of each from the same build, as the release
+does. The core's library goes in compressed (`app/build.gradle.kts`), which
+keeps the APK for phones under the 30 MB some stores take.
+The build then runs the Kotlin tests in `app/src/test` with JUnit, so
+Kotlin logic that needs no phone sits in plain functions those tests reach.
 `packaging/android/smoke-test.sh` installs and starts an APK with adb, as CI
 does in the emulator. A release build signs with the key at
 `VAULTIME_ANDROID_KEYSTORE`, which the release workflow takes from its
@@ -374,7 +395,16 @@ App logs: `%LOCALAPPDATA%\com.vaultime.app\logs` on Windows and
   game is never a target, and linking a target moves its links along. The
   core shows linked games as the game they count as, while rules about a
   launcher, like Steam's earlier playtime, read the game that recorded a
-  session.
+  session. A phone game the player picks takes in the games other devices
+  recorded for the same package, linked to it (`usage/games.rs`), only when
+  it is created, so a game the player unlinked stays apart. Only Android
+  packages link this way, never a PC game or a title. A restore keeps a
+  phone game that the backup links to another device's game of its package
+  one game with it, linked the other way round, and drops its other links
+  to games of other devices. A merge lets a phone game of another device
+  that is new here follow the first game of other devices of its package,
+  here already or coming along, as it follows the game it counts as there
+  (`merge/linking.rs`), so every device shows the app once.
 - Every schema change is a new migration. Never edit a shipped migration.
 - Every table and setting has its role in `db/roles.rs`: what a restore
   does with it, how the fingerprint of an automatic backup reads it, whether
@@ -412,7 +442,10 @@ App logs: `%LOCALAPPDATA%\com.vaultime.app\logs` on Windows and
   `text-ui` (13px) and `text-meta` (11.5px), beside Tailwind's `text-xs` to
   `text-2xl`, never pixel classes, and `TEXT_SIZES` in `lib/utils.ts` tells
   `cn` the names. Only sizes bound to one drawing stay in pixels. On a
-  phone they grow with its text size (`--body-growth`), sentences about
+  phone they grow with its text size, on a desktop with the one picked in
+  Settings, Appearance (`--app-text-scale`, set before the first paint by
+  `theme-boot.js`, a setting that stays with the PC as it suits its
+  screen), both as `--body-growth`, sentences about
   play and titles at half the rate (`--display-growth`), while spacing and
   boxes keep their size. Nothing on a phone is smaller than fine print
   (`text-fine`, 11px): chart ticks take its size on a touch screen, and the
@@ -495,7 +528,7 @@ App logs: `%LOCALAPPDATA%\com.vaultime.app\logs` on Windows and
   rows of settings a wide control under the label. A row of choices too
   wide for a phone scrolls as a strip of its own (`strip`), and a row of a
   title and its numbers wraps. The box is measured
-  against its text, in `em` or with `useTextWidth`, so a phone's larger text
+  against its text, in `em` or with `useTextWidth`, so a larger text size
   changes the shape where it no longer fits. Rows keep a least height, never
   a fixed one, and a width capped in pixels grows with `--body-growth`.
 - Write about play in plain sentences ("A long evening in Elden Ring"), not
@@ -598,6 +631,10 @@ App logs: `%LOCALAPPDATA%\com.vaultime.app\logs` on Windows and
   `desktop/tracking: skip time while the machine sleeps` or
   `CLAUDE.md: add commit rules`. The message is lowercase and imperative. A
   plain body is optional.
+- A commit holds one behavior with its tests and docs, in about 400 changed
+  lines or fewer, lock files and generated files left out, and builds and
+  passes the checks on its own. Land a larger feature as a series of such
+  steps. Only a pure move of code may be larger.
 - Work reaches `main` only through a branch, so CI on `main` stays green.
   Push the branch, run CI on it with `gh workflow run ci.yml --ref <branch>`,
   and once it passes open a pull request whose description says what changed,
@@ -609,8 +646,10 @@ App logs: `%LOCALAPPDATA%\com.vaultime.app\logs` on Windows and
   `CHANGELOG.md` entry comes last. Re-create it when fixes come in. Land it on
   `main` through a pull request and wait for CI on `main` before the tag. `python
   scripts/release-version.py <version>` writes the version everywhere, the
-  server included, and refuses one whose tag exists. The release workflow
-  checks the tag against every file first.
+  server included, and refuses one whose tag exists or that lacks its store
+  notes, `fastlane/metadata/android/en-US/changelogs/<version code>.txt`.
+  The release workflow checks the tag against every file and those notes
+  first.
 - Ask the maintainer before every `v*` tag push. A tag publishes the update
   to every installed app and the server image, and a ruleset keeps `v*` tags
   from being moved or deleted.

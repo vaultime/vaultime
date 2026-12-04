@@ -11,11 +11,12 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
 use serde_json::{Value, json};
 
+use super::clock::{self, PhoneClock};
 use super::events::RawUsageEvent;
 use super::stretches::{self, InFront};
 use crate::constants::{
-    CHECKPOINT_PIN_INTERVAL_SECS, USAGE_JOIN_GAP_MS, USAGE_READ_UNTIL_SETTING,
-    USAGE_REREAD_MARGIN_MS,
+    CHECKPOINT_PIN_INTERVAL_SECS, USAGE_FIRST_READ_MS, USAGE_JOIN_GAP_MS, USAGE_READ_UNTIL_SETTING,
+    USAGE_REREAD_FOLLOWED_MS, USAGE_REREAD_MARGIN_MS,
 };
 use crate::db::connection::Database;
 use crate::db::repo::settings;
@@ -26,6 +27,10 @@ use crate::playtime::slices;
 /// What the start of a session read from the usage history names as its
 /// source.
 pub const USAGE_SOURCE: &str = "android_usage";
+
+/// The field of a read session's start with the phone's clock it was read
+/// in, so a later read finds it where Android moved it since.
+const READ_CLOCK_FIELD: &str = "read_clock";
 
 /// What a read of the usage history did.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -39,38 +44,92 @@ pub struct UsageRead {
 }
 
 /// Up to where this device read its usage history, in milliseconds since
-/// 1970, None before the first read. The next read starts `reread_from` it.
+/// 1970, None before the first read. The next read starts a little before
+/// it, see `read_start`.
 pub fn read_until(db: &Database) -> Result<Option<i64>> {
     db.with_conn(read_until_in)
 }
 
-/// Where a read starts again after one that stopped at `read_until_ms`: a
-/// margin before it, as Android moves its stored history when the clock is
-/// corrected. A session read before in that margin is covered already.
+/// Where a read starts again after one that stopped at `read_until_ms`
+/// when it cannot tell how far the phone's clock was set since: a margin
+/// before it, as Android moves its stored history when the clock is set. A
+/// session read before in that margin is covered already.
 pub fn reread_from(read_until_ms: i64) -> i64 {
     read_until_ms.saturating_sub(USAGE_REREAD_MARGIN_MS)
 }
 
+/// Where a read of the usage history starts, from where the last read
+/// stopped and how far the phone's clock was set since.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReadStart {
+    /// Where the last read stopped, moved as Android moved its history
+    /// since, None for a first read.
+    since: Option<i64>,
+    /// How far Android moved its stored history since the last read.
+    moved_ms: i64,
+    /// The phone's clock the read counts in.
+    clock: Option<PhoneClock>,
+    /// Where the history is fetched from.
+    pub from_ms: i64,
+}
+
+/// Where a read at `now_ms` starts, with the phone's clock at `clock`. Within
+/// one start of the phone the place the last read stopped moves as far as
+/// the clock was set since, as Android moved its history, and the read
+/// starts `USAGE_REREAD_FOLLOWED_MS` before it. Otherwise it starts
+/// `reread_from` the place. A place past `now_ms`, left by a clock that ran
+/// ahead, counts as none, so the play after the clock came back is read.
+/// While the clock lies no more than `USAGE_CLOCK_SET_MS` from the one kept
+/// with the place, the read counts in that one, as Android moves nothing
+/// until the difference grows past it.
+pub fn read_start(db: &Database, clock: Option<PhoneClock>, now_ms: i64) -> Result<ReadStart> {
+    db.with_conn(|conn| read_start_in(conn, clock, now_ms))
+}
+
+fn read_start_in(conn: &Connection, clock: Option<PhoneClock>, now_ms: i64) -> Result<ReadStart> {
+    let kept = clock::stored_in(conn)?;
+    let followed = match (clock, kept) {
+        (Some(clock), Some(earlier)) => clock.set_since(earlier),
+        _ => None,
+    };
+    let clock = if followed == Some(0) { kept } else { clock };
+    let moved_ms = followed.unwrap_or(0);
+    let since = read_until_in(conn)?
+        .map(|place| place.saturating_add(moved_ms))
+        .filter(|since| *since <= now_ms);
+    let from_ms = match (since, followed) {
+        (None, _) => now_ms.saturating_sub(USAGE_FIRST_READ_MS),
+        (Some(since), Some(_)) => since.saturating_sub(USAGE_REREAD_FOLLOWED_MS),
+        (Some(since), None) => reread_from(since),
+    };
+    Ok(ReadStart {
+        since,
+        moved_ms,
+        clock,
+        from_ms,
+    })
+}
+
 /// Writes the sessions of this device's phone games that `events` finish,
-/// with where the next read starts, in one transaction. `events` hold the
-/// usage history from `reread_from` the place the last read stopped up to
-/// `now_ms`, in the order the phone recorded them, from one source or more,
-/// so the same event may come twice. A session is written once no later
-/// stretch can join it: its last stretch ended `USAGE_JOIN_GAP_MS` before
-/// `now_ms` and no stretch of its game that is still open began within
+/// with where the next read starts and the clock it counts in, in one
+/// transaction. `events` hold the usage history from `start` up to `now_ms`,
+/// in the order the phone recorded them, from one source or more, so the
+/// same event may come twice. A session is written once no later stretch
+/// can join it: its last stretch ended `USAGE_JOIN_GAP_MS` before `now_ms`
+/// and no stretch of its game that is still open began within
 /// `USAGE_JOIN_GAP_MS` of that end. The next read starts
 /// at the first stretch that waits, so none is cut in two, and a session
 /// that one of its game already covers is never written again, nor play a
 /// first read finds before `first_read_floors`. Without phone games nothing
-/// moves, so the first games picked bring the history before them along. A
-/// place past `now_ms`, left by a clock that ran ahead, counts as none, so
-/// the play after the clock came back is read. `fetched_from` is the place
-/// `events` were fetched from, as `read_until` gave it. Once a restore or
-/// another read moved it, nothing is written and the next read starts over.
+/// moves, so the first games picked bring the history before them along.
+/// `start` is what `read_start` gave for `clock` and `now_ms` when `events`
+/// were fetched. Once a restore or another read changed it, nothing is
+/// written and the next read starts over.
 pub fn read(
     db: &Database,
     device_id: &str,
-    fetched_from: Option<i64>,
+    start: ReadStart,
+    clock: Option<PhoneClock>,
     events: &[RawUsageEvent],
     now_ms: i64,
 ) -> Result<UsageRead> {
@@ -78,9 +137,9 @@ pub fn read(
     // and gives up again when it fails.
     let _ledger = crate::backup::ledger_moves(db);
     let read = db.with_transaction(|conn| {
-        let stored = read_until_in(conn)?;
-        let since = stored.filter(|since| *since <= now_ms);
-        if stored != fetched_from {
+        let current = read_start_in(conn, clock, now_ms)?;
+        let since = current.since;
+        if current != start {
             return Ok(UsageRead {
                 sessions: 0,
                 read_until_ms: since,
@@ -93,6 +152,12 @@ pub fn read(
                 read_until_ms: since,
             });
         }
+        if current.moved_ms != 0 {
+            info!(
+                "the phone's clock was set by {} s since the last read, which follows it",
+                current.moved_ms / 1000
+            );
+        }
         let tracked: HashSet<String> = games.keys().cloned().collect();
         let floors = if since.is_none() {
             first_read_floors(conn, device_id, now_ms)?
@@ -103,7 +168,7 @@ pub fn read(
         let mut events: Vec<RawUsageEvent> = events
             .iter()
             .filter(|event| {
-                since.is_none_or(|since| event.at_ms >= reread_from(since))
+                (since.is_none() || event.at_ms >= current.from_ms)
                     && floors
                         .get(&event.package)
                         .is_none_or(|floor| event.at_ms >= *floor)
@@ -121,14 +186,25 @@ pub fn read(
             let Some(game_id) = games.get(&session.package) else {
                 continue;
             };
-            if covered(conn, game_id, session.start_ms(), session.end_ms())? {
+            let span = (session.start_ms(), session.end_ms());
+            if covered(
+                conn,
+                game_id,
+                device_id,
+                span,
+                current.clock,
+                current.moved_ms,
+            )? {
                 continue;
             }
-            write_session(conn, game_id, device_id, session, now_ms)?;
+            write_session(conn, game_id, device_id, session, current.clock, now_ms)?;
             written += 1;
         }
-        let read_until_ms = since.map_or(waiting_from, |since| since.max(waiting_from));
+        // Even before the place, as a read that follows the clock starts
+        // only a minute before it.
+        let read_until_ms = waiting_from;
         settings::put_setting(conn, USAGE_READ_UNTIL_SETTING, &read_until_ms.to_string())?;
+        clock::store_in(conn, current.clock)?;
         Ok(UsageRead {
             sessions: written,
             read_until_ms: Some(read_until_ms),
@@ -273,29 +349,58 @@ fn sessions_of(in_front: InFront, now_ms: i64) -> (Vec<PhoneSession>, i64) {
 /// of the time from `start_ms` to `end_ms`, as when the same days are read
 /// again. It covers the span it was read with, from its start to its first
 /// end, so a correction that shortened it brings none of its time back, and a
-/// session the player added or timed keeps no read play out.
-fn covered(conn: &Connection, game_id: &str, start_ms: i64, end_ms: i64) -> Result<bool> {
-    let mut stmt = conn.prepare(
+/// session the player added or timed keeps no read play out. The span moves
+/// as far as Android moved its history since that session was read: by how
+/// far `clock` lies from the clock this device read it in, within one start
+/// of the phone, else by `moved_ms`, the change since the last read.
+fn covered(
+    conn: &Connection,
+    game_id: &str,
+    device_id: &str,
+    (start_ms, end_ms): (i64, i64),
+    clock: Option<PhoneClock>,
+    moved_ms: i64,
+) -> Result<bool> {
+    let mut stmt = conn.prepare(&format!(
         "SELECT started.event_time_wall,
                 (SELECT ended.event_time_wall FROM session_events ended
                   WHERE ended.session_id = started.session_id AND ended.event_type = 'ended'
-                  ORDER BY ended.sequence LIMIT 1)
+                  ORDER BY ended.sequence LIMIT 1),
+                sessions.device_id = ?3,
+                json_extract(started.payload_json, '$.{READ_CLOCK_FIELD}.boot'),
+                json_extract(started.payload_json, '$.{READ_CLOCK_FIELD}.started_ms')
            FROM session_events started
            JOIN sessions ON sessions.id = started.session_id
           WHERE sessions.game_id = ?1 AND started.event_type = 'started'
-            AND json_extract(started.payload_json, '$.source') = ?2",
-    )?;
+            AND json_extract(started.payload_json, '$.source') = ?2"
+    ))?;
     let rows = stmt
-        .query_map(params![game_id, USAGE_SOURCE], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
+        .query_map(params![game_id, USAGE_SOURCE, device_id], |row| {
+            // Another device's count of starts tells nothing about this one's.
+            let read_here: bool = row.get(2)?;
+            let read_in = match (row.get::<_, Option<i64>>(3)?, row.get(4)?) {
+                (Some(boot), Some(started_ms)) if read_here => {
+                    Some(PhoneClock { boot, started_ms })
+                }
+                _ => None,
+            };
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, Option<String>>(1)?,
+                read_in,
+            ))
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
-    Ok(rows.iter().any(|(started, ended)| {
+    Ok(rows.iter().any(|(started, ended, read_in)| {
         let Some(from) = slices::wall_ms(started) else {
             return false;
         };
         let to = ended.as_deref().and_then(slices::wall_ms).unwrap_or(from);
-        from < end_ms && to > start_ms
+        let moved = clock
+            .zip(*read_in)
+            .and_then(|(clock, read_in)| clock.moved_since(read_in))
+            .unwrap_or(moved_ms);
+        from.saturating_add(moved) < end_ms && to.saturating_add(moved) > start_ms
     }))
 }
 
@@ -308,12 +413,14 @@ fn wall(ms: i64) -> Result<String> {
 /// Writes `session` as the tracker would have: a start, a checkpoint at the
 /// end of each stretch, a gap that counts nowhere before each one after the
 /// first, and an end, all at their own times. A phone tells no app about
-/// touches, so all of it is active time.
+/// touches, so all of it is active time. The start notes the phone's
+/// `clock` it was read in.
 fn write_session(
     conn: &Connection,
     game_id: &str,
     device_id: &str,
     session: &PhoneSession,
+    clock: Option<PhoneClock>,
     now_ms: i64,
 ) -> Result<()> {
     let id = uuid::Uuid::new_v4().to_string();
@@ -346,6 +453,9 @@ fn write_session(
         "read_at_wall": wall(now_ms)?,
     });
     start[integrity::ledger::CHECKPOINT_PIN_FIELD] = json!(CHECKPOINT_PIN_INTERVAL_SECS);
+    if let Some(clock) = clock {
+        start[READ_CLOCK_FIELD] = json!(clock);
+    }
     append(conn, &id, "started", start_ms, 0, &start)?;
 
     let mut counted = 0;

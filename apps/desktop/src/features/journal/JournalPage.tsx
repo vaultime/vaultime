@@ -4,12 +4,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "react-router";
 import { CalendarDays, ChevronLeft, ChevronRight } from "lucide-react";
+import { FirstPlay } from "@/components/layout/FirstPlay";
 import { Notice, PageHeader, StepButton } from "@/components/layout/Page";
 import { PhraseText } from "@/components/media/PhraseText";
 import { useAppearance } from "@/features/appearance/appearance-context";
 import { useLibrary, usePlaying } from "@/features/library/library-context";
 import { useSettings } from "@/features/settings/settings-context";
 import { useHistoryState } from "@/features/shell/history";
+import { useStepKeys } from "@/features/shell/shortcuts";
 import { DAYS_PER_WEEK, JOURNAL_LINK_FLASH_MS, LIVE_TOTALS_REFRESH_MS } from "@/lib/constants";
 import { markColors, tintForTitle } from "@/lib/game-tint";
 import { weekSentence } from "@/lib/sentences";
@@ -185,19 +187,23 @@ export function JournalPage() {
   const onCorrected = useCallback(() => void refresh(), [refresh]);
   const longestId = useMemo(() => longestSession(days, sessionsById), [days, sessionsById]);
 
-  // Events explain flagged sessions and skipped sleep. Only the games of this week are loaded.
-  const gameIds = [...new Set(days.flatMap((day) => day.parts.map((part) => part.game_id)))].sort().join(",");
+  // Events explain flagged sessions and skipped sleep. Only the sessions of this week are loaded.
+  const weekIds = [
+    ...new Set(days.flatMap((day) => [...day.sessionIds, ...day.parts.map((part) => part.session_id)])),
+  ]
+    .sort()
+    .join(",");
   useEffect(() => {
     let cancelled = false;
-    Promise.all(gameIds ? gameIds.split(",").map((id) => api.getNotableEventsForGame(id)) : [])
-      .then((lists) => {
-        if (!cancelled) setEvents(lists.flat());
+    (weekIds ? api.getNotableEventsForSessions(weekIds.split(",")) : Promise.resolve([]))
+      .then((next) => {
+        if (!cancelled) setEvents(next);
       })
       .catch(logFailure("loading what explains the week's flagged sessions"));
     return () => {
       cancelled = true;
     };
-  }, [gameIds, sessions]);
+  }, [weekIds, sessions]);
 
   // Steam screenshots of the sessions that began in the week, read from Steam's folder each time.
   const [screenshots, setScreenshots] = useState<Map<string, SessionScreenshots>>(() => new Map());
@@ -233,6 +239,12 @@ export function JournalPage() {
       }, null),
     [sessions],
   );
+  const asked = parseVaultimeDate(monday);
+  const canGoBack = earliest !== null && startOfWeek(earliest) < asked;
+  const stepWeek = (by: -1 | 1) => {
+    if (by < 0 ? canGoBack : !thisWeek) setPickedWeek(keptWeek(toDayKey(startOfDay(asked, by * DAYS_PER_WEEK))));
+  };
+  useStepKeys(stepWeek);
 
   const failed = weekError && <Notice tone="warning">The week could not be read: {weekError}</Notice>;
   if (!loaded) return null;
@@ -248,14 +260,12 @@ export function JournalPage() {
     const session = sessionId ? sessionsById.get(sessionId) : undefined;
     return (session && byGame.get(session.game_id)?.game.title) ?? "";
   };
-  const asked = parseVaultimeDate(monday);
   const goToTyped = (day: string) => {
     if (!typingDay) return;
     setTypingDay(false);
     const whole = /^\d{4}-\d{2}-\d{2}$/.test(day) && earliest !== null;
     if (whole && day >= toDayKey(earliest) && day <= toDayKey(now)) goToDay(day);
   };
-  const canGoBack = earliest !== null && startOfWeek(earliest) < asked;
   const now = new Date();
   const [top] = play.game_times;
   const gamesMs = play.game_times.reduce((sum, game) => sum + game.runtime_ms, 0);
@@ -336,14 +346,14 @@ export function JournalPage() {
             <StepButton
               label="Previous week"
               disabled={!canGoBack}
-              onClick={() => setPickedWeek(keptWeek(toDayKey(startOfDay(asked, -DAYS_PER_WEEK))))}
+              onClick={() => stepWeek(-1)}
             >
               <ChevronLeft className="size-[18px]" strokeWidth={1.8} />
             </StepButton>
             <StepButton
               label="Next week"
               disabled={thisWeek}
-              onClick={() => setPickedWeek(keptWeek(toDayKey(startOfDay(asked, DAYS_PER_WEEK))))}
+              onClick={() => stepWeek(1)}
             >
               <ChevronRight className="size-[18px]" strokeWidth={1.8} />
             </StepButton>
@@ -356,7 +366,7 @@ export function JournalPage() {
       <div className="px-(--gutter)">
         {failed ? (
           <div className="mt-6">{failed}</div>
-        ) : (
+        ) : earliest === null ? null : (
           <WeekGames
             games={play.game_times}
             byGame={byGame}
@@ -365,7 +375,7 @@ export function JournalPage() {
             onDay={goToDay}
           />
         )}
-        {(failed ? [] : days).map((day) => (
+        {(failed || earliest === null ? [] : days).map((day) => (
           <DaySection
             key={day.start.getTime()}
             day={day}
@@ -389,6 +399,12 @@ export function JournalPage() {
           />
         ))}
       </div>
+      {!failed && earliest === null && (
+        <FirstPlay shape="week" title="Your first session starts the journal" hasGames={summaries.length > 0}>
+          Each session you play becomes a sentence here, on the day it ran, with how long it took and how much of
+          it was active.
+        </FirstPlay>
+      )}
       <ScreenshotViewer
         title={titleOfSession(viewing?.sessionId)}
         shots={(viewing && screenshots.get(viewing.sessionId)?.shots) ?? []}

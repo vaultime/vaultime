@@ -10,7 +10,7 @@ use std::path::{MAIN_SEPARATOR_STR, Path, PathBuf};
 use log::info;
 use serde::Deserialize;
 
-use super::DiscoveredGame;
+use super::{DiscoveredGame, bundle};
 
 /// The fields Vaultime needs from an Epic `.item` manifest.
 #[derive(Deserialize)]
@@ -29,15 +29,29 @@ struct Manifest {
 }
 
 /// Epic keeps one `.item` file per installed app under `ProgramData`.
+#[cfg(windows)]
 fn manifests_folder() -> Option<PathBuf> {
-    let program_data = std::env::var_os("ProgramData")?;
-    Some(
-        PathBuf::from(program_data)
-            .join("Epic")
-            .join("EpicGamesLauncher")
-            .join("Data")
-            .join("Manifests"),
-    )
+    Some(manifests_under(std::env::var_os("ProgramData")?.into()))
+}
+
+/// On a Mac, the same files lie in the player's Application Support.
+#[cfg(target_os = "macos")]
+fn manifests_folder() -> Option<PathBuf> {
+    Some(manifests_under(dirs::data_dir()?))
+}
+
+/// Epic games on Linux come through Heroic.
+#[cfg(not(any(windows, target_os = "macos")))]
+fn manifests_folder() -> Option<PathBuf> {
+    None
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+fn manifests_under(root: PathBuf) -> PathBuf {
+    root.join("Epic")
+        .join("EpicGamesLauncher")
+        .join("Data")
+        .join("Manifests")
 }
 
 pub(crate) fn discover(existing: &HashSet<String>) -> Vec<DiscoveredGame> {
@@ -77,8 +91,11 @@ fn parse_manifest(content: &str, existing: &HashSet<String>) -> Option<Discovere
         return None;
     }
 
-    let executable = Path::new(&manifest.install_location)
-        .join(manifest.launch_executable.replace('/', MAIN_SEPARATOR_STR));
+    // A Mac game may name its app bundle.
+    let executable = bundle::resolve(
+        Path::new(&manifest.install_location)
+            .join(manifest.launch_executable.replace('/', MAIN_SEPARATOR_STR)),
+    );
     Some(DiscoveredGame::new(
         existing,
         manifest.display_name,
@@ -148,5 +165,25 @@ mod tests {
             parse_manifest(&manifest("Sugar", "Sugar", games, true), &HashSet::new()).is_none()
         );
         assert!(parse_manifest("not json", &HashSet::new()).is_none());
+    }
+
+    #[test]
+    fn takes_the_program_inside_a_mac_bundle() {
+        let root = crate::test_support::scratch("epic-mac");
+        let program = bundle::write_bundle(&root.join("SomeGame.app"), "SomeGame-Mac-Shipping");
+        let content = serde_json::json!({
+            "DisplayName": "Some Game",
+            "InstallLocation": root.to_string_lossy(),
+            "LaunchExecutable": "SomeGame.app",
+            "AppName": "Sugar",
+            "MainGameAppName": "Sugar",
+            "AppCategories": ["public", "games", "applications"]
+        });
+        let game = parse_manifest(&content.to_string(), &HashSet::new()).unwrap();
+        assert_eq!(game.executable_path, program.to_string_lossy());
+        assert_eq!(
+            game.install_folder.as_deref(),
+            Some(root.to_string_lossy().as_ref())
+        );
     }
 }

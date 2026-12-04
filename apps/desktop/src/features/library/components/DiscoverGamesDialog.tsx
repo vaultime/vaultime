@@ -289,7 +289,7 @@ export function DiscoverGamesDialog({
                           Ran {formatHoursMinutes(game.front_seconds * SECOND_MS)}
                         </span>
                       </span>
-                      <span className="block truncate font-mono text-fine text-faint">{game.executable_path}</span>
+                      <span className="block font-mono text-fine text-faint [overflow-wrap:anywhere]">{game.executable_path}</span>
                       {game.same_game && (
                         <span className="block truncate text-ui text-soft">
                           Adds it as another copy of {game.same_game.title} {whereFrom(game.same_game.launcher_source)}
@@ -357,26 +357,27 @@ export function DiscoverGamesDialog({
                         aria-pressed={added || isSelected}
                         disabled={added}
                         onClick={() => toggle(game.executable_path)}
-                        className="flex min-w-0 flex-1 items-center gap-3 py-2.5 text-left focus-visible:bg-raised focus-visible:outline-none disabled:opacity-50"
+                        className="min-w-0 flex-1 py-2.5 text-left focus-visible:bg-raised focus-visible:outline-none disabled:opacity-50"
                       >
-                        <span
-                          aria-hidden="true"
-                          className={cn(
-                            "flex size-5 shrink-0 items-center justify-center rounded-md border",
-                            added || isSelected ? "border-accent bg-accent text-accent-ink" : "border-hairline",
-                          )}
-                        >
-                          {(added || isSelected) && <Check className="size-3.5" strokeWidth={2.5} />}
-                        </span>
-                        <span className="min-w-0 flex-1">
-                          <span className="flex items-baseline gap-2">
+                        {/* The box keeps to the title, as a long path takes more lines at a larger text size. */}
+                        <span className="flex items-center gap-3">
+                          <span
+                            aria-hidden="true"
+                            className={cn(
+                              "flex size-5 shrink-0 items-center justify-center rounded-md border",
+                              added || isSelected ? "border-accent bg-accent text-accent-ink" : "border-hairline",
+                            )}
+                          >
+                            {(added || isSelected) && <Check className="size-3.5" strokeWidth={2.5} />}
+                          </span>
+                          <span className="flex min-w-0 flex-1 items-baseline gap-2">
                             <span className="truncate text-sm text-text">{game.title}</span>
                             <span className="label-small shrink-0">
                               {added ? "In library" : sourceName(game.source)}
                             </span>
                           </span>
-                          <span className="block truncate font-mono text-fine text-faint">{game.executable_path}</span>
                         </span>
+                        <span className="block pl-8 font-mono text-fine text-faint [overflow-wrap:anywhere]">{game.executable_path}</span>
                       </button>
                       {!added && (
                         <button

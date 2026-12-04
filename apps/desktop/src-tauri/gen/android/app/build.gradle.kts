@@ -71,6 +71,13 @@ android {
     buildFeatures {
         buildConfig = true
     }
+    // Compressed, the core's library takes less than half its size, which
+    // keeps the APK for phones well under the 30 MB some stores take, as it
+    // comes close to that uncompressed. Android unpacks it once when it
+    // installs the app.
+    packaging {
+        jniLibs.useLegacyPackaging = true
+    }
 }
 
 kotlin {
@@ -81,6 +88,17 @@ kotlin {
 
 rust {
     rootDirRel = "../../../"
+}
+
+// With vaultimeApkPerTarget the APK for every target Tauri builds comes with
+// one for each of them, which is smaller, from the same build of the core.
+if (providers.gradleProperty("vaultimeApkPerTarget").isPresent) {
+    afterEvaluate {
+        val targets = (findProperty("archList") as? String)?.split(',').orEmpty()
+        tasks.named("assembleUniversalRelease") {
+            dependsOn(targets.map { "assemble${it.replaceFirstChar(Char::uppercase)}Release" })
+        }
+    }
 }
 
 // The Kotlin half of the core's certificate checks, published by its crate
@@ -136,6 +154,7 @@ dependencies {
     implementation("com.google.android.material:material:1.14.0")
     implementation("androidx.lifecycle:lifecycle-process:2.10.0")
     implementation("androidx.work:work-runtime-ktx:2.12.0")
+    testImplementation("junit:junit:4.13.2")
 }
 
 apply(from = file("tauri.build.gradle.kts"))

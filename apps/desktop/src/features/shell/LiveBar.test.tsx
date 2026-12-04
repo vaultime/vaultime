@@ -96,6 +96,24 @@ describe("the live bar", () => {
     expect(clocks()).toEqual(["00:10:25"]);
   });
 
+  it("keeps the trust label whole, and the start time whole or out of sight", () => {
+    show({ active: [{ ...hades, integrity_status: "suspicious" }], countedAt: { [hades.id]: NOW.getTime() } });
+    const trust = screen.getByText("Suspicious");
+    const since = screen.getByText("Since 20:50");
+    // The layout checks fail for either one shortened.
+    for (const part of [trust, since]) {
+      expect(part.hasAttribute("data-layout-whole")).toBe(true);
+      expect(part.className).not.toContain("truncate");
+    }
+    // The label comes first and the time wraps away, onto a line the box hides.
+    const line = trust.parentElement!;
+    expect(since.parentElement).toBe(line);
+    expect(trust.className).toContain("order-first");
+    expect(line.className).toContain("flex-wrap");
+    expect(line.className).toContain("overflow-hidden");
+    expect(line.className).toContain("h-lh");
+  });
+
   it("stops at most MAX_TICK_GAP_MS past the last count", () => {
     show({ active: [hades], countedAt: { [hades.id]: NOW.getTime() } });
     wait(MAX_TICK_GAP_MS - SECOND_MS);
@@ -106,7 +124,7 @@ describe("the live bar", () => {
 
   it("runs the timer for play away from this PC without a cap", () => {
     show({ timer: { game_id: "hades", started_at: new Date(NOW.getTime() - 95.5 * MINUTE_MS).toISOString() } });
-    expect(screen.getByText("Away from this PC since 19:24")).toBeTruthy();
+    expect(screen.getByText("Away from this PC").parentElement!.textContent).toBe("Away from this PC\u00a0since 19:24");
     expect(clocks()).toEqual(["01:35:30"]);
     wait(10 * MINUTE_MS);
     expect(clocks()).toEqual(["01:45:30"]);
@@ -134,10 +152,16 @@ describe("the live bar of a build that sees no game run", () => {
     expect(screen.queryByRole("contentinfo", { name: "Live session" })).toBeNull();
   });
 
-  it("shows the timer for play away", () => {
+  it("shows the timer for play away, with its start time whole or out of sight", () => {
     can.trackLive = false;
     show({ timer: { game_id: "hades", started_at: new Date().toISOString() } });
-    expect(screen.getByText(/^Away from this/)).toBeTruthy();
+    const away = screen.getByText(/^Away from this/);
+    const since = screen.getByText(/^since \d/);
+    expect(since.hasAttribute("data-layout-whole")).toBe(true);
+    expect(since.className).not.toContain("truncate");
+    expect(since.parentElement).toBe(away.parentElement);
+    expect(away.parentElement!.className).toContain("flex-wrap");
+    expect(away.parentElement!.className).toContain("overflow-hidden");
   });
 
   it("shows the timer over the tabs of a compact window, with a way to stop it", () => {

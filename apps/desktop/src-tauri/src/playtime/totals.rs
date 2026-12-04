@@ -604,12 +604,19 @@ fn stored_shared_slices(
     conn: &rusqlite::Connection,
     from_ms: i64,
 ) -> Result<Vec<(String, String, Slice)>> {
+    // Only a quarter hour that holds two slices or more can be filled past
+    // its length, and the index of slice starts finds those alone.
     let mut stmt = conn.prepare_cached(
-        "WITH placed AS (
+        "WITH crowded AS (
+                 SELECT slice_start FROM play_slices
+                 WHERE slice_start >= ?2
+                 GROUP BY slice_start HAVING COUNT(*) > 1),
+             placed AS (
                  SELECT play_slices.session_id, play_slices.slice_start, play_slices.runtime_ms,
                         play_slices.active_ms, play_slices.idle_ms,
                         COALESCE(game_links.linked_game_id, sessions.game_id) AS game
-                 FROM play_slices
+                 FROM crowded
+                 JOIN play_slices ON play_slices.slice_start = crowded.slice_start
                  JOIN sessions ON sessions.id = play_slices.session_id
                  LEFT JOIN game_links ON game_links.game_id = sessions.game_id
                  WHERE play_slices.runtime_ms <= ?1 AND play_slices.slice_start >= ?2),

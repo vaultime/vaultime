@@ -17,12 +17,12 @@ use tauri::{Manager, State, Wry};
 
 use crate::AppContext;
 use crate::assets::AssetManager;
-use crate::constants::{APP_ICON_DRAW_PX, APP_ICONS_DIR, USAGE_FIRST_READ_MS, USAGE_JOURNAL_DIR};
+use crate::constants::{APP_ICON_DRAW_PX, APP_ICONS_DIR, USAGE_JOURNAL_DIR};
 use crate::db::connection::Database;
 use crate::db::models::Game;
 use crate::error::{Result, VaultimeError};
 use crate::tracking::usage::games::PhoneApp;
-use crate::tracking::usage::{self, RawUsageEvent, UsageRead, games, journal};
+use crate::tracking::usage::{self, PhoneClock, RawUsageEvent, UsageRead, games, journal};
 
 /// The Kotlin side of the plugin.
 pub(crate) struct Usage(PluginHandle<Wry>);
@@ -54,6 +54,21 @@ impl Usage {
             granted: bool,
         }
         Ok(self.run::<Access>("access", json!({}))?.granted)
+    }
+
+    /// The phone's clock, None on a phone that keeps no count of its starts.
+    fn clock(&self) -> Result<Option<PhoneClock>> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Clocks {
+            boot: Option<i64>,
+            wall_ms: i64,
+            since_boot_ms: i64,
+        }
+        let clocks = self.run::<Clocks>("clock", json!({}))?;
+        Ok(clocks
+            .boot
+            .map(|boot| PhoneClock::new(boot, clocks.wall_ms, clocks.since_boot_ms)))
     }
 
     fn events(&self, from_ms: i64, to_ms: i64, packages: &[String]) -> Result<Vec<RawUsageEvent>> {
@@ -112,15 +127,17 @@ pub(crate) fn read_now(usage: &Usage, db: &Database, context: &AppContext) -> Re
         });
     }
     let now_ms = chrono::Utc::now().timestamp_millis();
-    let cursor = usage::read_until(db)?;
-    // A place past now, from a clock that ran ahead, counts as none, as in
-    // `usage::read`.
-    let from_ms = cursor
-        .filter(|until| *until <= now_ms)
-        .map_or(now_ms - USAGE_FIRST_READ_MS, usage::reread_from);
-    let live = usage.events(from_ms, now_ms, &packages)?;
-    let events = journal::read_before(&journal_dir, from_ms, live);
-    let read = usage::read(db, &context.device_id, cursor, &events, now_ms)?;
+    // Without the clock the read still counts, it only follows no clock set
+    // since the last one.
+    let clock = usage
+        .clock()
+        .inspect_err(|error| log::warn!("{error}"))
+        .ok()
+        .flatten();
+    let start = usage::read_start(db, clock, now_ms)?;
+    let live = usage.events(start.from_ms, now_ms, &packages)?;
+    let events = journal::read_before(&journal_dir, start.from_ms, live);
+    let read = usage::read(db, &context.device_id, start, clock, &events, now_ms)?;
     if let Some(read_until_ms) = read.read_until_ms {
         journal::prune(&journal_dir, usage::reread_from(read_until_ms));
     }
@@ -137,6 +154,24 @@ pub fn usage_access(usage: State<'_, Usage>) -> Result<bool> {
 #[tauri::command(async)]
 pub fn open_usage_access(usage: State<'_, Usage>) -> Result<()> {
     usage.run::<IgnoredAny>("openAccessSettings", json!({}))?;
+    Ok(())
+}
+
+/// Whether Android pauses Vaultime once it stays unopened for months, which
+/// stops the daily copy of the usage history.
+#[tauri::command(async)]
+pub fn pauses_when_unused(usage: State<'_, Usage>) -> Result<bool> {
+    #[derive(Deserialize)]
+    struct Pauses {
+        pauses: bool,
+    }
+    Ok(usage.run::<Pauses>("pausesWhenUnused", json!({}))?.pauses)
+}
+
+/// Opens the switch in Android's settings that lets it pause Vaultime.
+#[tauri::command(async)]
+pub fn open_pause_settings(usage: State<'_, Usage>) -> Result<()> {
+    usage.run::<IgnoredAny>("openPauseSettings", json!({}))?;
     Ok(())
 }
 

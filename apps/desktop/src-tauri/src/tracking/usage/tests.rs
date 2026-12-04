@@ -15,6 +15,8 @@ use crate::db::models::{CreateGame, Session};
 use crate::db::repo::{corrections, devices, games, session_events, sessions, settings};
 use crate::integrity;
 
+mod clock_set;
+
 const PHONE: &str = "phone";
 const GAME: &str = "com.example.game";
 const PUZZLE: &str = "com.example.puzzle";
@@ -59,9 +61,15 @@ fn wall(minutes: i64) -> String {
     integrity::format_timestamp(chrono::DateTime::from_timestamp_millis(at(minutes)).unwrap())
 }
 
-/// A read of `events`, fetched from where the last read stopped.
+/// A read of `events` on this phone, fetched from where the last read stopped.
 fn read_at(db: &Database, events: &[RawUsageEvent], minutes: i64) -> UsageRead {
-    read(db, PHONE, read_until(db).unwrap(), events, at(minutes)).unwrap()
+    read_as(db, PHONE, events, minutes)
+}
+
+/// A read of `events` as `device` would, of a phone that tells no clock.
+fn read_as(db: &Database, device: &str, events: &[RawUsageEvent], minutes: i64) -> UsageRead {
+    let start = read_start(db, None, at(minutes)).unwrap();
+    read(db, device, start, None, events, at(minutes)).unwrap()
 }
 
 fn all_sessions(db: &Database) -> Vec<Session> {
@@ -142,6 +150,14 @@ fn the_phone_reads_the_kinds_and_writes_the_journal_the_core_expects() {
     assert!(
         worker.contains(&format!("const val KEPT_DAYS = {kept_days}L")),
         "the worker copies as far back as the first read goes"
+    );
+    let clock = std::fs::read_to_string(kotlin.join("PhoneClock.kt")).unwrap();
+    assert!(
+        clock.contains(&format!(
+            "const val CLOCK_SET_MS = {}L",
+            crate::constants::USAGE_CLOCK_SET_MS
+        )),
+        "the worker follows the clock as a read does"
     );
 }
 
@@ -585,14 +601,14 @@ fn play_across_midnight_is_one_session_on_both_days() {
 fn a_read_whose_place_moved_since_its_events_were_fetched_writes_nothing() {
     let (db, ids) = phone_with(&[GAME]);
     read_at(&db, &[], -60);
-    let fetched_from = read_until(&db).unwrap();
-    assert_eq!(fetched_from, Some(at(-60)));
+    assert_eq!(read_until(&db).unwrap(), Some(at(-60)));
+    let fetched = read_start(&db, None, at(0)).unwrap();
     let history = [resumed(at(-90), GAME), paused(at(-70), GAME)];
 
     // A restore dropped the place while the events were on their way, so
     // they leave out the play the restored history lacks.
     drop_read_until(&db);
-    let late = read(&db, PHONE, fetched_from, &history[1..], at(0)).unwrap();
+    let late = read(&db, PHONE, fetched, None, &history[1..], at(0)).unwrap();
     assert_eq!(
         late,
         UsageRead {
@@ -609,7 +625,7 @@ fn a_read_whose_place_moved_since_its_events_were_fetched_writes_nothing() {
 
     // Another read that moved the place on first leaves it where it put it.
     let moved = read_until(&db).unwrap();
-    let stale = read(&db, PHONE, fetched_from, &history, at(10)).unwrap();
+    let stale = read(&db, PHONE, fetched, None, &history, at(10)).unwrap();
     assert_eq!(stale.sessions, 0);
     assert_eq!(stale.read_until_ms, moved);
     assert_eq!(read_until(&db).unwrap(), moved);
@@ -644,19 +660,10 @@ fn a_phone_set_up_again_starts_each_game_after_what_its_earlier_install_read() {
     // The earlier install read the game from 20:00 to 20:40, and its backup
     // came here with its game and that session.
     let earlier = [resumed(at(0), GAME), paused(at(40), GAME)];
-    assert_eq!(
-        read(&db, EARLIER, None, &earlier, at(60)).unwrap().sessions,
-        1
-    );
+    assert_eq!(read_as(&db, EARLIER, &earlier, 60).sessions, 1);
     // A tablet played it later, which keeps none of this phone's play out.
     let tablet = [resumed(at(95), GAME), paused(at(105), GAME)];
-    let fetched_from = read_until(&db).unwrap();
-    assert_eq!(
-        read(&db, TABLET, fetched_from, &tablet, at(120))
-            .unwrap()
-            .sessions,
-        1
-    );
+    assert_eq!(read_as(&db, TABLET, &tablet, 120).sessions, 1);
     db.with_conn(|conn| {
         conn.execute("UPDATE games SET origin_device_id = ?1", [EARLIER])?;
         Ok(())
@@ -691,13 +698,7 @@ fn a_restore_on_a_phone_that_read_play_itself_reads_its_days_again() {
     assert_eq!(read_at(&db, &first, 60).sessions, 1);
     // The tablet's later play of the same game, as a merge brings it.
     let tablet = [resumed(at(100), GAME), paused(at(130), GAME)];
-    let fetched_from = read_until(&db).unwrap();
-    assert_eq!(
-        read(&db, TABLET, fetched_from, &tablet, at(150))
-            .unwrap()
-            .sessions,
-        1
-    );
+    assert_eq!(read_as(&db, TABLET, &tablet, 150).sessions, 1);
 
     // A restore drops the place while play from 21:10 to 21:30 here is not
     // read yet. It is read, and the session read before is not read twice.
@@ -725,13 +726,7 @@ fn a_phone_that_read_play_itself_takes_no_floor_from_its_earlier_install() {
     assert_eq!(read_at(&db, &first, 30).sessions, 1);
     // The earlier install read the game up to 21:40, as a merge brings it.
     let earlier = [resumed(at(80), GAME), paused(at(100), GAME)];
-    let fetched_from = read_until(&db).unwrap();
-    assert_eq!(
-        read(&db, EARLIER, fetched_from, &earlier, at(120))
-            .unwrap()
-            .sessions,
-        1
-    );
+    assert_eq!(read_as(&db, EARLIER, &earlier, 120).sessions, 1);
 
     // After a restore, play from 20:40 to 21:00 here is read, though it lies
     // before where the earlier install stopped.

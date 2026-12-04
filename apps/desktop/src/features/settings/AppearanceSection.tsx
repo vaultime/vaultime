@@ -19,8 +19,9 @@ import {
   BACKGROUND_BLUR_PX,
   BACKGROUND_DIM_PERCENT,
   GAME_ACCENT,
+  TEXT_SIZE_CHOICES_PERCENT,
 } from "@/lib/constants";
-import { CAN, DEVICE, openFileDialog } from "@/lib/platform";
+import { CAN, DEVICE, openFileDialog, PHONE } from "@/lib/platform";
 import { radioTabIndex } from "@/lib/radio-group";
 import {
   ACCENT_SWATCH_IDS,
@@ -69,7 +70,7 @@ function StackedRow({ label, hint, children }: { label: string; hint?: ReactNode
   return (
     <div className="border-b border-rule py-5 first:pt-0 last:border-b-0">
       <div className="text-row text-text">{label}</div>
-      {hint && <p className="mt-1 max-w-[520px] text-ui leading-relaxed text-faint">{hint}</p>}
+      {hint && <p className="mt-1 max-w-[calc(520px*var(--body-growth))] text-ui leading-relaxed text-faint">{hint}</p>}
       <div className="mt-4">{children}</div>
     </div>
   );
@@ -146,6 +147,27 @@ export function AppearanceSection() {
           ))}
         </RadioGroup>
       </StackedRow>
+
+      {/* A phone follows the text size of its system. */}
+      {!PHONE && (
+        <StackedRow label="Text size" hint="Makes the text on every page larger. Pictures and spacing keep their size.">
+          <RadioGroup aria-label="Text size" className="segmented">
+            {TEXT_SIZE_CHOICES_PERCENT.map((size, index) => (
+              <button
+                key={size}
+                type="button"
+                role="radio"
+                aria-checked={appearance.textSize === size}
+                tabIndex={radioTabIndex(appearance.textSize === size, index, true)}
+                onClick={() => change({ textSize: size })}
+                className="segment tabular-nums"
+              >
+                {size} %
+              </button>
+            ))}
+          </RadioGroup>
+        </StackedRow>
+      )}
 
       <StackedRow label="Ground" hint="The tone behind the text.">
         <RadioGroup aria-label="Ground" className="grid max-w-[600px] grid-cols-3 gap-x-3 gap-y-4 @min-[800px]:grid-cols-6">

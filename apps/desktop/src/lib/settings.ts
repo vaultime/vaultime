@@ -11,6 +11,7 @@ import {
   BACKGROUND_SOURCES,
   DEFAULT_IDLE_THRESHOLD_SECS,
   MIN_IDLE_THRESHOLD_SECS,
+  TEXT_SIZE_CHOICES_PERCENT,
 } from "@/lib/constants";
 import { GAME_GROUPS, type GameGroup } from "@/lib/game-groups";
 import { GAME_SORTS, type GameSort } from "@/lib/game-sort";
@@ -67,6 +68,11 @@ function idleSeconds(key: string): SettingSpec<number> {
   );
 }
 
+/** One number of `choices`. */
+function numberChoice<T extends number>(key: string, choices: readonly T[], fallback: T): SettingSpec<T> {
+  return spec(key, (stored) => choices.find((option) => stored === String(option)) ?? fallback, String);
+}
+
 /** Yes or no once decided, null before. */
 function decision(key: string): SettingSpec<boolean | null> {
   return spec(
@@ -119,8 +125,12 @@ export const SETTINGS = {
   backgroundSource: choice("background_source", BACKGROUND_SOURCES, DEFAULT_APPEARANCE.source),
   /** The game that lights the pages not about one, null for the one playing or played last. */
   appearanceGame: text("appearance_game"),
+  /** The text size on a desktop, in percent. */
+  textSize: numberChoice("text_size", TEXT_SIZE_CHOICES_PERCENT, DEFAULT_APPEARANCE.textSize),
   /** The version whose changes the player saw or set aside. */
   whatsNewSeen: text("whats_new_seen"),
+  /** The player hid the line on a phone that Android may pause Vaultime. */
+  pauseNoticeHidden: flag("pause_notice_hidden", false),
 } as const;
 
 type StoredValues = Record<string, string | undefined>;
@@ -141,6 +151,7 @@ const APPEARANCE_SETTINGS: { [Part in keyof Appearance]: SettingSpec<Appearance[
   dim: SETTINGS.backgroundDim,
   blur: SETTINGS.backgroundBlur,
   game: SETTINGS.appearanceGame,
+  textSize: SETTINGS.textSize,
 };
 
 /** The look from stored settings. */
@@ -154,6 +165,7 @@ export function appearanceFromSettings(values: StoredValues): Appearance {
     dim: part("dim"),
     blur: part("blur"),
     game: part("game"),
+    textSize: part("textSize"),
   };
 }
 
