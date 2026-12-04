@@ -6,6 +6,7 @@ import {
   BACKGROUND_BLUR_PX,
   BACKGROUND_DIM_PERCENT,
   DEFAULT_IDLE_THRESHOLD_SECS,
+  DEFAULT_TEXT_SIZE_PERCENT,
   MIN_IDLE_THRESHOLD_SECS,
 } from "@/lib/constants";
 import { appearanceFromSettings, appearanceSaves, readSetting, SETTINGS, type SaveSetting } from "@/lib/settings";
@@ -92,6 +93,7 @@ describe("appearanceFromSettings", () => {
       [SETTINGS.backgroundBlur.key]: "999",
       [SETTINGS.backgroundSource.key]: "picture",
       [SETTINGS.appearanceGame.key]: "kessler-line",
+      [SETTINGS.textSize.key]: "130",
     });
     expect(appearance).toEqual({
       mode: "light",
@@ -101,6 +103,7 @@ describe("appearanceFromSettings", () => {
       dim: BACKGROUND_DIM_PERCENT.min,
       blur: BACKGROUND_BLUR_PX.max,
       game: "kessler-line",
+      textSize: 130,
     });
     expect(appearanceFromSettings(await storedAppearance(appearance))).toEqual(appearance);
   });
@@ -108,6 +111,14 @@ describe("appearanceFromSettings", () => {
   it("lights the other pages with the game playing or played last until one is picked", async () => {
     expect(appearanceFromSettings({ [SETTINGS.appearanceGame.key]: "" }).game).toBeNull();
     expect(await storedAppearance({ game: null })).toEqual({ [SETTINGS.appearanceGame.key]: "" });
+  });
+
+  it("takes only the text sizes it offers", () => {
+    const size = (stored: string) => appearanceFromSettings({ [SETTINGS.textSize.key]: stored }).textSize;
+    expect(size("150")).toBe(150);
+    expect(size("120")).toBe(DEFAULT_TEXT_SIZE_PERCENT);
+    expect(size("130.0")).toBe(DEFAULT_TEXT_SIZE_PERCENT);
+    expect(size("")).toBe(DEFAULT_TEXT_SIZE_PERCENT);
   });
 
   it("shows the art of the game in front unless told otherwise", () => {

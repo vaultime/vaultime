@@ -23,7 +23,7 @@ With the same [sync folder](backups.md#sync-folder) on both PCs, Settings, Sync 
 
 With cloud backup on both PCs, Settings, Other PCs lists the newest cloud backup of each of your other PCs, with its name. Pick **Merge** and the same dialog shows what would come in. After that first merge, newer backups of that PC come in by themselves within the hour:
 
-- A game that is new here counts as one of yours only when it comes from the same launcher with the same launcher id. Otherwise it stays on its own, and you can link it on its game page.
+- A game that is new here counts as one of yours only when it comes from the same launcher with the same launcher id. Otherwise it stays on its own, and you can link it on its game page, unless it is a phone game of an app another device brought already, see [Games from another PC](#games-from-another-pc).
 - A backup that brings a key this PC does not trust, or sessions that fail their check, waits for you. The row says why, and **Merge** opens the dialog.
 - A backup that does not come in, like one still syncing or one from a Vaultime this PC cannot read, says so on its row. Vaultime tries again at the next check, and **Merge** shows why.
 - A backup older than one of that PC merged here before never comes in, so a server cannot pass an old copy off as the newest one.
@@ -74,6 +74,10 @@ If that backup was made while a game ran, the session is closed as Recovered at 
 ## Games from another PC
 
 A game that comes along with a merge is never tracked on this PC. You can let it count as the same game as one you have here, and Vaultime then shows the two as one game in the journal, the stats and on the game's page.
+
+On a phone, a game you pick that another phone recorded already, as the same Android app, counts as one game with it by itself, under the title and cover of the game you picked. A game of another device that only shares the title, or a PC game, stays on its own. Restoring the backup of a device that counted your phone's game as one of its own keeps the two one game, now under your phone's. **Unlink** on the game's page keeps the two apart, and picking the app again does not link them anew.
+
+The games of one Android app from several phones count as one game on every device, a PC included. A merge lets such a game that is new here count as the first game of that app from another device, here already or in the same backup, and the merge dialog says **Same Android app as** that game. Games of PCs never link this way, not even with the same launcher id.
 
 If you added play from the other PC here by hand before, the merge names the sessions that overlap what comes in, so you can take them out and nothing counts twice.
 

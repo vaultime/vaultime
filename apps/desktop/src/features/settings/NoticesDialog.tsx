@@ -45,7 +45,7 @@ export function NoticesDialog({ onClose }: { onClose: () => void }) {
         {missing ? (
           <p className="text-ui text-soft">This build carries no notices. The installers do.</p>
         ) : (
-          <pre className="max-h-[60vh] overflow-auto font-mono text-fine leading-relaxed break-words whitespace-pre-wrap text-soft">
+          <pre className="max-h-[60vh] overflow-auto font-mono text-fine leading-relaxed break-words whitespace-break-spaces text-soft">
             {text ?? "Reading…"}
           </pre>
         )}

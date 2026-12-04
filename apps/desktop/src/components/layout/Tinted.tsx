@@ -7,7 +7,7 @@ import { useLayoutEffect, useRef, type ReactNode } from "react";
 import { Link } from "react-router";
 import { StillBlur } from "@/components/media/StillBlur";
 import { HEADER_ART_BLUR_PX, HEADER_ART_SATURATION, HERO_TITLE_MIN_FONT_PX } from "@/lib/constants";
-import type { GameTint } from "@/lib/game-tint";
+import { tintWash, type GameTint } from "@/lib/game-tint";
 import { cn } from "@/lib/utils";
 
 export function TintedHeader({
@@ -22,7 +22,6 @@ export function TintedHeader({
   className?: string;
   children: ReactNode;
 }) {
-  const seeThrough = (color: string) => `color-mix(in oklab, ${color} var(--header-alpha), transparent)`;
   return (
     // It reaches up under the top bar, which floats over its colors.
     <section
@@ -30,10 +29,7 @@ export function TintedHeader({
         "relative isolate -mt-(--top-bar) overflow-hidden border-b px-(--gutter) pt-[calc(var(--top-bar)+2.5rem)] pb-9",
         className,
       )}
-      style={{
-        borderColor: tint.fill,
-        background: `radial-gradient(120% 150% at 90% 0%, ${seeThrough(tint.fill)} 0%, ${seeThrough(tint.wash)} 60%)`,
-      }}
+      style={{ borderColor: tint.fill, background: tintWash(tint) }}
     >
       {backdrop && (
         <>

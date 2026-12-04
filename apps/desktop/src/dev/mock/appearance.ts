@@ -11,14 +11,16 @@ import { ASSETS, DEMO_FRAME_RADIUS_PX, params } from "@/dev/mock/scenario";
 
 // Appearance: ?theme=dark|light|system, ?ground=vault|graphite|midnight|moss|umber|garnet,
 // ?accent= a swatch name or a hex color without the #, ?bg=1 for a sample
-// background picture or ?bg=cover for dist-mock/covers/1.jpg, and ?dim= and
-// ?blur= for its sliders. Changes on the settings page last until a reload.
+// background picture or ?bg=cover for dist-mock/covers/1.jpg, ?dim= and
+// ?blur= for its sliders, and ?text=115|130|150 for the text size. Changes on
+// the settings page last until a reload.
 export const appearanceValues = new Map<string, string>();
 for (const [param, key] of [
   ["theme", "appearance_mode"],
   ["ground", "appearance_ground"],
   ["dim", "background_dim"],
   ["blur", "background_blur"],
+  ["text", "text_size"],
 ]) {
   const value = params.get(param);
   if (value) appearanceValues.set(key, value);

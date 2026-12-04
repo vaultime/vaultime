@@ -65,6 +65,26 @@ pub fn list_notable_events_for_game(db: &Database, game_id: &str) -> Result<Vec<
     events_for_game(db, game_id, "se.event_type != 'heartbeat'")
 }
 
+/// The events of the sessions `session_ids` that say something, newest
+/// first, as `list_notable_events_for_game` lists them.
+pub fn list_notable_events_for_sessions(
+    db: &Database,
+    session_ids: &[String],
+) -> Result<Vec<SessionEvent>> {
+    let ids = serde_json::to_string(session_ids).unwrap_or_default();
+    db.with_conn(|conn| {
+        let mut stmt = conn.prepare_cached(&format!(
+            "SELECT {SESSION_EVENT_COLUMNS}
+                 FROM session_events se
+                 WHERE se.session_id IN (SELECT value FROM json_each(?1))
+                   AND se.event_type != 'heartbeat'
+                 ORDER BY se.event_time_wall DESC, se.sequence DESC"
+        ))?;
+        let rows = stmt.query_map([ids], row_to_session_event)?;
+        rows.collect::<rusqlite::Result<Vec<_>>>().map_err(map_db)
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -96,5 +116,30 @@ mod tests {
             types(list_notable_events_for_game(&db, &one).unwrap()),
             ["ended", "started"]
         );
+    }
+
+    #[test]
+    fn notable_events_of_sessions_are_theirs_alone() {
+        let db = database();
+        let one = game(&db, "One");
+        let checks = [Mark::Check(1, 1, 1), Mark::Check(2, 2, 2)];
+        let first = recorded(&db, &one, "device", "2026-10-02T18:00:00Z", &checks);
+        let second = recorded(&db, &one, "device", "2026-10-03T18:00:00Z", &checks);
+        let listed = |ids: &[String]| -> Vec<(String, String)> {
+            list_notable_events_for_sessions(&db, ids)
+                .unwrap()
+                .into_iter()
+                .map(|event| (event.session_id, event.event_type))
+                .collect()
+        };
+        assert_eq!(
+            listed(std::slice::from_ref(&second)),
+            [
+                (second.clone(), "ended".to_owned()),
+                (second.clone(), "started".to_owned())
+            ]
+        );
+        assert_eq!(listed(&[first.clone(), second.clone()]).len(), 4);
+        assert!(listed(&[]).is_empty());
     }
 }

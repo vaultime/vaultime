@@ -33,7 +33,7 @@ import {
 } from "@/lib/constants";
 import { averageLightness } from "@/lib/game-tint";
 import { useContrast } from "@/lib/page-environment";
-import { CAN } from "@/lib/platform";
+import { CAN, PHONE } from "@/lib/platform";
 import { appearanceFromSettings, appearanceSaves, SETTINGS } from "@/lib/settings";
 import * as api from "@/lib/tauri";
 import {
@@ -57,7 +57,11 @@ const DARK_QUERY = "(prefers-color-scheme: dark)";
 interface CachedLook {
   appearance: Pick<Appearance, "mode">;
   tokens: Record<ThemeMode, Record<string, string>>;
+  /** How much the text grows, as `--app-text-scale`, null on a phone. */
+  textScale: number | null;
 }
+
+const TEXT_SCALE = "--app-text-scale";
 
 const NO_GAMES: GamesInFront = { page: null, home: null };
 
@@ -171,6 +175,14 @@ export function AppearanceProvider({ children }: { children: ReactNode }) {
   // Set again only when the tokens change, not for a step of the background's dim or blur.
   useLayoutEffect(() => applyLook(mode, tokens), [mode, tokens]);
 
+  // A phone follows the text size of its system instead.
+  const textScale = PHONE ? null : appearance.textSize / 100;
+  useLayoutEffect(() => {
+    const root = document.documentElement.style;
+    if (textScale === null) root.removeProperty(TEXT_SCALE);
+    else root.setProperty(TEXT_SCALE, String(textScale));
+  }, [textScale]);
+
   // The copy the next start paints first, written when what it holds changes.
   useEffect(() => {
     // The demo on the website leaves nothing in the visitor's browser.
@@ -182,12 +194,13 @@ export function AppearanceProvider({ children }: { children: ReactNode }) {
           dark: themeTokens("dark", appearance.ground, homeAccent, contrast),
           light: themeTokens("light", appearance.ground, homeAccent, contrast),
         },
+        textScale,
       };
       localStorage.setItem(APPEARANCE_CACHE_KEY, JSON.stringify(cached));
     } catch {
       // Without storage the next start shows the default look for a moment.
     }
-  }, [appearance.mode, appearance.ground, homeAccent, contrast]);
+  }, [appearance.mode, appearance.ground, homeAccent, contrast, textScale]);
 
   // Written apart from the look, only when the game changes.
   useEffect(() => {

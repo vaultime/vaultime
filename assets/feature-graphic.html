@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<!-- SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck -->
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!-- The banner app stores show over the Android app, 1024 by 500.
+     scripts/store-pictures.mjs draws it into fastlane/ with the first phone
+     screenshot, so draw those first. -->
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Vaultime feature graphic</title>
+  <style>
+    @font-face { font-family: "Mona Sans"; font-weight: 200 900; font-stretch: 75% 125%; src: url("../apps/desktop/node_modules/@fontsource-variable/mona-sans/files/mona-sans-latin-standard-normal.woff2") format("woff2"); }
+    @font-face { font-family: "Geist"; font-weight: 100 900; src: url("../apps/desktop/node_modules/@fontsource-variable/geist/files/geist-latin-wght-normal.woff2") format("woff2"); }
+    /* The colors of the website, site.css: graphite lit by Velvet Static. */
+    :root {
+      --ink: #101112; --hairline: #2a2b2d; --text: #f1f2f2; --faint: #8a8c90; --accent: oklch(0.678 0.107 346);
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body { width: 1024px; height: 500px; overflow: hidden; }
+    body {
+      position: relative;
+      font-family: "Geist", sans-serif;
+      color: var(--text);
+      background:
+        linear-gradient(90deg, var(--ink) 40%, rgb(16 17 18 / 0.6) 66%, rgb(16 17 18 / 0.3)),
+        url("../docs/site/art/vista.jpg") 62% 30% / cover,
+        var(--ink);
+      -webkit-font-smoothing: antialiased;
+    }
+    .text { position: absolute; left: 64px; top: 72px; width: 520px; }
+    .lockup { display: block; height: 36px; width: auto; }
+    .label-small { font-size: 15px; font-weight: 500; color: var(--faint); }
+    .label { margin-top: 64px; }
+    h1 {
+      margin-top: 14px;
+      font-family: "Mona Sans", sans-serif; font-stretch: 125%; font-weight: 760;
+      font-size: 42px; line-height: 1.05; letter-spacing: -0.035em;
+    }
+    h1 em { font-style: normal; color: var(--accent); }
+    .phone {
+      position: absolute; right: 96px; top: 48px; width: 228px; height: 506px;
+      border: 1px solid var(--hairline); border-radius: 28px; overflow: hidden;
+      box-shadow: 0 40px 100px -40px rgb(0 0 0 / 0.85);
+    }
+    .phone img { display: block; width: 100%; height: auto; }
+  </style>
+</head>
+<body>
+  <div class="text">
+    <img class="lockup" src="vaultime-lockup-light.svg" alt="Vaultime" />
+    <div class="label-small label">Free playtime tracker for Android, Windows and Linux</div>
+    <h1>Every hour you play, <em>honestly counted.</em></h1>
+  </div>
+  <div class="phone"><img src="../fastlane/metadata/android/en-US/images/phoneScreenshots/1.png" alt="" /></div>
+</body>
+</html>

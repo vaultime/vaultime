@@ -9,8 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Android
 
-- **Vaultime on your phone.** An app for Android 10 and later counts how long your games were in front from Android's usage history, shows the same library, journal and stats as on a PC, and joins your backups as one more device, through a PC at home or your cloud server.
+- **Vaultime on your phone.** An app for Android 10 and later counts how long your games were in front from Android's usage history, shows the same library, journal and stats as on a PC, and joins your backups as one more device, through a PC at home or your cloud server. The website's `Vaultime.apk` runs on phones as well as on Chromebooks with an Intel or AMD chip, and each release on GitHub also carries a smaller APK for each of the two, which an app like Obtainium can watch to install each new version.
+- **Save your data as files on the phone.** Settings, Local backups saves a backup as one file and restores one through Android's file picker, Settings, Export saves your sessions as CSV or JSON, and the recovery key of a cloud account can be saved as a file, so a phone without a PC or a server keeps a copy where you pick.
+- **The daily copy keeps going.** Android 12 and later pause apps left unopened for a few months, which stops the daily copy of the usage history. While Android may pause Vaultime, Home says so with a button to the switch that turns it off, and **Hide** takes the line away on a phone that never pauses apps.
+- **Share your year on the phone.** Share your year and the share of Year in games now work on a phone too, and save the picture through Android's file picker.
+- **Settings says when a newer version is out.** A phone has no updater, so Settings, About asks the website for its newest version while you look at it, and leads to the download page when one is out. It never asks in the background.
 - **The privacy policy covers the phone.** It now says what the Android app reads with usage access and what it keeps of it, and that it keeps no picture of the camera when it scans a code.
+- **One game across your phones.** A game you pick on a new phone that your old phone recorded already, as the same Android app, counts as one game with the old phone's, so the library shows it once, also after a restore. Your PCs show the games of one app from several phones as one game too. **Unlink** on the game's page keeps the two apart.
 
 ### Cloud backup
 
@@ -27,6 +32,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Backups
 
+- **Restore a backup file on a PC.** Settings, Local backups, **Restore from a file** opens a backup saved as one zip file, like one a phone saved, with the same preview as a backup folder.
 - **Pair your phone or another PC at home.** Settings, Devices at home pairs a phone or another PC with this one over your network at home, by a QR code or a code to type, once you let it pair. Paired devices then hand each other their newest play directly, encrypted and without a server: a phone while Vaultime is in front, a PC every hour, and either one when you pick Sync now.
 - **Backups of a newer Vaultime.** A backup, a sync folder or a cloud backup from a PC with a newer Vaultime came in only once this PC had every update that one had, even an update that only made lookups faster. From this version on, such backups come in, and only a backup whose data this Vaultime cannot read waits for the update.
 - **The privacy policy covers pairing.** It now says what paired devices hand each other and keep, and what a server keeps for the few minutes a phone joins by QR code.
@@ -53,11 +59,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Interface
 
+- **A first look at the journal and stats.** Before your first session they show the shape of a week and of the year, say what will fill them and offer Discover games, instead of an empty page. A year without play leaves out Year in games and Share your year.
+- **Keyboard shortcuts.** Ctrl+1 to Ctrl+4 open Home, the journal, the stats and the library, Ctrl+, opens Settings, and the brackets or the arrow keys step through the weeks of the journal and the years of the stats. On a Mac they take Command. Ctrl+/ lists them all, and the command palette shows a page's shortcut beside it.
 - **More room for the sentences of the journal.** The tools to note or correct a session now show under its trust badge when you point at it, so the sentence and your note no longer wrap every few words in a small window.
 - **Back returns to where you were.** Back and forward bring a page back to where you left it, so back from a game no longer starts at the top of a long library or journal.
 - **Dialogs keep their place.** Discover no longer jumps when a scan finds games: it opens near the top and grows down, and its scan button stays at its foot. The buttons of a dialog taller than the window stay in view, and every command in the command palette shows an icon, so the names line up.
 - **Narrow windows read better.** In a narrow window the year's days show as twelve month calendars, and a setting puts a wide control or a long value under its label instead of squeezing the label beside it.
 - **Made for touch screens too.** On a touch screen without a mouse, like a tablet without its keyboard, every control takes a whole fingertip, rows and fields grow to match, and the tools that showed only under the mouse, like a game's menu or removing a cover, show there as well.
+- **Larger text on a PC.** Settings, Appearance, Text size makes the text of every page larger, at 115, 130 or 150 percent, as the text size of a phone does. Pictures and spacing keep their size.
 - **More contrast when your system asks for it.** Where your system asks apps for more contrast, faint text and lines move closer to the color of the text, and the panels hide the art behind them.
 - **The middle of the logo stands apart.** The pin of the clock hands now sits in a small ring cut out of them, so it shows even where the accent is a grey close to white, in the app, its icons and the tray.
 - **Legacy Games has its mark.** Games from Legacy Games show its mark wherever Vaultime names their launcher, instead of a plain shop.
@@ -66,11 +75,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Dates follow your region.** Ranges of days read in the order your region writes dates.
 - **A scan that finds no image keeps the cover.** Scan folder on a game whose folder holds no image leaves its cover as it was.
 - **Faster stats and tray.** A year of stats loads up to three times faster, and the tray answers a click at once even while Vaultime merges, restores or tidies its database.
+- **Your year in the type of the journal.** The picture Share your year makes sets its line about the year in the serif the journal reads in, as the rest of the app does.
+- **Your year in its own colors.** The picture of your year and the chapters of Year in games no longer glow in the accent. The picture shows more of the art of the game you played most, and where a game has no art, both take its colors as its page does, or the colors of your accent where no game is theirs.
+- **The library loads faster on a long history.** Looking for copies of a game that ran side by side now reads only the quarter hours that hold more than one session, so Home and the library load sooner after every session.
+- **The journal reads only its week.** To explain a flagged session, a week of the journal reads the events of its own sessions instead of those of its games' whole history.
+- **Less memory in the tray on Windows.** While Vaultime waits in the tray, its window gives back the memory it can spare, and takes it again when it opens.
+- **Report a problem from Settings.** Settings, About copies the details a report needs, the version, the system, how Vaultime detects play and the size of the window and its text, without any game, folder or account, opens the bug report form on GitHub and, on a PC, the folder of the log files.
 - **Screen readers name more.** Repeated pickers and the buttons of a row say which row they belong to, the live bar's stop button says what it stops, each hour of the week clock has a name, and the focus moves on when the control that held it goes away.
 
 ### Website
 
 - **A new address.** The website, its downloads and the update check moved to [vaultime.org](https://vaultime.org). Vaultime 0.7 and earlier look for updates at the old address, which is gone, so install this version once from the website.
+- **Smaller Linux packages.** The program in the Linux packages leaves out its symbol table, which only a debugger needs.
 
 ### Fixes
 
@@ -79,6 +95,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Back after deleting a game.** Back no longer leads to a page saying the game is not in the library. The library takes the game's place in the history.
 - **Signing out of a cloud server.** An answer that arrived after you signed out could still show a PC or unlocked backups, and signing in after the server was out of reach at start registered this PC twice. Both are fixed.
 - **A desktop shortcut you deleted stays deleted.** Every update of a Vaultime installed from the `.msi` package brought it back. Updates now bring it back only if it was still there.
+- **Discover shows whole program paths.** A long path wraps instead of losing its end, the name of the program.
 - **Sessions of a PC whose backup you restored.** After restoring another PC's backup without continuing as that PC, this PC could cut or remove that PC's sessions, and later merges of that PC then kept both copies apart. Only the PC that recorded them corrects them now, as after a merge.
 
 ## [0.7.1] - 2026-11-18

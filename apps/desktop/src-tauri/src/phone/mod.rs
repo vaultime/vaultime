@@ -8,6 +8,7 @@
 #[cfg(target_os = "android")]
 pub(crate) mod android;
 pub(crate) mod bars;
+pub(crate) mod documents;
 pub(crate) mod network;
 pub(crate) mod usage;
 
@@ -34,6 +35,7 @@ pub(crate) fn builder(log: tauri::plugin::TauriPlugin<Wry>) -> tauri::Builder<Wr
     tauri::Builder::default()
         .plugin(log)
         .plugin(bars::plugin())
+        .plugin(documents::plugin())
         .plugin(network::plugin())
         .plugin(usage::plugin())
         .setup(setup)
@@ -43,6 +45,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     boot::log_panics();
     #[cfg(target_os = "android")]
     android::prepare();
+    documents::sweep(app.handle());
     let start = match app.path().app_data_dir() {
         Ok(app_dir) => Start {
             notice: Mutex::new(open_core(app.handle(), app_dir.clone(), false)),

@@ -38,6 +38,7 @@ export const mergePreview: MergePreview = {
       suggested_because: "launcher",
       counts_as: null,
       counts_as_title: null,
+      same_app: false,
     },
     {
       game_id: "laptop-celeste-gog",
@@ -49,6 +50,7 @@ export const mergePreview: MergePreview = {
       suggested_because: null,
       counts_as: "laptop-celeste",
       counts_as_title: "Celeste",
+      same_app: false,
     },
     {
       game_id: "laptop-tunic",
@@ -60,6 +62,7 @@ export const mergePreview: MergePreview = {
       suggested_because: null,
       counts_as: null,
       counts_as_title: null,
+      same_app: false,
     },
   ],
 };

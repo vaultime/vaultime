@@ -8,7 +8,10 @@
  * demo and a phone can answer them their own way.
  */
 
+import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
+import type { OpenDialogOptions, SaveDialogOptions } from "@tauri-apps/plugin-dialog";
 import { DEMO } from "./demo";
+import { discardDocument, openDocument, removeUnsavedDocument, saveDocument, stageDocument } from "./tauri";
 
 /** A build for a phone, as the Tauri CLI makes it for Android. */
 export const PHONE = import.meta.env.TAURI_ENV_PLATFORM === "android";
@@ -35,6 +38,8 @@ export const DEVICE = MAC ? "Mac" : ANY_DEVICE;
 export interface Capabilities {
   /** Pick and save files and folders with the system's dialogs. */
   useFiles: boolean;
+  /** Save and open single files, through the system's dialogs or, on a phone, its file picker. */
+  saveFiles: boolean;
   /** Open links, reach a cloud server and read what's new. */
   goOnline: boolean;
   /** Back up to a Vaultime server and keep the sign-in in the system's keystore. */
@@ -61,17 +66,21 @@ export interface Capabilities {
   shareImages: boolean;
   /** Read Steam's folders, like its screenshots, of which the demo has sample ones. */
   readSteam: boolean;
+  /** Open the places with Ctrl and a digit or the comma, which a browser keeps for its tabs and settings. */
+  openPlacesByKey: boolean;
 }
 
 /**
- * The desktop app does it all. The demo on the website stays in its page and
- * leaves nothing behind. A phone has no tray, window sizes or programs to
- * watch, colors its bars where a desktop colors its title bar, sees no game
- * run, has no Steam, updates through its store app, and shares pictures and
- * opens files only through the share sheet.
+ * The desktop app does it all. The demo on the website stays in its page,
+ * leaves nothing behind and leaves the browser the keys of its tabs. A phone
+ * has no tray, window sizes or programs to watch, colors its bars where a
+ * desktop colors its title bar, sees no game run, has no Steam, updates
+ * through its store app, and saves and opens single files only through its
+ * file picker, never folders.
  */
 export const CAN: Capabilities = {
   useFiles: !DEMO && !PHONE,
+  saveFiles: !DEMO,
   goOnline: !DEMO,
   cloudBackup: !DEMO,
   meetOtherPcs: !DEMO,
@@ -83,8 +92,9 @@ export const CAN: Capabilities = {
   keepLocalData: !DEMO,
   colorWindow: !DEMO,
   trackLive: !PHONE,
-  shareImages: !PHONE,
+  shareImages: true,
   readSteam: !PHONE,
+  openPlacesByKey: !DEMO,
 };
 
 export { onBackButtonPress } from "@tauri-apps/api/app";
@@ -95,6 +105,59 @@ export {
   isEnabled as autostartEnabled,
 } from "@tauri-apps/plugin-autostart";
 export { open as openFileDialog, save as saveFileDialog } from "@tauri-apps/plugin-dialog";
+
+/** A name the save dialog offers, with its extension, like `vaultime-sessions.csv`. */
+type SaveFileOptions = SaveDialogOptions & { defaultPath: string };
+
+/**
+ * Asks where to save a file and lets `write` write it, with a path the core
+ * writes to. On a phone the core writes into the app's cache and Android
+ * copies that into the document the player picked. Says where the file went
+ * as a page names it: the path `write` returns or the one picked on a
+ * desktop, the document's name on a phone, or null when the player
+ * cancelled. Android makes the document as it is picked, so a save that
+ * fails on a phone removes it again while it is empty, and Android one it
+ * began to write, so no file named like a backup holds none.
+ */
+export async function saveFile(
+  options: SaveFileOptions,
+  write: (path: string) => Promise<string | void>,
+): Promise<string | null> {
+  const picked = await saveDialog(options);
+  if (!picked) return null;
+  if (!PHONE) return (await write(picked)) ?? picked;
+  const failed = async (error: unknown): Promise<never> => {
+    await removeUnsavedDocument(picked).catch(() => {});
+    throw error;
+  };
+  const staged = await stageDocument(options.defaultPath).catch(failed);
+  try {
+    await write(staged);
+  } catch (error) {
+    await discardDocument(staged).catch(() => {});
+    return failed(error);
+  }
+  return saveDocument(picked, staged).catch(failed);
+}
+
+/** A file the player picked to read: a path the core opens, its name, and how to let it go once read. */
+export interface OpenedFile {
+  path: string;
+  name: string;
+  release: () => Promise<void>;
+}
+
+/**
+ * Asks for one file to open. On a phone Android copies the document the
+ * player picked into the app's cache, which `release` clears again.
+ */
+export async function openFile(options: Omit<OpenDialogOptions, "multiple" | "directory">): Promise<OpenedFile | null> {
+  const picked = await openDialog({ ...options, multiple: false, directory: false });
+  if (typeof picked !== "string") return null;
+  if (!PHONE) return { path: picked, name: picked, release: async () => {} };
+  const staged = await openDocument(picked);
+  return { ...staged, release: () => discardDocument(staged.path).catch(() => {}) };
+}
 export { info, warn } from "@tauri-apps/plugin-log";
 export { openUrl } from "@tauri-apps/plugin-opener";
 export { relaunch } from "@tauri-apps/plugin-process";

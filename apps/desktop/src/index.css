@@ -282,17 +282,18 @@
 }
 
 /*
- * How much text grows with the text size the player picked on a phone,
- * which the Android app sets as --os-text-scale. Sentences about play and
- * titles grow at half the rate, as Android grows large text less than
- * small. On a desktop both stay 1.
+ * How much text grows with the text size the player picked: on a phone in
+ * the system, which the Android app sets as --os-text-scale, on a desktop in
+ * Settings, which the page sets as --app-text-scale. Sentences about play
+ * and titles grow at half the rate, as Android grows large text less than
+ * small.
  */
 :root {
   /* The least a touch lands on, in each direction. Material and Android's 48 dp. */
   --touch-target: 48px;
   /* A choice of a segmented row, which a strip keeps room around for touches. */
   --segment-height: 28px;
-  --body-growth: var(--os-text-scale, 1);
+  --body-growth: calc(var(--os-text-scale, 1) * var(--app-text-scale, 1));
   --display-growth: calc(1 + (var(--body-growth) - 1) * 0.5);
 }
 

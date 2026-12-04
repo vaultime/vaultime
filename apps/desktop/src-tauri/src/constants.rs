@@ -292,11 +292,28 @@ pub const USAGE_SEAMLESS_GAP_MS: i64 = 3_000;
 /// back as far as Android keeps the history and brings in what the restored
 /// sessions lack.
 pub const USAGE_READ_UNTIL_SETTING: &str = "usage_read_until";
+/// Setting with the phone's clock the read that set
+/// `USAGE_READ_UNTIL_SETTING` counted in, so the next read follows a change
+/// of the clock. A restore drops it with the place.
+pub const USAGE_READ_CLOCK_SETTING: &str = "usage_read_clock";
+/// Largest change of a phone's clock that a read leaves alone, keeping the
+/// clock it counted in before, as Android moves its stored usage history
+/// only for a larger one. Same as `CLOCK_SET_MS` in `PhoneClock.kt`, which
+/// the journal worker follows the clock with.
+pub const USAGE_CLOCK_SET_MS: i64 = 2_000;
 /// How far before the place the last read stopped a read of the usage
-/// history starts again. Android moves its stored history by the difference
-/// whenever the clock is corrected, so without it a correction back would
-/// leave the start of the stretch that place waits on before it.
+/// history starts again when it cannot tell how far the phone's clock was
+/// set since, as after a restart. Android moves its stored history by the
+/// difference whenever the clock is set while the phone runs, so without it
+/// a correction back would leave the start of the stretch that place waits
+/// on before it.
 pub const USAGE_REREAD_MARGIN_MS: i64 = 60 * 60 * 1000;
+/// How far before the place the last read stopped, moved as the phone's
+/// clock was set since, a read starts again: enough for the few seconds by
+/// which Android and the read may count changes under `USAGE_CLOCK_SET_MS`
+/// apart. More would read play from before the clock was set again, at
+/// times the sessions stored then no longer match.
+pub const USAGE_REREAD_FOLLOWED_MS: i64 = 60 * 1000;
 /// How far back the first read of a phone's usage history goes, as far as
 /// Android keeps it. The phone's journal worker copies as far back at most,
 /// as `KEPT_DAYS` in `UsageJournalWorker.kt`, which a test checks.
@@ -338,6 +355,11 @@ pub const AUTO_DISCOVER_SETTING: &str = "auto_discover_on_start";
 pub const PACKAGE_MANAGER_FILE: &str = "lib/vaultime/package-manager";
 /// Longest name read from `PACKAGE_MANAGER_FILE`.
 pub const PACKAGE_MANAGER_NAME_MAX_CHARS: usize = 40;
+/// Where the website names its newest version, the updater's endpoint in
+/// `tauri.conf.json`, which a test keeps the same.
+pub const RELEASE_MANIFEST_URL: &str = "https://vaultime.org/downloads/latest.json";
+/// Longest time asking the website for its newest version may take.
+pub const RELEASE_CHECK_TIMEOUT: Duration = Duration::from_secs(15);
 /// Setting that keeps Steam screenshots out of the journal with `false`.
 /// Same as `SETTINGS.journalScreenshots` in `lib/settings.ts`.
 pub const JOURNAL_SCREENSHOTS_SETTING: &str = "journal_steam_screenshots";
@@ -621,6 +643,21 @@ pub const SYNC_BACKUP_KEEP: usize = 3;
 pub const AUTO_BACKUP_UNFINISHED_AGE: Duration = Duration::from_hours(24);
 /// Unix permissions of the files in a cloud backup archive.
 pub const ARCHIVE_FILE_MODE: u32 = 0o644;
+/// Largest file a backup archive unpacks, its database or an image.
+pub const ARCHIVE_ENTRY_MAX_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+/// Most bytes a backup archive unpacks in all.
+pub const ARCHIVE_MAX_BYTES: u64 = 8 * 1024 * 1024 * 1024;
+/// Most files a backup archive may hold.
+pub const ARCHIVE_MAX_ENTRIES: usize = 100_000;
+/// Folder in Vaultime's data folder where a backup file is packed or
+/// unpacked, cleared at every start.
+pub const BACKUP_FILE_STAGING_DIR: &str = ".backup-file-staging";
+/// Folder in the phone app's cache where a file the player saves or opens
+/// through Android's file picker waits for its copy, cleared at every start.
+pub const DOCUMENTS_CACHE_DIR: &str = "documents";
+/// Largest file the phone app copies in from Android's file picker, a
+/// backup file.
+pub const OPENED_DOCUMENT_MAX_BYTES: u64 = ARCHIVE_MAX_BYTES;
 /// Read buffer size for hashing backup files.
 pub const HASH_BUFFER_BYTES: usize = 64 * 1024;
 /// Plaintext size of one encrypted cloud backup chunk.
@@ -770,8 +807,12 @@ pub const PAIRING_CODE_GROUP_CHARS: usize = 4;
 pub const PAIRING_INTRODUCTION_BYTES: usize = 16 * 1024;
 /// The most a greeting or a list of wanted files of a sync may take.
 pub const PAIRING_MESSAGE_BYTES: usize = 1024 * 1024;
-/// How often the listener for paired devices looks for a connection.
+/// How often the listener for paired devices looks for a connection while
+/// a code is open, so a device that pairs gets in at once.
 pub const PAIRING_LISTEN_TICK_MS: u64 = 250;
+/// How often it looks while only paired guests may call, whose syncs wait
+/// far longer than this for an answer.
+pub const PAIRING_GUEST_LISTEN_TICK_MS: u64 = 1_000;
 /// How often the listener checks whether the address at home changed.
 pub const PAIRING_ADDRESS_CHECK_SECS: u64 = 30;
 /// A connection the listener refused is logged at most this often.
@@ -802,9 +843,16 @@ pub const BACKGROUND_SOURCE_SETTING: &str = "background_source";
 /// one playing or played last. Same as `SETTINGS.appearanceGame` in
 /// `lib/settings.ts`.
 pub const APPEARANCE_GAME_SETTING: &str = "appearance_game";
+/// Setting with the text size picked on a desktop, in percent. Same as
+/// `SETTINGS.textSize` in `lib/settings.ts`.
+pub const TEXT_SIZE_SETTING: &str = "text_size";
 /// Setting with the version whose changes the player saw or set aside. Same
 /// as `SETTINGS.whatsNewSeen` in `lib/settings.ts`.
 pub const WHATS_NEW_SEEN_SETTING: &str = "whats_new_seen";
+/// Setting that hides the line on a phone that Android may pause Vaultime,
+/// as some phones never do. Same as `SETTINGS.pauseNoticeHidden` in
+/// `lib/settings.ts`.
+pub const PAUSE_NOTICE_HIDDEN_SETTING: &str = "pause_notice_hidden";
 /// Folder in Vaultime's data folder for the background picture. Backups
 /// leave it out.
 pub const APPEARANCE_DIR: &str = "appearance";

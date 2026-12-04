@@ -47,6 +47,14 @@ describe("theme-boot.js", () => {
     expect(old.properties.size).toBe(0);
   });
 
+  it("grows the text as in the last run, before the look and without one", () => {
+    expect(runBoot({ appearance: { mode: "dark" }, tokens, textScale: 1.3 }, true).properties.get("--app-text-scale")).toBe("1.3");
+    expect(runBoot({ textScale: 1.5 }, true).properties.get("--app-text-scale")).toBe("1.5");
+    for (const textScale of [null, 0, "1.3"]) {
+      expect(runBoot({ appearance: { mode: "dark" }, tokens, textScale }, true).properties.has("--app-text-scale")).toBe(false);
+    }
+  });
+
   it("only sets custom properties", () => {
     const page = runBoot({ appearance: { mode: "dark" }, tokens: { dark: { color: "red", "--ink": "x" } } }, true);
     expect([...page.properties.keys()]).toEqual(["--ink"]);

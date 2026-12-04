@@ -11,7 +11,7 @@ use std::path::{MAIN_SEPARATOR_STR, Path, PathBuf};
 use log::info;
 use serde::Deserialize;
 
-use super::{DiscoveredGame, find_main_executable, fuel, gog};
+use super::{DiscoveredGame, bundle, find_main_executable, fuel, gog};
 
 #[derive(Deserialize)]
 struct LegendaryGame {
@@ -108,8 +108,10 @@ fn parse_legendary(content: &str, existing: &HashSet<String>) -> Vec<DiscoveredG
         .into_values()
         .filter(|game| !game.is_dlc && !game.executable.is_empty())
         .map(|game| {
-            let executable = Path::new(&game.install_path)
-                .join(game.executable.replace(['/', '\\'], MAIN_SEPARATOR_STR));
+            let executable = bundle::resolve(
+                Path::new(&game.install_path)
+                    .join(game.executable.replace(['/', '\\'], MAIN_SEPARATOR_STR)),
+            );
             DiscoveredGame::new(
                 existing,
                 game.title,
@@ -192,6 +194,20 @@ mod tests {
         assert_eq!(games[0].title, "Some Game");
         assert_eq!(games[0].source, "heroic");
         assert!(games[0].executable_path.ends_with("Game.exe"));
+    }
+
+    #[test]
+    fn takes_the_program_inside_a_mac_bundle() {
+        let root = crate::test_support::scratch("legendary-mac");
+        let program = bundle::write_bundle(&root.join("SomeGame.app"), "SomeGame-Mac-Shipping");
+        let content = serde_json::json!({
+            "Sugar": {
+                "app_name": "Sugar", "title": "Some Game", "install_path": root.to_string_lossy(),
+                "executable": "SomeGame.app", "is_dlc": false, "platform": "Mac"
+            }
+        });
+        let games = parse_legendary(&content.to_string(), &HashSet::new());
+        assert_eq!(games[0].executable_path, program.to_string_lossy());
     }
 
     #[test]

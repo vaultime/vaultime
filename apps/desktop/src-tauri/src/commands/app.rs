@@ -32,11 +32,41 @@ pub fn updates_managed_by() -> Option<String> {
     if cfg!(mobile) {
         return Some("a new download from the website".into());
     }
-    // The preview for macOS ships no signed updates until a tester checked it.
+    // The preview for macOS ships no signed updates until a tester checked
+    // it, and the website offers no download of it either.
     if cfg!(target_os = "macos") {
-        return Some("the website".into());
+        return Some("a new download of the preview".into());
     }
     crate::updates::managed_by(&std::env::current_exe().ok()?)
+}
+
+/// The version the website offers when it is newer than this one, for a
+/// build whose updates come from there. The page asks only while About is
+/// open, so the website hears nothing from an app in the background.
+#[tauri::command(async)]
+pub fn newer_release(app_context: State<'_, AppContext>) -> Result<Option<String>, VaultimeError> {
+    if !crate::updates::from_website() {
+        return Ok(None);
+    }
+    crate::updates::newer_release(&app_context.app_version)
+}
+
+/// Opens the folder of the app's logs in the file manager, for a report.
+#[cfg(desktop)]
+#[tauri::command(async)]
+pub fn open_log_folder(app: AppHandle) -> Result<(), VaultimeError> {
+    use tauri::Manager;
+    use tauri_plugin_opener::OpenerExt;
+
+    let failed = |error: &dyn std::fmt::Display| {
+        VaultimeError::Invalid(format!("could not open the log folder: {error}"))
+    };
+    let folder = app.path().app_log_dir().map_err(|error| failed(&error))?;
+    // The log makes it on its first line, which may not be written yet.
+    std::fs::create_dir_all(&folder).map_err(|error| failed(&error))?;
+    app.opener()
+        .open_path(folder.to_string_lossy(), None::<&str>)
+        .map_err(|error| failed(&error))
 }
 
 /// Whether this is a development build. It keeps its cloud sign-in apart
@@ -81,6 +111,8 @@ pub fn set_setting(
 #[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct TrackingDiagnostics {
     pub platform: String,
+    /// The processor family the app was built for, like `x86_64`.
+    pub arch: String,
     pub running: bool,
     pub foreground_detection: String,
     pub idle_detection: String,
@@ -95,6 +127,7 @@ pub fn get_tracking_diagnostics(
 ) -> Result<TrackingDiagnostics, VaultimeError> {
     Ok(TrackingDiagnostics {
         platform: std::env::consts::OS.into(),
+        arch: std::env::consts::ARCH.into(),
         running: engine.is_running(),
         foreground_detection: foreground_detection_strategy().into(),
         idle_detection: idle_detection_strategy().into(),

@@ -12,9 +12,12 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.net.Uri
 import android.os.Build
+import android.os.SystemClock
 import android.provider.Settings
 import android.util.Base64
 import android.webkit.WebView
+import androidx.core.content.IntentCompat
+import androidx.core.content.PackageManagerCompat
 import app.tauri.annotation.Command
 import app.tauri.annotation.InvokeArg
 import app.tauri.annotation.TauriPlugin
@@ -77,6 +80,48 @@ class UsagePlugin(private val activity: Activity) : Plugin(activity) {
     } catch (_: ActivityNotFoundException) {
       // Some phones only open the list of every app.
       activity.startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))
+    }
+    invoke.resolve()
+  }
+
+  /**
+   * Which start of the phone this is, by Android's count of them, with the
+   * wall clock and the time since that start read together, so the core
+   * can follow a clock set between two reads.
+   */
+  @Command
+  fun clock(invoke: Invoke) {
+    val clocks = JSObject()
+      .put("wallMs", System.currentTimeMillis())
+      .put("sinceBootMs", SystemClock.elapsedRealtime())
+    // A phone that keeps no count leaves it out, and the core follows nothing.
+    UsageHistory.bootCount(activity)?.let { clocks.put("boot", it) }
+    invoke.resolve(clocks)
+  }
+
+  /**
+   * Whether Android pauses Vaultime once it stays unopened for a few months,
+   * which stops the daily copy of the usage history. An answer that does not
+   * come in time fails the call, so it never holds a thread of the core.
+   */
+  @Command
+  fun pausesWhenUnused(invoke: Invoke) = inBackground(invoke) {
+    val pauses = PauseCheck.pauses(Build.VERSION.SDK_INT, PAUSE_CHECK_TIMEOUT_MS) {
+      PackageManagerCompat.getUnusedAppRestrictionsStatus(activity)
+    }
+    invoke.resolve(JSObject().put("pauses", pauses))
+  }
+
+  /** Opens the switch that lets Android pause Vaultime, or Vaultime's page where a phone lacks it. */
+  @Command
+  fun openPauseSettings(invoke: Invoke) {
+    try {
+      activity.startActivity(IntentCompat.createManageUnusedAppRestrictionsIntent(activity, activity.packageName))
+    } catch (_: RuntimeException) {
+      // Thrown where the feature is missing or no settings page takes the intent.
+      activity.startActivity(
+        Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${activity.packageName}")),
+      )
     }
     invoke.resolve()
   }
@@ -149,5 +194,8 @@ class UsagePlugin(private val activity: Activity) : Plugin(activity) {
   private companion object {
     // PNG ignores the quality, which Android still asks for.
     const val PNG_QUALITY = 100
+    // How long the check whether Android pauses Vaultime waits for androidx,
+    // which answers at once from Android 12 on.
+    const val PAUSE_CHECK_TIMEOUT_MS = 5_000L
   }
 }

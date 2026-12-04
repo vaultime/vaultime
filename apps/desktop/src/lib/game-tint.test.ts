@@ -10,8 +10,9 @@ import {
   MARK_MIN_CHROMA,
   MARK_MIN_HUE_GAP_DEG,
   MARK_TINTED_GREY_CHROMA,
+  TINT_WASH_PERCENT,
 } from "./constants";
-import { lightnessOfPixels, markColors, tintForTitle, tintFromArt, type ArtColor } from "./game-tint";
+import { lightnessOfPixels, markColors, tintForTitle, tintFromArt, tintWash, type ArtColor } from "./game-tint";
 
 const distance = (a: number, b: number) => Math.min(Math.abs(a - b), 360 - Math.abs(a - b));
 
@@ -36,6 +37,16 @@ describe("tintForTitle", () => {
     expect(tintForTitle("Hades II").fill).not.toBe(tintForTitle("Celeste").fill);
     expect(tintForTitle("Celeste").wash).toMatch(/^oklch\(/);
     expect(tintForTitle("Celeste").colors).toHaveLength(1);
+  });
+});
+
+describe("tintWash", () => {
+  it("runs from the tint's field to its wash, seen through as far as headers are", () => {
+    const tint = tintForTitle("Celeste");
+    const wash = tintWash(tint);
+    expect(wash).toMatch(/^radial-gradient\(/);
+    expect(wash).toContain(`color-mix(in oklab, ${tint.fill} var(--header-alpha), transparent) 0%`);
+    expect(wash).toContain(`color-mix(in oklab, ${tint.wash} var(--header-alpha), transparent) ${TINT_WASH_PERCENT.washFrom}%`);
   });
 });
 

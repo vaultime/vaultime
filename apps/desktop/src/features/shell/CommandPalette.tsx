@@ -14,6 +14,7 @@ import {
   Heart,
   HeartOff,
   Hourglass,
+  Keyboard,
   Plus,
   RefreshCw,
   Search,
@@ -34,14 +35,15 @@ import { PALETTE_GAMES_IDLE, PALETTE_GAMES_SEARCHING } from "@/lib/constants";
 import { otherDialogOpen } from "@/lib/found-games";
 import { GAME_STATUS_LABELS, GAME_STATUSES } from "@/lib/game-status";
 import { launcherCounts, launcherTitle } from "@/lib/launchers";
-import { CAN, ANY_DEVICE, DEVICE, PHONE, type Capabilities } from "@/lib/platform";
+import { CAN, ANY_DEVICE, DEVICE, PHONE, shortcutLabel, type Capabilities } from "@/lib/platform";
 import { matchesGame, matchesSearch } from "@/lib/search";
 import { stepsAside } from "@/lib/game-metadata";
 import * as api from "@/lib/tauri";
-import { formatHoursShort } from "@/lib/time";
+import { formatHoursShort, parseVaultimeDate } from "@/lib/time";
 import { cn, describeError, logFailure } from "@/lib/utils";
 import { plural } from "@/lib/words";
 import { PLACES } from "./places";
+import { PLACE_KEYS, SHORTCUTS_KEY } from "./shortcuts";
 
 interface Command {
   id: string;
@@ -50,6 +52,8 @@ interface Command {
   kind: "Game" | "Launcher" | "Page" | "Action" | "Setting";
   /** Shown only while cloud backup is on. */
   cloud?: boolean;
+  /** Shown only once this year has play. */
+  played?: boolean;
   /** What the build must be able to do for the command to show. */
   needs?: keyof Capabilities;
   /** Where the command goes. */
@@ -61,10 +65,22 @@ interface Command {
   launcher?: string;
   /** The icon in its tile, where it has no cover or launcher. */
   icon?: ComponentType<{ className?: string }>;
+  /** The key that runs it with Ctrl, or Command on a Mac. */
+  shortcut?: string;
 }
 
 const FIXED: Command[] = [
-  ...PLACES.map(({ id, label, hint, to, cloud, icon }) => ({ id, label, hint, kind: "Page" as const, to, cloud, icon })),
+  ...PLACES.map(({ id, label, hint, to, cloud, played, icon }) => ({
+    id,
+    label,
+    hint,
+    kind: "Page" as const,
+    to,
+    cloud,
+    played,
+    icon,
+    shortcut: CAN.openPlacesByKey ? PLACE_KEYS[id] : undefined,
+  })),
   { id: "action-add", icon: Plus, label: "Add a game", hint: "Pick its program by hand", kind: "Action", to: "/library?add=1", needs: "useFiles" },
   {
     id: "action-discover",
@@ -74,18 +90,48 @@ const FIXED: Command[] = [
     kind: "Action",
     to: "/library?discover=1",
   },
-  { id: "action-share-year", icon: Share, label: "Share your year", hint: "A picture of your year in play to post", kind: "Action", to: "/stats?share=1", needs: "shareImages" },
-  { id: "action-backup", icon: HardDriveDownload, label: "Save a backup", hint: "Pick a folder and save everything now", kind: "Action", to: "/settings?do=backup#local-backups", needs: "useFiles" },
-  { id: "action-export-csv", icon: FileSpreadsheet, label: "Export as CSV", hint: "Every session for a spreadsheet", kind: "Action", to: "/settings?do=export-csv#export", needs: "useFiles" },
+  {
+    id: "action-share-year",
+    icon: Share,
+    label: "Share your year",
+    hint: "A picture of your year in play to post",
+    kind: "Action",
+    to: "/stats?share=1",
+    needs: "shareImages",
+    played: true,
+  },
+  {
+    id: "action-backup",
+    icon: HardDriveDownload,
+    label: "Save a backup",
+    hint: CAN.useFiles ? "Pick a folder and save everything now" : "Save everything now as one file",
+    kind: "Action",
+    to: "/settings?do=backup#local-backups",
+    needs: "saveFiles",
+  },
+  { id: "action-export-csv", icon: FileSpreadsheet, label: "Export as CSV", hint: "Every session for a spreadsheet", kind: "Action", to: "/settings?do=export-csv#export", needs: "saveFiles" },
   { id: "action-whats-new", icon: Sparkles, label: "What's new", hint: "The changes in this version of Vaultime", kind: "Action", to: "/settings?do=whats-new#about", needs: "goOnline" },
-  { id: "action-export-json", icon: FileJson, label: "Export as JSON", hint: "Sessions, games, statuses and earlier playtime", kind: "Action", to: "/settings?do=export-json#export", needs: "useFiles" },
+  { id: "action-export-json", icon: FileJson, label: "Export as JSON", hint: "Sessions, games, statuses and earlier playtime", kind: "Action", to: "/settings?do=export-json#export", needs: "saveFiles" },
   { id: "setting-idle", label: "Idle time", hint: "When time stops counting as active", kind: "Setting", to: "/settings#tracking", needs: "trackLive" },
   { id: "setting-this-pc", label: `This ${DEVICE}`, hint: "Its name and the ledger of its sessions", kind: "Setting", to: `/settings#${anchorOf(`This ${DEVICE}`)}`, needs: "meetOtherPcs" },
   { id: "setting-other-pcs", label: `Other ${ANY_DEVICE}s`, hint: `Merge the sessions of another ${ANY_DEVICE} from its backup`, kind: "Setting", to: `/settings#${anchorOf(`Other ${ANY_DEVICE}s`)}`, needs: "meetOtherPcs" },
   { id: "setting-devices-at-home", label: "Devices at home", hint: "Pair a phone or another device over your network at home", kind: "Setting", to: "/settings#devices-at-home", needs: "pairDevices" },
-  { id: "setting-backups", label: "Local backups", hint: "Save, restore and where daily backups go", kind: "Setting", to: "/settings#local-backups", needs: "useFiles" },
+  {
+    id: "setting-backups",
+    label: "Local backups",
+    hint: CAN.useFiles ? "Save, restore and where daily backups go" : "Save and restore a backup file",
+    kind: "Setting",
+    to: "/settings#local-backups",
+    needs: "saveFiles",
+  },
   { id: "setting-cloud", label: "Cloud backup", hint: "Turn the Cloud page on or off", kind: "Setting", to: "/settings#cloud-backup", needs: "cloudBackup" },
-  { id: "setting-appearance", label: "Appearance", hint: "Light or dark, ground, accent and background", kind: "Setting", to: "/settings#appearance" },
+  {
+    id: "setting-appearance",
+    label: "Appearance",
+    hint: PHONE ? "Light or dark, ground, accent and background" : "Light or dark, text size, ground, accent and background",
+    kind: "Setting",
+    to: "/settings#appearance",
+  },
   { id: "setting-window", label: "Window size", hint: "Compact to Extra large, or free", kind: "Setting", to: "/settings#window", needs: "sizeWindow" },
   { id: "setting-journal", label: "Steam screenshots", hint: "Show them under their sessions in the journal", kind: "Setting", to: "/settings#journal", needs: "readSteam" },
   { id: "setting-ignored", label: "Ignored programs", hint: "Programs that are no game", kind: "Setting", to: "/settings#ignored-programs", needs: "watchPrograms" },
@@ -108,7 +154,7 @@ export function CommandPalette({
 }) {
   const navigate = useNavigate();
   const location = useLocation();
-  const { visible: summaries, summaries: everyGame, setStatus, setFavorite, refresh } = useLibrary();
+  const { visible: summaries, summaries: everyGame, today, setStatus, setFavorite, refresh } = useLibrary();
   const updates = useUpdates();
   const { enabled: cloudEnabled } = useCloudSession();
   // On a game's page, things to do with that game come first.
@@ -146,11 +192,31 @@ export function CommandPalette({
           }))
           .filter((command) => matches(command.label))
       : [];
+    // Hidden games count in the year as well. A game's newest play ending this year puts play in it.
+    const year = parseVaultimeDate(today).getFullYear();
+    const played = everyGame.some(
+      ({ lastPlayedAt }) => lastPlayedAt !== null && parseVaultimeDate(lastPlayedAt).getFullYear() === year,
+    );
     const fixed: Command[] = [
       ...FIXED.filter(
-        (command) => (cloudEnabled || !command.cloud) && (!command.needs || CAN[command.needs]),
+        (command) =>
+          (cloudEnabled || !command.cloud) && (played || !command.played) && (!command.needs || CAN[command.needs]),
       ),
     ];
+    // A phone shows the shortcuts only once a keyboard and a mouse came along.
+    if (!PHONE || window.matchMedia("(any-pointer: fine)").matches) {
+      const search = new URLSearchParams(location.search);
+      search.set("shortcuts", "1");
+      fixed.push({
+        id: "action-shortcuts",
+        label: "Keyboard shortcuts",
+        hint: "Every shortcut and what it does",
+        kind: "Action",
+        icon: Keyboard,
+        to: `${location.pathname}?${search}`,
+        shortcut: SHORTCUTS_KEY,
+      });
+    }
     // A package manager that installed Vaultime brings its updates.
     if (!updates.managedBy && CAN.updateItself) {
       fixed.push({
@@ -218,7 +284,7 @@ export function CommandPalette({
       ...launchers,
       ...fixed.filter((command) => matches(command.label) || matches(command.hint)),
     ];
-  }, [query, listLaunchers, summaries, pageGame, setStatus, setFavorite, refresh, updates.check, updates.managedBy, cloudEnabled]);
+  }, [query, listLaunchers, summaries, everyGame, today, pageGame, setStatus, setFavorite, refresh, updates.check, updates.managedBy, cloudEnabled, location]);
 
   const active = Math.min(selected, Math.max(results.length - 1, 0));
 
@@ -357,10 +423,16 @@ export function CommandPalette({
                 )}
                 {!command.cover && !command.launcher && <CommandIcon command={command} />}
                 <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-                  {/* Filling a phone's window, a row wraps rather than cut what it says. */}
-                  <span className={cn("text-sm text-text", fullScreen ? "break-words" : "truncate")}>{command.label}</span>
-                  <span className={cn("text-xs text-faint", fullScreen ? "break-words" : "truncate")}>{command.hint}</span>
+                  {/* A row wraps rather than cut what it says, as a larger text makes a long hint reach past it. */}
+                  <span className="text-sm break-words text-text">{command.label}</span>
+                  <span className="text-xs break-words text-faint">{command.hint}</span>
                 </span>
+                {/* Only with a mouse, as a touch screen has no keys to show. */}
+                {command.shortcut && (
+                  <kbd className="shrink-0 rounded-[5px] px-1.5 py-0.5 font-mono text-fine text-faint ring-1 ring-glint/12 ring-inset pointer-coarse:hidden">
+                    {shortcutLabel(command.shortcut)}
+                  </kbd>
+                )}
                 <span
                   className="text-xs text-faint"
                   data-layout-allow="off-center -- the kind sits in the middle of its row, whose title and hint may wrap on a phone"

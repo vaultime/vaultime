@@ -9,6 +9,7 @@ import { Cover } from "@/components/media/Cover";
 import { PhraseText } from "@/components/media/PhraseText";
 import { StillBlur } from "@/components/media/StillBlur";
 import type { GameSummary } from "@/features/library/library-context";
+import { BRAND_TINT, tintWash } from "@/lib/game-tint";
 import {
   CHART_MIN_BAR_PERCENT,
   DAYS_PER_WEEK,
@@ -82,6 +83,8 @@ export function StoryCard({
 }) {
   const subject = subjectOf(chapter, props.story);
   const art = subject ? props.cover(subject.gameId) : null;
+  // Without art the card takes its game's tint, as the game's page does, or the tint of pages about no one game.
+  const tint = (subject ? props.game(subject.gameId)?.tint : undefined) ?? BRAND_TINT;
   return (
     <article
       aria-label={`${chapterTitle(chapter, props.story)}, chapter ${position + 1} of ${count}`}
@@ -103,14 +106,7 @@ export function StoryCard({
           className="absolute inset-0 -z-10 size-full opacity-45 duration-700 animate-in fade-in motion-reduce:animate-none"
         />
       ) : (
-        <div
-          aria-hidden="true"
-          className="absolute inset-0 -z-10"
-          style={{
-            background:
-              "radial-gradient(90% 60% at 85% 10%, color-mix(in oklab, var(--accent) 30%, transparent), transparent 70%)",
-          }}
-        />
+        <div aria-hidden="true" className="absolute inset-0 -z-10" style={{ background: tintWash(tint) }} />
       )}
       {/* Art shows at the top and fades into the card where the words sit. */}
       <div

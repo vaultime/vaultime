@@ -29,7 +29,7 @@ When a package manager installed Vaultime and its package says so, Vaultime leav
 
 ### Updates
 
-Vaultime looks for a new version when it starts and every few hours. When one is out, a banner offers **Update and restart**. You can also look by hand under Settings, About, with **Check now**. Vaultime 0.7 and earlier look for updates at an address that is gone, so install the newest version once from the [website](https://vaultime.org/#download). On Android a new version comes as a new download.
+Vaultime looks for a new version when it starts and every few hours. When one is out, a banner offers **Update and restart**. You can also look by hand under Settings, About, with **Check now**. Vaultime 0.7 and earlier look for updates at an address that is gone, so install the newest version once from the [website](https://vaultime.org/#download). On Android a new version comes as a new download. Settings, About says when one is out and leads to the download page, and Vaultime asks the website only when you open Settings, never in the background. To get new versions without looking, an app like [Obtainium](https://github.com/ImranR98/Obtainium) can watch the releases of `https://github.com/vaultime/vaultime` on GitHub and install each new one. Pick the APK that ends in `android-arm64.apk` for a phone.
 
 After an update, a line over the page offers **See what's new**, the changes of the new version under the covers of the games you played last. It comes once per version and never on a fresh install. **What's new** under Settings, About, or in the command palette shows them again.
 
@@ -105,6 +105,9 @@ Hiding is for privacy, not for programs that are no games. A hidden game is left
 - The rail on the left leads to Home, the journal, the stats and your library by launcher. See [Home and the library](library.md).
 - ++Ctrl+K++, ++Cmd+K++ on a Mac, or the search at the top of every page, opens the command palette. It finds any game, launcher, page or setting and runs common actions like **Save a backup** or **Check for updates**.
 - ++Ctrl+F++, ++Cmd+F++ on a Mac, finds a game in your library.
+- ++Ctrl+1++ to ++Ctrl+4++ open Home, the journal, the stats and the library, and ++Ctrl+,++ opens Settings, with ++Cmd++ on a Mac. In a narrow window they lead to those four as the tabs do, back to where you left one, so back still leads Home.
+- ++[++ and ++]++, or the left and right arrow keys, step through the weeks of the journal and the years of the stats, one step each time you press them. The brackets work however your keyboard types them, with ++AltGr++ or with ++Option++ on a Mac.
+- ++Ctrl+/++, ++Cmd+/++ on a Mac, or **Keyboard shortcuts** in the command palette lists every shortcut. The command palette shows a page's shortcut beside it. All but ++Ctrl+K++ and ++Ctrl+F++ wait while you type in a field or a menu or dialog is open.
 - The live bar at the bottom shows the running game with its timer and how much of it was active.
 
 ## In the background
@@ -118,6 +121,9 @@ On Linux the tray needs `libayatana-appindicator3`, and GNOME shows tray icons o
 Appearance
 : Settings, Appearance picks dark, light or the system's mode, one of six ground tones, the accent and the background. By default both come from your game. The accent takes the strongest color of its art, or a light grey when the art has none. The art of the game you play or played last fills the window behind the panels, and a game page shows its own. Under **Your game** you can pick the game that lights the other pages instead. Art that would make text hard to read, light art in dark mode and dark art in light mode, is dimmed a little more. You can pick a fixed accent, a picture of your own or no background, and set how dim and how soft the background is.
 
+Text size
+: On a PC, Settings, Appearance, Text size makes the text of every page larger, at 115, 130 or 150 percent. Pictures and spacing keep their size, and a part of a page whose text no longer fits beside the rest moves it below, as on a phone with a larger text size. A phone follows the text size of its system.
+
 More contrast
 : Where your system asks apps for more contrast, faint text and lines move closer to the color of the text, the panels hide the art and the art dims further.
 
@@ -127,7 +133,7 @@ Logo and tray
 Window
 : Settings, Window picks a fixed window size, from Compact at 1024 by 640 to Extra large at 1920 by 1200, or Free for a window you resize yourself. Under a tiling window manager like i3, Sway or Hyprland, which sizes every window itself, Vaultime starts with Free.
 
-The look, the background picture and the window size belong to the PC you set them on. A restore keeps this PC's own, and the background picture never goes into a backup. Only a PC that never had its look changed takes the look of the backup it restores.
+The look, the text size, the background picture and the window size belong to the PC you set them on. A restore keeps this PC's own, and the background picture never goes into a backup. Only a PC that never had its look changed takes the look of the backup it restores, and the text size never comes along.
 
 ## More than one device
 

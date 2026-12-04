@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { expect, test } from "@playwright/test";
-import { SAMPLE_PAGES } from "../src/dev/sample-pages";
+import { FIRST_PLAY_PAGES, SAMPLE_PAGES } from "../src/dev/sample-pages";
 import {
   ANDROID_PASSES,
   checkFocus,
@@ -41,6 +41,20 @@ test.describe("keyboard in a narrow window", () => {
     });
   });
 });
+
+// The pages before the first session, on phones and tablets. A phone without
+// games of its own opens on picking them, so these have their games picked.
+for (const pass of ANDROID_PASSES.filter((each) => each.touch)) {
+  test.describe(`nothing played yet on ${pass.name}`, () => {
+    test.use({ isMobile: true, hasTouch: true, deviceScaleFactor: pass.deviceScale });
+    FIRST_PLAY_PAGES.forEach(([path, text], index) => {
+      test(path, async ({ page }, info) => {
+        const sizes = withTextScales(pass, index);
+        await checkPage(page, info, withState(path, "mock=unplayed&android=1"), text, sizes, { phone: true, gate: pass.gate });
+      });
+    });
+  });
+}
 
 // The popups at the sizes and text scales of a phone, the narrowest and the
 // lowest window always. A tablet and a Chromebook window show them as a

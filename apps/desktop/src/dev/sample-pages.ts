@@ -18,3 +18,9 @@ export const SAMPLE_PAGES: [string, string][] = [
   ["/settings", "Appearance"],
   ["/cloud", "Cloud"],
 ];
+
+/** The pages a fresh install shows something of its own on, before anything was played, and a text of it. */
+export const FIRST_PLAY_PAGES: [string, string][] = [
+  ["/journal", "Your first session starts the journal"],
+  ["/stats", "Your year fills in as you play"],
+];

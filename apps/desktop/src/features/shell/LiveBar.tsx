@@ -102,12 +102,19 @@ export function LiveBar() {
           </span>
           <span className="flex items-center gap-2 text-xs text-faint">
             <span className="size-1.5 shrink-0 rounded-full bg-accent ring-3 ring-accent/25" />
-            <span className="truncate">
-              Since {startedAt}
-              <span aria-hidden="true" className="mx-1.5 opacity-60">
-                ·
+            {/* One line, laid out from the trust label, which always shows whole. Where the start
+                time does not fit beside it, the time wraps whole onto a second line the box hides,
+                a gap below, so it never shows cut off. */}
+            <span className="flex h-lh min-w-0 flex-row-reverse flex-wrap justify-end gap-y-2 overflow-hidden">
+              <span data-layout-whole className="whitespace-nowrap">
+                Since {startedAt}
+                <span aria-hidden="true" className="mx-1.5 opacity-60">
+                  ·
+                </span>
               </span>
-              {trust}
+              <span data-layout-whole className="order-first whitespace-nowrap">
+                {trust}
+              </span>
             </span>
           </span>
         </div>
@@ -183,7 +190,13 @@ function TimedBar({ timer, onStop }: { timer: AwayTimer; onStop: () => void }) {
           <span className="truncate text-nav font-medium">{title}</span>
           <span className="flex items-center gap-2 text-xs text-faint">
             <Timer className="size-3 shrink-0 text-accent" strokeWidth={2} />
-            <span className="truncate">Away from this {DEVICE} since {since}</span>
+            {/* As in the bar of a session, the start time wraps whole onto a line the box hides. */}
+            <span className="flex h-lh min-w-0 flex-wrap gap-y-2 overflow-hidden">
+              <span className="min-w-0 truncate">Away from this {DEVICE}</span>
+              <span data-layout-whole className="whitespace-nowrap">
+                &nbsp;since {since}
+              </span>
+            </span>
           </span>
         </div>
       </div>

@@ -68,7 +68,8 @@ export function WhatsNewDialog({ release, onClose }: { release: Release; onClose
               <h3 className="label-small">{group.heading}</h3>
               <ul className="mt-2 flex flex-col gap-3">
                 {group.notes.map((note) => (
-                  <li key={`${note.title}${note.text}`}>
+                  // A path or a setting's name in a note may be wider than a phone at a large text.
+                  <li key={`${note.title}${note.text}`} className="break-words">
                     {note.title && <p className="text-sm font-medium text-text">{note.title}</p>}
                     <p className="text-ui leading-relaxed text-soft">{note.text}</p>
                   </li>

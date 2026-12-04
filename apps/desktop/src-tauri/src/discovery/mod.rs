@@ -9,6 +9,7 @@ pub mod amazon;
 pub mod auto;
 #[cfg(windows)]
 mod battlenet;
+mod bundle;
 #[cfg(windows)]
 pub mod ea;
 pub mod epic;
@@ -517,15 +518,23 @@ fn library_executables(db: &Database) -> Result<HashSet<String>> {
 
 /// Picks the most likely game binary in an install folder.
 ///
-/// The game binary is usually the biggest program, so size is the base score.
-/// An Unreal `-Shipping` build always wins, a name that matches the title gets
-/// a big head start and files in the top folder a small one.
+/// On a Mac a game is its app bundle, whose own program runs, and elsewhere
+/// nothing in a bundle runs. Else the game binary is usually the biggest
+/// program, so size is the base score. An Unreal `-Shipping` build always
+/// wins, a name that matches the title gets a big head start and files in the
+/// top folder a small one.
 pub(crate) fn find_main_executable(install_dir: &Path, title: &str) -> Option<PathBuf> {
+    if ON_MAC
+        && let Some(program) = bundle::in_folder(install_dir).and_then(|app| bundle::program(&app))
+    {
+        return Some(program);
+    }
     let title_words = significant_words(title);
     walkdir::WalkDir::new(install_dir)
         .max_depth(EXECUTABLE_SCAN_DEPTH)
         .follow_links(false)
         .into_iter()
+        .filter_entry(|entry| ON_MAC || !bundle::is_bundle(entry.path()))
         .filter_map(std::result::Result::ok)
         .filter(|entry| entry.file_type().is_file() && is_executable(entry.path()))
         .filter(|entry| metadata::is_likely_game_executable(&entry.file_name().to_string_lossy()))
@@ -547,6 +556,10 @@ pub(crate) fn find_main_executable(install_dir: &Path, title: &str) -> Option<Pa
         })
         .map(walkdir::DirEntry::into_path)
 }
+
+/// Whether this build runs on macOS, the only system that runs what an app
+/// bundle holds. Games built for every system ship a `.app` beside the `.exe`.
+pub(crate) const ON_MAC: bool = cfg!(target_os = "macos");
 
 /// Lowercase letters and digits only, "Hades II" gives "hadesii".
 fn normalize(text: &str) -> String {
@@ -583,7 +596,7 @@ fn is_executable(path: &Path) -> bool {
 
         // Shared libraries often carry the execute bit but are never games.
         let name = path.file_name().map(|n| n.to_string_lossy().to_lowercase());
-        if ext == "so" || name.is_some_and(|n| n.contains(".so.")) {
+        if matches!(ext.as_str(), "so" | "dylib") || name.is_some_and(|n| n.contains(".so.")) {
             return false;
         }
 
@@ -1027,9 +1040,10 @@ mod tests {
         let program = write("Celeste", 1_000_000, 0o755);
         let library = write("libengine.so", 90_000_000, 0o755);
         let versioned = write("libsteam_api.so.1", 80_000_000, 0o755);
+        let mac_library = write("libUnityPlayer.dylib", 85_000_000, 0o755);
         let data = write("content.pak", 70_000_000, 0o644);
         assert!(is_executable(&program));
-        for not_a_program in [&library, &versioned, &data] {
+        for not_a_program in [&library, &versioned, &mac_library, &data] {
             assert!(!is_executable(not_a_program), "{}", not_a_program.display());
         }
         assert_eq!(find_main_executable(&root, "Celeste"), Some(program));
@@ -1038,6 +1052,54 @@ mod tests {
         assert!(is_executable(&write("start.sh", 100, 0o644)));
         assert!(is_executable(&write("Game.x86_64", 100, 0o644)));
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_mac_game_is_the_program_of_its_bundle() {
+        let root = crate::test_support::scratch("exe-bundle");
+        let program = bundle::write_bundle(&root.join("Celeste.app"), "Celeste");
+        std::fs::write(
+            root.join("Celeste.app/Contents/MacOS/Celeste-big-helper"),
+            [0; 64],
+        )
+        .unwrap();
+        assert_eq!(find_main_executable(&root, "Celeste"), Some(program));
+    }
+
+    /// A game built for every system keeps the program that runs here beside
+    /// its Mac bundle.
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn the_program_beside_a_mac_bundle_stays_the_game() {
+        let root = crate::test_support::scratch("exe-beside-bundle");
+        let mac = bundle::write_bundle(&root.join("Celeste.app"), "Celeste");
+        let program = root.join(if cfg!(windows) {
+            "Celeste.exe"
+        } else {
+            "Celeste.x86_64"
+        });
+        std::fs::File::create(&program)
+            .unwrap()
+            .set_len(1_000_000)
+            .unwrap();
+        // Big enough to win on size alone where the execute bit makes it a
+        // program, as on a Mac.
+        std::fs::File::create(&mac)
+            .unwrap()
+            .set_len(200_000_000)
+            .unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&mac, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+
+        assert_eq!(find_main_executable(&root, "Celeste"), Some(program));
+        assert_eq!(
+            find_main_executable(&root.join("Celeste.app"), "Celeste"),
+            None
+        );
     }
 
     #[test]

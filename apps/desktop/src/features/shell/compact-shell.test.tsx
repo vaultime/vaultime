@@ -10,6 +10,8 @@ import { COMPACT_QUERY, MEDIUM_QUERY, useCompactWindow, useWindowClass } from "@
 import { CompactFrame } from "@/test/compact-frame";
 import { press, pressButton, where } from "@/test/compact-steps";
 import { useFurthestPlace, useTabPlaces } from "./history";
+import { PLACES, TABS } from "./places";
+import { useGoToTab } from "./tab-link";
 import { isTabPage, notePlace, parentOf, tabOf, tabPlace } from "./tabs";
 
 /** Opens the frame at a path, as the first entry of the history, in place of any open before. */
@@ -170,6 +172,53 @@ describe("the tab bar", () => {
     const before = window.history.state;
     press("Journal");
     expect(onReselect).toHaveBeenCalledOnce();
+    expect(window.history.state).toBe(before);
+  });
+});
+
+/** Buttons that go to a tab's page as the keys of the tabs do. */
+function TabKeys({ onTop }: { onTop: () => void }) {
+  const goToTab = useGoToTab(onTop);
+  return TABS.map(({ place }) => {
+    const to = PLACES.find((each) => each.id === place)!.to;
+    return (
+      <button key={to} type="button" onClick={() => goToTab(to)}>
+        {`Key ${to}`}
+      </button>
+    );
+  });
+}
+
+describe("the keys of the tabs", () => {
+  function openWithKeys(path: string, onTop = () => {}) {
+    cleanup();
+    window.history.replaceState(null, "", path);
+    render(
+      <BrowserRouter>
+        <CompactFrame />
+        <TabKeys onTop={onTop} />
+      </BrowserRouter>,
+    );
+  }
+
+  it("go through the history of the tabs as the tabs do", () => {
+    openWithKeys("/home");
+    pressButton("Key /library");
+    press("Open a game");
+    pressButton("Key /journal");
+    expect(where()).toBe("/journal at 3");
+    pressButton("Key /stats");
+    expect(where()).toBe("/stats at 3");
+    pressButton("Key /home");
+    expect(where()).toBe("/home at 0");
+  });
+
+  it("scroll the page of their tab to the top", () => {
+    const onTop = vi.fn();
+    openWithKeys("/journal", onTop);
+    const before = window.history.state;
+    pressButton("Key /journal");
+    expect(onTop).toHaveBeenCalledOnce();
     expect(window.history.state).toBe(before);
   });
 });

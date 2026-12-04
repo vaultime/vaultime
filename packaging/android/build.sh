@@ -2,10 +2,13 @@
 # SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-# Builds the Android app as APKs, one for each target named, like aarch64 for
-# phones or x86_64 for the emulator. Needs JAVA_HOME, ANDROID_HOME and
+# Builds the Android app as one APK for every target named, like aarch64 for
+# phones or x86_64 for the emulator, and for more than one target an APK of
+# each beside it, which is smaller, then runs its Kotlin tests in
+# app/src/test. Needs JAVA_HOME, ANDROID_HOME and
 # NDK_HOME. Runs in the build image of scripts/android-build.sh and in CI.
-# The last line names the APK. Release builds are signed with the key at
+# The last line names the APK for all targets, the lines before it the one of
+# each target, as app-arm64-release.apk. Release builds are signed with the key at
 # VAULTIME_ANDROID_KEYSTORE, whose password is in
 # VAULTIME_ANDROID_KEYSTORE_PASSWORD, and with the debug key without it, so
 # test builds install.
@@ -41,6 +44,15 @@ done
 
 cd "$repo/apps/desktop"
 test -d node_modules || npm ci --no-audit --no-fund >/dev/null
+# Gradle packs the APK of each target in the same run, as a second run of
+# Tauri would build the pages again and with them the Rust of every target.
+if [ "$#" -gt 1 ]; then
+  export ORG_GRADLE_PROJECT_vaultimeApkPerTarget=true
+fi
 npx tauri android build --ci --apk --target "$@"
+# The Kotlin tests, of what needs no phone.
+(cd src-tauri/gen/android && ./gradlew --console=plain --quiet testUniversalDebugUnitTest)
 
-find "$PWD/src-tauri/gen/android/app/build/outputs/apk" -name "*.apk" -print
+apks="$PWD/src-tauri/gen/android/app/build/outputs/apk"
+find "$apks" -name "*.apk" ! -path "$apks/universal/*" -print
+find "$apks/universal" -name "*.apk" -print

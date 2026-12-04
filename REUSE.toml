@@ -21,6 +21,8 @@ path = [
   "assets/mock-covers/*.jpg",
   "assets/mock-screenshots/*.jpg",
   "assets/screenshots/*.webp",
+  "fastlane/metadata/android/**/*.txt",
+  "fastlane/metadata/android/*/images/phoneScreenshots/*.png",
   "packaging/aur/.SRCINFO",
   "packaging/winget/*.yaml",
 ]
@@ -76,12 +78,16 @@ path = [
   "assets/vaultime-*",
   "apps/desktop/src-tauri/icons/*",
   "apps/desktop/src-tauri/gen/android/app/src/main/res/mipmap-*/*.png",
+  "fastlane/metadata/android/*/images/icon.png",
 ]
 SPDX-FileCopyrightText = "2026 Dominik Schwimmbeck"
 SPDX-License-Identifier = "LicenseRef-Vaultime-Brand"
 
 # The logo over a screenshot of the app.
 [[annotations]]
-path = "assets/social-preview.png"
+path = [
+  "assets/social-preview.png",
+  "fastlane/metadata/android/*/images/featureGraphic.png",
+]
 SPDX-FileCopyrightText = "2026 Dominik Schwimmbeck"
 SPDX-License-Identifier = "GPL-3.0-or-later AND LicenseRef-Vaultime-Brand"

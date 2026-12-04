@@ -26,7 +26,7 @@ Inside the data folder:
 : The background picture, if you set one.
 
 `usage-journal`
-: On a phone, a file for each daily copy of Android's usage history of your games, `packages`, the games you picked by their package names, which the copy reads, and `copied-until`, when the last copy ended. [What Vaultime reads](#what-vaultime-reads-on-your-devices) says which copies stay.
+: On a phone, a file for each daily copy of Android's usage history of your games, `packages`, the games you picked by their package names, which the copy reads, and `copied-until`, when the last copy ended, with Android's count of the phone's starts and when the phone started by its clock, so the next copy can follow a clock you set. [What Vaultime reads](#what-vaultime-reads-on-your-devices) says which copies stay.
 
 `app-icons`
 : On a phone, the covers made from the icons of your games.
@@ -49,12 +49,12 @@ Settings, Export saves every finished session:
 - **Export as CSV** for a spreadsheet,
 - **Export as JSON** for other tools. The file names its format, `vaultime-sessions`, and a version.
 
-Times are in your time zone and durations in seconds.
+Times are in your time zone and durations in seconds. On a phone, Android's file picker asks where the file goes.
 
 ## What goes online
 
 Updates
-: On Windows and Linux, Vaultime asks the Vaultime website whether a new version is out when it starts and every few hours, unless a package manager brings its updates. Updates are signed, and Vaultime only installs ones that carry the right signature. A phone never asks: a newer version comes as a new download.
+: On Windows and Linux, Vaultime asks the Vaultime website whether a new version is out when it starts and every few hours, unless a package manager brings its updates. Updates are signed, and Vaultime only installs ones that carry the right signature. A phone has no updater. It asks the website for its newest version only when you open Settings, so Settings, About can say whether a newer one is out, which comes as a new download. The preview for macOS has no updater either and asks nothing.
 
 Cloud backup
 : Only when you turn it on, and only to the server you chose: a check of its address when you enter it, then backups once you sign in. Backups are encrypted on your PC before they are uploaded, see [Backups](backups.md#cloud-backup).
@@ -71,7 +71,7 @@ The [privacy policy](../../legal/privacy-policy.md) has the full details.
 
 To find games and tell active from idle time, Vaultime reads which programs run, which window is in front and when you last used the keyboard, mouse or a controller. It keeps only that input happened, never which key or button. Of a program from your game folders that runs in front without being in your library, it notes the path, a title made from its folder or file name and how long it ran in front, so Discover can offer it. It notes no program outside those folders, and these notes stay on this PC, out of backups. To find games it reads the install lists of your launchers, and for the Steam import it reads Steam's playtime file. For the journal it reads Steam's list of your screenshots and their small copies, and copies none of them.
 
-On a phone, Vaultime reads the list of apps your launcher shows, so you can pick your games, and with the usage access you give it, Android's usage history. Of that history it keeps only when the games you picked came to the front and left it, and when the screen went off or the phone shut down or started. It copies those once a day into `usage-journal` in its data folder, as Android keeps them only about ten days. Each time it reads them into sessions, it removes the files of the copy whose events all lie more than an hour before where that read stopped, but never the newest one. While you scan a code to join your cloud account or to pair with a PC, it reads the camera's frames for the code on the phone and keeps none of them.
+On a phone, Vaultime reads the list of apps your launcher shows, so you can pick your games, and with the usage access you give it, Android's usage history. Of that history it keeps only when the games you picked came to the front and left it, and when the screen went off or the phone shut down or started. It copies those once a day into `usage-journal` in its data folder, as Android keeps them only about ten days. Each time it reads them into sessions, it removes the files of the copy whose events all lie more than an hour before where that read stopped, but never the newest one. With where a read stopped, and in each session it reads, it notes Android's count of the phone's starts and when the phone started by its clock, so a later read can follow a clock you set. The sessions carry those two numbers into your backups. While you scan a code to join your cloud account or to pair with a PC, it reads the camera's frames for the code on the phone and keeps none of them.
 
 ## Remove your data
 

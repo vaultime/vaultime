@@ -17,7 +17,7 @@ import { formatSessionStart } from "@/lib/time";
 import type { CloudBackupRecord } from "@/lib/types";
 import { plural, whichPc } from "@/lib/words";
 import { backupSize, backupSource, formatTimestamp } from "./backups";
-import { ANY_DEVICE, DEVICE } from "@/lib/platform";
+import { ANY_DEVICE, DEVICE, PHONE } from "@/lib/platform";
 
 /** One backup on the server, with buttons to restore or delete it. */
 export function BackupRow({
@@ -138,8 +138,10 @@ export function RestoreBackupDialog({
               </TakeoverChoice>
             )}
             <p className="text-ui leading-relaxed text-faint">
-              The download is checked against its checksum first. Close running games before you restore. Vaultime
-              asks for a restart afterwards so tracking picks up cleanly.
+              The download is checked against its checksum first.
+              {/* A phone tracks nothing live, so it needs no restart. */}
+              {!PHONE &&
+                " Close running games before you restore. Vaultime asks for a restart afterwards so tracking picks up cleanly."}
             </p>
           </div>
         )}

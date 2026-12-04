@@ -92,6 +92,14 @@ export const IDLE_SAVE_DELAY_MS = 600;
 /** Address of the website. Same as WEBSITE_URL in constants.rs. */
 export const VAULTIME_URL = "https://vaultime.org";
 
+/** Where the website offers the downloads, for a build whose updates come from there. */
+export const DOWNLOAD_PAGE_URL = `${VAULTIME_URL}/#download`;
+
+/** The bug report form on GitHub, opened plain, as the details the player copies stay out of the address. */
+export const ISSUE_FORM_URL = "https://github.com/vaultime/vaultime/issues/new?template=bug_report.yml";
+/** How long Settings, About says the details were copied and where they go, long enough to read it. */
+export const REPORT_COPIED_NOTE_MS = 8_000;
+
 /** Copyright notice in the rail and in Settings, the holder of the SPDX headers. */
 export const COPYRIGHT_NOTICE = "© 2026 Dominik Schwimmbeck";
 
@@ -371,7 +379,7 @@ export const HEATMAP_STEPS_MS = [30 * MINUTE_MS, HOUR_MS, 2 * HOUR_MS, 4 * HOUR_
  * side would leave days too small to see or to tap.
  */
 export const HEATMAP_MONTHS_BELOW_PX = 540;
-/** The font size of a page at the default text size, which a phone's larger text grows from. Fixed by CSS. */
+/** The font size of a page at the default text size, which a larger text size grows from. Fixed by CSS. */
 export const DEFAULT_FONT_PX = 16;
 /** A game shows among those left running from this much runtime in the year. */
 export const STATS_IDLE_MIN_RUNTIME_MS = 2 * HOUR_MS;
@@ -446,6 +454,12 @@ export const TINT_LEVELS = {
   muted: { chroma: 0.06, dark: 0.77, light: 0.45 },
   wash: { chroma: 0.035, dark: 0.19, light: 0.965 },
 };
+/**
+ * The wash of a header in a tint, in percent of its box: its field color at
+ * `x` and `y`, reaching `width` and `height` far, and all wash from
+ * `washFrom` of the way out. The year card draws the same on its canvas.
+ */
+export const TINT_WASH_PERCENT = { x: 90, y: 0, width: 120, height: 150, washFrom: 60 };
 
 /**
  * Lightness of the marks that tell games apart, as in the journal, in dark
@@ -599,6 +613,10 @@ export const BACKGROUND_SOURCES = ["game", "picture", "none"] as const;
 export const BACKGROUND_DIM_PERCENT = { min: 40, max: 95, default: 55 };
 /** Blur of the background picture, in pixels. */
 export const BACKGROUND_BLUR_PX = { min: 0, max: 64, default: 44 };
+/** The text sizes a desktop offers, in percent. A phone follows the text size of its system. */
+export const TEXT_SIZE_CHOICES_PERCENT = [100, 115, 130, 150] as const;
+/** The text size a desktop starts at, in percent. */
+export const DEFAULT_TEXT_SIZE_PERCENT = 100;
 /** How much more colorful the blurred background picture is drawn, 1 as it is. */
 export const BACKGROUND_SATURATION = 1.5;
 /**

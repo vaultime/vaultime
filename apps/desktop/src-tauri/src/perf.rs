@@ -262,6 +262,57 @@ fn start_running(db: &Database, game_id: &str, live: &LiveSessions) {
     );
 }
 
+/// The events the journal reads for a week a year back: before, every
+/// notable event of the week's games, now those of its sessions alone.
+fn week_event_timings(db: &Database, timed: &dyn Fn(&str, &mut dyn FnMut() -> String)) {
+    use crate::playtime::{journal, summaries};
+    let tz = chrono::Local;
+    let now_ms = Utc::now().timestamp_millis();
+    let today = summaries::today_of(&tz, now_ms);
+    let monday = today
+        - TimeDelta::days(i64::from(
+            chrono::Datelike::weekday(&today).num_days_from_monday(),
+        ));
+    let week = journal::journal_week(
+        db,
+        &LiveSessions::default(),
+        &tz,
+        monday - TimeDelta::days(364),
+        "device",
+        now_ms,
+    )
+    .unwrap();
+    let parts = || week.days.iter().flat_map(|day| day.parts.iter());
+    let week_games: std::collections::BTreeSet<&str> =
+        parts().map(|part| part.game_id.as_str()).collect();
+    let week_sessions: Vec<String> = parts().map(|part| part.session_id.clone()).collect();
+    timed("notable events of a week's games", &mut || {
+        let events: Vec<_> = week_games
+            .iter()
+            .flat_map(|game| {
+                crate::db::repo::session_events::list_notable_events_for_game(db, game).unwrap()
+            })
+            .collect();
+        format!(
+            "{} games, {} events, {} bytes",
+            week_games.len(),
+            events.len(),
+            serde_json::to_string(&events).unwrap().len()
+        )
+    });
+    timed("notable events of a week's sessions", &mut || {
+        let events =
+            crate::db::repo::session_events::list_notable_events_for_sessions(db, &week_sessions)
+                .unwrap();
+        format!(
+            "{} sessions, {} events, {} bytes",
+            week_sessions.len(),
+            events.len(),
+            serde_json::to_string(&events).unwrap().len()
+        )
+    });
+}
+
 /// What each page asks the core for, timed on the large history, first
 /// with nothing running and then with a game running.
 fn page_timings(
@@ -689,6 +740,7 @@ fn large_history() {
         .unwrap();
         String::new()
     });
+    week_event_timings(&db, &timed);
     let live = page_timings(&db, &game_ids, &timed);
     poll_timings(&db, &game_ids, &live, &timed);
     launcher_and_open_elsewhere_timings(&db, &game_ids, &live, &timed);

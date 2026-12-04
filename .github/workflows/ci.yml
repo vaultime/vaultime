@@ -141,8 +141,9 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: apps/desktop/src-tauri
-          # Caches saved by a tag run only that tag could restore.
-          save-if: ${{ github.ref_type != 'tag' }}
+          # Saved from main only, which every branch restores, so the caches of
+          # branches and tags never push those of main out of GitHub's 10 GB.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Install Linux dependencies
         if: runner.os == 'Linux'
         run: |
@@ -205,7 +206,7 @@ jobs:
           load: true
           tags: vaultime-e2e-server
           cache-from: type=gha,scope=e2e-server
-          cache-to: ${{ github.ref_type != 'tag' && 'type=gha,mode=max,scope=e2e-server' || '' }}
+          cache-to: ${{ github.ref == 'refs/heads/main' && 'type=gha,mode=max,scope=e2e-server' || '' }}
       - name: Cloud round trip
         if: steps.cloud.outputs.run == 'true'
         working-directory: .
@@ -229,7 +230,9 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: apps/desktop/src-tauri
-          save-if: ${{ github.ref_type != 'tag' }}
+          # Saved from main only, which every branch restores, so the caches of
+          # branches and tags never push those of main out of GitHub's 10 GB.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: mkdir -p ../dist
       # With the NDK of the runner, for Android 10, the oldest the app will
       # support.
@@ -293,7 +296,9 @@ jobs:
           workspaces: |
             apps/desktop/src-tauri
             apps/api
-          save-if: ${{ github.ref_type != 'tag' }}
+          # Saved from main only, which every branch restores, so the caches of
+          # branches and tags never push those of main out of GitHub's 10 GB.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
           # The emulator check can fail after a good build, which stays kept.
           cache-on-failure: true
           # Written by the build scripts of tauri, wry and the app, which build
@@ -414,8 +419,9 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: apps/api
-          # Caches saved by a tag run only that tag could restore.
-          save-if: ${{ github.ref_type != 'tag' }}
+          # Saved from main only, which every branch restores, so the caches of
+          # branches and tags never push those of main out of GitHub's 10 GB.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Format
         run: cargo fmt --check
       - name: Clippy

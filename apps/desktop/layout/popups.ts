@@ -122,7 +122,6 @@ export const SAMPLE_POPUPS: SamplePopup[] = [
     text: "Longest streak",
     sources: ["features/stats/ShareYearDialog.tsx"],
     open: none,
-    only: "desktop",
   },
   { name: "notices", path: "/settings", text: "Appearance", sources: ["features/settings/NoticesDialog.tsx"], open: click(/Third-party notices/) },
   { name: "what's new", path: "/settings", text: "Appearance", sources: ["features/updates/WhatsNewDialog.tsx"], open: click(/What's new/) },
@@ -163,6 +162,7 @@ export const SAMPLE_POPUPS: SamplePopup[] = [
     only: "desktop",
   },
   { name: "search", path: "/home?palette=1", text: "Active share", sources: ["features/shell/CommandPalette.tsx"], open: none },
+  { name: "keyboard shortcuts", path: "/home?shortcuts=1", text: "Active share", sources: ["features/shell/ShortcutsDialog.tsx"], open: none },
   {
     name: "restore a backup",
     path: "/cloud?cloud=1",

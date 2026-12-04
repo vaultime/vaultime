@@ -136,7 +136,11 @@ pub fn link_game(db: &Database, game_id: &str, linked_game_id: Option<&str>) -> 
 /// counts as another one cannot be linked to, and games that counted as
 /// `game_id` move along to the game it now counts as. A refused link leaves
 /// the old one.
-fn link_in(conn: &rusqlite::Connection, game_id: &str, linked_game_id: Option<&str>) -> Result<()> {
+pub(crate) fn link_in(
+    conn: &rusqlite::Connection,
+    game_id: &str,
+    linked_game_id: Option<&str>,
+) -> Result<()> {
     use rusqlite::OptionalExtension;
     let this = integrity::ledger::this_device().ok();
     let game = |id: &str| -> Result<Option<(String, Option<String>)>> {

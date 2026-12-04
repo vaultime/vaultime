@@ -8,6 +8,7 @@ import { ActiveIdleLegend } from "@/components/charts/PlayBars";
 import { PeriodBars, type PeriodColumn } from "@/components/charts/PeriodBars";
 import { WeekClock } from "@/components/charts/WeekClock";
 import { YearHeatmap } from "@/components/charts/YearHeatmap";
+import { FirstPlay } from "@/components/layout/FirstPlay";
 import { Notice, PageHeader, PageSection, StepButton } from "@/components/layout/Page";
 import { StatTiles } from "@/components/layout/StatTiles";
 import { Cover } from "@/components/media/Cover";
@@ -16,6 +17,7 @@ import { Button } from "@/components/ui/button";
 import { useAppearance } from "@/features/appearance/appearance-context";
 import { useLibrary, usePlaying, type GameSummary } from "@/features/library/library-context";
 import { useHistoryState } from "@/features/shell/history";
+import { useStepKeys } from "@/features/shell/shortcuts";
 import {
   SESSION_LONG_MAX_MS,
   SESSION_PLAIN_MAX_MS,
@@ -174,6 +176,17 @@ export function StatsPage() {
     (min, session) => Math.min(min, parseVaultimeDate(session.started_at_wall).getFullYear()),
     askedYear,
   );
+  const stepYear = (by: -1 | 1) => {
+    if (view === "year" && (by < 0 ? earliest < askedYear : askedYear < thisYear)) goToYear(askedYear + by);
+  };
+  useStepKeys(stepYear);
+
+  // A year without play has no picture, so a share the palette asked for goes again.
+  const nothingToShare = sharing && play?.key === key && shown?.year?.sessionsCount === 0;
+  useEffect(() => {
+    if (nothingToShare) setSharing(false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- once it turns true, setSharing is new each render
+  }, [nothingToShare]);
 
   const failed = playError && (
     <Notice tone="warning">
@@ -209,6 +222,8 @@ export function StatsPage() {
         year,
         current,
       });
+  // A year without play has nothing to tell or share.
+  const played = stats.sessionsCount > 0;
   const streak = stats.longestStreak;
   const longest = stats.longest;
   const rhythm = rhythmSentence(stats.weekClock);
@@ -245,11 +260,13 @@ export function StatsPage() {
             </div>
             {view === "year" && (
               <>
-                <Button variant="outline" nativeButton={false} render={<Link to={`/stats/year/${askedYear}`} />}>
-                  <GalleryVerticalEnd strokeWidth={1.8} />
-                  Year in games
-                </Button>
-                {CAN.shareImages && (
+                {played && (
+                  <Button variant="outline" nativeButton={false} render={<Link to={`/stats/year/${askedYear}`} />}>
+                    <GalleryVerticalEnd strokeWidth={1.8} />
+                    Year in games
+                  </Button>
+                )}
+                {played && CAN.shareImages && (
                   <Button variant="outline" className="mr-1" onClick={() => setSharing(true)}>
                     <Share strokeWidth={1.8} />
                     Share your year
@@ -260,14 +277,14 @@ export function StatsPage() {
                   <StepButton
                     label="Previous year"
                     disabled={earliest >= askedYear}
-                    onClick={() => goToYear(askedYear - 1)}
+                    onClick={() => stepYear(-1)}
                   >
                     <ChevronLeft className="size-[18px]" strokeWidth={1.8} />
                   </StepButton>
                   <StepButton
                     label="Next year"
                     disabled={askedYear >= thisYear}
-                    onClick={() => goToYear(askedYear + 1)}
+                    onClick={() => stepYear(1)}
                   >
                     <ChevronRight className="size-[18px]" strokeWidth={1.8} />
                   </StepButton>
@@ -280,11 +297,18 @@ export function StatsPage() {
         {!failed && <PhraseText phrase={sentence} />}
       </PageHeader>
 
-      {yearShown && CAN.shareImages && (
+      {yearShown && yearShown.sessionsCount > 0 && CAN.shareImages && (
         <ShareYearDialog open={sharing} onOpenChange={setSharing} stats={yearShown} now={shownAt} />
       )}
 
       {failed && <div className="px-(--gutter) pt-6">{failed}</div>}
+
+      {!failed && !sessions.some(countsAsPlay) && (
+        <FirstPlay shape="year" title="Your year fills in as you play" hasGames={summaries.length > 0}>
+          The days you play light up here, with your hours, your longest streak, your top games and the hours of the
+          week you play most.
+        </FirstPlay>
+      )}
 
       {!failed && stats.sessionsCount > 0 && (
         <>

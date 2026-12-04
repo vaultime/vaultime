@@ -390,6 +390,16 @@ export async function openUsageAccess(): Promise<void> {
   return invoke<void>("open_usage_access");
 }
 
+/** On a phone, whether Android pauses Vaultime once it stays unopened for months, which stops the daily copy. */
+export async function pausesWhenUnused(): Promise<boolean> {
+  return invoke<boolean>("pauses_when_unused");
+}
+
+/** On a phone, opens the switch in Android's settings that lets it pause Vaultime. */
+export async function openPauseSettings(): Promise<void> {
+  return invoke<void>("open_pause_settings");
+}
+
 /** On a phone, whether Vaultime may reach the server at `address` without asking the player. */
 export async function mayReachServer(address: string): Promise<boolean> {
   return invoke<boolean>("may_reach_server", { address });
@@ -406,6 +416,34 @@ export async function allowServer(address: string): Promise<boolean> {
 /** On a phone, opens Vaultime's page in Android's settings. */
 export async function openAppSettings(): Promise<void> {
   return invoke<void>("open_app_settings");
+}
+
+/** On a phone, a fresh file named `name` in the app's cache for the core to write. */
+export async function stageDocument(name: string): Promise<string> {
+  return invoke<string>("stage_document", { name });
+}
+
+/**
+ * On a phone, copies the staged file at `path` into the document at `uri`
+ * the player picked, removes it and says the document's name.
+ */
+export async function saveDocument(uri: string, path: string): Promise<string> {
+  return invoke<string>("save_document", { uri, path });
+}
+
+/** On a phone, copies the document at `uri` the player picked into a staged file for the core. */
+export async function openDocument(uri: string): Promise<{ path: string; name: string }> {
+  return invoke<{ path: string; name: string }>("open_document", { uri });
+}
+
+/** On a phone, removes a staged file once the core is done with it. */
+export async function discardDocument(path: string): Promise<void> {
+  return invoke<void>("discard_document", { path });
+}
+
+/** On a phone, removes the document at `uri` the player picked to save to while it is still empty. */
+export async function removeUnsavedDocument(uri: string): Promise<void> {
+  return invoke<void>("remove_unsaved_document", { uri });
 }
 
 /** On a phone, reads play from the usage history since the last read. */
@@ -560,9 +598,24 @@ export async function getNotableEventsForGame(gameId: string): Promise<SessionEv
   return invoke<SessionEvent[]>("get_notable_events_for_game", { gameId });
 }
 
+/** The events of the sessions `sessionIds` without the checkpoints, newest first. */
+export async function getNotableEventsForSessions(sessionIds: string[]): Promise<SessionEvent[]> {
+  return invoke<SessionEvent[]>("get_notable_events_for_sessions", { sessionIds });
+}
+
 /** What brings Vaultime's updates when a distribution package installed it, like "the AUR". */
 export async function updatesManagedBy(): Promise<string | null> {
   return invoke<string | null>("updates_managed_by");
+}
+
+/** The version the website offers when it is newer, for a build whose updates come from there. */
+export async function newerRelease(): Promise<string | null> {
+  return invoke<string | null>("newer_release");
+}
+
+/** Opens the folder of the app's logs in the file manager, on a desktop. */
+export async function openLogFolder(): Promise<void> {
+  return invoke<void>("open_log_folder");
 }
 
 /** The Steam screenshots taken during these sessions, for the ones this PC recorded. */
@@ -691,6 +744,17 @@ export async function exportLocalBackup(
   return invoke<LocalBackupSummary>("export_local_backup", { destinationDir });
 }
 
+/** Saves a backup of everything as one file at `destination`. */
+export async function exportBackupFile(destination: string): Promise<LocalBackupSummary> {
+  return invoke<LocalBackupSummary>("export_backup_file", { destination });
+}
+
+/** Lists a saved backup file in the history once it reached its place, under the name it got there. */
+export async function recordSavedBackup(checksum: string, name: string): Promise<void> {
+  return invoke<void>("record_saved_backup", { checksum, name });
+}
+
+/** What the backup folder or backup file at `path` holds. */
 export async function inspectLocalBackup(
   path: string,
 ): Promise<LocalBackupSummary> {
