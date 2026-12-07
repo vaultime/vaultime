@@ -19,10 +19,11 @@ import { MINUTE_MS, SECOND_MS, SEEN_RUNNING_MIN_MS } from "@/lib/constants";
 import { foundGamesText, offeredPaths } from "@/lib/found-games";
 import { compareTitles } from "@/lib/game-sort";
 import { FOLDER_SCAN, launcherName, whereFrom } from "@/lib/links";
+import { CAN } from "@/lib/platform";
 import * as api from "@/lib/tauri";
 import { formatHoursMinutes } from "@/lib/time";
 import type { DiscoveredGame, NewGames, SeenGame } from "@/lib/types";
-import { cn, describeError } from "@/lib/utils";
+import { cn, describeError, logFailure } from "@/lib/utils";
 import { plural } from "@/lib/words";
 
 /** Where a found game comes from, by the source the core reports. */
@@ -67,8 +68,9 @@ export function DiscoverGamesDialog({
   // Games marked as another install of a library game that the player keeps as games of their own.
   const [apart, setApart] = useState<Set<string>>(new Set());
   const [error, setError] = useState<string | null>(null);
-  // Programs from the game folders that ran in front for a while, read each time the dialog opens.
-  const [seen, setSeen] = useState<SeenGame[]>([]);
+  // Programs from the game folders that ran in front for a while, read each
+  // time the dialog opens, and null until then, so nothing says none ran yet.
+  const [seen, setSeen] = useState<SeenGame[] | null>(null);
 
   useEffect(() => {
     if (!open) return;
@@ -78,7 +80,7 @@ export function DiscoverGamesDialog({
       .then((found) => {
         if (!cancelled) setSeen(found);
       })
-      .catch(() => {});
+      .catch(logFailure("reading the programs seen running"));
     return () => {
       cancelled = true;
     };
@@ -97,6 +99,7 @@ export function DiscoverGamesDialog({
       setShownFound(found ?? null);
       setApart(new Set());
       setError(null);
+      setSeen(null);
     }
   }
 
@@ -143,9 +146,9 @@ export function DiscoverGamesDialog({
       // A launcher's row of a program seen running wins, as it knows the launcher. A folder
       // find of one gives way to its row above.
       const launcherPaths = new Set([...steamGames, ...launcherGames].map((game) => pathKey(game.executable_path)));
-      const keptSeen = seen.filter((game) => !launcherPaths.has(pathKey(game.executable_path)));
+      const keptSeen = (seen ?? []).filter((game) => !launcherPaths.has(pathKey(game.executable_path)));
       // Rows handled while the scan ran stay gone.
-      setSeen((current) => current.filter((game) => !launcherPaths.has(pathKey(game.executable_path))));
+      setSeen((current) => current && current.filter((game) => !launcherPaths.has(pathKey(game.executable_path))));
       const seenPaths = new Set(keptSeen.map((game) => pathKey(game.executable_path)));
       for (const [path, game] of byPath) {
         if (game.source === FOLDER_SCAN && seenPaths.has(pathKey(path))) byPath.delete(path);
@@ -194,7 +197,7 @@ export function DiscoverGamesDialog({
     try {
       setError(null);
       await api.importDiscoveredGames([game]);
-      setSeen((previous) => previous.filter((entry) => entry.executable_path !== game.executable_path));
+      setSeen((previous) => previous && previous.filter((entry) => entry.executable_path !== game.executable_path));
       seenGamesChanged();
       onImported();
     } catch (addError) {
@@ -206,7 +209,7 @@ export function DiscoverGamesDialog({
     try {
       setError(null);
       await api.ignoreProgram(game.executable_path, game.title);
-      setSeen((previous) => previous.filter((entry) => entry.executable_path !== game.executable_path));
+      setSeen((previous) => previous && previous.filter((entry) => entry.executable_path !== game.executable_path));
       seenGamesChanged();
     } catch (ignoreError) {
       setError(describeError(ignoreError));
@@ -272,7 +275,7 @@ export function DiscoverGamesDialog({
         <div className="-mx-6 flex min-h-0 flex-col gap-5 overflow-y-auto px-6">
           {error && <Notice tone="warning">{error}</Notice>}
 
-          {seen.length > 0 && (
+          {seen && seen.length > 0 && (
             <section aria-label="Seen running">
               <h3 className="label-small">Seen running</h3>
               <p className="mt-1 text-ui text-faint">
@@ -418,6 +421,14 @@ export function DiscoverGamesDialog({
                 </p>
               )}
             </div>
+          )}
+
+          {/* Where a game played for a few minutes is, which a scan may not find either. */}
+          {seen?.length === 0 && !showingFound && CAN.watchPrograms && (
+            <p className="text-ui text-faint">
+              A game you start from one of the usual game folders shows here under Seen running once it ran in front
+              for {plural(SEEN_RUNNING_MIN_MS / MINUTE_MS, "minute")}, in one run or several.
+            </p>
           )}
         </div>
 

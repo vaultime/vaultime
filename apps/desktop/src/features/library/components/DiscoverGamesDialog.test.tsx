@@ -3,6 +3,7 @@
 
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { warn } from "@/lib/platform";
 import * as api from "@/lib/tauri";
 import type { SeenGame } from "@/lib/types";
 import { DiscoverGamesDialog } from "./DiscoverGamesDialog";
@@ -17,6 +18,9 @@ vi.mock("@/lib/tauri", () => ({
   discoverGames: vi.fn(async () => []),
   rememberOfferedGames: vi.fn(async () => 0),
 }));
+vi.mock("@/lib/platform", async (original) => ({ ...(await original<object>()), warn: vi.fn(async () => {}) }));
+
+const HINT = /shows here under Seen running once it ran in front for 10 minutes, in one run or several/;
 
 function seen(title: string): SeenGame {
   return {
@@ -98,12 +102,49 @@ describe("programs seen running in Discover", () => {
     expect(api.ignoreProgram).toHaveBeenCalledWith(legacy.executable_path, "Hidden Lands");
   });
 
-  it("shows nothing of it while none ran", async () => {
+  it("lists none while none ran, and says when one would show", async () => {
     vi.mocked(api.listSeenGames).mockResolvedValue([]);
     render(<DiscoverGamesDialog open onOpenChange={() => {}} onImported={() => {}} />);
-    await waitFor(() => expect(api.listSeenGames).toHaveBeenCalled());
+    // A game played for a few minutes is not missing, it needs some more.
+    expect(await screen.findByText(HINT)).toBeTruthy();
     expect(screen.getByRole("button", { name: "Start the scan" })).toBeDefined();
     expect(screen.queryByRole("region", { name: "Seen running" })).toBeNull();
+  });
+
+  it("leaves it to the list to say once one ran", async () => {
+    await openWith([seen("Tunic")]);
+    expect(screen.queryByText(HINT)).toBeNull();
+    expect(screen.getByText(/ran in front for at least 10 minutes/)).toBeTruthy();
+  });
+
+  it("says when one would show only once it read that none ran, also when opened again", async () => {
+    let read: (games: SeenGame[]) => void = () => {};
+    const reading = () => new Promise<SeenGame[]>((resolve) => (read = resolve));
+    vi.mocked(api.listSeenGames).mockImplementationOnce(reading);
+    const { rerender } = render(<DiscoverGamesDialog open onOpenChange={() => {}} onImported={() => {}} />);
+    await waitFor(() => expect(api.listSeenGames).toHaveBeenCalledOnce());
+    expect(screen.queryByText(HINT)).toBeNull();
+    read([]);
+    expect(await screen.findByText(HINT)).toBeTruthy();
+
+    // The list of the last time says nothing about now.
+    rerender(<DiscoverGamesDialog open={false} onOpenChange={() => {}} onImported={() => {}} />);
+    vi.mocked(api.listSeenGames).mockImplementationOnce(reading);
+    rerender(<DiscoverGamesDialog open onOpenChange={() => {}} onImported={() => {}} />);
+    await waitFor(() => expect(api.listSeenGames).toHaveBeenCalledTimes(2));
+    expect(screen.queryByText(HINT)).toBeNull();
+    read([seen("Tunic")]);
+    expect(await screen.findByRole("region", { name: "Seen running" })).toBeTruthy();
+    expect(screen.queryByText(HINT)).toBeNull();
+  });
+
+  it("says nothing of programs seen running that it could not read, and logs why", async () => {
+    vi.mocked(api.listSeenGames).mockRejectedValue(new Error("the database is locked"));
+    render(<DiscoverGamesDialog open onOpenChange={() => {}} onImported={() => {}} />);
+    await waitFor(() => expect(warn).toHaveBeenCalledWith("reading the programs seen running failed: The database is locked"));
+    expect(screen.queryByText(HINT)).toBeNull();
+    expect(screen.queryByRole("region", { name: "Seen running" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Start the scan" })).toBeDefined();
   });
 
   it("opens with the scan in focus, so Enter starts it", async () => {
