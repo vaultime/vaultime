@@ -203,6 +203,9 @@ fn take_in_restored(
     // keys that count for the PC that recorded it, or that it vouched for
     // before at this state. Others stay as they are and show Suspicious.
     staged.with_transaction(|conn| {
+        // A library from before the note of the player's changes names the
+        // backup's device, where they were made.
+        crate::db::repo::settings::note_changes_from_before(conn, &manifest.source_device_id)?;
         let began = if fresh {
             integrity::ledger::begin_if_empty(conn, "restored_backup_without_ledger")?
         } else {

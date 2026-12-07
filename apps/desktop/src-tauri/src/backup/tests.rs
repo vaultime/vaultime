@@ -93,6 +93,52 @@ fn links_an_automatic_merge_makes_are_not_the_players_and_removed_play_is() {
 }
 
 #[test]
+fn a_library_from_before_counts_as_changed_where_it_holds_the_players_rows() {
+    use crate::backup::testing::Pc;
+    use crate::db::repo::{annotations, settings};
+
+    let old = Pc::new("old-install");
+    let hades = old.game("Hades", Some("1145360"));
+    old.act();
+    annotations::set_game_status(&old.db, &hades, "playing").unwrap();
+    // As a build before the note left it.
+    old.db
+        .with_conn(|conn| {
+            conn.execute(
+                "DELETE FROM settings WHERE key = ?1",
+                [crate::constants::PLAYER_CHANGES_SETTING],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    assert!(!holds_own(&old.db).unwrap());
+    old.db
+        .with_conn(|conn| settings::note_changes_from_before(conn, "old-install"))
+        .unwrap();
+    assert!(holds_own(&old.db).unwrap());
+
+    // A new install notes none at its first start, and a status a merge
+    // brings later stays another device's.
+    let new = Pc::new("new-install");
+    let game = new.game("Celeste", Some("504230"));
+    new.db
+        .with_conn(|conn| settings::note_changes_from_before(conn, "new-install"))
+        .unwrap();
+    new.db
+        .with_conn(|conn| {
+            conn.execute(
+                "INSERT INTO game_status_changes (id, game_id, status, changed_at)
+                 VALUES ('merged', ?1, 'finished', '2026-11-01T10:00:00Z')",
+                [&game],
+            )?;
+            settings::note_changes_from_before(conn, "new-install")
+        })
+        .unwrap();
+    new.act();
+    assert!(!holds_own(&new.db).unwrap());
+}
+
+#[test]
 fn every_change_the_player_makes_to_the_library_is_their_own() {
     use crate::backup::testing::Pc;
     use crate::db::models::UpdateGame;

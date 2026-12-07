@@ -129,6 +129,11 @@ pub fn boot(app_dir: PathBuf, ask: impl FnOnce(&str, &Path) -> bool) -> Result<C
         Ok(None) => {}
         Err(error) => log::warn!("the ledger of this PC did not begin: {error}"),
     }
+    if let Err(error) =
+        database.with_conn(|conn| db::repo::settings::note_changes_from_before(conn, &device_id))
+    {
+        log::warn!("the player's changes from before were not noted: {error}");
+    }
 
     Ok(Core {
         context,
