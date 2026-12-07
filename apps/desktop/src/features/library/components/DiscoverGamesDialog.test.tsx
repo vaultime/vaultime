@@ -179,4 +179,16 @@ describe("a scan in Discover", () => {
     expect(await screen.findByText("No games found. You can still add any game by hand.")).toBeTruthy();
     expect(screen.queryByRole("status")).toBeNull();
   });
+
+  it("names no drives, as only a scan on Windows looks through every one", async () => {
+    let finish = () => {};
+    vi.mocked(api.discoverSteamGames).mockReturnValueOnce(new Promise((resolve) => (finish = () => resolve([]))));
+    render(<DiscoverGamesDialog open onOpenChange={() => {}} onImported={() => {}} />);
+    expect(screen.getByText("Finds the games your launchers installed and looks through the usual game folders.")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Start the scan" }));
+    await screen.findByRole("status");
+    expect(screen.getByRole("dialog").textContent).not.toMatch(/drive/i);
+    finish();
+    await waitFor(() => expect(screen.queryByRole("status")).toBeNull());
+  });
 });

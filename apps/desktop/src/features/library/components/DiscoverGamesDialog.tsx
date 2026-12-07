@@ -268,7 +268,7 @@ export function DiscoverGamesDialog({
           <DialogTitle>{foundText?.title ?? "Discover games"}</DialogTitle>
           <DialogDescription>
             {foundText?.description ??
-              "Finds the games your launchers installed and looks through the usual game folders on every drive."}
+              "Finds the games your launchers installed and looks through the usual game folders."}
           </DialogDescription>
         </DialogHeader>
 

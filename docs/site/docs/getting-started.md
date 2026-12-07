@@ -61,7 +61,7 @@ You can scan again at any time with **Discover** above the game grid, or from th
 
 ### New games find you
 
-Each time Vaultime starts, it reads what Steam and your other launchers installed, a few seconds after it opens and without holding anything up. When it finds games that are not in your library yet, it shows them in the same dialog, titled **New games found**, or **A new game found** for one, with all of them checked. Plain game folders are left out of this look, because folder finds are guesses and scanning every drive at each start would be slow.
+Each time Vaultime starts, it reads what Steam and your other launchers installed, a few seconds after it opens and without holding anything up. When it finds games that are not in your library yet, it shows them in the same dialog, titled **New games found**, or **A new game found** for one, with all of them checked. Plain game folders are left out of this look, because folder finds are guesses.
 
 Each game is offered only once on a PC. A game you leave out, or one you already saw in a full scan, stays quiet from then on, and **Discover** still lists everything. When Vaultime starts in the tray at login, the dialog waits until you open the window. The switch **Look for new games when Vaultime starts** under Settings, In the background turns it off.
 
