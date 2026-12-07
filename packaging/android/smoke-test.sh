@@ -210,11 +210,21 @@ tap_text() {
 }
 
 # Whether this log shows Vaultime crashing: a fatal exception of its process,
-# not of another app on the emulator, or a panic of its core.
+# not of another app on the emulator, a native crash of it, as an abort, or a
+# panic of its core.
 crashed() {
   local fatal
   fatal=$(grep -A2 "FATAL EXCEPTION" <<<"$1") || true
-  grep -q "Process: $package" <<<"$fatal" || grep -q "panicked" <<<"$1"
+  grep -q "Process: $package" <<<"$fatal" || grep -qF ">>> $package <<<" <<<"$1" ||
+    grep -q "panicked" <<<"$1"
+}
+
+# Says that Vaultime crashed, where, and why as far as this log tells: the
+# errors of the core's start, among them each line of a panic as its hook
+# writes it.
+report_crash() {
+  echo "Vaultime crashed$1"
+  grep -E " E vaultime_lib::boot *: " <<<"$2" || echo "the log holds no error of the core's start"
 }
 
 # The log since it was cleared, once this pattern shows in it or the budget
@@ -428,7 +438,7 @@ grep -qE "usage access is (on|off)" <<<"$log" || { echo "the usage plugin did no
 grep -q "certificate checks set up" <<<"$log" || { echo "the certificate checks were not set up"; status=1; }
 grep -q "the credential store opened" <<<"$log" || { echo "the credential store did not open"; status=1; }
 if crashed "$log"; then
-  echo "Vaultime crashed"
+  report_crash "" "$log"
   status=1
 fi
 # The activity moved the page down from under the status bar.
@@ -457,7 +467,7 @@ adb exec-out screencap -p > "$home_shot"
 grep "the bars take" <<<"$log" || true
 $painted || { echo "the page did not color the bars"; status=1; }
 if crashed "$log"; then
-  echo "Vaultime crashed in the library"
+  report_crash " in the library" "$log"
   status=1
 fi
 
@@ -624,7 +634,7 @@ if [ -n "${VAULTIME_TEST_SERVER:-}" ]; then
   grep -iE "cloud|certificate|panicked" <<<"$log" | tail -n 30 || true
   $cloud || status=1
   if crashed "$log"; then
-    echo "Vaultime crashed on the Cloud page"
+    report_crash " on the Cloud page" "$log"
     status=1
   fi
 fi
