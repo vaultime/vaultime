@@ -32,7 +32,9 @@ object UsageHistory {
    */
   fun hasAccess(context: Context): Boolean {
     val ops = context.getSystemService(Context.APP_OPS_SERVICE) as AppOpsManager
-    val mode = ops.unsafeCheckOpNoThrow(
+    // The name Android 16 went back to, which runs the same check on older
+    // versions.
+    val mode = ops.checkOpNoThrow(
       AppOpsManager.OPSTR_GET_USAGE_STATS,
       Process.myUid(),
       context.packageName,
