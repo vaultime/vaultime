@@ -178,7 +178,8 @@ jobs:
           test -z "$stale" || { echo "$stale"; echo "commit what cargo test wrote to src/lib/bindings"; exit 1; }
       # The cloud round trip of scripts/cloud-e2e.sh, for every release and
       # whenever the server, the cloud client, the backups, the ledger, the
-      # core's constants or its crates changed. It reuses the tests built above.
+      # core's database code and migrations, its constants or its crates
+      # changed. It reuses the tests built above.
       - name: Look for cloud changes
         id: cloud
         if: runner.os == 'Linux'
@@ -198,7 +199,7 @@ jobs:
           # its first match and pipefail would count the cut-off git as a miss.
           changed=$(git diff --name-only "$BEFORE" HEAD)
           if grep -qE \
-            '^(apps/api/|apps/desktop/src-tauri/(src/(backup|integrity|cloud)/|src/constants\.rs|Cargo\.(toml|lock))|scripts/cloud-e2e\.sh|rust-toolchain\.toml)' \
+            '^(apps/api/|apps/desktop/src-tauri/(src/(backup|integrity|cloud|db)/|migrations/|src/constants\.rs|Cargo\.(toml|lock))|scripts/cloud-e2e\.sh|rust-toolchain\.toml)' \
             <<<"$changed"; then
             echo "run=true" >> "$GITHUB_OUTPUT"
           fi
