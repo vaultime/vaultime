@@ -327,6 +327,8 @@ fn command_handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'sta
         #[cfg(mobile)]
         phone::usage::open_usage_access,
         #[cfg(mobile)]
+        phone::usage::open_app_info,
+        #[cfg(mobile)]
         phone::usage::pauses_when_unused,
         #[cfg(mobile)]
         phone::usage::open_pause_settings,

@@ -390,6 +390,11 @@ export async function openUsageAccess(): Promise<void> {
   return invoke<void>("open_usage_access");
 }
 
+/** On a phone, opens App info of Vaultime, where Android allows usage access for an app installed from a file. */
+export async function openAppInfo(): Promise<void> {
+  return invoke<void>("open_app_info");
+}
+
 /** On a phone, whether Android pauses Vaultime once it stays unopened for months, which stops the daily copy. */
 export async function pausesWhenUnused(): Promise<boolean> {
   return invoke<boolean>("pauses_when_unused");

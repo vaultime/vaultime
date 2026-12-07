@@ -11,6 +11,7 @@ import { PhoneSetupGate } from "./PhoneSetup";
 vi.mock("@/lib/tauri", () => ({
   usageAccess: vi.fn(),
   openUsageAccess: vi.fn(),
+  openAppInfo: vi.fn(),
   listGames: vi.fn(),
   listPhoneApps: vi.fn(),
   addPhoneGames: vi.fn(),
@@ -60,6 +61,10 @@ describe("the setup of a phone", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Give usage access" }));
     await vi.waitFor(() => expect(mocked.openUsageAccess).toHaveBeenCalledTimes(1));
     expect(await screen.findByText(/Allow restricted settings/)).toBeTruthy();
+    // Android 15 and later hold usage access back for an app installed from a file.
+    mocked.openAppInfo.mockResolvedValue(undefined);
+    fireEvent.click(screen.getByRole("button", { name: "Open App info" }));
+    await vi.waitFor(() => expect(mocked.openAppInfo).toHaveBeenCalledTimes(1));
 
     mocked.usageAccess.mockResolvedValue(true);
     await act(async () => {

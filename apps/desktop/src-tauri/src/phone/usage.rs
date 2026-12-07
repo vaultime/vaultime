@@ -157,6 +157,14 @@ pub fn open_usage_access(usage: State<'_, Usage>) -> Result<()> {
     Ok(())
 }
 
+/// Opens App info of Vaultime, where Android lets the player allow usage
+/// access for an app installed from a file.
+#[tauri::command(async)]
+pub fn open_app_info(usage: State<'_, Usage>) -> Result<()> {
+    usage.run::<IgnoredAny>("openAppInfo", json!({}))?;
+    Ok(())
+}
+
 /// Whether Android pauses Vaultime once it stays unopened for months, which
 /// stops the daily copy of the usage history.
 #[tauri::command(async)]

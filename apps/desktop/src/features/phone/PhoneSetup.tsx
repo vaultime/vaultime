@@ -99,8 +99,18 @@ function AccessStep({ onStep }: { onStep: (step: Step) => void }) {
       </p>
       {asked && (
         <Notice className="mt-5">
-          Is the switch for Vaultime grey? Android holds it back for apps installed from a file. Open App info for
-          Vaultime, tap the menu in its corner, choose Allow restricted settings and try again.
+          <p>
+            Did Android deny the access or keep the switch grey? It holds usage access back for apps installed from a
+            file. In App info, tap the menu in its corner, choose Allow restricted settings and try again.
+          </p>
+          <Button
+            variant="outline"
+            size="sm"
+            className="mt-3"
+            onClick={() => void api.openAppInfo().catch(logFailure("opening App info"))}
+          >
+            Open App info
+          </Button>
         </Notice>
       )}
       {error && (

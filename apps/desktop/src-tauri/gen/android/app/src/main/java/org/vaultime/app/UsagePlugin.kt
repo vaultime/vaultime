@@ -85,6 +85,19 @@ class UsagePlugin(private val activity: Activity) : Plugin(activity) {
   }
 
   /**
+   * Opens App info of Vaultime, whose menu allows the restricted settings
+   * that Android 15 and later hold back from an app installed from a file,
+   * usage access among them.
+   */
+  @Command
+  fun openAppInfo(invoke: Invoke) {
+    activity.startActivity(
+      Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${activity.packageName}")),
+    )
+    invoke.resolve()
+  }
+
+  /**
    * Which start of the phone this is, by Android's count of them, with the
    * wall clock and the time since that start read together, so the core
    * can follow a clock set between two reads.
