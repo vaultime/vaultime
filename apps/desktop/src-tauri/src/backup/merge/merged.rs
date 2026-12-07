@@ -40,16 +40,18 @@ pub(crate) struct Merged {
 
 impl Merged {
     /// Whether the cloud backup `id`, whose ledger ends at `head` where the
-    /// listing names it, may bring what no merge here brought yet. A backup
-    /// whose ledger ends at or before the entry of its key merged here brings
-    /// nothing, whichever way that came.
+    /// listing names it, may bring what no merge here brought yet: another
+    /// backup than the one merged from the cloud last, whose ledger does not
+    /// end before the entry of its key merged here, whichever way that came.
+    /// One that ends at that entry may still bring notes or statuses changed
+    /// since, which add no ledger entry.
     pub(crate) fn newer_in_cloud(&self, id: &str, head: Option<&Head>) -> bool {
         if self.cloud.as_deref() == Some(id) {
             return false;
         }
         let merged = head.and_then(|listed| of_key(&self.heads, &listed.key));
         match (head, merged) {
-            (Some(listed), Some(merged)) => listed.sequence > merged.sequence,
+            (Some(listed), Some(merged)) => listed.sequence >= merged.sequence,
             _ => true,
         }
     }
@@ -207,13 +209,14 @@ mod tests {
             ..Merged::default()
         };
         assert!(!record.newer_in_cloud("b1", Some(&head("k1", 12))));
-        // Another way merged as far already.
-        assert!(!record.newer_in_cloud("b2", Some(&head("k1", 9))));
+        // Another way merged as far already, though the same entry may come
+        // with changed notes.
+        assert!(record.newer_in_cloud("b2", Some(&head("k1", 9))));
         assert!(!record.newer_in_cloud("b2", Some(&head("k1", 5))));
         assert!(record.newer_in_cloud("b2", Some(&head("k1", 10))));
         // A new key, or a listing without the ledger, needs a look inside.
         assert!(record.newer_in_cloud("b2", Some(&head("k2", 1))));
-        assert!(!record.newer_in_cloud("b2", Some(&head("k0", 30))));
+        assert!(!record.newer_in_cloud("b2", Some(&head("k0", 29))));
         assert!(record.newer_in_cloud("b2", None));
         assert!(Merged::default().newer_in_cloud("b1", Some(&head("k1", 1))));
     }

@@ -584,7 +584,11 @@ mod tests {
         assert!(laptop(r#"{"laptop":{"cloud":"older"}}"#, None));
         let merged_to_9 =
             r#"{"laptop":{"cloud":"older","heads":[{"key":"key","sequence":9,"hash":"h"}]}}"#;
-        assert!(!laptop(merged_to_9, Some(9)));
+        assert!(!laptop(merged_to_9, Some(8)));
+        assert!(
+            laptop(merged_to_9, Some(9)),
+            "the same entry may bring changed notes"
+        );
         assert!(laptop(merged_to_9, Some(10)));
         ledger::act_as(None);
     }
