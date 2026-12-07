@@ -741,7 +741,7 @@ mod tests {
     use super::*;
     use crate::backup::auto;
     use crate::backup::testing::Pc;
-    use crate::constants::{ASSET_CACHE_DIR, AUTO_BACKUP_INTERVAL};
+    use crate::constants::ASSET_CACHE_DIR;
     use crate::db::repo::sessions;
 
     /// Points `pc` at a sync folder and returns the folder backups go in.
@@ -853,12 +853,7 @@ mod tests {
             .unwrap()
             .unwrap();
         assert!(backups_in(&root.join("laptop")).is_empty());
-        let start = auto::back_up_if_due(
-            &laptop.db,
-            &laptop.assets,
-            &laptop.context,
-            AUTO_BACKUP_INTERVAL,
-        );
+        let start = auto::back_up_at_start(&laptop.db, &laptop.assets, &laptop.context);
         assert!(start.unwrap().is_none(), "no second backup at the start");
         assert_eq!(backups_in(&root.join("laptop")).len(), 1);
     }

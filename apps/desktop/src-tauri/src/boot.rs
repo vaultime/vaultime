@@ -308,22 +308,28 @@ pub fn start_upkeep<R: Runtime>(app: AppHandle<R>, database: Arc<Database>) {
     }
 }
 
-/// Checks every `AUTO_BACKUP_CHECK_INTERVAL` whether the daily automatic
-/// backup is due.
+/// Backs up at the start where a backup on quit may have been missed, see
+/// `back_up_at_start`, then checks every `AUTO_BACKUP_CHECK_INTERVAL` whether the daily
+/// automatic backup is due.
 pub fn start_automatic_backups(database: Arc<Database>, assets: AssetManager, context: AppContext) {
     let spawned = std::thread::Builder::new()
         .name("vaultime-auto-backup".into())
         .spawn(move || {
+            let mut checked = backup::auto::back_up_at_start(&database, &assets, &context);
             loop {
-                if let Err(error) =
-                    backup::auto::back_up_if_due(&database, &assets, &context, AUTO_BACKUP_INTERVAL)
-                {
+                if let Err(error) = checked {
                     log::warn!("automatic backup failed: {error}");
                 }
                 if let Err(error) = db::upkeep::optimize(&database) {
                     log::warn!("database statistics not refreshed: {error}");
                 }
                 std::thread::sleep(AUTO_BACKUP_CHECK_INTERVAL);
+                checked = backup::auto::back_up_if_due(
+                    &database,
+                    &assets,
+                    &context,
+                    AUTO_BACKUP_INTERVAL,
+                );
             }
         });
     if let Err(error) = spawned {

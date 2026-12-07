@@ -41,9 +41,17 @@ use crate::integrity;
 /// one is changing, and two uploads never continue the same entry. A merge
 /// holds it too, so it never copies into a database a restore replaced,
 /// though not while a cloud merge downloads the images of its games, and
-/// so do the backup for paired devices and the phone's usage read. It is
-/// the lock of `db`, the app's own database, never of a staged copy.
+/// so do the automatic backups, the one for paired devices and the phone's
+/// usage read. It is the lock of `db`, the app's own database, never of a
+/// staged copy.
 pub(crate) fn ledger_moves(db: &Database) -> LedgerMoves<'_> {
+    #[cfg(test)]
+    if let Some(waits) = WAITS_FOR_LEDGER.with(|waits| waits.borrow().clone()) {
+        if let Some(guard) = db.ledger_lock().try_lock() {
+            return guard;
+        }
+        let _ = waits.send(());
+    }
     db.ledger_lock().lock()
 }
 
@@ -55,6 +63,14 @@ pub(crate) fn ledger_moves_until(db: &Database, until: Instant) -> Option<Ledger
 
 /// What `ledger_moves` holds.
 pub(crate) type LedgerMoves<'db> = parking_lot::MutexGuard<'db, ()>;
+
+#[cfg(test)]
+thread_local! {
+    /// Told when `ledger_moves` on this thread finds the lock taken and
+    /// waits for it, for tests of what waits.
+    pub(crate) static WAITS_FOR_LEDGER: std::cell::RefCell<Option<std::sync::mpsc::Sender<()>>> =
+        const { std::cell::RefCell::new(None) };
+}
 
 /// Whether this device holds something of the player's own worth keeping:
 /// play it recorded, manual sessions included, or a change the player made

@@ -11,7 +11,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime};
 
 use chrono::{NaiveDateTime, Utc};
@@ -21,8 +21,8 @@ use super::{BACKUP_MANIFEST_FILE, DATABASE_FILE, LocalBackupSummary, export_back
 use crate::AppContext;
 use crate::assets::AssetManager;
 use crate::constants::{
-    AUTO_BACKUP_DIR, AUTO_BACKUP_ENABLED_SETTING, AUTO_BACKUP_FOLDER_SETTING, AUTO_BACKUP_KEEP,
-    AUTO_BACKUP_ON_QUIT_MIN_AGE, AUTO_BACKUP_PREFIX, AUTO_BACKUP_UNFINISHED_AGE,
+    AUTO_BACKUP_DIR, AUTO_BACKUP_ENABLED_SETTING, AUTO_BACKUP_FOLDER_SETTING, AUTO_BACKUP_INTERVAL,
+    AUTO_BACKUP_KEEP, AUTO_BACKUP_ON_QUIT_MIN_AGE, AUTO_BACKUP_PREFIX, AUTO_BACKUP_UNFINISHED_AGE,
     PAIRED_BACKUP_KEEP, PAIRED_BACKUP_PREFIX, SAFETY_BACKUP_KEEP, SAFETY_BACKUP_PREFIX,
 };
 use crate::db::connection::Database;
@@ -76,7 +76,8 @@ pub fn enabled(db: &Database) -> bool {
 
 /// Held while an automatic backup is written. The daily check, the backup on
 /// quit and the one before a merge may overlap, and each prunes the folder,
-/// which would take a backup the others are still writing.
+/// which would take a backup the others are still writing. Taken after the
+/// ledger lock of `ledger_moves`, never before it.
 static RUNNING: Mutex<()> = Mutex::new(());
 
 /// Makes an automatic backup when the newest one is at least `min_age` old
@@ -88,12 +89,31 @@ pub fn back_up_if_due(
     app_context: &AppContext,
     min_age: Duration,
 ) -> Result<Option<LocalBackupSummary>> {
-    back_up(db, asset_manager, app_context, min_age, true)
+    back_up(db, asset_manager, app_context, min_age, false)
+}
+
+/// The check when the app starts. On a desktop it backs up as quitting would
+/// have, once the newest is `AUTO_BACKUP_ON_QUIT_MIN_AGE` old and something
+/// changed since, so the play of a session whose backup on quit was skipped,
+/// or that ended in a crash or a power cut, gets one now. A phone, which
+/// makes no backup on quit, keeps to the daily one, as its seven backups
+/// would otherwise cover only the last few starts.
+pub fn back_up_at_start(
+    db: &Database,
+    asset_manager: &AssetManager,
+    app_context: &AppContext,
+) -> Result<Option<LocalBackupSummary>> {
+    let min_age = if cfg!(mobile) {
+        AUTO_BACKUP_INTERVAL
+    } else {
+        AUTO_BACKUP_ON_QUIT_MIN_AGE
+    };
+    back_up_if_due(db, asset_manager, app_context, min_age)
 }
 
 /// The backup on quit. It leaves the sync folder to the check at the next
 /// start, so a folder that is away, like a NAS that is off, cannot hold up
-/// quitting.
+/// quitting, and so does a merge or an upload that runs meanwhile.
 pub fn back_up_on_quit(
     db: &Database,
     asset_manager: &AssetManager,
@@ -104,7 +124,7 @@ pub fn back_up_on_quit(
         asset_manager,
         app_context,
         AUTO_BACKUP_ON_QUIT_MIN_AGE,
-        false,
+        true,
     )
 }
 
@@ -113,14 +133,29 @@ fn back_up(
     asset_manager: &AssetManager,
     app_context: &AppContext,
     min_age: Duration,
-    to_sync_folder: bool,
+    quitting: bool,
 ) -> Result<Option<LocalBackupSummary>> {
-    let _running = RUNNING.lock().unwrap_or_else(PoisonError::into_inner);
-
+    // A merge or an upload may hold the ledger for long, and quitting never
+    // waits, also not for the database a merge copies into, which reading a
+    // setting would.
+    let quit_ledger = if quitting {
+        let Some(ledger) = free_ledger(db) else {
+            info!("a merge or an upload runs, so the backup waits for the next start");
+            return Ok(None);
+        };
+        Some(ledger)
+    } else {
+        None
+    };
     if !enabled(db) {
         return Ok(None);
     }
+    // Made before the locks, as a folder that is away may take long to say so.
     let folder = made_folder(db, app_context)?;
+    // A restore moves the ledger, which a backup must not read halfway.
+    let _ledger = quit_ledger.unwrap_or_else(|| super::ledger_moves(db));
+    let _running = running();
+    let to_sync_folder = !quitting;
     let device = this_pc()?;
     if newest_age(&folder, &device).is_some_and(|age| age < min_age) {
         // A sync folder that was away gets the newest backup once it is back.
@@ -147,6 +182,15 @@ fn back_up(
     Ok(Some(summary))
 }
 
+fn running() -> MutexGuard<'static, ()> {
+    RUNNING.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The ledger lock of `ledger_moves`, when it is free now.
+fn free_ledger(db: &Database) -> Option<super::LedgerMoves<'_>> {
+    db.ledger_lock().try_lock()
+}
+
 /// Copies an automatic backup into the sync folder, if one is set. One that
 /// is away, like a NAS that is off, gets a backup at a later check.
 fn copy_to_sync_folder(db: &Database, backup: &Path) {
@@ -157,12 +201,13 @@ fn copy_to_sync_folder(db: &Database, backup: &Path) {
 
 /// Saves a backup before a merge in the data folder, also when daily backups
 /// are off, so a restore can undo the merge. It never goes to the sync folder.
+/// The merge holds the ledger lock already.
 pub fn back_up_before_merge(
     db: &Database,
     asset_manager: &AssetManager,
     app_context: &AppContext,
 ) -> Result<LocalBackupSummary> {
-    let _running = RUNNING.lock().unwrap_or_else(PoisonError::into_inner);
+    let _running = running();
     let folder = made_data_folder(app_context)?;
     write_backup(db, asset_manager, app_context, &folder, &BEFORE_MERGE)
 }
@@ -183,7 +228,7 @@ pub fn for_paired(
     let daily_folder = Some(folder(db, &app_context.app_dir)).filter(|folder| folder.is_dir());
     // A restore moves the ledger, which a backup must not read halfway.
     let _ledger = super::ledger_moves(db);
-    let _running = RUNNING.lock().unwrap_or_else(PoisonError::into_inner);
+    let _running = running();
     let folder = made_data_folder(app_context)?;
     let device = this_pc()?;
     let paired = newest_of(&folder, &device, &PAIRED);
@@ -221,7 +266,7 @@ pub(crate) fn back_up_now(
     asset_manager: &AssetManager,
     app_context: &AppContext,
 ) -> Result<LocalBackupSummary> {
-    let _running = RUNNING.lock().unwrap_or_else(PoisonError::into_inner);
+    let _running = running();
     let folder = made_folder(db, app_context)?;
     write_backup(db, asset_manager, app_context, &folder, &DAILY)
 }
@@ -233,8 +278,11 @@ pub fn back_up_to_sync_folder(
     asset_manager: &AssetManager,
     app_context: &AppContext,
 ) -> Result<LocalBackupSummary> {
-    let _running = RUNNING.lock().unwrap_or_else(PoisonError::into_inner);
+    // Made before the locks, as a folder that is away may take long to say so.
     let folder = made_folder(db, app_context)?;
+    // A restore moves the ledger, which a backup must not read halfway.
+    let _ledger = super::ledger_moves(db);
+    let _running = running();
     let summary = write_backup(db, asset_manager, app_context, &folder, &DAILY)?;
     super::folder::publish(db, Path::new(&summary.backup_path))?;
     Ok(summary)
@@ -428,6 +476,8 @@ fn prune(folder: &Path, kind: &Kind, device: &str) {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::mpsc;
+
     use super::*;
     use crate::constants::ASSET_CACHE_DIR;
 
@@ -639,6 +689,103 @@ mod tests {
             "a recovery starts from the newest of either sort"
         );
         fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn quitting_never_waits_for_a_merge() {
+        let pc = crate::backup::testing::Pc::new("desktop");
+        let game = pc.game("Hades", None);
+        pc.play(&game, 30);
+        std::thread::scope(|scope| {
+            // A merge holds the ledger and copies into the database.
+            let merging = super::super::ledger_moves(&pc.db);
+            let (copying, copied) = mpsc::channel::<()>();
+            let (started, start) = mpsc::channel();
+            let db = &pc.db;
+            scope.spawn(move || {
+                db.with_conn(|_| {
+                    started.send(()).unwrap();
+                    let _ = copied.recv();
+                    Ok(())
+                })
+            });
+            start.recv().unwrap();
+            let (done, quit) = mpsc::channel();
+            let pc = &pc;
+            scope.spawn(move || {
+                pc.act();
+                let _ = done.send(
+                    back_up_on_quit(&pc.db, &pc.assets, &pc.context)
+                        .is_ok_and(|made| made.is_none()),
+                );
+            });
+            let skipped = quit
+                .recv_timeout(Duration::from_secs(5))
+                .expect("quitting waited for the merge");
+            assert!(skipped, "the backup waits for the next start");
+            drop(copying);
+            drop(merging);
+        });
+        assert!(
+            back_up_on_quit(&pc.db, &pc.assets, &pc.context)
+                .unwrap()
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn a_backup_quitting_skipped_comes_at_the_next_start() {
+        let pc = crate::backup::testing::Pc::new("desktop");
+        let game = pc.game("Hades", None);
+        pc.play(&game, 30);
+        let made = back_up_if_due(&pc.db, &pc.assets, &pc.context, Duration::ZERO)
+            .unwrap()
+            .unwrap();
+        // Two hours later, after more play, a merge held the ledger as
+        // Vaultime quit.
+        fs::File::options()
+            .write(true)
+            .open(Path::new(&made.backup_path).join(BACKUP_MANIFEST_FILE))
+            .unwrap()
+            .set_modified(SystemTime::now() - Duration::from_hours(2))
+            .unwrap();
+        pc.play(&game, 10);
+        let held = super::super::ledger_moves(&pc.db);
+        assert!(
+            back_up_on_quit(&pc.db, &pc.assets, &pc.context)
+                .unwrap()
+                .is_none()
+        );
+        drop(held);
+
+        let start = || back_up_at_start(&pc.db, &pc.assets, &pc.context).unwrap();
+        assert!(start().is_some());
+        assert!(start().is_none(), "nothing changed since");
+    }
+
+    #[test]
+    fn the_daily_check_waits_for_the_ledger() {
+        let pc = crate::backup::testing::Pc::new("desktop");
+        let game = pc.game("Hades", None);
+        pc.play(&game, 30);
+        let data = pc.context.app_dir.join(AUTO_BACKUP_DIR);
+        std::thread::scope(|scope| {
+            // A restore moves the ledger.
+            let restoring = super::super::ledger_moves(&pc.db);
+            let (waits, waiting) = mpsc::channel();
+            let pc = &pc;
+            let checking = scope.spawn(move || {
+                pc.act();
+                super::super::WAITS_FOR_LEDGER.with(|hook| *hook.borrow_mut() = Some(waits));
+                back_up_if_due(&pc.db, &pc.assets, &pc.context, Duration::ZERO)
+            });
+            waiting
+                .recv()
+                .expect("the check read the ledger while it moved");
+            assert!(backups_of(&data, &DAILY).is_empty());
+            drop(restoring);
+            assert!(checking.join().unwrap().unwrap().is_some());
+        });
     }
 
     #[test]

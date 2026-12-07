@@ -639,7 +639,8 @@ pub const PAIRED_BACKUP_PREFIX: &str = "vaultime-paired";
 pub const PAIRED_BACKUP_KEEP: usize = 2;
 /// Age of the newest automatic backup at which the daily one is due.
 pub const AUTO_BACKUP_INTERVAL: Duration = Duration::from_hours(24);
-/// Quitting makes a backup only when the last one is at least this old.
+/// Quitting, and the check at the next start in its place, make a backup
+/// only when the last one is at least this old.
 pub const AUTO_BACKUP_ON_QUIT_MIN_AGE: Duration = Duration::from_hours(1);
 /// Time a program from a game folder runs in front before Discover offers
 /// it. Same as `SEEN_RUNNING_MIN_MS` in `lib/constants.ts`.
