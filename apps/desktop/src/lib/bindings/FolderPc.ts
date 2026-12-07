@@ -13,8 +13,8 @@ name: string | null, backup_id: string, backup_created_at: string, sessions_coun
  */
 this_pc: boolean, 
 /**
- * Whether this PC merged a backup of it before, so its newer backups
- * come in by themselves.
+ * Whether this device trusts keys of it, from a merge, a pairing or the
+ * code a phone joined by, so its newer backups come in by themselves.
  */
 merged_before: boolean, 
 /**

@@ -22,7 +22,7 @@ Three ways bring your devices together, and you can use more than one at a time.
 1. Install Vaultime on the phone and give it usage access when it asks, so it can read how long your games ran.
 2. Bring it together with your PC. On a phone, Settings is the icon at the top of Home, and Cloud joins it once cloud backup is on, see [On a phone](library.md#on-a-phone-or-in-a-narrow-window).
    - At home: on the PC, open Settings, Devices at home, pick **Add a device** and **Show the code**. On the phone, open Settings, Devices at home and pick **Scan a code**, or **Type the code** there to type the address and the code the PC shows where the camera cannot scan. Pick **Let it pair** on the PC.
-   - With cloud backup: on a PC that is signed in, open Cloud, pick **Add a phone** under Your devices and **Show the code**. On the phone, turn on **Use cloud backup** under Settings, Cloud backup, then open Cloud and pick **Scan a code**. Pick **Let it in** on the PC once both show the same digits. Where the camera cannot scan, sign in on the phone with your username and password under Your server instead.
+   - With cloud backup: on a PC that is signed in, open Cloud, pick **Add a phone** under Your devices and **Show the code**. On the phone, turn on **Use cloud backup** under Settings, Cloud backup, then open Cloud and pick **Scan a code**. Pick **Let it in** on the PC once both show the same digits. Where the camera cannot scan, sign in on the phone with your username and password under Your server instead. From then on the play of each comes in on the other by itself, with no merge to start: the phone's within the hour after it backed up, which it does while Vaultime is open on it, and the PC's with its daily cloud backup.
 3. The phone syncs each time Vaultime comes to the front and every 15 minutes while it stays there, and with a PC at home also right after it wrote new play. Android stops Vaultime behind other apps, so open it now and then.
 
 A phone is a device of its own. Its play shows on your PCs beside theirs, and it never takes the place of another device.
@@ -31,7 +31,7 @@ A phone is a device of its own. Its play shows on your PCs beside theirs, and it
 
 1. Install Vaultime on the new PC.
 2. Bring it together with your other PCs in one of the ways above: pick **Pair with another PC** under Devices at home and type the address and the code the first PC shows, choose the same sync folder, or sign in to the same cloud account.
-3. A PC that paired takes in the other one's play by itself. From a sync folder or the cloud, the first merge of each other PC waits for you: pick **Merge** on its row. After that its newer play comes in by itself.
+3. A PC that paired takes in the other one's play by itself, also from a sync folder or the cloud. From those, the first merge of each other PC that did not pair waits for you: pick **Merge** on its row. After that its newer play comes in by itself.
 
 ## Replace a PC
 

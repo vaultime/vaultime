@@ -15,7 +15,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { LINK_POLL_MS } from "@/lib/constants";
-import { ANY_DEVICE, DEVICE } from "@/lib/platform";
+import { DEVICE } from "@/lib/platform";
 import { protectWindow } from "@/lib/tauri";
 import type { LinkEnd, LinkStatus, OpenedLink } from "@/lib/types";
 import { describeError } from "@/lib/utils";
@@ -199,7 +199,7 @@ function PhoneLinkContent({ onClose, onJoined }: { onClose: () => void; onJoined
           <DialogTitle>{joined ? `${name} joined` : `Letting ${status.name || "the phone"} in`}</DialogTitle>
           <DialogDescription>
             {joined
-              ? `It backs up as a device of its own, and its play comes in like that of your ${ANY_DEVICE}s.`
+              ? `It backs up as a device of its own. From now on its play comes in here by itself within the hour after it backed up, which it does while Vaultime is open on it, and this ${DEVICE}'s play reaches it with the daily cloud backup.`
               : "Waiting for the phone to sign in."}
           </DialogDescription>
         </DialogHeader>

@@ -114,6 +114,7 @@ pub(crate) use trust::own_pins;
 pub(crate) use trust::seen_pcs;
 pub(crate) use trust::session_problem;
 pub(crate) use trust::trust_keys;
+pub(crate) use trust::trusted_devices;
 
 /// The first entry of every ledger. It names the PC the key belongs to.
 const ENTRY_BEGAN: &str = "began";

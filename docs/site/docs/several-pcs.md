@@ -13,7 +13,7 @@ Play on more than one PC and bring it together in one history. Each PC keeps rec
 Vaultime saves a backup of this PC before each merge, so restoring that backup undoes it. These backups sit in the folder of the automatic backups, named `vaultime-safety`, and the newest three are kept, apart from the seven daily ones, so merges never push those out. Merge again later and only what is new comes in. Sessions you removed here never come back.
 
 > [!NOTE]
-> A merge is not a sync. The other PC never changes. A backup you pick merges only when you start it, and from a sync folder or the cloud only the first merge of a PC waits for you.
+> A merge is not a sync. The other PC never changes. A backup you pick merges only when you start it, and from a sync folder or the cloud only the first merge of a PC waits for you, none of a device this PC trusts already, like one it paired with or a phone that joined by its code.
 
 ### From a sync folder
 

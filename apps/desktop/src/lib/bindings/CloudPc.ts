@@ -10,9 +10,9 @@ export type CloudPc = { device_id: string,
  */
 name: string | null, backup_id: string, backup_created_at: string, sessions_count: number, 
 /**
- * Whether this PC merged a backup of it before, so its newer backups
- * come in by themselves. Its sessions coming along in another PC's
- * backup do not count.
+ * Whether this device trusts keys of it, from a merge, a pairing or the
+ * code a phone joined by, so its newer backups come in by themselves.
+ * Its sessions coming along in another device's backup do not count.
  */
 merged_before: boolean, 
 /**

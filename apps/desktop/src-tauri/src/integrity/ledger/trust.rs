@@ -128,6 +128,12 @@ pub(super) fn all_trusted(conn: &Connection) -> Result<HashMap<String, HashSet<S
     Ok(trusted)
 }
 
+/// The PCs this PC's own ledgers trust keys of, from a merge, a pairing or
+/// the code a phone joined by, whose newer backups come in by themselves.
+pub(crate) fn trusted_devices(conn: &Connection) -> Result<HashSet<String>> {
+    Ok(all_trusted(conn)?.into_keys().collect())
+}
+
 /// The PCs this PC has seen: those with sessions here and those merged.
 fn seen_devices(conn: &Connection) -> Result<HashSet<String>> {
     let mut stmt = conn

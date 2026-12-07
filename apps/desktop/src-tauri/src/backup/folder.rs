@@ -67,8 +67,8 @@ pub struct FolderPc {
     pub sessions_count: i64,
     /// Whether the folder is this PC's own.
     pub this_pc: bool,
-    /// Whether this PC merged a backup of it before, so its newer backups
-    /// come in by themselves.
+    /// Whether this device trusts keys of it, from a merge, a pairing or the
+    /// code a phone joined by, so its newer backups come in by themselves.
     pub merged_before: bool,
     /// Whether the backup is another one than the one merged from the sync
     /// folder last.
@@ -292,6 +292,7 @@ pub fn list_pcs(db: &Database) -> Result<Vec<FolderPc>> {
     };
     let this = ledger::this_device()?;
     let merged = merge::merged(db);
+    let trusted = db.with_conn(ledger::trusted_devices)?;
     let known: HashMap<String, Device> = devices::list_devices(db)?
         .into_iter()
         .map(|device| (device.id.clone(), device))
@@ -323,7 +324,7 @@ pub fn list_pcs(db: &Database) -> Result<Vec<FolderPc>> {
             backup_id: manifest.backup_id,
             sessions_count: manifest.sessions_count,
             this_pc: device_id == this,
-            merged_before: record.is_some(),
+            merged_before: trusted.contains(&device_id),
             backup_created_at: manifest.created_at,
             device_id,
         });
@@ -899,6 +900,31 @@ mod tests {
         )
         .unwrap();
         assert!(newer(&desktop.db));
+    }
+
+    #[test]
+    fn a_pc_trusted_by_a_pairing_comes_in_by_itself_without_a_merge_before() {
+        let (laptop, desktop, _root) = two_pcs();
+        let game = laptop.game("Hades", Some("1145360"));
+        let session = laptop.play(&game, 30);
+        publish(&laptop.db, &back_up(&laptop)).unwrap();
+        laptop.act();
+        let keys = ledger::own_keys().unwrap();
+
+        desktop.act();
+        let due = || merge_due(&desktop.db, &desktop.assets, &desktop.context).unwrap();
+        assert!(
+            due().is_empty(),
+            "a PC this one never trusted waits for the player"
+        );
+        desktop
+            .db
+            .with_conn(|conn| ledger::trust_keys(conn, "laptop", &keys))
+            .unwrap();
+        let done = due();
+        assert_eq!(done.len(), 1);
+        assert_eq!((done[0].outcome, done[0].sessions_added), ("merged", 1));
+        assert_eq!(desktop.status(&session), crate::integrity::STATUS_LOCAL);
     }
 
     #[test]

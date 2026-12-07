@@ -60,9 +60,9 @@ pub struct CloudPc {
     pub backup_id: String,
     pub backup_created_at: String,
     pub sessions_count: i64,
-    /// Whether this PC merged a backup of it before, so its newer backups
-    /// come in by themselves. Its sessions coming along in another PC's
-    /// backup do not count.
+    /// Whether this device trusts keys of it, from a merge, a pairing or the
+    /// code a phone joined by, so its newer backups come in by themselves.
+    /// Its sessions coming along in another device's backup do not count.
     pub merged_before: bool,
     /// Whether the backup may bring what no merge here brought yet: another
     /// backup than the one merged from the cloud last, whose ledger goes
@@ -99,6 +99,7 @@ fn cloud_pcs(
 ) -> Result<Vec<CloudPc>> {
     let this = ledger::this_device()?;
     let merged = merge::merged(db);
+    let trusted = db.with_conn(ledger::trusted_devices)?;
     let known: HashMap<String, Device> = devices::list_devices(db)?
         .into_iter()
         .map(|device| (device.id.clone(), device))
@@ -136,7 +137,7 @@ fn cloud_pcs(
                     .as_ref()
                     .and_then(|metadata| metadata.get("sessions_count")?.as_i64())
                     .unwrap_or_default(),
-                merged_before: record.is_some(),
+                merged_before: trusted.contains(device),
                 newer: record.is_none_or(|record| {
                     record.newer_in_cloud(&backup.id, listed_head(backup).as_ref())
                 }),
@@ -533,6 +534,13 @@ mod tests {
         let deck = cloud_pcs(&db, &backups(), &[KEY]).unwrap().remove(1);
         assert_eq!(deck.device_id, "deck");
         assert!(!deck.merged_before && deck.newer);
+        // Its keys trusted, as after a pairing or the code it joined by, its
+        // backups come in by themselves without a merge before.
+        let keys = HashSet::from(["deck key".to_owned()]);
+        db.with_conn(|conn| ledger::trust_keys(conn, "deck", &keys))
+            .unwrap();
+        let deck = cloud_pcs(&db, &backups(), &[KEY]).unwrap().remove(1);
+        assert!(deck.merged_before && deck.newer);
 
         // Merged before: newer by the backup and its ledger, never by the
         // clock of the PC that made it.
@@ -542,9 +550,7 @@ mod tests {
             backups[1].writer_key = sequence.map(|_| "key".to_owned());
             backups[1].head_sequence = sequence;
             backups[1].head_hash = sequence.map(|_| "hash".to_owned());
-            let laptop = cloud_pcs(&db, &backups, &[KEY]).unwrap().remove(0);
-            assert!(laptop.merged_before);
-            laptop.newer
+            cloud_pcs(&db, &backups, &[KEY]).unwrap().remove(0).newer
         };
         // As Vaultime 0.7 noted it, the time alone, which a look inside settles.
         assert!(laptop(r#"{"laptop":"2026-10-20T10:00:00.000Z"}"#, None));
