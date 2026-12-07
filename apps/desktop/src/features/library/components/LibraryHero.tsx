@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { ArrowRight } from "lucide-react";
+import { HowPlayCounts } from "@/components/layout/FirstPlay";
 import {
   TintedButton,
   TintedHeader,
@@ -57,13 +58,13 @@ export function LibraryHero(props: HeroProps) {
   if (props.kind === "unplayed") {
     return (
       <TintedHeader tint={BRAND_TINT}>
+        {/* A phone sees no game run, it counts them from the usage history. */}
         <TintedOverline tint={BRAND_TINT}>
-          Watching {numberWords(props.gameCount)} game{props.gameCount === 1 ? "" : "s"}
+          {CAN.trackLive ? "Watching" : "Counting"} {numberWords(props.gameCount)} game{props.gameCount === 1 ? "" : "s"}
         </TintedOverline>
         <TintedTitle tint={BRAND_TINT} text="Nothing played yet" />
         <TintedSentence tint={BRAND_TINT}>
-          Start any game from your library, however you usually launch it, and the clock starts
-          on its own.
+          <HowPlayCounts />
         </TintedSentence>
         <div className="mt-7 flex flex-wrap gap-3">
           <TintedButton tint={BRAND_TINT} solid onClick={props.onDiscover}>

@@ -11,8 +11,13 @@ beforeAll(() => loadSampleData("?mock=unplayed"));
 const heading = (name: string) => screen.findByRole("heading", { level: 1, name }, { timeout: 8000 });
 
 describe("a library whose games wait for their first session", () => {
-  it("says on the journal and the stats that starting a game is enough", { timeout: 20_000 }, async () => {
-    const { at, navigate } = openApp("/journal");
+  it("says on Home, the journal and the stats that starting a game is enough", { timeout: 20_000 }, async () => {
+    const { at, navigate } = openApp("/home");
+    const hero = (await heading("Nothing played yet")).closest("section");
+    expect(hero?.textContent).toContain("Watching");
+    expect(hero?.textContent).toContain("Start a game of your library however you usually do, and the clock starts on its own.");
+
+    navigate("/journal");
     await heading("This week");
     const journal = screen.getByRole("region", { name: "Your first session starts the journal" });
     expect(journal.textContent).toContain("Start a game of your library however you usually do, and the clock starts on its own.");

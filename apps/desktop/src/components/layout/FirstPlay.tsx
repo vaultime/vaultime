@@ -11,6 +11,16 @@ import { useTextWidth } from "@/lib/use-width";
 import { cn } from "@/lib/utils";
 
 /**
+ * How the games of the library come to count: from their start on a
+ * desktop, which sees them run, from the usage history on a phone.
+ */
+export function HowPlayCounts() {
+  return CAN.trackLive
+    ? "Start a game of your library however you usually do, and the clock starts on its own."
+    : `Vaultime counts your games from the usage history of this ${DEVICE}.`;
+}
+
+/**
  * What a page of play shows before the first session: what fills it, a way
  * to find the games, and the shape the page takes, empty but for today.
  */
@@ -35,11 +45,7 @@ export function FirstPlay({
         <h2 className="font-display text-lg leading-tight">{title}</h2>
         <p className="font-prose mt-2 max-w-[calc(600px*var(--body-growth))] text-lead leading-[1.45] text-pretty text-soft">
           {children}{" "}
-          {hasGames
-            ? CAN.trackLive
-              ? "Start a game of your library however you usually do, and the clock starts on its own."
-              : `Vaultime counts your games from the usage history of this ${DEVICE}.`
-            : "Find your games first, and Vaultime keeps time for them from then on."}
+          {hasGames ? <HowPlayCounts /> : "Find your games first, and Vaultime keeps time for them from then on."}
         </p>
         <div className="mt-5 flex flex-wrap gap-2.5">
           <Button onClick={() => void navigate("/library?discover=1")}>Discover games</Button>

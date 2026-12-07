@@ -6,7 +6,7 @@ Home shows what you play now, All games holds every game, and the rail on the le
 
 Home leads with the game you play now, or the one you played last, in the colors of its cover, and says how far its next [hour mark](game-pages.md#totals) is once it gets close. Below it are your last seven days in numbers, with the time played, the share of it that was active, the sessions and the longest one, and a shelf of the games you played lately, which ends with a link to all your games.
 
-With no games yet, Home says **Start your library** and offers **Discover games** and **Add a game**.
+With no games yet, Home says **Start your library** and offers **Discover games** and, on a PC, **Add a game**. With games that were never played, it says **Nothing played yet**: on a PC that starting one is enough, on a phone that Vaultime counts them from its usage history.
 
 ## The rail
 
