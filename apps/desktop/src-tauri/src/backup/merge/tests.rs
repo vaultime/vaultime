@@ -185,6 +185,74 @@ fn a_backup_without_its_images_fetches_only_those_of_games_on_their_own() {
 }
 
 #[test]
+fn the_same_play_written_again_under_another_id_comes_in_once() {
+    let desktop = Pc::new("desktop");
+    let phone = Pc::new("phone");
+    let game = phone.game("Celeste", None);
+    let first = phone.play_at(&game, "2026-11-02T18:00:00Z", 40);
+    desktop.merge(&phone.back_up(), &[]);
+
+    // As after a restore of an older backup, the phone writes the same play
+    // again from its usage history, under a new id.
+    let again = phone.play_at(&game, "2026-11-02T18:00:00Z", 40);
+    let later = phone.play_at(&game, "2026-11-02T19:00:00Z", 10);
+    let backup = phone.back_up();
+    let preview = desktop.preview(&backup).unwrap();
+    assert_eq!((preview.new_sessions, preview.already_here), (1, 2));
+    desktop.merge(&backup, &[]);
+    assert_eq!(desktop.status(&first), STATUS_LOCAL);
+    assert_eq!(desktop.status(&again), "missing");
+    assert_eq!(desktop.status(&later), STATUS_LOCAL);
+
+    // A copy here that fails its check keeps no sound one out.
+    let third = phone.play_at(&game, "2026-11-03T18:00:00Z", 40);
+    desktop.merge(&phone.back_up(), &[]);
+    desktop.act();
+    desktop
+        .db
+        .with_conn(|conn| {
+            conn.execute(
+                "UPDATE session_events SET payload_json = '{}' WHERE session_id = ?1",
+                [&third],
+            )
+            .map_err(map_db)
+        })
+        .unwrap();
+    let fourth = phone.play_at(&game, "2026-11-03T18:00:00Z", 40);
+    desktop.merge(&phone.back_up(), &[]);
+    assert_eq!(desktop.status(&fourth), STATUS_LOCAL);
+}
+
+#[test]
+fn a_pc_whose_clock_was_set_back_keeps_both_sessions_that_overlap() {
+    let desktop = Pc::new("desktop");
+    let laptop = Pc::new("laptop");
+    let game = laptop.game("Hades", None);
+    let first = laptop.play_at(&game, "2026-11-02T18:00:00Z", 40);
+    desktop.merge(&laptop.back_up(), &[]);
+    let overlapping = laptop.play_at(&game, "2026-11-02T18:20:00Z", 30);
+    desktop.merge(&laptop.back_up(), &[]);
+    assert_eq!(desktop.status(&first), STATUS_LOCAL);
+    assert_eq!(desktop.status(&overlapping), STATUS_LOCAL);
+}
+
+#[test]
+fn two_copies_of_the_same_play_in_one_backup_come_in_once() {
+    let desktop = Pc::new("desktop");
+    let phone = Pc::new("phone");
+    let game = phone.game("Celeste", None);
+    let one = phone.play_at(&game, "2026-11-02T18:00:00Z", 40);
+    let other = phone.play_at(&game, "2026-11-02T18:00:00Z", 40);
+    let preview = desktop.preview(&phone.back_up()).unwrap();
+    assert_eq!((preview.new_sessions, preview.already_here), (1, 1));
+    desktop.merge(&phone.back_up(), &[]);
+    let kept = std::cmp::min(&one, &other);
+    let left = std::cmp::max(&one, &other);
+    assert_eq!(desktop.status(kept), STATUS_LOCAL);
+    assert_eq!(desktop.status(left), "missing");
+}
+
+#[test]
 fn merges_a_backup_file_as_a_phone_saves_one() {
     let desktop = Pc::new("desktop");
     let phone = Pc::new("phone");

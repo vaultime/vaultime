@@ -11,9 +11,10 @@ use crate::db::repo::map_db;
 use crate::db::repo::sessions::{row_to_session, stored_session};
 use crate::error::{Result, VaultimeError};
 use crate::integrity::{self, ledger};
+use crate::tracking::usage::USAGE_SOURCE;
 use chrono::Utc;
 use rusqlite::{Connection, OptionalExtension, params};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 /// Shown when the cloud hands out a backup older than one merged here. A
 /// backup file of that device still merges.
@@ -98,8 +99,11 @@ pub(super) fn plan(
         conflicts: Vec::new(),
         games: Vec::new(),
     };
-    let (wanted, staying) = sort_candidates(db, candidates, &mut preview)?;
-    let sessions = check_candidates(staged_db, &trust, wanted, staying, automatic, &mut preview)?;
+    let from_usage = staged_db.with_conn(read_from_usage)?;
+    let (wanted, staying) = sort_candidates(db, candidates, &from_usage, &mut preview)?;
+    let mut sessions =
+        check_candidates(staged_db, &trust, wanted, staying, automatic, &mut preview)?;
+    drop_doubles(&mut sessions, &from_usage, &mut preview);
     let (games, new_games) = games_coming(db, staged_db, &sessions)?;
     preview.games = games;
     preview.overlapping_manual = overlapping_manual(db, &sessions)?;
@@ -147,6 +151,7 @@ fn read_candidates(
 fn sort_candidates(
     db: &Database,
     candidates: Vec<Candidate>,
+    from_usage: &HashSet<String>,
     preview: &mut MergePreview,
 ) -> Result<Sorted> {
     let mut wanted = Vec::new();
@@ -167,7 +172,9 @@ fn sort_candidates(
                 preview.removed_here += 1;
                 continue;
             }
-            if ours.is_empty() {
+            if ours.is_empty() && recorded_again(conn, &session, from_usage)? {
+                preview.already_here += 1;
+            } else if ours.is_empty() {
                 wanted.push((session, Take::New, theirs));
             } else if ours == theirs {
                 if unvouched_here(conn, &session.id)? {
@@ -187,6 +194,137 @@ fn sort_candidates(
         Ok(())
     })?;
     Ok((wanted, staying))
+}
+
+/// The sessions of the backup a phone read from its usage history.
+fn read_from_usage(conn: &Connection) -> Result<HashSet<String>> {
+    let mut stmt = conn.prepare(
+        "SELECT session_id FROM session_events
+             WHERE sequence = 1 AND json_extract(payload_json, '$.source') = ?1",
+    )?;
+    let rows = stmt.query_map([USAGE_SOURCE], |row| row.get(0))?;
+    rows.collect::<rusqlite::Result<_>>().map_err(map_db)
+}
+
+/// Whether two sessions are the same play written twice under two ids: of
+/// the same device and game, overlapping, neither added by hand, and both
+/// read from a phone's usage history or with the same start and end. A
+/// phone that reads its history again after it restored an older backup of
+/// its own writes such a copy. A PC whose clock was set back may record two
+/// sessions of a game that overlap, which stay two.
+fn same_play(one: &Session, other: &Session, from_usage: &HashSet<String>) -> bool {
+    let (Some(one_end), Some(other_end)) = (&one.ended_at_wall, &other.ended_at_wall) else {
+        return false;
+    };
+    let read = from_usage.contains(&one.id) && from_usage.contains(&other.id);
+    let same_bounds = one.started_at_wall == other.started_at_wall && one_end == other_end;
+    one.id != other.id
+        && one.device_id == other.device_id
+        && one.game_id == other.game_id
+        && one.integrity_status != integrity::STATUS_MANUAL
+        && other.integrity_status != integrity::STATUS_MANUAL
+        && one.started_at_wall < *other_end
+        && other.started_at_wall < *one_end
+        && (read || same_bounds)
+}
+
+/// Whether a session not here by its id is play here already under another
+/// id, see `same_play`, in a copy here that passes its check. A copy here
+/// that fails its check never keeps a sound one out.
+fn recorded_again(
+    conn: &Connection,
+    session: &Session,
+    from_usage: &HashSet<String>,
+) -> Result<bool> {
+    let Some(ended) = &session.ended_at_wall else {
+        return Ok(false);
+    };
+    let mut stmt = conn.prepare_cached(
+        "SELECT * FROM sessions
+             WHERE device_id = ?1 AND game_id = ?2 AND id != ?3
+               AND ended_at_wall IS NOT NULL AND started_at_wall < ?4 AND ended_at_wall > ?5",
+    )?;
+    let overlapping = stmt
+        .query_map(
+            params![
+                session.device_id,
+                session.game_id,
+                session.id,
+                ended,
+                session.started_at_wall
+            ],
+            row_to_session,
+        )?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    // A copy here of a read session counts as read, as a phone writes its
+    // play only from its usage history.
+    let read_here: HashSet<String> = if from_usage.contains(&session.id) {
+        overlapping
+            .iter()
+            .map(|here| here.id.clone())
+            .chain([session.id.clone()])
+            .collect()
+    } else {
+        HashSet::new()
+    };
+    for here in &overlapping {
+        if same_play(
+            session,
+            here,
+            &read_here.union(from_usage).cloned().collect(),
+        ) && integrity::validate_session_history(conn, here)?.is_none()
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Leaves out a new session that is the same play as another new one of the
+/// backup, see `same_play`: the one that fails its check, else the one with
+/// the larger id, so every device keeps the same copy.
+fn drop_doubles(
+    sessions: &mut Vec<Planned>,
+    from_usage: &HashSet<String>,
+    preview: &mut MergePreview,
+) {
+    let mut by_game: HashMap<(&str, &str), Vec<usize>> = HashMap::new();
+    for (index, planned) in sessions.iter().enumerate() {
+        if matches!(planned.take, Take::New) {
+            let key = (
+                planned.session.device_id.as_str(),
+                planned.session.game_id.as_str(),
+            );
+            by_game.entry(key).or_default().push(index);
+        }
+    }
+    let mut dropped = HashSet::new();
+    for indexes in by_game.values() {
+        for (at, &one) in indexes.iter().enumerate() {
+            for &other in &indexes[at + 1..] {
+                if dropped.contains(&one) || dropped.contains(&other) {
+                    continue;
+                }
+                let (a, b) = (&sessions[one], &sessions[other]);
+                if !same_play(&a.session, &b.session, from_usage) {
+                    continue;
+                }
+                let keep_one = (a.vouched, std::cmp::Reverse(&a.session.id))
+                    > (b.vouched, std::cmp::Reverse(&b.session.id));
+                dropped.insert(if keep_one { other } else { one });
+            }
+        }
+    }
+    for &index in &dropped {
+        preview.new_sessions -= 1;
+        preview.already_here += 1;
+        preview.failing -= usize::from(!sessions[index].vouched);
+    }
+    let mut index = 0;
+    sessions.retain(|_| {
+        index += 1;
+        !dropped.contains(&(index - 1))
+    });
 }
 
 /// Whether this PC's copy of a session is sound but no pin of this PC

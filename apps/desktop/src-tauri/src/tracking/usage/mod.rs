@@ -17,4 +17,6 @@ mod tests;
 
 pub use clock::PhoneClock;
 pub use events::RawUsageEvent;
-pub use import::{ReadStart, UsageRead, WaitingPlay, read, read_start, read_until, reread_from};
+pub use import::{
+    ReadStart, USAGE_SOURCE, UsageRead, WaitingPlay, read, read_start, read_until, reread_from,
+};

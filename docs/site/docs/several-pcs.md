@@ -39,6 +39,7 @@ Sessions come over exactly as the other PC recorded them, byte for byte. This PC
 - A PC whose sessions came only through other PCs so far is taken at its word the same way on its first merge from the cloud, for the keys it registered there. From a backup you pick or the sync folder, Vaultime has nothing to check its key against, so you confirm it.
 - A PC this one trusts also vouches for the sessions it took in from PCs this one has no keys for.
 - A session that came through another device from a PC this one trusts counts only with that PC's own backup. A merge that runs by itself leaves it out for up to two days after it ended, so the rest comes in, and that PC's backup brings it vouched. One that waited longer makes the merge wait for you, as a session that fails its check does.
+- Two sessions of the same device and game that overlap, both read from a phone's usage history or with the same start and end, are the same play written twice, as by a phone that reads its history again after it restored an older backup of its own. Only one comes in, so the play counts once. A copy here that fails its check never keeps a sound one out, and sessions of a PC that only overlap, as after its clock was set back, stay two.
 - Only this PC's own keys count for its own sessions. A backup of this PC cannot be merged, and when you restore one, its keys vouch for nothing.
 
 ## New keys
