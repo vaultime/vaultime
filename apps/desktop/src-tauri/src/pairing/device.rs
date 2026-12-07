@@ -161,7 +161,7 @@ pub fn introduction(db: &Database) -> Result<Introduction> {
 /// waiting at most `idle` and the whole connection lasting
 /// `PAIRING_CONNECTION_SECS`.
 pub fn dial_any(addresses: &[String], idle: Duration) -> Result<(Timed, SocketAddr)> {
-    let mut last = None;
+    let mut answered = false;
     for address in addresses {
         let Ok(address) = address.parse::<SocketAddr>() else {
             continue;
@@ -171,12 +171,19 @@ pub fn dial_any(addresses: &[String], idle: Duration) -> Result<(Timed, SocketAd
                 let deadline = Instant::now() + Duration::from_secs(PAIRING_CONNECTION_SECS);
                 return Ok((Timed::new(stream, Limits::new(idle, deadline))?, address));
             }
-            Err(error) => last = Some(error),
+            Err(error) => {
+                answered = true;
+                warn!("the paired computer did not answer at {address}: {error}");
+            }
         }
     }
-    Err(VaultimeError::Offline(match last {
-        Some(error) => format!("The computer did not answer: {error}"),
-        None => "No address of the computer is known.".into(),
+    // Its address in the network at home may have changed, which only a
+    // new pairing tells this device.
+    Err(VaultimeError::Offline(if answered {
+        "The computer did not answer. If it is on and in this network, it may have a new address there: remove it under Devices at home and pair again.".into()
+    } else {
+        "No address of the computer is known. Remove it under Devices at home and pair again."
+            .into()
     }))
 }
 

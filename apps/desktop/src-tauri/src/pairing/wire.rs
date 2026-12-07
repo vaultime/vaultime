@@ -85,6 +85,36 @@ fn ended() -> VaultimeError {
     VaultimeError::Offline("The other device ended the connection.".into())
 }
 
+/// What a read or write of a timed stream fails with once the whole
+/// connection's time is up.
+#[derive(Debug)]
+struct Deadline;
+
+impl std::fmt::Display for Deadline {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the connection's time is up")
+    }
+}
+
+impl std::error::Error for Deadline {}
+
+/// Why a read or write broke off, as the player can act on it.
+fn broke(error: &io::Error) -> VaultimeError {
+    if matches!(error.get_ref(), Some(inner) if inner.is::<Deadline>()) {
+        // The images that came in stay, so the next sync takes only the rest.
+        return VaultimeError::Offline(
+            "The sync took longer than one connection may last. The next sync goes on with what is left."
+                .into(),
+        );
+    }
+    match error.kind() {
+        io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock => {
+            VaultimeError::Offline("The other device stopped answering.".into())
+        }
+        _ => ended(),
+    }
+}
+
 /// Whether `other` is a key a pairing can pin: one whose shared secret with
 /// any key depends on both, which a low-order point does not.
 pub fn usable_key(own: &Key, other: &Key) -> bool {
@@ -117,7 +147,7 @@ impl Limits {
         let (idle, deadline) = *self.0.lock().unwrap_or_else(PoisonError::into_inner);
         let left = deadline.saturating_duration_since(Instant::now());
         if left.is_zero() {
-            return Err(io::ErrorKind::TimedOut.into());
+            return Err(io::Error::new(io::ErrorKind::TimedOut, Deadline));
         }
         Ok(left.min(idle))
     }
@@ -167,9 +197,11 @@ pub struct Channel<S> {
 
 fn read_message<S: Read>(stream: &mut S, into: &mut Vec<u8>) -> Result<()> {
     let mut length = [0; 2];
-    stream.read_exact(&mut length).map_err(|_| ended())?;
+    stream
+        .read_exact(&mut length)
+        .map_err(|error| broke(&error))?;
     into.resize(usize::from(u16::from_be_bytes(length)), 0);
-    stream.read_exact(into).map_err(|_| ended())
+    stream.read_exact(into).map_err(|error| broke(&error))
 }
 
 fn write_message<S: Write>(stream: &mut S, message: &[u8]) -> Result<()> {
@@ -179,7 +211,7 @@ fn write_message<S: Write>(stream: &mut S, message: &[u8]) -> Result<()> {
         .write_all(&length.to_be_bytes())
         .and_then(|()| stream.write_all(message))
         .and_then(|()| stream.flush())
-        .map_err(|_| ended())
+        .map_err(|error| broke(&error))
 }
 
 fn builder<'a>(pattern: Pattern, own: &'a Key, prologue: &'a [u8]) -> Result<Builder<'a>> {
@@ -272,7 +304,7 @@ pub fn dial<S: Read + Write>(
 }
 
 fn write_message_byte<S: Write>(stream: &mut S, byte: u8) -> Result<()> {
-    stream.write_all(&[byte]).map_err(|_| ended())
+    stream.write_all(&[byte]).map_err(|error| broke(&error))
 }
 
 /// Answers a dial as the host. `secret` gives the secret of the code open
@@ -285,7 +317,9 @@ pub fn answer<S: Read + Write>(
     mut admit: impl FnMut(Pattern, &Key) -> bool,
 ) -> Result<(Pattern, Channel<S>)> {
     let mut byte = [0];
-    stream.read_exact(&mut byte).map_err(|_| ended())?;
+    stream
+        .read_exact(&mut byte)
+        .map_err(|error| broke(&error))?;
     let pattern = Pattern::from_byte(byte[0])
         .ok_or_else(|| VaultimeError::Invalid("A handshake of another kind.".into()))?;
     let prologue = prologue(pattern);
@@ -402,6 +436,37 @@ mod tests {
         channel.send(7, b"newest")?;
         let (kind, data) = channel.receive()?;
         Ok((kind, data, *channel.remote()))
+    }
+
+    #[test]
+    fn a_connection_says_whether_its_time_ran_out_the_other_side_went_quiet_or_left() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let ours = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (theirs, _) = listener.accept().unwrap();
+        let read = |limits: Limits| {
+            let mut timed = Timed::new(ours.try_clone().unwrap(), limits).unwrap();
+            read_message(&mut timed, &mut Vec::new())
+                .unwrap_err()
+                .user_message()
+        };
+        let later = std::time::Instant::now() + Duration::from_secs(10);
+        let out_of_time = read(Limits::new(
+            Duration::from_secs(1),
+            std::time::Instant::now(),
+        ));
+        assert!(
+            out_of_time.starts_with("The sync took longer"),
+            "{out_of_time}"
+        );
+        assert_eq!(
+            read(Limits::new(Duration::from_millis(50), later)),
+            "The other device stopped answering."
+        );
+        drop(theirs);
+        assert_eq!(
+            read(Limits::new(Duration::from_secs(1), later)),
+            "The other device ended the connection."
+        );
     }
 
     #[test]

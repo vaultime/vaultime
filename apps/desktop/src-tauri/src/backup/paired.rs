@@ -195,8 +195,13 @@ pub fn incoming(app_dir: &Path, device_id: &str, raw: Vec<u8>) -> Result<Incomin
     let refused = |why: &str| VaultimeError::Invalid(format!("The other device sent {why}."));
     let manifest: LocalBackupManifest =
         serde_json::from_slice(&raw).map_err(|_| refused("no backup"))?;
+    // As after the other device restored a backup of another PC and
+    // continued as it.
     if manifest.source_device_id != device_id {
-        return Err(refused("a backup of another device"));
+        return Err(VaultimeError::Invalid(
+            "The other device continues as another PC now. Remove it under Devices at home and pair again."
+                .into(),
+        ));
     }
     if !(1..=BACKUP_VERSION).contains(&manifest.backup_version) {
         return Err(VaultimeError::Invalid(
@@ -535,7 +540,7 @@ mod tests {
         let app_dir = &phone.context.app_dir;
         assert!(incoming(app_dir, "laptop", outgoing.manifest.clone()).is_ok());
         let other = incoming(app_dir, "desktop", outgoing.manifest.clone());
-        assert!(other.err().unwrap().to_string().contains("another device"));
+        assert!(other.err().unwrap().to_string().contains("as another"));
 
         let mut manifest: serde_json::Value = serde_json::from_slice(&outgoing.manifest).unwrap();
         manifest["backup_version"] = (BACKUP_VERSION + 1).into();
