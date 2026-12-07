@@ -237,7 +237,9 @@ fn enable_autostart(app: &tauri::AppHandle) {
 }
 
 /// The login item stores the path of the executable that enabled it, which an
-/// install to another folder leaves pointing at the old one.
+/// install to another folder leaves pointing at the old one. A copy macOS
+/// moved to start it leaves the item to the last copy that ran from where
+/// it lies, as the moved one is gone after a restart.
 fn refresh_autostart(app: &tauri::AppHandle) {
     use tauri_plugin_autostart::ManagerExt;
 
@@ -245,9 +247,23 @@ fn refresh_autostart(app: &tauri::AppHandle) {
     if !autolaunch.is_enabled().unwrap_or(false) || turned_off_by_desktop(app) {
         return;
     }
+    if std::env::current_exe().is_ok_and(|exe| moved_by_macos(&exe)) {
+        info!("runs from a copy macOS moved, the login item stays as it is");
+        return;
+    }
     if let Err(error) = autolaunch.enable() {
         log::warn!("could not update the login item: {error}");
     }
+}
+
+/// The folder macOS starts an app from that came with a download it does
+/// not trust yet, App Translocation, and removes again after a restart.
+const TRANSLOCATION_FOLDER: &str = "AppTranslocation";
+
+/// Whether `exe` runs from a copy macOS moved to start it.
+fn moved_by_macos(exe: &std::path::Path) -> bool {
+    exe.components()
+        .any(|part| part.as_os_str() == TRANSLOCATION_FOLDER)
 }
 
 /// Whether the desktop turned the login item off inside its file, which a
@@ -304,6 +320,18 @@ mod tests {
         assert!(!desktop_entry_off(&format!(
             "{entry}X-GNOME-Autostart-enabled=true\nHidden=false\n"
         )));
+    }
+
+    #[test]
+    fn tells_a_copy_macos_moved_to_start_it() {
+        let moved = |path: &str| moved_by_macos(std::path::Path::new(path));
+        assert!(moved(
+            "/private/var/folders/x1/0b9k/T/AppTranslocation/0F1E-4C2A/d/Vaultime.app/Contents/MacOS/Vaultime"
+        ));
+        assert!(!moved("/Applications/Vaultime.app/Contents/MacOS/Vaultime"));
+        assert!(!moved(
+            "/Users/kim/AppTranslocations/Vaultime.app/Contents/MacOS/Vaultime"
+        ));
     }
 
     /// Runs on the Mac runner of CI, where macOS has to know the call and
