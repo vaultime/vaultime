@@ -16,6 +16,7 @@ const IDLE: Record<string, { title: string; description: string }> = {
   x11_input: { title: "X11 input events", description: "The time since the last key press, click or mouse move." },
   x11: { title: "X11 idle timer", description: "The idle time X11 reports." },
   gnome_dbus: { title: "GNOME idle monitor", description: "The time since the last input, from GNOME." },
+  wayland_idle: { title: "Wayland idle reports", description: "The time since the last input, from the Wayland desktop." },
   macos_input: { title: "macOS input timer", description: "The time since the last input, from macOS." },
 };
 

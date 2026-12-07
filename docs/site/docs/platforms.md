@@ -8,7 +8,7 @@ Windows and Linux are both supported in full. Every feature works on both, and e
 |---|---|
 | Windows 10 and 11 | Supported |
 | Linux on X11 | Supported |
-| Linux on Wayland | Works for games that run through XWayland, which most games do, Proton games included. Native Wayland windows and idle time can be misread. |
+| Linux on Wayland | Works for games that run through XWayland, which most games do, Proton games included, and for native Wayland games where the desktop reports idle time. |
 | Android 10 and later | Supported, from Android's usage history |
 | macOS | A preview in testing, not offered for download yet |
 
@@ -27,7 +27,8 @@ Vaultime asks the X server which window is in front and listens for raw input ev
 Wayland has no common way for an app to ask which window is in front. Vaultime still sees games that run through XWayland, which most games do, Proton games included, and their input counts as activity on every desktop.
 
 - **GNOME** also reports how long you have been away from any window, so idle time is right even when you use native Wayland apps in between.
-- **KDE, Sway, Hyprland and others** count input to XWayland windows. Input to native Wayland windows is not seen.
+- **Other desktops** report the same through the Wayland protocol `ext-idle-notify`, from its version 2 on, which tells input apart from apps that only keep the screen on. Vaultime reads it where your desktop offers it, and Settings, Detection then shows Wayland idle reports.
+- **Desktops without either** see input to XWayland windows only. Input there counts, and without it the game's own activity decides, as input to native Wayland windows is not seen there.
 
 When Vaultime cannot tell which window is in front or whether you are there, it falls back to the game's own activity: a game counts as active while it uses the processor or while input came in recently. That keeps the totals close, but a game that keeps working in a menu while you are away can count as active.
 

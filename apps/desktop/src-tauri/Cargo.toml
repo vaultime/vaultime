@@ -87,6 +87,9 @@ libloading = "0.9"
 # Already in the build through keyring, to read a secret only while the
 # Secret Service holds it unlocked.
 secret-service = { version = "5", features = ["crypto-rust"] }
+# How long the player has been away on a Wayland desktop other than GNOME.
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "staging"] }
 x11rb = { version = "0.14", features = ["res", "screensaver", "xinput"] }
 zbus = "5"
 

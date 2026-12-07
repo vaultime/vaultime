@@ -94,6 +94,10 @@ pub const MAX_TICK_GAP_MS: i64 = 60_000;
 /// monotonic clock in one tick before the tick counts as asleep, in
 /// milliseconds. Covers timer resolution, not real sleep.
 pub const SUSPEND_DETECT_MS: i64 = 2_000;
+/// How long without input a Wayland desktop waits before it reports the
+/// player idle, in milliseconds, which is how close the idle time read from
+/// it comes.
+pub const WAYLAND_IDLE_STEP_MS: u32 = 1_000;
 /// How often connected controllers are read on Windows. `XInput` only reports
 /// the current state, so this has to be short enough to catch a quick press.
 pub const CONTROLLER_SAMPLE_INTERVAL: Duration = Duration::from_millis(250);

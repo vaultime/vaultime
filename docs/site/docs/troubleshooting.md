@@ -44,7 +44,7 @@ See the first two points above. Vaultime also ignores small stick and trigger mo
 
 ### Idle time looks wrong on Wayland
 
-Native Wayland windows are hard to see for any app. Outside GNOME, Vaultime then falls back to the game's own activity, see [Platforms and Linux](platforms.md#linux-on-wayland). Games that run through XWayland are tracked in full, and many games can be started under XWayland, for example SDL games with `SDL_VIDEODRIVER=x11`.
+Settings, Detection says where Vaultime reads the idle time from. GNOME's idle monitor and the Wayland idle reports of other desktops see input to every window. Where your desktop offers neither, Vaultime sees only input to XWayland windows. Input there counts, and without it the game's own activity decides whether you play, as input to native Wayland windows is not seen, see [Platforms and Linux](platforms.md#linux-on-wayland). Updating the desktop to a release that offers `ext-idle-notify` in version 2 brings the idle reports.
 
 ### A launcher counts as playtime
 

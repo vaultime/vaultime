@@ -65,7 +65,11 @@ pub fn capture_activity_snapshot() -> ActivitySnapshot {
     let desktop = if idle_detection_strategy() == HEURISTIC {
         DesktopIdle::Unsupported
     } else {
-        imp::idle_duration().map_or(DesktopIdle::Failed, DesktopIdle::Read)
+        match imp::idle_duration() {
+            None => DesktopIdle::Failed,
+            Some(idle) if imp::idle_sees_every_window() => DesktopIdle::Read(idle),
+            Some(idle) => DesktopIdle::Bound(idle),
+        }
     };
     ActivitySnapshot {
         foreground_pid,
@@ -86,6 +90,9 @@ enum DesktopIdle {
     Unsupported,
     Failed,
     Read(Duration),
+    /// Read from input to some windows only, as `XWayland` sees it on a
+    /// Wayland desktop, so the player was idle at most this long.
+    Bound(Duration),
 }
 
 /// The last input the desktop reported, to go by while its reads fail, and
@@ -136,12 +143,13 @@ impl IdleReadings {
         // A reading longer than the monotonic clock ran cannot be placed,
         // which only a clock that started at boot could see, and tells as
         // little as a failed one.
-        let read = match desktop {
+        let (read, whole) = match desktop {
             // Controller input alone cannot tell idle time where the desktop
             // reports none.
             DesktopIdle::Unsupported => return IdleTime::Unknown,
-            DesktopIdle::Read(idle) => now.checked_sub(idle),
-            DesktopIdle::Failed => None,
+            DesktopIdle::Read(idle) => (now.checked_sub(idle), true),
+            DesktopIdle::Bound(idle) => (now.checked_sub(idle), false),
+            DesktopIdle::Failed => (None, false),
         };
         if let Some(read) = read {
             if self.failing {
@@ -149,7 +157,14 @@ impl IdleReadings {
                 self.failing = false;
             }
             self.last = Some(read);
-            return IdleTime::Read(latest(read, controller));
+            let last_input = latest(read, controller);
+            // Input it saw proves the player there, and without it the
+            // game's CPU use decides, as input elsewhere is not seen.
+            return if whole {
+                IdleTime::Read(last_input)
+            } else {
+                IdleTime::AtMost(last_input)
+            };
         }
         if !self.failing {
             warn!(
@@ -228,6 +243,10 @@ mod imp {
 
     pub fn idle_strategy() -> &'static str {
         "win32_api"
+    }
+
+    pub fn idle_sees_every_window() -> bool {
+        true
     }
 
     pub fn foreground_pid() -> Option<u32> {
@@ -339,6 +358,8 @@ mod imp {
             // desktop's own idle monitor is the better source.
             let strategy = if wayland_session() && gnome_idle().is_some() {
                 "gnome_dbus"
+            } else if wayland_session() && wayland_idle().is_some() {
+                "wayland_idle"
             } else if raw_input_idle().is_some() {
                 "x11_input"
             } else if with_x11(|x11| Ok(Some(x11.screensaver))) == Some(true) {
@@ -355,9 +376,16 @@ mod imp {
         with_x11(X11::foreground_pid)
     }
 
+    /// Whether the idle time read sees input to every window. On Wayland
+    /// the X server sees input to `XWayland` windows only.
+    pub fn idle_sees_every_window() -> bool {
+        !(wayland_session() && matches!(idle_strategy(), "x11_input" | "x11"))
+    }
+
     pub fn idle_duration() -> Option<Duration> {
         match idle_strategy() {
             "gnome_dbus" => gnome_idle(),
+            "wayland_idle" => wayland_idle(),
             "x11_input" => raw_input_idle().or_else(|| with_x11(X11::idle)),
             "x11" => with_x11(X11::idle),
             _ => None,
@@ -627,6 +655,187 @@ mod imp {
         Some(input.as_ref()?.idle())
     }
 
+    /// Time since the last input as the Wayland desktop reports it. A lost
+    /// connection is opened again on a later call.
+    fn wayland_idle() -> Option<Duration> {
+        static IDLE: Mutex<Option<Arc<wayland::Idle>>> = Mutex::new(None);
+
+        let mut idle = IDLE.lock().unwrap_or_else(PoisonError::into_inner);
+        if idle.as_ref().is_none_or(|idle| !idle.is_alive()) {
+            *idle = wayland::start();
+        }
+        idle.as_ref()?.idle_for()
+    }
+
+    /// How long the player has been away on a Wayland desktop that offers
+    /// input idle notifications of `ext-idle-notify`, which see input to
+    /// every window. Its plain idle notifications are left alone, as the
+    /// idle inhibitor of any app holds them back, which games keep while
+    /// they run so the screen stays on.
+    mod wayland {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::{Arc, Mutex, PoisonError};
+        use std::thread;
+        use std::time::{Duration, Instant};
+
+        use log::{info, warn};
+        use wayland_client::globals::{GlobalListContents, registry_queue_init};
+        use wayland_client::protocol::wl_registry::{self, WlRegistry};
+        use wayland_client::protocol::wl_seat::WlSeat;
+        use wayland_client::{Connection, Dispatch, QueueHandle, delegate_noop};
+        use wayland_protocols::ext::idle_notify::v1::client::ext_idle_notification_v1::{
+            self, ExtIdleNotificationV1,
+        };
+        use wayland_protocols::ext::idle_notify::v1::client::ext_idle_notifier_v1::ExtIdleNotifierV1;
+
+        use crate::constants::WAYLAND_IDLE_STEP_MS;
+
+        /// The first version of the notifier with input idle notifications.
+        const INPUT_IDLE_VERSION: u32 = 2;
+
+        pub(super) struct Idle {
+            /// When the last input came, as of the report that the player
+            /// went idle. None while the player is there.
+            idle_since: Mutex<Option<Instant>>,
+            alive: AtomicBool,
+        }
+
+        impl Idle {
+            fn new() -> Self {
+                Self {
+                    idle_since: Mutex::new(None),
+                    alive: AtomicBool::new(true),
+                }
+            }
+
+            pub(super) fn is_alive(&self) -> bool {
+                self.alive.load(Ordering::Relaxed)
+            }
+
+            pub(super) fn idle_for(&self) -> Option<Duration> {
+                self.idle_at(Instant::now())
+            }
+
+            /// The time since the last input as of `now`, None once the
+            /// reports stopped.
+            fn idle_at(&self, now: Instant) -> Option<Duration> {
+                if !self.is_alive() {
+                    return None;
+                }
+                let since = *self
+                    .idle_since
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                Some(since.map_or(Duration::ZERO, |since| now.saturating_duration_since(since)))
+            }
+
+            /// Notes a report at `now` that the player went idle, `idled`,
+            /// or came back. The desktop reports idle a step after the last
+            /// input.
+            fn report(&self, idled: bool, now: Instant) {
+                let step = Duration::from_millis(WAYLAND_IDLE_STEP_MS.into());
+                let since = idled.then(|| now.checked_sub(step).unwrap_or(now));
+                *self
+                    .idle_since
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner) = since;
+            }
+        }
+
+        struct State(Arc<Idle>);
+
+        impl Dispatch<WlRegistry, GlobalListContents> for State {
+            fn event(
+                _: &mut Self,
+                _: &WlRegistry,
+                _: wl_registry::Event,
+                _: &GlobalListContents,
+                _: &Connection,
+                _: &QueueHandle<Self>,
+            ) {
+            }
+        }
+
+        delegate_noop!(State: ignore WlSeat);
+        delegate_noop!(State: ExtIdleNotifierV1);
+
+        impl Dispatch<ExtIdleNotificationV1, ()> for State {
+            fn event(
+                state: &mut Self,
+                _: &ExtIdleNotificationV1,
+                event: ext_idle_notification_v1::Event,
+                (): &(),
+                _: &Connection,
+                _: &QueueHandle<Self>,
+            ) {
+                let idled = match event {
+                    ext_idle_notification_v1::Event::Idled => true,
+                    ext_idle_notification_v1::Event::Resumed => false,
+                    _ => return,
+                };
+                state.0.report(idled, Instant::now());
+            }
+        }
+
+        /// Connects and starts the thread that reads the reports. None
+        /// where the desktop offers no input idle notifications.
+        pub(super) fn start() -> Option<Arc<Idle>> {
+            let connection = Connection::connect_to_env().ok()?;
+            let (globals, mut queue) = registry_queue_init::<State>(&connection).ok()?;
+            let handle = queue.handle();
+            let notifier: ExtIdleNotifierV1 =
+                match globals.bind(&handle, INPUT_IDLE_VERSION..=INPUT_IDLE_VERSION, ()) {
+                    Ok(notifier) => notifier,
+                    Err(error) => {
+                        info!("the Wayland desktop reports no input idle time: {error}");
+                        return None;
+                    }
+                };
+            let seat: WlSeat = globals.bind(&handle, 1..=1, ()).ok()?;
+            let idle = Arc::new(Idle::new());
+            let mut state = State(Arc::clone(&idle));
+            let notification =
+                notifier.get_input_idle_notification(WAYLAND_IDLE_STEP_MS, &seat, &handle, ());
+            queue.roundtrip(&mut state).ok()?;
+            thread::Builder::new()
+                .name("vaultime-wayland-idle".into())
+                .spawn(move || {
+                    // Held for as long as the reports come.
+                    let _held = (notifier, seat, notification);
+                    loop {
+                        if let Err(error) = queue.blocking_dispatch(&mut state) {
+                            warn!("lost the idle reports of the Wayland desktop: {error}");
+                            state.0.alive.store(false, Ordering::Relaxed);
+                            return;
+                        }
+                    }
+                })
+                .ok()?;
+            info!("reading the idle time of the Wayland desktop");
+            Some(idle)
+        }
+
+        #[cfg(test)]
+        mod tests {
+            use super::*;
+
+            #[test]
+            fn reports_tell_when_the_player_left_and_came_back() {
+                let idle = Idle::new();
+                let start = Instant::now();
+                assert_eq!(idle.idle_at(start), Some(Duration::ZERO));
+                idle.report(true, start);
+                let step = Duration::from_millis(WAYLAND_IDLE_STEP_MS.into());
+                let later = start + Duration::from_secs(10);
+                assert_eq!(idle.idle_at(later), Some(Duration::from_secs(10) + step));
+                idle.report(false, later);
+                assert_eq!(idle.idle_at(later), Some(Duration::ZERO));
+                idle.alive.store(false, Ordering::Relaxed);
+                assert_eq!(idle.idle_at(later), None, "lost reports tell nothing");
+            }
+        }
+    }
+
     /// GNOME reports the time since the last input over D-Bus, on X11 and Wayland.
     fn gnome_idle() -> Option<Duration> {
         static SESSION_BUS: OnceLock<Option<zbus::blocking::Connection>> = OnceLock::new();
@@ -740,6 +949,10 @@ mod imp {
         autoreleasepool(|_| FRONT_APP.watch(&NSWorkspace::sharedWorkspace().notificationCenter()));
     }
 
+    pub fn idle_sees_every_window() -> bool {
+        true
+    }
+
     pub fn foreground_pid() -> Option<u32> {
         // Before the watch, and in tests, which leave AppKit's own center alone.
         FRONT_APP.pid().or_else(frontmost_pid)
@@ -791,6 +1004,10 @@ mod imp {
 
     pub fn idle_duration() -> Option<Duration> {
         None
+    }
+
+    pub fn idle_sees_every_window() -> bool {
+        true
     }
 }
 
@@ -889,6 +1106,29 @@ mod tests {
             IdleTime::Read(start)
         );
         assert!(!readings.failing);
+    }
+
+    #[test]
+    fn input_seen_through_xwayland_only_bounds_the_idle_time() {
+        let minute = Duration::from_secs(60);
+        let mut readings = IdleReadings::new();
+        let now = Instant::now() + minute;
+        let seen = now.checked_sub(minute).unwrap();
+        assert_eq!(
+            readings.note(DesktopIdle::Bound(minute), None, now, None),
+            IdleTime::AtMost(seen),
+            "input elsewhere is not seen, so a long reading proves no absence"
+        );
+        assert!(!readings.failing);
+        let pad = Some(Duration::from_secs(1));
+        assert_eq!(
+            readings.note(DesktopIdle::Bound(minute), pad, now, None),
+            IdleTime::AtMost(now.checked_sub(Duration::from_secs(1)).unwrap())
+        );
+        assert_eq!(
+            readings.note(DesktopIdle::Failed, None, now, None),
+            IdleTime::AtMost(seen)
+        );
     }
 
     #[test]
