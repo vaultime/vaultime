@@ -697,7 +697,7 @@ fn large_history() {
     let listed = listing_timings(&db, &timed);
     timed("backup fingerprint", &mut || {
         let artwork = std::env::temp_dir().join("vaultime-perf-no-artwork");
-        crate::backup::fingerprint::fingerprint(&db, &artwork).unwrap()[..8].to_owned()
+        crate::backup::fingerprint::of_backup(&db, &artwork).unwrap()[..8].to_owned()
     });
     timed("session list as JSON", &mut || {
         format!("{} bytes", serde_json::to_string(&listed).unwrap().len())

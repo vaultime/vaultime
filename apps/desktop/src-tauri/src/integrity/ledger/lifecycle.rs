@@ -294,7 +294,7 @@ pub(crate) fn plan_takeover(
 
 /// Whether `conn` names `device` a phone, as an Android build registers
 /// itself by `std::env::consts::OS`.
-fn is_phone(conn: &Connection, device: &str) -> Result<bool> {
+pub(crate) fn is_phone(conn: &Connection, device: &str) -> Result<bool> {
     conn.query_row(
         "SELECT EXISTS (SELECT 1 FROM devices WHERE id = ?1 AND platform = 'android')",
         [device],

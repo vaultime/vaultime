@@ -5,7 +5,8 @@
 //! and artwork that did not change since the last one would add nothing, so
 //! it is left out.
 
-use std::path::Path;
+use std::collections::HashSet;
+use std::path::{Component, Path};
 use std::time::UNIX_EPOCH;
 
 use rusqlite::Connection;
@@ -16,25 +17,179 @@ use walkdir::WalkDir;
 use crate::db::connection::Database;
 use crate::error::{Result, VaultimeError};
 use crate::hex;
+use crate::integrity::ledger;
+
+/// Whose changes a fingerprint reads.
+#[derive(Clone, Copy)]
+enum Scope<'a> {
+    /// Everything a backup holds.
+    Backup,
+    /// What an upload of `device` brings the account: what it recorded or
+    /// changed itself, with the keys it counts as its own, and the play of
+    /// the devices outside `in_account`, the devices with a backup there.
+    Upload {
+        device: &'a str,
+        keys: &'a HashSet<String>,
+        in_account: &'a HashSet<String>,
+    },
+}
+
+/// What a cloud upload of this device brings the account that
+/// `in_account`, the devices with a backup there, do not hold. On a phone,
+/// which syncs through its backups every few minutes over any network, the
+/// play of the others that a merge brings counts only for devices without a
+/// backup in the account, so it alone makes no upload due, while every
+/// change of the player's counts. Elsewhere it is `of_backup`.
+pub(crate) fn of_upload(
+    db: &Database,
+    artwork_dir: &Path,
+    in_account: &HashSet<String>,
+) -> Result<String> {
+    if let (Ok(device), Ok(keys)) = (ledger::this_device(), ledger::own_keys())
+        && db.with_conn(|conn| ledger::is_phone(conn, &device))?
+    {
+        return of_own_changes(db, artwork_dir, &device, &keys, in_account);
+    }
+    of_backup(db, artwork_dir)
+}
 
 /// What a backup of `db` and the artwork in `artwork_dir` would hold, as a
 /// hash: the newest session event and ledger entry, the number of sessions,
 /// every row of the other tables, settings without the time they were
 /// written, and the path, size and change time of every artwork file. Read
 /// before a copy, it never covers more than the copy holds.
-pub(crate) fn fingerprint(db: &Database, artwork_dir: &Path) -> Result<String> {
+pub(crate) fn of_backup(db: &Database, artwork_dir: &Path) -> Result<String> {
     let mut hasher = Sha256::new();
-    db.with_conn(|conn| hash_tables(conn, &mut hasher))?;
-    hash_files(artwork_dir, &mut hasher)?;
+    db.with_conn(|conn| hash_tables(conn, &mut hasher, Scope::Backup))?;
+    hash_files(artwork_dir, &mut hasher, None)?;
     Ok(hex::encode(&hasher.finalize()))
 }
 
-fn hash_tables(conn: &Connection, hasher: &mut Sha256) -> Result<()> {
-    let failed = |error: rusqlite::Error| {
-        VaultimeError::Backup(format!(
-            "failed to read the database for its fingerprint: {error}"
-        ))
+/// What `device` recorded or changed itself, read as `of_backup` reads a
+/// backup: its sessions, its ledger entries but those a merge writes, its
+/// own row and the artwork files of its games, the same for the devices
+/// outside `in_account`, and the rest whole, as the player may link, picture,
+/// mark and note the games and sessions of any device. The play that a merge
+/// copies in from the devices in it leaves it as it is.
+fn of_own_changes(
+    db: &Database,
+    artwork_dir: &Path,
+    device: &str,
+    keys: &HashSet<String>,
+    in_account: &HashSet<String>,
+) -> Result<String> {
+    let scope = Scope::Upload {
+        device,
+        keys,
+        in_account,
     };
+    let mut hasher = Sha256::new();
+    let games = db.with_conn(|conn| {
+        hash_tables(conn, &mut hasher, scope)?;
+        ids(conn, &counted_games(), &bound(scope))
+    })?;
+    hash_files(artwork_dir, &mut hasher, Some(&games))?;
+    Ok(hex::encode(&hasher.finalize()))
+}
+
+/// The first column of every row of `query`, with what `bound` names.
+fn ids(conn: &Connection, query: &str, bound: &[String]) -> Result<HashSet<String>> {
+    let mut stmt = conn.prepare(query).map_err(read_failed)?;
+    let params = rusqlite::params_from_iter(named(&stmt, bound));
+    stmt.query_map(params, |row| row.get::<_, String>(0))
+        .map_err(read_failed)?
+        .collect::<rusqlite::Result<_>>()
+        .map_err(read_failed)
+}
+
+/// The values of `bound` up to the last one `stmt` names.
+fn named<'a>(stmt: &rusqlite::Statement<'_>, bound: &'a [String]) -> &'a [String] {
+    bound.get(..stmt.parameter_count()).unwrap_or(bound)
+}
+
+fn read_failed(error: rusqlite::Error) -> VaultimeError {
+    VaultimeError::Backup(format!(
+        "failed to read the database for its fingerprint: {error}"
+    ))
+}
+
+/// What the queries of `scope` name: in an upload `?1` the device, `?2` the
+/// devices with a backup in the account and `?3` the device's keys, both as
+/// JSON arrays. Bound rather than written into them, as the hash reads the
+/// queries too, so a device that joins the account changes only what they
+/// find.
+fn bound(scope: Scope<'_>) -> Vec<String> {
+    let list = |ids: &HashSet<String>| serde_json::to_string(ids).unwrap_or_default();
+    match scope {
+        Scope::Backup => Vec::new(),
+        Scope::Upload {
+            device,
+            keys,
+            in_account,
+        } => vec![device.to_owned(), list(in_account), list(keys)],
+    }
+}
+
+/// The condition that `column` names the device of an upload or a device
+/// outside the account.
+fn counted(column: &str) -> String {
+    format!("({column} = ?1 OR {column} NOT IN (SELECT value FROM json_each(?2)))")
+}
+
+/// The games whose artwork files an upload counts: the device's own and
+/// those a merge brought from devices outside the account.
+fn counted_games() -> String {
+    format!(
+        "SELECT id FROM games WHERE origin_device_id IS NULL OR {}",
+        counted("origin_device_id")
+    )
+}
+
+/// The queries that read the sessions and the ledger of `scope`.
+fn history_queries(scope: Scope<'_>) -> Vec<String> {
+    match scope {
+        Scope::Backup => vec![
+            "SELECT id, hash_self FROM session_events ORDER BY rowid DESC LIMIT 1".to_owned(),
+            "SELECT key_id, sequence, hash_self FROM ledger_entries ORDER BY rowid DESC LIMIT 1"
+                .to_owned(),
+            "SELECT COUNT(*) FROM sessions".to_owned(),
+        ],
+        Scope::Upload { .. } => vec![
+            format!(
+                "SELECT e.id, e.hash_self FROM session_events e
+                 JOIN sessions s ON s.id = e.session_id
+                 WHERE {} ORDER BY e.rowid DESC LIMIT 1",
+                counted("s.device_id")
+            ),
+            // A merge vouches for sessions it took in and trusts keys, the
+            // entry types `adopted` and `trusted` of the ledger.
+            "SELECT key_id, sequence, hash_self FROM ledger_entries
+             WHERE key_id IN (SELECT value FROM json_each(?3))
+               AND entry_type NOT IN ('adopted', 'trusted')
+             ORDER BY rowid DESC LIMIT 1"
+                .to_owned(),
+            format!(
+                "SELECT COUNT(*) FROM sessions WHERE {}",
+                counted("device_id")
+            ),
+        ],
+    }
+}
+
+/// The query that reads every row of `table` that `scope` covers. An
+/// upload leaves out the rows of the devices in the account, which a merge
+/// writes.
+fn rows_query(table: &str, scope: Scope<'_>) -> String {
+    match (table, scope) {
+        ("devices", Scope::Upload { .. }) => {
+            format!("SELECT * FROM devices WHERE {}", counted("id"))
+        }
+        _ => format!("SELECT * FROM \"{table}\""),
+    }
+}
+
+fn hash_tables(conn: &Connection, hasher: &mut Sha256, scope: Scope<'_>) -> Result<()> {
+    let failed = read_failed;
     let mut stmt = conn
         .prepare(
             "SELECT name FROM sqlite_master
@@ -46,12 +201,7 @@ fn hash_tables(conn: &Connection, hasher: &mut Sha256) -> Result<()> {
         .map_err(failed)?
         .collect::<rusqlite::Result<Vec<_>>>()
         .map_err(failed)?;
-    let mut queries = vec![
-        "SELECT id, hash_self FROM session_events ORDER BY rowid DESC LIMIT 1".to_owned(),
-        "SELECT key_id, sequence, hash_self FROM ledger_entries ORDER BY rowid DESC LIMIT 1"
-            .to_owned(),
-        "SELECT COUNT(*) FROM sessions".to_owned(),
-    ];
+    let mut queries = history_queries(scope);
     for table in tables
         .iter()
         .filter(|table| crate::db::roles::fingerprint_reads_every_row(table))
@@ -77,14 +227,16 @@ fn hash_tables(conn: &Connection, hasher: &mut Sha256) -> Result<()> {
             .join(", ");
             format!("SELECT key, value FROM settings WHERE key NOT IN ({left_out})")
         } else {
-            format!("SELECT * FROM \"{table}\"")
+            rows_query(table, scope)
         });
     }
+    let bound = bound(scope);
     for query in &queries {
         hasher.update(query.as_bytes());
         let mut stmt = conn.prepare(query).map_err(failed)?;
         let width = stmt.column_count();
-        let mut rows = stmt.query([]).map_err(failed)?;
+        let params = rusqlite::params_from_iter(named(&stmt, &bound));
+        let mut rows = stmt.query(params).map_err(failed)?;
         while let Some(row) = rows.next().map_err(failed)? {
             for column in 0..width {
                 hash_value(hasher, row.get_ref(column).map_err(failed)?);
@@ -118,8 +270,9 @@ fn hash_bytes(hasher: &mut Sha256, kind: &[u8], bytes: &[u8]) {
     hasher.update(bytes);
 }
 
-/// Hashes the path, size and change time of every file below `dir`.
-fn hash_files(dir: &Path, hasher: &mut Sha256) -> Result<()> {
+/// Hashes the path, size and change time of every file below `dir`, with
+/// `games` only those in the folders of these games and beside them.
+fn hash_files(dir: &Path, hasher: &mut Sha256, games: Option<&HashSet<String>>) -> Result<()> {
     if !dir.exists() {
         return Ok(());
     }
@@ -153,6 +306,13 @@ fn hash_files(dir: &Path, hasher: &mut Sha256) -> Result<()> {
             .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
             .map_or(0, |since| since.as_nanos());
         let path = entry.path().strip_prefix(dir).unwrap_or(entry.path());
+        let mut parts = path.components();
+        if let (Some(games), Some(Component::Normal(folder)), Some(_)) =
+            (games, parts.next(), parts.next())
+            && !games.contains(folder.to_string_lossy().as_ref())
+        {
+            continue;
+        }
         hash_bytes(hasher, b"f", path.to_string_lossy().as_bytes());
         hasher.update(meta.len().to_le_bytes());
         hasher.update(changed.to_le_bytes());
@@ -173,6 +333,98 @@ mod tests {
     use crate::integrity::STATUS_LOCAL;
 
     #[test]
+    fn a_phone_counts_every_change_of_the_player_and_not_the_play_a_merge_brings() {
+        let phone = crate::backup::testing::Pc::phone("phone");
+        let pc = crate::backup::testing::Pc::new("pc");
+        let own = phone.game("Neon Drift", None);
+        phone.play(&own, 20);
+        let theirs = pc.game("Hades", None);
+        let session = pc.play(&theirs, 30);
+        let cover = pc.assets.cache_dir().join(&theirs).join("cover.jpg");
+        fs::create_dir_all(cover.parent().unwrap()).unwrap();
+        fs::write(&cover, b"cover").unwrap();
+        game_assets::create_asset(
+            &pc.db,
+            &theirs,
+            "cover",
+            "user_picked",
+            "/games/cover.jpg",
+            Some(&cover.to_string_lossy()),
+            None,
+        )
+        .unwrap();
+        phone.merge(
+            &pc.back_up(),
+            &[crate::backup::merge::GameChoice {
+                game_id: theirs.clone(),
+                linked_game_id: None,
+            }],
+        );
+        assert!(
+            phone
+                .assets
+                .cache_dir()
+                .join(&theirs)
+                .join("cover.jpg")
+                .is_file()
+        );
+        pc.play(&theirs, 10);
+        let backup = pc.back_up();
+
+        phone.act();
+        let keys = ledger::own_keys().unwrap();
+        let in_account = HashSet::from(["pc".to_owned()]);
+        let print = |in_account: &HashSet<String>| {
+            of_own_changes(
+                &phone.db,
+                phone.assets.cache_dir(),
+                "phone",
+                &keys,
+                in_account,
+            )
+            .unwrap()
+        };
+        let everything = || of_backup(&phone.db, phone.assets.cache_dir()).unwrap();
+        let alone = HashSet::new();
+        let (before, whole, without_pc) = (print(&in_account), everything(), print(&alone));
+        let merged = phone.merge(&backup, &[]);
+        assert_eq!(merged.sessions_added, 1);
+        assert_ne!(everything(), whole, "a backup holds what the merge brought");
+        assert_eq!(
+            print(&in_account),
+            before,
+            "the play a merge brought alone changed nothing"
+        );
+        assert_ne!(
+            print(&alone),
+            without_pc,
+            "play of a device with no backup in the account reaches it with the phone's"
+        );
+        let print = || print(&in_account);
+        let mut prints = vec![before];
+        phone.play(&own, 10);
+        prints.push(print());
+        phone.act();
+        settings::set_setting(&phone.db, "look", "light").unwrap();
+        prints.push(print());
+        // What the player does with the games and sessions of another device.
+        annotations::set_game_status(&phone.db, &theirs, "finished").unwrap();
+        prints.push(print());
+        annotations::set_session_note(&phone.db, &session, "A long evening").unwrap();
+        prints.push(print());
+        games::set_favorite(&phone.db, &theirs, true).unwrap();
+        prints.push(print());
+        games::link_game(&phone.db, &theirs, Some(&own)).unwrap();
+        prints.push(print());
+        let picture = phone.assets.cache_dir().join(&own).join("cover.png");
+        fs::create_dir_all(picture.parent().unwrap()).unwrap();
+        fs::write(&picture, b"icon").unwrap();
+        prints.push(print());
+        let changed: HashSet<_> = prints.iter().collect();
+        assert_eq!(changed.len(), prints.len(), "each change of its own shows");
+    }
+
+    #[test]
     fn follows_what_a_backup_holds_and_nothing_else() {
         let db = Database::open_in_memory().unwrap();
         devices::ensure_device(&db, "pc", "linux", "0.1.0").unwrap();
@@ -189,7 +441,7 @@ mod tests {
         )
         .unwrap();
         settings::set_setting(&db, "look", "dark").unwrap();
-        let print = || fingerprint(&db, &artwork).unwrap();
+        let print = || of_backup(&db, &artwork).unwrap();
         let first = print();
         assert_eq!(print(), first);
 

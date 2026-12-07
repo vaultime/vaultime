@@ -172,7 +172,7 @@ fn back_up(
     let (made, newest) = if newest_age(&folder, &device).is_some_and(|age| age < min_age) {
         (None, newest_of(&folder, &device, &DAILY))
     } else {
-        let fingerprint = super::fingerprint::fingerprint(db, asset_manager.cache_dir())?;
+        let fingerprint = super::fingerprint::of_backup(db, asset_manager.cache_dir())?;
         match newest_of(&folder, &device, &DAILY) {
             Some(newest) if fingerprint_of(&newest).is_some_and(|noted| noted == fingerprint) => {
                 info!("nothing changed since the backup {}", newest.display());
@@ -251,7 +251,7 @@ pub(crate) fn back_up_before_restore(
     }
     let _running = running();
     let folder = made_data_folder(app_context)?;
-    let fingerprint = super::fingerprint::fingerprint(db, asset_manager.cache_dir())?;
+    let fingerprint = super::fingerprint::of_backup(db, asset_manager.cache_dir())?;
     if let Some(newest) = newest_of(&folder, &this_pc()?, &BEFORE_RESTORE)
         && fingerprint_of(&newest).as_ref() == Some(&fingerprint)
     {
@@ -300,7 +300,7 @@ pub fn for_paired(
     let daily = daily_folder
         .as_deref()
         .and_then(|daily_folder| newest_of(daily_folder, &device, &DAILY));
-    let fingerprint = super::fingerprint::fingerprint(db, asset_manager.cache_dir())?;
+    let fingerprint = super::fingerprint::of_backup(db, asset_manager.cache_dir())?;
     // The one in the data folder first, which a guest fetches the fastest.
     if let Some(same) = [&paired, &daily]
         .into_iter()
@@ -350,7 +350,7 @@ pub fn back_up_to_sync_folder(
         // A restore moves the ledger, which a backup must not read halfway.
         let _ledger = super::ledger_moves(db);
         let _running = running();
-        let fingerprint = super::fingerprint::fingerprint(db, asset_manager.cache_dir())?;
+        let fingerprint = super::fingerprint::of_backup(db, asset_manager.cache_dir())?;
         match newest_of(&folder, &this_pc()?, &DAILY) {
             Some(newest) if fingerprint_of(&newest).is_some_and(|noted| noted == fingerprint) => {
                 newest

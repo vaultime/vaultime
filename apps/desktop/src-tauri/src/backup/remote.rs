@@ -446,7 +446,9 @@ pub fn upload_remote_backup(
 ) -> Result<RemoteBackupUploadResult> {
     // Read before the export, so a change made meanwhile counts as not
     // uploaded yet.
-    let fingerprint = fingerprint::fingerprint(db, asset_manager.cache_dir());
+    let fingerprint = list_backups(cloud).and_then(|listed| {
+        fingerprint::of_upload(db, asset_manager.cache_dir(), &in_account(&listed))
+    });
     let result = upload(
         db,
         asset_manager,
@@ -502,7 +504,9 @@ pub fn back_up_if_due(
     }
     let cloud = Cloud::Device(online);
     let this = ledger::this_device()?;
-    let newest = list_backups(&cloud)?
+    let listed = list_backups(&cloud)?;
+    let in_account = in_account(&listed);
+    let newest = listed
         .into_iter()
         .filter(|backup| {
             backup.status == "complete"
@@ -515,7 +519,7 @@ pub fn back_up_if_due(
         .max_by_key(|backup| instant(&backup.uploaded_at));
     let last: Option<Uploaded> = settings::get_setting(db, CLOUD_UPLOADED_SETTING)?
         .and_then(|stored| serde_json::from_str(&stored).ok());
-    let fingerprint = fingerprint::fingerprint(db, asset_manager.cache_dir())?;
+    let fingerprint = fingerprint::of_upload(db, asset_manager.cache_dir(), &in_account)?;
     let interval = if cfg!(mobile) {
         PHONE_CLOUD_BACKUP_INTERVAL_SECS
     } else {
@@ -544,6 +548,18 @@ pub fn back_up_if_due(
     };
     remember_upload(db, &result.backup.id, &fingerprint);
     Ok(Some(result))
+}
+
+/// The devices with a complete backup among `listed`, the account's.
+fn in_account(listed: &[RemoteBackupRecord]) -> HashSet<String> {
+    listed
+        .iter()
+        .filter(|backup| backup.status == "complete")
+        .filter_map(|backup| {
+            let metadata = backup.metadata_json.as_ref()?;
+            Some(metadata.get(SOURCE_PC_FIELD)?.as_str()?.to_owned())
+        })
+        .collect()
 }
 
 /// Whether the automatic cloud backup is due: this PC has none on the
@@ -1477,15 +1493,15 @@ mod tests {
         );
     }
 
-    /// This device signed in to the server at `address`.
-    fn signed_in(address: String) -> Online {
+    /// This device signed in to `account` on the server at `address`.
+    fn signed_in(address: String, account: &str) -> Online {
         use crate::cloud::keys::AccountKey;
         use crate::cloud::session::{self, Stored};
         use chrono::{TimeDelta, Utc};
 
         let stored = Stored {
             server: address,
-            account_id: "account-1".into(),
+            account_id: account.into(),
             username: "anna".into(),
             device_id: "this-row".into(),
             access_token: "access".into(),
@@ -1508,11 +1524,13 @@ mod tests {
         // The key file was damaged, so the PC goes on under a new key.
         ledger::act_as(Some(&ledger::test_pc("desk")));
         let (address, served) = serve(vec![
+            // The backups of the account, which tell what an upload brings it.
+            ("200 OK", "[]".into()),
             ("500 Internal Server Error", "{}".into()),
             ("200 OK", r#"{"challenge":"c1"}"#.into()),
             ("200 OK", "{}".into()),
         ]);
-        let online = signed_in(address);
+        let online = signed_in(address, "account-1");
 
         // The upload gets as far as the server.
         let cloud = Cloud::Device(&online);
@@ -1521,14 +1539,15 @@ mod tests {
         reclaim_pc(&db, &online).unwrap();
 
         let requests = served.join().unwrap();
-        assert!(requests[0].head.starts_with("GET /v2/writers "));
+        assert!(requests[0].head.starts_with("GET /v2/backups "));
+        assert!(requests[1].head.starts_with("GET /v2/writers "));
         let tail = db.with_conn(ledger::this_tail).unwrap().unwrap();
         assert_eq!(tail.0, 1);
         assert_eq!(
-            requests[2].json()["writer_key"],
+            requests[3].json()["writer_key"],
             json!(ledger::key_id().unwrap())
         );
-        assert_eq!(requests[2].json()["head_hash"], json!(tail.1));
+        assert_eq!(requests[3].json()["head_hash"], json!(tail.1));
         ledger::act_as(None);
     }
 
@@ -1556,7 +1575,7 @@ mod tests {
         sessions::create_session(&db, &game.id, "laptop").unwrap();
         // A server that takes no request, so asking it at all fails.
         let (address, served) = serve(Vec::new());
-        let online = signed_in(address);
+        let online = signed_in(address, "account-1");
         assert!(
             back_up_if_due(&db, &assets, &context, &online)
                 .unwrap()
@@ -1567,7 +1586,7 @@ mod tests {
         // A status the player gives a game is, so the server is asked.
         annotations::set_game_status(&db, &game.id, "playing").unwrap();
         let (address, served) = serve(vec![("500 Internal Server Error", "{}".into())]);
-        let online = signed_in(address);
+        let online = signed_in(address, "account-1");
         assert!(back_up_if_due(&db, &assets, &context, &online).is_err());
         let requests = served.join().unwrap();
         assert_eq!(requests.len(), 1);
@@ -1577,6 +1596,76 @@ mod tests {
             requests[0].head
         );
         ledger::act_as(None);
+    }
+
+    #[test]
+    fn a_phone_uploads_for_the_players_changes_and_not_for_play_a_merge_brought() {
+        use crate::backup::merge::GameChoice;
+        use crate::backup::testing::Pc;
+        use crate::cloud::fake::serve;
+
+        let pc = Pc::new("pc");
+        let theirs = pc.game("Hades", None);
+        pc.play(&theirs, 30);
+        let phone = Pc::phone("phone");
+        let own = phone.game("Neon Drift", None);
+        phone.play(&own, 20);
+        phone.merge(
+            &pc.back_up(),
+            &[GameChoice {
+                game_id: theirs.clone(),
+                linked_game_id: None,
+            }],
+        );
+        // The account's backups: an old one of the phone, and one of the pc
+        // that came in whole or still comes in.
+        let listed = |pc_status: &str| {
+            let record = |id: &str, device: &str, status: &str| {
+                let mut record = json!({
+                    "id": id, "label": null, "storage_key": "k", "checksum": "c",
+                    "size_bytes": 1, "backup_created_at": "2026-01-01T08:00:00Z",
+                    "uploaded_at": "2026-01-01T08:00:00Z", "status": status,
+                    "client_device_id": null, "metadata_json": {},
+                });
+                record["metadata_json"][SOURCE_PC_FIELD] = json!(device);
+                record
+            };
+            json!([
+                record("phone-backup", "phone", "complete"),
+                record("pc-backup", "pc", pc_status)
+            ])
+            .to_string()
+        };
+        phone.act();
+        let listing: Vec<RemoteBackupRecord> = serde_json::from_str(&listed("complete")).unwrap();
+        let print =
+            fingerprint::of_upload(&phone.db, phone.assets.cache_dir(), &in_account(&listing))
+                .unwrap();
+        remember_upload(&phone.db, "phone-backup", &print);
+        // Checks against a server that lists `listing` and refuses an upload
+        // that starts, whether one was due.
+        let due = |listing: String, expected: bool| {
+            let mut answers = vec![("200 OK", listing)];
+            if expected {
+                answers.push(("500 Internal Server Error", "{}".to_owned()));
+            }
+            let asked = answers.len();
+            let (address, served) = serve(answers);
+            let online = signed_in(address, "phone-account");
+            phone.act();
+            let checked = back_up_if_due(&phone.db, &phone.assets, &phone.context, &online);
+            assert_eq!(checked.is_err(), expected, "{checked:?}");
+            assert_eq!(served.join().unwrap().len(), asked);
+        };
+
+        due(listed("complete"), false);
+        pc.play(&theirs, 10);
+        phone.merge(&pc.back_up(), &[]);
+        due(listed("complete"), false);
+        // The account lacks the play of the pc while its backup comes in.
+        due(listed("pending"), true);
+        crate::db::repo::annotations::set_game_status(&phone.db, &theirs, "finished").unwrap();
+        due(listed("complete"), true);
     }
 
     #[test]
@@ -1591,7 +1680,7 @@ mod tests {
             ("200 OK", r#"{"challenge":"c1"}"#.into()),
             ("200 OK", "{}".into()),
         ]);
-        reclaim_pc(&db, &signed_in(address)).unwrap();
+        reclaim_pc(&db, &signed_in(address, "account-1")).unwrap();
 
         let requests = served.join().unwrap();
         assert!(requests[1].head.starts_with("POST /v2/writers "));

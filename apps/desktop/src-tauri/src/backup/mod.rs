@@ -162,7 +162,7 @@ struct LocalBackupManifest {
     sessions_count: i64,
     assets_count: i64,
     files: Vec<BackupFileEntry>,
-    /// What the backup holds, as `fingerprint::fingerprint` reads it before
+    /// What the backup holds, as `fingerprint::of_backup` reads it before
     /// the copy. Older versions wrote none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     fingerprint: Option<String>,
@@ -236,7 +236,7 @@ pub(crate) fn export_backup_to(
         ))
     })?;
 
-    let fingerprint = fingerprint::fingerprint(db, asset_manager.cache_dir())?;
+    let fingerprint = fingerprint::of_backup(db, asset_manager.cache_dir())?;
     let backup_db_path = backup_dir.join(DATABASE_FILE);
     export_database_snapshot(db, &backup_db_path)?;
     let artwork = copy_artwork(asset_manager.cache_dir(), &backup_dir, previous_backup)?;
