@@ -476,6 +476,9 @@ above all in tracking and integrity code.
   `#[cfg_attr(test, derive(ts_rs::TS), ts(export))]`), which `lib/types.ts`
   re-exports. Commit them as written. A type the pages narrow extends the
   generated one there.
+- `bash scripts/mac-clippy.sh`, from anywhere in the repo, runs clippy on the
+  core for macOS on Windows or Linux. It links nothing, so only CI's Mac
+  runner builds and tests the Mac code.
 - App logs: `%LOCALAPPDATA%\com.vaultime.app\logs` on Windows,
   `~/.local/share/com.vaultime.app/logs` on Linux.
 
