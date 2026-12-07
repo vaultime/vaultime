@@ -363,6 +363,9 @@ struct Plan {
     /// The sessions an automatic merge leaves out for their own device's
     /// backup, with until when each waits.
     left_out: BTreeMap<String, String>,
+    /// Games here that count as a phone game that comes in from now on,
+    /// each with it, see `linking::app_targets`.
+    moved: Vec<(String, String)>,
 }
 
 /// A backup copied into a folder of this app and opened there, migrated to
@@ -748,6 +751,13 @@ fn apply_planned<'db>(
     // The merge is done. Should this fail, the next start builds every slice.
     if let Err(error) = slices::rebuild_aside_around_spans(db, &before)
         .and_then(|()| slices::rebuild_merged(db, &merged))
+        .and_then(|()| {
+            // Games that count as another one now step aside as that one does.
+            plan.moved.iter().try_for_each(|(old, _)| {
+                let shown = db.with_conn(|conn| crate::db::repo::games::shown_id(conn, old))?;
+                crate::library::rebuild_linked(db, &shown)
+            })
+        })
     {
         warn!("play slices not rebuilt after the merge: {error}");
     }

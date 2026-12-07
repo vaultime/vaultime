@@ -227,7 +227,15 @@ fn copy_games(
         ),
         params![games, source, this, own_games],
     )?;
+    // A game here that counts as another one from now on takes the games
+    // that counted as it along, and that one counts as no other, so the map
+    // stays flat.
     for (game, local) in links {
+        conn.execute("DELETE FROM main.game_links WHERE game_id = ?1", [local])?;
+        conn.execute(
+            "UPDATE main.game_links SET linked_game_id = ?2 WHERE linked_game_id = ?1",
+            params![game, local],
+        )?;
         conn.execute(
             "INSERT INTO main.game_links (game_id, linked_game_id) VALUES (?1, ?2)",
             params![game, local],

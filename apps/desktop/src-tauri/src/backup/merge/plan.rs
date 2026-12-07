@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use super::linking::games_coming;
+use super::linking::{Coming, games_coming};
 use super::{Candidate, Hashes, MergeConflict, MergePreview, Plan, Planned, Sorted, Staged, Take};
 use super::{instant, merged, merged_heads};
 use crate::constants::RELAYED_SESSION_WAIT_SECS;
@@ -127,7 +127,11 @@ pub(super) fn plan(
         &mut preview,
     )?;
     drop_doubles(&mut sessions, &from_usage, &mut preview);
-    let (games, new_games) = games_coming(db, staged_db, &sessions)?;
+    let Coming {
+        games,
+        new_games,
+        moved,
+    } = games_coming(db, staged_db, &sessions)?;
     preview.games = games;
     preview.overlapping_manual = overlapping_manual(db, &sessions)?;
     Ok(Plan {
@@ -138,6 +142,7 @@ pub(super) fn plan(
         head,
         key_entries,
         left_out,
+        moved,
     })
 }
 

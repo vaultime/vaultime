@@ -3493,13 +3493,26 @@ fn counted(pc: &Pc) -> (BTreeMap<String, usize>, Vec<String>) {
     (year.sessions_by_game, listed.collect())
 }
 
-/// Two phones, each with the app `DRIFT` and a session of it that week.
+/// Makes `game` of `pc` read as added at `at` on that device's clock.
+fn added_at(pc: &Pc, game: &str, at: &str) {
+    pc.db
+        .with_conn(|conn| {
+            conn.execute("UPDATE games SET created_at = ?2 WHERE id = ?1", [game, at])?;
+            Ok(())
+        })
+        .unwrap();
+}
+
+/// Two phones, each with the app `DRIFT` and a session of it that week, the
+/// old phone's game added first.
 fn two_phones() -> (Pc, String, Pc, String) {
     let old = Pc::phone("old-phone");
     let theirs = old.pick(DRIFT);
+    added_at(&old, &theirs, "2026-10-01 09:00:00");
     old.play_at(&theirs, "2026-10-05T18:00:00Z", 30);
     let new = Pc::phone("new-phone");
     let ours = new.pick(DRIFT);
+    added_at(&new, &ours, "2026-10-02 09:00:00");
     new.play_at(&ours, "2026-10-06T18:00:00Z", 20);
     (old, theirs, new, ours)
 }
@@ -3527,26 +3540,29 @@ fn a_pc_counts_two_phones_games_of_one_app_as_one_game() {
 }
 
 #[test]
-fn the_phone_merged_first_shows_the_app_on_a_pc() {
+fn the_phone_game_of_an_app_added_first_shows_it_whichever_phone_came_first() {
     let (old, theirs, new, ours) = two_phones();
-    let desktop = Pc::new("desktop");
-    for backup in [new.back_up(), old.back_up()] {
-        desktop.act();
-        apply_by_itself(
-            &desktop.db,
-            &desktop.assets,
-            &desktop.context,
-            &backup,
-            None,
-        )
-        .unwrap()
-        .unwrap();
+    for (name, backups) in [
+        ("desktop", [new.back_up(), old.back_up()]),
+        ("laptop", [old.back_up(), new.back_up()]),
+    ] {
+        let pc = Pc::new(name);
+        for backup in backups {
+            pc.act();
+            apply_by_itself(&pc.db, &pc.assets, &pc.context, &backup, None)
+                .unwrap()
+                .unwrap();
+        }
+        assert_eq!(
+            pc.links(),
+            HashMap::from([(ours.clone(), theirs.clone())]),
+            "{name}"
+        );
+        assert_eq!(pc.shown(), std::slice::from_ref(&theirs));
+        let (sessions, week) = counted(&pc);
+        assert_eq!(sessions, BTreeMap::from([(theirs.clone(), 2)]));
+        assert_eq!(week, std::slice::from_ref(&theirs));
     }
-    assert_eq!(desktop.links(), HashMap::from([(theirs, ours.clone())]));
-    assert_eq!(desktop.shown(), std::slice::from_ref(&ours));
-    let (sessions, week) = counted(&desktop);
-    assert_eq!(sessions, BTreeMap::from([(ours.clone(), 2)]));
-    assert_eq!(week, [ours]);
 }
 
 #[test]
@@ -3579,27 +3595,99 @@ fn two_phones_games_of_one_app_in_one_backup_count_as_the_first() {
 fn games_one_phone_linked_follow_the_app_here_together() {
     let tablet = Pc::phone("tablet");
     let first = tablet.pick(DRIFT);
+    added_at(&tablet, &first, "2026-10-01 09:00:00");
     tablet.play(&first, 10);
     let old = Pc::phone("old-phone");
     let theirs = old.pick(DRIFT);
+    added_at(&old, &theirs, "2026-10-02 09:00:00");
     old.play(&theirs, 30);
     // The new phone counts the old phone's game as the one it picked.
     let new = Pc::phone("new-phone");
     new.merge(&old.back_up(), &[]);
     let ours = new.pick(DRIFT);
+    added_at(&new, &ours, "2026-10-03 09:00:00");
     new.play(&ours, 20);
     assert_eq!(new.links(), HashMap::from([(theirs.clone(), ours.clone())]));
 
+    // In either order, the tablet's game, added first, shows the app.
+    for (name, backups) in [
+        ("desktop", [tablet.back_up(), new.back_up()]),
+        ("laptop", [new.back_up(), tablet.back_up()]),
+    ] {
+        let pc = Pc::new(name);
+        for backup in &backups {
+            pc.merge(backup, &[]);
+        }
+        let links = pc.links();
+        assert_eq!(
+            links,
+            HashMap::from([
+                (ours.clone(), first.clone()),
+                (theirs.clone(), first.clone())
+            ]),
+            "{name}"
+        );
+        assert!(links.values().all(|target| !links.contains_key(target)));
+        assert_eq!(pc.shown(), std::slice::from_ref(&first));
+    }
+}
+
+#[test]
+fn a_game_unlinked_here_stays_apart_when_the_app_moves_to_one_added_earlier() {
+    let (old, theirs, new, ours) = two_phones();
+    let tablet = Pc::phone("tablet");
+    let first = tablet.pick(DRIFT);
+    added_at(&tablet, &first, "2026-09-30 09:00:00");
+    tablet.play(&first, 10);
     let desktop = Pc::new("desktop");
-    desktop.merge(&tablet.back_up(), &[]);
+    desktop.merge(&old.back_up(), &[]);
     desktop.merge(&new.back_up(), &[]);
+    assert_eq!(
+        desktop.links(),
+        HashMap::from([(ours.clone(), theirs.clone())])
+    );
+    desktop.act();
+    crate::library::link_game(&desktop.db, &ours, None).unwrap();
+
+    desktop.merge(&tablet.back_up(), &[]);
+    assert_eq!(desktop.links(), HashMap::from([(theirs, first.clone())]));
+    let mut shown = desktop.shown();
+    shown.sort();
+    let mut expected = vec![first, ours];
+    expected.sort();
+    assert_eq!(shown, expected);
+}
+
+#[test]
+fn links_made_before_move_to_the_phone_game_of_the_app_added_first() {
+    let (old, theirs, new, ours) = two_phones();
+    let desktop = Pc::new("desktop");
+    desktop.merge(&old.back_up(), &[]);
+    desktop.merge(&new.back_up(), &[]);
+    // Linked the other way round, as an earlier build or a restore left it.
+    desktop
+        .db
+        .with_conn(|conn| {
+            conn.execute("DELETE FROM game_links", [])?;
+            conn.execute(
+                "INSERT INTO game_links (game_id, linked_game_id) VALUES (?1, ?2)",
+                [&theirs, &ours],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    let tablet = Pc::phone("tablet");
+    let last = tablet.pick(DRIFT);
+    added_at(&tablet, &last, "2026-10-09 09:00:00");
+    tablet.play(&last, 10);
+
+    desktop.merge(&tablet.back_up(), &[]);
     let links = desktop.links();
     assert_eq!(
         links,
-        HashMap::from([(ours, first.clone()), (theirs, first.clone())])
+        HashMap::from([(ours, theirs.clone()), (last, theirs.clone())])
     );
-    assert!(links.values().all(|target| !links.contains_key(target)));
-    assert_eq!(desktop.shown(), [first]);
+    assert_eq!(desktop.shown(), [theirs]);
 }
 
 #[test]

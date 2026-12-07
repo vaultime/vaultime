@@ -336,8 +336,8 @@ mod tests {
             .iter()
             .find(|game| game.game_id == theirs)
             .unwrap();
-        assert_eq!(coming.suggested_game_id.as_deref(), Some(ours.as_str()));
-        assert_eq!(coming.suggested_because.as_deref(), Some("launcher"));
+        assert_eq!(coming.counts_as.as_deref(), Some(ours.as_str()));
+        assert!(coming.same_app);
         picked_first.act();
         let ctx = &picked_first.context;
         merge::apply_by_itself(&picked_first.db, &picked_first.assets, ctx, &backup, None)
@@ -412,15 +412,17 @@ mod tests {
         second.play(&b, 20);
         assert_eq!(links_of(&second), HashMap::from([(a.clone(), b.clone())]));
 
-        // One new phone sees both apart, another sees them as one game.
-        let apart = Pc::phone("apart");
-        apart.merge(&first.back_up(), &[]);
-        apart.merge(&second.back_up(), &[]);
-        let together = Pc::phone("together");
-        together.merge(&second.back_up(), &[]);
-        assert_eq!(links_of(&together), HashMap::from([(a.clone(), b.clone())]));
-        for new in [&apart, &together] {
-            assert_eq!(shown_of(new).len(), 2 - links_of(new).len());
+        // New phones that took both in by other ways see them as one game
+        // alike, whatever the second phone linked.
+        let one_way = Pc::phone("one-way");
+        one_way.merge(&first.back_up(), &[]);
+        one_way.merge(&second.back_up(), &[]);
+        let other_way = Pc::phone("other-way");
+        other_way.merge(&second.back_up(), &[]);
+        assert_eq!(links_of(&one_way).len(), 1);
+        assert_eq!(links_of(&one_way), links_of(&other_way));
+        for new in [&one_way, &other_way] {
+            assert_eq!(shown_of(new).len(), 1);
             let before = history(new);
             let ours = new.pick(DRIFT);
             let links = links_of(new);

@@ -8,17 +8,18 @@ use crate::db::models::Game;
 use crate::db::repo::games;
 use crate::error::{Result, VaultimeError};
 use crate::integrity::ledger;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 /// The games of the incoming sessions that are not here yet, each with the
 /// game of this PC it most likely is, or the game it counts as: the one it
-/// counts as there, or for a phone game the first game of other devices of
-/// the same app, see `first_of_each_app`.
+/// counts as there, or for a phone game of another device the game of its
+/// app, see `app_targets`, which also says the games here that count as one
+/// that comes in from now on.
 pub(super) fn games_coming(
     local: &Database,
     staged: &Database,
     sessions: &[Planned],
-) -> Result<(Vec<MergeGame>, HashSet<String>)> {
+) -> Result<Coming> {
     let this = ledger::this_device().ok();
     let ours = games::list_local_games(local)?;
     let local_links = games::links(local)?;
@@ -29,14 +30,7 @@ pub(super) fn games_coming(
         .iter()
         .map(|game| (game.id.as_str(), game.title.as_str()))
         .collect();
-    let mut coming: HashMap<String, (usize, i64)> = HashMap::new();
-    for planned in sessions {
-        if !known.contains(&planned.session.game_id) {
-            let entry = coming.entry(planned.session.game_id.clone()).or_default();
-            entry.0 += 1;
-            entry.1 += planned.session.runtime_ms;
-        }
-    }
+    let coming = coming_games(sessions, &known);
     let by_launcher: HashMap<(String, String), String> = ours
         .iter()
         .filter_map(|game| {
@@ -61,10 +55,14 @@ pub(super) fn games_coming(
         .into_iter()
         .filter(|game| coming.contains_key(&game.id))
     {
+        // A phone game of another device goes by its app alone, whatever the
+        // backup that brings it links it to.
+        let by_app = phone_app(&game).is_some() && !of_this(&game, this.as_deref());
         // Only a link of a flat map is followed, so a backup cannot bring a
         // chain or a loop.
         let counts_as = their_links
             .get(&game.id)
+            .filter(|_| !by_app)
             .filter(|there| **there != game.id && !their_links.contains_key(*there))
             .filter(|there| coming.contains_key(*there) || known.contains(*there))
             .cloned();
@@ -72,19 +70,19 @@ pub(super) fn games_coming(
             .launcher_source
             .clone()
             .zip(games::launcher_id(&game))
+            .filter(|_| !by_app)
             .and_then(|key| by_launcher.get(&key))
             .cloned();
         entries.push((game, counts_as, launcher_match));
     }
-    let apps = first_of_each_app(&here, &entries, this.as_deref());
+    let (apps, moved) = app_targets(&here, &local_links, &entries, this.as_deref());
     let mut games = Vec::new();
     for (game, counts_as, launcher_match) in entries {
         let (sessions, runtime_ms) = coming[&game.id];
         let same_app = phone_app(&game)
             .filter(|_| !of_this(&game, this.as_deref()))
-            .filter(|_| counts_as.is_none() && launcher_match.is_none())
             .and_then(|app| apps.get(&app))
-            .filter(|first| **first != game.id)
+            .filter(|target| **target != game.id)
             .cloned();
         let counts_as_title = match (&counts_as, &same_app) {
             (Some(there), _) => their_titles.get(there).cloned(),
@@ -119,7 +117,31 @@ pub(super) fn games_coming(
     }
     games.sort_by_key(|game| std::cmp::Reverse(game.runtime_ms));
     let new_games = games.iter().map(|game| game.game_id.clone()).collect();
-    Ok((games, new_games))
+    Ok(Coming {
+        games,
+        new_games,
+        moved,
+    })
+}
+
+/// The sessions and the runtime each game that is not here yet comes with.
+fn coming_games(sessions: &[Planned], known: &HashSet<String>) -> HashMap<String, (usize, i64)> {
+    let mut coming: HashMap<String, (usize, i64)> = HashMap::new();
+    for planned in sessions {
+        if !known.contains(&planned.session.game_id) {
+            let entry = coming.entry(planned.session.game_id.clone()).or_default();
+            entry.0 += 1;
+            entry.1 += planned.session.runtime_ms;
+        }
+    }
+    coming
+}
+
+/// What `games_coming` finds.
+pub(super) struct Coming {
+    pub(super) games: Vec<MergeGame>,
+    pub(super) new_games: HashSet<String>,
+    pub(super) moved: Vec<(String, String)>,
 }
 
 /// The package of a phone game.
@@ -137,35 +159,92 @@ fn of_this(game: &Game, this: Option<&str>) -> bool {
 }
 
 /// The game each phone game of another device that comes in counts as, by
-/// its package: the first one of another device here, else the first that
-/// comes along and counts as no other game, so every device shows the app
-/// once. A game of this device's own, here or coming back, never counts.
-fn first_of_each_app(
+/// its package, so every device shows the app once: the game the app is
+/// shown as here when that is a game of this device, the one of a phone game
+/// of its own first, else the first phone game of the app from another
+/// device by when it was added, here or coming along, as merges copy that
+/// time unchanged. So which game shows the app never depends on the way or
+/// the order its games came by. When the first one of the games shown as
+/// the app here and those that come along is another than the game shown,
+/// as for one that comes along or links made before this rule, the game
+/// shown counts as it from now on, with the games that counted as that one,
+/// each pair returned apart. Games the player unlinked stay apart. A game
+/// of this device's own coming back never counts.
+fn app_targets(
     here: &[Game],
+    links: &HashMap<String, String>,
     coming: &[(Game, Option<String>, Option<String>)],
     this: Option<&str>,
-) -> HashMap<String, String> {
-    let mut known: Vec<&Game> = here
+) -> (HashMap<String, String>, Vec<(String, String)>) {
+    let shown = |id: &str| links.get(id).map_or(id, String::as_str).to_owned();
+    let ours: HashSet<&str> = here
         .iter()
-        .filter(|game| game.origin_device_id.is_some() && !of_this(game, this))
+        .filter(|game| game.origin_device_id.is_none() || of_this(game, this))
+        .map(|game| game.id.as_str())
         .collect();
-    let mut arriving: Vec<&Game> = coming
+    let arriving: Vec<&Game> = coming
         .iter()
-        .filter(|(game, counts_as, matched)| {
-            counts_as.is_none() && matched.is_none() && !of_this(game, this)
-        })
         .map(|(game, ..)| game)
+        .filter(|game| !of_this(game, this))
         .collect();
-    for list in [&mut known, &mut arriving] {
-        list.sort_by(|a, b| (&a.created_at, &a.id).cmp(&(&b.created_at, &b.id)));
+    let apps: BTreeSet<String> = arriving.iter().filter_map(|game| phone_app(game)).collect();
+    let mut targets = HashMap::new();
+    let mut moved = Vec::new();
+    for app in apps {
+        let here_of_app = of_app(here.iter(), &app);
+        let shown_ours = here_of_app
+            .iter()
+            .filter(|game| ours.contains(game.id.as_str()))
+            .chain(
+                here_of_app
+                    .iter()
+                    .filter(|game| !ours.contains(game.id.as_str())),
+            )
+            .map(|game| shown(&game.id))
+            .find(|target| ours.contains(target.as_str()));
+        let first_coming = of_app(arriving.iter().copied(), &app)[0];
+        let target = match (shown_ours, here_of_app.first()) {
+            (Some(target), _) => target,
+            (None, Some(first_here)) => {
+                let target = shown(&first_here.id);
+                // The app counts as another game here already, as before
+                // this rule, and follows it.
+                if here_of_app.iter().all(|game| game.id != target) {
+                    target
+                } else {
+                    let first = here_of_app
+                        .iter()
+                        .copied()
+                        .filter(|game| shown(&game.id) == target)
+                        .chain(std::iter::once(first_coming))
+                        .min_by(|a, b| added(a).cmp(&added(b)))
+                        .unwrap_or(first_coming);
+                    if first.id != target {
+                        moved.push((target, first.id.clone()));
+                    }
+                    first.id.clone()
+                }
+            }
+            (None, None) => first_coming.id.clone(),
+        };
+        targets.insert(app, target);
     }
-    let mut first = HashMap::new();
-    for game in known.into_iter().chain(arriving) {
-        if let Some(app) = phone_app(game) {
-            first.entry(app).or_insert_with(|| game.id.clone());
-        }
-    }
-    first
+    (targets, moved)
+}
+
+/// The phone games of `app` among `games`, the first added first.
+fn of_app<'a>(games: impl Iterator<Item = &'a Game>, app: &str) -> Vec<&'a Game> {
+    let mut list: Vec<&Game> = games
+        .filter(|game| phone_app(game).as_deref() == Some(app))
+        .collect();
+    list.sort_by(|a, b| added(a).cmp(&added(b)));
+    list
+}
+
+/// When a game was added, by the time of the device that added it, with
+/// its id for two added at once.
+fn added(game: &Game) -> (&str, &str) {
+    (&game.created_at, &game.id)
 }
 
 /// A title as compared: lowercase, letters and digits only.
@@ -178,7 +257,9 @@ fn comparable_title(title: &str) -> String {
 }
 
 /// The links the player chose, checked, and whether there is one: each from
-/// a game that comes in to a game of this PC that counts as no other game. A game that counts as
+/// a game that comes in to a game of this PC that counts as no other game.
+/// The games here that count as a game that comes in from now on follow it
+/// with the games that counted as them. A game that counts as
 /// another one on its PC, or a phone game another device's game of its app,
 /// follows that game: it counts as what that game counts as here, or as
 /// that game itself, so every device shows one game.
@@ -233,6 +314,10 @@ pub(super) fn chosen_links(
             local_links.get(there).map_or(there, String::as_str)
         };
         links.push(((*game).to_owned(), target.to_owned()));
+    }
+    for (old, new) in &plan.moved {
+        let target = chosen.get(new.as_str()).copied().unwrap_or(new);
+        links.push((old.clone(), target.to_owned()));
     }
     Ok((links, !chosen.is_empty()))
 }
