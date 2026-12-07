@@ -11,12 +11,13 @@
 # The folder holds what the builds made: the installers, their .sig files
 # and the Android app. latest.json is written into it, for the GitHub release as well.
 # --check stops before the upload, so a manual run tests everything else.
-# Needs rsync, jq and an SSH key that signs in as the upload user. The
-# server limits that user to its download folder, so remote paths are
-# relative to it.
+# Needs rsync, jq, the apksigner of the Android SDK and an SSH key that
+# signs in as the upload user. The server limits that user to its download
+# folder, so remote paths are relative to it.
 set -euo pipefail
 shopt -s nullglob
 
+repo="$(cd "$(dirname "$0")/.." && pwd)"
 check=false
 if [ "${1:-}" = --check ]; then
   check=true
@@ -97,8 +98,11 @@ for kind in "${!installers[@]}"; do
   done
 done
 # The Android app updates through what installed it, so it is no updater
-# platform and carries no signature of the updater.
+# platform and carries no signature of the updater. A phone installs an
+# update only over an app of the same key, so every APK, also those only the
+# GitHub release carries, has to come from the pinned release key.
 apk=$(one "*_${version}_android.apk")
+bash "$repo/packaging/android/check-signer.sh" "$source"/*.apk
 cp "$apk" "$stage/$version/"
 cp "$apk" "$stage/latest/Vaultime.apk"
 jq -S . <<<"$manifest" >"$source/latest.json"

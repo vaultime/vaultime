@@ -1,0 +1,11 @@
+# SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+# The SHA-256 digest of the certificate of the release key, which signs every
+# APK a release publishes. check-signer.sh beside this file refuses an APK
+# signed by any other, so a release fails until the digest stands on the line
+# below these comments. A certificate is public, and so is its digest.
+# keytool prints it as SHA256, with colons, for
+#   keytool -list -v -keystore vaultime-release.jks -alias vaultime
+# and apksigner verify --print-certs as the SHA-256 digest of an APK the key
+# signed. Either form counts, in capitals or not.

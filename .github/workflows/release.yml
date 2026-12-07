@@ -239,7 +239,8 @@ jobs:
 
   # The Android app for phones and Chromebooks, signed with the release key,
   # so each update installs over the one before. A manual run without the key
-  # signs it with the debug key, which only installs for tests.
+  # signs it with the debug key, which only installs for tests and which the
+  # publish job refuses, as it refuses every key but the pinned one.
   android:
     name: Build (Android)
     needs: checks
@@ -311,6 +312,16 @@ jobs:
               "apk/Vaultime_${version}_android-$abi.apk"
           done
           ls -l apk
+      # A phone installs an update only over an app of the same key, so a key
+      # in the secrets that is not the pinned one stops the release here,
+      # before the publish job refuses it too.
+      - name: Check the signer
+        run: |
+          if [ -n "${VAULTIME_ANDROID_KEYSTORE:-}" ]; then
+            bash packaging/android/check-signer.sh apk/*.apk
+          else
+            echo "::warning::These APKs carry the debug key, so they are for tests only and the publish job refuses them."
+          fi
       # Stores that take the APKs a project builds itself cap one at 30 MB,
       # so the one for phones stays below that.
       - name: Check the size of the APK for phones
@@ -409,6 +420,8 @@ jobs:
           sparse-checkout: |
             scripts
             apps/desktop/src-tauri/tauri.conf.json
+            packaging/android/check-signer.sh
+            packaging/android/release-certificate-sha256.txt
           sparse-checkout-cone-mode: false
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8

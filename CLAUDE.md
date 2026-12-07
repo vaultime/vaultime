@@ -515,7 +515,10 @@ above all in tracking and integrity code.
 - A release signs with the key at `VAULTIME_ANDROID_KEYSTORE`, which the
   release workflow takes from its secrets and needs for a tag, and a build
   without it with the debug key. A new key makes players uninstall, so the
-  release key never changes.
+  release key never changes. The SHA-256 digest of its certificate is
+  pinned in `packaging/android/release-certificate-sha256.txt`, and
+  `packaging/android/check-signer.sh` refuses an APK signed by any other
+  before a release publishes it.
 - `scripts/winget-manifest.sh <version>` points `packaging/winget` at a
   published release, and `winget validate --manifest packaging/winget`
   checks it.
