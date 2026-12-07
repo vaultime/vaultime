@@ -799,9 +799,11 @@ pub const PAIRING_MANIFEST_BYTES: u64 = 8 * 1024 * 1024;
 pub const PAIRING_DATABASE_BYTES: u64 = 512 * 1024 * 1024;
 /// The most bytes of images of a backup a paired device takes in one sync.
 pub const PAIRING_ARTWORK_BYTES: u64 = 2 * 1024 * 1024 * 1024;
-/// A host makes a backup for its guests again at most this often, so a
-/// guest that syncs often costs it little.
-pub const PAIRING_BACKUP_MIN_AGE_SECS: u64 = 15 * 60;
+/// A host makes a backup for its guests again at most this often once its
+/// play changed, so a guest gets the play of a minute ago while syncs close
+/// together cost little. One that holds what the database holds is handed
+/// over again in any case.
+pub const PAIRING_BACKUP_MIN_AGE_SECS: u64 = 60;
 /// How often a PC syncs with the PCs it paired with as a guest.
 pub const PAIRING_GUEST_SYNC_SECS: u64 = 60 * 60;
 /// Characters of a typed pairing code between two spaces.
