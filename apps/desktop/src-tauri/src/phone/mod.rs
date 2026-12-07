@@ -42,7 +42,6 @@ pub(crate) fn builder(log: tauri::plugin::TauriPlugin<Wry>) -> tauri::Builder<Wr
 }
 
 fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
-    boot::log_panics();
     #[cfg(target_os = "android")]
     android::prepare();
     documents::sweep(app.handle());

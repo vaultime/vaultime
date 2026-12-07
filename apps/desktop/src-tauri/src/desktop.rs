@@ -59,7 +59,6 @@ pub(crate) fn builder(log: tauri::plugin::TauriPlugin<tauri::Wry>) -> tauri::Bui
 
 /// Opens the core, starts tracking and creates the tray.
 fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
-    boot::log_panics();
     let app_dir = app.path().app_data_dir().unwrap_or_else(|error| {
         fatal(&format!("Vaultime could not find its data folder. {error}"))
     });

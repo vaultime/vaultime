@@ -106,6 +106,7 @@ pub struct AppContext {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    boot::log_panics();
     #[cfg(desktop)]
     let builder = desktop::builder(log_plugin());
     #[cfg(mobile)]

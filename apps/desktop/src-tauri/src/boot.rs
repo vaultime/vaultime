@@ -248,12 +248,27 @@ pub fn boot_asking_in_page(app_dir: PathBuf, restore: bool) -> Result<Core, Star
 }
 
 /// Writes panics to the log file as well. Release builds on Windows have no
-/// console, where the default hook prints them.
+/// console, where the default hook prints them. Set first, so it hears a
+/// panic in the start of Android's activity too.
 pub fn log_panics() {
     let default_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         let thread = std::thread::current();
-        log::error!("thread {} {info}", thread.name().unwrap_or("unnamed"));
+        let name = thread.name().unwrap_or("unnamed");
+        // Until the log plugin raised the level with its logger, logcat takes
+        // the panic straight away. The default hook's reaches it only through
+        // a thread, and a panic in a call from Java aborts before it wrote.
+        #[cfg(target_os = "android")]
+        if log::max_level() == log::LevelFilter::Off {
+            android_logger::log(
+                &log::Record::builder()
+                    .level(log::Level::Error)
+                    .module_path(Some(module_path!()))
+                    .args(format_args!("thread {name} {info}"))
+                    .build(),
+            );
+        }
+        log::error!("thread {name} {info}");
         default_hook(info);
     }));
 }

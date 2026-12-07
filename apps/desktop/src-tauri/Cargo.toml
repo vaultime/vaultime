@@ -68,9 +68,11 @@ tauri-plugin-updater = "2.13"
 rfd = { version = "0.18", default-features = false, features = ["gtk3", "common-controls-v6"] }
 
 # The cloud backup's certificate checks and credential store, which Android
-# hands the core through the app's context.
+# hands the core through the app's context, and logcat for a panic before the
+# log plugin is up, already in the build through it.
 [target.'cfg(target_os = "android")'.dependencies]
 android-native-keyring-store = "2"
+android_logger = { version = "0.15", default-features = false }
 jni = "0.22"
 ndk-context = "0.1"
 
