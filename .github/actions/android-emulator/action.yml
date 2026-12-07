@@ -90,6 +90,11 @@ runs:
           ${{ steps.sdk.outputs.path }}/emulator
           ${{ steps.sdk.outputs.path }}/system-images/android-35/google_apis/x86_64
         key: ${{ steps.emulator.outputs.key }}
+    # Running before the emulator starts, the adb server takes the emulator
+    # in as it announces itself, where otherwise its log says it found none.
+    - name: Start the adb server
+      shell: bash
+      run: '"$ANDROID_HOME/platform-tools/adb" start-server'
     # A recent Android, as the system image of an old one brings a WebView
     # far older than phones update theirs to.
     - name: Start in the emulator
@@ -99,9 +104,7 @@ runs:
         arch: x86_64
         target: google_apis
         disable-animations: true
-        script: |
-          adb reverse tcp:8443 tcp:8443
-          bash packaging/android/smoke-test.sh "${{ inputs.apk }}" "${{ inputs.screenshot }}"
+        script: bash packaging/android/emulator-run.sh "${{ inputs.apk }}" "${{ inputs.screenshot }}"
     - name: Check the server took the phone's backup
       shell: bash
       run: |

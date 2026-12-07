@@ -49,8 +49,12 @@ change_wait=3
 look_budget=30
 # How often to look for what to tap while WebView builds its accessibility tree.
 tap_tries=5
-# How often to run an adb call that lost the emulator.
-adb_tries=3
+# How often to run an adb call that lost the device, and the pause before
+# the first retry, which doubles after each, in seconds.
+adb_tries=4
+adb_retry_pause=2
+# How long a device that left adb may take to come back, in seconds.
+device_return_wait=30
 # How often to look again or scroll for what to tap on a page, enough to
 # go through Settings on a phone a third of the screen at a time.
 scroll_tries=24
@@ -60,18 +64,37 @@ account_budget=60
 test_user=phone-player
 test_password=correct-horse-battery-staple
 
-# adb loses the emulator for a moment now and then and answers 255, which
-# ended the check without a word. Such a call runs again once the device is
-# back, and a last failure names the call.
+# Whether adb has the device, waiting a while for one that left it.
+device_here() {
+  [ "$(command adb get-state 2>/dev/null)" = device ] ||
+    timeout "$device_return_wait" adb wait-for-device >/dev/null 2>&1
+}
+
+# adb loses the device for a moment now and then and answers 255, without a
+# word when the connection closed in the middle of a call. Such a call runs
+# again after a pause, as a device adb still lists may take a few seconds
+# to answer again, and each retry says so. A device that left adb and does
+# not come back, as an emulator that died, ends the check at once, and a
+# call that keeps failing is named.
 adb() {
-  local code
-  for _ in $(seq "$adb_tries"); do
+  local code try pause=$adb_retry_pause
+  for ((try = 1; try <= adb_tries; try++)); do
     command adb "$@" && return 0
     code=$?
     [ "$code" -eq 255 ] || return "$code"
-    timeout "$idle_budget" adb wait-for-device || true
+    if ! device_here; then
+      echo "the device left adb during: adb $*" >&2
+      command adb devices -l >&2 || true
+      return 255
+    fi
+    if ((try < adb_tries)); then
+      echo "adb answered 255 to try $try of: adb $*, trying again in $pause s" >&2
+      sleep "$pause"
+      pause=$((pause * 2))
+    fi
   done
-  echo "adb lost the emulator: adb $*" >&2
+  echo "adb kept answering 255 to: adb $*" >&2
+  command adb devices -l >&2 || true
   return 255
 }
 
