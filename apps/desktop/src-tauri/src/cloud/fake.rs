@@ -44,7 +44,21 @@ pub fn serve_with(
     answers: Vec<(&'static str, String)>,
     meanwhile: impl FnMut(usize) + Send + 'static,
 ) -> (String, thread::JoinHandle<Vec<Request>>) {
-    answer(|_| answers, meanwhile)
+    answer(|_| bodies(answers), meanwhile)
+}
+
+/// Like `serve`, with bodies of any bytes, as a download.
+pub fn serve_bytes(
+    answers: Vec<(&'static str, Vec<u8>)>,
+) -> (String, thread::JoinHandle<Vec<Request>>) {
+    answer(|_| answers, |_| {})
+}
+
+fn bodies(answers: Vec<(&'static str, String)>) -> Vec<(&'static str, Vec<u8>)> {
+    answers
+        .into_iter()
+        .map(|(status, body)| (status, body.into_bytes()))
+        .collect()
 }
 
 /// Like `serve`, with the answers `answers` makes of the server's address,
@@ -52,11 +66,11 @@ pub fn serve_with(
 pub fn serve_for(
     answers: impl FnOnce(&str) -> Vec<(&'static str, String)>,
 ) -> (String, thread::JoinHandle<Vec<Request>>) {
-    answer(answers, |_| {})
+    answer(|address| bodies(answers(address)), |_| {})
 }
 
 fn answer(
-    answers: impl FnOnce(&str) -> Vec<(&'static str, String)>,
+    answers: impl FnOnce(&str) -> Vec<(&'static str, Vec<u8>)>,
     mut meanwhile: impl FnMut(usize) + Send + 'static,
 ) -> (String, thread::JoinHandle<Vec<Request>>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -73,10 +87,11 @@ fn answer(
                 if status != NO_ANSWER {
                     write!(
                         stream,
-                        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                         body.len()
                     )
                     .unwrap();
+                    stream.write_all(&body).unwrap();
                 }
                 request
             })

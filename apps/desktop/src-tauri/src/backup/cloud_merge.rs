@@ -1155,6 +1155,107 @@ mod tests {
         assert!(held.join(BACKUP_MANIFEST_FILE).is_file());
     }
 
+    /// What the fake server answers for one automatic merge of a cloud
+    /// backup: the listing, the registered keys, the record and, unless
+    /// `download` is none, the download, else a hang up in its place.
+    fn listing_and_download(
+        listed: &RemoteBackupRecord,
+        download: Option<Vec<u8>>,
+    ) -> Vec<(&'static str, Vec<u8>)> {
+        let ok = "200 OK";
+        let listing = serde_json::to_vec(&[listed]).unwrap();
+        let record = serde_json::to_vec(listed).unwrap();
+        vec![
+            (ok, listing),
+            (ok, b"[]".to_vec()),
+            (ok, record),
+            match download {
+                Some(bytes) => (ok, bytes),
+                None => (crate::cloud::fake::NO_ANSWER, Vec::new()),
+            },
+        ]
+    }
+
+    /// The desktop, which merged the laptop's backup before, and a cloud
+    /// backup listed as the laptop's.
+    fn merged_laptop(laptop: &str) -> (crate::backup::testing::Pc, RemoteBackupRecord) {
+        let desktop = crate::backup::testing::Pc::new("desktop");
+        let laptop = crate::backup::testing::Pc::new(laptop);
+        let game = laptop.game("Hades", None);
+        laptop.play(&game, 20);
+        desktop.merge(&laptop.back_up(), &[]);
+        let listed = record(
+            &uuid::Uuid::new_v4().to_string(),
+            Some(&laptop.context.device_id),
+            "2026-11-20T10:00:00Z",
+            "2026-11-20T10:01:00Z",
+            None,
+        );
+        (desktop, listed)
+    }
+
+    fn merge_due_from(desktop: &crate::backup::testing::Pc, address: &str) -> Vec<AutoMerge> {
+        let cloud = Cloud::Token {
+            api_base_url: address,
+            access_token: "token",
+            key: &KEY,
+        };
+        desktop.act();
+        merge_due_cloud_backups(&desktop.db, &desktop.assets, &desktop.context, &cloud).unwrap()
+    }
+
+    #[test]
+    fn a_backup_refused_after_a_whole_download_is_not_downloaded_again() {
+        let (desktop, mut listed) = merged_laptop("laptop-refused");
+        // The server hands out a backup of another device as the laptop's.
+        let phone = crate::backup::testing::Pc::new("phone-refused");
+        phone.play(&phone.game("Celeste", None), 10);
+        let backup = phone.back_up();
+        let staging = desktop.context.app_dir.join("sealing");
+        fs::create_dir_all(&staging).unwrap();
+        let (archive, sealed) = (staging.join("backup.zip"), staging.join("backup.enc"));
+        super::super::files::create_archive(&backup, &archive, |_| true).unwrap();
+        crypto::encrypt_file(&archive, &sealed, &KEY).unwrap();
+        listed.checksum = super::super::hash_file(&sealed).unwrap().1;
+
+        let download = fs::read(&sealed).unwrap();
+        let (address, served) =
+            crate::cloud::fake::serve_bytes(listing_and_download(&listed, Some(download)));
+        let done = merge_due_from(&desktop, &address);
+        assert_eq!(served.join().unwrap().len(), 4);
+        assert_eq!(done[0].outcome, "error");
+        let key = (merge::db_key(&desktop.db), "laptop-refused".to_owned());
+        assert!(WAITING.lock().unwrap().contains_key(&key));
+
+        // The next check only lists, and the refusal still waits for a newer
+        // backup, which a try that failed to reach the server would not.
+        let listing = serde_json::to_string(&[&listed]).unwrap();
+        let (address, served) = crate::cloud::fake::serve(vec![("200 OK", listing)]);
+        assert_eq!(merge_due_from(&desktop, &address), done);
+        assert_eq!(served.join().unwrap().len(), 1);
+        assert!(WAITING.lock().unwrap().contains_key(&key));
+    }
+
+    #[test]
+    fn a_download_cut_short_is_tried_again_at_the_next_check() {
+        let (desktop, listed) = merged_laptop("laptop-cut");
+        for _ in 0..2 {
+            let (address, served) =
+                crate::cloud::fake::serve_bytes(listing_and_download(&listed, None));
+            let done = merge_due_from(&desktop, &address);
+            assert_eq!(done[0].outcome, "error");
+            let requests = served.join().unwrap();
+            assert_eq!(requests.len(), 4, "the download is asked for each time");
+            assert!(
+                requests[3]
+                    .head
+                    .contains(&format!("/backups/{}/download", listed.id))
+            );
+        }
+        let key = (merge::db_key(&desktop.db), "laptop-cut".to_owned());
+        assert!(!WAITING.lock().unwrap().contains_key(&key));
+    }
+
     #[test]
     fn a_preview_that_fails_after_the_download_lets_the_copy_go() {
         let laptop = crate::backup::testing::Pc::new("laptop");
