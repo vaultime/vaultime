@@ -349,14 +349,27 @@ struct Placement {
     /// The page as it is now.
     page: Extent,
     scale: f64,
+    /// Whether a monitor shows the window. Without one it is placed against
+    /// the main monitor.
+    on_screen: bool,
+}
+
+/// Whether a window that no monitor shows goes to the middle of the main
+/// one. A Mac leaves a hidden window where a display that left had it.
+/// Windows moves windows off such a display itself, and Wayland finds no
+/// monitor for a hidden window and places windows itself.
+const RECENTER_OFF_SCREEN: bool = cfg!(target_os = "macos");
+
+/// Whether the window goes to the middle of the main monitor, as no monitor
+/// shows it, where `RECENTER_OFF_SCREEN` asks for it.
+fn off_screen(placement: Option<&Placement>) -> bool {
+    RECENTER_OFF_SCREEN && placement.is_some_and(|placement| !placement.on_screen)
 }
 
 fn placement<R: Runtime>(window: &WebviewWindow<R>) -> Option<Placement> {
-    let monitor = window
-        .current_monitor()
-        .ok()
-        .flatten()
-        .or_else(|| window.primary_monitor().ok().flatten())?;
+    let current = window.current_monitor().ok().flatten();
+    let on_screen = current.is_some();
+    let monitor = current.or_else(|| window.primary_monitor().ok().flatten())?;
     let scale = monitor.scale_factor();
     let work_area = monitor.work_area();
     let area: LogicalSize<f64> = work_area.size.to_logical(scale);
@@ -402,6 +415,7 @@ fn placement<R: Runtime>(window: &WebviewWindow<R>) -> Option<Placement> {
             height: page.height,
         },
         scale,
+        on_screen,
     })
 }
 
@@ -426,7 +440,8 @@ pub fn state<R: Runtime>(window: &WebviewWindow<R>, choice: &str) -> WindowSizeS
 /// Gives the window the size of `choice`, or of the largest preset that fits
 /// its screen. `opening` is for the hidden window at start: it then gets its
 /// size and goes to the middle of the screen. Later calls leave a window
-/// where it is unless its size changes.
+/// where it is unless its size changes or, see `off_screen`, no monitor
+/// shows it.
 pub fn apply<R: Runtime>(
     window: &WebviewWindow<R>,
     choice: &str,
@@ -520,7 +535,7 @@ pub fn apply<R: Runtime>(
             "set the largest size",
         );
     }
-    if changed {
+    if changed || off_screen(placement.as_ref()) {
         center(window, placement.as_ref(), size);
     }
     state
@@ -620,6 +635,21 @@ mod tests {
 
     fn fitting(choice: &str, screen: Screen) -> Option<&'static str> {
         fitting_preset(choice, Some(screen)).map(|preset| preset.name)
+    }
+
+    #[test]
+    fn a_window_no_monitor_shows_goes_to_the_middle_on_a_mac() {
+        let placed = |on_screen| Placement {
+            screen: screen(1920.0, 1080.0),
+            origin: PhysicalPosition::new(0, 0),
+            frame: extent(0.0, 28.0),
+            page: extent(1280.0, 800.0),
+            scale: 2.0,
+            on_screen,
+        };
+        assert_eq!(off_screen(Some(&placed(false))), cfg!(target_os = "macos"));
+        assert!(!off_screen(Some(&placed(true))));
+        assert!(!off_screen(None));
     }
 
     #[test]
