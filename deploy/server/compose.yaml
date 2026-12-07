@@ -48,11 +48,27 @@ services:
       timeout: 5s
       retries: 12
 
+  # Compose reads every service whatever the profile, so Caddy's address is
+  # checked here, only with --profile caddy, and Caddy waits for the check.
+  caddy-address:
+    image: caddy:2
+    profiles: [caddy]
+    environment:
+      VAULTIME_DOMAIN: ${VAULTIME_DOMAIN:-}
+    entrypoint: [/bin/sh, -c]
+    command:
+      - >-
+        [ -n "$$VAULTIME_DOMAIN" ] ||
+        { echo "Set VAULTIME_DOMAIN in .env to the address players type in Vaultime." >&2; exit 1; }
+
   caddy:
     image: caddy:2
     profiles: [caddy]
     restart: unless-stopped
-    command: caddy reverse-proxy --from ${VAULTIME_DOMAIN:?set VAULTIME_DOMAIN in .env} --to server:8080
+    depends_on:
+      caddy-address:
+        condition: service_completed_successfully
+    command: caddy reverse-proxy --from ${VAULTIME_DOMAIN:-} --to server:8080
     ports:
       - 80:80
       - 443:443

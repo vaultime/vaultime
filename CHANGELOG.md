@@ -60,6 +60,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A place for every new PC.** An account keeps backups of up to 50 PCs, phones included, and deleting the backups of one it no longer uses frees its place. Before, every PC an account ever backed up counted, so a phone set up anew a few dozen times could no longer back up.
 - **No way back to 0.7.** A server that ran 0.8 names accounts by username, so it no longer starts as 0.7.
 - **An unfinished upload no longer holds up its own PC.** When Vaultime ends during an upload, as Android ends an app in the background, the next backup of that PC replaces the unfinished one at once instead of waiting an hour.
+- **An address only for Caddy.** `compose.yaml` asks for `VAULTIME_DOMAIN` only with `--profile caddy`, the one setup that reads it, and stops there with a message when it is missing. Behind a reverse proxy of your own or at home, `.env` no longer needs it.
 - **A server at home without an address of its own.** With `VAULTIME_OWN_CERTIFICATE` the server answers over https itself, with a certificate it makes once and whose fingerprint it shows in its log. Vaultime shows the same fingerprint when you connect and trusts that certificate once you compared them.
 
 ### Tracking
