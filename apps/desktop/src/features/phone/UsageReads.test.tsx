@@ -6,8 +6,9 @@ import { act, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { LibraryContext } from "@/features/library/library-context";
 import { syncPaired } from "@/features/settings/paired-sync";
-import { MINUTE_MS, USAGE_JOIN_GAP_MS, USAGE_LATER_READ_SLACK_MS } from "@/lib/constants";
+import { MINUTE_MS, USAGE_JOIN_GAP_MS, USAGE_LATER_READ_SLACK_MS, USAGE_READ_WAIT_MS } from "@/lib/constants";
 import * as api from "@/lib/tauri";
+import { usageReadsSettled } from "./usage-read";
 import { noteUsage, useUsageStatus } from "./usage-status";
 import { UsageReads } from "./UsageReads";
 
@@ -150,6 +151,31 @@ describe("reads of the usage history", () => {
     await act(async () => read.resolve({ sessions: 1, read_until_ms: 7, waiting: [] }));
     await vi.waitFor(() => expect(screen.getByLabelText("Status").textContent).toBe("true 7"));
     expect(syncPaired).toHaveBeenCalledOnce();
+  });
+
+  it("keep a cloud check from waiting long for a read that hangs", async () => {
+    const hung = deferred<Read>();
+    usageAccess.mockResolvedValue(true);
+    readUsage.mockReturnValueOnce(hung.promise);
+    show(vi.fn(() => Promise.resolve()));
+    await vi.waitFor(() => expect(readUsage).toHaveBeenCalledTimes(1));
+    vi.useFakeTimers();
+    let settled = false;
+    void usageReadsSettled().then(() => {
+      settled = true;
+    });
+    await act(async () => {
+      vi.advanceTimersByTime(USAGE_READ_WAIT_MS - 1);
+    });
+    expect(settled).toBe(false);
+    await act(async () => {
+      vi.advanceTimersByTime(1);
+    });
+    expect(settled).toBe(true);
+    vi.useRealTimers();
+    // The read ends after all, so the next test starts without one.
+    await act(async () => hung.resolve({ sessions: 0, read_until_ms: 1, waiting: [] }));
+    await usageReadsSettled();
   });
 
   it("run one read at a time and the one asked for meanwhile after it", async () => {

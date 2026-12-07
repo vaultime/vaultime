@@ -47,6 +47,8 @@ export const SEEN_RUNNING_MIN_MS = 10 * MINUTE_MS;
 export const USAGE_JOIN_GAP_MS = 10 * MINUTE_MS;
 /** How long past the end of that gap the page reads again, so the read finds the gap over. */
 export const USAGE_LATER_READ_SLACK_MS = 2 * SECOND_MS;
+/** How long a cloud check waits for a phone's read of its usage history, so a read that hangs holds up no backup. */
+export const USAGE_READ_WAIT_MS = 30 * SECOND_MS;
 /** Covers of the games played last over the changes of a release, few enough to leave the corners free. */
 export const WHATS_NEW_COVERS = 5;
 /** How often the rail looks for programs seen running that wait in Discover. */

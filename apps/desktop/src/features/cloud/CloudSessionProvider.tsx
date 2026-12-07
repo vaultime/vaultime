@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { useEffect, useEffectEvent, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
+import { usageReadsSettled } from "@/features/phone/usage-read";
 import { CLOUD_AUTO_BACKUP_CHECK_MS, PHONE_CLOUD_CHECK_MS } from "@/lib/constants";
 import { CAN, PHONE } from "@/lib/platform";
 import { useOnShown, usePageVisible } from "@/lib/use-page-visible";
@@ -44,8 +45,10 @@ export function CloudSessionProvider({ children }: { children: ReactNode }) {
   const awake = !PHONE || visible;
   useEffect(() => {
     if (initializing || !accountId || !awake) return;
-    const first = window.setTimeout(() => void store.checkCloud(), 0);
-    const timer = window.setInterval(() => void store.checkCloud(), PHONE ? PHONE_CLOUD_CHECK_MS : CLOUD_AUTO_BACKUP_CHECK_MS);
+    // A phone's read on coming back goes first, so the upload carries what it wrote.
+    const check = () => void usageReadsSettled().then(() => store.checkCloud());
+    const first = window.setTimeout(check, 0);
+    const timer = window.setInterval(check, PHONE ? PHONE_CLOUD_CHECK_MS : CLOUD_AUTO_BACKUP_CHECK_MS);
     return () => {
       window.clearTimeout(first);
       window.clearInterval(timer);

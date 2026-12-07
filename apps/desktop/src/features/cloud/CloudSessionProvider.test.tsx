@@ -21,6 +21,7 @@ import {
   trustServerCertificate,
 } from "@/lib/tauri";
 import type { AutoMerge, CloudAccount, CloudServerInfo } from "@/lib/types";
+import { usageReadsSettled } from "@/features/phone/usage-read";
 import { useCloudSession, type CloudSessionContextValue } from "./cloud-context";
 import { CloudSessionProvider } from "./CloudSessionProvider";
 import { ServerForm } from "./ServerForm";
@@ -29,6 +30,7 @@ import { settle, waitUntil } from "@/test/waits";
 
 vi.mock("@tauri-apps/plugin-log", () => ({ info: vi.fn(async () => {}), warn: vi.fn(async () => {}) }));
 vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: vi.fn() }));
+vi.mock("@/features/phone/usage-read", () => ({ usageReadsSettled: vi.fn(async () => {}) }));
 vi.mock("@/lib/tauri", () => ({
   checkCloudServer: vi.fn(),
   cloudAccount: vi.fn(),
@@ -135,12 +137,24 @@ describe("the daily cloud backup", () => {
       await seen.current!.setAutoBackup(true);
     });
     await settle();
-    expect(cloudBackUpIfDue).toHaveBeenCalledOnce();
+    // It merges first, so the upload waits and carries what came in.
     expect(cloudMergeDue).toHaveBeenCalledOnce();
+    expect(cloudBackUpIfDue).not.toHaveBeenCalled();
 
     await act(async () => finish());
+    await waitUntil(() => expect(cloudBackUpIfDue).toHaveBeenCalledOnce());
     await act(async () => seen.current!.setAutoBackup(false));
     await waitUntil(() => expect(cloudMergeDue).toHaveBeenCalledTimes(2));
+  });
+
+  it("lets a phone's read of its usage history go first, so the upload carries it", async () => {
+    let read = () => {};
+    vi.mocked(usageReadsSettled).mockReturnValueOnce(new Promise((resolve) => (read = resolve)));
+    start({ cloud_backup: "true" });
+    await settle();
+    expect(cloudMergeDue).not.toHaveBeenCalled();
+    await act(async () => read());
+    await waitUntil(() => expect(cloudBackUpIfDue).toHaveBeenCalledOnce());
   });
 
   it("checks again for an account that signed in while a check ran", async () => {

@@ -218,8 +218,9 @@ export class CloudStore {
   }
 
   /**
-   * Uploads the daily backup when it is due and something changed, which the
-   * core decides. Then the newer backups of PCs merged here before come in.
+   * Brings in the newer backups of the devices merged here before, then
+   * uploads this device's backup when it is due and something changed,
+   * which the core decides.
    */
   readonly checkCloud = () => {
     this.cloudCheck ??= this.runCloudChecks().finally(() => {
@@ -241,22 +242,8 @@ export class CloudStore {
     const generation = this.generation;
     // The Cloud page asks the player, so nothing fails meanwhile.
     if (!(await this.reachable(this.state.account?.server, false).catch(() => true))) return;
-    if (this.state.autoBackup) {
-      try {
-        const uploaded = await this.signedIn(cloudBackUpIfDue);
-        if (uploaded) {
-          void info("automatic cloud backup uploaded");
-          // The server took this PC's backup, so no other install writes as it.
-          this.setFor(generation, { autoBackupError: null, writerMoved: null });
-        } else {
-          this.setFor(generation, { autoBackupError: null });
-        }
-      } catch (error) {
-        // The next check tries again, the app works without the cloud.
-        this.setFor(generation, { autoBackupError: describeError(error) });
-        void warn(`automatic cloud backup failed: ${describeError(error)}`);
-      }
-    }
+    // Merges first, so the play of the other devices shows at once, and the
+    // upload carries it instead of the next one.
     try {
       const done = await this.signedIn(cloudMergeDue);
       const waiting = done.filter((merge) => merge.outcome !== "merged");
@@ -266,6 +253,21 @@ export class CloudStore {
       }
     } catch (error) {
       void warn(`automatic merge from the cloud failed: ${describeError(error)}`);
+    }
+    if (!this.state.autoBackup || !this.state.account) return;
+    try {
+      const uploaded = await this.signedIn(cloudBackUpIfDue);
+      if (uploaded) {
+        void info("automatic cloud backup uploaded");
+        // The server took this PC's backup, so no other install writes as it.
+        this.setFor(generation, { autoBackupError: null, writerMoved: null });
+      } else {
+        this.setFor(generation, { autoBackupError: null });
+      }
+    } catch (error) {
+      // The next check tries again, the app works without the cloud.
+      this.setFor(generation, { autoBackupError: describeError(error) });
+      void warn(`automatic cloud backup failed: ${describeError(error)}`);
     }
   }
 

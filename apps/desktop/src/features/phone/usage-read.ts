@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { syncPaired } from "@/features/settings/paired-sync";
-import { CAN } from "@/lib/platform";
+import { USAGE_READ_WAIT_MS } from "@/lib/constants";
+import { CAN, warn } from "@/lib/platform";
 import * as api from "@/lib/tauri";
 import { logFailure } from "@/lib/utils";
 import { noteUsage } from "./usage-status";
@@ -36,6 +37,25 @@ export function readUsageHistory(refresh: Refresh): Promise<void> {
       return following ? readUsageHistory(following) : undefined;
     });
   return running;
+}
+
+/**
+ * Resolves once the read that runs now, and any that follows it, ended, or
+ * after `USAGE_READ_WAIT_MS`, so a read that hangs holds up nothing for long.
+ */
+export function usageReadsSettled(): Promise<void> {
+  const reading = running;
+  if (!reading) return Promise.resolve();
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      void warn("went on while a read of the usage history still ran");
+      resolve();
+    }, USAGE_READ_WAIT_MS);
+    void reading.finally(() => {
+      clearTimeout(timer);
+      resolve();
+    });
+  });
 }
 
 async function readOnce(refresh: Refresh) {
