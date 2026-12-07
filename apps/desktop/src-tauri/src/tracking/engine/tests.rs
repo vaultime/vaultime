@@ -499,6 +499,12 @@ fn tick(f: &Fixture, session: &mut ActiveSession) {
 }
 
 fn tick_at(f: &Fixture, session: &mut ActiveSession, asleep_ms: Option<i64>) {
+    tick_waited(f, session, asleep_ms, 0);
+}
+
+/// A tick after the tracker waited `waited_ms` for the database since the
+/// tick before.
+fn tick_waited(f: &Fixture, session: &mut ActiveSession, asleep_ms: Option<i64>, waited_ms: i64) {
     apply_observation(
         &f.db,
         session,
@@ -509,6 +515,7 @@ fn tick_at(f: &Fixture, session: &mut ActiveSession, asleep_ms: Option<i64>) {
             now: Instant::now(),
             wall: Utc::now(),
             asleep_ms,
+            waited_ms,
         },
     )
     .unwrap();
@@ -588,6 +595,7 @@ fn clocks_at(wall: DateTime<Utc>) -> Clocks {
         now: Instant::now(),
         wall,
         asleep_ms: None,
+        waited_ms: 0,
     }
 }
 
@@ -667,6 +675,7 @@ fn a_game_gone_at_the_first_tick_after_a_sleep_ends_at_its_last_counted_tick() {
             now: Instant::now(),
             wall: last + asleep + chrono::Duration::from_std(POLL_INTERVAL).unwrap(),
             asleep_ms: Some(1_000 + slept_ms),
+            waited_ms: 0,
         };
 
         for _ in 0..MISSED_TICKS_BEFORE_END {
@@ -811,6 +820,7 @@ fn checkpoints_leave_the_library_revision_and_a_start_and_an_end_move_it() {
         now: now + POLL_INTERVAL * count,
         wall: wall + step * i32::try_from(count).unwrap(),
         asleep_ms: None,
+        waited_ms: 0,
     };
     let events = || {
         db.with_conn(|conn| {
@@ -872,6 +882,7 @@ fn a_missed_tick_keeps_what_the_tick_before_counted() {
         now: start.now + POLL_INTERVAL * count,
         wall: start.wall + step * i32::try_from(count).unwrap(),
         asleep_ms: None,
+        waited_ms: 0,
     };
     let running = HashMap::from([(f.game_id.clone(), PLAYING)]);
     let missing = HashMap::from([(f.game_id.clone(), GameObservation::default())]);
@@ -1096,6 +1107,114 @@ fn a_negative_or_falling_sleep_reading_changes_nothing() {
     assert!(!events.iter().any(|e| e.event_type == "tracking_gap"));
 }
 
+/// An open session whose previous tick was `mono` ago on the monotonic
+/// clock and `wall` ago on the wall clock, on a PC that tells how long it
+/// slept and had not slept since.
+fn awake_session_after(f: &Fixture, mono: Duration, wall: chrono::Duration) -> ActiveSession {
+    let mut session = session_after(f, mono, wall);
+    session.last_asleep_ms = Some(1_000);
+    session
+}
+
+#[test]
+fn a_tick_that_waited_while_awake_counts_in_full() {
+    let f = fixture_from(Utc::now() - chrono::Duration::minutes(5));
+    // Three minutes on both clocks, without a sleep, as a tick that waited
+    // on the database during a long merge.
+    let mut session =
+        awake_session_after(&f, Duration::from_secs(180), chrono::Duration::minutes(3));
+    tick_waited(&f, &mut session, Some(1_000), 175_000);
+
+    assert!(session.runtime_ms >= 180_000);
+    assert_eq!(session.active_ms, session.runtime_ms);
+    assert_eq!(session.integrity_status, integrity::STATUS_LOCAL);
+    let events = session_events::list_events_for_game(&f.db, &f.game_id).unwrap();
+    assert!(!events.iter().any(|e| e.event_type == "tracking_gap"));
+    // Its checkpoint passes the session's checks.
+    let open = sessions::get_active_sessions(&f.db, "device").unwrap();
+    assert_eq!(open[0].integrity_status, integrity::STATUS_LOCAL);
+}
+
+#[test]
+fn a_clock_step_over_a_minute_while_awake_is_flagged() {
+    let f = fixture_from(Utc::now() - chrono::Duration::hours(3));
+    // Two hours on the wall clock in one tick that neither slept nor waited.
+    let mut session = awake_session_after(&f, Duration::from_secs(5), chrono::Duration::hours(2));
+    tick_at(&f, &mut session, Some(1_000));
+
+    assert!((5_000..60_000).contains(&session.runtime_ms));
+    assert_eq!(session.integrity_status, integrity::STATUS_SUSPICIOUS);
+    let events = session_events::list_events_for_game(&f.db, &f.game_id).unwrap();
+    assert!(!events.iter().any(|e| e.event_type == "tracking_gap"));
+    let flag = events
+        .iter()
+        .find(|e| e.event_type == "integrity_flagged")
+        .unwrap();
+    assert!(flag.payload_json.contains("wall_clock_step_mismatch"));
+}
+
+#[test]
+fn a_standby_that_froze_the_tracker_inside_a_tick_is_skipped() {
+    let f = fixture_from(Utc::now() - chrono::Duration::hours(10));
+    // Eight hours on both clocks with the lid closed, which the sleep clock
+    // of a Modern Standby does not see, all of it inside the tick and none
+    // waiting for the database. The tick lies ahead, as the monotonic clock
+    // of Windows starts at boot.
+    let mut session = awake_session_after(&f, Duration::ZERO, chrono::Duration::zero());
+    let clocks = Clocks {
+        now: Instant::now() + Duration::from_hours(8),
+        wall: Utc::now() + chrono::Duration::hours(8),
+        asleep_ms: Some(1_000),
+        waited_ms: 1_000,
+    };
+    let playing = desktop(Duration::ZERO);
+    apply_observation(&f.db, &mut session, PLAYING, &settings(), &playing, &clocks).unwrap();
+
+    assert_eq!(session.runtime_ms, 0);
+    assert_eq!(session.integrity_status, integrity::STATUS_LOCAL);
+    let events = session_events::list_events_for_game(&f.db, &f.game_id).unwrap();
+    assert!(events.iter().any(|e| e.event_type == "tracking_gap"));
+    assert_eq!(session.last_waited_ms, 1_000);
+}
+
+#[test]
+fn a_tick_held_up_under_a_minute_counts_in_full() {
+    let f = fixture_from(Utc::now() - chrono::Duration::minutes(5));
+    // Fifteen seconds since the tick before, as a busy PC or App Nap can
+    // hold the tracker back.
+    let mut session =
+        awake_session_after(&f, Duration::from_secs(15), chrono::Duration::seconds(15));
+    tick_waited(&f, &mut session, Some(1_000), 0);
+
+    assert!(session.runtime_ms >= 15_000);
+    let events = session_events::list_events_for_game(&f.db, &f.game_id).unwrap();
+    assert!(!events.iter().any(|e| e.event_type == "tracking_gap"));
+}
+
+#[test]
+fn a_game_gone_after_a_tick_that_waited_ends_at_its_last_counted_tick() {
+    let f = fixture_from(Utc::now() - chrono::Duration::minutes(5));
+    let live = LiveSessions::default();
+    let mut active = tracked(&f);
+    let session = active.get_mut(&f.game_id).unwrap();
+    session.last_asleep_ms = Some(1_000);
+    let last = session.last_wall_at;
+    // Awake all along and waiting for the database, but the game may have
+    // gone any time in those minutes.
+    let late_tick = Clocks {
+        now: Instant::now() + Duration::from_secs(180),
+        wall: last + chrono::Duration::minutes(3),
+        asleep_ms: Some(1_000),
+        waited_ms: 175_000,
+    };
+
+    for _ in 0..MISSED_TICKS_BEFORE_END {
+        end_finished_sessions(&f.db, &live, &mut active, &HashMap::new(), &late_tick);
+    }
+    assert!(active.is_empty());
+    assert_eq!(ended_at(&f), Some(integrity::format_timestamp(last)));
+}
+
 #[test]
 fn clock_moved_backwards_is_flagged() {
     let f = fixture();
@@ -1173,6 +1292,7 @@ impl Driven {
                 now: self.now,
                 wall: self.wall,
                 asleep_ms: None,
+                waited_ms: 0,
             },
         )
     }

@@ -84,8 +84,8 @@ export const ACTIVE_POLL_MS = 5 * SECOND_MS;
 export const LIVE_TICK_MS = SECOND_MS;
 
 /**
- * The longest stretch the tracker counts between two ticks, so the live timer
- * runs on no further past a session's last count. Same as MAX_TICK_GAP_MS in constants.rs.
+ * How far the live timer runs on past a session's last count, as a later tick
+ * may find the PC slept meanwhile. Same as MAX_TICK_GAP_MS in constants.rs.
  */
 export const MAX_TICK_GAP_MS = 60 * SECOND_MS;
 

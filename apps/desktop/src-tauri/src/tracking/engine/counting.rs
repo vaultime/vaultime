@@ -16,12 +16,15 @@ use chrono::{DateTime, Utc};
 use log::{error, warn};
 use std::time::{Duration, Instant};
 
-/// The three clocks of one tick, read at the same moment.
+/// The three clocks of one tick, read at the same moment, and how long the
+/// tracker had waited for the database until then.
 pub(super) struct Clocks {
     pub(super) now: Instant,
     pub(super) wall: DateTime<Utc>,
     /// How long the PC had slept since boot.
     pub(super) asleep_ms: Option<i64>,
+    /// How long the tracker's thread had waited for the database in all.
+    pub(super) waited_ms: i64,
 }
 
 impl Clocks {
@@ -30,22 +33,47 @@ impl Clocks {
             now: Instant::now(),
             wall: Utc::now(),
             asleep_ms: platform::clock::asleep_ms(),
+            waited_ms: waited_for_database_ms(),
         }
     }
+}
+
+/// How long this thread had waited for the database connection in all.
+pub(super) fn waited_for_database_ms() -> i64 {
+    Database::lock_waited().as_millis() as i64
 }
 
 /// The time between two ticks on each clock, in milliseconds.
 pub(super) struct ElapsedMs {
     pub(super) mono: i64,
     pub(super) wall: i64,
-    pub(super) slept: i64,
+    /// How long the PC slept, None where the system does not say.
+    pub(super) slept: Option<i64>,
+    /// How long the tracker waited for the database meanwhile.
+    pub(super) waited: i64,
 }
 
 impl ElapsedMs {
-    /// Whether the PC slept or tracking stalled in between, so the time is
-    /// skipped, not counted.
+    /// Whether the PC slept in between, so the time is skipped, not counted.
+    /// The sleep clock tells where the system has one, and a step of the
+    /// wall clock is checked like any other. Without it, any long stretch is
+    /// taken as a sleep. A long stretch the tracker did not spend waiting
+    /// for the database is one everywhere, as a standby that no clock tells,
+    /// like the Modern Standby of Windows, freezes the tracker anywhere. A
+    /// tick that only waited for the database, as during a long merge,
+    /// counts in full.
     pub(super) fn is_gap(&self) -> bool {
-        self.mono.max(self.wall) > MAX_TICK_GAP_MS || self.slept > SUSPEND_DETECT_MS
+        self.mono - self.waited > MAX_TICK_GAP_MS
+            || match self.slept {
+                Some(slept) => slept > SUSPEND_DETECT_MS,
+                None => self.is_long(),
+            }
+    }
+
+    /// Whether more time passed on either clock than a tick takes, so a game
+    /// may have ended unseen in between.
+    pub(super) fn is_long(&self) -> bool {
+        self.mono.max(self.wall) > MAX_TICK_GAP_MS
     }
 }
 
@@ -82,6 +110,7 @@ pub(super) fn apply_observation(
         session.last_tick_at = tick_at;
         session.last_wall_at = current_wall;
         session.last_asleep_ms = clocks.asleep_ms;
+        session.last_waited_ms = clocks.waited_ms;
     };
 
     if elapsed.is_gap() {

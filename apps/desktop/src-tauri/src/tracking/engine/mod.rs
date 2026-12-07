@@ -90,6 +90,9 @@ struct ActiveSession {
     skipped_wall_ms: i64,
     /// How long the PC had slept since boot, at the last tick.
     last_asleep_ms: Option<i64>,
+    /// How long the tracker had waited for the database in all, at the
+    /// last tick.
+    last_waited_ms: i64,
     integrity_status: String,
     /// The reason a clock check found to flag the session, kept until the
     /// flag is stored, as a retaken tick can average a step away.
@@ -129,6 +132,7 @@ impl ActiveSession {
             last_foreground_at: None,
             skipped_wall_ms: 0,
             last_asleep_ms: platform::clock::asleep_ms(),
+            last_waited_ms: 0,
             integrity_status,
             pending_flag: None,
             last_tick_active: None,
@@ -164,23 +168,23 @@ impl ActiveSession {
                 .wall
                 .signed_duration_since(self.last_wall_at)
                 .num_milliseconds(),
-            // Only growth counts. A reading that moved back, as WSL2 can
-            // have it, is no sleep.
+            // A reading that moved back, as WSL2 can have it, tells nothing.
             slept: clocks
                 .asleep_ms
                 .zip(self.last_asleep_ms)
-                .map_or(0, |(now_asleep, before_asleep)| {
-                    (now_asleep - before_asleep).max(0)
-                }),
+                .map(|(now_asleep, before_asleep)| now_asleep - before_asleep)
+                .filter(|slept| *slept >= 0),
+            waited: clocks.waited_ms - self.last_waited_ms,
         }
     }
 
     /// Where the session ends when it ends at the tick of `clocks`: there,
-    /// or at its last counted tick when a sleep or a stall lies between
-    /// them, as the game may have gone any time before it. Never before the
-    /// last counted tick.
+    /// or at its last counted tick when a sleep, a stall or a step of the
+    /// clock lies between them, as the game may have gone any time before
+    /// it. Never before the last counted tick.
     fn end_at(&self, clocks: &Clocks) -> DateTime<Utc> {
-        if self.elapsed(clocks).is_gap() {
+        let elapsed = self.elapsed(clocks);
+        if elapsed.is_gap() || elapsed.is_long() {
             self.last_wall_at
         } else {
             clocks.wall.max(self.last_wall_at)

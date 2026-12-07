@@ -1,7 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use super::counting::{Clocks, apply_observation, parse_wall_timestamp, store_pending_flag};
+use super::counting::{
+    Clocks, apply_observation, parse_wall_timestamp, store_pending_flag, waited_for_database_ms,
+};
 use super::observe::observe_games;
 use super::{ActiveSession, GameObservation, Kept, Library, TrackingSettings};
 use crate::constants::MISSED_TICKS_BEFORE_END;
@@ -106,6 +108,8 @@ pub(super) fn start_sessions(
     for (game_id, observation) in observed_games {
         if observation.is_running && !active.contains_key(game_id) {
             let (started, started_wall) = (Instant::now(), Utc::now());
+            // As of its start, so its first tick leaves out a wait to create it.
+            let waited_ms = waited_for_database_ms();
             match sessions::create_session_at(db, game_id, device_id, started_wall) {
                 Ok(session) => {
                     info!("session started for game {game_id}: {}", session.id);
@@ -116,6 +120,7 @@ pub(super) fn start_sessions(
                         parse_wall_timestamp(&session.started_at_wall),
                         session.integrity_status.clone(),
                     );
+                    active_session.last_waited_ms = waited_ms;
                     if observation.has_foreground_window {
                         active_session.last_foreground_at = Some(started);
                     }

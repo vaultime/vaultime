@@ -7,6 +7,7 @@ use std::cell::Cell;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 use log::warn;
 use rusqlite::{Connection, OpenFlags};
@@ -20,6 +21,8 @@ use super::migrate;
 thread_local! {
     /// Set while this thread writes what only the live views show.
     static LIVE_WRITES: Cell<bool> = const { Cell::new(false) };
+    /// How long this thread waited for the connection in all.
+    static LOCK_WAITED: Cell<Duration> = const { Cell::new(Duration::ZERO) };
 }
 
 /// Thread-safe wrapper around a `SQLite` connection.
@@ -152,6 +155,7 @@ impl Database {
     where
         F: FnOnce(&Connection) -> Result<T>,
     {
+        let asked = Instant::now();
         let conn = self.conn.lock().unwrap_or_else(|poisoned| {
             // A panic while the connection was in use. Dropping its
             // transaction on the way out rolled it back, so the connection
@@ -164,12 +168,20 @@ impl Database {
             warn!("the database connection was in use during a panic and carries on");
             conn
         });
+        LOCK_WAITED.set(LOCK_WAITED.get() + asked.elapsed());
         let before = conn.total_changes();
         let result = f(&conn);
         if conn.total_changes() != before && !LIVE_WRITES.get() {
             self.bump_revision();
         }
         result
+    }
+
+    /// How long this thread waited for the connection in all, as while
+    /// another one held it for a long merge. The tracker tells that wait
+    /// apart from a standby that froze it.
+    pub fn lock_waited() -> Duration {
+        LOCK_WAITED.get()
     }
 
     /// The revision of the library. It moves with every write the library
@@ -239,6 +251,32 @@ impl Database {
 mod tests {
     use super::*;
     use crate::db::repo::map_db;
+
+    #[test]
+    fn a_thread_counts_how_long_it_waited_for_the_connection() {
+        let db = Database::open_in_memory().unwrap();
+        let (held, holding) = std::sync::mpsc::channel();
+        let held_for = Duration::from_millis(150);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                db.with_conn(|_| {
+                    held.send(()).unwrap();
+                    std::thread::sleep(held_for);
+                    Ok(())
+                })
+                .unwrap();
+            });
+            holding.recv().unwrap();
+            let before = Database::lock_waited();
+            db.with_conn(|_| Ok(())).unwrap();
+            let waited = Database::lock_waited().saturating_sub(before);
+            // Timer resolution can shorten the wait a little.
+            assert!(waited >= held_for / 2, "{waited:?}");
+        });
+        // Another thread's wait is its own.
+        let other = std::thread::spawn(Database::lock_waited).join().unwrap();
+        assert!(other < held_for / 2, "{other:?}");
+    }
 
     #[test]
     fn the_revision_moves_with_writes_and_not_with_reads_or_live_writes() {

@@ -33,7 +33,9 @@ A game turns idle 15 seconds after it leaves the front, so a quick look at anoth
 
 ## Sleep and pauses
 
-Time while your PC sleeps is never counted. When the time between two checks is longer than a minute, or the clock that keeps running through sleep jumps ahead of the one that does not, that stretch is left out and the session's log says so.
+Time while your PC sleeps is never counted. When the clock that keeps running through sleep jumps ahead of the one that does not, or more than a minute passed between two checks that Vaultime did not spend waiting for its database, as in a standby that no clock tells, that stretch is left out and the session's log says so. A check that came late because Vaultime waited for its database, as during a long merge, counts the whole time since the last one. On a system without a clock that keeps running through sleep, any stretch of more than a minute between two checks is left out instead.
+
+When a game is gone at a check that came more than a minute after the last one, its session ends at that last check, as the game may have closed any time in between.
 
 ## When a session ends
 

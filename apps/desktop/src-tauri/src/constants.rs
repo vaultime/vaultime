@@ -81,10 +81,14 @@ pub const CLOCK_BACKWARDS_TOLERANCE_MS: i64 = 1_000;
 pub const CLOCK_STEP_TOLERANCE_MS: i64 = 20_000;
 /// Allowed drift between wall and monotonic time over a whole session.
 pub const CLOCK_TOTAL_DRIFT_TOLERANCE_MS: i64 = 45_000;
-/// A longer pause between ticks means the machine slept or the tracker stalled.
-/// That time is not counted. On Windows the monotonic clock keeps running
-/// during sleep and on Linux it stops, so both clocks are checked. The live
-/// clock of the page runs on no further, as `MAX_TICK_GAP_MS` in constants.ts.
+/// Where the system tells no sleep, a longer pause between ticks counts as
+/// one and is not counted. On Windows the monotonic clock keeps running
+/// during sleep and on Linux it stops, so both clocks are checked. A game
+/// may end unseen in a pause this long, so a session that ends after one
+/// ends at the tick before. A pause this long that the tracker did not
+/// spend waiting for the database counts as a sleep everywhere, as a
+/// standby no clock tells freezes it anywhere. The live clock of the page
+/// runs on no further, as `MAX_TICK_GAP_MS` in constants.ts.
 pub const MAX_TICK_GAP_MS: i64 = 60_000;
 /// How far the clock that counts through sleep may run ahead of the
 /// monotonic clock in one tick before the tick counts as asleep, in

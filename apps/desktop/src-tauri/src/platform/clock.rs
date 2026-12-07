@@ -13,11 +13,12 @@ pub fn asleep_ms() -> Option<i64> {
     Some(clock_ms(libc::CLOCK_BOOTTIME)? - clock_ms(libc::CLOCK_MONOTONIC)?)
 }
 
-/// Milliseconds the Mac spent asleep since boot: its monotonic clock counts
-/// through sleep, the uptime clock does not.
+/// Milliseconds the Mac spent asleep since boot: its raw monotonic clock
+/// counts through sleep, the raw uptime clock does not. Both run unslewed
+/// on the same ticks, as `clock_gettime(3)` says, so only sleep parts them.
 #[cfg(target_os = "macos")]
 pub fn asleep_ms() -> Option<i64> {
-    Some(clock_ms(libc::CLOCK_MONOTONIC)? - clock_ms(libc::CLOCK_UPTIME_RAW)?)
+    Some(clock_ms(libc::CLOCK_MONOTONIC_RAW)? - clock_ms(libc::CLOCK_UPTIME_RAW)?)
 }
 
 /// One of the system's clocks in milliseconds.
