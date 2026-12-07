@@ -17,6 +17,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **The privacy policy covers the phone.** It now says what the Android app reads with usage access and what it keeps of it, and that it keeps no picture of the camera when it scans a code.
 - **One game across your phones.** A game you pick on a new phone that your old phone recorded already, as the same Android app, counts as one game with the old phone's, so the library shows it once, also after a restore. Your PCs show the games of one app from several phones as one game too. **Unlink** on the game's page keeps the two apart.
 
+### macOS preview
+
+- **Games count in full while the window is closed.** Vaultime asks macOS to leave it out of App Nap, which can hold its checks back while a game is in front and the window waits in the menu bar, so stretches of play could go uncounted. Your Mac still sleeps when you leave it.
+
 ### Cloud backup
 
 - **Update the server first.** Cloud backup needs a Vaultime server of 0.8 or later. This version turns an older server away and says its owner needs to update it, so update the server before the apps.

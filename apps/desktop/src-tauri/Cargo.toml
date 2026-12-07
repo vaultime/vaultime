@@ -82,9 +82,9 @@ libloading = "0.9"
 x11rb = { version = "0.14", features = ["res", "screensaver", "xinput"] }
 zbus = "5"
 
-# Already in the build through Tauri, for the frontmost app, the idle time
-# and the Info.plist of app bundles, which may be binary. The clocks come
-# through libc. Controllers come through Apple's GameController
+# Already in the build through Tauri, for the frontmost app, the idle time,
+# App Nap and the Info.plist of app bundles, which may be binary. The clocks
+# come through libc. Controllers come through Apple's GameController
 # framework, on the main queue.
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = { version = "0.6", default-features = false, features = ["std"] }
@@ -93,6 +93,7 @@ libc = "0.2"
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "libc", "NSRunningApplication", "NSWorkspace"] }
 objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGEventSource", "CGEventTypes"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSProcessInfo", "NSString"] }
 objc2-game-controller = { version = "0.3", default-features = false, features = ["std", "block2", "GCController", "GCControllerAxisInput", "GCControllerButtonInput", "GCControllerDirectionPad", "GCControllerElement", "GCDevice", "GCExtendedGamepad", "GCPhysicalInputProfile"] }
 plist = { version = "1.10", default-features = false }
 

@@ -101,6 +101,8 @@ cloud service. Its VPS only hosts the website and the downloads.
 - macOS asks before pairing or a server at home reach the network at home,
   and `src-tauri/Info.plist` says why. A Mac and a phone leave updates to the
   website: Settings, About reads its `latest.json` while open (`updates.rs`).
+- A Mac holds an `NSProcessInfo` activity while Vaultime runs, so App Nap
+  never slows the tracker's ticks.
 
 ## Domain
 

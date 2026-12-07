@@ -80,6 +80,8 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         core.context.device_id.clone(),
         Arc::clone(&live),
     );
+    #[cfg(target_os = "macos")]
+    keep_out_of_app_nap();
     boot::start_automatic_backups(Arc::clone(&database), core.assets(), core.context.clone());
     boot::start_backfills(app.handle().clone(), Arc::clone(&database), core.assets());
 
@@ -128,6 +130,27 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     boot::start_upkeep(app.handle().clone(), database);
 
     Ok(())
+}
+
+/// Keeps macOS from putting Vaultime into App Nap, as it would while the
+/// window waits in the menu bar and a game is in front. A napping app's
+/// timers fire late, and the tracker counts no stretch whose ticks lie too
+/// far apart. The Mac still sleeps when it is idle.
+#[cfg(target_os = "macos")]
+fn keep_out_of_app_nap() {
+    use objc2::rc::autoreleasepool;
+    use objc2_foundation::{NSActivityOptions, NSProcessInfo, NSString};
+
+    autoreleasepool(|_| {
+        let activity = NSProcessInfo::processInfo().beginActivityWithOptions_reason(
+            // Work the player asked for, which keeps App Nap away but lets the Mac sleep.
+            NSActivityOptions::UserInitiatedAllowingIdleSystemSleep,
+            &NSString::from_str("Counting play time"),
+        );
+        // Held until Vaultime quits, which ends the activity.
+        std::mem::forget(activity);
+    });
+    info!("kept out of App Nap while Vaultime runs");
 }
 
 /// Says why Vaultime cannot start and quits. Nothing runs yet at this point,
@@ -245,5 +268,15 @@ mod tests {
         assert!(!desktop_entry_off(&format!(
             "{entry}X-GNOME-Autostart-enabled=true\nHidden=false\n"
         )));
+    }
+
+    /// Runs on the Mac runner of CI, where macOS has to know the call and
+    /// hand back the activity, as objc2 stops at a nil one. Its types come
+    /// from Foundation's headers through the bindings, as wry turns off
+    /// objc2's checks of messages for the whole build.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn keeps_vaultime_out_of_app_nap() {
+        keep_out_of_app_nap();
     }
 }
