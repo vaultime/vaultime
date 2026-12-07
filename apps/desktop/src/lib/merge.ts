@@ -32,7 +32,7 @@ export function sourceName(preview: Pick<MergePreview, "device_name" | "device_i
 
 /** Whether a merge would change anything. */
 export function mergeChangesSomething(preview: MergePreview): boolean {
-  return preview.new_sessions + preview.grown_sessions + preview.vouched_now > 0;
+  return preview.new_sessions + preview.grown_sessions + preview.vouched_now > 0 || Boolean(preview.vouches_keys);
 }
 
 /** What a merge brings in, in a sentence or two. */
@@ -50,6 +50,9 @@ export function mergeHeadline(preview: MergePreview): string {
       : null;
   if (parts.length === 0) {
     if (vouched) return `With ${from}'s backup of ${when}, ${vouched}.`;
+    if (preview.vouches_keys) {
+      return `Nothing new comes from ${from}'s backup of ${when}, but merging it lets this ${DEVICE} trust ${from}'s new key, so its newer backups come in by themselves again.`;
+    }
     // A first merge that brings nothing notes nothing, so the PC stays unmerged.
     return preview.first_merge
       ? `Nothing to merge from ${from}'s backup of ${when} yet, so ${from} stays unmerged. Merge a later backup that brings its play, and its newer backups follow by themselves.`
@@ -131,7 +134,10 @@ export function mergeDone(summary: MergeSummary): string {
     summary.sessions_vouched > 0
       ? `This ${DEVICE} vouches for ${plural(summary.sessions_vouched, "more session")} of ${from} now.`
       : null;
-  if (sessions === 0) return vouched ?? `Nothing new came from ${from}.`;
+  if (sessions === 0) {
+    const trusted = summary.trusted_new_keys ? `This ${DEVICE} trusts ${from}'s new key now.` : null;
+    return vouched ?? trusted ?? `Nothing new came from ${from}.`;
+  }
   const merged = `Merged ${plural(sessions, "session")} from ${from}.`;
   return vouched ? `${merged} ${vouched}` : merged;
 }

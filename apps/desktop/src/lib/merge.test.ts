@@ -131,6 +131,25 @@ describe("merge text", () => {
     expect(mergeNotes({ ...preview, new_sessions: 0, known_through_others: true })).toEqual([]);
   });
 
+  it("offers a merge that only trusts a new key the player vouched for", () => {
+    const vouching = { ...preview, new_sessions: 0, vouches_keys: true };
+    expect(mergeChangesSomething(vouching)).toBe(true);
+    expect(mergeHeadline(vouching)).toMatch(/but merging it lets this PC trust Laptop's new key/);
+    const summary = {
+      device_id: "laptop",
+      device_name: "Laptop",
+      sessions_added: 0,
+      sessions_grown: 0,
+      sessions_vouched: 0,
+      failing: 0,
+      games_added: 0,
+      games_linked: 0,
+      safety_backup_path: null,
+      trusted_new_keys: true,
+    };
+    expect(mergeDone(summary)).toBe("This PC trusts Laptop's new key now.");
+  });
+
   it("says what a merge did", () => {
     const summary = {
       device_id: "laptop-id",

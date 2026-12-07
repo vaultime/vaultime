@@ -198,6 +198,17 @@ pub(crate) fn keep_seen(conn: &Connection, seen: &[SeenPc]) -> Result<()> {
     Ok(())
 }
 
+/// Whether a backup's PC is taken at its word, and why.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AtItsWord {
+    No,
+    /// This PC has never seen it.
+    NeverSeen,
+    /// This PC knew it only from sessions that came through others, and
+    /// takes the keys it registered with the cloud.
+    KnownThroughOthers,
+}
+
 /// Whose pins count for each session of a backup taken in here. A session
 /// recorded on this PC counts only with this PC's own keys. One of a PC this
 /// PC trusts keys of counts with those keys alone. One of a PC seen without
@@ -219,10 +230,12 @@ pub(crate) struct Trust {
     pub(super) source_keys: HashSet<String>,
     /// Whether this PC trusted keys of the backup's PC before.
     pub(super) source_trusted: bool,
-    pub(super) first_merge: bool,
-    /// Whether this PC knew the backup's PC only through others and takes
-    /// the keys it registered with the cloud at their word.
-    pub(super) takes_registered: bool,
+    /// Whether the backup's PC is taken at its word, as one never seen or,
+    /// from the cloud, one known only through others.
+    pub(super) at_its_word: AtItsWord,
+    /// Whether the player vouched for keys of the backup's PC this PC did
+    /// not trust before.
+    pub(super) vouches_new_keys: bool,
     pub(super) known: HashMap<String, HashSet<String>>,
     pub(super) seen: HashSet<String>,
 }
@@ -256,24 +269,34 @@ impl Trust {
         // Seen only in sessions that came through other PCs, never trusted.
         let known_through_others = source != this && trusted.is_empty() && !first_merge;
         let claimed = claimed_keys(staged, source)?;
-        let (source_keys, unknown) = if source == this {
-            (own.clone(), false)
+        // The keys that count, whether new keys wait for the player, and
+        // whether the player vouched for new ones.
+        let (source_keys, unknown, vouched) = if source == this {
+            (own.clone(), false, false)
         } else if first_merge || (known_through_others && registered.is_some()) {
             match registered {
                 Some(registered) if !trust_new_keys => {
                     let unknown = !claimed.is_subset(registered);
-                    (claimed.intersection(registered).cloned().collect(), unknown)
+                    (
+                        claimed.intersection(registered).cloned().collect(),
+                        unknown,
+                        false,
+                    )
                 }
-                _ => (claimed, false),
+                Some(registered) => {
+                    let vouched = !claimed.is_subset(registered);
+                    (claimed, false, vouched)
+                }
+                None => (claimed, false, false),
             }
         } else {
             // Once the player vouches for them, new keys are not unknown.
-            let unknown = !trust_new_keys && !claimed.is_subset(&trusted);
+            let new = !claimed.is_subset(&trusted);
             let mut keys = trusted.clone();
             if trust_new_keys {
                 keys.extend(claimed);
             }
-            (keys, unknown)
+            (keys, new && !trust_new_keys, new && trust_new_keys)
         };
         Ok((
             Self {
@@ -282,8 +305,14 @@ impl Trust {
                 own,
                 source: source.to_owned(),
                 source_keys,
-                first_merge,
-                takes_registered: known_through_others && registered.is_some(),
+                at_its_word: if first_merge {
+                    AtItsWord::NeverSeen
+                } else if known_through_others && registered.is_some() {
+                    AtItsWord::KnownThroughOthers
+                } else {
+                    AtItsWord::No
+                },
+                vouches_new_keys: vouched,
                 known,
                 seen,
             },
@@ -325,14 +354,21 @@ impl Trust {
     /// Whether this PC has never seen the backup's PC, so its ledgers are
     /// taken at their word.
     pub(crate) fn first_merge(&self) -> bool {
-        self.first_merge
+        self.at_its_word == AtItsWord::NeverSeen
     }
 
     /// Whether this PC knew the backup's PC only from sessions that came
     /// through others, so the keys it registered with the cloud are taken at
     /// their word as on a first merge.
     pub(crate) fn takes_registered(&self) -> bool {
-        self.takes_registered
+        self.at_its_word == AtItsWord::KnownThroughOthers
+    }
+
+    /// Whether the player vouched for keys of the backup's PC this PC did
+    /// not trust before, which a merge records even with no session to
+    /// take in.
+    pub(crate) fn vouches_new_keys(&self) -> bool {
+        self.vouches_new_keys
     }
 
     /// Records the trust in `conn`'s ledger: the backup's PC's keys, and on a

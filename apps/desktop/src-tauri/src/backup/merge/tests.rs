@@ -423,6 +423,55 @@ fn a_session_relayed_from_a_trusted_pc_waits_for_its_own_backup_without_holding_
 }
 
 #[test]
+fn the_player_vouches_for_a_new_key_of_a_backup_that_brings_nothing_new() {
+    let desktop = Pc::new("desktop");
+    let laptop = Pc::new("laptop");
+    let game = laptop.game("Hades", None);
+    laptop.play(&game, 20);
+    desktop.merge(&laptop.back_up(), &[]);
+    // The laptop lost its key file and has not played since.
+    let renewed = ledger::test_pc("laptop");
+    ledger::act_as(Some(&renewed));
+    laptop.db.with_conn(ledger::begin_this_key).unwrap();
+    let backup = laptop.back_up();
+    desktop.act();
+    let waits = apply_by_itself(
+        &desktop.db,
+        &desktop.assets,
+        &desktop.context,
+        &backup,
+        None,
+    );
+    assert_eq!(waits.unwrap().unwrap_err(), "new_key");
+
+    let shown = preview(&desktop.db, &desktop.context, &backup, true).unwrap();
+    assert_eq!((shown.new_sessions, shown.vouches_keys), (0, Some(true)));
+    let summary = apply(
+        &desktop.db,
+        &desktop.assets,
+        &desktop.context,
+        &backup,
+        &[],
+        true,
+    )
+    .unwrap();
+    assert_eq!(
+        (summary.sessions_added, summary.trusted_new_keys),
+        (0, Some(true))
+    );
+
+    // Its next backup comes in by itself.
+    ledger::act_as(Some(&renewed));
+    let later = sessions::create_session(&laptop.db, &game, "laptop").unwrap();
+    sessions::end_session(&laptop.db, &later.id, MINUTE, MINUTE, 0, STATUS_LOCAL).unwrap();
+    let next = laptop.back_up();
+    desktop.act();
+    let merged = apply_by_itself(&desktop.db, &desktop.assets, &desktop.context, &next, None);
+    assert_eq!(merged.unwrap().unwrap().sessions_added, 1);
+    assert_eq!(desktop.status(&later.id), STATUS_LOCAL);
+}
+
+#[test]
 fn a_merge_by_itself_waits_for_the_player_where_it_needs_them() {
     let desktop = Pc::new("desktop");
     let ours = desktop.game("Hades", Some("1145360"));

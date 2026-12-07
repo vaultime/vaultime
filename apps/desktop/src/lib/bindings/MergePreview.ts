@@ -41,6 +41,11 @@ first_merge: boolean,
  */
 known_through_others?: boolean, 
 /**
+ * Set when the player vouched for keys of the backup's PC this PC does
+ * not trust yet, which the merge records even with nothing new.
+ */
+vouches_keys?: boolean, 
+/**
  * Sessions here that came in unvouched before and pass their check
  * now, so this PC vouches for them.
  */

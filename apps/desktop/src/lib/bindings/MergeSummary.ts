@@ -8,4 +8,9 @@ sessions_vouched: number, failing: number, games_added: number, games_linked: nu
 /**
  * The backup saved just before, which a restore can go back to.
  */
-safety_backup_path: string | null, };
+safety_backup_path: string | null, 
+/**
+ * Set when this PC trusts keys of the backup's PC now that the player
+ * vouched for.
+ */
+trusted_new_keys?: boolean, };

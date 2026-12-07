@@ -44,7 +44,7 @@ Sessions come over exactly as the other PC recorded them, byte for byte. This PC
 
 ## New keys
 
-When a PC signs with a new key, for example after its key file was lost, its new sessions do not count right away. The merge dialog asks you to confirm with **This backup comes from my** and the PC's name. Once you confirm, the sessions that came in Suspicious because of that key pass as well. A backup of the new key counts as newer than the ones of the old key merged before, also when this PC came to trust the new key through a pairing, while an old copy from before the new key stays older.
+When a PC signs with a new key, for example after its key file was lost, its new sessions do not count right away. The merge dialog asks you to confirm with **This backup comes from my** and the PC's name. Once you confirm, the sessions that came in Suspicious because of that key pass as well. When the backup brings nothing new, **Merge** still records that you trust the key, so the PC's next backups come in by themselves. A backup of the new key counts as newer than the ones of the old key merged before, also when this PC came to trust the new key through a pairing, while an old copy from before the new key stays older.
 
 Only confirm when you know the backup really comes from that PC.
 

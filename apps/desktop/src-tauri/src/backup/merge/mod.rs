@@ -169,6 +169,11 @@ pub struct MergePreview {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, ts(optional))]
     pub known_through_others: Option<bool>,
+    /// Set when the player vouched for keys of the backup's PC this PC does
+    /// not trust yet, which the merge records even with nothing new.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub vouches_keys: Option<bool>,
     /// Sessions here that came in unvouched before and pass their check
     /// now, so this PC vouches for them.
     pub vouched_now: usize,
@@ -205,6 +210,11 @@ pub struct MergeSummary {
     pub games_linked: usize,
     /// The backup saved just before, which a restore can go back to.
     pub safety_backup_path: Option<String>,
+    /// Set when this PC trusts keys of the backup's PC now that the player
+    /// vouched for.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub trusted_new_keys: Option<bool>,
 }
 
 enum Take {
@@ -563,16 +573,24 @@ fn apply_planned<'db>(
         games_added: plan.new_games.len(),
         games_linked: links.len(),
         safety_backup_path: None,
+        trusted_new_keys: None,
     };
     // The staged copy is attached for copying, so its own connection closes.
     if plan.sessions.is_empty() {
         staged.close();
         copy_from(db, &staged.db_path, copy_annotations)?;
-        // A first merge that brings no session notes no trust and no
-        // backup, so the PC stays unmerged and its next backup waits for the
-        // player instead of coming in by itself with keys nobody looked at.
-        // The dialog says so.
-        if !plan.trust.first_merge() {
+        // Keys the player vouched for count with nothing to take in, so the
+        // PC's next backups come in by themselves.
+        let vouched = plan.trust.vouches_new_keys();
+        if vouched {
+            db.with_transaction(|conn| plan.trust.record(conn, false))?;
+            summary.trusted_new_keys = Some(true);
+        }
+        // A first merge that brings no session otherwise notes no trust and
+        // no backup, so the PC stays unmerged and its next backup waits for
+        // the player instead of coming in by itself with keys nobody looked
+        // at. The dialog says so.
+        if vouched || !plan.trust.first_merge() {
             merged::remember(db, plan, &via, &staged.manifest);
         }
         return Ok(summary);
