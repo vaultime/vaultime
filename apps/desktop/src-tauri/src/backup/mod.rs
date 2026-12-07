@@ -102,6 +102,7 @@ use files::collect_files_beside_artwork;
 use files::compact_timestamp;
 use files::compute_overall_checksum;
 use files::copy_artwork;
+use files::copy_hashed;
 use files::hash_file;
 use files::is_artwork_path;
 use files::resolve_backup_dir;

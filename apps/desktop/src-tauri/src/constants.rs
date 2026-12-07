@@ -850,6 +850,10 @@ pub const PAIRING_MANIFEST_BYTES: u64 = 8 * 1024 * 1024;
 pub const PAIRING_DATABASE_BYTES: u64 = 512 * 1024 * 1024;
 /// The most bytes of images of a backup a paired device takes in one sync.
 pub const PAIRING_ARTWORK_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+/// The most bytes of its own images a device takes back from its own files
+/// in one sync, as the other side waits while they are read and copied,
+/// within `PAIRING_IDLE_SECS` on slow storage. The rest come with the next.
+pub const PAIRING_OWN_ARTWORK_BYTES: u64 = 256 * 1024 * 1024;
 /// A host makes a backup for its guests again at most this often once its
 /// play changed, so a guest gets the play of a minute ago while syncs close
 /// together cost little. One that holds what the database holds is handed

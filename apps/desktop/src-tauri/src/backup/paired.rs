@@ -26,8 +26,8 @@ use super::{
 use crate::AppContext;
 use crate::assets::{AssetManager, is_plain_name};
 use crate::constants::{
-    BACKUP_VERSION, DATABASE_FILE, PAIRING_ARTWORK_BYTES, PAIRING_DATABASE_BYTES, PAIRING_DIR,
-    PAIRING_STAGING_DIR, SYNC_ARTWORK_DIR,
+    ASSET_CACHE_DIR, BACKUP_VERSION, DATABASE_FILE, PAIRING_ARTWORK_BYTES, PAIRING_DATABASE_BYTES,
+    PAIRING_DIR, PAIRING_OWN_ARTWORK_BYTES, PAIRING_STAGING_DIR, SYNC_ARTWORK_DIR,
 };
 use crate::db::connection::Database;
 use crate::error::{Result, VaultimeError};
@@ -264,6 +264,17 @@ pub struct Incoming {
 /// It has to be that device's own, of a version this one reads, and hold
 /// only a database and images.
 pub fn incoming(app_dir: &Path, device_id: &str, raw: Vec<u8>) -> Result<Incoming> {
+    incoming_taking(app_dir, device_id, raw, PAIRING_OWN_ARTWORK_BYTES)
+}
+
+/// `incoming` that takes back at most `own_bytes` of this device's own
+/// images in one sync.
+fn incoming_taking(
+    app_dir: &Path,
+    device_id: &str,
+    raw: Vec<u8>,
+    own_bytes: u64,
+) -> Result<Incoming> {
     let refused = |why: &str| {
         VaultimeError::Invalid(format!(
             "The other device sent {why}. Update Vaultime on both, then sync again."
@@ -283,9 +294,12 @@ pub fn incoming(app_dir: &Path, device_id: &str, raw: Vec<u8>) -> Result<Incomin
     let folder = folder_of(app_dir, device_id)?;
     let taking = Taking::take(&folder)?;
     let artwork = folder.join(SYNC_ARTWORK_DIR);
+    create_dir(&artwork)?;
+    let own_artwork = app_dir.join(ASSET_CACHE_DIR);
     let mut wanted = Vec::new();
     let mut asked: HashSet<&str> = HashSet::new();
     let mut artwork_bytes = 0_u64;
+    let mut taken_bytes = 0_u64;
     let mut database = false;
     for (index, file) in manifest.files.iter().enumerate() {
         if file.path == DATABASE_FILE && !database {
@@ -295,9 +309,26 @@ pub fn incoming(app_dir: &Path, device_id: &str, raw: Vec<u8>) -> Result<Incomin
             database = true;
             wanted.push(index);
         } else if is_artwork_path(&file.path) && is_checksum(&file.sha256) {
+            let stored = artwork.join(&file.sha256);
+            if stored.is_file() || asked.contains(file.sha256.as_str()) {
+                continue;
+            }
+            // One larger than all that is taken back in a sync is asked for,
+            // as it would never come from here.
+            if let Some(own) = own_copy(&own_artwork, file).filter(|_| file.bytes <= own_bytes) {
+                // Only as much as the other side waits for, the rest of
+                // them comes from here with the next sync.
+                if taken_bytes.saturating_add(file.bytes) > own_bytes {
+                    continue;
+                }
+                if take_own(&own, file, &stored) {
+                    taken_bytes += file.bytes;
+                    continue;
+                }
+            }
             // Images too many for one sync come with the next.
-            let fits = artwork_bytes.saturating_add(file.bytes) <= PAIRING_ARTWORK_BYTES;
-            if fits && !artwork.join(&file.sha256).is_file() && asked.insert(&file.sha256) {
+            if artwork_bytes.saturating_add(file.bytes) <= PAIRING_ARTWORK_BYTES {
+                asked.insert(&file.sha256);
                 artwork_bytes += file.bytes;
                 wanted.push(index);
             }
@@ -309,7 +340,6 @@ pub fn incoming(app_dir: &Path, device_id: &str, raw: Vec<u8>) -> Result<Incomin
         return Err(refused("a backup without a database"));
     }
     create_dir(&folder.join(INCOMING))?;
-    create_dir(&artwork)?;
     Ok(Incoming {
         folder,
         manifest,
@@ -318,6 +348,36 @@ pub fn incoming(app_dir: &Path, device_id: &str, raw: Vec<u8>) -> Result<Incomin
         kept: HashSet::new(),
         _taking: taking,
     })
+}
+
+/// This device's own copy in `own_artwork` of the image `file` names, at
+/// the same place and of the same size, as one it handed over comes back in
+/// the other device's backup.
+fn own_copy(own_artwork: &Path, file: &super::BackupFileEntry) -> Option<PathBuf> {
+    let own = file
+        .path
+        .strip_prefix(&format!("{ASSET_CACHE_DIR}/"))
+        .map(|inside| own_artwork.join(inside))?;
+    fs::symlink_metadata(&own)
+        .is_ok_and(|meta| meta.is_file() && meta.len() == file.bytes)
+        .then_some(own)
+}
+
+/// Takes `own`, this device's copy of the image `file` names, to `stored`,
+/// where it would come in, when it has the same checksum. Whether it did.
+fn take_own(own: &Path, file: &super::BackupFileEntry, stored: &Path) -> bool {
+    let mut partial = stored.as_os_str().to_owned();
+    partial.push(PARTIAL);
+    let partial = PathBuf::from(partial);
+    // Checked as it is copied, so one that changed meanwhile never takes the
+    // name of another.
+    let taken = super::copy_hashed(own, &partial)
+        .is_ok_and(|(bytes, sha256)| bytes == file.bytes && sha256 == file.sha256)
+        && fs::rename(&partial, stored).is_ok();
+    if !taken {
+        let _ = fs::remove_file(&partial);
+    }
+    taken
 }
 
 impl Incoming {
@@ -593,7 +653,6 @@ mod tests {
 
     use super::*;
     use crate::backup::testing::Pc;
-    use crate::constants::ASSET_CACHE_DIR;
 
     /// What `from` hands over, with a cover for its game.
     fn handed_over(from: &Pc) -> Outgoing {
@@ -690,6 +749,112 @@ mod tests {
         discard(&phone.context, "laptop");
         forget(&phone.context, "laptop");
         assert_eq!(held(app_dir, "laptop"), None);
+    }
+
+    #[test]
+    fn images_a_device_handed_over_come_back_from_its_own_files() {
+        let laptop = Pc::new("laptop");
+        let phone = Pc::new("phone");
+        let from_laptop = handed_over(&laptop);
+        let cover = from_laptop
+            .files
+            .iter()
+            .find(|file| is_artwork_path(&file.path))
+            .unwrap()
+            .clone();
+        // The phone took the laptop's cover in, as a merge copies it, and
+        // has one of its own.
+        let took = phone.context.app_dir.join(&cover.path);
+        fs::create_dir_all(took.parent().unwrap()).unwrap();
+        fs::copy(laptop.context.app_dir.join(&cover.path), &took).unwrap();
+        let game = phone.game("Neon Drift", None);
+        phone.play(&game, 20);
+        let own = phone.context.app_dir.join(ASSET_CACHE_DIR).join(&game);
+        fs::create_dir_all(&own).unwrap();
+        fs::write(own.join("cover.png"), b"the phone's own png").unwrap();
+        phone.act();
+        let back = outgoing(&phone.db, &phone.assets, &phone.context, Duration::ZERO)
+            .unwrap()
+            .unwrap();
+
+        let first = incoming(&laptop.context.app_dir, "phone", back.manifest.clone()).unwrap();
+        let asked: Vec<&str> = first
+            .wanted()
+            .iter()
+            .map(|index| back.files[*index].path.as_str())
+            .collect();
+        assert_eq!(asked.len(), 2, "the database and the phone's own cover");
+        assert!(asked.contains(&DATABASE_FILE));
+        assert!(!asked.contains(&cover.path.as_str()));
+        let kept = laptop
+            .context
+            .app_dir
+            .join(PAIRING_DIR)
+            .join("phone")
+            .join(SYNC_ARTWORK_DIR)
+            .join(&cover.sha256);
+        assert_eq!(
+            fs::read(kept).unwrap(),
+            fs::read(laptop.context.app_dir.join(&cover.path)).unwrap()
+        );
+        drop(first);
+
+        // One that changed here since is asked for.
+        fs::remove_dir_all(laptop.context.app_dir.join(PAIRING_DIR)).unwrap();
+        fs::write(laptop.context.app_dir.join(&cover.path), b"another png").unwrap();
+        let second = incoming(&laptop.context.app_dir, "phone", back.manifest).unwrap();
+        assert_eq!(second.wanted().len(), 3);
+    }
+
+    #[test]
+    fn an_image_of_its_own_too_large_to_take_back_is_asked_for() {
+        let laptop = Pc::new("laptop");
+        let phone = Pc::new("phone");
+        let game = phone.game("Neon Drift", None);
+        phone.play(&game, 20);
+        // Images both have, as after a merge, one larger than all that a
+        // sync takes back from this device's own files.
+        for pc in [&laptop, &phone] {
+            let covers = pc.context.app_dir.join(ASSET_CACHE_DIR).join(&game);
+            fs::create_dir_all(&covers).unwrap();
+            fs::write(covers.join("cover.png"), b"cover").unwrap();
+            fs::write(covers.join("hero.png"), b"a larger hero image").unwrap();
+        }
+        phone.act();
+        let back = outgoing(&phone.db, &phone.assets, &phone.context, Duration::ZERO)
+            .unwrap()
+            .unwrap();
+        let app_dir = &laptop.context.app_dir;
+
+        let mut came = incoming_taking(app_dir, "phone", back.manifest.clone(), 10).unwrap();
+        let mut asked: Vec<&str> = came
+            .wanted()
+            .iter()
+            .map(|index| back.files[*index].path.as_str())
+            .collect();
+        asked.sort_unstable();
+        let hero = format!("{ASSET_CACHE_DIR}/{game}/hero.png");
+        assert_eq!(asked, [hero.as_str(), DATABASE_FILE]);
+        bring(&mut came, &back);
+        came.finish().unwrap();
+        laptop.act();
+        waits_for_a_newer(&laptop.db, app_dir, "phone");
+        assert!(
+            since(&laptop.db, app_dir, "phone").is_some(),
+            "nothing is left to come"
+        );
+    }
+
+    /// Notes that the backup `device_id` handed over and held here waits for
+    /// a newer one, as one refused for what it holds, so a sync names it.
+    fn waits_for_a_newer(db: &Database, app_dir: &Path, device_id: &str) {
+        let before = Standing::of(db);
+        let refused = VaultimeError::Refused("too new".into());
+        note_wait(
+            app_dir,
+            device_id,
+            Retry::after(db, device_id, before, Err(&refused)),
+        );
     }
 
     #[test]

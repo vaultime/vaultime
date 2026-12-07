@@ -326,7 +326,7 @@ thread_local! {
 
 /// Copies `source` to `target` and returns the size and SHA-256 hex digest
 /// of what it wrote, read once.
-fn copy_hashed(source: &Path, target: &Path) -> Result<(u64, String)> {
+pub(super) fn copy_hashed(source: &Path, target: &Path) -> Result<(u64, String)> {
     #[cfg(test)]
     READS.with(|reads| reads.borrow_mut().push(source.to_path_buf()));
     let failed = |error: std::io::Error| {
