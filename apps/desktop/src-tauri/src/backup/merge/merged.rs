@@ -39,21 +39,32 @@ pub(crate) struct Merged {
 }
 
 impl Merged {
-    /// Whether the cloud backup `id`, whose ledger ends at `head` where the
-    /// listing names it, may bring what no merge here brought yet: another
-    /// backup than the one merged from the cloud last, whose ledger does not
-    /// end before the entry of its key merged here, whichever way that came.
-    /// One that ends at that entry may still bring notes or statuses changed
-    /// since, which add no ledger entry.
-    pub(crate) fn newer_in_cloud(&self, id: &str, head: Option<&Head>) -> bool {
-        if self.cloud.as_deref() == Some(id) {
+    /// Whether backup `id` of the way that brought backup `merged` last,
+    /// whose ledger ends at `head`, may bring what no merge here brought yet:
+    /// another backup than that one, whose ledger does not end before the
+    /// entry of its key merged here, whichever way that came. One that ends
+    /// at that entry may still bring notes or statuses changed since, which
+    /// add no ledger entry.
+    fn newer(merged: Option<&str>, heads: &[Head], id: &str, head: Option<&Head>) -> bool {
+        if merged == Some(id) {
             return false;
         }
-        let merged = head.and_then(|listed| of_key(&self.heads, &listed.key));
+        let merged = head.and_then(|listed| of_key(heads, &listed.key));
         match (head, merged) {
             (Some(listed), Some(merged)) => listed.sequence >= merged.sequence,
             _ => true,
         }
+    }
+
+    /// `newer` for a cloud backup, whose ledger the listing names.
+    pub(crate) fn newer_in_cloud(&self, id: &str, head: Option<&Head>) -> bool {
+        Self::newer(self.cloud.as_deref(), &self.heads, id, head)
+    }
+
+    /// `newer` for a backup in the sync folder, whose ledger its manifest
+    /// names.
+    pub(crate) fn newer_in_folder(&self, id: &str, head: Option<&Head>) -> bool {
+        Self::newer(self.folder.as_deref(), &self.heads, id, head)
     }
 }
 
@@ -156,12 +167,12 @@ pub(crate) fn merged_heads(db: &Database) -> HashMap<String, Vec<Head>> {
 
 /// Notes that the backup of `manifest` that `plan` merged came `via` that
 /// way, and the newest entry it holds of each key that counted for it, the
-/// key that wrote it last: for every way once it goes past the entry merged
-/// before, and from the cloud apart, so the server cannot hand out an older
-/// one later, also of an earlier key. Only keys that counted for the merge
-/// become the reference, so a key nobody vouched for never makes the
-/// device's own later backups look older. The merge itself is done, so a
-/// failure here only costs a merge that brings nothing.
+/// key that wrote it last: for every way, so no older copy comes in later,
+/// and from the cloud apart, so the server cannot hand out an older one,
+/// also of an earlier key. Only keys that counted for the merge become the
+/// reference, so a key nobody vouched for never makes the device's own
+/// later backups look older. The merge itself is done, so a failure here
+/// only costs a merge that brings nothing.
 pub(super) fn remember(db: &Database, plan: &Plan, via: &Via, manifest: &LocalBackupManifest) {
     let device = &plan.preview.device_id;
     let backup_id = &manifest.backup_id;
@@ -177,7 +188,7 @@ pub(super) fn remember(db: &Database, plan: &Plan, via: &Via, manifest: &LocalBa
         Via::Paired => record.paired = Some(backup_id.to_owned()),
         Via::Cloud(cloud) => record.cloud = Some(cloud.backup_id.to_owned()),
     }
-    if let Some(head) = head.filter(|_| plan.goes_past) {
+    if let Some(head) = head {
         note(&mut record.heads, &plan.key_entries, &head.key);
     }
     store(db, MERGED_BACKUPS_SETTING, &records, device);

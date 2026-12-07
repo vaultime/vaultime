@@ -1343,7 +1343,7 @@ fn merge_from_cloud(pc: &Pc, from: &Pc, backup: &Path) -> crate::error::Result<M
     )
 }
 
-fn refused_as_older(result: crate::error::Result<MergeSummary>) -> bool {
+fn refused_as_older<T>(result: crate::error::Result<T>) -> bool {
     result.is_err_and(|error| error.to_string().contains("older than one merged here"))
 }
 
@@ -1361,9 +1361,45 @@ fn a_cloud_backup_older_than_one_merged_here_is_refused() {
     assert!(refused_as_older(merge_from_cloud(
         &desktop, &laptop, &older
     )));
-    // The same one again still merges, and so does a file the player picks.
+    // The same one again still merges, while a file of the older one stays
+    // out as well.
     merge_from_cloud(&desktop, &laptop, &newer).unwrap();
-    desktop.merge(&older, &[]);
+    assert!(refused_as_older(desktop.preview(&older)));
+}
+
+#[test]
+fn an_older_copy_never_brings_back_play_removed_on_its_device() {
+    let desktop = Pc::new("desktop");
+    let laptop = Pc::new("laptop");
+    let gone = laptop.game("Hades", None);
+    let removed = laptop.play(&gone, 20);
+    let older = laptop.back_up();
+    laptop.act();
+    crate::db::repo::games::delete_game(&laptop.db, &gone).unwrap();
+    let kept = laptop.play(&laptop.game("Celeste", None), 10);
+    desktop.merge(&laptop.back_up(), &[]);
+    assert_eq!(desktop.status(&kept), STATUS_LOCAL);
+
+    for via in [Via::File, Via::Folder, Via::Paired] {
+        desktop.act();
+        let refused = apply_via(
+            &desktop.db,
+            &desktop.assets,
+            &desktop.context,
+            &older,
+            &[],
+            false,
+            via,
+        )
+        .unwrap_err();
+        assert!(
+            refused
+                .to_string()
+                .contains("could bring back play removed"),
+            "{refused}"
+        );
+    }
+    assert_eq!(desktop.status(&removed), "missing");
 }
 
 #[test]
@@ -1544,8 +1580,7 @@ fn every_way_notes_its_backup_and_how_far_the_ledger_went_only_forward() {
     let older = laptop.back_up();
     laptop.play(&game, 5);
     let newer = laptop.back_up();
-    let ((older_head, older_id), (newer_head, newer_id)) =
-        (head_and_id(&older), head_and_id(&newer));
+    let ((older_head, _), (newer_head, newer_id)) = (head_and_id(&older), head_and_id(&newer));
     let merge_via = |backup: &Path, via: Via| {
         desktop.act();
         apply_via(
@@ -1557,30 +1592,32 @@ fn every_way_notes_its_backup_and_how_far_the_ledger_went_only_forward() {
             false,
             via,
         )
-        .unwrap();
-        merged(&desktop.db).remove("laptop").unwrap()
+        .map(|_| merged(&desktop.db).remove("laptop").unwrap())
     };
 
-    let record = merge_via(&older, Via::File);
+    let record = merge_via(&older, Via::File).unwrap();
     assert_eq!(
         (record.folder, record.heads),
         (None, vec![older_head.clone()])
     );
-    let record = merge_via(&newer, Via::Folder);
+    let record = merge_via(&newer, Via::Folder).unwrap();
     assert_eq!(record.folder.as_ref(), Some(&newer_id));
     assert_eq!(record.heads, std::slice::from_ref(&newer_head));
-    // An older copy merges as any does, and the ledger stays where it was.
-    let record = merge_via(&older, Via::Paired);
-    assert_eq!(record.paired.as_ref(), Some(&older_id));
-    assert_eq!(record.heads, std::slice::from_ref(&newer_head));
+    let record = merge_via(&newer, Via::Paired).unwrap();
+    assert_eq!(record.paired.as_ref(), Some(&newer_id));
 
-    // The cloud checks its own copies against what it gave before alone, so
-    // one older than what came another way is no old copy of the server.
-    merge_from_cloud(&desktop, &laptop, &older).unwrap();
-    assert_eq!(merged_heads(&desktop.db)["laptop"], [older_head]);
+    // An older copy stays out by every way, also from the cloud, which gave
+    // nothing newer itself.
+    for via in [Via::File, Via::Folder, Via::Paired] {
+        assert!(refused_as_older(merge_via(&older, via)));
+    }
+    assert!(refused_as_older(merge_from_cloud(
+        &desktop, &laptop, &older
+    )));
     let record = merged(&desktop.db).remove("laptop").unwrap();
-    assert_eq!(record.cloud.as_deref(), Some("cloud-backup"));
+    assert_eq!((record.paired, record.cloud), (Some(newer_id), None));
     assert_eq!(record.heads, [newer_head]);
+    assert!(!merged_heads(&desktop.db).contains_key("laptop"));
 }
 
 #[test]

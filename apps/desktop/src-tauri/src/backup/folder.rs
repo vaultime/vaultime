@@ -71,7 +71,7 @@ pub struct FolderPc {
     /// code a phone joined by, so its newer backups come in by themselves.
     pub merged_before: bool,
     /// Whether the backup is another one than the one merged from the sync
-    /// folder last.
+    /// folder last, and not older than one merged here another way.
     pub newer: bool,
 }
 
@@ -360,7 +360,7 @@ pub fn list_pcs(db: &Database) -> Result<Vec<FolderPc>> {
         if !is_plain_name(&device_id) {
             continue;
         }
-        let Some((_, manifest, _)) = newest_backup(&entry.path()) else {
+        let Some((_, manifest, heads)) = newest_backup(&entry.path()) else {
             continue;
         };
         if manifest.source_device_id != device_id {
@@ -373,7 +373,8 @@ pub fn list_pcs(db: &Database) -> Result<Vec<FolderPc>> {
         let record = merged.get(&device_id);
         pcs.push(FolderPc {
             name: named.or_else(|| known.get(&device_id).and_then(|device| device.name.clone())),
-            newer: record.is_none_or(|record| record.folder.as_ref() != Some(&manifest.backup_id)),
+            newer: record
+                .is_none_or(|record| record.newer_in_folder(&manifest.backup_id, heads.last())),
             backup_id: manifest.backup_id,
             sessions_count: manifest.sessions_count,
             this_pc: device_id == this,
@@ -1017,6 +1018,29 @@ mod tests {
         .unwrap();
         assert_eq!(due()[0].outcome, "merged");
         assert_eq!(desktop.status(&renewed.id), crate::integrity::STATUS_LOCAL);
+    }
+
+    #[test]
+    fn a_backup_older_than_one_merged_another_way_stays_out() {
+        let (laptop, desktop, _) = two_pcs();
+        let game = played(&laptop);
+        publish(&laptop.db, &back_up(&laptop)).unwrap();
+        laptop.play(&game, 10);
+        desktop.merge(&back_up(&laptop), &[]);
+
+        desktop.act();
+        let pcs = list_pcs(&desktop.db).unwrap();
+        assert!(pcs[0].merged_before && !pcs[0].newer);
+        assert!(
+            merge_due(&desktop.db, &desktop.assets, &desktop.context)
+                .unwrap()
+                .is_empty()
+        );
+        let refused = preview_merge(&desktop.db, &desktop.context, "laptop", false).unwrap_err();
+        assert!(
+            refused.to_string().contains("older than one merged here"),
+            "{refused}"
+        );
     }
 
     #[test]

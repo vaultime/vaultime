@@ -19,6 +19,6 @@ this_pc: boolean,
 merged_before: boolean, 
 /**
  * Whether the backup is another one than the one merged from the sync
- * folder last.
+ * folder last, and not older than one merged here another way.
  */
 newer: boolean, };

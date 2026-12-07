@@ -10,7 +10,7 @@ Play on more than one PC and bring it together in one history. Each PC keeps rec
 4. Decide for each game whether it counts as the same game as one on this PC.
 5. Pick **Merge**.
 
-Vaultime saves a backup of this PC before each merge, so restoring that backup undoes it. These backups sit in the folder of the automatic backups, named `vaultime-safety`, and the newest three are kept, apart from the seven daily ones, so merges never push those out. Merge again later and only what is new comes in. Sessions you removed here never come back. A first merge of a PC whose backup holds no finished play yet changes nothing, and that PC stays unmerged until you merge a later backup.
+Vaultime saves a backup of this PC before each merge, so restoring that backup undoes it. These backups sit in the folder of the automatic backups, named `vaultime-safety`, and the newest three are kept, apart from the seven daily ones, so merges never push those out. Merge again later and only what is new comes in. Sessions you removed here never come back, and neither does play removed on the other PC: a backup older than one of that PC merged here before, whichever way each came, never comes in, and the dialog says what to do. A first merge of a PC whose backup holds no finished play yet changes nothing, and that PC stays unmerged until you merge a later backup.
 
 > [!NOTE]
 > A merge is not a sync. The other PC never changes. A backup you pick merges only when you start it, and from a sync folder or the cloud only the first merge of a PC waits for you, none of a device this PC trusts already, like one it paired with or a phone that joined by its code.
@@ -26,7 +26,7 @@ With cloud backup on both PCs, Settings, Other PCs lists the newest cloud backup
 - A game that is new here counts as one of yours only when it comes from the same launcher with the same launcher id. Otherwise it stays on its own, and you can link it on its game page, unless it is a phone game of an app another device brought already, see [Games from another PC](#games-from-another-pc).
 - A backup that brings a key this PC does not trust, or sessions that fail their check, waits for you. The row says why, and **Merge** opens the dialog. Once another merge took play in, which may let it in, it is tried again by itself.
 - A backup that does not come in, like one still syncing or one from a Vaultime this PC cannot read, says so on its row, and **Merge** shows why. Vaultime tries again at the next check when the server could not be reached, the download was cut short or this PC was busy, else once a newer backup comes or another merge took play in.
-- A backup older than one of that PC merged here before never comes in, so a server cannot pass an old copy off as the newest one.
+- A backup older than one the cloud gave here before never comes in either, so a server cannot pass an old copy off as the newest one.
 - Which backup is newer goes by the backup itself and how far its ledger goes, never by the clock of the device that made it, so a device whose clock was set ahead for a while still comes in, and so does a backup that only changed notes or statuses.
 
 Each device uploads its own backup when something changed, a PC at most once a day, and the server always keeps the newest backup of every device, so the others can merge it.

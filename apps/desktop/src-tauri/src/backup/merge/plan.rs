@@ -16,16 +16,26 @@ use chrono::Utc;
 use rusqlite::{Connection, OptionalExtension, params};
 use std::collections::{HashMap, HashSet};
 
-/// Shown when the cloud hands out a backup older than one merged here. A
-/// backup file of that device still merges.
+/// Shown for a backup older than one of its device merged here before,
+/// whichever way each came.
 const OLDER: &str = concat!(
     "this backup of the ",
     any_device!(),
-    " is older than one merged here from the cloud before. Your server may be handing out an old copy, or the data of that ",
+    " is older than one merged here before, so it could bring back play removed on that ",
     any_device!(),
-    " was set back outside Vaultime. A backup file of it still merges under Other ",
+    " since. Merge a newer backup of it. If the data of that ",
     any_device!(),
-    "s."
+    " was set back outside Vaultime, restore a backup on it in Vaultime first, and its next backup merges."
+);
+/// Shown when the cloud hands out a backup older than one it gave here.
+const OLDER_IN_CLOUD: &str = concat!(
+    "this backup of the ",
+    any_device!(),
+    " is older than one merged here from the cloud before, so your server may be handing out an old copy. Pick Back up now on the Cloud page of that ",
+    any_device!(),
+    ", and its new backup merges. If the data of that ",
+    any_device!(),
+    " was set back outside Vaultime, restore a backup on it in Vaultime first."
 );
 
 /// Refuses backups that cannot be merged, then sorts every session in it.
@@ -45,18 +55,23 @@ pub(super) fn plan(
             concat!("This ", device!(), "'s ledger was changed outside Vaultime, so it cannot vouch for sessions of another ", any_device!(), " now.").into(),
         ));
     }
-    let comes_after =
-        |seen: &[ledger::Head]| staged_db.with_conn(|conn| ledger::comes_after(conn, seen));
-    // From the cloud, a backup of a PC merged before has to go on from the
-    // entry of its key the cloud gave here, so the server cannot hand out an
-    // older one. Another way may bring an older copy, which merges as any
-    // does and brings nothing.
-    let from_cloud = merged_heads(db).remove(&source).unwrap_or_default();
-    if registered.is_some() && !from_cloud.is_empty() && !comes_after(&from_cloud)? {
-        return Err(VaultimeError::Refused(OLDER.into()));
-    }
     let head = staged_db.with_conn(ledger::backup_head)?;
-    let goes_past = comes_after(&merged(db).remove(&source).unwrap_or_default().heads)?;
+    // A backup of a device merged before has to go on from the newest entry
+    // of each of its keys merged here, whichever way that came, as an older
+    // copy could bring back play removed there since. From the cloud, also
+    // from the ones the cloud gave, so the server cannot hand out an older
+    // one. A backup that keeps no ledger is refused below as such.
+    if head.is_some() {
+        let comes_after =
+            |seen: &[ledger::Head]| staged_db.with_conn(|conn| ledger::comes_after(conn, seen));
+        let from_cloud = merged_heads(db).remove(&source).unwrap_or_default();
+        if registered.is_some() && !comes_after(&from_cloud)? {
+            return Err(VaultimeError::Refused(OLDER_IN_CLOUD.into()));
+        }
+        if !comes_after(&merged(db).remove(&source).unwrap_or_default().heads)? {
+            return Err(VaultimeError::Refused(OLDER.into()));
+        }
+    }
     let (trust, unknown_keys) = staged_db.with_conn(|staged_conn| {
         db.with_conn(|local| {
             ledger::Trust::new(local, staged_conn, &source, trust_new_keys, registered)
@@ -115,7 +130,6 @@ pub(super) fn plan(
         trust,
         head,
         key_entries,
-        goes_past,
     })
 }
 

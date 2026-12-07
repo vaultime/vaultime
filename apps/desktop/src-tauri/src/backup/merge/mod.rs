@@ -252,9 +252,6 @@ struct Plan {
     head: Option<ledger::Head>,
     /// The newest entry the backup holds of each key that counts for it.
     key_entries: Vec<ledger::Head>,
-    /// Whether that entry goes past the newest one merged here before by
-    /// any way, so it tells which backups bring nothing new from then on.
-    goes_past: bool,
 }
 
 /// A backup copied into a folder of this app and opened there, migrated to
