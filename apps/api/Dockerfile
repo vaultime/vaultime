@@ -14,11 +14,12 @@ RUN apt-get update \
  && rm -rf /var/lib/apt/lists/*
 
 # Dependencies build in a layer of their own, so a change to the sources only
-# rebuilds the server itself.
+# rebuilds the server itself. Cargo's warnings stay out of that layer, as the
+# placeholder uses none of the dependencies.
 COPY Cargo.toml Cargo.lock ./
 RUN mkdir src \
  && echo "fn main() {}" > src/main.rs \
- && cargo build --release --locked \
+ && cargo build --release --locked --config 'build.warnings="allow"' \
  && rm -r src
 
 COPY src src
