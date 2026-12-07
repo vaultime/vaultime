@@ -63,7 +63,7 @@ pub enum KeyTrouble {
 pub const KEY_LOCKED: &str = concat!(
     "Vaultime could not read this ",
     device!(),
-    "'s pairing key without asking, as the system keeps its credential store locked. Pick Sync now, which asks for it."
+    "'s pairing key without asking, as the system keeps its credential store locked. Pick Unlock, which asks for it."
 );
 
 /// What the page says of a pairing key the store lost.
@@ -194,4 +194,17 @@ pub fn own_key_noted(app_dir: &std::path::Path, reading: Reading) -> Result<wire
         log::warn!("could not note the public key of this device with its pairings: {error}");
     }
     Ok(own)
+}
+
+/// Reads this install's pairing key as the player asked, which may have
+/// the credential store ask to unlock, and holds it for the run, so syncs
+/// in the background find it again. The pins no longer say it was locked.
+pub fn unlock(app_dir: &std::path::Path) -> Result<()> {
+    own_key_noted(app_dir, Reading::Player)?;
+    pins::update(app_dir, |pins| {
+        for pin in pins.devices.iter_mut().filter(|pin| pin.locked) {
+            pin.locked = false;
+            pin.last_error = None;
+        }
+    })
 }

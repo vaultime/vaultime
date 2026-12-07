@@ -3,17 +3,20 @@
 
 // Pairing over the network at home. The desktop has a phone that paired
 // with it and a laptop it paired with as a guest, a phone the PC it syncs
-// with. ?pair=asking lets a phone ask to pair once the code shows, and
-// ?pair=waiting leaves the laptop's backup waiting for the player.
+// with. ?pair=asking lets a phone ask to pair once the code shows,
+// ?pair=waiting leaves the laptop's backup waiting for the player, and
+// ?pair=locked has the credential store keep the pairing key from a sync.
 
 import { MINUTE_MS } from "@/lib/constants";
-import { PHONE } from "@/lib/platform";
+import { DEVICE, PHONE } from "@/lib/platform";
 import type { MergePreview, PairedDevice, PairingStatus } from "@/lib/types";
 import { sampleQrRows } from "./cloud";
 import { iso, now, params } from "./scenario";
 
 const asks = params.get("pair") === "asking";
 const waits = params.get("pair") === "waiting";
+const locked = params.get("pair") === "locked";
+const LOCKED_NOTE = `Vaultime could not read this ${DEVICE}'s pairing key without asking, as the system keeps its credential store locked. Pick Unlock, which asks for it.`;
 const MOCK_PHONE = "Pixel 9";
 
 const pairedPhone: PairedDevice = {
@@ -23,8 +26,9 @@ const pairedPhone: PairedDevice = {
   role: "guest",
   paired_at: iso(now - 3 * 24 * 60 * MINUTE_MS),
   last_sync: iso(now - 20 * MINUTE_MS),
-  last_error: null,
+  last_error: locked ? LOCKED_NOTE : null,
   waiting: null,
+  locked,
 };
 
 let devices: PairedDevice[] = PHONE
@@ -82,6 +86,9 @@ export function pairingIpc(cmd: string, args: Record<string, unknown>, mergePrev
       return { device_id: String(args.deviceId), merged: null };
     case "pairing_sync_all":
       return [];
+    case "pairing_unlock":
+      devices = devices.map((device) => (device.locked ? { ...device, locked: false, last_error: null } : device));
+      return null;
     case "pairing_remove":
       devices = devices.filter((device) => device.device_id !== args.deviceId || device.role !== args.role);
       return null;

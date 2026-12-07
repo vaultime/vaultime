@@ -288,7 +288,9 @@ Core entities: `Game`, `GameAsset`, `Session`, `SessionEvent`, `Device`,
   IKpsk2 for the QR code, XXpsk3 for the typed code, IK for every sync. Each
   side pins the other's static key in `paired-devices.json` next to the
   database, which no backup carries, keeps its own in the credential store
-  and trusts the other's ledger keys in the ledger.
+  and trusts the other's ledger keys in the ledger. Work in the background
+  reads that key without asking and never makes one, so a locked store
+  waits for Unlock.
 - Before every sync a guest looks for its host (`look.rs`), only in a
   network at home it met the host in, known by range and router, on
   Android by range alone and only over Wi-Fi or

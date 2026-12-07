@@ -25,7 +25,7 @@ use super::sync::{self, Hello, UNPAIRED};
 use super::tickets::TICKETS;
 use super::turns::{Turn, Turns};
 use super::wire::{self, Key, Limits, Opening, Pattern, Timed};
-use super::{Reading, own_key, pair};
+use super::{KeyTrouble, Reading, own_key, pair};
 use crate::backup::cloud_merge::AutoMerge;
 use crate::backup::paired;
 use crate::constants::{
@@ -189,10 +189,12 @@ fn serve_gated(
         .and_then(|gate| TICKETS.take(&gate, to, Instant::now()))
         .ok_or_else(|| VaultimeError::Invalid(UNANSWERED.into()))?;
     let own = own_key(Reading::Background).map_err(|trouble| {
+        let locked = matches!(trouble, KeyTrouble::Locked);
         let error = VaultimeError::from(trouble);
         let noted = pins::update(&local.app.app_dir, |pins| {
             if let Some(pin) = pins.guest_with_mut(&ticket.guest) {
                 pin.last_error = Some(error.user_message());
+                pin.locked = locked;
             }
         });
         if noted.is_ok() {
@@ -317,6 +319,8 @@ fn serve_sync(
         else {
             return;
         };
+        // It read the key to get here.
+        kept.locked = false;
         match &served {
             Ok((_, went)) => {
                 note_merged(kept, merged.as_ref(), now);
@@ -356,6 +360,7 @@ mod tests {
             last_error: None,
             waiting: None,
             networks: Vec::new(),
+            locked: false,
         };
         let refused = AutoMerge {
             device_id: "phone".into(),

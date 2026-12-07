@@ -4,6 +4,7 @@
 import { useCallback, useEffect, useState } from "react";
 import {
   GitMerge,
+  KeyRound,
   Link2,
   Loader2,
   QrCode,
@@ -112,6 +113,14 @@ export function PairedDevicesSection({
       refresh().catch(() => {});
     });
 
+  const unlock = () =>
+    run("unlock", async () => {
+      await api.pairingUnlock();
+      setMessage(
+        `Vaultime holds this ${DEVICE}'s pairing key until it closes, so syncs work again.`,
+      );
+    });
+
   const remove = (device: PairedDevice) =>
     run(`remove:${device.device_id}`, async () => {
       await api.pairingRemove(device.device_id, device.role);
@@ -146,6 +155,17 @@ export function PairedDevicesSection({
             hint={pairedHint(device)}
           >
             <span className="flex flex-wrap justify-end gap-2">
+              {device.locked && (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={busy !== null}
+                  onClick={() => void unlock()}
+                >
+                  <KeyRound className="size-3.5" />
+                  {busy === "unlock" ? "Unlocking…" : "Unlock"}
+                </Button>
+              )}
               {device.waiting && (
                 <Button
                   variant="outline"

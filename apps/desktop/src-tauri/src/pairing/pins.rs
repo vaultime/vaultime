@@ -75,6 +75,10 @@ pub struct Pin {
     /// `failing`, as an automatic merge says.
     #[serde(default)]
     pub waiting: Option<String>,
+    /// Whether the last sync failed as the credential store would not give
+    /// this device's pairing key without asking, which Unlock answers.
+    #[serde(default)]
+    pub locked: bool,
 }
 
 impl Pin {
@@ -266,6 +270,7 @@ mod tests {
             last_error: None,
             waiting: None,
             networks: Vec::new(),
+            locked: false,
         }
     }
 

@@ -211,6 +211,7 @@ fn command_handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'sta
         commands::pairing::pairing_sync,
         commands::pairing::pairing_sync_all,
         commands::pairing::pairing_remove,
+        commands::pairing::pairing_unlock,
         commands::pairing::pairing_preview_merge,
         commands::pairing::pairing_merge,
         commands::pairing::pairing_discard_merge,

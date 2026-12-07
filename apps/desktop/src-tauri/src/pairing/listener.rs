@@ -471,6 +471,7 @@ mod tests {
             last_error: None,
             waiting: None,
             networks: Vec::new(),
+            locked: false,
         }
     }
 

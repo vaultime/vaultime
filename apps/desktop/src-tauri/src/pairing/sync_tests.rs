@@ -121,6 +121,7 @@ impl Device {
                 last_error: None,
                 waiting: None,
                 networks: Vec::new(),
+                locked: false,
             });
         })
         .unwrap();
@@ -672,8 +673,35 @@ fn a_host_whose_store_stays_locked_says_so_on_the_pin_of_the_guest_it_answered()
     });
     assert!(matches!(failed, VaultimeError::Offline(_)), "{failed}");
     let kept = pins::load(&host.local.app.app_dir).unwrap();
-    let note = kept.guests().next().unwrap().last_error.clone();
-    assert_eq!(note.as_deref(), Some(KEY_LOCKED));
+    let pin = kept.guests().next().unwrap();
+    assert_eq!(pin.last_error.as_deref(), Some(KEY_LOCKED));
+    assert!(pin.locked);
+}
+
+#[test]
+fn a_guest_whose_store_stays_locked_says_so_without_dialing_until_a_sync_reads_the_key() {
+    let (host, guest, listener) = paired([21; 32]);
+    guest.act();
+    TEST_KEY.set(None);
+    secure_storage::lock_quietly(true);
+    let failed = device::sync_with(&guest.local, "host", Reading::Background).unwrap_err();
+    secure_storage::lock_quietly(false);
+    assert_eq!(failed.user_message(), KEY_LOCKED);
+    listener.set_nonblocking(true).unwrap();
+    assert!(listener.accept().is_err(), "the guest dialed");
+    let host_pin = || {
+        pins::load(&guest.local.app.app_dir)
+            .unwrap()
+            .hosts()
+            .next()
+            .cloned()
+            .unwrap()
+    };
+    assert!(host_pin().locked);
+    listener.set_nonblocking(false).unwrap();
+    sync(&host, &guest, &listener);
+    let pin = host_pin();
+    assert_eq!((pin.locked, pin.last_error), (false, None));
 }
 
 #[test]

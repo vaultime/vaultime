@@ -8,4 +8,9 @@ export type PairedDevice = { device_id: string, name: string, platform: string, 
 /**
  * Why the backup it handed over waits for the player.
  */
-waiting: "new_key" | "failing" | null, };
+waiting: "new_key" | "failing" | null, 
+/**
+ * Whether a sync failed as the credential store would not give the
+ * pairing key without asking, which Unlock answers.
+ */
+locked: boolean, };

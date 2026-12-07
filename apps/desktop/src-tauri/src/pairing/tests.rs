@@ -447,6 +447,7 @@ fn guest_pin(device_id: &str) -> pins::Pin {
         last_error: None,
         waiting: None,
         networks: Vec::new(),
+        locked: false,
     }
 }
 
@@ -472,4 +473,50 @@ fn a_key_made_anew_is_noted_and_ends_the_pairings_made_with_the_old_one() {
     assert_eq!(pins.own_key(), Some(wire::public_of(&GUEST_KEY)));
     assert_eq!(pins.devices[0].last_error.as_deref(), Some(KEY_MISSING));
     TEST_KEY.set(None);
+}
+
+#[test]
+fn unlock_reads_the_key_as_the_player_asked_and_clears_what_the_pins_said() {
+    use super::{KEY_LOCKED, KeyTrouble, Reading, forget_key, own_key, unlock};
+    use crate::secure_storage;
+    let dir = scratch("unlock");
+    fs::create_dir_all(&*dir).unwrap();
+    let made = own_key(Reading::Pairing).unwrap();
+    let mut locked = guest_pin("phone");
+    locked.last_error = Some(KEY_LOCKED.into());
+    locked.locked = true;
+    let mut failed = guest_pin("tablet");
+    failed.key = pins::key_text(&[8; 32]);
+    failed.last_error = Some("The other device stopped answering.".into());
+    pins::update(&dir, |pins| {
+        pins.pin(locked);
+        pins.pin(failed);
+    })
+    .unwrap();
+    // A new run whose store stays locked to the background.
+    forget_key();
+    secure_storage::lock_quietly(true);
+    assert!(matches!(
+        own_key(Reading::Background),
+        Err(KeyTrouble::Locked)
+    ));
+    unlock(&dir).unwrap();
+    // The key read then serves the syncs in the background.
+    assert_eq!(own_key(Reading::Background).unwrap(), made);
+    secure_storage::lock_quietly(false);
+    forget_key();
+    let pins = pins::load(&dir).unwrap();
+    assert_eq!(pins.own_key(), Some(wire::public_of(&made)));
+    let notes: Vec<_> = pins
+        .devices
+        .iter()
+        .map(|pin| (pin.locked, pin.last_error.as_deref()))
+        .collect();
+    assert_eq!(
+        notes,
+        [
+            (false, None),
+            (false, Some("The other device stopped answering."))
+        ]
+    );
 }

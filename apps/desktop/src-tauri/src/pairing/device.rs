@@ -12,7 +12,6 @@ use chrono::Utc;
 use log::{info, warn};
 use serde::Serialize;
 
-use super::Reading;
 use super::find::FindKey;
 use super::host::{note_failed_half, note_merged};
 use super::look::{Found, Looked, look};
@@ -22,6 +21,7 @@ use super::pins::{self, KnownNet, Pin, Role};
 use super::sync;
 use super::turns::Turns;
 use super::wire::{self, Limits, Opening, Timed};
+use super::{KeyTrouble, Reading};
 use crate::AppContext;
 use crate::assets::AssetManager;
 use crate::backup::cloud_merge::AutoMerge;
@@ -49,6 +49,9 @@ pub struct PairedDevice {
     /// Why the backup it handed over waits for the player.
     #[cfg_attr(test, ts(type = r#""new_key" | "failing" | null"#))]
     pub waiting: Option<String>,
+    /// Whether a sync failed as the credential store would not give the
+    /// pairing key without asking, which Unlock answers.
+    pub locked: bool,
 }
 
 impl From<&Pin> for PairedDevice {
@@ -62,6 +65,7 @@ impl From<&Pin> for PairedDevice {
             last_sync: pin.last_sync.clone(),
             last_error: pin.last_error.clone(),
             waiting: pin.waiting.clone(),
+            locked: pin.locked,
         }
     }
 }
@@ -289,7 +293,13 @@ pub fn sync_with(local: &Local, device_id: &str, reading: Reading) -> Result<Syn
         .find(|pin| pin.device_id == device_id)
         .cloned()
         .ok_or_else(|| VaultimeError::NotFound("That device is not paired.".into()))?;
-    let result = sync_once(local, &pin, reading);
+    // Before the dial, as the host gives the first frame only seconds and
+    // the credential store may make this device wait.
+    let own = super::own_key(reading);
+    let locked = matches!(own, Err(KeyTrouble::Locked));
+    let result = own
+        .map_err(VaultimeError::from)
+        .and_then(|own| sync_once(local, &pin, &own));
     // Play that came in reaches the pages even when the pins fail to write.
     if let Ok(Done { synced, .. }) = &result
         && synced
@@ -308,6 +318,7 @@ pub fn sync_with(local: &Local, device_id: &str, reading: Reading) -> Result<Syn
         else {
             return;
         };
+        kept.locked = locked;
         match &result {
             Ok(done) => {
                 note_merged(kept, done.synced.merged.as_ref(), now);
@@ -373,14 +384,12 @@ struct Done {
     went: Result<()>,
 }
 
-/// One sync with the host `pin` names.
-fn sync_once(local: &Local, pin: &Pin, reading: Reading) -> Result<Done> {
+/// One sync with the host `pin` names, as this device with the key `own`.
+fn sync_once(local: &Local, pin: &Pin, own: &wire::Key) -> Result<Done> {
     let host_key = pin
         .key()
         .ok_or_else(|| VaultimeError::Invalid("The pin of that device is damaged.".into()))?;
-    // Before the dial, as the host gives the first frame only seconds and
-    // the database or the credential store may make this device wait.
-    let own = super::own_key(reading)?;
+    // Before the dial too, as the database may make this device wait.
     let since = paired::since(&local.db, &local.app.app_dir, &pin.device_id);
     // Android lets a dial without it only time out, which reads like a
     // computer that is away.
@@ -389,11 +398,11 @@ fn sync_once(local: &Local, pin: &Pin, reading: Reading) -> Result<Done> {
             "Android keeps Vaultime from your computer at home. Allow Nearby devices for Vaultime in its settings.".into(),
         ));
     }
-    let key = FindKey::new(&host_key, &wire::public_of(&own));
+    let key = FindKey::new(&host_key, &wire::public_of(own));
     let (stream, found) = dial_host(local, pin, &key)?;
     let dialed = found.answered.at;
     let opening = Opening::sync(key.gate(&found.answered));
-    let mut channel = wire::dial(stream, &opening, &own, Some(&host_key), None)?;
+    let mut channel = wire::dial(stream, &opening, own, Some(&host_key), None)?;
     let (hello, asked) = sync::ask(
         &mut channel,
         // The guest syncs when it wants its play to go, so it always hands

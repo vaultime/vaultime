@@ -14,6 +14,7 @@ const core = vi.hoisted(() => ({
   pairingDevices: vi.fn(async (): Promise<PairedDevice[]> => []),
   pairingSync: vi.fn(async (deviceId: string) => ({ device_id: deviceId, merged: null })),
   pairingRemove: vi.fn(async () => {}),
+  pairingUnlock: vi.fn(async () => {}),
   pairingPreviewMerge: vi.fn(),
 }));
 vi.mock("@/lib/tauri", async (original) => ({ ...(await original<object>()), ...core }));
@@ -34,6 +35,7 @@ const PHONE_GUEST: PairedDevice = {
   last_sync: "2026-12-03T09:00:00Z",
   last_error: null,
   waiting: null,
+  locked: false,
 };
 const LAPTOP_HOST: PairedDevice = {
   ...PHONE_GUEST,
@@ -85,6 +87,19 @@ describe("devices at home", () => {
     ]);
     await act(async () => events.get(PAIRING_CHANGED_EVENT)?.());
     expect(within(await row("Laptop")).getByText(/The last sync failed/)).toBeTruthy();
+  });
+
+  it("offers to unlock the pairing key only where the store kept it from a sync", async () => {
+    core.pairingDevices.mockResolvedValue([
+      { ...PHONE_GUEST, locked: true, last_error: "The store is locked." },
+      LAPTOP_HOST,
+    ]);
+    renderSection();
+    expect(within(await row("Laptop")).queryByRole("button", { name: "Unlock" })).toBeNull();
+    fireEvent.click(within(await row("Pixel 9")).getByRole("button", { name: "Unlock" }));
+    await waitFor(() => expect(core.pairingUnlock).toHaveBeenCalled());
+    expect(await screen.findByText(/holds this PC's pairing key until it closes/)).toBeTruthy();
+    await waitFor(() => expect(core.pairingDevices).toHaveBeenCalledTimes(2));
   });
 
   it("ends a pairing on this side and says the other side keeps it", async () => {

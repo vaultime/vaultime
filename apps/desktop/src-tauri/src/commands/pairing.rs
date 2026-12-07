@@ -45,6 +45,13 @@ pub struct OpenedPairing {
     pub expires_at: DateTime<Utc>,
 }
 
+/// Reads this device's pairing key, which may ask the player to unlock the
+/// credential store, so syncs in the background work again.
+#[tauri::command(async)]
+pub fn pairing_unlock(app_context: State<'_, AppContext>) -> Result<(), VaultimeError> {
+    crate::pairing::unlock(&app_context.app_dir)
+}
+
 /// The devices this one paired with.
 #[tauri::command(async)]
 pub fn pairing_devices(

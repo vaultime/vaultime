@@ -248,6 +248,11 @@ export async function pairingSyncAll(): Promise<PairedSync[]> {
   return invoke<PairedSync[]>("pairing_sync_all");
 }
 
+/** Reads this device's pairing key, which may ask to unlock the credential store. */
+export async function pairingUnlock(): Promise<void> {
+  return invoke<void>("pairing_unlock");
+}
+
 /** Ends a pairing on this side. */
 export async function pairingRemove(deviceId: string, role: PairedRole): Promise<void> {
   return invoke<void>("pairing_remove", { deviceId, role });
