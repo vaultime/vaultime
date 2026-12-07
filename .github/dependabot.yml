@@ -71,8 +71,9 @@ updates:
       android-libraries:
         patterns: ["*"]
 
+  # The workflows and the actions they share.
   - package-ecosystem: github-actions
-    directory: /
+    directories: ["/", "/.github/actions/*"]
     schedule:
       interval: monthly
     commit-message:

@@ -1,0 +1,77 @@
+# SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+# Starts an APK in the emulator with packaging/android/smoke-test.sh, which
+# also backs up to a Vaultime server started here. CI and the release share
+# it. The job brings the pinned Rust, for the server, the PostgreSQL service
+# at DATABASE_URL and VAULTIME_TEST_SERVER, where the phone reaches the
+# server through adb reverse.
+
+name: Start the APK in the emulator
+description: Starts a Vaultime server, then the APK in the emulator, which backs up to it.
+
+inputs:
+  apk:
+    description: The APK to start, built for x86_64.
+    required: true
+  screenshot:
+    description: Where the smoke test saves what the screen shows at the start.
+    required: true
+
+runs:
+  using: composite
+  steps:
+    # A server with a certificate of its own, as one at home answers. Its
+    # log names the fingerprint the phone has to show before it trusts it.
+    - name: Start a server
+      shell: bash
+      working-directory: apps/api
+      env:
+        VAULTIME_API_BIND: 127.0.0.1:8443
+        VAULTIME_BACKUP_ROOT: ${{ runner.temp }}/vaultime-server
+        VAULTIME_OWN_CERTIFICATE: "true"
+        VAULTIME_OPEN_SIGNUPS: "true"
+        VAULTIME_MIN_BACKUP_INTERVAL_SECONDS: "0"
+      run: |
+        cargo build --locked
+        export VAULTIME_DATABASE_URL="$DATABASE_URL"
+        VAULTIME_ACCESS_TOKEN_SECRET=$(openssl rand -hex 32)
+        VAULTIME_REFRESH_TOKEN_PEPPER=$(openssl rand -hex 32)
+        export VAULTIME_ACCESS_TOKEN_SECRET VAULTIME_REFRESH_TOKEN_PEPPER
+        nohup target/debug/vaultime-api > "$RUNNER_TEMP/vaultime-server.log" 2>&1 &
+        for _ in $(seq 60); do
+          curl -fsSk https://127.0.0.1:8443/healthz > /dev/null && break
+          sleep 1
+        done
+        fingerprint=$(grep -oE "([0-9A-F]{2}:){31}[0-9A-F]{2}" "$RUNNER_TEMP/vaultime-server.log" | head -n 1 || true)
+        [ -n "$fingerprint" ] || { cat "$RUNNER_TEMP/vaultime-server.log"; exit 1; }
+        echo "VAULTIME_TEST_FINGERPRINT=$fingerprint" >> "$GITHUB_ENV"
+    # The emulator needs the runner's KVM.
+    - name: Enable KVM
+      shell: bash
+      run: |
+        echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+        sudo udevadm control --reload-rules
+        sudo udevadm trigger --name-match=kvm
+    # A recent Android, as the system image of an old one brings a WebView
+    # far older than phones update theirs to.
+    - name: Start in the emulator
+      uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+      with:
+        api-level: 35
+        arch: x86_64
+        target: google_apis
+        disable-animations: true
+        script: |
+          adb reverse tcp:8443 tcp:8443
+          bash packaging/android/smoke-test.sh "${{ inputs.apk }}" "${{ inputs.screenshot }}"
+    - name: Check the server took the phone's backup
+      shell: bash
+      run: |
+        backups=$(psql "$DATABASE_URL" -tAc "SELECT count(*) FROM cloud_backups WHERE status = 'complete'")
+        echo "complete backups: $backups"
+        [ "$backups" -ge 1 ]
+    - name: Server log
+      if: failure()
+      shell: bash
+      run: tail -n 100 "$RUNNER_TEMP/vaultime-server.log" || true
