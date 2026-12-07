@@ -169,12 +169,9 @@ fn sign_claims(
     claims: &AccessClaims,
     expires_at: DateTime<Utc>,
 ) -> AppResult<(String, DateTime<Utc>)> {
-    let token = encode(
-        &Header::default(),
-        claims,
-        &EncodingKey::from_secret(config.access_token_secret.as_bytes()),
-    )
-    .map_err(|error| AppError::internal(format!("failed to sign access token: {error}")))?;
+    let token = EncodingKey::from_secret(config.access_token_secret.as_bytes())
+        .and_then(|key| encode(&Header::default(), claims, &key))
+        .map_err(|error| AppError::internal(format!("failed to sign access token: {error}")))?;
 
     Ok((token, expires_at))
 }
@@ -193,12 +190,10 @@ pub fn decode_access_token(config: &Config, token: &str) -> AppResult<Uuid> {
 fn decode_claims(config: &Config, token: &str) -> AppResult<AccessClaims> {
     let rejected = || AppError::unauthorized("access token is invalid or expired");
 
-    let decoded = decode::<AccessClaims>(
-        token,
-        &DecodingKey::from_secret(config.access_token_secret.as_bytes()),
-        &Validation::default(),
-    )
-    .map_err(|error| {
+    let key = DecodingKey::from_secret(config.access_token_secret.as_bytes()).map_err(|error| {
+        AppError::internal(format!("failed to read the access token secret: {error}"))
+    })?;
+    let decoded = decode::<AccessClaims>(token, &key, &Validation::default()).map_err(|error| {
         tracing::debug!(error = %error, "rejected access token");
         rejected()
     })?;
@@ -346,7 +341,7 @@ mod tests {
 
         let decoded = decode::<AccessClaims>(
             ACCESS_TOKEN,
-            &DecodingKey::from_secret(ACCESS_SECRET.as_bytes()),
+            &DecodingKey::from_secret(ACCESS_SECRET.as_bytes()).unwrap(),
             &Validation::default(),
         )
         .unwrap();
@@ -362,7 +357,7 @@ mod tests {
         let token = encode(
             &Header::default(),
             &pinned_claims(),
-            &EncodingKey::from_secret(ACCESS_SECRET.as_bytes()),
+            &EncodingKey::from_secret(ACCESS_SECRET.as_bytes()).unwrap(),
         )
         .unwrap();
         assert_eq!(token, ACCESS_TOKEN);
