@@ -100,6 +100,9 @@ use tracking::engine::TrackingEngine;
 #[derive(Debug, Clone)]
 pub struct AppContext {
     pub app_dir: PathBuf,
+    /// The id this device started as. A restore that takes over another PC
+    /// changes it while Vaultime runs, so what runs later asks
+    /// `integrity::ledger::this_device`.
     pub device_id: String,
     pub app_version: String,
 }

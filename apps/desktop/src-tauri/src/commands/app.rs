@@ -77,9 +77,10 @@ pub fn is_development_build() -> bool {
     cfg!(debug_assertions)
 }
 
+/// The id of this PC, which a takeover changes while Vaultime runs.
 #[tauri::command]
-pub fn get_device_id(app_context: State<'_, AppContext>) -> Result<String, VaultimeError> {
-    Ok(app_context.device_id.clone())
+pub fn get_device_id() -> Result<String, VaultimeError> {
+    crate::integrity::ledger::this_device()
 }
 
 #[tauri::command(async)]

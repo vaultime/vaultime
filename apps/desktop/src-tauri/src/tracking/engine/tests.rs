@@ -5,6 +5,9 @@ use super::*;
 use crate::db::models::CreateGame;
 use crate::db::repo::{devices, session_events};
 
+/// The PC a thread of its own acts as in tests, as the tracker's does.
+const ENGINE_PC: &str = "test-pc";
+
 /// A game in front that uses the CPU.
 const PLAYING: GameObservation = GameObservation {
     is_running: true,
@@ -283,7 +286,7 @@ fn tracks_a_real_game() {
     let exe = std::env::var("VAULTIME_GAME_EXE").unwrap();
     let folder = std::env::var("VAULTIME_GAME_FOLDER").unwrap();
     let db = Arc::new(Database::open_in_memory().unwrap());
-    devices::ensure_device(&db, "device", "test", "0.1.0").unwrap();
+    devices::ensure_device(&db, ENGINE_PC, "test", "0.1.0").unwrap();
     let game = games::create_game(
         &db,
         &CreateGame {
@@ -294,14 +297,14 @@ fn tracks_a_real_game() {
         },
     )
     .unwrap();
-    let engine = TrackingEngine::start(Arc::clone(&db), "device".into(), Arc::default());
+    let engine = TrackingEngine::start(Arc::clone(&db), Arc::default());
 
     let mut child = std::process::Command::new(&exe)
         .current_dir(std::path::Path::new(&exe).parent().unwrap())
         .spawn()
         .unwrap();
     let deadline = Instant::now() + Duration::from_secs(60);
-    while sessions::get_active_sessions(&db, "device")
+    while sessions::get_active_sessions(&db, ENGINE_PC)
         .unwrap()
         .is_empty()
     {
@@ -324,7 +327,7 @@ fn tracks_a_real_game() {
         }
     }
     let deadline = Instant::now() + POLL_INTERVAL * 3;
-    while !sessions::get_active_sessions(&db, "device")
+    while !sessions::get_active_sessions(&db, ENGINE_PC)
         .unwrap()
         .is_empty()
     {
@@ -427,7 +430,7 @@ fn tick_timings() {
 fn shutdown_closes_running_sessions_without_waiting_for_a_tick() {
     // The test binary itself is the running "game".
     let db = Arc::new(Database::open_in_memory().unwrap());
-    devices::ensure_device(&db, "device", "test", "0.1.0").unwrap();
+    devices::ensure_device(&db, ENGINE_PC, "test", "0.1.0").unwrap();
     let exe = std::env::current_exe()
         .unwrap()
         .to_string_lossy()
@@ -443,9 +446,9 @@ fn shutdown_closes_running_sessions_without_waiting_for_a_tick() {
     )
     .unwrap();
 
-    let engine = TrackingEngine::start(Arc::clone(&db), "device".into(), Arc::default());
+    let engine = TrackingEngine::start(Arc::clone(&db), Arc::default());
     let deadline = Instant::now() + POLL_INTERVAL;
-    while sessions::get_active_sessions(&db, "device")
+    while sessions::get_active_sessions(&db, ENGINE_PC)
         .unwrap()
         .is_empty()
     {
@@ -457,7 +460,7 @@ fn shutdown_closes_running_sessions_without_waiting_for_a_tick() {
     engine.shutdown();
     assert!(started.elapsed() < POLL_INTERVAL);
     assert!(
-        sessions::get_active_sessions(&db, "device")
+        sessions::get_active_sessions(&db, ENGINE_PC)
             .unwrap()
             .is_empty()
     );
@@ -531,20 +534,31 @@ fn a_restore_waits_for_running_games_and_tracking_goes_on_after() {
     integrity::ledger::act_as(Some(&integrity::ledger::test_pc("device")));
     let (db, game_id) = library_with("Restored Game");
     let db = Arc::new(db);
-    // The engine tracks a PC of its own, so it leaves the session alone.
-    let engine = TrackingEngine::start(Arc::clone(&db), "engine-pc".into(), Arc::default());
+    // The engine's thread acts as a PC of its own, so it leaves the session alone.
+    let engine = TrackingEngine::start(Arc::clone(&db), Arc::default());
     let open = sessions::create_session(&db, &game_id, "device").unwrap();
 
-    let refused = engine.while_paused(&db, "device", || Ok(()));
+    let refused = engine.while_paused(&db, || Ok(()));
     assert!(refused.is_err());
     assert!(engine.is_running());
 
     sessions::end_session(&db, &open.id, 0, 0, 0, integrity::STATUS_LOCAL).unwrap();
-    assert_eq!(engine.while_paused(&db, "device", || Ok(7)).unwrap(), 7);
+    assert_eq!(engine.while_paused(&db, || Ok(7)).unwrap(), 7);
     assert!(engine.is_running());
-    // A restore that made this PC another one leaves tracking paused.
-    engine.while_paused(&db, "another-pc", || Ok(())).unwrap();
-    assert!(!engine.is_running());
+    // A restore that made this PC another one lets tracking go on too.
+    let desktop = integrity::ledger::test_pc("desktop");
+    engine
+        .while_paused(&db, || {
+            integrity::ledger::act_as(Some(&desktop));
+            Ok(())
+        })
+        .unwrap();
+    assert!(engine.is_running());
+    // The next one waits for the games of the PC it is now.
+    devices::ensure_device(&db, "desktop", "test", "0.1.0").unwrap();
+    sessions::create_session(&db, &game_id, "desktop").unwrap();
+    assert!(engine.while_paused(&db, || Ok(())).is_err());
+    assert!(engine.is_running());
     engine.shutdown();
 }
 
@@ -554,9 +568,86 @@ fn an_idle_engine_runs_restores_and_never_tracks() {
     let (db, _) = library_with("Phone Game");
     let engine = TrackingEngine::idle();
     assert!(!engine.is_running());
-    assert_eq!(engine.while_paused(&db, "phone", || Ok(7)).unwrap(), 7);
+    assert_eq!(engine.while_paused(&db, || Ok(7)).unwrap(), 7);
     assert!(!engine.is_running());
     engine.shutdown();
+}
+
+#[test]
+fn the_tracker_follows_a_takeover_without_a_restart() {
+    let db = Database::open_in_memory().unwrap();
+    for pc in ["fresh", "desktop"] {
+        devices::ensure_device(&db, pc, "test", "0.1.0").unwrap();
+    }
+    integrity::ledger::act_as(Some(&integrity::ledger::test_pc("fresh")));
+    let live = LiveSessions::default();
+    let mut tracker = Tracker::default();
+    tracker.tick(&db, &live);
+    assert_eq!(tracker.tracked_as.as_deref(), Some("fresh"));
+
+    // One session of the PC taken over still holds a running game open.
+    let game = this_test_as_a_game(&db);
+    let left = sessions::create_session(&db, &game.id, "desktop").unwrap();
+    // As a restore took that PC over, this PC continues as it.
+    integrity::ledger::act_as(Some(&integrity::ledger::test_pc("desktop")));
+    tracker.tick(&db, &live);
+
+    assert_eq!(tracker.tracked_as.as_deref(), Some("desktop"));
+    let stored = db
+        .with_conn(|conn| sessions::stored_session(conn, &left.id).map_err(crate::db::repo::map_db))
+        .unwrap();
+    assert!(stored.ended_at_wall.is_some() && !stored.closed_cleanly);
+    let running = sessions::get_active_sessions(&db, "desktop").unwrap();
+    assert_eq!(running.len(), 1);
+    assert_ne!(running[0].id, left.id);
+    end_all_sessions(&db, &live, tracker.active);
+}
+
+/// A game whose program is this test's own, so it runs.
+fn this_test_as_a_game(db: &Database) -> crate::db::models::Game {
+    let exe = std::env::current_exe()
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    games::create_game(
+        db,
+        &CreateGame {
+            title: "This test".into(),
+            executable_path: Some(exe),
+            install_folder: None,
+            launcher_source: None,
+        },
+    )
+    .unwrap()
+}
+
+#[test]
+fn the_tracker_tracks_only_once_the_sessions_left_open_are_closed() {
+    let db = Database::open_in_memory().unwrap();
+    devices::ensure_device(&db, "pc", "test", "0.1.0").unwrap();
+    integrity::ledger::act_as(Some(&integrity::ledger::test_pc("pc")));
+    let game = this_test_as_a_game(&db);
+    let left = sessions::create_session(&db, &game.id, "pc").unwrap();
+    let sql = |sql: &str| {
+        db.with_conn(|conn| conn.execute_batch(sql).map_err(crate::db::repo::map_db))
+            .unwrap();
+    };
+    let live = LiveSessions::default();
+    let mut tracker = Tracker::default();
+
+    sql("CREATE TRIGGER refuse_closing BEFORE UPDATE ON sessions
+         BEGIN SELECT RAISE(ABORT, 'refused'); END;");
+    tracker.tick(&db, &live);
+    assert_eq!(tracker.tracked_as, None);
+    assert!(tracker.active.is_empty(), "no second session of the game");
+
+    sql("DROP TRIGGER refuse_closing");
+    tracker.tick(&db, &live);
+    assert_eq!(tracker.tracked_as.as_deref(), Some("pc"));
+    let running = sessions::get_active_sessions(&db, "pc").unwrap();
+    assert_eq!(running.len(), 1);
+    assert_ne!(running[0].id, left.id);
+    end_all_sessions(&db, &live, tracker.active);
 }
 
 #[test]
@@ -768,7 +859,7 @@ fn a_start_closes_only_the_sessions_this_pc_left_open() {
     let f = fixture();
     devices::ensure_device(&f.db, "laptop", "test", "0.1.0").unwrap();
     let theirs = sessions::create_session(&f.db, &f.game_id, "laptop").unwrap();
-    close_orphaned_sessions(&f.db, "device");
+    close_orphaned_sessions(&f.db, "device").unwrap();
     assert!(
         sessions::get_active_sessions(&f.db, "device")
             .unwrap()

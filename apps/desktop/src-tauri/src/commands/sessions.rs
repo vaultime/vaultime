@@ -16,6 +16,7 @@ use crate::db::connection::Database;
 use crate::db::models::{Session, SessionEvent, SessionNote};
 use crate::db::repo::{annotations, corrections, games, session_events, sessions};
 use crate::error::VaultimeError;
+use crate::integrity::ledger;
 use crate::playtime;
 use crate::playtime::games::{GameTotals, LauncherTime};
 use crate::screenshots::{self, SessionScreenshots};
@@ -43,7 +44,6 @@ pub struct SessionList {
 pub fn list_sessions(
     db: State<'_, Arc<Database>>,
     live: State<'_, Arc<LiveSessions>>,
-    app_context: State<'_, AppContext>,
     recent_days: u32,
     checked: bool,
 ) -> Result<SessionList, VaultimeError> {
@@ -55,7 +55,7 @@ pub fn list_sessions(
     let (mut all, unchecked) = sessions::list_sessions_checked(&db, checks)?;
     let now = chrono::Utc::now();
     playtime::totals::as_shown(&db, &live, &mut all, now.timestamp_millis())?;
-    sessions::show_running_elsewhere(&db, &app_context.device_id, &mut all)?;
+    sessions::show_running_elsewhere(&db, &ledger::this_device()?, &mut all)?;
     let recent_since =
         now - chrono::TimeDelta::days(i64::from(recent_days.min(RECENT_PLAY_MAX_DAYS)));
     let launcher_of: HashMap<_, _> = games::list_all_games(&db)?
@@ -89,7 +89,6 @@ pub struct ActiveSessions {
 pub fn get_active_sessions(
     db: State<'_, Arc<Database>>,
     live: State<'_, Arc<LiveSessions>>,
-    app_context: State<'_, AppContext>,
 ) -> Result<ActiveSessions, VaultimeError> {
     // Read first, so a change that lands meanwhile moves it again.
     db.notice_outside_writes()?;
@@ -97,7 +96,7 @@ pub fn get_active_sessions(
     // One copy of the counters, so the times, the sessions and today's play
     // all come from the same ticks.
     let live = live.snapshot();
-    let mut active = sessions::get_active_sessions(&db, &app_context.device_id)?;
+    let mut active = sessions::get_active_sessions(&db, &ledger::this_device()?)?;
     let now_ms = chrono::Utc::now().timestamp_millis();
     playtime::totals::as_shown(&db, &live, &mut active, now_ms)?;
     let played_today_ms = playtime::summaries::played_on(
@@ -201,10 +200,9 @@ pub fn get_away_timer(db: State<'_, Arc<Database>>) -> Result<Option<AwayTimer>,
 #[tauri::command(async)]
 pub fn start_away_timer(
     db: State<'_, Arc<Database>>,
-    app_context: State<'_, AppContext>,
     game_id: String,
 ) -> Result<AwayTimer, VaultimeError> {
-    away::start(&db, &game_id, &app_context.device_id)
+    away::start(&db, &game_id, &ledger::this_device()?)
 }
 
 /// Stops the timer, once its play was saved or set aside.
@@ -218,7 +216,6 @@ pub fn clear_away_timer(db: State<'_, Arc<Database>>) -> Result<(), VaultimeErro
 #[tauri::command]
 pub fn add_manual_session(
     db: State<'_, Arc<Database>>,
-    app_context: State<'_, AppContext>,
     game_id: String,
     started_at: String,
     runtime_ms: i64,
@@ -228,7 +225,7 @@ pub fn add_manual_session(
     corrections::add_manual_session(
         &db,
         &game_id,
-        &app_context.device_id,
+        &ledger::this_device()?,
         &started_at,
         runtime_ms,
         &reason,
@@ -245,12 +242,11 @@ pub fn list_session_notes(db: State<'_, Arc<Database>>) -> Result<Vec<SessionNot
 #[tauri::command(async)]
 pub fn session_screenshots(
     db: State<'_, Arc<Database>>,
-    app_context: State<'_, AppContext>,
     session_ids: Vec<String>,
 ) -> Result<Vec<SessionScreenshots>, VaultimeError> {
     screenshots::for_sessions(
         &db,
-        &app_context.device_id,
+        &ledger::this_device()?,
         &session_ids,
         chrono::Utc::now().timestamp_millis(),
     )

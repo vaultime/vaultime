@@ -79,19 +79,13 @@ fn this_pc(db: &Database, device_id: &str) -> Result<ThisPc, VaultimeError> {
 }
 
 #[tauri::command(async)]
-pub fn get_this_pc(
-    db: State<'_, Arc<Database>>,
-    app_context: State<'_, AppContext>,
-) -> Result<ThisPc, VaultimeError> {
-    this_pc(&db, &app_context.device_id)
+pub fn get_this_pc(db: State<'_, Arc<Database>>) -> Result<ThisPc, VaultimeError> {
+    this_pc(&db, &ledger::this_device()?)
 }
 
 #[tauri::command(async)]
-pub fn rename_this_pc(
-    db: State<'_, Arc<Database>>,
-    app_context: State<'_, AppContext>,
-    name: String,
-) -> Result<ThisPc, VaultimeError> {
-    devices::rename_device(&db, &app_context.device_id, &name)?;
-    this_pc(&db, &app_context.device_id)
+pub fn rename_this_pc(db: State<'_, Arc<Database>>, name: String) -> Result<ThisPc, VaultimeError> {
+    let this = ledger::this_device()?;
+    devices::rename_device(&db, &this, &name)?;
+    this_pc(&db, &this)
 }

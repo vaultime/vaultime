@@ -144,7 +144,7 @@ pub fn restore_sync_backup(
     device_id: String,
     take_over: bool,
 ) -> Result<LocalBackupSummary, VaultimeError> {
-    let summary = engine.while_paused(&db, &app_context.device_id, || {
+    let summary = engine.while_paused(&db, || {
         folder::restore(&db, &asset_manager, &app_context, &device_id, take_over)
     })?;
     let location = folder::root(&db)

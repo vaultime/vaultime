@@ -53,7 +53,7 @@ pub fn export_local_backup(
 
     record_snapshot(
         &db,
-        &app_context.device_id,
+        &summary.source_device_id,
         &summary.overall_checksum,
         &summary.backup_path,
         "Saved backup",
@@ -78,19 +78,11 @@ pub fn export_backup_file(
 /// Lists a backup file in the history once it reached the place the player
 /// picked, under the name it got there.
 #[tauri::command(async)]
-pub fn record_saved_backup(
-    db: State<'_, Arc<Database>>,
-    app_context: State<'_, AppContext>,
-    checksum: String,
-    name: String,
-) {
-    record_snapshot(
-        &db,
-        &app_context.device_id,
-        &checksum,
-        &name,
-        "Saved backup",
-    );
+pub fn record_saved_backup(db: State<'_, Arc<Database>>, checksum: String, name: String) {
+    match crate::integrity::ledger::this_device() {
+        Ok(device_id) => record_snapshot(&db, &device_id, &checksum, &name, "Saved backup"),
+        Err(error) => warn!("failed to record backup snapshot: {error}"),
+    }
 }
 
 /// What the backup folder or backup file at `path` holds.
@@ -114,7 +106,7 @@ pub fn import_local_backup(
     path: String,
     take_over: bool,
 ) -> Result<LocalBackupSummary, VaultimeError> {
-    let summary = engine.while_paused(&db, &app_context.device_id, || {
+    let summary = engine.while_paused(&db, || {
         backup::packed::unpacked(&app_context.app_dir, Path::new(&path), |backup| {
             backup::import_local_backup(&db, &asset_manager, &app_context, backup, take_over)
         })

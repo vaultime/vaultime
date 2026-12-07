@@ -263,19 +263,16 @@ fn restore(
     take_over: bool,
 ) -> Result<RemoteBackupRestoreResult, VaultimeError> {
     let db = app.state::<Arc<Database>>();
-    let device_id = app.state::<AppContext>().device_id.clone();
-    let result = app
-        .state::<TrackingEngine>()
-        .while_paused(&db, &device_id, || {
-            backup::remote::restore_remote_backup(
-                &db,
-                &app.state::<AssetManager>(),
-                &app.state::<AppContext>(),
-                cloud,
-                backup_id,
-                take_over,
-            )
-        })?;
+    let result = app.state::<TrackingEngine>().while_paused(&db, || {
+        backup::remote::restore_remote_backup(
+            &db,
+            &app.state::<AssetManager>(),
+            &app.state::<AppContext>(),
+            cloud,
+            backup_id,
+            take_over,
+        )
+    })?;
     record_snapshot(
         &db,
         &result.restored_summary.source_device_id,

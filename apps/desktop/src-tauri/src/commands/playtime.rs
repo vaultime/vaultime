@@ -7,7 +7,6 @@ use std::sync::Arc;
 
 use tauri::State;
 
-use crate::AppContext;
 use crate::constants::{RECENT_PLAY_MAX_DAYS, STEAM_SOURCE};
 use crate::db::connection::Database;
 use crate::db::models::EarlierPlaytime;
@@ -54,7 +53,6 @@ pub fn get_play_totals(
 pub fn get_journal_week(
     db: State<'_, Arc<Database>>,
     live: State<'_, Arc<LiveSessions>>,
-    app_context: State<'_, AppContext>,
     from: String,
 ) -> Result<JournalWeek, VaultimeError> {
     playtime::journal::journal_week(
@@ -62,7 +60,7 @@ pub fn get_journal_week(
         &live,
         &chrono::Local,
         parse_day(&from)?,
-        &app_context.device_id,
+        &crate::integrity::ledger::this_device()?,
         chrono::Utc::now().timestamp_millis(),
     )
 }
@@ -124,13 +122,12 @@ pub fn get_recent_play(
 #[tauri::command(async)]
 pub fn get_steps_aside_hint(
     db: State<'_, Arc<Database>>,
-    app_context: State<'_, AppContext>,
     game_id: String,
 ) -> Result<Option<StepsAsideHint>, VaultimeError> {
     playtime::beside::steps_aside_hint(
         &db,
         &game_id,
-        &app_context.device_id,
+        &crate::integrity::ledger::this_device()?,
         chrono::Utc::now().timestamp_millis(),
     )
 }

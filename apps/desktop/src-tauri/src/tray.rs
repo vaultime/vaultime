@@ -183,14 +183,16 @@ const NOTHING_TODAY: &str = "Nothing played today";
 fn start_status_updates<R: Runtime>(app: AppHandle<R>, items: StatusItems<R>) {
     let db = Arc::clone(&app.state::<Arc<Database>>());
     let live = Arc::clone(&app.state::<Arc<LiveSessions>>());
-    let device_id = app.state::<crate::AppContext>().device_id.clone();
     let spawned = std::thread::Builder::new()
         .name("vaultime-tray".into())
         .spawn(move || {
             let mut shown = StatusLines::default();
             let mut running: Option<Vec<String>> = None;
             loop {
-                match status_lines(&db, &live, &device_id, Utc::now()) {
+                // A takeover makes this PC another one while Vaultime runs.
+                let lines = crate::integrity::ledger::this_device()
+                    .and_then(|device_id| status_lines(&db, &live, &device_id, Utc::now()));
+                match lines {
                     Ok((lines, now_running)) => {
                         if lines != shown {
                             let _ = items.playing.set_text(&lines.playing);

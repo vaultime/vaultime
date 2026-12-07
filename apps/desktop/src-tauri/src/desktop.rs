@@ -127,11 +127,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     app.manage(tray::CloseToTray::load(&database));
 
     let live = Arc::new(LiveSessions::default());
-    let engine = TrackingEngine::start(
-        Arc::clone(&database),
-        core.context.device_id.clone(),
-        Arc::clone(&live),
-    );
+    let engine = TrackingEngine::start(Arc::clone(&database), Arc::clone(&live));
     #[cfg(target_os = "macos")]
     {
         keep_out_of_app_nap();

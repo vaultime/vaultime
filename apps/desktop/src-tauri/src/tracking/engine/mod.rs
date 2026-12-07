@@ -304,8 +304,9 @@ pub struct TrackingEngine {
 
 impl TrackingEngine {
     /// Spawns the tracker on a background thread. It keeps `live` up to date
-    /// with the counters of the running sessions.
-    pub fn start(db: Arc<Database>, device_id: String, live: Arc<LiveSessions>) -> Self {
+    /// with the counters of the running sessions, and tracks as the PC the
+    /// ledger names at each tick.
+    pub fn start(db: Arc<Database>, live: Arc<LiveSessions>) -> Self {
         let running = Arc::new(AtomicBool::new(true));
         let paused = Arc::new(AtomicBool::new(false));
         let tick_lock = Arc::new(Mutex::new(()));
@@ -316,7 +317,7 @@ impl TrackingEngine {
             let tick_lock = Arc::clone(&tick_lock);
             std::thread::Builder::new()
                 .name("vaultime-tracker".into())
-                .spawn(move || poll_loop(&db, &device_id, &live, &running, &paused, &tick_lock))
+                .spawn(move || poll_loop(&db, &live, &running, &paused, &tick_lock))
                 .expect("failed to spawn tracking thread")
         };
 
@@ -376,15 +377,12 @@ impl TrackingEngine {
         info!("tracking resumed");
     }
 
-    /// Runs a restore with tracking paused. Refuses while a game of
-    /// `device_id` is being tracked, because the restore replaces the session
-    /// tables. After a restore that made this PC continue as another one,
-    /// tracking waits for the restart, as the tracker still records with the
-    /// id it started with.
+    /// Runs a restore with tracking paused. Refuses while a game of this PC
+    /// is being tracked, because the restore replaces the session tables.
+    /// Tracking goes on after it, as the PC a takeover made this one.
     pub fn while_paused<T>(
         &self,
         db: &Database,
-        device_id: &str,
         restore: impl FnOnce() -> crate::error::Result<T>,
     ) -> crate::error::Result<T> {
         let _restoring = self
@@ -392,16 +390,16 @@ impl TrackingEngine {
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         self.pause();
-        let result = match sessions::get_active_sessions(db, device_id) {
+        let active = integrity::ledger::this_device()
+            .and_then(|this| sessions::get_active_sessions(db, &this));
+        let result = match active {
             Ok(active) if !active.is_empty() => Err(VaultimeError::Backup(
                 "close all running games before restoring a backup".into(),
             )),
             Ok(_) => restore(),
             Err(error) => Err(error),
         };
-        if !integrity::ledger::this_device().is_ok_and(|now| now != device_id) {
-            self.resume();
-        }
+        self.resume();
         result
     }
 
@@ -437,40 +435,77 @@ fn wait_for_next_tick(running: &AtomicBool) {
 
 fn poll_loop(
     db: &Database,
-    device_id: &str,
     live: &LiveSessions,
     running: &AtomicBool,
     paused: &AtomicBool,
     tick_lock: &Mutex<()>,
 ) {
-    let mut active: HashMap<String, ActiveSession> = HashMap::new();
-    let mut kept = Kept::default();
-    let mut seen = SeenPrograms::default();
-
-    run_guarded("closing the sessions left open", || {
-        close_orphaned_sessions(db, device_id);
-        Ok(())
-    });
-
+    let mut tracker = Tracker::default();
     while running.load(Ordering::SeqCst) {
         if !paused.load(Ordering::SeqCst) {
             let _tick = tick_lock.lock().unwrap_or_else(PoisonError::into_inner);
             // Checked again because `pause` may have won the race for the lock.
-            if !paused.load(Ordering::SeqCst)
-                && run_guarded("tracking poll", || {
-                    poll_tick(db, device_id, live, &mut kept, &mut seen, &mut active)
-                }) == Guarded::Panicked
-            {
-                // The process list may be half refreshed, so it starts over.
-                kept = Kept::default();
+            if !paused.load(Ordering::SeqCst) {
+                tracker.tick(db, live);
             }
         }
 
         wait_for_next_tick(running);
     }
 
-    end_all_sessions(db, live, active);
+    end_all_sessions(db, live, tracker.active);
     info!("tracking engine stopped");
+}
+
+/// What the tracker keeps from one tick to the next.
+#[derive(Default)]
+struct Tracker {
+    active: HashMap<String, ActiveSession>,
+    kept: Kept,
+    seen: SeenPrograms,
+    /// The PC it tracks as, which a restore that takes over another PC
+    /// changes while Vaultime runs. Set once the sessions that PC left open
+    /// are closed.
+    tracked_as: Option<String>,
+}
+
+impl Tracker {
+    /// One tick, as the PC the ledger names now. As a new one, at the start
+    /// and after a takeover, it first closes the sessions that PC left open,
+    /// and tracks nothing until they are, so no game has two open at once.
+    fn tick(&mut self, db: &Database, live: &LiveSessions) {
+        let device_id = match integrity::ledger::this_device() {
+            Ok(device_id) => device_id,
+            Err(error) => {
+                error!("tracking poll failed: {error}");
+                return;
+            }
+        };
+        if self.tracked_as.as_deref() != Some(device_id.as_str()) {
+            let closed = run_guarded("closing the sessions left open", || {
+                close_orphaned_sessions(db, &device_id)
+            });
+            if closed != Guarded::Done {
+                return;
+            }
+            info!("tracking as {device_id}");
+            self.tracked_as = Some(device_id.clone());
+        }
+        let ticked = run_guarded("tracking poll", || {
+            poll_tick(
+                db,
+                &device_id,
+                live,
+                &mut self.kept,
+                &mut self.seen,
+                &mut self.active,
+            )
+        });
+        if ticked == Guarded::Panicked {
+            // The process list may be half refreshed, so it starts over.
+            self.kept = Kept::default();
+        }
+    }
 }
 
 /// Ends every tracked session as tracking stops, one whose game went missing

@@ -463,25 +463,23 @@ pub(super) fn parse_wall_timestamp(value: &str) -> DateTime<Utc> {
         .map_or_else(|_| Utc::now(), |timestamp| timestamp.with_timezone(&Utc))
 }
 
-/// Closes any sessions left open from a previous run, for example after a crash.
-pub(super) fn close_orphaned_sessions(db: &Database, device_id: &str) {
-    match sessions::get_active_sessions(db, device_id) {
-        Ok(orphans) if !orphans.is_empty() => {
-            warn!(
-                "found {} orphaned session(s) from previous run, closing",
-                orphans.len()
-            );
-            for session in orphans {
-                if let Err(error) =
-                    sessions::recover_session(db, &session.id, "startup_orphan_cleanup")
-                {
-                    error!("failed to close orphaned session {}: {error}", session.id);
-                }
-            }
-        }
-        Ok(_) => {}
-        Err(error) => {
-            error!("failed to check for orphaned sessions: {error}");
+/// Closes any sessions left open from a previous run, for example after a
+/// crash. Fails when one of them did not close, so it is tried again.
+pub(super) fn close_orphaned_sessions(db: &Database, device_id: &str) -> crate::error::Result<()> {
+    let orphans = sessions::get_active_sessions(db, device_id)?;
+    if orphans.is_empty() {
+        return Ok(());
+    }
+    warn!(
+        "found {} orphaned session(s) from previous run, closing",
+        orphans.len()
+    );
+    let mut failed = None;
+    for session in orphans {
+        if let Err(error) = sessions::recover_session(db, &session.id, "startup_orphan_cleanup") {
+            error!("failed to close orphaned session {}: {error}", session.id);
+            failed = Some(error);
         }
     }
+    failed.map_or(Ok(()), Err)
 }
