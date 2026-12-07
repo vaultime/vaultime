@@ -162,7 +162,7 @@ pub fn ensure(local: &Arc<Local>) {
     }
     let local = Arc::clone(local);
     thread::spawn(move || {
-        let listened = listen(&local);
+        let listened = listen(&local, &Setup::system(&local));
         RUNNING.store(false, Ordering::SeqCst);
         if let Err(error) = listened {
             warn!("the listener for paired devices stopped: {error}");
@@ -172,6 +172,44 @@ pub fn ensure(local: &Arc<Local>) {
         // A code opened just as the loop let go starts it again too.
         ensure(&local);
     });
+}
+
+/// What the listener binds, asks and hands on, which tests point at
+/// loopback.
+struct Setup {
+    /// Where it hears looks.
+    hear_at: Ipv4Addr,
+    /// This PC's addresses at home, one of which each answer comes from.
+    homes: fn() -> Vec<Ipv4Addr>,
+    /// The address this PC sends from toward a device.
+    toward: fn(SocketAddr) -> Option<Ipv4Addr>,
+    /// The epoch a test hears in, none for the clock's.
+    epoch: Option<u64>,
+    /// How long an answer lets its guest in.
+    answered: Duration,
+    /// A test's wait between two turns, none for `tick`.
+    tick: Option<Duration>,
+    serve: Box<dyn Fn(TcpStream, SocketAddr)>,
+    /// Ends the listener, for a test.
+    stop: Arc<AtomicBool>,
+}
+
+impl Setup {
+    fn system(local: &Arc<Local>) -> Self {
+        let local = Arc::clone(local);
+        Self {
+            // All addresses, as Linux hands a broadcast only to a socket
+            // bound so.
+            hear_at: Ipv4Addr::UNSPECIFIED,
+            homes: || home_networks().iter().map(|net| net.address).collect(),
+            toward: source_toward,
+            epoch: None,
+            answered: Duration::from_secs(PAIRING_ANSWERED_SECS),
+            tick: None,
+            serve: Box::new(move |stream, peer| take(stream, peer, &local)),
+            stop: Arc::default(),
+        }
+    }
 }
 
 /// Where the listener takes connections.
@@ -243,22 +281,21 @@ fn listen_at(bound: &mut Vec<Bound>, address: Ipv4Addr, registry: &Registry) -> 
     }
 }
 
-fn listen(local: &Arc<Local>) -> Result<()> {
+fn listen(local: &Arc<Local>, setup: &Setup) -> Result<()> {
     let failed = |error: std::io::Error| VaultimeError::Offline(error.to_string());
     let mut poll = Poll::new().map_err(failed)?;
     let mut events = Events::with_capacity(PAIRING_EVENTS);
     let mut bound: Vec<Bound> = Vec::new();
-    // All addresses, as Linux hands a broadcast only to a socket bound so.
-    let mut looks = Answerer::new(Ipv4Addr::UNSPECIFIED);
+    let mut looks = Answerer::new(setup.hear_at);
     let mut addresses = Vec::new();
     let mut checked: Option<Instant> = None;
     let mut guests = Guests::default();
     // Sockets read only in part, which wait for no new event.
     let mut ready: BTreeSet<Token> = BTreeSet::new();
-    while wanted(local, &mut guests) {
+    while wanted(local, &mut guests) && !setup.stop.load(Ordering::SeqCst) {
         if checked.is_none_or(|checked| checked.elapsed() >= ADDRESS_CHECK) {
             checked = Some(Instant::now());
-            addresses = home_networks().iter().map(|net| net.address).collect();
+            addresses = (setup.homes)();
         }
         let code = CODE.lock().unwrap_or_else(PoisonError::into_inner).take();
         if let Some(socket) = code {
@@ -286,12 +323,14 @@ fn listen(local: &Arc<Local>) -> Result<()> {
         if addresses.is_empty() {
             looks.close(poll.registry());
         } else {
-            let epoch = find::epoch_at(SystemTime::now());
+            let epoch = setup
+                .epoch
+                .unwrap_or_else(|| find::epoch_at(SystemTime::now()));
             let keys: Vec<FindKey> = guests.keys.iter().map(|(key, _)| *key).collect();
             looks.refresh(poll.registry(), &keys, epoch);
         }
         let wait = if ready.is_empty() {
-            tick()
+            setup.tick.unwrap_or_else(tick)
         } else {
             Duration::ZERO
         };
@@ -304,18 +343,18 @@ fn listen(local: &Arc<Local>) -> Result<()> {
         for token in std::mem::take(&mut ready) {
             let more = if let Some(place) = bound.iter().position(|kept| kept.token == token) {
                 let kept = &mut bound[place];
-                accept(&mut kept.connections, token, poll.registry(), local)
+                accept(&mut kept.connections, token, poll.registry(), &setup.serve)
             } else {
                 let hearing = looks.hear(
                     poll.registry(),
                     token,
-                    |device| source_toward(device).filter(|from| addresses.contains(from)),
+                    |device| (setup.toward)(device).filter(|from| addresses.contains(from)),
                     |address| listen_at(&mut bound, address, poll.registry()),
                 );
                 if hearing.moved {
                     checked = None;
                 }
-                let until = Instant::now() + Duration::from_secs(PAIRING_ANSWERED_SECS);
+                let until = Instant::now() + setup.answered;
                 for (key, answered) in hearing.answered {
                     if let Some((_, guest)) = guests.keys.iter().find(|(found, _)| *found == key) {
                         TICKETS.give(key, *guest, answered, until);
@@ -340,11 +379,11 @@ fn accept(
     connections: &mut TcpListener,
     token: Token,
     registry: &Registry,
-    local: &Arc<Local>,
+    serve: &dyn Fn(TcpStream, SocketAddr),
 ) -> bool {
     for _ in 0..PAIRING_FIND_DATAGRAMS {
         match connections.accept() {
-            Ok((stream, peer)) => take(stream.into(), peer, local),
+            Ok((stream, peer)) => serve(stream.into(), peer),
             Err(error) if error.kind() == ErrorKind::WouldBlock => return false,
             // A device that hung up before its turn ends only its own.
             Err(error)
@@ -399,11 +438,25 @@ fn take(stream: TcpStream, peer: SocketAddr, local: &Arc<Local>) {
 
 #[cfg(test)]
 mod tests {
+    use std::net::UdpSocket;
+    use std::sync::mpsc;
+
     use super::*;
+    use crate::assets::AssetManager;
+    use crate::backup::testing::Pc;
+    use crate::constants::{ASSET_CACHE_DIR, DATABASE_FILE};
+    use crate::db::connection::Database;
+    use crate::pairing::answer::tests::{QUIET, free_epoch, heard};
+    use crate::pairing::find::{Answered, GATE_BYTES};
     use crate::pairing::pins::Role;
-    use crate::pairing::wire;
+    use crate::pairing::wire::{self, Opening};
+    use crate::pairing::{KEY_LOCKED, host::UNANSWERED};
+    use crate::secure_storage;
 
     const OWN: [u8; 32] = [3; 32];
+    const SOON: Duration = Duration::from_secs(10);
+    /// A test's wait between two turns of its listener.
+    const TURN: Duration = Duration::from_millis(50);
 
     fn guest(key: u8) -> Pin {
         Pin {
@@ -479,5 +532,120 @@ mod tests {
         let other = SocketAddrV4::new(home, 51_001);
         assert!(!needed(at, false, false, &[other], &homes));
         assert!(!needed(at, true, true, &[at], &[]));
+    }
+
+    /// Whether the test's host sends from outside its network at home, as
+    /// through a VPN that takes the network's traffic.
+    static AWAY: AtomicBool = AtomicBool::new(false);
+
+    fn toward(_: SocketAddr) -> Option<Ipv4Addr> {
+        if AWAY.load(Ordering::SeqCst) {
+            Some(Ipv4Addr::new(10, 8, 0, 2))
+        } else {
+            Some(Ipv4Addr::LOCALHOST)
+        }
+    }
+
+    /// The answer to a new probe of `key` in `epoch` from `device`, none
+    /// within `wait`.
+    fn look(device: &UdpSocket, key: FindKey, epoch: u64, wait: Duration) -> Option<Answered> {
+        let until = Instant::now() + wait;
+        while Instant::now() < until {
+            let (nonce, probe) = key.probe(epoch).unwrap();
+            device
+                .send_to(&probe, (Ipv4Addr::LOCALHOST, key.port(epoch)))
+                .unwrap();
+            let answered = heard(device, QUIET)
+                .iter()
+                .find_map(|answer| key.read_answer(epoch, &nonce, Ipv4Addr::LOCALHOST, answer));
+            if answered.is_some() {
+                return answered;
+            }
+        }
+        None
+    }
+
+    /// Dials `at` for a sync as the guest `[1; 32]`, opening with `gate`.
+    fn dial(at: SocketAddrV4, gate: find::Gate) -> Result<()> {
+        let stream =
+            TcpStream::connect(at).map_err(|error| VaultimeError::Offline(error.to_string()))?;
+        stream.set_read_timeout(Some(SOON)).unwrap();
+        let host = wire::public_of(&OWN);
+        wire::dial(stream, &Opening::sync(gate), &[1; 32], Some(&host), None).map(drop)
+    }
+
+    #[test]
+    fn a_listener_takes_a_connection_only_where_it_answered_and_only_by_its_gate() {
+        const ANSWERED: Duration = Duration::from_millis(300);
+        let pc = Pc::new("listener");
+        let app_dir = pc.context.app_dir.clone();
+        pins::update(&app_dir, |pins| {
+            pins.own = Some(pins::key_text(&wire::public_of(&OWN)));
+            pins.pin(guest(1));
+        })
+        .unwrap();
+        let key = FindKey::new(&wire::public_of(&OWN), &wire::public_of(&[1; 32]));
+        let epoch = free_epoch(&[key]);
+        let local = Arc::new(Local {
+            db: Arc::new(Database::open(&app_dir.join(DATABASE_FILE)).unwrap()),
+            assets: AssetManager::new(app_dir.join(ASSET_CACHE_DIR)),
+            app: pc.context.clone(),
+            merged: Box::new(|| {}),
+            noted: Box::new(|| {}),
+            home: Box::new(|| true),
+            networks: Box::new(Vec::new),
+        });
+        let stop = Arc::new(AtomicBool::new(false));
+        let (sent, served) = mpsc::channel();
+        let running = {
+            let (local, stop) = (Arc::clone(&local), Arc::clone(&stop));
+            thread::spawn(move || {
+                // A keyring the player did not unlock, so a connection that
+                // reads the key says so.
+                secure_storage::lock_quietly(true);
+                let serving = Arc::clone(&local);
+                let setup = Setup {
+                    hear_at: Ipv4Addr::LOCALHOST,
+                    homes: || vec![Ipv4Addr::LOCALHOST],
+                    toward,
+                    epoch: Some(epoch),
+                    answered: ANSWERED,
+                    tick: Some(TURN),
+                    serve: Box::new(move |stream, _| {
+                        let place = host::handshake_place().unwrap();
+                        let served = host::serve(stream, &serving, place);
+                        sent.send(served.map_err(|error| error.user_message()))
+                            .unwrap();
+                    }),
+                    stop,
+                };
+                listen(&local, &setup).unwrap();
+            })
+        };
+        let device = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let answered = look(&device, key, epoch, SOON).expect("the listener answered");
+        assert_eq!(*answered.at.ip(), Ipv4Addr::LOCALHOST);
+        // A connection without the gate of that answer ends before the host
+        // reads its key, and leaves the answer to its guest.
+        assert!(dial(answered.at, [7; GATE_BYTES]).is_err());
+        assert_eq!(served.recv_timeout(SOON).unwrap(), Err(UNANSWERED.into()));
+        // With it, it gets past the gate, here to the key the store keeps.
+        assert!(dial(answered.at, key.gate(&answered)).is_err());
+        assert_eq!(served.recv_timeout(SOON).unwrap(), Err(KEY_LOCKED.into()));
+        // The answer is spent, so the listener soon takes no connection there.
+        thread::sleep(TURN * 4);
+        assert!(TcpStream::connect_timeout(&SocketAddr::V4(answered.at), QUIET).is_err());
+        // From outside home it answers nothing.
+        AWAY.store(true, Ordering::SeqCst);
+        assert_eq!(look(&device, key, epoch, QUIET * 6), None);
+        AWAY.store(false, Ordering::SeqCst);
+        // An answer no guest takes up stops taking connections once it ran
+        // out.
+        let unused = look(&device, key, epoch, SOON).expect("the listener answered");
+        thread::sleep(ANSWERED + TURN * 4);
+        assert!(TcpStream::connect_timeout(&SocketAddr::V4(unused.at), QUIET).is_err());
+        stop.store(true, Ordering::SeqCst);
+        running.join().unwrap();
+        assert!(served.try_recv().is_err(), "a connection reached the host");
     }
 }
