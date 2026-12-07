@@ -20,7 +20,7 @@ import { DEVICE } from "@/lib/platform";
 
 /** Why the last change in a row failed. */
 function RowError({ error }: { error: string | null }) {
-  return error ? <p className="mt-2 text-xs text-amber">{error}</p> : null;
+  return error ? <p className="mt-2 text-xs text-amber [overflow-wrap:anywhere]">{error}</p> : null;
 }
 
 /** Links a game to another, or with null back to itself, then reloads the library. */

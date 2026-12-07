@@ -34,7 +34,8 @@ describe("the cover picker", () => {
     renderPicker();
 
     fireEvent.click(screen.getByRole("button", { name: "Add image" }));
-    expect(await screen.findByRole("alert")).toBeTruthy();
+    // The message names the phone's copy of the file, a path without spaces to wrap at.
+    expect((await screen.findByRole("alert")).className).toContain("[overflow-wrap:anywhere]");
     expect(platform.openFile).toHaveBeenCalledWith({ title: "Choose a cover image", filters: [expect.anything()] });
     // Android's picker offers the MIME types these name, so a HEIC photo, which the core cannot read, is not offered.
     const [{ filters }] = platform.openFile.mock.calls[0] as [{ filters: { extensions: string[] }[] }];

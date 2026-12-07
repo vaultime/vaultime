@@ -80,7 +80,7 @@ export function StartScreen({
           </Button>
         )}
         {error && (
-          <p role="alert" className="mt-4 text-ui text-destructive">
+          <p role="alert" className="mt-4 text-ui text-destructive [overflow-wrap:anywhere]">
             {error}
           </p>
         )}

@@ -188,7 +188,7 @@ export function CoverPicker({
         )}
       </div>
       {error && (
-        <p role="alert" className="mt-2.5 text-ui text-amber">
+        <p role="alert" className="mt-2.5 text-ui text-amber [overflow-wrap:anywhere]">
           {error}
         </p>
       )}

@@ -216,7 +216,7 @@ export function SessionLine({
           <Button type="button" variant="ghost" size="sm" onClick={closeEditor}>
             Cancel
           </Button>
-          {error && <p className="w-full text-ui text-amber">{error}</p>}
+          {error && <p className="w-full text-ui text-amber [overflow-wrap:anywhere]">{error}</p>}
         </form>
       ) : (
         note && <p className="font-prose mt-1.5 text-lead leading-snug text-soft italic">“{note}”</p>

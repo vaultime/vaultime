@@ -159,7 +159,7 @@ export function GameHistory({
           </div>
         </div>
       </div>
-      {error && <p className="text-sm text-amber">The history could not be read: {error}</p>}
+      {error && <p className="text-sm text-amber [overflow-wrap:anywhere]">The history could not be read: {error}</p>}
       {totals &&
         (range === "calendar" ? (
           <YearHeatmap

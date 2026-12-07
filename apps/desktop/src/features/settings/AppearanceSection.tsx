@@ -424,7 +424,7 @@ export function AppearanceSection() {
         )}
 
         {error && (
-          <p role="alert" className="mt-3 text-ui text-amber">
+          <p role="alert" className="mt-3 text-ui text-amber [overflow-wrap:anywhere]">
             {error}
           </p>
         )}

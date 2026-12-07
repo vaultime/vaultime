@@ -66,7 +66,10 @@ describe("the background picture", () => {
     renderSection(vi.fn(async () => Promise.reject(new Error("this file is not a picture Vaultime can read."))));
 
     fireEvent.click(screen.getByRole("button", { name: "Choose a picture" }));
-    expect((await screen.findByRole("alert")).textContent).toBe("This file is not a picture Vaultime can read.");
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toBe("This file is not a picture Vaultime can read.");
+    // Other messages name the file, a path without spaces to wrap at.
+    expect(alert.className).toContain("[overflow-wrap:anywhere]");
     expect(release).toHaveBeenCalledTimes(1);
   });
 

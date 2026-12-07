@@ -33,7 +33,10 @@ describe("the start screen of a phone", () => {
     startFromBackup.mockRejectedValue(new Error("the backup is damaged too"));
     render(<StartScreen notice={{ kind: "asks", question: "It is not a database." }} onDone={onDone} />);
     fireEvent.click(screen.getByRole("button", { name: "Restore the backup" }));
-    expect((await screen.findByRole("alert")).textContent).toBe("The backup is damaged too");
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toBe("The backup is damaged too");
+    // A message may name a path, which has no spaces to wrap at.
+    expect(alert.className).toContain("[overflow-wrap:anywhere]");
     expect(onDone).not.toHaveBeenCalled();
   });
 
