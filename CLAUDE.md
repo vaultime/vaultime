@@ -493,7 +493,8 @@ above all in tracking and integrity code.
   (`/usr/lib/vaultime/package-manager`).
 - `docker build -t vaultime-server apps/api` builds the server image.
   `server-image.yml` publishes it to GHCR for x86 and ARM when the release
-  runs it for a tag, or as `edge` by hand.
+  runs it for a tag, once the checks and the app builds passed, or as
+  `edge` by hand.
 
 ### Android
 

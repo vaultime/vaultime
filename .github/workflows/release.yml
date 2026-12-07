@@ -3,15 +3,15 @@
 
 name: Release
 
-# A version tag runs the CI checks, publishes the server image, builds the
-# Windows and Linux installers, the Android app and a macOS preview, and
-# installs and starts the Windows setup, the Linux packages on several
-# distros and the Android app in the emulator. Once all of that passed, the
-# server image included, it uploads the installers to the download server
-# and makes the GitHub release. The builds
-# only keep their files as workflow artifacts, so the release is made once, by
-# the publish job. A manual run does all of it but the server image, the
-# upload and the release.
+# A version tag runs the CI checks, builds the Windows and Linux installers,
+# the Android app and a macOS preview, and installs and starts the Windows
+# setup, the Linux packages on several distros and the Android app in the
+# emulator. Once the installers and the Android app passed, it publishes the
+# server image, and once that is out too, it uploads the installers to the
+# download server and makes the GitHub release. The builds only keep their
+# files as workflow artifacts, so the release is made once, by the publish
+# job. A manual run does all of it but the server image, the upload and the
+# release.
 
 on:
   push:
@@ -49,10 +49,12 @@ jobs:
     with:
       release: true
 
-  # Players pull latest, so a tag that fails the checks publishes no image.
+  # Players pull latest, so a tag whose checks or app builds fail publishes
+  # no image. The macOS preview is never published, so the image does not
+  # wait for it, as the release does not.
   server-image:
     name: Server image
-    needs: checks
+    needs: [windows, linux, linux-smoke, android, android-smoke]
     if: github.event_name == 'push'
     uses: ./.github/workflows/server-image.yml
     permissions:
