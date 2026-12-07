@@ -5,7 +5,7 @@ import { act, fireEvent, screen, waitFor, within } from "@testing-library/react"
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { COMPACT_QUERY } from "@/lib/window-class";
 import { loadSampleData, openApp } from "@/test/app";
-import { commandHeld, placeOf, stepOf } from "./shortcuts";
+import { commandHeld, historyStepOf, placeOf, stepOf } from "./shortcuts";
 
 beforeAll(() => loadSampleData());
 
@@ -56,6 +56,19 @@ describe("the keys of the app", () => {
     expect(commandHeld(press({ key: "f", ctrlKey: true, metaKey: true }), true)).toBe(false);
     expect(commandHeld(press({ key: "k", ctrlKey: true }), false)).toBe(true);
     expect(commandHeld(press({ key: "k", metaKey: true }), false)).toBe(true);
+  });
+
+  it("step through the history with Command and a bracket on a Mac", () => {
+    const press = (init: KeyboardEventInit) => new KeyboardEvent("keydown", init);
+    expect(historyStepOf(press({ key: "[", metaKey: true }), true)).toBe(-1);
+    expect(historyStepOf(press({ key: "]", metaKey: true }), true)).toBe(1);
+    // German and Nordic Macs type the brackets with Option.
+    expect(historyStepOf(press({ key: "[", metaKey: true, altKey: true }), true)).toBe(-1);
+    expect(historyStepOf(press({ key: "]", metaKey: true, repeat: true }), true)).toBe(0);
+    expect(historyStepOf(press({ key: "[", ctrlKey: true }), true)).toBe(0);
+    expect(historyStepOf(press({ key: "k", metaKey: true }), true)).toBe(0);
+    // Elsewhere the browser's own keys go back.
+    expect(historyStepOf(press({ key: "[", metaKey: true }), false)).toBe(0);
   });
 
   it("open the places, but not from a field or the palette", { timeout: 20_000 }, async () => {
@@ -145,6 +158,8 @@ describe("the keys of the app", () => {
     expect(sheet.textContent).toContain("All but Ctrl K and Ctrl F wait while a field, menu or dialog has the focus.");
     expect(within(sheet).getByText("Journal").nextElementSibling?.textContent).toBe("Ctrl 2");
     expect(within(sheet).getByText("Settings").nextElementSibling?.textContent).toBe("Ctrl ,");
+    // Only a Mac gets keys for back and forward from Vaultime itself.
+    expect(within(sheet).queryByText("Back")).toBeNull();
     fireEvent.keyDown(sheet, { key: "Escape" });
     await waitFor(() => expect(at()).toBe("/stats"));
   });

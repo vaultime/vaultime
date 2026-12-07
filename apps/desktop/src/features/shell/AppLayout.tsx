@@ -24,7 +24,7 @@ import { NarrowRail } from "./NarrowRail";
 import { PLACES, TABS } from "./places";
 import { Rail } from "./Rail";
 import { ScrollPlaces } from "./ScrollPlaces";
-import { commandHeld, keyIsTaken, opensShortcuts, placeOf } from "./shortcuts";
+import { commandHeld, historyStepOf, keyIsTaken, opensShortcuts, placeOf } from "./shortcuts";
 import { ShortcutsDialog } from "./ShortcutsDialog";
 import { useGoToTab } from "./tab-link";
 import { TabBar } from "./TabBar";
@@ -75,8 +75,15 @@ export function AppLayout() {
   // Where tabs lead to their pages, as in the tabs, the narrow rail and the rail of a phone, so do their keys.
   const tabsLead = windowClass !== "expanded" || PHONE;
 
-  // The places and the list of shortcuts, which leave fields, menus and dialogs their keys.
+  // The places, the list of shortcuts and the history steps of a Mac,
+  // which leave fields, menus and dialogs their keys.
   const onShortcut = useEffectEvent((event: KeyboardEvent) => {
+    const step = historyStepOf(event);
+    if (step !== 0 && !keyIsTaken(event)) {
+      event.preventDefault();
+      void navigate(step);
+      return;
+    }
     const place = CAN.openPlacesByKey ? PLACES.find((each) => each.id === placeOf(event)) : undefined;
     if ((!place && !opensShortcuts(event)) || keyIsTaken(event)) return;
     event.preventDefault();

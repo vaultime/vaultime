@@ -27,6 +27,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **macOS 13.3 or later.** The disk image opened on older Macs, whose WebKit cannot draw Vaultime's pages. It now asks for macOS 13.3, the first to bring a WebKit that can.
 - **The window comes back after a display left.** Unplugging the display the window was on while it waited in the menu bar brought it back off screen. It now comes back in the middle of the main display.
 - **Control keeps editing text.** The shortcuts took Control as well as Command, so Control+K or Control+F in a field opened the palette or the search instead of editing the text. They now take Command alone.
+- **Back and forward with Command and a bracket.** Cmd+[ and Cmd+] go back and forward, as in Safari, while no field, menu or dialog has the focus. Before, only the buttons of the top bar did.
 
 ### Cloud backup
 

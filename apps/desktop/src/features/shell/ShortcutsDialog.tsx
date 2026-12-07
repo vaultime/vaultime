@@ -3,7 +3,7 @@
 
 import { Fragment } from "react";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { CAN, shortcutLabel } from "@/lib/platform";
+import { CAN, MAC, shortcutLabel } from "@/lib/platform";
 import { TABS } from "./places";
 import { PLACE_KEYS, SHORTCUTS_KEY } from "./shortcuts";
 
@@ -13,11 +13,20 @@ interface Row {
   keys: string[];
 }
 
+/** The steps through the history a Mac takes from its browsers. */
+const HISTORY: Row[] = MAC
+  ? [
+      { label: "Back", keys: [shortcutLabel("[")] },
+      { label: "Forward", keys: [shortcutLabel("]")] },
+    ]
+  : [];
+
 const GO_TO = {
   title: "Go to",
   rows: [
     ...TABS.map(({ place, label }) => ({ label, keys: [shortcutLabel(PLACE_KEYS[place])] })),
     { label: "Settings", keys: [shortcutLabel(PLACE_KEYS["page-settings"])] },
+    ...HISTORY,
   ],
 };
 

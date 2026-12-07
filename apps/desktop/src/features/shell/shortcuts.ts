@@ -50,6 +50,17 @@ export function opensShortcuts(event: KeyboardEvent): boolean {
 }
 
 /**
+ * Which way Command and a bracket go through the history on a Mac, as in
+ * its browsers, or 0. A bracket counts however the keyboard types it, as
+ * many Macs type it with Option, and a held key steps once.
+ */
+export function historyStepOf(event: KeyboardEvent, mac = MAC): -1 | 0 | 1 {
+  if (!mac || event.repeat || !commandHeld(event, mac)) return 0;
+  if (event.key === "[") return -1;
+  return event.key === "]" ? 1 : 0;
+}
+
+/**
  * Which way a key steps through weeks or years: back, on, or 0 for any other
  * key, for a modifier that gives it another meaning, and while it is held.
  */
