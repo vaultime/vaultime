@@ -21,7 +21,7 @@ import {
   GAME_ACCENT,
   TEXT_SIZE_CHOICES_PERCENT,
 } from "@/lib/constants";
-import { CAN, DEVICE, openFileDialog, PHONE } from "@/lib/platform";
+import { CAN, DEVICE, openFile, PHONE } from "@/lib/platform";
 import { radioTabIndex } from "@/lib/radio-group";
 import {
   ACCENT_SWATCH_IDS,
@@ -46,6 +46,9 @@ const SOURCES: { value: BackgroundSource; label: string }[] = [
   { value: "picture", label: "Picture" },
   { value: "none", label: "None" },
 ];
+
+/** What the picker offers for a background: the types the core reads, on a phone too. */
+const PICTURE_FILES = [{ name: "Pictures", extensions: ARTWORK_DIALOG_EXTENSIONS }];
 
 const GROUND_NAMES: Record<GroundId, string> = {
   vault: "Vault",
@@ -116,13 +119,14 @@ export function AppearanceSection() {
 
   const choosePicture = () =>
     run(async () => {
-      const selected = await openFileDialog({
-        multiple: false,
-        directory: false,
-        title: "Choose a background picture",
-        filters: [{ name: "Pictures", extensions: ARTWORK_DIALOG_EXTENSIONS }],
-      });
-      if (typeof selected === "string") await chooseBackground(selected);
+      const file = await openFile({ title: "Choose a background picture", filters: PICTURE_FILES });
+      if (!file) return;
+      // The core keeps a copy of its own, so a phone's copy of the file goes once it is read.
+      try {
+        await chooseBackground(file.path);
+      } finally {
+        await file.release();
+      }
     });
 
   return (
@@ -354,9 +358,10 @@ export function AppearanceSection() {
                 <span className="absolute inset-x-3 bottom-3 h-[3px] w-12 rounded-full bg-text" />
               </span>
             )}
+            {/* A whole touch high on a touch screen, so the touch boxes of buttons that wrap keep apart. */}
             <div className="flex flex-wrap gap-2">
-              {CAN.useFiles && (
-                <Button variant="outline" size="sm" onClick={() => void choosePicture()} disabled={busy}>
+              {CAN.saveFiles && (
+                <Button variant="outline" size="sm" className="pointer-coarse:h-12" onClick={() => void choosePicture()} disabled={busy}>
                   {busy ? <Loader2 className="size-3.5 animate-spin" /> : <ImagePlus className="size-3.5" />}
                   Choose a picture
                 </Button>
@@ -364,7 +369,7 @@ export function AppearanceSection() {
               <DropdownMenu>
                 <DropdownMenuTrigger
                   render={
-                    <Button variant="outline" size="sm" disabled={busy || withArt.length === 0}>
+                    <Button variant="outline" size="sm" className="pointer-coarse:h-12" disabled={busy || withArt.length === 0}>
                       <Images className="size-3.5" />
                       Use a game's art
                     </Button>
@@ -383,7 +388,7 @@ export function AppearanceSection() {
                 </DropdownMenuContent>
               </DropdownMenu>
               {background && (
-                <Button variant="ghost" size="sm" onClick={() => void run(clearBackground)} disabled={busy}>
+                <Button variant="ghost" size="sm" className="pointer-coarse:h-12" onClick={() => void run(clearBackground)} disabled={busy}>
                   <X className="size-3.5" />
                   Remove
                 </Button>

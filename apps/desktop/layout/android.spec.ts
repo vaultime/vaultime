@@ -72,6 +72,20 @@ test.describe("timer for play away", () => {
     await checkPage(page, info, withState("/home", `${PHONE_STATES[0]}&away=1`), "Active share", sizes, { phone: true, gate: phones.gate });
   });
 });
+
+// Settings with a picture as the background, which no sample page picks, so
+// its buttons, which wrap on a phone, are measured too: on the narrowest
+// phone and a common one, and on the narrowest at the largest text.
+const PICTURE_PHONES = ["smallest phone", "phone"];
+test.describe("a background picture", () => {
+  test.use({ isMobile: true, hasTouch: true, deviceScaleFactor: phones.deviceScale });
+  test("on phones", async ({ page }, info) => {
+    const picked = phones.sizes.filter((size) => PICTURE_PHONES.includes(size.name));
+    const sizes = [...picked, { ...picked[0], textScale: Math.max(...TEXT_SCALES) }];
+    await checkPage(page, info, withState("/settings", `${PHONE_STATES[0]}&bg=1`), "Use a game's art", sizes, { phone: true, gate: phones.gate });
+  });
+});
+
 test.describe("popups on phones", () => {
   test.use({ isMobile: true, hasTouch: true, deviceScaleFactor: phones.deviceScale });
   phonePopups.forEach((popup, index) => {
