@@ -41,9 +41,10 @@ const SAME_LAUNCHER: &str = "launcher";
 /// no call reads a copy another one is removing.
 static STAGING: Mutex<()> = Mutex::new(());
 
-/// The backups the last automatic merge left for the player, by PC, with
-/// `merge::merges_so_far` when it did, so the next check downloads them
-/// again only once another merge may have let them in.
+/// The backups the last automatic merge left for the player or that failed
+/// in a way that `lasts`, by PC, with `merge::merges_so_far` when it did, so
+/// the next check downloads them again only once another merge may have let
+/// them in.
 static WAITING: LazyLock<Mutex<HashMap<String, (AutoMerge, u64)>>> = LazyLock::new(Mutex::default);
 
 fn staging() -> MutexGuard<'static, ()> {
@@ -248,7 +249,7 @@ pub fn merge_due_cloud_backups(
         }
         match waiting.get(&pc.device_id) {
             Some((left, at)) if left.backup_id == pc.backup_id && *at == merge::merges_so_far() => {
-                done.push((left.clone(), *at));
+                done.push((left.clone(), *at, true));
             }
             _ => due.push(pc),
         }
@@ -257,23 +258,40 @@ pub fn merge_due_cloud_backups(
         let registered = remote::registered_keys(cloud)?;
         for pc in due {
             let at = merge::merges_so_far();
-            if let Some(outcome) = merge_one(db, asset_manager, app_context, cloud, &registered, pc)
+            if let Some((outcome, lasts)) =
+                merge_one(db, asset_manager, app_context, cloud, &registered, pc)
             {
-                done.push((outcome, at));
+                done.push((outcome, at, lasts));
             }
         }
     }
     *waiting = done
         .iter()
-        .filter(|(merge, _)| !matches!(merge.outcome, "merged" | "error"))
-        .map(|(merge, at)| (merge.device_id.clone(), (merge.clone(), *at)))
+        .filter(|(merge, _, lasts)| *lasts || !matches!(merge.outcome, "merged" | "error"))
+        .map(|(merge, at, _)| (merge.device_id.clone(), (merge.clone(), *at)))
         .collect();
-    Ok(done.into_iter().map(|(merge, _)| merge).collect())
+    Ok(done.into_iter().map(|(merge, ..)| merge).collect())
 }
 
-/// Merges the newest backup of `pc` without the player, as far as it can.
-/// Nothing while a preview the player has open keeps the copy it shows,
-/// which the next check merges once the player merged it or let it go.
+/// Whether a merge of a backup that came whole and failed with `error` fails
+/// the same way until a newer one comes or another merge takes play in, as
+/// one of a Vaultime this device cannot read or one older than one merged
+/// here does. A download cut short, a server that could not be reached or
+/// one that answered with an error is tried again at the next check.
+fn lasts(error: &VaultimeError) -> bool {
+    matches!(
+        error,
+        VaultimeError::Backup(_)
+            | VaultimeError::Invalid(_)
+            | VaultimeError::Integrity(_)
+            | VaultimeError::NotFound(_)
+    )
+}
+
+/// Merges the newest backup of `pc` without the player, as far as it can,
+/// with whether it failed in a way that `lasts`. Nothing while a preview the
+/// player has open keeps the copy it shows, which the next check merges
+/// once the player merged it or let it go.
 fn merge_one(
     db: &Database,
     asset_manager: &AssetManager,
@@ -281,7 +299,7 @@ fn merge_one(
     cloud: &Cloud,
     registered: &HashMap<String, HashSet<String>>,
     pc: CloudPc,
-) -> Option<AutoMerge> {
+) -> Option<(AutoMerge, bool)> {
     if staging_folder(app_context, &pc.backup_id)
         .is_ok_and(|folder| folder.join("backup").join(BACKUP_MANIFEST_FILE).is_file())
     {
@@ -305,6 +323,8 @@ fn merge_one(
         };
         merge::apply_by_itself(db, asset_manager, app_context, &folder, Some(cloud))
     });
+    let came_whole = staging_folder(app_context, &pc.backup_id)
+        .is_ok_and(|folder| folder.join("backup").is_dir());
     discard(app_context, &pc.backup_id);
     let mut outcome = AutoMerge {
         device_id: pc.device_id,
@@ -314,6 +334,7 @@ fn merge_one(
         sessions_added: 0,
         sessions_grown: 0,
     };
+    let mut failed_for_good = false;
     match merged {
         Ok(Ok(summary)) => {
             info!(
@@ -336,9 +357,10 @@ fn merge_one(
                 outcome.device_id
             );
             outcome.outcome = "error";
+            failed_for_good = came_whole && lasts(&error);
         }
     }
-    Some(outcome)
+    Some((outcome, failed_for_good))
 }
 
 /// A new game links to the game the preview suggests only on the same
@@ -1117,6 +1139,15 @@ mod tests {
         let outcome = merge_one(&database(), &assets, &context, &cloud, &HashMap::new(), pc);
         assert_eq!(outcome, None);
         assert!(held.join(BACKUP_MANIFEST_FILE).is_file());
+    }
+
+    #[test]
+    fn a_backup_that_cannot_merge_is_not_downloaded_again_while_the_server_may_change() {
+        assert!(lasts(&VaultimeError::Backup("older".into())));
+        assert!(lasts(&VaultimeError::Invalid("from this PC".into())));
+        assert!(!lasts(&VaultimeError::Offline("no network".into())));
+        assert!(!lasts(&VaultimeError::Cloud("server error".into())));
+        assert!(!lasts(&VaultimeError::Busy("locked".into())));
     }
 
     #[test]
