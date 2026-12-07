@@ -41,9 +41,10 @@ const SAME_LAUNCHER: &str = "launcher";
 /// no call reads a copy another one is removing.
 static STAGING: Mutex<()> = Mutex::new(());
 
-/// The backups the last automatic merge left for the player, by PC, so the
-/// next check does not download them again.
-static WAITING: LazyLock<Mutex<HashMap<String, AutoMerge>>> = LazyLock::new(Mutex::default);
+/// The backups the last automatic merge left for the player, by PC, with
+/// `merge::merges_so_far` when it did, so the next check downloads them
+/// again only once another merge may have let them in.
+static WAITING: LazyLock<Mutex<HashMap<String, (AutoMerge, u64)>>> = LazyLock::new(Mutex::default);
 
 fn staging() -> MutexGuard<'static, ()> {
     STAGING.lock().unwrap_or_else(PoisonError::into_inner)
@@ -246,25 +247,28 @@ pub fn merge_due_cloud_backups(
             continue;
         }
         match waiting.get(&pc.device_id) {
-            Some(left) if left.backup_id == pc.backup_id => done.push(left.clone()),
+            Some((left, at)) if left.backup_id == pc.backup_id && *at == merge::merges_so_far() => {
+                done.push((left.clone(), *at));
+            }
             _ => due.push(pc),
         }
     }
     if !due.is_empty() {
         let registered = remote::registered_keys(cloud)?;
         for pc in due {
+            let at = merge::merges_so_far();
             if let Some(outcome) = merge_one(db, asset_manager, app_context, cloud, &registered, pc)
             {
-                done.push(outcome);
+                done.push((outcome, at));
             }
         }
     }
     *waiting = done
         .iter()
-        .filter(|merge| !matches!(merge.outcome, "merged" | "error"))
-        .map(|merge| (merge.device_id.clone(), merge.clone()))
+        .filter(|(merge, _)| !matches!(merge.outcome, "merged" | "error"))
+        .map(|(merge, at)| (merge.device_id.clone(), (merge.clone(), *at)))
         .collect();
-    Ok(done)
+    Ok(done.into_iter().map(|(merge, _)| merge).collect())
 }
 
 /// Merges the newest backup of `pc` without the player, as far as it can.

@@ -9,7 +9,7 @@
 //! as a backup from the sync folder does, by itself when it needs no choice
 //! of the player, else it waits for them.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -41,6 +41,20 @@ const PARTIAL: &str = ".partial";
 
 /// Held while a handed over backup is put together, merged or let go.
 static STAGING: Mutex<()> = Mutex::new(());
+/// `merge::merges_so_far` when the held backup of each device last waited
+/// for the player, which a sync asks for again once another merge may have
+/// let it in.
+static HELD_WAITS: Mutex<Option<HashMap<String, u64>>> = Mutex::new(None);
+
+/// Notes that the held backup of `device_id` waits since `at`, or no more.
+fn note_wait(device_id: &str, at: Option<u64>) {
+    let mut waits = HELD_WAITS.lock().unwrap_or_else(PoisonError::into_inner);
+    let waits = waits.get_or_insert_with(HashMap::new);
+    match at {
+        Some(at) => waits.insert(device_id.to_owned(), at),
+        None => waits.remove(device_id),
+    };
+}
 /// The folders a backup comes into now, so two syncs with one device, as
 /// two PCs paired both ways have, never write into one at once.
 static TAKING: Mutex<Option<HashSet<PathBuf>>> = Mutex::new(None);
@@ -216,9 +230,17 @@ fn held_head(app_dir: &Path, device_id: &str) -> Option<ledger::Head> {
 /// `waits` for the player, else of the one it merged from it last, the
 /// backup a sync tells the device it needs no more. Ids, not times, as a
 /// device's clock may run ahead for a while. One that failed to merge is
-/// asked for again.
+/// asked for again, and so is one that waits once another merge took
+/// sessions in or Vaultime started again, as that may let it in.
 pub fn since(db: &Database, app_dir: &Path, device_id: &str, waits: bool) -> Option<String> {
-    waits
+    let unmoved = waits
+        && HELD_WAITS
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .and_then(|waits| waits.get(device_id).copied())
+            == Some(merge::merges_so_far());
+    unmoved
         .then(|| held(app_dir, device_id))
         .flatten()
         .or_else(|| merge::merged(db).remove(device_id)?.paired)
@@ -457,6 +479,7 @@ pub fn merge_received(
     if is_plain_name(device_id) && previewed.is_file() {
         return None;
     }
+    let at = merge::merges_so_far();
     let merged = staged(app_context, device_id, false).and_then(|staged| {
         let backup_id = super::read_manifest(&staged)?.backup_id;
         Ok((
@@ -493,6 +516,8 @@ pub fn merge_received(
             outcome.outcome = "error";
         }
     }
+    let waits = !matches!(outcome.outcome, "merged" | "error");
+    note_wait(device_id, waits.then_some(at));
     Some(outcome)
 }
 
@@ -624,12 +649,16 @@ mod tests {
         first.finish().unwrap();
         assert_eq!(held(app_dir, "laptop"), Some(outgoing.backup_id.clone()));
         phone.act();
-        // Held counts while it waits for the player. One that did not merge
-        // is asked for again.
+        // Held counts while it waits for the player, until another merge
+        // took sessions in. One that did not merge is asked for again.
+        assert_eq!(since(&phone.db, app_dir, "laptop", true), None);
+        note_wait("laptop", Some(merge::merges_so_far()));
         assert_eq!(
             since(&phone.db, app_dir, "laptop", true),
             Some(outgoing.backup_id.clone())
         );
+        note_wait("laptop", Some(merge::merges_so_far().wrapping_sub(1)));
+        assert_eq!(since(&phone.db, app_dir, "laptop", true), None);
         assert_eq!(since(&phone.db, app_dir, "laptop", false), None);
 
         let mut again = incoming(app_dir, "laptop", outgoing.manifest.clone()).unwrap();

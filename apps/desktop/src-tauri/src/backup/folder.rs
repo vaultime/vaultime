@@ -53,7 +53,7 @@ fn staging() -> MutexGuard<'static, ()> {
 
 /// The backups the last automatic merge left for the player, by PC, so the
 /// next check does not put them together again.
-static WAITING: LazyLock<Mutex<HashMap<String, AutoMerge>>> = LazyLock::new(Mutex::default);
+static WAITING: LazyLock<Mutex<HashMap<String, (AutoMerge, u64)>>> = LazyLock::new(Mutex::default);
 
 /// The newest backup of a PC in the sync folder.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -532,13 +532,15 @@ pub fn merge_due(
         .into_iter()
         .filter(|pc| !pc.this_pc && pc.merged_before && pc.newer)
     {
-        if let Some(waited) = waiting
-            .get(&pc.device_id)
-            .filter(|waited| waited.backup_id == pc.backup_id)
-        {
+        // A wait stands until another merge took sessions in, which may
+        // have let it in.
+        if let Some((waited, _)) = waiting.get(&pc.device_id).filter(|(waited, at)| {
+            waited.backup_id == pc.backup_id && *at == merge::merges_so_far()
+        }) {
             done.push(waited.clone());
             continue;
         }
+        let at = merge::merges_so_far();
         let Some(outcome) = merge_one(db, asset_manager, app_context, pc) else {
             continue;
         };
@@ -549,7 +551,7 @@ pub fn merge_due(
             // Tried again at the next check, as it may still be syncing.
             "error" => {}
             _ => {
-                waiting.insert(outcome.device_id.clone(), outcome.clone());
+                waiting.insert(outcome.device_id.clone(), (outcome.clone(), at));
             }
         }
         done.push(outcome);
@@ -925,6 +927,43 @@ mod tests {
         assert_eq!(done.len(), 1);
         assert_eq!((done[0].outcome, done[0].sessions_added), ("merged", 1));
         assert_eq!(desktop.status(&session), crate::integrity::STATUS_LOCAL);
+    }
+
+    #[test]
+    fn a_backup_that_waits_is_tried_again_once_another_merge_took_something_in() {
+        let (laptop, desktop, _root) = two_pcs();
+        let game = laptop.game("Hades", None);
+        laptop.play(&game, 30);
+        laptop.act();
+        let keys = ledger::own_keys().unwrap();
+        desktop.act();
+        desktop
+            .db
+            .with_conn(|conn| ledger::trust_keys(conn, "laptop", &keys))
+            .unwrap();
+        // A key the desktop does not know signs the laptop's backup.
+        ledger::act_as(Some(&ledger::test_pc("laptop")));
+        let renewed = sessions::create_session(&laptop.db, &game, "laptop").unwrap();
+        let minute = crate::backup::testing::MINUTE;
+        sessions::end_session(&laptop.db, &renewed.id, minute, minute, 0, "local").unwrap();
+        let backup = back_up(&laptop);
+        publish(&laptop.db, &backup).unwrap();
+        desktop.act();
+        let due = || merge_due(&desktop.db, &desktop.assets, &desktop.context).unwrap();
+        assert_eq!(due()[0].outcome, "new_key");
+
+        // The player vouches for it in a merge of a file of the same backup.
+        merge::apply(
+            &desktop.db,
+            &desktop.assets,
+            &desktop.context,
+            &backup,
+            &[],
+            true,
+        )
+        .unwrap();
+        assert_eq!(due()[0].outcome, "merged");
+        assert_eq!(desktop.status(&renewed.id), crate::integrity::STATUS_LOCAL);
     }
 
     #[test]

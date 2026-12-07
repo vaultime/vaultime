@@ -24,7 +24,7 @@ With the same [sync folder](backups.md#sync-folder) on both PCs, Settings, Sync 
 With cloud backup on both PCs, Settings, Other PCs lists the newest cloud backup of each of your other PCs, with its name. Pick **Merge** and the same dialog shows what would come in. After that first merge, newer backups of that PC come in by themselves within the hour, each time you open the window or come back to it, and right after a restore:
 
 - A game that is new here counts as one of yours only when it comes from the same launcher with the same launcher id. Otherwise it stays on its own, and you can link it on its game page, unless it is a phone game of an app another device brought already, see [Games from another PC](#games-from-another-pc).
-- A backup that brings a key this PC does not trust, or sessions that fail their check, waits for you. The row says why, and **Merge** opens the dialog.
+- A backup that brings a key this PC does not trust, or sessions that fail their check, waits for you. The row says why, and **Merge** opens the dialog. Once another merge took play in, which may let it in, it is tried again by itself.
 - A backup that does not come in, like one still syncing or one from a Vaultime this PC cannot read, says so on its row. Vaultime tries again at the next check, and **Merge** shows why.
 - A backup older than one of that PC merged here before never comes in, so a server cannot pass an old copy off as the newest one.
 - Which backup is newer goes by the backup itself and how far its ledger goes, never by the clock of the device that made it, so a device whose clock was set ahead for a while still comes in.

@@ -31,6 +31,7 @@ use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::MutexGuard;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use chrono::{DateTime, Utc};
 use log::warn;
@@ -78,6 +79,15 @@ use plan::plan;
 
 /// The schema name a backup is attached under while it is copied.
 const SOURCE: &str = "merge_source";
+
+/// Raised by every merge that took sessions in, so a backup that waited for
+/// the player before is tried again, as that may have let it in.
+static MERGES: AtomicU64 = AtomicU64::new(0);
+
+/// How many merges took sessions in since Vaultime started.
+pub(crate) fn merges_so_far() -> u64 {
+    MERGES.load(Ordering::Relaxed)
+}
 
 /// A game that comes with the merged sessions.
 #[derive(Debug, Clone, Default, Serialize)]
@@ -553,6 +563,7 @@ fn apply_planned<'db>(
     // Checks remembered for the sessions that grew or were vouched for go by
     // themselves, as these gained events or ledger entries.
     merged::remember(db, plan, &via, &staged.manifest);
+    MERGES.fetch_add(1, Ordering::Relaxed);
     // Quarter hours are a cache, worked out in small batches after the copy
     // and before the images download, so the stats count the play as soon
     // as the library shows it.
