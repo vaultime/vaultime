@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+use std::cmp::Reverse;
+use std::collections::{HashMap, VecDeque};
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
@@ -668,28 +670,52 @@ async fn remove_pending_files(state: &AppState, removed: Vec<(Uuid, String)>) {
     }
 }
 
+/// A complete backup of an account, as rotation sees it.
+#[derive(Debug, sqlx::FromRow)]
+struct Complete {
+    id: Uuid,
+    storage_key: String,
+    /// The PC it names, if any.
+    pc: Option<String>,
+    /// Whether it is the newest of the PC that made it, which rotation keeps.
+    newest: bool,
+    /// The bytes removing it frees: its own and those of the artwork that no
+    /// other backup refers to.
+    frees: i64,
+}
+
 /// The complete backups of an account, the newest first, each with whether
 /// it is the newest of the PC that made it. Rotation keeps those, so every PC
 /// can merge the latest of every other one. Only a PC that registered its
 /// ledger keys has a newest backup, so the number kept this way stays as
 /// limited as those PCs. A backup that names no PC is no PC's newest.
-async fn complete_backups(
-    state: &AppState,
-    account_id: Uuid,
-) -> AppResult<Vec<(Uuid, String, bool)>> {
-    Ok(sqlx::query_as::<_, (Uuid, String, bool)>(
+async fn complete_backups(state: &AppState, account_id: Uuid) -> AppResult<Vec<Complete>> {
+    Ok(sqlx::query_as::<_, Complete>(
         r#"
-        SELECT id, storage_key,
-               (metadata_json->>$2 IN (
+        SELECT b.id, b.storage_key, b.metadata_json->>$2 AS pc,
+               (b.metadata_json->>$2 IN (
                    SELECT ledger_device_id FROM cloud_ledger_keys WHERE account_id = $1
                )
                AND ROW_NUMBER() OVER (
-                   PARTITION BY metadata_json->>$2
-                   ORDER BY uploaded_at DESC, id DESC
-               ) = 1) IS TRUE
-        FROM cloud_backups
-        WHERE account_id = $1 AND status = 'complete'
-        ORDER BY uploaded_at DESC, id DESC
+                   PARTITION BY b.metadata_json->>$2
+                   ORDER BY b.uploaded_at DESC, b.id DESC
+               ) = 1) IS TRUE AS newest,
+               (b.size_bytes + COALESCE((
+                   SELECT SUM(art.size_bytes)
+                   FROM cloud_backup_blobs mine
+                   JOIN cloud_blobs art
+                     ON art.account_id = mine.account_id AND art.id = mine.blob_id
+                   WHERE mine.backup_id = b.id
+                     AND NOT EXISTS (
+                         SELECT 1 FROM cloud_backup_blobs other
+                         WHERE other.account_id = mine.account_id
+                           AND other.blob_id = mine.blob_id
+                           AND other.backup_id <> b.id
+                     )
+               ), 0))::BIGINT AS frees
+        FROM cloud_backups b
+        WHERE b.account_id = $1 AND b.status = 'complete'
+        ORDER BY b.uploaded_at DESC, b.id DESC
         "#,
     )
     .bind(account_id)
@@ -698,10 +724,44 @@ async fn complete_backups(
     .await?)
 }
 
-/// Keeps `keep_id`, the newest backup of every PC and then the newest others
-/// up to `max_complete_backups_per_account`, and deletes the rest. Runs only
-/// after a new backup is stored and verified, so an account never loses an
-/// old backup for a failed upload.
+/// The backups rotation may remove, in the order it removes them: never
+/// `keep_id` or the newest of a PC, and first the oldest of the PC with the
+/// most backups, so one that backs up often, like a phone, does not push out
+/// the history of the others. Between PCs with as many, the older backup
+/// goes first. Backups that name no PC count as one more PC.
+fn removal_order(backups: &[Complete], keep_id: Uuid) -> Vec<&Complete> {
+    let mut counts: HashMap<Option<&str>, usize> = HashMap::new();
+    let mut removable: HashMap<Option<&str>, VecDeque<(usize, &Complete)>> = HashMap::new();
+    // Oldest first, numbered by age.
+    for (age, backup) in backups.iter().rev().enumerate() {
+        let pc = backup.pc.as_deref();
+        *counts.entry(pc).or_default() += 1;
+        if backup.id != keep_id && !backup.newest {
+            removable.entry(pc).or_default().push_back((age, backup));
+        }
+    }
+    let mut order = Vec::new();
+    loop {
+        let next = removable
+            .iter()
+            .filter_map(|(pc, queue)| Some((*pc, queue.front()?.0)))
+            .max_by_key(|(pc, oldest)| (counts.get(pc).copied().unwrap_or(0), Reverse(*oldest)));
+        let Some((pc, _)) = next else {
+            return order;
+        };
+        if let Some((_, backup)) = removable.get_mut(&pc).and_then(VecDeque::pop_front) {
+            order.push(backup);
+        }
+        if let Some(count) = counts.get_mut(&pc) {
+            *count = count.saturating_sub(1);
+        }
+    }
+}
+
+/// Keeps `keep_id`, the newest backup of every PC and others up to
+/// `max_complete_backups_per_account`, and deletes the rest in the order of
+/// `removal_order`. Runs only after a new backup is stored and verified, so
+/// an account never loses an old backup for a failed upload.
 async fn rotate_complete_backups(
     state: &AppState,
     account_id: Uuid,
@@ -709,20 +769,10 @@ async fn rotate_complete_backups(
 ) -> AppResult<()> {
     let backups = complete_backups(state, account_id).await?;
     let max = usize::try_from(state.config.max_complete_backups_per_account).unwrap_or(usize::MAX);
-    let mut kept = backups
-        .iter()
-        .filter(|(id, _, newest)| *id == keep_id || *newest)
-        .count();
-    for (backup_id, storage_key, newest) in &backups {
-        if *backup_id == keep_id || *newest {
-            continue;
-        }
-        if kept < max {
-            kept += 1;
-            continue;
-        }
-        remove_backup(state, account_id, *backup_id, storage_key).await?;
-        tracing::info!(%account_id, %backup_id, "rotated out old backup");
+    let excess = backups.len().saturating_sub(max);
+    for backup in removal_order(&backups, keep_id).into_iter().take(excess) {
+        remove_backup(state, account_id, backup.id, &backup.storage_key).await?;
+        tracing::info!(%account_id, backup_id = %backup.id, "rotated out old backup");
     }
     Ok(())
 }
@@ -768,24 +818,38 @@ async fn fits_beside_what_stays(
     Ok(staying <= state.config.max_account_bytes)
 }
 
-/// Rotates out the oldest complete backups until what the account keeps fits
-/// its storage, keeping `keep_id`, the backup just stored, and the newest
-/// backup of every PC.
-async fn make_room(state: &AppState, account_id: Uuid, keep_id: Uuid) -> AppResult<()> {
-    let max_account_bytes = state.config.max_account_bytes;
-    if kept_usage(state, account_id).await? <= max_account_bytes {
-        return Ok(());
+/// The backup that making room removes next: of the oldest backup of each
+/// PC that rotation may remove, never `keep_id` or the newest of a PC, the
+/// one that frees the most bytes, and of two that free as many the older.
+/// So a large old backup goes before many small ones, and a PC's history is
+/// thinned from its oldest end only.
+fn next_to_make_room(backups: &[Complete], keep_id: Uuid) -> Option<&Complete> {
+    let mut oldest: HashMap<Option<&str>, (usize, &Complete)> = HashMap::new();
+    // Oldest first, numbered by age.
+    for (age, backup) in backups.iter().rev().enumerate() {
+        if backup.id != keep_id && !backup.newest {
+            oldest.entry(backup.pc.as_deref()).or_insert((age, backup));
+        }
     }
-    let backups = complete_backups(state, account_id).await?;
-    for (backup_id, storage_key, newest) in backups.iter().rev() {
-        if *backup_id == keep_id || *newest {
-            continue;
-        }
-        remove_backup(state, account_id, *backup_id, storage_key).await?;
-        tracing::info!(%account_id, %backup_id, "rotated out an old backup to make room");
-        if kept_usage(state, account_id).await? <= max_account_bytes {
+    oldest
+        .into_values()
+        .max_by_key(|(age, backup)| (backup.frees, Reverse(*age)))
+        .map(|(_, backup)| backup)
+}
+
+/// Rotates out complete backups in the order of `next_to_make_room` until
+/// what the account keeps fits its storage, keeping `keep_id`, the backup
+/// just stored, and the newest backup of every PC. What each frees is read
+/// again after every removal, as artwork that two backups shared is freed
+/// by removing the second.
+async fn make_room(state: &AppState, account_id: Uuid, keep_id: Uuid) -> AppResult<()> {
+    while kept_usage(state, account_id).await? > state.config.max_account_bytes {
+        let backups = complete_backups(state, account_id).await?;
+        let Some(backup) = next_to_make_room(&backups, keep_id) else {
             break;
-        }
+        };
+        remove_backup(state, account_id, backup.id, &backup.storage_key).await?;
+        tracing::info!(%account_id, backup_id = %backup.id, "rotated out an old backup to make room");
     }
     Ok(())
 }
@@ -923,6 +987,51 @@ mod tests {
         let longest = "é".repeat(MAX_DEVICE_FIELD_CHARS);
         assert!(NewBackup::of(&request(&longest, Value::Null)).is_ok());
         assert!(NewBackup::of(&request(&format!("{longest}a"), Value::Null)).is_err());
+    }
+
+    fn complete(pc: &str, newest: bool, frees: i64) -> Complete {
+        Complete {
+            id: Uuid::new_v4(),
+            storage_key: String::new(),
+            pc: Some(pc.to_owned()),
+            newest,
+            frees,
+        }
+    }
+
+    #[test]
+    fn room_is_made_from_the_oldest_backup_of_a_pc_that_frees_the_most() {
+        // The newest first, as the account lists them.
+        let mut backups = vec![
+            complete("phone", true, 10),
+            complete("pc", true, 10),
+            complete("phone", false, 10),
+            complete("pc", false, 900),
+            complete("phone", false, 10),
+            complete("pc", false, 50),
+            complete("phone", false, 10),
+        ];
+        let ids: Vec<Uuid> = backups.iter().map(|backup| backup.id).collect();
+        let mut removed = Vec::new();
+        // The phone's newest was just stored.
+        let keep_id = ids[0];
+        while let Some(next) = next_to_make_room(&backups, keep_id) {
+            let id = next.id;
+            removed.push(ids.iter().position(|known| *known == id).unwrap());
+            backups.retain(|backup| backup.id != id);
+        }
+        assert_eq!(removed, [5, 3, 6, 4, 2]);
+        assert_eq!(backups.len(), 2, "the newest of each stay");
+
+        // Of two that free as many, the older goes.
+        let backups = [
+            complete("tablet", true, 10),
+            complete("phone", true, 10),
+            complete("phone", false, 10),
+            complete("tablet", false, 10),
+        ];
+        let next = next_to_make_room(&backups, backups[0].id).unwrap();
+        assert_eq!(next.id, backups[3].id);
     }
 
     #[test]
@@ -1302,6 +1411,55 @@ mod db_tests {
             .send(Method::GET, "/v1/backups", Some(&token), None)
             .await;
         assert_eq!(ids(&list), [a3.as_str(), b1.as_str()]);
+    }
+
+    #[sqlx::test]
+    async fn a_pc_that_backs_up_often_is_thinned_first(db: PgPool) {
+        let server = Server::with(db, |config| {
+            config.max_complete_backups_per_account = 4;
+            config.min_backup_interval_secs = 0;
+        });
+        let token = server.sign_up("player@example.com").await.access;
+        register_keys(&server, &token, "pc", 'a').await;
+        register_keys(&server, &token, "phone", 'b').await;
+        let a1 = back_up(&server, &token, "pc", b"a1").await;
+        let a2 = back_up(&server, &token, "pc", b"a2").await;
+        let mut phone = Vec::new();
+        for n in 1..=4 {
+            phone.push(back_up(&server, &token, "phone", format!("p{n}").as_bytes()).await);
+        }
+        let (_, list) = server
+            .send(Method::GET, "/v1/backups", Some(&token), None)
+            .await;
+        assert_eq!(
+            ids(&list),
+            [&phone[3], &phone[2], &a2, &a1].map(String::as_str)
+        );
+    }
+
+    #[sqlx::test]
+    async fn room_is_made_first_from_a_large_old_backup(db: PgPool) {
+        let server = Server::with(db, |config| config.min_backup_interval_secs = 0);
+        let token = server.sign_up("player@example.com").await.access;
+        register_keys(&server, &token, "pc", 'a').await;
+        register_keys(&server, &token, "phone", 'b').await;
+        // Seven small backups of the phone, then two large ones of the pc,
+        // pass the 4096 bytes of storage.
+        let mut kept = Vec::new();
+        for n in 1..=7 {
+            kept.insert(0, back_up(&server, &token, "phone", &[n; 300]).await);
+        }
+        back_up(&server, &token, "pc", &[8; 1000]).await;
+        kept.insert(0, back_up(&server, &token, "pc", &[9; 1000]).await);
+        // The older large one of the pc goes, not the oldest backups, the
+        // small ones of the phone, nor those of the device with the most.
+        let (_, list) = server
+            .send(Method::GET, "/v1/backups", Some(&token), None)
+            .await;
+        assert_eq!(
+            ids(&list),
+            kept.iter().map(String::as_str).collect::<Vec<_>>()
+        );
     }
 
     #[sqlx::test]
