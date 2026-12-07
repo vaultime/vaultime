@@ -309,6 +309,14 @@ impl Trust {
         HashSet::new()
     }
 
+    /// Whether a session of `device` came through the backup's PC from a PC
+    /// this one trusts keys of, so only that PC's own pins count for it.
+    pub(crate) fn relayed_from_trusted(&self, device: &str) -> bool {
+        device != self.this
+            && device != self.source
+            && self.known.get(device).is_some_and(|keys| !keys.is_empty())
+    }
+
     /// The keys of the backup's PC whose pins count.
     pub(crate) fn source_keys(&self) -> &HashSet<String> {
         &self.source_keys

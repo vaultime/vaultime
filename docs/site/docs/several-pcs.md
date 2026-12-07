@@ -38,6 +38,7 @@ Sessions come over exactly as the other PC recorded them, byte for byte. This PC
 - The first time Vaultime sees a PC, it takes that PC at its word, since it cannot know it yet. Its keys are trusted from then on. From the cloud it counts only the keys that PC registered with the cloud server, which keeps every key a PC ever registered. Any other key needs you to confirm it, as described under New keys.
 - A PC whose sessions came only through other PCs so far is taken at its word the same way on its first merge from the cloud, for the keys it registered there. From a backup you pick or the sync folder, Vaultime has nothing to check its key against, so you confirm it.
 - A PC this one trusts also vouches for the sessions it took in from PCs this one has no keys for.
+- A session that came through another device from a PC this one trusts counts only with that PC's own backup. A merge that runs by itself leaves it out for up to two days after it ended, so the rest comes in, and that PC's backup brings it vouched. One that waited longer makes the merge wait for you, as a session that fails its check does.
 - Only this PC's own keys count for its own sessions. A backup of this PC cannot be merged, and when you restore one, its keys vouch for nothing.
 
 ## New keys

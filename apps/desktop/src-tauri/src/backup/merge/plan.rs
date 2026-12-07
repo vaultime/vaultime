@@ -3,13 +3,15 @@
 
 use super::linking::games_coming;
 use super::{Candidate, Hashes, MergeConflict, MergePreview, Plan, Planned, Sorted, Staged, Take};
-use super::{merged, merged_heads};
+use super::{instant, merged, merged_heads};
+use crate::constants::RELAYED_SESSION_WAIT_SECS;
 use crate::db::connection::Database;
 use crate::db::models::Session;
 use crate::db::repo::map_db;
 use crate::db::repo::sessions::{row_to_session, stored_session};
 use crate::error::{Result, VaultimeError};
 use crate::integrity::{self, ledger};
+use chrono::Utc;
 use rusqlite::{Connection, OptionalExtension, params};
 use std::collections::HashSet;
 
@@ -26,11 +28,13 @@ const OLDER: &str = concat!(
 );
 
 /// Refuses backups that cannot be merged, then sorts every session in it.
+/// An `automatic` merge leaves out the sessions `waits_for_its_device` names.
 pub(super) fn plan(
     db: &Database,
     staged: &Staged,
     trust_new_keys: bool,
     registered: Option<&HashSet<String>>,
+    automatic: bool,
 ) -> Result<Plan> {
     let source = staged.manifest.source_device_id.clone();
     let staged_db = staged.db()?;
@@ -95,7 +99,7 @@ pub(super) fn plan(
         games: Vec::new(),
     };
     let (wanted, staying) = sort_candidates(db, candidates, &mut preview)?;
-    let sessions = check_candidates(staged_db, &trust, wanted, staying, &mut preview)?;
+    let sessions = check_candidates(staged_db, &trust, wanted, staying, automatic, &mut preview)?;
     let (games, new_games) = games_coming(db, staged_db, &sessions)?;
     preview.games = games;
     preview.overlapping_manual = overlapping_manual(db, &sessions)?;
@@ -225,15 +229,31 @@ fn overlapping_manual(db: &Database, sessions: &[Planned]) -> Result<usize> {
         .count())
 }
 
+/// Whether an automatic merge leaves out `session`, which failed its check
+/// with `problem`, for now: a new one of a device this one trusts, which
+/// came through the backup's device and so lacks that device's own pins,
+/// and ended lately. That device's own backup brings it vouched, while the
+/// rest comes in. One that waited longer comes in as any session that fails
+/// its check does, so the merge waits for the player and says why.
+fn waits_for_its_device(session: &Session, problem: Option<&str>, trust: &ledger::Trust) -> bool {
+    let lately = session
+        .ended_at_wall
+        .as_deref()
+        .and_then(instant)
+        .is_some_and(|ended| (Utc::now() - ended).num_seconds() < RELAYED_SESSION_WAIT_SECS);
+    problem == Some("not_in_ledger") && trust.relayed_from_trusted(&session.device_id) && lately
+}
+
 /// Checks each session that would come in with the keys that count for
-/// the PC that recorded it. A new one that fails still comes in, unvouched.
-/// A grown one that fails leaves the copy here as it is, and one here
-/// already that fails stays unvouched.
+/// the PC that recorded it. A new one that fails still comes in, unvouched,
+/// unless an `automatic` merge leaves it out. A grown one that fails leaves
+/// the copy here as it is, and one here already that fails stays unvouched.
 fn check_candidates(
     staged: &Database,
     trust: &ledger::Trust,
     wanted: Vec<(Session, Take, Hashes)>,
     staying: Vec<(Session, &'static str)>,
+    automatic: bool,
     preview: &mut MergePreview,
 ) -> Result<Vec<Planned>> {
     let mut sessions = Vec::with_capacity(wanted.len());
@@ -264,12 +284,18 @@ fn check_candidates(
             } else {
                 trust.keys_for(&session.device_id)
             };
-            let vouched = integrity::validate_session_history_from(
+            let problem = integrity::validate_session_history_from(
                 conn,
                 &session,
                 ledger::Viewpoint::Keys(&keys),
-            )?
-            .is_none();
+            )?;
+            let vouched = problem.is_none();
+            if automatic
+                && matches!(take, Take::New)
+                && waits_for_its_device(&session, problem.as_deref(), trust)
+            {
+                continue;
+            }
             if own && !vouched {
                 preview.own_failing += 1;
                 continue;

@@ -293,7 +293,7 @@ pub fn preview(
     trust_new_keys: bool,
 ) -> Result<MergePreview> {
     let staged = Staged::open(app_context, backup_path)?;
-    Ok(plan(db, &staged, trust_new_keys, None)?.preview)
+    Ok(plan(db, &staged, trust_new_keys, None, false)?.preview)
 }
 
 /// `preview` for a backup from the cloud. `registered` are the keys its PC
@@ -307,7 +307,7 @@ pub(crate) fn preview_from_cloud(
     registered: &HashSet<String>,
 ) -> Result<MergePreview> {
     let staged = Staged::open(app_context, backup_path)?;
-    Ok(plan(db, &staged, trust_new_keys, Some(registered))?.preview)
+    Ok(plan(db, &staged, trust_new_keys, Some(registered), false)?.preview)
 }
 
 /// Merges the backup at `backup_path`, with the player's choice for each
@@ -406,7 +406,7 @@ pub(crate) fn apply_via(
     let ledger = crate::backup::ledger_moves(db);
     let mut staged = Staged::open(app_context, backup_path)?;
     let registered = via.cloud().map(|cloud| cloud.registered);
-    let plan = plan(db, &staged, trust_new_keys, registered)?;
+    let plan = plan(db, &staged, trust_new_keys, registered, false)?;
     apply_planned(
         db,
         ledger,
@@ -422,8 +422,10 @@ pub(crate) fn apply_via(
 
 /// Merges the backup at `backup_path` without the player, or says why it
 /// waits for them: `new_key` when it brings keys only the player can vouch
-/// for, `failing` when sessions in it fail their check. A new game links
-/// only as `automatic_choices` says. One staged copy and one plan serve both
+/// for, `failing` when sessions in it fail their check. A session that came
+/// through it from a device this one trusts and lacks that device's own
+/// pins stays out a while, see `plan`. A new game links only as
+/// `automatic_choices` says. One staged copy and one plan serve both
 /// the check and the merge.
 pub(crate) fn apply_by_itself(
     db: &Database,
@@ -451,6 +453,7 @@ pub(crate) fn apply_by_itself_via(
         &staged,
         false,
         via.cloud().map(|cloud| cloud.registered),
+        true,
     )?;
     if plan.preview.unknown_keys {
         return Ok(Err("new_key"));

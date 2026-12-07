@@ -898,6 +898,11 @@ pub const MERGED_HEADS_SETTING: &str = "merged_heads";
 /// that device shares its backups. Goes with the library in backups and
 /// restores, so a restored library names the device it was changed on.
 pub const PLAYER_CHANGES_SETTING: &str = "player_changes";
+/// How long after it ended an automatic merge leaves out a session that
+/// came through another device's backup from a device this one trusts,
+/// for that device's own backup to bring it vouched, past the day a PC
+/// waits between two cloud backups.
+pub const RELAYED_SESSION_WAIT_SECS: i64 = 2 * 24 * 60 * 60;
 /// Size the tray icon is drawn at, the size Tauri takes from `icons/icon.ico`.
 pub const WINDOW_ICON_PX: u32 = 256;
 /// Size the menu bar glyph of a Mac is drawn at: twice the 22 points of the

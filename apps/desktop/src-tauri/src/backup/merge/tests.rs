@@ -286,6 +286,48 @@ fn a_session_rewritten_in_the_backup_comes_in_suspicious() {
 }
 
 #[test]
+fn a_session_relayed_from_a_trusted_pc_waits_for_its_own_backup_without_holding_up_the_rest() {
+    let desktop = Pc::new("desktop");
+    let laptop = Pc::new("laptop");
+    let phone = Pc::new("phone");
+    let game = laptop.game("Hades", None);
+    laptop.play(&game, 20);
+    let laptop_backup = laptop.back_up();
+    phone.merge(&laptop_backup, &[]);
+    desktop.merge(&laptop_backup, &[]);
+    desktop.merge(&phone.back_up(), &[]);
+    let by_itself = |backup: &Path| {
+        desktop.act();
+        apply_by_itself(&desktop.db, &desktop.assets, &desktop.context, backup, None).unwrap()
+    };
+
+    // The phone takes in new play of the laptop before the desktop does,
+    // and plays itself.
+    let relayed = laptop.play(&game, 30);
+    phone.merge(&laptop.back_up(), &[]);
+    let its_game = phone.game("Celeste", None);
+    let own = phone.play(&its_game, 10);
+    let phone_backup = phone.back_up();
+    assert_eq!(desktop.preview(&phone_backup).unwrap().failing, 1);
+    let summary = by_itself(&phone_backup).unwrap();
+    assert_eq!(summary.sessions_added, 1);
+    assert_eq!(desktop.status(&own), STATUS_LOCAL);
+    assert_eq!(desktop.status(&relayed), "missing");
+
+    // The laptop's own backup brings it vouched.
+    by_itself(&laptop.back_up()).unwrap();
+    assert_eq!(desktop.status(&relayed), STATUS_LOCAL);
+
+    // One that ended long ago comes in as any that fails its check, so the
+    // merge waits for the player.
+    let long_ago = laptop.play_at(&game, "2026-01-05T18:00:00Z", 40);
+    phone.merge(&laptop.back_up(), &[]);
+    phone.play(&its_game, 5);
+    assert_eq!(by_itself(&phone.back_up()).unwrap_err(), "failing");
+    assert_eq!(desktop.status(&long_ago), "missing");
+}
+
+#[test]
 fn a_merge_by_itself_waits_for_the_player_where_it_needs_them() {
     let desktop = Pc::new("desktop");
     let ours = desktop.game("Hades", Some("1145360"));
