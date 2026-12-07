@@ -157,6 +157,21 @@ describe("the daily cloud backup", () => {
     await waitUntil(() => expect(cloudBackUpIfDue).toHaveBeenCalledOnce());
   });
 
+  it("looks for the newer play of the other devices after a restore", async () => {
+    const tree = (reloads: number) => (
+      <SettingsContext.Provider value={fakeSettings({ cloud_backup: "true" }, { reloads })}>
+        <CloudSessionProvider>
+          <span />
+        </CloudSessionProvider>
+      </SettingsContext.Provider>
+    );
+    const { rerender } = render(tree(0));
+    await waitUntil(() => expect(cloudMergeDue).toHaveBeenCalledOnce());
+    await settle();
+    rerender(tree(1));
+    await waitUntil(() => expect(cloudMergeDue).toHaveBeenCalledTimes(2));
+  });
+
   it("checks again for an account that signed in while a check ran", async () => {
     let finish = () => {};
     const waits: AutoMerge = {

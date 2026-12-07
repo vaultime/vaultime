@@ -17,11 +17,11 @@ Vaultime saves a backup of this PC before each merge, so restoring that backup u
 
 ### From a sync folder
 
-With the same [sync folder](backups.md#sync-folder) on both PCs, Settings, Sync folder lists the newest backup of each PC in it. Pick **Merge** and the same dialog shows what would come in. After that first merge, newer backups of that PC come in by themselves within the hour and each time you open the window, under the same rules as from the cloud.
+With the same [sync folder](backups.md#sync-folder) on both PCs, Settings, Sync folder lists the newest backup of each PC in it. Pick **Merge** and the same dialog shows what would come in. After that first merge, newer backups of that PC come in by themselves within the hour, each time you open the window or come back to it, and right after a restore, under the same rules as from the cloud.
 
 ### From the cloud
 
-With cloud backup on both PCs, Settings, Other PCs lists the newest cloud backup of each of your other PCs, with its name. Pick **Merge** and the same dialog shows what would come in. After that first merge, newer backups of that PC come in by themselves within the hour and each time you open the window:
+With cloud backup on both PCs, Settings, Other PCs lists the newest cloud backup of each of your other PCs, with its name. Pick **Merge** and the same dialog shows what would come in. After that first merge, newer backups of that PC come in by themselves within the hour, each time you open the window or come back to it, and right after a restore:
 
 - A game that is new here counts as one of yours only when it comes from the same launcher with the same launcher id. Otherwise it stays on its own, and you can link it on its game page, unless it is a phone game of an app another device brought already, see [Games from another PC](#games-from-another-pc).
 - A backup that brings a key this PC does not trust, or sessions that fail their check, waits for you. The row says why, and **Merge** opens the dialog.

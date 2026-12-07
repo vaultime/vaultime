@@ -30,12 +30,6 @@ export function CloudSessionProvider({ children }: { children: ReactNode }) {
     void store.start(cloudBackup, settingsRead);
   }, [store, cloudBackup, settingsRead]);
 
-  // A restore replaces the setting, and the switch takes the restored one.
-  const restoredAutoBackup = useEffectEvent(() => store.followAutoBackup(get(SETTINGS.cloudAutoBackup)));
-  useEffect(() => {
-    restoredAutoBackup();
-  }, [reloads]);
-
   // Backs up and merges while this PC is signed in, at once and then on
   // every check. Turning automatic backups on checks at once too. A phone
   // syncs through it while Vaultime is in front, at once each time it
@@ -59,6 +53,17 @@ export function CloudSessionProvider({ children }: { children: ReactNode }) {
   useOnShown(() => {
     if (!PHONE && !initializing && accountId) void store.checkCloud();
   });
+
+  // A restore replaces the setting, and the switch takes the restored one.
+  // It also brings back an older history, so the newer play of the other
+  // devices comes in at once.
+  const restored = useEffectEvent(() => {
+    store.followAutoBackup(get(SETTINGS.cloudAutoBackup));
+    if (reloads > 0 && !initializing && accountId) void store.checkCloud();
+  });
+  useEffect(() => {
+    restored();
+  }, [reloads]);
 
   const value = useMemo<CloudSessionContextValue>(
     () => ({

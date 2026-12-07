@@ -22,21 +22,30 @@ export function usePageVisible(): boolean {
 }
 
 /**
- * Runs `run` each time the page comes on screen, at most every
- * SHOWN_CHECK_MIN_MS, so a window that waited in the tray for hours, also
- * since a start in the tray, shows what came in meanwhile at once. The
- * caller's own check at start counts as the first.
+ * Runs `run` each time the page comes on screen or the window gets the
+ * focus back, at most every SHOWN_CHECK_MIN_MS, so a window that waited in
+ * the tray or behind a game for hours, also since a start in the tray,
+ * shows what came in meanwhile at once. The caller's own check at start
+ * counts as the first.
  */
 export function useOnShown(run: () => void) {
   const visible = usePageVisible();
-  const onShown = useEffectEvent(run);
   const last = useRef(0);
+  const shown = useEffectEvent(() => {
+    if (Date.now() - last.current < SHOWN_CHECK_MIN_MS) return;
+    last.current = Date.now();
+    run();
+  });
   useEffect(() => {
     last.current = Date.now();
   }, []);
   useEffect(() => {
-    if (!visible || Date.now() - last.current < SHOWN_CHECK_MIN_MS) return;
-    last.current = Date.now();
-    onShown();
+    if (visible) shown();
   }, [visible]);
+  // A window behind a game stays visible, so only the focus says it is back.
+  useEffect(() => {
+    const focused = () => shown();
+    window.addEventListener("focus", focused);
+    return () => window.removeEventListener("focus", focused);
+  }, []);
 }

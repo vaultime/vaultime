@@ -39,6 +39,21 @@ describe("a check each time the window shows", () => {
     expect(run).toHaveBeenCalledOnce();
   });
 
+  it("runs when a window that stayed visible behind a game gets the focus back", () => {
+    const run = vi.fn();
+    renderHook(() => useOnShown(run));
+    vi.advanceTimersByTime(SHOWN_CHECK_MIN_MS);
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    expect(run).toHaveBeenCalledOnce();
+    // Clicking around in the window checks no more often.
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    expect(run).toHaveBeenCalledOnce();
+  });
+
   it("runs when a window that started in the tray first shows", () => {
     setVisibility("hidden");
     const run = vi.fn();
