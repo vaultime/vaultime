@@ -33,8 +33,8 @@ import { useScrollToAnchor } from "@/lib/anchors";
 import { loadReleaseNotes, type Release } from "@/lib/whats-new";
 import { numberWords, platformName } from "@/lib/words";
 
-/** Where Vaultime waits while its window is closed: the menu bar on a Mac, the tray elsewhere. */
-const TRAY = MAC ? "menu bar" : "tray";
+/** Where Vaultime waits while its window is closed: the menu bar and the Dock on a Mac, the tray elsewhere. */
+const TRAY = MAC ? "menu bar and the Dock" : "tray";
 
 const TRAY_HINTS: Record<TrayStatus, string> = {
   shown: `Vaultime stays in the ${TRAY}. Quit it from its menu there.`,
