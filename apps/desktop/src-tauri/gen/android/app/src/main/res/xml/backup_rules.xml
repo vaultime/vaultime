@@ -1,4 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck -->
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+
 <!-- Android 10 and 11, for a maker's transfer tool that backs up despite
      allowBackup: nothing of Vaultime goes along, as data_extraction_rules.xml
      says for later versions. -->

@@ -1,4 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck -->
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+
 <!-- Android 12 and later: neither Android's cloud backup nor a transfer to a
      new phone takes anything of Vaultime along. The device key would make the
      new phone sign as the old one, so a new phone joins as a device of its own
