@@ -5,6 +5,7 @@ import { useCallback, useEffect, useState } from "react";
 import * as api from "@/lib/tauri";
 import type { PhoneApp } from "@/lib/types";
 import { describeError } from "@/lib/utils";
+import { readUsageHistory } from "./usage-read";
 
 /**
  * The apps of the phone to pick games from while `active`, with the picks.
@@ -56,7 +57,9 @@ export function usePhoneApps(active: boolean) {
     setError(null);
     try {
       await api.addPhoneGames(chosen.map(({ package: pkg, label }) => ({ package: pkg, label })));
-      await api.readUsage();
+      // As every read does, so what it held back shows and is read again.
+      // The caller loads the library once the games are in.
+      await readUsageHistory(() => Promise.resolve());
       return true;
     } catch (addError) {
       setError(describeError(addError));

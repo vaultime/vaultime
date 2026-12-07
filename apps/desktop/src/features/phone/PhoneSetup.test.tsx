@@ -4,6 +4,7 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ANDROID_LAUNCHER } from "@/lib/constants";
+import { syncPaired } from "@/features/settings/paired-sync";
 import * as api from "@/lib/tauri";
 import type { Game, PhoneApp } from "@/lib/types";
 import { PhoneSetupGate } from "./PhoneSetup";
@@ -17,7 +18,12 @@ vi.mock("@/lib/tauri", () => ({
   addPhoneGames: vi.fn(),
   readUsage: vi.fn(),
 }));
-vi.mock("@/lib/platform", () => ({ DEVICE: "device", warn: vi.fn(() => Promise.resolve()) }));
+vi.mock("@/lib/platform", () => ({
+  CAN: { pairDevices: true },
+  DEVICE: "device",
+  warn: vi.fn(() => Promise.resolve()),
+}));
+vi.mock("@/features/settings/paired-sync", () => ({ syncPaired: vi.fn(() => Promise.resolve()) }));
 
 const mocked = vi.mocked(api);
 
@@ -85,6 +91,8 @@ describe("the setup of a phone", () => {
     expect(await screen.findByText("Library")).toBeTruthy();
     expect(mocked.addPhoneGames).toHaveBeenCalledWith([{ package: "com.example.drift", label: "Drift" }]);
     expect(mocked.readUsage).toHaveBeenCalledTimes(1);
+    // The read goes the way of every read, so its play reaches the paired computers.
+    expect(syncPaired).toHaveBeenCalledOnce();
   });
 
   it("adds only the picks the list shows", async () => {

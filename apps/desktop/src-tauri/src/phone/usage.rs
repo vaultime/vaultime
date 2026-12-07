@@ -5,7 +5,7 @@
 //! access, the usage history, the apps and their icons, and the commands
 //! that read play from it.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
@@ -113,10 +113,16 @@ impl Usage {
     }
 }
 
+/// Held through a read, so one that starts while another runs, like the
+/// read at start and the page's first, reads after it from where it
+/// stopped, instead of finding its start gone and reporting nothing held.
+static READING: Mutex<()> = Mutex::new(());
+
 /// Reads the usage history since the last read, from the journal and from
 /// Android, into sessions. Without usage access Android hands over nothing,
 /// so nothing moves until the player gives it.
 pub(crate) fn read_now(usage: &Usage, db: &Database, context: &AppContext) -> Result<UsageRead> {
+    let _reading = READING.lock().unwrap_or_else(PoisonError::into_inner);
     let packages = games::packages(db)?;
     let journal_dir = context.app_dir.join(USAGE_JOURNAL_DIR);
     journal::leave_packages(&journal_dir, &packages);

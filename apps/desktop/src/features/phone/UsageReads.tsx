@@ -3,20 +3,16 @@
 
 import { useEffect, useState } from "react";
 import { useLibrary } from "@/features/library/library-context";
-import { syncPaired } from "@/features/settings/paired-sync";
 import { USAGE_JOIN_GAP_MS, USAGE_LATER_READ_SLACK_MS } from "@/lib/constants";
-import { CAN } from "@/lib/platform";
-import * as api from "@/lib/tauri";
 import { usePageVisible } from "@/lib/use-page-visible";
-import { logFailure } from "@/lib/utils";
-import { noteUsage, useUsageStatus } from "./usage-status";
+import { readUsageHistory } from "./usage-read";
+import { useUsageStatus } from "./usage-status";
 
 /**
  * Reads play from the phone's usage history each time Vaultime comes to the
  * front, shows the sessions a read wrote and notes how far it counted. Play
  * a read held back is read again once its gap is over, if Vaultime is still
  * in front, so it goes into the journal without leaving and coming back.
- * Play a read wrote goes to the paired computers at once.
  */
 export function UsageReads() {
   const visible = usePageVisible();
@@ -35,28 +31,9 @@ export function UsageReads() {
     return () => clearTimeout(timer);
   }, [visible, dueMs]);
 
+  // A read that ends after Vaultime went behind other apps still counts.
   useEffect(() => {
-    if (!visible) return;
-    let cancelled = false;
-    const read = async () => {
-      // A check that fails leaves the read to try anyway.
-      const access = await api.usageAccess().catch((error: unknown) => {
-        logFailure("checking usage access")(error);
-        return null;
-      });
-      if (cancelled) return;
-      if (access !== null) noteUsage({ access });
-      const done = await api.readUsage();
-      if (cancelled) return;
-      noteUsage({ countedUntilMs: done.read_until_ms, waiting: done.waiting });
-      if (done.sessions === 0) return;
-      void refresh();
-      if (CAN.pairDevices) void syncPaired();
-    };
-    read().catch(logFailure("reading the usage history"));
-    return () => {
-      cancelled = true;
-    };
+    if (visible) void readUsageHistory(refresh);
   }, [visible, refresh, round]);
 
   return null;

@@ -17,6 +17,16 @@ vi.mock("@/features/settings/paired-sync", () => ({ syncPaired: vi.fn(() => Prom
 
 const readUsage = vi.mocked(api.readUsage);
 const usageAccess = vi.mocked(api.usageAccess);
+type Read = Awaited<ReturnType<typeof api.readUsage>>;
+
+/** A promise and what settles it. */
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((settle) => {
+    resolve = settle;
+  });
+  return { promise, resolve };
+}
 
 function setVisibility(state: DocumentVisibilityState) {
   Object.defineProperty(document, "visibilityState", { configurable: true, get: () => state });
@@ -24,8 +34,13 @@ function setVisibility(state: DocumentVisibilityState) {
 }
 
 function Status() {
-  const { access, countedUntilMs } = useUsageStatus();
-  return <output aria-label="Status">{`${access} ${countedUntilMs}`}</output>;
+  const { access, countedUntilMs, waiting } = useUsageStatus();
+  return (
+    <>
+      <output aria-label="Status">{`${access} ${countedUntilMs}`}</output>
+      <output aria-label="Waiting">{waiting.length}</output>
+    </>
+  );
 }
 
 function show(refresh: () => Promise<void>) {
@@ -105,6 +120,48 @@ describe("reads of the usage history", () => {
     // With nothing held back, no more reads come until Vaultime comes to the front again.
     await act(() => vi.advanceTimersByTimeAsync(2 * USAGE_JOIN_GAP_MS));
     expect(readUsage).toHaveBeenCalledTimes(2);
+  });
+
+  it("keep what a read found when Vaultime went behind other apps meanwhile", async () => {
+    const read = deferred<Read>();
+    usageAccess.mockResolvedValue(true);
+    readUsage.mockReturnValue(read.promise);
+    show(vi.fn(() => Promise.resolve()));
+    await vi.waitFor(() => expect(readUsage).toHaveBeenCalledTimes(1));
+    act(() => setVisibility("hidden"));
+    await act(async () => read.resolve({ sessions: 1, read_until_ms: 7, waiting: [] }));
+    await vi.waitFor(() => expect(screen.getByLabelText("Status").textContent).toBe("true 7"));
+    expect(syncPaired).toHaveBeenCalledOnce();
+  });
+
+  it("run one read at a time and the one asked for meanwhile after it", async () => {
+    const first = deferred<Read>();
+    usageAccess.mockResolvedValue(true);
+    readUsage.mockReturnValueOnce(first.promise).mockResolvedValue({ sessions: 0, read_until_ms: 9, waiting: [] });
+    show(vi.fn(() => Promise.resolve()));
+    await vi.waitFor(() => expect(readUsage).toHaveBeenCalledTimes(1));
+    act(() => setVisibility("hidden"));
+    act(() => setVisibility("visible"));
+    await act(async () => {});
+    expect(readUsage).toHaveBeenCalledTimes(1);
+
+    await act(async () => first.resolve({ sessions: 0, read_until_ms: 8, waiting: [] }));
+    await vi.waitFor(() => expect(readUsage).toHaveBeenCalledTimes(2));
+    await vi.waitFor(() => expect(screen.getByLabelText("Status").textContent).toBe("true 9"));
+  });
+
+  it("show the play a read wrote before the play it held back leaves", async () => {
+    const loaded = deferred<void>();
+    const refresh = vi.fn(() => loaded.promise);
+    const until_ms = Date.now();
+    noteUsage({ waiting: [{ game_id: "tetris", from_ms: until_ms - MINUTE_MS, until_ms, in_front_ms: MINUTE_MS }] });
+    usageAccess.mockResolvedValue(true);
+    readUsage.mockResolvedValue({ sessions: 1, read_until_ms: 3, waiting: [] });
+    show(refresh);
+    await vi.waitFor(() => expect(refresh).toHaveBeenCalledOnce());
+    expect(screen.getByLabelText("Waiting").textContent).toBe("1");
+    await act(async () => loaded.resolve());
+    await vi.waitFor(() => expect(screen.getByLabelText("Waiting").textContent).toBe("0"));
   });
 
   it("leave the later read to the next time Vaultime comes to the front while it is away", async () => {
