@@ -130,7 +130,9 @@ export function GameGrid({
       className="scroll-mt-6 px-(--gutter) pt-6"
     >
       <div className="flex flex-wrap items-end justify-between gap-4">
-        <div className="flex items-baseline gap-3">
+        {/* Takes nearly all the room left on a line it shares with the tools, which on a line of
+            their own take all of it, the search growing, so they reach the right edge as the menus below do. */}
+        <div className="flex flex-[1000_1_auto] items-baseline gap-3">
           {launcher && <LauncherMark launcher={launcher} className="size-[22px] shrink-0 self-center text-soft" />}
           {favorites && <Heart className="size-[22px] shrink-0 self-center text-soft" fill="currentColor" strokeWidth={0} />}
           <h1 id="all-games-title" className="font-display text-title leading-[1.1]">
@@ -138,8 +140,8 @@ export function GameGrid({
           </h1>
           <span className="text-sm text-faint tabular-nums">{sorted.length}</span>
         </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="relative">
+        <div className="flex flex-auto flex-wrap items-center justify-end gap-2">
+          <div className="relative min-w-0 flex-[1_1_calc(200px*var(--body-growth))]">
             <Search
               aria-hidden="true"
               className="pointer-events-none absolute top-1/2 left-3 size-3.5 -translate-y-1/2 text-faint"
@@ -158,7 +160,7 @@ export function GameGrid({
               }}
               placeholder="Find a game"
               aria-label="Find a game"
-              className="h-[34px] w-[200px] rounded-lg border border-hairline pointer-coarse:h-12 bg-transparent pr-8 pl-8 text-ui text-text transition-colors outline-none placeholder:text-faint focus-visible:border-accent focus-visible:ring-2 focus-visible:ring-accent/30 [&::-webkit-search-cancel-button]:hidden"
+              className="h-[34px] w-full rounded-lg border border-hairline pointer-coarse:h-12 bg-transparent pr-8 pl-8 text-ui text-text transition-colors outline-none placeholder:text-faint focus-visible:border-accent focus-visible:ring-2 focus-visible:ring-accent/30 [&::-webkit-search-cancel-button]:hidden"
             />
             {query && (
               <button
