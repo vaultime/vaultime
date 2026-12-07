@@ -8,7 +8,7 @@ import * as dialog from "@tauri-apps/plugin-dialog";
 import { LibraryContext } from "@/features/library/library-context";
 import { SettingsContext } from "@/features/settings/settings-context";
 import * as api from "@/lib/tauri";
-import type { LocalBackupSummary } from "@/lib/types";
+import type { BackupSnapshot, LocalBackupSummary } from "@/lib/types";
 import { LocalBackupsSection } from "./LocalBackupsSection";
 import { fakeSettings } from "@/test/settings";
 
@@ -40,8 +40,8 @@ function backup(continuesAs: LocalBackupSummary["continues_as"], restored = fals
   };
 }
 
-/** The section on a PC with the library and settings around it. */
-function renderSection() {
+/** The section on a PC with the library and settings around it, and the backups so far. */
+function renderSection(snapshots: BackupSnapshot[] = []) {
   const refresh = vi.fn(async () => {});
   const reload = vi.fn(async () => {});
   const library = { refresh, thisDeviceId: "this-pc" } as unknown as NonNullable<ContextType<typeof LibraryContext>>;
@@ -49,7 +49,7 @@ function renderSection() {
     <SettingsContext.Provider value={fakeSettings(values, { reload, reloads })}>
       <LibraryContext.Provider value={library}>
         <LocalBackupsSection
-          initial={{ autoBackup: true, folder: "C:\\Backups", snapshots: [] }}
+          initial={{ autoBackup: true, folder: "C:\\Backups", snapshots }}
           start={false}
           onError={vi.fn()}
           onRestartRequired={vi.fn()}
@@ -65,6 +65,28 @@ async function restore() {
   fireEvent.click(screen.getByRole("button", { name: /Restore from a backup/ }));
   fireEvent.click(await screen.findByRole("button", { name: /Replace with this backup/ }));
 }
+
+describe("the backups so far", () => {
+  it("show where each one went whole, the path on a line of its own", () => {
+    const path = "C:\\Users\\kim\\AppData\\Local\\com.vaultime.app\\backups\\vaultime-backup-20261207T091500Z";
+    renderSection([
+      {
+        id: "backup",
+        created_at: "2026-12-07T09:15:00.000Z",
+        source_device_id: "this-pc",
+        checksum: "checksum",
+        remote_path: path,
+        restore_point_label: null,
+      },
+    ]);
+    expect(screen.getByText("Local backup")).toBeTruthy();
+    expect(screen.getByText("This PC")).toBeTruthy();
+    const shown = screen.getByText(path);
+    expect(shown.className).toContain("font-mono");
+    expect(shown.className).toContain("[overflow-wrap:anywhere]");
+    expect(shown.className).not.toContain("truncate");
+  });
+});
 
 describe("restoring a local backup", () => {
   beforeEach(() => {

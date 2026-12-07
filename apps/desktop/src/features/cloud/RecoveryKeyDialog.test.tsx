@@ -56,7 +56,9 @@ describe("the recovery key", () => {
     expect(writeText).toHaveBeenCalledWith(KEY);
 
     fireEvent.click(screen.getByRole("button", { name: "Save as file" }));
-    expect(await screen.findByText("Saved to /home/anna/vaultime.txt.")).toBeTruthy();
+    const path = await screen.findByText("/home/anna/vaultime.txt");
+    expect(path.parentElement!.textContent).toBe("Saved to /home/anna/vaultime.txt.");
+    expect(path.className).toContain("font-mono");
     await waitFor(() => expect(core.cloudSaveRecoveryKey).toHaveBeenCalledWith("/home/anna/vaultime", KEY));
   });
 

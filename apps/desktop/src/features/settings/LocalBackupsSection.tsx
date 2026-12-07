@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { Download, FileArchive, Loader2, Upload } from "lucide-react";
 import { Notice, PageRow, PageSection } from "@/components/layout/Page";
 import { Button } from "@/components/ui/button";
@@ -60,7 +60,7 @@ export function LocalBackupsSection({
   const [folder, setFolder] = useState(initial.folder);
   const [snapshots, setSnapshots] = useState(initial.snapshots);
   const [busy, setBusy] = useState(false);
-  const [message, setMessage] = useState<string | null>(null);
+  const [message, setMessage] = useState<ReactNode>(null);
   const [restorePreview, setRestorePreview] = useState<LocalBackupSummary | null>(null);
   // On a phone, the copy of the picked file the preview reads.
   const [opened, setOpened] = useState<OpenedFile | null>(null);
@@ -113,7 +113,11 @@ export function LocalBackupsSection({
         // Only a file that arrived, under the name the player gave it.
         await api.recordSavedBackup(checksum, savedTo);
       }
-      setMessage(`Saved to ${savedTo}`);
+      setMessage(
+        <span>
+          Saved to <span className="font-mono [overflow-wrap:anywhere]">{savedTo}</span>
+        </span>,
+      );
       closePreview();
       setSnapshots(await api.listBackupSnapshots());
     });
@@ -238,19 +242,27 @@ export function LocalBackupsSection({
       {snapshots.length === 0 ? (
         <p className="py-3 text-sm text-faint">No backups saved or restored yet.</p>
       ) : (
-        snapshots.map((snapshot) => (
-          <div key={snapshot.id} className="flex items-baseline gap-5 border-b border-rule py-3 last:border-b-0">
-            <span className="w-[20ch] shrink-0 font-mono text-ui text-faint">
-              {formatSessionStart(snapshot.created_at)}
-            </span>
-            <div className="min-w-0 flex-1">
-              <div className="text-sm">{capitalize(snapshot.restore_point_label ?? "Local backup")}</div>
-              <div className="mt-0.5 truncate text-xs text-faint">
-                {[whichPc(snapshot.source_device_id, thisDeviceId), snapshot.remote_path].filter(Boolean).join(", ")}
+        snapshots.map((snapshot) => {
+          const madeOn = whichPc(snapshot.source_device_id, thisDeviceId);
+          return (
+            // Under 30em, which grows with a phone's text, the time goes on a line over the backup,
+            // so its path keeps room. The path wraps where it must, so it shows whole.
+            <div key={snapshot.id} className="@container border-b border-rule py-3 last:border-b-0">
+              <div className="flex flex-col gap-1 @min-[30em]:flex-row @min-[30em]:items-baseline @min-[30em]:gap-5">
+                <span className="font-mono text-ui text-faint [overflow-wrap:anywhere] @min-[30em]:w-[20ch] @min-[30em]:shrink-0">
+                  {formatSessionStart(snapshot.created_at)}
+                </span>
+                <div className="min-w-0 flex-1">
+                  <div className="text-sm">{capitalize(snapshot.restore_point_label ?? "Local backup")}</div>
+                  {madeOn && <div className="mt-0.5 text-xs text-faint">{capitalize(madeOn)}</div>}
+                  {snapshot.remote_path && (
+                    <div className="mt-0.5 font-mono text-xs text-faint [overflow-wrap:anywhere]">{snapshot.remote_path}</div>
+                  )}
+                </div>
               </div>
             </div>
-          </div>
-        ))
+          );
+        })
       )}
     </PageSection>
   );

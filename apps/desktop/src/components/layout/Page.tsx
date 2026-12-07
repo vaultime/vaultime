@@ -161,8 +161,9 @@ export function Notice({
   return (
     <div
       role={tone === "warning" ? "alert" : "status"}
+      // A path in a message, which has no spaces, breaks where it must instead of running past the page.
       className={cn(
-        "flex flex-wrap items-center justify-between gap-3 border-l-2 py-1.5 pl-4 text-sm",
+        "flex flex-wrap items-center justify-between gap-3 border-l-2 py-1.5 pl-4 text-sm [overflow-wrap:anywhere]",
         tone === "warning" ? "border-amber text-amber" : "border-accent text-soft",
         className,
       )}

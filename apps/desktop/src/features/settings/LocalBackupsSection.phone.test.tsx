@@ -99,7 +99,9 @@ describe("local backups on a phone", () => {
     expect(screen.queryByRole("button", { name: "Change" })).toBeNull();
 
     fireEvent.click(screen.getByRole("button", { name: /Save a backup/ }));
-    expect(await screen.findByText("Saved to vaultime-backup-2026-12-04.zip")).toBeTruthy();
+    const path = await screen.findByText("vaultime-backup-2026-12-04.zip");
+    expect(path.parentElement!.textContent).toBe("Saved to vaultime-backup-2026-12-04.zip");
+    expect(path.className).toContain("font-mono");
     expect(platform.saveFile.mock.calls[0][0].defaultPath).toMatch(/^vaultime-backup-\d{4}-\d{2}-\d{2}\.zip$/);
     expect(core.exportBackupFile).toHaveBeenCalledWith(STAGED);
     expect(core.recordSavedBackup).toHaveBeenCalledWith("saved-checksum", "vaultime-backup-2026-12-04.zip");

@@ -111,7 +111,13 @@ function RecoveryKeyContent({
           </Button>
         )}
       </div>
-      {savedTo && <Notice>Saved to {savedTo}.</Notice>}
+      {savedTo && (
+        <Notice>
+          <span>
+            Saved to <span className="font-mono [overflow-wrap:anywhere]">{savedTo}</span>.
+          </span>
+        </Notice>
+      )}
       {error && <Notice tone="warning">{error}</Notice>}
       <label className="flex cursor-pointer items-start gap-2.5 text-sm text-soft pointer-coarse:min-h-12">
         <input
