@@ -18,9 +18,9 @@ use super::tests::TEST_KEY;
 use super::wire::{self, Key};
 use crate::assets::AssetManager;
 use crate::backup::testing::Pc;
-use crate::constants::{ASSET_CACHE_DIR, DATABASE_FILE};
+use crate::constants::{ASSET_CACHE_DIR, DATABASE_FILE, MERGED_BACKUPS_SETTING};
 use crate::db::connection::Database;
-use crate::db::repo::map_db;
+use crate::db::repo::{map_db, settings};
 use crate::error::VaultimeError;
 
 const HOST_KEY: Key = [5; 32];
@@ -403,4 +403,25 @@ fn a_device_android_keeps_from_home_says_so_without_dialing() {
         kept.hosts().next().unwrap().last_error,
         Some(failed.user_message())
     );
+}
+
+#[test]
+fn a_backup_that_waited_waits_no_longer_once_as_new_came_in_another_way() {
+    let (host, guest, listener) = paired([13; 32]);
+    sync(&host, &guest, &listener);
+    pins::update(&guest.local.app.app_dir, |pins| {
+        for pin in &mut pins.devices {
+            pin.waiting = Some("new_key".into());
+        }
+    })
+    .unwrap();
+    let waiting = || {
+        device::list(&guest.local.db, &guest.local.app.app_dir).unwrap()[0]
+            .waiting
+            .clone()
+    };
+    // What it holds merged here, as when it came in through the cloud.
+    assert_eq!(waiting(), None);
+    settings::set_setting(&guest.local.db, MERGED_BACKUPS_SETTING, "{}").unwrap();
+    assert_eq!(waiting().as_deref(), Some("new_key"));
 }

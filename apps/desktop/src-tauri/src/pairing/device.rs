@@ -73,12 +73,20 @@ fn home_allowed<R: tauri::Runtime>(_: &tauri::AppHandle<R>) -> bool {
     true
 }
 
-/// The devices this one paired with.
-pub fn list(app_dir: &std::path::Path) -> Result<Vec<PairedDevice>> {
+/// The devices this one paired with. A backup that waited for the player
+/// shows as waiting only while nothing as new of its device came in
+/// another way since.
+pub fn list(db: &Database, app_dir: &std::path::Path) -> Result<Vec<PairedDevice>> {
     Ok(pins::load(app_dir)?
         .devices
         .iter()
-        .map(PairedDevice::from)
+        .map(|pin| {
+            let mut device = PairedDevice::from(pin);
+            if device.waiting.is_some() && !paired::still_waits(db, app_dir, &pin.device_id) {
+                device.waiting = None;
+            }
+            device
+        })
         .collect())
 }
 

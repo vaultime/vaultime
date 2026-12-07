@@ -149,6 +149,18 @@ pub fn held(app_dir: &Path, device_id: &str) -> Option<String> {
         .map(|manifest| manifest.created_at)
 }
 
+/// Whether the backup of `device_id` held here still waits for the player:
+/// it is there and newer than any backup of that device merged since,
+/// which may have come another way, like through the cloud.
+pub fn still_waits(db: &Database, app_dir: &Path, device_id: &str) -> bool {
+    let Some(held) = held(app_dir, device_id) else {
+        return false;
+    };
+    merge::last_merged(db)
+        .get(device_id)
+        .is_none_or(|merged| merge::instant(&held) > merge::instant(merged))
+}
+
 /// The newest backup of `device_id` this device merged, or holds while it
 /// `waits` for the player, the one a sync asks the device for a newer one
 /// than. One that failed to merge is asked for again.
