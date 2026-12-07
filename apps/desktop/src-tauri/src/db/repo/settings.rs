@@ -5,6 +5,7 @@
 
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
+use crate::constants::PLAYER_CHANGES_SETTING;
 use crate::db::connection::Database;
 use crate::db::models::Setting;
 use crate::db::repo::map_db;
@@ -48,6 +49,32 @@ pub fn set_setting(db: &Database, key: &str, value: &str) -> Result<()> {
     } else {
         Database::live_writes(write)
     }
+}
+
+/// Notes in the caller's transaction that the player changed the library
+/// on this device, which makes its backups worth sharing, see
+/// `backup::holds_own`.
+pub(crate) fn note_player_change(conn: &Connection) -> Result<()> {
+    let this = crate::integrity::ledger::this_device()?;
+    conn.execute(
+        "INSERT INTO settings (key, value, updated_at) VALUES (?1, ?2, datetime('now'))
+         ON CONFLICT(key) DO UPDATE SET value = ?2, updated_at = datetime('now')
+         WHERE value IS NOT ?2",
+        params![PLAYER_CHANGES_SETTING, this],
+    )?;
+    Ok(())
+}
+
+/// Whether the library here was changed by the player on `device`.
+pub(crate) fn player_changed_on(conn: &Connection, device: &str) -> Result<bool> {
+    let noted: Option<String> = conn
+        .query_row(
+            "SELECT value FROM settings WHERE key = ?1",
+            [PLAYER_CHANGES_SETTING],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(noted.as_deref() == Some(device))
 }
 
 /// `set_setting` on an open connection, inside the caller's transaction.

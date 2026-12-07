@@ -126,7 +126,9 @@ impl Outgoing {
     }
 }
 
-/// The backup to hand a paired device, none while this one played nothing.
+/// The backup to hand a paired device, none while this one holds no play
+/// and nothing else of the player's own. Play merged from others counts, as
+/// a paired device may reach them only through this one.
 /// A backup made for paired devices less than `min_age` ago is handed over
 /// rather than a new one.
 pub fn outgoing(
@@ -140,7 +142,7 @@ pub fn outgoing(
         .map_err(|error| failed("could not read the backup's manifest", error))?;
     let read: LocalBackupManifest = serde_json::from_slice(&manifest)
         .map_err(|error| failed("could not read the backup's manifest", error))?;
-    if read.sessions_count == 0 {
+    if read.sessions_count == 0 && !super::holds_own(db)? {
         return Ok(None);
     }
     Ok(Some(Outgoing {

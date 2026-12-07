@@ -355,7 +355,8 @@ fn import_with(
             install_folder: candidate.install_folder.clone(),
             launcher_source: Some(candidate.source.clone()),
         };
-        let mut game = games::create_game(db, &input)?;
+        // Found, not made by the player.
+        let mut game = db.with_conn(|conn| games::create_game_in(conn, &input))?;
         if let Some(launcher_id) = candidate.source_id.as_deref().filter(|id| !id.is_empty()) {
             game = games::set_launcher_id(db, &game.id, launcher_id)?;
         }
@@ -365,9 +366,10 @@ fn import_with(
         }
         if let Some(same) = &candidate.same_game {
             // The game may count as another one by now, which is then the one.
-            let link = db
-                .with_conn(|conn| games::shown_id(conn, &same.game_id))
-                .and_then(|shown| games::link_game(db, &game.id, Some(&shown)));
+            let link = db.with_transaction(|conn| {
+                let shown = games::shown_id(conn, &same.game_id)?;
+                games::link_in(conn, &game.id, Some(&shown))
+            });
             if let Err(error) = link {
                 warn!("{} not linked to {}: {error}", game.title, same.title);
             }

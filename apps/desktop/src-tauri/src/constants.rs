@@ -893,6 +893,11 @@ pub const MERGED_BACKUPS_SETTING: &str = "merged_backups";
 /// merged here, as JSON, so a server that hands out an older one shows.
 /// Goes with the history in backups and restores.
 pub const MERGED_HEADS_SETTING: &str = "merged_heads";
+/// Setting with the id of the device the player changed the library on, by
+/// a cover, a status, a note, a link, a title or a game added by hand, so
+/// that device shares its backups. Goes with the library in backups and
+/// restores, so a restored library names the device it was changed on.
+pub const PLAYER_CHANGES_SETTING: &str = "player_changes";
 /// Size the tray icon is drawn at, the size Tauri takes from `icons/icon.ico`.
 pub const WINDOW_ICON_PX: u32 = 256;
 /// Size the menu bar glyph of a Mac is drawn at: twice the 22 points of the

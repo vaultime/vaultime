@@ -153,9 +153,9 @@ pub fn publish(db: &Database, backup: &Path) -> Result<()> {
         )));
     }
     let manifest = read_manifest(backup)?;
-    // A PC that played nothing has nothing for the others yet, and a new
-    // install that restores a backup next leaves no empty PC behind.
-    if manifest.sessions_count == 0 {
+    // Every PC of the folder copies its own there, so one holding nothing
+    // of its own has nothing for the others yet.
+    if !super::holds_own(db)? {
         return Ok(());
     }
     let own = pc_folder(&root_in(&picked), &manifest.source_device_id)?;
@@ -857,7 +857,11 @@ mod tests {
         assert_eq!(desktop.events(&first), laptop.events(&first));
         assert!(!staged.exists(), "the merged copy goes");
 
-        desktop.act();
+        // Play merged from the laptop is the laptop's, so the desktop has
+        // nothing of its own for the folder until it plays.
+        publish(&desktop.db, &back_up(&desktop)).unwrap();
+        assert_eq!(list_pcs(&desktop.db).unwrap().len(), 1);
+        played(&desktop);
         publish(&desktop.db, &back_up(&desktop)).unwrap();
         let pcs = list_pcs(&desktop.db).unwrap();
         assert_eq!(pcs.len(), 2);

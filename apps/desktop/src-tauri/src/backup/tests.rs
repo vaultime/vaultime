@@ -10,6 +10,143 @@ use crate::db::models::CreateGame;
 use crate::db::repo::{devices, game_assets, games, seen, sessions};
 
 #[test]
+fn a_device_holds_its_own_once_it_played_or_the_player_changed_its_library() {
+    use crate::backup::testing::Pc;
+    use crate::db::repo::annotations;
+
+    // A new install that only found games through its launchers.
+    let laptop = Pc::new("laptop-own");
+    let hades = laptop.game("Hades", Some("1145360"));
+    assert!(!holds_own(&laptop.db).unwrap());
+    laptop.act();
+    annotations::set_game_status(&laptop.db, &hades, "playing").unwrap();
+    assert!(holds_own(&laptop.db).unwrap());
+    let backup = laptop.back_up();
+
+    // An install that restores it without going on as the laptop holds the
+    // laptop's status, not its own, and play merged from others is theirs.
+    let desktop = Pc::new("desktop-own");
+    desktop.act();
+    import_local_backup(
+        &desktop.db,
+        &desktop.assets,
+        &desktop.context,
+        &backup,
+        false,
+    )
+    .unwrap();
+    desktop.act();
+    assert!(!holds_own(&desktop.db).unwrap());
+    let deck = Pc::new("deck-own");
+    let celeste = deck.game("Celeste", None);
+    deck.play(&celeste, 10);
+    desktop.merge(&deck.back_up(), &[]);
+    assert!(!holds_own(&desktop.db).unwrap());
+    let tunic = desktop.game("Tunic", None);
+    desktop.play(&tunic, 5);
+    assert!(holds_own(&desktop.db).unwrap());
+}
+
+#[test]
+fn links_an_automatic_merge_makes_are_not_the_players_and_removed_play_is() {
+    use crate::backup::merge::GameChoice;
+    use crate::backup::testing::Pc;
+
+    let laptop = Pc::new("laptop-links");
+    let theirs = laptop.game("Hades", Some("1145360"));
+    laptop.play(&theirs, 20);
+    let backup = laptop.back_up();
+    // The same Steam game found here, which an automatic merge links.
+    let desktop = Pc::new("desktop-links");
+    let ours = desktop.game("Hades", Some("1145360"));
+    desktop.act();
+    merge::apply_by_itself(
+        &desktop.db,
+        &desktop.assets,
+        &desktop.context,
+        &backup,
+        None,
+    )
+    .unwrap()
+    .unwrap();
+    desktop.act();
+    assert_eq!(games::links(&desktop.db).unwrap().get(&theirs), Some(&ours));
+    assert!(!holds_own(&desktop.db).unwrap());
+    // A link the player picks in a merge is theirs.
+    let tower = Pc::new("tower-links");
+    let mine = tower.game("Hades", Some("1145360"));
+    let choice = GameChoice {
+        game_id: theirs.clone(),
+        linked_game_id: Some(mine),
+    };
+    tower.merge(&backup, &[choice]);
+    tower.act();
+    assert!(holds_own(&tower.db).unwrap());
+
+    // Removing a game with play of this device's own is a change of the
+    // player's, so a device that keeps others' play goes on sharing.
+    let tunic = desktop.game("Tunic", None);
+    desktop.play(&tunic, 5);
+    desktop.act();
+    games::delete_game(&desktop.db, &tunic).unwrap();
+    assert!(holds_own(&desktop.db).unwrap());
+}
+
+#[test]
+fn every_change_the_player_makes_to_the_library_is_their_own() {
+    use crate::backup::testing::Pc;
+    use crate::db::models::UpdateGame;
+    use crate::db::repo::annotations;
+
+    type Edit = fn(&Pc, &str);
+    let edits: [(&str, Edit); 6] = [
+        ("title", |pc, game| {
+            let input = UpdateGame {
+                title: Some("Hades II".into()),
+                executable_path: None,
+                install_folder: None,
+                launcher_source: None,
+                is_hidden: None,
+            };
+            games::update_game(&pc.db, game, &input).unwrap();
+        }),
+        ("favorite", |pc, game| {
+            games::set_favorite(&pc.db, game, true).unwrap();
+        }),
+        ("steps aside", |pc, game| {
+            games::set_steps_aside(&pc.db, game, true).unwrap();
+        }),
+        ("note", |pc, game| {
+            devices::ensure_device(&pc.db, "laptop", "linux", "0.4.0").unwrap();
+            let session = sessions::create_session(&pc.db, game, "laptop").unwrap();
+            annotations::set_session_note(&pc.db, &session.id, "With friends").unwrap();
+        }),
+        ("link", |pc, game| {
+            let copy = pc.game("Hades GOG", None);
+            pc.act();
+            games::link_game(&pc.db, &copy, Some(game)).unwrap();
+        }),
+        ("game", |pc, _| {
+            let input = CreateGame {
+                title: "Outer Wilds".into(),
+                executable_path: None,
+                install_folder: None,
+                launcher_source: None,
+            };
+            games::create_game(&pc.db, &input).unwrap();
+        }),
+    ];
+    for (what, edit) in edits {
+        let pc = Pc::new(&format!("edit-{}", what.replace(' ', "-")));
+        let game = pc.game("Hades", None);
+        assert!(!holds_own(&pc.db).unwrap(), "{what}");
+        pc.act();
+        edit(&pc, &game);
+        assert!(holds_own(&pc.db).unwrap(), "{what}");
+    }
+}
+
+#[test]
 fn a_backup_leaves_the_programs_seen_running_out() {
     let db = crate::playtime::testing::database();
     seen::add_front_time(&db, "C:/Games/Tunic/Tunic.exe", "Tunic", 900).unwrap();

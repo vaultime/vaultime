@@ -98,18 +98,19 @@ impl Pc {
         .id
     }
 
+    /// A game found on this device, as discovery adds one.
     pub(crate) fn game(&self, title: &str, steam: Option<&str>) -> String {
         self.act();
-        let game = games::create_game(
-            &self.db,
-            &CreateGame {
-                title: title.into(),
-                executable_path: Some(format!("/games/{title}.exe")),
-                install_folder: None,
-                launcher_source: steam.map(|_| "steam".to_owned()),
-            },
-        )
-        .unwrap();
+        let input = CreateGame {
+            title: title.into(),
+            executable_path: Some(format!("/games/{title}.exe")),
+            install_folder: None,
+            launcher_source: steam.map(|_| "steam".to_owned()),
+        };
+        let game = self
+            .db
+            .with_conn(|conn| games::create_game_in(conn, &input))
+            .unwrap();
         if let Some(app_id) = steam {
             games::set_launcher_id(&self.db, &game.id, app_id).unwrap();
         }

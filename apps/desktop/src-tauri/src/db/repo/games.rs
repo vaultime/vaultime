@@ -9,7 +9,7 @@ use rusqlite::{OptionalExtension, Row, params};
 
 use crate::db::connection::Database;
 use crate::db::models::{CreateGame, Game, GameMetadata, UpdateGame};
-use crate::db::repo::map_db;
+use crate::db::repo::{map_db, settings};
 use crate::error::{Result, VaultimeError};
 use crate::integrity;
 use crate::paths::path_key;
@@ -129,7 +129,10 @@ pub fn list_game_links(db: &Database) -> Result<Vec<GameLink>> {
 /// The game may be another install of the same game here, or a game of
 /// another PC. Both keep their own sessions, only what is shown changes.
 pub fn link_game(db: &Database, game_id: &str, linked_game_id: Option<&str>) -> Result<()> {
-    db.with_transaction(|conn| link_in(conn, game_id, linked_game_id))
+    db.with_transaction(|conn| {
+        link_in(conn, game_id, linked_game_id)?;
+        settings::note_player_change(conn)
+    })
 }
 
 /// `link_game` inside its transaction. Links never chain: a game that
@@ -193,11 +196,18 @@ pub(crate) fn link_in(
     Ok(())
 }
 
+/// A game the player adds by hand.
 pub fn create_game(db: &Database, input: &CreateGame) -> Result<Game> {
-    db.with_conn(|conn| create_game_in(conn, input))
+    db.with_transaction(|conn| {
+        let game = create_game_in(conn, input)?;
+        settings::note_player_change(conn)?;
+        Ok(game)
+    })
 }
 
-/// `create_game` on `conn`, as in a transaction of the caller.
+/// `create_game` on `conn`, as in a transaction of the caller, for a game
+/// found by discovery or picked from a phone's apps rather than added by
+/// hand.
 pub(crate) fn create_game_in(conn: &rusqlite::Connection, input: &CreateGame) -> Result<Game> {
     let id = uuid::Uuid::new_v4().to_string();
     conn.execute(
@@ -235,7 +245,7 @@ pub fn get_game(db: &Database, id: &str) -> Result<Game> {
 
 /// Only the fields set in `input` change.
 pub fn update_game(db: &Database, id: &str, input: &UpdateGame) -> Result<Game> {
-    db.with_conn(|conn| {
+    db.with_transaction(|conn| {
         let current = conn.query_row("SELECT * FROM games WHERE id = ?1", [id], row_to_game)?;
 
         let title = input.title.as_deref().unwrap_or(&current.title);
@@ -266,6 +276,7 @@ pub fn update_game(db: &Database, id: &str, input: &UpdateGame) -> Result<Game> 
              WHERE id = ?6",
             params![title, exe, folder, launcher, hidden, id],
         )?;
+        settings::note_player_change(conn)?;
 
         conn.query_row("SELECT * FROM games WHERE id = ?1", [id], row_to_game)
             .map_err(map_db)
@@ -280,6 +291,18 @@ pub fn delete_game(db: &Database, id: &str) -> Result<bool> {
     db.with_transaction(|conn| {
         let ids = with_linked(conn, id)?;
         let this = integrity::ledger::this_device().ok();
+        // Play of this device's own that goes is a change of the player's.
+        for game_id in &ids {
+            let own: bool = conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM sessions WHERE game_id = ?1 AND device_id = ?2)",
+                params![game_id, this],
+                |row| row.get(0),
+            )?;
+            if own {
+                settings::note_player_change(conn)?;
+                break;
+            }
+        }
         let mut deleted = false;
         for game_id in &ids {
             let found: Option<(Option<String>, Option<String>)> = conn
@@ -323,13 +346,26 @@ pub fn delete_game(db: &Database, id: &str) -> Result<bool> {
 /// Makes a game count only while no other game runs, or always again. The
 /// rest of its metadata stays as it is.
 pub fn set_steps_aside(db: &Database, id: &str, steps_aside: bool) -> Result<Game> {
-    change_metadata(db, id, |metadata| metadata.steps_aside = steps_aside)
+    change_by_player(db, id, |metadata| metadata.steps_aside = steps_aside)
 }
 
 /// Makes a game one of the player's favorites, or no longer. The rest of
 /// its metadata stays as it is.
 pub fn set_favorite(db: &Database, id: &str, favorite: bool) -> Result<Game> {
-    change_metadata(db, id, |metadata| metadata.favorite = favorite)
+    change_by_player(db, id, |metadata| metadata.favorite = favorite)
+}
+
+/// `change_metadata` for a change the player makes.
+fn change_by_player(
+    db: &Database,
+    id: &str,
+    change: impl FnOnce(&mut GameMetadata),
+) -> Result<Game> {
+    db.with_transaction(|conn| {
+        let game = change_metadata_in(conn, id, change)?;
+        settings::note_player_change(conn)?;
+        Ok(game)
+    })
 }
 
 /// Stores the launcher's own id for a game. The rest of its metadata stays.

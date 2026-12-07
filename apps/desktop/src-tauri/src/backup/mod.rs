@@ -49,6 +49,24 @@ pub(crate) fn ledger_moves(db: &Database) -> MutexGuard<'_, ()> {
         .unwrap_or_else(PoisonError::into_inner)
 }
 
+/// Whether this device holds something of the player's own worth keeping:
+/// play it recorded, manual sessions included, or a change the player made
+/// to the library here. A new install that only found games through its
+/// launchers holds none, and neither does play merged from other devices,
+/// so a new install that signs in to restore a backup next leaves no empty
+/// device behind.
+pub(crate) fn holds_own(db: &Database) -> Result<bool> {
+    let this = integrity::ledger::this_device()?;
+    db.with_conn(|conn| {
+        let played: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sessions WHERE device_id = ?1)",
+            [&this],
+            |row| row.get(0),
+        )?;
+        Ok(played || crate::db::repo::settings::player_changed_on(conn, &this)?)
+    })
+}
+
 mod checks;
 mod files;
 mod manifest;

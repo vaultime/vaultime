@@ -9,7 +9,7 @@ use rusqlite::{Row, params};
 use crate::constants::SESSION_NOTE_MAX_CHARS;
 use crate::db::connection::Database;
 use crate::db::models::{GameStatusChange, SessionNote};
-use crate::db::repo::{games, map_db};
+use crate::db::repo::{games, map_db, settings};
 use crate::error::{Result, VaultimeError};
 use crate::integrity;
 
@@ -99,6 +99,7 @@ pub fn set_game_status(
             "INSERT INTO game_status_changes (id, game_id, status, changed_at) VALUES (?1, ?2, ?3, ?4)",
             params![change.id, change.game_id, change.status, change.changed_at],
         )?;
+        settings::note_player_change(conn)?;
         Ok(Some(change))
     })
 }
@@ -126,13 +127,16 @@ pub fn set_session_note(
             "a note has at most {SESSION_NOTE_MAX_CHARS} characters"
         )));
     }
-    db.with_conn(|conn| {
+    db.with_transaction(|conn| {
         if note.is_empty() {
-            conn.execute(
+            let cleared = conn.execute(
                 "UPDATE session_notes SET note = '', updated_at = ?2
                  WHERE session_id = ?1 AND note != ''",
                 params![session_id, integrity::now_timestamp()],
             )?;
+            if cleared > 0 {
+                settings::note_player_change(conn)?;
+            }
             return Ok(None);
         }
         let saved = SessionNote {
@@ -145,6 +149,7 @@ pub fn set_session_note(
              ON CONFLICT(session_id) DO UPDATE SET note = ?2, updated_at = ?3",
             params![saved.session_id, saved.note, saved.updated_at],
         )?;
+        settings::note_player_change(conn)?;
         Ok(Some(saved))
     })
 }

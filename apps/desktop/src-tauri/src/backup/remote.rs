@@ -495,6 +495,9 @@ pub fn back_up_if_due(
     if settings::get_setting(db, CLOUD_AUTO_BACKUP_SETTING)?.as_deref() == Some("false") {
         return Ok(None);
     }
+    if !super::holds_own(db)? {
+        return Ok(None);
+    }
     // A server that paces backups more slowly said when it takes the next,
     // so none is made before.
     if paced(&online.account_id) {
@@ -1524,6 +1527,53 @@ mod tests {
             json!(ledger::key_id().unwrap())
         );
         assert_eq!(requests[2].json()["head_hash"], json!(tail.1));
+        ledger::act_as(None);
+    }
+
+    #[test]
+    fn a_device_backs_up_by_itself_only_once_it_holds_the_players_own() {
+        use crate::cloud::fake::serve;
+        use crate::db::repo::{annotations, devices, games, sessions};
+
+        let (_root, context, db, assets) = pc("no-play");
+        ledger::act_as(Some(&ledger::test_pc("fresh")));
+        db.with_transaction(|conn| ledger::begin_if_empty(conn, "first_start"))
+            .unwrap();
+        // A game found through a launcher and play merged from another
+        // device are not this device's own.
+        let input = crate::db::models::CreateGame {
+            title: "Hades".into(),
+            executable_path: Some("/games/hades.exe".into()),
+            install_folder: None,
+            launcher_source: Some("steam".into()),
+        };
+        let game = db
+            .with_conn(|conn| games::create_game_in(conn, &input))
+            .unwrap();
+        devices::ensure_device(&db, "laptop", "linux", "0.1.0").unwrap();
+        sessions::create_session(&db, &game.id, "laptop").unwrap();
+        // A server that takes no request, so asking it at all fails.
+        let (address, served) = serve(Vec::new());
+        let online = signed_in(address);
+        assert!(
+            back_up_if_due(&db, &assets, &context, &online)
+                .unwrap()
+                .is_none()
+        );
+        assert!(served.join().unwrap().is_empty());
+
+        // A status the player gives a game is, so the server is asked.
+        annotations::set_game_status(&db, &game.id, "playing").unwrap();
+        let (address, served) = serve(vec![("500 Internal Server Error", "{}".into())]);
+        let online = signed_in(address);
+        assert!(back_up_if_due(&db, &assets, &context, &online).is_err());
+        let requests = served.join().unwrap();
+        assert_eq!(requests.len(), 1);
+        assert!(
+            requests[0].head.starts_with("GET /v2/backups "),
+            "{}",
+            requests[0].head
+        );
         ledger::act_as(None);
     }
 

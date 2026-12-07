@@ -525,6 +525,7 @@ pub fn import_game_asset(
         crop,
         PLAYER_ARTWORK_SOURCE,
     )?;
+    db.with_conn(settings::note_player_change)?;
     list_game_assets(db, asset_manager, game_id)
 }
 
@@ -590,6 +591,7 @@ pub fn delete_game_asset(
     })?;
     // The next image takes over when it was the cover.
     ensure_preferred_asset(db, game_id, None)?;
+    db.with_conn(settings::note_player_change)?;
     list_game_assets(db, asset_manager, game_id)
 }
 
@@ -614,6 +616,7 @@ pub fn crop_game_asset(
     )?;
     // A crop of the cached cover says nothing about the original file.
     use_cover(db, &game, &asset.id, from_original.then_some(crop))?;
+    db.with_conn(settings::note_player_change)?;
     list_game_assets(db, asset_manager, game_id)
 }
 
@@ -711,6 +714,7 @@ pub fn set_preferred_game_asset(db: &Database, game_id: &str, asset_id: &str) ->
     games::change_metadata(db, &game.id, |metadata| {
         metadata.preferred_cover_asset_id = Some(asset.id);
     })?;
+    db.with_conn(settings::note_player_change)?;
     Ok(true)
 }
 
@@ -1493,6 +1497,19 @@ mod tests {
         assert_eq!((source.width, source.height), (400, 200));
 
         fs::remove_dir_all(asset_manager.cache_dir()).unwrap();
+    }
+
+    #[test]
+    fn a_cover_the_player_picks_is_their_own() {
+        let pc = crate::backup::testing::Pc::new("own-cover");
+        let (_scratch, asset_manager) = test_cache();
+        let game = pc.game("Hades", None);
+        assert!(!crate::backup::holds_own(&pc.db).unwrap());
+        let logo = asset_manager.cache_dir().join("logo.png");
+        write_logo(&logo);
+        pc.act();
+        import_game_asset(&pc.db, &asset_manager, &game, &logo.to_string_lossy(), None).unwrap();
+        assert!(crate::backup::holds_own(&pc.db).unwrap());
     }
 
     #[test]

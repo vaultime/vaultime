@@ -177,8 +177,8 @@ fn comparable_title(title: &str) -> String {
         .collect()
 }
 
-/// The links the player chose, checked: each from a game that comes in to a
-/// game of this PC that counts as no other game. A game that counts as
+/// The links the player chose, checked, and whether there is one: each from
+/// a game that comes in to a game of this PC that counts as no other game. A game that counts as
 /// another one on its PC, or a phone game another device's game of its app,
 /// follows that game: it counts as what that game counts as here, or as
 /// that game itself, so every device shows one game.
@@ -186,7 +186,7 @@ pub(super) fn chosen_links(
     db: &Database,
     plan: &Plan,
     choices: &[GameChoice],
-) -> Result<Vec<(String, String)>> {
+) -> Result<(Vec<(String, String)>, bool)> {
     let local_links = games::links(db)?;
     let ours: HashSet<String> = games::list_local_games(db)?
         .into_iter()
@@ -234,5 +234,5 @@ pub(super) fn chosen_links(
         };
         links.push(((*game).to_owned(), target.to_owned()));
     }
-    Ok(links)
+    Ok((links, !chosen.is_empty()))
 }

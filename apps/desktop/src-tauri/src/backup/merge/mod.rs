@@ -382,6 +382,7 @@ fn apply_checked(
         &plan,
         choices,
         fetch,
+        true,
     )
 }
 
@@ -417,6 +418,7 @@ pub(crate) fn apply_by_itself(
         &plan,
         &choices,
         fetch,
+        false,
     )
     .map(Ok)
 }
@@ -424,6 +426,8 @@ pub(crate) fn apply_by_itself(
 /// Merges what `plan` takes in from `staged`, with `choices` for the games
 /// that come along, and `fetch` for the artwork the staged backup only lists.
 /// `ledger` is the lock of `ledger_moves`, which the downloads go without.
+/// `by_player` when the player started the merge, so the links of `choices`
+/// are theirs.
 #[expect(clippy::too_many_arguments)]
 fn apply_planned<'db>(
     db: &'db Database,
@@ -434,8 +438,9 @@ fn apply_planned<'db>(
     plan: &Plan,
     choices: &[GameChoice],
     fetch: Option<FetchArtwork>,
+    by_player: bool,
 ) -> Result<MergeSummary> {
-    let links = chosen_links(db, plan, choices)?;
+    let (links, player_linked) = chosen_links(db, plan, choices)?;
     let source = staged.manifest.source_device_id.clone();
     let mut summary = MergeSummary {
         device_id: source.clone(),
@@ -479,14 +484,19 @@ fn apply_planned<'db>(
 
     staged.close();
     let copied_assets = copy_from(db, &staged.db_path, |conn| {
-        copy_in(
+        let copied = copy_in(
             conn,
             plan,
             &links,
             &source,
             &staged.manifest.backup_id,
             asset_manager,
-        )
+        )?;
+        // A link the player picked is theirs.
+        if by_player && player_linked {
+            settings::note_player_change(conn)?;
+        }
+        Ok(copied)
     })?;
     // Checks remembered for the sessions that grew or were vouched for go by
     // themselves, as these gained events or ledger entries.
