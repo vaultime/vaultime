@@ -6,6 +6,7 @@
 export type AutoMerge = { device_id: string, name: string | null, backup_id: string, 
 /**
  * `merged`, why it waits for the player, `new_key` or `failing`, or
- * `error` when it did not come in, which the next check tries again.
+ * `error` when it did not come in, which a later check tries again once
+ * that may help, see `merge::Retry`.
  */
 outcome: "merged" | "new_key" | "failing" | "error", sessions_added: number, sessions_grown: number, };

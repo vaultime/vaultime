@@ -21,8 +21,8 @@ use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
 use log::{info, warn};
 use serde::{Deserialize, Serialize};
 
-use super::cloud_merge::AutoMerge;
-use super::merge::{self, GameChoice, MergePreview, MergeSummary, Via};
+use super::cloud_merge::{AutoMerge, Waiting};
+use super::merge::{self, GameChoice, MergePreview, MergeSummary, Retry, Standing, Via};
 use super::{
     BACKUP_MANIFEST_FILE, LocalBackupManifest, LocalBackupSummary, cleanup_staging_dir, create_dir,
     import_local_backup, inspect_local_backup, is_artwork_path, load_and_validate_manifest,
@@ -51,9 +51,10 @@ fn staging() -> MutexGuard<'static, ()> {
     STAGING.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// The backups the last automatic merge left for the player, by PC, so the
-/// next check does not put them together again.
-static WAITING: LazyLock<Mutex<HashMap<String, (AutoMerge, u64)>>> = LazyLock::new(Mutex::default);
+/// The backups the last automatic merge left for the player or refused for
+/// what they hold, so the next check puts one together again only once
+/// that may let it in.
+static WAITING: Waiting = LazyLock::new(Mutex::default);
 
 /// The newest backup of a PC in the sync folder.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -580,47 +581,44 @@ pub fn merge_due(
 ) -> Result<Vec<AutoMerge>> {
     let _staging = staging();
     let pcs = list_pcs(db)?;
+    let here = merge::db_key(db);
     let mut waiting = WAITING.lock().unwrap_or_else(PoisonError::into_inner);
     let mut done = Vec::new();
     for pc in pcs
         .into_iter()
         .filter(|pc| !pc.this_pc && pc.merged_before && pc.newer)
     {
-        // A wait stands until another merge took sessions in, which may
-        // have let it in.
-        if let Some((waited, _)) = waiting.get(&pc.device_id).filter(|(waited, at)| {
-            waited.backup_id == pc.backup_id && *at == merge::merges_so_far()
-        }) {
+        let key = (here.clone(), pc.device_id.clone());
+        // A wait stands until what it waits for moved.
+        if let Some((waited, _)) = waiting
+            .get(&key)
+            .filter(|(waited, retry)| waited.backup_id == pc.backup_id && !retry.due(db))
+        {
             done.push(waited.clone());
             continue;
         }
-        let at = merge::merges_so_far();
-        let Some(outcome) = merge_one(db, asset_manager, app_context, pc) else {
+        let Some((outcome, retry)) = merge_one(db, asset_manager, app_context, pc) else {
             continue;
         };
-        match outcome.outcome {
-            "merged" => {
-                waiting.remove(&outcome.device_id);
-            }
-            // Tried again at the next check, as it may still be syncing.
-            "error" => {}
-            _ => {
-                waiting.insert(outcome.device_id.clone(), (outcome.clone(), at));
-            }
-        }
+        match retry {
+            Some(retry) => waiting.insert(key, (outcome.clone(), retry)),
+            // Tried again at the next check, as one may still be syncing.
+            None => waiting.remove(&key),
+        };
         done.push(outcome);
     }
     Ok(done)
 }
 
 /// Merges the newest backup of `pc` by itself, or notes why it waits for the
-/// player. None when it could not be read, which the next check tries again.
+/// player, with what it waits for when it did not come in, see `Retry`.
+/// None while a preview the player has open keeps the copy it shows.
 fn merge_one(
     db: &Database,
     asset_manager: &AssetManager,
     app_context: &AppContext,
     pc: FolderPc,
-) -> Option<AutoMerge> {
+) -> Option<(AutoMerge, Option<Retry>)> {
     // A preview the player has open keeps the copy it shows. The next check
     // merges.
     if staging_folder(app_context, &pc.device_id)
@@ -628,9 +626,11 @@ fn merge_one(
     {
         return None;
     }
+    let before = Standing::of(db);
     let merged = staged(db, app_context, &pc.device_id, false)
         .and_then(|staged| merge_by_itself(db, asset_manager, app_context, &staged, Via::Folder));
     discard_staged(app_context, &pc.device_id);
+    let retry = Retry::after(before, merged.as_ref());
     let mut outcome = AutoMerge {
         device_id: pc.device_id,
         name: pc.name,
@@ -663,7 +663,7 @@ fn merge_one(
             outcome.outcome = "error";
         }
     }
-    Some(outcome)
+    Some((outcome, retry))
 }
 
 /// Merges the staged backup that came `via` that way without the player, or
@@ -984,7 +984,7 @@ mod tests {
     }
 
     #[test]
-    fn a_backup_that_waits_is_tried_again_once_another_merge_took_something_in() {
+    fn a_backup_with_a_new_key_is_tried_again_once_the_key_counts() {
         let (laptop, desktop, _root) = two_pcs();
         let game = laptop.game("Hades", None);
         laptop.play(&game, 30);

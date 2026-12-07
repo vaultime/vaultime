@@ -298,12 +298,7 @@ fn sync_once(local: &Local, pin: &Pin) -> Result<(Synced, Vec<String>, Result<()
     // Before the dial, as the host gives the first frame only seconds and
     // the database or the credential store may make this device wait.
     let own = super::own_key()?;
-    let since = paired::since(
-        &local.db,
-        &local.app.app_dir,
-        &pin.device_id,
-        pin.waiting.is_some(),
-    );
+    let since = paired::since(&local.db, &local.app.app_dir, &pin.device_id);
     // Android lets a dial without it only time out, which reads like a
     // computer that is away.
     if !(local.home)() {

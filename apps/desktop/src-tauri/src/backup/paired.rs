@@ -18,7 +18,7 @@ use log::{info, warn};
 
 use super::cloud_merge::AutoMerge;
 use super::folder::{is_checksum, merge_by_itself, put_together};
-use super::merge::{self, GameChoice, MergePreview, MergeSummary, Via};
+use super::merge::{self, GameChoice, MergePreview, MergeSummary, Retry, Standing, Via};
 use super::{
     BACKUP_MANIFEST_FILE, LocalBackupManifest, auto, cleanup_staging_dir, create_dir,
     is_artwork_path, resolve_manifest_file_path,
@@ -41,18 +41,20 @@ const PARTIAL: &str = ".partial";
 
 /// Held while a handed over backup is put together, merged or let go.
 static STAGING: Mutex<()> = Mutex::new(());
-/// `merge::merges_so_far` when the held backup of each device last waited
-/// for the player, which a sync asks for again once another merge may have
-/// let it in.
-static HELD_WAITS: Mutex<Option<HashMap<String, u64>>> = Mutex::new(None);
+/// What the backup held of each device waits for before a sync asks for it
+/// again, by the folder it is held in, see `Retry`.
+static HELD_WAITS: Mutex<Option<HashMap<PathBuf, Retry>>> = Mutex::new(None);
 
-/// Notes that the held backup of `device_id` waits since `at`, or no more.
-fn note_wait(device_id: &str, at: Option<u64>) {
+/// Notes what the backup of `device_id` held here waits for, or nothing.
+fn note_wait(app_dir: &Path, device_id: &str, retry: Option<Retry>) {
+    let Ok(folder) = folder_of(app_dir, device_id) else {
+        return;
+    };
     let mut waits = HELD_WAITS.lock().unwrap_or_else(PoisonError::into_inner);
     let waits = waits.get_or_insert_with(HashMap::new);
-    match at {
-        Some(at) => waits.insert(device_id.to_owned(), at),
-        None => waits.remove(device_id),
+    match retry {
+        Some(retry) => waits.insert(folder, retry),
+        None => waits.remove(&folder),
     };
 }
 /// The folders a backup comes into now, so two syncs with one device, as
@@ -227,19 +229,20 @@ fn held_head(app_dir: &Path, device_id: &str) -> Option<ledger::Head> {
 }
 
 /// The id of the backup of `device_id` that this device holds while it
-/// `waits` for the player, else of the one it merged from it last, the
-/// backup a sync tells the device it needs no more. Ids, not times, as a
-/// device's clock may run ahead for a while. One that failed to merge is
-/// asked for again, and so is one that waits once another merge took
-/// sessions in or Vaultime started again, as that may let it in.
-pub fn since(db: &Database, app_dir: &Path, device_id: &str, waits: bool) -> Option<String> {
-    let unmoved = waits
-        && HELD_WAITS
+/// waits for what may let it in, else of the one it merged from it last,
+/// the backup a sync tells the device it needs no more. Ids, not times, as
+/// a device's clock may run ahead for a while. One that failed in a way the
+/// next try may not is asked for again, and so is one whose wait may be
+/// over or once Vaultime started again.
+pub fn since(db: &Database, app_dir: &Path, device_id: &str) -> Option<String> {
+    let retry = folder_of(app_dir, device_id).ok().and_then(|folder| {
+        HELD_WAITS
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .as_ref()
-            .and_then(|waits| waits.get(device_id).copied())
-            == Some(merge::merges_so_far());
+            .and_then(|waits| waits.get(&folder).copied())
+    });
+    let unmoved = retry.is_some_and(|retry| !retry.due(db));
     unmoved
         .then(|| held(app_dir, device_id))
         .flatten()
@@ -479,7 +482,7 @@ pub fn merge_received(
     if is_plain_name(device_id) && previewed.is_file() {
         return None;
     }
-    let at = merge::merges_so_far();
+    let before = Standing::of(db);
     let merged = staged(app_context, device_id, false).and_then(|staged| {
         let backup_id = super::read_manifest(&staged)?.backup_id;
         Ok((
@@ -488,6 +491,7 @@ pub fn merge_received(
         ))
     });
     discard_staged(app_context, device_id);
+    let retry = Retry::after(before, merged.as_ref().map(|(_, merged)| merged));
     let mut outcome = AutoMerge {
         device_id: device_id.to_owned(),
         name,
@@ -516,8 +520,7 @@ pub fn merge_received(
             outcome.outcome = "error";
         }
     }
-    let waits = !matches!(outcome.outcome, "merged" | "error");
-    note_wait(device_id, waits.then_some(at));
+    note_wait(&app_context.app_dir, device_id, retry);
     Some(outcome)
 }
 
@@ -649,17 +652,31 @@ mod tests {
         first.finish().unwrap();
         assert_eq!(held(app_dir, "laptop"), Some(outgoing.backup_id.clone()));
         phone.act();
-        // Held counts while it waits for the player, until another merge
-        // took sessions in. One that did not merge is asked for again.
-        assert_eq!(since(&phone.db, app_dir, "laptop", true), None);
-        note_wait("laptop", Some(merge::merges_so_far()));
-        assert_eq!(
-            since(&phone.db, app_dir, "laptop", true),
-            Some(outgoing.backup_id.clone())
+        // Held counts while it waits for what may let it in: one refused for
+        // what it holds for a newer one, one with a new key until this device
+        // trusts another key. One that did not merge otherwise is asked for
+        // again.
+        assert_eq!(since(&phone.db, app_dir, "laptop"), None);
+        let held_id = Some(outgoing.backup_id.clone());
+        let before = Standing::of(&phone.db);
+        let refused = VaultimeError::Refused("too new".into());
+        note_wait(app_dir, "laptop", Retry::after(before, Err(&refused)));
+        assert_eq!(since(&phone.db, app_dir, "laptop"), held_id);
+        note_wait(
+            app_dir,
+            "laptop",
+            Retry::after(before, Ok(&Err(merge::NEW_KEY))),
         );
-        note_wait("laptop", Some(merge::merges_so_far().wrapping_sub(1)));
-        assert_eq!(since(&phone.db, app_dir, "laptop", true), None);
-        assert_eq!(since(&phone.db, app_dir, "laptop", false), None);
+        assert_eq!(since(&phone.db, app_dir, "laptop"), held_id);
+        let tablet = HashSet::from(["tablet-key".to_owned()]);
+        phone
+            .db
+            .with_conn(|conn| ledger::trust_keys(conn, "tablet", &tablet))
+            .unwrap();
+        assert_eq!(since(&phone.db, app_dir, "laptop"), None);
+        let busy = VaultimeError::Busy("locked".into());
+        note_wait(app_dir, "laptop", Retry::after(before, Err(&busy)));
+        assert_eq!(since(&phone.db, app_dir, "laptop"), None);
 
         let mut again = incoming(app_dir, "laptop", outgoing.manifest.clone()).unwrap();
         assert_eq!(again.wanted().len(), 1, "the cover is here already");

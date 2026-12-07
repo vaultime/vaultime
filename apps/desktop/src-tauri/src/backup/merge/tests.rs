@@ -504,6 +504,53 @@ fn a_merge_by_itself_waits_for_the_player_where_it_needs_them() {
 }
 
 #[test]
+fn a_backup_that_did_not_come_in_is_tried_again_only_once_that_may_change() {
+    let desktop = Pc::new("desktop");
+    let laptop = Pc::new("laptop");
+    let game = laptop.game("Hades", None);
+    laptop.play(&game, 20);
+    desktop.act();
+    let before = Standing::of(&desktop.db);
+    let new_key = Retry::after(before, Ok(&Err(NEW_KEY))).unwrap();
+    let failing = Retry::after(before, Ok(&Err(FAILING))).unwrap();
+    let refused = VaultimeError::Refused("too new".into());
+    let refused = Retry::after(before, Err(&refused)).unwrap();
+    // Whatever the next try may not meet again is tried then.
+    for error in [
+        VaultimeError::Busy("locked".into()),
+        VaultimeError::Offline("away".into()),
+        VaultimeError::Invalid("Sessions here changed while merging. Try again.".into()),
+    ] {
+        assert_eq!(Retry::after(before, Err(&error)), None);
+    }
+    let waits = [new_key, failing, refused];
+    assert!(!waits.iter().any(|retry| retry.due(&desktop.db)));
+
+    // A first merge takes play in and trusts the laptop's key.
+    desktop.merge(&laptop.back_up(), &[]);
+    desktop.act();
+    assert!(new_key.due(&desktop.db) && failing.due(&desktop.db));
+    assert!(!refused.due(&desktop.db));
+
+    // One that only takes play in leaves a new key waiting.
+    let before = Standing::of(&desktop.db);
+    let new_key = Retry::after(before, Ok(&Err(NEW_KEY))).unwrap();
+    let failing = Retry::after(before, Ok(&Err(FAILING))).unwrap();
+    laptop.play(&game, 10);
+    desktop.merge(&laptop.back_up(), &[]);
+    desktop.act();
+    assert!(!new_key.due(&desktop.db) && failing.due(&desktop.db));
+    // Merges into another database count only there.
+    let other = Pc::new("other");
+    other.act();
+    let elsewhere = Retry::after(Standing::of(&other.db), Ok(&Err(FAILING))).unwrap();
+    laptop.play(&game, 5);
+    assert_eq!(desktop.merge(&laptop.back_up(), &[]).sessions_added, 1);
+    other.act();
+    assert!(!elsewhere.due(&other.db));
+}
+
+#[test]
 fn a_session_the_other_pcs_ledger_does_not_know_is_not_vouched_for() {
     let desktop = Pc::new("desktop");
     let laptop = Pc::new("laptop");

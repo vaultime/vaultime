@@ -290,14 +290,7 @@ fn serve_sync(
         &device_id,
         // The database waits on a merge or a backup, so it is read only
         // once the guest proved itself and has the time of a sync.
-        || {
-            paired::since(
-                &local.db,
-                &local.app.app_dir,
-                &device_id,
-                pin.borrow().waiting.is_some(),
-            )
-        },
+        || paired::since(&local.db, &local.app.app_dir, &device_id),
     )
     .map(sync::Exchange::split);
     drop(channel);

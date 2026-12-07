@@ -27,11 +27,10 @@
 //! holds only the database parts this version creates, so the copy takes
 //! exactly the rows its check saw.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::MutexGuard;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
 
 use chrono::{DateTime, Utc};
 use log::warn;
@@ -86,13 +85,93 @@ const SOURCE: &str = "merge_source";
 /// Where a backup file is unpacked in the folder of a staged backup.
 const UNPACKED: &str = "unpacked";
 
-/// Raised by every merge that took sessions in, so a backup that waited for
-/// the player before is tried again, as that may have let it in.
-static MERGES: AtomicU64 = AtomicU64::new(0);
+/// Why an automatic merge leaves a backup to the player: a key this device
+/// does not trust.
+pub(crate) const NEW_KEY: &str = "new_key";
+/// The same for sessions that fail their check.
+pub(crate) const FAILING: &str = "failing";
 
-/// How many merges took sessions in since Vaultime started.
-pub(crate) fn merges_so_far() -> u64 {
-    MERGES.load(Ordering::Relaxed)
+/// How many merges took sessions in since Vaultime started, by database, so
+/// a backup that waited for the player before is tried again, as that may
+/// have let it in.
+static MERGES: LazyLock<Mutex<HashMap<PathBuf, u64>>> = LazyLock::new(Mutex::default);
+
+/// The key of `db` in what automatic merges keep while Vaultime runs. Tests
+/// open many databases at once, the app one.
+pub(crate) fn db_key(db: &Database) -> PathBuf {
+    db.path().map_or_default(Path::to_path_buf)
+}
+
+/// Where `db` stood before an automatic merge tried a backup: the merges
+/// that took sessions in and the keys of other devices it trusted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Standing {
+    merges: u64,
+    trusted: usize,
+}
+
+impl Standing {
+    pub(crate) fn of(db: &Database) -> Self {
+        let merges = MERGES
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&db_key(db))
+            .copied()
+            .unwrap_or(0);
+        Self {
+            merges,
+            // A ledger that does not read counts as a change.
+            trusted: db.with_conn(ledger::trusted_count).unwrap_or(usize::MAX),
+        }
+    }
+}
+
+/// What an automatic merge waits for before it tries a backup again that
+/// did not come in, short of a newer backup, which is another one anyway.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Retry {
+    /// Another merge that took sessions in since this many.
+    merges: Option<u64>,
+    /// Another key this device trusts since this many.
+    trusted: Option<usize>,
+}
+
+impl Retry {
+    /// For a backup an automatic merge tried from `before` with `outcome`:
+    /// one with a new key waits for this device to trust another key, one
+    /// with sessions that fail their check also for another merge that took
+    /// sessions in, and one refused for what it holds for a newer backup.
+    /// None for one that merged or failed in a way the next try may not.
+    pub(crate) fn after(
+        before: Standing,
+        outcome: std::result::Result<
+            &std::result::Result<MergeSummary, &'static str>,
+            &VaultimeError,
+        >,
+    ) -> Option<Self> {
+        match outcome {
+            Ok(Err(NEW_KEY)) => Some(Self {
+                merges: None,
+                trusted: Some(before.trusted),
+            }),
+            Ok(Err(_)) => Some(Self {
+                merges: Some(before.merges),
+                trusted: Some(before.trusted),
+            }),
+            Err(VaultimeError::Refused(_)) => Some(Self {
+                merges: None,
+                trusted: None,
+            }),
+            Ok(Ok(_)) | Err(_) => None,
+        }
+    }
+
+    /// Whether what it waits for moved in `db`.
+    pub(crate) fn due(&self, db: &Database) -> bool {
+        let now = Standing::of(db);
+        self.merges.is_some_and(|merges| merges != now.merges)
+            || self.trusted.is_some_and(|trusted| trusted != now.trusted)
+    }
 }
 
 /// A game that comes with the merged sessions.
@@ -517,10 +596,10 @@ pub(crate) fn apply_by_itself_via(
         true,
     )?;
     if plan.preview.unknown_keys {
-        return Ok(Err("new_key"));
+        return Ok(Err(NEW_KEY));
     }
     if plan.preview.failing > 0 || plan.preview.own_failing > 0 {
-        return Ok(Err("failing"));
+        return Ok(Err(FAILING));
     }
     let choices = automatic_choices(&plan.preview);
     apply_planned(
@@ -623,7 +702,11 @@ fn apply_planned<'db>(
     // Checks remembered for the sessions that grew or were vouched for go by
     // themselves, as these gained events or ledger entries.
     merged::remember(db, plan, &via, &staged.manifest);
-    MERGES.fetch_add(1, Ordering::Relaxed);
+    *MERGES
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .entry(db_key(db))
+        .or_default() += 1;
     // Quarter hours are a cache, worked out in small batches after the copy
     // and before the images download, so the stats count the play as soon
     // as the library shows it.

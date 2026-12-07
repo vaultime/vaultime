@@ -134,6 +134,12 @@ pub(crate) fn trusted_devices(conn: &Connection) -> Result<HashSet<String>> {
     Ok(all_trusted(conn)?.into_keys().collect())
 }
 
+/// How many keys of other devices this device trusts, which moves whenever
+/// it comes to trust another one.
+pub(crate) fn trusted_count(conn: &Connection) -> Result<usize> {
+    Ok(all_trusted(conn)?.values().map(HashSet::len).sum())
+}
+
 /// The PCs this PC has seen: those with sessions here and those merged.
 fn seen_devices(conn: &Connection) -> Result<HashSet<String>> {
     let mut stmt = conn
