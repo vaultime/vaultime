@@ -1294,6 +1294,27 @@ fn a_failed_write_leaves_the_tick_for_the_next_one() {
     assert_eq!(d.session.last_wall_at, before.0);
 }
 
+/// Runs `sql` on the database of `d`.
+fn run_sql(d: &Driven, sql: &str) {
+    d.f.db
+        .with_conn(|conn| conn.execute_batch(sql).map_err(crate::db::repo::map_db))
+        .unwrap();
+}
+
+/// Makes the database of `d` refuse every flag until `allow_flags`.
+fn refuse_flags(d: &Driven) {
+    run_sql(
+        d,
+        "CREATE TEMP TRIGGER refuse_flag BEFORE INSERT ON session_events
+         WHEN NEW.event_type = 'integrity_flagged'
+         BEGIN SELECT RAISE(ABORT, 'refused'); END;",
+    );
+}
+
+fn allow_flags(d: &Driven) {
+    run_sql(d, "DROP TRIGGER refuse_flag");
+}
+
 #[test]
 fn a_flag_that_fails_to_store_is_raised_again_by_the_next_tick() {
     let mut d = driven();
@@ -1303,16 +1324,7 @@ fn a_flag_that_fails_to_store_is_raised_again_by_the_next_tick() {
         d.session.last_tick_at,
         d.session.runtime_ms,
     );
-    let run = |db: &Database, sql: &str| {
-        db.with_conn(|conn| conn.execute_batch(sql).map_err(crate::db::repo::map_db))
-            .unwrap();
-    };
-    run(
-        &d.f.db,
-        "CREATE TEMP TRIGGER refuse_flag BEFORE INSERT ON session_events
-         WHEN NEW.event_type = 'integrity_flagged'
-         BEGIN SELECT RAISE(ABORT, 'refused'); END;",
-    );
+    refuse_flags(&d);
 
     // Half a minute more on the wall clock, below the drift a session may
     // build up, so only this tick's step tells.
@@ -1325,10 +1337,62 @@ fn a_flag_that_fails_to_store_is_raised_again_by_the_next_tick() {
         ),
         before
     );
-    run(&d.f.db, "DROP TRIGGER refuse_flag");
+    allow_flags(&d);
     d.ticks(1, true);
     assert_eq!(d.session.integrity_status, integrity::STATUS_SUSPICIOUS);
     assert_eq!(d.events("integrity_flagged").len(), 1);
+}
+
+#[test]
+fn a_step_back_whose_flag_fails_to_store_stays_flagged() {
+    let mut d = driven();
+    d.ticks(2, true);
+    refuse_flags(&d);
+    // Ten seconds back within one tick. Taken again with the next tick, the
+    // two ticks together show no step back and too little of a mismatch.
+    assert!(
+        d.try_tick_by(true, POLL_INTERVAL, chrono::Duration::seconds(-5))
+            .is_err()
+    );
+    allow_flags(&d);
+    d.ticks(1, true);
+
+    assert_eq!(d.session.integrity_status, integrity::STATUS_SUSPICIOUS);
+    let [flag] = &d.events("integrity_flagged")[..] else {
+        panic!("one flag");
+    };
+    let payload: serde_json::Value = serde_json::from_str(&flag.payload_json).unwrap();
+    assert_eq!(payload["reason"], "wall_clock_moved_backwards");
+    assert_eq!(d.session.pending_flag, None);
+}
+
+#[test]
+fn a_session_that_ends_with_a_flag_pending_ends_flagged() {
+    let mut d = driven();
+    d.ticks(2, true);
+    refuse_flags(&d);
+    assert!(
+        d.try_tick_by(true, POLL_INTERVAL, chrono::Duration::seconds(-5))
+            .is_err()
+    );
+    allow_flags(&d);
+
+    let end = d.wall;
+    assert!(end_active_session(
+        &d.f.db,
+        &LiveSessions::default(),
+        &mut d.session,
+        end
+    ));
+    let stored = d.stored();
+    assert_eq!(stored.integrity_status, integrity::STATUS_SUSPICIOUS);
+    assert_eq!(d.events("integrity_flagged").len(), 1);
+    // The record agrees with the label it was closed with.
+    let checked =
+        d.f.db
+            .with_conn(|conn| sessions::attach_validated_status(conn, stored))
+            .unwrap();
+    assert_eq!(checked.integrity_status, integrity::STATUS_SUSPICIOUS);
 }
 
 #[test]

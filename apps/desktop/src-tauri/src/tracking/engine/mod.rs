@@ -91,6 +91,9 @@ struct ActiveSession {
     /// How long the PC had slept since boot, at the last tick.
     last_asleep_ms: Option<i64>,
     integrity_status: String,
+    /// The reason a clock check found to flag the session, kept until the
+    /// flag is stored, as a retaken tick can average a step away.
+    pending_flag: Option<&'static str>,
     /// Whether the last counted tick was active. None before the first one.
     last_tick_active: Option<bool>,
     /// The checkpoint fields as of the last counted tick.
@@ -127,6 +130,7 @@ impl ActiveSession {
             skipped_wall_ms: 0,
             last_asleep_ms: platform::clock::asleep_ms(),
             integrity_status,
+            pending_flag: None,
             last_tick_active: None,
             last_checkpoint_fields: Checkpoint::default(),
             stored: Checkpoint::default(),
@@ -464,11 +468,11 @@ fn poll_loop(
 /// where it did.
 fn end_all_sessions(db: &Database, live: &LiveSessions, active: HashMap<String, ActiveSession>) {
     let clocks = Clocks::read();
-    for session in active.into_values() {
+    for mut session in active.into_values() {
         let ended_at = session
             .missing_since
             .unwrap_or_else(|| session.end_at(&clocks));
-        end_active_session(db, live, &session, ended_at);
+        end_active_session(db, live, &mut session, ended_at);
     }
 }
 

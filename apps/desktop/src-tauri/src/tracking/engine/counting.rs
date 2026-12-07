@@ -76,7 +76,8 @@ pub(super) fn apply_observation(
     let previous_wall = session.last_wall_at;
     // The clocks move on only once the checkpoint, gap or flag before them
     // was stored, so a tick whose write fails is taken again in full by the
-    // next one, which still sees a step of the wall clock.
+    // next one. A flag it found stays pending until stored, as the retaken
+    // tick may hold too small a step to find it again.
     let move_clocks = |session: &mut ActiveSession, tick_at: Instant| {
         session.last_tick_at = tick_at;
         session.last_wall_at = current_wall;
@@ -119,23 +120,10 @@ pub(super) fn apply_observation(
         .max(0);
     let drift_ms = wall_elapsed_ms - session.skipped_wall_ms - runtime_ms;
 
-    let mut flagged = false;
-    if let Some(reason) = detect_integrity_reason(wall_delta_ms, delta_ms, drift_ms)
-        && session.integrity_status != integrity::STATUS_SUSPICIOUS
-    {
-        sessions::flag_session_suspicious(
-            db,
-            &session.session_id,
-            runtime_ms,
-            wall_elapsed_ms,
-            drift_ms,
-            reason,
-        )?;
-        session.integrity_status = integrity::STATUS_SUSPICIOUS.into();
-        // Its trust label shows in the library too.
-        db.bump_revision();
-        flagged = true;
+    if let Some(reason) = detect_integrity_reason(wall_delta_ms, delta_ms, drift_ms) {
+        session.pending_flag.get_or_insert(reason);
     }
+    let flagged = store_pending_flag(db, session, runtime_ms, wall_elapsed_ms, drift_ms)?;
 
     // Only whole milliseconds count, so the rest stays for the next tick
     // and the drift check never sees it pile up.
@@ -161,6 +149,38 @@ pub(super) fn apply_observation(
         save_checkpoint(db, session, current_wall, now)?;
     }
     Ok(())
+}
+
+/// Flags the session Suspicious for the reason a clock check left pending,
+/// with the counters and clocks given. Returns whether it stored a flag. A
+/// failed write keeps the reason pending.
+pub(super) fn store_pending_flag(
+    db: &Database,
+    session: &mut ActiveSession,
+    runtime_ms: i64,
+    wall_elapsed_ms: i64,
+    drift_ms: i64,
+) -> crate::error::Result<bool> {
+    let Some(reason) = session.pending_flag else {
+        return Ok(false);
+    };
+    if session.integrity_status == integrity::STATUS_SUSPICIOUS {
+        session.pending_flag = None;
+        return Ok(false);
+    }
+    sessions::flag_session_suspicious(
+        db,
+        &session.session_id,
+        runtime_ms,
+        wall_elapsed_ms,
+        drift_ms,
+        reason,
+    )?;
+    session.pending_flag = None;
+    session.integrity_status = integrity::STATUS_SUSPICIOUS.into();
+    // Its trust label shows in the library too.
+    db.bump_revision();
+    Ok(true)
 }
 
 /// Stores the counters as of the last counted tick, which happened at

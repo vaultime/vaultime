@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use super::counting::{Clocks, apply_observation, parse_wall_timestamp};
+use super::counting::{Clocks, apply_observation, parse_wall_timestamp, store_pending_flag};
 use super::observe::observe_games;
 use super::{ActiveSession, GameObservation, Kept, Library, TrackingSettings};
 use crate::constants::MISSED_TICKS_BEFORE_END;
@@ -229,7 +229,7 @@ pub(super) fn end_finished_sessions(
     }
 
     for game_id in finished {
-        let Some(session) = active.get(&game_id) else {
+        let Some(session) = active.get_mut(&game_id) else {
             continue;
         };
         let ended_at = session
@@ -245,20 +245,31 @@ pub(super) fn end_finished_sessions(
 }
 
 /// Closes a session with the counters of its last counted tick, as of
-/// `ended_at`. Returns whether it closed.
+/// `ended_at`, flagged first when a flag is still pending. Returns whether
+/// it closed.
 pub(super) fn end_active_session(
     db: &Database,
     live: &LiveSessions,
-    session: &ActiveSession,
+    session: &mut ActiveSession,
     ended_at: DateTime<Utc>,
 ) -> bool {
-    let ended = sessions::end_session_at(
+    let fields = session.last_checkpoint_fields;
+    let ended = store_pending_flag(
         db,
-        &session.session_id,
-        (session.runtime_ms, session.active_ms, session.idle_ms),
-        &session.integrity_status,
-        &integrity::format_timestamp(ended_at),
-    );
+        session,
+        session.runtime_ms,
+        fields.wall_elapsed_ms,
+        fields.drift_ms,
+    )
+    .and_then(|_| {
+        sessions::end_session_at(
+            db,
+            &session.session_id,
+            (session.runtime_ms, session.active_ms, session.idle_ms),
+            &session.integrity_status,
+            &integrity::format_timestamp(ended_at),
+        )
+    });
     match ended {
         Ok(_) => {
             live.remove(&session.session_id);
