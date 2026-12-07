@@ -4,7 +4,7 @@
 //! Tray icon, so tracking keeps running while the window is closed.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use chrono::{DateTime, Local, TimeDelta, Utc};
 use log::{debug, info, warn};
@@ -33,6 +33,13 @@ const TOOLTIP: &str = "Vaultime";
 /// one color like the system's own glyphs and opens the menu on a left
 /// click. Elsewhere a left click opens the window and a right click the menu.
 const MENU_BAR: bool = cfg!(target_os = "macos");
+/// Whether a window in full screen leaves it before it hides, as a Mac
+/// gives it a Space of its own, which hiding it would leave empty and black.
+const LEAVE_FULL_SCREEN_TO_HIDE: bool = cfg!(target_os = "macos");
+
+/// How often the main window was brought back since Vaultime started, so a
+/// step that waits can tell whether it came back meanwhile.
+static SHOWS: AtomicU64 = AtomicU64::new(0);
 
 /// Whether this system can show a tray icon at all.
 pub struct TrayState {
@@ -300,6 +307,7 @@ fn format_hours_minutes(ms: i64) -> String {
 
 /// Brings the main window back from the tray or the taskbar.
 pub fn show_main_window<R: Runtime>(app: &AppHandle<R>) {
+    SHOWS.fetch_add(1, Ordering::Relaxed);
     if let Some(window) = app.get_webview_window("main") {
         let webview: &Webview<R> = window.as_ref();
         set_webview_memory(webview, false);
@@ -394,10 +402,45 @@ pub fn start_minimized<R: Runtime>(app: &AppHandle<R>) {
 /// dock when the desktop shows no tray icons, so Vaultime stays in sight.
 pub fn put_main_window_away<R: Runtime>(app: &AppHandle<R>) {
     if app.state::<TrayState>().shown {
-        hide_main_window(app);
+        if !hide_after_full_screen(app) {
+            hide_main_window(app);
+        }
     } else if let Some(window) = app.get_webview_window("main") {
         let _ = window.minimize();
     }
+}
+
+/// Takes the main window out of full screen and hides it once it is out,
+/// where `LEAVE_FULL_SCREEN_TO_HIDE` asks for it, unless the player brought
+/// it back meanwhile. False when the window is in no full screen, so it
+/// hides at once.
+fn hide_after_full_screen<R: Runtime>(app: &AppHandle<R>) -> bool {
+    if !LEAVE_FULL_SCREEN_TO_HIDE {
+        return false;
+    }
+    let Some(window) = app.get_webview_window("main") else {
+        return false;
+    };
+    if !window.is_fullscreen().unwrap_or(false) {
+        return false;
+    }
+    if let Err(error) = window.set_fullscreen(false) {
+        warn!("could not leave full screen to hide the window: {error}");
+        return false;
+    }
+    let shows = SHOWS.load(Ordering::Relaxed);
+    crate::window_size::after_full_screen(app.clone(), move |app| {
+        // A click in the Dock may bring it back, or the green button take it
+        // into full screen again, while it leaves.
+        let back = SHOWS.load(Ordering::Relaxed) != shows
+            || app
+                .get_webview_window("main")
+                .is_some_and(|window| window.is_fullscreen().unwrap_or(false));
+        if !back {
+            hide_main_window(app);
+        }
+    });
+    true
 }
 
 /// Whether the player lets closing the window keep Vaultime running, held

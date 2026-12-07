@@ -553,17 +553,25 @@ fn report(result: tauri::Result<()>, action: &str) {
     }
 }
 
-/// Fits the main window once it left full screen, which a Mac animates and
-/// reports as left before the animation ends.
+/// Fits the main window once it left full screen.
 fn fit_after_full_screen<R: Runtime>(app: AppHandle<R>) {
+    after_full_screen(app, |app| fit_main_window(app, false));
+}
+
+/// Runs `then` on the main thread once the main window left full screen,
+/// which a Mac animates and reports as left before the animation ends.
+pub fn after_full_screen<R: Runtime>(
+    app: AppHandle<R>,
+    then: impl FnOnce(&AppHandle<R>) + Send + 'static,
+) {
     let spawned = std::thread::Builder::new()
-        .name("vaultime-window-size".into())
+        .name("vaultime-full-screen".into())
         .spawn(move || {
             std::thread::sleep(WINDOW_FULL_SCREEN_EXIT_WAIT);
-            let fit = app.clone();
+            let handle = app.clone();
             report(
-                app.run_on_main_thread(move || fit_main_window(&fit, false)),
-                "size the window after full screen",
+                app.run_on_main_thread(move || then(&handle)),
+                "change the window after full screen",
             );
         });
     if let Err(error) = spawned {
