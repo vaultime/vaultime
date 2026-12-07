@@ -136,8 +136,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       # Installs the version pinned in rust-toolchain.toml. The runner's own
       # stable goes, as its version would split the cache key whenever an
-      # image update moves it.
-      - run: rustup toolchain install && rustup toolchain uninstall stable
+      # image update moves it. It stops being the default first, so rustup
+      # removes it without a warning.
+      - run: rustup toolchain install && rustup default none && rustup toolchain uninstall stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: apps/desktop/src-tauri
@@ -225,8 +226,9 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       # Only the pinned Rust stays, as the runner's own would split the cache
-      # key whenever an image update moves it.
-      - run: rustup toolchain install && rustup toolchain uninstall stable && rustup target add aarch64-linux-android
+      # key whenever an image update moves it. It stops being the default
+      # first, so rustup removes it without a warning.
+      - run: rustup toolchain install && rustup default none && rustup toolchain uninstall stable && rustup target add aarch64-linux-android
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: apps/desktop/src-tauri
@@ -289,8 +291,9 @@ jobs:
         with:
           cache-provider: basic
       # The pinned toolchain first, so the cache is keyed by the compiler that
-      # builds, and only by it.
-      - run: rustup toolchain install && rustup toolchain uninstall stable
+      # builds, and only by it. The runner's own stops being the default
+      # before it goes, so rustup removes it without a warning.
+      - run: rustup toolchain install && rustup default none && rustup toolchain uninstall stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: |
@@ -414,8 +417,9 @@ jobs:
         working-directory: .
         run: shellcheck scripts/*.sh scripts/linux-check/check.sh packaging/linux/*.sh packaging/android/*.sh packaging/macos/*.sh packaging/windows/*.sh deploy/vps/install-site.sh
       # Only the pinned Rust stays, as the runner's own would split the cache
-      # key whenever an image update moves it.
-      - run: rustup toolchain install && rustup toolchain uninstall stable
+      # key whenever an image update moves it. It stops being the default
+      # first, so rustup removes it without a warning.
+      - run: rustup toolchain install && rustup default none && rustup toolchain uninstall stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: apps/api

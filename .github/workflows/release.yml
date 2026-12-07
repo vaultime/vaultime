@@ -69,8 +69,9 @@ jobs:
           cache-dependency-path: apps/desktop/package-lock.json
 
       # Only the pinned Rust stays, as the runner's own would split the cache
-      # key whenever an image update moves it.
-      - run: rustup toolchain install && rustup toolchain uninstall stable
+      # key whenever an image update moves it. It stops being the default
+      # first, so rustup removes it without a warning.
+      - run: rustup toolchain install && rustup default none && rustup toolchain uninstall stable
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
@@ -257,8 +258,9 @@ jobs:
         with:
           cache-provider: basic
       # Only the pinned Rust stays, as the runner's own would split the cache
-      # key whenever an image update moves it.
-      - run: rustup toolchain install && rustup toolchain uninstall stable
+      # key whenever an image update moves it. It stops being the default
+      # first, so rustup removes it without a warning.
+      - run: rustup toolchain install && rustup default none && rustup toolchain uninstall stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: apps/desktop/src-tauri
@@ -348,9 +350,11 @@ jobs:
           cache-dependency-path: apps/desktop/package-lock.json
 
       # Only the pinned Rust stays, as the runner's own would split the cache
-      # key whenever an image update moves it.
+      # key whenever an image update moves it. It stops being the default
+      # first, so rustup removes it without a warning.
       - run: |
           rustup toolchain install
+          rustup default none
           rustup toolchain uninstall stable
           rustup target add aarch64-apple-darwin x86_64-apple-darwin
 
