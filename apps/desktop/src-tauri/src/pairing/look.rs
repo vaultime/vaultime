@@ -84,6 +84,18 @@ pub(super) const LOOPBACK: HomeNet = HomeNet {
     router: None,
 };
 
+/// The answer a test's host gives at `at` when the test is about
+/// something else (`TestFind::At`).
+#[cfg(test)]
+pub(super) fn test_answered(at: std::net::SocketAddrV4) -> Answered {
+    Answered {
+        epoch: 1_965_000,
+        probe: [0; 16],
+        answer: [1; 16],
+        at,
+    }
+}
+
 /// A probe's way: the address it goes from and the one it goes to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Route {
@@ -99,12 +111,7 @@ pub fn look(key: &FindKey, hosts: &[Ipv4Addr], known: &[KnownNet], current: &[Ho
     if let Some(test) = TEST_FIND.get() {
         return match test {
             TestFind::At(at) => Looked::Found(Found {
-                answered: Answered {
-                    epoch: epoch_at(SystemTime::now()),
-                    probe: [0; 16],
-                    answer: [1; 16],
-                    at,
-                },
+                answered: test_answered(at),
                 net: LOOPBACK,
             }),
             TestFind::Probe(epoch, wait) => {
@@ -123,12 +130,9 @@ pub fn look(key: &FindKey, hosts: &[Ipv4Addr], known: &[KnownNet], current: &[Ho
         Err(looked) => return looked,
     };
     // A test never sends into the network it runs in.
-    #[cfg(test)]
-    return {
-        let _ = routes;
-        Looked::NoAnswer
-    };
-    #[cfg(not(test))]
+    if cfg!(test) {
+        return Looked::NoAnswer;
+    }
     probe(
         key,
         &routes,

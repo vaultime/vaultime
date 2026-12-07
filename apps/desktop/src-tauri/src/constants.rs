@@ -872,6 +872,9 @@ pub const PAIRING_FIND_PROBES: u32 = 3;
 /// The most networks at home a device keeps where it met its PC, the ones
 /// it looks for the PC in.
 pub const PAIRING_KNOWN_NETWORKS: usize = 4;
+/// How long an answer to a guest's look lets that guest's sync in, well
+/// past its dial right after the answer.
+pub const PAIRING_ANSWERED_SECS: u64 = 20;
 
 // Appearance
 

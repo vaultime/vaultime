@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use std::net::{Ipv4Addr, SocketAddrV4, TcpListener};
+use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
@@ -10,15 +10,16 @@ use std::time::{Duration, Instant};
 
 use chrono::Utc;
 
-use super::Reading;
 use super::device::{self, Local};
+use super::find::GATE_BYTES;
 use super::host;
 use super::look::{self, TestFind};
 use super::net::HomeNet;
 use super::pair::Ledger;
 use super::pins::{self, KnownNet, Pin, Role, key_text};
 use super::tests::TEST_KEY;
-use super::wire::{self, Key};
+use super::wire::{self, Key, Opening};
+use super::{KEY_LOCKED, Reading};
 use crate::assets::AssetManager;
 use crate::backup::paired;
 use crate::backup::testing::Pc;
@@ -26,6 +27,7 @@ use crate::constants::{ASSET_CACHE_DIR, DATABASE_FILE, MERGED_BACKUPS_SETTING};
 use crate::db::connection::Database;
 use crate::db::repo::{map_db, settings};
 use crate::error::VaultimeError;
+use crate::secure_storage;
 
 const HOST_KEY: Key = [5; 32];
 const GUEST_KEY: Key = [6; 32];
@@ -67,6 +69,10 @@ impl Device {
             found: Mutex::new(None),
             pc,
         }
+    }
+
+    fn public(&self) -> Key {
+        wire::public_of(&self.key)
     }
 
     fn act(&self) {
@@ -128,7 +134,7 @@ fn sync(host: &Device, guest: &Device, listener: &TcpListener) -> device::Synced
         let served = scope.spawn(|| {
             host.act();
             let (stream, _) = listener.accept().unwrap();
-            host::serve_one(stream, &host.local)
+            host::serve_one(stream, &host.local, &guest.public())
         });
         guest.act();
         let synced = device::sync_with(&guest.local, "host", Reading::Background).unwrap();
@@ -204,7 +210,7 @@ fn play_that_came_in_reaches_the_pages_when_the_pins_cannot_be_written() {
         let served = scope.spawn(|| {
             host.act();
             let (stream, _) = listener.accept().unwrap();
-            host::serve_one(stream, &host.local)
+            host::serve_one(stream, &host.local, &guest.public())
         });
         guest.act();
         assert!(device::sync_with(&guest.local, "host", Reading::Background).is_err());
@@ -266,7 +272,7 @@ fn a_guest_reads_its_database_before_it_dials() {
         host.act();
         let (stream, _) = listener.accept().unwrap();
         stream.set_nonblocking(false).unwrap();
-        host::serve_one(stream, &host.local).unwrap();
+        host::serve_one(stream, &host.local, &guest.public()).unwrap();
         synced.join().unwrap().unwrap();
     });
 }
@@ -289,7 +295,7 @@ fn a_guest_the_host_did_not_pin_hears_so_and_notes_it() {
         let served = scope.spawn(|| {
             host.act();
             let (stream, _) = listener.accept().unwrap();
-            host::serve_one(stream, &host.local)
+            host::serve_one(stream, &host.local, &guest.public())
         });
         guest.act();
         let failed = device::sync_with(&guest.local, "host", Reading::Background).unwrap_err();
@@ -363,7 +369,7 @@ fn a_busy_host_says_so_and_the_guest_notes_no_failure() {
             host.act();
             host::TEST_QUEUE.set(Some(Duration::from_millis(50)));
             let (stream, _) = listener.accept().unwrap();
-            host::serve_one(stream, &host.local)
+            host::serve_one(stream, &host.local, &guest.public())
         });
         guest.act();
         let refused = device::sync_with(&guest.local, "host", Reading::Background).unwrap_err();
@@ -395,7 +401,7 @@ fn a_sync_that_waits_for_its_turn_longer_than_a_handshake_may_take_goes_through(
             host.act();
             host::TEST_SHAKE.set(Some(SHAKE));
             let (stream, _) = listener.accept().unwrap();
-            host::serve_one(stream, &host.local)
+            host::serve_one(stream, &host.local, &guest.public())
         });
         guest.act();
         let synced = device::sync_with(&guest.local, "host", Reading::Background).unwrap();
@@ -415,7 +421,7 @@ fn a_guest_the_host_no_longer_pins_hears_so_and_notes_it() {
         let served = scope.spawn(|| {
             host.act();
             let (stream, _) = listener.accept().unwrap();
-            host::serve_one(stream, &host.local)
+            host::serve_one(stream, &host.local, &guest.public())
         });
         scope.spawn(move || {
             // Most likely while the guest waits for its turn, else before
@@ -460,7 +466,7 @@ fn a_guest_that_continues_as_another_pc_still_takes_the_hosts_play_and_both_say_
         let served = scope.spawn(|| {
             host.act();
             let (stream, _) = listener.accept().unwrap();
-            host::serve_one(stream, &host.local)
+            host::serve_one(stream, &host.local, &guest.public())
         });
         guest.act();
         let refused = device::sync_with(&guest.local, "host", Reading::Background).unwrap_err();
@@ -498,7 +504,7 @@ fn syncs_with_one_host_asked_for_at_once_take_turns() {
             host.act();
             for _ in 0..2 {
                 let (stream, _) = listener.accept().unwrap();
-                host::serve_one(stream, &host.local).unwrap();
+                host::serve_one(stream, &host.local, &guest.public()).unwrap();
             }
         });
         let syncs: Vec<_> = (0..2)
@@ -613,4 +619,95 @@ fn a_guest_that_finds_no_host_dials_nothing_and_says_what_to_check() {
         let note = kept.hosts().next().unwrap().last_error.clone();
         assert!(note.is_some_and(|note| note.contains(says)));
     }
+}
+
+/// Serves the next connection to `listener` as `host`, whose store asks
+/// before it gives the key, as a keyring the player did not unlock.
+fn serve_locked(host: &Device, listener: &TcpListener) -> crate::error::Result<()> {
+    host.act();
+    TEST_KEY.set(None);
+    secure_storage::lock_quietly(true);
+    let (stream, _) = listener.accept().unwrap();
+    let served = host::serve(stream, &host.local, host::handshake_place().unwrap());
+    secure_storage::lock_quietly(false);
+    served
+}
+
+#[test]
+fn a_sync_without_the_gate_of_an_answer_ends_before_the_host_reads_its_key() {
+    let (host, guest, listener) = paired([17; 32]);
+    let address = listener.local_addr().unwrap();
+    let refused = thread::scope(|scope| {
+        // Had it read the key, the locked store would have ended it.
+        let served = scope.spawn(|| serve_locked(&host, &listener));
+        // A gate this host never gave, as one made up or replayed.
+        let stream = TcpStream::connect(address).unwrap();
+        let opening = Opening::sync([7; GATE_BYTES]);
+        let dialed = wire::dial(stream, &opening, &guest.key, Some(&host.public()), None);
+        assert!(dialed.is_err());
+        served.join().unwrap().unwrap_err()
+    });
+    assert_eq!(refused.user_message(), host::UNANSWERED);
+    let kept = pins::load(&host.local.app.app_dir).unwrap();
+    assert_eq!(kept.guests().next().unwrap().last_error, None);
+}
+
+#[test]
+fn a_host_whose_store_stays_locked_says_so_on_the_pin_of_the_guest_it_answered() {
+    let (host, guest, listener) = paired([18; 32]);
+    let SocketAddr::V4(at) = listener.local_addr().unwrap() else {
+        unreachable!("a loopback address of IPv4");
+    };
+    host.act();
+    host::give_test_ticket(at, &guest.public());
+    let failed = thread::scope(|scope| {
+        let served = scope.spawn(|| serve_locked(&host, &listener));
+        guest.act();
+        let failed = device::sync_with(&guest.local, "host", Reading::Background).unwrap_err();
+        assert_eq!(
+            served.join().unwrap().unwrap_err().user_message(),
+            KEY_LOCKED
+        );
+        failed
+    });
+    assert!(matches!(failed, VaultimeError::Offline(_)), "{failed}");
+    let kept = pins::load(&host.local.app.app_dir).unwrap();
+    let note = kept.guests().next().unwrap().last_error.clone();
+    assert_eq!(note.as_deref(), Some(KEY_LOCKED));
+}
+
+#[test]
+fn an_answer_lets_in_only_the_guest_it_answered_and_only_once() {
+    let (host, guest, listener) = paired([19; 32]);
+    let other = Device::new("other", [20; 32]);
+    host.pin(&other, Role::Guest, Vec::new());
+    let address = listener.local_addr().unwrap();
+    let SocketAddr::V4(at) = address else {
+        unreachable!("a loopback address of IPv4");
+    };
+    host.act();
+    host::give_test_ticket(at, &guest.public());
+    let key = super::find::FindKey::new(&host.public(), &guest.public());
+    let gate = key.gate(&look::test_answered(at));
+    let dial = |device: &Device| {
+        let stream = TcpStream::connect(address).unwrap();
+        let opening = Opening::sync(gate);
+        wire::dial(stream, &opening, &device.key, Some(&host.public()), None).map(drop)
+    };
+    let serve = || {
+        host.act();
+        let (stream, _) = listener.accept().unwrap();
+        host::serve(stream, &host.local, host::handshake_place().unwrap())
+    };
+    thread::scope(|scope| {
+        // Another paired device that came by the guest's gate.
+        let served = scope.spawn(serve);
+        assert!(dial(&other).is_err());
+        assert!(served.join().unwrap().is_err());
+        // The ticket went with it, so the gate is spent.
+        let served = scope.spawn(serve);
+        assert!(dial(&guest).is_err());
+        let refused = served.join().unwrap().unwrap_err();
+        assert_eq!(refused.user_message(), host::UNANSWERED);
+    });
 }

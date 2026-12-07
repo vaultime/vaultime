@@ -298,8 +298,10 @@ Core entities: `Game`, `GameAsset`, `Session`, `SessionEvent`, `Device`,
   host hears on every address while a guest is paired and answers only from
   its private address with a default route (`answer.rs`). It takes
   connections there while a code is open or a guest is paired, a pairing
-  only while a code is open and a sync only from a pinned key, telling any
-  other key that it is no longer paired.
+  only while a code is open, and a sync only by the gate of an answer it
+  gave, once, and only from the key it answered (`tickets.rs`), before it
+  reads its own key. A guest removed since hears that it is no longer
+  paired.
 - A sync hands each side the other's backup for paired devices, only one
   newer than the one it holds and only the images it lacks, into
   `paired-backups/`, where it merges as a sync folder backup does, and only

@@ -78,7 +78,7 @@ No other third parties, such as analytics, advertising or cloud storage provider
 ## 7. Security
 
 - Vaultime talks to cloud servers over HTTPS only, and over plain HTTP only to a server on the same device.
-- Paired devices talk only over your local network, encrypted with the Noise protocol, and each one proves itself with a key the other kept when they paired.
+- Paired devices talk only over your local network, encrypted with the Noise protocol, and each one proves itself with a key the other kept when they paired. A PC lets the connection of a sync past its first bytes only with the proof of an answer it just gave that device.
 - Backups are encrypted on your device with XChaCha20-Poly1305 before upload. Each backup carries a check value made from your key, so a wrong key is noticed. It reveals nothing about the key.
 - Your password never leaves your device. Sign-in secrets and the account key on your device are kept in your operating system's credential store.
 - Session history is kept in hash chains, so silent edits can be detected. They cannot be prevented.

@@ -180,6 +180,13 @@ impl Pins {
         self.guests().find(|pin| pin.key == key)
     }
 
+    pub fn guest_with_mut(&mut self, key: &Key) -> Option<&mut Pin> {
+        let key = key_text(key);
+        self.devices
+            .iter_mut()
+            .find(|pin| pin.role == Role::Guest && pin.key == key)
+    }
+
     /// Pins `pin`, in place of any pin of the same role with its device id
     /// or key, so a pairing whose answer got lost can be repeated.
     pub fn pin(&mut self, pin: Pin) {

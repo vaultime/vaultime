@@ -27,6 +27,8 @@ use super::host::{self, port};
 use super::net::{home_address, home_networks, source_toward};
 use super::pair;
 use super::pins::{self, Pin, Pins};
+use super::tickets::TICKETS;
+use super::wire::Key;
 use crate::constants::{
     PAIRING_ADDRESS_CHECK_SECS, PAIRING_EVENTS, PAIRING_FIND_DATAGRAMS,
     PAIRING_GUEST_LISTEN_TICK_MS, PAIRING_LISTEN_TICK_MS, PAIRING_LOG_EVERY_SECS,
@@ -51,9 +53,9 @@ struct Guests {
     /// The revision of the pins they were read at.
     read_at: Option<u64>,
     paired: bool,
-    /// The find keys of the guests, none while this PC's public key is not
-    /// noted, which every code notes.
-    keys: Vec<FindKey>,
+    /// The find keys of the guests with their static keys, none while this
+    /// PC's public key is not noted, which every code notes.
+    keys: Vec<(FindKey, Key)>,
 }
 
 impl Guests {
@@ -76,12 +78,13 @@ impl Guests {
     }
 }
 
-/// The find keys of the guests `pins` holds, for this PC's public key.
-fn find_keys(pins: &Pins) -> Vec<FindKey> {
+/// The find keys of the guests `pins` holds, for this PC's public key, with
+/// their static keys.
+fn find_keys(pins: &Pins) -> Vec<(FindKey, Key)> {
     pins.own_key().map_or_default(|own| {
         pins.guests()
             .filter_map(Pin::key)
-            .map(|guest| FindKey::new(&own, &guest))
+            .map(|guest| (FindKey::new(&own, &guest), guest))
             .collect()
     })
 }
@@ -164,7 +167,8 @@ fn listen(local: &Arc<Local>) -> Result<()> {
         }
         if bound.is_some() {
             let epoch = find::epoch_at(SystemTime::now());
-            looks.refresh(poll.registry(), &guests.keys, epoch);
+            let keys: Vec<FindKey> = guests.keys.iter().map(|(key, _)| *key).collect();
+            looks.refresh(poll.registry(), &keys, epoch);
         }
         let wait = if ready.is_empty() {
             tick()
@@ -193,6 +197,11 @@ fn listen(local: &Arc<Local>) -> Result<()> {
                 );
                 if hearing.moved {
                     checked = None;
+                }
+                for (key, answered) in hearing.answered {
+                    if let Some((_, guest)) = guests.keys.iter().find(|(found, _)| *found == key) {
+                        TICKETS.give(key, *guest, answered, Instant::now());
+                    }
                 }
                 hearing.more
             };
@@ -323,7 +332,7 @@ mod tests {
         .unwrap();
         assert!(guests.paired(&dir));
         let own = wire::public_of(&OWN);
-        assert_eq!(guests.keys, [FindKey::new(&own, &[1; 32])]);
+        assert_eq!(guests.keys, [(FindKey::new(&own, &[1; 32]), [1; 32])]);
         // A guest removed is heard no more.
         pins::update(&dir, |pins| pins.devices.clear()).unwrap();
         assert!(!guests.paired(&dir));

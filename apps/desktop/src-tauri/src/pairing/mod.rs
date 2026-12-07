@@ -26,6 +26,7 @@ pub mod net;
 pub mod pair;
 pub mod pins;
 pub mod sync;
+pub mod tickets;
 mod turns;
 pub mod wire;
 

@@ -2,14 +2,17 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The host's side of a connection from a guest: a pairing while a code is
-//! open and a sync of a pinned guest, nothing else. A connection holds one
-//! of a few places for handshakes, and only the handshake's time, until the
-//! guest's first frame decrypts. Then it takes one of a few places for
-//! syncs and pairings and the time a whole sync may take. A guest's sync
-//! waits for the one before it of the same guest to merge.
+//! open and a sync of a pinned guest, nothing else. A sync gets to its
+//! handshake only by the gate of an answer the host gave lately
+//! (`tickets`), and only the guest answered then gets past it. A
+//! connection holds one of a few places for handshakes, and only the
+//! handshake's time, until the guest's first frame decrypts. Then it takes
+//! one of a few places for syncs and pairings and the time a whole sync may
+//! take. A guest's sync waits for the one before it of the same guest to
+//! merge.
 
 use std::cell::RefCell;
-use std::net::TcpStream;
+use std::net::{SocketAddr, TcpStream};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
@@ -19,8 +22,9 @@ use super::device::Local;
 use super::net::home_networks;
 use super::pins::{self, Pin};
 use super::sync::{self, Hello, UNPAIRED};
+use super::tickets::TICKETS;
 use super::turns::{Turn, Turns};
-use super::wire::{self, Key, Limits, Pattern, Timed};
+use super::wire::{self, Key, Limits, Opening, Pattern, Timed};
 use super::{Reading, own_key, pair};
 use crate::backup::cloud_merge::AutoMerge;
 use crate::backup::paired;
@@ -108,9 +112,22 @@ pub fn handshake_place() -> Option<Place> {
     Place::take(&HANDSHAKES, PAIRING_HANDSHAKES_AT_ONCE)
 }
 
-/// Serves one connection as the listener would.
+/// Gives the ticket of the answer a test's guest `guest` finds this host by
+/// at `to` (`look::TestFind::At`), as the listener would once it answered.
 #[cfg(test)]
-pub(crate) fn serve_one(stream: TcpStream, local: &Local) -> Result<()> {
+pub(super) fn give_test_ticket(to: std::net::SocketAddrV4, guest: &Key) {
+    let own = own_key(Reading::Background).expect("a test's key");
+    let key = super::find::FindKey::new(&wire::public_of(&own), guest);
+    TICKETS.give(key, *guest, super::look::test_answered(to), Instant::now());
+}
+
+/// Serves one connection as the listener would once it answered the look
+/// of `guest`.
+#[cfg(test)]
+pub(crate) fn serve_one(stream: TcpStream, local: &Local, guest: &Key) -> Result<()> {
+    if let Ok(SocketAddr::V4(to)) = stream.local_addr() {
+        give_test_ticket(to, guest);
+    }
     let place = handshake_place().expect("a free place");
     serve(stream, local, place)
 }
@@ -145,6 +162,9 @@ pub fn serve(stream: TcpStream, local: &Local, handshake: Place) -> Result<()> {
     let accepted = Instant::now();
     let shake = handshake_time();
     let limits = Limits::new(shake, accepted + shake);
+    let to = stream
+        .local_addr()
+        .map_err(|error| VaultimeError::Offline(error.to_string()))?;
     let mut stream = Timed::new(stream, limits.clone())?;
     let opening = wire::read_opening(&mut stream)?;
     let mut proving = Proving {
@@ -154,10 +174,7 @@ pub fn serve(stream: TcpStream, local: &Local, handshake: Place) -> Result<()> {
         accepted,
     };
     if opening.pattern == Pattern::Sync {
-        let own = own_key(Reading::Background)?;
-        // A sync of a key no longer pinned gets as far as hearing so.
-        let channel = wire::answer(stream, &opening, &own, None, |_| true)?;
-        return serve_sync(channel, local, &mut proving);
+        return serve_gated(stream, &opening, to, local, &mut proving);
     }
     // Only while a code is open, whose opening read the key.
     let (code, secret) = pair::secret_for(opening.pattern)
@@ -168,6 +185,42 @@ pub fn serve(stream: TcpStream, local: &Local, handshake: Place) -> Result<()> {
     pair::serve(channel, &local.app.app_dir, &*local.db, code, || {
         proving.proven()
     })
+}
+
+/// What a sync gets that opened with no gate of an answer this host gave.
+pub(super) const UNANSWERED: &str = "A sync this computer gave no answer for.";
+
+/// Serves a sync that came to `to` once the gate it opened with takes a
+/// ticket, and only for the guest that ticket answered. A key the store
+/// would not give without asking is noted on that guest's pin.
+fn serve_gated(
+    stream: Timed,
+    opening: &Opening,
+    to: SocketAddr,
+    local: &Local,
+    proving: &mut Proving,
+) -> Result<()> {
+    let ticket = opening
+        .gate
+        .and_then(|gate| TICKETS.take(&gate, to, Instant::now()))
+        .ok_or_else(|| VaultimeError::Invalid(UNANSWERED.into()))?;
+    let own = own_key(Reading::Background).map_err(|trouble| {
+        let error = VaultimeError::from(trouble);
+        let noted = pins::update(&local.app.app_dir, |pins| {
+            if let Some(pin) = pins.guest_with_mut(&ticket.guest) {
+                pin.last_error = Some(error.user_message());
+            }
+        });
+        if noted.is_ok() {
+            (local.noted)();
+        }
+        error
+    })?;
+    // A guest removed since gets as far as hearing so.
+    let channel = wire::answer(stream, opening, &own, None, |remote| {
+        *remote == ticket.guest
+    })?;
+    serve_sync(channel, local, proving)
 }
 
 /// What a pin notes of a backup it handed over that did not merge.
