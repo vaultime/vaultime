@@ -50,6 +50,7 @@ impl Device {
                 counted.fetch_add(1, Ordering::SeqCst);
             }),
             noted: Box::new(|| {}),
+            home: Box::new(|| true),
         });
         Self {
             key,
@@ -379,4 +380,27 @@ fn syncs_with_one_host_asked_for_at_once_take_turns() {
     merged.sort();
     assert_eq!(merged, [None, Some(1)]);
     assert_eq!(guest.sessions(), 1);
+}
+
+#[test]
+fn a_device_android_keeps_from_home_says_so_without_dialing() {
+    let (_host, guest, listener) = paired([12; 32]);
+    let kept_away = Local {
+        db: Arc::clone(&guest.local.db),
+        assets: AssetManager::new(guest.local.app.app_dir.join(ASSET_CACHE_DIR)),
+        app: guest.local.app.clone(),
+        merged: Box::new(|| {}),
+        noted: Box::new(|| {}),
+        home: Box::new(|| false),
+    };
+    guest.act();
+    let failed = device::sync_with(&kept_away, "host").unwrap_err();
+    assert!(failed.user_message().contains("Allow Nearby devices"));
+    listener.set_nonblocking(true).unwrap();
+    assert!(listener.accept().is_err(), "the guest dialed");
+    let kept = pins::load(&guest.local.app.app_dir).unwrap();
+    assert_eq!(
+        kept.hosts().next().unwrap().last_error,
+        Some(failed.user_message())
+    );
 }

@@ -48,6 +48,14 @@ impl Network {
     }
 }
 
+/// Whether Vaultime may reach devices at home now, as a sync with a paired
+/// computer does. A plugin that does not answer leaves it to the dial.
+#[cfg(target_os = "android")]
+pub(crate) fn home_allowed<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> bool {
+    app.try_state::<Network>()
+        .is_none_or(|network| network.granted("localNetwork").unwrap_or(true))
+}
+
 /// Whether Vaultime may reach the server at `address` without asking.
 #[tauri::command]
 pub async fn may_reach_server(app: AppHandle, address: String) -> Result<bool> {

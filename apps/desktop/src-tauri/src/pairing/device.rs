@@ -62,6 +62,17 @@ impl From<&Pin> for PairedDevice {
     }
 }
 
+#[cfg(target_os = "android")]
+fn home_allowed<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> bool {
+    crate::phone::network::home_allowed(app)
+}
+
+/// Only Android asks the player for the network at home.
+#[cfg(not(target_os = "android"))]
+fn home_allowed<R: tauri::Runtime>(_: &tauri::AppHandle<R>) -> bool {
+    true
+}
+
 /// The devices this one paired with.
 pub fn list(app_dir: &std::path::Path) -> Result<Vec<PairedDevice>> {
     Ok(pins::load(app_dir)?
@@ -80,6 +91,9 @@ pub struct Local {
     pub merged: Box<dyn Fn() + Send + Sync>,
     /// Tells the pages that a sync's outcome was noted on its pin.
     pub noted: Box<dyn Fn() + Send + Sync>,
+    /// Whether this device may reach devices at home now, which Android
+    /// 17 and later ask the player for.
+    pub home: Box<dyn Fn() -> bool + Send + Sync>,
 }
 
 impl Local {
@@ -91,7 +105,7 @@ impl Local {
         assets: AssetManager,
         context: AppContext,
     ) -> std::sync::Arc<Self> {
-        let (merged, noted) = (app.clone(), app.clone());
+        let (merged, noted, home) = (app.clone(), app.clone(), app.clone());
         std::sync::Arc::new(Self {
             db,
             assets,
@@ -102,6 +116,7 @@ impl Local {
             noted: Box::new(move || {
                 let _ = tauri::Emitter::emit(&noted, PAIRING_CHANGED_EVENT, ());
             }),
+            home: Box::new(move || home_allowed(&home)),
         })
     }
 }
@@ -268,6 +283,13 @@ fn sync_once(local: &Local, pin: &Pin) -> Result<(Synced, Vec<String>)> {
         &pin.device_id,
         pin.waiting.is_some(),
     );
+    // Android lets a dial without it only time out, which reads like a
+    // computer that is away.
+    if !(local.home)() {
+        return Err(VaultimeError::Offline(
+            "Android keeps Vaultime from your computer at home. Allow Nearby devices for Vaultime in its settings.".into(),
+        ));
+    }
     let (stream, dialed) = dial_any(&pin.addresses, Duration::from_secs(PAIRING_IDLE_SECS))?;
     let mut channel = wire::dial(stream, Pattern::Sync, &own, Some(&host_key), None)?;
     let (hello, took) = sync::ask(
