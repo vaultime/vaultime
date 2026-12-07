@@ -21,8 +21,17 @@ import { capitalize, numberWords, whichPc } from "@/lib/words";
 
 /** What a backup file is saved as. */
 const BACKUP_FILE = [{ name: "Vaultime backup", extensions: ["zip"] }];
-/** What the phone's picker offers to restore: zip files, and files whose provider names no type. */
-const BACKUP_FILE_TYPES = [{ name: "Vaultime backup", extensions: ["zip", "application/octet-stream"] }];
+/**
+ * What the phone's picker offers to restore: zip files, also under the older
+ * types Windows uploads them with to a cloud drive, and files whose provider
+ * names no type.
+ */
+const BACKUP_FILE_TYPES = [
+  {
+    name: "Vaultime backup",
+    extensions: ["zip", "application/x-zip-compressed", "application/x-zip", "application/octet-stream"],
+  },
+];
 
 async function chooseFolder(title: string): Promise<string | null> {
   const selected = await openFileDialog({ multiple: false, directory: true, title });

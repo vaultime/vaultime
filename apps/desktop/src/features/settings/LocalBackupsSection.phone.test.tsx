@@ -105,6 +105,15 @@ describe("local backups on a phone", () => {
     expect(core.recordSavedBackup).toHaveBeenCalledWith("saved-checksum", "vaultime-backup-2026-12-04.zip");
   });
 
+  it("offers zip files under every type a cloud drive gives them", async () => {
+    renderSection();
+    await pickLaptopBackup();
+    const [{ filters }] = platform.openFile.mock.calls[0] as unknown as [{ filters: { extensions: string[] }[] }];
+    expect(filters[0].extensions).toEqual(
+      expect.arrayContaining(["zip", "application/x-zip-compressed", "application/x-zip", "application/octet-stream"]),
+    );
+  });
+
   it("lists no saved backup when the copy fails", async () => {
     platform.saveFile.mockImplementationOnce(async (_options, write) => {
       await write(STAGED);
