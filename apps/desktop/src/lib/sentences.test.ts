@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { HOUR_MS, MINUTE_MS } from "@/lib/constants";
 import type { LedgerReport } from "@/lib/types";
 import { phraseString } from "@/test/phrases";
@@ -104,9 +104,32 @@ describe("gamePlaytime", () => {
     expect(gamePlaytime({ runtimeMs: HOUR_MS, sessionsCount: 1 }, byHour(60, 20))).toEqual({
       before: "One hour in one session.",
     });
+  });
+
+  it("says how play of a game never played comes in only where this device counts it", () => {
     expect(gamePlaytime({ runtimeMs: 0, sessionsCount: 0 }, [])).toEqual({
       before: "Not played yet. Start it however you usually do and the clock starts on its own.",
     });
+    // A game of another device, or one without a program to watch.
+    expect(gamePlaytime({ runtimeMs: 0, sessionsCount: 0 }, [], false)).toEqual({ before: "Not played yet." });
+  });
+});
+
+describe("gamePlaytime on a phone", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    // The next file would otherwise import the copy built for a phone.
+    vi.resetModules();
+  });
+
+  it("says that the usage history counts a game never played", async () => {
+    vi.resetModules();
+    vi.stubEnv("TAURI_ENV_PLATFORM", "android");
+    const phone = await import("./sentences");
+    expect(phone.gamePlaytime({ runtimeMs: 0, sessionsCount: 0 }, [])).toEqual({
+      before: "Not played yet. Vaultime counts it from the usage history of this device once you play it.",
+    });
+    expect(phone.gamePlaytime({ runtimeMs: 0, sessionsCount: 0 }, [], false)).toEqual({ before: "Not played yet." });
   });
 });
 

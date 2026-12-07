@@ -14,6 +14,7 @@ import {
   WEEK_TOP_GAME_MIN_SHARE,
 } from "@/lib/constants";
 import { markWords, type NextMark } from "@/lib/milestones";
+import { CAN, DEVICE } from "@/lib/platform";
 import { dayPartOfHour, formatHoursMinutes, formatRelativeDay, type DayPart } from "@/lib/time";
 import type { GameStatus, LedgerReport, SideBySideGroup } from "@/lib/types";
 import { amountWords, capitalize, countWords, DAY_PART_WORDS, durationWords, numberWords } from "@/lib/words";
@@ -51,12 +52,22 @@ function playtimeSoFar(runtimeMs: number, weekRuntimeMs: number): Phrase {
 /**
  * "Thirty-eight hours across twenty-one sessions. You mostly play it *late
  * at night*." `hours` is the game's runtime by hour of the day, as the core
- * places it on the clock.
+ * places it on the clock. Of a game never played it says how its play
+ * comes in where this device counts it, as `countedHere` says.
  */
-export function gamePlaytime(game: { runtimeMs: number; sessionsCount: number }, hours: number[]): Phrase {
+export function gamePlaytime(
+  game: { runtimeMs: number; sessionsCount: number },
+  hours: number[],
+  countedHere = true,
+): Phrase {
   const { runtimeMs, sessionsCount } = game;
   if (sessionsCount === 0) {
-    return { before: "Not played yet. Start it however you usually do and the clock starts on its own." };
+    if (!countedHere) return { before: "Not played yet." };
+    return {
+      before: CAN.trackLive
+        ? "Not played yet. Start it however you usually do and the clock starts on its own."
+        : `Not played yet. Vaultime counts it from the usage history of this ${DEVICE} once you play it.`,
+    };
   }
   const lead =
     sessionsCount === 1

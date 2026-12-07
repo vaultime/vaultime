@@ -221,6 +221,9 @@ function GamePage({ gameId }: { gameId: string }) {
     }
   }
 
+  // A game of another device, or one without a program, has no play this device counts.
+  const countedHere = !game.origin_device_id && (game.launcher_source === ANDROID_LAUNCHER || Boolean(game.executable_path));
+
   return (
     <div className="pb-16">
       <TintedHeader tint={tint} backdrop={art} className="pt-[calc(var(--top-bar)+1.75rem)] pb-9">
@@ -243,7 +246,7 @@ function GamePage({ gameId }: { gameId: string }) {
             <TintedTitle tint={tint} text={game.title} />
             {/* Room for two lines, so the header keeps its height from game to game. */}
             <TintedSentence tint={tint} className="min-h-[2.6em]">
-              {hours && <PhraseText phrase={gamePlaytime(summary, hours)} />}
+              {hours && <PhraseText phrase={gamePlaytime(summary, hours, countedHere)} />}
             </TintedSentence>
             <div className="mt-6 flex items-center gap-2 pointer-coarse:gap-4">
               <StatusPicker
