@@ -308,6 +308,10 @@ fn format_hours_minutes(ms: i64) -> String {
 /// Brings the main window back from the tray or the taskbar.
 pub fn show_main_window<R: Runtime>(app: &AppHandle<R>) {
     SHOWS.fetch_add(1, Ordering::Relaxed);
+    // macOS shows no window of a hidden app, and Cmd+H hides Vaultime, as
+    // does Hide Others in any other app.
+    #[cfg(target_os = "macos")]
+    let _ = app.show();
     if let Some(window) = app.get_webview_window("main") {
         let webview: &Webview<R> = window.as_ref();
         set_webview_memory(webview, false);

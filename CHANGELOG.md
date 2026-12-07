@@ -21,6 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Games count in full while the window is closed.** Vaultime asks macOS to leave it out of App Nap, which can hold its checks back while a game is in front and the window waits in the menu bar, so stretches of play could go uncounted. Your Mac still sleeps when you leave it.
 - **Closing in full screen goes back to the desktop.** The window leaves full screen before it waits in the menu bar, instead of leaving an empty black Space behind, and stays if you bring it back meanwhile.
+- **Open Vaultime works after Hide.** After Cmd+H, or Hide Others in another app, **Open Vaultime** in the menu bar brought nothing back.
 
 ### Cloud backup
 
