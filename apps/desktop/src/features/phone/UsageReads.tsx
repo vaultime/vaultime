@@ -3,7 +3,9 @@
 
 import { useEffect, useState } from "react";
 import { useLibrary } from "@/features/library/library-context";
+import { syncPaired } from "@/features/settings/paired-sync";
 import { USAGE_JOIN_GAP_MS, USAGE_LATER_READ_SLACK_MS } from "@/lib/constants";
+import { CAN } from "@/lib/platform";
 import * as api from "@/lib/tauri";
 import { usePageVisible } from "@/lib/use-page-visible";
 import { logFailure } from "@/lib/utils";
@@ -14,6 +16,7 @@ import { noteUsage, useUsageStatus } from "./usage-status";
  * front, shows the sessions a read wrote and notes how far it counted. Play
  * a read held back is read again once its gap is over, if Vaultime is still
  * in front, so it goes into the journal without leaving and coming back.
+ * Play a read wrote goes to the paired computers at once.
  */
 export function UsageReads() {
   const visible = usePageVisible();
@@ -46,7 +49,9 @@ export function UsageReads() {
       const done = await api.readUsage();
       if (cancelled) return;
       noteUsage({ countedUntilMs: done.read_until_ms, waiting: done.waiting });
-      if (done.sessions > 0) void refresh();
+      if (done.sessions === 0) return;
+      void refresh();
+      if (CAN.pairDevices) void syncPaired();
     };
     read().catch(logFailure("reading the usage history"));
     return () => {

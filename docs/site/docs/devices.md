@@ -23,7 +23,7 @@ Three ways bring your devices together, and you can use more than one at a time.
 2. Bring it together with your PC. On a phone, Settings is the icon at the top of Home, and Cloud joins it once cloud backup is on, see [On a phone](library.md#on-a-phone-or-in-a-narrow-window).
    - At home: on the PC, open Settings, Devices at home, pick **Add a device** and **Show the code**. On the phone, open Settings, Devices at home and pick **Scan a code**. Pick **Let it pair** on the PC.
    - With cloud backup: on a PC that is signed in, open Cloud, pick **Add a phone** under Your devices and **Show the code**. On the phone, turn on **Use cloud backup** under Settings, Cloud backup, then open Cloud and pick **Scan a code**. Pick **Let it in** on the PC once both show the same digits.
-3. The phone syncs each time Vaultime comes to the front and every 15 minutes while it stays there. Android stops Vaultime behind other apps, so open it now and then.
+3. The phone syncs each time Vaultime comes to the front and every 15 minutes while it stays there, and with a PC at home also right after it wrote new play. Android stops Vaultime behind other apps, so open it now and then.
 
 A phone is a device of its own. Its play shows on your PCs beside theirs, and it never takes the place of another device.
 

@@ -3,9 +3,8 @@
 
 import { useEffect } from "react";
 import { PHONE_PAIRED_SYNC_MS } from "@/lib/constants";
-import { pairingSyncAll } from "@/lib/tauri";
 import { usePageVisible } from "@/lib/use-page-visible";
-import { logFailure } from "@/lib/utils";
+import { syncPaired } from "./paired-sync";
 
 /**
  * On a phone, syncs with the computers it paired with while Vaultime is in
@@ -16,7 +15,7 @@ export function PairedSyncs() {
   const visible = usePageVisible();
   useEffect(() => {
     if (!visible) return;
-    const sync = () => void pairingSyncAll().catch(logFailure("syncing with the paired computers"));
+    const sync = () => void syncPaired();
     const first = window.setTimeout(sync, 0);
     const timer = window.setInterval(sync, PHONE_PAIRED_SYNC_MS);
     return () => {

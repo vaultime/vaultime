@@ -5,13 +5,15 @@ import type { ContextType } from "react";
 import { act, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { LibraryContext } from "@/features/library/library-context";
+import { syncPaired } from "@/features/settings/paired-sync";
 import { MINUTE_MS, USAGE_JOIN_GAP_MS, USAGE_LATER_READ_SLACK_MS } from "@/lib/constants";
 import * as api from "@/lib/tauri";
 import { noteUsage, useUsageStatus } from "./usage-status";
 import { UsageReads } from "./UsageReads";
 
 vi.mock("@/lib/tauri", () => ({ readUsage: vi.fn(), usageAccess: vi.fn() }));
-vi.mock("@/lib/platform", () => ({ warn: vi.fn(() => Promise.resolve()) }));
+vi.mock("@/lib/platform", () => ({ CAN: { pairDevices: true }, warn: vi.fn(() => Promise.resolve()) }));
+vi.mock("@/features/settings/paired-sync", () => ({ syncPaired: vi.fn(() => Promise.resolve()) }));
 
 const readUsage = vi.mocked(api.readUsage);
 const usageAccess = vi.mocked(api.usageAccess);
@@ -58,6 +60,19 @@ describe("reads of the usage history", () => {
     await vi.waitFor(() => expect(refresh).toHaveBeenCalledTimes(1));
     expect(readUsage).toHaveBeenCalledTimes(2);
     expect(screen.getByLabelText("Status").textContent).toBe("true 2");
+  });
+
+  it("hand play a read wrote to the paired computers at once", async () => {
+    usageAccess.mockResolvedValue(true);
+    readUsage.mockResolvedValue({ sessions: 0, read_until_ms: 1, waiting: [] });
+    show(vi.fn(() => Promise.resolve()));
+    await vi.waitFor(() => expect(readUsage).toHaveBeenCalledTimes(1));
+    expect(syncPaired).not.toHaveBeenCalled();
+
+    readUsage.mockResolvedValue({ sessions: 2, read_until_ms: 2, waiting: [] });
+    act(() => setVisibility("hidden"));
+    act(() => setVisibility("visible"));
+    await vi.waitFor(() => expect(syncPaired).toHaveBeenCalledOnce());
   });
 
   it("note that Vaultime may not read the history, and how far it counted before", async () => {

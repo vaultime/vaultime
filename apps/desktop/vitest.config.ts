@@ -24,6 +24,7 @@ const ZONE_FREE = [
   "src/dev/store-texts.test.ts",
   "src/features/cloud/credentials.test.ts",
   "src/features/cloud/scan.test.ts",
+  "src/features/settings/paired-sync.test.ts",
   "src/lib/crop.test.ts",
   "src/lib/found-games.test.ts",
   "src/lib/game-metadata.test.ts",
