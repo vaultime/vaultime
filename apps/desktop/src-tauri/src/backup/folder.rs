@@ -25,7 +25,7 @@ use serde::{Deserialize, Serialize};
 use super::cloud_merge::{AutoMerge, Waiting};
 use super::merge::{self, GameChoice, MergePreview, MergeSummary, Retry, Standing, Via};
 use super::{
-    BACKUP_MANIFEST_FILE, BackupFileEntry, LocalBackupManifest, LocalBackupSummary,
+    BACKUP_MANIFEST_FILE, BackupFileEntry, LocalBackupManifest, LocalBackupSummary, PARTIAL,
     cleanup_staging_dir, create_dir, import_local_backup, inspect_local_backup, is_artwork_path,
     is_intact, load_and_validate_manifest, read_manifest, resolve_manifest_file_path,
 };
@@ -41,9 +41,6 @@ use crate::db::models::Device;
 use crate::db::repo::{devices, settings};
 use crate::error::{Result, VaultimeError};
 use crate::integrity::ledger;
-
-/// Name ending of a backup or an image while it is copied in.
-const PARTIAL: &str = ".partial";
 
 /// Held while a backup from the sync folder is put together or let go, so no
 /// call reads a copy another one is removing.
@@ -304,6 +301,7 @@ fn copy_into(db: &Database, picked: &Path, backup: &Path, take: bool) -> Result<
             copy_in(&backup.join(&file.path), &stored, file)?;
         }
     }
+    sync_folder(&artwork)?;
 
     if !whole {
         let partial = own.join(format!(".{name}{PARTIAL}"));
@@ -326,14 +324,17 @@ fn copy_into(db: &Database, picked: &Path, backup: &Path, take: bool) -> Result<
             ));
         }
         // The manifest goes last, so a backup that has one is whole.
-        copy(
+        super::copy_hashed(
             &backup.join(BACKUP_MANIFEST_FILE),
             &partial.join(BACKUP_MANIFEST_FILE),
-        )?;
+        )
+        .inspect_err(|_| remove(&partial))?;
+        sync_folder(&partial)?;
         remove(&target);
         fs::rename(&partial, &target).map_err(|error| {
             VaultimeError::Backup(format!("could not finish the sync folder backup: {error}"))
         })?;
+        sync_folder(&own)?;
         info!("backup copied into the sync folder at {}", target.display());
     }
     write_pc_file(db, &own, &manifest);
@@ -488,6 +489,16 @@ fn let_go_of_damaged(source: &Path, file: &BackupFileEntry) {
     {
         warn!("could not let go of the damaged {}: {error}", file.path);
     }
+}
+
+/// `files::sync_dir` with the error a copy into the sync folder reports.
+fn sync_folder(folder: &Path) -> Result<()> {
+    super::sync_dir(folder).map_err(|error| {
+        VaultimeError::Backup(format!(
+            "could not write {} to the disk: {error}",
+            folder.display()
+        ))
+    })
 }
 
 /// Whether `path` is a link, a junction on Windows included, which the sync

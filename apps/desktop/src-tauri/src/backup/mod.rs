@@ -108,6 +108,8 @@ use files::is_artwork_path;
 use files::resolve_backup_dir;
 use files::resolve_manifest_file_path;
 use files::summary_from_manifest;
+use files::sync_dir;
+use manifest::checks_out;
 use manifest::intact_artwork;
 use manifest::is_intact;
 use manifest::load_and_validate_manifest;
@@ -124,6 +126,9 @@ use snapshot::summarize_database;
 use snapshot::table_columns;
 
 const BACKUP_DIR_PREFIX: &str = "vaultime-backup";
+/// Name ending of a file or a folder of a backup while it is written or
+/// copied in.
+const PARTIAL: &str = ".partial";
 pub(crate) const BACKUP_MANIFEST_FILE: &str = "manifest.json";
 /// Where a restore keeps the current artwork until the new one is in place.
 const PREVIOUS_CACHE_DIR: &str = "previous-asset-cache";

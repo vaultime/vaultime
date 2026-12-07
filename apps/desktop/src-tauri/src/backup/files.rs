@@ -14,6 +14,7 @@ use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use walkdir::WalkDir;
 use zip::CompressionMethod;
 use zip::result::ZipError;
@@ -114,6 +115,7 @@ pub(super) fn copy_artwork(
     }
     let mut earlier = previous_backup.map(Earlier::new);
     let mut files = Vec::new();
+    let mut folders = vec![destination_dir.clone()];
 
     for entry in WalkDir::new(cache_dir).min_depth(1) {
         let entry = entry.map_err(|error| {
@@ -133,6 +135,7 @@ pub(super) fn copy_artwork(
 
         if entry.file_type().is_dir() {
             make_dir(&target_path)?;
+            folders.push(target_path);
             continue;
         }
         if crate::assets::art::is_derived(entry.path()) {
@@ -160,7 +163,98 @@ pub(super) fn copy_artwork(
     if let Some(earlier) = &earlier {
         earlier.repair();
     }
+    for folder in &folders {
+        sync_dir(folder).map_err(|error| {
+            VaultimeError::Backup(format!(
+                "failed to write {} to the disk: {error}",
+                folder.display()
+            ))
+        })?;
+    }
     Ok(files)
+}
+
+/// Makes the file at `path` reach the disk, as a backup that counts as whole
+/// must still be whole after a power cut. Windows flushes only a file opened
+/// for writing.
+pub(super) fn sync_file(path: &Path) -> std::io::Result<()> {
+    sync_written(&File::options().write(true).open(path)?)
+}
+
+/// Makes what was written to `file` reach the disk. On a Mac, Rust asks for
+/// `F_FULLFSYNC`, which Apple's fcntl(2) says only HFS, FAT, UDF and APFS
+/// implement, so a network share, a FUSE volume or a drive of another file
+/// system refuses it, with ENOTSUP, EOPNOTSUPP, ENOTTY, EINVAL or ENOSYS.
+/// Then plain fsync does, as SQLite's `full_fsync` in `os_unix.c` falls back
+/// to it after any error of the full sync.
+pub(super) fn sync_written(file: &File) -> std::io::Result<()> {
+    or_plain_fsync(file.sync_all(), || plain_fsync(file))
+}
+
+/// Whether `sync_all` asks for a full sync, which may fail where plain fsync
+/// works.
+const FULL_FSYNC: bool = cfg!(target_os = "macos");
+
+/// Whether a full sync failed in this run, which the log says once.
+static FULL_FSYNC_FAILED: AtomicBool = AtomicBool::new(false);
+
+/// `full`, or `plain` when the full sync failed.
+fn or_plain_fsync(
+    full: std::io::Result<()>,
+    plain: impl FnOnce() -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    match full {
+        Err(error) if FULL_FSYNC => {
+            if !FULL_FSYNC_FAILED.swap(true, Ordering::Relaxed) {
+                log::warn!("a full sync failed, so backups sync with plain fsync: {error}");
+            }
+            plain()
+        }
+        synced => synced,
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn plain_fsync(file: &File) -> std::io::Result<()> {
+    use std::os::fd::AsRawFd;
+    // SAFETY: the descriptor belongs to `file`, which stays open meanwhile.
+    if unsafe { libc::fsync(file.as_raw_fd()) } == 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn plain_fsync(file: &File) -> std::io::Result<()> {
+    file.sync_all()
+}
+
+/// Makes the names in the folder `dir` reach the disk, so a power cut never
+/// finds a file of a backup without its name. A file system that cannot
+/// sync a folder at all says so with EINVAL, ENOTSUP, EOPNOTSUPP or EBADF,
+/// which is no failure, as PostgreSQL's `fsync_fname_ext` in `fd.c` and
+/// SQLite's `unixSync` in `os_unix.c` treat it. Windows needs no such call, as a
+/// file's name reaches the disk with the file, which is why SQLite syncs
+/// no folder there either.
+pub(super) fn sync_dir(dir: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    if let Err(error) = File::open(dir).and_then(|dir| sync_written(&dir))
+        && !folder_sync_refused(&error)
+    {
+        return Err(error);
+    }
+    #[cfg(not(unix))]
+    let _ = dir;
+    Ok(())
+}
+
+/// Whether the file system cannot sync a folder at all.
+#[cfg(unix)]
+fn folder_sync_refused(error: &std::io::Error) -> bool {
+    error.raw_os_error().is_some_and(|code| {
+        [libc::EINVAL, libc::ENOTSUP, libc::EOPNOTSUPP, libc::EBADF].contains(&code)
+    })
 }
 
 fn make_dir(path: &Path) -> Result<()> {
@@ -308,7 +402,7 @@ fn put_in_place(good: &Path, at: &Path) -> std::io::Result<()> {
     }
     let passing = at.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
     let placed = fs::hard_link(good, &passing)
-        .or_else(|_| fs::copy(good, &passing).map(|_| ()))
+        .or_else(|_| fs::copy(good, &passing).and_then(|_| sync_file(&passing)))
         .and_then(|()| fs::rename(&passing, at));
     if placed.is_err() {
         let _ = fs::remove_file(&passing);
@@ -351,6 +445,9 @@ pub(super) fn copy_hashed(source: &Path, target: &Path) -> Result<(u64, String)>
         bytes += u64::try_from(read)
             .map_err(|_| VaultimeError::Backup("backup file length overflow".into()))?;
     }
+    // The copy counts once its name or a manifest says so, which a power
+    // cut must never find ahead of its bytes.
+    sync_written(&output).map_err(failed)?;
     Ok((bytes, crate::hex::encode(&hasher.finalize())))
 }
 
@@ -660,6 +757,40 @@ pub(super) fn sqlite_string_literal(value: &str) -> String {
 mod tests {
     use super::*;
     use crate::backup::BACKUP_MANIFEST_FILE;
+
+    #[test]
+    fn a_full_sync_the_file_system_refuses_falls_back_to_plain_fsync() {
+        let synced = |full: std::io::Error| {
+            let mut plain = false;
+            let done = or_plain_fsync(Err(full), || {
+                plain = true;
+                Ok(())
+            });
+            (done.is_ok(), plain)
+        };
+        // A Mac falls back after any error of the full sync, elsewhere an
+        // error is one.
+        let fell_back = (FULL_FSYNC, FULL_FSYNC);
+        assert_eq!(synced(std::io::Error::other("refused")), fell_back);
+        #[cfg(unix)]
+        for refused in [libc::ENOTSUP, libc::EOPNOTSUPP, libc::ENOTTY, libc::ENOSYS] {
+            let refused = std::io::Error::from_raw_os_error(refused);
+            assert_eq!(synced(refused), fell_back);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_the_file_system_cannot_sync_is_no_failure() {
+        for refused in [libc::EINVAL, libc::ENOTSUP, libc::EOPNOTSUPP, libc::EBADF] {
+            assert!(folder_sync_refused(&std::io::Error::from_raw_os_error(
+                refused
+            )));
+        }
+        assert!(!folder_sync_refused(&std::io::Error::from_raw_os_error(
+            libc::EIO
+        )));
+    }
 
     fn zip_of(path: &Path, entries: &[(&str, &[u8])]) {
         let mut archive = zip::ZipWriter::new(File::create(path).unwrap());

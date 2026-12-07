@@ -149,7 +149,7 @@ Each PC keeps its id in the file `device-id` in its data folder, and its session
 
 ### Vaultime says it could not open its database
 
-The database file is damaged, or a program keeps Vaultime from reading it. When a program may be using it, choose **Quit** and start Vaultime again later. Otherwise choose **Restore the backup**: Vaultime renames the database to `vaultime.db.damaged-` followed by the time, keeps it next to the new one and starts from the newest automatic backup. Play recorded after that backup stays only in the renamed file. Settings that stay with this PC, like the folder for automatic backups and the look, come back with it. Nothing is deleted, and when the restore fails, everything stays as it was.
+The database file is damaged, or a program keeps Vaultime from reading it. When a program may be using it, choose **Quit** and start Vaultime again later. Otherwise choose **Restore the backup**: Vaultime renames the database to `vaultime.db.damaged-` followed by the time, keeps it next to the new one and starts from the newest automatic backup whose database checks out, so one that a power cut or a failing disk damaged gives way to the one before. Play recorded after that backup stays only in the renamed file. Settings that stay with this PC, like the folder for automatic backups and the look, come back with it. Nothing is deleted, and when the restore fails, everything stays as it was.
 
 ### Vaultime says it is older than the one that last used its data
 

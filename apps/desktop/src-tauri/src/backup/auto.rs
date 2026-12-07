@@ -584,14 +584,25 @@ fn newest_among(folder: &Path, device: &str, kinds: &[&Kind]) -> Option<PathBuf>
 }
 
 /// The newest automatic backup of `device` to start from when the database
-/// does not open, as `newest_complete` finds it in `folder`, where the daily
-/// ones go, and in the data folder at `app_dir`, where the others stay, so
-/// a folder that is away still leaves those.
+/// does not open, of the sorts `newest_complete` reads, in `folder`, where
+/// the daily ones go, and in the data folder at `app_dir`, where the others
+/// stay, so a folder that is away still leaves those. One that does not
+/// check out, as one a power cut or a disk damaged, gives way to the next
+/// older one.
 pub fn newest_to_recover(app_dir: &Path, folder: &Path, device: &str) -> Option<PathBuf> {
-    [folder.to_path_buf(), app_dir.join(AUTO_BACKUP_DIR)]
+    let mut found: Vec<PathBuf> = [folder.to_path_buf(), app_dir.join(AUTO_BACKUP_DIR)]
         .iter()
-        .filter_map(|folder| newest_complete(folder, device))
-        .max_by_key(|backup| started_at(backup))
+        .flat_map(|folder| {
+            [&DAILY, &BEFORE_MERGE, &PAIRED]
+                .into_iter()
+                .flat_map(|kind| backups_of(folder, kind))
+        })
+        .filter(|backup| made_by(backup, device))
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    found.sort_by_key(|backup| std::cmp::Reverse(started_at(backup)));
+    found.into_iter().find(|backup| super::checks_out(backup))
 }
 
 /// The newest backup of one sort of `device` in `folder` that finished.
@@ -639,14 +650,24 @@ fn fingerprint_of(backup: &Path) -> Option<String> {
     noted.fingerprint.filter(|_| whole)
 }
 
-/// When an automatic backup started, from the timestamp its name ends in.
+/// When an automatic backup started, from the timestamp its name ends in:
+/// to the millisecond, as two backups may start within a second, else to
+/// the second, as in names of older versions.
 pub(super) fn started_at(backup: &Path) -> Option<NaiveDateTime> {
     let name = backup.file_name()?.to_str()?;
     let stamp = KINDS
         .into_iter()
         .find_map(|kind| name.strip_prefix(&format!("{}-", kind.prefix)))?;
-    NaiveDateTime::parse_from_str(stamp.get(..15)?, "%Y%m%dT%H%M%S").ok()
+    stamp
+        .get(..STAMP_MS_LEN)
+        .and_then(|stamp| NaiveDateTime::parse_from_str(stamp, "%Y%m%dT%H%M%S%3f").ok())
+        .or_else(|| NaiveDateTime::parse_from_str(stamp.get(..STAMP_LEN)?, "%Y%m%dT%H%M%S").ok())
 }
+
+/// Length of a backup name's timestamp to the second, `20261207T120000`.
+const STAMP_LEN: usize = 15;
+/// Length of a backup name's timestamp to the millisecond.
+const STAMP_MS_LEN: usize = STAMP_LEN + 3;
 
 /// The backup folders of one sort, oldest first. Their names end in a
 /// timestamp that sorts by time.
@@ -972,6 +993,18 @@ mod tests {
             back_up_on_quit(&pc.db, &pc.assets, &pc.context)
                 .unwrap()
                 .is_some()
+        );
+    }
+
+    #[test]
+    fn backups_of_one_second_start_in_the_order_of_their_names() {
+        let at = |name: &str| started_at(Path::new(name)).unwrap();
+        assert!(
+            at("vaultime-paired-20261207T120000571Z") > at("vaultime-auto-20261207T120000212Z")
+        );
+        assert_eq!(
+            at("vaultime-auto-20260901T010000Z"),
+            NaiveDateTime::parse_from_str("20260901T010000", "%Y%m%dT%H%M%S").unwrap()
         );
     }
 

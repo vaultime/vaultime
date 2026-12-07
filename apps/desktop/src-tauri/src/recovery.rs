@@ -357,11 +357,13 @@ mod tests {
         assert_eq!(declined, Some(Stop::Declined));
         assert_eq!(files(&context.app_dir), before);
 
-        // A backup whose database was damaged as well does not restore.
+        // A backup whose database was no database when it was made checks
+        // out, but does not restore.
         let backup =
             auto::newest_complete(&context.app_dir.join(AUTO_BACKUP_DIR), &context.device_id)
                 .unwrap();
         fs::write(backup.join(crate::constants::DATABASE_FILE), "damaged too").unwrap();
+        crate::backup::testing::reseal(&backup);
         let failed = open_database(&context, &assets, &db_path, |_, _| true).err();
         assert!(
             matches!(&failed, Some(Stop::Fatal(message)) if message.contains("did not restore")),
@@ -369,6 +371,59 @@ mod tests {
         );
         assert_eq!(files(&context.app_dir), before);
         assert_eq!(fs::read_to_string(&db_path).unwrap(), "this is no database");
+        fs::remove_dir_all(&context.app_dir).unwrap();
+    }
+
+    #[test]
+    fn a_backup_that_does_not_check_out_gives_way_to_the_one_before() {
+        let (_scratch, context, assets, db_path) = played_and_backed_up();
+        let backups = context.app_dir.join(AUTO_BACKUP_DIR);
+        let first = auto::newest_complete(&backups, &context.device_id).unwrap();
+        {
+            let db = Database::open(&db_path).unwrap();
+            let game = crate::db::repo::games::list_all_games(&db).unwrap()[0]
+                .id
+                .clone();
+            let session =
+                crate::db::repo::sessions::create_session(&db, &game, &context.device_id).unwrap();
+            crate::db::repo::sessions::end_session(
+                &db,
+                &session.id,
+                60_000,
+                60_000,
+                0,
+                crate::integrity::STATUS_LOCAL,
+            )
+            .unwrap();
+            auto::back_up_now(&db, &assets, &context).unwrap();
+        }
+        // The newest lost the end of its database, as in a power cut.
+        let newest = auto::newest_complete(&backups, &context.device_id).unwrap();
+        assert_ne!(newest, first);
+        let database = newest.join(crate::constants::DATABASE_FILE);
+        let length = fs::metadata(&database).unwrap().len();
+        fs::File::options()
+            .write(true)
+            .open(&database)
+            .unwrap()
+            .set_len(length / 2)
+            .unwrap();
+        damage(&db_path);
+
+        let mut asked = None;
+        let (database, _) = open_database(&context, &assets, &db_path, |_, backup| {
+            asked = Some(backup.to_path_buf());
+            true
+        })
+        .unwrap();
+        assert_eq!(asked, Some(first));
+        assert_eq!(
+            crate::db::repo::sessions::list_all_sessions(&database)
+                .unwrap()
+                .len(),
+            1
+        );
+        drop(database);
         fs::remove_dir_all(&context.app_dir).unwrap();
     }
 

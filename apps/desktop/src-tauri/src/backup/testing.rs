@@ -258,3 +258,22 @@ impl Drop for Pc {
         ledger::act_as(None);
     }
 }
+
+/// Writes the manifest of the backup at `backup_dir` again for the files it
+/// holds now, as if it had been made with them, for tests of what a sound
+/// manifest cannot tell.
+pub(crate) fn reseal(backup_dir: &Path) {
+    let mut manifest = super::read_manifest(backup_dir).unwrap();
+    for file in &mut manifest.files {
+        (file.bytes, file.sha256) = super::hash_file(&backup_dir.join(&file.path)).unwrap();
+    }
+    manifest.overall_checksum = super::compute_overall_checksum(
+        &manifest.backup_id,
+        &manifest.created_at,
+        &manifest.app_version,
+        &manifest.source_device_id,
+        &manifest.schema_migrations,
+        &manifest.files,
+    );
+    super::write_manifest(backup_dir, &manifest).unwrap();
+}

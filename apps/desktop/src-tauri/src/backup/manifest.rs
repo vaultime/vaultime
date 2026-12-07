@@ -2,27 +2,76 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use super::files::{
-    compute_overall_checksum, hash_file, is_artwork_path, resolve_manifest_file_path,
+    compute_overall_checksum, hash_file, is_artwork_path, resolve_manifest_file_path, sync_dir,
+    sync_written,
 };
-use super::{BACKUP_MANIFEST_FILE, BackupFileEntry, LocalBackupManifest};
+use super::{BACKUP_MANIFEST_FILE, BackupFileEntry, LocalBackupManifest, PARTIAL};
 use crate::constants::{BACKUP_VERSION, DATABASE_FILE};
 use crate::error::{Result, VaultimeError};
 use log::{info, warn};
-use std::fs::{self};
+use std::fs::{self, File};
+use std::io::Write;
 use std::path::Path;
 
+/// Writes the manifest, which makes the backup count as whole, so it goes
+/// last and through a passing file that reached the disk first: a power cut
+/// leaves the whole manifest or none, and never one ahead of the files it
+/// lists, which `copy_hashed` and the snapshot wrote to the disk already.
+/// The folder that holds the backup's own goes to the disk too, so a power
+/// cut never takes the backup's name.
 pub(super) fn write_manifest(backup_dir: &Path, manifest: &LocalBackupManifest) -> Result<()> {
     let manifest_path = backup_dir.join(BACKUP_MANIFEST_FILE);
     let manifest_json = serde_json::to_string_pretty(manifest).map_err(|error| {
         VaultimeError::Backup(format!("failed to serialize backup manifest: {error}"))
     })?;
-
-    fs::write(&manifest_path, manifest_json).map_err(|error| {
+    let passing = backup_dir.join(format!("{BACKUP_MANIFEST_FILE}{PARTIAL}"));
+    let written = sync_dir(backup_dir)
+        .and_then(|()| File::create(&passing))
+        .and_then(|mut file| {
+            file.write_all(manifest_json.as_bytes())?;
+            sync_written(&file)
+        })
+        .and_then(|()| fs::rename(&passing, &manifest_path))
+        .and_then(|()| sync_dir(backup_dir))
+        .and_then(|()| backup_dir.parent().map_or(Ok(()), sync_dir));
+    if written.is_err() {
+        let _ = fs::remove_file(&passing);
+    }
+    written.map_err(|error| {
         VaultimeError::Backup(format!(
             "failed to write backup manifest {}: {error}",
             manifest_path.display()
         ))
     })
+}
+
+/// Whether the backup in `backup_dir` would restore, as far as its manifest
+/// and its database tell: a manifest of a version this one reads, whose
+/// checksum matches the files it lists, and the database it lists intact.
+/// Its images are checked by the restore, which leaves out a damaged one.
+pub(super) fn checks_out(backup_dir: &Path) -> bool {
+    let Ok(manifest) = read_manifest(backup_dir) else {
+        return false;
+    };
+    let database_intact = manifest
+        .files
+        .iter()
+        .find(|file| file.path == DATABASE_FILE)
+        .is_some_and(|database| {
+            resolve_manifest_file_path(backup_dir, &database.path)
+                .is_ok_and(|path| is_intact(&path, database))
+        });
+    (1..=BACKUP_VERSION).contains(&manifest.backup_version)
+        && database_intact
+        && manifest.overall_checksum
+            == compute_overall_checksum(
+                &manifest.backup_id,
+                &manifest.created_at,
+                &manifest.app_version,
+                &manifest.source_device_id,
+                &manifest.schema_migrations,
+                &manifest.files,
+            )
 }
 
 /// Reads and checks the manifest. Returns it with the artwork files that

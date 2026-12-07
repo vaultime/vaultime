@@ -48,7 +48,13 @@ pub(super) fn export_database_snapshot(db: &Database, destination_path: &Path) -
         }
         None => db.with_conn(snapshot),
     }?;
-    leave_out_this_pc(destination_path)
+    leave_out_this_pc(destination_path)?;
+    // SQLite leaves the file of `VACUUM INTO` unsynced.
+    super::files::sync_file(destination_path).map_err(|error| {
+        VaultimeError::Backup(format!(
+            "failed to write the backup database to the disk: {error}"
+        ))
+    })
 }
 
 /// Clears what belongs to this PC alone from a snapshot, so no backup carries
