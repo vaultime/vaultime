@@ -78,7 +78,7 @@ pub(super) fn plan(
     let (device_name, candidates) =
         read_candidates(staged_db, &source, &trust, checked_with_taken_over)?;
     let mut preview = MergePreview {
-        backup_path: staged.backup_dir.to_string_lossy().into_owned(),
+        backup_path: staged.path.to_string_lossy().into_owned(),
         backup_created_at: staged.manifest.created_at.clone(),
         device_id: source.clone(),
         device_name,

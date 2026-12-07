@@ -185,6 +185,33 @@ fn a_backup_without_its_images_fetches_only_those_of_games_on_their_own() {
 }
 
 #[test]
+fn merges_a_backup_file_as_a_phone_saves_one() {
+    let desktop = Pc::new("desktop");
+    let phone = Pc::new("phone");
+    let game = phone.game("Celeste", None);
+    let session = phone.play(&game, 20);
+    let file = phone.context.app_dir.join("phone-backup.zip");
+    crate::backup::packed::export_backup_file(&phone.db, &phone.assets, &phone.context, &file)
+        .unwrap();
+
+    let preview = desktop.preview(&file).unwrap();
+    assert_eq!(preview.new_sessions, 1);
+    assert_eq!(Path::new(&preview.backup_path), file);
+    desktop.merge(&file, &[]);
+    assert_eq!(desktop.status(&session), STATUS_LOCAL);
+    let left: Vec<_> = fs::read_dir(&desktop.context.app_dir)
+        .unwrap()
+        .flatten()
+        .filter(|entry| entry.file_name().to_string_lossy().starts_with(".merge-"))
+        .collect();
+    assert!(left.is_empty(), "the unpacked copy goes");
+
+    let not_a_backup = phone.context.app_dir.join("notes.txt");
+    fs::write(&not_a_backup, "not a backup").unwrap();
+    assert!(desktop.preview(&not_a_backup).is_err());
+}
+
+#[test]
 fn takes_in_another_pcs_sessions_byte_for_byte_and_vouches_for_them() {
     let desktop = Pc::new("desktop");
     let laptop = Pc::new("laptop");

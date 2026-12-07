@@ -163,7 +163,7 @@ export const SAMPLE_POPUPS: SamplePopup[] = [
     path: "/settings",
     text: "Appearance",
     sources: ["features/settings/MergeDialog.tsx"],
-    open: click(/Pick a backup/),
+    open: click(/^Pick a folder$/),
     only: "desktop",
   },
   { name: "search", path: "/home?palette=1", text: "Active share", sources: ["features/shell/CommandPalette.tsx"], open: none },

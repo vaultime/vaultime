@@ -2,12 +2,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { CloudDownload, Laptop } from "lucide-react";
+import { CloudDownload, FileArchive, FolderOpen } from "lucide-react";
 import { Notice, PageRow, PageSection } from "@/components/layout/Page";
 import { Button } from "@/components/ui/button";
 import { useCloudSession } from "@/features/cloud/cloud-context";
 import { useLibrary } from "@/features/library/library-context";
-import { CAN, ANY_DEVICE, openFileDialog } from "@/lib/platform";
+import { CAN, ANY_DEVICE, DEVICE, openFile, openFileDialog } from "@/lib/platform";
 import * as api from "@/lib/tauri";
 import { formatLongDate } from "@/lib/time";
 import type { CloudPc, GameChoice, MergePreview, MergeSummary } from "@/lib/types";
@@ -16,6 +16,9 @@ import { describeError } from "@/lib/utils";
 import { plural } from "@/lib/words";
 import { MergeDialog } from "./MergeDialog";
 
+/** Backup files, as a phone saves them. Android also offers zips some apps mislabel. */
+const BACKUP_FILE = [{ name: "Vaultime backup", extensions: CAN.useFiles ? ["zip"] : ["zip", "application/octet-stream"] }];
+
 /** A merge on its way: its preview and where it reads again and merges. */
 interface PendingMerge {
   preview: MergePreview;
@@ -23,6 +26,8 @@ interface PendingMerge {
   mergeWith: (choices: GameChoice[], trustNewKeys: boolean) => Promise<MergeSummary>;
   /** What to do when the dialog closes without a merge. */
   dismiss?: () => void;
+  /** What to do once the dialog closed, with a merge or without. */
+  release?: () => void;
   fromCloud?: boolean;
 }
 
@@ -43,7 +48,10 @@ export function OtherPcsSection({ onError }: { onError: (message: string | null)
   }, [pending]);
   useEffect(
     () => () => {
-      if (open.current) open.current.dismiss?.();
+      if (open.current) {
+        open.current.dismiss?.();
+        open.current.release?.();
+      }
       open.current = false;
     },
     [],
@@ -81,7 +89,7 @@ export function OtherPcsSection({ onError }: { onError: (message: string | null)
     setMessage(null);
     const selected = await openFileDialog({ multiple: false, directory: true, title: `Pick a backup of another ${ANY_DEVICE}` });
     if (typeof selected !== "string") return;
-    setBusy("file");
+    setBusy("folder");
     try {
       setPending({
         preview: await api.previewMerge(selected),
@@ -89,6 +97,29 @@ export function OtherPcsSection({ onError }: { onError: (message: string | null)
         mergeWith: (choices, trustNewKeys) => api.mergeBackup(selected, choices, trustNewKeys),
       });
     } catch (error) {
+      onError(describeError(error));
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function pickBackupFile() {
+    onError(null);
+    setMessage(null);
+    const file = await openFile({ title: `Pick a backup file of another ${ANY_DEVICE}`, filters: BACKUP_FILE });
+    if (!file) return;
+    setBusy("file");
+    try {
+      const preview = await api.previewMerge(file.path);
+      if (open.current === false) return void file.release();
+      setPending({
+        preview,
+        readAgain: (trustNewKeys) => api.previewMerge(file.path, trustNewKeys),
+        mergeWith: (choices, trustNewKeys) => api.mergeBackup(file.path, choices, trustNewKeys),
+        release: () => void file.release(),
+      });
+    } catch (error) {
+      void file.release();
       onError(describeError(error));
     } finally {
       setBusy(null);
@@ -150,22 +181,32 @@ export function OtherPcsSection({ onError }: { onError: (message: string | null)
           );
         })}
       {cloudReady && cloudError && <Notice tone="warning">The cloud backups of other {ANY_DEVICE}s could not be read: {cloudError}</Notice>}
-      {CAN.useFiles ? (
+      {(CAN.useFiles || CAN.saveFiles) && (
         <PageRow
           label={`Merge a backup of another ${ANY_DEVICE}`}
-          hint={`Pick a backup made on the other ${ANY_DEVICE} to see what comes in.`}
+          hint={
+            CAN.useFiles
+              ? `Pick a backup folder made on the other ${ANY_DEVICE}, or a backup file such as a phone saves, to see what comes in.`
+              : `Pick a backup file another ${ANY_DEVICE} saved to see what comes in.`
+          }
         >
-          <Button variant="outline" size="sm" disabled={busy !== null} onClick={() => void pickBackup()}>
-            <Laptop className="size-3.5" />
-            {busy === "file" ? "Reading…" : "Pick a backup"}
+          {CAN.useFiles && (
+            <Button variant="outline" size="sm" disabled={busy !== null} onClick={() => void pickBackup()}>
+              <FolderOpen className="size-3.5" />
+              {busy === "folder" ? "Reading…" : "Pick a folder"}
+            </Button>
+          )}
+          <Button variant="outline" size="sm" disabled={busy !== null} onClick={() => void pickBackupFile()}>
+            <FileArchive className="size-3.5" />
+            {busy === "file" ? "Reading…" : "Pick a file"}
           </Button>
         </PageRow>
-      ) : (
-        !cloudReady && (
-          <p className="text-sm text-faint">
-            Backups of your other {ANY_DEVICE}s come in from the cloud, once cloud backup is on.
-          </p>
-        )
+      )}
+      {!CAN.useFiles && !cloudReady && (
+        <p className="text-sm text-faint">
+          Backups of your other {ANY_DEVICE}s come in once this {DEVICE} pairs with one of them under Devices at home, or
+          from the cloud once cloud backup is on.
+        </p>
       )}
       {message && <Notice>{message}</Notice>}
       {pending && (
@@ -176,9 +217,11 @@ export function OtherPcsSection({ onError }: { onError: (message: string | null)
           fromCloud={pending.fromCloud}
           onClose={() => {
             pending.dismiss?.();
+            pending.release?.();
             setPending(null);
           }}
           onMerged={(done) => {
+            pending.release?.();
             setPending(null);
             setMessage(done);
             refresh().catch(() => {});

@@ -9,7 +9,7 @@ import { LibraryContext } from "@/features/library/library-context";
 import type { CloudPc, MergePreview } from "@/lib/types";
 import { OtherPcsSection } from "./OtherPcsSection";
 
-const can = vi.hoisted(() => ({ useFiles: true }));
+const can = vi.hoisted(() => ({ useFiles: true, saveFiles: true }));
 vi.mock("@/lib/platform", async (original) => ({ ...(await original<object>()), CAN: can }));
 
 const LAPTOP: CloudPc = {
@@ -64,17 +64,29 @@ function renderSection(signedIn: Partial<CloudSessionContextValue> = {}) {
 }
 
 describe("the backups of other devices", () => {
-  it("come from a folder the player picks on a desktop", () => {
+  it("come from a folder or a file the player picks on a desktop", () => {
     can.useFiles = true;
+    can.saveFiles = true;
     renderSection();
-    expect(screen.getByRole("button", { name: "Pick a backup" })).toBeDefined();
+    expect(screen.getByRole("button", { name: "Pick a folder" })).toBeDefined();
+    expect(screen.getByRole("button", { name: "Pick a file" })).toBeDefined();
   });
 
-  it("come from the cloud on a phone, which opens no folders", () => {
+  it("come from a file, a pairing or the cloud on a phone, which opens no folders", () => {
     can.useFiles = false;
+    can.saveFiles = true;
     renderSection();
-    expect(screen.queryByRole("button", { name: "Pick a backup" })).toBeNull();
-    expect(screen.getByText(/come in from the cloud, once cloud backup is on/)).toBeDefined();
+    expect(screen.queryByRole("button", { name: "Pick a folder" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Pick a file" })).toBeDefined();
+    expect(screen.getByText(/pairs with one of them under Devices at home, or from the cloud once cloud backup is on/)).toBeDefined();
+  });
+
+  it("name pairing and the cloud where no file can be picked", () => {
+    can.useFiles = false;
+    can.saveFiles = false;
+    renderSection();
+    expect(screen.queryByRole("button", { name: "Pick a file" })).toBeNull();
+    expect(screen.getByText(/pairs with one of them under Devices at home/)).toBeDefined();
   });
 
   it("let go of a cloud preview's copy that comes after Settings closed", async () => {

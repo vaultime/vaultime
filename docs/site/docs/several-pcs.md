@@ -6,7 +6,7 @@ Play on more than one PC and bring it together in one history. Each PC keeps rec
 
 1. On the other PC, pick **Save a backup** under Settings, Local backups, and bring the backup folder over, on a USB stick or through a folder that syncs.
 2. On this PC, go to Settings, Other PCs and pick **Merge a backup of another PC**.
-3. Pick the backup. Vaultime shows what would come in before anything changes: new sessions, sessions that grew since the last merge, sessions that fail their check and the games that come along.
+3. Pick the backup folder with **Pick a folder**, or a backup file, as a phone saves one, with **Pick a file**. A phone picks a backup file. Vaultime shows what would come in before anything changes: new sessions, sessions that grew since the last merge, sessions that fail their check and the games that come along.
 4. Decide for each game whether it counts as the same game as one on this PC.
 5. Pick **Merge**.
 

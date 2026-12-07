@@ -42,9 +42,13 @@ use rusqlite::params;
 use serde::{Deserialize, Serialize};
 
 use super::cloud_merge::automatic_choices;
+use super::files::{extract_archive, holds_archive};
+use super::manifest::not_a_backup;
+use super::packed::is_backup_file;
 use super::{
-    LocalBackupManifest, auto, cleanup_staging_dir, create_dir, intact_artwork,
-    load_and_validate_manifest, open_staged_database, resolve_backup_dir, table_columns,
+    BACKUP_MANIFEST_FILE, LocalBackupManifest, auto, cleanup_staging_dir, create_dir,
+    intact_artwork, load_and_validate_manifest, open_staged_database, resolve_backup_dir,
+    table_columns,
 };
 use crate::AppContext;
 use crate::assets::AssetManager;
@@ -79,6 +83,8 @@ use plan::plan;
 
 /// The schema name a backup is attached under while it is copied.
 const SOURCE: &str = "merge_source";
+/// Where a backup file is unpacked in the folder of a staged backup.
+const UNPACKED: &str = "unpacked";
 
 /// Raised by every merge that took sessions in, so a backup that waited for
 /// the player before is tried again, as that may have let it in.
@@ -247,6 +253,9 @@ struct Staged {
     dir: PathBuf,
     db: Option<Database>,
     db_path: PathBuf,
+    /// The backup folder or file as the player picked it.
+    path: PathBuf,
+    /// The backup folder, unpacked into `dir` for a backup file.
     backup_dir: PathBuf,
     manifest: LocalBackupManifest,
     artwork: Vec<String>,
@@ -254,18 +263,34 @@ struct Staged {
 
 impl Staged {
     fn open(app_context: &AppContext, backup_path: &Path) -> Result<Self> {
-        let backup_dir = resolve_backup_dir(backup_path)?;
-        let (manifest, artwork) = load_and_validate_manifest(&backup_dir)?;
         let dir = app_context
             .app_dir
             .join(format!(".merge-{}", uuid::Uuid::new_v4()));
         create_dir(&dir)?;
+        // A backup file, as a phone saves one, is unpacked into the folder.
+        let read = if is_backup_file(backup_path) {
+            unpack(backup_path, &dir.join(UNPACKED))
+        } else {
+            resolve_backup_dir(backup_path)
+        }
+        .and_then(|backup_dir| {
+            let (manifest, artwork) = load_and_validate_manifest(&backup_dir)?;
+            Ok((backup_dir, manifest, artwork))
+        });
+        let (backup_dir, manifest, artwork) = match read {
+            Ok(read) => read,
+            Err(error) => {
+                cleanup_staging_dir(&dir);
+                return Err(error);
+            }
+        };
         let db_path = dir.join(DATABASE_FILE);
         // The folder goes again when this is dropped, also after a failure.
         let mut staged = Self {
             dir,
             db: None,
             db_path,
+            path: backup_path.to_path_buf(),
             backup_dir,
             manifest,
             artwork,
@@ -286,6 +311,25 @@ impl Staged {
     fn close(&mut self) {
         self.db = None;
     }
+}
+
+/// Unpacks the backup file at `path` into `into`, and says where the backup
+/// starts there: the folder itself, or the one folder in it, as a system
+/// zips a backup folder with its name.
+fn unpack(path: &Path, into: &Path) -> Result<PathBuf> {
+    if !holds_archive(path)? {
+        return Err(not_a_backup());
+    }
+    create_dir(into)?;
+    extract_archive(path, into)?;
+    if into.join(BACKUP_MANIFEST_FILE).is_file() {
+        return Ok(into.to_path_buf());
+    }
+    let entries: Vec<_> = fs::read_dir(into).into_iter().flatten().flatten().collect();
+    Ok(match entries.as_slice() {
+        [only] if only.path().is_dir() => only.path(),
+        _ => into.to_path_buf(),
+    })
 }
 
 impl Drop for Staged {
