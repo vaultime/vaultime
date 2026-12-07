@@ -313,7 +313,13 @@ export function DiscoverGamesDialog({
             </section>
           )}
 
-          {!scanned ? null : results.length === 0 ? (
+          {/* A scan takes a while, and it found nothing only once it is done. */}
+          {scanning ? (
+            <p role="status" className="flex items-center gap-2 text-sm text-faint">
+              <Loader2 className="size-4 shrink-0 animate-spin" />
+              Reading your launchers and looking through the usual game folders
+            </p>
+          ) : !scanned ? null : results.length === 0 ? (
             <p className="text-sm text-faint">No games found. You can still add any game by hand.</p>
           ) : (
             <div>

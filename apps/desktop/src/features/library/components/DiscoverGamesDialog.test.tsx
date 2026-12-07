@@ -113,3 +113,29 @@ describe("programs seen running in Discover", () => {
     await waitFor(() => expect(document.activeElement).toBe(scan));
   });
 });
+
+describe("a scan in Discover", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(api.listSeenGames).mockResolvedValue([]);
+    vi.mocked(api.discoverSteamGames).mockResolvedValue([]);
+    vi.mocked(api.discoverLauncherGames).mockResolvedValue([]);
+    vi.mocked(api.getDefaultScanPaths).mockResolvedValue([]);
+  });
+
+  it("says it looks while it runs, and that it found nothing only once it is done, also when scanned again", async () => {
+    render(<DiscoverGamesDialog open onOpenChange={() => {}} onImported={() => {}} />);
+    fireEvent.click(screen.getByRole("button", { name: "Start the scan" }));
+    expect(await screen.findByText("No games found. You can still add any game by hand.")).toBeTruthy();
+
+    let finish = () => {};
+    vi.mocked(api.discoverSteamGames).mockReturnValueOnce(new Promise((resolve) => (finish = () => resolve([]))));
+    fireEvent.click(screen.getByRole("button", { name: "Scan again" }));
+    expect((await screen.findByRole("status")).textContent).toContain("looking through the usual game folders");
+    expect(screen.queryByText(/No games found/)).toBeNull();
+
+    finish();
+    expect(await screen.findByText("No games found. You can still add any game by hand.")).toBeTruthy();
+    expect(screen.queryByRole("status")).toBeNull();
+  });
+});
