@@ -679,6 +679,10 @@ pub const PAIRING_STAGING_DIR: &str = ".paired-staging";
 /// Backups of a PC kept in the sync folder, older ones are deleted. Same as
 /// `SYNC_BACKUP_KEEP` in `lib/constants.ts`.
 pub const SYNC_BACKUP_KEEP: usize = 3;
+/// How long a backup in the sync folder waits for images it lists that a
+/// sync service has not brought yet, from when this PC first found them
+/// missing. After that it merges or restores without them.
+pub const SYNC_IMAGES_WAIT: Duration = Duration::from_hours(1);
 /// An unfinished automatic backup that started this long ago is left over
 /// from a crash, never one another PC is still writing or a sync service is
 /// still bringing in.

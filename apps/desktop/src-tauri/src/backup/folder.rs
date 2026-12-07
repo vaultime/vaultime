@@ -17,6 +17,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
+use std::time::Instant;
 
 use log::{info, warn};
 use serde::{Deserialize, Serialize};
@@ -32,7 +33,7 @@ use crate::AppContext;
 use crate::assets::{AssetManager, is_plain_name};
 use crate::constants::{
     AUTO_BACKUP_PREFIX, BACKUP_VERSION, DATABASE_FILE, SYNC_ARTWORK_DIR, SYNC_BACKUP_KEEP,
-    SYNC_DIR, SYNC_FOLDER_SETTING, SYNC_PC_FILE, SYNC_STAGING_DIR,
+    SYNC_DIR, SYNC_FOLDER_SETTING, SYNC_IMAGES_WAIT, SYNC_PC_FILE, SYNC_STAGING_DIR,
 };
 use crate::db::connection::Database;
 use crate::db::models::Device;
@@ -60,6 +61,10 @@ fn staging() -> MutexGuard<'static, ()> {
 /// what they hold, so the next check puts one together again only once
 /// that may let it in.
 static WAITING: Waiting = LazyLock::new(Mutex::default);
+
+/// Until when this PC waits for images the backups of a PC list, by PC,
+/// see `images_still_coming`.
+static IMAGES_AWAITED: LazyLock<Mutex<HashMap<String, Instant>>> = LazyLock::new(Mutex::default);
 
 /// The newest backup of a PC in the sync folder.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -451,6 +456,9 @@ fn staged(
         any_device!(),
         " is not whole in the sync folder yet. It may still be syncing."
     );
+    if images_still_coming(device_id, &manifest, &own.join(SYNC_ARTWORK_DIR)) {
+        return Err(VaultimeError::Invalid(still_coming.into()));
+    }
     if let Err(error) = put_together(
         &newest,
         &manifest,
@@ -464,6 +472,39 @@ fn staged(
     Ok(staged)
 }
 
+/// Whether images the newest backup of `device_id` lists, as `manifest`
+/// does, are not in `artwork` yet and this PC has waited less than
+/// `SYNC_IMAGES_WAIT` since a look first missed one, as a sync service brings
+/// files in any order. The wait starts again only once every image came, so
+/// newer backups never make it longer. After that the backups go without
+/// them, and later merges fill them in.
+fn images_still_coming(device_id: &str, manifest: &LocalBackupManifest, artwork: &Path) -> bool {
+    let missing = manifest
+        .files
+        .iter()
+        .filter(|file| is_artwork_path(&file.path) && is_checksum(&file.sha256))
+        .filter(|file| !artwork.join(&file.sha256).is_file())
+        .count();
+    let mut awaited = IMAGES_AWAITED
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    if missing == 0 {
+        awaited.remove(device_id);
+        return false;
+    }
+    let now = Instant::now();
+    let until = *awaited
+        .entry(device_id.to_owned())
+        .or_insert(now + SYNC_IMAGES_WAIT);
+    let waiting = now < until;
+    if !waiting {
+        info!(
+            "{missing} images of the sync folder backup of {device_id} did not come, it goes without them"
+        );
+    }
+    waiting
+}
+
 /// Puts together `backup` of a folder laid out as a PC's folder in the sync
 /// folder, with its images from `artwork`, in `staged`, and checks it. A
 /// backup not whole yet fails with `still_coming`.
@@ -474,6 +515,10 @@ pub(super) fn put_together(
     staged: &Path,
     still_coming: &'static str,
 ) -> Result<()> {
+    // A sync service may bring the manifest before the database.
+    if !backup.join(DATABASE_FILE).is_file() {
+        return Err(VaultimeError::Invalid(still_coming.into()));
+    }
     create_dir(staged)?;
     copy(&backup.join(DATABASE_FILE), &staged.join(DATABASE_FILE))?;
     copy(
@@ -1353,6 +1398,57 @@ mod tests {
                 .to_string()
                 .contains(concat!("Update Vaultime on this ", device!()))
         );
+
+        // A manifest that came before its database waits too.
+        fs::remove_file(copied.join(DATABASE_FILE)).unwrap();
+        let waiting = preview_merge(&desktop.db, &desktop.context, "laptop", false).unwrap_err();
+        assert!(waiting.to_string().contains("still be syncing"));
+    }
+
+    #[test]
+    fn images_still_syncing_are_waited_for_a_while() {
+        // A PC of its own, as the wait is kept by PC for the whole app.
+        let attic = Pc::new("attic");
+        let desktop = Pc::new("desktop");
+        let shared = attic.context.app_dir.join("Dropbox");
+        let root = sync_folder(&attic, &shared);
+        sync_folder(&desktop, &shared);
+        let game = played(&attic);
+        art(&attic, &game, "cover.jpg", b"cover");
+        publish(&attic.db, &back_up(&attic)).unwrap();
+        let image = fs::read_dir(root.join("attic").join(SYNC_ARTWORK_DIR))
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        let on_its_way = shared.join("on-its-way");
+        let preview = || preview_merge(&desktop.db, &desktop.context, "attic", false);
+
+        desktop.act();
+        fs::rename(&image, &on_its_way).unwrap();
+        let waiting = preview().unwrap_err();
+        assert!(waiting.to_string().contains("still be syncing"));
+        fs::rename(&on_its_way, &image).unwrap();
+        preview().unwrap();
+        discard(&desktop.context, "attic");
+
+        // A newer backup meanwhile makes the wait no longer, and one that
+        // does not come in time is left out.
+        fs::rename(&image, &on_its_way).unwrap();
+        preview().unwrap_err();
+        let until = IMAGES_AWAITED.lock().unwrap()["attic"];
+        attic.act();
+        attic.play(&game, 10);
+        publish(&attic.db, &back_up(&attic)).unwrap();
+        desktop.act();
+        // Copied in again, but not here yet.
+        fs::remove_file(&image).unwrap();
+        preview().unwrap_err();
+        assert_eq!(IMAGES_AWAITED.lock().unwrap()["attic"], until);
+        *IMAGES_AWAITED.lock().unwrap().get_mut("attic").unwrap() = Instant::now();
+        assert_eq!(preview().unwrap().new_sessions, 2);
+        discard(&desktop.context, "attic");
     }
 
     #[test]
