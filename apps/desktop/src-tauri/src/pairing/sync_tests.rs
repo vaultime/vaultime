@@ -53,6 +53,7 @@ impl Device {
             }),
             noted: Box::new(|| {}),
             home: Box::new(|| true),
+            networks: Box::new(Vec::new),
         });
         Self {
             key,
@@ -514,6 +515,7 @@ fn a_device_android_keeps_from_home_says_so_without_dialing() {
         merged: Box::new(|| {}),
         noted: Box::new(|| {}),
         home: Box::new(|| false),
+        networks: Box::new(Vec::new),
     };
     guest.act();
     let failed = device::sync_with(&kept_away, "host", Reading::Background).unwrap_err();

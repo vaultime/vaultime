@@ -31,6 +31,17 @@ fn mask(prefix: u8) -> u32 {
 }
 
 impl HomeNet {
+    /// The network at home this device has `address` in, of the prefix
+    /// `prefix`, none for an address that is no private one or a link
+    /// between two devices.
+    pub fn at_home(address: Ipv4Addr, prefix: u8, router: Option<[u8; 6]>) -> Option<Self> {
+        (address.is_private() && PREFIXES.contains(&prefix)).then_some(Self {
+            address,
+            prefix,
+            router,
+        })
+    }
+
     /// Whether `address` lies in this network.
     pub fn contains(&self, address: Ipv4Addr) -> bool {
         (u32::from(address) ^ u32::from(self.address)) & mask(self.prefix) == 0
@@ -75,13 +86,8 @@ struct Neighbor {
 fn home(interfaces: &[Interface], routes: &[Route], neighbors: &[Neighbor]) -> Vec<HomeNet> {
     let mut found = Vec::new();
     for interface in interfaces {
-        if !interface.address.is_private() || !PREFIXES.contains(&interface.prefix) {
+        let Some(net) = HomeNet::at_home(interface.address, interface.prefix, None) else {
             continue;
-        }
-        let net = HomeNet {
-            address: interface.address,
-            prefix: interface.prefix,
-            router: None,
         };
         let Some(route) = routes.iter().find(|route| {
             route.link == interface.link
@@ -635,6 +641,13 @@ mod tests {
         assert_eq!(net.broadcast(), Ipv4Addr::new(192, 168, 71, 255));
         assert!(net.contains(Ipv4Addr::new(192, 168, 70, 3)));
         assert!(!net.contains(Ipv4Addr::new(192, 168, 72, 3)));
+        // A phone's addresses count as Android tells them, the same way.
+        assert_eq!(HomeNet::at_home(net.address, net.prefix, None), Some(net));
+        assert_eq!(
+            HomeNet::at_home(Ipv4Addr::new(100, 64, 1, 2), 10, None),
+            None
+        );
+        assert_eq!(HomeNet::at_home(net.address, 31, None), None);
         assert_eq!(prefix_of(Ipv4Addr::new(255, 255, 252, 0)), Some(22));
         assert_eq!(prefix_of(Ipv4Addr::new(255, 0, 255, 0)), None);
         assert_eq!(prefix_of(Ipv4Addr::UNSPECIFIED), Some(0));

@@ -14,6 +14,7 @@ use serde::Serialize;
 
 use super::Reading;
 use super::host::{note_failed_half, note_merged};
+use super::net::HomeNet;
 use super::pair::{Introduction, Ledger};
 use super::pins::{self, Pin, Role};
 use super::sync;
@@ -74,6 +75,16 @@ fn home_allowed<R: tauri::Runtime>(_: &tauri::AppHandle<R>) -> bool {
     true
 }
 
+#[cfg(target_os = "android")]
+fn networks<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Vec<HomeNet> {
+    crate::phone::network::home_networks(app)
+}
+
+#[cfg(not(target_os = "android"))]
+fn networks<R: tauri::Runtime>(_: &tauri::AppHandle<R>) -> Vec<HomeNet> {
+    super::net::home_networks()
+}
+
 /// The devices this one paired with. A backup that waited for the player
 /// shows as waiting only while nothing as new of its device came in
 /// another way since.
@@ -103,6 +114,8 @@ pub struct Local {
     /// Whether this device may reach devices at home now, which Android
     /// 17 and later ask the player for.
     pub home: Box<dyn Fn() -> bool + Send + Sync>,
+    /// The networks at home this device is in now.
+    pub networks: Box<dyn Fn() -> Vec<HomeNet> + Send + Sync>,
 }
 
 impl Local {
@@ -114,7 +127,7 @@ impl Local {
         assets: AssetManager,
         context: AppContext,
     ) -> std::sync::Arc<Self> {
-        let (merged, noted, home) = (app.clone(), app.clone(), app.clone());
+        let (merged, noted, home, networks) = (app.clone(), app.clone(), app.clone(), app.clone());
         std::sync::Arc::new(Self {
             db,
             assets,
@@ -126,6 +139,7 @@ impl Local {
                 let _ = tauri::Emitter::emit(&noted, PAIRING_CHANGED_EVENT, ());
             }),
             home: Box::new(move || home_allowed(&home)),
+            networks: Box::new(move || self::networks(&networks)),
         })
     }
 }

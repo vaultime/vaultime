@@ -6,6 +6,7 @@ package org.vaultime.app
 import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.ConnectivityManager
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
@@ -15,8 +16,10 @@ import app.tauri.annotation.Permission
 import app.tauri.annotation.PermissionCallback
 import app.tauri.annotation.TauriPlugin
 import app.tauri.plugin.Invoke
+import app.tauri.plugin.JSArray
 import app.tauri.plugin.JSObject
 import app.tauri.plugin.Plugin
+import java.net.Inet4Address
 
 private const val LOCAL_NETWORK = "android.permission.ACCESS_LOCAL_NETWORK"
 
@@ -50,6 +53,32 @@ class NetworkPlugin(private val activity: Activity) : Plugin(activity) {
 
   @PermissionCallback
   fun localNetworkAnswered(invoke: Invoke) = answer(invoke)
+
+  /**
+   * The phone's networks at home: its IPv4 addresses on Wi-Fi or Ethernet with the length of
+   * their prefix, never on mobile data or through a VPN, as Android tells them without a
+   * permission.
+   */
+  @Command
+  fun homeNetworks(invoke: Invoke) {
+    val manager = activity.getSystemService(ConnectivityManager::class.java)
+    val networks = JSArray()
+    // Only this lists the networks beside the one a running VPN stands for.
+    @Suppress("DEPRECATION")
+    val all = manager.allNetworks
+    for (network in all) {
+      val capabilities = manager.getNetworkCapabilities(network) ?: continue
+      if (!HomeTransport.at(capabilities::hasTransport)) {
+        continue
+      }
+      val link = manager.getLinkProperties(network) ?: continue
+      for (address in link.linkAddresses) {
+        val ip = address.address as? Inet4Address ?: continue
+        networks.put(JSObject().put("address", ip.hostAddress).put("prefix", address.prefixLength))
+      }
+    }
+    invoke.resolve(JSObject().put("networks", networks))
+  }
 
   /** Opens Vaultime's page in Android's settings, once the player said no too often to be asked. */
   @Command

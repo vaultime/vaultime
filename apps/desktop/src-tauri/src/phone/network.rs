@@ -14,6 +14,8 @@ use tauri::{AppHandle, Manager, State, Wry};
 use crate::cloud::home::at_home;
 use crate::commands::on_blocking_pool;
 use crate::error::{Result, VaultimeError};
+#[cfg(target_os = "android")]
+use crate::pairing::net::HomeNet;
 
 /// The Kotlin side of the plugin.
 pub(crate) struct Network(PluginHandle<Wry>);
@@ -54,6 +56,40 @@ impl Network {
 pub(crate) fn home_allowed<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> bool {
     app.try_state::<Network>()
         .is_none_or(|network| network.granted("localNetwork").unwrap_or(true))
+}
+
+/// The phone's networks at home as Android tells them: its addresses on
+/// Wi-Fi or Ethernet, never on mobile data or through a VPN. Android tells
+/// no router without the location permission, which Vaultime never asks
+/// for, so a phone knows a network by its range alone.
+#[cfg(target_os = "android")]
+pub(crate) fn home_networks<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Vec<HomeNet> {
+    #[derive(Deserialize)]
+    struct Found {
+        networks: Vec<Address>,
+    }
+    #[derive(Deserialize)]
+    struct Address {
+        address: std::net::Ipv4Addr,
+        prefix: u8,
+    }
+    let Some(network) = app.try_state::<Network>() else {
+        return Vec::new();
+    };
+    match network
+        .0
+        .run_mobile_plugin::<Found>("homeNetworks", json!({}))
+    {
+        Ok(found) => found
+            .networks
+            .into_iter()
+            .filter_map(|found| HomeNet::at_home(found.address, found.prefix, None))
+            .collect(),
+        Err(error) => {
+            log::warn!("the phone did not tell its networks: {error}");
+            Vec::new()
+        }
+    }
 }
 
 /// Whether Vaultime may reach the server at `address` without asking.
