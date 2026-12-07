@@ -5,9 +5,10 @@ name: Release
 
 # A version tag runs the CI checks, publishes the server image, builds the
 # Windows and Linux installers, the Android app and a macOS preview, and
-# installs and starts the Windows setup, and the Linux packages on several
-# distros. Once all of that passed, the server image included, it uploads the
-# installers to the download server and makes the GitHub release. The builds
+# installs and starts the Windows setup, the Linux packages on several
+# distros and the Android app in the emulator. Once all of that passed, the
+# server image included, it uploads the installers to the download server
+# and makes the GitHub release. The builds
 # only keep their files as workflow artifacts, so the release is made once, by
 # the publish job. A manual run does all of it but the server image, the
 # upload and the release.
@@ -340,6 +341,75 @@ jobs:
           path: apk/*.apk
           if-no-files-found: error
 
+  # The release APKs start in the emulator as the debug one does in CI,
+  # signed and shrunk as players get them: the one for x86_64, which backs up
+  # to a server too, then the one for both chips that the website offers.
+  android-smoke:
+    name: Start the APKs (Android)
+    needs: android
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        shell: bash
+    # For the server the phone in the emulator backs up to.
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: vaultime
+          POSTGRES_PASSWORD: tests
+          POSTGRES_DB: vaultime
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U vaultime"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 15
+    env:
+      DATABASE_URL: postgres://vaultime:tests@127.0.0.1:5432/vaultime
+      # Where the phone reaches that server, through adb reverse.
+      VAULTIME_TEST_SERVER: localhost:8443
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      # Only the pinned Rust stays, as the runner's own would split the cache
+      # key whenever an image update moves it. It stops being the default
+      # first, so rustup removes it without a warning.
+      - run: rustup toolchain install && rustup default none && rustup toolchain uninstall stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: apps/api
+          # Saved from main only, which every branch restores, so the caches of
+          # branches and tags never push those of main out of GitHub's 10 GB.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: vaultime-android
+          path: apk
+      - name: Find the APKs
+        run: |
+          shopt -s nullglob
+          x86=(apk/*_android-x86_64.apk)
+          both=(apk/*_android.apk)
+          if [ "${#x86[@]}" -ne 1 ] || [ "${#both[@]}" -ne 1 ]; then
+            ls -l apk
+            echo "::error::Expected one APK for x86_64 and one for both chips."
+            exit 1
+          fi
+          echo "APKS=${x86[0]} ${both[0]}" >> "$GITHUB_ENV"
+      - uses: ./.github/actions/android-emulator
+        with:
+          apks: ${{ env.APKS }}
+          screenshot: vaultime-release.png
+      # Named apart from the vaultime-* artifacts the publish job gathers.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: always()
+        with:
+          name: android-release-screens
+          path: vaultime-release*.png
+          if-no-files-found: ignore
+          retention-days: 7
+
   # A preview for Apple silicon and Intel Macs, kept as a workflow artifact
   # and never published until someone tested its tracking on a real Mac. It
   # is signed only ad hoc, so macOS asks before it opens the first time, and
@@ -406,7 +476,7 @@ jobs:
   # its files here.
   publish:
     name: Publish release
-    needs: [windows, linux, linux-smoke, android, server-image]
+    needs: [windows, linux, linux-smoke, android, android-smoke, server-image]
     if: ${{ !failure() && !cancelled() }}
     runs-on: ubuntu-24.04
     permissions:

@@ -511,7 +511,9 @@ above all in tracking and integrity code.
   sits in plain functions they reach. `packaging/android/smoke-test.sh`
   starts an APK with adb. CI clippy-checks the core for
   `aarch64-linux-android` and runs the APK in the emulator, including a
-  cloud backup against a server with a certificate of its own.
+  cloud backup against a server with a certificate of its own, and a release
+  runs its own APKs there the same way before it publishes them
+  (`.github/actions/android-emulator`).
 - A release signs with the key at `VAULTIME_ANDROID_KEYSTORE`, which the
   release workflow takes from its secrets and needs for a tag, and a build
   without it with the debug key. A new key makes players uninstall, so the

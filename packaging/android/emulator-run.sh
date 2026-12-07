@@ -2,20 +2,27 @@
 # SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-# Runs smoke-test.sh on the emulator CI started, with the test server of
-# VAULTIME_TEST_SERVER carried to it when one is set. When the check fails,
+# Runs smoke-test.sh on the emulator CI started for each APK named, the
+# first with the test server of VAULTIME_TEST_SERVER carried to it when one
+# is set, each next one on a fresh install without it, as the first already
+# backed up. Screenshots of a next one carry its name. When a check fails,
 # it says whether the emulator still runs, what adb sees, how much memory
 # and disk the runner has left and what the kernel ended for memory, so the
 # log tells an emulator that died, whose own output stands above, from a
-# fault of the app. It never runs the check again.
+# fault of the app. It never runs a check again.
 #
-#   packaging/android/emulator-run.sh <apk> <screenshot.png>
+#   packaging/android/emulator-run.sh <screenshot.png> <apk> [apk ...]
 set -euo pipefail
 
-usage="usage: emulator-run.sh <apk> <screenshot.png>"
-apk=${1:?$usage}
-shot=${2:?$usage}
+usage="usage: emulator-run.sh <screenshot.png> <apk> [apk ...]"
+shot=${1:?$usage}
+shift
+if [ "$#" -eq 0 ]; then
+  echo "$usage" >&2
+  exit 1
+fi
 here=$(cd "$(dirname "$0")" && pwd)
+package=org.vaultime.app
 
 # What the runner shows of the emulator and of its own room.
 describe_runner() {
@@ -36,14 +43,29 @@ describe_runner() {
   fi
 }
 
+# Starts the first APK as it comes, with the server.
+first() {
+  if [ -n "${VAULTIME_TEST_SERVER:-}" ]; then
+    local port=${VAULTIME_TEST_SERVER##*:}
+    adb reverse "tcp:$port" "tcp:$port" || return
+  fi
+  bash "$here/smoke-test.sh" "$1" "$shot"
+}
+
+# Starts a next APK on a fresh install, without the server.
+next() {
+  echo "== $(basename "$1")"
+  adb uninstall "$package" >/dev/null || return
+  VAULTIME_TEST_SERVER='' bash "$here/smoke-test.sh" "$1" "${shot%.png}-$(basename "$1" .apk).png"
+}
+
 status=0
-if [ -n "${VAULTIME_TEST_SERVER:-}" ]; then
-  port=${VAULTIME_TEST_SERVER##*:}
-  adb reverse "tcp:$port" "tcp:$port" || status=$?
-fi
-if [ "$status" -eq 0 ]; then
-  bash "$here/smoke-test.sh" "$apk" "$shot" || status=$?
-fi
+first "$1" || status=$?
+shift
+for apk in "$@"; do
+  [ "$status" -eq 0 ] || break
+  next "$apk" || status=$?
+done
 if [ "$status" -ne 0 ]; then
   describe_runner
 fi

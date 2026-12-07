@@ -1,18 +1,21 @@
 # SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-# Starts an APK in the emulator with packaging/android/smoke-test.sh, which
-# also backs up to a Vaultime server started here. CI and the release share
-# it. The job brings the pinned Rust, for the server, the PostgreSQL service
-# at DATABASE_URL and VAULTIME_TEST_SERVER, where the phone reaches the
-# server through adb reverse.
+# Starts APKs in the emulator with packaging/android/smoke-test.sh, the
+# first of which also backs up to a Vaultime server started here. CI and the
+# release share it. The job brings the pinned Rust, for the server, the
+# PostgreSQL service at DATABASE_URL and VAULTIME_TEST_SERVER, where the
+# phone reaches the server through adb reverse.
 
-name: Start the APK in the emulator
-description: Starts a Vaultime server, then the APK in the emulator, which backs up to it.
+name: Start the APKs in the emulator
+description: Starts a Vaultime server, then the APKs in the emulator, the first of which backs up to it.
 
 inputs:
-  apk:
-    description: The APK to start, built for x86_64.
+  apks:
+    description: >-
+      The APKs to start, separated by spaces, each built for x86_64 among
+      others. The first backs up to the server, each next one starts on a
+      fresh install.
     required: true
   screenshot:
     description: Where the smoke test saves what the screen shows at the start.
@@ -104,7 +107,7 @@ runs:
         arch: x86_64
         target: google_apis
         disable-animations: true
-        script: bash packaging/android/emulator-run.sh "${{ inputs.apk }}" "${{ inputs.screenshot }}"
+        script: bash packaging/android/emulator-run.sh "${{ inputs.screenshot }}" ${{ inputs.apks }}
     - name: Check the server took the phone's backup
       shell: bash
       run: |

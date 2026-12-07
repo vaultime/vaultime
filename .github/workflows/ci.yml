@@ -326,7 +326,7 @@ jobs:
       # A server for the phone to back up to, and the APK in the emulator.
       - uses: ./.github/actions/android-emulator
         with:
-          apk: ${{ env.APK }}
+          apks: ${{ env.APK }}
           screenshot: vaultime-android.png
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: always()
