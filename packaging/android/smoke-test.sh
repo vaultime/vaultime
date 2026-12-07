@@ -98,37 +98,92 @@ adb() {
   return 255
 }
 
-# Puts a system setting back as it was, unset included.
+# Puts a system setting back as it was, unset included, and reads it again
+# to see that it took: the value it had, or for one that was unset anything
+# but the value the check set, as Android may write its default in its place.
 put_back() {
+  local now
   if [ "$2" = null ]; then
-    adb shell settings delete system "$1" >/dev/null
+    adb shell settings delete system "$1" >/dev/null || return 1
   else
-    adb shell settings put system "$1" "$2"
+    adb shell settings put system "$1" "$2" || return 1
+  fi
+  now=$(adb shell settings get system "$1") || return 1
+  now=${now%$'\r'}
+  if [ "$2" = null ]; then
+    [ "$now" != "$3" ]
+  else
+    [ "$now" = "$2" ]
   fi
 }
 
-# System settings a check changed, each with what it was, put back however
-# the script ends, as this may be a phone.
+# The display size wm overrides the screen's own with, or reset for none.
+density_override() {
+  local densities override
+  densities=$(adb shell wm density) || return 1
+  override=$(sed -nE 's/^Override density: ([0-9]+)\r?$/\1/p' <<<"$densities")
+  echo "${override:-reset}"
+}
+
+# Puts the display size back and reads it again to see that it took.
+put_back_density() {
+  local now
+  adb shell wm density "$1" >/dev/null || return 1
+  now=$(density_override) || return 1
+  [ "$now" = "$1" ]
+}
+
+# System settings a check changed, each with what it was and what the check
+# set, put back however the script ends, as this may be a phone.
 changed=()
 change() {
-  changed+=("$1 $(adb shell settings get system "$1" | tr -d '\r')")
+  local before
+  before=$(adb shell settings get system "$1")
+  changed+=("$1 ${before%$'\r'} $2")
   adb shell settings put system "$1" "$2"
 }
 # The display size a check changed from, a phone's own included, or reset
 # where it had none, which wm puts back.
 density_before=""
+# Puts back what the checks changed and fails when any of it did not take,
+# naming it, so a phone is never left changed without a word. What did not
+# take stays listed for the next try. A device that left adb ends it at
+# once, after the short wait of the adb wrapper, rather than once for each
+# setting.
 restore() {
-  local i
-  for ((i = ${#changed[@]} - 1; i >= 0; i--)); do
-    put_back "${changed[i]%% *}" "${changed[i]#* }" || true
-  done
-  changed=()
-  if [ -n "$density_before" ]; then
-    adb shell wm density "$density_before" >/dev/null || true
-    density_before=""
+  local i name was set failed=()
+  [ "${#changed[@]}" -gt 0 ] || [ -n "$density_before" ] || return 0
+  if ! device_here; then
+    echo "the device left adb, so these stay as the checks set them: ${changed[*]%% *} ${density_before:+display size}" >&2
+    return 1
   fi
+  for ((i = ${#changed[@]} - 1; i >= 0; i--)); do
+    read -r name was set <<<"${changed[i]}"
+    if ! put_back "$name" "$was" "$set"; then
+      echo "could not put back $name to $was" >&2
+      failed=("${changed[i]}" "${failed[@]}")
+    fi
+  done
+  changed=("${failed[@]}")
+  if [ -n "$density_before" ]; then
+    if put_back_density "$density_before"; then
+      density_before=""
+    else
+      echo "could not put back the display size to $density_before" >&2
+      failed+=(density)
+    fi
+  fi
+  [ "${#failed[@]}" -eq 0 ]
 }
-trap restore EXIT
+# Keeps the status the script ends with, or fails a passing one whose
+# settings did not go back.
+# shellcheck disable=SC2317,SC2329 # the trap below runs it
+finish() {
+  local code=$?
+  restore || { [ "$code" -ne 0 ] || code=1; }
+  exit "$code"
+}
+trap finish EXIT
 
 # What the screen shows, as Android's accessibility tree reads the page.
 screen() {
@@ -419,7 +474,7 @@ for _ in $(seq "$change_budget"); do
   awk -v width="${turned_width:-0}" -v height="${turned_height:-0}" 'BEGIN { exit !(width > height && height > 0) }' && break
   sleep 1
 done
-restore
+restore || status=1
 grep "page environment" <<<"$turned" | tail -n 1 || true
 grep -q "the page took it: true" <<<"$turned" || { echo "the page did not hear where the bars are after turning"; status=1; }
 awk -v width="${turned_width:-0}" -v height="${turned_height:-0}" 'BEGIN { exit !(width > height && height > 0) }' ||
@@ -434,7 +489,7 @@ change font_scale 2.0
 scaled=$(log_once "--os-text-scale 2.00, the page took it: true")
 sleep "$paint_wait"
 adb exec-out screencap -p > "$large_text_shot"
-restore
+restore || status=1
 grep "page environment" <<<"$scaled" | tail -n 1 || true
 grep -q -- "--os-text-scale 2.00, the page took it: true" <<<"$scaled" || { echo "the page did not hear of the larger text"; status=1; }
 grep -q "page environment attached" <<<"$scaled" && { echo "Vaultime started its page anew when the text grew"; status=1; }
@@ -458,7 +513,7 @@ if [ -n "$current" ] && [ -n "$narrow_before" ]; then
     awk -v before="$narrow_before" -v after="${narrow_after:-0}" 'BEGIN { exit !(after > 0 && after < before) }' && break
     sleep 1
   done
-  restore
+  restore || status=1
   grep "page environment" <<<"$denser" | tail -n 1 || true
   awk -v before="$narrow_before" -v after="${narrow_after:-0}" 'BEGIN { exit !(after > 0 && after < before) }' ||
     { echo "the page did not hear of the larger display size"; status=1; }
