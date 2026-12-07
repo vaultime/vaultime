@@ -4,7 +4,8 @@
 use super::{ActiveSession, GameObservation, TrackingSettings};
 use crate::constants::{
     CHECKPOINT_INTERVAL, CLOCK_BACKWARDS_TOLERANCE_MS, CLOCK_STEP_TOLERANCE_MS,
-    CLOCK_TOTAL_DRIFT_TOLERANCE_MS, FOREGROUND_GRACE, MAX_TICK_GAP_MS, SUSPEND_DETECT_MS,
+    CLOCK_TOTAL_DRIFT_TOLERANCE_MS, FOREGROUND_GRACE, MAX_TICK_GAP_MS, POLL_INTERVAL,
+    SUSPEND_DETECT_MS,
 };
 use crate::db::connection::Database;
 use crate::db::repo::sessions;
@@ -100,20 +101,12 @@ pub(super) fn apply_observation(
         return Ok(());
     }
 
-    // The previous tick, where a checkpoint that closes a stretch belongs.
-    let previous_wall = session.last_wall_at;
     // The clocks move on only once the checkpoint, gap or flag before them
     // was stored, so a tick whose write fails is taken again in full by the
     // next one. A flag it found stays pending until stored, as the retaken
     // tick may hold too small a step to find it again.
-    let move_clocks = |session: &mut ActiveSession, tick_at: Instant| {
-        session.last_tick_at = tick_at;
-        session.last_wall_at = current_wall;
-        session.last_asleep_ms = clocks.asleep_ms;
-        session.last_waited_ms = clocks.waited_ms;
-    };
-
     if elapsed.is_gap() {
+        let previous_wall = session.last_wall_at;
         save_checkpoint(db, session, previous_wall, now)?;
         sessions::record_tracking_gap(
             db,
@@ -123,48 +116,102 @@ pub(super) fn apply_observation(
             delta_ms,
             current_wall,
         )?;
-        move_clocks(session, now);
+        session.last_tick_at = now;
+        session.last_wall_at = current_wall;
+        session.last_asleep_ms = clocks.asleep_ms;
+        session.last_waited_ms = clocks.waited_ms;
         session.skipped_wall_ms += wall_delta_ms.max(0);
+        // Input before a sleep tells nothing of the time after it.
+        session.last_input_at = None;
         return Ok(());
     }
 
-    let active = should_count_as_active(
+    let last_input = match activity_snapshot.idle {
+        IdleTime::Read(idle_for) | IdleTime::AtMost(idle_for) => now.checked_sub(idle_for),
+        IdleTime::Unknown => None,
+    };
+    let parts = tick_parts(
         session,
         observation,
         tracking_settings,
         activity_snapshot,
-        now,
+        last_input,
+        delta_ms,
     );
+    // Each part counts as a tick of its own that ends where the next begins,
+    // the last one at the clocks of this tick. A step of the wall clock
+    // shows in the last part, as when it happened is not known.
+    let count = parts.len();
+    for (index, (active, part_ms)) in parts.into_iter().enumerate() {
+        let last = index + 1 == count;
+        let part_end = if last {
+            (now, current_wall)
+        } else {
+            (
+                session.last_tick_at + Duration::from_millis(part_ms.unsigned_abs()),
+                (session.last_wall_at + chrono::Duration::milliseconds(part_ms)).min(current_wall),
+            )
+        };
+        count_part(db, session, active, part_ms, part_end, clocks, last)?;
+    }
+    if last_input.is_some() {
+        session.last_input_at = last_input;
+    }
+    Ok(())
+}
+
+/// Counts `part_ms` as active or idle time that ended at `(now, wall)`, the
+/// `last` part of the tick of `clocks`.
+fn count_part(
+    db: &Database,
+    session: &mut ActiveSession,
+    active: bool,
+    part_ms: i64,
+    (now, current_wall): (Instant, DateTime<Utc>),
+    clocks: &Clocks,
+    last: bool,
+) -> crate::error::Result<()> {
+    let wall_delta_ms = current_wall
+        .signed_duration_since(session.last_wall_at)
+        .num_milliseconds();
     // The time between two checkpoints stays all active or all idle.
     if session
         .last_tick_active
         .is_some_and(|was_active| was_active != active)
     {
+        let previous_wall = session.last_wall_at;
         save_checkpoint(db, session, previous_wall, now)?;
     }
-    let runtime_ms = session.runtime_ms + delta_ms;
+    let runtime_ms = session.runtime_ms + part_ms;
     let wall_elapsed_ms = current_wall
         .signed_duration_since(session.started_at_wall)
         .num_milliseconds()
         .max(0);
     let drift_ms = wall_elapsed_ms - session.skipped_wall_ms - runtime_ms;
 
-    if let Some(reason) = detect_integrity_reason(wall_delta_ms, delta_ms, drift_ms) {
+    if let Some(reason) = detect_integrity_reason(wall_delta_ms, part_ms, drift_ms) {
         session.pending_flag.get_or_insert(reason);
     }
     let flagged = store_pending_flag(db, session, runtime_ms, wall_elapsed_ms, drift_ms)?;
 
     // Only whole milliseconds count, so the rest stays for the next tick
     // and the drift check never sees it pile up.
-    let counted_to = session.last_tick_at + Duration::from_millis(delta_ms.unsigned_abs());
-    move_clocks(session, counted_to);
+    session.last_tick_at += Duration::from_millis(part_ms.unsigned_abs());
+    session.last_wall_at = current_wall;
+    // The sleep and the wait move on with the last part only, so a write
+    // that fails before it leaves the rest of the tick to the next one with
+    // the wait that explains it.
+    if last {
+        session.last_asleep_ms = clocks.asleep_ms;
+        session.last_waited_ms = clocks.waited_ms;
+    }
     session.last_tick_active = Some(active);
 
     session.runtime_ms = runtime_ms;
     if active {
-        session.active_ms += delta_ms;
+        session.active_ms += part_ms;
     } else {
-        session.idle_ms += delta_ms;
+        session.idle_ms += part_ms;
     }
     session.last_checkpoint_fields = Checkpoint {
         runtime_ms,
@@ -178,6 +225,81 @@ pub(super) fn apply_observation(
         save_checkpoint(db, session, current_wall, now)?;
     }
     Ok(())
+}
+
+/// The active and idle parts of a tick of `delta_ms`, in their order. A tick
+/// no longer than the idle threshold and one poll interval counts as a
+/// whole, by how it ends, as every tick at the lowest threshold is longer
+/// than the threshold alone. A longer one, as when the tracker waited on the
+/// database, holds input that the idle time read at its end cannot tell. So
+/// it counts as active only up to the threshold after the inputs known, the
+/// last one before it and the one `last_input` read at its end, and idle
+/// elsewhere. Where the game's window does not count, or the idle time at
+/// its end does not prove that no input came after it, it counts as a whole.
+pub(super) fn tick_parts(
+    session: &ActiveSession,
+    observation: GameObservation,
+    tracking_settings: &TrackingSettings,
+    activity_snapshot: &ActivitySnapshot,
+    last_input: Option<Instant>,
+    delta_ms: i64,
+) -> Vec<(bool, i64)> {
+    let tick_at = session.last_tick_at + Duration::from_millis(delta_ms.unsigned_abs());
+    let threshold_ms = tracking_settings.idle_threshold.as_millis() as i64;
+    let split = delta_ms > threshold_ms + POLL_INTERVAL.as_millis() as i64
+        && activity_snapshot.idle.is_read()
+        && window_counts(
+            session,
+            observation,
+            tracking_settings,
+            activity_snapshot,
+            tick_at,
+        );
+    if !split {
+        let active = should_count_as_active(
+            session,
+            observation,
+            tracking_settings,
+            activity_snapshot,
+            tick_at,
+        );
+        return vec![(active, delta_ms)];
+    }
+    // Where each input's active time lies, in milliseconds since the tick
+    // before, cut to this tick.
+    let start = session.last_tick_at;
+    let offset = |at: Instant| match at.checked_duration_since(start) {
+        Some(after) => after.as_millis() as i64,
+        None => -(start.duration_since(at).as_millis() as i64),
+    };
+    let covered: Vec<(i64, i64)> = [session.last_input_at, last_input]
+        .into_iter()
+        .flatten()
+        .map(|input| {
+            let input = offset(input);
+            (
+                input.clamp(0, delta_ms),
+                (input + threshold_ms).clamp(0, delta_ms),
+            )
+        })
+        .filter(|(from, to)| from < to)
+        .collect();
+    let mut bounds: Vec<i64> = covered.iter().flat_map(|&(from, to)| [from, to]).collect();
+    bounds.extend([0, delta_ms]);
+    bounds.sort_unstable();
+    bounds.dedup();
+    let mut parts: Vec<(bool, i64)> = Vec::new();
+    for pair in bounds.windows(2) {
+        let (from, to) = (pair[0], pair[1]);
+        let active = covered
+            .iter()
+            .any(|&(start, end)| start <= from && to <= end);
+        match parts.last_mut() {
+            Some((kind, ms)) if *kind == active => *ms += to - from,
+            _ => parts.push((active, to - from)),
+        }
+    }
+    parts
 }
 
 /// Flags the session Suspicious for the reason a clock check left pending,
@@ -243,25 +365,53 @@ pub(super) fn should_count_as_active(
     activity_snapshot: &ActivitySnapshot,
     now: Instant,
 ) -> bool {
+    !away_by_input(
+        session,
+        observation,
+        tracking_settings,
+        activity_snapshot,
+        now,
+    ) && window_counts(
+        session,
+        observation,
+        tracking_settings,
+        activity_snapshot,
+        now,
+    )
+}
+
+/// Whether the player counts as away by the time since the last input, or
+/// by the game's CPU use where that does not read.
+fn away_by_input(
+    session: &ActiveSession,
+    observation: GameObservation,
+    tracking_settings: &TrackingSettings,
+    activity_snapshot: &ActivitySnapshot,
+    now: Instant,
+) -> bool {
     let threshold = tracking_settings.idle_threshold;
     match activity_snapshot.idle {
-        IdleTime::Read(idle_for) => {
-            if idle_for >= threshold {
-                return false;
-            }
-        }
+        IdleTime::Read(idle_for) => idle_for >= threshold,
         // A failed read whose last good reading still proves recent input.
-        IdleTime::AtMost(idle_for) if idle_for < threshold => {}
+        IdleTime::AtMost(idle_for) if idle_for < threshold => false,
         // Else the game's CPU use stands in, as where no idle time reads.
         IdleTime::AtMost(_) | IdleTime::Unknown => {
-            if !observation.has_process_activity
+            !observation.has_process_activity
                 && now.saturating_duration_since(session.last_signal_at) >= threshold
-            {
-                return false;
-            }
         }
     }
+}
 
+/// Whether the game counts as played by where its window is, or by its CPU
+/// use where the window in front does not read.
+fn window_counts(
+    session: &ActiveSession,
+    observation: GameObservation,
+    tracking_settings: &TrackingSettings,
+    activity_snapshot: &ActivitySnapshot,
+    now: Instant,
+) -> bool {
+    let threshold = tracking_settings.idle_threshold;
     if tracking_settings.treat_background_as_active {
         return true;
     }

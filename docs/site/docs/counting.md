@@ -18,6 +18,8 @@ You count as away after 5 minutes without keyboard, mouse or controller input. C
 
 Vaultime only asks the system when your last input happened. It does not record what you typed or clicked.
 
+Two checks may lie further apart than that and one check more, as when Vaultime waited for a long merge. Only the idle time after the inputs Vaultime saw counts as active then, as the system tells only when the latest one happened, and the rest of the stretch counts as idle. When the latest answer cannot show that you were away, as one that failed or one that sees only some windows, the whole stretch counts as at a regular check.
+
 When the system fails to answer, Vaultime goes by its last answer for as long as that still shows input within the idle time, and by the game's own activity after that, as where the system tells no input at all. An answer from before the PC slept no longer counts after it. The log notes when the answers stop and when they come back.
 
 ### Controllers

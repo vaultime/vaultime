@@ -1306,6 +1306,8 @@ struct Driven {
     session: ActiveSession,
     now: Instant,
     wall: DateTime<Utc>,
+    /// How long the tracker waited for the database in all.
+    waited_ms: i64,
 }
 
 fn driven() -> Driven {
@@ -1329,6 +1331,7 @@ fn driven() -> Driven {
         session,
         now,
         wall,
+        waited_ms: 0,
     }
 }
 
@@ -1350,13 +1353,34 @@ impl Driven {
         mono_step: Duration,
         wall_step: chrono::Duration,
     ) -> crate::error::Result<()> {
-        self.now += mono_step;
-        self.wall += wall_step;
         let idle_for = if active {
             Duration::ZERO
         } else {
             Duration::from_secs(600)
         };
+        self.observe(mono_step, wall_step, idle_for, None)
+    }
+
+    /// One tick on a PC awake all along, after `step` on both clocks that
+    /// it spent waiting for the database but a poll interval, with the last
+    /// input `idle_for` before it.
+    fn awake_tick(&mut self, step: Duration, idle_for: Duration) {
+        self.session.last_asleep_ms = Some(1_000);
+        self.waited_ms += (step.saturating_sub(POLL_INTERVAL)).as_millis() as i64;
+        let wall_step = chrono::Duration::from_std(step).unwrap();
+        self.observe(step, wall_step, idle_for, Some(1_000))
+            .unwrap();
+    }
+
+    fn observe(
+        &mut self,
+        mono_step: Duration,
+        wall_step: chrono::Duration,
+        idle_for: Duration,
+        asleep_ms: Option<i64>,
+    ) -> crate::error::Result<()> {
+        self.now += mono_step;
+        self.wall += wall_step;
         apply_observation(
             &self.f.db,
             &mut self.session,
@@ -1366,8 +1390,8 @@ impl Driven {
             &Clocks {
                 now: self.now,
                 wall: self.wall,
-                asleep_ms: None,
-                waited_ms: 0,
+                asleep_ms,
+                waited_ms: self.waited_ms,
             },
         )
     }
@@ -1451,6 +1475,147 @@ fn a_switch_to_idle_closes_the_stretch_at_the_tick_before() {
     assert_eq!(checkpoints[0].event_time_wall, "2026-10-02T18:00:20.000Z");
     // The next stretch is idle only.
     assert_eq!(counters(&checkpoints[1]), (55_000, 20_000, 35_000));
+}
+
+#[test]
+fn a_long_tick_counts_as_active_only_near_the_input_known() {
+    let f = fixture();
+    let minutes = |count: u64| Duration::from_secs(count * 60);
+    let ms = |count: i64| count * 60_000;
+    let mut session = session_after(&f, Duration::ZERO, chrono::Duration::zero());
+    // Clear of where the monotonic clock starts, at boot on Windows.
+    let start = Instant::now() + minutes(20);
+    let end = start + minutes(10);
+    let back = end.checked_sub(minutes(2)).unwrap();
+    session.last_tick_at = start;
+    let parts = |session: &ActiveSession,
+                 observation: GameObservation,
+                 snapshot: &ActivitySnapshot,
+                 last_input: Option<Instant>| {
+        tick_parts(
+            session,
+            observation,
+            &settings(),
+            snapshot,
+            last_input,
+            ms(10),
+        )
+    };
+
+    // Away since the input before it, so the threshold after that is active.
+    session.last_input_at = Some(start);
+    let away = parts(&session, PLAYING, &desktop(minutes(10)), Some(start));
+    assert_eq!(away, [(true, ms(5)), (false, ms(5))]);
+    // Back two minutes before its end.
+    let back_again = parts(&session, PLAYING, &desktop(minutes(2)), Some(back));
+    assert_eq!(back_again, [(true, ms(5)), (false, ms(3)), (true, ms(2))]);
+    // Back after an input long before it.
+    session.last_input_at = start.checked_sub(minutes(10));
+    let back_late = parts(&session, PLAYING, &desktop(minutes(2)), Some(back));
+    assert_eq!(back_late, [(false, ms(8)), (true, ms(2))]);
+    // A game not in front at its end is idle, as when it left is not known.
+    let behind = GameObservation {
+        has_foreground_window: false,
+        ..PLAYING
+    };
+    let behind = parts(&session, behind, &desktop(minutes(2)), Some(back));
+    assert_eq!(behind, [(false, ms(10))]);
+    // Where no idle time reads, the game's CPU use decides for all of it.
+    let unread = ActivitySnapshot {
+        idle: IdleTime::Unknown,
+        ..desktop(Duration::ZERO)
+    };
+    assert_eq!(parts(&session, PLAYING, &unread, None), [(true, ms(10))]);
+    // So does a reading that proves no absence, as one that failed.
+    let failed = ActivitySnapshot {
+        idle: IdleTime::AtMost(minutes(20)),
+        ..desktop(Duration::ZERO)
+    };
+    let before = start.checked_sub(minutes(10));
+    assert_eq!(parts(&session, PLAYING, &failed, before), [(true, ms(10))]);
+    // A tick within the threshold counts by how it ends.
+    let short = tick_parts(
+        &session,
+        PLAYING,
+        &settings(),
+        &desktop(minutes(4)),
+        Some(start),
+        ms(4),
+    );
+    assert_eq!(short, [(true, ms(4))]);
+}
+
+#[test]
+fn a_tick_at_the_lowest_threshold_splits_only_when_late() {
+    let f = fixture();
+    let mut session = session_after(&f, Duration::ZERO, chrono::Duration::zero());
+    let start = Instant::now() + Duration::from_secs(60);
+    session.last_tick_at = start;
+    session.last_input_at = Some(start);
+    let lowest = TrackingSettings {
+        idle_threshold: Duration::from_secs(crate::constants::MIN_IDLE_THRESHOLD_SECS),
+        treat_background_as_active: false,
+    };
+    // Away since the input at the tick before.
+    let away = |delta_ms: i64| {
+        let idle_for = Duration::from_millis(delta_ms.unsigned_abs());
+        let last_input = Some(start);
+        tick_parts(
+            &session,
+            PLAYING,
+            &lowest,
+            &desktop(idle_for),
+            last_input,
+            delta_ms,
+        )
+    };
+
+    // A tick a little past the poll interval counts by how it ends.
+    assert_eq!(away(5_100), [(false, 5_100)]);
+    // So does a late one up to the threshold and one poll interval.
+    assert_eq!(away(10_000), [(false, 10_000)]);
+    // A later one is active up to the threshold after the input before it.
+    assert_eq!(away(10_200), [(true, 5_000), (false, 5_200)]);
+}
+
+#[test]
+fn a_long_tick_stores_where_its_active_part_ends() {
+    let mut d = driven();
+    d.ticks(2, true);
+    // Ten minutes on both clocks without input, as a tick that waited on
+    // the database during a long merge.
+    d.awake_tick(Duration::from_secs(600), Duration::from_secs(600));
+
+    let counted = (d.session.runtime_ms, d.session.active_ms, d.session.idle_ms);
+    assert_eq!(counted, (610_000, 310_000, 300_000));
+    let checkpoints = d.events("heartbeat");
+    assert_eq!(checkpoints.len(), 2);
+    // The active stretch closes five minutes after the last input.
+    assert_eq!(counters(&checkpoints[0]), (310_000, 310_000, 0));
+    assert_eq!(checkpoints[0].event_time_wall, "2026-10-02T18:05:10.000Z");
+    assert_eq!(counters(&checkpoints[1]), (610_000, 310_000, 300_000));
+    assert_eq!(checkpoints[1].event_time_wall, "2026-10-02T18:10:10.000Z");
+    assert_eq!(d.session.integrity_status, integrity::STATUS_LOCAL);
+}
+
+#[test]
+fn a_long_tick_whose_last_part_fails_leaves_it_to_the_next_one() {
+    let mut d = driven();
+    d.ticks(2, true);
+    d.session.last_asleep_ms = Some(1_000);
+    refuse_flags(&d);
+    // Ten minutes on the database without input, with a step of the wall
+    // clock whose flag fails to store in the last part.
+    let step = Duration::from_secs(600);
+    d.waited_ms += step.saturating_sub(POLL_INTERVAL).as_millis() as i64;
+    let wall_step = chrono::Duration::from_std(step).unwrap() + chrono::Duration::minutes(2);
+    assert!(d.observe(step, wall_step, step, Some(1_000)).is_err());
+    assert_eq!(d.session.runtime_ms, 310_000, "the active part counted");
+
+    allow_flags(&d);
+    d.awake_tick(POLL_INTERVAL, step + POLL_INTERVAL);
+    assert_eq!(d.session.runtime_ms, 615_000);
+    assert!(d.events("tracking_gap").is_empty());
 }
 
 #[test]
@@ -1605,6 +1770,10 @@ fn a_gap_stores_the_time_before_it_first() {
     // At the tick after the sleep, not when the write got through.
     assert_eq!(gap.event_time_wall, "2026-10-02T20:00:15.000Z");
     assert_eq!(d.stored().runtime_ms, 15_000);
+    assert_eq!(
+        d.session.last_input_at, None,
+        "input before a sleep tells nothing of the time after it"
+    );
 }
 
 #[test]

@@ -57,6 +57,8 @@ use counting::detect_integrity_reason;
 use counting::parse_wall_timestamp;
 #[cfg(test)]
 use counting::should_count_as_active;
+#[cfg(test)]
+use counting::tick_parts;
 use observe::FolderCache;
 pub use observe::FolderMatch;
 use observe::GameIndex;
@@ -86,6 +88,8 @@ struct ActiveSession {
     idle_ms: i64,
     last_signal_at: Instant,
     last_foreground_at: Option<Instant>,
+    /// The last input the idle time told of, as of the last counted tick.
+    last_input_at: Option<Instant>,
     /// Wall time skipped by tracking gaps, left out of the drift check.
     skipped_wall_ms: i64,
     /// How long the PC had slept since boot, at the last tick.
@@ -130,6 +134,7 @@ impl ActiveSession {
             idle_ms: 0,
             last_signal_at: now,
             last_foreground_at: None,
+            last_input_at: None,
             skipped_wall_ms: 0,
             last_asleep_ms: platform::clock::asleep_ms(),
             last_waited_ms: 0,
