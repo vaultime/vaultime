@@ -106,7 +106,8 @@ pub fn discard_sync_merge(app_context: State<'_, AppContext>, device_id: String)
 }
 
 /// Merges the newer sync folder backups of the PCs merged here before, as
-/// far as they need no choice of the player.
+/// far as they need no choice of the player, and fills in the images that
+/// came after the merge that wanted them.
 #[tauri::command(async)]
 pub fn merge_due_sync_backups(
     app: AppHandle,
@@ -115,9 +116,11 @@ pub fn merge_due_sync_backups(
     app_context: State<'_, AppContext>,
 ) -> Result<Vec<AutoMerge>, VaultimeError> {
     let done = folder::merge_due(&db, &asset_manager, &app_context)?;
-    if done
-        .iter()
-        .any(|merge| merge.sessions_added + merge.sessions_grown > 0)
+    let filled = folder::fill_in_images(&db, &asset_manager);
+    if filled > 0
+        || done
+            .iter()
+            .any(|merge| merge.sessions_added + merge.sessions_grown > 0)
     {
         let _ = app.emit(LIBRARY_CHANGED_EVENT, ());
     }

@@ -477,7 +477,7 @@ fn staged(
 /// `SYNC_IMAGES_WAIT` since a look first missed one, as a sync service brings
 /// files in any order. The wait starts again only once every image came, so
 /// newer backups never make it longer. After that the backups go without
-/// them, and later merges fill them in.
+/// them, and later looks fill them in, see `fill_in_images`.
 fn images_still_coming(device_id: &str, manifest: &LocalBackupManifest, artwork: &Path) -> bool {
     let missing = manifest
         .files
@@ -503,6 +503,33 @@ fn images_still_coming(device_id: &str, manifest: &LocalBackupManifest, artwork:
         );
     }
     waiting
+}
+
+/// Fills in the images that artwork rows here name but whose files are
+/// missing from the newest backup of every PC in the sync folder this PC
+/// knows, as images a sync service brought only after the merge or restore
+/// that wanted them, also when no newer backup comes. Returns how many came.
+pub fn fill_in_images(db: &Database, asset_manager: &AssetManager) -> usize {
+    let (Some(root), Ok(known)) = (root(db), devices::list_devices(db)) else {
+        return 0;
+    };
+    let known: HashSet<String> = known.into_iter().map(|device| device.id).collect();
+    let mut filled = 0;
+    for device_id in known {
+        let Ok(own) = pc_folder(&root, &device_id) else {
+            continue;
+        };
+        let Some((_, manifest, _)) =
+            newest_backup(&own).filter(|(_, manifest, _)| manifest.source_device_id == device_id)
+        else {
+            continue;
+        };
+        let artwork = own.join(SYNC_ARTWORK_DIR);
+        filled += super::fill_missing_artwork_from(db, asset_manager, &manifest, &|file| {
+            is_checksum(&file.sha256).then(|| artwork.join(&file.sha256))
+        });
+    }
+    filled
 }
 
 /// Puts together `backup` of a folder laid out as a PC's folder in the sync
@@ -583,7 +610,8 @@ pub fn preview_merge(
 }
 
 /// Merges the backup the preview put together with the player's choices, as
-/// `merge::apply` does, and lets it go.
+/// `merge::apply` does, fills in the images missing here that it holds, and
+/// lets it go.
 pub fn merge_backup(
     db: &Database,
     asset_manager: &AssetManager,
@@ -603,6 +631,9 @@ pub fn merge_backup(
         trust_new_keys,
         Via::Folder,
     );
+    if summary.is_ok() {
+        super::fill_missing_artwork(db, asset_manager, &staged);
+    }
     discard_staged(app_context, device_id);
     summary
 }
@@ -739,7 +770,8 @@ fn merge_one(
 }
 
 /// Merges the staged backup that came `via` that way without the player, or
-/// says why it needs them: `new_key` or `failing`.
+/// says why it needs them: `new_key` or `failing`. A merge fills in the
+/// images missing here that the backup holds.
 pub(super) fn merge_by_itself(
     db: &Database,
     asset_manager: &AssetManager,
@@ -747,7 +779,11 @@ pub(super) fn merge_by_itself(
     staged: &Path,
     via: Via,
 ) -> Result<std::result::Result<MergeSummary, &'static str>> {
-    merge::apply_by_itself_via(db, asset_manager, app_context, staged, via)
+    let merged = merge::apply_by_itself_via(db, asset_manager, app_context, staged, via)?;
+    if merged.is_ok() {
+        super::fill_missing_artwork(db, asset_manager, staged);
+    }
+    Ok(merged)
 }
 
 /// Clears what an earlier run left in staging.
@@ -1403,6 +1439,73 @@ mod tests {
         fs::remove_file(copied.join(DATABASE_FILE)).unwrap();
         let waiting = preview_merge(&desktop.db, &desktop.context, "laptop", false).unwrap_err();
         assert!(waiting.to_string().contains("still be syncing"));
+    }
+
+    #[test]
+    fn images_that_came_late_are_filled_in() {
+        // A PC of its own, as the wait is kept by PC for the whole app.
+        let garage = Pc::new("garage");
+        let desktop = Pc::new("desktop");
+        let shared = garage.context.app_dir.join("Dropbox");
+        let root = sync_folder(&garage, &shared);
+        sync_folder(&desktop, &shared);
+        let game = played(&garage);
+        art(&garage, &game, "cover.jpg", b"cover");
+        let cached = garage.assets.cache_dir().join(&game).join("cover.jpg");
+        crate::db::repo::game_assets::create_asset(
+            &garage.db,
+            &game,
+            "cover",
+            "user_picked",
+            "/games/cover.jpg",
+            Some(&cached.to_string_lossy()),
+            Some("cover-hash"),
+        )
+        .unwrap();
+        publish(&garage.db, &back_up(&garage)).unwrap();
+        let image = fs::read_dir(root.join("garage").join(SYNC_ARTWORK_DIR))
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        let on_its_way = shared.join("on-its-way");
+        fs::rename(&image, &on_its_way).unwrap();
+
+        // The wait ran out, so the first merge goes without the cover.
+        desktop.act();
+        preview_merge(&desktop.db, &desktop.context, "garage", false).unwrap_err();
+        *IMAGES_AWAITED.lock().unwrap().get_mut("garage").unwrap() = Instant::now();
+        preview_merge(&desktop.db, &desktop.context, "garage", false).unwrap();
+        merge_backup(
+            &desktop.db,
+            &desktop.assets,
+            &desktop.context,
+            "garage",
+            &[link(&game)],
+            false,
+        )
+        .unwrap();
+        let cover = desktop.assets.cache_dir().join(&game).join("cover.jpg");
+        assert!(!cover.exists());
+
+        // It came, and the next backup of that PC brings it along.
+        fs::rename(&on_its_way, &image).unwrap();
+        garage.play(&game, 10);
+        publish(&garage.db, &back_up(&garage)).unwrap();
+        desktop.act();
+        let done = merge_due(&desktop.db, &desktop.assets, &desktop.context).unwrap();
+        assert_eq!(done[0].outcome, "merged");
+        assert_eq!(fs::read(&cover).unwrap(), b"cover");
+
+        // Without a newer backup, the next look brings it, and the library
+        // reads again to show it.
+        fs::remove_file(&cover).unwrap();
+        let revision = desktop.db.revision();
+        assert_eq!(fill_in_images(&desktop.db, &desktop.assets), 1);
+        assert_eq!(fs::read(&cover).unwrap(), b"cover");
+        assert!(desktop.db.revision() > revision);
+        assert_eq!(fill_in_images(&desktop.db, &desktop.assets), 0);
     }
 
     #[test]

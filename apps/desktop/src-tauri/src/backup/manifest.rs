@@ -131,7 +131,7 @@ fn validate_manifest_files(
 }
 
 /// Whether the file at `path` is a regular file that matches `file`.
-fn is_intact(path: &Path, file: &BackupFileEntry) -> bool {
+pub(super) fn is_intact(path: &Path, file: &BackupFileEntry) -> bool {
     fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file())
         && hash_file(path).is_ok_and(|(bytes, sha256)| bytes == file.bytes && sha256 == file.sha256)
 }

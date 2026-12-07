@@ -19,9 +19,7 @@ pub mod writer;
 
 use std::fs::{self};
 use std::io::ErrorKind;
-use std::path::Path;
-#[cfg(test)]
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use log::warn;
@@ -30,7 +28,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::AppContext;
 use crate::assets::AssetManager;
-use crate::constants::{BACKUP_VERSION, DATABASE_FILE};
+use crate::constants::{ASSET_CACHE_DIR, BACKUP_VERSION, DATABASE_FILE};
 use crate::db::connection::Database;
 use crate::error::{Result, VaultimeError};
 use crate::integrity;
@@ -110,6 +108,7 @@ use files::resolve_backup_dir;
 use files::resolve_manifest_file_path;
 use files::summary_from_manifest;
 use manifest::intact_artwork;
+use manifest::is_intact;
 use manifest::load_and_validate_manifest;
 use manifest::read_manifest;
 use manifest::write_manifest;
@@ -365,6 +364,90 @@ pub(crate) fn import_backup(
     let mut summary = summary_from_manifest(&manifest, &backup_dir);
     summary.continues_as = result?;
     Ok(summary)
+}
+
+/// Copies the images of the backup at `backup_dir` that artwork rows here
+/// name but whose files are missing, see `fill_missing_artwork_from`.
+pub(crate) fn fill_missing_artwork(
+    db: &Database,
+    asset_manager: &AssetManager,
+    backup_dir: &Path,
+) -> usize {
+    let Ok(manifest) = read_manifest(backup_dir) else {
+        return 0;
+    };
+    fill_missing_artwork_from(db, asset_manager, &manifest, &|file| {
+        resolve_manifest_file_path(backup_dir, &file.path).ok()
+    })
+}
+
+/// Copies the images `manifest` lists that artwork rows here name but whose
+/// files are missing, from where `stored_at` says its backup keeps each, as
+/// after a merge that came while a sync service still brought them. A merge
+/// copies the images of the games that are new here only, so a later look
+/// fills them in this way. Only images that pass their check come, and the
+/// library reads again once one came, so its covers show. Returns how many
+/// came.
+fn fill_missing_artwork_from(
+    db: &Database,
+    asset_manager: &AssetManager,
+    manifest: &LocalBackupManifest,
+    stored_at: &dyn Fn(&BackupFileEntry) -> Option<PathBuf>,
+) -> usize {
+    // A restore swaps the artwork, which nothing may copy into meanwhile.
+    let _ledger = ledger_moves(db);
+    let Ok(rows) = crate::db::repo::game_assets::list_cache_paths(db) else {
+        return 0;
+    };
+    let cache_dir = asset_manager.cache_dir();
+    let missing: std::collections::HashSet<String> = rows
+        .iter()
+        .filter_map(|row| {
+            let row = Path::new(row);
+            let name = row.file_name()?.to_str()?;
+            let game = row.parent()?.file_name()?.to_str()?;
+            let path = format!("{ASSET_CACHE_DIR}/{game}/{name}");
+            (is_artwork_path(&path) && !cache_dir.join(game).join(name).exists()).then_some(path)
+        })
+        .collect();
+    if missing.is_empty() {
+        return 0;
+    }
+    let mut filled = 0;
+    for file in manifest
+        .files
+        .iter()
+        .filter(|file| missing.contains(&file.path))
+    {
+        let (Some(source), Some(target)) = (
+            stored_at(file).filter(|source| is_intact(source, file)),
+            file.path
+                .strip_prefix(&format!("{ASSET_CACHE_DIR}/"))
+                .map(|inside| cache_dir.join(inside)),
+        ) else {
+            continue;
+        };
+        // Its row is in already, so a cover read meanwhile must never find
+        // half the image.
+        let passing = target.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
+        let copied = target
+            .parent()
+            .map_or(Ok(()), fs::create_dir_all)
+            .and_then(|()| fs::copy(&source, &passing))
+            .and_then(|_| fs::rename(&passing, &target));
+        match copied {
+            Ok(()) => filled += 1,
+            Err(error) => {
+                let _ = fs::remove_file(&passing);
+                warn!("missing artwork {} not filled in: {error}", file.path);
+            }
+        }
+    }
+    if filled > 0 {
+        log::info!("filled in {filled} missing images");
+        db.bump_revision();
+    }
+    filled
 }
 
 /// Writes the settings and rows that stay with a PC from a backup into `db`,
