@@ -33,7 +33,7 @@ When Vaultime cannot tell which window is in front or whether you are there, it 
 
 ## Controllers on Linux
 
-Vaultime reads every device the system reports as a gamepad or joystick under `/dev/input`. It never opens keyboards or mice. Most desktops give the person at the PC access to game controllers. If yours does not, controller input is not seen and the log file says so.
+Vaultime reads every device the system reports as a gamepad or joystick under `/dev/input`. It never opens keyboards or mice. Most desktops give the person at the PC access to game controllers. A controller that does not open at first, as before the desktop gave access to it, is tried again at every check. If yours never gives access, controller input is not seen and the log file says so.
 
 ## Flatpak and Proton
 

@@ -261,8 +261,8 @@ mod imp {
     use std::fs::{self, File, OpenOptions};
     use std::io::{ErrorKind, Read};
     use std::os::fd::AsRawFd;
-    use std::os::unix::fs::OpenOptionsExt;
-    use std::path::Path;
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    use std::path::{Path, PathBuf};
     use std::sync::{Mutex, PoisonError};
 
     use log::info;
@@ -296,9 +296,40 @@ mod imp {
     pub(super) enum Device {
         Controller(Controller),
         Other,
+        /// A controller whose device node did not open, tried again at
+        /// every poll, as the system may give access to it a moment after
+        /// it appears.
+        Unreadable,
     }
 
-    static DEVICES: Mutex<BTreeMap<OsString, Device>> = Mutex::new(BTreeMap::new());
+    /// A device behind an `eventN` name and what tells it from a later one
+    /// that takes the name again.
+    pub(super) struct Entry {
+        node: Node,
+        pub(super) device: Device,
+    }
+
+    /// Where the sysfs entry of an `eventN` leads, which names the input
+    /// device behind it, and the inode and change time of its device node,
+    /// which a new device or new permissions renew.
+    #[derive(Debug, PartialEq, Eq)]
+    struct Node {
+        sysfs: Option<PathBuf>,
+        inode: Option<(u64, i64, i64)>,
+    }
+
+    impl Node {
+        fn of(sysfs: &Path, dev: &Path, name: &OsStr) -> Self {
+            Self {
+                sysfs: fs::read_link(sysfs.join(name)).ok(),
+                inode: fs::metadata(dev.join(name))
+                    .ok()
+                    .map(|meta| (meta.ino(), meta.ctime(), meta.ctime_nsec())),
+            }
+        }
+    }
+
+    static DEVICES: Mutex<BTreeMap<OsString, Entry>> = Mutex::new(BTreeMap::new());
 
     pub fn input_since_last_poll() -> bool {
         let mut devices = DEVICES.lock().unwrap_or_else(PoisonError::into_inner);
@@ -309,16 +340,18 @@ mod imp {
         count(&DEVICES.lock().unwrap_or_else(PoisonError::into_inner))
     }
 
-    pub(super) fn count(devices: &BTreeMap<OsString, Device>) -> usize {
+    pub(super) fn count(devices: &BTreeMap<OsString, Entry>) -> usize {
         devices
             .values()
-            .filter(|device| matches!(device, Device::Controller(_)))
+            .filter(|entry| matches!(entry.device, Device::Controller(_)))
             .count()
     }
 
-    /// Opens new controllers, forgets removed ones and reads what the rest
-    /// queued since the last poll. Returns whether any of it was input.
-    pub(super) fn poll(devices: &mut BTreeMap<OsString, Device>, sysfs: &Path, dev: &Path) -> bool {
+    /// Opens new controllers and those that did not open before, looks at a
+    /// name again once another device took it, forgets removed ones and
+    /// reads what the rest queued since the last poll. Returns whether any
+    /// of it was input.
+    pub(super) fn poll(devices: &mut BTreeMap<OsString, Entry>, sysfs: &Path, dev: &Path) -> bool {
         let names: Vec<OsString> = fs::read_dir(sysfs).map_or_default(|entries| {
             entries
                 .filter_map(Result::ok)
@@ -327,16 +360,32 @@ mod imp {
                 .collect()
         });
 
+        let mut input = false;
         devices.retain(|name, _| names.contains(name));
         for name in names {
-            devices
-                .entry(name)
-                .or_insert_with_key(|name| open(sysfs, dev, name));
+            let node = Node::of(sysfs, dev, &name);
+            match devices.get_mut(&name) {
+                Some(entry)
+                    if entry.node == node && !matches!(entry.device, Device::Unreadable) => {}
+                // What the old handle queued still counts, as the new one
+                // starts with an empty queue.
+                Some(entry) => {
+                    let renewed = entry.node != node;
+                    if let Device::Controller(controller) = &mut entry.device {
+                        input |= controller.drain().unwrap_or(false);
+                    }
+                    entry.device = open(sysfs, dev, &name, renewed);
+                    entry.node = node;
+                }
+                None => {
+                    let device = open(sysfs, dev, &name, true);
+                    devices.insert(name, Entry { node, device });
+                }
+            }
         }
 
-        let mut input = false;
-        devices.retain(|name, device| {
-            let Device::Controller(controller) = device else {
+        devices.retain(|name, entry| {
+            let Device::Controller(controller) = &mut entry.device else {
                 return true;
             };
             match controller.drain() {
@@ -353,7 +402,9 @@ mod imp {
         input
     }
 
-    fn open(sysfs: &Path, dev: &Path, name: &OsStr) -> Device {
+    /// The device behind `name`, opened when it is a controller. A failure
+    /// goes to the log only when `first`, so a try again stays quiet.
+    fn open(sysfs: &Path, dev: &Path, name: &OsStr, first: bool) -> Device {
         let device = sysfs.join(name).join("device");
         let is_controller = fs::read_to_string(device.join("capabilities/key"))
             .is_ok_and(|keys| CONTROLLER_BUTTONS.clone().any(|bit| has_bit(&keys, bit)));
@@ -375,12 +426,14 @@ mod imp {
                 Device::Controller(Controller { file, axes })
             }
             Err(error) => {
-                info!(
-                    "cannot read controller {} ({}): {error}",
-                    path.display(),
-                    label.trim()
-                );
-                Device::Other
+                if first {
+                    info!(
+                        "cannot read controller {} ({}), trying again: {error}",
+                        path.display(),
+                        label.trim()
+                    );
+                }
+                Device::Unreadable
             }
         }
     }
@@ -714,6 +767,90 @@ mod tests {
             assert!(!poll(&mut devices, &sysfs, &dev));
             assert_eq!(count(&devices), 0);
             fs::remove_dir_all(root).unwrap();
+        }
+
+        #[test]
+        fn a_controller_that_did_not_open_is_tried_again() {
+            let root = crate::test_support::scratch("controller-retry");
+            let (sysfs, dev) = (root.join("sys"), root.join("dev"));
+            fs::create_dir_all(&dev).unwrap();
+            let pad = device(&sysfs, &dev, "event7", XPAD_KEYS, &[]);
+            // Its node is not there yet, as before the system gave access.
+            fs::remove_file(&pad).unwrap();
+
+            let mut devices = BTreeMap::new();
+            assert!(!poll(&mut devices, &sysfs, &dev));
+            assert_eq!(count(&devices), 0);
+            assert!(!poll(&mut devices, &sysfs, &dev));
+            assert_eq!(count(&devices), 0);
+
+            fs::write(&pad, event(TEST_EV_KEY, BTN_SOUTH as u16, 1)).unwrap();
+            assert!(poll(&mut devices, &sysfs, &dev), "read once it opens");
+            assert_eq!(count(&devices), 1);
+        }
+
+        #[test]
+        fn a_controller_whose_node_changed_is_opened_again() {
+            let root = crate::test_support::scratch("controller-renewed");
+            let (sysfs, dev) = (root.join("sys"), root.join("dev"));
+            fs::create_dir_all(&dev).unwrap();
+            let press = event(TEST_EV_KEY, BTN_SOUTH as u16, 1);
+            let pad = device(
+                &sysfs,
+                &dev,
+                "event7",
+                XPAD_KEYS,
+                std::slice::from_ref(&press),
+            );
+            let mut devices = BTreeMap::new();
+            assert!(poll(&mut devices, &sysfs, &dev));
+            assert!(
+                !poll(&mut devices, &sysfs, &dev),
+                "the queue is empty again"
+            );
+
+            // New permissions renew the change time of its node, as when
+            // the desktop gives access to it, so it is opened again, which
+            // reads its queue from the start.
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            let mut permissions = fs::metadata(&pad).unwrap().permissions();
+            std::os::unix::fs::PermissionsExt::set_mode(&mut permissions, 0o640);
+            fs::set_permissions(&pad, permissions).unwrap();
+            assert!(poll(&mut devices, &sysfs, &dev), "opened again");
+            assert_eq!(count(&devices), 1);
+
+            // Input queued before the node was renewed still counts, also
+            // when the new node does not open, as a socket never does.
+            append(&pad, std::slice::from_ref(&press));
+            fs::remove_file(&pad).unwrap();
+            let _socket = std::os::unix::net::UnixListener::bind(&pad).unwrap();
+            assert!(
+                poll(&mut devices, &sysfs, &dev),
+                "read before it was renewed"
+            );
+            assert_eq!(count(&devices), 0);
+            fs::remove_dir_all(root).unwrap();
+        }
+
+        #[test]
+        fn a_name_another_device_takes_again_is_looked_at_again() {
+            let root = crate::test_support::scratch("controller-reuse");
+            let (sysfs, dev) = (root.join("sys"), root.join("dev"));
+            fs::create_dir_all(&dev).unwrap();
+            let press = event(TEST_EV_KEY, BTN_SOUTH as u16, 1);
+            device(&sysfs, &dev, "event3", KEYBOARD_KEYS, &[]);
+            let mut devices = BTreeMap::new();
+            assert!(!poll(&mut devices, &sysfs, &dev));
+            assert_eq!(count(&devices), 0);
+
+            // The keyboard goes and a controller comes as event3 between
+            // two polls.
+            fs::remove_dir_all(sysfs.join("event3")).unwrap();
+            fs::remove_file(dev.join("event3")).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            device(&sysfs, &dev, "event3", XPAD_KEYS, &[press]);
+            assert!(poll(&mut devices, &sysfs, &dev));
+            assert_eq!(count(&devices), 1);
         }
 
         #[test]
