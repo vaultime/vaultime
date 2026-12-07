@@ -637,6 +637,11 @@ pub const PAIRED_BACKUP_PREFIX: &str = "vaultime-paired";
 /// Backups made for paired devices that are kept. The one before stays, as
 /// a guest may still be fetching it while the next is made.
 pub const PAIRED_BACKUP_KEEP: usize = 2;
+/// Folder name prefix of the backups made before a restore, kept apart from
+/// the others, so merges never push them out.
+pub const RESTORE_SAFETY_BACKUP_PREFIX: &str = "vaultime-before-restore";
+/// Backups made before a restore that are kept, older ones are deleted.
+pub const RESTORE_SAFETY_BACKUP_KEEP: usize = 3;
 /// Age of the newest automatic backup at which the daily one is due.
 pub const AUTO_BACKUP_INTERVAL: Duration = Duration::from_hours(24);
 /// Quitting, and the check at the next start in its place, make a backup

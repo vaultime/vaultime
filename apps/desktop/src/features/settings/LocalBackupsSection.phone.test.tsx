@@ -60,7 +60,7 @@ function backup(): LocalBackupSummary {
 }
 
 function renderSection(onError = vi.fn()) {
-  const library = { refresh: vi.fn(async () => {}), thisDeviceId: "phone" } as unknown as NonNullable<
+  const library = { refresh: vi.fn(async () => {}), thisDeviceId: "phone", games: [] } as unknown as NonNullable<
     ContextType<typeof LibraryContext>
   >;
   render(

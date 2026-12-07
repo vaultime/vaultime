@@ -90,6 +90,8 @@ On a fresh install with no history of its own, restoring a backup of another PC 
 
 Vaultime refuses a backup that is damaged or holds database parts it never writes.
 
+Before every restore, from a folder, a file, the sync folder or the cloud, Vaultime saves a backup of what it replaces, also while automatic backups are off, so restoring that backup undoes a restore made by mistake. A device without games has nothing to keep and saves none. These backups stay in the `backups` folder inside the data folder, named `vaultime-before-restore`, and the newest three are kept, counted once a restore went through, so a restore of the oldest of them that fails keeps it. A restore that failed and is tried again saves no second one. **History** lists them as Before a restore.
+
 ## Cloud backup
 
 > [!NOTE]

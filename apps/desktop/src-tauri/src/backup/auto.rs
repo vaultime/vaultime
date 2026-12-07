@@ -23,7 +23,8 @@ use crate::assets::AssetManager;
 use crate::constants::{
     AUTO_BACKUP_DIR, AUTO_BACKUP_ENABLED_SETTING, AUTO_BACKUP_FOLDER_SETTING, AUTO_BACKUP_INTERVAL,
     AUTO_BACKUP_KEEP, AUTO_BACKUP_ON_QUIT_MIN_AGE, AUTO_BACKUP_PREFIX, AUTO_BACKUP_UNFINISHED_AGE,
-    PAIRED_BACKUP_KEEP, PAIRED_BACKUP_PREFIX, SAFETY_BACKUP_KEEP, SAFETY_BACKUP_PREFIX,
+    PAIRED_BACKUP_KEEP, PAIRED_BACKUP_PREFIX, RESTORE_SAFETY_BACKUP_KEEP,
+    RESTORE_SAFETY_BACKUP_PREFIX, SAFETY_BACKUP_KEEP, SAFETY_BACKUP_PREFIX,
 };
 use crate::db::connection::Database;
 use crate::db::repo::{backup_snapshots, settings};
@@ -55,6 +56,15 @@ const PAIRED: Kind = Kind {
     keep: PAIRED_BACKUP_KEEP,
     label: "For paired devices",
 };
+
+const BEFORE_RESTORE: Kind = Kind {
+    prefix: RESTORE_SAFETY_BACKUP_PREFIX,
+    keep: RESTORE_SAFETY_BACKUP_KEEP,
+    label: "Before a restore",
+};
+
+/// Every sort, to read the time a backup's name ends in.
+const KINDS: [&Kind; 4] = [&DAILY, &BEFORE_MERGE, &PAIRED, &BEFORE_RESTORE];
 
 /// Where automatic backups go: the folder picked in Settings, otherwise a
 /// folder in Vaultime's data folder.
@@ -215,6 +225,58 @@ pub fn back_up_before_merge(
     write_backup(db, asset_manager, app_context, &folder, &BEFORE_MERGE)
 }
 
+/// Saves a backup before a restore in the data folder, also when daily
+/// backups are off, so restoring it undoes the restore. Merges never push it
+/// out, and neither do restores that fail and are tried again, as the newest
+/// one is taken again while it holds what this one would. The oldest of its
+/// sort goes only once the restore went through, see `note_before_restore`,
+/// as it may be the backup the restore restores. A database without games
+/// and sessions, like a new one, has nothing to keep. The restore holds the
+/// ledger lock already.
+pub(crate) fn back_up_before_restore(
+    db: &Database,
+    asset_manager: &AssetManager,
+    app_context: &AppContext,
+) -> Result<Option<LocalBackupSummary>> {
+    let empty = db.with_conn(|conn| {
+        conn.query_row(
+            "SELECT NOT EXISTS (SELECT 1 FROM games) AND NOT EXISTS (SELECT 1 FROM sessions)",
+            [],
+            |row| row.get::<_, bool>(0),
+        )
+        .map_err(crate::db::repo::map_db)
+    })?;
+    if empty {
+        return Ok(None);
+    }
+    let _running = running();
+    let folder = made_data_folder(app_context)?;
+    let fingerprint = super::fingerprint::fingerprint(db, asset_manager.cache_dir())?;
+    if let Some(newest) = newest_of(&folder, &this_pc()?, &BEFORE_RESTORE)
+        && fingerprint_of(&newest).as_ref() == Some(&fingerprint)
+    {
+        let summary = super::summary_from_manifest(&super::read_manifest(&newest)?, &newest);
+        return Ok(Some(summary));
+    }
+    write_unpruned(db, asset_manager, app_context, &folder, &BEFORE_RESTORE).map(Some)
+}
+
+/// Notes the backup saved before a restore in the history of the restored
+/// database, which replaced the one that noted it, and deletes the oldest of
+/// its sort past the newest few now that the restore went through.
+pub(crate) fn note_before_restore(
+    db: &Database,
+    app_context: &AppContext,
+    before: &LocalBackupSummary,
+) {
+    note(db, before, &BEFORE_RESTORE);
+    prune(
+        &app_context.app_dir.join(AUTO_BACKUP_DIR),
+        &BEFORE_RESTORE,
+        &before.source_device_id,
+    );
+}
+
 /// The backup to hand a paired device: one made for paired devices in the
 /// data folder while it holds what the database holds, else the newest
 /// automatic one while it does and its folder is there, else a new one for
@@ -330,8 +392,21 @@ fn write_backup(
     folder: &Path,
     kind: &Kind,
 ) -> Result<LocalBackupSummary> {
+    let summary = write_unpruned(db, asset_manager, app_context, folder, kind)?;
+    prune(folder, kind, &summary.source_device_id);
+    Ok(summary)
+}
+
+/// `write_backup` that leaves the older backups of its sort in place.
+fn write_unpruned(
+    db: &Database,
+    asset_manager: &AssetManager,
+    app_context: &AppContext,
+    folder: &Path,
+    kind: &Kind,
+) -> Result<LocalBackupSummary> {
     let device = this_pc()?;
-    let previous = newest_complete(folder, &device);
+    let previous = newest_among(folder, &device, &KINDS);
     let summary = export_backup_to(
         db,
         asset_manager,
@@ -340,6 +415,13 @@ fn write_backup(
         kind.prefix,
         previous.as_deref(),
     )?;
+    note(db, &summary, kind);
+    info!("automatic backup written to {}", summary.backup_path);
+    Ok(summary)
+}
+
+/// Notes an automatic backup in the backup history.
+fn note(db: &Database, summary: &LocalBackupSummary, kind: &Kind) {
     if let Err(error) = backup_snapshots::create_snapshot(
         db,
         Some(&summary.source_device_id),
@@ -349,9 +431,6 @@ fn write_backup(
     ) {
         warn!("failed to record the automatic backup: {error}");
     }
-    prune(folder, kind, &device);
-    info!("automatic backup written to {}", summary.backup_path);
-    Ok(summary)
 }
 
 /// The PC automatic backups made here name, as `export_backup_to` writes it.
@@ -382,11 +461,18 @@ fn finished_ago(backup: &Path) -> Option<Duration> {
     )
 }
 
-/// The newest automatic backup of `device` in `folder` that finished, of
-/// either sort, to start from when the database does not open.
+/// The newest automatic backup of `device` in `folder` that finished, to
+/// start from when the database does not open. One saved before a restore
+/// is left out, as it holds what the restore replaced.
 pub fn newest_complete(folder: &Path, device: &str) -> Option<PathBuf> {
-    [&DAILY, &BEFORE_MERGE, &PAIRED]
-        .into_iter()
+    newest_among(folder, device, &[&DAILY, &BEFORE_MERGE, &PAIRED])
+}
+
+/// The newest backup of `device` in `folder` that finished, of the sorts
+/// `kinds`. A new backup links unchanged artwork from the newest of any.
+fn newest_among(folder: &Path, device: &str, kinds: &[&Kind]) -> Option<PathBuf> {
+    kinds
+        .iter()
         .filter_map(|kind| newest_of(folder, device, kind))
         .max_by_key(|backup| started_at(backup))
 }
@@ -435,7 +521,7 @@ fn fingerprint_of(backup: &Path) -> Option<String> {
 /// When an automatic backup started, from the timestamp its name ends in.
 fn started_at(backup: &Path) -> Option<NaiveDateTime> {
     let name = backup.file_name()?.to_str()?;
-    let stamp = [&DAILY, &BEFORE_MERGE, &PAIRED]
+    let stamp = KINDS
         .into_iter()
         .find_map(|kind| name.strip_prefix(&format!("{}-", kind.prefix)))?;
     NaiveDateTime::parse_from_str(stamp.get(..15)?, "%Y%m%dT%H%M%S").ok()
@@ -800,6 +886,74 @@ mod tests {
             drop(restoring);
             assert!(checking.join().unwrap().unwrap().is_some());
         });
+    }
+
+    #[test]
+    fn a_backup_before_a_restore_pushes_out_the_oldest_once_the_restore_went_through() {
+        let pc = crate::backup::testing::Pc::new("desktop");
+        let game = pc.game("Hades", None);
+        let mut saved = Vec::new();
+        for _ in 0..=RESTORE_SAFETY_BACKUP_KEEP {
+            pc.play(&game, 10);
+            saved.push(
+                back_up_before_restore(&pc.db, &pc.assets, &pc.context)
+                    .unwrap()
+                    .unwrap(),
+            );
+        }
+        // The oldest may be the one the restore restores, which may fail yet.
+        let data = pc.context.app_dir.join(AUTO_BACKUP_DIR);
+        let oldest = PathBuf::from(&saved[0].backup_path);
+        assert!(backups_of(&data, &BEFORE_RESTORE).contains(&oldest));
+
+        note_before_restore(&pc.db, &pc.context, saved.last().unwrap());
+        let kept = backups_of(&data, &BEFORE_RESTORE);
+        assert_eq!(kept.len(), RESTORE_SAFETY_BACKUP_KEEP);
+        assert!(!kept.contains(&oldest));
+    }
+
+    #[test]
+    fn a_backup_before_a_restore_is_taken_again_or_links_the_artwork_of_the_one_before() {
+        let pc = crate::backup::testing::Pc::new("desktop");
+        // The daily backups go elsewhere, so the data folder holds no other
+        // sort to link from.
+        let picked = pc.context.app_dir.join("nas");
+        fs::create_dir_all(&picked).unwrap();
+        settings::set_setting(
+            &pc.db,
+            AUTO_BACKUP_FOLDER_SETTING,
+            &picked.to_string_lossy(),
+        )
+        .unwrap();
+        let game = pc.game("Hades", None);
+        pc.play(&game, 30);
+        let cover = pc.assets.cache_dir().join(&game).join("cover.jpg");
+        fs::create_dir_all(cover.parent().unwrap()).unwrap();
+        fs::write(&cover, b"cover").unwrap();
+        let before = || {
+            back_up_before_restore(&pc.db, &pc.assets, &pc.context)
+                .unwrap()
+                .unwrap()
+        };
+
+        let first = before();
+        // Restores that failed after it and are tried again take it again,
+        // so they never push out the one that undoes an earlier restore.
+        for _ in 0..RESTORE_SAFETY_BACKUP_KEEP {
+            assert_eq!(before().backup_path, first.backup_path);
+        }
+        pc.play(&game, 10);
+        let second = before();
+        assert_ne!(second.backup_path, first.backup_path);
+        let artwork = |backup: &LocalBackupSummary| {
+            Path::new(&backup.backup_path)
+                .join(ASSET_CACHE_DIR)
+                .join(&game)
+                .join("cover.jpg")
+        };
+        // A write through the first shows in the second when both are one file.
+        fs::write(artwork(&first), b"one file").unwrap();
+        assert_eq!(fs::read(artwork(&second)).unwrap(), b"one file");
     }
 
     #[test]

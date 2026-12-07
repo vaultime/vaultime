@@ -2,13 +2,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import type { ContextType } from "react";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as dialog from "@tauri-apps/plugin-dialog";
 import { LibraryContext } from "@/features/library/library-context";
 import { SettingsContext } from "@/features/settings/settings-context";
 import * as api from "@/lib/tauri";
-import type { BackupSnapshot, LocalBackupSummary } from "@/lib/types";
+import type { BackupSnapshot, Game, LocalBackupSummary } from "@/lib/types";
 import { LocalBackupsSection } from "./LocalBackupsSection";
 import { fakeSettings } from "@/test/settings";
 
@@ -39,11 +39,16 @@ function backup(continuesAs: LocalBackupSummary["continues_as"]): LocalBackupSum
   };
 }
 
+/** A game of the library, which a restore saves a backup of first. */
+const HADES = { id: "hades", title: "Hades" } as Game;
+
 /** The section on a PC with the library and settings around it, and the backups so far. */
-function renderSection(snapshots: BackupSnapshot[] = []) {
+function renderSection(snapshots: BackupSnapshot[] = [], games: Game[] = [HADES]) {
   const refresh = vi.fn(async () => {});
   const reload = vi.fn(async () => {});
-  const library = { refresh, thisDeviceId: "this-pc" } as unknown as NonNullable<ContextType<typeof LibraryContext>>;
+  const library = { refresh, thisDeviceId: "this-pc", games } as unknown as NonNullable<
+    ContextType<typeof LibraryContext>
+  >;
   const section = (values: Record<string, string>, reloads: number) => (
     <SettingsContext.Provider value={fakeSettings(values, { reload, reloads })}>
       <LibraryContext.Provider value={library}>
@@ -103,6 +108,20 @@ describe("restoring a local backup", () => {
     expect(api.importLocalBackup).toHaveBeenCalledWith(BACKUP_PATH, true);
     expect(reload).toHaveBeenCalled();
     expect(refresh).toHaveBeenCalled();
+  });
+
+  it("says a backup of what it replaces comes first only while there is something to keep", async () => {
+    vi.mocked(api.inspectLocalBackup).mockResolvedValue(backup(null));
+    const saved = /saves a backup of what it replaces first/;
+    renderSection([], []);
+    fireEvent.click(screen.getByRole("button", { name: /Restore from a backup/ }));
+    await screen.findByRole("button", { name: /Replace with this backup/ });
+    expect(screen.queryByText(saved)).toBeNull();
+
+    cleanup();
+    renderSection();
+    fireEvent.click(screen.getByRole("button", { name: /Restore from a backup/ }));
+    expect(await screen.findByText(saved)).toBeTruthy();
   });
 
   it("never takes over when the preview did not offer it", async () => {

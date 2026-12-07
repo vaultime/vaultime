@@ -55,6 +55,10 @@ pub(super) fn restore_from_staging(
     // Everything that can still fail runs on the staged copy, so swapping the
     // artwork and the database is the last step.
     let cache_dir = asset_manager.cache_dir();
+    let staged = open_staged_database(&staged_db)?;
+    // Once the backup opened, and while this PC is still the PC it was, so
+    // restoring this one undoes the restore.
+    let before = super::auto::back_up_before_restore(db, asset_manager, app_context)?;
     let planned;
     let mut taking_over = None;
     // Where this PC's ledger stood, before a new key starts a new chain.
@@ -64,7 +68,6 @@ pub(super) fn restore_from_staging(
         key: None,
     };
     {
-        let staged = open_staged_database(&staged_db)?;
         // A fresh install continues as the PC whose backup it restores,
         // unless the player declined it.
         planned = if take_over {
@@ -104,35 +107,16 @@ pub(super) fn restore_from_staging(
             &app_context.app_version,
         )?;
     }
+    drop(staged);
     if let Some(change) = taking_over.as_mut() {
         change.write_files(&app_context.app_dir)?;
     }
     if let Some(key) = new_key.key.as_mut() {
         key.write_files(&app_context.app_dir)?;
     }
-
-    let previous_cache = staging_dir.join(PREVIOUS_CACHE_DIR);
-    let had_cache = cache_dir.exists();
-    if had_cache {
-        fs::rename(cache_dir, &previous_cache).map_err(|error| {
-            VaultimeError::Backup(format!("failed to set the current artwork aside: {error}"))
-        })?;
-    }
-    let put_back = || {
-        let _ = fs::remove_dir_all(cache_dir);
-        if had_cache {
-            let _ = fs::rename(&previous_cache, cache_dir);
-        }
-    };
-    if let Err(error) = fs::rename(&staged_assets, cache_dir) {
-        put_back();
-        return Err(VaultimeError::Backup(format!(
-            "failed to move the restored artwork in place: {error}"
-        )));
-    }
-    if let Err(error) = restore_database_snapshot(db, &staged_db) {
-        put_back();
-        return Err(error);
+    swap_in(db, cache_dir, staging_dir, &staged_assets, &staged_db)?;
+    if let Some(before) = &before {
+        super::auto::note_before_restore(db, app_context, before);
     }
     if let Some(change) = taking_over {
         change.keep();
@@ -163,6 +147,42 @@ fn settle_restored(db: &Database) {
     if let Err(error) = crate::playtime::slices::rebuild_all(db) {
         warn!("play slices not rebuilt after the restore: {error}");
     }
+}
+
+/// Moves the artwork staged at `staged_assets` in place of the one at
+/// `cache_dir`, then the database staged at `staged_db`, and puts the old
+/// artwork back from `staging_dir` when either fails.
+fn swap_in(
+    db: &Database,
+    cache_dir: &Path,
+    staging_dir: &Path,
+    staged_assets: &Path,
+    staged_db: &Path,
+) -> Result<()> {
+    let previous_cache = staging_dir.join(PREVIOUS_CACHE_DIR);
+    let had_cache = cache_dir.exists();
+    if had_cache {
+        fs::rename(cache_dir, &previous_cache).map_err(|error| {
+            VaultimeError::Backup(format!("failed to set the current artwork aside: {error}"))
+        })?;
+    }
+    let put_back = || {
+        let _ = fs::remove_dir_all(cache_dir);
+        if had_cache {
+            let _ = fs::rename(&previous_cache, cache_dir);
+        }
+    };
+    if let Err(error) = fs::rename(staged_assets, cache_dir) {
+        put_back();
+        return Err(VaultimeError::Backup(format!(
+            "failed to move the restored artwork in place: {error}"
+        )));
+    }
+    if let Err(error) = restore_database_snapshot(db, staged_db) {
+        put_back();
+        return Err(error);
+    }
+    Ok(())
 }
 
 pub(super) fn create_dir(path: &Path) -> Result<()> {

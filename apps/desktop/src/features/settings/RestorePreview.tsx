@@ -30,7 +30,9 @@ export function RestorePreview({
   onRestore: () => void;
   onCancel: () => void;
 }) {
-  const { thisDeviceId } = useLibrary();
+  const { thisDeviceId, games } = useLibrary();
+  // A database without games holds no sessions either, so a restore saves no backup of it.
+  const savesFirst = games.length > 0;
   const madeOn = whichPc(summary.source_device_id, thisDeviceId);
   return (
     <div className="mt-6 border-l-2 border-amber py-1 pl-5">
@@ -70,6 +72,7 @@ export function RestorePreview({
       )}
       <p className="mt-3 max-w-[calc(560px*var(--body-growth))] text-ui leading-relaxed text-faint">
         Restoring replaces the library, sessions, event logs and covers on this {DEVICE}.
+        {savesFirst && " Vaultime saves a backup of what it replaces first, so restoring that one undoes this."}
         {/* A phone tracks nothing live. */}
         {!PHONE && " Close running games first."}
       </p>

@@ -618,6 +618,69 @@ impl Fixture {
 }
 
 #[test]
+fn a_restore_saves_what_it_replaces_first() {
+    let fixture = Fixture::new().back_up();
+    games::create_game(
+        &fixture.db,
+        &CreateGame {
+            title: "Played after the backup".into(),
+            executable_path: Some("/games/later.exe".into()),
+            install_folder: None,
+            launcher_source: None,
+        },
+    )
+    .unwrap();
+    // Also while daily backups are off.
+    crate::db::repo::settings::set_setting(
+        &fixture.db,
+        crate::constants::AUTO_BACKUP_ENABLED_SETTING,
+        "false",
+    )
+    .unwrap();
+
+    fixture.restore().unwrap();
+    assert_eq!(games::list_all_games(&fixture.db).unwrap().len(), 1);
+    let data = fixture
+        .context
+        .app_dir
+        .join(crate::constants::AUTO_BACKUP_DIR);
+    let saved: Vec<PathBuf> = fs::read_dir(&data)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect();
+    assert_eq!(saved.len(), 1);
+    assert!(
+        saved[0]
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .starts_with(crate::constants::RESTORE_SAFETY_BACKUP_PREFIX)
+    );
+    assert_eq!(read_manifest(&saved[0]).unwrap().games_count, 2);
+    let noted = crate::db::repo::backup_snapshots::list_snapshots(&fixture.db, 10).unwrap();
+    assert!(
+        noted
+            .iter()
+            .any(|snapshot| snapshot.restore_point_label.as_deref() == Some("Before a restore")),
+        "the restored history names it"
+    );
+
+    // A new database has nothing to keep.
+    let (_scratch, context) = test_paths();
+    let fresh = Database::open(&context.app_dir.join(DATABASE_FILE)).unwrap();
+    let assets = AssetManager::new(context.app_dir.join("asset-cache"));
+    import_local_backup(&fresh, &assets, &context, &fixture.backup_dir, false).unwrap();
+    assert!(
+        !context
+            .app_dir
+            .join(crate::constants::AUTO_BACKUP_DIR)
+            .exists()
+    );
+    drop(fresh);
+    fixture.finish();
+}
+
+#[test]
 fn a_crafted_backup_id_cannot_reach_outside_the_app_folder() {
     let fixture = Fixture::new().back_up();
     // Where the crafted id pointed the staging folder: next to it, not inside it.
