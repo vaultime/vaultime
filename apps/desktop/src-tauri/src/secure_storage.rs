@@ -88,6 +88,21 @@ pub fn load_pairing_key() -> Result<Option<String>> {
     store::get(PAIRING_KEY_ACCOUNT)
 }
 
+/// What a read of a secret that never asks the player found.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Quiet {
+    Found(String),
+    Missing,
+    /// The store keeps it locked until the player unlocks it.
+    Locked,
+}
+
+/// Reads the pairing key without letting the store ask the player to unlock
+/// it, as work in the background does.
+pub fn load_pairing_key_quietly() -> Result<Quiet> {
+    store::get_quietly(PAIRING_KEY_ACCOUNT)
+}
+
 pub fn clear_account_key(account_id: &str) -> Result<()> {
     store::delete(&format!("{ACCOUNT_KEY_ACCOUNT_PREFIX}{account_id}"))
 }
@@ -188,7 +203,24 @@ mod keyring_store {
         }
     }
 
+    /// Held through every call on macOS, so none overlaps a quiet read,
+    /// which turns the keychain's prompts off for the whole app.
+    #[cfg(target_os = "macos")]
+    static CALLING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    fn calling() -> Option<std::sync::MutexGuard<'static, ()>> {
+        #[cfg(target_os = "macos")]
+        return Some(
+            CALLING
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
+        #[cfg(not(target_os = "macos"))]
+        None
+    }
+
     pub(super) fn get(account: &str) -> Result<Option<String>> {
+        let _calling = calling();
         match entry(account)?.get_password() {
             Ok(value) => Ok(Some(value)),
             Err(Error::NoEntry) => Ok(None),
@@ -197,12 +229,79 @@ mod keyring_store {
     }
 
     pub(super) fn set(account: &str, value: &str) -> Result<()> {
+        let _calling = calling();
         entry(account)?.set_password(value).map_err(failed)
     }
 
     pub(super) fn delete(account: &str) -> Result<()> {
+        let _calling = calling();
         match entry(account)?.delete_credential() {
             Ok(()) | Err(Error::NoEntry) => Ok(()),
+            Err(error) => Err(failed(error)),
+        }
+    }
+
+    /// Windows' and Android's stores never ask for a read.
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    pub(super) fn get_quietly(account: &str) -> Result<super::Quiet> {
+        Ok(get(account)?.map_or(super::Quiet::Missing, super::Quiet::Found))
+    }
+
+    /// The Secret Service unlocks an item it reads, which asks the player,
+    /// so only an item it holds unlocked is read.
+    #[cfg(target_os = "linux")]
+    pub(super) fn get_quietly(account: &str) -> Result<super::Quiet> {
+        use secret_service::EncryptionType;
+        use secret_service::blocking::SecretService;
+        let failed = |error: secret_service::Error| {
+            VaultimeError::Cloud(format!("secure storage error: {error}"))
+        };
+        let secrets = SecretService::connect(EncryptionType::Dh).map_err(failed)?;
+        let found = secrets
+            .search_items(std::collections::HashMap::from([
+                ("service", service(account)),
+                ("username", account),
+            ]))
+            .map_err(failed)?;
+        match (found.unlocked.as_slice(), found.locked.is_empty()) {
+            ([item], _) => {
+                let secret = item.get_secret().map_err(failed)?;
+                String::from_utf8(secret)
+                    .map(super::Quiet::Found)
+                    .map_err(|_| {
+                        VaultimeError::Cloud(
+                            "secure storage error: a secret that is no text".into(),
+                        )
+                    })
+            }
+            ([], true) => Ok(super::Quiet::Missing),
+            ([], false) => Ok(super::Quiet::Locked),
+            _ => Err(VaultimeError::Cloud(
+                "secure storage error: more than one entry of that name".into(),
+            )),
+        }
+    }
+
+    /// The keychain asks when it is locked or when the app's signature
+    /// changed since it wrote the entry, so prompts are off for the read.
+    #[cfg(target_os = "macos")]
+    pub(super) fn get_quietly(account: &str) -> Result<super::Quiet> {
+        use security_framework::os::macos::keychain::SecKeychain;
+        /// The keychain's answer to a read that would have to ask.
+        const INTERACTION_NOT_ALLOWED: i32 = -25_308;
+        let _calling = calling();
+        let _quiet = SecKeychain::disable_user_interaction()
+            .map_err(|error| VaultimeError::Cloud(format!("secure storage error: {error}")))?;
+        match entry(account)?.get_password() {
+            Ok(value) => Ok(super::Quiet::Found(value)),
+            Err(Error::NoEntry) => Ok(super::Quiet::Missing),
+            Err(Error::PlatformFailure(inner))
+                if inner
+                    .downcast_ref::<security_framework::base::Error>()
+                    .is_some_and(|error| error.code() == INTERACTION_NOT_ALLOWED) =>
+            {
+                Ok(super::Quiet::Locked)
+            }
             Err(error) => Err(failed(error)),
         }
     }
@@ -219,7 +318,7 @@ mod keyring_store {
 }
 
 #[cfg(test)]
-pub use memory_store::{fail_next, share, shared};
+pub use memory_store::{fail_next, lock_quietly, share, shared};
 
 /// Secrets of the test thread, so tests never touch the system's store. A
 /// test that runs on more threads hands them on with `shared` and `share`.
@@ -237,6 +336,14 @@ mod memory_store {
         static SECRETS: RefCell<Secrets> = RefCell::default();
         /// The calls of this thread left to fail, and whether reads count.
         static FAILING: Cell<(usize, bool)> = const { Cell::new((0, false)) };
+        /// Whether reads that never ask find the store locked.
+        static LOCKED: Cell<bool> = const { Cell::new(false) };
+    }
+
+    /// Makes reads of this thread that never ask find the store locked, as
+    /// a keyring the player did not unlock, while reads that may ask work.
+    pub fn lock_quietly(locked: bool) {
+        LOCKED.set(locked);
     }
 
     /// Makes the next `count` writes of this thread fail, and its reads too
@@ -277,6 +384,13 @@ mod memory_store {
         Ok(with(|secrets| secrets.get(account).cloned()))
     }
 
+    pub(super) fn get_quietly(account: &str) -> Result<super::Quiet> {
+        if LOCKED.get() {
+            return Ok(super::Quiet::Locked);
+        }
+        Ok(get(account)?.map_or(super::Quiet::Missing, super::Quiet::Found))
+    }
+
     pub(super) fn set(account: &str, value: &str) -> Result<()> {
         answers(false)?;
         with(|secrets| secrets.insert(account.into(), value.into()));
@@ -307,6 +421,11 @@ mod tests {
         assert_eq!(
             keyring_store::get(account).unwrap().as_deref(),
             Some("secret-value")
+        );
+        // An unlocked store answers a read that never asks the same.
+        assert_eq!(
+            keyring_store::get_quietly(account).unwrap(),
+            Quiet::Found("secret-value".into())
         );
         keyring_store::delete(account).unwrap();
         assert_eq!(keyring_store::get(account).unwrap(), None);

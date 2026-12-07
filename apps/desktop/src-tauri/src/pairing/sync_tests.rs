@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 
 use chrono::Utc;
 
+use super::Reading;
 use super::device::{self, Local};
 use super::host;
 use super::pair::Ledger;
@@ -113,7 +114,7 @@ fn sync(host: &Device, guest: &Device, listener: &TcpListener) -> device::Synced
             host::serve_one(stream, &host.local)
         });
         guest.act();
-        let synced = device::sync_with(&guest.local, "host").unwrap();
+        let synced = device::sync_with(&guest.local, "host", Reading::Background).unwrap();
         served.join().unwrap().unwrap();
         synced
     })
@@ -185,7 +186,7 @@ fn play_that_came_in_reaches_the_pages_when_the_pins_cannot_be_written() {
             host::serve_one(stream, &host.local)
         });
         guest.act();
-        assert!(device::sync_with(&guest.local, "host").is_err());
+        assert!(device::sync_with(&guest.local, "host", Reading::Background).is_err());
         served.join().unwrap().unwrap();
     });
     assert_eq!(guest.sessions(), 1);
@@ -232,7 +233,7 @@ fn a_guest_reads_its_database_before_it_dials() {
         holding.recv().unwrap();
         let synced = scope.spawn(|| {
             guest.act();
-            device::sync_with(&guest.local, "host")
+            device::sync_with(&guest.local, "host", Reading::Background)
         });
         // Dropped at once, so a guest that dialed early fails fast.
         let dialed_early = holder.join().unwrap().is_some();
@@ -270,7 +271,7 @@ fn a_guest_the_host_did_not_pin_hears_so_and_notes_it() {
             host::serve_one(stream, &host.local)
         });
         guest.act();
-        let failed = device::sync_with(&guest.local, "host").unwrap_err();
+        let failed = device::sync_with(&guest.local, "host", Reading::Background).unwrap_err();
         assert!(served.join().unwrap().is_err());
         failed
     });
@@ -344,7 +345,7 @@ fn a_busy_host_says_so_and_the_guest_notes_no_failure() {
             host::serve_one(stream, &host.local)
         });
         guest.act();
-        let refused = device::sync_with(&guest.local, "host").unwrap_err();
+        let refused = device::sync_with(&guest.local, "host", Reading::Background).unwrap_err();
         assert!(served.join().unwrap().is_err());
         refused
     });
@@ -376,7 +377,7 @@ fn a_sync_that_waits_for_its_turn_longer_than_a_handshake_may_take_goes_through(
             host::serve_one(stream, &host.local)
         });
         guest.act();
-        let synced = device::sync_with(&guest.local, "host").unwrap();
+        let synced = device::sync_with(&guest.local, "host", Reading::Background).unwrap();
         served.join().unwrap().unwrap();
         synced
     });
@@ -403,7 +404,7 @@ fn a_guest_the_host_no_longer_pins_hears_so_and_notes_it() {
             drop(merging);
         });
         guest.act();
-        let refused = device::sync_with(&guest.local, "host").unwrap_err();
+        let refused = device::sync_with(&guest.local, "host", Reading::Background).unwrap_err();
         assert!(served.join().unwrap().is_err());
         refused
     });
@@ -441,7 +442,7 @@ fn a_guest_that_continues_as_another_pc_still_takes_the_hosts_play_and_both_say_
             host::serve_one(stream, &host.local)
         });
         guest.act();
-        let refused = device::sync_with(&guest.local, "host").unwrap_err();
+        let refused = device::sync_with(&guest.local, "host", Reading::Background).unwrap_err();
         assert!(served.join().unwrap().is_err());
         refused
     });
@@ -483,7 +484,7 @@ fn syncs_with_one_host_asked_for_at_once_take_turns() {
             .map(|_| {
                 scope.spawn(|| {
                     guest.act();
-                    device::sync_with(&guest.local, "host").unwrap()
+                    device::sync_with(&guest.local, "host", Reading::Background).unwrap()
                 })
             })
             .collect();
@@ -515,7 +516,7 @@ fn a_device_android_keeps_from_home_says_so_without_dialing() {
         home: Box::new(|| false),
     };
     guest.act();
-    let failed = device::sync_with(&kept_away, "host").unwrap_err();
+    let failed = device::sync_with(&kept_away, "host", Reading::Background).unwrap_err();
     assert!(failed.user_message().contains("Allow Nearby devices"));
     listener.set_nonblocking(true).unwrap();
     assert!(listener.accept().is_err(), "the guest dialed");

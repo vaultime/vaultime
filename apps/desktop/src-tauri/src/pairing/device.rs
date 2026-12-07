@@ -12,6 +12,7 @@ use chrono::Utc;
 use log::{info, warn};
 use serde::Serialize;
 
+use super::Reading;
 use super::host::{note_failed_half, note_merged};
 use super::pair::{Introduction, Ledger};
 use super::pins::{self, Pin, Role};
@@ -200,9 +201,9 @@ pub struct Synced {
 static SYNCING: Turns<String> = Turns::new();
 
 /// Syncs with the host `device_id` this device paired with as a guest, and
-/// notes how it went on its pin. A host that is busy is no failure, as the
-/// next sync gets its turn.
-pub fn sync_with(local: &Local, device_id: &str) -> Result<Synced> {
+/// notes how it went on its pin, reading the pairing key by `reading`. A
+/// host that is busy is no failure, as the next sync gets its turn.
+pub fn sync_with(local: &Local, device_id: &str, reading: Reading) -> Result<Synced> {
     // A sync asked for while another with this host runs, like Sync now
     // during the hourly one, follows it and reads what it noted.
     let _turn = SYNCING
@@ -216,7 +217,7 @@ pub fn sync_with(local: &Local, device_id: &str) -> Result<Synced> {
         .find(|pin| pin.device_id == device_id)
         .cloned()
         .ok_or_else(|| VaultimeError::NotFound("That device is not paired.".into()))?;
-    let result = sync_once(local, &pin);
+    let result = sync_once(local, &pin, reading);
     // Play that came in reaches the pages even when the pins fail to write.
     if let Ok((synced, ..)) = &result
         && synced
@@ -263,7 +264,7 @@ pub fn sync_all(local: &Local) -> Result<Vec<Synced>> {
         .collect();
     let mut synced = Vec::new();
     for host in hosts {
-        match sync_with(local, &host) {
+        match sync_with(local, &host, Reading::Background) {
             Ok(done) => synced.push(done),
             Err(error) => warn!("could not sync with the paired device {host}: {error}"),
         }
@@ -291,13 +292,17 @@ pub fn start_guest_syncs(local: std::sync::Arc<Local>) {
 
 /// One sync with the host `pin` names: what came in, where the host
 /// listens and how the sync went once both got past the greeting.
-fn sync_once(local: &Local, pin: &Pin) -> Result<(Synced, Vec<String>, Result<()>)> {
+fn sync_once(
+    local: &Local,
+    pin: &Pin,
+    reading: Reading,
+) -> Result<(Synced, Vec<String>, Result<()>)> {
     let host_key = pin
         .key()
         .ok_or_else(|| VaultimeError::Invalid("The pin of that device is damaged.".into()))?;
     // Before the dial, as the host gives the first frame only seconds and
     // the database or the credential store may make this device wait.
-    let own = super::own_key()?;
+    let own = super::own_key(reading)?;
     let since = paired::since(&local.db, &local.app.app_dir, &pin.device_id);
     // Android lets a dial without it only time out, which reads like a
     // computer that is away.

@@ -407,3 +407,73 @@ fn wrong_codes_end_the_code_after_a_few_tries() {
     pair::close();
     assert_eq!(pair::status(), None);
 }
+
+#[test]
+fn work_in_the_background_never_makes_a_pairing_key_or_asks_for_one() {
+    use super::{KeyTrouble, Reading, forget_key, own_key};
+    use crate::secure_storage;
+    // The store of this thread is empty, as after a reset of the keyring.
+    assert!(matches!(
+        own_key(Reading::Background),
+        Err(KeyTrouble::Missing)
+    ));
+    assert!(matches!(own_key(Reading::Player), Err(KeyTrouble::Missing)));
+    assert_eq!(secure_storage::load_pairing_key().unwrap(), None);
+    // Only pairing makes one, which every reading finds then.
+    let made = own_key(Reading::Pairing).unwrap();
+    forget_key();
+    assert_eq!(own_key(Reading::Background).unwrap(), made);
+    // In a new run, a keyring the player did not unlock keeps it from the
+    // background, while the player's own action may ask for it, and the
+    // key read then serves the background for the rest of the run.
+    forget_key();
+    secure_storage::lock_quietly(true);
+    assert!(matches!(
+        own_key(Reading::Background),
+        Err(KeyTrouble::Locked)
+    ));
+    assert_eq!(own_key(Reading::Player).unwrap(), made);
+    assert_eq!(own_key(Reading::Background).unwrap(), made);
+    secure_storage::lock_quietly(false);
+    forget_key();
+}
+
+/// A guest pinned as pairing would.
+fn guest_pin(device_id: &str) -> pins::Pin {
+    pins::Pin {
+        role: Role::Guest,
+        device_id: device_id.into(),
+        name: "Pixel".into(),
+        platform: "android".into(),
+        key: pins::key_text(&[7; 32]),
+        addresses: Vec::new(),
+        paired_at: "2026-12-03T01:00:00Z".into(),
+        last_sync: None,
+        last_error: None,
+        waiting: None,
+    }
+}
+
+#[test]
+fn a_key_made_anew_is_noted_and_ends_the_pairings_made_with_the_old_one() {
+    use super::{KEY_MISSING, Reading, own_key_noted};
+    let dir = scratch("own-noted");
+    fs::create_dir_all(&*dir).unwrap();
+    TEST_KEY.set(Some(HOST_KEY));
+    own_key_noted(&dir, Reading::Pairing).unwrap();
+    assert_eq!(
+        pins::load(&dir).unwrap().own_key(),
+        Some(wire::public_of(&HOST_KEY))
+    );
+    pins::update(&dir, |pins| pins.pin(guest_pin("phone"))).unwrap();
+    // Read again unchanged, it changes nothing.
+    own_key_noted(&dir, Reading::Background).unwrap();
+    assert_eq!(pins::load(&dir).unwrap().devices[0].last_error, None);
+    // A key made after the store lost the old one is no pairing's.
+    TEST_KEY.set(Some(GUEST_KEY));
+    own_key_noted(&dir, Reading::Pairing).unwrap();
+    let pins = pins::load(&dir).unwrap();
+    assert_eq!(pins.own_key(), Some(wire::public_of(&GUEST_KEY)));
+    assert_eq!(pins.devices[0].last_error.as_deref(), Some(KEY_MISSING));
+    TEST_KEY.set(None);
+}

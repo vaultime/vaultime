@@ -21,7 +21,7 @@ use super::pins::{self, Pin};
 use super::sync::{self, Hello, UNPAIRED};
 use super::turns::{Turn, Turns};
 use super::wire::{self, Key, Limits, Pattern, Timed};
-use super::{own_key, pair};
+use super::{Reading, own_key, pair};
 use crate::backup::cloud_merge::AutoMerge;
 use crate::backup::paired;
 use crate::constants::{
@@ -146,7 +146,7 @@ pub fn serve(stream: TcpStream, local: &Local, handshake: Place) -> Result<()> {
     let shake = handshake_time();
     let limits = Limits::new(shake, accepted + shake);
     let stream = Timed::new(stream, limits.clone())?;
-    let own = own_key()?;
+    let own = own_key(Reading::Background)?;
     let mut asked = None;
     let mut code = None;
     let answered = wire::answer(

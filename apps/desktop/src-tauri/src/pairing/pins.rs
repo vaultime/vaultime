@@ -71,8 +71,12 @@ pub struct Pin {
 
 impl Pin {
     pub fn key(&self) -> Option<Key> {
-        URL_SAFE_NO_PAD.decode(&self.key).ok()?.try_into().ok()
+        key_of(&self.key)
     }
+}
+
+fn key_of(text: &str) -> Option<Key> {
+    URL_SAFE_NO_PAD.decode(text).ok()?.try_into().ok()
 }
 
 pub fn key_text(key: &Key) -> String {
@@ -85,11 +89,20 @@ pub struct Pins {
     /// The port this device listens on as a host, picked once.
     #[serde(default)]
     pub port: Option<u16>,
+    /// This device's own static public key, base64url, so its listener works
+    /// out the find keys of its guests without the credential store.
+    #[serde(default)]
+    pub own: Option<String>,
     #[serde(default)]
     pub devices: Vec<Pin>,
 }
 
 impl Pins {
+    /// This device's own static public key, as noted.
+    pub fn own_key(&self) -> Option<Key> {
+        self.own.as_deref().and_then(key_of)
+    }
+
     pub fn guests(&self) -> impl Iterator<Item = &Pin> {
         self.devices.iter().filter(|pin| pin.role == Role::Guest)
     }

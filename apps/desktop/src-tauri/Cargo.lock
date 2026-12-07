@@ -6068,6 +6068,8 @@ dependencies = [
  "rusqlite",
  "rustls",
  "rustls-platform-verifier",
+ "secret-service",
+ "security-framework",
  "semver",
  "serde",
  "serde_json",

@@ -27,7 +27,7 @@ use crate::pairing::code::{self, ScanCode, TypedCode};
 use crate::pairing::device::{self, Local, PairedDevice, Synced};
 use crate::pairing::pins::{self, Role};
 use crate::pairing::wire::{self, Key, Pattern};
-use crate::pairing::{own_key, pair};
+use crate::pairing::{Reading, own_key_noted, pair};
 
 /// The code a PC opened, as the page shows it.
 #[derive(Debug, Clone, Serialize)]
@@ -81,7 +81,7 @@ fn open(local: &Arc<Local>) -> Result<OpenedPairing, VaultimeError> {
     let address = SocketAddr::from((address, host::port(&local.app.app_dir)?));
     let shown = pair::open(
         vec![address],
-        wire::public_of(&own_key()?),
+        wire::public_of(&own_key_noted(&local.app.app_dir, Reading::Pairing)?),
         device::introduction(&local.db)?,
     )?;
     crate::pairing::listener::ensure(local);
@@ -142,7 +142,7 @@ fn join(
     psk: &Key,
 ) -> Result<PairedDevice, VaultimeError> {
     // Before the dial, as the host gives the first frame only seconds.
-    let own = own_key()?;
+    let own = own_key_noted(&local.app.app_dir, Reading::Pairing)?;
     let me = device::introduction(&local.db)?;
     // The host's answer waits for the player.
     let (stream, dialed) = device::dial_any(
@@ -209,7 +209,7 @@ pub async fn pairing_sync(
     device_id: String,
 ) -> Result<Synced, VaultimeError> {
     let local = Arc::clone(&local);
-    on_blocking_pool(move || device::sync_with(&local, &device_id)).await
+    on_blocking_pool(move || device::sync_with(&local, &device_id, Reading::Player)).await
 }
 
 /// Syncs with every PC this device paired with.

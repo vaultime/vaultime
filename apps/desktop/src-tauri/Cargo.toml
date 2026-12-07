@@ -82,6 +82,9 @@ ndk-context = "0.1"
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = "0.2"
 libloading = "0.9"
+# Already in the build through keyring, to read a secret only while the
+# Secret Service holds it unlocked.
+secret-service = { version = "5", features = ["crypto-rust"] }
 x11rb = { version = "0.14", features = ["res", "screensaver", "xinput"] }
 zbus = "5"
 
@@ -102,6 +105,8 @@ objc2-foundation = { version = "0.3", default-features = false, features = ["std
 objc2-game-controller = { version = "0.3", default-features = false, features = ["std", "block2", "GCController", "GCControllerAxisInput", "GCControllerButtonInput", "GCControllerDirectionPad", "GCControllerElement", "GCDevice", "GCExtendedGamepad", "GCPhysicalInputProfile"] }
 objc2-service-management = { version = "0.3", default-features = false, features = ["std", "objc2", "objc2-foundation", "SMAppService"] }
 plist = { version = "1.10", default-features = false }
+# Already in the build through keyring, to read a secret without a prompt.
+security-framework = "3"
 
 [target.'cfg(windows)'.dependencies]
 # Already in the build through Tauri, for the webview's memory in the tray.
