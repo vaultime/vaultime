@@ -3648,9 +3648,26 @@ fn a_game_unlinked_here_stays_apart_when_the_app_moves_to_one_added_earlier() {
     );
     desktop.act();
     crate::library::link_game(&desktop.db, &ours, None).unwrap();
+    // How the player shows the app here.
+    let renamed = crate::db::models::UpdateGame {
+        title: Some("Drift".into()),
+        executable_path: None,
+        install_folder: None,
+        launcher_source: None,
+        is_hidden: None,
+    };
+    games::update_game(&desktop.db, &theirs, &renamed).unwrap();
+    games::set_favorite(&desktop.db, &theirs, true).unwrap();
 
     desktop.merge(&tablet.back_up(), &[]);
     assert_eq!(desktop.links(), HashMap::from([(theirs, first.clone())]));
+    // The game that shows the app now shows it as the player did.
+    desktop.act();
+    let shown_now = games::get_game(&desktop.db, &first).unwrap();
+    assert_eq!(shown_now.title, "Drift");
+    let metadata: crate::db::models::GameMetadata =
+        serde_json::from_str(&shown_now.metadata_json).unwrap();
+    assert!(metadata.favorite);
     let mut shown = desktop.shown();
     shown.sort();
     let mut expected = vec![first, ours];

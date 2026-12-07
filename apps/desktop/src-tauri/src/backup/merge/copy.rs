@@ -7,6 +7,7 @@ use super::{Plan, Planned, SOURCE, Staged, Take};
 use crate::assets::{AssetManager, is_plain_name};
 use crate::constants::ASSET_CACHE_DIR;
 use crate::db::connection::Database;
+use crate::db::models::GameMetadata;
 use crate::db::repo::map_db;
 use crate::error::{Result, VaultimeError};
 use crate::integrity::{self, ledger};
@@ -150,6 +151,12 @@ pub(super) fn copy_in(
         ),
         asset_manager,
     )?;
+    for (old, new) in &plan.moved {
+        let target = links.iter().rev().find(|(game, _)| game == old);
+        if target.is_some_and(|(_, target)| target == new) {
+            carry_over(conn, old, new)?;
+        }
+    }
     // This PC vouches only for sessions that passed, at the event checked.
     for planned in plan.sessions.iter().filter(|planned| planned.vouched) {
         let (Some(sequence), Some(Some(hash))) = (
@@ -169,6 +176,47 @@ pub(super) fn copy_in(
         )?;
     }
     Ok(copied)
+}
+
+/// Lets `new`, which shows an app here in place of `old` from now on, show it
+/// as `old` did: under its title, hidden or not, a favorite or not, stepping
+/// aside or not, and with its cover, which goes along.
+fn carry_over(conn: &Connection, old: &str, new: &str) -> Result<()> {
+    let read = |id: &str| -> Result<(String, bool, GameMetadata)> {
+        let (title, hidden, metadata): (String, bool, String) = conn.query_row(
+            "SELECT title, is_hidden, metadata_json FROM main.games WHERE id = ?1",
+            [id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )?;
+        Ok((
+            title,
+            hidden,
+            serde_json::from_str(&metadata).unwrap_or_default(),
+        ))
+    };
+    let (title, hidden, before) = read(old)?;
+    let (_, _, mut metadata) = read(new)?;
+    metadata.favorite = before.favorite;
+    metadata.steps_aside = before.steps_aside;
+    if let Some(cover) = before.preferred_cover_asset_id.as_deref() {
+        let moved = conn.execute(
+            "UPDATE main.game_assets SET game_id = ?2 WHERE id = ?1 AND game_id = ?3",
+            params![cover, new, old],
+        )?;
+        if moved > 0 {
+            metadata.preferred_cover_asset_id = Some(cover.to_owned());
+            if let Some(crop) = before.cover_crops.get(cover) {
+                metadata.cover_crops.insert(cover.to_owned(), *crop);
+            }
+        }
+    }
+    let metadata = serde_json::to_string(&metadata)
+        .map_err(|error| VaultimeError::Database(format!("invalid metadata json: {error}")))?;
+    conn.execute(
+        "UPDATE main.games SET title = ?2, is_hidden = ?3, metadata_json = ?4 WHERE id = ?1",
+        params![new, title, hidden, metadata],
+    )?;
+    Ok(())
 }
 
 /// The PCs of the sessions, marked as merged, so only they may change their
