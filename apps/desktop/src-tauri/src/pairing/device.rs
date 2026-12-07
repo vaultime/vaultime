@@ -23,7 +23,7 @@ use crate::assets::AssetManager;
 use crate::backup::cloud_merge::AutoMerge;
 use crate::backup::paired;
 use crate::constants::{
-    LIBRARY_CHANGED_EVENT, PAIRING_CONNECTION_SECS, PAIRING_GUEST_SYNC_SECS,
+    LIBRARY_CHANGED_EVENT, PAIRING_CHANGED_EVENT, PAIRING_CONNECTION_SECS, PAIRING_GUEST_SYNC_SECS,
     PAIRING_HANDSHAKE_SECS, PAIRING_IDLE_SECS,
 };
 use crate::db::connection::Database;
@@ -78,24 +78,29 @@ pub struct Local {
     pub app: AppContext,
     /// Tells the pages that a merge brought play in.
     pub merged: Box<dyn Fn() + Send + Sync>,
+    /// Tells the pages that a sync's outcome was noted on its pin.
+    pub noted: Box<dyn Fn() + Send + Sync>,
 }
 
 impl Local {
     /// The pairing of the app, which tells the pages when a merge brought
-    /// play in.
+    /// play in and when a sync was noted.
     pub fn new<R: tauri::Runtime>(
         app: &tauri::AppHandle<R>,
         db: std::sync::Arc<Database>,
         assets: AssetManager,
         context: AppContext,
     ) -> std::sync::Arc<Self> {
-        let app = app.clone();
+        let (merged, noted) = (app.clone(), app.clone());
         std::sync::Arc::new(Self {
             db,
             assets,
             app: context,
             merged: Box::new(move || {
-                let _ = tauri::Emitter::emit(&app, LIBRARY_CHANGED_EVENT, ());
+                let _ = tauri::Emitter::emit(&merged, LIBRARY_CHANGED_EVENT, ());
+            }),
+            noted: Box::new(move || {
+                let _ = tauri::Emitter::emit(&noted, PAIRING_CHANGED_EVENT, ());
             }),
         })
     }
@@ -211,6 +216,7 @@ pub fn sync_with(local: &Local, device_id: &str) -> Result<Synced> {
             Err(error) => kept.last_error = Some(error.user_message()),
         }
     })?;
+    (local.noted)();
     result.map(|(synced, _)| synced)
 }
 

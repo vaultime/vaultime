@@ -285,6 +285,7 @@ fn serve_sync(
             note_merged(kept, merged.as_ref(), now);
         }
     })?;
+    (local.noted)();
     if merged.is_some_and(|merged| merged.sessions_added + merged.sessions_grown > 0) {
         (local.merged)();
     }

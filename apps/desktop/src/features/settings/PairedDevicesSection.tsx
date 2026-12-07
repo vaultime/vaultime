@@ -16,8 +16,9 @@ import { useLibrary } from "@/features/library/library-context";
 import { AddDeviceDialog } from "@/features/settings/AddDeviceDialog";
 import { MergeDialog } from "@/features/settings/MergeDialog";
 import { PairWithDialog } from "@/features/settings/PairWithDialog";
+import { PAIRING_CHANGED_EVENT } from "@/lib/constants";
 import { pairedHint, pairedName, WAITING } from "@/lib/pairing";
-import { ANY_DEVICE, DEVICE, PHONE } from "@/lib/platform";
+import { ANY_DEVICE, DEVICE, listen, PHONE } from "@/lib/platform";
 import * as api from "@/lib/tauri";
 import type { MergePreview, PairedDevice, PairedSync } from "@/lib/types";
 import { describeError } from "@/lib/utils";
@@ -71,10 +72,19 @@ export function PairedDevicesSection({
     [onError],
   );
 
-  // A sync or a merge changes the sessions, and with them the rows.
+  // A merge changes the sessions, and with them the rows.
   useEffect(() => {
     void reload();
   }, [sessions, reload]);
+
+  // So does every sync the core runs by itself, one that brought nothing
+  // or failed too, here and on the devices that dial this one.
+  useEffect(() => {
+    const stop = listen(PAIRING_CHANGED_EVENT, () => void reload());
+    return () => {
+      stop.then((unlisten) => unlisten()).catch(() => {});
+    };
+  }, [reload]);
 
   async function run(key: string, task: () => Promise<void>) {
     try {
@@ -135,7 +145,7 @@ export function PairedDevicesSection({
             label={pairedName(device)}
             hint={pairedHint(device)}
           >
-            <span className="flex flex-wrap gap-2">
+            <span className="flex flex-wrap justify-end gap-2">
               {device.waiting && (
                 <Button
                   variant="outline"

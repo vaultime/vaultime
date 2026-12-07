@@ -431,6 +431,9 @@ pub const ARTWORK_SWEEP_MIN_AGE: Duration = Duration::from_hours(1);
 /// Event that tells the frontend to reload the library. Same as
 /// `LIBRARY_CHANGED_EVENT` in `lib/constants.ts`.
 pub const LIBRARY_CHANGED_EVENT: &str = "library-changed";
+/// Event the core sends when it noted how a sync with a paired device
+/// went. Same as `PAIRING_CHANGED_EVENT` in `lib/constants.ts`.
+pub const PAIRING_CHANGED_EVENT: &str = "pairing-changed";
 /// JPEG quality of cached covers, banners and screenshots. Icons stay PNG
 /// for their transparency.
 pub const CACHED_JPEG_QUALITY: u8 = 85;

@@ -49,6 +49,7 @@ impl Device {
             merged: Box::new(move || {
                 counted.fetch_add(1, Ordering::SeqCst);
             }),
+            noted: Box::new(|| {}),
         });
         Self {
             key,

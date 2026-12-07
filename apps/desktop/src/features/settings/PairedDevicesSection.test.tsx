@@ -2,9 +2,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import type { ContextType } from "react";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { LibraryContext } from "@/features/library/library-context";
+import { PAIRING_CHANGED_EVENT } from "@/lib/constants";
 import { pairedHint } from "@/lib/pairing";
 import type { PairedDevice } from "@/lib/types";
 import { PairedDevicesSection } from "./PairedDevicesSection";
@@ -16,6 +17,13 @@ const core = vi.hoisted(() => ({
   pairingPreviewMerge: vi.fn(),
 }));
 vi.mock("@/lib/tauri", async (original) => ({ ...(await original<object>()), ...core }));
+const events = vi.hoisted(() => new Map<string, () => void>());
+vi.mock("@tauri-apps/api/event", () => ({
+  listen: vi.fn(async (name: string, handler: () => void) => {
+    events.set(name, handler);
+    return () => events.delete(name);
+  }),
+}));
 
 const PHONE_GUEST: PairedDevice = {
   device_id: "phone",
@@ -66,6 +74,17 @@ describe("devices at home", () => {
     fireEvent.click(within(laptop).getByRole("button", { name: "Sync now" }));
     await waitFor(() => expect(core.pairingSync).toHaveBeenCalledWith("laptop"));
     expect(await screen.findByText("Synced with Laptop. It had nothing new.")).toBeTruthy();
+  });
+
+  it("shows how a sync the core ran by itself went", async () => {
+    renderSection();
+    expect(within(await row("Laptop")).getByText(/Not synced yet/)).toBeTruthy();
+    core.pairingDevices.mockResolvedValue([
+      PHONE_GUEST,
+      { ...LAPTOP_HOST, last_error: "The computer did not answer." },
+    ]);
+    await act(async () => events.get(PAIRING_CHANGED_EVENT)?.());
+    expect(within(await row("Laptop")).getByText(/The last sync failed/)).toBeTruthy();
   });
 
   it("ends a pairing on this side and says the other side keeps it", async () => {

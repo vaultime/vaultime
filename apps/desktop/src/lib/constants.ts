@@ -59,6 +59,9 @@ export const SHOWN_CHECK_MIN_MS = MINUTE_MS;
 /** Event the core sends when games, covers or sessions changed. Same as LIBRARY_CHANGED_EVENT in constants.rs. */
 export const LIBRARY_CHANGED_EVENT = "library-changed";
 
+/** Event the core sends when it noted how a sync with a paired device went. Same as PAIRING_CHANGED_EVENT in constants.rs. */
+export const PAIRING_CHANGED_EVENT = "pairing-changed";
+
 /** Event the core sends when the look at start found new games. Same as FOUND_GAMES_EVENT in constants.rs. */
 export const FOUND_GAMES_EVENT = "found-games";
 
