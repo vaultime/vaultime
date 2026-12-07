@@ -173,6 +173,13 @@ fn foreground_known(foreground_pid: Option<u32>) -> bool {
         || std::env::var_os("WAYLAND_DISPLAY").is_none()
 }
 
+/// The process of the UWP app in a frame that process `frame` runs, from the
+/// processes of the frame's child windows: the first one of another process.
+#[cfg(any(windows, test))]
+fn app_in_frame(frame: u32, children: impl IntoIterator<Item = u32>) -> Option<u32> {
+    children.into_iter().find(|&pid| pid != frame)
+}
+
 /// The last input the desktop saw, or later controller input.
 fn latest(desktop: Instant, controller: Option<Instant>) -> Instant {
     controller.map_or(desktop, |controller| desktop.max(controller))
@@ -201,11 +208,19 @@ const HEURISTIC: &str = "heuristic";
 mod imp {
     use std::time::Duration;
 
+    use windows_sys::Win32::Foundation::{HWND, LPARAM};
     use windows_sys::Win32::System::SystemInformation::GetTickCount;
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        GetForegroundWindow, GetWindowThreadProcessId,
+        EnumChildWindows, GetClassNameW, GetForegroundWindow, GetWindowThreadProcessId,
     };
+    use windows_sys::core::BOOL;
+
+    /// The window class of the frame `ApplicationFrameHost` draws around
+    /// the window of a UWP app.
+    const APP_FRAME_CLASS: &str = "ApplicationFrameWindow";
+    /// Room for the longest window class name Windows allows.
+    const CLASS_NAME_UNITS: usize = 256;
 
     pub fn foreground_strategy() -> &'static str {
         "win32_api"
@@ -216,17 +231,50 @@ mod imp {
     }
 
     pub fn foreground_pid() -> Option<u32> {
-        // SAFETY: both calls only read window manager state and `pid` outlives the call.
-        unsafe {
-            let window = GetForegroundWindow();
-            if window.is_null() {
-                return None;
-            }
-
-            let mut pid = 0_u32;
-            GetWindowThreadProcessId(window, &raw mut pid);
-            (pid != 0).then_some(pid)
+        // SAFETY: only reads window manager state.
+        let window = unsafe { GetForegroundWindow() };
+        if window.is_null() {
+            return None;
         }
+        let pid = window_pid(window)?;
+        // A UWP app in front shows as the frame around it, which
+        // `ApplicationFrameHost` runs. The app's own window is a child of it.
+        if class_name(window).as_deref() == Some(APP_FRAME_CLASS) {
+            return Some(super::app_in_frame(pid, child_pids(window)).unwrap_or(pid));
+        }
+        Some(pid)
+    }
+
+    fn window_pid(window: HWND) -> Option<u32> {
+        let mut pid = 0_u32;
+        // SAFETY: only reads window manager state, and `pid` outlives the call.
+        unsafe { GetWindowThreadProcessId(window, &raw mut pid) };
+        (pid != 0).then_some(pid)
+    }
+
+    fn class_name(window: HWND) -> Option<String> {
+        let mut name = [0_u16; CLASS_NAME_UNITS];
+        // SAFETY: writes at most `CLASS_NAME_UNITS` units into `name`.
+        let length = unsafe { GetClassNameW(window, name.as_mut_ptr(), CLASS_NAME_UNITS as i32) };
+        let length = usize::try_from(length).ok().filter(|&length| length > 0)?;
+        Some(String::from_utf16_lossy(&name[..length]))
+    }
+
+    /// The processes of the child windows of `window`, in their order.
+    fn child_pids(window: HWND) -> Vec<u32> {
+        unsafe extern "system" fn note(child: HWND, found: LPARAM) -> BOOL {
+            // SAFETY: `found` is the vector `child_pids` passes, which
+            // outlives the enumeration.
+            let found = unsafe { &mut *(found as *mut Vec<u32>) };
+            if let Some(pid) = window_pid(child) {
+                found.push(pid);
+            }
+            1
+        }
+        let mut found: Vec<u32> = Vec::new();
+        // SAFETY: the callback only adds to `found`, which lives through the call.
+        unsafe { EnumChildWindows(window, Some(note), &raw mut found as LPARAM) };
+        found
     }
 
     pub fn idle_duration() -> Option<Duration> {
@@ -777,6 +825,31 @@ mod tests {
             readings.note(DesktopIdle::Unsupported, second, now, None),
             IdleTime::Unknown
         );
+    }
+
+    #[test]
+    fn a_uwp_app_in_front_is_the_process_in_its_frame() {
+        assert_eq!(app_in_frame(10, [10, 42, 43]), Some(42));
+        assert_eq!(app_in_frame(10, [10, 10]), None);
+        assert_eq!(app_in_frame(10, []), None);
+    }
+
+    /// Put a UWP app, such as the Calculator, in front within five seconds:
+    /// `cargo test -- --ignored --nocapture uwp_app_in_front`.
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "needs a UWP app in front"]
+    fn reads_the_uwp_app_in_front() {
+        std::thread::sleep(Duration::from_secs(5));
+        let pid = imp::foreground_pid().unwrap();
+        let mut system = sysinfo::System::new().unwrap();
+        system.refresh_processes(sysinfo::ProcessesToUpdate::All, true);
+        let name = system
+            .process(sysinfo::Pid::from_u32(pid))
+            .map(|process| process.name().to_string_lossy().into_owned())
+            .unwrap();
+        println!("in front: {name} ({pid})");
+        assert!(!name.eq_ignore_ascii_case("ApplicationFrameHost.exe"));
     }
 
     #[test]
