@@ -624,7 +624,8 @@ pub fn preview_merge(
     merge::preview(db, app_context, &staged, trust_new_keys)
 }
 
-/// Merges the backup the preview put together with the player's choices.
+/// Merges the backup the preview put together with the player's choices,
+/// and fills in the images missing here that it holds.
 pub fn merge_backup(
     db: &Database,
     asset_manager: &AssetManager,
@@ -644,6 +645,9 @@ pub fn merge_backup(
         trust_new_keys,
         Via::Paired,
     );
+    if summary.is_ok() {
+        super::fill_missing_artwork(db, asset_manager, &staged);
+    }
     discard_staged(app_context, device_id);
     summary
 }
@@ -904,6 +908,60 @@ mod tests {
             since(&phone.db, app_dir, "laptop"),
             Some(outgoing.backup_id)
         );
+    }
+
+    #[test]
+    fn a_merge_the_player_confirmed_fills_in_missing_images() {
+        let laptop = Pc::new("laptop");
+        let phone = Pc::new("phone");
+        let game = laptop.game("Velvet Static", None);
+        laptop.play(&game, 30);
+        let cover = laptop.assets.cache_dir().join(&game).join("cover.jpg");
+        fs::create_dir_all(cover.parent().unwrap()).unwrap();
+        fs::write(&cover, b"cover").unwrap();
+        crate::db::repo::game_assets::create_asset(
+            &laptop.db,
+            &game,
+            "cover",
+            "user_picked",
+            "/games/cover.jpg",
+            Some(&cover.to_string_lossy()),
+            None,
+        )
+        .unwrap();
+        let take = |choices: &[GameChoice]| {
+            laptop.act();
+            let outgoing = outgoing(&laptop.db, &laptop.assets, &laptop.context, Duration::ZERO)
+                .unwrap()
+                .unwrap();
+            let mut came =
+                incoming(&phone.context.app_dir, "laptop", outgoing.manifest.clone()).unwrap();
+            bring(&mut came, &outgoing);
+            came.finish().unwrap();
+            phone.act();
+            preview_merge(&phone.db, &phone.context, "laptop", true).unwrap();
+            merge_backup(
+                &phone.db,
+                &phone.assets,
+                &phone.context,
+                "laptop",
+                choices,
+                true,
+            )
+            .unwrap();
+        };
+        take(&[GameChoice {
+            game_id: game.clone(),
+            linked_game_id: None,
+        }]);
+        let here = phone.assets.cache_dir().join(&game).join("cover.jpg");
+        assert_eq!(fs::read(&here).unwrap(), b"cover");
+
+        fs::remove_file(&here).unwrap();
+        laptop.act();
+        laptop.play(&game, 10);
+        take(&[]);
+        assert_eq!(fs::read(&here).unwrap(), b"cover");
     }
 
     #[test]
