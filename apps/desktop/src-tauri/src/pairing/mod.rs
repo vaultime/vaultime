@@ -16,6 +16,7 @@ use crate::secure_storage;
 
 pub mod code;
 pub mod device;
+pub mod find;
 pub mod host;
 pub mod listener;
 pub mod pair;

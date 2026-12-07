@@ -837,6 +837,15 @@ pub const PAIRING_GUEST_LISTEN_TICK_MS: u64 = 1_000;
 pub const PAIRING_ADDRESS_CHECK_SECS: u64 = 30;
 /// A connection the listener refused is logged at most this often.
 pub const PAIRING_LOG_EVERY_SECS: u64 = 60;
+/// How long the ports and tags a paired guest finds its host with last.
+/// A guest sends in its own epoch alone and the host hears the one before
+/// and the next too, so clocks less than this apart always meet.
+pub const PAIRING_FIND_EPOCH_SECS: u64 = 15 * 60;
+/// The lowest port of the dynamic range, which programs take for a while
+/// and no service keeps, the ports paired devices find each other on.
+pub const PAIRING_DYNAMIC_PORT_LOWEST: u16 = 49_152;
+/// The highest port of that range.
+pub const PAIRING_DYNAMIC_PORT_HIGHEST: u16 = 65_535;
 
 // Appearance
 
