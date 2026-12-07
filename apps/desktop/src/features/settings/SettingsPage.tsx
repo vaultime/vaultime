@@ -18,16 +18,17 @@ import { ExportSection } from "@/features/settings/ExportSection";
 import { IdleStepper } from "@/features/settings/IdleStepper";
 import { IgnoredSection } from "@/features/settings/IgnoredSection";
 import { LocalBackupsSection } from "@/features/settings/LocalBackupsSection";
+import { LoginItemRow } from "@/features/settings/LoginItemRow";
 import { OtherPcsSection } from "@/features/settings/OtherPcsSection";
 import { PairedDevicesSection } from "@/features/settings/PairedDevicesSection";
 import { SyncFolderSection } from "@/features/settings/SyncFolderSection";
 import { ThisPcSection } from "@/features/settings/ThisPcSection";
 import { WindowSection } from "@/features/settings/WindowSection";
 import { IDLE_SAVE_DELAY_MS } from "@/lib/constants";
-import { autostartEnabled, CAN, DEVICE, disableAutostart, enableAutostart, MAC, relaunch } from "@/lib/platform";
+import { CAN, DEVICE, loginItem, MAC, relaunch } from "@/lib/platform";
 import { SETTINGS, type SettingSpec } from "@/lib/settings";
 import * as api from "@/lib/tauri";
-import type { BackupSnapshot, TrackingDiagnostics, TrayStatus } from "@/lib/types";
+import type { BackupSnapshot, LoginItem, TrackingDiagnostics, TrayStatus } from "@/lib/types";
 import { describeError, logFailure } from "@/lib/utils";
 import { useScrollToAnchor } from "@/lib/anchors";
 import { loadReleaseNotes, type Release } from "@/lib/whats-new";
@@ -85,7 +86,7 @@ export function SettingsPage() {
   const [showingWhatsNew, setShowingWhatsNew] = useState(false);
   const [tray, setTray] = useState<TrayStatus>("none");
   const [closeToTray, setCloseToTray] = useState(initial.closeToTray);
-  const [autostart, setAutostart] = useState(false);
+  const [startsAtLogin, setStartsAtLogin] = useState<LoginItem>("off");
   const [autoDiscover, setAutoDiscover] = useState(initial.autoDiscover);
   const [journalScreenshots, setJournalScreenshots] = useState(initial.journalScreenshots);
   // A restore replaces these settings, and the switches take the restored ones.
@@ -111,14 +112,14 @@ export function SettingsPage() {
       }),
       api.getAppVersion().catch(() => null),
       api.trayStatus().catch((): TrayStatus => "none"),
-      autostartEnabled().catch(() => false),
+      loginItem().catch((): LoginItem => "off"),
       api.getAutoBackupFolder().catch(() => ""),
     ])
-      .then(([nextDiagnostics, nextSnapshots, version, tray, startsAtLogin, backupFolder]) => {
+      .then(([nextDiagnostics, nextSnapshots, version, tray, nextLoginItem, backupFolder]) => {
         if (cancelled) return;
         setTray(tray);
         setBackups({ autoBackup: initial.autoBackup, folder: backupFolder, snapshots: nextSnapshots });
-        setAutostart(Boolean(startsAtLogin));
+        setStartsAtLogin(nextLoginItem);
         setDiagnostics(nextDiagnostics);
         setAppVersion(version);
       })
@@ -295,23 +296,16 @@ export function SettingsPage() {
                 }
               />
             </PageRow>
-            <PageRow
+            <LoginItemRow
+              initial={startsAtLogin}
               label={diagnostics?.platform === "windows" ? "Start with Windows" : "Start when you log in"}
-              htmlFor="autostart"
               hint={
                 tray === "shown"
                   ? `Starts in the ${TRAY}, so your first game counts too.`
                   : "Starts without a window. Start Vaultime again to open it."
               }
-            >
-              <Switch
-                id="autostart"
-                checked={autostart}
-                onCheckedChange={(checked) =>
-                  void toggle(setAutostart, checked, () => (checked ? enableAutostart() : disableAutostart()))
-                }
-              />
-            </PageRow>
+              onError={setError}
+            />
             <PageRow
               label="Look for new games when Vaultime starts"
               htmlFor="auto-discover"

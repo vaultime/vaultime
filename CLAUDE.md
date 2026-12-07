@@ -105,7 +105,8 @@ cloud service. Its VPS only hosts the website and the downloads.
   never slows the tracker's ticks. An observer of AppKit's activation reports
   keeps the front app for the tracker. A start from the login item launches as
   a background app, which macOS never activates, and turns into a regular app
-  first thing in `setup`, before anything shows.
+  first thing in `setup`, before anything shows. Settings reads the login
+  item's state through `SMAppService`.
 
 ## Domain
 

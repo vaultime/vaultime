@@ -37,6 +37,7 @@ import type {
   LinkPreview,
   LinkStatus,
   LocalBackupSummary,
+  LoginItem,
   MergePreview,
   MergeSummary,
   NewGames,
@@ -869,6 +870,16 @@ export async function setWindowSize(choice: WindowSizeChoice): Promise<WindowSiz
 /** Whether this system shows a tray icon, so closing the window can keep tracking. */
 export async function trayStatus(): Promise<TrayStatus> {
   return invoke<TrayStatus>("tray_status");
+}
+
+/** Whether Vaultime starts when the player logs in, as the system's own settings have it. */
+export async function loginItem(): Promise<LoginItem> {
+  return invoke<LoginItem>("login_item");
+}
+
+/** Opens System Settings of a Mac at the login items, where only the player lets Vaultime start again. */
+export async function openLoginItems(): Promise<void> {
+  await invoke("open_login_items");
 }
 
 export async function discoverGames(

@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The window and the tray of the desktop app.
+//! The window, the tray and the login item of the desktop app.
 
 use std::sync::Arc;
 
@@ -18,6 +18,21 @@ use crate::window_size::{self, SavedSize, WindowSizeState};
 #[tauri::command]
 pub fn tray_status(tray: State<'_, crate::tray::TrayState>) -> crate::tray::TrayStatus {
     tray.status()
+}
+
+/// Whether Vaultime starts when the player logs in, as the system has it.
+#[tauri::command(async)]
+pub fn login_item(app: AppHandle) -> crate::desktop::LoginItem {
+    crate::desktop::login_item(&app)
+}
+
+/// Opens System Settings at the login items, where only the player lets
+/// Vaultime start again.
+#[cfg(target_os = "macos")]
+#[tauri::command]
+pub fn open_login_items() {
+    // SAFETY: takes nothing and only opens System Settings.
+    unsafe { objc2_service_management::SMAppService::openSystemSettingsLoginItems() };
 }
 
 fn main_window(app: &AppHandle) -> Result<tauri::WebviewWindow, VaultimeError> {

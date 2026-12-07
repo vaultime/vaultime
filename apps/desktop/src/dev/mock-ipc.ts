@@ -601,6 +601,8 @@ mockIPC((cmd, payload) => {
     }
     case "tray_status":
       return "shown";
+    case "login_item":
+      return "on";
     case "protect_window":
       return null;
     case "get_window_size":

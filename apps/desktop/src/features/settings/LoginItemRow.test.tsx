@@ -1,0 +1,70 @@
+// SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { disableAutostart, enableAutostart, loginItem, openLoginItems } from "@/lib/platform";
+import type { LoginItem } from "@/lib/types";
+import { LoginItemRow } from "./LoginItemRow";
+
+vi.mock("@/lib/platform", async (original) => ({
+  ...(await original<object>()),
+  enableAutostart: vi.fn(async () => {}),
+  disableAutostart: vi.fn(async () => {}),
+  loginItem: vi.fn(async (): Promise<LoginItem> => "on"),
+  openLoginItems: vi.fn(async () => {}),
+}));
+
+const onError = vi.fn();
+
+function renderRow(initial: LoginItem) {
+  render(<LoginItemRow initial={initial} label="Start when you log in" hint="Starts in the tray." onError={onError} />);
+}
+
+const loginSwitch = () => screen.getByRole("switch", { name: /Start when you log in/ });
+
+describe("LoginItemRow", () => {
+  beforeEach(() => vi.clearAllMocks());
+
+  it("turns the login item on and off and shows what the system says then", async () => {
+    renderRow("off");
+    fireEvent.click(loginSwitch());
+    await waitFor(() => expect(loginItem).toHaveBeenCalledOnce());
+    expect(enableAutostart).toHaveBeenCalledOnce();
+    expect(loginSwitch().getAttribute("aria-checked")).toBe("true");
+
+    vi.mocked(loginItem).mockResolvedValueOnce("off");
+    fireEvent.click(loginSwitch());
+    await waitFor(() => expect(loginItem).toHaveBeenCalledTimes(2));
+    expect(disableAutostart).toHaveBeenCalledOnce();
+    expect(loginSwitch().getAttribute("aria-checked")).toBe("false");
+  });
+
+  it("leads to System Settings while macOS keeps Vaultime from starting, and reads it again on the way back", async () => {
+    const listens = vi.spyOn(window, "addEventListener");
+    vi.mocked(loginItem).mockResolvedValueOnce("blocked");
+    renderRow("off");
+    fireEvent.click(loginSwitch());
+    fireEvent.click(await screen.findByRole("button", { name: "Open Login Items" }));
+    expect(openLoginItems).toHaveBeenCalledOnce();
+    expect(screen.getByText(/Allow it in System Settings, General, Login Items\./)).toBeTruthy();
+
+    // React may start listening a moment after it drew the button, and a
+    // focus before that would go unheard, which no player is quick enough for.
+    await waitFor(() => expect(listens).toHaveBeenCalledWith("focus", expect.any(Function)));
+    listens.mockRestore();
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    expect((await screen.findByRole("switch", { name: /Start when you log in/ })).getAttribute("aria-checked")).toBe("true");
+  });
+
+  it("turns back and says why when the change fails", async () => {
+    vi.mocked(enableAutostart).mockRejectedValueOnce(new Error("the login item could not be written"));
+    renderRow("off");
+    fireEvent.click(loginSwitch());
+    await waitFor(() => expect(onError).toHaveBeenCalledWith(expect.stringContaining("could not be written")));
+    expect(loginSwitch().getAttribute("aria-checked")).toBe("false");
+    expect(loginItem).not.toHaveBeenCalled();
+  });
+});

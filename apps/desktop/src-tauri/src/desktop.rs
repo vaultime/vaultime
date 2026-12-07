@@ -266,6 +266,38 @@ fn moved_by_macos(exe: &std::path::Path) -> bool {
         .any(|part| part.as_os_str() == TRANSLOCATION_FOLDER)
 }
 
+/// Whether Vaultime starts when the player logs in, as the settings page
+/// shows it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+pub enum LoginItem {
+    /// It starts.
+    On,
+    /// It does not, which the switch changes.
+    Off,
+    /// macOS keeps it from starting, as the player turned it off in System
+    /// Settings, where only they can turn it on again.
+    Blocked,
+}
+
+/// The login item as the system has it: off where the desktop turned it
+/// off, which the switch undoes on Linux by writing the item anew and only
+/// System Settings undoes on a Mac.
+pub(crate) fn login_item(app: &tauri::AppHandle) -> LoginItem {
+    use tauri_plugin_autostart::ManagerExt;
+
+    if !app.autolaunch().is_enabled().unwrap_or(false) {
+        LoginItem::Off
+    } else if !turned_off_by_desktop(app) {
+        LoginItem::On
+    } else if cfg!(target_os = "macos") {
+        LoginItem::Blocked
+    } else {
+        LoginItem::Off
+    }
+}
+
 /// Whether the desktop turned the login item off inside its file, which a
 /// rewrite would undo. On Linux the item counts as on while its file exists.
 #[cfg(target_os = "linux")]
@@ -280,7 +312,35 @@ fn turned_off_by_desktop(app: &tauri::AppHandle) -> bool {
     std::fs::read_to_string(entry).is_ok_and(|entry| desktop_entry_off(&entry))
 }
 
-#[cfg(not(target_os = "linux"))]
+/// Whether the player turned the login item off in System Settings, which
+/// keeps its file in place and only stops macOS from starting it.
+#[cfg(target_os = "macos")]
+fn turned_off_by_desktop(app: &tauri::AppHandle) -> bool {
+    use objc2::rc::autoreleasepool;
+    use objc2_foundation::NSURL;
+    use objc2_service_management::{SMAppService, SMAppServiceStatus};
+
+    let Some(home) = dirs::home_dir() else {
+        return false;
+    };
+    // Where the autostart plugin writes the login item.
+    let item = home
+        .join("Library")
+        .join("LaunchAgents")
+        .join(format!("{}.plist", app.package_info().name));
+    autoreleasepool(|_| {
+        let Some(url) = NSURL::from_file_path(&item) else {
+            return false;
+        };
+        // SAFETY: a file URL, which the call only reads.
+        let status = unsafe { SMAppService::statusForLegacyURL(&url) };
+        status == SMAppServiceStatus::RequiresApproval
+    })
+}
+
+/// Windows reports a login item turned off in its settings through the
+/// plugin's own check.
+#[cfg(windows)]
 fn turned_off_by_desktop(_app: &tauri::AppHandle) -> bool {
     false
 }

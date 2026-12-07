@@ -118,6 +118,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A desktop shortcut you deleted stays deleted.** Every update of a Vaultime installed from the `.msi` package brought it back. Updates now bring it back only if it was still there.
 - **Discover shows whole program paths.** A long path wraps instead of losing its end, the name of the program.
 - **Sessions of a PC whose backup you restored.** After restoring another PC's backup without continuing as that PC, this PC could cut or remove that PC's sessions, and later merges of that PC then kept both copies apart. Only the PC that recorded them corrects them now, as after a merge.
+- **Start when you log in shows what the system does.** On Linux and on a Mac, the switch read on while the desktop or System Settings had turned the login item off, so Vaultime never started. It now reads off then. On Linux the switch turns the item on again, and on a Mac, where only System Settings can let it start, Settings says so and opens Login Items there.
 
 ## [0.7.1] - 2026-11-18
 

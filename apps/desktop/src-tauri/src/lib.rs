@@ -282,6 +282,10 @@ fn command_handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'sta
         #[cfg(desktop)]
         commands::window::tray_status,
         #[cfg(desktop)]
+        commands::window::login_item,
+        #[cfg(target_os = "macos")]
+        commands::window::open_login_items,
+        #[cfg(desktop)]
         commands::window::get_window_size,
         #[cfg(desktop)]
         commands::window::set_window_size,

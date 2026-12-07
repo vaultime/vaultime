@@ -99,11 +99,9 @@ export const CAN: Capabilities = {
 
 export { onBackButtonPress } from "@tauri-apps/api/app";
 export { listen } from "@tauri-apps/api/event";
-export {
-  disable as disableAutostart,
-  enable as enableAutostart,
-  isEnabled as autostartEnabled,
-} from "@tauri-apps/plugin-autostart";
+export { disable as disableAutostart, enable as enableAutostart } from "@tauri-apps/plugin-autostart";
+// The core reads the login item as the system's own settings have it.
+export { loginItem, openLoginItems } from "./tauri";
 export { open as openFileDialog, save as saveFileDialog } from "@tauri-apps/plugin-dialog";
 
 /** A name the save dialog offers, with its extension, like `vaultime-sessions.csv`. */
