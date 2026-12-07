@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AppearanceContext } from "@/features/appearance/appearance-context";
 import { LibraryContext } from "@/features/library/library-context";
@@ -74,6 +75,14 @@ describe("saving the card of the year", () => {
     await save(2);
     expect(getCoverDataUrls).toHaveBeenCalledTimes(1);
     expect(getCoverDataUrls).toHaveBeenCalledWith(["hades", "celeste"]);
+  });
+
+  it("offers both spellings of the extension, as GTK matches them with their case", async () => {
+    show();
+    await save(1);
+    expect(saveDialog).toHaveBeenCalledWith(
+      expect.objectContaining({ filters: [{ name: "PNG image", extensions: ["png", "PNG"] }] }),
+    );
   });
 
   it("reads the covers again after a read that failed", async () => {

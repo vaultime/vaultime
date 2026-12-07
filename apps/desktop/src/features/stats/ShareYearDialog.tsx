@@ -46,6 +46,14 @@ const MODES: { value: ThemeMode; label: string }[] = [
   { value: "light", label: "Light" },
 ];
 
+/**
+ * What the save dialog offers for the card. GTK on Linux matches extensions
+ * with their case, so a desktop names both spellings. Android's picker gives
+ * the new file the type of the one extension it gets and any type for two,
+ * even two spellings of the same, so a phone names one.
+ */
+const PNG_FILES = [{ name: "PNG image", extensions: PHONE ? ["png"] : ["png", "PNG"] }];
+
 /** Whether this webview can put a picture on the clipboard. */
 function clipboardTakesImages(): boolean {
   if (typeof ClipboardItem === "undefined" || typeof navigator.clipboard?.write !== "function") return false;
@@ -203,11 +211,7 @@ export function ShareYearDialog({
     reset();
     try {
       const savedTo = await saveFile(
-        {
-          defaultPath: shareFileName(stats.year),
-          // GTK on Linux matches extensions with their case.
-          filters: [{ name: "PNG image", extensions: ["png", "PNG"] }],
-        },
+        { defaultPath: shareFileName(stats.year), filters: PNG_FILES },
         async (picked) => {
           const path = /\.png$/i.test(picked) ? picked : `${picked}.png`;
           setBusy("save");

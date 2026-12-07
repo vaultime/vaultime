@@ -62,6 +62,11 @@ describe("the card of the year on a phone", () => {
     );
     fireEvent.click(await screen.findByRole("button", { name: /Save as PNG/ }));
     expect(await screen.findByText("Saved to vaultime-2026.png.")).toBeTruthy();
+    // One spelling, so Android's picker gives the new file the type of a PNG.
+    expect(platform.saveFile).toHaveBeenCalledWith(
+      expect.objectContaining({ filters: [{ name: "PNG image", extensions: ["png"] }] }),
+      expect.any(Function),
+    );
     expect(core.saveShareImage).toHaveBeenCalledWith(STAGED, expect.any(String));
     expect(screen.queryByRole("button", { name: /Copy image/ })).toBeNull();
   });
