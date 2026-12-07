@@ -189,10 +189,13 @@ pub fn still_waits(db: &Database, app_dir: &Path, device_id: &str) -> bool {
         return false;
     }
     // A ledger that cannot be read leaves the backup to the player.
-    match (held_head(app_dir, device_id), merged.head) {
-        (Some(held), Some(merged)) if held.key == merged.key => held.sequence > merged.sequence,
-        _ => true,
-    }
+    held_head(app_dir, device_id).is_none_or(|held| {
+        merged
+            .heads
+            .iter()
+            .find(|merged| merged.key == held.key)
+            .is_none_or(|merged| held.sequence > merged.sequence)
+    })
 }
 
 /// The newest entry of the ledger the backup of `device_id` held here

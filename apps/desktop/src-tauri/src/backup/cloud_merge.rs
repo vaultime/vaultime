@@ -551,7 +551,7 @@ mod tests {
         assert!(!laptop(r#"{"laptop":{"cloud":"newest"}}"#, None));
         assert!(laptop(r#"{"laptop":{"cloud":"older"}}"#, None));
         let merged_to_9 =
-            r#"{"laptop":{"cloud":"older","head":{"key":"key","sequence":9,"hash":"h"}}}"#;
+            r#"{"laptop":{"cloud":"older","heads":[{"key":"key","sequence":9,"hash":"h"}]}}"#;
         assert!(!laptop(merged_to_9, Some(9)));
         assert!(laptop(merged_to_9, Some(10)));
         ledger::act_as(None);

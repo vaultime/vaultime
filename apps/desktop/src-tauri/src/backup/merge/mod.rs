@@ -224,6 +224,8 @@ struct Plan {
     trust: ledger::Trust,
     /// The newest entry of the backup's ledger, noted once it is merged.
     head: Option<ledger::Head>,
+    /// The newest entry the backup holds of each key that counts for it.
+    key_entries: Vec<ledger::Head>,
     /// Whether that entry goes past the newest one merged here before by
     /// any way, so it tells which backups bring nothing new from then on.
     goes_past: bool,

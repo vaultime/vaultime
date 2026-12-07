@@ -2,8 +2,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! What this device keeps of the backups of other devices it merged: the
-//! backup each way brought last, the newest entry of each device's ledger a
-//! merged backup held, and apart from that the newest one the cloud gave.
+//! backup each way brought last, the newest entry of each key's ledger a
+//! merged backup held, and apart from that the newest ones the cloud gave.
+//! By key, as a device that was set up again signs with a new key, which
+//! goes on from an older entry of its old key's ledger.
 
 use std::collections::HashMap;
 
@@ -30,27 +32,58 @@ pub(crate) struct Merged {
     /// The backup merged last that it handed over as a paired device.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) paired: Option<String>,
-    /// The newest entry of its ledger a merged backup held, by any way.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) head: Option<Head>,
+    /// The newest entry of each of its keys' ledgers a merged backup held,
+    /// by any way, the one of the key it signs with now last.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) heads: Vec<Head>,
 }
 
 impl Merged {
     /// Whether the cloud backup `id`, whose ledger ends at `head` where the
     /// listing names it, may bring what no merge here brought yet. A backup
-    /// whose ledger ends at or before the entry merged here brings nothing,
-    /// whichever way that came.
+    /// whose ledger ends at or before the entry of its key merged here brings
+    /// nothing, whichever way that came.
     pub(crate) fn newer_in_cloud(&self, id: &str, head: Option<&Head>) -> bool {
         if self.cloud.as_deref() == Some(id) {
             return false;
         }
-        match (head, &self.head) {
-            (Some(listed), Some(merged)) if listed.key == merged.key => {
-                listed.sequence > merged.sequence
-            }
+        let merged = head.and_then(|listed| of_key(&self.heads, &listed.key));
+        match (head, merged) {
+            (Some(listed), Some(merged)) => listed.sequence > merged.sequence,
             _ => true,
         }
     }
+}
+
+/// The entry of `key` among `heads`.
+fn of_key<'a>(heads: &'a [Head], key: &str) -> Option<&'a Head> {
+    heads.iter().find(|head| head.key == key)
+}
+
+/// `heads` with each entry of `held` that goes past the one of its key
+/// there, and the entry of `signs_with` last, as the key the device signs
+/// with now.
+fn note(heads: &mut Vec<Head>, held: &[Head], signs_with: &str) {
+    for entry in held {
+        match heads.iter_mut().find(|known| known.key == entry.key) {
+            Some(known) if known.sequence >= entry.sequence => {}
+            Some(known) => *known = entry.clone(),
+            None => heads.push(entry.clone()),
+        }
+    }
+    if let Some(index) = heads.iter().position(|known| known.key == signs_with) {
+        let now = heads.remove(index);
+        heads.push(now);
+    }
+}
+
+/// The cloud's entries of a device as stored, or the one entry a build
+/// before 0.8 noted.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum StoredHeads {
+    Keys(Vec<Head>),
+    One(Head),
 }
 
 /// A record as stored, or when the backup merged last was made, as Vaultime
@@ -80,21 +113,31 @@ pub(crate) fn merged(db: &Database) -> HashMap<String, Merged> {
         .collect()
 }
 
-/// The newest ledger entry of each device whose cloud backup was merged
-/// here, by device.
-pub(crate) fn merged_heads(db: &Database) -> HashMap<String, Head> {
+/// The newest entry of each key's ledger the cloud backups merged here held,
+/// by device.
+pub(crate) fn merged_heads(db: &Database) -> HashMap<String, Vec<Head>> {
     settings::get_setting(db, MERGED_HEADS_SETTING)
         .ok()
         .flatten()
-        .and_then(|stored| serde_json::from_str(&stored).ok())
+        .and_then(|stored| serde_json::from_str::<HashMap<String, StoredHeads>>(&stored).ok())
         .unwrap_or_default()
+        .into_iter()
+        .map(|(device, stored)| {
+            let heads = match stored {
+                StoredHeads::Keys(heads) => heads,
+                StoredHeads::One(head) => vec![head],
+            };
+            (device, heads)
+        })
+        .collect()
 }
 
 /// Notes that the backup of `manifest` that `plan` merged came `via` that
-/// way, and the newest entry of its ledger: for every way once it goes past
-/// the one merged before, and from the cloud apart, so the server cannot
-/// hand out an older one later. Only a key that counted for the merge
-/// becomes the reference, so a key nobody vouched for never makes the
+/// way, and the newest entry it holds of each key that counted for it, the
+/// key that wrote it last: for every way once it goes past the entry merged
+/// before, and from the cloud apart, so the server cannot hand out an older
+/// one later, also of an earlier key. Only keys that counted for the merge
+/// become the reference, so a key nobody vouched for never makes the
 /// device's own later backups look older. The merge itself is done, so a
 /// failure here only costs a merge that brings nothing.
 pub(super) fn remember(db: &Database, plan: &Plan, via: &Via, manifest: &LocalBackupManifest) {
@@ -113,12 +156,16 @@ pub(super) fn remember(db: &Database, plan: &Plan, via: &Via, manifest: &LocalBa
         Via::Cloud(cloud) => record.cloud = Some(cloud.backup_id.to_owned()),
     }
     if let Some(head) = head.filter(|_| plan.goes_past) {
-        record.head = Some(head.clone());
+        note(&mut record.heads, &plan.key_entries, &head.key);
     }
     store(db, MERGED_BACKUPS_SETTING, &records, device);
     if let (Via::Cloud(_), Some(head)) = (via, head) {
         let mut heads = merged_heads(db);
-        heads.insert(device.clone(), head.clone());
+        note(
+            heads.entry(device.clone()).or_default(),
+            &plan.key_entries,
+            &head.key,
+        );
         store(db, MERGED_HEADS_SETTING, &heads, device);
     }
 }
@@ -156,7 +203,7 @@ mod tests {
     fn a_cloud_backup_is_newer_by_its_id_and_ledger_not_by_its_clock() {
         let record = Merged {
             cloud: Some("b1".into()),
-            head: Some(head("k1", 9)),
+            heads: vec![head("k0", 30), head("k1", 9)],
             ..Merged::default()
         };
         assert!(!record.newer_in_cloud("b1", Some(&head("k1", 12))));
@@ -166,7 +213,25 @@ mod tests {
         assert!(record.newer_in_cloud("b2", Some(&head("k1", 10))));
         // A new key, or a listing without the ledger, needs a look inside.
         assert!(record.newer_in_cloud("b2", Some(&head("k2", 1))));
+        assert!(!record.newer_in_cloud("b2", Some(&head("k0", 30))));
         assert!(record.newer_in_cloud("b2", None));
         assert!(Merged::default().newer_in_cloud("b1", Some(&head("k1", 1))));
+    }
+
+    #[test]
+    fn the_cloud_keeps_an_entry_of_each_key_and_reads_the_single_one_noted_before() {
+        let stored = r#"{"laptop":{"key":"k1","sequence":4,"hash":"h"},"phone":[]}"#;
+        let read: HashMap<String, StoredHeads> = serde_json::from_str(stored).unwrap();
+        assert!(matches!(&read["laptop"], StoredHeads::One(head) if head.sequence == 4));
+        let mut heads = vec![head("k1", 4), head("k2", 2), head("k3", 9)];
+        note(
+            &mut heads,
+            &[head("k1", 6), head("k2", 1), head("k0", 3)],
+            "k1",
+        );
+        assert_eq!(
+            heads,
+            [head("k2", 2), head("k3", 9), head("k0", 3), head("k1", 6)]
+        );
     }
 }

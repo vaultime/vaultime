@@ -13,11 +13,16 @@ use crate::integrity::{self, ledger};
 use rusqlite::{Connection, OptionalExtension, params};
 use std::collections::HashSet;
 
-/// Shown when the cloud hands out a backup older than one merged here.
+/// Shown when the cloud hands out a backup older than one merged here. A
+/// backup file of that device still merges.
 const OLDER: &str = concat!(
     "this backup of the ",
     any_device!(),
-    " is older than one merged here before. Your server may be handing out an old copy."
+    " is older than one merged here from the cloud before. Your server may be handing out an old copy, or the data of that ",
+    any_device!(),
+    " was set back outside Vaultime. A backup file of it still merges under Other ",
+    any_device!(),
+    "s."
 );
 
 /// Refuses backups that cannot be merged, then sorts every session in it.
@@ -35,30 +40,25 @@ pub(super) fn plan(
             concat!("This ", device!(), "'s ledger was changed outside Vaultime, so it cannot vouch for sessions of another ", any_device!(), " now.").into(),
         ));
     }
-    let comes_after = |seen: &ledger::Head| {
-        staged_db.with_conn(|staged_conn| {
-            db.with_conn(|local| ledger::comes_after(local, staged_conn, &source, seen))
-        })
-    };
-    // From the cloud, a backup of a PC merged before has to come after the
-    // newest one the cloud gave here, so the server cannot hand out an older
-    // one. Another way may bring an older copy, which merges as any does.
-    if registered.is_some()
-        && let Some(seen) = merged_heads(db).get(&source)
-        && !comes_after(seen)?
-    {
+    let comes_after =
+        |seen: &[ledger::Head]| staged_db.with_conn(|conn| ledger::comes_after(conn, seen));
+    // From the cloud, a backup of a PC merged before has to go on from the
+    // entry of its key the cloud gave here, so the server cannot hand out an
+    // older one. Another way may bring an older copy, which merges as any
+    // does and brings nothing.
+    let from_cloud = merged_heads(db).remove(&source).unwrap_or_default();
+    if registered.is_some() && !from_cloud.is_empty() && !comes_after(&from_cloud)? {
         return Err(VaultimeError::Backup(OLDER.into()));
     }
     let head = staged_db.with_conn(ledger::backup_head)?;
-    let goes_past = match merged(db).remove(&source).and_then(|record| record.head) {
-        Some(seen) => comes_after(&seen)?,
-        None => true,
-    };
+    let goes_past = comes_after(&merged(db).remove(&source).unwrap_or_default().heads)?;
     let (trust, unknown_keys) = staged_db.with_conn(|staged_conn| {
         db.with_conn(|local| {
             ledger::Trust::new(local, staged_conn, &source, trust_new_keys, registered)
         })
     })?;
+    let key_entries =
+        staged_db.with_conn(|conn| ledger::held_entries(conn, trust.source_keys()))?;
     // Sessions this PC recorded before it was set up again and took over its
     // old keys may come back, when the backup's PC took them in after
     // checking them with keys this PC counts as its own and none other. That
@@ -105,6 +105,7 @@ pub(super) fn plan(
         new_games,
         trust,
         head,
+        key_entries,
         goes_past,
     })
 }

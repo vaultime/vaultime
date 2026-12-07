@@ -147,6 +147,35 @@ pub(crate) fn backup_head(conn: &Connection) -> Result<Option<Head>> {
     .map_err(ledger_error)
 }
 
+/// The newest entry `conn` holds of each of `keys`. A key among them that
+/// handed over to another one gets an entry no entry of it can pass, as a
+/// key signs nothing after its handover, also where the restore that handed
+/// over went back to an older entry of it.
+pub(crate) fn held_entries(conn: &Connection, keys: &HashSet<String>) -> Result<Vec<Head>> {
+    let handed_over: HashSet<String> = super::checks::ledger_state(conn)?
+        .handovers
+        .into_values()
+        .map(|(old, _)| old)
+        .collect();
+    let mut held = Vec::new();
+    for key in keys {
+        let entry = if handed_over.contains(key) {
+            Some((i64::MAX, String::new()))
+        } else {
+            tail(conn, key)?
+        };
+        if let Some((sequence, hash)) = entry {
+            held.push(Head {
+                key: key.clone(),
+                sequence,
+                hash,
+            });
+        }
+    }
+    held.sort_by(|a, b| a.key.cmp(&b.key));
+    Ok(held)
+}
+
 /// Whether the chain of `key` in this ledger holds entry `sequence` with
 /// `hash`, as the newest entry the server holds for this PC should.
 pub(crate) fn holds(conn: &Connection, key: &str, sequence: i64, hash: &str) -> Result<bool> {

@@ -850,3 +850,29 @@ fn a_device_seen_without_trusted_keys_is_known_by_none() {
         assert_eq!(known(device), Some(keys.clone()), "{device}");
     }
 }
+
+#[test]
+fn a_backup_comes_after_the_entry_of_its_key_and_past_it_for_a_key_signed_with_before() {
+    let (db, _) = setup();
+    let head = db.with_conn(backup_head).unwrap().unwrap();
+    let other = Head {
+        key: "another key".into(),
+        sequence: 3,
+        hash: "hash".into(),
+    };
+    let after = |seen: &[Head]| db.with_conn(|conn| comes_after(conn, seen)).unwrap();
+    assert!(after(&[]));
+    assert!(after(std::slice::from_ref(&other)));
+    // The same entry again comes after only as the key it signs with now.
+    assert!(after(&[other.clone(), head.clone()]));
+    assert!(!after(&[head.clone(), other.clone()]));
+    // An install that went on with a key signed with before comes after.
+    db.with_conn(|conn| trust_keys(conn, "laptop", &HashSet::from(["a laptop key".to_owned()])))
+        .unwrap();
+    assert!(after(&[head.clone(), other.clone()]));
+    let forked = Head {
+        hash: "another hash".into(),
+        ..head
+    };
+    assert!(!after(&[other, forked]));
+}

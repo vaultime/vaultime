@@ -1181,6 +1181,20 @@ fn a_cloud_backup_older_than_one_merged_here_is_refused() {
 }
 
 #[test]
+fn a_first_cloud_merge_of_a_backup_without_a_ledger_says_so() {
+    let desktop = Pc::new("desktop");
+    let laptop = Pc::new("laptop");
+    let game = laptop.game("Hades", None);
+    laptop.play(&game, 20);
+    let backup = laptop.back_up();
+    rewrite(&backup, |conn| {
+        conn.execute("DELETE FROM ledger_entries", []).unwrap();
+    });
+    let refused = merge_from_cloud(&desktop, &laptop, &backup).unwrap_err();
+    assert!(refused.to_string().contains("keeps no ledger"), "{refused}");
+}
+
+#[test]
 fn after_a_restore_the_new_keys_cloud_backup_comes_after_and_the_old_keys_is_older() {
     let desktop = Pc::new("desktop");
     let laptop = Pc::new("laptop");
@@ -1198,6 +1212,30 @@ fn after_a_restore_the_new_keys_cloud_backup_comes_after_and_the_old_keys_is_old
     assert_eq!(desktop.status(&after), STATUS_LOCAL);
     assert!(refused_as_older(merge_from_cloud(
         &desktop, &laptop, &before
+    )));
+}
+
+#[test]
+fn an_old_copy_of_an_earlier_key_stays_older_when_the_cloud_gave_only_newer_keys() {
+    let desktop = Pc::new("desktop");
+    let laptop = Pc::new("laptop");
+    let game = laptop.game("Hades", None);
+    laptop.play(&game, 20);
+    let early = laptop.back_up();
+    laptop.play(&game, 10);
+    let before_restore = laptop.back_up();
+
+    // The desktop's first cloud backup of the laptop comes after a restore
+    // that handed its key over, so the earlier key has no entry from the
+    // cloud yet.
+    restore_own(&laptop, &early);
+    laptop.play(&game, 5);
+    merge_from_cloud(&desktop, &laptop, &laptop.back_up()).unwrap();
+    assert!(merged_heads(&desktop.db)["laptop"].len() >= 2);
+    assert!(refused_as_older(merge_from_cloud(
+        &desktop,
+        &laptop,
+        &before_restore
     )));
 }
 
@@ -1339,24 +1377,71 @@ fn every_way_notes_its_backup_and_how_far_the_ledger_went_only_forward() {
 
     let record = merge_via(&older, Via::File);
     assert_eq!(
-        (record.folder, record.head),
-        (None, Some(older_head.clone()))
+        (record.folder, record.heads),
+        (None, vec![older_head.clone()])
     );
     let record = merge_via(&newer, Via::Folder);
     assert_eq!(record.folder.as_ref(), Some(&newer_id));
-    assert_eq!(record.head.as_ref(), Some(&newer_head));
+    assert_eq!(record.heads, std::slice::from_ref(&newer_head));
     // An older copy merges as any does, and the ledger stays where it was.
     let record = merge_via(&older, Via::Paired);
     assert_eq!(record.paired.as_ref(), Some(&older_id));
-    assert_eq!(record.head.as_ref(), Some(&newer_head));
+    assert_eq!(record.heads, std::slice::from_ref(&newer_head));
 
     // The cloud checks its own copies against what it gave before alone, so
     // one older than what came another way is no old copy of the server.
     merge_from_cloud(&desktop, &laptop, &older).unwrap();
-    assert_eq!(merged_heads(&desktop.db)["laptop"], older_head);
+    assert_eq!(merged_heads(&desktop.db)["laptop"], [older_head]);
     let record = merged(&desktop.db).remove("laptop").unwrap();
     assert_eq!(record.cloud.as_deref(), Some("cloud-backup"));
-    assert_eq!(record.head, Some(newer_head));
+    assert_eq!(record.heads, [newer_head]);
+}
+
+#[test]
+fn a_pc_set_up_again_from_an_older_backup_comes_in_once_its_new_key_counts() {
+    let desktop = Pc::new("desktop");
+    let laptop = Pc::new("laptop");
+    let game = laptop.game("Hades", None);
+    laptop.play(&game, 20);
+    let older = laptop.back_up();
+    let (set_back_to, _) = head_and_id(&older);
+    laptop.play(&game, 5);
+    merge_from_cloud(&desktop, &laptop, &laptop.back_up()).unwrap();
+
+    // The laptop goes on from its older state with a new key and without a
+    // handover, as a fresh install that took its place does, and the desktop
+    // trusts that key as a pairing does.
+    laptop
+        .db
+        .with_conn(|conn| {
+            conn.execute(
+                "DELETE FROM ledger_entries WHERE key_id = ?1 AND sequence > ?2",
+                rusqlite::params![set_back_to.key, set_back_to.sequence],
+            )
+            .map_err(map_db)
+        })
+        .unwrap();
+    let renewed = ledger::test_pc("laptop");
+    ledger::act_as(Some(&renewed));
+    let later = sessions::create_session(&laptop.db, &game, "laptop").unwrap();
+    sessions::end_session(&laptop.db, &later.id, MINUTE, MINUTE, 0, STATUS_LOCAL).unwrap();
+    let backup = laptop.back_up();
+    ledger::act_as(Some(&renewed));
+    let new_key = HashSet::from([ledger::key_id().unwrap()]);
+    desktop.act();
+    desktop
+        .db
+        .with_conn(|conn| ledger::trust_keys(conn, "laptop", &new_key))
+        .unwrap();
+
+    merge_from_cloud(&desktop, &laptop, &backup).unwrap();
+    assert_eq!(desktop.status(&later.id), STATUS_LOCAL);
+    let heads = merged_heads(&desktop.db).remove("laptop").unwrap();
+    assert_eq!(heads.len(), 2, "one entry of each key");
+    // An older copy of the old key is still refused.
+    assert!(refused_as_older(merge_from_cloud(
+        &desktop, &laptop, &older
+    )));
 }
 
 #[test]
