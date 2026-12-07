@@ -553,6 +553,9 @@ App logs: `%LOCALAPPDATA%\com.vaultime.app\logs` on Windows and
   macOS colors like the bar. The window's
   own icon, which the taskbar, the shortcuts and the Linux launcher show,
   stays the bundled logo, as desktops show those from the installed files.
+  The icon of a Mac puts its tile on Apple's grid, a rounded square of 824
+  in 1024 (`vaultime-icon-macos.svg`), as macOS 26 shrinks an icon of
+  another shape onto a grey plate.
 - Show integrity state clearly without exaggerated security claims.
 
 ## Scope

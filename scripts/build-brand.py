@@ -16,8 +16,12 @@ GitHub and other sites that round the corners of a square avatar themselves.
 
 The app icons come from vaultime-icon-source.svg. From apps/desktop, run
 `npx tauri icon ../../assets/vaultime-icon-source.svg -o <temp folder>` and copy
-32x32.png, 128x128.png, 128x128@2x.png, icon.png, icon.ico and icon.icns into
+32x32.png, 128x128.png, 128x128@2x.png, icon.png and icon.ico into
 src-tauri/icons. The favicon of docs/site is tile_svg(64).
+
+The icon of a Mac comes from vaultime-icon-macos.svg, the tile on Apple's grid
+for app icons, as macOS 26 shrinks an icon of another shape onto a grey plate.
+Run `npx tauri icon` the same way on it and copy only icon.icns.
 
 The Android launcher icon is adaptive: launchers draw the mark of
 vaultime-icon-foreground.svg on GRAPHITE and cut it to their own shape. Run
@@ -58,6 +62,13 @@ TEXT_ON_LIGHT = "#151618"
 # Puts the corners of the frame inside the circle of 66 of the 108 dp of an
 # adaptive icon, which every launcher shape keeps.
 ADAPTIVE_MARGIN = 0.245
+# Apple's grid for the icon of a Mac app: a rounded square of 824 in a
+# canvas of 1024, its corners at a radius of 185.4, and the frame of the mark
+# a tenth of the tile from its edges.
+MAC_ICON_CANVAS = 1024
+MAC_ICON_SIDE = 824
+MAC_ICON_RADIUS = 185.4
+MAC_MARK_MARGIN = 0.1
 # The app swaps this color for the accent in use when it draws its icons.
 ACCENT_PLACEHOLDER = "#9D7CFF"
 
@@ -120,6 +131,19 @@ def tile_svg(size, margin=0.06, rounded=True, ink=GREY, pivot=NEUTRAL_LIGHT, til
         f'<svg xmlns="http://www.w3.org/2000/svg" width="{size}" height="{size}" viewBox="0 0 {size} {size}">'
         f'<rect width="{size}" height="{size}" rx="{radius:.1f}" fill="{tile}"/>'
         f'<g transform="translate({offset:.1f} {offset:.1f}) scale({scale:.4f})">{mark(ink, pivot)}</g>'
+        "</svg>\n"
+    )
+
+
+def mac_icon_svg():
+    """The mark on a graphite tile on Apple's grid for the icon of a Mac app."""
+    inset = (MAC_ICON_CANVAS - MAC_ICON_SIDE) / 2
+    scale, offset = framed(MAC_ICON_SIDE, MAC_MARK_MARGIN)
+    size = MAC_ICON_CANVAS
+    return (
+        f'<svg xmlns="http://www.w3.org/2000/svg" width="{size}" height="{size}" viewBox="0 0 {size} {size}">'
+        f'<rect x="{inset:g}" y="{inset:g}" width="{MAC_ICON_SIDE}" height="{MAC_ICON_SIDE}" rx="{MAC_ICON_RADIUS}" fill="{GRAPHITE}"/>'
+        f'<g transform="translate({inset + offset:.1f} {inset + offset:.1f}) scale({scale:.4f})">{mark(GREY, NEUTRAL_LIGHT)}</g>'
         "</svg>\n"
     )
 
@@ -203,6 +227,7 @@ def lockup_svg(ink, pivot):
 def main():
     ASSETS.mkdir(exist_ok=True)
     (ASSETS / "vaultime-icon-source.svg").write_text(tile_svg(1024), encoding="utf8")
+    (ASSETS / "vaultime-icon-macos.svg").write_text(mac_icon_svg(), encoding="utf8")
     (ASSETS / "vaultime-avatar.svg").write_text(tile_svg(1024, rounded=False), encoding="utf8")
     (ASSETS / "vaultime-icon-foreground.svg").write_text(foreground_svg(1024), encoding="utf8")
     (ASSETS / "vaultime-icon-accent.svg").write_text(tile_svg(1024, ink=ACCENT_PLACEHOLDER), encoding="utf8")
