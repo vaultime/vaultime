@@ -53,6 +53,43 @@ runs:
         echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
         sudo udevadm control --reload-rules
         sudo udevadm trigger --name-match=kvm
+    # The emulator and its system image come from the cache, else from
+    # Google through the script, which starts over after a download that
+    # broke off, so the emulator action finds both installed. The emulator
+    # of the runner image goes first, so the one restored never mixes with
+    # files of another version.
+    - name: Clear the emulator of the runner image
+      id: sdk
+      shell: bash
+      run: |
+        rm -rf "$ANDROID_HOME/emulator"
+        echo "path=$ANDROID_HOME" >> "$GITHUB_OUTPUT"
+    - name: Restore the emulator
+      id: restore
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          ${{ steps.sdk.outputs.path }}/emulator
+          ${{ steps.sdk.outputs.path }}/system-images/android-35/google_apis/x86_64
+        key: android-emulator-35-google_apis-x86_64
+        restore-keys: android-emulator-35-google_apis-x86_64-
+    # The same API level, target and architecture as the emulator below.
+    - name: Install the emulator
+      id: emulator
+      shell: bash
+      run: |
+        key=$(bash packaging/android/install-emulator.sh 35 google_apis x86_64)
+        echo "key=$key" >> "$GITHUB_OUTPUT"
+    # Saved from main only, which every branch restores, and only when the
+    # SDK manager brought newer packages than the cache had.
+    - name: Keep the emulator
+      if: github.ref == 'refs/heads/main' && steps.emulator.outputs.key != steps.restore.outputs.cache-matched-key
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          ${{ steps.sdk.outputs.path }}/emulator
+          ${{ steps.sdk.outputs.path }}/system-images/android-35/google_apis/x86_64
+        key: ${{ steps.emulator.outputs.key }}
     # A recent Android, as the system image of an old one brings a WebView
     # far older than phones update theirs to.
     - name: Start in the emulator
