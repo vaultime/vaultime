@@ -43,6 +43,8 @@ export const AUTO_BACKUP_KEEP = 7;
 export const SYNC_BACKUP_KEEP = 3;
 /** Time a program from a game folder runs in front before Discover offers it. Same as `SEEN_RUNNING_MIN` in constants.rs. */
 export const SEEN_RUNNING_MIN_MS = 10 * MINUTE_MS;
+/** Stretches of one game in front of a phone less than this apart make one session, so a read holds play back as long. Same as `USAGE_JOIN_GAP_MS` in constants.rs. */
+export const USAGE_JOIN_GAP_MS = 10 * MINUTE_MS;
 /** Covers of the games played last over the changes of a release, few enough to leave the corners free. */
 export const WHATS_NEW_COVERS = 5;
 /** How often the rail looks for programs seen running that wait in Discover. */

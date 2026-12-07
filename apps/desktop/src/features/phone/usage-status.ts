@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { useSyncExternalStore } from "react";
+import type { WaitingPlay } from "@/lib/types";
 
 /** What the pages know of the phone's reads of its usage history. */
 export interface UsageStatus {
@@ -9,9 +10,11 @@ export interface UsageStatus {
   access: boolean | null;
   /** Up to when play is counted, in milliseconds since 1970, null before the first read counted any. */
   countedUntilMs: number | null;
+  /** Play the last read held back, as it may still go on. */
+  waiting: WaitingPlay[];
 }
 
-let status: UsageStatus = { access: null, countedUntilMs: null };
+let status: UsageStatus = { access: null, countedUntilMs: null, waiting: [] };
 const listeners = new Set<() => void>();
 
 /** Notes what a check or a read found, for every page that shows it. */

@@ -54,7 +54,15 @@ export const mockPhone = {
       return game;
     });
   },
+  // Holds back a few minutes of the first phone game, as a read does right after play, so the layout
+  // checks measure the bar about it. `waiting=0` holds nothing back, as the store pictures ask.
   read(): UsageRead {
-    return { sessions: 0, read_until_ms: access && phoneGames().length > 0 ? now : null };
+    const counting = access && phoneGames().length > 0;
+    const first = phoneGames()[0];
+    const waiting =
+      counting && first && params.get("waiting") !== "0"
+        ? [{ game_id: first.id, from_ms: now - 6 * 60_000, until_ms: now - 60_000, in_front_ms: 5 * 60_000 }]
+        : [];
+    return { sessions: 0, read_until_ms: counting ? (waiting[0]?.from_ms ?? now) : null, waiting };
   },
 };

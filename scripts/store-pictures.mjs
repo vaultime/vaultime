@@ -28,8 +28,8 @@ const phonePort = desktopPort + 1;
 const PHONE = { width: 360, height: 800, scale: 3 };
 // How long a page may settle after its text showed, in milliseconds.
 const SETTLE_MS = 1500;
-// A phone that lets Android never pause Vaultime, so Home shows its play only.
-const SAMPLE = "mock=fictional&android=1&ground=midnight&pausing=0";
+// A phone that lets Android never pause Vaultime and holds no play back, so Home shows its play only.
+const SAMPLE = "mock=fictional&android=1&ground=midnight&pausing=0&waiting=0";
 // The evening the layout checks stand still at, which the sample play suits.
 const SAMPLE_TIME = "2026-11-28T20:14:00+01:00";
 const SHOTS = [

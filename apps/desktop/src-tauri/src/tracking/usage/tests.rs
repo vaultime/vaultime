@@ -170,7 +170,8 @@ fn an_evening_with_a_game_is_one_session_of_active_time() {
         read,
         UsageRead {
             sessions: 1,
-            read_until_ms: Some(at(60))
+            read_until_ms: Some(at(60)),
+            waiting: vec![],
         }
     );
 
@@ -290,7 +291,14 @@ fn a_game_still_in_front_waits_and_is_never_cut_in_two() {
         first,
         UsageRead {
             sessions: 0,
-            read_until_ms: Some(at(0))
+            read_until_ms: Some(at(0)),
+            // Shown until written: the stretch that ended and the one still open.
+            waiting: vec![WaitingPlay {
+                game_id: ids[0].clone(),
+                from_ms: at(0),
+                until_ms: at(40),
+                in_front_ms: (20 + 15) * MINUTE,
+            }],
         }
     );
     assert!(all_sessions(&db).is_empty());
@@ -302,7 +310,8 @@ fn a_game_still_in_front_waits_and_is_never_cut_in_two() {
         second,
         UsageRead {
             sessions: 1,
-            read_until_ms: Some(at(90))
+            read_until_ms: Some(at(90)),
+            waiting: vec![],
         }
     );
     let [session] = &all_sessions(&db)[..] else {
@@ -314,19 +323,29 @@ fn a_game_still_in_front_waits_and_is_never_cut_in_two() {
 
 #[test]
 fn a_session_that_just_ended_waits_until_nothing_can_join_it() {
-    let (db, _) = phone_with(&[GAME]);
+    let (db, ids) = phone_with(&[GAME]);
     let history = [resumed(at(0), GAME), paused(at(30), GAME)];
     let soon = read_at(&db, &history, 35);
     assert_eq!(
         soon,
         UsageRead {
             sessions: 0,
-            read_until_ms: Some(at(0))
+            read_until_ms: Some(at(0)),
+            waiting: vec![WaitingPlay {
+                game_id: ids[0].clone(),
+                from_ms: at(0),
+                until_ms: at(30),
+                in_front_ms: 30 * MINUTE,
+            }],
         }
     );
 
     let later = read_at(&db, &history, 30 + USAGE_JOIN_GAP_MS / MINUTE);
     assert_eq!(later.sessions, 1);
+    assert!(
+        later.waiting.is_empty(),
+        "written, no longer shown as waiting"
+    );
     assert_eq!(all_sessions(&db).len(), 1);
 }
 
@@ -445,7 +464,8 @@ fn the_first_games_picked_bring_the_history_before_them() {
         nothing,
         UsageRead {
             sessions: 0,
-            read_until_ms: None
+            read_until_ms: None,
+            waiting: vec![],
         }
     );
     assert_eq!(
@@ -507,7 +527,8 @@ fn history_before_the_last_read_and_after_now_is_left_alone() {
         read,
         UsageRead {
             sessions: 0,
-            read_until_ms: Some(at(120 + margin))
+            read_until_ms: Some(at(120 + margin)),
+            waiting: vec![],
         }
     );
     assert!(all_sessions(&db).is_empty());
@@ -559,7 +580,8 @@ fn a_clock_that_ran_ahead_leaves_nothing_unread_once_it_is_back() {
         back,
         UsageRead {
             sessions: 1,
-            read_until_ms: Some(at(60))
+            read_until_ms: Some(at(60)),
+            waiting: vec![],
         }
     );
     let [session] = &all_sessions(&db)[..] else {
@@ -613,7 +635,8 @@ fn a_read_whose_place_moved_since_its_events_were_fetched_writes_nothing() {
         late,
         UsageRead {
             sessions: 0,
-            read_until_ms: None
+            read_until_ms: None,
+            waiting: vec![],
         }
     );
     assert!(all_sessions(&db).is_empty());

@@ -284,7 +284,7 @@ pub const STEAM_SOURCE: &str = "steam";
 /// package name. Same as `ANDROID_LAUNCHER` in `lib/constants.ts`.
 pub const ANDROID_SOURCE: &str = "android";
 /// Stretches of one game in front of a phone less than this apart make one
-/// session.
+/// session. Same as `USAGE_JOIN_GAP_MS` in `lib/constants.ts`.
 pub const USAGE_JOIN_GAP_MS: i64 = 10 * 60 * 1000;
 /// Stretches of one app in front of a phone less than this apart, like a
 /// move between two of its screens, are one stretch, the move counted as

@@ -41,6 +41,23 @@ pub struct UsageRead {
     /// Up to where the usage history is read, in milliseconds since 1970,
     /// None while no read counted yet.
     pub read_until_ms: Option<i64>,
+    /// Play the read holds back, as it may still go on, by game, which the
+    /// pages show until a later read writes it.
+    pub waiting: Vec<WaitingPlay>,
+}
+
+/// Play of one game that a read holds back, as a later stretch may join it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+pub struct WaitingPlay {
+    pub game_id: String,
+    /// When it began, in milliseconds since 1970.
+    pub from_ms: i64,
+    /// When the game last left the front, the read for one still there,
+    /// so a read `USAGE_JOIN_GAP_MS` later writes it.
+    pub until_ms: i64,
+    /// How long the game was in front, up to the read for one still there.
+    pub in_front_ms: i64,
 }
 
 /// Up to where this device read its usage history, in milliseconds since
@@ -143,6 +160,7 @@ pub fn read(
             return Ok(UsageRead {
                 sessions: 0,
                 read_until_ms: since,
+                waiting: Vec::new(),
             });
         }
         let games = super::games::by_package(conn, Some(device_id))?;
@@ -150,6 +168,7 @@ pub fn read(
             return Ok(UsageRead {
                 sessions: 0,
                 read_until_ms: since,
+                waiting: Vec::new(),
             });
         }
         if current.moved_ms != 0 {
@@ -180,7 +199,8 @@ pub fn read(
             .collect();
         events.sort_by_key(|event| event.at_ms);
 
-        let (ready, waiting_from) = sessions_of(stretches::in_front(&events, &tracked), now_ms);
+        let (ready, waiting, waiting_from) =
+            sessions_of(stretches::in_front(&events, &tracked), now_ms);
         let mut written = 0;
         for session in &ready {
             let Some(game_id) = games.get(&session.package) else {
@@ -208,6 +228,7 @@ pub fn read(
         Ok(UsageRead {
             sessions: written,
             read_until_ms: Some(read_until_ms),
+            waiting: waiting_plays(&waiting, &games),
         })
     })?;
     if read.sessions > 0 {
@@ -298,10 +319,18 @@ impl PhoneSession {
 }
 
 /// Joins the stretches of each game less than `USAGE_JOIN_GAP_MS` apart
-/// into sessions. Returns those no later stretch can join, and where the
-/// next read starts so the others are read whole again.
-fn sessions_of(in_front: InFront, now_ms: i64) -> (Vec<PhoneSession>, i64) {
+/// into sessions. Returns those no later stretch can join, those that wait
+/// with the stretches still open up to `now_ms`, and where the next read
+/// starts so the waiting ones are read whole again.
+fn sessions_of(in_front: InFront, now_ms: i64) -> (Vec<PhoneSession>, Vec<PhoneSession>, i64) {
     let InFront { closed, open } = in_front;
+    let mut waiting: Vec<PhoneSession> = open
+        .iter()
+        .map(|(package, from)| PhoneSession {
+            package: package.clone(),
+            stretches: vec![(*from, now_ms.max(*from))],
+        })
+        .collect();
     let mut by_game: BTreeMap<String, Vec<(i64, i64)>> = BTreeMap::new();
     for stretch in closed {
         by_game
@@ -337,12 +366,41 @@ fn sessions_of(in_front: InFront, now_ms: i64) -> (Vec<PhoneSession>, i64) {
                 || still_open.is_some_and(|from| from - end < USAGE_JOIN_GAP_MS);
             if joinable {
                 waiting_from = waiting_from.min(session.start_ms());
+                waiting.push(session);
             } else {
                 ready.push(session);
             }
         }
     }
-    (ready, waiting_from)
+    (ready, waiting, waiting_from)
+}
+
+/// The play `waiting` holds back, one entry per game of `games`, which maps
+/// packages to games, the earliest first.
+fn waiting_plays(waiting: &[PhoneSession], games: &HashMap<String, String>) -> Vec<WaitingPlay> {
+    let mut by_game: BTreeMap<&str, WaitingPlay> = BTreeMap::new();
+    for session in waiting {
+        let Some(game_id) = games.get(&session.package) else {
+            continue;
+        };
+        let in_front_ms: i64 = session.stretches.iter().map(|(from, to)| to - from).sum();
+        by_game
+            .entry(game_id)
+            .and_modify(|play| {
+                play.from_ms = play.from_ms.min(session.start_ms());
+                play.until_ms = play.until_ms.max(session.end_ms());
+                play.in_front_ms += in_front_ms;
+            })
+            .or_insert_with(|| WaitingPlay {
+                game_id: game_id.clone(),
+                from_ms: session.start_ms(),
+                until_ms: session.end_ms(),
+                in_front_ms,
+            });
+    }
+    let mut plays: Vec<WaitingPlay> = by_game.into_values().collect();
+    plays.sort_by_key(|play| play.from_ms);
+    plays
 }
 
 /// Whether a session read from the usage history before already covers part

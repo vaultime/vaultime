@@ -29,7 +29,7 @@ export function UsageReads() {
       if (access !== null) noteUsage({ access });
       const done = await api.readUsage();
       if (cancelled) return;
-      noteUsage({ countedUntilMs: done.read_until_ms });
+      noteUsage({ countedUntilMs: done.read_until_ms, waiting: done.waiting });
       if (done.sessions > 0) void refresh();
     };
     read().catch(logFailure("reading the usage history"));

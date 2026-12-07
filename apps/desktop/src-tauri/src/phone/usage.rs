@@ -124,6 +124,7 @@ pub(crate) fn read_now(usage: &Usage, db: &Database, context: &AppContext) -> Re
         return Ok(UsageRead {
             sessions: 0,
             read_until_ms: usage::read_until(db)?,
+            waiting: Vec::new(),
         });
     }
     let now_ms = chrono::Utc::now().timestamp_millis();

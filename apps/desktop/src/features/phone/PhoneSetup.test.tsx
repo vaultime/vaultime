@@ -39,7 +39,7 @@ describe("the setup of a phone", () => {
     mocked.openUsageAccess.mockResolvedValue(undefined);
     mocked.listPhoneApps.mockResolvedValue(apps);
     mocked.addPhoneGames.mockResolvedValue([phoneGame]);
-    mocked.readUsage.mockResolvedValue({ sessions: 2, read_until_ms: 1 });
+    mocked.readUsage.mockResolvedValue({ sessions: 2, read_until_ms: 1, waiting: [] });
   });
 
   afterEach(() => {

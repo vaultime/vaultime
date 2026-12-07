@@ -44,12 +44,12 @@ describe("reads of the usage history", () => {
   it("read each time Vaultime comes to the front and show what they wrote", async () => {
     const refresh = vi.fn(() => Promise.resolve());
     usageAccess.mockResolvedValue(true);
-    readUsage.mockResolvedValue({ sessions: 0, read_until_ms: 1 });
+    readUsage.mockResolvedValue({ sessions: 0, read_until_ms: 1, waiting: [] });
     show(refresh);
     await vi.waitFor(() => expect(readUsage).toHaveBeenCalledTimes(1));
     expect(refresh).not.toHaveBeenCalled();
 
-    readUsage.mockResolvedValue({ sessions: 1, read_until_ms: 2 });
+    readUsage.mockResolvedValue({ sessions: 1, read_until_ms: 2, waiting: [] });
     act(() => setVisibility("hidden"));
     act(() => setVisibility("visible"));
     await vi.waitFor(() => expect(refresh).toHaveBeenCalledTimes(1));
@@ -59,7 +59,7 @@ describe("reads of the usage history", () => {
 
   it("note that Vaultime may not read the history, and how far it counted before", async () => {
     usageAccess.mockResolvedValue(false);
-    readUsage.mockResolvedValue({ sessions: 0, read_until_ms: 5 });
+    readUsage.mockResolvedValue({ sessions: 0, read_until_ms: 5, waiting: [] });
     show(vi.fn(() => Promise.resolve()));
     await vi.waitFor(() => expect(screen.getByLabelText("Status").textContent).toBe("false 5"));
   });

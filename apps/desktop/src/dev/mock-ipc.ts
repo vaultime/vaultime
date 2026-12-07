@@ -38,7 +38,8 @@
 // shows a discovered Xbox copy of it marked as the same game.
 // ?loadfail=1 fails to load the library, as the core reports it.
 // ?pausing=0 has Android never pause Vaultime, so a phone's Home leaves out
-// the line about it, as the store pictures show it.
+// the line about it, as the store pictures show it. ?waiting=0 has a phone's
+// read hold no play back, so Home leaves out the line about that too.
 // ?offline=1 leaves the cloud server out of reach. ?cloud=off turns cloud
 // backup off, so the Cloud page leaves the menu, and ?cloudfresh=1 leaves the
 // switch unset, as on a PC from before it.
