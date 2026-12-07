@@ -140,16 +140,29 @@ pub(super) fn restore_from_staging(
     if let Some(key) = new_key.key {
         key.keep();
     }
+    settle_restored(db);
+    Ok(planned)
+}
+
+/// Brings what goes by the library up to the one just restored. What fails
+/// here the next start does again.
+fn settle_restored(db: &Database) {
     // Checks made before the keys taken over counted must not vouch either.
     integrity::forget_checks();
     // Backups that waited go by what this library merged now.
     super::merge::took_in(db);
-    // The restored history gets its slices now, so the stats are right before
-    // the restart. Should that fail, the next start builds them.
+    // The restored list names this device with the key it had then, or with
+    // another device's after a takeover.
+    if let Err(error) = integrity::ledger::this_device()
+        .and_then(|this| crate::boot::describe_this_device(db, &this))
+    {
+        warn!("this device was not described after the restore: {error}");
+    }
+    // The restored history gets its slices now, so the stats are right as
+    // soon as the pages read them again.
     if let Err(error) = crate::playtime::slices::rebuild_all(db) {
         warn!("play slices not rebuilt after the restore: {error}");
     }
-    Ok(planned)
 }
 
 pub(super) fn create_dir(path: &Path) -> Result<()> {

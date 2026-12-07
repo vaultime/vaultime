@@ -42,7 +42,7 @@ function pc(deviceId: string, name: string, changes: Partial<FolderPc> = {}): Fo
   };
 }
 
-function laptopBackup(restored: boolean): LocalBackupSummary {
+function laptopBackup(): LocalBackupSummary {
   return {
     backup_id: "laptop-backup",
     backup_version: 1,
@@ -55,7 +55,6 @@ function laptopBackup(restored: boolean): LocalBackupSummary {
     assets_count: 7,
     asset_file_count: 7,
     backup_path: "C:\\staging\\laptop\\backup",
-    restart_required: restored,
     continues_as: { device_id: "laptop", name: "Laptop" },
   };
 }
@@ -68,17 +67,16 @@ function renderSection(values: Record<string, string> = {}, waiting: AutoMerge[]
     refresh: vi.fn(async () => {}),
     thisDeviceId: "desktop",
   } as unknown as NonNullable<ContextType<typeof LibraryContext>>;
-  const onRestartRequired = vi.fn();
   const { unmount } = render(
     <SettingsContext.Provider value={fakeSettings(values)}>
       <LibraryContext.Provider value={library}>
         <SyncFolderContext.Provider value={{ waiting }}>
-          <SyncFolderSection onError={vi.fn()} onRestartRequired={onRestartRequired} />
+          <SyncFolderSection onError={vi.fn()} />
         </SyncFolderContext.Provider>
       </LibraryContext.Provider>
     </SettingsContext.Provider>,
   );
-  return { onRestartRequired, unmount };
+  return { unmount };
 }
 
 describe("the sync folder in Settings", () => {
@@ -168,22 +166,21 @@ describe("the sync folder in Settings", () => {
   it("restores a PC's backup and takes over its PC when the preview offers it", async () => {
     vi.mocked(api.getSyncFolder).mockResolvedValue(FOLDER);
     vi.mocked(api.listSyncFolderPcs).mockResolvedValue([pc("laptop", "Laptop")]);
-    vi.mocked(api.inspectSyncBackup).mockResolvedValue(laptopBackup(false));
-    vi.mocked(api.restoreSyncBackup).mockResolvedValue(laptopBackup(true));
-    const { onRestartRequired } = renderSection();
+    vi.mocked(api.inspectSyncBackup).mockResolvedValue(laptopBackup());
+    vi.mocked(api.restoreSyncBackup).mockResolvedValue(laptopBackup());
+    renderSection();
 
     fireEvent.click(await screen.findByRole("button", { name: /Restore/ }));
     fireEvent.click(await screen.findByRole("button", { name: /Replace with this backup/ }));
     await screen.findByText("Backup restored. This PC continues as Laptop.");
     expect(api.inspectSyncBackup).toHaveBeenCalledWith("laptop");
     expect(api.restoreSyncBackup).toHaveBeenCalledWith("laptop", true);
-    expect(onRestartRequired).toHaveBeenCalled();
   });
 
   it("lets go of a restore preview's copy on every way out of it", async () => {
     vi.mocked(api.getSyncFolder).mockResolvedValue(FOLDER);
     vi.mocked(api.listSyncFolderPcs).mockResolvedValue([pc("deck", "Steam Deck"), pc("laptop", "Laptop")]);
-    vi.mocked(api.inspectSyncBackup).mockResolvedValue(laptopBackup(false));
+    vi.mocked(api.inspectSyncBackup).mockResolvedValue(laptopBackup());
     vi.mocked(api.previewSyncMerge).mockRejectedValue(new Error("still syncing"));
     vi.mocked(api.setSyncFolder).mockResolvedValue(null);
     const { unmount } = renderSection();
@@ -217,7 +214,7 @@ describe("the sync folder in Settings", () => {
   it("lets go of an open preview's copy when Settings closes", async () => {
     vi.mocked(api.getSyncFolder).mockResolvedValue(FOLDER);
     vi.mocked(api.listSyncFolderPcs).mockResolvedValue([pc("laptop", "Laptop")]);
-    vi.mocked(api.inspectSyncBackup).mockResolvedValue(laptopBackup(false));
+    vi.mocked(api.inspectSyncBackup).mockResolvedValue(laptopBackup());
     const { unmount } = renderSection();
 
     fireEvent.click(await screen.findByRole("button", { name: /Restore/ }));
@@ -237,7 +234,7 @@ describe("the sync folder in Settings", () => {
     fireEvent.click(await screen.findByRole("button", { name: /Restore/ }));
     unmount();
     expect(api.discardSyncMerge).not.toHaveBeenCalled();
-    await act(async () => inspected(laptopBackup(false)));
+    await act(async () => inspected(laptopBackup()));
     expect(api.discardSyncMerge).toHaveBeenCalledWith("laptop");
   });
 

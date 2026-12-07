@@ -119,7 +119,6 @@ pub struct LocalBackupSummary {
     pub assets_count: i64,
     pub asset_file_count: usize,
     pub backup_path: String,
-    pub restart_required: bool,
     /// The PC this one continues as, after restoring this backup or when it
     /// would restore it, see `ledger::Takeover`.
     #[serde(default)]
@@ -199,9 +198,8 @@ pub(crate) fn export_backup_to(
         ));
     }
     // The PC the ledger names, which a restore that made this PC continue as
-    // another one changes before the app restarts with it.
-    let device_id =
-        integrity::ledger::this_device().unwrap_or_else(|_| app_context.device_id.clone());
+    // another one changes while the app runs.
+    let device_id = integrity::ledger::this_device()?;
 
     let backup_id = uuid::Uuid::new_v4().to_string();
     let created_at = integrity::now_timestamp();
@@ -255,7 +253,7 @@ pub(crate) fn export_backup_to(
     };
 
     write_manifest(&backup_dir, &manifest)?;
-    Ok(summary_from_manifest(&manifest, &backup_dir, false))
+    Ok(summary_from_manifest(&manifest, &backup_dir))
 }
 
 /// What a backup holds, and the PC this one would continue as when it
@@ -263,7 +261,7 @@ pub(crate) fn export_backup_to(
 pub fn inspect_local_backup(db: &Database, backup_path: &Path) -> Result<LocalBackupSummary> {
     let backup_dir = resolve_backup_dir(backup_path)?;
     let (manifest, _) = load_and_validate_manifest(&backup_dir)?;
-    let mut summary = summary_from_manifest(&manifest, &backup_dir, false);
+    let mut summary = summary_from_manifest(&manifest, &backup_dir);
     summary.continues_as = preview_takeover(
         db,
         &backup_dir.join(DATABASE_FILE),
@@ -343,8 +341,7 @@ pub(crate) fn import_backup(
     } else {
         cleanup_staging_dir(&staging_dir);
     }
-    // The tracker starts again with the restored history. A phone has none.
-    let mut summary = summary_from_manifest(&manifest, &backup_dir, cfg!(desktop));
+    let mut summary = summary_from_manifest(&manifest, &backup_dir);
     summary.continues_as = result?;
     Ok(summary)
 }

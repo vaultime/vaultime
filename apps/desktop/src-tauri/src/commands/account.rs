@@ -12,7 +12,7 @@ use serde::Serialize;
 use tauri::{AppHandle, Manager};
 
 use super::on_blocking_pool;
-use crate::AppContext;
+
 use crate::cloud::{account, session};
 use crate::db::connection::Database;
 use crate::db::repo::devices;
@@ -57,7 +57,7 @@ pub async fn cloud_sign_up(
             &username,
             &password,
             signup_code.as_deref(),
-            &this_device(&app),
+            &this_device(&app)?,
         )
     })
     .await
@@ -70,7 +70,7 @@ pub async fn cloud_sign_in(
     username: String,
     password: String,
 ) -> Result<(), VaultimeError> {
-    on_blocking_pool(move || account::sign_in(&server, &username, &password, &this_device(&app)))
+    on_blocking_pool(move || account::sign_in(&server, &username, &password, &this_device(&app)?))
         .await
 }
 
@@ -89,7 +89,7 @@ pub async fn cloud_recover(
             &username,
             &recovery_key,
             &new_password,
-            &this_device(&app),
+            &this_device(&app)?,
         )
     })
     .await
@@ -127,7 +127,7 @@ pub async fn cloud_save_recovery_key(
 /// Tells the server this device's name and version again, as after a rename.
 #[tauri::command]
 pub async fn cloud_describe_device(app: AppHandle) -> Result<(), VaultimeError> {
-    on_blocking_pool(move || account::describe(&this_device(&app))).await
+    on_blocking_pool(move || account::describe(&this_device(&app)?)).await
 }
 
 /// The account of an older Vaultime this install is still signed in to,
@@ -147,7 +147,11 @@ pub async fn cloud_move_old_account(
     old_passphrase: Option<String>,
 ) -> Result<String, VaultimeError> {
     on_blocking_pool(move || {
-        account::move_old_account(&new_password, old_passphrase.as_deref(), &this_device(&app))
+        account::move_old_account(
+            &new_password,
+            old_passphrase.as_deref(),
+            &this_device(&app)?,
+        )
     })
     .await
 }
@@ -159,13 +163,13 @@ pub async fn cloud_sign_out() -> Result<(), VaultimeError> {
 
 /// This device as it names itself to the server: the PC its backups name,
 /// with the name the player gave it.
-fn this_device(app: &AppHandle) -> account::ThisDevice {
-    let id = ledger::this_device().unwrap_or_else(|_| app.state::<AppContext>().device_id.clone());
+fn this_device(app: &AppHandle) -> Result<account::ThisDevice, VaultimeError> {
+    let id = ledger::this_device()?;
     let name = devices::get_device(&app.state::<Arc<Database>>(), &id)
         .ok()
         .and_then(|device| device.name);
-    account::ThisDevice {
+    Ok(account::ThisDevice {
         client_device_id: id,
         name,
-    }
+    })
 }

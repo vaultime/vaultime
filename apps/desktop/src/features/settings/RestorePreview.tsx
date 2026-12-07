@@ -70,8 +70,8 @@ export function RestorePreview({
       )}
       <p className="mt-3 max-w-[calc(560px*var(--body-growth))] text-ui leading-relaxed text-faint">
         Restoring replaces the library, sessions, event logs and covers on this {DEVICE}.
-        {/* A phone tracks nothing live, so it needs no restart. */}
-        {!PHONE && " Close running games first. Vaultime asks for a restart afterwards so tracking picks up cleanly."}
+        {/* A phone tracks nothing live. */}
+        {!PHONE && " Close running games first."}
       </p>
       <div className="mt-4 flex items-center gap-4">
         <Button variant="destructive" onClick={onRestore} disabled={busy}>

@@ -122,7 +122,6 @@ pub struct RemoteBackupRestoreSummary {
     pub sessions_count: i64,
     pub assets_count: i64,
     pub asset_file_count: usize,
-    pub restart_required: bool,
     /// The PC this one continues as after the restore, if it took one over.
     pub continues_as: Option<crate::integrity::ledger::Takeover>,
 }
@@ -1295,7 +1294,6 @@ fn restore_summary_from_local(local_summary: &LocalBackupSummary) -> RemoteBacku
         sessions_count: local_summary.sessions_count,
         assets_count: local_summary.assets_count,
         asset_file_count: local_summary.asset_file_count,
-        restart_required: local_summary.restart_required,
         continues_as: local_summary.continues_as.clone(),
     }
 }

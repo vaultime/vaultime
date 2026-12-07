@@ -39,13 +39,7 @@ function letGo(deviceId: string): Promise<void> {
 }
 
 /** The sync folder: where it is, the backups of this PC and the others in it, their merges and restores. */
-export function SyncFolderSection({
-  onError,
-  onRestartRequired,
-}: {
-  onError: (message: string | null) => void;
-  onRestartRequired: () => void;
-}) {
+export function SyncFolderSection({ onError }: { onError: (message: string | null) => void }) {
   const { sessions, refresh } = useLibrary();
   const { get } = useSettings();
   const finishRestore = useFinishRestore();
@@ -157,7 +151,6 @@ export function SyncFolderSection({
       const offered = Boolean(restoring.summary.continues_as);
       const summary = await api.restoreSyncBackup(restoring.deviceId, takeOver && offered);
       setRestoring(null);
-      if (summary.restart_required) onRestartRequired();
       setMessage(await finishRestore("Backup", summary));
     });
 

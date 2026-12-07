@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { useEffect, useEffectEvent, useRef, useState } from "react";
-import { HardDriveUpload, KeyRound, Loader2, LogOut, RefreshCw, RotateCcw, ShieldCheck } from "lucide-react";
+import { HardDriveUpload, KeyRound, Loader2, LogOut, RefreshCw, ShieldCheck } from "lucide-react";
 import { Notice, PageHeader, PageRow, PageSection } from "@/components/layout/Page";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
@@ -13,7 +13,7 @@ import { useCloudSession } from "@/features/cloud/cloud-context";
 import { useLibrary } from "@/features/library/library-context";
 import { useFinishRestore } from "@/features/settings/use-finish-restore";
 import { MINUTE_MS, PHONE_CLOUD_BACKUP_INTERVAL_MS } from "@/lib/constants";
-import { ANY_DEVICE, DEVICE, PHONE, relaunch } from "@/lib/platform";
+import { ANY_DEVICE, DEVICE, PHONE } from "@/lib/platform";
 import type { CloudBackupRecord, CloudStorage } from "@/lib/types";
 import { getThisPc } from "@/lib/tauri";
 import { coreErrorKind, describeError } from "@/lib/utils";
@@ -68,7 +68,6 @@ export function CloudPage() {
   const [restoreTarget, setRestoreTarget] = useState<CloudBackupRecord | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<CloudBackupRecord | null>(null);
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
-  const [restartRequired, setRestartRequired] = useState(false);
   const [recovering, setRecovering] = useState(false);
   // A PC without history of its own continues as the PC of the backup it
   // restores. Null while the restore dialog still asks the core.
@@ -258,9 +257,6 @@ export function CloudPage() {
       const result = await restoreRemoteBackup(restoreTarget.id, takeOver && takesOver);
       setRestoreDialogOpen(false);
       setRestoreTarget(null);
-      if (result.restored_summary.restart_required) {
-        setRestartRequired(true);
-      }
       setStatusMessage(await finishRestore("Cloud backup", result.restored_summary));
     } catch (error) {
       setErrorMessage(describeError(error));
@@ -297,14 +293,6 @@ export function CloudPage() {
     }
 
     await fetchBackups(accountId);
-  }
-
-  async function handleRestart() {
-    try {
-      await relaunch();
-    } catch (error) {
-      setErrorMessage(describeError(error));
-    }
   }
 
   function openRestoreDialog(backup: CloudBackupRecord) {
@@ -357,15 +345,6 @@ export function CloudPage() {
           </Notice>
         )}
         {account && <HomeNetworkNotice className="mt-6" />}
-        {restartRequired && (
-          <Notice className="mt-6">
-            Restart Vaultime to continue tracking with the restored history.
-            <Button size="sm" onClick={() => void handleRestart()}>
-              <RotateCcw className="size-3.5" />
-              Restart now
-            </Button>
-          </Notice>
-        )}
 
         {!account && oldAccount ? (
           <PageSection

@@ -38,14 +38,12 @@ export function LocalBackupsSection({
   initial,
   start,
   onError,
-  onRestartRequired,
 }: {
   /** What the settings page read when it opened. */
   initial: { autoBackup: boolean; folder: string; snapshots: BackupSnapshot[] };
   /** Saves a backup right away, as asked for from the command palette. */
   start: boolean;
   onError: (message: string | null) => void;
-  onRestartRequired: () => void;
 }) {
   const { thisDeviceId } = useLibrary();
   const { get, save, reloads } = useSettings();
@@ -169,7 +167,6 @@ export function LocalBackupsSection({
       const offered = Boolean(restorePreview.continues_as);
       const summary = await api.importLocalBackup(restorePreview.backup_path, takeOver && offered);
       closePreview();
-      if (summary.restart_required) onRestartRequired();
       setMessage(await finishRestore("Backup", summary));
       setSnapshots(await api.listBackupSnapshots());
     });

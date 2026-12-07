@@ -22,7 +22,7 @@ vi.mock("@/lib/tauri", () => ({
 
 const BACKUP_PATH = "D:\\Backups\\Laptop\\vaultime-backup-20261003T120000Z";
 
-function backup(continuesAs: LocalBackupSummary["continues_as"], restored = false): LocalBackupSummary {
+function backup(continuesAs: LocalBackupSummary["continues_as"]): LocalBackupSummary {
   return {
     backup_id: "laptop-backup",
     backup_version: 1,
@@ -35,7 +35,6 @@ function backup(continuesAs: LocalBackupSummary["continues_as"], restored = fals
     assets_count: 7,
     asset_file_count: 7,
     backup_path: BACKUP_PATH,
-    restart_required: restored,
     continues_as: continuesAs,
   };
 }
@@ -52,7 +51,6 @@ function renderSection(snapshots: BackupSnapshot[] = []) {
           initial={{ autoBackup: true, folder: "C:\\Backups", snapshots }}
           start={false}
           onError={vi.fn()}
-          onRestartRequired={vi.fn()}
         />
       </LibraryContext.Provider>
     </SettingsContext.Provider>
@@ -97,7 +95,7 @@ describe("restoring a local backup", () => {
   it("takes over the backup's PC when the preview offered it, then reads everything again", async () => {
     const laptop = { device_id: "laptop", name: "Laptop" };
     vi.mocked(api.inspectLocalBackup).mockResolvedValue(backup(laptop));
-    vi.mocked(api.importLocalBackup).mockResolvedValue(backup(laptop, true));
+    vi.mocked(api.importLocalBackup).mockResolvedValue(backup(laptop));
     const { refresh, reload } = renderSection();
 
     await restore();
@@ -109,7 +107,7 @@ describe("restoring a local backup", () => {
 
   it("never takes over when the preview did not offer it", async () => {
     vi.mocked(api.inspectLocalBackup).mockResolvedValue(backup(null));
-    vi.mocked(api.importLocalBackup).mockResolvedValue(backup(null, true));
+    vi.mocked(api.importLocalBackup).mockResolvedValue(backup(null));
     const { refresh } = renderSection();
 
     await restore();
@@ -122,7 +120,7 @@ describe("restoring a local backup", () => {
     const file = "D:\\Phone\\vaultime-backup-2026-12-04.zip";
     vi.mocked(dialog.open).mockResolvedValueOnce(file);
     vi.mocked(api.inspectLocalBackup).mockResolvedValue({ ...backup(null), backup_path: file });
-    vi.mocked(api.importLocalBackup).mockResolvedValue({ ...backup(null, true), backup_path: file });
+    vi.mocked(api.importLocalBackup).mockResolvedValue({ ...backup(null), backup_path: file });
     renderSection();
 
     fireEvent.click(screen.getByRole("button", { name: /Restore from a file/ }));
@@ -137,7 +135,7 @@ describe("restoring a local backup", () => {
 
   it("shows the restored automatic backup setting and keeps saying what happened", async () => {
     vi.mocked(api.inspectLocalBackup).mockResolvedValue(backup(null));
-    vi.mocked(api.importLocalBackup).mockResolvedValue(backup(null, true));
+    vi.mocked(api.importLocalBackup).mockResolvedValue(backup(null));
     const { settingsRead } = renderSection();
     expect(screen.getByRole("switch").getAttribute("aria-checked")).toBe("true");
 

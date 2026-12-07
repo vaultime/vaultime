@@ -55,7 +55,6 @@ function backup(): LocalBackupSummary {
     assets_count: 7,
     asset_file_count: 7,
     backup_path: OPENED,
-    restart_required: false,
     continues_as: null,
   };
 }
@@ -71,7 +70,6 @@ function renderSection(onError = vi.fn()) {
           initial={{ autoBackup: true, folder: "", snapshots: [] }}
           start={false}
           onError={onError}
-          onRestartRequired={vi.fn()}
         />
       </LibraryContext.Provider>
     </SettingsContext.Provider>,

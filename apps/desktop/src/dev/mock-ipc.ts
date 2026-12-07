@@ -257,7 +257,7 @@ let thisPc: ThisPc = {
 };
 
 /** The Laptop's backup, which a fresh install would take over unless asked not to. */
-function laptopBackup(takeOver: boolean, restored: boolean): LocalBackupSummary {
+function laptopBackup(takeOver: boolean): LocalBackupSummary {
   return {
     backup_id: "laptop-backup",
     backup_version: 1,
@@ -270,7 +270,6 @@ function laptopBackup(takeOver: boolean, restored: boolean): LocalBackupSummary 
     assets_count: 7,
     asset_file_count: 7,
     backup_path: "D:\\Backups\\Laptop\\vaultime-backup-20261003T120000Z",
-    restart_required: restored,
     continues_as: thisPc.fresh && takeOver ? { device_id: "laptop", name: "Laptop" } : null,
   };
 }
@@ -348,15 +347,15 @@ mockIPC((cmd, payload) => {
         ? [{ device_id: "laptop", name: "Laptop", backup_id: syncPcs[1].backup_id, outcome: "new_key", sessions_added: 0, sessions_grown: 0 }]
         : [];
     case "inspect_sync_backup":
-      return laptopBackup(true, false);
+      return laptopBackup(true);
     case "restore_sync_backup":
-      return laptopBackup(Boolean(args.takeOver), true);
+      return laptopBackup(Boolean(args.takeOver));
     case "inspect_local_backup":
-      return laptopBackup(true, false);
+      return laptopBackup(true);
     case "import_local_backup":
-      return laptopBackup(Boolean(args.takeOver), true);
+      return laptopBackup(Boolean(args.takeOver));
     case "cloud_restore": {
-      const summary = laptopBackup(Boolean(args.takeOver), true);
+      const summary = laptopBackup(Boolean(args.takeOver));
       return { backup: cloudBackup(String(args.backupId), "Backup", 2, 7, 52), restored_summary: summary };
     }
     case "preview_merge":
@@ -811,7 +810,7 @@ mockIPC((cmd, payload) => {
       return trimmed(String(args.sessionId), String(args.endedAt));
     case "export_local_backup":
       return {
-        ...laptopBackup(false, false),
+        ...laptopBackup(false),
         backup_id: "this-pc-backup",
         source_device_id: thisPc.device_id,
         backup_path: `${String(args.destinationDir)}\\vaultime-backup-20261117T180000Z`,

@@ -2953,11 +2953,13 @@ fn a_fresh_install_restoring_a_pcs_backup_continues_as_that_pc() {
     // The restore gave the PC a key of its own beside the one it had.
     assert_eq!(signer, ledger::key_id().unwrap());
     assert_ne!(signer, new_key);
+    // The device list names the desktop with the key it signs with now.
+    let listed = devices::get_device(&fresh.db, "desktop").unwrap();
+    assert_eq!(listed.key_id.as_deref(), Some(signer.as_str()));
     assert!(ledger::own_keys().unwrap().contains(&new_key));
     assert!(payload.contains(&old_key) && payload.contains("\"from_device\":\"reinstalled\""));
     assert_eq!(fresh.status(&early), STATUS_LOCAL);
-    // Before the restart the app still started as the reinstalled PC, but
-    // a backup already carries the PC it continues as.
+    // A backup made right after carries the PC it continues as.
     let saved =
         crate::backup::export_local_backup(&fresh.db, &fresh.assets, &fresh.context, dir).unwrap();
     assert_eq!(saved.source_device_id, "desktop");
@@ -2982,7 +2984,7 @@ fn a_fresh_install_restoring_a_pcs_backup_continues_as_that_pc() {
         })
         .unwrap();
     assert_eq!(merged_at, None);
-    // After the restart, new play here is recorded as the desktop's.
+    // New play here is recorded as the desktop's.
     fresh.act();
     let again = sessions::create_session(&fresh.db, &game, "desktop").unwrap();
     sessions::end_session(&fresh.db, &again.id, MINUTE, MINUTE, 0, STATUS_LOCAL).unwrap();

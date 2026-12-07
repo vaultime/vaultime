@@ -55,7 +55,6 @@ function restored(continuesAs: { device_id: string; name: string | null } | null
       sessions_count: 38,
       assets_count: 7,
       asset_file_count: 7,
-      restart_required: true,
       continues_as: continuesAs,
     },
   };

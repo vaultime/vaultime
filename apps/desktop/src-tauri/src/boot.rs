@@ -102,13 +102,7 @@ pub fn boot(app_dir: PathBuf, ask: impl FnOnce(&str, &Path) -> bool) -> Result<C
     )?;
     let database = Arc::new(database);
 
-    let started = devices::ensure_device(&database, &device_id, &platform, &version)
-        .and_then(|_| integrity::ledger::key_id())
-        .and_then(|key_id| {
-            let pc_name = first_name().unwrap_or_else(|| platform.clone());
-            devices::describe_this_device(&database, &device_id, &key_id, &pc_name)
-        });
-    if let Err(error) = started {
+    if let Err(error) = describe_this_device(&database, &device_id) {
         let mut message = format!(
             concat!(
                 "Vaultime could not register this ",
@@ -158,6 +152,21 @@ pub enum StartNotice {
     Stopped { message: String },
     /// Vaultime started from an automatic backup.
     Restored { note: String },
+}
+
+/// Records this device in `database` as `device_id`, with the key it signs
+/// with now and a first name where it has none. A restore does it again, as
+/// the restored list names the key the device had then, or another device's
+/// after a takeover.
+pub(crate) fn describe_this_device(
+    database: &Database,
+    device_id: &str,
+) -> crate::error::Result<()> {
+    let platform = std::env::consts::OS;
+    devices::ensure_device(database, device_id, platform, env!("CARGO_PKG_VERSION"))?;
+    let key_id = integrity::ledger::key_id()?;
+    let name = first_name().unwrap_or_else(|| platform.to_owned());
+    devices::describe_this_device(database, device_id, &key_id, &name)
 }
 
 /// The name a PC goes by until the player names it: its host name.

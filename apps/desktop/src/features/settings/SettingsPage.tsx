@@ -3,7 +3,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router";
-import { Eye, RotateCcw } from "lucide-react";
+import { Eye } from "lucide-react";
 import { Notice, PageHeader, PageRow, PageSection } from "@/components/layout/Page";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
@@ -25,7 +25,7 @@ import { SyncFolderSection } from "@/features/settings/SyncFolderSection";
 import { ThisPcSection } from "@/features/settings/ThisPcSection";
 import { WindowSection } from "@/features/settings/WindowSection";
 import { IDLE_SAVE_DELAY_MS } from "@/lib/constants";
-import { CAN, DEVICE, loginItem, MAC, relaunch } from "@/lib/platform";
+import { CAN, DEVICE, loginItem, MAC } from "@/lib/platform";
 import { SETTINGS, type SettingSpec } from "@/lib/settings";
 import * as api from "@/lib/tauri";
 import type { BackupSnapshot, LoginItem, TrackingDiagnostics, TrayStatus } from "@/lib/types";
@@ -81,7 +81,6 @@ export function SettingsPage() {
     snapshots: [],
   });
   const [appVersion, setAppVersion] = useState<string | null>(null);
-  const [restartRequired, setRestartRequired] = useState(false);
   const [release, setRelease] = useState<Release | null>(null);
   const [showingWhatsNew, setShowingWhatsNew] = useState(false);
   const [tray, setTray] = useState<TrayStatus>("none");
@@ -245,15 +244,6 @@ export function SettingsPage() {
             {error}
           </Notice>
         )}
-        {restartRequired && (
-          <Notice className="mt-6">
-            Restart Vaultime to continue tracking with the restored history.
-            <Button size="sm" onClick={() => relaunch().catch((restartError) => setError(describeError(restartError)))}>
-              <RotateCcw className="size-3.5" />
-              Restart now
-            </Button>
-          </Notice>
-        )}
 
         {CAN.trackLive && (
         <PageSection title="Tracking" description="When time counts as active play.">
@@ -388,12 +378,11 @@ export function SettingsPage() {
             initial={backups}
             start={intent === "backup"}
             onError={setError}
-            onRestartRequired={() => setRestartRequired(true)}
           />
         )}
 
         {CAN.meetOtherPcs && CAN.useFiles && (
-          <SyncFolderSection onError={setError} onRestartRequired={() => setRestartRequired(true)} />
+          <SyncFolderSection onError={setError} />
         )}
 
         {CAN.pairDevices && <PairedDevicesSection onError={setError} />}

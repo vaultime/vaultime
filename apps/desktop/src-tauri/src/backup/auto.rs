@@ -119,7 +119,7 @@ fn back_up(
         return Ok(None);
     }
     let folder = made_folder(db, app_context)?;
-    let device = this_pc(app_context);
+    let device = this_pc()?;
     if newest_age(&folder, &device).is_some_and(|age| age < min_age) {
         // A sync folder that was away gets the newest backup once it is back.
         if to_sync_folder && let Some(newest) = newest_of(&folder, &device, &DAILY) {
@@ -179,7 +179,7 @@ pub fn for_paired(
     let _ledger = super::ledger_moves(db);
     let _running = RUNNING.lock().unwrap_or_else(PoisonError::into_inner);
     let folder = made_folder(db, app_context)?;
-    let device = this_pc(app_context);
+    let device = this_pc()?;
     let newest = [&DAILY, &PAIRED]
         .into_iter()
         .filter_map(|kind| newest_of(&folder, &device, kind))
@@ -245,7 +245,7 @@ fn write_backup(
     folder: &Path,
     kind: &Kind,
 ) -> Result<LocalBackupSummary> {
-    let device = this_pc(app_context);
+    let device = this_pc()?;
     let previous = newest_complete(folder, &device);
     let summary = export_backup_to(
         db,
@@ -270,8 +270,8 @@ fn write_backup(
 }
 
 /// The PC automatic backups made here name, as `export_backup_to` writes it.
-fn this_pc(app_context: &AppContext) -> String {
-    integrity::ledger::this_device().unwrap_or_else(|_| app_context.device_id.clone())
+fn this_pc() -> Result<String> {
+    integrity::ledger::this_device()
 }
 
 /// Age of the newest complete daily backup of `device`. The manifest is

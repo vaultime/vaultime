@@ -427,7 +427,6 @@ pub(super) fn hash_file(path: &Path) -> Result<(u64, String)> {
 pub(super) fn summary_from_manifest(
     manifest: &LocalBackupManifest,
     backup_dir: &Path,
-    restart_required: bool,
 ) -> LocalBackupSummary {
     let asset_file_count = manifest
         .files
@@ -447,7 +446,6 @@ pub(super) fn summary_from_manifest(
         assets_count: manifest.assets_count,
         asset_file_count,
         backup_path: backup_dir.to_string_lossy().to_string(),
-        restart_required,
         continues_as: None,
     }
 }

@@ -139,9 +139,8 @@ export function RestoreBackupDialog({
             )}
             <p className="text-ui leading-relaxed text-faint">
               The download is checked against its checksum first.
-              {/* A phone tracks nothing live, so it needs no restart. */}
-              {!PHONE &&
-                " Close running games before you restore. Vaultime asks for a restart afterwards so tracking picks up cleanly."}
+              {/* A phone tracks nothing live. */}
+              {!PHONE && " Close running games before you restore."}
             </p>
           </div>
         )}
