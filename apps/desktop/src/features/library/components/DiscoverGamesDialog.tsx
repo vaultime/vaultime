@@ -103,6 +103,20 @@ export function DiscoverGamesDialog({
     }
   }
 
+  // One row for each program, whichever list came first. A launcher's row of
+  // a program seen running wins, as it knows the launcher, also in the games
+  // the look at start found and while a scan runs. A folder find of one gives
+  // way to its row under Seen running, also when that list came after the scan.
+  const launcherKnows = new Set(
+    [...(found?.games ?? []), ...results]
+      .filter((game) => game.source !== FOLDER_SCAN)
+      .map((game) => pathKey(game.executable_path)),
+  );
+  const seenRows = seen?.filter((game) => !launcherKnows.has(pathKey(game.executable_path))) ?? null;
+  const seenListed = new Set(seenRows?.map((game) => pathKey(game.executable_path)));
+  const rows = results.filter((game) => game.source !== FOLDER_SCAN || !seenListed.has(pathKey(game.executable_path)));
+  const chosen = rows.filter((game) => !game.already_added && selected.has(game.executable_path));
+
   async function handleScan() {
     try {
       setScanning(true);
@@ -144,7 +158,8 @@ export function DiscoverGamesDialog({
         if (!insideLauncherFolder && !byPath.has(key)) byPath.set(key, game);
       }
       // A launcher's row of a program seen running wins, as it knows the launcher. A folder
-      // find of one gives way to its row above.
+      // find of one gives way to its row above, also of one added or dismissed while the
+      // scan ran, which the list read when it began still holds.
       const launcherPaths = new Set([...steamGames, ...launcherGames].map((game) => pathKey(game.executable_path)));
       const keptSeen = (seen ?? []).filter((game) => !launcherPaths.has(pathKey(game.executable_path)));
       // Rows handled while the scan ran stay gone.
@@ -188,6 +203,12 @@ export function DiscoverGamesDialog({
         next.delete(game.executable_path);
         return next;
       });
+      // Its row under Seen running, which gave way to this one, goes too.
+      const key = pathKey(game.executable_path);
+      if (seen?.some((entry) => pathKey(entry.executable_path) === key)) {
+        setSeen((previous) => previous && previous.filter((entry) => pathKey(entry.executable_path) !== key));
+        seenGamesChanged();
+      }
     } catch (ignoreError) {
       setError(describeError(ignoreError));
     }
@@ -235,13 +256,12 @@ export function DiscoverGamesDialog({
   }
 
   async function handleImport() {
-    const toImport = results.filter((game) => !game.already_added && selected.has(game.executable_path));
-    if (toImport.length === 0) return;
+    if (chosen.length === 0) return;
     try {
       setImporting(true);
       setError(null);
       await api.importDiscoveredGames(
-        toImport.map((game) => (apart.has(game.executable_path) ? { ...game, same_game: null } : game)),
+        chosen.map((game) => (apart.has(game.executable_path) ? { ...game, same_game: null } : game)),
       );
       onOpenChange(false);
       onImported();
@@ -252,8 +272,8 @@ export function DiscoverGamesDialog({
     }
   }
 
-  const newCount = results.filter((game) => !game.already_added).length;
-  const selectedCount = selected.size;
+  const newCount = rows.filter((game) => !game.already_added).length;
+  const selectedCount = chosen.length;
   const foundText = shownFound ? foundGamesText(shownFound) : null;
 
   return (
@@ -275,7 +295,7 @@ export function DiscoverGamesDialog({
         <div className="-mx-6 flex min-h-0 flex-col gap-5 overflow-y-auto px-6">
           {error && <Notice tone="warning">{error}</Notice>}
 
-          {seen && seen.length > 0 && (
+          {seenRows && seenRows.length > 0 && (
             <section aria-label="Seen running">
               <h3 className="label-small">Seen running</h3>
               <p className="mt-1 text-ui text-faint">
@@ -283,7 +303,7 @@ export function DiscoverGamesDialog({
                 {plural(SEEN_RUNNING_MIN_MS / MINUTE_MS, "minute")}. Vaultime notes no other program.
               </p>
               <ul className="mt-2 border-y border-rule">
-                {seen.map((game) => (
+                {seenRows.map((game) => (
                   <li key={game.executable_path} className="flex items-center gap-3 border-b border-rule py-2.5 last:border-b-0">
                     <span className="min-w-0 flex-1">
                       <span className="flex items-baseline gap-2">
@@ -322,14 +342,14 @@ export function DiscoverGamesDialog({
               <Loader2 className="size-4 shrink-0 animate-spin" />
               Reading your launchers and looking through the usual game folders
             </p>
-          ) : !scanned ? null : results.length === 0 ? (
+          ) : !scanned ? null : rows.length === 0 ? (
             <p className="text-sm text-faint">No games found. You can still add any game by hand.</p>
           ) : (
             <div>
               <div className="flex items-center justify-between pb-2">
                 <p className="text-sm text-faint">
-                  {showingFound ? plural(results.length, "new game") : `${plural(results.length, "game")} found`}
-                  {newCount < results.length && `, ${results.length - newCount} already in your library`}
+                  {showingFound ? plural(rows.length, "new game") : `${plural(rows.length, "game")} found`}
+                  {newCount < rows.length && `, ${rows.length - newCount} already in your library`}
                 </p>
                 {/* Out by the padding of its buttons, so their words end where the list does. */}
                 <div className="-mr-3 flex gap-1">
@@ -339,7 +359,7 @@ export function DiscoverGamesDialog({
                     disabled={newCount === 0}
                     onClick={() =>
                       setSelected(
-                        new Set(results.filter((game) => !game.already_added).map((game) => game.executable_path)),
+                        new Set(rows.filter((game) => !game.already_added).map((game) => game.executable_path)),
                       )
                     }
                   >
@@ -352,7 +372,7 @@ export function DiscoverGamesDialog({
               </div>
 
               <ul className="border-y border-rule">
-                {results.map((game) => {
+                {rows.map((game) => {
                   const isSelected = selected.has(game.executable_path);
                   const added = game.already_added;
                   const same = !added ? game.same_game : null;

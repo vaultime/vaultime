@@ -77,6 +77,58 @@ describe("programs seen running in Discover", () => {
     expect(screen.getByText("Epic Games")).toBeTruthy();
   });
 
+  it("lists a program once when the scan began before the list of programs seen running came", async () => {
+    let read: (games: SeenGame[]) => void = () => {};
+    vi.mocked(api.listSeenGames).mockImplementationOnce(() => new Promise<SeenGame[]>((resolve) => (read = resolve)));
+    vi.mocked(api.discoverSteamGames).mockResolvedValueOnce([]);
+    vi.mocked(api.discoverLauncherGames).mockResolvedValueOnce([]);
+    vi.mocked(api.getDefaultScanPaths).mockResolvedValueOnce(["C:/Games"]);
+    vi.mocked(api.discoverGames).mockResolvedValueOnce([seen("Tunic"), seen("Celeste")]);
+    render(<DiscoverGamesDialog open onOpenChange={() => {}} onImported={() => {}} />);
+    fireEvent.click(screen.getByRole("button", { name: "Start the scan" }));
+    expect(await screen.findByText("2 games found")).toBeTruthy();
+
+    read([seen("Tunic")]);
+    const list = await screen.findByRole("region", { name: "Seen running" });
+    expect(within(list).getByText("Tunic")).toBeTruthy();
+    expect(screen.getAllByText("Tunic")).toHaveLength(1);
+    expect(screen.getByText("1 game found")).toBeTruthy();
+  });
+
+  it("gives way to a found game of the same program, also while everything is scanned", async () => {
+    const tunic = { ...seen("Tunic"), source: "epic", source_id: "tunic" };
+    vi.mocked(api.listSeenGames).mockResolvedValue([seen("Tunic"), seen("Hades")]);
+    vi.mocked(api.discoverSteamGames).mockResolvedValue([]);
+    let finish = () => {};
+    vi.mocked(api.discoverLauncherGames).mockReturnValueOnce(new Promise((resolve) => (finish = () => resolve([tunic]))));
+    render(<DiscoverGamesDialog open onOpenChange={() => {}} onImported={() => {}} found={{ games: [tunic], since_last: false }} />);
+    const list = await screen.findByRole("region", { name: "Seen running" });
+    expect(within(list).getByText("Hades")).toBeTruthy();
+    expect(within(list).queryByText("Tunic")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Show everything" }));
+    await screen.findByRole("status");
+    expect(within(list).queryByText("Tunic")).toBeNull();
+    finish();
+    await waitFor(() => expect(screen.queryByRole("status")).toBeNull());
+    expect(within(screen.getByRole("region", { name: "Seen running" })).queryByText("Tunic")).toBeNull();
+    expect(screen.getByText("Epic Games")).toBeTruthy();
+  });
+
+  it("forgets a found game that is no game under seen running too", async () => {
+    const tunic = { ...seen("Tunic"), source: "epic", source_id: "tunic" };
+    vi.mocked(api.listSeenGames).mockResolvedValue([seen("Tunic")]);
+    const changed = vi.fn();
+    window.addEventListener("vaultime-seen-changed", changed);
+    render(<DiscoverGamesDialog open onOpenChange={() => {}} onImported={() => {}} found={{ games: [tunic], since_last: false }} />);
+    await waitFor(() => expect(api.listSeenGames).toHaveBeenCalled());
+    fireEvent.click(await screen.findByRole("button", { name: "Not a game" }));
+    await waitFor(() => expect(changed).toHaveBeenCalled());
+    expect(api.ignoreProgram).toHaveBeenCalledWith(tunic.executable_path, "Tunic");
+    expect(screen.queryByText("Tunic")).toBeNull();
+    window.removeEventListener("vaultime-seen-changed", changed);
+  });
+
   it("lists a game once when two readers write its path differently", async () => {
     const steam = { ...seen("Apex"), executable_path: "c:/program files (x86)/steam/steamapps/common/apex/r5apex.exe", source: "steam" };
     const ea = { ...seen("Apex"), executable_path: "C:\\Program Files (x86)\\Steam\\steamapps\\common\\Apex\\r5apex.exe", source: "ea" };
