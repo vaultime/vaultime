@@ -9,12 +9,14 @@ import { subscribeEnvironment, windowSize } from "./page-environment";
 export const COMPACT_QUERY = `(max-width: ${COMPACT_WIDTH_PX - 1}px), (max-height: ${COMPACT_HEIGHT_PX - 1}px)`;
 /** The windows narrower than a desktop's shell needs, which take the narrow rail unless they are compact. */
 export const MEDIUM_QUERY = `(max-width: ${EXPANDED_WIDTH_PX - 1}px)`;
+/** The windows low as a phone held across. */
+const LOW_QUERY = `(max-height: ${COMPACT_HEIGHT_PX - 1}px)`;
 
 /** The width classes of Material, which pick the shell. */
 export type WindowClass = "compact" | "medium" | "expanded";
 
 function subscribe(onChange: () => void) {
-  const queries = [COMPACT_QUERY, MEDIUM_QUERY].map((query) => window.matchMedia(query));
+  const queries = [COMPACT_QUERY, MEDIUM_QUERY, LOW_QUERY].map((query) => window.matchMedia(query));
   for (const query of queries) query.addEventListener("change", onChange);
   const unsubscribe = subscribeEnvironment(onChange);
   return () => {
@@ -47,4 +49,14 @@ export function useWindowClass(): WindowClass {
 /** Whether the window takes the compact shell. */
 export function useCompactWindow(): boolean {
   return useWindowClass() === "compact";
+}
+
+function lowWindow(): boolean {
+  const size = windowSize();
+  return size ? size.height < COMPACT_HEIGHT_PX : window.matchMedia(LOW_QUERY).matches;
+}
+
+/** Whether the window is as low as a phone held across, which leaves little room for the page. */
+export function useLowWindow(): boolean {
+  return useSyncExternalStore(subscribe, lowWindow, () => false);
 }

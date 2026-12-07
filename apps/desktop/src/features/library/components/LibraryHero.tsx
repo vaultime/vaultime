@@ -20,9 +20,12 @@ import { libraryPlaytime } from "@/lib/sentences";
 import { numberWords } from "@/lib/words";
 
 type HeroProps =
-  | { kind: "game"; summary: GameSummary; playing: boolean; weekRuntimeMs: number }
+  | { kind: "game"; summary: GameSummary; playing: Playing; weekRuntimeMs: number }
   | { kind: "welcome"; onDiscover: () => void; onAdd: () => void }
   | { kind: "unplayed"; gameCount: number; onDiscover: () => void; onAdd: () => void };
+
+/** Whether the game of the hero runs now, was just played on a phone whose read holds it back, or neither. */
+export type Playing = "now" | "just" | null;
 
 /** The top of the library: the game you play right now or last, in its own colors. */
 export function LibraryHero(props: HeroProps) {
@@ -85,7 +88,7 @@ export function LibraryHero(props: HeroProps) {
         <div className="min-w-0 flex-1">
           <TintedOverline tint={tint}>
             {playing && <span className="size-2 rounded-full bg-accent ring-3 ring-accent/25" />}
-            {playing ? "Playing now" : <LastPlayed at={summary.lastPlayedAt} sentence />}
+            {playing === "now" ? "Playing now" : playing === "just" ? "Just played" : <LastPlayed at={summary.lastPlayedAt} sentence />}
           </TintedOverline>
           <TintedTitle tint={tint} text={game.title} />
           <TintedSentence tint={tint}>

@@ -5,6 +5,7 @@ import { useEffect, useEffectEvent } from "react";
 import { useMatch } from "react-router";
 import { useAppearance, type GameInFront } from "@/features/appearance/appearance-context";
 import { useLibrary, usePlaying, type GameSummary } from "@/features/library/library-context";
+import { useHeldBack } from "@/features/phone/held-back";
 import { usePageVisible } from "@/lib/use-page-visible";
 
 const NOTHING_PLAYING: ReadonlySet<string> = new Set();
@@ -58,7 +59,10 @@ export function useShowGameInFront() {
   // page goes by the library, which the core reloads when one starts or ends.
   const seen = usePageVisible();
   const polled = usePlaying();
-  const playing = seen ? polled : NOTHING_PLAYING;
+  // A phone sees no game run, so the play its read holds back lights the window as Home features it.
+  const held = useHeldBack();
+  const running = seen ? polled : NOTHING_PLAYING;
+  const playing = held.length > 0 ? new Set([...running, ...held.map((play) => play.gameId)]) : running;
   const page = useMatch("/library/:gameId");
   const { appearance, showGames } = useAppearance();
   const front = gameInFront(summaries, visible, playing, page?.params.gameId, appearance.game);

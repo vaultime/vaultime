@@ -14,13 +14,22 @@ import {
   useLibrary,
   usePlayedToday,
 } from "@/features/library/library-context";
+import { useHeldBack } from "@/features/phone/held-back";
 import { getIntegrityMeta } from "@/lib/integrity";
-import { LIVE_TICK_MS, MAX_TICK_GAP_MS, SECOND_MS, SECONDS_PER_MINUTE } from "@/lib/constants";
+import {
+  LIVE_TICK_MS,
+  MAX_TICK_GAP_MS,
+  MINUTE_MS,
+  SECOND_MS,
+  SECONDS_PER_MINUTE,
+  USAGE_JOIN_GAP_MS,
+} from "@/lib/constants";
 import { formatCalendarDay, formatClock, formatClockTime, formatHoursMinutes, parseVaultimeDate } from "@/lib/time";
 import { usePageVisible } from "@/lib/use-page-visible";
 import type { AwayTimer } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { useKeyboardUp } from "@/lib/page-environment";
+import { useLowWindow } from "@/lib/window-class";
 import { CAN, DEVICE } from "@/lib/platform";
 
 /** "45s", "5m", "1m 30s": the idle time with the seconds Settings may add to the minutes. */
@@ -49,8 +58,8 @@ export function LiveBar() {
 
   if (typing) return null;
   if (!current && timer) return <TimedBar timer={timer} onStop={stop} />;
-  // A build that sees no game run has nothing live to show but a timer.
-  if (!current && !CAN.trackLive) return null;
+  // A build that sees no game run shows a timer, or the play its last read holds back.
+  if (!current && !CAN.trackLive) return <JustPlayedBar />;
   if (!current) {
     // Games that came with another PC's sessions are not watched here.
     const watched = games.filter(
@@ -153,14 +162,7 @@ export function LiveBar() {
             away
           </span>
         )}
-        <Link
-          to={`/library/${current.game_id}`}
-          aria-label={`Open ${title}`}
-          title={`Open ${title}`}
-          className="flex size-8 shrink-0 items-center justify-center rounded-lg text-soft transition-colors hover:bg-raised hover:text-text focus-visible:ring-2 focus-visible:ring-accent/60 focus-visible:outline-none"
-        >
-          <ArrowUpRight className="size-4" strokeWidth={1.8} />
-        </Link>
+        <GameLink gameId={current.game_id} title={title} />
       </div>
     </footer>
   );
@@ -215,15 +217,119 @@ function TimedBar({ timer, onStop }: { timer: AwayTimer; onStop: () => void }) {
 }
 
 /**
- * A running timer for play away in the compact shell, over the tabs: the
- * game, its clock and the way to stop it. A phone sees no game run, so this
- * is all a compact window shows live.
+ * The latest game a phone's last read held back, as coming back to it within
+ * the gap continues its session, with its title and wash and how many other
+ * games wait. Null while nothing waits.
+ */
+function useJustPlayed() {
+  const { games, summaries } = useLibrary();
+  const held = useHeldBack();
+  const play = held.at(0);
+  const title = play && games.find((game) => game.id === play.gameId)?.title;
+  if (!play || !title) return null;
+  const tint = summaries.find((summary) => summary.game.id === play.gameId)?.tint;
+  return { play, title, others: held.length - 1, style: tint ? wash(tint.fill) : undefined };
+}
+
+/** The game just played, how long it was in front, when a read writes it, and its game page. */
+function JustPlayed({ played }: { played: NonNullable<ReturnType<typeof useJustPlayed>> }) {
+  const { covers } = useLibrary();
+  const { play: latest, title, others } = played;
+  return (
+    <>
+      <Cover title={title} src={covers[latest.gameId]} variant="tile" className="h-12 w-[34px] shrink-0 rounded-[5px] text-lg" />
+      <div className="flex min-w-0 flex-1 flex-col leading-[1.35]">
+        <span className="truncate text-nav font-medium">
+          {title}
+          {others > 0 && <span className="ml-2 text-xs font-normal text-faint">and {others} more</span>}
+        </span>
+        {/* When a read writes it says why the journal does not show it yet, so it wraps onto lines of its own. */}
+        <span className="flex flex-wrap gap-x-1 text-xs text-faint">
+          <span data-layout-whole className="flex items-center gap-2 whitespace-nowrap">
+            <span className="size-1.5 shrink-0 rounded-full bg-accent ring-3 ring-accent/25" />
+            <span>
+              Just played{" "}
+              <span className="font-medium text-text tabular-nums">
+                {latest.inFrontMs < MINUTE_MS ? "<1m" : formatHoursMinutes(latest.inFrontMs)}
+              </span>
+              ,
+            </span>
+          </span>
+          <span>
+            in your journal from{" "}
+            <span data-layout-whole className="font-mono whitespace-nowrap">
+              {formatClockTime(new Date(latest.untilMs + USAGE_JOIN_GAP_MS))}
+            </span>
+          </span>
+        </span>
+      </div>
+      <GameLink gameId={latest.gameId} title={title} />
+    </>
+  );
+}
+
+/** The bar while a phone's last read holds play back, in place of a running session. */
+function JustPlayedBar() {
+  const played = useJustPlayed();
+  if (!played) return null;
+  return (
+    // Its text grows with the phone's, so the bar keeps a least height.
+    <footer aria-label="Live session" className={cn(BAR, "h-auto min-h-[72px] py-3")} style={played.style}>
+      <JustPlayed played={played} />
+    </footer>
+  );
+}
+
+/** The arrow to the game page of the game a bar shows. */
+function GameLink({ gameId, title }: { gameId: string; title: string }) {
+  return (
+    <Link
+      to={`/library/${gameId}`}
+      aria-label={`Open ${title}`}
+      title={`Open ${title}`}
+      className="flex size-8 shrink-0 items-center justify-center rounded-lg text-soft transition-colors hover:bg-raised hover:text-text focus-visible:ring-2 focus-visible:ring-accent/60 focus-visible:outline-none"
+    >
+      <ArrowUpRight className="size-4" strokeWidth={1.8} />
+    </Link>
+  );
+}
+
+/**
+ * The live part of the compact shell, over the tabs: a running timer for
+ * play away with the way to stop it, or else the play a phone's last read
+ * holds back. A phone sees no game run, so this is all it shows live.
  */
 export function CompactTimerBar() {
+  const { timer } = useAwayTimer();
+  const typing = useKeyboardUp();
+  if (typing) return null;
+  return timer ? <CompactTimer /> : <CompactJustPlayed />;
+}
+
+/**
+ * The play a phone's last read holds back, over the tabs. A window as low as
+ * a phone held across keeps its room for the page, where Home names the game.
+ */
+function CompactJustPlayed() {
+  const played = useJustPlayed();
+  const low = useLowWindow();
+  if (!played || low) return null;
+  return (
+    <footer
+      aria-label="Live session"
+      className="flex min-h-16 items-center gap-3 border-t border-rule bg-window px-(--gutter) py-2"
+      style={played.style}
+    >
+      <JustPlayed played={played} />
+    </footer>
+  );
+}
+
+/** A running timer for play away, over the tabs. */
+function CompactTimer() {
   const { games, covers, summaries } = useLibrary();
   const { timer, stop } = useAwayTimer();
-  const typing = useKeyboardUp();
-  if (!timer || typing) return null;
+  if (!timer) return null;
   const title = games.find((game) => game.id === timer.game_id)?.title ?? "Unknown game";
   const tint = summaries.find((summary) => summary.game.id === timer.game_id)?.tint;
   return (

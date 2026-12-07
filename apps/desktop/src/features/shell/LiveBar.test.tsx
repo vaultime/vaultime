@@ -2,14 +2,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import type { ContextType } from "react";
-import { act, render, screen } from "@testing-library/react";
+import { act, cleanup, render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AwayTimerContext } from "@/features/away/away-timer-context";
 import { ActiveContext, CountedAtContext, LibraryContext } from "@/features/library/library-context";
-import { MAX_TICK_GAP_MS, MINUTE_MS, SECOND_MS } from "@/lib/constants";
-import { formatClock } from "@/lib/time";
-import type { AwayTimer, Game, Session } from "@/lib/types";
+import { noteUsage } from "@/features/phone/usage-status";
+import { MAX_TICK_GAP_MS, MINUTE_MS, SECOND_MS, USAGE_JOIN_GAP_MS } from "@/lib/constants";
+import { formatClock, formatClockTime } from "@/lib/time";
+import type { AwayTimer, Game, GameLink, Session, WaitingPlay } from "@/lib/types";
 import { ENVIRONMENT_EVENT } from "@/lib/page-environment";
 import { at, session } from "@/test/sessions";
 import { CompactTimerBar, LiveBar } from "./LiveBar";
@@ -22,6 +23,7 @@ const NOW = new Date(2026, 10, 17, 21, 0);
 const games = [
   { id: "launcher", title: "Launcher", executable_path: "C:/launcher.exe", metadata_json: '{"steps_aside":true}' },
   { id: "hades", title: "Hades", executable_path: "C:/hades.exe", metadata_json: "{}" },
+  { id: "tetris", title: "Tetris", executable_path: null, metadata_json: "{}" },
 ] as Game[];
 
 /** Hades, running for ten minutes as of the tracker's last count. */
@@ -35,12 +37,14 @@ function show({
   timer = null,
   compact = false,
   stop = () => {},
+  links = [],
 }: {
   active?: Session[];
   countedAt?: Record<string, number>;
   timer?: AwayTimer | null;
   compact?: boolean;
   stop?: () => void;
+  links?: Partial<GameLink>[];
 }) {
   const library = {
     games,
@@ -48,6 +52,7 @@ function show({
     summaries: [],
     idleThresholdSeconds: 300,
     thisDeviceId: "desktop",
+    links,
   } as unknown as NonNullable<ContextType<typeof LibraryContext>>;
   render(
     <MemoryRouter>
@@ -144,6 +149,72 @@ describe("the live bar", () => {
 describe("the live bar of a build that sees no game run", () => {
   afterEach(() => {
     can.trackLive = true;
+    noteUsage({ waiting: [] });
+  });
+
+  /** Play of `game_id` a read held back, in front for `minutes` up to `untilMinutesAgo` before now. */
+  function waiting(game_id: string, minutes: number, untilMinutesAgo = 1): WaitingPlay {
+    const until_ms = Date.now() - untilMinutesAgo * MINUTE_MS;
+    return { game_id, from_ms: until_ms - minutes * MINUTE_MS, until_ms, in_front_ms: minutes * MINUTE_MS };
+  }
+
+  it("shows the play a read holds back like a running game, and when it goes into the journal", () => {
+    can.trackLive = false;
+    noteUsage({ waiting: [waiting("hades", 5)] });
+    show({});
+    const played = screen.getByText(/^Just played/).parentElement!;
+    const journal = screen.getByText(/^in your journal/);
+    expect(screen.getByText("Hades")).toBeTruthy();
+    expect(played.textContent).toBe("Just played 5m,");
+    const due = formatClockTime(new Date(Date.now() - MINUTE_MS + USAGE_JOIN_GAP_MS));
+    expect(journal.textContent).toBe(`in your journal from ${due}`);
+    expect(screen.getByRole("link", { name: "Open Hades" }).getAttribute("href")).toBe("/library/hades");
+    // The parts wrap onto lines of their own where they do not fit side by side, the time and the play whole.
+    expect(played.hasAttribute("data-layout-whole")).toBe(true);
+    expect(screen.getByText(due).hasAttribute("data-layout-whole")).toBe(true);
+    expect(journal.parentElement!.className).toContain("flex-wrap");
+  });
+
+  it("shows the latest of the games held back, names the others, and play under a minute", () => {
+    can.trackLive = false;
+    noteUsage({ waiting: [waiting("tetris", 0.5, 0), waiting("hades", 20, 4)] });
+    show({});
+    const bar = screen.getByRole("contentinfo", { name: "Live session" });
+    expect(bar.textContent).toContain("Tetrisand 1 more");
+    expect(bar.textContent).toContain("<1m");
+  });
+
+  it("shows a phone game as the game it counts as", () => {
+    can.trackLive = false;
+    noteUsage({ waiting: [waiting("hades-phone", 5)] });
+    show({ links: [{ game_id: "hades-phone", linked_game_id: "hades" }] });
+    expect(screen.getByRole("link", { name: "Open Hades" })).toBeTruthy();
+  });
+
+  it("shows the play held back over the tabs of a compact window, while no timer runs", () => {
+    can.trackLive = false;
+    noteUsage({ waiting: [waiting("hades", 65)] });
+    show({ compact: true });
+    expect(screen.getByText("Hades")).toBeTruthy();
+    expect(screen.getByText(/^Just played/).textContent).toBe("Just played 1h 05m,");
+    cleanup();
+    show({ compact: true, timer: { game_id: "tetris", started_at: new Date().toISOString() } });
+    expect(screen.getByText("Tetris")).toBeTruthy();
+    expect(screen.queryByText(/Just played/)).toBeNull();
+  });
+
+  it("keeps a window as low as a phone held across for the page", () => {
+    can.trackLive = false;
+    noteUsage({ waiting: [waiting("hades", 5)] });
+    document.documentElement.style.setProperty("--window-width", "800px");
+    document.documentElement.style.setProperty("--window-height", "360px");
+    act(() => {
+      window.dispatchEvent(new Event(ENVIRONMENT_EVENT));
+    });
+    show({ compact: true });
+    expect(screen.queryByRole("contentinfo", { name: "Live session" })).toBeNull();
+    document.documentElement.style.removeProperty("--window-width");
+    document.documentElement.style.removeProperty("--window-height");
   });
 
   it("stays away while nothing is timed", () => {

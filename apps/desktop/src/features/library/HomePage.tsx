@@ -4,6 +4,7 @@
 import { useEffect, useState } from "react";
 import { useNavigate } from "react-router";
 import { Button } from "@/components/ui/button";
+import { useHeldBack } from "@/features/phone/held-back";
 import { ReadStatus } from "@/features/phone/ReadStatus";
 import { LIVE_TOTALS_REFRESH_MS, RECENT_DAYS } from "@/lib/constants";
 import { PHONE } from "@/lib/platform";
@@ -30,6 +31,7 @@ const NO_RECENT_PLAY: RecentPlay = {
 export function HomePage() {
   const { summaries, visible, sessions, today, loaded, error, refresh } = useLibrary();
   const playing = usePlaying();
+  const held = useHeldBack();
   const navigate = useNavigate();
   // The dialogs live on All games, so the command palette can open them too.
   const openDiscover = () => void navigate("/library?discover=1");
@@ -53,8 +55,12 @@ export function HomePage() {
     };
   }, [sessions, today, refreshed]);
 
+  // A phone's play its read holds back comes before the play it wrote.
   const featured =
-    visible.find((summary) => playing.has(summary.game.id)) ?? visible.find((summary) => summary.lastPlayedAt) ?? null;
+    visible.find((summary) => playing.has(summary.game.id)) ??
+    held.map((play) => visible.find((summary) => summary.game.id === play.gameId)).find(Boolean) ??
+    visible.find((summary) => summary.lastPlayedAt) ??
+    null;
   const shelf = visible.filter((summary) => summary.lastPlayedAt && summary !== featured);
 
   // Waits for the last days too, so the hero's sentence does not change as it shows.
@@ -83,7 +89,9 @@ export function HomePage() {
         <LibraryHero
           kind="game"
           summary={featured}
-          playing={playing.has(featured.game.id)}
+          playing={
+            playing.has(featured.game.id) ? "now" : held.some((play) => play.gameId === featured.game.id) ? "just" : null
+          }
           weekRuntimeMs={recent?.games.find((game) => game.game_id === featured.game.id)?.runtime_ms ?? 0}
         />
       ) : (
