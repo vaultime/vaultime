@@ -827,12 +827,15 @@ pub const PAIRING_CODE_GROUP_CHARS: usize = 4;
 pub const PAIRING_INTRODUCTION_BYTES: usize = 16 * 1024;
 /// The most a greeting or a list of wanted files of a sync may take.
 pub const PAIRING_MESSAGE_BYTES: usize = 1024 * 1024;
-/// How often the listener for paired devices looks for a connection while
-/// a code is open, so a device that pairs gets in at once.
+/// How often the listener for paired devices checks the code, the pins and
+/// the epoch while a code is open, so it lets go soon after the code ends.
+/// Connections and probes it takes as they come.
 pub const PAIRING_LISTEN_TICK_MS: u64 = 250;
-/// How often it looks while only paired guests may call, whose syncs wait
-/// far longer than this for an answer.
+/// How often it checks them while only paired guests may call.
 pub const PAIRING_GUEST_LISTEN_TICK_MS: u64 = 1_000;
+/// The most events the listener and a device that looks for its PC take
+/// from the system at once.
+pub const PAIRING_EVENTS: usize = 64;
 /// How often the listener checks whether the address at home changed.
 pub const PAIRING_ADDRESS_CHECK_SECS: u64 = 30;
 /// A connection the listener refused is logged at most this often.
