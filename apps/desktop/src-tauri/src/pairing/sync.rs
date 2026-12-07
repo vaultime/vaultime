@@ -18,7 +18,6 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use super::wire::{Channel, FRAME_DATA_BYTES};
-use crate::backup::merge::instant;
 use crate::backup::paired::{self, Incoming, MOVED, NEWER, Outgoing};
 use crate::constants::{HASH_BUFFER_BYTES, PAIRING_MANIFEST_BYTES, PAIRING_MESSAGE_BYTES};
 use crate::error::{Result, VaultimeError};
@@ -45,7 +44,8 @@ pub struct Hello {
 
 #[derive(Serialize, Deserialize)]
 struct Since {
-    /// When the newest backup of the other side merged here was made.
+    /// The id of the backup of the other side held here while it waits for
+    /// the player, else of the one merged here last.
     since: Option<String>,
 }
 
@@ -269,23 +269,20 @@ fn receive_bytes<S: Read + Write>(channel: &mut Channel<S>, kind: u8, cap: u64) 
     bytes_after(channel, &first, cap)
 }
 
-/// Hands over the backup `outgoing` gives unless the other side merged it
-/// or a newer one before, which it says first. `outgoing` runs only once
-/// that first frame came in sealed, which proves the other side. The inner
-/// error is why the other side turned the backup away, after which the sync
-/// goes on.
+/// Hands over the backup `outgoing` gives unless the other side holds or
+/// merged that one, which it says first. `outgoing` runs only once that
+/// first frame came in sealed, which proves the other side. The inner
+/// error is why the other side turned the backup away, after which the
+/// sync goes on.
 pub fn hand_over<S: Read + Write>(
     channel: &mut Channel<S>,
     outgoing: impl FnOnce() -> Result<Option<Outgoing>>,
 ) -> Result<Result<()>> {
     let since: Since = receive_json(channel, SINCE)?;
     let outgoing = outgoing()?;
-    let newer = outgoing.as_ref().filter(|outgoing| {
-        since
-            .since
-            .as_deref()
-            .is_none_or(|since| instant(&outgoing.created_at) > instant(since))
-    });
+    let newer = outgoing
+        .as_ref()
+        .filter(|outgoing| since.since.as_deref() != Some(outgoing.backup_id.as_str()));
     let Some(outgoing) = newer else {
         return channel.send(NOTHING_NEWER, &[]).map(Ok);
     };
@@ -324,10 +321,10 @@ pub fn hand_over<S: Read + Write>(
     channel.send(DONE, &[]).map(Ok)
 }
 
-/// Takes in the other side's backup unless it has none newer than `since`,
-/// the newest of it merged here. Returns the backup that came in whole, kept
-/// in its folder for the merge, or as the inner error why this side turned
-/// it away before any file came, which the other side hears, and the sync
+/// Takes in the other side's backup unless it is `since`, the one of it held
+/// or merged here. Returns the id of the backup that came in whole, kept in
+/// its folder for the merge, or as the inner error why this side turned it
+/// away before any file came, which the other side hears, and the sync
 /// goes on.
 pub fn take_in<S: Read + Write>(
     channel: &mut Channel<S>,
@@ -355,9 +352,9 @@ pub fn take_in<S: Read + Write>(
         receive_file(channel, &mut incoming)?;
     }
     expect(channel, DONE)?;
-    let created_at = incoming.created_at().to_owned();
+    let backup_id = incoming.backup_id().to_owned();
     incoming.finish()?;
-    Ok(Ok(Some(created_at)))
+    Ok(Ok(Some(backup_id)))
 }
 
 /// Writes the next file into its place, checking its length and checksum as
@@ -408,8 +405,8 @@ fn receive_file<S: Read + Write>(channel: &mut Channel<S>, incoming: &mut Incomi
 }
 
 /// How the two halves of a sync went once both sides got past the
-/// greeting: taking in the other side's backup, made when, and handing over
-/// this side's. A half the other side turned away carries why.
+/// greeting: taking in the other side's backup, by its id, and handing
+/// over this side's. A half the other side turned away carries why.
 #[derive(Debug)]
 pub struct Exchange {
     pub took: Result<Option<String>>,
@@ -593,8 +590,15 @@ mod tests {
 
         // Each names what it holds, so nothing goes again.
         assert_eq!(
-            exchange(&host, &guest, (Some(from_guest), Some(from_host))),
+            exchange(&host, &guest, (Some(from_guest.clone()), Some(from_host))),
             (None, None)
+        );
+        // Another one named, whatever the clock of the side that made it
+        // said, brings the backup.
+        let ahead = Some("2099-01-01T00:00:00Z".to_owned());
+        assert_eq!(
+            exchange(&host, &guest, (Some(from_guest), ahead)).1,
+            paired::held(&guest.context.app_dir, "host")
         );
     }
 

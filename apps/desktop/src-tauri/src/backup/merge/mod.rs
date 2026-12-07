@@ -73,7 +73,7 @@ use copy::copy_artwork;
 use copy::copy_from;
 use copy::copy_in;
 use linking::chosen_links;
-pub(crate) use merged::{last_merged, merged, merged_heads};
+pub(crate) use merged::{merged, merged_heads};
 use plan::plan;
 
 /// The schema name a backup is attached under while it is copied.

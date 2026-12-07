@@ -31,6 +31,7 @@ use crate::constants::{
 };
 use crate::db::connection::Database;
 use crate::error::{Result, VaultimeError};
+use crate::integrity::ledger;
 
 /// The newest backup a device handed over.
 const BACKUP: &str = "backup";
@@ -100,7 +101,8 @@ pub const NEWER: &str = concat!(
 
 /// A backup this device hands over.
 pub struct Outgoing {
-    pub created_at: String,
+    /// Its id, which the other side names once it merged or holds it.
+    pub backup_id: String,
     /// Its manifest as written, which the other side checks the files by.
     pub manifest: Vec<u8>,
     dir: PathBuf,
@@ -146,7 +148,7 @@ pub fn outgoing(
         return Ok(None);
     }
     Ok(Some(Outgoing {
-        created_at: read.created_at,
+        backup_id: read.backup_id,
         manifest,
         dir,
         files: read.files,
@@ -161,43 +163,62 @@ fn folder_of(app_dir: &Path, device_id: &str) -> Result<PathBuf> {
     Ok(app_dir.join(PAIRING_DIR).join(device_id))
 }
 
-/// When the backup `device_id` handed over and this device still holds was
-/// made, so the next sync asks only for a newer one, also while that one
-/// waits for the player.
+/// The id of the backup `device_id` handed over that this device still
+/// holds, so the next sync does not ask for it again while it waits for the
+/// player.
 pub fn held(app_dir: &Path, device_id: &str) -> Option<String> {
     let backup = folder_of(app_dir, device_id).ok()?.join(BACKUP);
     super::read_manifest(&backup)
         .ok()
         .filter(|manifest| manifest.source_device_id == device_id)
-        .map(|manifest| manifest.created_at)
+        .map(|manifest| manifest.backup_id)
 }
 
 /// Whether the backup of `device_id` held here still waits for the player:
-/// it is there and newer than any backup of that device merged since,
-/// which may have come another way, like through the cloud.
+/// it is there, did not merge, and holds entries of the device's ledger
+/// past those merged since, which may have come another way, like through
+/// the cloud.
 pub fn still_waits(db: &Database, app_dir: &Path, device_id: &str) -> bool {
     let Some(held) = held(app_dir, device_id) else {
         return false;
     };
-    merge::last_merged(db)
-        .get(device_id)
-        .is_none_or(|merged| merge::instant(&held) > merge::instant(merged))
+    let Some(merged) = merge::merged(db).remove(device_id) else {
+        return true;
+    };
+    if merged.paired.as_deref() == Some(held.as_str()) {
+        return false;
+    }
+    // A ledger that cannot be read leaves the backup to the player.
+    match (held_head(app_dir, device_id), merged.head) {
+        (Some(held), Some(merged)) if held.key == merged.key => held.sequence > merged.sequence,
+        _ => true,
+    }
 }
 
-/// The newest backup of `device_id` this device merged, or holds while it
-/// `waits` for the player, the one a sync asks the device for a newer one
-/// than. One that failed to merge is asked for again.
+/// The newest entry of the ledger the backup of `device_id` held here
+/// holds.
+fn held_head(app_dir: &Path, device_id: &str) -> Option<ledger::Head> {
+    let conn = rusqlite::Connection::open_with_flags(
+        folder_of(app_dir, device_id)
+            .ok()?
+            .join(BACKUP)
+            .join(DATABASE_FILE),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .ok()?;
+    ledger::backup_head(&conn).ok()?
+}
+
+/// The id of the backup of `device_id` that this device holds while it
+/// `waits` for the player, else of the one it merged from it last, the
+/// backup a sync tells the device it needs no more. Ids, not times, as a
+/// device's clock may run ahead for a while. One that failed to merge is
+/// asked for again.
 pub fn since(db: &Database, app_dir: &Path, device_id: &str, waits: bool) -> Option<String> {
-    let merged = merge::last_merged(db).remove(device_id);
-    let held = waits.then(|| held(app_dir, device_id)).flatten();
-    match (merged, held) {
-        (Some(merged), Some(held)) => Some(if merge::instant(&held) > merge::instant(&merged) {
-            held
-        } else {
-            merged
-        }),
-        (merged, held) => merged.or(held),
-    }
+    waits
+        .then(|| held(app_dir, device_id))
+        .flatten()
+        .or_else(|| merge::merged(db).remove(device_id)?.paired)
 }
 
 /// A backup that comes in from a paired device.
@@ -278,8 +299,8 @@ impl Incoming {
         &self.wanted
     }
 
-    pub fn created_at(&self) -> &str {
-        &self.manifest.created_at
+    pub fn backup_id(&self) -> &str {
+        &self.manifest.backup_id
     }
 
     fn file(&self, index: usize) -> Result<&super::BackupFileEntry> {
@@ -598,16 +619,13 @@ mod tests {
         assert_eq!(first.wanted().len(), 2, "the database and the cover");
         bring(&mut first, &outgoing);
         first.finish().unwrap();
-        assert_eq!(
-            held(app_dir, "laptop").as_deref(),
-            Some(outgoing.created_at.as_str())
-        );
+        assert_eq!(held(app_dir, "laptop"), Some(outgoing.backup_id.clone()));
         phone.act();
         // Held counts while it waits for the player. One that did not merge
         // is asked for again.
         assert_eq!(
             since(&phone.db, app_dir, "laptop", true),
-            Some(outgoing.created_at.clone())
+            Some(outgoing.backup_id.clone())
         );
         assert_eq!(since(&phone.db, app_dir, "laptop", false), None);
 

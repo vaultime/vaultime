@@ -914,7 +914,6 @@ fn a_cloud_merge_takes_only_the_keys_the_pc_registered_at_their_word() {
     let backup = laptop.back_up();
     laptop.act();
     let registered = ledger::own_keys().unwrap();
-    let (manifest, _) = super::super::load_and_validate_manifest(&backup).unwrap();
 
     desktop.act();
     // The laptop never registered a key, so its ledger is not taken at its word.
@@ -949,8 +948,8 @@ fn a_cloud_merge_takes_only_the_keys_the_pc_registered_at_their_word() {
     assert_eq!(desktop.status(&session), STATUS_LOCAL);
     assert!(desktop.adopted(&session));
     assert_eq!(
-        last_merged(&desktop.db).get(&manifest.source_device_id),
-        Some(&manifest.created_at)
+        merged(&desktop.db)["laptop"].cloud.as_deref(),
+        Some("cloud-backup")
     );
 }
 
@@ -963,11 +962,21 @@ fn a_merge_that_brings_nothing_new_still_notes_its_backup() {
     desktop.merge(&laptop.back_up(), &[]);
     let again = laptop.back_up();
     let (manifest, _) = super::super::load_and_validate_manifest(&again).unwrap();
-    let summary = desktop.merge(&again, &[]);
-    assert_eq!(summary.sessions_added, 0);
+    let folder = Via::Folder;
+    desktop.act();
+    let summary = apply_via(
+        &desktop.db,
+        &desktop.assets,
+        &desktop.context,
+        &again,
+        &[],
+        false,
+        folder,
+    );
+    assert_eq!(summary.unwrap().sessions_added, 0);
     assert_eq!(
-        last_merged(&desktop.db).get(&manifest.source_device_id),
-        Some(&manifest.created_at)
+        merged(&desktop.db)["laptop"].folder,
+        Some(manifest.backup_id)
     );
 }
 
@@ -979,7 +988,7 @@ fn a_first_merge_that_brings_no_session_leaves_the_pc_unmerged() {
     let backup = laptop.back_up();
     let summary = desktop.merge(&backup, &[]);
     assert_eq!(summary.sessions_added, 0);
-    assert!(last_merged(&desktop.db).is_empty());
+    assert!(merged(&desktop.db).is_empty());
 }
 
 #[test]

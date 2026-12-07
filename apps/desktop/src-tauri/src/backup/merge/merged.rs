@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use log::warn;
 use serde::{Deserialize, Serialize};
 
-use super::{Plan, Via, instant};
+use super::{Plan, Via};
 use crate::backup::LocalBackupManifest;
 use crate::constants::{MERGED_BACKUPS_SETTING, MERGED_HEADS_SETTING};
 use crate::db::connection::Database;
@@ -21,10 +21,6 @@ use crate::integrity::ledger::Head;
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub(crate) struct Merged {
-    /// When the newest backup merged by any way was made, by the clock of
-    /// the device that made it.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) created_at: Option<String>,
     /// The cloud backup merged last, by the server's id.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) cloud: Option<String>,
@@ -57,12 +53,13 @@ impl Merged {
     }
 }
 
-/// A record as stored, or the time alone, as Vaultime 0.7 kept it.
+/// A record as stored, or when the backup merged last was made, as Vaultime
+/// 0.7 kept it, which leaves the next backup of each way to a look inside.
 #[derive(Deserialize)]
 #[serde(untagged)]
 enum Stored {
     Record(Merged),
-    Made(String),
+    Made(#[expect(dead_code, reason = "read only to tell the two apart")] String),
 }
 
 /// What this device merged of each other device, by device.
@@ -76,21 +73,10 @@ pub(crate) fn merged(db: &Database) -> HashMap<String, Merged> {
         .map(|(device, stored)| {
             let record = match stored {
                 Stored::Record(record) => record,
-                Stored::Made(created_at) => Merged {
-                    created_at: Some(created_at),
-                    ..Merged::default()
-                },
+                Stored::Made(_) => Merged::default(),
             };
             (device, record)
         })
-        .collect()
-}
-
-/// When the newest backup of each device merged here was made, by device.
-pub(crate) fn last_merged(db: &Database) -> HashMap<String, String> {
-    merged(db)
-        .into_iter()
-        .filter_map(|(device, record)| Some((device, record.created_at?)))
         .collect()
 }
 
@@ -113,7 +99,7 @@ pub(crate) fn merged_heads(db: &Database) -> HashMap<String, Head> {
 /// failure here only costs a merge that brings nothing.
 pub(super) fn remember(db: &Database, plan: &Plan, via: &Via, manifest: &LocalBackupManifest) {
     let device = &plan.preview.device_id;
-    let (backup_id, created_at) = (&manifest.backup_id, &manifest.created_at);
+    let backup_id = &manifest.backup_id;
     let head = plan
         .head
         .as_ref()
@@ -125,13 +111,6 @@ pub(super) fn remember(db: &Database, plan: &Plan, via: &Via, manifest: &LocalBa
         Via::Folder => record.folder = Some(backup_id.to_owned()),
         Via::Paired => record.paired = Some(backup_id.to_owned()),
         Via::Cloud(cloud) => record.cloud = Some(cloud.backup_id.to_owned()),
-    }
-    if record
-        .created_at
-        .as_ref()
-        .is_none_or(|known| instant(known) < instant(created_at))
-    {
-        record.created_at = Some(created_at.to_owned());
     }
     if let Some(head) = head.filter(|_| plan.goes_past) {
         record.head = Some(head.clone());
@@ -167,11 +146,7 @@ mod tests {
     fn a_record_of_vaultime_0_7_reads_as_the_time_alone() {
         let stored = r#"{"laptop":"2026-11-20T10:00:00Z","phone":{"cloud":"b1"}}"#;
         let read: HashMap<String, Stored> = serde_json::from_str(stored).unwrap();
-        let laptop = match &read["laptop"] {
-            Stored::Made(created_at) => created_at.clone(),
-            Stored::Record(_) => panic!("read as a record"),
-        };
-        assert_eq!(laptop, "2026-11-20T10:00:00Z");
+        assert!(matches!(&read["laptop"], Stored::Made(_)));
         assert!(
             matches!(&read["phone"], Stored::Record(record) if record.cloud.as_deref() == Some("b1"))
         );
