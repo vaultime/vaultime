@@ -32,6 +32,11 @@ SEMVER = re.compile(r"^\d+\.\d+\.\d+$")
 STORE_NOTES = ROOT / "fastlane/metadata/android/en-US/changelogs"
 # The first version with an Android app. Each release from it on has notes.
 FIRST_ANDROID_VERSION = (0, 8, 0)
+# The sample data runs as the version being released, which has shown its
+# news, and offers the news of the one before with ?whatsnew.
+MOCK = DESKTOP / "src/dev/mock-ipc.ts"
+MOCK_VERSION = re.compile(r'(case "get_app_version":\s*return )"([^"]+)";')
+MOCK_NEWS = re.compile(r'(params\.has\("whatsnew"\) \? )"([^"]+)" : "([^"]+)"')
 
 
 def read(path):
@@ -69,6 +74,9 @@ def written():
     api = re.search(r'^version = "([^"]+)"', read(API / "Cargo.toml"), re.M)
     metainfo = re.search(r'<release version="([^"]+)"', read(ROOT / "packaging/linux/com.vaultime.app.metainfo.xml"))
     changelog = re.search(r"^## \[(\d+\.\d+\.\d+)\] - \d{4}-\d{2}-\d{2}\r?$", read(ROOT / "CHANGELOG.md"), re.M)
+    mock = read(MOCK)
+    mock_version = MOCK_VERSION.search(mock)
+    mock_news = MOCK_NEWS.search(mock)
     return {
         "tauri.conf.json": current(),
         "package.json": package["version"],
@@ -80,6 +88,8 @@ def written():
         "api Cargo.lock": lock_version(API / "Cargo.lock", "vaultime-api"),
         "newest AppStream release": metainfo.group(1) if metainfo else None,
         "newest dated CHANGELOG.md entry": changelog.group(1) if changelog else None,
+        "sample data": mock_version.group(2) if mock_version else None,
+        "news the sample data has shown": mock_news.group(3) if mock_news else None,
     }
 
 
@@ -153,11 +163,8 @@ def bump(version):
         rf'\g<1><releases>\g<2>\g<1>  <release version="{version}" date="{today}"/>\g<2>',
     )
     swap(texts, changelog, r"^## \[Unreleased\](?=\r?$)", f"## [{version}] - {today}")
-    # The sample data runs as the version being released, which has shown
-    # its news, and offers the news of the one before.
-    mock = DESKTOP / "src/dev/mock-ipc.ts"
-    swap(texts, mock, rf'return "{re.escape(old)}";', f'return "{version}";')
-    swap(texts, mock, r'params\.has\("whatsnew"\) \? "[^"]+" : "[^"]+"', f'params.has("whatsnew") ? "{old}" : "{version}"')
+    swap(texts, MOCK, MOCK_VERSION.pattern, rf'\g<1>"{version}";')
+    swap(texts, MOCK, MOCK_NEWS.pattern, rf'\g<1>"{old}" : "{version}"')
     for path, text in texts.items():
         write(path, text)
     check(version)
