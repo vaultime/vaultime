@@ -11,7 +11,7 @@ The game's page
 : Under Tracking it shows the program Vaultime watches and how the game is recognized. The event log lists the newest events recorded for its sessions, such as flags and corrections.
 
 The log files
-: Vaultime writes what it does to log files, which Settings, About, **Open the log folder** shows. On Windows they are in `%LOCALAPPDATA%\com.vaultime.app\logs`, on Linux in `~/.local/share/com.vaultime.app/logs`. A file is rotated at about 2 MB and the last three are kept. On Android they stay inside the app.
+: Vaultime writes what it does to log files, which Settings, About, **Open the log folder** shows. On Windows they are in `%LOCALAPPDATA%\com.vaultime.app\logs`, on Linux in `~/.local/share/com.vaultime.app/logs` and on a Mac in `~/Library/Logs/com.vaultime.app`. A file is rotated at about 2 MB and the last three are kept. On Android they stay inside the app.
 
 ## Tracking
 
