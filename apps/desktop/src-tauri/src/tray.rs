@@ -27,6 +27,11 @@ use crate::window_look::{draw_icon, draw_menu_bar_icon};
 /// Passed by the login item, so Vaultime starts in the tray.
 pub const MINIMIZED_ARG: &str = "--minimized";
 
+/// Whether this start came from the login item, out of sight.
+pub fn started_minimized() -> bool {
+    std::env::args().any(|arg| arg == MINIMIZED_ARG)
+}
+
 const TRAY_ID: &str = "main";
 const TOOLTIP: &str = "Vaultime";
 /// Whether the icon sits in the menu bar of a Mac, which shows the mark in

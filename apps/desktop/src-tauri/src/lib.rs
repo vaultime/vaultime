@@ -111,7 +111,7 @@ pub fn run() {
     let builder = desktop::builder(log_plugin());
     #[cfg(mobile)]
     let builder = phone::builder(log_plugin());
-    builder
+    let app = builder
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_process::init())
@@ -126,21 +126,23 @@ pub fn run() {
         })
         .invoke_handler(command_handler())
         .build(tauri::generate_context!())
-        .expect("error while building Vaultime")
-        .run(|app, event| {
-            if let RunEvent::Exit = event {
-                if let Some(engine) = app.try_state::<TrackingEngine>() {
-                    engine.shutdown();
-                }
-                boot::back_up_on_quit(app);
+        .expect("error while building Vaultime");
+    #[cfg(target_os = "macos")]
+    let app = desktop::launch_out_of_sight(app);
+    app.run(|app, event| {
+        if let RunEvent::Exit = event {
+            if let Some(engine) = app.try_state::<TrackingEngine>() {
+                engine.shutdown();
             }
-            // The Dock icon, or opening Vaultime again in the Finder, asks
-            // the running app to reopen and starts no second instance.
-            #[cfg(target_os = "macos")]
-            if let RunEvent::Reopen { .. } = event {
-                tray::show_main_window(app);
-            }
-        });
+            boot::back_up_on_quit(app);
+        }
+        // The Dock icon, or opening Vaultime again in the Finder, asks
+        // the running app to reopen and starts no second instance.
+        #[cfg(target_os = "macos")]
+        if let RunEvent::Reopen { .. } = event {
+            tray::show_main_window(app);
+        }
+    });
 }
 
 /// Logs to the console and to rotated files in the app's log folder.

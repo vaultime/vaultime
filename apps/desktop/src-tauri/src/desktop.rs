@@ -59,6 +59,11 @@ pub(crate) fn builder(log: tauri::plugin::TauriPlugin<tauri::Wry>) -> tauri::Bui
 
 /// Opens the core, starts tracking and creates the tray.
 fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
+    // First, as a background app shows no window and no message.
+    #[cfg(target_os = "macos")]
+    if tray::started_minimized() {
+        become_regular_app();
+    }
     let app_dir = app.path().app_data_dir().unwrap_or_else(|error| {
         fatal(&format!("Vaultime could not find its data folder. {error}"))
     });
@@ -125,7 +130,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     app.manage(tray::create(app.handle()));
     window_look::show_stored(app.handle());
     window_size::fit_main_window(app.handle(), true);
-    if std::env::args().any(|arg| arg == tray::MINIMIZED_ARG) {
+    if tray::started_minimized() {
         tray::start_minimized(app.handle());
     } else {
         tray::show_main_window(app.handle());
@@ -133,6 +138,34 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     boot::start_upkeep(app.handle().clone(), database);
 
     Ok(())
+}
+
+/// Launches a start from the login item as a background app, which macOS
+/// never activates. tao activates the app as it launches, which takes the
+/// focus and the menu bar whenever no other app is active, even when it
+/// may not ignore the others.
+#[cfg(target_os = "macos")]
+pub(crate) fn launch_out_of_sight(mut app: tauri::App) -> tauri::App {
+    if tray::started_minimized() {
+        app.set_activation_policy(tauri::ActivationPolicy::Prohibited);
+    }
+    app
+}
+
+/// Turns a launch in the background into a regular app, with its icon in
+/// the Dock, which stays behind the app in front until the player opens it.
+#[cfg(target_os = "macos")]
+fn become_regular_app() {
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy};
+
+    let regular = MainThreadMarker::new().is_some_and(|main_thread| {
+        NSApplication::sharedApplication(main_thread)
+            .setActivationPolicy(NSApplicationActivationPolicy::Regular)
+    });
+    if !regular {
+        log::warn!("macOS kept Vaultime a background app, without its Dock icon");
+    }
 }
 
 /// Keeps macOS from putting Vaultime into App Nap, as it would while the
