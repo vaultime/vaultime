@@ -625,10 +625,14 @@ fn fingerprint_of(backup: &Path) -> Option<String> {
     }
     let manifest = fs::read_to_string(backup.join(BACKUP_MANIFEST_FILE)).ok()?;
     let noted: Noted = serde_json::from_str(&manifest).ok()?;
-    // A backup whose database went missing or changed size since is made again.
-    let database = noted.files.iter().find(|file| file.path == DATABASE_FILE)?;
-    let size = fs::metadata(backup.join(DATABASE_FILE)).ok()?.len();
-    noted.fingerprint.filter(|_| size == database.bytes)
+    // A backup whose database or images went missing or changed size since
+    // is made again, as a copy of it would come without them.
+    noted.files.iter().find(|file| file.path == DATABASE_FILE)?;
+    let whole = noted.files.iter().all(|file| {
+        fs::symlink_metadata(backup.join(&file.path))
+            .is_ok_and(|meta| meta.is_file() && meta.len() == file.bytes)
+    });
+    noted.fingerprint.filter(|_| whole)
 }
 
 /// When an automatic backup started, from the timestamp its name ends in.
@@ -764,7 +768,8 @@ mod tests {
     fn a_day_without_changes_adds_no_backup() {
         let root = crate::test_support::scratch("auto-same");
         let cache = root.join("asset-cache");
-        fs::create_dir_all(&cache).unwrap();
+        fs::create_dir_all(cache.join("game")).unwrap();
+        fs::write(cache.join("game").join("cover.jpg"), b"cover").unwrap();
         let context = AppContext {
             app_dir: root.to_path_buf(),
             device_id: "test-device".into(),
@@ -786,6 +791,16 @@ mod tests {
             "nothing changed"
         );
         assert_eq!(daily().len(), 1);
+        let first = daily().into_iter().next().unwrap();
+        fs::remove_file(first.join(ASSET_CACHE_DIR).join("game").join("cover.jpg")).unwrap();
+        std::thread::sleep(Duration::from_millis(5));
+        assert!(
+            back_up_if_due(&db, &assets, &context, Duration::ZERO)
+                .unwrap()
+                .is_some(),
+            "the newest backup lost an image"
+        );
+        fs::remove_dir_all(&first).unwrap();
         let newest = daily().into_iter().next().unwrap();
         let database = fs::read(newest.join(DATABASE_FILE)).unwrap();
         fs::write(newest.join(DATABASE_FILE), &database[..database.len() / 2]).unwrap();
