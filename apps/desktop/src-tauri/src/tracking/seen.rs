@@ -8,7 +8,8 @@
 //! program outside those folders, an ignored one, or anything while a game
 //! of the library is in front. Steam libraries are left out, as Steam
 //! discovery finds their games, and a Windows game that Wine runs shows as
-//! Wine and is left out too.
+//! Wine and is left out too. The app folders of a Mac hold every app, so
+//! from them only a program of a bundle marked as a game is noted.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -20,7 +21,7 @@ use crate::constants::{POLL_INTERVAL, SEEN_ROOTS_REFRESH, SEEN_RUNNING_FLUSH};
 use crate::db::connection::Database;
 use crate::db::repo::seen;
 use crate::discovery::metadata::{infer_title, is_likely_game_executable};
-use crate::discovery::scanner::default_scan_paths;
+use crate::discovery::scanner::{app_folders, default_scan_paths, may_offer};
 use crate::paths::path_key;
 use crate::platform::activity::ActivitySnapshot;
 use crate::platform::process::RunningProcess;
@@ -99,6 +100,10 @@ impl SeenPrograms {
             return;
         }
         let seconds = std::mem::take(&mut entry.1);
+        // Read once a flush, as the app folders of a Mac hold every app.
+        if !may_offer(Path::new(&entry.0), &app_folders()) {
+            return;
+        }
         let seconds = i64::try_from(seconds).unwrap_or(i64::MAX);
         // Discover reads seen programs on its own, so the library stays loaded.
         let added = Database::live_writes(|| {

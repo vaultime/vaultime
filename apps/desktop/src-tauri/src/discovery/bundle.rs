@@ -18,11 +18,8 @@ pub(crate) fn is_bundle(path: &Path) -> bool {
 /// The program inside `bundle`: the one its `Info.plist` names, else the
 /// one named like the bundle, else the only one there.
 pub(crate) fn program(bundle: &Path) -> Option<PathBuf> {
-    let contents = bundle.join("Contents");
-    let programs = contents.join("MacOS");
-    let named = fs::read_to_string(contents.join("Info.plist"))
-        .ok()
-        .and_then(|plist| plist_string(&plist, "CFBundleExecutable"));
+    let programs = bundle.join("Contents").join("MacOS");
+    let named = info_string(bundle, "CFBundleExecutable");
     let stem = bundle
         .file_stem()
         .map(|stem| stem.to_string_lossy().into_owned());
@@ -32,6 +29,36 @@ pub(crate) fn program(bundle: &Path) -> Option<PathBuf> {
         .map(|name| programs.join(name))
         .find(|path| path.is_file())
         .or_else(|| only(&programs, Path::is_file))
+}
+
+/// The category of games in an `Info.plist`, as the App Store and macOS
+/// sort apps.
+const GAMES_CATEGORY: &str = "public.app-category.games";
+
+/// What each category starts with, and what one kind of games ends with,
+/// as in `public.app-category.puzzle-games`.
+const CATEGORY_PREFIX: &str = "public.app-category.";
+const GAMES_KIND_SUFFIX: &str = "-games";
+
+/// Whether `bundle` says it is a game, by the category its `Info.plist`
+/// gives: games, or one kind of them.
+pub(crate) fn is_game(bundle: &Path) -> bool {
+    info_string(bundle, "LSApplicationCategoryType")
+        .is_some_and(|category| is_game_category(&category))
+}
+
+fn is_game_category(category: &str) -> bool {
+    let category = category.to_ascii_lowercase();
+    category == GAMES_CATEGORY
+        || category.strip_prefix(CATEGORY_PREFIX).is_some_and(|kind| {
+            kind.len() > GAMES_KIND_SUFFIX.len() && kind.ends_with(GAMES_KIND_SUFFIX)
+        })
+}
+
+/// The bundle `program` runs from: the closest one around it, so a helper
+/// app inside a game is the helper.
+pub(crate) fn of_program(program: &Path) -> Option<&Path> {
+    program.ancestors().skip(1).find(|path| is_bundle(path))
 }
 
 /// `program` itself, or the program inside it when it is an app bundle.
@@ -62,8 +89,25 @@ fn only(folder: &Path, fits: impl Fn(&Path) -> bool) -> Option<PathBuf> {
     found.next().is_none().then_some(first)
 }
 
-/// The text of `key` in an XML property list. A binary one is not text, so
-/// it gives `None` and the bundle's name stands in.
+/// The text of `key` in the `Info.plist` of `bundle`, which Xcode often
+/// writes binary.
+#[cfg(target_os = "macos")]
+fn info_string(bundle: &Path, key: &str) -> Option<String> {
+    let info = plist::Value::from_file(bundle.join("Contents").join("Info.plist")).ok()?;
+    let value = info.as_dictionary()?.get(key)?.as_string()?.trim();
+    (!value.is_empty()).then(|| value.to_owned())
+}
+
+/// The text of `key` in the `Info.plist` of `bundle` read as XML, as only a
+/// Mac runs bundles. A binary one gives `None`.
+#[cfg(not(target_os = "macos"))]
+fn info_string(bundle: &Path, key: &str) -> Option<String> {
+    let plist = fs::read_to_string(bundle.join("Contents").join("Info.plist")).ok()?;
+    plist_string(&plist, key)
+}
+
+/// The text of `key` in an XML property list.
+#[cfg(any(not(target_os = "macos"), test))]
 fn plist_string(plist: &str, key: &str) -> Option<String> {
     let (_, after) = plist.split_once(&format!("<key>{key}</key>"))?;
     let (value, _) = after
@@ -84,13 +128,22 @@ fn plist_string(plist: &str, key: &str) -> Option<String> {
 /// that program. Returns the program's path.
 #[cfg(test)]
 pub(crate) fn write_bundle(bundle: &Path, program: &str) -> PathBuf {
+    write_bundle_in(bundle, program, None)
+}
+
+/// `write_bundle` with the category its `Info.plist` gives, if any.
+#[cfg(test)]
+pub(crate) fn write_bundle_in(bundle: &Path, program: &str, category: Option<&str>) -> PathBuf {
     let programs = bundle.join("Contents").join("MacOS");
     fs::create_dir_all(&programs).unwrap();
+    let category = category.map_or_else(String::new, |category| {
+        format!("\t<key>LSApplicationCategoryType</key>\n\t<string>{category}</string>\n")
+    });
     fs::write(
         bundle.join("Contents").join("Info.plist"),
         format!(
             "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\">\n<dict>\n\
-             \t<key>CFBundleName</key>\n\t<string>Game</string>\n\
+             \t<key>CFBundleName</key>\n\t<string>Game</string>\n{category}\
              \t<key>CFBundleExecutable</key>\n\t<string>{program}</string>\n</dict>\n</plist>\n"
         ),
     )
@@ -143,6 +196,77 @@ mod tests {
         fs::create_dir_all(&folder).unwrap();
         assert!(!is_bundle(&folder));
         assert_eq!(resolve(folder.clone()), folder);
+    }
+
+    #[test]
+    fn a_bundle_is_a_game_by_its_category() {
+        let root = crate::test_support::scratch("bundle-category");
+        let game = root.join("Velvet Static.app");
+        let program = write_bundle_in(
+            &game,
+            "VelvetStatic",
+            Some("public.app-category.puzzle-games"),
+        );
+        let pages = root.join("Pages.app");
+        write_bundle_in(&pages, "Pages", Some("public.app-category.productivity"));
+        let plain = root.join("Plain.app");
+        write_bundle(&plain, "Plain");
+
+        assert!(is_game(&game));
+        assert!(!is_game(&pages));
+        assert!(!is_game(&plain), "no category");
+        assert!(!is_game(&root.join("Gone.app")));
+        assert_eq!(of_program(&program), Some(game.as_path()));
+        let helper = write_bundle(&game.join("Contents/Frameworks/Helper.app"), "Helper");
+        assert_eq!(
+            of_program(&helper),
+            Some(game.join("Contents/Frameworks/Helper.app").as_path())
+        );
+        assert_eq!(of_program(&root.join("loose")), None);
+    }
+
+    #[test]
+    fn games_and_each_kind_of_them_count() {
+        for category in [
+            "public.app-category.games",
+            "public.app-category.role-playing-games",
+            "Public.App-Category.Word-Games",
+        ] {
+            assert!(is_game_category(category), "{category}");
+        }
+        for category in [
+            "public.app-category.music",
+            "public.app-category.games-extra",
+            "public.app-category.-games",
+            "games",
+            "",
+        ] {
+            assert!(!is_game_category(category), "{category}");
+        }
+    }
+
+    /// Xcode writes `Info.plist` binary, which only the Mac's reader takes.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn reads_a_binary_info_plist() {
+        let root = crate::test_support::scratch("bundle-binary");
+        let bundle = root.join("Velvet Static.app");
+        let programs = bundle.join("Contents/MacOS");
+        fs::create_dir_all(&programs).unwrap();
+        fs::write(programs.join("Main"), b"").unwrap();
+        fs::write(programs.join("Helper"), b"").unwrap();
+        let mut info = plist::Dictionary::new();
+        info.insert("CFBundleExecutable".into(), "Main".into());
+        info.insert(
+            "LSApplicationCategoryType".into(),
+            "public.app-category.games".into(),
+        );
+        plist::Value::Dictionary(info)
+            .to_file_binary(bundle.join("Contents/Info.plist"))
+            .unwrap();
+
+        assert_eq!(program(&bundle), Some(programs.join("Main")));
+        assert!(is_game(&bundle));
     }
 
     #[test]

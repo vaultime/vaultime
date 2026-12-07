@@ -22,13 +22,15 @@ use super::{DiscoveredGame, ON_MAC, bundle, is_executable, library_executables, 
 /// can tell new finds from duplicates.
 pub fn scan_folders(db: &Database, paths: &[String]) -> Result<Vec<DiscoveredGame>> {
     let existing = library_executables(db)?;
+    let app_folders = app_folders();
     let mut seen = HashSet::new();
     let mut results = Vec::new();
 
     for root in paths.iter().map(Path::new).filter(|root| root.is_dir()) {
         info!("scanning folder for games: {}", root.display());
+        let games_only = is_one_of(root, &app_folders);
 
-        for found in programs_in(root) {
+        for found in programs_in(root, games_only) {
             let exe_path = found.program.to_string_lossy().into_owned();
             let name = found.program.file_name().unwrap_or_default();
             if !metadata::is_likely_game_executable(&name.to_string_lossy())
@@ -62,8 +64,9 @@ struct Found {
 
 /// The programs in `root`. Of a macOS app bundle only the program its
 /// `Info.plist` names, never the helpers and libraries inside it, and off a
-/// Mac none.
-fn programs_in(root: &Path) -> Vec<Found> {
+/// Mac none. With `games_only` only the bundles marked as games, as in a
+/// folder that holds every app.
+fn programs_in(root: &Path, games_only: bool) -> Vec<Found> {
     let mut found = Vec::new();
     let mut walk = WalkDir::new(root)
         .max_depth(DISCOVERY_SCAN_DEPTH)
@@ -74,7 +77,10 @@ fn programs_in(root: &Path) -> Vec<Found> {
         let path = entry.path();
         if entry.file_type().is_dir() && bundle::is_bundle(path) {
             walk.skip_current_dir();
-            if ON_MAC && let Some(program) = bundle::program(path) {
+            if ON_MAC
+                && (!games_only || bundle::is_game(path))
+                && let Some(program) = bundle::program(path)
+            {
                 let name = path.file_stem().unwrap_or_default().to_string_lossy();
                 found.push(Found {
                     program,
@@ -82,7 +88,7 @@ fn programs_in(root: &Path) -> Vec<Found> {
                     folder: Some(path.to_path_buf()),
                 });
             }
-        } else if entry.file_type().is_file() && is_executable(path) {
+        } else if !games_only && entry.file_type().is_file() && is_executable(path) {
             found.push(Found {
                 program: path.to_path_buf(),
                 title: metadata::infer_title(&path.to_string_lossy()),
@@ -102,6 +108,36 @@ pub fn default_scan_paths() -> Vec<String> {
         return Vec::new();
     }
     existing_folders(candidate_paths())
+}
+
+/// The folders of a Mac that hold every app, so a scan of one and the
+/// programs seen running in one take only the bundles marked as games.
+pub(crate) fn app_folders() -> Vec<PathBuf> {
+    #[cfg(target_os = "macos")]
+    {
+        let mut folders = vec![PathBuf::from("/Applications")];
+        if let Some(home) = dirs::home_dir() {
+            folders.push(home.join("Applications"));
+        }
+        folders
+    }
+    #[cfg(not(target_os = "macos"))]
+    Vec::new()
+}
+
+/// Whether a program seen running may be offered: from an app folder only
+/// when the bundle it runs from is marked as a game.
+pub(crate) fn may_offer(program: &Path, app_folders: &[PathBuf]) -> bool {
+    !app_folders.iter().any(|folder| program.starts_with(folder))
+        || bundle::of_program(program).is_some_and(bundle::is_game)
+}
+
+/// Whether `folder` is one of `folders`, as paths compare on this system.
+fn is_one_of(folder: &Path, folders: &[PathBuf]) -> bool {
+    let key = path_key(folder.to_string_lossy().trim_end_matches(['/', '\\']));
+    folders
+        .iter()
+        .any(|each| path_key(&each.to_string_lossy()) == key)
 }
 
 /// The folders among `paths` that exist.
@@ -170,11 +206,7 @@ fn candidate_paths() -> Vec<PathBuf> {
 
 #[cfg(target_os = "macos")]
 fn candidate_paths() -> Vec<PathBuf> {
-    let mut paths = vec![PathBuf::from("/Applications")];
-    if let Some(home) = dirs::home_dir() {
-        paths.push(home.join("Applications"));
-    }
-    paths
+    app_folders()
 }
 
 #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
@@ -193,6 +225,81 @@ mod tests {
         assert_eq!(
             existing_folders(vec![here.clone(), gone]),
             [here.to_string_lossy().into_owned()]
+        );
+    }
+
+    #[test]
+    fn offers_from_an_app_folder_only_the_programs_of_games() {
+        let apps = crate::test_support::scratch("scan-app-folder");
+        let game = bundle::write_bundle_in(
+            &apps.join("Velvet Static.app"),
+            "VelvetStatic",
+            Some("public.app-category.games"),
+        );
+        let pages = bundle::write_bundle_in(
+            &apps.join("Pages.app"),
+            "Pages",
+            Some("public.app-category.productivity"),
+        );
+        let loose = apps.join("tool");
+        let elsewhere = crate::test_support::scratch("scan-game-folder").join("Tunic/Tunic");
+        let folders = [apps.to_path_buf()];
+
+        assert!(may_offer(&game, &folders));
+        assert!(!may_offer(&pages, &folders));
+        assert!(!may_offer(&loose, &folders), "in no bundle");
+        assert!(may_offer(&elsewhere, &folders), "outside the app folders");
+        assert!(may_offer(&pages, &[]), "off a Mac");
+
+        assert!(is_one_of(&apps, &folders));
+        assert!(is_one_of(
+            &PathBuf::from(format!("{}/", apps.display())),
+            &folders
+        ));
+        assert!(!is_one_of(&apps.join("Games"), &folders));
+    }
+
+    #[test]
+    fn takes_no_loose_program_where_only_games_count() {
+        let root = crate::test_support::scratch("scan-games-only");
+        std::fs::create_dir_all(&root).unwrap();
+        let program = root.join(if cfg!(windows) { "Tunic.exe" } else { "Tunic" });
+        std::fs::write(&program, b"").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+
+        assert_eq!(programs_in(&root, false).len(), 1);
+        assert!(programs_in(&root, true).is_empty());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn takes_only_games_from_a_folder_of_every_app() {
+        let root = crate::test_support::scratch("scan-every-app");
+        let game = bundle::write_bundle_in(
+            &root.join("Velvet Static.app"),
+            "VelvetStatic",
+            Some("public.app-category.action-games"),
+        );
+        bundle::write_bundle_in(
+            &root.join("Pages.app"),
+            "Pages",
+            Some("public.app-category.productivity"),
+        );
+        bundle::write_bundle(&root.join("Steam.app"), "steam_osx");
+
+        let found: Vec<_> = programs_in(&root, true)
+            .into_iter()
+            .map(|found| found.program)
+            .collect();
+        assert_eq!(found, [game]);
+        assert_eq!(
+            programs_in(&root, false).len(),
+            3,
+            "a folder the player picked"
         );
     }
 
@@ -216,7 +323,7 @@ mod tests {
             }
         }
 
-        let found = programs_in(&root);
+        let found = programs_in(&root, false);
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].program, program);
         assert_eq!(found[0].title, "Velvet Static");
@@ -245,7 +352,7 @@ mod tests {
             std::fs::set_permissions(&mac, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
 
-        let found: Vec<_> = programs_in(&root)
+        let found: Vec<_> = programs_in(&root, false)
             .into_iter()
             .map(|found| found.program)
             .collect();

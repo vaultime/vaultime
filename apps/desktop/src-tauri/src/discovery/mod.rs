@@ -68,15 +68,20 @@ pub struct SeenGame {
 }
 
 /// The programs seen running that Discover offers, the last seen first. One
-/// that became a game of the library, or is gone from a game folder that is
-/// there, is forgotten.
+/// that became a game of the library, is gone from a game folder that is
+/// there, or no longer may be offered is forgotten.
 pub fn seen_games(db: &Database) -> Result<Vec<SeenGame>> {
-    seen_games_under(db, &scanner::default_scan_paths())
+    seen_games_under(db, &scanner::default_scan_paths(), &scanner::app_folders())
 }
 
-/// `seen_games` with the game folders that are there now. A program missing
-/// from one of them is gone, one outside them waits for its drive.
-fn seen_games_under(db: &Database, folders: &[String]) -> Result<Vec<SeenGame>> {
+/// `seen_games` with the game folders that are there now and the app
+/// folders of a Mac. A program missing from one of them is gone, one outside
+/// them waits for its drive.
+fn seen_games_under(
+    db: &Database,
+    folders: &[String],
+    app_folders: &[PathBuf],
+) -> Result<Vec<SeenGame>> {
     let folders: Vec<String> = folders.iter().map(|folder| path_key(folder)).collect();
     let existing = library_executables(db)?;
     let min = i64::try_from(SEEN_RUNNING_MIN.as_secs()).unwrap_or(i64::MAX);
@@ -93,7 +98,8 @@ fn seen_games_under(db: &Database, folders: &[String]) -> Result<Vec<SeenGame>> 
             "folder_scan",
             None,
         );
-        if !candidate.already_added && path.is_file() {
+        let offered = scanner::may_offer(path, app_folders);
+        if offered && !candidate.already_added && path.is_file() {
             candidates.push(candidate);
             front.push(program.front_seconds);
             continue;
@@ -102,7 +108,7 @@ fn seen_games_under(db: &Database, folders: &[String]) -> Result<Vec<SeenGame>> 
         let drive_there = folders
             .iter()
             .any(|folder| Path::new(&key).starts_with(folder));
-        if candidate.already_added || drive_there {
+        if !offered || candidate.already_added || drive_there {
             seen::forget(db, &program.path)?;
         }
     }
@@ -646,7 +652,7 @@ mod tests {
         .unwrap();
 
         let root = folder.to_string_lossy().into_owned();
-        let offered = seen_games_under(&db, std::slice::from_ref(&root)).unwrap();
+        let offered = seen_games_under(&db, std::slice::from_ref(&root), &[]).unwrap();
         assert_eq!(offered.len(), 1);
         assert_eq!(offered[0].candidate.executable_path, tunic);
         assert_eq!(offered[0].front_seconds, minutes);
@@ -663,8 +669,35 @@ mod tests {
         let db = Database::open_in_memory().unwrap();
         let minutes = i64::try_from(SEEN_RUNNING_MIN.as_secs()).unwrap();
         seen::add_front_time(&db, "X:/Games/Tunic/Tunic.exe", "Tunic", minutes).unwrap();
-        assert!(seen_games_under(&db, &[]).unwrap().is_empty());
+        assert!(seen_games_under(&db, &[], &[]).unwrap().is_empty());
         assert_eq!(seen::list(&db, 0).unwrap().len(), 1, "kept with its time");
+    }
+
+    #[test]
+    fn of_the_apps_seen_running_in_an_app_folder_only_games_stay() {
+        let db = Database::open_in_memory().unwrap();
+        let apps = crate::test_support::scratch("seen-apps");
+        let game = bundle::write_bundle_in(
+            &apps.join("Velvet Static.app"),
+            "VelvetStatic",
+            Some("public.app-category.games"),
+        );
+        let pages = bundle::write_bundle_in(
+            &apps.join("Pages.app"),
+            "Pages",
+            Some("public.app-category.productivity"),
+        );
+        let minutes = i64::try_from(SEEN_RUNNING_MIN.as_secs()).unwrap();
+        for (path, title) in [(&game, "Velvet Static"), (&pages, "Pages")] {
+            seen::add_front_time(&db, &path.to_string_lossy(), title, minutes).unwrap();
+        }
+
+        let root = apps.to_string_lossy().into_owned();
+        let offered =
+            seen_games_under(&db, std::slice::from_ref(&root), &[apps.to_path_buf()]).unwrap();
+        assert_eq!(offered.len(), 1);
+        assert_eq!(offered[0].candidate.executable_path, game.to_string_lossy());
+        assert_eq!(seen::list(&db, 0).unwrap().len(), 1, "Pages is forgotten");
     }
 
     #[test]
