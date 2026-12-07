@@ -51,9 +51,9 @@ export function pairingIpc(cmd: string, args: Record<string, unknown>, mergePrev
     case "pairing_open":
       status = asks ? { state: "asking", name: MOCK_PHONE, platform: "android" } : { state: "open" };
       return {
-        text: "vaultime-pair:1?a=192.168.1.20%3A41234&k=preview&x=preview",
+        text: "vaultime-pair:1?a=192.168.1.20%3A52417&k=preview&x=preview",
         rows: sampleQrRows(),
-        address: "192.168.1.20:41234",
+        address: "192.168.1.20:52417",
         typed: "7K2M 9QXA 4TRB WJ5N 8HCP 3DYF E6V",
         expires_at: iso(now + 5 * MINUTE_MS),
       };

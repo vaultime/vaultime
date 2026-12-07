@@ -60,7 +60,7 @@ Cloud backup
 : Only when you turn it on, and only to the server you chose: a check of its address when you enter it, then backups once you sign in. Backups are encrypted on your PC before they are uploaded, see [Backups](backups.md#cloud-backup).
 
 Devices at home
-: Only once you pair a phone or another PC, and only with that device over your local network: each side hands the other its newest backup, encrypted on the way. Before each sync the device looks for the PC with a few messages in a network at home where it reached it before, a phone only over Wi-Fi or Ethernet. A phone knows that network by its address range alone, so it also looks in another network that uses the same range. While a code shows or a device is paired, the PC listens for them and answers only from its address in your network at home, see [Devices at home](backups.md#devices-at-home).
+: Only once you pair a phone or another PC, and only with that device over your local network: each side hands the other its newest backup, encrypted on the way. Before each sync the device looks for the PC with a few messages in a network at home where it reached it before, a phone only over Wi-Fi or Ethernet. A phone knows that network by its address range alone, so it also looks in another network that uses the same range. While a device is paired, the PC hears for them on all its addresses and answers only from its address in your network at home, and it takes connections only while a code shows and for up to 20 seconds after it answered, see [Devices at home](backups.md#devices-at-home).
 
 Nothing else
 : No analytics, no telemetry, no crash reports and no ads. Covers come from Steam's files on your PC and from your game folders, not from the internet.

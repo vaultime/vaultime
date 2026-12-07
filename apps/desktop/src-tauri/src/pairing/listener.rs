@@ -2,13 +2,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The host's listener. It runs only while a code is open or a guest is
-//! paired, on this PC's address at home and the port it picked once, and
-//! hands each connection to `host`. Meanwhile it hears the paired guests
-//! that look for this PC on the ports of their pairings (`answer`), and
-//! tells them where it takes connections.
+//! paired. It hears the paired guests that look for this PC on the ports of
+//! their pairings (`answer`) on every address, answers only from an address
+//! of this PC's at home, and tells them where it takes the connection. It
+//! takes connections only while one is due: at the address a code names
+//! while the code is open, and at an address it answered from while an
+//! answer there is good (`tickets`), each time on a new port of the dynamic
+//! range. It hands each connection to `host`.
 
 use std::collections::BTreeSet;
-use std::io::ErrorKind;
+use std::io::{self, ErrorKind};
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, TcpStream};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -23,15 +26,16 @@ use mio::{Events, Interest, Poll, Registry, Token};
 use super::answer::Answerer;
 use super::device::Local;
 use super::find::{self, FindKey};
-use super::host::{self, port};
-use super::net::{home_address, home_networks, source_toward};
+use super::host;
+use super::net::{home_networks, source_toward};
 use super::pair;
 use super::pins::{self, Pin, Pins};
 use super::tickets::TICKETS;
 use super::wire::Key;
 use crate::constants::{
-    PAIRING_ADDRESS_CHECK_SECS, PAIRING_EVENTS, PAIRING_FIND_DATAGRAMS,
-    PAIRING_GUEST_LISTEN_TICK_MS, PAIRING_LISTEN_TICK_MS, PAIRING_LOG_EVERY_SECS,
+    PAIRING_ADDRESS_CHECK_SECS, PAIRING_ANSWERED_SECS, PAIRING_DYNAMIC_PORT_LOWEST, PAIRING_EVENTS,
+    PAIRING_FIND_DATAGRAMS, PAIRING_GUEST_LISTEN_TICK_MS, PAIRING_LISTEN_TICK_MS,
+    PAIRING_LOG_EVERY_SECS, PAIRING_PORT_TRIES,
 };
 use crate::error::{Result, VaultimeError};
 
@@ -39,13 +43,13 @@ const TICK: Duration = Duration::from_millis(PAIRING_LISTEN_TICK_MS);
 const GUEST_TICK: Duration = Duration::from_millis(PAIRING_GUEST_LISTEN_TICK_MS);
 const ADDRESS_CHECK: Duration = Duration::from_secs(PAIRING_ADDRESS_CHECK_SECS);
 const LOG_EVERY: Duration = Duration::from_secs(PAIRING_LOG_EVERY_SECS);
-/// The token of the socket that takes connections. The find sockets take
-/// their port as theirs, and no port of theirs is 0.
-const CONNECTIONS: Token = Token(0);
 
 static RUNNING: AtomicBool = AtomicBool::new(false);
 static LAST_LOGGED: Mutex<Option<Instant>> = Mutex::new(None);
 static LAST_FAILED: Mutex<Option<Instant>> = Mutex::new(None);
+/// Where the code opened last takes connections, until the listener takes
+/// it over.
+static CODE: Mutex<Option<std::net::TcpListener>> = Mutex::new(None);
 
 /// The paired guests, as the pins said when they were read last.
 #[derive(Default)]
@@ -101,16 +105,59 @@ fn code_open() -> bool {
 }
 
 /// The longest wait for a socket before the listener checks the code, the
-/// pins and the epoch again, short only while a player waits for a device
-/// to pair, as a PC with a paired phone listens all day.
+/// pins, its answers and the epoch again, short only while a player waits
+/// for a device to pair, as a PC with a paired phone listens all day.
 fn tick() -> Duration {
     if code_open() { TICK } else { GUEST_TICK }
+}
+
+/// Takes connections at `address` on a random port of the dynamic range,
+/// trying up to `PAIRING_PORT_TRIES` of them.
+fn bind_free(address: Ipv4Addr) -> io::Result<std::net::TcpListener> {
+    let mut failed = io::Error::other("no port to try");
+    for _ in 0..PAIRING_PORT_TRIES {
+        let mut bytes = [0; 2];
+        getrandom::fill(&mut bytes).map_err(io::Error::other)?;
+        match std::net::TcpListener::bind((address, find::dynamic_port(bytes))) {
+            Ok(listener) => return Ok(listener),
+            Err(error) => failed = error,
+        }
+    }
+    Err(failed)
+}
+
+/// Takes connections for a code at `address`, on a new port, which the
+/// code names.
+pub fn bind_for_code(address: Ipv4Addr) -> Result<std::net::TcpListener> {
+    bind_free(address).map_err(|error| {
+        VaultimeError::Offline(format!(
+            "Vaultime could not take connections at {address}: {error}"
+        ))
+    })
+}
+
+/// Closes the socket of a code that ended before the listener took it over.
+fn drop_ended_code() {
+    if !code_open() {
+        CODE.lock().unwrap_or_else(PoisonError::into_inner).take();
+    }
+}
+
+/// Hands the socket of the code just opened to the listener, which takes
+/// connections there while the code is open.
+pub fn hand_over(local: &Arc<Local>, socket: std::net::TcpListener) {
+    *CODE.lock().unwrap_or_else(PoisonError::into_inner) = Some(socket);
+    ensure(local);
 }
 
 /// Starts the listener unless it runs, when a code is open or a guest is
 /// paired. It stops by itself once neither is so.
 pub fn ensure(local: &Arc<Local>) {
-    if !wanted(local, &mut Guests::default()) || RUNNING.swap(true, Ordering::SeqCst) {
+    if !wanted(local, &mut Guests::default()) {
+        drop_ended_code();
+        return;
+    }
+    if RUNNING.swap(true, Ordering::SeqCst) {
         return;
     }
     let local = Arc::clone(local);
@@ -130,21 +177,77 @@ pub fn ensure(local: &Arc<Local>) {
 /// Where the listener takes connections.
 struct Bound {
     at: SocketAddrV4,
+    token: Token,
     connections: TcpListener,
+    /// Whether the code open now names it.
+    for_code: bool,
 }
 
-/// This PC's addresses in its networks at home, one of which each answer
-/// comes from.
-fn homes() -> Vec<Ipv4Addr> {
-    home_networks().iter().map(|net| net.address).collect()
+/// Whether the listener still takes connections at `at`: only at an
+/// address of `homes`, while the code it was bound for is open or an
+/// answer that named it is `pending`.
+fn needed(
+    at: SocketAddrV4,
+    for_code: bool,
+    code_open: bool,
+    pending: &[SocketAddrV4],
+    homes: &[Ipv4Addr],
+) -> bool {
+    homes.contains(at.ip()) && ((for_code && code_open) || pending.contains(&at))
+}
+
+/// Registers `socket` with a token none of `bound` has. The find sockets
+/// take their port as theirs, none below the dynamic range.
+fn adopt(
+    socket: std::net::TcpListener,
+    for_code: bool,
+    bound: &[Bound],
+    registry: &Registry,
+) -> io::Result<Bound> {
+    socket.set_nonblocking(true)?;
+    let SocketAddr::V4(at) = socket.local_addr()? else {
+        return Err(io::Error::other("a socket of IPv6"));
+    };
+    let token = (0..usize::from(PAIRING_DYNAMIC_PORT_LOWEST))
+        .map(Token)
+        .find(|token| bound.iter().all(|bound| bound.token != *token))
+        .ok_or_else(|| io::Error::other("no token left"))?;
+    let mut connections = TcpListener::from_std(socket);
+    registry.register(&mut connections, token, Interest::READABLE)?;
+    info!("taking connections of paired devices at {at}");
+    Ok(Bound {
+        at,
+        token,
+        connections,
+        for_code,
+    })
+}
+
+/// The port the listener takes connections on at `address`, on a new port
+/// when it takes none there yet.
+fn listen_at(bound: &mut Vec<Bound>, address: Ipv4Addr, registry: &Registry) -> Option<u16> {
+    if let Some(found) = bound.iter().find(|bound| *bound.at.ip() == address) {
+        return Some(found.at.port());
+    }
+    let adopted = bind_free(address).and_then(|socket| adopt(socket, false, bound, registry));
+    match adopted {
+        Ok(adopted) => {
+            let port = adopted.at.port();
+            bound.push(adopted);
+            Some(port)
+        }
+        Err(error) => {
+            warn!("could not take connections of paired devices at {address}: {error}");
+            None
+        }
+    }
 }
 
 fn listen(local: &Arc<Local>) -> Result<()> {
     let failed = |error: std::io::Error| VaultimeError::Offline(error.to_string());
-    let port = port(&local.app.app_dir)?;
     let mut poll = Poll::new().map_err(failed)?;
     let mut events = Events::with_capacity(PAIRING_EVENTS);
-    let mut bound: Option<Bound> = None;
+    let mut bound: Vec<Bound> = Vec::new();
     // All addresses, as Linux hands a broadcast only to a socket bound so.
     let mut looks = Answerer::new(Ipv4Addr::UNSPECIFIED);
     let mut addresses = Vec::new();
@@ -155,17 +258,34 @@ fn listen(local: &Arc<Local>) -> Result<()> {
     while wanted(local, &mut guests) {
         if checked.is_none_or(|checked| checked.elapsed() >= ADDRESS_CHECK) {
             checked = Some(Instant::now());
-            addresses = homes();
-            let address = home_address();
-            if bound.as_ref().map(|bound| *bound.at.ip()) != address {
-                if let Some(mut gone) = bound.take() {
-                    let _ = poll.registry().deregister(&mut gone.connections);
-                }
-                looks.close(poll.registry());
-                bound = address.and_then(|address| bind(address, port, poll.registry()));
+            addresses = home_networks().iter().map(|net| net.address).collect();
+        }
+        let code = CODE.lock().unwrap_or_else(PoisonError::into_inner).take();
+        if let Some(socket) = code {
+            for earlier in &mut bound {
+                earlier.for_code = false;
+            }
+            match adopt(socket, true, &bound, poll.registry()) {
+                Ok(adopted) => bound.push(adopted),
+                Err(error) => warn!("could not take connections for the code: {error}"),
             }
         }
-        if bound.is_some() {
+        let open = code_open();
+        let pending = TICKETS.pending(Instant::now());
+        bound.retain_mut(|kept| {
+            let keep = needed(kept.at, kept.for_code, open, &pending, &addresses);
+            if !keep {
+                let _ = poll.registry().deregister(&mut kept.connections);
+                info!(
+                    "no longer taking connections of paired devices at {}",
+                    kept.at
+                );
+            }
+            keep
+        });
+        if addresses.is_empty() {
+            looks.close(poll.registry());
+        } else {
             let epoch = find::epoch_at(SystemTime::now());
             let keys: Vec<FindKey> = guests.keys.iter().map(|(key, _)| *key).collect();
             looks.refresh(poll.registry(), &keys, epoch);
@@ -180,27 +300,25 @@ fn listen(local: &Arc<Local>) -> Result<()> {
             Err(error) if error.kind() == ErrorKind::Interrupted => continue,
             Err(error) => return Err(failed(error)),
         }
-        let Some(bound) = &mut bound else {
-            continue;
-        };
         ready.extend(events.iter().map(mio::event::Event::token));
-        let at = bound.at;
         for token in std::mem::take(&mut ready) {
-            let more = if token == CONNECTIONS {
-                accept(&mut bound.connections, poll.registry(), local)
+            let more = if let Some(place) = bound.iter().position(|kept| kept.token == token) {
+                let kept = &mut bound[place];
+                accept(&mut kept.connections, token, poll.registry(), local)
             } else {
                 let hearing = looks.hear(
                     poll.registry(),
                     token,
                     |device| source_toward(device).filter(|from| addresses.contains(from)),
-                    |address| (address == *at.ip()).then_some(at.port()),
+                    |address| listen_at(&mut bound, address, poll.registry()),
                 );
                 if hearing.moved {
                     checked = None;
                 }
+                let until = Instant::now() + Duration::from_secs(PAIRING_ANSWERED_SECS);
                 for (key, answered) in hearing.answered {
                     if let Some((_, guest)) = guests.keys.iter().find(|(found, _)| *found == key) {
-                        TICKETS.give(key, *guest, answered, Instant::now());
+                        TICKETS.give(key, *guest, answered, until);
                     }
                 }
                 hearing.more
@@ -210,36 +328,20 @@ fn listen(local: &Arc<Local>) -> Result<()> {
             }
         }
     }
+    drop_ended_code();
     info!("no paired device needs this PC to listen any longer");
     Ok(())
-}
-
-fn bind(address: Ipv4Addr, port: u16, registry: &Registry) -> Option<Bound> {
-    let bound = std::net::TcpListener::bind((address, port)).and_then(|listener| {
-        listener.set_nonblocking(true)?;
-        let mut connections = TcpListener::from_std(listener);
-        registry.register(&mut connections, CONNECTIONS, Interest::READABLE)?;
-        Ok(connections)
-    });
-    match bound {
-        Ok(connections) => {
-            info!("listening for paired devices at {address}:{port}");
-            Some(Bound {
-                at: SocketAddrV4::new(address, port),
-                connections,
-            })
-        }
-        Err(error) => {
-            warn!("could not listen for paired devices at {address}:{port}: {error}");
-            None
-        }
-    }
 }
 
 /// Takes up to `PAIRING_FIND_DATAGRAMS` of the connections that wait, so a
 /// flood never keeps the listener from its other work. True while more
 /// may wait.
-fn accept(connections: &mut TcpListener, registry: &Registry, local: &Arc<Local>) -> bool {
+fn accept(
+    connections: &mut TcpListener,
+    token: Token,
+    registry: &Registry,
+    local: &Arc<Local>,
+) -> bool {
     for _ in 0..PAIRING_FIND_DATAGRAMS {
         match connections.accept() {
             Ok((stream, peer)) => take(stream.into(), peer, local),
@@ -260,7 +362,7 @@ fn accept(connections: &mut TcpListener, registry: &Registry, local: &Arc<Local>
                 // at once, and Windows reports the socket again only once it
                 // is registered anew.
                 thread::sleep(tick());
-                let _ = registry.reregister(connections, CONNECTIONS, Interest::READABLE);
+                let _ = registry.reregister(connections, token, Interest::READABLE);
                 return false;
             }
         }
@@ -309,7 +411,7 @@ mod tests {
             device_id: format!("phone {key}"),
             name: "Pixel".into(),
             platform: "android".into(),
-            key: pins::key_text(&[key; 32]),
+            key: pins::key_text(&wire::public_of(&[key; 32])),
             addresses: Vec::new(),
             paired_at: "2026-12-03T01:00:00Z".into(),
             last_sync: None,
@@ -331,8 +433,8 @@ mod tests {
         })
         .unwrap();
         assert!(guests.paired(&dir));
-        let own = wire::public_of(&OWN);
-        assert_eq!(guests.keys, [(FindKey::new(&own, &[1; 32]), [1; 32])]);
+        let (own, theirs) = (wire::public_of(&OWN), wire::public_of(&[1; 32]));
+        assert_eq!(guests.keys, [(FindKey::new(&own, &theirs), theirs)]);
         // A guest removed is heard no more.
         pins::update(&dir, |pins| pins.devices.clear()).unwrap();
         assert!(!guests.paired(&dir));
@@ -349,5 +451,33 @@ mod tests {
         // work the keys out, which only a code notes.
         assert!(guests.paired(&dir));
         assert!(guests.keys.is_empty());
+    }
+
+    #[test]
+    fn the_socket_of_a_code_that_ended_before_the_listener_took_it_closes() {
+        let _turn = crate::pairing::tests::turn();
+        pair::close();
+        let socket = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let at = socket.local_addr().unwrap();
+        *CODE.lock().unwrap() = Some(socket);
+        drop_ended_code();
+        assert!(CODE.lock().unwrap().is_none());
+        assert!(TcpStream::connect_timeout(&at, Duration::from_millis(100)).is_err());
+    }
+
+    #[test]
+    fn a_listener_takes_connections_only_where_a_code_or_an_answer_needs_them() {
+        let home = Ipv4Addr::new(192, 168, 1, 20);
+        let at = SocketAddrV4::new(home, 51_000);
+        let homes = [home];
+        assert!(needed(at, true, true, &[], &homes));
+        assert!(!needed(at, true, false, &[], &homes));
+        assert!(needed(at, false, false, &[at], &homes));
+        // Another code's socket, an answer that named another port and an
+        // address no longer at home need none.
+        assert!(!needed(at, false, true, &[], &homes));
+        let other = SocketAddrV4::new(home, 51_001);
+        assert!(!needed(at, false, false, &[other], &homes));
+        assert!(!needed(at, true, true, &[at], &[]));
     }
 }

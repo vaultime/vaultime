@@ -4,18 +4,16 @@
 //! The answers the host gave lately, each the ticket of one sync: the
 //! connection whose guest opens it with the answer's gate (`find`) at the
 //! address and port the answer named, within `PAIRING_ANSWERED_SECS`. The
-//! host checks the gate before it reads anything else, its key included.
-//! The limits on answers keep the tickets few.
+//! host checks the gate before it reads anything else, its key included,
+//! and takes connections at an address only while a ticket there is good
+//! or a code names it. The limits on answers keep the tickets few.
 
-use std::net::SocketAddr;
+use std::net::{SocketAddr, SocketAddrV4};
 use std::sync::{Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use super::find::{Answered, FindKey, Gate, gate_nonce};
 use super::wire::Key;
-use crate::constants::PAIRING_ANSWERED_SECS;
-
-const LIFE: Duration = Duration::from_secs(PAIRING_ANSWERED_SECS);
 
 /// An answer the host gave, and to whom.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -25,7 +23,7 @@ pub struct Ticket {
     /// handshake goes on.
     pub guest: Key,
     pub answered: Answered,
-    given: Instant,
+    until: Instant,
 }
 
 /// The tickets no connection took yet.
@@ -42,19 +40,27 @@ impl Tickets {
     /// The tickets still good at `now`.
     fn live(&self, now: Instant) -> MutexGuard<'_, Vec<Ticket>> {
         let mut tickets = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        tickets.retain(|ticket| now.saturating_duration_since(ticket.given) < LIFE);
+        tickets.retain(|ticket| now < ticket.until);
         tickets
     }
 
     /// Notes that the host answered the guest `guest` of the pairing `key`
-    /// at `now` with `answered`.
-    pub fn give(&self, key: FindKey, guest: Key, answered: Answered, now: Instant) {
-        self.live(now).push(Ticket {
+    /// with `answered`, which lets that guest in until `until`.
+    pub fn give(&self, key: FindKey, guest: Key, answered: Answered, until: Instant) {
+        self.live(Instant::now()).push(Ticket {
             key,
             guest,
             answered,
-            given: now,
+            until,
         });
+    }
+
+    /// Where the tickets still good at `now` let a guest in.
+    pub fn pending(&self, now: Instant) -> Vec<SocketAddrV4> {
+        self.live(now)
+            .iter()
+            .map(|ticket| ticket.answered.at)
+            .collect()
     }
 
     /// Takes the ticket `gate` opens for a connection that came to `to` at
@@ -75,9 +81,13 @@ impl Tickets {
 
 #[cfg(test)]
 mod tests {
-    use std::net::{Ipv4Addr, SocketAddrV4};
+    use std::net::Ipv4Addr;
+    use std::time::Duration;
 
     use super::*;
+    use crate::constants::PAIRING_ANSWERED_SECS;
+
+    const LIFE: Duration = Duration::from_secs(PAIRING_ANSWERED_SECS);
 
     const AT: SocketAddrV4 = SocketAddrV4::new(Ipv4Addr::new(192, 168, 1, 20), 51_234);
     const GUEST: Key = [2; 32];
@@ -96,7 +106,8 @@ mod tests {
         let tickets = Tickets::new();
         let key = FindKey::new(&[1; 32], &GUEST);
         let now = Instant::now();
-        tickets.give(key, GUEST, answered(1), now);
+        tickets.give(key, GUEST, answered(1), now + LIFE);
+        assert_eq!(tickets.pending(now), [AT]);
         let gate = key.gate(&answered(1));
         let to = SocketAddr::V4(AT);
         // Elsewhere, with the gate of another pairing or another answer, or
@@ -113,11 +124,13 @@ mod tests {
         let taken = tickets.take(&gate, to, now).unwrap();
         assert_eq!((taken.key, taken.guest), (key, GUEST));
         assert_eq!(tickets.take(&gate, to, now), None);
+        assert!(tickets.pending(now).is_empty());
         // A ticket no connection took runs out.
-        tickets.give(key, GUEST, answered(1), now);
+        tickets.give(key, GUEST, answered(1), now + LIFE);
         assert_eq!(tickets.take(&gate, to, now + LIFE), None);
+        assert!(tickets.pending(now).is_empty());
         let almost = (now + LIFE).checked_sub(Duration::from_millis(1)).unwrap();
-        tickets.give(key, GUEST, answered(1), now);
+        tickets.give(key, GUEST, answered(1), now + LIFE);
         assert!(tickets.take(&gate, to, almost).is_some());
     }
 }

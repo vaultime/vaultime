@@ -803,11 +803,6 @@ pub const PAIRING_SYNCS_AT_ONCE: usize = 4;
 pub const PAIRING_SYNC_QUEUE_SECS: u64 = PAIRING_IDLE_SECS / 2;
 /// Connections a host takes at once that have not finished the handshake.
 pub const PAIRING_HANDSHAKES_AT_ONCE: usize = 8;
-/// The range a host picks its port from once, below the dynamic range,
-/// where Hyper-V and WSL reserve blocks.
-pub const PAIRING_PORT_LOWEST: u16 = 20_000;
-/// The highest port a host picks.
-pub const PAIRING_PORT_HIGHEST: u16 = 49_151;
 /// The largest manifest of a backup a paired device takes.
 pub const PAIRING_MANIFEST_BYTES: u64 = 8 * 1024 * 1024;
 /// The largest database of a backup a paired device takes.
@@ -875,6 +870,10 @@ pub const PAIRING_KNOWN_NETWORKS: usize = 4;
 /// How long an answer to a guest's look lets that guest's sync in, well
 /// past its dial right after the answer.
 pub const PAIRING_ANSWERED_SECS: u64 = 20;
+/// The random ports of the dynamic range a host tries before it gives up
+/// taking connections at an address, as Hyper-V and WSL reserve blocks of
+/// that range on Windows.
+pub const PAIRING_PORT_TRIES: u32 = 16;
 
 // Appearance
 

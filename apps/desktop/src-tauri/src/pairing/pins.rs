@@ -149,9 +149,6 @@ pub fn key_text(key: &Key) -> String {
 /// The whole file.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Pins {
-    /// The port this device listens on as a host, picked once.
-    #[serde(default)]
-    pub port: Option<u16>,
     /// This device's own static public key, base64url, so its listener works
     /// out the find keys of its guests without the credential store.
     #[serde(default)]
@@ -278,7 +275,7 @@ mod tests {
         fs::create_dir_all(&*dir).unwrap();
         assert_eq!(load(&dir).unwrap(), Pins::default());
         update(&dir, |pins| {
-            pins.port = Some(45_123);
+            pins.own = Some(key_text(&[9; 32]));
             pins.pin(pin(Role::Guest, "phone", 1));
             pins.pin(pin(Role::Host, "phone", 1));
             pins.pin(pin(Role::Guest, "tablet", 2));
@@ -288,7 +285,7 @@ mod tests {
         })
         .unwrap();
         let pins = load(&dir).unwrap();
-        assert_eq!(pins.port, Some(45_123));
+        assert_eq!(pins.own_key(), Some([9; 32]));
         let guests: Vec<_> = pins.guests().map(|pin| pin.device_id.as_str()).collect();
         assert_eq!(guests, ["phone", "other"]);
         assert_eq!(pins.hosts().count(), 1);
@@ -349,7 +346,7 @@ mod tests {
         fs::create_dir_all(&*dir).unwrap();
         fs::write(dir.join(PINS_FILE), "{ not json").unwrap();
         assert!(load(&dir).is_err());
-        assert!(update(&dir, |pins| pins.port = Some(1)).is_err());
+        assert!(update(&dir, |pins| pins.own = None).is_err());
     }
 
     #[cfg(unix)]
@@ -361,7 +358,7 @@ mod tests {
         let staged = dir.join(format!("{PINS_FILE}.new"));
         fs::write(&staged, "").unwrap();
         fs::set_permissions(&staged, fs::Permissions::from_mode(0o644)).unwrap();
-        update(&dir, |pins| pins.port = Some(1)).unwrap();
+        update(&dir, |pins| pins.own = None).unwrap();
         let mode = fs::metadata(dir.join(PINS_FILE))
             .unwrap()
             .permissions()

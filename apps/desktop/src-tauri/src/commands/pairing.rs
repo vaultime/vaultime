@@ -64,9 +64,7 @@ pub async fn pairing_open(local: State<'_, Arc<Local>>) -> Result<OpenedPairing,
 
 #[cfg(desktop)]
 fn open(local: &Arc<Local>) -> Result<OpenedPairing, VaultimeError> {
-    use std::net::SocketAddr;
-
-    use crate::pairing::host;
+    use crate::pairing::listener;
 
     let address = crate::pairing::net::home_address().ok_or_else(|| {
         VaultimeError::Offline(
@@ -78,13 +76,13 @@ fn open(local: &Arc<Local>) -> Result<OpenedPairing, VaultimeError> {
             .into(),
         )
     })?;
-    let address = SocketAddr::from((address, host::port(&local.app.app_dir)?));
-    let shown = pair::open(
-        vec![address],
-        wire::public_of(&own_key_noted(&local.app.app_dir, Reading::Pairing)?),
-        device::introduction(&local.db)?,
-    )?;
-    crate::pairing::listener::ensure(local);
+    let public = wire::public_of(&own_key_noted(&local.app.app_dir, Reading::Pairing)?);
+    let socket = listener::bind_for_code(address)?;
+    let address = socket
+        .local_addr()
+        .map_err(|error| VaultimeError::Offline(error.to_string()))?;
+    let shown = pair::open(vec![address], public, device::introduction(&local.db)?)?;
+    listener::hand_over(local, socket);
     let text = shown.scan.text();
     Ok(OpenedPairing {
         rows: crate::cloud::link::qr_rows(&text)?,

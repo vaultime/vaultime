@@ -30,8 +30,7 @@ use crate::backup::cloud_merge::AutoMerge;
 use crate::backup::paired;
 use crate::constants::{
     PAIRING_BACKUP_MIN_AGE_SECS, PAIRING_CONNECTION_SECS, PAIRING_HANDSHAKE_SECS,
-    PAIRING_HANDSHAKES_AT_ONCE, PAIRING_IDLE_SECS, PAIRING_PORT_HIGHEST, PAIRING_PORT_LOWEST,
-    PAIRING_SYNC_QUEUE_SECS, PAIRING_SYNCS_AT_ONCE,
+    PAIRING_HANDSHAKES_AT_ONCE, PAIRING_IDLE_SECS, PAIRING_SYNC_QUEUE_SECS, PAIRING_SYNCS_AT_ONCE,
 };
 use crate::error::{Result, VaultimeError};
 
@@ -70,22 +69,6 @@ fn queue_wait() -> Duration {
     Duration::from_secs(PAIRING_SYNC_QUEUE_SECS)
 }
 
-/// The port this PC listens on, picked once from a range most programs
-/// leave free.
-pub fn port(app_dir: &std::path::Path) -> Result<u16> {
-    if let Some(port) = pins::load(app_dir)?.port {
-        return Ok(port);
-    }
-    pins::update(app_dir, |pins| {
-        *pins.port.get_or_insert_with(|| {
-            let mut bytes = [0; 2];
-            let _ = getrandom::fill(&mut bytes);
-            let span = PAIRING_PORT_HIGHEST - PAIRING_PORT_LOWEST + 1;
-            PAIRING_PORT_LOWEST + u16::from_be_bytes(bytes) % span
-        })
-    })
-}
-
 /// Holds one of a few places, given back when dropped.
 pub struct Place(&'static AtomicUsize);
 
@@ -118,7 +101,8 @@ pub fn handshake_place() -> Option<Place> {
 pub(super) fn give_test_ticket(to: std::net::SocketAddrV4, guest: &Key) {
     let own = own_key(Reading::Background).expect("a test's key");
     let key = super::find::FindKey::new(&wire::public_of(&own), guest);
-    TICKETS.give(key, *guest, super::look::test_answered(to), Instant::now());
+    let until = Instant::now() + Duration::from_secs(crate::constants::PAIRING_ANSWERED_SECS);
+    TICKETS.give(key, *guest, super::look::test_answered(to), until);
 }
 
 /// Serves one connection as the listener would once it answered the look

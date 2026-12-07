@@ -88,7 +88,22 @@ Under Settings, Devices at home, the device says why it did not reach the comput
 - **Vaultime did not find the computer**: check that the computer is on, that Vaultime runs there and that no firewall keeps Vaultime out. Both clocks must show the right time, less than 15 minutes apart, as the ports change with the time. A computer that removed the device answers it no more: remove the computer on the device too and pair again.
 - **The computer answered but did not take the connection**: its firewall lets Vaultime hear the device but keeps the connection out.
 
-On Linux with a firewall such as firewalld or ufw, let Vaultime take connections and messages from your network at home. A first sync with many images can take longer than one connection may last, and the next sync goes on with what is left. On Android 17 and later, allow Nearby devices for Vaultime in Android's settings.
+On a Linux computer with a firewall, open the ports from 49152 to 65535 for TCP and UDP to your network at home alone. With firewalld, for a network at home of 192.168.1.0/24, the range `ip route` names:
+
+```
+sudo firewall-cmd --permanent --zone=home --add-source=192.168.1.0/24
+sudo firewall-cmd --permanent --zone=home --add-port=49152-65535/tcp --add-port=49152-65535/udp
+sudo firewall-cmd --reload
+```
+
+With ufw:
+
+```
+sudo ufw allow from 192.168.1.0/24 to any port 49152:65535 proto udp
+sudo ufw allow from 192.168.1.0/24 to any port 49152:65535 proto tcp
+```
+
+A first sync with many images can take longer than one connection may last, and the next sync goes on with what is left. On Android 17 and later, allow Nearby devices for Vaultime in Android's settings.
 
 ### The computer no longer has this device among its paired devices
 
