@@ -1,10 +1,10 @@
 // SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use std::net::TcpListener;
-use std::sync::Arc;
+use std::net::{Ipv4Addr, SocketAddrV4, TcpListener};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc;
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -13,8 +13,10 @@ use chrono::Utc;
 use super::Reading;
 use super::device::{self, Local};
 use super::host;
+use super::look::{self, TestFind};
+use super::net::HomeNet;
 use super::pair::Ledger;
-use super::pins::{self, Pin, Role, key_text};
+use super::pins::{self, KnownNet, Pin, Role, key_text};
 use super::tests::TEST_KEY;
 use super::wire::{self, Key};
 use crate::assets::AssetManager;
@@ -34,6 +36,9 @@ struct Device {
     key: Key,
     local: Arc<Local>,
     merges: Arc<AtomicUsize>,
+    /// Where its host answers, as a test that is not about finding it has
+    /// it.
+    found: Mutex<Option<SocketAddrV4>>,
     /// Last, so the second connection to its database has closed when its
     /// folder goes.
     pc: Pc,
@@ -59,6 +64,7 @@ impl Device {
             key,
             local,
             merges,
+            found: Mutex::new(None),
             pc,
         }
     }
@@ -66,6 +72,8 @@ impl Device {
     fn act(&self) {
         self.pc.act();
         TEST_KEY.set(Some(self.key));
+        let found = *self.found.lock().unwrap();
+        look::TEST_FIND.set(found.map(TestFind::At));
     }
 
     fn sessions(&self) -> i64 {
@@ -78,8 +86,15 @@ impl Device {
             .unwrap()
     }
 
-    /// Pins `other` as pairing would, trusting its ledger keys.
+    /// Pins `other` as pairing would, trusting its ledger keys. A host
+    /// answers at the first of `addresses`, a loopback address with its
+    /// port, which its pin keeps without.
     fn pin(&self, other: &Self, role: Role, addresses: Vec<String>) {
+        let at: Option<SocketAddrV4> = addresses.first().and_then(|address| address.parse().ok());
+        if role == Role::Host {
+            *self.found.lock().unwrap() = at;
+        }
+        let addresses = at.map_or_default(|at| vec![at.ip().to_string()]);
         other.act();
         let them = device::introduction(&other.local.db).unwrap();
         self.act();
@@ -99,6 +114,7 @@ impl Device {
                 last_sync: None,
                 last_error: None,
                 waiting: None,
+                networks: Vec::new(),
             });
         })
         .unwrap();
@@ -145,7 +161,11 @@ fn paired_devices_hand_each_other_their_play_and_then_only_whats_new() {
     let kept = pins::load(&guest.local.app.app_dir).unwrap();
     let pin = kept.hosts().next().unwrap();
     assert!(pin.last_sync.is_some() && pin.last_error.is_none());
-    assert_eq!(pin.addresses[0], address);
+    // Where it answered first, then the host's addresses at home, each
+    // without the port, and the network it was found from.
+    assert_eq!(pin.addresses[0], "127.0.0.1");
+    assert!(pin.addresses.iter().all(|address| !address.contains(':')));
+    assert_eq!(pin.networks, [KnownNet::of(&look::LOOPBACK)]);
 
     // Nothing changed, so nothing goes either way.
     let second = sync(&host, &guest, &listener);
@@ -548,4 +568,49 @@ fn a_backup_that_waited_waits_no_longer_once_as_new_came_in_another_way() {
     assert_eq!(waiting(), None);
     settings::set_setting(&guest.local.db, MERGED_BACKUPS_SETTING, "{}").unwrap();
     assert_eq!(waiting().as_deref(), Some("new_key"));
+}
+
+#[test]
+fn a_guest_that_finds_no_host_dials_nothing_and_says_what_to_check() {
+    let (_host, guest, listener) = paired([14; 32]);
+    // It met the host on loopback, which stands in for the network at home.
+    pins::update(&guest.local.app.app_dir, |pins| {
+        for pin in &mut pins.devices {
+            pin.networks = vec![KnownNet::of(&look::LOOPBACK)];
+        }
+    })
+    .unwrap();
+    *guest.found.lock().unwrap() = None;
+    let elsewhere = HomeNet {
+        address: Ipv4Addr::new(192, 168, 9, 4),
+        prefix: 24,
+        router: None,
+    };
+    for (networks, says) in [
+        (Vec::new(), "in no network at home"),
+        (
+            vec![elsewhere],
+            "in no network where it reached the computer",
+        ),
+        // Tests never send, so loopback hears nothing.
+        (vec![look::LOOPBACK], "clocks of both devices"),
+    ] {
+        let local = Local {
+            db: Arc::clone(&guest.local.db),
+            assets: AssetManager::new(guest.local.app.app_dir.join(ASSET_CACHE_DIR)),
+            app: guest.local.app.clone(),
+            merged: Box::new(|| {}),
+            noted: Box::new(|| {}),
+            home: Box::new(|| true),
+            networks: Box::new(move || networks.clone()),
+        };
+        guest.act();
+        let failed = device::sync_with(&local, "host", Reading::Background).unwrap_err();
+        assert!(failed.user_message().contains(says), "{failed}");
+        listener.set_nonblocking(true).unwrap();
+        assert!(listener.accept().is_err(), "the guest dialed");
+        let kept = pins::load(&guest.local.app.app_dir).unwrap();
+        let note = kept.hosts().next().unwrap().last_error.clone();
+        assert!(note.is_some_and(|note| note.contains(says)));
+    }
 }

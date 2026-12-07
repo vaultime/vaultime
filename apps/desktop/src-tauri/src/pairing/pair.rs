@@ -21,7 +21,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 use super::code::{ScanCode, TypedCode};
-use super::pins::{self, Pin, Role, key_text};
+use super::pins::{self, KnownNet, Pin, Role, key_text};
 use super::wire::{Channel, Key, Pattern};
 use crate::assets::is_plain_name;
 use crate::constants::{
@@ -139,7 +139,10 @@ pub fn open(addresses: Vec<SocketAddr>, host: Key, me: Introduction) -> Result<S
         .map_err(|error| VaultimeError::Invalid(format!("no randomness for a code: {error}")))?;
     let lasts = Duration::from_secs(PAIRING_CODE_SECS);
     let me = Introduction {
-        addresses: addresses.iter().map(ToString::to_string).collect(),
+        addresses: addresses
+            .iter()
+            .map(|address| address.ip().to_string())
+            .collect(),
         ..me
     };
     let shown = Shown {
@@ -390,20 +393,23 @@ fn pin_of(role: Role, other: &Introduction, key: &Key) -> Pin {
         name: other.name.clone(),
         platform: other.platform.clone(),
         key: key_text(key),
-        addresses: other.addresses.clone(),
+        addresses: pins::host_addresses(other.addresses.iter().map(String::as_str)),
         paired_at: Utc::now().to_rfc3339(),
         last_sync: None,
         last_error: None,
         waiting: None,
+        networks: Vec::new(),
     }
 }
 
-/// Pairs as the guest over a channel that finished its handshake, and pins
-/// the host once the host pinned this device. Returns the host's pin.
+/// Pairs as the guest over a channel that finished its handshake to the
+/// host at `dialed` from the network `met`, and pins the host once the host
+/// pinned this device. Returns the host's pin.
 pub fn ask<S: Read + Write>(
     mut channel: Channel<S>,
     me: &Introduction,
     dialed: SocketAddr,
+    met: Option<KnownNet>,
     app_dir: &Path,
     ledger: &dyn Ledger,
 ) -> Result<Pin> {
@@ -437,9 +443,11 @@ pub fn ask<S: Read + Write>(
     ledger.trust(&host.device_id, &host.ledger_keys.iter().cloned().collect())?;
     let mut pin = pin_of(Role::Host, &host, channel.remote());
     // The address that answered first, the others after.
-    let dialed = dialed.to_string();
-    pin.addresses.retain(|address| *address != dialed);
-    pin.addresses.insert(0, dialed);
+    let dialed = dialed.ip().to_string();
+    pin.addresses = pins::host_addresses(
+        std::iter::once(dialed.as_str()).chain(host.addresses.iter().map(String::as_str)),
+    );
+    pin.networks = met.into_iter().collect();
     pins::update(app_dir, |pins| pins.pin(pin.clone()))?;
     Ok(pin)
 }

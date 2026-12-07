@@ -132,6 +132,7 @@ fn guest(
         channel,
         &introduction("phone", "phone-key"),
         address,
+        None,
         app_dir,
         ledger,
     )
@@ -198,7 +199,8 @@ fn a_phone_pairs_by_the_scanned_code_once_the_player_allows_it() {
     );
     assert_eq!((pin.role, pin.device_id.as_str()), (Role::Host, "pc"));
     assert_eq!(pin.key(), Some(wire::public_of(&HOST_KEY)));
-    assert_eq!(pin.addresses, [address.to_string()]);
+    // Where it dialed, without the port, which each answer names.
+    assert_eq!(pin.addresses, [address.ip().to_string()]);
     assert_eq!(pins::load(&guest_dir).unwrap().hosts().count(), 1);
     let host_pins = pins::load(&host_dir).unwrap();
     let guest_pin = host_pins.guest_with(&wire::public_of(&GUEST_KEY)).unwrap();
@@ -451,6 +453,7 @@ fn guest_pin(device_id: &str) -> pins::Pin {
         last_sync: None,
         last_error: None,
         waiting: None,
+        networks: Vec::new(),
     }
 }
 

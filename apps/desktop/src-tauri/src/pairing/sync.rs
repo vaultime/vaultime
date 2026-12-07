@@ -38,7 +38,8 @@ const SKIPPED: u8 = 19;
 /// What a host tells its guest first.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Hello {
-    /// Where the host listens now.
+    /// The host's addresses at home now, without the port, which it names
+    /// in each answer to a look.
     pub addresses: Vec<String>,
 }
 
@@ -527,7 +528,7 @@ mod tests {
                 let served = serve(
                     &mut channel,
                     &Hello {
-                        addresses: vec!["10.0.0.2:1".into()],
+                        addresses: vec!["10.0.0.2".into()],
                     },
                     outgoing,
                     &host.context.app_dir,
@@ -562,7 +563,7 @@ mod tests {
                 guest_since,
             )
             .unwrap();
-            assert_eq!(hello.addresses, ["10.0.0.2:1"]);
+            assert_eq!(hello.addresses, ["10.0.0.2"]);
             asked.handed.unwrap();
             (served.join().unwrap(), asked.took.unwrap())
         })

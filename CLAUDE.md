@@ -289,10 +289,17 @@ Core entities: `Game`, `GameAsset`, `Session`, `SessionEvent`, `Device`,
   side pins the other's static key in `paired-devices.json` next to the
   database, which no backup carries, keeps its own in the credential store
   and trusts the other's ledger keys in the ledger.
-- The PC listens only while a code is open or a guest is paired, on its
-  private address with a default route. It answers a pairing only while a
-  code is open and a sync only from a pinned key, telling any other key that
-  it is no longer paired.
+- Before every sync a guest looks for its host (`look.rs`), only in a
+  network at home it met the host in, known by range and router, on
+  Android by range alone and only over Wi-Fi or
+  Ethernet, from its address there: probes straight to the host's last
+  addresses, then a broadcast, to ports of 49152 to 65535 that change every
+  15 minutes, tagged with a key of both static keys (`find.rs`). The
+  host hears on every address while a guest is paired and answers only from
+  its private address with a default route (`answer.rs`). It takes
+  connections there while a code is open or a guest is paired, a pairing
+  only while a code is open and a sync only from a pinned key, telling any
+  other key that it is no longer paired.
 - A sync hands each side the other's backup for paired devices, only one
   newer than the one it holds and only the images it lacks, into
   `paired-backups/`, where it merges as a sync folder backup does, and only

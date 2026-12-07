@@ -80,7 +80,15 @@ This version of Vaultime needs a server of 0.8 or later, and until the server is
 
 ### A paired computer does not answer
 
-Check that the computer is on, that Vaultime runs there and that both devices are in the same network. A router may give the computer a new address in your network, and the paired device keeps asking the old one: remove the computer under Settings, Devices at home on that device and pair again. A first sync with many images can take longer than one connection may last, and the next sync goes on with what is left. On Android 17 and later, allow Nearby devices for Vaultime in Android's settings.
+Under Settings, Devices at home, the device says why it did not reach the computer:
+
+- **In no network at home**: connect it to your network at home, a phone over Wi-Fi or Ethernet.
+- **In no network where it reached the computer before**: it looks only in a network where it paired or synced with the computer. Sync in that one, or remove the computer and pair again in this one.
+- **What is meant for the network at home goes elsewhere**: a VPN takes the traffic of your network at home. Let it leave the local network alone, a setting often named local network access or split tunneling.
+- **Vaultime did not find the computer**: check that the computer is on, that Vaultime runs there and that no firewall keeps Vaultime out. Both clocks must show the right time, less than 15 minutes apart, as the ports change with the time. A computer that removed the device answers it no more: remove the computer on the device too and pair again.
+- **The computer answered but did not take the connection**: its firewall lets Vaultime hear the device but keeps the connection out.
+
+On Linux with a firewall such as firewalld or ufw, let Vaultime take connections and messages from your network at home. A first sync with many images can take longer than one connection may last, and the next sync goes on with what is left. On Android 17 and later, allow Nearby devices for Vaultime in Android's settings.
 
 ### The computer no longer has this device among its paired devices
 

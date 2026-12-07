@@ -35,7 +35,7 @@ Inside the data folder:
 : This PC's random id, the key that signs its ledger, the keys that restores replaced and the list of keys it has signed with. See [The ledger and integrity](ledger.md).
 
 `paired-devices.json`
-: The devices this PC paired with at home: their id, name and system, the key each one proves itself with, the address of each PC among them and when they last synced. No backup carries it.
+: The devices this PC paired with at home: their id, name and system, the key each one proves itself with, the address of each PC among them, the networks where this device reached it, by their range and the hardware address of their router where the system tells it, and when they last synced. No backup carries it.
 
 `paired-backups`
 : The newest backup each paired device handed over, with its images, unencrypted like a local backup. Removing a pairing deletes that device's folder.
@@ -60,7 +60,7 @@ Cloud backup
 : Only when you turn it on, and only to the server you chose: a check of its address when you enter it, then backups once you sign in. Backups are encrypted on your PC before they are uploaded, see [Backups](backups.md#cloud-backup).
 
 Devices at home
-: Only once you pair a phone or another PC, and only with that device over your local network: each side hands the other its newest backup, encrypted on the way. While a code shows or a device is paired, the PC listens on its address in your network for them, see [Devices at home](backups.md#devices-at-home).
+: Only once you pair a phone or another PC, and only with that device over your local network: each side hands the other its newest backup, encrypted on the way. Before each sync the device looks for the PC with a few messages in a network at home where it reached it before, a phone only over Wi-Fi or Ethernet. A phone knows that network by its address range alone, so it also looks in another network that uses the same range. While a code shows or a device is paired, the PC listens for them and answers only from its address in your network at home, see [Devices at home](backups.md#devices-at-home).
 
 Nothing else
 : No analytics, no telemetry, no crash reports and no ads. Covers come from Steam's files on your PC and from your game folders, not from the internet.

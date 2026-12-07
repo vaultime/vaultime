@@ -5,7 +5,7 @@
 //! paired devices in, and a sync with a host it paired with as a guest.
 
 use std::collections::HashSet;
-use std::net::{SocketAddr, TcpStream};
+use std::net::{Ipv4Addr, SocketAddr, TcpStream};
 use std::time::{Duration, Instant};
 
 use chrono::Utc;
@@ -13,10 +13,12 @@ use log::{info, warn};
 use serde::Serialize;
 
 use super::Reading;
+use super::find::FindKey;
 use super::host::{note_failed_half, note_merged};
+use super::look::{Found, Looked, look};
 use super::net::HomeNet;
 use super::pair::{Introduction, Ledger};
-use super::pins::{self, Pin, Role};
+use super::pins::{self, KnownNet, Pin, Role};
 use super::sync;
 use super::turns::Turns;
 use super::wire::{self, Limits, Pattern, Timed};
@@ -172,34 +174,90 @@ pub fn introduction(db: &Database) -> Result<Introduction> {
     })
 }
 
-/// A stream to the first of `addresses` that answers, each read and write
-/// waiting at most `idle` and the whole connection lasting
-/// `PAIRING_CONNECTION_SECS`.
+/// What a guest says when it is in no network at home, as on mobile data.
+const NO_HOME: &str = concat!(
+    "This ",
+    device!(),
+    " is in no network at home now, so it does not look for the computer. Connect it to the network at home, then sync again."
+);
+
+/// What a guest says when the networks it is in are none where it met its
+/// host.
+const NOT_KNOWN: &str = concat!(
+    "This ",
+    device!(),
+    " is in no network where it reached the computer before, so it does not look for it here. Sync in the network you paired in, or pair again in this one."
+);
+
+/// What a guest says when its routes leave the network at home.
+const ELSEWHERE: &str = concat!(
+    "This ",
+    device!(),
+    " sends what is meant for the network at home elsewhere, as through a VPN, so it does not look for the computer. Let the VPN leave the local network alone, then sync again."
+);
+
+/// What a guest says when its computer did not answer a look for it. A
+/// computer no longer hears a guest it removed, so that one hears nothing
+/// either, and neither does one whose clock is more than an epoch off.
+const NOT_HERE: &str = concat!(
+    "Vaultime did not find the computer in this network. Check that it is on and Vaultime runs there, that no firewall keeps Vaultime out and that the clocks of both devices show the right time. If the computer no longer lists this ",
+    device!(),
+    " under Devices at home, remove it here and pair again."
+);
+
+/// What a guest says when its computer answered a look for it but took no
+/// connection where it said.
+const FOUND_CLOSED: &str = "The computer answered in this network but did not take the connection. Check that its firewall lets Vaultime take connections, then sync again.";
+
+/// A stream to `address`, each read and write waiting at most `idle` and
+/// the whole connection lasting `PAIRING_CONNECTION_SECS`.
+fn dial(address: SocketAddr, idle: Duration) -> std::io::Result<Timed> {
+    let stream = TcpStream::connect_timeout(&address, Duration::from_secs(PAIRING_HANDSHAKE_SECS))?;
+    let deadline = Instant::now() + Duration::from_secs(PAIRING_CONNECTION_SECS);
+    Timed::new(stream, Limits::new(idle, deadline)).map_err(std::io::Error::other)
+}
+
+/// A stream to the first of the `addresses` of a computer to pair with that
+/// answers, as its code names them.
 pub fn dial_any(addresses: &[String], idle: Duration) -> Result<(Timed, SocketAddr)> {
-    let mut answered = false;
-    for address in addresses {
-        let Ok(address) = address.parse::<SocketAddr>() else {
-            continue;
-        };
-        match TcpStream::connect_timeout(&address, Duration::from_secs(PAIRING_HANDSHAKE_SECS)) {
-            Ok(stream) => {
-                let deadline = Instant::now() + Duration::from_secs(PAIRING_CONNECTION_SECS);
-                return Ok((Timed::new(stream, Limits::new(idle, deadline))?, address));
-            }
-            Err(error) => {
-                answered = true;
-                warn!("the paired computer did not answer at {address}: {error}");
-            }
+    for address in addresses.iter().filter_map(|address| address.parse().ok()) {
+        match dial(address, idle) {
+            Ok(stream) => return Ok((stream, address)),
+            Err(error) => warn!("the computer did not take a connection at {address}: {error}"),
         }
     }
-    // Its address in the network at home may have changed, which only a
-    // new pairing tells this device.
-    Err(VaultimeError::Offline(if answered {
-        "The computer did not answer. If it is on and in this network, it may have a new address there: remove it under Devices at home and pair again.".into()
-    } else {
-        "No address of the computer is known. Remove it under Devices at home and pair again."
-            .into()
-    }))
+    Err(VaultimeError::Offline(
+        "The computer did not answer. Check that both are in the same network and that the computer lets Vaultime take connections.".into(),
+    ))
+}
+
+/// A stream to the host of `pin`, whose pairing finds with `key`, where it
+/// answered when this device looked for it, and how it was found. Without
+/// an answer it dials nothing.
+fn dial_host(local: &Local, pin: &Pin, key: &FindKey) -> Result<(Timed, Found)> {
+    let hosts: Vec<Ipv4Addr> = pin
+        .addresses
+        .iter()
+        .filter_map(|address| address.parse().ok())
+        .collect();
+    let message = match look(key, &hosts, &pin.networks, &(local.networks)()) {
+        Looked::Found(found) => {
+            return dial(
+                found.answered.at.into(),
+                Duration::from_secs(PAIRING_IDLE_SECS),
+            )
+            .map(|stream| (stream, found))
+            .map_err(|error| {
+                warn!("the computer did not take a connection: {error}");
+                VaultimeError::Offline(FOUND_CLOSED.into())
+            });
+        }
+        Looked::NoHome => NO_HOME,
+        Looked::NotKnown => NOT_KNOWN,
+        Looked::Elsewhere => ELSEWHERE,
+        Looked::NoAnswer => NOT_HERE,
+    };
+    Err(VaultimeError::Offline(message.into()))
 }
 
 /// How the sync with a paired device went.
@@ -233,7 +291,7 @@ pub fn sync_with(local: &Local, device_id: &str, reading: Reading) -> Result<Syn
         .ok_or_else(|| VaultimeError::NotFound("That device is not paired.".into()))?;
     let result = sync_once(local, &pin, reading);
     // Play that came in reaches the pages even when the pins fail to write.
-    if let Ok((synced, ..)) = &result
+    if let Ok(Done { synced, .. }) = &result
         && synced
             .merged
             .as_ref()
@@ -251,12 +309,13 @@ pub fn sync_with(local: &Local, device_id: &str, reading: Reading) -> Result<Syn
             return;
         };
         match &result {
-            Ok((synced, addresses, went)) => {
-                note_merged(kept, synced.merged.as_ref(), now);
-                if !addresses.is_empty() {
-                    kept.addresses.clone_from(addresses);
+            Ok(done) => {
+                note_merged(kept, done.synced.merged.as_ref(), now);
+                if !done.addresses.is_empty() {
+                    kept.addresses.clone_from(&done.addresses);
                 }
-                if let Err(error) = went {
+                pins::remember(&mut kept.networks, done.met);
+                if let Err(error) = &done.went {
                     note_failed_half(kept, error);
                 }
             }
@@ -265,8 +324,8 @@ pub fn sync_with(local: &Local, device_id: &str, reading: Reading) -> Result<Syn
         }
     })?;
     (local.noted)();
-    let (synced, _, went) = result?;
-    went.map(|()| synced)
+    let done = result?;
+    done.went.map(|()| done.synced)
 }
 
 /// Syncs with every host this device paired with as a guest, one after
@@ -304,13 +363,18 @@ pub fn start_guest_syncs(local: std::sync::Arc<Local>) {
     }
 }
 
-/// One sync with the host `pin` names: what came in, where the host
-/// listens and how the sync went once both got past the greeting.
-fn sync_once(
-    local: &Local,
-    pin: &Pin,
-    reading: Reading,
-) -> Result<(Synced, Vec<String>, Result<()>)> {
+/// What one sync with a host came to once both got past the greeting.
+struct Done {
+    synced: Synced,
+    /// The host's addresses now.
+    addresses: Vec<String>,
+    /// The network at home this device met it in.
+    met: KnownNet,
+    went: Result<()>,
+}
+
+/// One sync with the host `pin` names.
+fn sync_once(local: &Local, pin: &Pin, reading: Reading) -> Result<Done> {
     let host_key = pin
         .key()
         .ok_or_else(|| VaultimeError::Invalid("The pin of that device is damaged.".into()))?;
@@ -325,7 +389,9 @@ fn sync_once(
             "Android keeps Vaultime from your computer at home. Allow Nearby devices for Vaultime in its settings.".into(),
         ));
     }
-    let (stream, dialed) = dial_any(&pin.addresses, Duration::from_secs(PAIRING_IDLE_SECS))?;
+    let key = FindKey::new(&host_key, &wire::public_of(&own));
+    let (stream, found) = dial_host(local, pin, &key)?;
+    let dialed = found.answered.at;
     let mut channel = wire::dial(stream, Pattern::Sync, &own, Some(&host_key), None)?;
     let (hello, asked) = sync::ask(
         &mut channel,
@@ -361,16 +427,16 @@ fn sync_once(
         warn!("the backup of {} did not merge here", merged.device_id);
     }
     // The address that answered first, as it likely answers next time.
-    let mut addresses = hello.addresses;
-    let dialed = dialed.to_string();
-    addresses.retain(|address| *address != dialed);
-    addresses.insert(0, dialed);
-    Ok((
-        Synced {
+    let first = dialed.ip().to_string();
+    Ok(Done {
+        synced: Synced {
             device_id: pin.device_id.clone(),
             merged,
         },
-        addresses,
+        addresses: pins::host_addresses(
+            std::iter::once(first.as_str()).chain(hello.addresses.iter().map(String::as_str)),
+        ),
+        met: KnownNet::of(&found.net),
         went,
-    ))
+    })
 }

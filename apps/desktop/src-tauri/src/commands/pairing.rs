@@ -25,7 +25,7 @@ use crate::db::connection::Database;
 use crate::error::VaultimeError;
 use crate::pairing::code::{self, ScanCode, TypedCode};
 use crate::pairing::device::{self, Local, PairedDevice, Synced};
-use crate::pairing::pins::{self, Role};
+use crate::pairing::pins::{self, KnownNet, Role};
 use crate::pairing::wire::{self, Key, Pattern};
 use crate::pairing::{Reading, own_key_noted, pair};
 
@@ -149,8 +149,15 @@ fn join(
         addresses,
         Duration::from_secs(PAIRING_APPROVE_SECS + PAIRING_IDLE_SECS),
     )?;
+    // The network it reaches the host from, the first one it looks for the
+    // host in.
+    let from = stream.local_addr().ok().map(|from| from.ip());
+    let met = (local.networks)()
+        .iter()
+        .find(|net| Some(std::net::IpAddr::V4(net.address)) == from)
+        .map(KnownNet::of);
     let channel = wire::dial(stream, pattern, &own, host, Some(psk))?;
-    let pin = pair::ask(channel, &me, dialed, &local.app.app_dir, &*local.db)?;
+    let pin = pair::ask(channel, &me, dialed, met, &local.app.app_dir, &*local.db)?;
     Ok(PairedDevice::from(&pin))
 }
 

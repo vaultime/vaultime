@@ -306,6 +306,7 @@ mod tests {
             last_sync: None,
             last_error: None,
             waiting: None,
+            networks: Vec::new(),
         }
     }
 

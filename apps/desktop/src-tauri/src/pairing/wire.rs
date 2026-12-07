@@ -167,6 +167,11 @@ impl Timed {
             .map_err(|error| VaultimeError::Offline(error.to_string()))?;
         Ok(Self { stream, limits })
     }
+
+    /// The address this side of the stream has.
+    pub fn local_addr(&self) -> io::Result<std::net::SocketAddr> {
+        self.stream.local_addr()
+    }
 }
 
 impl Read for Timed {

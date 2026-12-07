@@ -9,14 +9,14 @@
 //! waits for the one before it of the same guest to merge.
 
 use std::cell::RefCell;
-use std::net::{SocketAddr, TcpStream};
+use std::net::TcpStream;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use chrono::Utc;
 
 use super::device::Local;
-use super::net::home_address;
+use super::net::home_networks;
 use super::pins::{self, Pin};
 use super::sync::{self, Hello, UNPAIRED};
 use super::turns::{Turn, Turns};
@@ -241,12 +241,10 @@ fn serve_sync(
             return Err(error);
         }
     };
-    let addresses = home_address()
-        .map(|address| {
-            port(&local.app.app_dir).map(|port| vec![SocketAddr::from((address, port)).to_string()])
-        })
-        .transpose()?
-        .unwrap_or_default();
+    let addresses = home_networks()
+        .iter()
+        .map(|net| net.address.to_string())
+        .collect();
     let device_id = pin.borrow().device_id.clone();
     let mut syncing: Option<Turn<Key>> = None;
     let served = sync::serve(
@@ -338,6 +336,7 @@ mod tests {
             last_sync: None,
             last_error: None,
             waiting: None,
+            networks: Vec::new(),
         };
         let refused = AutoMerge {
             device_id: "phone".into(),

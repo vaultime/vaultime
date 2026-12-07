@@ -17,11 +17,12 @@ use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde::{Deserialize, Serialize};
 
+use super::answer::from_home;
 use super::net::HomeNet;
 use super::wire::Key;
-use crate::constants::PAIRING_KNOWN_NETWORKS;
 #[cfg(unix)]
 use crate::constants::PRIVATE_FILE_MODE;
+use crate::constants::{PAIRING_CODE_ADDRESSES, PAIRING_KNOWN_NETWORKS};
 use crate::error::{Result, VaultimeError};
 
 pub const PINS_FILE: &str = "paired-devices.json";
@@ -57,9 +58,13 @@ pub struct Pin {
     pub platform: String,
     /// Its static key, base64url.
     pub key: String,
-    /// Where a host listens, newest first.
+    /// A host's addresses, where it answered last first, without a port.
     #[serde(default)]
     pub addresses: Vec<String>,
+    /// The networks at home where this device met its host, newest first,
+    /// the only ones it looks for the host in.
+    #[serde(default)]
+    pub networks: Vec<KnownNet>,
     pub paired_at: String,
     #[serde(default)]
     pub last_sync: Option<String>,
@@ -113,6 +118,24 @@ pub fn remember(networks: &mut Vec<KnownNet>, net: KnownNet) {
     networks.retain(|known| (known.network, known.prefix) != (net.network, net.prefix));
     networks.insert(0, net);
     networks.truncate(PAIRING_KNOWN_NETWORKS);
+}
+
+/// The addresses a pin keeps of a host, in the order of `addresses`: each
+/// one a device at home may have once, without its port, at most
+/// `PAIRING_CODE_ADDRESSES`. The host names its port in each answer, and
+/// the other side's word never sends a probe anywhere else.
+pub fn host_addresses<'a>(addresses: impl IntoIterator<Item = &'a str>) -> Vec<String> {
+    let mut kept: Vec<Ipv4Addr> = Vec::new();
+    for address in addresses
+        .into_iter()
+        .filter_map(|address| address.parse::<Ipv4Addr>().ok())
+        .filter(|address| from_home((*address).into()))
+    {
+        if !kept.contains(&address) && kept.len() < PAIRING_CODE_ADDRESSES {
+            kept.push(address);
+        }
+    }
+    kept.iter().map(ToString::to_string).collect()
 }
 
 fn key_of(text: &str) -> Option<Key> {
@@ -238,6 +261,7 @@ mod tests {
             last_sync: None,
             last_error: None,
             waiting: None,
+            networks: Vec::new(),
         }
     }
 
@@ -264,6 +288,26 @@ mod tests {
         assert_eq!(pins.guest_with(&[3; 32]).unwrap().device_id, "phone");
         assert!(pins.guest_with(&[1; 32]).is_none());
         assert_eq!(pins.guest_with(&[2; 32]).unwrap().key(), Some([2; 32]));
+    }
+
+    #[test]
+    fn a_pin_keeps_a_hosts_home_addresses_once_without_a_port() {
+        let kept = host_addresses([
+            "192.168.1.20",
+            "192.168.1.20",
+            "192.168.1.21:45123",
+            "203.0.113.9",
+            "nas.local",
+            "fd00::1",
+            "10.0.0.5",
+            "169.254.1.2",
+            "172.16.0.3",
+            "172.16.0.4",
+        ]);
+        assert_eq!(
+            kept,
+            ["192.168.1.20", "10.0.0.5", "169.254.1.2", "172.16.0.3"]
+        );
     }
 
     #[test]
