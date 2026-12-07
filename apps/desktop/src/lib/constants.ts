@@ -292,7 +292,9 @@ const ARTWORK_EXTENSIONS = [
 ];
 /**
  * The same types for the file dialog. GTK on Linux matches extensions with
- * their case, so the upper case spelling is offered too.
+ * their case, so the upper case spelling is offered too. Android's picker
+ * offers the MIME types they name, so a phone shows no photo the core cannot
+ * read, like one in HEIC.
  */
 export const ARTWORK_DIALOG_EXTENSIONS = [
   ...ARTWORK_EXTENSIONS,

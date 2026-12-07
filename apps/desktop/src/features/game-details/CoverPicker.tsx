@@ -7,14 +7,14 @@ import { Crop, ImagePlus, Loader2, RefreshCw, Trash2, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { CoverCropDialog, type CropTarget } from "@/features/game-details/CoverCropDialog";
 import { ARTWORK_DIALOG_EXTENSIONS, PLAYER_ARTWORK_SOURCE } from "@/lib/constants";
-import { CAN, DEVICE, type OpenedFile, PHONE, openFile } from "@/lib/platform";
+import { CAN, DEVICE, type OpenedFile, openFile } from "@/lib/platform";
 import * as api from "@/lib/tauri";
 import type { GameAssetView } from "@/lib/types";
 import { cn, describeError } from "@/lib/utils";
 import { AsideSection } from "./Aside";
 
-/** What the picker offers for a cover: on a phone any image, as Android names it. */
-const IMAGE_FILES = [{ name: "Images", extensions: PHONE ? ["image/*"] : ARTWORK_DIALOG_EXTENSIONS }];
+/** What the picker offers for a cover: the types the core reads, on a phone too. */
+const IMAGE_FILES = [{ name: "Images", extensions: ARTWORK_DIALOG_EXTENSIONS }];
 
 /** The last part of a path, on Windows or Linux. */
 function fileName(path: string): string {

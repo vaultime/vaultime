@@ -27,19 +27,21 @@ describe("the cover picker", () => {
     platform.CAN.saveFiles = true;
   });
 
-  it("lets a phone pick any image through Android's picker and lets go of a copy it cannot open", async () => {
+  it("lets a phone pick the types the core reads and lets go of a copy it cannot open", async () => {
     const release = vi.fn(async () => {});
-    platform.openFile.mockResolvedValue({ path: "/cache/documents/1/photo.heic", name: "photo.heic", release });
-    mocked.openArtworkFile.mockRejectedValue("failed to detect image format");
+    platform.openFile.mockResolvedValue({ path: "/cache/documents/1/broken.png", name: "broken.png", release });
+    mocked.openArtworkFile.mockRejectedValue("failed to decode image");
     renderPicker();
 
     fireEvent.click(screen.getByRole("button", { name: "Add image" }));
     expect(await screen.findByRole("alert")).toBeTruthy();
-    expect(platform.openFile).toHaveBeenCalledWith({
-      title: "Choose a cover image",
-      filters: [{ name: "Images", extensions: ["image/*"] }],
-    });
-    expect(mocked.openArtworkFile).toHaveBeenCalledWith("/cache/documents/1/photo.heic");
+    expect(platform.openFile).toHaveBeenCalledWith({ title: "Choose a cover image", filters: [expect.anything()] });
+    // Android's picker offers the MIME types these name, so a HEIC photo, which the core cannot read, is not offered.
+    const [{ filters }] = platform.openFile.mock.calls[0] as [{ filters: { extensions: string[] }[] }];
+    expect(filters[0].extensions).toEqual(expect.arrayContaining(["png", "jpg", "webp", "svg"]));
+    expect(filters[0].extensions).not.toContain("heic");
+    expect(filters[0].extensions).not.toContain("image/*");
+    expect(mocked.openArtworkFile).toHaveBeenCalledWith("/cache/documents/1/broken.png");
     expect(release).toHaveBeenCalledTimes(1);
   });
 
