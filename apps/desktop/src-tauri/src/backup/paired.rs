@@ -233,8 +233,12 @@ fn held_head(app_dir: &Path, device_id: &str) -> Option<ledger::Head> {
 /// the backup a sync tells the device it needs no more. Ids, not times, as
 /// a device's clock may run ahead for a while. One that failed in a way the
 /// next try may not is asked for again, and so is one whose wait may be
-/// over or once Vaultime started again.
+/// over or once Vaultime started again, and one whose images did not all
+/// fit into one sync, so the rest come with the next.
 pub fn since(db: &Database, app_dir: &Path, device_id: &str) -> Option<String> {
+    if lacks_images(app_dir, device_id) {
+        return None;
+    }
     let retry = folder_of(app_dir, device_id).ok().and_then(|folder| {
         HELD_WAITS
             .lock()
@@ -247,6 +251,24 @@ pub fn since(db: &Database, app_dir: &Path, device_id: &str) -> Option<String> {
         .then(|| held(app_dir, device_id))
         .flatten()
         .or_else(|| merge::merged(db).remove(device_id)?.paired)
+}
+
+/// Whether the backup `device_id` handed over lists images that did not
+/// come, as more than fit into one sync.
+fn lacks_images(app_dir: &Path, device_id: &str) -> bool {
+    let Ok(folder) = folder_of(app_dir, device_id) else {
+        return false;
+    };
+    let Ok(manifest) = super::read_manifest(&folder.join(BACKUP)) else {
+        return false;
+    };
+    let artwork = folder.join(SYNC_ARTWORK_DIR);
+    manifest.files.iter().any(|file| {
+        is_artwork_path(&file.path)
+            && is_checksum(&file.sha256)
+            && file.bytes <= PAIRING_ARTWORK_BYTES
+            && !artwork.join(&file.sha256).is_file()
+    })
 }
 
 /// A backup that comes in from a paired device.
@@ -854,6 +876,33 @@ mod tests {
             app_dir,
             device_id,
             Retry::after(db, device_id, before, Err(&refused)),
+        );
+    }
+
+    #[test]
+    fn a_backup_whose_images_did_not_all_come_is_asked_for_again() {
+        let laptop = Pc::new("laptop");
+        let phone = Pc::new("phone");
+        let outgoing = handed_over(&laptop);
+        let app_dir = &phone.context.app_dir;
+        let mut first = incoming(app_dir, "laptop", outgoing.manifest.clone()).unwrap();
+        // The cover did not fit into this sync.
+        first
+            .wanted
+            .retain(|index| outgoing.files[*index].path == DATABASE_FILE);
+        bring(&mut first, &outgoing);
+        first.finish().unwrap();
+        phone.act();
+        waits_for_a_newer(&phone.db, app_dir, "laptop");
+        assert_eq!(since(&phone.db, app_dir, "laptop"), None);
+
+        let mut again = incoming(app_dir, "laptop", outgoing.manifest.clone()).unwrap();
+        assert_eq!(again.wanted().len(), 2, "the database and the cover");
+        bring(&mut again, &outgoing);
+        again.finish().unwrap();
+        assert_eq!(
+            since(&phone.db, app_dir, "laptop"),
+            Some(outgoing.backup_id)
         );
     }
 
