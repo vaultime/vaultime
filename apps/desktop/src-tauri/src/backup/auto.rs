@@ -457,9 +457,18 @@ pub fn back_up_to_sync_folder(
     Ok(backup)
 }
 
-/// The folder automatic backups go to, made when it is not there yet.
+/// The folder automatic backups go to, made when it is the one in the data
+/// folder. One the player picked is never made, so a drive that is away does
+/// not fill up the system disk instead, as a Mac would under `/Volumes`.
 fn made_folder(db: &Database, app_context: &AppContext) -> Result<PathBuf> {
-    made(folder(db, &app_context.app_dir))
+    let folder = folder(db, &app_context.app_dir);
+    if folder != app_context.app_dir.join(AUTO_BACKUP_DIR) && !folder.is_dir() {
+        return Err(VaultimeError::Backup(format!(
+            "the folder for automatic backups, {}, is not there, as when its drive is away",
+            folder.display()
+        )));
+    }
+    made(folder)
 }
 
 /// The folder in Vaultime's data folder for the backups that stay with this
@@ -729,6 +738,11 @@ mod tests {
             &elsewhere.to_string_lossy(),
         )
         .unwrap();
+        // A picked folder that is away is never made.
+        let away = back_up_if_due(&db, &assets, &context, hour).unwrap_err();
+        assert!(away.to_string().contains("is not there"), "{away}");
+        assert!(!elsewhere.exists());
+        fs::create_dir_all(&elsewhere).unwrap();
         assert!(
             back_up_if_due(&db, &assets, &context, hour)
                 .unwrap()
@@ -1178,9 +1192,7 @@ mod tests {
     #[test]
     fn a_daily_backup_that_fails_shows_first_in_the_history_until_one_gets_through() {
         let pc = crate::backup::testing::Pc::new("study");
-        let blocked = pc.context.app_dir.join("blocked");
-        fs::write(&blocked, b"a file where the folder should be").unwrap();
-        let picked = blocked.join("backups");
+        let picked = pc.context.app_dir.join("unplugged");
         settings::set_setting(
             &pc.db,
             AUTO_BACKUP_FOLDER_SETTING,
@@ -1194,7 +1206,7 @@ mod tests {
         let failed = failed_check(&pc.db, &pc.context.app_dir).unwrap();
         let label = failed.restore_point_label.unwrap();
         assert!(
-            label.starts_with("Automatic backup failed: Could not create the backup folder"),
+            label.starts_with("Automatic backup failed: The folder for automatic backups"),
             "{label}"
         );
         assert!(
@@ -1206,7 +1218,7 @@ mod tests {
             Some(picked.to_string_lossy().into_owned())
         );
 
-        fs::remove_file(&blocked).unwrap();
+        fs::create_dir_all(&picked).unwrap();
         back_up_if_due(&pc.db, &pc.assets, &pc.context, Duration::ZERO)
             .unwrap()
             .unwrap();
