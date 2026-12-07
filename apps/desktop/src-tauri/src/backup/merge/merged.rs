@@ -79,6 +79,34 @@ fn note(heads: &mut Vec<Head>, held: &[Head], signs_with: &str) {
     }
 }
 
+/// Each entry of a stored map that reads, by device. One that does not read
+/// is logged and left out, so it costs only its own device's record.
+fn read_each<T: serde::de::DeserializeOwned>(db: &Database, key: &str) -> HashMap<String, T> {
+    let stored = settings::get_setting(db, key)
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    let entries: HashMap<String, serde_json::Value> = match serde_json::from_str(&stored) {
+        Ok(entries) => entries,
+        Err(error) => {
+            if !stored.is_empty() {
+                warn!("could not read {key}: {error}");
+            }
+            return HashMap::new();
+        }
+    };
+    entries
+        .into_iter()
+        .filter_map(|(device, entry)| match serde_json::from_value(entry) {
+            Ok(read) => Some((device, read)),
+            Err(error) => {
+                warn!("could not read the entry of {device} in {key}: {error}");
+                None
+            }
+        })
+        .collect()
+}
+
 /// The cloud's entries of a device as stored, or the one entry a build
 /// before 0.8 noted.
 #[derive(Deserialize)]
@@ -99,11 +127,7 @@ enum Stored {
 
 /// What this device merged of each other device, by device.
 pub(crate) fn merged(db: &Database) -> HashMap<String, Merged> {
-    settings::get_setting(db, MERGED_BACKUPS_SETTING)
-        .ok()
-        .flatten()
-        .and_then(|stored| serde_json::from_str::<HashMap<String, Stored>>(&stored).ok())
-        .unwrap_or_default()
+    read_each::<Stored>(db, MERGED_BACKUPS_SETTING)
         .into_iter()
         .map(|(device, stored)| {
             let record = match stored {
@@ -118,11 +142,7 @@ pub(crate) fn merged(db: &Database) -> HashMap<String, Merged> {
 /// The newest entry of each key's ledger the cloud backups merged here held,
 /// by device.
 pub(crate) fn merged_heads(db: &Database) -> HashMap<String, Vec<Head>> {
-    settings::get_setting(db, MERGED_HEADS_SETTING)
-        .ok()
-        .flatten()
-        .and_then(|stored| serde_json::from_str::<HashMap<String, StoredHeads>>(&stored).ok())
-        .unwrap_or_default()
+    read_each::<StoredHeads>(db, MERGED_HEADS_SETTING)
         .into_iter()
         .map(|(device, stored)| {
             let heads = match stored {
@@ -236,5 +256,22 @@ mod tests {
             heads,
             [head("k2", 2), head("k3", 9), head("k0", 3), head("k1", 6)]
         );
+    }
+
+    #[test]
+    fn an_entry_that_does_not_read_costs_only_its_own_device() {
+        let db = crate::playtime::testing::database();
+        let stored =
+            r#"{"laptop":{"cloud":"b1"},"phone":{"cloud":7},"deck":"2026-11-20T10:00:00Z"}"#;
+        settings::set_setting(&db, MERGED_BACKUPS_SETTING, stored).unwrap();
+        let read = merged(&db);
+        assert_eq!(read["laptop"].cloud.as_deref(), Some("b1"));
+        assert!(!read.contains_key("phone"));
+        assert!(read.contains_key("deck"));
+        let heads = r#"{"laptop":[{"key":"k1","sequence":4,"hash":"h"}],"phone":"broken"}"#;
+        settings::set_setting(&db, MERGED_HEADS_SETTING, heads).unwrap();
+        let read = merged_heads(&db);
+        assert_eq!(read["laptop"].len(), 1);
+        assert!(!read.contains_key("phone"));
     }
 }
