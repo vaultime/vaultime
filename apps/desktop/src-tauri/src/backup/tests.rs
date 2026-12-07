@@ -932,6 +932,70 @@ fn a_backup_lists_what_it_holds_and_links_only_unchanged_artwork() {
 }
 
 #[test]
+fn a_backup_puts_a_sound_image_back_into_the_older_backups_that_share_a_bad_one() {
+    let fixture = Fixture::new();
+    let folder = fixture.context.app_dir.join("auto");
+    fs::create_dir_all(&folder).unwrap();
+    // Each under a name of its own, as two may start within a second.
+    let back_up = |name: &str, previous: Option<&Path>| {
+        let summary = export_backup_to(
+            &fixture.db,
+            &fixture.assets,
+            &fixture.context,
+            &folder,
+            name,
+            previous,
+        )
+        .unwrap();
+        PathBuf::from(summary.backup_path)
+    };
+    let cover = |backup: &Path| {
+        backup
+            .join(ASSET_CACHE_DIR)
+            .join(&fixture.game_id)
+            .join("cover.png")
+    };
+    // Whether a backup holds every file as its manifest lists it.
+    let sound = |backup: &Path| {
+        let listed: Vec<(String, u64, String)> = read_manifest(backup)
+            .unwrap()
+            .files
+            .into_iter()
+            .map(|file| (file.path, file.bytes, file.sha256))
+            .collect();
+        let read_again: Vec<(String, u64, String)> = collect_backup_files(backup)
+            .unwrap()
+            .into_iter()
+            .filter(|file| file.path != BACKUP_MANIFEST_FILE)
+            .map(|file| (file.path, file.bytes, file.sha256))
+            .collect();
+        listed == read_again
+    };
+
+    let first = back_up("vaultime-first", None);
+    let second = back_up("vaultime-second", Some(&first));
+    // The one file both hold goes bad.
+    fs::write(cover(&first), b"cov3r").unwrap();
+    assert_eq!(fs::read(cover(&second)).unwrap(), b"cov3r");
+    let third = back_up("vaultime-third", Some(&second));
+    for backup in [&first, &second, &third] {
+        assert_eq!(fs::read(cover(backup)).unwrap(), b"cover");
+        assert!(sound(backup), "{}", backup.display());
+    }
+
+    // Gone from the newest, as a bad one goes when it reaches the sync
+    // folder, and bad in the older ones that share it.
+    fs::write(cover(&first), b"cov3r").unwrap();
+    fs::remove_file(cover(&third)).unwrap();
+    let fourth = back_up("vaultime-fourth", Some(&third));
+    for backup in [&first, &second, &third, &fourth] {
+        assert_eq!(fs::read(cover(backup)).unwrap(), b"cover");
+        assert!(sound(backup), "{}", backup.display());
+    }
+    fixture.finish();
+}
+
+#[test]
 fn leaves_out_damaged_artwork_but_restores_the_rest() {
     let fixture = Fixture::new().back_up();
     let cover = fixture

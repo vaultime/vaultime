@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+use super::manifest::read_manifest;
 use super::{BACKUP_MANIFEST_FILE, BackupFileEntry, LocalBackupManifest, LocalBackupSummary};
 use crate::assets::is_plain_name;
 use crate::constants::{
@@ -9,6 +10,7 @@ use crate::constants::{
 };
 use crate::error::{Result, VaultimeError};
 use sha2::{Digest, Sha256};
+use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -98,7 +100,8 @@ fn collect_files(backup_dir: &Path, beside_artwork: bool) -> Result<Vec<BackupFi
 /// instead, so it is stored once however many backups share it. An image
 /// and its earlier copy are read once each, and the new copy never. Where
 /// links do not work, for example across drives or on FAT, the file is
-/// copied, read once.
+/// copied, read once. An earlier copy that went bad or missing gets the
+/// fresh one back, see `Earlier::repair`.
 pub(super) fn copy_artwork(
     cache_dir: &Path,
     backup_dir: &Path,
@@ -109,10 +112,7 @@ pub(super) fn copy_artwork(
     if !cache_dir.exists() {
         return Ok(Vec::new());
     }
-    let mut earlier = previous_backup.map(|previous| Earlier {
-        artwork: previous.join(ASSET_CACHE_DIR),
-        links: true,
-    });
+    let mut earlier = previous_backup.map(Earlier::new);
     let mut files = Vec::new();
 
     for entry in WalkDir::new(cache_dir).min_depth(1) {
@@ -146,11 +146,8 @@ pub(super) fn copy_artwork(
             "{ASSET_CACHE_DIR}/{}",
             relative_path.to_string_lossy().replace('\\', "/")
         );
-        let (bytes, sha256) = match earlier
-            .as_mut()
-            .and_then(|earlier| earlier.link(entry.path(), relative_path, &target_path))
-        {
-            Some(known) => known,
+        let (bytes, sha256) = match earlier.as_mut() {
+            Some(earlier) => earlier.take(entry.path(), &path, relative_path, &target_path)?,
             None => copy_hashed(entry.path(), &target_path)?,
         };
         files.push(BackupFileEntry {
@@ -160,6 +157,9 @@ pub(super) fn copy_artwork(
         });
     }
 
+    if let Some(earlier) = &earlier {
+        earlier.repair();
+    }
     Ok(files)
 }
 
@@ -172,34 +172,148 @@ fn make_dir(path: &Path) -> Result<()> {
     })
 }
 
-/// The artwork folder of an earlier backup to link unchanged artwork from,
-/// and whether links work there.
+/// An earlier backup to link unchanged artwork from: its folder, whether
+/// links work there, the PC that made it, the checksum its manifest lists
+/// for each file, and the images whose copy there went bad or missing, each
+/// by its checksum with the fresh copy.
 struct Earlier {
-    artwork: PathBuf,
+    backup_dir: PathBuf,
     links: bool,
+    device: Option<String>,
+    listed: HashMap<String, String>,
+    lost: Vec<(String, PathBuf)>,
 }
 
 impl Earlier {
-    /// Links the earlier copy of the file at `source`, at `relative` in the
-    /// artwork folder, to `target` when both hold the same bytes, and returns
-    /// their size and checksum. Both are read, as an earlier copy whose bytes
-    /// went bad without a change of size or time must never be linked under
-    /// the good checksum. Once a link fails, the rest are copied without
-    /// reading their earlier copies.
-    fn link(&mut self, source: &Path, relative: &Path, target: &Path) -> Option<(u64, String)> {
-        let earlier = self.artwork.join(relative);
-        let metadata = fs::symlink_metadata(&earlier).ok()?;
-        if !self.links || !metadata.is_file() || fs::metadata(source).ok()?.len() != metadata.len()
-        {
-            return None;
+    fn new(backup_dir: &Path) -> Self {
+        let manifest = read_manifest(backup_dir).ok();
+        Self {
+            backup_dir: backup_dir.to_path_buf(),
+            links: true,
+            device: manifest
+                .as_ref()
+                .map(|manifest| manifest.source_device_id.clone()),
+            listed: manifest
+                .into_iter()
+                .flat_map(|manifest| manifest.files)
+                .map(|file| (file.path, file.sha256))
+                .collect(),
+            lost: Vec::new(),
         }
-        let read = hash_file(source).ok()?;
-        if hash_file(&earlier).ok()? != read {
-            return None;
-        }
-        self.links = fs::hard_link(&earlier, target).is_ok();
-        self.links.then_some(read)
     }
+
+    /// Links the earlier copy of the file at `source`, listed as `path` and
+    /// at `relative` in the artwork folder, to `target` when both hold the
+    /// same bytes, else copies it, and returns its size and checksum. Both
+    /// are read, as an earlier copy whose bytes went bad without a change of
+    /// size or time must never be linked under the good checksum. Once a link
+    /// fails, the rest are copied without reading their earlier copies. An
+    /// earlier copy listed with the bytes copied that holds others or is gone
+    /// is noted for `repair`.
+    fn take(
+        &mut self,
+        source: &Path,
+        path: &str,
+        relative: &Path,
+        target: &Path,
+    ) -> Result<(u64, String)> {
+        let earlier = self.backup_dir.join(ASSET_CACHE_DIR).join(relative);
+        let held = fs::symlink_metadata(&earlier)
+            .ok()
+            .filter(fs::Metadata::is_file);
+        let mut held_read = None;
+        if self.links
+            && let Some(metadata) = &held
+            && fs::metadata(source).is_ok_and(|source| source.len() == metadata.len())
+            && let (Ok(read), Ok(earlier_read)) = (hash_file(source), hash_file(&earlier))
+        {
+            if read == earlier_read {
+                self.links = fs::hard_link(&earlier, target).is_ok();
+                if self.links {
+                    return Ok(read);
+                }
+            }
+            held_read = Some(earlier_read);
+        }
+        let copied = copy_hashed(source, target)?;
+        let went_bad = held.is_none_or(|metadata| {
+            metadata.len() != copied.0 || held_read.is_some_and(|read| read != copied)
+        });
+        if went_bad && self.listed.get(path) == Some(&copied.1) {
+            self.lost.push((copied.1.clone(), target.to_path_buf()));
+        }
+        Ok(copied)
+    }
+
+    /// Puts the fresh copy of each image `take` noted in place of every copy
+    /// that went bad or missing in the backups of the same PC beside the
+    /// earlier one, which hard links let share one bad file, so restoring any
+    /// of them brings the image back. A copy that holds the right bytes stays.
+    fn repair(&self) {
+        let (Some(device), Some(folder)) = (&self.device, self.backup_dir.parent()) else {
+            return;
+        };
+        let fresh: HashMap<&str, &Path> = self
+            .lost
+            .iter()
+            .map(|(sha256, copy)| (sha256.as_str(), copy.as_path()))
+            .collect();
+        if fresh.is_empty() {
+            return;
+        }
+        let Ok(backups) = fs::read_dir(folder) else {
+            return;
+        };
+        for backup in backups.flatten().map(|entry| entry.path()) {
+            // The new backup has no manifest yet.
+            let Ok(manifest) = read_manifest(&backup) else {
+                continue;
+            };
+            if manifest.source_device_id != *device {
+                continue;
+            }
+            for file in &manifest.files {
+                let (Some(good), Ok(at)) = (
+                    fresh.get(file.sha256.as_str()),
+                    resolve_manifest_file_path(&backup, &file.path),
+                ) else {
+                    continue;
+                };
+                let sound =
+                    hash_file(&at).is_ok_and(|read| read == (file.bytes, file.sha256.clone()));
+                if sound || !is_artwork_path(&file.path) {
+                    continue;
+                }
+                match put_in_place(good, &at) {
+                    Ok(()) => log::info!(
+                        "put a sound copy of {} back into {}",
+                        file.path,
+                        backup.display()
+                    ),
+                    Err(error) => log::warn!(
+                        "could not put a sound copy of {} back into {}: {error}",
+                        file.path,
+                        backup.display()
+                    ),
+                }
+            }
+        }
+    }
+}
+
+/// Puts `good` at `at` through a passing name, as a link where links work.
+fn put_in_place(good: &Path, at: &Path) -> std::io::Result<()> {
+    if let Some(folder) = at.parent() {
+        fs::create_dir_all(folder)?;
+    }
+    let passing = at.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
+    let placed = fs::hard_link(good, &passing)
+        .or_else(|_| fs::copy(good, &passing).map(|_| ()))
+        .and_then(|()| fs::rename(&passing, at));
+    if placed.is_err() {
+        let _ = fs::remove_file(&passing);
+    }
+    placed
 }
 
 #[cfg(test)]

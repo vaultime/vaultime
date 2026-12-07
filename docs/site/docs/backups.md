@@ -23,6 +23,8 @@ Restore from a file
 
 **History** lists the latest backups with their time.
 
+Automatic backups keep an image that did not change in one file they share. When a new backup finds that file damaged or gone, it copies the image afresh and puts the sound copy back into every backup of this PC in that folder, so restoring an older one brings the image back.
+
 ### On a phone
 
 A phone picks no folders, so Settings, Local backups there saves and restores one file through Android's file picker, which reaches your phone's storage, Downloads, a USB stick or a cloud drive app you have.
