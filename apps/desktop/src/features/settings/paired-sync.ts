@@ -9,9 +9,8 @@ let again = false;
 
 /**
  * Syncs a phone with the computers it paired with. Asked while a sync runs,
- * it syncs once more after it, as a computer turns away a second sync of the
- * same device and the play that asked may have come after the backup that
- * one took. Resolves once no sync runs.
+ * it syncs once more after it, as the play that asked may have come after
+ * the backup that one took. Resolves once no sync runs.
  */
 export function syncPaired(): Promise<void> {
   if (running) {

@@ -21,6 +21,7 @@ use crate::backup::testing::Pc;
 use crate::constants::{ASSET_CACHE_DIR, DATABASE_FILE};
 use crate::db::connection::Database;
 use crate::db::repo::map_db;
+use crate::error::VaultimeError;
 
 const HOST_KEY: Key = [5; 32];
 const GUEST_KEY: Key = [6; 32];
@@ -278,4 +279,103 @@ fn a_guest_the_host_did_not_pin_gets_nothing_and_notes_why() {
         Some(failed.user_message())
     );
     assert_ne!(failed.user_message(), failed.to_string());
+}
+
+/// A host with play, and a guest with the key `key` paired with it, the
+/// host listening on the returned port.
+fn paired(key: Key) -> (Device, Device, TcpListener) {
+    let host = Device::new("host", HOST_KEY);
+    let guest = Device::new("guest", key);
+    host.act();
+    let game = host.pc.game("Velvet Static", None);
+    host.pc.play(&game, 40);
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    host.pin(&guest, Role::Guest, Vec::new());
+    guest.pin(
+        &host,
+        Role::Host,
+        vec![listener.local_addr().unwrap().to_string()],
+    );
+    (host, guest, listener)
+}
+
+#[test]
+fn a_sync_right_behind_another_of_the_same_guest_waits_for_its_turn() {
+    // Long enough for the wait to show, far below the host's.
+    const HELD: Duration = Duration::from_millis(300);
+    // A key of its own, as the host gives each key one turn at a time.
+    let (host, guest, listener) = paired([9; 32]);
+    // The turn of the sync before, which still merges.
+    let merging = host::hold_turn(wire::public_of(&guest.key));
+    let started = Instant::now();
+    let synced = thread::scope(|scope| {
+        scope.spawn(move || {
+            thread::sleep(HELD);
+            drop(merging);
+        });
+        sync(&host, &guest, &listener)
+    });
+    assert!(started.elapsed() >= HELD);
+    let merged = synced.merged.expect("the host handed over its play");
+    assert_eq!(merged.sessions_added, 1);
+    let kept = pins::load(&guest.local.app.app_dir).unwrap();
+    assert_eq!(kept.hosts().next().unwrap().last_error, None);
+}
+
+#[test]
+fn a_busy_host_says_so_and_the_guest_notes_no_failure() {
+    let (host, guest, listener) = paired([10; 32]);
+    let _merging = host::hold_turn(wire::public_of(&guest.key));
+    let refused = thread::scope(|scope| {
+        let served = scope.spawn(|| {
+            host.act();
+            host::TEST_QUEUE.set(Some(Duration::from_millis(50)));
+            let (stream, _) = listener.accept().unwrap();
+            host::serve_one(stream, &host.local)
+        });
+        guest.act();
+        let refused = device::sync_with(&guest.local, "host").unwrap_err();
+        assert!(served.join().unwrap().is_err());
+        refused
+    });
+    assert!(matches!(refused, VaultimeError::Busy(_)), "{refused}");
+    assert_eq!(guest.sessions(), 0);
+    let kept = pins::load(&guest.local.app.app_dir).unwrap();
+    let pin = kept.hosts().next().unwrap();
+    assert_eq!((&pin.last_sync, &pin.last_error), (&None, &None));
+}
+
+#[test]
+fn syncs_with_one_host_asked_for_at_once_take_turns() {
+    let (host, guest, listener) = paired([11; 32]);
+    let mut merged: Vec<Option<usize>> = thread::scope(|scope| {
+        let served = scope.spawn(|| {
+            host.act();
+            for _ in 0..2 {
+                let (stream, _) = listener.accept().unwrap();
+                host::serve_one(stream, &host.local).unwrap();
+            }
+        });
+        let syncs: Vec<_> = (0..2)
+            .map(|_| {
+                scope.spawn(|| {
+                    guest.act();
+                    device::sync_with(&guest.local, "host").unwrap()
+                })
+            })
+            .collect();
+        let merged = syncs
+            .into_iter()
+            .map(|sync| {
+                let synced = sync.join().unwrap();
+                synced.merged.map(|merged| merged.sessions_added)
+            })
+            .collect();
+        served.join().unwrap();
+        merged
+    });
+    // The one that followed knew what the first took, so nothing came twice.
+    merged.sort();
+    assert_eq!(merged, [None, Some(1)]);
+    assert_eq!(guest.sessions(), 1);
 }

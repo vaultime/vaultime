@@ -786,6 +786,11 @@ pub const PAIRING_CONNECTION_SECS: u64 = 10 * 60;
 pub const PAIRING_APPROVE_SECS: u64 = 2 * 60;
 /// Syncs a host serves at once.
 pub const PAIRING_SYNCS_AT_ONCE: usize = 4;
+/// How long a host lets a device's sync wait for the one before it,
+/// like the sync after a phone's read right behind the one on coming to
+/// the front. Half the time the device waits for an answer, which leaves
+/// the rest for the backup it is handed.
+pub const PAIRING_SYNC_QUEUE_SECS: u64 = PAIRING_IDLE_SECS / 2;
 /// Connections a host takes at once that have not finished the handshake.
 pub const PAIRING_HANDSHAKES_AT_ONCE: usize = 8;
 /// The range a host picks its port from once, below the dynamic range,

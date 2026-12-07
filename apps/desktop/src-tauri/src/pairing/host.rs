@@ -5,13 +5,12 @@
 //! open and a sync of a pinned guest, nothing else. A connection holds one
 //! of a few places for handshakes, and only the handshake's time, until the
 //! guest's first frame decrypts. Then it takes one of a few places for
-//! syncs and pairings and the time a whole sync may take. A guest that
-//! syncs already gets no second one.
+//! syncs and pairings and the time a whole sync may take. A guest's sync
+//! waits for the one before it of the same guest to merge.
 
 use std::collections::HashSet;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream, UdpSocket};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use chrono::Utc;
@@ -19,6 +18,7 @@ use chrono::Utc;
 use super::device::Local;
 use super::pins::{self, key_text};
 use super::sync::{self, Hello};
+use super::turns::{Turn, Turns};
 use super::wire::{self, Key, Limits, Pattern, Timed};
 use super::{own_key, pair};
 use crate::backup::cloud_merge::AutoMerge;
@@ -26,7 +26,7 @@ use crate::backup::paired;
 use crate::constants::{
     PAIRING_BACKUP_MIN_AGE_SECS, PAIRING_CONNECTION_SECS, PAIRING_HANDSHAKE_SECS,
     PAIRING_HANDSHAKES_AT_ONCE, PAIRING_IDLE_SECS, PAIRING_PORT_HIGHEST, PAIRING_PORT_LOWEST,
-    PAIRING_SYNCS_AT_ONCE,
+    PAIRING_SYNC_QUEUE_SECS, PAIRING_SYNCS_AT_ONCE,
 };
 use crate::error::{Result, VaultimeError};
 
@@ -37,7 +37,27 @@ const PROBE: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1)
 static HANDSHAKES: AtomicUsize = AtomicUsize::new(0);
 static SYNCS: AtomicUsize = AtomicUsize::new(0);
 /// The guests syncing now, by key.
-static SYNCING: Mutex<Option<HashSet<Key>>> = Mutex::new(None);
+static SYNCING: Turns<Key> = Turns::new();
+
+#[cfg(test)]
+thread_local! {
+    /// How long a test's host lets a guest's sync wait for its turn.
+    pub(super) static TEST_QUEUE: std::cell::Cell<Option<Duration>> = const { std::cell::Cell::new(None) };
+}
+
+/// Holds a guest's turn as a sync of it would.
+#[cfg(test)]
+pub(super) fn hold_turn(guest: Key) -> Turn<Key> {
+    SYNCING.take(guest, Duration::ZERO).expect("a free turn")
+}
+
+fn queue_wait() -> Duration {
+    #[cfg(test)]
+    if let Some(wait) = TEST_QUEUE.get() {
+        return wait;
+    }
+    Duration::from_secs(PAIRING_SYNC_QUEUE_SECS)
+}
 
 /// This PC's address in the network at home: the one it sends from on its
 /// default route, when that is a private one. Mesh VPN ranges and link-local
@@ -194,21 +214,6 @@ pub(super) fn note_merged(pin: &mut pins::Pin, merged: Option<&AutoMerge>, now: 
     }
 }
 
-/// Lets a guest's key go when its sync ends.
-struct Syncing(Key);
-
-impl Drop for Syncing {
-    fn drop(&mut self) {
-        if let Some(syncing) = SYNCING
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .as_mut()
-        {
-            syncing.remove(&self.0);
-        }
-    }
-}
-
 fn serve_sync(
     mut channel: wire::Channel<Timed>,
     local: &Local,
@@ -225,18 +230,19 @@ fn serve_sync(
         })
         .transpose()?
         .unwrap_or_default();
-    let mut syncing = None;
+    let mut syncing: Option<Turn<Key>> = None;
     let took = sync::serve(
         &mut channel,
         &Hello { addresses },
         || {
             // Only now did the guest prove itself, so only now does it count.
-            let mut guard = SYNCING.lock().unwrap_or_else(PoisonError::into_inner);
-            if !guard.get_or_insert_with(HashSet::new).insert(key) {
-                return Err(VaultimeError::Busy("That device syncs already.".into()));
-            }
-            syncing = Some(Syncing(key));
-            drop(guard);
+            // Its turn lasts through the merge, so the next sync of it, like
+            // the one after a phone's read, names what that merge took in.
+            syncing = Some(
+                SYNCING
+                    .take(key, queue_wait())
+                    .ok_or_else(|| VaultimeError::Busy("That device syncs already.".into()))?,
+            );
             proving.proven()?;
             paired::outgoing(
                 &local.db,

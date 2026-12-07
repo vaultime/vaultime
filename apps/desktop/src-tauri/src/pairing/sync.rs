@@ -6,7 +6,8 @@
 //! devices, the host first: the side that takes says which backup of the
 //! other it merged last, the side that hands over sends nothing when it has
 //! nothing newer, else the manifest, the taker names the files it lacks and
-//! gets those. Each merges what it took once the connection is closed.
+//! gets those. Each merges what it took once the connection is closed. A
+//! host that cannot go on says why before it closes.
 
 use std::collections::BTreeSet;
 use std::fs::{self, File};
@@ -31,6 +32,7 @@ const WANT: u8 = 14;
 const FILE: u8 = 15;
 const DATA: u8 = 16;
 const DONE: u8 = 17;
+const REFUSED: u8 = 18;
 
 /// What a host tells its guest first.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -45,12 +47,45 @@ struct Since {
     since: Option<String>,
 }
 
+/// Why a host ended a sync early.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Refusal {
+    /// It syncs with too many devices, or still with this one.
+    Busy,
+    /// Something failed on its side, as its message says.
+    Failed(String),
+}
+
+impl From<Refusal> for VaultimeError {
+    fn from(refusal: Refusal) -> Self {
+        match refusal {
+            Refusal::Busy => VaultimeError::Busy(
+                "The computer is busy with another sync. Try again in a moment.".into(),
+            ),
+            Refusal::Failed(message) => {
+                VaultimeError::Backup(format!("The computer could not finish the sync. {message}"))
+            }
+        }
+    }
+}
+
 fn unexpected() -> VaultimeError {
     VaultimeError::Invalid("The other device sent something out of turn.".into())
 }
 
+/// The next frame, or why the other side ended the sync.
+fn receive<S: Read + Write>(channel: &mut Channel<S>) -> Result<(u8, Vec<u8>)> {
+    let (kind, data) = channel.receive()?;
+    if kind == REFUSED {
+        let refusal: Refusal = serde_json::from_slice(&data).map_err(|_| unexpected())?;
+        return Err(refusal.into());
+    }
+    Ok((kind, data))
+}
+
 fn expect<S: Read + Write>(channel: &mut Channel<S>, kind: u8) -> Result<Vec<u8>> {
-    match channel.receive()? {
+    match receive(channel)? {
         (received, data) if received == kind => Ok(data),
         _ => Err(unexpected()),
     }
@@ -168,7 +203,7 @@ pub fn take_in<S: Read + Write>(
     since: Option<String>,
 ) -> Result<Option<String>> {
     send_json(channel, SINCE, &Since { since })?;
-    let (kind, data) = channel.receive()?;
+    let (kind, data) = receive(channel)?;
     match kind {
         NOTHING_NEWER => return Ok(None),
         MANIFEST => {}
@@ -247,7 +282,8 @@ fn receive_file<S: Read + Write>(channel: &mut Channel<S>, incoming: &mut Incomi
 /// came in, and `since`, which names the newest backup of the guest merged
 /// here, only after the hand over, so nothing reads the database for a
 /// guest that did not prove itself. Returns when the guest's backup it took
-/// was made.
+/// was made. A failure on this side, a busy one included, reaches the
+/// guest before the connection closes.
 pub fn serve<S: Read + Write>(
     channel: &mut Channel<S>,
     hello: &Hello,
@@ -257,8 +293,23 @@ pub fn serve<S: Read + Write>(
     since: impl FnOnce() -> Option<String>,
 ) -> Result<Option<String>> {
     send_json(channel, HELLO, hello)?;
-    hand_over(channel, outgoing)?;
-    take_in(channel, app_dir, guest_id, since())
+    let served =
+        hand_over(channel, outgoing).and_then(|()| take_in(channel, app_dir, guest_id, since()));
+    match &served {
+        // The connection is gone, so nothing would arrive.
+        Err(VaultimeError::Offline(_)) | Ok(_) => {}
+        Err(error) => {
+            let refusal = match error {
+                VaultimeError::Busy(_) => Refusal::Busy,
+                error => Refusal::Failed(error.user_message()),
+            };
+            if let Ok(data) = serde_json::to_vec(&refusal) {
+                // The guest may have gone meanwhile.
+                let _ = channel.send(REFUSED, &data);
+            }
+        }
+    }
+    served
 }
 
 /// The guest's side: hears the host's greeting, takes in and hands over.
@@ -377,6 +428,56 @@ mod tests {
             exchange(&host, &guest, (Some(from_guest), Some(from_host))),
             (None, None)
         );
+    }
+
+    #[test]
+    fn a_host_that_cannot_go_on_tells_the_guest_why() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let unused = std::path::Path::new("unused");
+        for (failure, told) in [
+            (
+                VaultimeError::Busy("That device syncs already.".into()),
+                "The computer is busy with another sync. Try again in a moment.",
+            ),
+            (
+                VaultimeError::Backup("could not write the backup".into()),
+                "The computer could not finish the sync. Could not write the backup",
+            ),
+        ] {
+            thread::scope(|scope| {
+                let served = scope.spawn(|| {
+                    let (stream, _) = listener.accept().unwrap();
+                    stream.set_read_timeout(Some(SOON)).unwrap();
+                    let (_, mut channel) =
+                        wire::answer(stream, &[1; 32], |_| None, |_, _| true).unwrap();
+                    let hello = Hello {
+                        addresses: Vec::new(),
+                    };
+                    serve(
+                        &mut channel,
+                        &hello,
+                        || Err(failure),
+                        unused,
+                        "guest",
+                        || None,
+                    )
+                });
+                let stream = TcpStream::connect(address).unwrap();
+                stream.set_read_timeout(Some(SOON)).unwrap();
+                let mut channel = wire::dial(
+                    stream,
+                    Pattern::Sync,
+                    &[2; 32],
+                    Some(&wire::public_of(&[1; 32])),
+                    None,
+                )
+                .unwrap();
+                let refused = ask(&mut channel, || Ok(None), unused, "host", None).unwrap_err();
+                assert_eq!(refused.user_message(), told);
+                assert!(served.join().unwrap().is_err());
+            });
+        }
     }
 
     #[test]

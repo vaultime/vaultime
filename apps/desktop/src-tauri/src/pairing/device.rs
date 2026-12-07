@@ -16,6 +16,7 @@ use super::host::note_merged;
 use super::pair::{Introduction, Ledger};
 use super::pins::{self, Pin, Role};
 use super::sync;
+use super::turns::Turns;
 use super::wire::{self, Limits, Pattern, Timed};
 use crate::AppContext;
 use crate::assets::AssetManager;
@@ -160,9 +161,21 @@ pub struct Synced {
     pub merged: Option<AutoMerge>,
 }
 
+/// The hosts this device syncs with now, by id.
+static SYNCING: Turns<String> = Turns::new();
+
 /// Syncs with the host `device_id` this device paired with as a guest, and
-/// notes how it went on its pin.
+/// notes how it went on its pin. A host that is busy is no failure, as the
+/// next sync gets its turn.
 pub fn sync_with(local: &Local, device_id: &str) -> Result<Synced> {
+    // A sync asked for while another with this host runs, like Sync now
+    // during the hourly one, follows it and reads what it noted.
+    let _turn = SYNCING
+        .take(
+            device_id.to_owned(),
+            Duration::from_secs(PAIRING_CONNECTION_SECS),
+        )
+        .ok_or_else(|| VaultimeError::Busy("A sync with that computer still runs.".into()))?;
     let pin = pins::load(&local.app.app_dir)?
         .hosts()
         .find(|pin| pin.device_id == device_id)
@@ -194,6 +207,7 @@ pub fn sync_with(local: &Local, device_id: &str) -> Result<Synced> {
                     kept.addresses.clone_from(addresses);
                 }
             }
+            Err(VaultimeError::Busy(_)) => {}
             Err(error) => kept.last_error = Some(error.user_message()),
         }
     })?;
