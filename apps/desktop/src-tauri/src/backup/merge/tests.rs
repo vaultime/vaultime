@@ -1232,6 +1232,39 @@ fn a_cloud_backup_of_a_new_key_waits_for_the_player_instead() {
 }
 
 #[test]
+fn a_new_key_trusted_another_way_comes_after_the_entry_its_backup_holds() {
+    let desktop = Pc::new("desktop");
+    let laptop = Pc::new("laptop");
+    let game = laptop.game("Hades", None);
+    laptop.play(&game, 20);
+    let older = laptop.back_up();
+    laptop.play(&game, 5);
+    merge_from_cloud(&desktop, &laptop, &laptop.back_up()).unwrap();
+
+    // The laptop lost its key file, and the desktop trusts its new key as a
+    // pairing does, before any backup of that key came from the cloud.
+    let renewed = ledger::test_pc("laptop");
+    ledger::act_as(Some(&renewed));
+    let later = sessions::create_session(&laptop.db, &game, "laptop").unwrap();
+    sessions::end_session(&laptop.db, &later.id, MINUTE, MINUTE, 0, STATUS_LOCAL).unwrap();
+    let backup = laptop.back_up();
+    ledger::act_as(Some(&renewed));
+    let new_key = HashSet::from([ledger::key_id().unwrap()]);
+    desktop.act();
+    desktop
+        .db
+        .with_conn(|conn| ledger::trust_keys(conn, "laptop", &new_key))
+        .unwrap();
+
+    merge_from_cloud(&desktop, &laptop, &backup).unwrap();
+    assert_eq!(desktop.status(&later.id), STATUS_LOCAL);
+    // A backup from before the one merged first still counts as older.
+    assert!(refused_as_older(merge_from_cloud(
+        &desktop, &laptop, &older
+    )));
+}
+
+#[test]
 fn a_key_merged_without_vouching_never_makes_the_pcs_own_backups_older() {
     let desktop = Pc::new("desktop");
     let laptop = Pc::new("laptop");

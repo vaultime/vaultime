@@ -62,9 +62,11 @@ fn handover_signed(old: &str, device: &str, new: &str, signature: &str) -> bool 
 
 /// Whether a backup of `device`, whose ledgers are in `staged`, comes after
 /// `seen`, the newest entry of that PC merged here before: the chain of that
-/// key reaches it, or a key that one handed over to wrote the backup. A
-/// backup a key wrote that `local` does not trust for that PC is no older
-/// copy but a new key, which the player confirms.
+/// key reaches it, a key that one handed over to wrote the backup, or the
+/// backup still holds that entry, as one of a new key does that took over
+/// without a handover, after a lost key file or on a fresh install that
+/// continues as that PC. A backup a key wrote that `local` does not trust
+/// for that PC is no older copy but a new key, which the player confirms.
 pub(crate) fn comes_after(
     local: &Connection,
     staged: &Connection,
@@ -77,7 +79,9 @@ pub(crate) fn comes_after(
     if head.key == seen.key {
         return holds(staged, &seen.key, seen.sequence, &seen.hash);
     }
-    if handed_over(staged, device, &HashSet::from([seen.key.clone()]))?.contains(&head.key) {
+    if handed_over(staged, device, &HashSet::from([seen.key.clone()]))?.contains(&head.key)
+        || holds(staged, &seen.key, seen.sequence, &seen.hash)?
+    {
         return Ok(true);
     }
     // Trusted as a merge trusts, handovers included, which a merge that
