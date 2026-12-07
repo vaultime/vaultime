@@ -330,4 +330,9 @@ describe("the list of cloud backups", () => {
     expect(await screen.findByText("Wait at least 15 minutes between cloud backups")).toBeTruthy();
     await waitFor(() => expect(listBackups).toHaveBeenCalledTimes(2));
   });
+
+  it("says why this PC is no longer signed in once the server ended its sign-in", () => {
+    renderPage(cloudBackup("this-pc"), restored(null), { account: null, signInEnded: true });
+    expect(screen.getByText(/no longer signed in to the cloud server/)).toBeTruthy();
+  });
 });

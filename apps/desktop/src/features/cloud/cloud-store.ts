@@ -90,6 +90,8 @@ export interface CloudState {
   autoBackupError: string | null;
   /** Counts the automatic backups this run uploaded, so a list of backups on screen reads again. */
   autoUploads: number;
+  /** Whether the sign-in ended while this PC used it, until it signs in again or the player signs out. */
+  signInEnded: boolean;
   /** Newer backups of PCs merged before that did not come in by themselves, as they need the player. */
   waitingMerges: AutoMerge[];
   /** Kept here until the player says they saved it, so leaving the Cloud page never loses it. */
@@ -136,6 +138,7 @@ export class CloudStore {
       autoBackup: settings.autoBackup,
       autoBackupError: null,
       autoUploads: 0,
+      signInEnded: false,
       waitingMerges: [],
       recoveryKey: null,
       homeNetwork: null,
@@ -214,7 +217,10 @@ export class CloudStore {
       return await work();
     } catch (error) {
       const kind = coreErrorKind(error);
-      if (kind === "signed_out") void this.readAccount().catch(logFailure("reading the cloud sign-in again"));
+      if (kind === "signed_out") {
+        if (this.state.account) this.setFor(generation, { signInEnded: true });
+        void this.readAccount().catch(logFailure("reading the cloud sign-in again"));
+      }
       if (kind === "writer_moved") this.setFor(generation, { writerMoved: describeError(error) });
       throw error;
     }
@@ -357,7 +363,7 @@ export class CloudStore {
   /** A new sign-in starts without what the one before left. */
   private async signedInAnew() {
     this.generation += 1;
-    this.set({ writerMoved: null, autoBackupError: null, waitingMerges: [] });
+    this.set({ writerMoved: null, autoBackupError: null, waitingMerges: [], signInEnded: false });
     await this.readAccount();
   }
 
@@ -432,7 +438,15 @@ export class CloudStore {
   readonly signOut = async () => {
     await cloudSignOut();
     this.generation += 1;
-    this.set({ account: null, oldAccount: null, writerMoved: null, autoBackupError: null, waitingMerges: [], homeNetwork: null });
+    this.set({
+      account: null,
+      oldAccount: null,
+      writerMoved: null,
+      autoBackupError: null,
+      waitingMerges: [],
+      homeNetwork: null,
+      signInEnded: false,
+    });
   };
 
   /** Tells the server this PC's name again, as after a rename. */

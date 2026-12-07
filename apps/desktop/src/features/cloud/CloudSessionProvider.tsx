@@ -81,6 +81,7 @@ export function CloudSessionProvider({ children }: { children: ReactNode }) {
       autoBackup: state.autoBackup,
       autoBackupError: state.autoBackupError,
       autoUploads: state.autoUploads,
+      signInEnded: state.signInEnded,
       setAutoBackup: store.setAutoBackup,
       signIn: store.signIn,
       signUp: store.signUp,

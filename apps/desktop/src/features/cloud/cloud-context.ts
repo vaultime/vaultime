@@ -50,6 +50,8 @@ export interface CloudSessionContextValue {
   autoBackupError: string | null;
   /** Counts the automatic backups this run uploaded, so a list of backups on screen reads again. */
   autoUploads: number;
+  /** Whether the sign-in ended while this PC used it, until it signs in again. */
+  signInEnded: boolean;
   setAutoBackup: (enabled: boolean) => Promise<void>;
   signIn: (server: string, username: string, password: string) => Promise<void>;
   /** Makes the account and shows its recovery key. `signupCode` only for a server that asks for one. */

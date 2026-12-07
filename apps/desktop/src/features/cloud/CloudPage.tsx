@@ -46,6 +46,7 @@ export function CloudPage() {
     restoreRemoteBackup,
     server,
     setAutoBackup,
+    signInEnded,
     signOut,
     uploadRemoteBackup,
     writerMoved,
@@ -346,6 +347,13 @@ export function CloudPage() {
               <ShieldCheck className="size-3.5" />
               This is the {DEVICE} I use
             </Button>
+          </Notice>
+        )}
+        {!account && signInEnded && (
+          <Notice tone="warning" className="mt-6">
+            This {DEVICE} is no longer signed in to the cloud server. The server ends a sign-in that went 30 days
+            without reaching it, after a new password, or when another device removed this one. Sign in again to
+            keep backing up.
           </Notice>
         )}
         {account && <HomeNetworkNotice className="mt-6" />}

@@ -82,6 +82,10 @@ This version of Vaultime needs a server of 0.8 or later, and until the server is
 
 The sign-in and the key this PC pairs with are kept in the system keyring. If an error mentions secure storage, install and start a keyring service such as GNOME Keyring or KWallet.
 
+### This device is no longer signed in
+
+The server ends a sign-in that went 30 days without reaching it, after a new password, or when another device removed this one, and the Cloud page then says so. Sign in again there with your username and password. Your backups on the server and your local history stay as they are.
+
 ### I forgot my password
 
 Pick **Forgot your password?** under Sign in on the Cloud page and set a new one with your recovery key. Lost the recovery key too? On a device that is still signed in, pick **New recovery key** under Account, then set the new password with that key. Without the recovery key or a signed-in device nobody can open your cloud backups, whoever runs the server included. Your local history and local backups depend on neither.

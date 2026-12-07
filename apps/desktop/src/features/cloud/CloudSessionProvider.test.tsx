@@ -207,6 +207,11 @@ describe("the daily cloud backup", () => {
       await seen.current!.listBackups().catch(() => {});
     });
     await waitUntil(() => expect(seen.current?.account).toBeNull());
+    // The Cloud page says why, until this PC signs in again.
+    expect(seen.current?.signInEnded).toBe(true);
+    vi.mocked(cloudAccount).mockResolvedValue(ACCOUNT);
+    await act(async () => seen.current!.signIn(ACCOUNT.server, "player", "four words in a row"));
+    expect(seen.current?.signInEnded).toBe(false);
   });
 });
 
