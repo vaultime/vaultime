@@ -20,29 +20,54 @@ use std::path::Path;
 /// The folder that holds the backup's own goes to the disk too, so a power
 /// cut never takes the backup's name.
 pub(super) fn write_manifest(backup_dir: &Path, manifest: &LocalBackupManifest) -> Result<()> {
-    let manifest_path = backup_dir.join(BACKUP_MANIFEST_FILE);
+    write_passing_manifest(backup_dir, manifest)?;
+    put_manifest_in_place(backup_dir)
+}
+
+/// The first half of `write_manifest`: the manifest under its passing name,
+/// on the disk with the names of the files it lists.
+pub(super) fn write_passing_manifest(
+    backup_dir: &Path,
+    manifest: &LocalBackupManifest,
+) -> Result<()> {
     let manifest_json = serde_json::to_string_pretty(manifest).map_err(|error| {
         VaultimeError::Backup(format!("failed to serialize backup manifest: {error}"))
     })?;
-    let passing = backup_dir.join(format!("{BACKUP_MANIFEST_FILE}{PARTIAL}"));
+    let passing = passing_manifest(backup_dir);
     let written = sync_dir(backup_dir)
         .and_then(|()| File::create(&passing))
         .and_then(|mut file| {
             file.write_all(manifest_json.as_bytes())?;
             sync_written(&file)
-        })
-        .and_then(|()| fs::rename(&passing, &manifest_path))
-        .and_then(|()| sync_dir(backup_dir))
-        .and_then(|()| backup_dir.parent().map_or(Ok(()), sync_dir));
+        });
     if written.is_err() {
         let _ = fs::remove_file(&passing);
     }
-    written.map_err(|error| {
-        VaultimeError::Backup(format!(
-            "failed to write backup manifest {}: {error}",
-            manifest_path.display()
-        ))
-    })
+    written.map_err(|error| manifest_failed(backup_dir, &error))
+}
+
+/// The second half of `write_manifest`: the manifest under its name, which
+/// makes the backup whole, and the name of the backup's own folder in the
+/// folder that holds it, both on the disk.
+pub(super) fn put_manifest_in_place(backup_dir: &Path) -> Result<()> {
+    fs::rename(
+        passing_manifest(backup_dir),
+        backup_dir.join(BACKUP_MANIFEST_FILE),
+    )
+    .and_then(|()| sync_dir(backup_dir))
+    .and_then(|()| backup_dir.parent().map_or(Ok(()), sync_dir))
+    .map_err(|error| manifest_failed(backup_dir, &error))
+}
+
+fn passing_manifest(backup_dir: &Path) -> std::path::PathBuf {
+    backup_dir.join(format!("{BACKUP_MANIFEST_FILE}{PARTIAL}"))
+}
+
+fn manifest_failed(backup_dir: &Path, error: &std::io::Error) -> VaultimeError {
+    VaultimeError::Backup(format!(
+        "failed to write backup manifest {}: {error}",
+        backup_dir.join(BACKUP_MANIFEST_FILE).display()
+    ))
 }
 
 /// Whether the backup in `backup_dir` would restore, as far as its manifest

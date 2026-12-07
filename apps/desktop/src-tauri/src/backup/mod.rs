@@ -222,64 +222,98 @@ pub(crate) fn export_backup_to(
     prefix: &str,
     previous_backup: Option<&Path>,
 ) -> Result<LocalBackupSummary> {
-    if !destination_dir.exists() || !destination_dir.is_dir() {
-        return Err(VaultimeError::Backup(
-            "backup destination must be an existing directory".into(),
-        ));
-    }
-    // The PC the ledger names, which a restore that made this PC continue as
-    // another one changes while the app runs.
-    let device_id = integrity::ledger::this_device()?;
-
-    let backup_id = uuid::Uuid::new_v4().to_string();
-    let created_at = integrity::now_timestamp();
-    let backup_dir = destination_dir.join(format!("{prefix}-{}", compact_timestamp(&created_at)));
-
-    fs::create_dir_all(&backup_dir).map_err(|error| {
-        VaultimeError::Backup(format!(
-            "failed to create backup directory {}: {error}",
-            backup_dir.display()
-        ))
-    })?;
-
     let fingerprint = fingerprint::of_backup(db, asset_manager.cache_dir())?;
-    let backup_db_path = backup_dir.join(DATABASE_FILE);
-    export_database_snapshot(db, &backup_db_path)?;
+    let described = Described::of(db, app_context, fingerprint)?;
+    let backup_dir = described.make_dir(destination_dir, prefix)?;
+    export_database_snapshot(db, &backup_dir.join(DATABASE_FILE))?;
     let artwork = copy_artwork(asset_manager.cache_dir(), &backup_dir, previous_backup)?;
-
-    let schema_migrations = list_applied_migrations(db)?;
-    let (games_count, sessions_count, assets_count) = summarize_database(&backup_db_path)?;
-    let ledger_heads = ledger_heads_of(&backup_db_path);
-    let mut files = collect_files_beside_artwork(&backup_dir)?;
-    files.extend(artwork);
-    files.sort_by(|left, right| left.path.cmp(&right.path));
-    let overall_checksum = compute_overall_checksum(
-        &backup_id,
-        &created_at,
-        &app_context.app_version,
-        &device_id,
-        &schema_migrations,
-        &files,
-    );
-
-    let manifest = LocalBackupManifest {
-        backup_id: backup_id.clone(),
-        backup_version: BACKUP_VERSION,
-        created_at: created_at.clone(),
-        app_version: app_context.app_version.clone(),
-        source_device_id: device_id,
-        schema_migrations,
-        overall_checksum,
-        games_count,
-        sessions_count,
-        assets_count,
-        files,
-        fingerprint: Some(fingerprint),
-        ledger_heads,
-    };
-
+    let manifest = described.manifest(&backup_dir, artwork)?;
     write_manifest(&backup_dir, &manifest)?;
     Ok(summary_from_manifest(&manifest, &backup_dir))
+}
+
+/// What the manifest of a backup says beyond its files, read with what the
+/// backup holds.
+struct Described {
+    backup_id: String,
+    created_at: String,
+    app_version: String,
+    /// The PC the ledger names, which a restore that made this PC continue
+    /// as another one changes while the app runs.
+    device_id: String,
+    schema_migrations: Vec<String>,
+    /// What the backup holds, see `fingerprint::of_backup`.
+    fingerprint: String,
+}
+
+impl Described {
+    fn of(db: &Database, app_context: &AppContext, fingerprint: String) -> Result<Self> {
+        Ok(Self {
+            backup_id: uuid::Uuid::new_v4().to_string(),
+            created_at: integrity::now_timestamp(),
+            app_version: app_context.app_version.clone(),
+            device_id: integrity::ledger::this_device()?,
+            schema_migrations: list_applied_migrations(db)?,
+            fingerprint,
+        })
+    }
+
+    /// Makes the folder of the backup in `destination_dir`, named
+    /// `<prefix>-<timestamp>` by when it was read.
+    fn make_dir(&self, destination_dir: &Path, prefix: &str) -> Result<PathBuf> {
+        if !destination_dir.is_dir() {
+            return Err(VaultimeError::Backup(
+                "backup destination must be an existing directory".into(),
+            ));
+        }
+        let backup_dir =
+            destination_dir.join(format!("{prefix}-{}", compact_timestamp(&self.created_at)));
+        fs::create_dir_all(&backup_dir).map_err(|error| {
+            VaultimeError::Backup(format!(
+                "failed to create backup directory {}: {error}",
+                backup_dir.display()
+            ))
+        })?;
+        Ok(backup_dir)
+    }
+
+    /// The manifest of the backup at `backup_dir`, which holds its database
+    /// and `artwork`.
+    fn manifest(
+        &self,
+        backup_dir: &Path,
+        artwork: Vec<BackupFileEntry>,
+    ) -> Result<LocalBackupManifest> {
+        let database = backup_dir.join(DATABASE_FILE);
+        let (games_count, sessions_count, assets_count) = summarize_database(&database)?;
+        let ledger_heads = ledger_heads_of(&database);
+        let mut files = collect_files_beside_artwork(backup_dir)?;
+        files.extend(artwork);
+        files.sort_by(|left, right| left.path.cmp(&right.path));
+        let overall_checksum = compute_overall_checksum(
+            &self.backup_id,
+            &self.created_at,
+            &self.app_version,
+            &self.device_id,
+            &self.schema_migrations,
+            &files,
+        );
+        Ok(LocalBackupManifest {
+            backup_id: self.backup_id.clone(),
+            backup_version: BACKUP_VERSION,
+            created_at: self.created_at.clone(),
+            app_version: self.app_version.clone(),
+            source_device_id: self.device_id.clone(),
+            schema_migrations: self.schema_migrations.clone(),
+            overall_checksum,
+            games_count,
+            sessions_count,
+            assets_count,
+            files,
+            fingerprint: Some(self.fingerprint.clone()),
+            ledger_heads,
+        })
+    }
 }
 
 /// What a backup holds, and the PC this one would continue as when it
