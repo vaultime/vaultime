@@ -33,7 +33,8 @@ use crate::AppContext;
 use crate::assets::{AssetManager, is_plain_name};
 use crate::constants::{
     AUTO_BACKUP_PREFIX, BACKUP_VERSION, DATABASE_FILE, SYNC_ARTWORK_DIR, SYNC_BACKUP_KEEP,
-    SYNC_DIR, SYNC_FOLDER_SETTING, SYNC_IMAGES_WAIT, SYNC_PC_FILE, SYNC_STAGING_DIR,
+    SYNC_DIR, SYNC_FOLDER_SETTING, SYNC_IMAGES_WAIT, SYNC_PC_FILE, SYNC_PUBLISHED_FILE,
+    SYNC_STAGING_DIR,
 };
 use crate::db::connection::Database;
 use crate::db::models::Device;
@@ -196,11 +197,22 @@ pub(super) fn is_checksum(text: &str) -> bool {
 /// drive that is away does not fill up here instead. A failure is kept for
 /// `publish_problem`.
 pub fn publish(db: &Database, backup: &Path) -> Result<()> {
+    publish_taking(db, backup, false)
+}
+
+/// `publish` as when the player picks the sync folder: this PC's folder
+/// there becomes this copy's again, also from another copy of Vaultime that
+/// put backups into it as this PC, which stops then, see `note_published`.
+pub fn take_and_publish(db: &Database, backup: &Path) -> Result<()> {
+    publish_taking(db, backup, true)
+}
+
+fn publish_taking(db: &Database, backup: &Path, take: bool) -> Result<()> {
     let _publishing = PUBLISHING.lock().unwrap_or_else(PoisonError::into_inner);
     let Some(picked) = picked(db) else {
         return Ok(());
     };
-    let published = copy_into(db, &picked, backup);
+    let published = copy_into(db, &picked, backup, take);
     let mut problems = PUBLISH_PROBLEMS
         .lock()
         .unwrap_or_else(PoisonError::into_inner);
@@ -230,7 +242,7 @@ pub fn publish_problem(db: &Database) -> Option<String> {
     ))
 }
 
-fn copy_into(db: &Database, picked: &Path, backup: &Path) -> Result<()> {
+fn copy_into(db: &Database, picked: &Path, backup: &Path, take: bool) -> Result<()> {
     if !picked.is_dir() {
         return Err(VaultimeError::Backup(format!(
             "the sync folder {} is not there",
@@ -251,6 +263,13 @@ fn copy_into(db: &Database, picked: &Path, backup: &Path) -> Result<()> {
         .ok_or_else(|| {
             VaultimeError::Backup("only automatic backups go to the sync folder".into())
         })?;
+    // Noted before the copy, so this copy never takes its own for another's.
+    if let Some(record) = db
+        .path()
+        .map(|path| path.with_file_name(SYNC_PUBLISHED_FILE))
+    {
+        note_published(&record, &own, name, take)?;
+    }
 
     // Images that went missing there since come back with every copy.
     let artwork = own.join(SYNC_ARTWORK_DIR);
@@ -286,6 +305,68 @@ fn copy_into(db: &Database, picked: &Path, backup: &Path) -> Result<()> {
     write_pc_file(db, &own, &manifest);
     prune(&own, SYNC_BACKUP_KEEP);
     Ok(())
+}
+
+/// What `SYNC_PUBLISHED_FILE` holds: the backups this copy of Vaultime put
+/// into its PC's folder in the sync folder, also those it deleted since, as
+/// a sync service may bring one back.
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct Published {
+    backups: Vec<String>,
+}
+
+/// Notes in `record` that this copy of Vaultime puts the backup `name` into
+/// `own`, its PC's folder in the sync folder. Refuses while `own` holds a
+/// backup this copy did not put there, which another copy that runs as
+/// this PC put there, as after its data folder was copied, unless the
+/// player `take`s the folder back. The first time every backup there counts
+/// as this copy's, as earlier versions noted none.
+fn note_published(record: &Path, own: &Path, name: &str, take: bool) -> Result<()> {
+    let there: Vec<String> = backups_in(own)
+        .iter()
+        .filter_map(|backup| Some(backup.file_name()?.to_str()?.to_owned()))
+        .collect();
+    let noted: Option<HashSet<String>> = fs::read_to_string(record)
+        .ok()
+        .and_then(|json| serde_json::from_str::<Published>(&json).ok())
+        .map(|published| published.backups.into_iter().collect());
+    if !take
+        && let Some(noted) = &noted
+        && there.iter().any(|backup| !noted.contains(backup))
+    {
+        return Err(VaultimeError::Invalid(
+            concat!(
+                "The sync folder holds a backup of this ",
+                device!(),
+                " that this copy of Vaultime did not put there, as when another copy runs as this ",
+                device!(),
+                " after its data folder was copied. Pick the folder again with Change on the ",
+                device!(),
+                " you use, and the other copy stops putting backups there."
+            )
+            .into(),
+        ));
+    }
+    let mut backups: Vec<String> = noted.into_iter().flatten().chain(there).collect();
+    backups.push(name.to_owned());
+    backups.sort();
+    backups.dedup();
+    let failed = |error: String| {
+        VaultimeError::Backup(format!(
+            "could not note the backup for the sync folder: {error}"
+        ))
+    };
+    let json = serde_json::to_string_pretty(&Published { backups })
+        .map_err(|error| failed(error.to_string()))?;
+    let mut passing = record.as_os_str().to_owned();
+    passing.push(PARTIAL);
+    let passing = PathBuf::from(passing);
+    fs::write(&passing, json)
+        .and_then(|()| fs::rename(&passing, record))
+        .map_err(|error| {
+            let _ = fs::remove_file(&passing);
+            failed(error.to_string())
+        })
 }
 
 /// Whether the copy of `backup` at `target` is there whole: its manifest,
@@ -363,17 +444,25 @@ fn write_pc_file(db: &Database, own: &Path, manifest: &LocalBackupManifest) {
 /// The whole backups in a PC's folder, oldest first. Their names end in a
 /// timestamp that sorts by time, and the manifest is copied in last.
 fn backups_in(folder: &Path) -> Vec<PathBuf> {
-    let prefix = format!("{AUTO_BACKUP_PREFIX}-");
     let mut backups: Vec<PathBuf> = fs::read_dir(folder)
         .into_iter()
         .flatten()
         .filter_map(std::result::Result::ok)
-        .filter(|entry| entry.file_name().to_string_lossy().starts_with(&prefix))
+        .filter(|entry| is_backup_name(&entry.file_name().to_string_lossy()))
         .map(|entry| entry.path())
         .filter(|path| path.join(BACKUP_MANIFEST_FILE).is_file())
         .collect();
     backups.sort();
     backups
+}
+
+/// Whether `name` is one Vaultime gives a backup: its prefix and the time
+/// it started, never a copy a sync service made beside one, like a copy it
+/// named for a conflict.
+fn is_backup_name(name: &str) -> bool {
+    name.strip_prefix(&format!("{AUTO_BACKUP_PREFIX}-"))
+        .is_some_and(|stamp| stamp.bytes().all(|byte| byte.is_ascii_alphanumeric()))
+        && super::auto::started_at(Path::new(name)).is_some()
 }
 
 /// A backup in a PC's folder of the sync folder: where it is, its manifest
@@ -869,8 +958,9 @@ pub fn sweep(app_dir: &Path) {
 }
 
 /// Deletes all but the newest `keep` backups in this PC's folder `own`, the
-/// copies cut short, and the images no kept backup shows. Images go only
-/// when every kept manifest reads, so none a kept backup shows goes.
+/// copies cut short, the copies of backups a sync service made beside them,
+/// and the images no kept backup shows. Images go only when every kept
+/// manifest reads, so none a kept backup shows goes.
 fn prune(own: &Path, keep: usize) {
     let backups = backups_in(own);
     let surplus = backups.len().saturating_sub(keep);
@@ -883,7 +973,9 @@ fn prune(own: &Path, keep: usize) {
         .filter_map(std::result::Result::ok)
     {
         let name = entry.file_name().to_string_lossy().into_owned();
-        if name.starts_with('.') && name.ends_with(PARTIAL) {
+        let cut_short = name.starts_with('.') && name.ends_with(PARTIAL);
+        let copied = name.starts_with(AUTO_BACKUP_PREFIX) && !is_backup_name(&name);
+        if cut_short || copied {
             remove(&entry.path());
         }
     }
@@ -1346,10 +1438,22 @@ mod tests {
         let game = laptop.game("Hades", None);
         laptop.play(&game, 30);
         publish(&laptop.db, &back_up(&laptop)).unwrap();
-        // The laptop's clock ran ahead when it wrote that one.
+        // The laptop's clock ran ahead when it wrote that one, and it noted
+        // it under that name.
         let folder = root.join("laptop");
-        let ahead = folder.join(format!("{AUTO_BACKUP_PREFIX}-9999"));
-        fs::rename(&backups_in(&folder)[0], &ahead).unwrap();
+        let first = backups_in(&folder)[0].clone();
+        let ahead = folder.join(format!("{AUTO_BACKUP_PREFIX}-29991231T000000000Z"));
+        fs::rename(&first, &ahead).unwrap();
+        let record = laptop
+            .db
+            .path()
+            .unwrap()
+            .with_file_name(SYNC_PUBLISHED_FILE);
+        let noted = fs::read_to_string(&record).unwrap().replace(
+            first.file_name().unwrap().to_str().unwrap(),
+            ahead.file_name().unwrap().to_str().unwrap(),
+        );
+        fs::write(&record, noted).unwrap();
         laptop.play(&game, 10);
         let later = back_up(&laptop);
         publish(&laptop.db, &later).unwrap();
@@ -1684,6 +1788,76 @@ mod tests {
         fs::remove_file(root.join("laptop")).unwrap();
         publish(&laptop.db, &backup).unwrap();
         assert_eq!(publish_problem(&laptop.db), None);
+    }
+
+    #[test]
+    fn another_copy_as_this_pc_stops_this_one_until_the_folder_is_picked_again() {
+        let laptop = Pc::new("laptop");
+        let root = sync_folder(&laptop, &laptop.context.app_dir.join("Dropbox"));
+        played(&laptop);
+        let own = root.join("laptop");
+        // One an earlier version put there counts as this copy's.
+        let earlier = back_up(&laptop);
+        fs::create_dir_all(&own).unwrap();
+        copy_dir(&earlier, &own.join("vaultime-auto-20260101T000000000Z"));
+        publish(&laptop.db, &back_up(&laptop)).unwrap();
+
+        // Another copy, as after the data folder was copied, put one there.
+        let theirs = own.join("vaultime-auto-29991231T000000000Z");
+        copy_dir(&earlier, &theirs);
+        let backup = back_up(&laptop);
+        let refused = publish(&laptop.db, &backup).unwrap_err();
+        assert!(
+            refused.to_string().contains("did not put there"),
+            "{refused}"
+        );
+        assert!(!own.join(backup.file_name().unwrap()).exists());
+        assert!(theirs.exists(), "what the other copy put there stays");
+        let problem = publish_problem(&laptop.db).unwrap();
+        assert!(problem.contains("Pick the folder again"), "{problem}");
+
+        take_and_publish(&laptop.db, &backup).unwrap();
+        assert!(own.join(backup.file_name().unwrap()).is_dir());
+        assert_eq!(publish_problem(&laptop.db), None);
+        publish(&laptop.db, &back_up(&laptop)).unwrap();
+    }
+
+    #[test]
+    fn what_a_sync_service_brings_back_or_copies_never_stops_this_copy() {
+        let laptop = Pc::new("laptop");
+        let root = sync_folder(&laptop, &laptop.context.app_dir.join("Dropbox"));
+        played(&laptop);
+        let own = root.join("laptop");
+        let first = back_up(&laptop);
+        publish(&laptop.db, &first).unwrap();
+        let name = first.file_name().unwrap().to_string_lossy().into_owned();
+        let saved = laptop.context.app_dir.join("saved");
+        copy_dir(&own.join(&name), &saved);
+        // Deleted, and one more copy in since.
+        for _ in 0..=SYNC_BACKUP_KEEP {
+            publish(&laptop.db, &back_up(&laptop)).unwrap();
+        }
+        assert!(!own.join(&name).exists());
+
+        // A sync service brings the deleted one back, and keeps a copy of it
+        // under another name.
+        copy_dir(&saved, &own.join(&name));
+        let conflict = own.join(format!("{name} (conflicted copy)"));
+        copy_dir(&saved, &conflict);
+        publish(&laptop.db, &back_up(&laptop)).unwrap();
+        assert_eq!(backups_in(&own).len(), SYNC_BACKUP_KEEP);
+        assert!(!own.join(&name).exists());
+        assert!(!conflict.exists());
+    }
+
+    fn copy_dir(from: &Path, to: &Path) {
+        fs::create_dir_all(to).unwrap();
+        for entry in fs::read_dir(from).unwrap() {
+            let entry = entry.unwrap();
+            if entry.file_type().unwrap().is_file() {
+                fs::copy(entry.path(), to.join(entry.file_name())).unwrap();
+            }
+        }
     }
 
     #[test]

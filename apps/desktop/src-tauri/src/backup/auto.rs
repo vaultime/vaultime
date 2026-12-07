@@ -429,7 +429,9 @@ pub(crate) fn back_up_now(
 
 /// Copies an automatic backup into the sync folder now, as when the player
 /// picks one, so the other PCs find this one right away: the newest while it
-/// holds what the database holds, else a new one. Returns the one copied.
+/// holds what the database holds, else a new one. This PC's folder there
+/// becomes this copy's again, see `folder::take_and_publish`. Returns the one
+/// copied.
 pub fn back_up_to_sync_folder(
     db: &Database,
     asset_manager: &AssetManager,
@@ -451,7 +453,7 @@ pub fn back_up_to_sync_folder(
             ),
         }
     };
-    super::folder::publish(db, &backup)?;
+    super::folder::take_and_publish(db, &backup)?;
     Ok(backup)
 }
 
@@ -621,7 +623,7 @@ fn fingerprint_of(backup: &Path) -> Option<String> {
 }
 
 /// When an automatic backup started, from the timestamp its name ends in.
-fn started_at(backup: &Path) -> Option<NaiveDateTime> {
+pub(super) fn started_at(backup: &Path) -> Option<NaiveDateTime> {
     let name = backup.file_name()?.to_str()?;
     let stamp = KINDS
         .into_iter()

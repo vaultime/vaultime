@@ -668,6 +668,10 @@ pub const SYNC_DIR: &str = "Vaultime";
 pub const SYNC_ARTWORK_DIR: &str = "artwork";
 /// File in a PC's part of the sync folder that names the PC.
 pub const SYNC_PC_FILE: &str = "pc.json";
+/// File next to the database with the backups this copy of Vaultime put
+/// into its PC's part of the sync folder, so one another copy put there as
+/// this PC shows. No backup carries it.
+pub const SYNC_PUBLISHED_FILE: &str = "sync-published.json";
 /// Folder in Vaultime's data folder where backups from the sync folder are
 /// put together for a merge or a restore.
 pub const SYNC_STAGING_DIR: &str = ".sync-staging";
