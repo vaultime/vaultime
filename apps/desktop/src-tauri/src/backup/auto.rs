@@ -274,23 +274,32 @@ pub(crate) fn back_up_now(
     write_backup(db, asset_manager, app_context, &folder, &DAILY)
 }
 
-/// Saves an automatic backup now and copies it into the sync folder, as when
-/// the player picks one, so the other PCs find this one right away.
+/// Copies an automatic backup into the sync folder now, as when the player
+/// picks one, so the other PCs find this one right away: the newest while it
+/// holds what the database holds, else a new one. Returns the one copied.
 pub fn back_up_to_sync_folder(
     db: &Database,
     asset_manager: &AssetManager,
     app_context: &AppContext,
-) -> Result<LocalBackupSummary> {
+) -> Result<PathBuf> {
     // Made before the locks, as a folder that is away may take long to say so.
     let folder = made_folder(db, app_context)?;
-    let summary = {
+    let backup = {
         // A restore moves the ledger, which a backup must not read halfway.
         let _ledger = super::ledger_moves(db);
         let _running = running();
-        write_backup(db, asset_manager, app_context, &folder, &DAILY)?
+        let fingerprint = super::fingerprint::fingerprint(db, asset_manager.cache_dir())?;
+        match newest_of(&folder, &this_pc()?, &DAILY) {
+            Some(newest) if fingerprint_of(&newest).is_some_and(|noted| noted == fingerprint) => {
+                newest
+            }
+            _ => PathBuf::from(
+                write_backup(db, asset_manager, app_context, &folder, &DAILY)?.backup_path,
+            ),
+        }
     };
-    super::folder::publish(db, Path::new(&summary.backup_path))?;
-    Ok(summary)
+    super::folder::publish(db, &backup)?;
+    Ok(backup)
 }
 
 /// The folder automatic backups go to, made when it is not there yet.

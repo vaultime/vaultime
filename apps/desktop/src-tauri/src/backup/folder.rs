@@ -1373,8 +1373,16 @@ mod tests {
         let laptop = Pc::new("laptop");
         let root = sync_folder(&laptop, &laptop.context.app_dir.join("Dropbox"));
         played(&laptop);
-        auto::back_up_to_sync_folder(&laptop.db, &laptop.assets, &laptop.context).unwrap();
+        let first =
+            auto::back_up_to_sync_folder(&laptop.db, &laptop.assets, &laptop.context).unwrap();
         assert_eq!(backups_in(&root.join("laptop")).len(), 1);
+
+        // Picked again with nothing new, the same backup goes in.
+        let again =
+            auto::back_up_to_sync_folder(&laptop.db, &laptop.assets, &laptop.context).unwrap();
+        assert_eq!(again, first);
+        let daily = fs::read_dir(first.parent().unwrap()).unwrap().count();
+        assert_eq!(daily, 1, "no second daily backup");
     }
 
     #[test]
