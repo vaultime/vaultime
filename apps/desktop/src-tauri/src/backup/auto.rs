@@ -5,7 +5,9 @@
 //! and before each merge. Each sort gets its own folder name prefix, so only
 //! the newest few of each are kept, merges never push out the daily ones,
 //! and backups made by hand are never touched. A PC counts only the backups
-//! its manifests name, so several PCs can share a folder.
+//! its manifests name, so several PCs can share a folder. The daily ones go
+//! to the folder the player picked, the others stay in the data folder, so
+//! a drive that is away or slow never holds up a merge or a paired device.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -153,46 +155,58 @@ fn copy_to_sync_folder(db: &Database, backup: &Path) {
     }
 }
 
-/// Saves a backup before a merge, also when daily backups are off, so a
-/// restore can undo the merge. It never goes to the sync folder.
+/// Saves a backup before a merge in the data folder, also when daily backups
+/// are off, so a restore can undo the merge. It never goes to the sync folder.
 pub fn back_up_before_merge(
     db: &Database,
     asset_manager: &AssetManager,
     app_context: &AppContext,
 ) -> Result<LocalBackupSummary> {
     let _running = RUNNING.lock().unwrap_or_else(PoisonError::into_inner);
-    let folder = made_folder(db, app_context)?;
+    let folder = made_data_folder(app_context)?;
     write_backup(db, asset_manager, app_context, &folder, &BEFORE_MERGE)
 }
 
-/// The backup to hand a paired device: the newest automatic one while it
-/// holds what the database holds, else one made for paired devices, also
-/// while automatic backups are off. That is made again at most every
-/// `min_age`, and until then the newest one is handed over.
+/// The backup to hand a paired device: one made for paired devices in the
+/// data folder while it holds what the database holds, else the newest
+/// automatic one while it does and its folder is there, else a new one for
+/// paired devices, also while automatic backups are off. That is made again
+/// at most every `min_age`, and until then the newest one is handed over.
 pub fn for_paired(
     db: &Database,
     asset_manager: &AssetManager,
     app_context: &AppContext,
     min_age: Duration,
 ) -> Result<PathBuf> {
+    // Looked at before the locks, as a share that is away may take long to
+    // say so. One that is away is never made.
+    let daily_folder = Some(folder(db, &app_context.app_dir)).filter(|folder| folder.is_dir());
     // A restore moves the ledger, which a backup must not read halfway.
     let _ledger = super::ledger_moves(db);
     let _running = RUNNING.lock().unwrap_or_else(PoisonError::into_inner);
-    let folder = made_folder(db, app_context)?;
+    let folder = made_data_folder(app_context)?;
     let device = this_pc()?;
-    let newest = [&DAILY, &PAIRED]
-        .into_iter()
-        .filter_map(|kind| newest_of(&folder, &device, kind))
-        .max_by_key(|backup| started_at(backup));
+    let paired = newest_of(&folder, &device, &PAIRED);
+    let daily = daily_folder
+        .as_deref()
+        .and_then(|daily_folder| newest_of(daily_folder, &device, &DAILY));
     let fingerprint = super::fingerprint::fingerprint(db, asset_manager.cache_dir())?;
-    if let Some(newest) = &newest
-        && fingerprint_of(newest).is_some_and(|noted| noted == fingerprint)
+    // The one in the data folder first, which a guest fetches the fastest.
+    if let Some(same) = [&paired, &daily]
+        .into_iter()
+        .flatten()
+        .find(|backup| fingerprint_of(backup).is_some_and(|noted| noted == fingerprint))
     {
-        return Ok(newest.clone());
+        return Ok(same.clone());
     }
-    let made_lately = newest_of(&folder, &device, &PAIRED)
-        .and_then(|paired| finished_ago(&paired))
+    let made_lately = paired
+        .as_deref()
+        .and_then(finished_ago)
         .is_some_and(|age| age < min_age);
+    let newest = [paired, daily]
+        .into_iter()
+        .flatten()
+        .max_by_key(|backup| started_at(backup));
     if made_lately && let Some(newest) = newest {
         return Ok(newest);
     }
@@ -228,7 +242,16 @@ pub fn back_up_to_sync_folder(
 
 /// The folder automatic backups go to, made when it is not there yet.
 fn made_folder(db: &Database, app_context: &AppContext) -> Result<PathBuf> {
-    let folder = folder(db, &app_context.app_dir);
+    made(folder(db, &app_context.app_dir))
+}
+
+/// The folder in Vaultime's data folder for the backups that stay with this
+/// device, made when it is not there yet.
+fn made_data_folder(app_context: &AppContext) -> Result<PathBuf> {
+    made(app_context.app_dir.join(AUTO_BACKUP_DIR))
+}
+
+fn made(folder: PathBuf) -> Result<PathBuf> {
     fs::create_dir_all(&folder).map_err(|error| {
         VaultimeError::Backup(format!(
             "could not create the backup folder {}: {error}",
@@ -616,6 +639,45 @@ mod tests {
             "a recovery starts from the newest of either sort"
         );
         fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn backups_that_stay_with_the_device_go_to_the_data_folder() {
+        let pc = crate::backup::testing::Pc::new("desktop");
+        let data = pc.context.app_dir.join(AUTO_BACKUP_DIR);
+        let away = pc.context.app_dir.join("nas").join("backups");
+        settings::set_setting(&pc.db, AUTO_BACKUP_FOLDER_SETTING, &away.to_string_lossy()).unwrap();
+        let game = pc.game("Hades", None);
+        pc.play(&game, 30);
+
+        let before = back_up_before_merge(&pc.db, &pc.assets, &pc.context).unwrap();
+        assert!(Path::new(&before.backup_path).starts_with(&data));
+        let handed = for_paired(&pc.db, &pc.assets, &pc.context, Duration::ZERO).unwrap();
+        assert!(handed.starts_with(&data));
+        assert!(
+            !away.parent().unwrap().exists(),
+            "a folder that is away is never made"
+        );
+
+        // A daily backup that holds more is handed over while its folder is there.
+        pc.play(&game, 10);
+        fs::create_dir_all(&away).unwrap();
+        let daily = back_up_if_due(&pc.db, &pc.assets, &pc.context, Duration::ZERO)
+            .unwrap()
+            .unwrap();
+        assert!(Path::new(&daily.backup_path).starts_with(&away));
+        let handed = for_paired(&pc.db, &pc.assets, &pc.context, Duration::ZERO).unwrap();
+        assert_eq!(handed, PathBuf::from(&daily.backup_path));
+
+        // Away again, a backup for paired devices is made in the data folder.
+        fs::rename(&away, pc.context.app_dir.join("unplugged")).unwrap();
+        let handed = for_paired(&pc.db, &pc.assets, &pc.context, Duration::ZERO).unwrap();
+        assert!(handed.starts_with(&data));
+        assert_eq!(
+            for_paired(&pc.db, &pc.assets, &pc.context, Duration::ZERO).unwrap(),
+            handed,
+            "one that holds what the database holds is handed over again"
+        );
     }
 
     #[test]
