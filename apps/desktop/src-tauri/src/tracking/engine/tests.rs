@@ -22,11 +22,16 @@ fn settings() -> TrackingSettings {
 /// A desktop that reports input and the window in front, with the last
 /// input `idle_for` ago.
 fn desktop(idle_for: Duration) -> ActivitySnapshot {
+    desktop_at(Instant::now(), idle_for)
+}
+
+/// A desktop as `desktop` reports it at `at`.
+fn desktop_at(at: Instant, idle_for: Duration) -> ActivitySnapshot {
     ActivitySnapshot {
         foreground_pid: None,
         foreground_supported: true,
         foreground_known: true,
-        idle: IdleTime::Read(idle_for),
+        idle: IdleTime::Read(at.checked_sub(idle_for).unwrap()),
     }
 }
 
@@ -1014,8 +1019,8 @@ fn every_signal_decides_activity_as_documented() {
         has_process_activity: false,
         ..behind
     };
-    let full = desktop(Duration::ZERO);
-    let away = desktop(settings.idle_threshold);
+    let full = desktop_at(now, Duration::ZERO);
+    let away = desktop_at(now, settings.idle_threshold);
     let heuristic = ActivitySnapshot {
         foreground_supported: false,
         idle: IdleTime::Unknown,
@@ -1053,14 +1058,34 @@ fn every_signal_decides_activity_as_documented() {
 }
 
 #[test]
+fn the_last_input_stays_where_the_idle_time_placed_it() {
+    let f = fixture();
+    let session = session_after(&f, Duration::from_secs(5), chrono::Duration::seconds(5));
+    let settings = settings();
+    let read_at = Instant::now();
+    let snapshot = desktop_at(read_at, Duration::ZERO);
+    assert!(should_count_as_active(
+        &session, PLAYING, &settings, &snapshot, read_at
+    ));
+    // The tick that counts it came later, after a long wait for the
+    // database, and no input since.
+    let counted_at = read_at + settings.idle_threshold + Duration::from_secs(1);
+    assert!(!should_count_as_active(
+        &session, PLAYING, &settings, &snapshot, counted_at
+    ));
+}
+
+#[test]
 fn a_failed_idle_read_goes_by_the_last_reading_or_the_cpu() {
     let f = fixture();
     let mut session = session_after(&f, Duration::from_secs(5), chrono::Duration::seconds(5));
     let settings = settings();
     let now = Instant::now();
     let failed = |at_most: Option<Duration>| ActivitySnapshot {
-        idle: at_most.map_or(IdleTime::Unknown, IdleTime::AtMost),
-        ..desktop(Duration::ZERO)
+        idle: at_most
+            .and_then(|idle| now.checked_sub(idle))
+            .map_or(IdleTime::Unknown, IdleTime::AtMost),
+        ..desktop_at(now, Duration::ZERO)
     };
     let quiet = GameObservation {
         has_process_activity: false,
@@ -1100,7 +1125,7 @@ fn a_failed_idle_read_measures_the_cpu_of_games() {
         None,
     );
     let failed = ActivitySnapshot {
-        idle: IdleTime::AtMost(Duration::from_secs(600)),
+        idle: IdleTime::AtMost(Instant::now()),
         ..desktop(Duration::ZERO)
     };
     // The first measure starts the count, the second reads the CPU used since.
@@ -1386,7 +1411,7 @@ impl Driven {
             &mut self.session,
             PLAYING,
             &settings(),
-            &desktop(idle_for),
+            &desktop_at(self.now, idle_for),
             &Clocks {
                 now: self.now,
                 wall: self.wall,
@@ -1488,60 +1513,46 @@ fn a_long_tick_counts_as_active_only_near_the_input_known() {
     let end = start + minutes(10);
     let back = end.checked_sub(minutes(2)).unwrap();
     session.last_tick_at = start;
-    let parts = |session: &ActiveSession,
-                 observation: GameObservation,
-                 snapshot: &ActivitySnapshot,
-                 last_input: Option<Instant>| {
-        tick_parts(
-            session,
-            observation,
-            &settings(),
-            snapshot,
-            last_input,
-            ms(10),
-        )
-    };
+    let parts =
+        |session: &ActiveSession, observation: GameObservation, snapshot: &ActivitySnapshot| {
+            tick_parts(session, observation, &settings(), snapshot, ms(10))
+        };
+    let read_at_end = |idle_for: Duration| desktop_at(end, idle_for);
+    assert_eq!(read_at_end(minutes(2)).idle.last_input(), Some(back));
 
     // Away since the input before it, so the threshold after that is active.
     session.last_input_at = Some(start);
-    let away = parts(&session, PLAYING, &desktop(minutes(10)), Some(start));
+    let away = parts(&session, PLAYING, &read_at_end(minutes(10)));
     assert_eq!(away, [(true, ms(5)), (false, ms(5))]);
     // Back two minutes before its end.
-    let back_again = parts(&session, PLAYING, &desktop(minutes(2)), Some(back));
+    let back_again = parts(&session, PLAYING, &read_at_end(minutes(2)));
     assert_eq!(back_again, [(true, ms(5)), (false, ms(3)), (true, ms(2))]);
     // Back after an input long before it.
     session.last_input_at = start.checked_sub(minutes(10));
-    let back_late = parts(&session, PLAYING, &desktop(minutes(2)), Some(back));
+    let back_late = parts(&session, PLAYING, &read_at_end(minutes(2)));
     assert_eq!(back_late, [(false, ms(8)), (true, ms(2))]);
     // A game not in front at its end is idle, as when it left is not known.
     let behind = GameObservation {
         has_foreground_window: false,
         ..PLAYING
     };
-    let behind = parts(&session, behind, &desktop(minutes(2)), Some(back));
+    let behind = parts(&session, behind, &read_at_end(minutes(2)));
     assert_eq!(behind, [(false, ms(10))]);
     // Where no idle time reads, the game's CPU use decides for all of it.
     let unread = ActivitySnapshot {
         idle: IdleTime::Unknown,
-        ..desktop(Duration::ZERO)
+        ..read_at_end(Duration::ZERO)
     };
-    assert_eq!(parts(&session, PLAYING, &unread, None), [(true, ms(10))]);
+    assert_eq!(parts(&session, PLAYING, &unread), [(true, ms(10))]);
     // So does a reading that proves no absence, as one that failed.
     let failed = ActivitySnapshot {
-        idle: IdleTime::AtMost(minutes(20)),
-        ..desktop(Duration::ZERO)
+        idle: IdleTime::AtMost(start.checked_sub(minutes(10)).unwrap()),
+        ..read_at_end(Duration::ZERO)
     };
-    let before = start.checked_sub(minutes(10));
-    assert_eq!(parts(&session, PLAYING, &failed, before), [(true, ms(10))]);
+    assert_eq!(parts(&session, PLAYING, &failed), [(true, ms(10))]);
     // A tick within the threshold counts by how it ends.
-    let short = tick_parts(
-        &session,
-        PLAYING,
-        &settings(),
-        &desktop(minutes(4)),
-        Some(start),
-        ms(4),
-    );
+    let four_minutes_in = desktop_at(start + minutes(4), minutes(4));
+    let short = tick_parts(&session, PLAYING, &settings(), &four_minutes_in, ms(4));
     assert_eq!(short, [(true, ms(4))]);
 }
 
@@ -1559,15 +1570,8 @@ fn a_tick_at_the_lowest_threshold_splits_only_when_late() {
     // Away since the input at the tick before.
     let away = |delta_ms: i64| {
         let idle_for = Duration::from_millis(delta_ms.unsigned_abs());
-        let last_input = Some(start);
-        tick_parts(
-            &session,
-            PLAYING,
-            &lowest,
-            &desktop(idle_for),
-            last_input,
-            delta_ms,
-        )
+        let read = desktop_at(start + idle_for, idle_for);
+        tick_parts(&session, PLAYING, &lowest, &read, delta_ms)
     };
 
     // A tick a little past the poll interval counts by how it ends.

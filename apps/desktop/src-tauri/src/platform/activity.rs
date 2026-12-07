@@ -22,14 +22,16 @@ pub struct ActivitySnapshot {
     pub idle: IdleTime,
 }
 
-/// What a tick knows of the time since the last input.
+/// What a tick knows of when the last input came, placed when the idle time
+/// was read, so a tick that waits for the database after it does not take
+/// the input for more recent than it was.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IdleTime {
-    /// Read at this tick.
-    Read(Duration),
-    /// The read failed at this tick. It is at most this long: the last good
-    /// reading aged by the time since, or later controller input.
-    AtMost(Duration),
+    /// Read at this tick: the last input came then.
+    Read(Instant),
+    /// The read failed at this tick. The player has been idle at most
+    /// since then, as the last good reading or later controller input tells.
+    AtMost(Instant),
     /// Nothing to go by: the system reads no idle time, or no read worked
     /// yet.
     Unknown,
@@ -40,14 +42,19 @@ impl IdleTime {
     pub fn is_read(self) -> bool {
         matches!(self, Self::Read(_))
     }
+
+    /// When the last input came, as far as known.
+    pub fn last_input(self) -> Option<Instant> {
+        match self {
+            Self::Read(at) | Self::AtMost(at) => Some(at),
+            Self::Unknown => None,
+        }
+    }
 }
 
 /// Returns the best-effort activity snapshot for the current platform.
 pub fn capture_activity_snapshot() -> ActivitySnapshot {
-    static READINGS: Mutex<IdleReadings> = Mutex::new(IdleReadings {
-        last: None,
-        failing: false,
-    });
+    static READINGS: Mutex<IdleReadings> = Mutex::new(IdleReadings::new());
 
     let controller_idle = controller::idle_duration();
     let foreground_pid = imp::foreground_pid();
@@ -76,39 +83,34 @@ enum DesktopIdle {
     Read(Duration),
 }
 
-/// The last idle time the desktop reported, to go by while its reads fail.
+/// The last input the desktop reported, to go by while its reads fail, and
+/// what tells input from before a sleep.
 struct IdleReadings {
-    last: Option<Reading>,
+    /// When the last input came, by the last good reading.
+    last: Option<Instant>,
+    /// When the last snapshot was taken, and how long the device had slept
+    /// by then.
+    noted: Option<(Instant, Option<i64>)>,
+    /// Input up to this time came before a sleep. The monotonic clock stops
+    /// in one on Linux and macOS, so such input would pass for recent.
+    before_sleep: Option<Instant>,
     /// Whether the last read failed, so a failure is logged once.
     failing: bool,
 }
 
-/// An idle time the desktop reported, when, and how long the device had
-/// slept by then.
-#[derive(Clone, Copy)]
-struct Reading {
-    idle: Duration,
-    at: Instant,
-    asleep_ms: Option<i64>,
-}
-
-impl Reading {
-    /// The idle time as of `now`, when the device had slept `asleep_ms`.
-    /// None after a sleep, as the monotonic clock stops in one on Linux and
-    /// macOS, so the reading would age too little and pass for recent input.
-    fn aged(self, now: Instant, asleep_ms: Option<i64>) -> Option<Duration> {
-        let slept = self
-            .asleep_ms
-            .zip(asleep_ms)
-            .is_some_and(|(then, now)| now - then > SUSPEND_DETECT_MS);
-        (!slept).then(|| self.idle + now.saturating_duration_since(self.at))
-    }
-}
-
 impl IdleReadings {
-    /// What a tick at `now`, when the device had slept `asleep_ms`, knows
-    /// from what the desktop said and from `controller`, the time since
-    /// controller input.
+    const fn new() -> Self {
+        Self {
+            last: None,
+            noted: None,
+            before_sleep: None,
+            failing: false,
+        }
+    }
+
+    /// What a snapshot at `now`, when the device had slept `asleep_ms`,
+    /// knows from what the desktop said and from `controller`, the time
+    /// since controller input.
     fn note(
         &mut self,
         desktop: DesktopIdle,
@@ -116,36 +118,44 @@ impl IdleReadings {
         now: Instant,
         asleep_ms: Option<i64>,
     ) -> IdleTime {
-        match desktop {
+        if let Some((noted_at, Some(then))) = self.noted
+            && asleep_ms.is_some_and(|asleep| asleep - then > SUSPEND_DETECT_MS)
+        {
+            self.before_sleep = Some(noted_at);
+        }
+        self.noted = Some((now, asleep_ms));
+        let after_sleep = |at: &Instant| self.before_sleep.is_none_or(|before| *at > before);
+        let controller = controller
+            .and_then(|idle| now.checked_sub(idle))
+            .filter(after_sleep);
+        // A reading longer than the monotonic clock ran cannot be placed,
+        // which only a clock that started at boot could see, and tells as
+        // little as a failed one.
+        let read = match desktop {
             // Controller input alone cannot tell idle time where the desktop
             // reports none.
-            DesktopIdle::Unsupported => IdleTime::Unknown,
-            DesktopIdle::Read(read) => {
-                if self.failing {
-                    info!("the idle time reads again");
-                    self.failing = false;
-                }
-                self.last = Some(Reading {
-                    idle: read,
-                    at: now,
-                    asleep_ms,
-                });
-                IdleTime::Read(with_controller_input(read, controller))
+            DesktopIdle::Unsupported => return IdleTime::Unknown,
+            DesktopIdle::Read(idle) => now.checked_sub(idle),
+            DesktopIdle::Failed => None,
+        };
+        if let Some(read) = read {
+            if self.failing {
+                info!("the idle time reads again");
+                self.failing = false;
             }
-            DesktopIdle::Failed => {
-                if !self.failing {
-                    warn!(
-                        "the idle time did not read, going by the last reading and the CPU use of games until it does"
-                    );
-                    self.failing = true;
-                }
-                let aged = self.last.and_then(|last| last.aged(now, asleep_ms));
-                match (aged, controller) {
-                    (Some(aged), Some(controller)) => IdleTime::AtMost(aged.min(controller)),
-                    (Some(bound), None) | (None, Some(bound)) => IdleTime::AtMost(bound),
-                    (None, None) => IdleTime::Unknown,
-                }
-            }
+            self.last = Some(read);
+            return IdleTime::Read(latest(read, controller));
+        }
+        if !self.failing {
+            warn!(
+                "the idle time did not read, going by the last reading and the CPU use of games until it does"
+            );
+            self.failing = true;
+        }
+        match (self.last.filter(after_sleep), controller) {
+            (Some(last), controller) => IdleTime::AtMost(latest(last, controller)),
+            (None, Some(controller)) => IdleTime::AtMost(controller),
+            (None, None) => IdleTime::Unknown,
         }
     }
 }
@@ -158,9 +168,9 @@ fn foreground_known(foreground_pid: Option<u32>) -> bool {
         || std::env::var_os("WAYLAND_DISPLAY").is_none()
 }
 
-/// The desktop idle time, cut short by later controller input.
-fn with_controller_input(desktop: Duration, controller: Option<Duration>) -> Duration {
-    controller.map_or(desktop, |controller| desktop.min(controller))
+/// The last input the desktop saw, or later controller input.
+fn latest(desktop: Instant, controller: Option<Instant>) -> Instant {
+    controller.map_or(desktop, |controller| desktop.max(controller))
 }
 
 /// Short label for the foreground detection strategy, shown in diagnostics.
@@ -751,16 +761,15 @@ mod tests {
 
     #[test]
     fn controller_input_shortens_idle_time() {
-        let (minute, second) = (Duration::from_secs(60), Duration::from_secs(1));
-        assert_eq!(with_controller_input(minute, Some(second)), second);
-        assert_eq!(with_controller_input(second, Some(minute)), second);
-        assert_eq!(with_controller_input(minute, None), minute);
-        let mut readings = IdleReadings {
-            last: None,
-            failing: false,
-        };
+        let now = Instant::now();
+        let (earlier, later) = (now.checked_sub(Duration::from_secs(60)).unwrap(), now);
+        assert_eq!(latest(earlier, Some(later)), later);
+        assert_eq!(latest(later, Some(earlier)), later);
+        assert_eq!(latest(earlier, None), earlier);
+        let mut readings = IdleReadings::new();
+        let second = Some(Duration::from_secs(1));
         assert_eq!(
-            readings.note(DesktopIdle::Unsupported, Some(second), Instant::now(), None),
+            readings.note(DesktopIdle::Unsupported, second, now, None),
             IdleTime::Unknown
         );
     }
@@ -770,68 +779,74 @@ mod tests {
         // A device that never slept meanwhile.
         const AWAKE: Option<i64> = Some(0);
         let (minute, second) = (Duration::from_secs(60), Duration::from_secs(1));
-        let mut readings = IdleReadings {
-            last: None,
-            failing: false,
-        };
-        let start = Instant::now();
+        let mut readings = IdleReadings::new();
+        // Clear of where the monotonic clock starts, at boot on Windows.
+        let start = Instant::now() + minute;
+        let before = |at: Instant, by: Duration| at.checked_sub(by).unwrap();
         let failed = DesktopIdle::Failed;
         assert_eq!(readings.note(failed, None, start, AWAKE), IdleTime::Unknown);
         assert_eq!(
             readings.note(failed, Some(second), start, AWAKE),
-            IdleTime::AtMost(second),
+            IdleTime::AtMost(before(start, second)),
             "controller input bounds it before any reading"
         );
         assert_eq!(
             readings.note(DesktopIdle::Read(second), None, start, AWAKE),
-            IdleTime::Read(second)
+            IdleTime::Read(before(start, second))
         );
         assert!(!readings.failing);
         let later = start + minute;
         assert_eq!(
             readings.note(failed, None, later, AWAKE),
-            IdleTime::AtMost(second + minute)
+            IdleTime::AtMost(before(start, second)),
+            "the reading ages with the time since"
         );
         assert!(readings.failing);
         assert_eq!(
             readings.note(failed, Some(second), later, AWAKE),
-            IdleTime::AtMost(second)
+            IdleTime::AtMost(before(later, second))
         );
         assert_eq!(
             readings.note(DesktopIdle::Read(minute), None, later, AWAKE),
-            IdleTime::Read(minute)
+            IdleTime::Read(start)
         );
         assert!(!readings.failing);
     }
 
     #[test]
-    fn a_reading_from_before_a_sleep_proves_no_input() {
+    fn input_from_before_a_sleep_proves_no_input() {
         let second = Duration::from_secs(1);
-        let mut readings = IdleReadings {
-            last: None,
-            failing: false,
-        };
-        let start = Instant::now();
+        let mut readings = IdleReadings::new();
+        let start = Instant::now() + Duration::from_secs(60);
+        let read_at = start.checked_sub(second).unwrap();
         readings.note(DesktopIdle::Read(second), None, start, Some(1_000));
         let later = start + Duration::from_secs(10);
         let failed = DesktopIdle::Failed;
         assert_eq!(
             readings.note(failed, None, later, Some(1_000)),
-            IdleTime::AtMost(second * 11)
+            IdleTime::AtMost(read_at)
         );
-        // An hour asleep meanwhile, which the monotonic clock of Linux and
-        // macOS left out.
+        // An hour asleep since, which the monotonic clock of Linux and
+        // macOS left out, so it did not move meanwhile.
         let woke = Some(1_000 + 3_600_000);
         assert_eq!(readings.note(failed, None, later, woke), IdleTime::Unknown);
         assert_eq!(
-            readings.note(failed, Some(second), later, woke),
-            IdleTime::AtMost(second),
-            "controller input since still bounds it"
+            readings.note(failed, Some(second * 5), later + second, woke),
+            IdleTime::Unknown,
+            "controller input from before the sleep proves nothing either"
         );
-        // Where no sleep clock reads, the reading ages as before.
+        let after = later + second * 5;
         assert_eq!(
-            readings.note(failed, None, later, None),
-            IdleTime::AtMost(second * 11)
+            readings.note(failed, Some(second), after, woke),
+            IdleTime::AtMost(after.checked_sub(second).unwrap()),
+            "controller input since does"
+        );
+        // Where no sleep clock reads, a reading ages as the clock tells.
+        let mut unclocked = IdleReadings::new();
+        unclocked.note(DesktopIdle::Read(second), None, start, None);
+        assert_eq!(
+            unclocked.note(failed, None, later, None),
+            IdleTime::AtMost(read_at)
         );
     }
 
@@ -849,7 +864,7 @@ mod tests {
             assert!(Command::new(program).args(args).status().unwrap().success());
         };
         let idle = || match capture_activity_snapshot().idle {
-            IdleTime::Read(idle) => idle,
+            IdleTime::Read(at) => at.elapsed(),
             other => panic!("no reading: {other:?}"),
         };
         let settle = Duration::from_millis(500);
@@ -900,7 +915,7 @@ mod tests {
             assert!(Command::new(program).args(args).status().unwrap().success());
         };
         let idle = || match capture_activity_snapshot().idle {
-            IdleTime::Read(idle) => idle,
+            IdleTime::Read(at) => at.elapsed(),
             other => panic!("no reading: {other:?}"),
         };
         let settle = Duration::from_millis(500);

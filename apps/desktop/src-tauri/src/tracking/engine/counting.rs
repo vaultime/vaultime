@@ -126,16 +126,11 @@ pub(super) fn apply_observation(
         return Ok(());
     }
 
-    let last_input = match activity_snapshot.idle {
-        IdleTime::Read(idle_for) | IdleTime::AtMost(idle_for) => now.checked_sub(idle_for),
-        IdleTime::Unknown => None,
-    };
     let parts = tick_parts(
         session,
         observation,
         tracking_settings,
         activity_snapshot,
-        last_input,
         delta_ms,
     );
     // Each part counts as a tick of its own that ends where the next begins,
@@ -154,8 +149,8 @@ pub(super) fn apply_observation(
         };
         count_part(db, session, active, part_ms, part_end, clocks, last)?;
     }
-    if last_input.is_some() {
-        session.last_input_at = last_input;
+    if let Some(last_input) = activity_snapshot.idle.last_input() {
+        session.last_input_at = Some(last_input);
     }
     Ok(())
 }
@@ -233,17 +228,17 @@ fn count_part(
 /// than the threshold alone. A longer one, as when the tracker waited on the
 /// database, holds input that the idle time read at its end cannot tell. So
 /// it counts as active only up to the threshold after the inputs known, the
-/// last one before it and the one `last_input` read at its end, and idle
-/// elsewhere. Where the game's window does not count, or the idle time at
-/// its end does not prove that no input came after it, it counts as a whole.
+/// last one before it and the one read at its end, and idle elsewhere. Where
+/// the game's window does not count, or the idle time at its end does not
+/// prove that no input came after it, it counts as a whole.
 pub(super) fn tick_parts(
     session: &ActiveSession,
     observation: GameObservation,
     tracking_settings: &TrackingSettings,
     activity_snapshot: &ActivitySnapshot,
-    last_input: Option<Instant>,
     delta_ms: i64,
 ) -> Vec<(bool, i64)> {
+    let last_input = activity_snapshot.idle.last_input();
     let tick_at = session.last_tick_at + Duration::from_millis(delta_ms.unsigned_abs());
     let threshold_ms = tracking_settings.idle_threshold.as_millis() as i64;
     let split = delta_ms > threshold_ms + POLL_INTERVAL.as_millis() as i64
@@ -390,10 +385,11 @@ fn away_by_input(
     now: Instant,
 ) -> bool {
     let threshold = tracking_settings.idle_threshold;
+    let idle_for = |at: Instant| now.saturating_duration_since(at);
     match activity_snapshot.idle {
-        IdleTime::Read(idle_for) => idle_for >= threshold,
+        IdleTime::Read(at) => idle_for(at) >= threshold,
         // A failed read whose last good reading still proves recent input.
-        IdleTime::AtMost(idle_for) if idle_for < threshold => false,
+        IdleTime::AtMost(at) if idle_for(at) < threshold => false,
         // Else the game's CPU use stands in, as where no idle time reads.
         IdleTime::AtMost(_) | IdleTime::Unknown => {
             !observation.has_process_activity
