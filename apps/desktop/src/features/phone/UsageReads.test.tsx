@@ -5,8 +5,9 @@ import type { ContextType } from "react";
 import { act, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { LibraryContext } from "@/features/library/library-context";
+import { MINUTE_MS, USAGE_JOIN_GAP_MS, USAGE_LATER_READ_SLACK_MS } from "@/lib/constants";
 import * as api from "@/lib/tauri";
-import { useUsageStatus } from "./usage-status";
+import { noteUsage, useUsageStatus } from "./usage-status";
 import { UsageReads } from "./UsageReads";
 
 vi.mock("@/lib/tauri", () => ({ readUsage: vi.fn(), usageAccess: vi.fn() }));
@@ -38,7 +39,9 @@ function show(refresh: () => Promise<void>) {
 describe("reads of the usage history", () => {
   afterEach(() => {
     vi.clearAllMocks();
+    vi.useRealTimers();
     setVisibility("visible");
+    noteUsage({ access: null, countedUntilMs: null, waiting: [] });
   });
 
   it("read each time Vaultime comes to the front and show what they wrote", async () => {
@@ -62,5 +65,46 @@ describe("reads of the usage history", () => {
     readUsage.mockResolvedValue({ sessions: 0, read_until_ms: 5, waiting: [] });
     show(vi.fn(() => Promise.resolve()));
     await vi.waitFor(() => expect(screen.getByLabelText("Status").textContent).toBe("false 5"));
+  });
+
+  it("read again once the gap of play held back is over, while Vaultime stays in front", async () => {
+    vi.useFakeTimers();
+    const refresh = vi.fn(() => Promise.resolve());
+    const until_ms = Date.now() - MINUTE_MS;
+    usageAccess.mockResolvedValue(true);
+    readUsage.mockResolvedValue({
+      sessions: 0,
+      read_until_ms: until_ms - 5 * MINUTE_MS,
+      waiting: [{ game_id: "tetris", from_ms: until_ms - 5 * MINUTE_MS, until_ms, in_front_ms: 5 * MINUTE_MS }],
+    });
+    show(refresh);
+    await vi.waitFor(() => expect(readUsage).toHaveBeenCalledTimes(1));
+
+    readUsage.mockResolvedValue({ sessions: 1, read_until_ms: Date.now(), waiting: [] });
+    await act(() => vi.advanceTimersByTimeAsync(USAGE_JOIN_GAP_MS - MINUTE_MS));
+    expect(readUsage).toHaveBeenCalledTimes(1);
+    await act(() => vi.advanceTimersByTimeAsync(USAGE_LATER_READ_SLACK_MS));
+    expect(readUsage).toHaveBeenCalledTimes(2);
+    expect(refresh).toHaveBeenCalledOnce();
+
+    // With nothing held back, no more reads come until Vaultime comes to the front again.
+    await act(() => vi.advanceTimersByTimeAsync(2 * USAGE_JOIN_GAP_MS));
+    expect(readUsage).toHaveBeenCalledTimes(2);
+  });
+
+  it("leave the later read to the next time Vaultime comes to the front while it is away", async () => {
+    vi.useFakeTimers();
+    const until_ms = Date.now();
+    usageAccess.mockResolvedValue(true);
+    readUsage.mockResolvedValue({
+      sessions: 0,
+      read_until_ms: until_ms,
+      waiting: [{ game_id: "tetris", from_ms: until_ms - MINUTE_MS, until_ms, in_front_ms: MINUTE_MS }],
+    });
+    show(vi.fn(() => Promise.resolve()));
+    await vi.waitFor(() => expect(readUsage).toHaveBeenCalledTimes(1));
+    act(() => setVisibility("hidden"));
+    await act(() => vi.advanceTimersByTimeAsync(2 * USAGE_JOIN_GAP_MS));
+    expect(readUsage).toHaveBeenCalledTimes(1);
   });
 });
