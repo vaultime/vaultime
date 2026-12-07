@@ -1,0 +1,57 @@
+// SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import * as api from "@/lib/tauri";
+import { EditGameDialog } from "./EditGameDialog";
+
+const platform = vi.hoisted(() => ({ CAN: { useFiles: false } }));
+vi.mock("@/lib/platform", async (original) => ({ ...(await original<object>()), ...platform }));
+vi.mock("@/lib/tauri", () => ({ updateGame: vi.fn(async () => {}), scanGameAssets: vi.fn(async () => []) }));
+
+const phoneGame = { id: "drift", title: "Drift", executable_path: null, install_folder: null };
+const pcGame = { id: "tunic", title: "Tunic", executable_path: "C:/Games/Tunic/Tunic.exe", install_folder: "C:/Games/Tunic" };
+
+describe("editing a game", () => {
+  afterEach(() => {
+    vi.clearAllMocks();
+    platform.CAN.useFiles = false;
+  });
+
+  it("asks a phone for the title only, as its games are apps without a program or folder", async () => {
+    const onSaved = vi.fn();
+    render(<EditGameDialog game={phoneGame} onClose={() => {}} onSaved={onSaved} />);
+    expect(screen.queryByLabelText("Program")).toBeNull();
+    expect(screen.queryByLabelText("Install folder")).toBeNull();
+    expect(screen.queryByText(/scanned for cover art/)).toBeNull();
+    expect(screen.getByText("The name Vaultime shows for this game.")).toBeTruthy();
+
+    fireEvent.change(screen.getByLabelText("Title"), { target: { value: "Drift Legends" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(onSaved).toHaveBeenCalled());
+    expect(api.updateGame).toHaveBeenCalledWith("drift", { title: "Drift Legends", executable_path: "", install_folder: "" });
+    expect(api.scanGameAssets).not.toHaveBeenCalled();
+  });
+
+  it("keeps the program and folder of a game it does not show them for", async () => {
+    const onSaved = vi.fn();
+    render(<EditGameDialog game={pcGame} onClose={() => {}} onSaved={onSaved} />);
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(onSaved).toHaveBeenCalled());
+    expect(api.updateGame).toHaveBeenCalledWith("tunic", {
+      title: "Tunic",
+      executable_path: pcGame.executable_path,
+      install_folder: pcGame.install_folder,
+    });
+  });
+
+  it("lets a desktop pick the program and the install folder", () => {
+    platform.CAN.useFiles = true;
+    render(<EditGameDialog game={pcGame} onClose={() => {}} onSaved={() => {}} />);
+    expect((screen.getByLabelText("Program") as HTMLInputElement).value).toBe(pcGame.executable_path);
+    expect((screen.getByLabelText("Install folder") as HTMLInputElement).value).toBe(pcGame.install_folder);
+    expect(screen.getByRole("button", { name: "Choose the program" })).toBeTruthy();
+    expect(screen.getByText("A new program or folder is scanned for cover art again.")).toBeTruthy();
+  });
+});

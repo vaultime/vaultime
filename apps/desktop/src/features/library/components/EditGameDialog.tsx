@@ -12,6 +12,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { CAN } from "@/lib/platform";
 import * as api from "@/lib/tauri";
 import type { Game } from "@/lib/types";
 import { describeError, logFailure } from "@/lib/utils";
@@ -78,7 +79,10 @@ export function EditGameDialog({
       <DialogContent>
         <DialogHeader>
           <DialogTitle>Edit game</DialogTitle>
-          <DialogDescription>A new program or folder is scanned for cover art again.</DialogDescription>
+          {/* A build that picks no files edits the title only. */}
+          <DialogDescription>
+            {CAN.useFiles ? "A new program or folder is scanned for cover art again." : "The name Vaultime shows for this game."}
+          </DialogDescription>
         </DialogHeader>
 
         <GameFields

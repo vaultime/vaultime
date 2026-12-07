@@ -10,7 +10,11 @@ import { CAN, openFileDialog } from "@/lib/platform";
 /** File types offered when choosing a game's program. The empty one is Linux binaries. */
 const EXECUTABLE_EXTENSIONS = ["exe", "app", "sh", "bat", "cmd", ""];
 
-/** The title, program and install folder of a game, shared by adding and editing. */
+/**
+ * The title, program and install folder of a game, shared by adding and
+ * editing. A build that picks no files, like a phone's, whose games are apps,
+ * shows the title only.
+ */
 export function GameFields({
   id,
   title,
@@ -57,38 +61,38 @@ export function GameFields({
           onChange={(event) => onTitleChange(event.target.value)}
         />
       </Field>
-      <Field id={`${id}-executable`} label="Program" hint="Vaultime counts time while this program runs.">
-        <div className="flex gap-2">
-          <Input
-            id={`${id}-executable`}
-            readOnly
-            placeholder="None chosen"
-            value={executablePath}
-            className="flex-1 font-mono text-xs"
-          />
-          {CAN.useFiles && (
-            <Button variant="outline" size="icon" aria-label="Choose the program" onClick={chooseExecutable}>
-              <FileIcon className="size-4" />
-            </Button>
-          )}
-        </div>
-      </Field>
-      <Field id={`${id}-folder`} label="Install folder" hint="Used to find cover art.">
-        <div className="flex gap-2">
-          <Input
-            id={`${id}-folder`}
-            readOnly
-            placeholder="None chosen"
-            value={installFolder}
-            className="flex-1 font-mono text-xs"
-          />
-          {CAN.useFiles && (
-            <Button variant="outline" size="icon" aria-label="Choose the install folder" onClick={chooseFolder}>
-              <Folder className="size-4" />
-            </Button>
-          )}
-        </div>
-      </Field>
+      {CAN.useFiles && (
+        <>
+          <Field id={`${id}-executable`} label="Program" hint="Vaultime counts time while this program runs.">
+            <div className="flex gap-2">
+              <Input
+                id={`${id}-executable`}
+                readOnly
+                placeholder="None chosen"
+                value={executablePath}
+                className="flex-1 font-mono text-xs"
+              />
+              <Button variant="outline" size="icon" aria-label="Choose the program" onClick={chooseExecutable}>
+                <FileIcon className="size-4" />
+              </Button>
+            </div>
+          </Field>
+          <Field id={`${id}-folder`} label="Install folder" hint="Used to find cover art.">
+            <div className="flex gap-2">
+              <Input
+                id={`${id}-folder`}
+                readOnly
+                placeholder="None chosen"
+                value={installFolder}
+                className="flex-1 font-mono text-xs"
+              />
+              <Button variant="outline" size="icon" aria-label="Choose the install folder" onClick={chooseFolder}>
+                <Folder className="size-4" />
+              </Button>
+            </div>
+          </Field>
+        </>
+      )}
     </div>
   );
 }

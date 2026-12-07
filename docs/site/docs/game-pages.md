@@ -71,7 +71,7 @@ Count only when no other game runs
 : For launchers and game clients. Its time beside another game is set aside, see [How playtime is counted](counting.md#launchers-that-step-aside).
 
 Edit
-: Changes the title, the program and the install folder, for example after a game moved to another drive.
+: Changes the title, the program and the install folder, for example after a game moved to another drive. On a phone, whose games are apps, it changes the title.
 
 Hide
 : Leaves the game out of the library while it is still tracked. See [Getting started](getting-started.md#hide-a-game).
