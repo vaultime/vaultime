@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::constants::{
-    APPEARANCE_ACCENT_SETTING, APPEARANCE_GROUND_SETTING, APPEARANCE_MODE_SETTING,
+    APPEARANCE_ACCENT_SETTING, APPEARANCE_GROUND_SETTING, APPEARANCE_MODE_SETTING, ASSET_CACHE_DIR,
     AUTO_BACKUP_FOLDER_SETTING, BACKGROUND_DIM_SETTING, WINDOW_SIZE_SETTING,
 };
 use crate::db::models::CreateGame;
@@ -838,13 +838,97 @@ fn a_backup_takes_the_images_and_not_what_is_made_from_them() {
     for file in ["jpg", "thumb.jpg", "tint.json", "thumb.5e1f.tmp"] {
         fs::write(game.join(format!("{image}.{file}")), file).unwrap();
     }
-    copy_directory_contents(&root.join("cache"), &root.join("copy"), None).unwrap();
-    let copied: Vec<String> = fs::read_dir(root.join("copy").join("game"))
+    let listed = copy_artwork(&root.join("cache"), &root.join("copy"), None).unwrap();
+    let copied: Vec<String> = fs::read_dir(root.join("copy").join(ASSET_CACHE_DIR).join("game"))
         .unwrap()
         .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
         .collect();
     assert_eq!(copied, [format!("{image}.jpg")]);
+    let paths: Vec<&str> = listed.iter().map(|file| file.path.as_str()).collect();
+    assert_eq!(paths, [format!("{ASSET_CACHE_DIR}/game/{image}.jpg")]);
     fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn a_backup_lists_what_it_holds_and_links_only_unchanged_artwork() {
+    let fixture = Fixture::new();
+    // Each backup in a folder of its own, as two may start within a second.
+    let back_up = |previous: Option<&Path>| {
+        let folder = fixture
+            .context
+            .app_dir
+            .join("auto")
+            .join(uuid::Uuid::new_v4().to_string());
+        fs::create_dir_all(&folder).unwrap();
+        let summary = export_backup_to(
+            &fixture.db,
+            &fixture.assets,
+            &fixture.context,
+            &folder,
+            "vaultime-auto",
+            previous,
+        )
+        .unwrap();
+        PathBuf::from(summary.backup_path)
+    };
+    // What the manifest lists, and what reading every file again finds.
+    let listed = |backup: &Path| {
+        let files: Vec<(String, u64, String)> = read_manifest(backup)
+            .unwrap()
+            .files
+            .into_iter()
+            .map(|file| (file.path, file.bytes, file.sha256))
+            .collect();
+        let read_again: Vec<(String, u64, String)> = collect_backup_files(backup)
+            .unwrap()
+            .into_iter()
+            .filter(|file| file.path != BACKUP_MANIFEST_FILE)
+            .map(|file| (file.path, file.bytes, file.sha256))
+            .collect();
+        assert_eq!(files, read_again);
+        files.len()
+    };
+    let cover = |backup: &Path| {
+        backup
+            .join(ASSET_CACHE_DIR)
+            .join(&fixture.game_id)
+            .join("cover.png")
+    };
+
+    let first = back_up(None);
+    assert_eq!(listed(&first), 2, "the database and the cover");
+    files::READS.with(|reads| reads.borrow_mut().clear());
+    let second = back_up(Some(&first));
+    let reads = files::READS.with(std::cell::RefCell::take);
+    let source = fixture
+        .assets
+        .cache_dir()
+        .join(&fixture.game_id)
+        .join("cover.png");
+    let read = |path: &Path| reads.iter().filter(|read| *read == path).count();
+    assert_eq!(
+        (read(&source), read(&cover(&first)), read(&cover(&second))),
+        (1, 1, 0),
+        "the image and its earlier copy once each, the new copy never"
+    );
+    listed(&second);
+    // One file: a write through the first shows in the second.
+    let written = fs::metadata(cover(&first)).unwrap().modified().unwrap();
+    fs::write(cover(&first), b"cov3r").unwrap();
+    assert_eq!(fs::read(cover(&second)).unwrap(), b"cov3r");
+
+    // Bytes that went bad without a change of size or time are never
+    // linked under the good checksum.
+    fs::File::options()
+        .write(true)
+        .open(cover(&first))
+        .unwrap()
+        .set_modified(written)
+        .unwrap();
+    let third = back_up(Some(&second));
+    assert_eq!(fs::read(cover(&third)).unwrap(), b"cover");
+    listed(&third);
+    fixture.finish();
 }
 
 #[test]

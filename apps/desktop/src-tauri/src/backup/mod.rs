@@ -30,7 +30,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::AppContext;
 use crate::assets::AssetManager;
-use crate::constants::{ASSET_CACHE_DIR, BACKUP_VERSION, DATABASE_FILE};
+use crate::constants::{BACKUP_VERSION, DATABASE_FILE};
 use crate::db::connection::Database;
 use crate::error::{Result, VaultimeError};
 use crate::integrity;
@@ -82,10 +82,12 @@ mod snapshot;
 
 use checks::check_plain_schema;
 pub(crate) use checks::open_staged_database;
+#[cfg(test)]
 use files::collect_backup_files;
+use files::collect_files_beside_artwork;
 use files::compact_timestamp;
 use files::compute_overall_checksum;
-use files::copy_directory_contents;
+use files::copy_artwork;
 use files::hash_file;
 use files::is_artwork_path;
 use files::resolve_backup_dir;
@@ -222,18 +224,14 @@ pub(crate) fn export_backup_to(
     let fingerprint = fingerprint::fingerprint(db, asset_manager.cache_dir())?;
     let backup_db_path = backup_dir.join(DATABASE_FILE);
     export_database_snapshot(db, &backup_db_path)?;
-    copy_directory_contents(
-        asset_manager.cache_dir(),
-        &backup_dir.join(ASSET_CACHE_DIR),
-        previous_backup
-            .map(|previous| previous.join(ASSET_CACHE_DIR))
-            .as_deref(),
-    )?;
+    let artwork = copy_artwork(asset_manager.cache_dir(), &backup_dir, previous_backup)?;
 
     let schema_migrations = list_applied_migrations(db)?;
     let (games_count, sessions_count, assets_count) = summarize_database(&backup_db_path)?;
     let ledger_heads = ledger_heads_of(&backup_db_path);
-    let files = collect_backup_files(&backup_dir)?;
+    let mut files = collect_files_beside_artwork(&backup_dir)?;
+    files.extend(artwork);
+    files.sort_by(|left, right| left.path.cmp(&right.path));
     let overall_checksum = compute_overall_checksum(
         &backup_id,
         &created_at,

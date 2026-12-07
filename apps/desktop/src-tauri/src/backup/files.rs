@@ -34,10 +34,28 @@ pub(super) fn is_artwork_path(relative_path: &str) -> bool {
     )
 }
 
+/// Every file of `backup_dir`, read again, as tests that craft a backup list
+/// them.
+#[cfg(test)]
 pub(super) fn collect_backup_files(backup_dir: &Path) -> Result<Vec<BackupFileEntry>> {
-    let mut files = Vec::new();
+    collect_files(backup_dir, false)
+}
 
-    for entry in WalkDir::new(backup_dir).min_depth(1) {
+/// The files of `backup_dir` outside its artwork folder, whose files
+/// `copy_artwork` lists as it copies them.
+pub(super) fn collect_files_beside_artwork(backup_dir: &Path) -> Result<Vec<BackupFileEntry>> {
+    collect_files(backup_dir, true)
+}
+
+fn collect_files(backup_dir: &Path, beside_artwork: bool) -> Result<Vec<BackupFileEntry>> {
+    let mut files = Vec::new();
+    let artwork = backup_dir.join(ASSET_CACHE_DIR);
+
+    for entry in WalkDir::new(backup_dir)
+        .min_depth(1)
+        .into_iter()
+        .filter_entry(|entry| !beside_artwork || entry.path() != artwork)
+    {
         let entry = entry.map_err(|error| {
             VaultimeError::Backup(format!(
                 "failed to walk backup directory {}: {error}",
@@ -73,35 +91,39 @@ pub(super) fn collect_backup_files(backup_dir: &Path) -> Result<Vec<BackupFileEn
     Ok(files)
 }
 
-/// Copies the artwork cache, without the files made from its images, which
-/// the app makes again. A file that `link_from` holds at the same place with
-/// the same content is hard linked from there instead. Where links do not
-/// work, for example across drives or on FAT, the file is copied.
-pub(super) fn copy_directory_contents(
-    source_dir: &Path,
-    destination_dir: &Path,
-    link_from: Option<&Path>,
-) -> Result<()> {
-    fs::create_dir_all(destination_dir).map_err(|error| {
-        VaultimeError::Backup(format!(
-            "failed to create directory {}: {error}",
-            destination_dir.display()
-        ))
-    })?;
-
-    if !source_dir.exists() {
-        return Ok(());
+/// Copies the artwork cache at `cache_dir` into the backup at `backup_dir`,
+/// without the files made from its images, which the app makes again, and
+/// returns each file as the manifest lists it. A file that `previous_backup`
+/// holds at the same place with the same bytes is hard linked from there
+/// instead, so it is stored once however many backups share it. An image
+/// and its earlier copy are read once each, and the new copy never. Where
+/// links do not work, for example across drives or on FAT, the file is
+/// copied, read once.
+pub(super) fn copy_artwork(
+    cache_dir: &Path,
+    backup_dir: &Path,
+    previous_backup: Option<&Path>,
+) -> Result<Vec<BackupFileEntry>> {
+    let destination_dir = backup_dir.join(ASSET_CACHE_DIR);
+    make_dir(&destination_dir)?;
+    if !cache_dir.exists() {
+        return Ok(Vec::new());
     }
+    let mut earlier = previous_backup.map(|previous| Earlier {
+        artwork: previous.join(ASSET_CACHE_DIR),
+        links: true,
+    });
+    let mut files = Vec::new();
 
-    for entry in WalkDir::new(source_dir).min_depth(1) {
+    for entry in WalkDir::new(cache_dir).min_depth(1) {
         let entry = entry.map_err(|error| {
             VaultimeError::Backup(format!(
                 "failed to walk source directory {}: {error}",
-                source_dir.display()
+                cache_dir.display()
             ))
         })?;
 
-        let relative_path = entry.path().strip_prefix(source_dir).map_err(|error| {
+        let relative_path = entry.path().strip_prefix(cache_dir).map_err(|error| {
             VaultimeError::Backup(format!(
                 "failed to normalize source path {}: {error}",
                 entry.path().display()
@@ -110,44 +132,112 @@ pub(super) fn copy_directory_contents(
         let target_path = destination_dir.join(relative_path);
 
         if entry.file_type().is_dir() {
-            fs::create_dir_all(&target_path).map_err(|error| {
-                VaultimeError::Backup(format!(
-                    "failed to create directory {}: {error}",
-                    target_path.display()
-                ))
-            })?;
+            make_dir(&target_path)?;
             continue;
         }
         if crate::assets::art::is_derived(entry.path()) {
             continue;
         }
-
         if let Some(parent) = target_path.parent() {
-            fs::create_dir_all(parent).map_err(|error| {
-                VaultimeError::Backup(format!(
-                    "failed to create directory {}: {error}",
-                    parent.display()
-                ))
-            })?;
+            make_dir(parent)?;
         }
 
-        if let Some(earlier) = link_from.map(|dir| dir.join(relative_path))
-            && same_content(entry.path(), &earlier)
-            && fs::hard_link(&earlier, &target_path).is_ok()
+        let path = format!(
+            "{ASSET_CACHE_DIR}/{}",
+            relative_path.to_string_lossy().replace('\\', "/")
+        );
+        let (bytes, sha256) = match earlier
+            .as_mut()
+            .and_then(|earlier| earlier.link(entry.path(), relative_path, &target_path))
         {
-            continue;
-        }
-
-        fs::copy(entry.path(), &target_path).map_err(|error| {
-            VaultimeError::Backup(format!(
-                "failed to copy {} to {}: {error}",
-                entry.path().display(),
-                target_path.display()
-            ))
-        })?;
+            Some(known) => known,
+            None => copy_hashed(entry.path(), &target_path)?,
+        };
+        files.push(BackupFileEntry {
+            path,
+            bytes,
+            sha256,
+        });
     }
 
-    Ok(())
+    Ok(files)
+}
+
+fn make_dir(path: &Path) -> Result<()> {
+    fs::create_dir_all(path).map_err(|error| {
+        VaultimeError::Backup(format!(
+            "failed to create directory {}: {error}",
+            path.display()
+        ))
+    })
+}
+
+/// The artwork folder of an earlier backup to link unchanged artwork from,
+/// and whether links work there.
+struct Earlier {
+    artwork: PathBuf,
+    links: bool,
+}
+
+impl Earlier {
+    /// Links the earlier copy of the file at `source`, at `relative` in the
+    /// artwork folder, to `target` when both hold the same bytes, and returns
+    /// their size and checksum. Both are read, as an earlier copy whose bytes
+    /// went bad without a change of size or time must never be linked under
+    /// the good checksum. Once a link fails, the rest are copied without
+    /// reading their earlier copies.
+    fn link(&mut self, source: &Path, relative: &Path, target: &Path) -> Option<(u64, String)> {
+        let earlier = self.artwork.join(relative);
+        let metadata = fs::symlink_metadata(&earlier).ok()?;
+        if !self.links || !metadata.is_file() || fs::metadata(source).ok()?.len() != metadata.len()
+        {
+            return None;
+        }
+        let read = hash_file(source).ok()?;
+        if hash_file(&earlier).ok()? != read {
+            return None;
+        }
+        self.links = fs::hard_link(&earlier, target).is_ok();
+        self.links.then_some(read)
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The files `hash_file` and `copy_hashed` read on this thread, for
+    /// tests that count how often a backup reads each.
+    pub(super) static READS: std::cell::RefCell<Vec<PathBuf>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Copies `source` to `target` and returns the size and SHA-256 hex digest
+/// of what it wrote, read once.
+fn copy_hashed(source: &Path, target: &Path) -> Result<(u64, String)> {
+    #[cfg(test)]
+    READS.with(|reads| reads.borrow_mut().push(source.to_path_buf()));
+    let failed = |error: std::io::Error| {
+        VaultimeError::Backup(format!(
+            "failed to copy {} to {}: {error}",
+            source.display(),
+            target.display()
+        ))
+    };
+    let mut input = File::open(source).map_err(failed)?;
+    let mut output = File::create(target).map_err(failed)?;
+    let mut hasher = Sha256::new();
+    let mut bytes = 0_u64;
+    let mut buffer = vec![0_u8; HASH_BUFFER_BYTES];
+    loop {
+        let read = input.read(&mut buffer).map_err(failed)?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+        output.write_all(&buffer[..read]).map_err(failed)?;
+        bytes += u64::try_from(read)
+            .map_err(|_| VaultimeError::Backup("backup file length overflow".into()))?;
+    }
+    Ok((bytes, crate::hex::encode(&hasher.finalize())))
 }
 
 pub(super) fn resolve_backup_dir(backup_path: &Path) -> Result<PathBuf> {
@@ -392,16 +482,10 @@ pub(super) fn compute_overall_checksum(
     crate::hex::encode(&hasher.finalize())
 }
 
-/// Whether two files hold the same bytes. Sizes are compared first, so most
-/// changed files are told apart without reading them.
-fn same_content(left: &Path, right: &Path) -> bool {
-    let size = |path: &Path| fs::metadata(path).map(|metadata| metadata.len()).ok();
-    size(left).is_some_and(|bytes| size(right) == Some(bytes))
-        && matches!((hash_file(left), hash_file(right)), (Ok(a), Ok(b)) if a == b)
-}
-
 /// Size and SHA-256 hex digest of a file, read in chunks.
 pub(super) fn hash_file(path: &Path) -> Result<(u64, String)> {
+    #[cfg(test)]
+    READS.with(|reads| reads.borrow_mut().push(path.to_path_buf()));
     let read_error = |error: std::io::Error| {
         VaultimeError::Backup(format!("failed to read {}: {error}", path.display()))
     };
