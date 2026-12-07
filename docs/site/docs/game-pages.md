@@ -34,7 +34,7 @@ The **Cover** section groups images into **Added by you** and **Found on this PC
 
 ### Your own images
 
-**Add image** takes a picture in PNG, JPEG, WebP, GIF, BMP, ICO, TIFF, TGA, QOI, the PNM family or SVG. You then frame it:
+**Add image** takes a picture in PNG, JPEG, WebP, GIF, BMP, ICO, TIFF, TGA, QOI, the PNM family or SVG, on a phone through Android's picker, so a phone's game can have a cover besides its app icon. You then frame it:
 
 - Drag the image, use the mouse wheel or the slider to zoom.
 - **Fill** covers the whole frame, **Fit whole image** shows all of it.

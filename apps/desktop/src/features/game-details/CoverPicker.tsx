@@ -7,11 +7,14 @@ import { Crop, ImagePlus, Loader2, RefreshCw, Trash2, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { CoverCropDialog, type CropTarget } from "@/features/game-details/CoverCropDialog";
 import { ARTWORK_DIALOG_EXTENSIONS, PLAYER_ARTWORK_SOURCE } from "@/lib/constants";
-import { CAN, DEVICE, openFileDialog } from "@/lib/platform";
+import { CAN, DEVICE, type OpenedFile, PHONE, openFile } from "@/lib/platform";
 import * as api from "@/lib/tauri";
 import type { GameAssetView } from "@/lib/types";
 import { cn, describeError } from "@/lib/utils";
 import { AsideSection } from "./Aside";
+
+/** What the picker offers for a cover: on a phone any image, as Android names it. */
+const IMAGE_FILES = [{ name: "Images", extensions: PHONE ? ["image/*"] : ARTWORK_DIALOG_EXTENSIONS }];
 
 /** The last part of a path, on Windows or Linux. */
 function fileName(path: string): string {
@@ -39,6 +42,8 @@ export function CoverPicker({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [cropTarget, setCropTarget] = useState<CropTarget | null>(null);
+  // An image picked on a phone is a copy in the cache until its frame is saved.
+  const opened = useRef<OpenedFile | null>(null);
   const [deleting, setDeleting] = useState<string | null>(null);
   // The delete button that asked, and the buttons under the images, which take the focus after.
   const asker = useRef<HTMLElement | null>(null);
@@ -68,17 +73,25 @@ export function CoverPicker({
       await api.setPreferredGameAsset(gameId, assetId);
       return api.listGameAssets(gameId);
     }, "Could not use that image");
+  const release = () => {
+    void opened.current?.release();
+    opened.current = null;
+  };
   const addImage = () =>
     run(async () => {
-      const selected = await openFileDialog({
-        multiple: false,
-        directory: false,
-        title: "Choose a cover image",
-        filters: [{ name: "Images", extensions: ARTWORK_DIALOG_EXTENSIONS }],
+      const file = await openFile({ title: "Choose a cover image", filters: IMAGE_FILES });
+      if (!file) return null;
+      release();
+      opened.current = file;
+      const source = await api.openArtworkFile(file.path).catch((openError: unknown) => {
+        release();
+        throw openError;
       });
-      if (!selected) return null;
-      const source = await api.openArtworkFile(selected);
-      setCropTarget({ source, label: fileName(selected), save: (crop) => api.importGameAsset(gameId, selected, crop) });
+      setCropTarget({
+        source,
+        label: fileName(file.name),
+        save: (crop) => api.importGameAsset(gameId, file.path, crop),
+      });
       return null;
     }, "Could not open the image");
   const adjust = (asset: GameAssetView) =>
@@ -113,7 +126,7 @@ export function CoverPicker({
     <AsideSection title="Cover">
       {withPreview.length === 0 ? (
         <p className="text-ui text-faint">
-          {!CAN.useFiles
+          {!CAN.saveFiles
             ? "No artwork yet."
             : scannable
               ? "No artwork yet. Scan the game folder or add an image."
@@ -123,7 +136,7 @@ export function CoverPicker({
         <div className="flex flex-col gap-4">
           <CoverGroup
             title="Added by you"
-            empty={CAN.useFiles ? "None yet. Add an image to frame it yourself." : "None yet."}
+            empty={CAN.saveFiles ? "None yet. Add an image to frame it yourself." : "None yet."}
             noun="your image"
             assets={added}
             busy={busy}
@@ -161,7 +174,7 @@ export function CoverPicker({
             Scan folder
           </Button>
         )}
-        {CAN.useFiles && (
+        {CAN.saveFiles && (
           <Button variant="outline" size="sm" onClick={addImage} disabled={busy}>
             <ImagePlus className="size-3.5" />
             Add image
@@ -182,7 +195,10 @@ export function CoverPicker({
       <CoverCropDialog
         gameTitle={gameTitle}
         target={cropTarget}
-        onClose={() => setCropTarget(null)}
+        onClose={() => {
+          setCropTarget(null);
+          release();
+        }}
         onSaved={onChanged}
       />
     </AsideSection>
