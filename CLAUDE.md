@@ -106,7 +106,9 @@ cloud service. Its VPS only hosts the website and the downloads.
   keeps the front app for the tracker. A start from the login item launches as
   a background app, which macOS never activates, and turns into a regular app
   first thing in `setup`, before anything shows. Settings reads the login
-  item's state through `SMAppService`.
+  item's state through `SMAppService`. Vaultime takes macOS 13.3 or later
+  (`minimumSystemVersion`), the first whose WebKit draws Tailwind 4, and a
+  test keeps the platforms page the same.
 
 ## Domain
 

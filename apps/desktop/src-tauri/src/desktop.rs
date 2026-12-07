@@ -399,6 +399,27 @@ mod tests {
         ));
     }
 
+    /// Tailwind 4 needs the `WebKit` of Safari 16.4, which macOS 13.3 is the
+    /// first to bring along, and the platforms page names the same macOS.
+    #[test]
+    fn a_mac_takes_the_macos_whose_webkit_draws_the_pages() {
+        let config: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        let minimum = config["bundle"]["macOS"]["minimumSystemVersion"]
+            .as_str()
+            .unwrap();
+        let version: Vec<u32> = minimum
+            .split('.')
+            .map(|part| part.parse().unwrap())
+            .collect();
+        assert!(version >= vec![13, 3], "{minimum}");
+        let platforms = include_str!("../../../../docs/site/docs/platforms.md");
+        assert!(
+            platforms.contains(&format!("macOS {minimum} or later")),
+            "{minimum}"
+        );
+    }
+
     /// Runs on the Mac runner of CI, where macOS has to know the call and
     /// hand back the activity, as objc2 stops at a nil one. Its types come
     /// from Foundation's headers through the bindings, as wry turns off
