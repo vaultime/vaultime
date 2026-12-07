@@ -47,6 +47,11 @@ const PARTIAL: &str = ".partial";
 /// call reads a copy another one is removing.
 static STAGING: Mutex<()> = Mutex::new(());
 
+/// Held while a backup is copied into the sync folder, apart from the locks
+/// of automatic backups, so a sync folder that does not answer holds up no
+/// merge and no quitting.
+static PUBLISHING: Mutex<()> = Mutex::new(());
+
 fn staging() -> MutexGuard<'static, ()> {
     STAGING.lock().unwrap_or_else(PoisonError::into_inner)
 }
@@ -141,10 +146,12 @@ pub(super) fn is_checksum(text: &str) -> bool {
 
 /// Copies the finished automatic backup in `backup` into this PC's folder in
 /// the sync folder, then deletes all but the newest `SYNC_BACKUP_KEEP` there
-/// and the images none of them shows. Does nothing without a sync folder. It
-/// never makes the picked folder, so a drive that is away does not fill up
-/// here instead.
+/// and the images none of them shows. Does nothing without a sync folder.
+/// A backup there already gets only what went missing there, and the name
+/// of this PC only when it changed. It never makes the picked folder, so a
+/// drive that is away does not fill up here instead.
 pub fn publish(db: &Database, backup: &Path) -> Result<()> {
+    let _publishing = PUBLISHING.lock().unwrap_or_else(PoisonError::into_inner);
     let Some(picked) = picked(db) else {
         return Ok(());
     };
@@ -169,6 +176,7 @@ pub fn publish(db: &Database, backup: &Path) -> Result<()> {
             VaultimeError::Backup("only automatic backups go to the sync folder".into())
         })?;
 
+    // Images that went missing there since come back with every copy.
     let artwork = own.join(SYNC_ARTWORK_DIR);
     create_dir(&artwork)?;
     for file in manifest
@@ -183,7 +191,7 @@ pub fn publish(db: &Database, backup: &Path) -> Result<()> {
     }
 
     let target = own.join(name);
-    if !target.join(BACKUP_MANIFEST_FILE).is_file() {
+    if !is_whole(&target, backup) {
         let partial = own.join(format!(".{name}{PARTIAL}"));
         remove(&partial);
         create_dir(&partial)?;
@@ -197,11 +205,21 @@ pub fn publish(db: &Database, backup: &Path) -> Result<()> {
         fs::rename(&partial, &target).map_err(|error| {
             VaultimeError::Backup(format!("could not finish the sync folder backup: {error}"))
         })?;
+        info!("backup copied into the sync folder at {}", target.display());
     }
     write_pc_file(db, &own, &manifest);
     prune(&own, SYNC_BACKUP_KEEP);
-    info!("backup copied into the sync folder at {}", target.display());
     Ok(())
+}
+
+/// Whether the copy of `backup` at `target` is there whole: its manifest,
+/// which went in last, and its database as long as the one copied, so one
+/// whose database was deleted or cut short there is copied again.
+fn is_whole(target: &Path, backup: &Path) -> bool {
+    let length = |path: &Path| fs::metadata(path).ok().map(|meta| meta.len());
+    target.join(BACKUP_MANIFEST_FILE).is_file()
+        && length(&target.join(DATABASE_FILE))
+            .is_some_and(|copied| Some(copied) == length(&backup.join(DATABASE_FILE)))
 }
 
 fn copy(source: &Path, target: &Path) -> Result<()> {
@@ -242,7 +260,9 @@ fn remove(path: &Path) {
     }
 }
 
-/// Names this PC for the others. A name that does not get there leaves its id.
+/// Names this PC for the others, unless the file says so already, so a sync
+/// service has nothing to upload. A name that does not get there leaves its
+/// id.
 fn write_pc_file(db: &Database, own: &Path, manifest: &LocalBackupManifest) {
     let file = PcFile {
         name: devices::get_device(db, &manifest.source_device_id)
@@ -250,10 +270,14 @@ fn write_pc_file(db: &Database, own: &Path, manifest: &LocalBackupManifest) {
             .and_then(|device| device.name),
         app_version: manifest.app_version.clone(),
     };
+    let path = own.join(SYNC_PC_FILE);
     let written = serde_json::to_string_pretty(&file)
         .map_err(|error| error.to_string())
         .and_then(|json| {
-            fs::write(own.join(SYNC_PC_FILE), json).map_err(|error| error.to_string())
+            if fs::read_to_string(&path).is_ok_and(|stored| stored == json) {
+                return Ok(());
+            }
+            fs::write(&path, json).map_err(|error| error.to_string())
         });
     if let Err(error) = written {
         warn!("could not name this PC in the sync folder: {error}");
@@ -830,6 +854,47 @@ mod tests {
     }
 
     #[test]
+    fn a_backup_there_already_is_not_written_again() {
+        let laptop = Pc::new("laptop");
+        let root = sync_folder(&laptop, &laptop.context.app_dir.join("Dropbox"));
+        let game = played(&laptop);
+        art(&laptop, &game, "cover.jpg", b"cover");
+        let backup = back_up(&laptop);
+        publish(&laptop.db, &backup).unwrap();
+        let own = root.join("laptop");
+        let changed = |path: PathBuf| fs::metadata(path).unwrap().modified().unwrap();
+        let copied = own.join(backup.file_name().unwrap()).join(DATABASE_FILE);
+        let (database, named) = (changed(copied.clone()), changed(own.join(SYNC_PC_FILE)));
+
+        // Past the steps of coarse file times.
+        std::thread::sleep(Duration::from_millis(50));
+        publish(&laptop.db, &backup).unwrap();
+        assert_eq!(changed(copied.clone()), database);
+        assert_eq!(changed(own.join(SYNC_PC_FILE)), named);
+
+        // A new name gets there with the same backup.
+        devices::rename_device(&laptop.db, "laptop", "Couch laptop").unwrap();
+        publish(&laptop.db, &backup).unwrap();
+        let file: PcFile =
+            serde_json::from_str(&fs::read_to_string(own.join(SYNC_PC_FILE)).unwrap()).unwrap();
+        assert_eq!(file.name.as_deref(), Some("Couch laptop"));
+        assert_eq!(changed(copied.clone()), database);
+
+        // What went missing there comes back with the next copy.
+        fs::remove_dir_all(own.join(SYNC_ARTWORK_DIR)).unwrap();
+        fs::remove_file(&copied).unwrap();
+        publish(&laptop.db, &backup).unwrap();
+        assert_eq!(images(&own), 1);
+        assert!(copied.is_file());
+        fs::write(&copied, b"cut short").unwrap();
+        publish(&laptop.db, &backup).unwrap();
+        assert_eq!(
+            fs::read(&copied).unwrap(),
+            fs::read(backup.join(DATABASE_FILE)).unwrap()
+        );
+    }
+
+    #[test]
     fn the_daily_backup_goes_to_the_sync_folder_too() {
         let laptop = Pc::new("laptop");
         let root = sync_folder(&laptop, &laptop.context.app_dir.join("Vaultime"));
@@ -855,6 +920,54 @@ mod tests {
         assert!(backups_in(&root.join("laptop")).is_empty());
         let start = auto::back_up_at_start(&laptop.db, &laptop.assets, &laptop.context);
         assert!(start.unwrap().is_none(), "no second backup at the start");
+        assert_eq!(backups_in(&root.join("laptop")).len(), 1);
+    }
+
+    #[test]
+    fn copying_in_holds_up_no_merge_and_no_other_backup() {
+        let laptop = Pc::new("laptop");
+        let root = sync_folder(&laptop, &laptop.context.app_dir.join("Dropbox"));
+        played(&laptop);
+        let data = laptop
+            .context
+            .app_dir
+            .join(crate::constants::AUTO_BACKUP_DIR);
+        std::thread::scope(|scope| {
+            // A share that stops answering holds the copy up.
+            let stuck = PUBLISHING.lock().unwrap_or_else(PoisonError::into_inner);
+            let laptop = &laptop;
+            let daily = scope.spawn(move || {
+                laptop.act();
+                auto::back_up_if_due(&laptop.db, &laptop.assets, &laptop.context, Duration::ZERO)
+            });
+            // The daily backup is written, and its copy waits.
+            let written = std::time::Instant::now();
+            while !fs::read_dir(&data).is_ok_and(|mut backups| {
+                backups.any(|backup| {
+                    backup.is_ok_and(|backup| backup.path().join(BACKUP_MANIFEST_FILE).is_file())
+                })
+            }) {
+                assert!(
+                    written.elapsed() < Duration::from_secs(10),
+                    "no daily backup"
+                );
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            let (done, merged) = std::sync::mpsc::channel();
+            scope.spawn(move || {
+                laptop.act();
+                let _ledger = crate::backup::ledger_moves(&laptop.db);
+                let made = auto::back_up_before_merge(&laptop.db, &laptop.assets, &laptop.context);
+                let _ = done.send(made.is_ok());
+            });
+            assert!(
+                merged
+                    .recv_timeout(Duration::from_secs(5))
+                    .expect("the copy held up the backup before a merge")
+            );
+            drop(stuck);
+            daily.join().unwrap().unwrap().unwrap();
+        });
         assert_eq!(backups_in(&root.join("laptop")).len(), 1);
     }
 

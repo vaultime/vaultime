@@ -153,33 +153,36 @@ fn back_up(
     // Made before the locks, as a folder that is away may take long to say so.
     let folder = made_folder(db, app_context)?;
     // A restore moves the ledger, which a backup must not read halfway.
-    let _ledger = quit_ledger.unwrap_or_else(|| super::ledger_moves(db));
-    let _running = running();
-    let to_sync_folder = !quitting;
+    let ledger = quit_ledger.unwrap_or_else(|| super::ledger_moves(db));
+    let running = running();
     let device = this_pc()?;
-    if newest_age(&folder, &device).is_some_and(|age| age < min_age) {
-        // A sync folder that was away gets the newest backup once it is back.
-        if to_sync_folder && let Some(newest) = newest_of(&folder, &device, &DAILY) {
-            copy_to_sync_folder(db, &newest);
+    // The backup the sync folder gets: a new one, or the newest when it holds
+    // what this one would, as a sync folder that was away gets it once it is
+    // back.
+    let (made, newest) = if newest_age(&folder, &device).is_some_and(|age| age < min_age) {
+        (None, newest_of(&folder, &device, &DAILY))
+    } else {
+        let fingerprint = super::fingerprint::fingerprint(db, asset_manager.cache_dir())?;
+        match newest_of(&folder, &device, &DAILY) {
+            Some(newest) if fingerprint_of(&newest).is_some_and(|noted| noted == fingerprint) => {
+                info!("nothing changed since the backup {}", newest.display());
+                (None, Some(newest))
+            }
+            _ => {
+                let summary = write_backup(db, asset_manager, app_context, &folder, &DAILY)?;
+                let path = PathBuf::from(&summary.backup_path);
+                (Some(summary), Some(path))
+            }
         }
-        return Ok(None);
+    };
+    // A sync folder that does not answer must hold up no merge and no other
+    // backup.
+    drop(running);
+    drop(ledger);
+    if !quitting && let Some(newest) = newest {
+        copy_to_sync_folder(db, &newest);
     }
-    // A copy of what the newest backup holds already would add nothing.
-    let fingerprint = super::fingerprint::fingerprint(db, asset_manager.cache_dir())?;
-    if let Some(newest) = newest_of(&folder, &device, &DAILY)
-        && fingerprint_of(&newest).is_some_and(|noted| noted == fingerprint)
-    {
-        info!("nothing changed since the backup {}", newest.display());
-        if to_sync_folder {
-            copy_to_sync_folder(db, &newest);
-        }
-        return Ok(None);
-    }
-    let summary = write_backup(db, asset_manager, app_context, &folder, &DAILY)?;
-    if to_sync_folder {
-        copy_to_sync_folder(db, Path::new(&summary.backup_path));
-    }
-    Ok(Some(summary))
+    Ok(made)
 }
 
 fn running() -> MutexGuard<'static, ()> {
@@ -280,10 +283,12 @@ pub fn back_up_to_sync_folder(
 ) -> Result<LocalBackupSummary> {
     // Made before the locks, as a folder that is away may take long to say so.
     let folder = made_folder(db, app_context)?;
-    // A restore moves the ledger, which a backup must not read halfway.
-    let _ledger = super::ledger_moves(db);
-    let _running = running();
-    let summary = write_backup(db, asset_manager, app_context, &folder, &DAILY)?;
+    let summary = {
+        // A restore moves the ledger, which a backup must not read halfway.
+        let _ledger = super::ledger_moves(db);
+        let _running = running();
+        write_backup(db, asset_manager, app_context, &folder, &DAILY)?
+    };
     super::folder::publish(db, Path::new(&summary.backup_path))?;
     Ok(summary)
 }
