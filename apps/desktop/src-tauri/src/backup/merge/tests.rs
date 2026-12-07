@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use chrono::TimeDelta;
 use serde_json::json;
@@ -15,7 +15,7 @@ use crate::backup::{
 use crate::constants::{PLAY_SLICES_VERSION, PLAY_SLICES_VERSION_SETTING};
 use crate::db::models::CreateGame;
 use crate::db::repo::sessions::Checkpoint;
-use crate::db::repo::{annotations, corrections, devices, sessions};
+use crate::db::repo::{annotations, corrections, devices, sessions, settings};
 use crate::integrity::STATUS_LOCAL;
 use crate::playtime::totals;
 use crate::tracking::live::LiveSessions;
@@ -170,6 +170,7 @@ fn a_backup_without_its_images_fetches_only_those_of_games_on_their_own() {
             &[link(&linked, Some(&ours)), link(&alone, None)],
             false,
             FromCloud {
+                backup_id: "cloud-backup",
                 registered: &registered,
                 fetch_artwork: &fetch,
             },
@@ -939,6 +940,7 @@ fn a_cloud_merge_takes_only_the_keys_the_pc_registered_at_their_word() {
         &[],
         false,
         FromCloud {
+            backup_id: "cloud-backup",
             registered: &registered,
             fetch_artwork: &nothing_to_fetch,
         },
@@ -1139,6 +1141,7 @@ fn merge_from_cloud(pc: &Pc, from: &Pc, backup: &Path) -> crate::error::Result<M
         &[],
         false,
         FromCloud {
+            backup_id: "cloud-backup",
             registered: &registered,
             fetch_artwork: &nothing_to_fetch,
         },
@@ -1287,6 +1290,64 @@ fn a_key_merged_without_vouching_never_makes_the_pcs_own_backups_older() {
     merge_from_cloud(&desktop, &laptop, &laptop.back_up()).unwrap();
     assert_eq!(desktop.status(&later), STATUS_LOCAL);
     assert_ne!(merged_heads(&desktop.db)["laptop"], seen);
+}
+
+/// The newest entry of the ledger in `backup` and the backup's id.
+fn head_and_id(backup: &Path) -> (ledger::Head, String) {
+    let conn = Connection::open(backup.join(DATABASE_FILE)).unwrap();
+    let head = ledger::backup_head(&conn).unwrap().unwrap();
+    (
+        head,
+        crate::backup::read_manifest(backup).unwrap().backup_id,
+    )
+}
+
+#[test]
+fn every_way_notes_its_backup_and_how_far_the_ledger_went_only_forward() {
+    let desktop = Pc::new("desktop");
+    let laptop = Pc::new("laptop");
+    let game = laptop.game("Hades", None);
+    laptop.play(&game, 20);
+    let older = laptop.back_up();
+    laptop.play(&game, 5);
+    let newer = laptop.back_up();
+    let ((older_head, older_id), (newer_head, newer_id)) =
+        (head_and_id(&older), head_and_id(&newer));
+    let merge_via = |backup: &Path, via: Via| {
+        desktop.act();
+        apply_via(
+            &desktop.db,
+            &desktop.assets,
+            &desktop.context,
+            backup,
+            &[],
+            false,
+            via,
+        )
+        .unwrap();
+        merged(&desktop.db).remove("laptop").unwrap()
+    };
+
+    let record = merge_via(&older, Via::File);
+    assert_eq!(
+        (record.folder, record.head),
+        (None, Some(older_head.clone()))
+    );
+    let record = merge_via(&newer, Via::Folder);
+    assert_eq!(record.folder.as_ref(), Some(&newer_id));
+    assert_eq!(record.head.as_ref(), Some(&newer_head));
+    // An older copy merges as any does, and the ledger stays where it was.
+    let record = merge_via(&older, Via::Paired);
+    assert_eq!(record.paired.as_ref(), Some(&older_id));
+    assert_eq!(record.head.as_ref(), Some(&newer_head));
+
+    // The cloud checks its own copies against what it gave before alone, so
+    // one older than what came another way is no old copy of the server.
+    merge_from_cloud(&desktop, &laptop, &older).unwrap();
+    assert_eq!(merged_heads(&desktop.db)["laptop"], older_head);
+    let record = merged(&desktop.db).remove("laptop").unwrap();
+    assert_eq!(record.cloud.as_deref(), Some("cloud-backup"));
+    assert_eq!(record.head, Some(newer_head));
 }
 
 #[test]

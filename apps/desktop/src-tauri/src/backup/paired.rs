@@ -18,7 +18,7 @@ use log::{info, warn};
 
 use super::cloud_merge::AutoMerge;
 use super::folder::{is_checksum, merge_by_itself, put_together};
-use super::merge::{self, GameChoice, MergePreview, MergeSummary};
+use super::merge::{self, GameChoice, MergePreview, MergeSummary, Via};
 use super::{
     BACKUP_MANIFEST_FILE, LocalBackupManifest, auto, cleanup_staging_dir, create_dir,
     is_artwork_path, resolve_manifest_file_path,
@@ -437,7 +437,7 @@ pub fn merge_received(
         let backup_id = super::read_manifest(&staged)?.backup_id;
         Ok((
             backup_id,
-            merge_by_itself(db, asset_manager, app_context, &staged)?,
+            merge_by_itself(db, asset_manager, app_context, &staged, Via::Paired)?,
         ))
     });
     discard_staged(app_context, device_id);
@@ -496,13 +496,14 @@ pub fn merge_backup(
 ) -> Result<MergeSummary> {
     let _staging = staging();
     let staged = staged(app_context, device_id, true)?;
-    let summary = merge::apply(
+    let summary = merge::apply_via(
         db,
         asset_manager,
         app_context,
         &staged,
         choices,
         trust_new_keys,
+        Via::Paired,
     );
     discard_staged(app_context, device_id);
     summary

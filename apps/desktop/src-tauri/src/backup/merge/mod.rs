@@ -27,7 +27,7 @@
 //! holds only the database parts this version creates, so the copy takes
 //! exactly the rows its check saw.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::MutexGuard;
@@ -47,9 +47,7 @@ use super::{
 };
 use crate::AppContext;
 use crate::assets::AssetManager;
-use crate::constants::{
-    ASSET_CACHE_DIR, DATABASE_FILE, MERGED_BACKUPS_SETTING, MERGED_HEADS_SETTING,
-};
+use crate::constants::{ASSET_CACHE_DIR, DATABASE_FILE};
 use crate::db::connection::Database;
 use crate::db::models::Session;
 #[cfg(test)]
@@ -67,6 +65,7 @@ use crate::playtime::slices;
 
 mod copy;
 mod linking;
+mod merged;
 mod plan;
 
 use copy::copy_annotations;
@@ -74,6 +73,7 @@ use copy::copy_artwork;
 use copy::copy_from;
 use copy::copy_in;
 use linking::chosen_links;
+pub(crate) use merged::{last_merged, merged, merged_heads};
 use plan::plan;
 
 /// The schema name a backup is attached under while it is copied.
@@ -222,9 +222,11 @@ struct Plan {
     sessions: Vec<Planned>,
     new_games: HashSet<String>,
     trust: ledger::Trust,
-    /// The newest ledger entry of a backup from the cloud, noted once it
-    /// is merged.
+    /// The newest entry of the backup's ledger, noted once it is merged.
     head: Option<ledger::Head>,
+    /// Whether that entry goes past the newest one merged here before by
+    /// any way, so it tells which backups bring nothing new from then on.
+    goes_past: bool,
 }
 
 /// A backup copied into a folder of this app and opened there, migrated to
@@ -318,14 +320,14 @@ pub fn apply(
     choices: &[GameChoice],
     trust_new_keys: bool,
 ) -> Result<MergeSummary> {
-    apply_checked(
+    apply_via(
         db,
         asset_manager,
         app_context,
         backup_path,
         choices,
         trust_new_keys,
-        None,
+        Via::File,
     )
 }
 
@@ -336,10 +338,34 @@ pub(crate) type FetchArtwork<'a> = &'a dyn Fn(&Path, &[String]) -> Result<()>;
 /// What a merge of a backup from the cloud has besides the backup.
 #[derive(Clone, Copy)]
 pub(crate) struct FromCloud<'a> {
+    /// The server's id of the backup.
+    pub(crate) backup_id: &'a str,
     /// The keys its PC registered with the server, as in `preview_from_cloud`.
     pub(crate) registered: &'a HashSet<String>,
     /// Fetches the images the backup came without.
     pub(crate) fetch_artwork: FetchArtwork<'a>,
+}
+
+/// The way a backup came, which its merge notes, so the next one that way
+/// counts as newer only when it is another backup.
+#[derive(Clone, Copy)]
+pub(crate) enum Via<'a> {
+    /// A backup the player picked.
+    File,
+    /// The sync folder.
+    Folder,
+    /// A paired device handed it over.
+    Paired,
+    Cloud(FromCloud<'a>),
+}
+
+impl<'a> Via<'a> {
+    fn cloud(&self) -> Option<FromCloud<'a>> {
+        match self {
+            Self::Cloud(cloud) => Some(*cloud),
+            _ => None,
+        }
+    }
 }
 
 /// `apply` for a backup from the cloud.
@@ -352,33 +378,33 @@ pub(crate) fn apply_from_cloud(
     trust_new_keys: bool,
     cloud: FromCloud,
 ) -> Result<MergeSummary> {
-    apply_checked(
+    apply_via(
         db,
         asset_manager,
         app_context,
         backup_path,
         choices,
         trust_new_keys,
-        Some(cloud),
+        Via::Cloud(cloud),
     )
 }
 
-fn apply_checked(
+/// `apply` for a backup that came `via` that way.
+pub(crate) fn apply_via(
     db: &Database,
     asset_manager: &AssetManager,
     app_context: &AppContext,
     backup_path: &Path,
     choices: &[GameChoice],
     trust_new_keys: bool,
-    cloud: Option<FromCloud>,
+    via: Via,
 ) -> Result<MergeSummary> {
     // A restore swaps the database, which a merge must not plan on before
     // and copy into after.
     let ledger = crate::backup::ledger_moves(db);
     let mut staged = Staged::open(app_context, backup_path)?;
-    let registered = cloud.map(|cloud| cloud.registered);
+    let registered = via.cloud().map(|cloud| cloud.registered);
     let plan = plan(db, &staged, trust_new_keys, registered)?;
-    let fetch = cloud.map(|cloud| cloud.fetch_artwork);
     apply_planned(
         db,
         ledger,
@@ -387,7 +413,7 @@ fn apply_checked(
         &mut staged,
         &plan,
         choices,
-        fetch,
+        via,
         true,
     )
 }
@@ -404,9 +430,26 @@ pub(crate) fn apply_by_itself(
     backup_path: &Path,
     cloud: Option<FromCloud>,
 ) -> Result<std::result::Result<MergeSummary, &'static str>> {
+    let via = cloud.map_or(Via::File, Via::Cloud);
+    apply_by_itself_via(db, asset_manager, app_context, backup_path, via)
+}
+
+/// `apply_by_itself` for a backup that came `via` that way.
+pub(crate) fn apply_by_itself_via(
+    db: &Database,
+    asset_manager: &AssetManager,
+    app_context: &AppContext,
+    backup_path: &Path,
+    via: Via,
+) -> Result<std::result::Result<MergeSummary, &'static str>> {
     let ledger = crate::backup::ledger_moves(db);
     let mut staged = Staged::open(app_context, backup_path)?;
-    let plan = plan(db, &staged, false, cloud.map(|cloud| cloud.registered))?;
+    let plan = plan(
+        db,
+        &staged,
+        false,
+        via.cloud().map(|cloud| cloud.registered),
+    )?;
     if plan.preview.unknown_keys {
         return Ok(Err("new_key"));
     }
@@ -414,7 +457,6 @@ pub(crate) fn apply_by_itself(
         return Ok(Err("failing"));
     }
     let choices = automatic_choices(&plan.preview);
-    let fetch = cloud.map(|cloud| cloud.fetch_artwork);
     apply_planned(
         db,
         ledger,
@@ -423,17 +465,17 @@ pub(crate) fn apply_by_itself(
         &mut staged,
         &plan,
         &choices,
-        fetch,
+        via,
         false,
     )
     .map(Ok)
 }
 
 /// Merges what `plan` takes in from `staged`, with `choices` for the games
-/// that come along, and `fetch` for the artwork the staged backup only lists.
-/// `ledger` is the lock of `ledger_moves`, which the downloads go without.
-/// `by_player` when the player started the merge, so the links of `choices`
-/// are theirs.
+/// that come along, as it came `via`, which fetches the artwork a backup from
+/// the cloud only lists. `ledger` is the lock of `ledger_moves`, which the
+/// downloads go without. `by_player` when the player started the merge, so
+/// the links of `choices` are theirs.
 #[expect(clippy::too_many_arguments)]
 fn apply_planned<'db>(
     db: &'db Database,
@@ -443,7 +485,7 @@ fn apply_planned<'db>(
     staged: &mut Staged,
     plan: &Plan,
     choices: &[GameChoice],
-    fetch: Option<FetchArtwork>,
+    via: Via,
     by_player: bool,
 ) -> Result<MergeSummary> {
     let (links, player_linked) = chosen_links(db, plan, choices)?;
@@ -471,8 +513,7 @@ fn apply_planned<'db>(
         // its next backup waits for the player instead of coming in by
         // itself with keys nobody looked at.
         if !plan.trust.first_merge() {
-            remember_merged(db, &source, &staged.manifest.created_at);
-            remember_head(db, &source, plan);
+            merged::remember(db, plan, &via, &staged.manifest);
         }
         return Ok(summary);
     }
@@ -506,8 +547,7 @@ fn apply_planned<'db>(
     })?;
     // Checks remembered for the sessions that grew or were vouched for go by
     // themselves, as these gained events or ledger entries.
-    remember_merged(db, &source, &staged.manifest.created_at);
-    remember_head(db, &source, plan);
+    merged::remember(db, plan, &via, &staged.manifest);
     // Quarter hours are a cache, worked out in small batches after the copy
     // and before the images download, so the stats count the play as soon
     // as the library shows it.
@@ -525,10 +565,10 @@ fn apply_planned<'db>(
     }
     // The images download without the lock. Should a restore come
     // meanwhile, those of games it took away go at the next start.
-    let _ledger = match fetch {
-        Some(fetch) => {
+    let _ledger = match via.cloud() {
+        Some(cloud) => {
             drop(ledger);
-            fetch_missing_artwork(staged, &copied_assets, fetch);
+            fetch_missing_artwork(staged, &copied_assets, cloud.fetch_artwork);
             crate::backup::ledger_moves(db)
         }
         None => ledger,
@@ -565,70 +605,12 @@ fn fetch_missing_artwork(staged: &mut Staged, copied: &[(String, String)], fetch
     staged.artwork.extend(arrived);
 }
 
-/// When the newest backup of each PC that was merged here was made, by PC.
-pub(crate) fn last_merged(db: &Database) -> HashMap<String, String> {
-    settings::get_setting(db, MERGED_BACKUPS_SETTING)
-        .ok()
-        .flatten()
-        .and_then(|stored| serde_json::from_str(&stored).ok())
-        .unwrap_or_default()
-}
-
 /// A time a server or a manifest gave, comparable whatever its digits.
 /// Anything unreadable comes first.
 pub(crate) fn instant(text: &str) -> Option<DateTime<Utc>> {
     DateTime::parse_from_rfc3339(text)
         .ok()
         .map(|time| time.with_timezone(&Utc))
-}
-
-/// Notes that the backup of `device_id` made at `created_at` was merged, so
-/// automatic merges wait for a newer one. The merge itself is done, so a
-/// failure here only costs a merge that brings nothing.
-fn remember_merged(db: &Database, device_id: &str, created_at: &str) {
-    let mut merged = last_merged(db);
-    if merged
-        .get(device_id)
-        .is_some_and(|known| instant(known) >= instant(created_at))
-    {
-        return;
-    }
-    merged.insert(device_id.to_owned(), created_at.to_owned());
-    let stored = serde_json::to_string(&merged).unwrap_or_default();
-    if let Err(error) = settings::set_setting(db, MERGED_BACKUPS_SETTING, &stored) {
-        warn!("could not note the merged backup of {device_id}: {error}");
-    }
-}
-
-/// The newest ledger entry of each PC whose cloud backup was merged here,
-/// by PC.
-pub(crate) fn merged_heads(db: &Database) -> HashMap<String, ledger::Head> {
-    settings::get_setting(db, MERGED_HEADS_SETTING)
-        .ok()
-        .flatten()
-        .and_then(|stored| serde_json::from_str(&stored).ok())
-        .unwrap_or_default()
-}
-
-/// Notes the newest ledger entry of the merged cloud backup of `device_id`,
-/// so the server cannot hand out an older one later. Only a key that counted
-/// for the merge becomes the reference, so a key nobody vouched for never
-/// makes the PC's own later backups look older. The merge itself is done, so
-/// a failure here only costs that check.
-fn remember_head(db: &Database, device_id: &str, plan: &Plan) {
-    let Some(head) = plan
-        .head
-        .as_ref()
-        .filter(|head| plan.trust.source_keys().contains(&head.key))
-    else {
-        return;
-    };
-    let mut heads = merged_heads(db);
-    heads.insert(device_id.to_owned(), head.clone());
-    let stored = serde_json::to_string(&heads).unwrap_or_default();
-    if let Err(error) = settings::set_setting(db, MERGED_HEADS_SETTING, &stored) {
-        warn!("could not note the ledger of the merged backup of {device_id}: {error}");
-    }
 }
 
 #[cfg(test)]

@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use super::linking::games_coming;
-use super::merged_heads;
 use super::{Candidate, Hashes, MergeConflict, MergePreview, Plan, Planned, Sorted, Staged, Take};
+use super::{merged, merged_heads};
 use crate::db::connection::Database;
 use crate::db::models::Session;
 use crate::db::repo::map_db;
@@ -35,20 +35,25 @@ pub(super) fn plan(
             concat!("This ", device!(), "'s ledger was changed outside Vaultime, so it cannot vouch for sessions of another ", any_device!(), " now.").into(),
         ));
     }
-    // From the cloud, a backup of a PC merged before has to come after the
-    // newest one merged here, so the server cannot hand out an older one.
-    let head = match registered {
-        Some(_) => staged_db.with_conn(ledger::backup_head)?,
-        None => None,
-    };
-    if let (Some(_), Some(seen)) = (registered, merged_heads(db).get(&source)) {
-        let after = staged_db.with_conn(|staged_conn| {
+    let comes_after = |seen: &ledger::Head| {
+        staged_db.with_conn(|staged_conn| {
             db.with_conn(|local| ledger::comes_after(local, staged_conn, &source, seen))
-        })?;
-        if !after {
-            return Err(VaultimeError::Backup(OLDER.into()));
-        }
+        })
+    };
+    // From the cloud, a backup of a PC merged before has to come after the
+    // newest one the cloud gave here, so the server cannot hand out an older
+    // one. Another way may bring an older copy, which merges as any does.
+    if registered.is_some()
+        && let Some(seen) = merged_heads(db).get(&source)
+        && !comes_after(seen)?
+    {
+        return Err(VaultimeError::Backup(OLDER.into()));
     }
+    let head = staged_db.with_conn(ledger::backup_head)?;
+    let goes_past = match merged(db).remove(&source).and_then(|record| record.head) {
+        Some(seen) => comes_after(&seen)?,
+        None => true,
+    };
     let (trust, unknown_keys) = staged_db.with_conn(|staged_conn| {
         db.with_conn(|local| {
             ledger::Trust::new(local, staged_conn, &source, trust_new_keys, registered)
@@ -100,6 +105,7 @@ pub(super) fn plan(
         new_games,
         trust,
         head,
+        goes_past,
     })
 }
 

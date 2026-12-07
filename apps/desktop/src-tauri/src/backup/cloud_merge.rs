@@ -64,7 +64,9 @@ pub struct CloudPc {
     /// come in by themselves. Its sessions coming along in another PC's
     /// backup do not count.
     pub merged_before: bool,
-    /// Whether the backup is newer than the last one merged here.
+    /// Whether the backup may bring what no merge here brought yet: another
+    /// backup than the one merged from the cloud last, whose ledger goes
+    /// past the newest entry merged here by any way.
     pub newer: bool,
 }
 
@@ -96,7 +98,7 @@ fn cloud_pcs(
     keys: &[[u8; BACKUP_KEY_BYTES]],
 ) -> Result<Vec<CloudPc>> {
     let this = ledger::this_device()?;
-    let merged = merge::last_merged(db);
+    let merged = merge::merged(db);
     let known: HashMap<String, Device> = devices::list_devices(db)?
         .into_iter()
         .map(|device| (device.id.clone(), device))
@@ -118,7 +120,7 @@ fn cloud_pcs(
         .into_iter()
         .map(|(device, backup)| {
             let here = known.get(device);
-            let last = merged.get(device).map(|created| instant(created));
+            let record = merged.get(device);
             CloudPc {
                 device_id: device.to_owned(),
                 name: metadata_text(backup, PC_NAME_FIELD)
@@ -134,8 +136,10 @@ fn cloud_pcs(
                     .as_ref()
                     .and_then(|metadata| metadata.get("sessions_count")?.as_i64())
                     .unwrap_or_default(),
-                merged_before: last.is_some(),
-                newer: last.is_none_or(|last| instant(&backup.backup_created_at) > last),
+                merged_before: record.is_some(),
+                newer: record.is_none_or(|record| {
+                    record.newer_in_cloud(&backup.id, listed_head(backup).as_ref())
+                }),
             }
         })
         .collect();
@@ -143,6 +147,16 @@ fn cloud_pcs(
         (a.name.as_deref().unwrap_or(&a.device_id)).cmp(b.name.as_deref().unwrap_or(&b.device_id))
     });
     Ok(pcs)
+}
+
+/// The newest entry of the backup's ledger, as the listing names it for
+/// backups from 0.8 on.
+fn listed_head(backup: &RemoteBackupRecord) -> Option<ledger::Head> {
+    Some(ledger::Head {
+        key: backup.writer_key.clone()?,
+        sequence: backup.head_sequence?,
+        hash: backup.head_hash.clone()?,
+    })
 }
 
 /// What merging the cloud backup `backup_id` would bring in. The backup
@@ -189,6 +203,7 @@ pub fn merge_cloud_backup(
         choices,
         trust_new_keys,
         FromCloud {
+            backup_id,
             registered: &registered,
             fetch_artwork: &fetch,
         },
@@ -279,6 +294,7 @@ fn merge_one(
         let keys = registered.get(&source).cloned().unwrap_or_default();
         let fetch = |folder: &Path, paths: &[String]| remote::fetch_artwork(cloud, folder, paths);
         let cloud = FromCloud {
+            backup_id: &pc.backup_id,
             registered: &keys,
             fetch_artwork: &fetch,
         };
@@ -518,23 +534,26 @@ mod tests {
         assert_eq!(deck.device_id, "deck");
         assert!(!deck.merged_before && deck.newer);
 
-        // Merged before: newer only past the backup merged last, whatever its digits.
-        settings::set_setting(
-            &db,
-            MERGED_BACKUPS_SETTING,
-            r#"{"laptop":"2026-10-19T10:00:00.000Z"}"#,
-        )
-        .unwrap();
-        let laptop = cloud_pcs(&db, &backups(), &[KEY]).unwrap().remove(0);
-        assert!(laptop.merged_before && !laptop.newer);
-        settings::set_setting(
-            &db,
-            MERGED_BACKUPS_SETTING,
-            r#"{"laptop":"2026-10-18T10:00:00.000Z"}"#,
-        )
-        .unwrap();
-        let laptop = cloud_pcs(&db, &backups(), &[KEY]).unwrap().remove(0);
-        assert!(laptop.merged_before && laptop.newer);
+        // Merged before: newer by the backup and its ledger, never by the
+        // clock of the PC that made it.
+        let laptop = |merged: &str, sequence: Option<i64>| {
+            settings::set_setting(&db, MERGED_BACKUPS_SETTING, merged).unwrap();
+            let mut backups = backups();
+            backups[1].writer_key = sequence.map(|_| "key".to_owned());
+            backups[1].head_sequence = sequence;
+            backups[1].head_hash = sequence.map(|_| "hash".to_owned());
+            let laptop = cloud_pcs(&db, &backups, &[KEY]).unwrap().remove(0);
+            assert!(laptop.merged_before);
+            laptop.newer
+        };
+        // As Vaultime 0.7 noted it, the time alone, which a look inside settles.
+        assert!(laptop(r#"{"laptop":"2026-10-20T10:00:00.000Z"}"#, None));
+        assert!(!laptop(r#"{"laptop":{"cloud":"newest"}}"#, None));
+        assert!(laptop(r#"{"laptop":{"cloud":"older"}}"#, None));
+        let merged_to_9 =
+            r#"{"laptop":{"cloud":"older","head":{"key":"key","sequence":9,"hash":"h"}}}"#;
+        assert!(!laptop(merged_to_9, Some(9)));
+        assert!(laptop(merged_to_9, Some(10)));
         ledger::act_as(None);
     }
 

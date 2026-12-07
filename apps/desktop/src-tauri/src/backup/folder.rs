@@ -22,7 +22,7 @@ use log::{info, warn};
 use serde::{Deserialize, Serialize};
 
 use super::cloud_merge::AutoMerge;
-use super::merge::{self, GameChoice, MergePreview, MergeSummary, instant};
+use super::merge::{self, GameChoice, MergePreview, MergeSummary, Via};
 use super::{
     BACKUP_MANIFEST_FILE, LocalBackupManifest, LocalBackupSummary, cleanup_staging_dir, create_dir,
     import_local_backup, inspect_local_backup, is_artwork_path, load_and_validate_manifest,
@@ -70,7 +70,8 @@ pub struct FolderPc {
     /// Whether this PC merged a backup of it before, so its newer backups
     /// come in by themselves.
     pub merged_before: bool,
-    /// Whether the backup is newer than the last one merged here.
+    /// Whether the backup is another one than the one merged from the sync
+    /// folder last.
     pub newer: bool,
 }
 
@@ -290,7 +291,7 @@ pub fn list_pcs(db: &Database) -> Result<Vec<FolderPc>> {
         return Ok(Vec::new());
     };
     let this = ledger::this_device()?;
-    let merged = merge::last_merged(db);
+    let merged = merge::merged(db);
     let known: HashMap<String, Device> = devices::list_devices(db)?
         .into_iter()
         .map(|device| (device.id.clone(), device))
@@ -315,14 +316,14 @@ pub fn list_pcs(db: &Database) -> Result<Vec<FolderPc>> {
             .ok()
             .and_then(|json| serde_json::from_str::<PcFile>(&json).ok())
             .and_then(|file| file.name);
-        let last = merged.get(&device_id).map(|created| instant(created));
+        let record = merged.get(&device_id);
         pcs.push(FolderPc {
             name: named.or_else(|| known.get(&device_id).and_then(|device| device.name.clone())),
+            newer: record.is_none_or(|record| record.folder.as_ref() != Some(&manifest.backup_id)),
             backup_id: manifest.backup_id,
             sessions_count: manifest.sessions_count,
             this_pc: device_id == this,
-            merged_before: last.is_some(),
-            newer: last.is_none_or(|last| instant(&manifest.created_at) > last),
+            merged_before: record.is_some(),
             backup_created_at: manifest.created_at,
             device_id,
         });
@@ -468,13 +469,14 @@ pub fn merge_backup(
 ) -> Result<MergeSummary> {
     let _staging = staging();
     let staged = staged(db, app_context, device_id, true)?;
-    let summary = merge::apply(
+    let summary = merge::apply_via(
         db,
         asset_manager,
         app_context,
         &staged,
         choices,
         trust_new_keys,
+        Via::Folder,
     );
     discard_staged(app_context, device_id);
     summary
@@ -570,7 +572,7 @@ fn merge_one(
         return None;
     }
     let merged = staged(db, app_context, &pc.device_id, false)
-        .and_then(|staged| merge_by_itself(db, asset_manager, app_context, &staged));
+        .and_then(|staged| merge_by_itself(db, asset_manager, app_context, &staged, Via::Folder));
     discard_staged(app_context, &pc.device_id);
     let mut outcome = AutoMerge {
         device_id: pc.device_id,
@@ -607,15 +609,16 @@ fn merge_one(
     Some(outcome)
 }
 
-/// Merges the staged backup without the player, or says why it needs them:
-/// `new_key` or `failing`.
+/// Merges the staged backup that came `via` that way without the player, or
+/// says why it needs them: `new_key` or `failing`.
 pub(super) fn merge_by_itself(
     db: &Database,
     asset_manager: &AssetManager,
     app_context: &AppContext,
     staged: &Path,
+    via: Via,
 ) -> Result<std::result::Result<MergeSummary, &'static str>> {
-    merge::apply_by_itself(db, asset_manager, app_context, staged, None)
+    merge::apply_by_itself_via(db, asset_manager, app_context, staged, via)
 }
 
 /// Clears what an earlier run left in staging.
@@ -868,6 +871,34 @@ mod tests {
         let laptop_row = pcs.iter().find(|pc| pc.device_id == "laptop").unwrap();
         assert!(laptop_row.merged_before && !laptop_row.newer);
         assert!(pcs.iter().any(|pc| pc.device_id == "desktop" && pc.this_pc));
+
+        // Another backup is newer whatever the clock of the laptop said.
+        let noted = format!(
+            r#"{{"laptop":{{"created_at":"2099-01-01T00:00:00Z","folder":"{}"}}}}"#,
+            laptop_row.backup_id
+        );
+        settings::set_setting(
+            &desktop.db,
+            crate::constants::MERGED_BACKUPS_SETTING,
+            &noted,
+        )
+        .unwrap();
+        let newer = |db: &Database| {
+            let pcs = list_pcs(db).unwrap();
+            pcs.into_iter()
+                .find(|pc| pc.device_id == "laptop")
+                .unwrap()
+                .newer
+        };
+        assert!(!newer(&desktop.db));
+        let other = noted.replace(&laptop_row.backup_id, "another");
+        settings::set_setting(
+            &desktop.db,
+            crate::constants::MERGED_BACKUPS_SETTING,
+            &other,
+        )
+        .unwrap();
+        assert!(newer(&desktop.db));
     }
 
     #[test]

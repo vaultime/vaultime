@@ -27,6 +27,7 @@ With cloud backup on both PCs, Settings, Other PCs lists the newest cloud backup
 - A backup that brings a key this PC does not trust, or sessions that fail their check, waits for you. The row says why, and **Merge** opens the dialog.
 - A backup that does not come in, like one still syncing or one from a Vaultime this PC cannot read, says so on its row. Vaultime tries again at the next check, and **Merge** shows why.
 - A backup older than one of that PC merged here before never comes in, so a server cannot pass an old copy off as the newest one.
+- Which backup is newer goes by the backup itself and how far its ledger goes, never by the clock of the device that made it, so a device whose clock was set ahead for a while still comes in.
 
 Each device uploads its own backup when something changed, a PC at most once a day, and the server always keeps the newest backup of every device, so the others can merge it.
 
