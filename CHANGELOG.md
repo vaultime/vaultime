@@ -121,6 +121,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixes
 
 - **Games that a script starts on Linux.** When Vaultime checked at the very moment a launcher script handed over to the game, it kept the script's name and an empty command line for the game, so a Wine game could go unseen for the whole session. It now looks at the game again on the next checks, also when Wine renames it in its first seconds.
+- **A PC keeps its id.** When a program such as a virus scanner held the file with the id of a PC as Vaultime started, Vaultime took the PC's host name as its id from then on and recorded its play under it. It now stops with a message until the file reads, takes the id from the PC's ledger when the file is gone or damaged, stops when the file names another PC than the ledger, and writes the file so that a power cut cannot leave it empty.
 - **Sessions you add with part of an hour.** Adding a session with hours like 1.5 was refused by the window before it reached Vaultime. Hours with a decimal point now save.
 - **Back after deleting a game.** Back no longer leads to a page saying the game is not in the library. The library takes the game's place in the history.
 - **Signing out of a cloud server.** An answer that arrived after you signed out could still show a PC or unlocked backups, and signing in after the server was out of reach at start registered this PC twice. Both are fixed.

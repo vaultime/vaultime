@@ -18,7 +18,7 @@ use crate::appearance::BackgroundStore;
 use crate::assets::{self, AssetManager};
 use crate::constants::{
     APPEARANCE_DIR, ASSET_CACHE_DIR, AUTO_BACKUP_CHECK_INTERVAL, AUTO_BACKUP_INTERVAL,
-    DATABASE_FILE, DEVICE_ID_FILE, LIBRARY_CHANGED_EVENT,
+    DATABASE_FILE, DEVICE_ID_FILE, DEVICE_KEY_FILE, DEVICE_KEYS_FILE, LIBRARY_CHANGED_EVENT,
 };
 use crate::db::connection::Database;
 use crate::db::repo::devices;
@@ -75,7 +75,7 @@ pub fn boot(app_dir: PathBuf, ask: impl FnOnce(&str, &Path) -> bool) -> Result<C
     backup::sweep(&app_dir);
     let db_path = app_dir.join(DATABASE_FILE);
     let first_start = !db_path.exists();
-    let device_id = device_id(&app_dir, !first_start);
+    let device_id = device_id(&app_dir, &db_path)?;
     // Before the database opens, as a restore at start checks sessions with it.
     integrity::ledger::load_key(&app_dir, &device_id).map_err(|error| {
         Stop::Fatal(format!(
@@ -394,27 +394,185 @@ pub fn back_up_on_quit<R: Runtime>(app: &AppHandle<R>) {
 
 /// Identifier for this PC, kept in a file next to the database. A backup
 /// restored from another PC therefore never brings that PC's id along, and a
-/// new hostname does not make a new device. Installs from before the file
-/// keep their hostname, which their sessions already use.
-fn device_id(app_dir: &Path, existing_install: bool) -> String {
+/// new hostname does not make a new device. A file that does not read stops
+/// the start, as another id would put this PC's play under another PC, and
+/// so does one that names another PC than this PC's ledger in the database
+/// at `db_path`. One that is gone, empty or damaged takes the id the ledger
+/// names, see `recovered_id`, and a fresh install a new one.
+fn device_id(app_dir: &Path, db_path: &Path) -> Result<String, Stop> {
     let path = app_dir.join(DEVICE_ID_FILE);
-    if let Ok(saved) = fs::read_to_string(&path)
-        && !saved.trim().is_empty()
-    {
-        return saved.trim().to_owned();
+    let saved = match fs::read(&path) {
+        Ok(saved) => {
+            let id = saved_id(&saved);
+            if id.is_none() {
+                log::warn!("the device id file is empty or damaged, so the id is found again");
+            }
+            id
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => {
+            return Err(Stop::Fatal(format!(
+                concat!(
+                    "Vaultime could not read the id of this ",
+                    device!(),
+                    " from {}. {}\n\nA program such as a sync tool or a virus scanner may hold the file. Close it, or wait a moment, and start Vaultime again."
+                ),
+                path.display(),
+                error
+            )));
+        }
+    };
+    let has_database = db_path.try_exists().map_err(|error| {
+        Stop::Fatal(format!(
+            "Vaultime could not look for its database at {}. {error}",
+            db_path.display()
+        ))
+    })?;
+    if let Some(saved) = saved {
+        if has_database {
+            check_against_ledger(app_dir, db_path, &path, &saved)?;
+        }
+        return Ok(saved);
     }
 
-    let id = existing_install
-        .then(|| hostname::get().ok())
-        .flatten()
-        .map_or_else(
-            || uuid::Uuid::new_v4().to_string(),
-            |name| name.to_string_lossy().into_owned(),
-        );
-    if let Err(error) = fs::write(&path, &id) {
+    let id = if has_database {
+        recovered_id(app_dir, db_path, &path)?
+    } else {
+        uuid::Uuid::new_v4().to_string()
+    };
+    // Should this fail, the next start finds the id in the ledger again.
+    if let Err(error) = integrity::ledger::replace_file(&path, &id) {
         log::warn!("could not save the device id: {error}");
     }
-    id
+    Ok(id)
+}
+
+/// The id a device id file holds. None when it is empty or damaged, as a
+/// write that did not finish or a crash can leave it, also full of zeros.
+fn saved_id(saved: &[u8]) -> Option<String> {
+    let id = std::str::from_utf8(saved).ok()?.trim();
+    (!id.is_empty() && !id.chars().any(char::is_control)).then(|| id.to_owned())
+}
+
+/// Stops the start when this PC's ledger in the database at `db_path` names
+/// another PC than its id file at `id_path`, `saved`, as a damaged file or
+/// one copied from another PC would put its play under that PC. A ledger
+/// that does not read or names no PC leaves it to the file.
+fn check_against_ledger(
+    app_dir: &Path,
+    db_path: &Path,
+    id_path: &Path,
+    saved: &str,
+) -> Result<(), Stop> {
+    let named = open_read_only(db_path).and_then(|conn| {
+        if !has_ledger(&conn)? {
+            return Ok(None);
+        }
+        integrity::ledger::last_named_device(&conn, &own_public_keys(app_dir)?)
+    });
+    match named {
+        Ok(Some(named)) if named != saved => Err(Stop::Fatal(format!(
+            concat!(
+                "Vaultime could not tell which ",
+                device!(),
+                " this is. The file {} names it {}, but its ledger names it {}.\n\nIf the file came from another ",
+                device!(),
+                " or was damaged, delete it and start Vaultime again, so it takes the id the ledger names."
+            ),
+            id_path.display(),
+            saved,
+            named
+        ))),
+        Ok(_) => Ok(()),
+        Err(error) => {
+            log::warn!("the device id was not checked against the ledger: {error}");
+            Ok(())
+        }
+    }
+}
+
+/// The database at `db_path`, read-only.
+fn open_read_only(db_path: &Path) -> crate::error::Result<rusqlite::Connection> {
+    rusqlite::Connection::open_with_flags(
+        db_path,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .map_err(|error| {
+        crate::error::VaultimeError::Database(format!("its database did not open: {error}"))
+    })
+}
+
+/// Whether `conn` holds a ledger with entries, which a database from before
+/// ledgers lacks.
+fn has_ledger(conn: &rusqlite::Connection) -> crate::error::Result<bool> {
+    let read = |sql: &str| conn.query_row(sql, [], |row| row.get::<_, bool>(0));
+    read(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'ledger_entries')",
+    )
+    .and_then(|table| Ok(table && read("SELECT EXISTS(SELECT 1 FROM ledger_entries)")?))
+    .map_err(|error| {
+        crate::error::VaultimeError::Database(format!("its database did not read: {error}"))
+    })
+}
+
+/// The id of this PC for a data folder whose id file at `id_path` is gone:
+/// the one its own ledger names, signed by a key `device-keys` or the key
+/// file holds. A database with no ledger at all comes from an install from
+/// before both, which went by its host name.
+fn recovered_id(app_dir: &Path, db_path: &Path, id_path: &Path) -> Result<String, Stop> {
+    let stop = |reason: String| {
+        Stop::Fatal(format!(
+            concat!(
+                "Vaultime could not tell which ",
+                device!(),
+                " this is. The file {} that names it is gone, and {}.\n\nPut the file back from a copy of the data folder, then start Vaultime again."
+            ),
+            id_path.display(),
+            reason
+        ))
+    };
+    let conn = open_read_only(db_path).map_err(|error| stop(error.user_message()))?;
+    if !has_ledger(&conn).map_err(|error| stop(error.user_message()))? {
+        return hostname::get()
+            .map(|name| name.to_string_lossy().into_owned())
+            .map_err(|error| stop(format!("this {} has no host name: {error}", device!())));
+    }
+    let keys = own_public_keys(app_dir).map_err(|error| stop(error.user_message()))?;
+    match integrity::ledger::named_device(&conn, &keys) {
+        Ok(Some(id)) => {
+            log::warn!("the device id file was gone, the ledger names this PC {id}");
+            Ok(id)
+        }
+        Ok(None) => Err(stop(
+            concat!("its ledger names no ", device!(), " of its keys").into(),
+        )),
+        Err(error) => Err(stop(error.user_message())),
+    }
+}
+
+/// The public keys this PC signed its ledger with, as `device-keys` lists
+/// them and as the key file holds the current one, in hex.
+fn own_public_keys(app_dir: &Path) -> crate::error::Result<std::collections::HashSet<String>> {
+    let read = |name: &str| match fs::read_to_string(app_dir.join(name)) {
+        Ok(contents) => Ok(contents),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+        Err(error) => Err(crate::error::VaultimeError::Integrity(format!(
+            "failed to read {name}: {error}"
+        ))),
+    };
+    let mut keys: std::collections::HashSet<String> = read(DEVICE_KEYS_FILE)?
+        .lines()
+        .map(str::trim)
+        .filter(|line| crate::hex::decode(line).is_some_and(|bytes| bytes.len() == 32))
+        .map(str::to_lowercase)
+        .collect();
+    let seed = crate::hex::decode(read(DEVICE_KEY_FILE)?.trim())
+        .and_then(|bytes| <[u8; 32]>::try_from(bytes).ok());
+    if let Some(seed) = seed {
+        let key = ed25519_dalek::SigningKey::from_bytes(&seed);
+        keys.insert(crate::hex::encode(key.verifying_key().as_bytes()));
+    }
+    Ok(keys)
 }
 
 #[cfg(test)]
@@ -526,14 +684,90 @@ mod tests {
     fn device_id_is_created_once_and_kept() {
         let dir = crate::test_support::scratch("device-test");
         fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join(DATABASE_FILE);
 
-        let fresh = device_id(&dir, false);
+        let fresh = device_id(&dir, &db_path).unwrap();
         assert!(uuid::Uuid::parse_str(&fresh).is_ok());
-        assert_eq!(device_id(&dir, true), fresh);
+        assert_eq!(device_id(&dir, &db_path).unwrap(), fresh);
+
+        // A database from before the ledger came with an install that went
+        // by its host name.
+        drop(Database::open(&db_path).unwrap());
+        fs::remove_file(dir.join(DEVICE_ID_FILE)).unwrap();
+        let existing = device_id(&dir, &db_path).unwrap();
+        assert_eq!(existing, hostname::get().unwrap().to_string_lossy());
+    }
+
+    #[test]
+    fn a_device_id_that_does_not_read_stops_the_start() {
+        let dir = crate::test_support::scratch("device-unread");
+        // A folder in its place reads as an error that is no missing file,
+        // as one a virus scanner holds does.
+        fs::create_dir_all(dir.join(DEVICE_ID_FILE)).unwrap();
+        let Err(Stop::Fatal(message)) = device_id(&dir, &dir.join(DATABASE_FILE)) else {
+            panic!("the start stops");
+        };
+        assert!(message.contains("virus scanner"), "{message}");
+        assert!(dir.join(DEVICE_ID_FILE).is_dir(), "nothing replaced it");
+    }
+
+    #[test]
+    fn a_lost_device_id_comes_back_from_the_ledger() {
+        let dir = crate::test_support::scratch("device-lost");
+        let first = boot(dir.to_path_buf(), |_, _| unreachable!()).unwrap();
+        let id = first.context.device_id.clone();
+        drop(first);
+        let db_path = dir.join(DATABASE_FILE);
 
         fs::remove_file(dir.join(DEVICE_ID_FILE)).unwrap();
-        let existing = device_id(&dir, true);
-        assert_eq!(existing, hostname::get().unwrap().to_string_lossy());
-        fs::remove_dir_all(dir).unwrap();
+        assert_eq!(device_id(&dir, &db_path).unwrap(), id);
+        assert_eq!(fs::read_to_string(dir.join(DEVICE_ID_FILE)).unwrap(), id);
+        // Empty after a write that did not finish, full of zeros after a
+        // crash, or no text at all.
+        for damaged in [&b""[..], &[0; 36], &[0xff, 0xfe, 0x41]] {
+            fs::write(dir.join(DEVICE_ID_FILE), damaged).unwrap();
+            assert_eq!(device_id(&dir, &db_path).unwrap(), id);
+            assert_eq!(fs::read_to_string(dir.join(DEVICE_ID_FILE)).unwrap(), id);
+        }
+
+        // A file that names another PC, as one cut short by an older
+        // version or copied from another PC, stops the start.
+        fs::write(dir.join(DEVICE_ID_FILE), &id[..8]).unwrap();
+        let Err(Stop::Fatal(message)) = device_id(&dir, &db_path) else {
+            panic!("the start stops");
+        };
+        assert!(
+            message.contains(&id[..8]) && message.contains(&id),
+            "{message}"
+        );
+        assert_eq!(
+            fs::read_to_string(dir.join(DEVICE_ID_FILE)).unwrap(),
+            &id[..8]
+        );
+
+        // Without the keys it signed with, the ledger cannot say.
+        fs::remove_file(dir.join(DEVICE_ID_FILE)).unwrap();
+        fs::remove_file(dir.join(DEVICE_KEYS_FILE)).unwrap();
+        fs::remove_file(dir.join(DEVICE_KEY_FILE)).unwrap();
+        let Err(Stop::Fatal(message)) = device_id(&dir, &db_path) else {
+            panic!("the start stops");
+        };
+        assert!(message.contains("names no"), "{message}");
+        assert!(!dir.join(DEVICE_ID_FILE).exists());
+        // Nor can it check a file then.
+        fs::write(dir.join(DEVICE_ID_FILE), "another").unwrap();
+        assert_eq!(device_id(&dir, &db_path).unwrap(), "another");
+    }
+
+    #[test]
+    fn a_database_that_cannot_be_looked_for_stops_the_start() {
+        let dir = crate::test_support::scratch("device-unlooked");
+        fs::create_dir_all(&dir).unwrap();
+        // No system takes a name with a zero in it.
+        let Err(Stop::Fatal(message)) = device_id(&dir, Path::new("vault\0time.db")) else {
+            panic!("the start stops");
+        };
+        assert!(message.contains("look for its database"), "{message}");
+        assert!(!dir.join(DEVICE_ID_FILE).exists(), "no id made up");
     }
 }

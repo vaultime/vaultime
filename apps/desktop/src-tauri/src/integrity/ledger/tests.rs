@@ -585,6 +585,52 @@ fn a_takeover_given_up_before_it_is_kept_leaves_this_pc_as_it_was() {
 }
 
 #[test]
+fn the_ledger_names_the_pc_a_takeover_made_this_one() {
+    let pc = test_pc("before");
+    act_as(Some(&pc));
+    let (db, _) = setup();
+    let keys = own_keys().unwrap();
+    let named = |db: &Database| {
+        db.with_conn(|conn| Ok((named_device(conn, &keys)?, last_named_device(conn, &keys)?)))
+            .unwrap()
+    };
+    let before = Some("before".to_owned());
+    assert_eq!(named(&db), (before.clone(), before));
+
+    let takeover = Takeover {
+        device_id: "after".into(),
+        name: None,
+        keys: HashSet::from([hex::encode(&[7; 32])]),
+    };
+    let change = TakingOver::begin(&takeover).unwrap();
+    db.with_transaction(|conn| change.record(conn, "backup"))
+        .unwrap();
+    drop(change);
+    let after = Some("after".to_owned());
+    assert_eq!(named(&db), (after.clone(), after));
+    // Keys this PC does not count as its own name nothing.
+    let others = HashSet::from([hex::encode(&[9; 32])]);
+    let by_others = db
+        .with_conn(|conn| {
+            Ok((
+                named_device(conn, &others)?,
+                last_named_device(conn, &others)?,
+            ))
+        })
+        .unwrap();
+    assert_eq!(by_others, (None, None));
+    // An entry that no longer holds names nothing to compare with.
+    outside(
+        &db,
+        "UPDATE ledger_entries SET payload_json = replace(payload_json, 'after', 'other')
+         WHERE entry_type = 'took_over'",
+    );
+    let checked = db.with_conn(|conn| last_named_device(conn, &keys)).unwrap();
+    assert_eq!(checked, None);
+    act_as(None);
+}
+
+#[test]
 fn begins_with_the_sessions_it_finds() {
     let (db, game) = setup();
     let older = played(&db, &game);

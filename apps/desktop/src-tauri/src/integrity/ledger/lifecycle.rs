@@ -1,11 +1,11 @@
 // SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use super::checks::signed_payloads;
+use super::checks::{ENTRY_COLUMNS, ledger_row, signed_by, signed_payloads};
 use super::identity::{key_id, own_keys, restore_identity, switch_identity, this_device};
 use super::trust::{any_broken, claimed_keys};
 use super::{ENTRY_BEGAN, ENTRY_CARRIED, ENTRY_RESTORED, ENTRY_TOOK_OVER};
-use super::{append, ledger_error, tail};
+use super::{append, entry_hash, ledger_error, tail};
 use crate::constants::DEVICE_KEYS_FILE;
 use crate::error::{Result, VaultimeError};
 use log::warn;
@@ -400,9 +400,89 @@ impl Drop for TakingOver {
     }
 }
 
+/// The device id that the newest `began` or `took_over` entry signed by one
+/// of `keys` names, which is the id the PC of those keys goes by, as both
+/// are written with its id once it has it. None when no such entry is
+/// there, and an error when a ledger of those keys does not pass its check.
+pub(crate) fn named_device(conn: &Connection, keys: &HashSet<String>) -> Result<Option<String>> {
+    if any_broken(conn, keys)? {
+        return Err(VaultimeError::Integrity(
+            concat!("the ledger of this ", device!(), " does not pass its check").into(),
+        ));
+    }
+    let mut stmt = conn
+        .prepare(
+            "SELECT key_id, payload_json FROM ledger_entries
+             WHERE entry_type IN (?1, ?2) ORDER BY rowid DESC",
+        )
+        .map_err(ledger_error)?;
+    let rows = stmt
+        .query_map([ENTRY_BEGAN, ENTRY_TOOK_OVER], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })
+        .map_err(ledger_error)?;
+    for row in rows {
+        let (key, payload) = row.map_err(ledger_error)?;
+        if !keys.contains(&key) {
+            continue;
+        }
+        let named = named_in(&payload);
+        if named.is_some() {
+            return Ok(named);
+        }
+    }
+    Ok(None)
+}
+
+/// The PC the newest `began` or `took_over` entry of `keys` names, that
+/// entry checked alone, so a start reads it cheaply to see that the id file
+/// names the same PC. None when that entry does not hold or none is there.
+pub(crate) fn last_named_device(
+    conn: &Connection,
+    keys: &HashSet<String>,
+) -> Result<Option<String>> {
+    let mut stmt = conn
+        .prepare(&format!(
+            "SELECT {ENTRY_COLUMNS} FROM ledger_entries
+             WHERE entry_type IN (?1, ?2) ORDER BY rowid DESC"
+        ))
+        .map_err(ledger_error)?;
+    let rows = stmt
+        .query_map([ENTRY_BEGAN, ENTRY_TOOK_OVER], ledger_row)
+        .map_err(ledger_error)?;
+    for row in rows {
+        let row = row.map_err(ledger_error)?;
+        if !keys.contains(&row.key_id) {
+            continue;
+        }
+        let hash = entry_hash(
+            &row.key_id,
+            row.sequence,
+            &row.entry_type,
+            row.session_id.as_deref(),
+            &row.recorded_at,
+            &row.payload_json,
+            row.hash_prev.as_deref(),
+        );
+        if hash != row.hash_self || !signed_by(&row.key_id, &hash, &row.signature) {
+            return Ok(None);
+        }
+        return Ok(named_in(&row.payload_json));
+    }
+    Ok(None)
+}
+
+/// The device an entry's payload names, if any.
+fn named_in(payload: &str) -> Option<String> {
+    serde_json::from_str::<Value>(payload)
+        .ok()
+        .and_then(|payload| payload.get("device_id")?.as_str().map(str::to_owned))
+        .filter(|device| !device.is_empty())
+}
+
 /// Writes a file next to `path` and moves it in place, so a crash leaves
 /// either the old contents or the new ones.
-fn replace_file(path: &Path, contents: &str) -> std::io::Result<()> {
+pub(crate) fn replace_file(path: &Path, contents: &str) -> std::io::Result<()> {
     let mut staged = path.as_os_str().to_owned();
     staged.push(".new");
     let staged = std::path::PathBuf::from(staged);

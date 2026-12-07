@@ -143,6 +143,10 @@ Vaultime reads backups of a newer version, from a file, a sync folder or the clo
 
 A program such as a sync tool or a virus scanner holds the database file. Close it, or wait a moment, and start Vaultime again. Nothing was changed.
 
+### Vaultime says it could not read the id of this PC
+
+Each PC keeps its id in the file `device-id` in its data folder, and its sessions and ledger go by it. When a program such as a sync tool or a virus scanner holds that file as Vaultime starts, Vaultime stops instead of going on under another id. Close that program, or wait a moment, and start Vaultime again. When the file is gone or damaged, Vaultime takes the id its ledger names and writes the file again. When the file names another PC than the ledger does, as one copied from another PC would, Vaultime stops and names both. Delete the file then and start Vaultime again, so it takes the id the ledger names. Only when the ledger cannot say either, as when the key files next to it are gone too, it asks you to put the file back from a copy of the data folder.
+
 ### Vaultime says it could not open its database
 
 The database file is damaged, or a program keeps Vaultime from reading it. When a program may be using it, choose **Quit** and start Vaultime again later. Otherwise choose **Restore the backup**: Vaultime renames the database to `vaultime.db.damaged-` followed by the time, keeps it next to the new one and starts from the newest automatic backup. Play recorded after that backup stays only in the renamed file. Settings that stay with this PC, like the folder for automatic backups and the look, come back with it. Nothing is deleted, and when the restore fails, everything stays as it was.
