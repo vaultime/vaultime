@@ -17,9 +17,9 @@ use serde::Serialize;
 use tauri::{AppHandle, LogicalSize, Manager, PhysicalPosition, Runtime, WebviewWindow};
 
 use crate::constants::{
-    DEFAULT_WINDOW_PRESET, FREE_WINDOW, WINDOW_MIN_HEIGHT_PX, WINDOW_MIN_WIDTH_PX, WINDOW_PRESETS,
-    WINDOW_SIZE_SETTING, WINDOW_TITLE_BAR_MIN_LINUX_PX, WINDOW_TITLE_BAR_MIN_PX,
-    WINDOW_WAYLAND_PANEL_PX,
+    DEFAULT_WINDOW_PRESET, FREE_WINDOW, WINDOW_FULL_SCREEN_EXIT_WAIT, WINDOW_MIN_HEIGHT_PX,
+    WINDOW_MIN_WIDTH_PX, WINDOW_PRESETS, WINDOW_SIZE_SETTING, WINDOW_TITLE_BAR_MIN_LINUX_PX,
+    WINDOW_TITLE_BAR_MIN_PX, WINDOW_WAYLAND_PANEL_PX,
 };
 use crate::db::connection::Database;
 use crate::db::repo::settings;
@@ -445,6 +445,17 @@ pub fn apply<R: Runtime>(
     let locked = target.is_some();
     let state = build_state(choice, screen);
 
+    // A window in full screen, as the green button of a Mac makes it, takes
+    // no size and no frame, and a locked one there turns black. Free keeps
+    // it, and a preset leaves full screen and takes its size after that.
+    if window.is_fullscreen().unwrap_or(false) {
+        if locked {
+            report(window.set_fullscreen(false), "leave full screen");
+            fit_after_full_screen(window.app_handle().clone());
+        }
+        return state;
+    }
+
     if locked && window.is_maximized().unwrap_or(false) {
         report(window.unmaximize(), "leave the maximized window");
         // Locked and sized once the window manager has let go of it.
@@ -539,6 +550,24 @@ fn center<R: Runtime>(window: &WebviewWindow<R>, placement: Option<&Placement>, 
 fn report(result: tauri::Result<()>, action: &str) {
     if let Err(error) = result {
         warn!("failed to {action}: {error}");
+    }
+}
+
+/// Fits the main window once it left full screen, which a Mac animates and
+/// reports as left before the animation ends.
+fn fit_after_full_screen<R: Runtime>(app: AppHandle<R>) {
+    let spawned = std::thread::Builder::new()
+        .name("vaultime-window-size".into())
+        .spawn(move || {
+            std::thread::sleep(WINDOW_FULL_SCREEN_EXIT_WAIT);
+            let fit = app.clone();
+            report(
+                app.run_on_main_thread(move || fit_main_window(&fit, false)),
+                "size the window after full screen",
+            );
+        });
+    if let Err(error) = spawned {
+        warn!("could not wait for the window to leave full screen: {error}");
     }
 }
 

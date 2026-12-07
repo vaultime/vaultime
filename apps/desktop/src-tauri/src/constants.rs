@@ -242,6 +242,9 @@ pub const WINDOW_TITLE_BAR_MIN_LINUX_PX: f64 = 48.0;
 /// Room left for a top bar or dock on Wayland, where the work area is the
 /// whole monitor, in logical pixels.
 pub const WINDOW_WAYLAND_PANEL_PX: f64 = 64.0;
+/// How long a window that leaves full screen for a preset waits before it
+/// takes the preset's size, past the animation of macOS.
+pub const WINDOW_FULL_SCREEN_EXIT_WAIT: Duration = Duration::from_millis(1200);
 
 // Logging
 
