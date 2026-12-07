@@ -189,10 +189,53 @@ fn back_up(
     // backup.
     drop(running);
     drop(ledger);
-    if !quitting && let Some(newest) = newest {
-        copy_to_sync_folder(db, &newest);
+    if !quitting {
+        drop_left_behind(&folder, app_context, &device);
+        if let Some(newest) = newest {
+            copy_to_sync_folder(db, &newest);
+        }
     }
     Ok(made)
+}
+
+/// Deletes the backups before a merge and for paired devices that older
+/// versions kept in `folder`, the one the player picked, as the data folder
+/// gets newer ones in their place: those of this PC that are not among the
+/// newest few of their sort in both folders, by when they started. Done with
+/// the daily backup, which reaches that folder anyway, so a merge never
+/// waits for it.
+fn drop_left_behind(folder: &Path, app_context: &AppContext, device: &str) {
+    let data = app_context.app_dir.join(AUTO_BACKUP_DIR);
+    if same_folder(folder, &data) {
+        return;
+    }
+    for kind in [&BEFORE_MERGE, &PAIRED] {
+        let started = |folder: &Path| -> Vec<Option<NaiveDateTime>> {
+            backups_of(folder, kind)
+                .iter()
+                .filter(|backup| made_by(backup, device))
+                .map(|backup| started_at(backup))
+                .collect()
+        };
+        let mut both: Vec<(Option<NaiveDateTime>, bool)> = started(folder)
+            .into_iter()
+            .map(|start| (start, true))
+            .chain(started(&data).into_iter().map(|start| (start, false)))
+            .collect();
+        both.sort_by_key(|(start, _)| std::cmp::Reverse(*start));
+        let kept_here = both
+            .iter()
+            .take(kind.keep)
+            .filter(|(_, here)| *here)
+            .count();
+        prune_to(folder, kind, device, kept_here);
+    }
+}
+
+/// Whether two paths name one folder, also when spelled another way, as
+/// with other capitals or through a link.
+fn same_folder(a: &Path, b: &Path) -> bool {
+    a == b || matches!((fs::canonicalize(a), fs::canonicalize(b)), (Ok(a), Ok(b)) if a == b)
 }
 
 fn running() -> MutexGuard<'static, ()> {
@@ -549,6 +592,11 @@ fn backups_of(folder: &Path, kind: &Kind) -> Vec<PathBuf> {
 /// unfinished ones that started long enough ago to be left over. Another
 /// PC's backups stay, also one it is writing into the same folder now.
 fn prune(folder: &Path, kind: &Kind, device: &str) {
+    prune_to(folder, kind, device, kind.keep);
+}
+
+/// `prune` that keeps the newest `keep`.
+fn prune_to(folder: &Path, kind: &Kind, device: &str, keep: usize) {
     let backups = backups_of(folder, kind);
     let now = Utc::now().naive_utc();
     let unfinished = backups.iter().filter(|backup| {
@@ -563,7 +611,7 @@ fn prune(folder: &Path, kind: &Kind, device: &str) {
         .iter()
         .filter(|backup| made_by(backup, device))
         .collect();
-    let surplus = mine.len().saturating_sub(kind.keep);
+    let surplus = mine.len().saturating_sub(keep);
     for backup in unfinished.chain(mine.into_iter().take(surplus)) {
         if let Err(error) = fs::remove_dir_all(backup) {
             warn!(
@@ -993,6 +1041,60 @@ mod tests {
             handed,
             "one that holds what the database holds is handed over again"
         );
+    }
+
+    #[test]
+    fn backups_older_versions_left_in_the_picked_folder_go_as_new_ones_come() {
+        let pc = crate::backup::testing::Pc::new("desktop");
+        let data = pc.context.app_dir.join(AUTO_BACKUP_DIR);
+        let picked = pc.context.app_dir.join("nas");
+        settings::set_setting(
+            &pc.db,
+            AUTO_BACKUP_FOLDER_SETTING,
+            &picked.to_string_lossy(),
+        )
+        .unwrap();
+        // The data folder holds older ones, from before a folder was picked.
+        let made = |folder: &Path, month: u32| -> Vec<PathBuf> {
+            (1..=SAFETY_BACKUP_KEEP)
+                .map(|day| {
+                    let name = format!("{SAFETY_BACKUP_PREFIX}-2026{month:02}{day:02}T010000Z");
+                    backup(folder, &name, Some("desktop"))
+                })
+                .collect()
+        };
+        let older = made(&data, 1);
+        let left = made(&picked, 6);
+        let theirs = backup(
+            &picked,
+            &format!("{PAIRED_BACKUP_PREFIX}-20260101T010000Z"),
+            Some("laptop"),
+        );
+        let game = pc.game("Hades", None);
+        pc.play(&game, 30);
+        let check = || back_up_if_due(&pc.db, &pc.assets, &pc.context, Duration::ZERO).unwrap();
+        let there = |backups: &[PathBuf]| backups.iter().filter(|backup| backup.exists()).count();
+
+        check();
+        assert_eq!(there(&left), SAFETY_BACKUP_KEEP, "the newest stay");
+        back_up_before_merge(&pc.db, &pc.assets, &pc.context).unwrap();
+        check();
+        assert!(!left[0].exists(), "the oldest went");
+        assert_eq!(there(&left), SAFETY_BACKUP_KEEP - 1);
+        assert_eq!(there(&older), SAFETY_BACKUP_KEEP - 1);
+        assert!(theirs.exists(), "another PC's stay");
+
+        // The data folder spelled another way is no other folder.
+        let spelled = picked.join("..").join(AUTO_BACKUP_DIR);
+        settings::set_setting(
+            &pc.db,
+            AUTO_BACKUP_FOLDER_SETTING,
+            &spelled.to_string_lossy(),
+        )
+        .unwrap();
+        check();
+        assert_eq!(there(&older), SAFETY_BACKUP_KEEP - 1);
+        assert_eq!(backups_of(&data, &BEFORE_MERGE).len(), SAFETY_BACKUP_KEEP);
     }
 
     #[test]

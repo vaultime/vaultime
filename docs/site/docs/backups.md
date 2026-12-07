@@ -10,7 +10,7 @@ Back up automatically
 : On from the start. Vaultime makes a backup once a day and when it quits, unless the last one is less than an hour old or nothing changed since, and keeps the newest seven. Quitting never waits for a merge or a cloud upload that still runs. The backup then comes at the next start, and so does one after a crash or a power cut. Backups you save by hand are never deleted.
 
 Automatic backups go to
-: The `backups` folder inside the data folder to begin with. **Change** picks another one. A folder on another drive keeps your history safe when the drive fails. Several PCs may share one folder, each keeps and deletes only its own backups. To keep your backups on your other PCs, use a [sync folder](#sync-folder). The backups Vaultime saves before a merge and for paired devices always stay in the `backups` folder inside the data folder, so a drive that is away or slow never holds up a merge.
+: The `backups` folder inside the data folder to begin with. **Change** picks another one. A folder on another drive keeps your history safe when the drive fails. Several PCs may share one folder, each keeps and deletes only its own backups. To keep your backups on your other PCs, use a [sync folder](#sync-folder). The backups Vaultime saves before a merge and for paired devices always stay in the `backups` folder inside the data folder, so a drive that is away or slow never holds up a merge. Those that older versions saved in the folder you picked go as new ones take their place.
 
 Save a backup
 : Makes a backup right now, into a folder you pick.
