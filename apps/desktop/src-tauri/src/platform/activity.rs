@@ -62,6 +62,13 @@ pub fn idle_detection_strategy() -> &'static str {
     imp::idle_strategy()
 }
 
+/// Starts keeping the app in front from the reports of macOS, from the app
+/// in front now, once as Vaultime starts, on the main thread.
+#[cfg(target_os = "macos")]
+pub fn watch_front_app() {
+    imp::watch_front_app();
+}
+
 const HEURISTIC: &str = "heuristic";
 
 #[cfg(windows)]
@@ -470,11 +477,18 @@ mod imp {
 /// Events would need the player to allow automation.
 #[cfg(target_os = "macos")]
 mod imp {
+    use std::ptr::NonNull;
+    use std::sync::atomic::{AtomicU32, Ordering};
     use std::time::Duration;
 
+    use block2::RcBlock;
     use objc2::rc::autoreleasepool;
-    use objc2_app_kit::NSWorkspace;
+    use objc2_app_kit::{
+        NSRunningApplication, NSWorkspace, NSWorkspaceApplicationKey,
+        NSWorkspaceDidActivateApplicationNotification,
+    };
     use objc2_core_graphics::{CGEventSource, CGEventSourceStateID, CGEventType};
+    use objc2_foundation::{NSNotification, NSNotificationCenter};
 
     /// `kCGAnyInputEventType`, which the bindings leave out.
     const ANY_INPUT: CGEventType = CGEventType(u32::MAX);
@@ -487,14 +501,91 @@ mod imp {
         "macos_input"
     }
 
+    /// The process of the app in front, kept from the reports of each app
+    /// that comes to the front. `AppKit` renews its own answer only when the
+    /// main run loop turns, which nothing promises the tracker's thread.
+    pub(super) struct FrontApp(AtomicU32);
+
+    impl FrontApp {
+        pub(super) const fn new() -> Self {
+            Self(AtomicU32::new(0))
+        }
+
+        /// Keeps the app each report on `center` names, from the app
+        /// `AppKit` has in front now, so a game in front as Vaultime starts
+        /// counts before another app comes to the front.
+        pub(super) fn watch(&'static self, center: &NSNotificationCenter) {
+            let block = RcBlock::new(move |notification: NonNull<NSNotification>| {
+                // SAFETY: the center passes a notification that lives while the block runs.
+                self.remember(unsafe { notification.as_ref() });
+            });
+            // SAFETY: the name is AppKit's own and names no object. The block
+            // runs where the report is posted, the main thread for AppKit's,
+            // and only keeps a number, which any thread may do.
+            let observer = unsafe {
+                center.addObserverForName_object_queue_usingBlock(
+                    Some(NSWorkspaceDidActivateApplicationNotification),
+                    None,
+                    None,
+                    &block,
+                )
+            };
+            // The center holds it for as long as Vaultime runs.
+            std::mem::forget(observer);
+            if let Some(pid) = frontmost_pid() {
+                // A report that came meanwhile is newer.
+                let _ = self
+                    .0
+                    .compare_exchange(0, pid, Ordering::Relaxed, Ordering::Relaxed);
+            }
+        }
+
+        fn remember(&self, notification: &NSNotification) {
+            // SAFETY: a constant of AppKit, only read.
+            let key = unsafe { NSWorkspaceApplicationKey };
+            let pid = notification
+                .userInfo()
+                .and_then(|info| info.objectForKey(key))
+                .and_then(|app| app.downcast::<NSRunningApplication>().ok())
+                .and_then(|app| process(&app));
+            if let Some(pid) = pid {
+                self.0.store(pid, Ordering::Relaxed);
+            }
+        }
+
+        /// The process of the app in front, once the watch knows one.
+        pub(super) fn pid(&self) -> Option<u32> {
+            Some(self.0.load(Ordering::Relaxed)).filter(|&pid| pid != 0)
+        }
+    }
+
+    /// The app in front for the tracker.
+    static FRONT_APP: FrontApp = FrontApp::new();
+
+    pub fn watch_front_app() {
+        autoreleasepool(|_| FRONT_APP.watch(&NSWorkspace::sharedWorkspace().notificationCenter()));
+    }
+
     pub fn foreground_pid() -> Option<u32> {
-        // The tracker's thread has no pool of its own to release what AppKit hands back.
+        // Before the watch, and in tests, which leave AppKit's own center alone.
+        FRONT_APP.pid().or_else(frontmost_pid)
+    }
+
+    /// The process of the app `AppKit` has in front, as of the last turn of
+    /// the main run loop.
+    pub(super) fn frontmost_pid() -> Option<u32> {
+        // A thread without a pool of its own would keep what AppKit hands back.
         autoreleasepool(|_| {
             let app = NSWorkspace::sharedWorkspace().frontmostApplication()?;
-            u32::try_from(app.processIdentifier())
-                .ok()
-                .filter(|&pid| pid != 0)
+            process(&app)
         })
+    }
+
+    /// The process of `app`, which `AppKit` gives as -1 for an app without one.
+    pub(super) fn process(app: &NSRunningApplication) -> Option<u32> {
+        u32::try_from(app.processIdentifier())
+            .ok()
+            .filter(|&pid| pid != 0)
     }
 
     pub fn idle_duration() -> Option<Duration> {
@@ -646,6 +737,62 @@ mod tests {
     fn macos_reads_the_frontmost_app_and_the_idle_time() {
         assert!(imp::foreground_pid().is_some(), "an app is in front");
         assert!(imp::idle_duration().is_some(), "macOS counts the idle time");
+    }
+
+    /// Posts the report macOS sends when an app comes to the front on a
+    /// center of the test's own. One posted on `AppKit`'s from a test thread
+    /// would change the app it has in front for the other tests. The report
+    /// names a running app other than the one in front, with a process, as
+    /// the reports of macOS do, so it has to change what the watch keeps.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_keeps_the_app_it_reports_in_front() {
+        use objc2::rc::Retained;
+        use objc2_app_kit::{
+            NSWorkspace, NSWorkspaceApplicationKey, NSWorkspaceDidActivateApplicationNotification,
+        };
+        use objc2_foundation::{NSDictionary, NSNotificationCenter};
+
+        static FRONT: imp::FrontApp = imp::FrontApp::new();
+        let center = NSNotificationCenter::new();
+        FRONT.watch(&center);
+        let before = FRONT.pid();
+        let (app, pid) = NSWorkspace::sharedWorkspace()
+            .runningApplications()
+            .to_vec()
+            .into_iter()
+            .find_map(|app| {
+                let pid = imp::process(&app).filter(|&pid| Some(pid) != before)?;
+                Some((app, pid))
+            })
+            .expect("another app with a process runs");
+        // SAFETY: a constant of AppKit, only read.
+        let key = unsafe { NSWorkspaceApplicationKey };
+        let info = NSDictionary::from_slices(&[key], &[&*app]);
+        // SAFETY: a dictionary of objects reads as one of any objects.
+        let info: Retained<NSDictionary> = unsafe { Retained::cast_unchecked(info) };
+        // SAFETY: AppKit's own name and key, with the app it names, and no object.
+        unsafe {
+            center.postNotificationName_object_userInfo(
+                NSWorkspaceDidActivateApplicationNotification,
+                None,
+                Some(&info),
+            );
+        }
+        assert_eq!(FRONT.pid(), Some(pid));
+    }
+
+    /// A game in front as Vaultime starts counts before another app comes to
+    /// the front, which is when macOS reports one.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_starts_from_the_app_in_front() {
+        use objc2_foundation::NSNotificationCenter;
+
+        static FRONT: imp::FrontApp = imp::FrontApp::new();
+        FRONT.watch(&NSNotificationCenter::new());
+        assert!(FRONT.pid().is_some(), "an app is in front");
+        assert_eq!(FRONT.pid(), imp::frontmost_pid());
     }
 
     #[test]

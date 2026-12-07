@@ -81,7 +81,10 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         Arc::clone(&live),
     );
     #[cfg(target_os = "macos")]
-    keep_out_of_app_nap();
+    {
+        keep_out_of_app_nap();
+        crate::platform::activity::watch_front_app();
+    }
     boot::start_automatic_backups(Arc::clone(&database), core.assets(), core.context.clone());
     boot::start_backfills(app.handle().clone(), Arc::clone(&database), core.assets());
 
