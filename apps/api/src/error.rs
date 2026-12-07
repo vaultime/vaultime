@@ -32,6 +32,13 @@ pub enum AppError {
     /// its PC's ledger, or another key writes it now.
     #[error("{0}")]
     WriterMoved(String),
+    /// A backup sooner after the last one than the server takes, with the
+    /// seconds until it takes the next.
+    #[error("{message}")]
+    TooSoon {
+        message: String,
+        retry_after_secs: i64,
+    },
     #[error("{0}")]
     TooManyRequests(String),
     #[error("{0}")]
@@ -74,6 +81,13 @@ impl AppError {
         Self::WriterMoved(message.into())
     }
 
+    pub fn too_soon(message: impl Into<String>, retry_after_secs: i64) -> Self {
+        Self::TooSoon {
+            message: message.into(),
+            retry_after_secs,
+        }
+    }
+
     pub fn too_many_requests() -> Self {
         Self::TooManyRequests("too many attempts. Try again in a few minutes.".into())
     }
@@ -89,6 +103,12 @@ impl AppError {
 
 impl IntoResponse for AppError {
     fn into_response(self) -> Response {
+        let retry_after_secs = match &self {
+            Self::TooSoon {
+                retry_after_secs, ..
+            } => Some(*retry_after_secs),
+            _ => None,
+        };
         let (status, code, message) = match self {
             Self::BadRequest(message) => (StatusCode::BAD_REQUEST, "bad_request", message),
             Self::Unauthorized(message) => (StatusCode::UNAUTHORIZED, "unauthorized", message),
@@ -98,6 +118,7 @@ impl IntoResponse for AppError {
             Self::MissingArtwork(message) => (StatusCode::CONFLICT, "missing_artwork", message),
             Self::StorageFull(message) => (StatusCode::PAYLOAD_TOO_LARGE, "storage_full", message),
             Self::WriterMoved(message) => (StatusCode::CONFLICT, "writer_moved", message),
+            Self::TooSoon { message, .. } => (StatusCode::CONFLICT, "too_soon", message),
             Self::TooManyRequests(message) => {
                 (StatusCode::TOO_MANY_REQUESTS, "too_many_requests", message)
             }
@@ -114,7 +135,11 @@ impl IntoResponse for AppError {
         (
             status,
             Json(ErrorBody {
-                error: ErrorDetails { code, message },
+                error: ErrorDetails {
+                    code,
+                    message,
+                    retry_after_secs,
+                },
             }),
         )
             .into_response()
@@ -161,6 +186,9 @@ struct ErrorBody {
 struct ErrorDetails {
     code: &'static str,
     message: String,
+    /// When a refusal for now lifts, in seconds.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    retry_after_secs: Option<i64>,
 }
 
 #[cfg(test)]

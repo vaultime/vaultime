@@ -580,13 +580,17 @@ async fn enforce_backup_limits(
     }
 
     let min_interval_secs = state.config.min_backup_interval_secs;
-    if let Some(last_complete_at) = last_complete_at
-        && last_complete_at + Duration::seconds(min_interval_secs) > Utc::now()
-    {
-        return Err(AppError::conflict(format!(
-            "wait at least {} minutes between cloud backups",
-            min_interval_secs / SECS_PER_MINUTE
-        )));
+    if let Some(last_complete_at) = last_complete_at {
+        let left = (last_complete_at + Duration::seconds(min_interval_secs)) - Utc::now();
+        if left > Duration::zero() {
+            return Err(AppError::too_soon(
+                format!(
+                    "wait at least {} minutes between cloud backups",
+                    min_interval_secs / SECS_PER_MINUTE
+                ),
+                left.num_seconds().max(1),
+            ));
+        }
     }
 
     Ok(())
@@ -1150,9 +1154,12 @@ mod db_tests {
         let (status, answer) = create(&server, &token, backup_of("pc-a", b"two")).await;
         assert_eq!(status, StatusCode::CONFLICT, "{answer}");
         assert_eq!(
-            error_of(&answer).1,
-            "wait at least 15 minutes between cloud backups"
+            error_of(&answer),
+            ("too_soon", "wait at least 15 minutes between cloud backups")
         );
+        // It says when it takes the next, so a device need not try before.
+        let left = answer["error"]["retry_after_secs"].as_i64().unwrap();
+        assert!((1..=15 * 60).contains(&left), "{left}");
         let (status, answer) = create(&server, &token, backup_of("pc-b", b"two")).await;
         assert_eq!(
             status,
