@@ -1652,6 +1652,54 @@ fn a_pc_seen_through_another_cannot_be_claimed_by_a_new_key() {
 }
 
 #[test]
+fn a_pc_known_only_through_another_takes_the_keys_it_registered_with_the_cloud() {
+    let desktop = Pc::new("desktop");
+    let laptop = Pc::new("laptop");
+    let tablet = Pc::new("tablet");
+    let game = tablet.game("Hades", None);
+    tablet.play(&game, 20);
+    laptop.merge(&tablet.back_up(), &[]);
+    desktop.merge(&laptop.back_up(), &[]);
+    let later = tablet.play(&game, 10);
+    let backup = tablet.back_up();
+    tablet.act();
+    let registered = ledger::own_keys().unwrap();
+    let from_cloud = |registered: &HashSet<String>| {
+        desktop.act();
+        preview_from_cloud(&desktop.db, &desktop.context, &backup, false, registered).unwrap()
+    };
+
+    // From a file, nothing tells its key apart from a new one.
+    let preview = desktop.preview(&backup).unwrap();
+    assert!(!preview.first_merge && preview.unknown_keys);
+    assert_eq!(preview.known_through_others, None);
+    assert_eq!((preview.new_sessions, preview.failing), (1, 1));
+    // The cloud names the keys it registered, which count as on a first merge,
+    // and the dialog says they are taken at their word.
+    let preview = from_cloud(&registered);
+    assert!(!preview.first_merge && !preview.unknown_keys);
+    assert_eq!(preview.known_through_others, Some(true));
+    assert_eq!((preview.new_sessions, preview.failing), (1, 0));
+    // Keys it never registered still wait for the player.
+    assert!(from_cloud(&HashSet::new()).unknown_keys);
+    let impostor = Pc::new("tablet");
+    let its_game = impostor.game("Hades", None);
+    impostor.play(&its_game, 120);
+    let made_up = impostor.back_up();
+    desktop.act();
+    let claimed =
+        preview_from_cloud(&desktop.db, &desktop.context, &made_up, false, &registered).unwrap();
+    assert!(claimed.unknown_keys);
+    assert_eq!(claimed.failing, 1);
+
+    merge_from_cloud(&desktop, &tablet, &backup).unwrap();
+    assert_eq!(desktop.status(&later), STATUS_LOCAL);
+    assert!(desktop.adopted(&later));
+    // Its keys are trusted from now on, also from a file.
+    assert!(!desktop.preview(&tablet.back_up()).unwrap().unknown_keys);
+}
+
+#[test]
 fn a_session_cannot_go_on_after_its_end() {
     let desktop = Pc::new("desktop");
     let laptop = Pc::new("laptop");

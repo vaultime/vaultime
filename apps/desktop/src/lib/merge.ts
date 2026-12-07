@@ -66,6 +66,11 @@ export function mergeNotes(preview: MergePreview, { fromCloud = false } = {}): s
         : `Vaultime has not seen ${from} before, so it takes its ledger at its word, as it does for any new ${ANY_DEVICE}.`,
     );
   }
+  if (preview.known_through_others && mergeChangesSomething(preview)) {
+    notes.push(
+      `Vaultime knew ${from} only from the backups of other ${ANY_DEVICE}s, so it takes its ledger at its word for the keys ${from} registered with the cloud.`,
+    );
+  }
   if (preview.failing > 0) {
     notes.push(
       `${plural(preview.failing, "session")} ${preview.failing === 1 ? "does" : "do"} not pass ${preview.failing === 1 ? "its" : "their"} check here, so ${preview.failing === 1 ? "it comes" : "they come"} in Suspicious.`,

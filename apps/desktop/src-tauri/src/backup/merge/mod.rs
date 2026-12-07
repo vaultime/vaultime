@@ -147,6 +147,12 @@ pub struct MergePreview {
     /// Whether this PC has never seen the backup's PC, so its ledgers are
     /// taken at their word.
     pub first_merge: bool,
+    /// Set when this PC knew the backup's PC only from sessions that came
+    /// through others, so its ledgers are taken at their word for the keys
+    /// it registered with the cloud.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub known_through_others: Option<bool>,
     /// Sessions here that came in unvouched before and pass their check
     /// now, so this PC vouches for them.
     pub vouched_now: usize,

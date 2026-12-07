@@ -35,6 +35,7 @@ Each device uploads its own backup when something changed, a PC at most once a d
 Sessions come over exactly as the other PC recorded them, byte for byte. This PC's ledger then vouches only for those that pass their check with the keys it trusts for the PC that recorded them. A session that fails comes in Suspicious and stays visible, so nothing is laundered by a merge.
 
 - The first time Vaultime sees a PC, it takes that PC at its word, since it cannot know it yet. Its keys are trusted from then on. From the cloud it counts only the keys that PC registered with the cloud server, which keeps every key a PC ever registered. Any other key needs you to confirm it, as described under New keys.
+- A PC whose sessions came only through other PCs so far is taken at its word the same way on its first merge from the cloud, for the keys it registered there. From a backup you pick or the sync folder, Vaultime has nothing to check its key against, so you confirm it.
 - A PC this one trusts also vouches for the sessions it took in from PCs this one has no keys for.
 - Only this PC's own keys count for its own sessions. A backup of this PC cannot be merged, and when you restore one, its keys vouch for nothing.
 

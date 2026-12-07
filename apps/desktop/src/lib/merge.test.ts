@@ -115,6 +115,13 @@ describe("merge text", () => {
     ]);
   });
 
+  it("says when the keys a PC known only through others registered are taken at their word", () => {
+    expect(mergeNotes({ ...preview, known_through_others: true }, { fromCloud: true })).toEqual([
+      "Vaultime knew Laptop only from the backups of other PCs, so it takes its ledger at its word for the keys Laptop registered with the cloud.",
+    ]);
+    expect(mergeNotes({ ...preview, new_sessions: 0, known_through_others: true })).toEqual([]);
+  });
+
   it("says what a merge did", () => {
     const summary = {
       device_id: "laptop-id",

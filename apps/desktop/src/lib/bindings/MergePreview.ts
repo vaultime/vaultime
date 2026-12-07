@@ -35,6 +35,12 @@ unknown_keys: boolean,
  */
 first_merge: boolean, 
 /**
+ * Set when this PC knew the backup's PC only from sessions that came
+ * through others, so its ledgers are taken at their word for the keys
+ * it registered with the cloud.
+ */
+known_through_others?: boolean, 
+/**
  * Sessions here that came in unvouched before and pass their check
  * now, so this PC vouches for them.
  */

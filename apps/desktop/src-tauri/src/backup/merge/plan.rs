@@ -82,6 +82,7 @@ pub(super) fn plan(
         failing: 0,
         unknown_keys,
         first_merge: trust.first_merge(),
+        known_through_others: trust.takes_registered().then_some(true),
         vouched_now: 0,
         own_failing: 0,
         overlapping_manual: 0,

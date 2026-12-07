@@ -204,9 +204,11 @@ pub(crate) fn keep_seen(conn: &Connection, seen: &[SeenPc]) -> Result<()> {
 /// the session in after its own check. One of a PC never seen counts with
 /// the keys of the backup's PC. The backup's PC counts with the keys its ledgers
 /// name only when this PC has never seen it, the way any new PC is taken at
-/// its word, or when the player vouches for them. So a backup cannot bring a
-/// ledger of its own to vouch for sessions of PCs this PC knows, and one
-/// that claims to be this PC counts with this PC's keys alone.
+/// its word, or when the player vouches for them. From the cloud, a PC this
+/// one knows only through others counts with the keys it registered there,
+/// as a PC never seen does. So a backup cannot bring a ledger of its own to
+/// vouch for sessions of PCs this PC knows, and one that claims to be this
+/// PC counts with this PC's keys alone.
 #[derive(Debug, Clone)]
 pub(crate) struct Trust {
     pub(super) this: String,
@@ -216,6 +218,9 @@ pub(crate) struct Trust {
     /// Whether this PC trusted keys of the backup's PC before.
     pub(super) source_trusted: bool,
     pub(super) first_merge: bool,
+    /// Whether this PC knew the backup's PC only through others and takes
+    /// the keys it registered with the cloud at their word.
+    pub(super) takes_registered: bool,
     pub(super) known: HashMap<String, HashSet<String>>,
     pub(super) seen: HashSet<String>,
 }
@@ -227,7 +232,8 @@ impl Trust {
     /// PC are its own. Also returns whether the backup holds such new keys.
     /// With `registered`, the keys that PC registered with the cloud server,
     /// a first merge takes only those at their word and treats the others as
-    /// new keys.
+    /// new keys, and so does the first direct merge of a PC known only
+    /// through others.
     pub(crate) fn new(
         local: &Connection,
         staged: &Connection,
@@ -245,10 +251,12 @@ impl Trust {
             None => HashSet::new(),
         };
         let first_merge = source != this && trusted.is_empty() && !seen.contains(source);
+        // Seen only in sessions that came through other PCs, never trusted.
+        let known_through_others = source != this && trusted.is_empty() && !first_merge;
         let claimed = claimed_keys(staged, source)?;
         let (source_keys, unknown) = if source == this {
             (own.clone(), false)
-        } else if first_merge {
+        } else if first_merge || (known_through_others && registered.is_some()) {
             match registered {
                 Some(registered) if !trust_new_keys => {
                     let unknown = !claimed.is_subset(registered);
@@ -273,6 +281,7 @@ impl Trust {
                 source: source.to_owned(),
                 source_keys,
                 first_merge,
+                takes_registered: known_through_others && registered.is_some(),
                 known,
                 seen,
             },
@@ -307,6 +316,13 @@ impl Trust {
     /// taken at their word.
     pub(crate) fn first_merge(&self) -> bool {
         self.first_merge
+    }
+
+    /// Whether this PC knew the backup's PC only from sessions that came
+    /// through others, so the keys it registered with the cloud are taken at
+    /// their word as on a first merge.
+    pub(crate) fn takes_registered(&self) -> bool {
+        self.takes_registered
     }
 
     /// Records the trust in `conn`'s ledger: the backup's PC's keys, and on a
