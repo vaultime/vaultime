@@ -69,7 +69,8 @@ export function SyncFolderSection({ onError }: { onError: (message: string | nul
     [],
   );
 
-  // Read again whenever the sessions change, as a merge changes what is due.
+  // Read again whenever the sessions or the merges that wait change, as a
+  // merge changes what is due and a newer backup that waits needs its row.
   useEffect(() => {
     let cancelled = false;
     const listed = api.listSyncFolderPcs().then(
@@ -89,7 +90,7 @@ export function SyncFolderSection({ onError }: { onError: (message: string | nul
     return () => {
       cancelled = true;
     };
-  }, [sessions, onError]);
+  }, [sessions, waiting, onError]);
 
   async function run(key: string, task: () => Promise<void>) {
     try {

@@ -67,16 +67,21 @@ function renderSection(values: Record<string, string> = {}, waiting: AutoMerge[]
     refresh: vi.fn(async () => {}),
     thisDeviceId: "desktop",
   } as unknown as NonNullable<ContextType<typeof LibraryContext>>;
-  const { unmount } = render(
-    <SettingsContext.Provider value={fakeSettings(values)}>
+  const onError = vi.fn();
+  const settings = fakeSettings(values);
+  const tree = (merges: AutoMerge[]) => (
+    <SettingsContext.Provider value={settings}>
       <LibraryContext.Provider value={library}>
-        <SyncFolderContext.Provider value={{ waiting }}>
-          <SyncFolderSection onError={vi.fn()} />
+        <SyncFolderContext.Provider value={{ waiting: merges }}>
+          <SyncFolderSection onError={onError} />
         </SyncFolderContext.Provider>
       </LibraryContext.Provider>
-    </SettingsContext.Provider>,
+    </SettingsContext.Provider>
   );
-  return { unmount };
+  const { unmount, rerender } = render(tree(waiting));
+  // The merges that wait after the next automatic check.
+  const wait = (merges: AutoMerge[]) => rerender(tree(merges));
+  return { unmount, wait };
 }
 
 describe("the sync folder in Settings", () => {
@@ -176,6 +181,31 @@ describe("the sync folder in Settings", () => {
 
     expect(await screen.findByText(/brings a key this PC does not know yet/)).toBeTruthy();
     expect(screen.getByRole("button", { name: /Merge/ })).toBeTruthy();
+  });
+
+  it("reads the folder again when a newer backup comes to wait for the player", async () => {
+    vi.mocked(api.getSyncFolder).mockResolvedValue(FOLDER);
+    vi.mocked(api.listSyncFolderPcs)
+      .mockResolvedValueOnce([pc("laptop", "Laptop", { merged_before: true, newer: false })])
+      .mockResolvedValue([pc("laptop", "Laptop", { merged_before: true, backup_id: "laptop-newer" })]);
+    const { wait } = renderSection();
+    expect(await screen.findByRole("button", { name: "Restore Laptop" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /Merge/ })).toBeNull();
+
+    act(() =>
+      wait([
+        {
+          device_id: "laptop",
+          name: "Laptop",
+          backup_id: "laptop-newer",
+          outcome: "new_key",
+          sessions_added: 0,
+          sessions_grown: 0,
+        },
+      ]),
+    );
+    expect(await screen.findByRole("button", { name: "Merge Laptop" })).toBeTruthy();
+    expect(screen.getByText(/brings a key this PC does not know yet/)).toBeTruthy();
   });
 
   it("waits no more once the player merged that backup by hand", async () => {
