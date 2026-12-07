@@ -7,7 +7,11 @@ import * as api from "@/lib/tauri";
 import { ReadStatus, ReadStatusLine } from "./ReadStatus";
 import { noteUsage } from "./usage-status";
 
-vi.mock("@/lib/tauri", () => ({ openUsageAccess: vi.fn(async () => {}), pausesWhenUnused: vi.fn(async () => false) }));
+vi.mock("@/lib/tauri", () => ({
+  openUsageAccess: vi.fn(async () => {}),
+  openAppInfo: vi.fn(async () => {}),
+  pausesWhenUnused: vi.fn(async () => false),
+}));
 vi.mock("@/features/settings/settings-context", async () => {
   const { fakeSettings } = await import("@/test/settings");
   return { useSettings: () => fakeSettings() };
@@ -53,7 +57,7 @@ describe("the read status", () => {
     expect(screen.getByText("Counting play")).toBeDefined();
   });
 
-  it("asks for usage access while Vaultime has none, and opens Android's page for it", () => {
+  it("asks for usage access while Vaultime has none, and opens Android's page for it", async () => {
     act(() => noteUsage({ access: false, countedUntilMs: EVENING }));
     render(
       <>
@@ -62,7 +66,17 @@ describe("the read status", () => {
       </>,
     );
     expect(screen.getByText("No usage access")).toBeDefined();
+    expect(screen.queryByRole("button", { name: "Open App info" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Allow usage access" }));
     expect(api.openUsageAccess).toHaveBeenCalled();
+
+    // Android 15 and later hold usage access back for an app installed from a file, as at the setup.
+    expect(await screen.findByText(/Allow restricted settings/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Open App info" }));
+    expect(api.openAppInfo).toHaveBeenCalledTimes(1);
+
+    // Once Android gave it, the way to it goes.
+    act(() => noteUsage({ access: true }));
+    expect(screen.queryByText(/Allow restricted settings/)).toBeNull();
   });
 });

@@ -21,7 +21,7 @@ Add it by hand with **Add a game** and pick its program. Discovery reads the com
 
 ### Android denies Vaultime usage access
 
-Android 15 and later hold usage access back for an app installed from a file, like `Vaultime.apk` from the website, and say they denied the access or keep its switch grey. Open App info for Vaultime, which the setup of Vaultime offers with **Open App info**, tap the menu in its corner, choose **Allow restricted settings** and confirm, then turn usage access on again. The menu shows this choice only after Android refused once.
+Android 15 and later hold usage access back for an app installed from a file, like `Vaultime.apk` from the website, and say they denied the access or keep its switch grey. Once you tapped **Give usage access** in the setup of Vaultime or **Allow usage access** on Home, either one offers **Open App info**, which opens App info for Vaultime. There, tap the menu in its corner, choose **Allow restricted settings** and confirm, then turn usage access on again. The menu shows this choice only after Android refused once.
 
 ### A game runs but no session starts
 

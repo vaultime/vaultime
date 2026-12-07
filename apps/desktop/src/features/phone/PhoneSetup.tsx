@@ -3,9 +3,9 @@
 
 import { type ReactNode, useEffect, useState } from "react";
 import { Loader2 } from "lucide-react";
-import { Notice } from "@/components/layout/Page";
 import { Button } from "@/components/ui/button";
 import { PhoneAppList } from "@/features/phone/PhoneAppList";
+import { RestrictedAccessNotice } from "@/features/phone/RestrictedAccessNotice";
 import { usePhoneApps } from "@/features/phone/use-phone-apps";
 import { ANDROID_LAUNCHER } from "@/lib/constants";
 import { DEVICE } from "@/lib/platform";
@@ -97,22 +97,7 @@ function AccessStep({ onStep }: { onStep: (step: Step) => void }) {
       <p className="mt-3 text-ui text-faint">
         Android calls this usage access. Turn it on for Vaultime on the page that opens, then come back.
       </p>
-      {asked && (
-        <Notice className="mt-5">
-          <p>
-            Did Android deny the access or keep the switch grey? It holds usage access back for apps installed from a
-            file. In App info, tap the menu in its corner, choose Allow restricted settings and try again.
-          </p>
-          <Button
-            variant="outline"
-            size="sm"
-            className="mt-3"
-            onClick={() => void api.openAppInfo().catch(logFailure("opening App info"))}
-          >
-            Open App info
-          </Button>
-        </Notice>
-      )}
+      {asked && <RestrictedAccessNotice className="mt-5" />}
       {error && (
         <p role="alert" className="mt-4 text-ui text-destructive">
           {error}

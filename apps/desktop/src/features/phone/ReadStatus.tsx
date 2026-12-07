@@ -1,12 +1,14 @@
 // SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { DEVICE } from "@/lib/platform";
 import * as api from "@/lib/tauri";
 import { formatMomentOnDay } from "@/lib/time";
 import { cn, logFailure } from "@/lib/utils";
 import { PauseNotice } from "./PauseNotice";
+import { RestrictedAccessNotice } from "./RestrictedAccessNotice";
 import { useUsageStatus } from "./usage-status";
 
 /** "20:14" or "Tue 23:40", up to when play is counted, in the type of times of day. */
@@ -22,8 +24,13 @@ function CountedUntil({ ms }: { ms: number }) {
  */
 export function ReadStatus({ className }: { className?: string }) {
   const { access, countedUntilMs } = useUsageStatus();
+  // Whether the player went to allow it, after which Android may have held it back.
+  const [asked, setAsked] = useState(false);
   // A read may count play although the check of the access failed.
   if (access === null && countedUntilMs === null) return null;
+
+  const ask = () => api.openUsageAccess().then(() => setAsked(true), logFailure("opening usage access"));
+
   return (
     <div className={cn("flex flex-wrap items-center gap-x-4 gap-y-2 text-ui text-soft", className)}>
       {access !== false ? (
@@ -39,9 +46,10 @@ export function ReadStatus({ className }: { className?: string }) {
       ) : (
         <>
           <p className="min-w-0 flex-1">Vaultime needs usage access to count play on this {DEVICE}.</p>
-          <Button variant="outline" size="sm" onClick={() => void api.openUsageAccess().catch(logFailure("opening usage access"))}>
+          <Button variant="outline" size="sm" onClick={() => void ask()}>
             Allow usage access
           </Button>
+          {asked && <RestrictedAccessNotice className="basis-full" />}
         </>
       )}
       {access !== false && <PauseNotice className="basis-full" />}
