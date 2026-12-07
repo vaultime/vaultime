@@ -156,12 +156,20 @@ Core entities: `Game`, `GameAsset`, `Session`, `SessionEvent`, `Device`,
   backup's PC handed over to in a sound ledger counts too. Any other new key
   counts only once the player confirms it, which also vouches for its
   sessions that came in unvouched.
-- From the cloud, a first merge counts only the keys that PC registered with
-  the server, which keeps every key it was given. Newer backups of a PC
-  merged before come in by themselves only when they need no confirmation and
-  no session fails. A cloud backup has to come after the newest ledger entry
-  of its PC merged here before (`ledger::comes_after`), through its chain or
-  a handover.
+- From the cloud, a first merge, and the first of a PC known only through
+  others, counts only the keys that PC registered with the server, which
+  keeps every key it was given. Newer backups of a PC whose keys this one
+  trusts, from a merge, a pairing or a phone's join code, come in by
+  themselves only when they need no confirmation and no session fails. One
+  that waits is tried again only once that may let it in (`merge::Retry`).
+  Play relayed from a trusted PC counts only with that PC's own pins, so an
+  automatic merge leaves it out for up to `RELAYED_SESSION_WAIT_SECS`. Two
+  overlapping sessions of one device and game that are the same play
+  written twice come in once.
+- A backup has to come after the newest entry of each of its PC's keys
+  merged here by any way (`ledger::comes_after`), so no older copy brings
+  back play removed there. A restore keeps these records true to the
+  library it brings (`merge::after_restore`).
 - A backup must pass SQLite's integrity check and match a fresh database's
   schema, and a merge checks the rows and hashes it copied against its plan.
   A restore adopts only sessions that pass this way or that this PC's earlier
@@ -176,6 +184,14 @@ Core entities: `Game`, `GameAsset`, `Session`, `SessionEvent`, `Device`,
   that PC's sessions it lacks only when the backup's PC trusted only keys
   this PC counts as its own for it. A PC with history never takes over, and
   neither does a phone, which joins backups as a device of its own.
+- A device shares its backups by itself, to the cloud and the sync folder,
+  only once it holds something of the player's own (`backup::holds_own`):
+  play it recorded, or a change the player made to its library, which every
+  edit of the player notes with `settings::note_player_change`. Discovery,
+  phone app picks, automatic merges and restores add rows without it. The
+  note names the device and goes with the library, and a library from
+  before it counts by `settings::note_changes_from_before`. A paired device
+  also gets play merged from others, as it may reach them only this way.
 
 ### Games
 
@@ -191,9 +207,13 @@ Core entities: `Game`, `GameAsset`, `Session`, `SessionEvent`, `Device`,
   unlinked stays apart. A restore keeps a phone game that the backup links to
   another device's game of its package one game with it, linked the other
   way round, and drops its other links to games of other devices. A merge
-  lets a new phone game of another device follow the first game of other
-  devices of its package, here or coming along (`merge/linking.rs`), so every
-  device shows the app once.
+  links a new phone game of another device to the game its package shows
+  as here when that is this device's, else to the phone game of its package
+  added first on any device, never by the backup's own link, so the way and
+  order games come by never change the links and every device shows the app
+  once (`merge/linking.rs`). A game shown as the package that is not the
+  first follows it with its links, and the first takes its title, cover,
+  favorite and hidden state.
 
 ### Schema and settings
 
