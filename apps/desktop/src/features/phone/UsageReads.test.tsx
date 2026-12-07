@@ -122,6 +122,24 @@ describe("reads of the usage history", () => {
     expect(readUsage).toHaveBeenCalledTimes(2);
   });
 
+  it("read again once the gap of the game that stopped first is over", async () => {
+    vi.useFakeTimers();
+    const now = Date.now();
+    usageAccess.mockResolvedValue(true);
+    readUsage.mockResolvedValue({
+      sessions: 0,
+      read_until_ms: now - 10 * MINUTE_MS,
+      waiting: [
+        { game_id: "tetris", from_ms: now - 10 * MINUTE_MS, until_ms: now - 5 * MINUTE_MS, in_front_ms: 5 * MINUTE_MS },
+        { game_id: "chess", from_ms: now - 4 * MINUTE_MS, until_ms: now, in_front_ms: 4 * MINUTE_MS },
+      ],
+    });
+    show(vi.fn(() => Promise.resolve()));
+    await vi.waitFor(() => expect(readUsage).toHaveBeenCalledTimes(1));
+    await act(() => vi.advanceTimersByTimeAsync(USAGE_JOIN_GAP_MS - 5 * MINUTE_MS + USAGE_LATER_READ_SLACK_MS));
+    expect(readUsage).toHaveBeenCalledTimes(2);
+  });
+
   it("keep what a read found when Vaultime went behind other apps meanwhile", async () => {
     const read = deferred<Read>();
     usageAccess.mockResolvedValue(true);

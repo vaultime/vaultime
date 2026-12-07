@@ -11,8 +11,9 @@ import { useUsageStatus } from "./usage-status";
 /**
  * Reads play from the phone's usage history each time Vaultime comes to the
  * front, shows the sessions a read wrote and notes how far it counted. Play
- * a read held back is read again once its gap is over, if Vaultime is still
- * in front, so it goes into the journal without leaving and coming back.
+ * a read held back is read again once the gap of the game that stopped
+ * first is over, if Vaultime is still in front, so each game goes into the
+ * journal without leaving and coming back.
  */
 export function UsageReads() {
   const visible = usePageVisible();
@@ -20,7 +21,7 @@ export function UsageReads() {
   const { waiting } = useUsageStatus();
   // Each later read is a new round of the read below.
   const [round, setRound] = useState(0);
-  const dueMs = waiting.length > 0 ? Math.max(...waiting.map((play) => play.until_ms)) + USAGE_JOIN_GAP_MS : null;
+  const dueMs = waiting.length > 0 ? Math.min(...waiting.map((play) => play.until_ms)) + USAGE_JOIN_GAP_MS : null;
 
   useEffect(() => {
     if (!visible || dueMs === null) return;
