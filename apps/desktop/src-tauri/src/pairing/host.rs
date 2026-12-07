@@ -205,8 +205,7 @@ pub fn serve(stream: TcpStream, local: &Local, handshake: Place) -> Result<()> {
 }
 
 /// What a pin notes of a backup it handed over that did not merge.
-pub(super) const NOT_MERGED: &str =
-    "What it handed over did not merge here. The next sync tries again, and the log says why.";
+pub(super) const NOT_MERGED: &str = "What it handed over did not merge here, and the log says why. A sync tries again once that may help.";
 
 /// Notes on the pin of a sync that went through how the backup it handed
 /// over fared, `merged` none when nothing came or it waits as it did.
@@ -225,9 +224,12 @@ pub(super) fn note_failed_half(pin: &mut pins::Pin, error: &VaultimeError) {
 
 pub(super) fn note_merged(pin: &mut pins::Pin, merged: Option<&AutoMerge>, now: String) {
     pin.last_sync = Some(now);
-    pin.last_error = merged
-        .filter(|merged| merged.outcome == "error")
-        .map(|_| NOT_MERGED.to_owned());
+    pin.last_error = match merged {
+        Some(merged) => (merged.outcome == "error").then(|| NOT_MERGED.to_owned()),
+        // A backup refused for what it holds stays held and is not asked
+        // for again, so what the pin said of it stands.
+        None => pin.last_error.take().filter(|said| said == NOT_MERGED),
+    };
     if let Some(merged) = merged {
         pin.waiting =
             (!matches!(merged.outcome, "merged" | "error")).then(|| merged.outcome.to_owned());
@@ -333,4 +335,48 @@ fn serve_sync(
     }
     served?.1?;
     noted
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_pin_keeps_saying_a_backup_did_not_merge_while_nothing_newer_came() {
+        let mut pin = pins::Pin {
+            role: pins::Role::Guest,
+            device_id: "phone".into(),
+            name: "Phone".into(),
+            platform: "android".into(),
+            key: String::new(),
+            addresses: Vec::new(),
+            paired_at: "2026-12-03T01:00:00Z".into(),
+            last_sync: None,
+            last_error: None,
+            waiting: None,
+        };
+        let refused = AutoMerge {
+            device_id: "phone".into(),
+            name: None,
+            backup_id: "b1".into(),
+            outcome: "error",
+            sessions_added: 0,
+            sessions_grown: 0,
+        };
+        note_merged(&mut pin, Some(&refused), "now".into());
+        assert_eq!(pin.last_error.as_deref(), Some(NOT_MERGED));
+        note_merged(&mut pin, None, "later".into());
+        assert_eq!(pin.last_error.as_deref(), Some(NOT_MERGED));
+        // A sync that failed before and went through now says nothing.
+        pin.last_error = Some("The computer could not be reached.".into());
+        note_merged(&mut pin, None, "then".into());
+        assert_eq!(pin.last_error, None);
+        let merged = AutoMerge {
+            outcome: "merged",
+            ..refused
+        };
+        pin.last_error = Some(NOT_MERGED.into());
+        note_merged(&mut pin, Some(&merged), "at last".into());
+        assert_eq!(pin.last_error, None);
+    }
 }
