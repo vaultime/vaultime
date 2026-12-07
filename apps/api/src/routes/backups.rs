@@ -268,7 +268,7 @@ pub async fn upload_backup_content<A: AccountSession>(
     AxumPath(backup_id): AxumPath<Uuid>,
     request: Request,
 ) -> AppResult<Json<BackupRecordResponse>> {
-    let _upload = state.limits.uploads.lock(auth.account_id()).await?;
+    let upload = state.limits.uploads.lock(auth.account_id()).await?;
     let backup = find_backup(&state, auth.account_id(), backup_id).await?;
     // A device fills only the backups it made, so no other session can drop
     // a PC's unfinished upload with a body that fails.
@@ -289,6 +289,13 @@ pub async fn upload_backup_content<A: AccountSession>(
             "backup content has already been uploaded",
         ));
     }
+    let incoming = Incoming {
+        upload: Some(upload),
+        state: state.clone(),
+        account_id: auth.account_id(),
+        backup_id,
+        storage_key: backup.storage_key.clone(),
+    };
 
     let root = &state.config.backup_root;
     let final_path = backup_path(root, &backup.storage_key);
@@ -304,7 +311,7 @@ pub async fn upload_backup_content<A: AccountSession>(
     let (size_bytes, actual_checksum) = match received {
         Ok(Some(received)) => received,
         Ok(None) => {
-            remove_backup(&state, auth.account_id(), backup_id, &backup.storage_key).await?;
+            incoming.remove().await?;
             if limit < max_backup_bytes {
                 return Err(storage_full(state.config.max_account_bytes));
             }
@@ -314,7 +321,7 @@ pub async fn upload_backup_content<A: AccountSession>(
             )));
         }
         Err(error) => {
-            if let Err(cleanup_error) = remove_file_if_present(&temp_path).await {
+            if let Err(cleanup_error) = incoming.remove().await {
                 tracing::error!(%backup_id, error = %cleanup_error, "failed to remove partial upload");
             }
             return Err(error);
@@ -322,7 +329,7 @@ pub async fn upload_backup_content<A: AccountSession>(
     };
 
     if !actual_checksum.eq_ignore_ascii_case(&backup.checksum) {
-        remove_backup(&state, auth.account_id(), backup_id, &backup.storage_key).await?;
+        incoming.remove().await?;
         return Err(AppError::bad_request(
             "uploaded backup checksum does not match declared checksum",
         ));
@@ -346,6 +353,7 @@ pub async fn upload_backup_content<A: AccountSession>(
     .bind(auth.account_id())
     .fetch_optional(&state.db)
     .await?;
+    let _upload = incoming.keep();
 
     // The row can vanish while the body streams in, as when the operator
     // deletes the account.
@@ -764,6 +772,62 @@ async fn make_room(state: &AppState, account_id: Uuid, keep_id: Uuid) -> AppResu
     Ok(())
 }
 
+/// A backup whose content is coming in, with the account's upload lock.
+/// Unless its content came in whole it goes again, also when the request
+/// is dropped as the client went away, so an upload that broke off holds
+/// up no other device of the account until it counts as stale.
+struct Incoming {
+    /// Held until the backup went, so no other upload starts meanwhile
+    /// and finds it pending.
+    upload: Option<OwnedMutexGuard<()>>,
+    state: AppState,
+    account_id: Uuid,
+    backup_id: Uuid,
+    storage_key: String,
+}
+
+impl Incoming {
+    /// Removes the backup now, as its upload failed. One that fails to go
+    /// is tried once more as this drops, still holding the lock.
+    async fn remove(mut self) -> AppResult<()> {
+        remove_backup(
+            &self.state,
+            self.account_id,
+            self.backup_id,
+            &self.storage_key,
+        )
+        .await?;
+        self.upload = None;
+        Ok(())
+    }
+
+    /// Keeps the backup, whose content came in whole, and hands back the
+    /// lock for what follows.
+    fn keep(mut self) -> Option<OwnedMutexGuard<()>> {
+        self.upload.take()
+    }
+}
+
+impl Drop for Incoming {
+    fn drop(&mut self) {
+        let Some(upload) = self.upload.take() else {
+            return;
+        };
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let state = self.state.clone();
+        let (account_id, backup_id) = (self.account_id, self.backup_id);
+        let storage_key = std::mem::take(&mut self.storage_key);
+        runtime.spawn(async move {
+            if let Err(error) = remove_backup(&state, account_id, backup_id, &storage_key).await {
+                tracing::error!(%backup_id, error = %error, "failed to remove an upload that broke off");
+            }
+            drop(upload);
+        });
+    }
+}
+
 /// Removes files before the row. If file removal fails the row stays, so the delete can be
 /// retried and nothing is left orphaned on disk.
 async fn remove_backup(
@@ -909,10 +973,15 @@ mod tests {
 
 #[cfg(all(test, feature = "db-tests"))]
 mod db_tests {
+    use axum::body::{Body, Bytes};
+    use axum::extract::Request;
+    use axum::http::header::{AUTHORIZATION, CONTENT_LENGTH, CONTENT_TYPE};
     use axum::http::{Method, StatusCode};
+    use futures_util::stream;
     use serde_json::{Value, json};
     use sha2::{Digest, Sha256};
     use sqlx::PgPool;
+    use tower::ServiceExt;
     use uuid::Uuid;
 
     use crate::constants::MAX_DEVICES_PER_ACCOUNT;
@@ -1090,6 +1159,72 @@ mod db_tests {
             StatusCode::CREATED,
             "another PC is not held up: {answer}"
         );
+    }
+
+    /// Sends `body` as the content of the backup `id` and answers with the
+    /// status the server gave.
+    fn send_body(
+        server: &Server,
+        token: &str,
+        id: &str,
+        body: Body,
+    ) -> impl Future<Output = StatusCode> + Send + 'static {
+        let request = Request::builder()
+            .method(Method::PUT)
+            .uri(format!("/v1/backups/{id}/content"))
+            .header(AUTHORIZATION, format!("Bearer {token}"))
+            .header(CONTENT_TYPE, "application/octet-stream")
+            .header(CONTENT_LENGTH, 3)
+            .body(body)
+            .unwrap();
+        let router = server.router();
+        async move { router.oneshot(request).await.unwrap().status() }
+    }
+
+    #[sqlx::test]
+    async fn an_upload_that_broke_off_holds_up_no_other_pc(db: PgPool) {
+        let server = Server::new(db);
+        let token = server.sign_up("player@example.com").await.access;
+        register_keys(&server, &token, "pc-a", 'a').await;
+        register_keys(&server, &token, "pc-b", 'b').await;
+        let (_, lost) = create(&server, &token, backup_of("pc-a", b"one")).await;
+        let body = Body::from_stream(stream::iter([
+            Ok(Bytes::from_static(b"o")),
+            Err(std::io::Error::other("the connection broke")),
+        ]));
+        let status = send_body(&server, &token, lost["id"].as_str().unwrap(), body).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+
+        let (status, answer) = create(&server, &token, backup_of("pc-b", b"two")).await;
+        assert_eq!(status, StatusCode::CREATED, "{answer}");
+    }
+
+    #[sqlx::test]
+    async fn an_upload_whose_device_went_away_holds_up_no_other_pc(db: PgPool) {
+        let server = Server::new(db);
+        let token = server.sign_up("player@example.com").await.access;
+        register_keys(&server, &token, "pc-a", 'a').await;
+        register_keys(&server, &token, "pc-b", 'b').await;
+        let (_, lost) = create(&server, &token, backup_of("pc-a", b"one")).await;
+        // A body that never ends, which says when the upload reads it.
+        let (reading, read) = tokio::sync::oneshot::channel();
+        let body = Body::from_stream(stream::once(async move {
+            let _ = reading.send(());
+            std::future::pending::<Result<Bytes, std::io::Error>>().await
+        }));
+        let upload = tokio::spawn(send_body(
+            &server,
+            &token,
+            lost["id"].as_str().unwrap(),
+            body,
+        ));
+        read.await.unwrap();
+        // As the server drops the request of a connection that closed.
+        upload.abort();
+        assert!(upload.await.unwrap_err().is_cancelled());
+
+        let (status, answer) = create(&server, &token, backup_of("pc-b", b"two")).await;
+        assert_eq!(status, StatusCode::CREATED, "{answer}");
     }
 
     #[sqlx::test]

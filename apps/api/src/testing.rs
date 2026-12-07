@@ -166,6 +166,11 @@ impl Server {
         }
     }
 
+    /// The routes, for a test that sends a request of its own.
+    pub fn router(&self) -> Router {
+        self.router.clone()
+    }
+
     pub async fn send(
         &self,
         method: Method,
