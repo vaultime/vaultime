@@ -133,6 +133,19 @@ fn a_backup_without_its_images_fetches_only_those_of_games_on_their_own() {
         let fetch = |folder: &Path, paths: &[String]| {
             // The downloads hold up no upload or usage read.
             assert!(desktop.db.ledger_lock().try_lock().is_ok());
+            // The stats count the play before its images come.
+            let counted: i64 = desktop
+                .db
+                .with_conn(|conn| {
+                    conn.query_row(
+                        "SELECT COALESCE(SUM(runtime_ms), 0) FROM play_slices",
+                        [],
+                        |row| row.get(0),
+                    )
+                    .map_err(map_db)
+                })
+                .unwrap();
+            assert_eq!(counted, 40 * MINUTE);
             asked.borrow_mut().extend_from_slice(paths);
             for path in paths {
                 let target = folder.join(path);

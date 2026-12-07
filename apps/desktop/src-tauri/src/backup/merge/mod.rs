@@ -492,18 +492,9 @@ fn apply_planned<'db>(
     // themselves, as these gained events or ledger entries.
     remember_merged(db, &source, &staged.manifest.created_at);
     remember_head(db, &source, plan);
-    // The images download without the lock. Should a restore come
-    // meanwhile, those of games it took away go at the next start.
-    let _ledger = match fetch {
-        Some(fetch) => {
-            drop(ledger);
-            fetch_missing_artwork(staged, &copied_assets, fetch);
-            crate::backup::ledger_moves(db)
-        }
-        None => ledger,
-    };
-    copy_artwork(staged, asset_manager, &copied_assets);
-    // Quarter hours are a cache, worked out in small batches after the copy.
+    // Quarter hours are a cache, worked out in small batches after the copy
+    // and before the images download, so the stats count the play as soon
+    // as the library shows it.
     let merged: Vec<String> = plan
         .sessions
         .iter()
@@ -516,6 +507,17 @@ fn apply_planned<'db>(
     {
         warn!("play slices not rebuilt after the merge: {error}");
     }
+    // The images download without the lock. Should a restore come
+    // meanwhile, those of games it took away go at the next start.
+    let _ledger = match fetch {
+        Some(fetch) => {
+            drop(ledger);
+            fetch_missing_artwork(staged, &copied_assets, fetch);
+            crate::backup::ledger_moves(db)
+        }
+        None => ledger,
+    };
+    copy_artwork(staged, asset_manager, &copied_assets);
 
     for planned in &plan.sessions {
         match planned.take {
