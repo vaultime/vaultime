@@ -612,25 +612,41 @@ fn staged(
         )
     })?;
     cleanup_staging_dir(&folder);
-    let still_coming = concat!(
-        "The newest backup of that ",
-        any_device!(),
-        " is not whole in the sync folder yet. It may still be syncing."
-    );
-    if images_still_coming(device_id, &manifest, &own.join(SYNC_ARTWORK_DIR)) {
-        return Err(VaultimeError::Invalid(still_coming.into()));
-    }
     if let Err(error) = put_together(
         &newest,
         &manifest,
         &own.join(SYNC_ARTWORK_DIR),
         &staged,
-        still_coming,
+        STILL_COMING,
     ) {
         cleanup_staging_dir(&folder);
         return Err(error);
     }
     Ok(staged)
+}
+
+/// What a backup of the sync folder that is not whole yet says.
+const STILL_COMING: &str = concat!(
+    "The newest backup of that ",
+    any_device!(),
+    " is not whole in the sync folder yet. It may still be syncing."
+);
+
+/// Fails while images the newest backup of `device_id` lists are still on
+/// their way, see `images_still_coming`, so a merge by itself waits for
+/// them. The player's merges and restores go without them, and later looks
+/// fill them in.
+fn wait_for_images(db: &Database, device_id: &str) -> Result<()> {
+    let root = root(db).ok_or_else(|| VaultimeError::Invalid("No sync folder is set.".into()))?;
+    let own = pc_folder(&root, device_id)?;
+    match newest_backup(&own) {
+        Some((_, manifest, _))
+            if images_still_coming(device_id, &manifest, &own.join(SYNC_ARTWORK_DIR)) =>
+        {
+            Err(VaultimeError::Invalid(STILL_COMING.into()))
+        }
+        _ => Ok(()),
+    }
 }
 
 /// Whether images the newest backup of `device_id` lists, as `manifest`
@@ -891,7 +907,8 @@ fn merge_one(
         return None;
     }
     let before = Standing::of(db);
-    let merged = staged(db, app_context, &pc.device_id, false)
+    let merged = wait_for_images(db, &pc.device_id)
+        .and_then(|()| staged(db, app_context, &pc.device_id, false))
         .and_then(|staged| merge_by_itself(db, asset_manager, app_context, &staged, Via::Folder));
     discard_staged(app_context, &pc.device_id);
     let retry = Retry::after(db, &pc.device_id, before, merged.as_ref());
@@ -1648,10 +1665,8 @@ mod tests {
         let on_its_way = shared.join("on-its-way");
         fs::rename(&image, &on_its_way).unwrap();
 
-        // The wait ran out, so the first merge goes without the cover.
+        // The player's first merge goes without the cover.
         desktop.act();
-        preview_merge(&desktop.db, &desktop.context, "garage", false).unwrap_err();
-        *IMAGES_AWAITED.lock().unwrap().get_mut("garage").unwrap() = Instant::now();
         preview_merge(&desktop.db, &desktop.context, "garage", false).unwrap();
         merge_backup(
             &desktop.db,
@@ -1702,20 +1717,23 @@ mod tests {
             .unwrap()
             .path();
         let on_its_way = shared.join("on-its-way");
-        let preview = || preview_merge(&desktop.db, &desktop.context, "attic", false);
+        let wait = || wait_for_images(&desktop.db, "attic");
 
         desktop.act();
         fs::rename(&image, &on_its_way).unwrap();
-        let waiting = preview().unwrap_err();
+        let waiting = wait().unwrap_err();
         assert!(waiting.to_string().contains("still be syncing"));
-        fs::rename(&on_its_way, &image).unwrap();
-        preview().unwrap();
+        // The player's merge goes without it.
+        let preview = preview_merge(&desktop.db, &desktop.context, "attic", false).unwrap();
+        assert_eq!(preview.new_sessions, 1);
         discard(&desktop.context, "attic");
+        fs::rename(&on_its_way, &image).unwrap();
+        wait().unwrap();
 
         // A newer backup meanwhile makes the wait no longer, and one that
         // does not come in time is left out.
         fs::rename(&image, &on_its_way).unwrap();
-        preview().unwrap_err();
+        wait().unwrap_err();
         let until = IMAGES_AWAITED.lock().unwrap()["attic"];
         attic.act();
         attic.play(&game, 10);
@@ -1723,11 +1741,10 @@ mod tests {
         desktop.act();
         // Copied in again, but not here yet.
         fs::remove_file(&image).unwrap();
-        preview().unwrap_err();
+        wait().unwrap_err();
         assert_eq!(IMAGES_AWAITED.lock().unwrap()["attic"], until);
         *IMAGES_AWAITED.lock().unwrap().get_mut("attic").unwrap() = Instant::now();
-        assert_eq!(preview().unwrap().new_sessions, 2);
-        discard(&desktop.context, "attic");
+        wait().unwrap();
     }
 
     #[test]

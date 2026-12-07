@@ -55,7 +55,7 @@ A folder that is away, like a drive that is unplugged, or one the system does no
 
 Only one copy of Vaultime puts the backups of a PC into the folder. When another copy runs as the same PC, as after its data folder was copied to a new PC, the section says so, and choosing the folder again with **Change** on the PC you use makes that copy the one that does.
 
-A backup the sync service is still bringing in fails its check and waits for the next look. One whose images are not all there yet waits for them up to an hour, then comes in without the missing ones, which come at a later look once they arrived.
+A backup the sync service is still bringing in fails its check and waits for the next look. One whose images are not all there yet waits for them up to an hour before it comes in by itself, then comes in without the missing ones, which come at a later look once they arrived. **Merge** and **Restore** never wait for them.
 
 > [!NOTE]
 > The sync folder holds your play history unencrypted, like a local backup. Anyone who can open the folder can read it.
