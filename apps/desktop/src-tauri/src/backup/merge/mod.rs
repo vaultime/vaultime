@@ -27,7 +27,7 @@
 //! holds only the database parts this version creates, so the copy takes
 //! exactly the rows its check saw.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
@@ -127,42 +127,60 @@ impl Standing {
 }
 
 /// What an automatic merge waits for before it tries a backup again that
-/// did not come in, short of a newer backup, which is another one anyway.
+/// did not come in whole, short of a newer backup, which is another one
+/// anyway.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Retry {
     /// Another merge that took sessions in since this many.
     merges: Option<u64>,
     /// Another key this device trusts since this many.
     trusted: Option<usize>,
+    /// The time a session it left out for its own device's backup stops
+    /// waiting.
+    until: Option<DateTime<Utc>>,
 }
 
 impl Retry {
-    /// For a backup an automatic merge tried from `before` with `outcome`:
-    /// one with a new key waits for this device to trust another key, one
-    /// with sessions that fail their check also for another merge that took
-    /// sessions in, and one refused for what it holds for a newer backup.
-    /// None for one that merged or failed in a way the next try may not.
+    /// For a backup of `device` an automatic merge into `db` tried from
+    /// `before` with `outcome`: one with a new key waits for this device to
+    /// trust another key, one with sessions that fail their check also for
+    /// another merge that took sessions in, one that merged without the
+    /// sessions it left out for their own device's backup for another merge
+    /// or the first of them to stop waiting, and one refused for what it
+    /// holds for a newer backup. None for one that merged whole or failed in
+    /// a way the next try may not.
     pub(crate) fn after(
+        db: &Database,
+        device: &str,
         before: Standing,
         outcome: std::result::Result<
             &std::result::Result<MergeSummary, &'static str>,
             &VaultimeError,
         >,
     ) -> Option<Self> {
+        let never = Self {
+            merges: None,
+            trusted: None,
+            until: None,
+        };
         match outcome {
+            // That merge took sessions in itself.
+            Ok(Ok(_)) => merged::waits_until(db, device).map(|until| Self {
+                merges: Some(Standing::of(db).merges),
+                until: Some(until),
+                ..never
+            }),
             Ok(Err(NEW_KEY)) => Some(Self {
-                merges: None,
                 trusted: Some(before.trusted),
+                ..never
             }),
             Ok(Err(_)) => Some(Self {
                 merges: Some(before.merges),
                 trusted: Some(before.trusted),
+                ..never
             }),
-            Err(VaultimeError::Refused(_)) => Some(Self {
-                merges: None,
-                trusted: None,
-            }),
-            Ok(Ok(_)) | Err(_) => None,
+            Err(VaultimeError::Refused(_)) => Some(never),
+            Err(_) => None,
         }
     }
 
@@ -171,6 +189,7 @@ impl Retry {
         let now = Standing::of(db);
         self.merges.is_some_and(|merges| merges != now.merges)
             || self.trusted.is_some_and(|trusted| trusted != now.trusted)
+            || self.until.is_some_and(|until| until <= Utc::now())
     }
 }
 
@@ -331,6 +350,9 @@ struct Plan {
     head: Option<ledger::Head>,
     /// The newest entry the backup holds of each key that counts for it.
     key_entries: Vec<ledger::Head>,
+    /// The sessions an automatic merge leaves out for their own device's
+    /// backup, with until when each waits.
+    left_out: BTreeMap<String, String>,
 }
 
 /// A backup copied into a folder of this app and opened there, migrated to
@@ -595,6 +617,7 @@ pub(crate) fn apply_by_itself_via(
         via.cloud().map(|cloud| cloud.registered),
         true,
     )?;
+    merged::note_left_out(db, &plan);
     if plan.preview.unknown_keys {
         return Ok(Err(NEW_KEY));
     }

@@ -12,7 +12,10 @@ use crate::backup::{
     BACKUP_MANIFEST_FILE, collect_backup_files, compute_overall_checksum, import_local_backup,
     write_manifest,
 };
-use crate::constants::{PLAY_SLICES_VERSION, PLAY_SLICES_VERSION_SETTING};
+use crate::constants::{
+    MERGED_BACKUPS_SETTING, PLAY_SLICES_VERSION, PLAY_SLICES_VERSION_SETTING,
+    RELAYED_SESSION_WAIT_SECS,
+};
 use crate::db::models::CreateGame;
 use crate::db::repo::sessions::Checkpoint;
 use crate::db::repo::{annotations, corrections, devices, sessions, settings};
@@ -423,6 +426,78 @@ fn a_session_relayed_from_a_trusted_pc_waits_for_its_own_backup_without_holding_
 }
 
 #[test]
+fn a_relayed_session_waits_on_this_pcs_clock_and_its_backup_is_looked_at_again() {
+    let desktop = Pc::new("desktop");
+    let laptop = Pc::new("laptop");
+    let phone = Pc::new("phone");
+    let game = laptop.game("Hades", None);
+    laptop.play(&game, 20);
+    let laptop_backup = laptop.back_up();
+    phone.merge(&laptop_backup, &[]);
+    desktop.merge(&laptop_backup, &[]);
+    desktop.merge(&phone.back_up(), &[]);
+    let from_folder = |backup: &Path| {
+        desktop.act();
+        let before = Standing::of(&desktop.db);
+        let merged = apply_by_itself_via(
+            &desktop.db,
+            &desktop.assets,
+            &desktop.context,
+            backup,
+            Via::Folder,
+        )
+        .unwrap();
+        let retry = Retry::after(&desktop.db, "phone", before, Ok(&merged));
+        (merged, retry)
+    };
+
+    // The laptop's clock runs a year ahead, and the phone relays its play.
+    let ahead = laptop.play_at(&game, "2027-12-01T18:00:00Z", 30);
+    phone.merge(&laptop.back_up(), &[]);
+    let own = phone.play(&phone.game("Celeste", None), 10);
+    let backup = phone.back_up();
+    let (merged_now, retry) = from_folder(&backup);
+    let summary = merged_now.unwrap();
+    assert_eq!(summary.sessions_added, 1);
+    assert_eq!(desktop.status(&own), STATUS_LOCAL);
+    assert_eq!(desktop.status(&ahead), "missing");
+    // It waits two days on this PC's clock, and the backup is looked at
+    // again then.
+    let record = merged(&desktop.db).remove("phone").unwrap();
+    let until = instant(&record.waiting[&ahead]).unwrap();
+    let wait = TimeDelta::seconds(RELAYED_SESSION_WAIT_SECS);
+    assert!(until <= Utc::now() + wait && until > Utc::now() + wait / 2);
+    assert_eq!(record.folder, None);
+    let retry = retry.unwrap();
+    assert!(!retry.due(&desktop.db));
+
+    // Looked at before then, it waits on for the same time.
+    let (again, _) = from_folder(&backup);
+    assert_eq!(again.unwrap().sessions_added, 0);
+    assert_eq!(merged(&desktop.db)["phone"].waiting, record.waiting);
+
+    // Once that time passed, it comes in as any session that fails its
+    // check does, so the merge waits for the player.
+    let mut records = merged(&desktop.db);
+    let past = "2026-01-01T00:00:00.000Z".to_owned();
+    records
+        .get_mut("phone")
+        .unwrap()
+        .waiting
+        .insert(ahead.clone(), past);
+    let stored = serde_json::to_string(&records).unwrap();
+    settings::set_setting(&desktop.db, MERGED_BACKUPS_SETTING, &stored).unwrap();
+    let before = Standing::of(&desktop.db);
+    let over = Retry::after(&desktop.db, "phone", before, Ok(&Ok(summary)));
+    assert!(over.unwrap().due(&desktop.db));
+    let (late, retry) = from_folder(&backup);
+    assert_eq!(late.unwrap_err(), FAILING);
+    assert!(retry.is_some());
+    assert!(merged(&desktop.db)["phone"].waiting.is_empty());
+    assert_eq!(desktop.status(&ahead), "missing");
+}
+
+#[test]
 fn the_player_vouches_for_a_new_key_of_a_backup_that_brings_nothing_new() {
     let desktop = Pc::new("desktop");
     let laptop = Pc::new("laptop");
@@ -511,17 +586,19 @@ fn a_backup_that_did_not_come_in_is_tried_again_only_once_that_may_change() {
     laptop.play(&game, 20);
     desktop.act();
     let before = Standing::of(&desktop.db);
-    let new_key = Retry::after(before, Ok(&Err(NEW_KEY))).unwrap();
-    let failing = Retry::after(before, Ok(&Err(FAILING))).unwrap();
+    let after = |before, outcome| Retry::after(&desktop.db, "laptop", before, outcome);
+    let new_key = after(before, Ok(&Err(NEW_KEY))).unwrap();
+    let failing = after(before, Ok(&Err(FAILING))).unwrap();
     let refused = VaultimeError::Refused("too new".into());
-    let refused = Retry::after(before, Err(&refused)).unwrap();
+    let refused = after(before, Err(&refused)).unwrap();
     // Whatever the next try may not meet again is tried then.
     for error in [
         VaultimeError::Busy("locked".into()),
         VaultimeError::Offline("away".into()),
         VaultimeError::Invalid("Sessions here changed while merging. Try again.".into()),
     ] {
-        assert_eq!(Retry::after(before, Err(&error)), None);
+        let retry = Retry::after(&desktop.db, "laptop", before, Err(&error));
+        assert_eq!(retry, None);
     }
     let waits = [new_key, failing, refused];
     assert!(!waits.iter().any(|retry| retry.due(&desktop.db)));
@@ -534,8 +611,8 @@ fn a_backup_that_did_not_come_in_is_tried_again_only_once_that_may_change() {
 
     // One that only takes play in leaves a new key waiting.
     let before = Standing::of(&desktop.db);
-    let new_key = Retry::after(before, Ok(&Err(NEW_KEY))).unwrap();
-    let failing = Retry::after(before, Ok(&Err(FAILING))).unwrap();
+    let new_key = after(before, Ok(&Err(NEW_KEY))).unwrap();
+    let failing = after(before, Ok(&Err(FAILING))).unwrap();
     laptop.play(&game, 10);
     desktop.merge(&laptop.back_up(), &[]);
     desktop.act();
@@ -543,7 +620,13 @@ fn a_backup_that_did_not_come_in_is_tried_again_only_once_that_may_change() {
     // Merges into another database count only there.
     let other = Pc::new("other");
     other.act();
-    let elsewhere = Retry::after(Standing::of(&other.db), Ok(&Err(FAILING))).unwrap();
+    let elsewhere = Retry::after(
+        &other.db,
+        "laptop",
+        Standing::of(&other.db),
+        Ok(&Err(FAILING)),
+    );
+    let elsewhere = elsewhere.unwrap();
     laptop.play(&game, 5);
     assert_eq!(desktop.merge(&laptop.back_up(), &[]).sessions_added, 1);
     other.act();

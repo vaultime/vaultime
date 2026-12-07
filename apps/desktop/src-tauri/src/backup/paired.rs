@@ -491,7 +491,12 @@ pub fn merge_received(
         ))
     });
     discard_staged(app_context, device_id);
-    let retry = Retry::after(before, merged.as_ref().map(|(_, merged)| merged));
+    let retry = Retry::after(
+        db,
+        device_id,
+        before,
+        merged.as_ref().map(|(_, merged)| merged),
+    );
     let mut outcome = AutoMerge {
         device_id: device_id.to_owned(),
         name,
@@ -660,13 +665,10 @@ mod tests {
         let held_id = Some(outgoing.backup_id.clone());
         let before = Standing::of(&phone.db);
         let refused = VaultimeError::Refused("too new".into());
-        note_wait(app_dir, "laptop", Retry::after(before, Err(&refused)));
+        let after = |outcome| Retry::after(&phone.db, "laptop", before, outcome);
+        note_wait(app_dir, "laptop", after(Err(&refused)));
         assert_eq!(since(&phone.db, app_dir, "laptop"), held_id);
-        note_wait(
-            app_dir,
-            "laptop",
-            Retry::after(before, Ok(&Err(merge::NEW_KEY))),
-        );
+        note_wait(app_dir, "laptop", after(Ok(&Err(merge::NEW_KEY))));
         assert_eq!(since(&phone.db, app_dir, "laptop"), held_id);
         let tablet = HashSet::from(["tablet-key".to_owned()]);
         phone
@@ -675,7 +677,7 @@ mod tests {
             .unwrap();
         assert_eq!(since(&phone.db, app_dir, "laptop"), None);
         let busy = VaultimeError::Busy("locked".into());
-        note_wait(app_dir, "laptop", Retry::after(before, Err(&busy)));
+        note_wait(app_dir, "laptop", after(Err(&busy)));
         assert_eq!(since(&phone.db, app_dir, "laptop"), None);
 
         let mut again = incoming(app_dir, "laptop", outgoing.manifest.clone()).unwrap();

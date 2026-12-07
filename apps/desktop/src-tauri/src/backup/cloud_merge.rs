@@ -249,6 +249,7 @@ pub fn merge_due_cloud_backups(
     let here = merge::db_key(db);
     let mut waiting = WAITING.lock().unwrap_or_else(PoisonError::into_inner);
     let mut done = Vec::new();
+    let mut kept = Vec::new();
     let mut due = Vec::new();
     for pc in cloud_pcs(db, &backups, &remote::names_keys(cloud))? {
         if !(pc.merged_before && pc.newer) {
@@ -256,7 +257,12 @@ pub fn merge_due_cloud_backups(
         }
         match waiting.get(&(here.clone(), pc.device_id.clone())) {
             Some((left, retry)) if left.backup_id == pc.backup_id && !retry.due(db) => {
-                done.push((left.clone(), Some(*retry)));
+                // One that merged without what it left out said what it
+                // took in when it ran.
+                if left.outcome != "merged" {
+                    done.push(left.clone());
+                }
+                kept.push((left.clone(), *retry));
             }
             _ => due.push(pc),
         }
@@ -264,24 +270,20 @@ pub fn merge_due_cloud_backups(
     if !due.is_empty() {
         let registered = remote::registered_keys(cloud)?;
         for pc in due {
-            done.extend(merge_one(
-                db,
-                asset_manager,
-                app_context,
-                cloud,
-                &registered,
-                pc,
-            ));
+            if let Some((merge, retry)) =
+                merge_one(db, asset_manager, app_context, cloud, &registered, pc)
+            {
+                kept.extend(retry.map(|retry| (merge.clone(), retry)));
+                done.push(merge);
+            }
         }
     }
     waiting.retain(|(of, _), _| *of != here);
-    waiting.extend(done.iter().filter_map(|(merge, retry)| {
-        Some((
-            (here.clone(), merge.device_id.clone()),
-            (merge.clone(), (*retry)?),
-        ))
-    }));
-    Ok(done.into_iter().map(|(merge, _)| merge).collect())
+    waiting.extend(
+        kept.into_iter()
+            .map(|(merge, retry)| ((here.clone(), merge.device_id.clone()), (merge, retry))),
+    );
+    Ok(done)
 }
 
 /// Merges the newest backup of `pc` without the player, as far as it can,
@@ -324,7 +326,7 @@ fn merge_one(
         merge::apply_by_itself(db, asset_manager, app_context, &folder, Some(cloud))
     });
     discard(app_context, &pc.backup_id);
-    let retry = Retry::after(before, merged.as_ref());
+    let retry = Retry::after(db, &pc.device_id, before, merged.as_ref());
     let mut outcome = AutoMerge {
         device_id: pc.device_id,
         name: pc.name,

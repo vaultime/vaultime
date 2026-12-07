@@ -589,12 +589,15 @@ pub fn merge_due(
         .filter(|pc| !pc.this_pc && pc.merged_before && pc.newer)
     {
         let key = (here.clone(), pc.device_id.clone());
-        // A wait stands until what it waits for moved.
+        // A wait stands until what it waits for moved. One that merged
+        // without what it left out said what it took in when it ran.
         if let Some((waited, _)) = waiting
             .get(&key)
             .filter(|(waited, retry)| waited.backup_id == pc.backup_id && !retry.due(db))
         {
-            done.push(waited.clone());
+            if waited.outcome != "merged" {
+                done.push(waited.clone());
+            }
             continue;
         }
         let Some((outcome, retry)) = merge_one(db, asset_manager, app_context, pc) else {
@@ -630,7 +633,7 @@ fn merge_one(
     let merged = staged(db, app_context, &pc.device_id, false)
         .and_then(|staged| merge_by_itself(db, asset_manager, app_context, &staged, Via::Folder));
     discard_staged(app_context, &pc.device_id);
-    let retry = Retry::after(before, merged.as_ref());
+    let retry = Retry::after(db, &pc.device_id, before, merged.as_ref());
     let mut outcome = AutoMerge {
         device_id: pc.device_id,
         name: pc.name,
@@ -1018,6 +1021,39 @@ mod tests {
         .unwrap();
         assert_eq!(due()[0].outcome, "merged");
         assert_eq!(desktop.status(&renewed.id), crate::integrity::STATUS_LOCAL);
+    }
+
+    #[test]
+    fn a_merge_that_left_relayed_play_out_says_so_once_and_waits() {
+        let (laptop, desktop, _) = two_pcs();
+        let phone = Pc::new("phone");
+        sync_folder(&phone, &laptop.context.app_dir.join("Dropbox"));
+        let game = laptop.game("Hades", None);
+        laptop.play(&game, 20);
+        let laptop_backup = back_up(&laptop);
+        phone.merge(&laptop_backup, &[]);
+        desktop.merge(&laptop_backup, &[]);
+        let celeste = phone.game("Celeste", None);
+        phone.play(&celeste, 10);
+        desktop.merge(&back_up(&phone), &[]);
+        // The phone takes in new play of the laptop before the desktop does,
+        // and plays itself.
+        let relayed = laptop.play(&game, 30);
+        phone.merge(&back_up(&laptop), &[]);
+        phone.play(&celeste, 5);
+        publish(&phone.db, &back_up(&phone)).unwrap();
+
+        desktop.act();
+        let due = || merge_due(&desktop.db, &desktop.assets, &desktop.context).unwrap();
+        let done = due();
+        assert_eq!(done.len(), 1);
+        assert_eq!((done[0].outcome, done[0].sessions_added), ("merged", 1));
+        assert_eq!(desktop.status(&relayed), "missing");
+        // It waits for the laptop's own backup without saying the same
+        // merge again.
+        assert!(due().is_empty());
+        let key = (merge::db_key(&desktop.db), "phone".to_owned());
+        assert!(WAITING.lock().unwrap().contains_key(&key));
     }
 
     #[test]

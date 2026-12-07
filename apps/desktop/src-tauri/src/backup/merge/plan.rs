@@ -12,9 +12,9 @@ use crate::db::repo::sessions::{row_to_session, stored_session};
 use crate::error::{Result, VaultimeError};
 use crate::integrity::{self, ledger};
 use crate::tracking::usage::USAGE_SOURCE;
-use chrono::Utc;
+use chrono::{DateTime, SecondsFormat, TimeDelta, Utc};
 use rusqlite::{Connection, OptionalExtension, params};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// Shown for a backup older than one of its device merged here before,
 /// whichever way each came.
@@ -117,8 +117,15 @@ pub(super) fn plan(
     };
     let from_usage = staged_db.with_conn(read_from_usage)?;
     let (wanted, staying) = sort_candidates(db, candidates, &from_usage, &mut preview)?;
-    let mut sessions =
-        check_candidates(staged_db, &trust, wanted, staying, automatic, &mut preview)?;
+    let waiting = automatic.then(|| merged(db).remove(&source).unwrap_or_default().waiting);
+    let (mut sessions, left_out) = check_candidates(
+        staged_db,
+        &trust,
+        wanted,
+        staying,
+        waiting.as_ref(),
+        &mut preview,
+    )?;
     drop_doubles(&mut sessions, &from_usage, &mut preview);
     let (games, new_games) = games_coming(db, staged_db, &sessions)?;
     preview.games = games;
@@ -130,6 +137,7 @@ pub(super) fn plan(
         trust,
         head,
         key_entries,
+        left_out,
     })
 }
 
@@ -382,34 +390,51 @@ fn overlapping_manual(db: &Database, sessions: &[Planned]) -> Result<usize> {
         .count())
 }
 
-/// Whether an automatic merge leaves out `session`, which failed its check
-/// with `problem`, for now: a new one of a device this one trusts, which
-/// came through the backup's device and so lacks that device's own pins,
-/// and ended lately. That device's own backup brings it vouched, while the
-/// rest comes in. One that waited longer comes in as any session that fails
-/// its check does, so the merge waits for the player and says why.
-fn waits_for_its_device(session: &Session, problem: Option<&str>, trust: &ledger::Trust) -> bool {
-    let lately = session
-        .ended_at_wall
-        .as_deref()
-        .and_then(instant)
-        .is_some_and(|ended| (Utc::now() - ended).num_seconds() < RELAYED_SESSION_WAIT_SECS);
-    problem == Some("not_in_ledger") && trust.relayed_from_trusted(&session.device_id) && lately
+/// Until when an automatic merge leaves out `session`, which failed its
+/// check with `problem`, if it does: a new one of a device this one trusts,
+/// which came through the backup's device and so lacks that device's own
+/// pins. That device's own backup brings it vouched, while the rest comes
+/// in. It waits for a while after it ended or after this device first left
+/// it out, which `waiting` notes, whichever came first, so a clock of its
+/// device that runs ahead cannot stretch the wait. One that waited longer
+/// comes in as any session that fails its check does, so the merge waits
+/// for the player and says why.
+fn waits_for_its_device(
+    session: &Session,
+    problem: Option<&str>,
+    trust: &ledger::Trust,
+    waiting: &BTreeMap<String, String>,
+    now: DateTime<Utc>,
+) -> Option<DateTime<Utc>> {
+    if problem != Some("not_in_ledger") || !trust.relayed_from_trusted(&session.device_id) {
+        return None;
+    }
+    let until = if let Some(noted) = waiting.get(&session.id) {
+        instant(noted)?
+    } else {
+        let ended = instant(session.ended_at_wall.as_deref()?)?;
+        ended.min(now) + TimeDelta::seconds(RELAYED_SESSION_WAIT_SECS)
+    };
+    (until > now).then_some(until)
 }
 
 /// Checks each session that would come in with the keys that count for
 /// the PC that recorded it. A new one that fails still comes in, unvouched,
-/// unless an `automatic` merge leaves it out. A grown one that fails leaves
-/// the copy here as it is, and one here already that fails stays unvouched.
+/// unless an automatic merge, which brings what `waiting` noted, leaves it
+/// out, see `waits_for_its_device`. Returns those apart, with until when
+/// each waits. A grown one that fails leaves the copy here as it is, and
+/// one here already that fails stays unvouched.
 fn check_candidates(
     staged: &Database,
     trust: &ledger::Trust,
     wanted: Vec<(Session, Take, Hashes)>,
     staying: Vec<(Session, &'static str)>,
-    automatic: bool,
+    waiting: Option<&BTreeMap<String, String>>,
     preview: &mut MergePreview,
-) -> Result<Vec<Planned>> {
+) -> Result<(Vec<Planned>, BTreeMap<String, String>)> {
     let mut sessions = Vec::with_capacity(wanted.len());
+    let mut left_out = BTreeMap::new();
+    let now = Utc::now();
     staged.with_conn(|conn| {
         let mut stmt = conn.prepare_cached("SELECT title FROM games WHERE id = ?1")?;
         let mut conflict = |session: Session, reason: &str| -> Result<MergeConflict> {
@@ -443,10 +468,16 @@ fn check_candidates(
                 ledger::Viewpoint::Keys(&keys),
             )?;
             let vouched = problem.is_none();
-            if automatic
-                && matches!(take, Take::New)
-                && waits_for_its_device(&session, problem.as_deref(), trust)
-            {
+            let until = waiting
+                .filter(|_| matches!(take, Take::New))
+                .and_then(|waiting| {
+                    waits_for_its_device(&session, problem.as_deref(), trust, waiting, now)
+                });
+            if let Some(until) = until {
+                left_out.insert(
+                    session.id,
+                    until.to_rfc3339_opts(SecondsFormat::Millis, true),
+                );
                 continue;
             }
             if own && !vouched {
@@ -480,7 +511,7 @@ fn check_candidates(
         }
         Ok(())
     })?;
-    Ok(sessions)
+    Ok((sessions, left_out))
 }
 
 /// Refuses a backup of this PC, of a PC that keeps no ledger, and one whose

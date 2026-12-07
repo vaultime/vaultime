@@ -5,14 +5,17 @@
 //! backup each way brought last, the newest entry of each key's ledger a
 //! merged backup held, and apart from that the newest ones the cloud gave.
 //! By key, as a device that was set up again signs with a new key, which
-//! goes on from an older entry of its old key's ledger.
+//! goes on from an older entry of its old key's ledger. Also the sessions
+//! an automatic merge left out for their own device's backup.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
+
+use chrono::{DateTime, Utc};
 
 use log::warn;
 use serde::{Deserialize, Serialize};
 
-use super::{Plan, Via};
+use super::{Plan, Via, instant};
 use crate::backup::LocalBackupManifest;
 use crate::constants::{MERGED_BACKUPS_SETTING, MERGED_HEADS_SETTING};
 use crate::db::connection::Database;
@@ -36,6 +39,11 @@ pub(crate) struct Merged {
     /// by any way, the one of the key it signs with now last.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(crate) heads: Vec<Head>,
+    /// The sessions of other devices its backups brought that an automatic
+    /// merge left out for their own device's backup, with until when each
+    /// waits on this device's clock.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) waiting: BTreeMap<String, String>,
 }
 
 impl Merged {
@@ -184,10 +192,13 @@ pub(super) fn remember(db: &Database, plan: &Plan, via: &Via, manifest: &LocalBa
     let record = records.entry(device.clone()).or_default();
     match via {
         Via::File => {}
+        // A backup that left sessions out is looked at again.
+        _ if !plan.left_out.is_empty() => {}
         Via::Folder => record.folder = Some(backup_id.to_owned()),
         Via::Paired => record.paired = Some(backup_id.to_owned()),
         Via::Cloud(cloud) => record.cloud = Some(cloud.backup_id.to_owned()),
     }
+    record.waiting.clone_from(&plan.left_out);
     if let Some(head) = head {
         note(&mut record.heads, &plan.key_entries, &head.key);
     }
@@ -201,6 +212,30 @@ pub(super) fn remember(db: &Database, plan: &Plan, via: &Via, manifest: &LocalBa
         );
         store(db, MERGED_HEADS_SETTING, &heads, device);
     }
+}
+
+/// Notes the sessions the automatic merge `plan` is for leaves out for their
+/// own device's backup, so their wait goes on from when it began.
+pub(super) fn note_left_out(db: &Database, plan: &Plan) {
+    let device = &plan.preview.device_id;
+    let mut records = merged(db);
+    let noted = records.get(device).map(|record| &record.waiting);
+    if noted.unwrap_or(&BTreeMap::new()) == &plan.left_out {
+        return;
+    }
+    records.entry(device.clone()).or_default().waiting = plan.left_out.clone();
+    store(db, MERGED_BACKUPS_SETTING, &records, device);
+}
+
+/// The time the first session an automatic merge left out of a backup of
+/// `device` stops waiting.
+pub(crate) fn waits_until(db: &Database, device: &str) -> Option<DateTime<Utc>> {
+    merged(db)
+        .remove(device)?
+        .waiting
+        .values()
+        .filter_map(|until| instant(until))
+        .min()
 }
 
 fn store<T: Serialize>(db: &Database, key: &str, value: &T, device: &str) {
