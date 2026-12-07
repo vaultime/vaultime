@@ -82,6 +82,10 @@ This version of Vaultime needs a server of 0.8 or later, and until the server is
 
 Check that the computer is on, that Vaultime runs there and that both devices are in the same network. A router may give the computer a new address in your network, and the paired device keeps asking the old one: remove the computer under Settings, Devices at home on that device and pair again. A first sync with many images can take longer than one connection may last, and the next sync goes on with what is left. On Android 17 and later, allow Nearby devices for Vaultime in Android's settings.
 
+### The computer no longer has this device among its paired devices
+
+The device was removed under Devices at home on the computer. Remove the computer under Settings, Devices at home on this device too, then pair them again if they should sync.
+
 ### Signing in or pairing fails on Linux
 
 The sign-in and the key this PC pairs with are kept in the system keyring. If an error mentions secure storage, install and start a keyring service such as GNOME Keyring or KWallet.

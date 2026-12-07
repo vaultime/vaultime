@@ -146,14 +146,21 @@ impl Refusal {
     }
 }
 
-/// Tells the other side why this one ends the sync, as `served` failed.
-fn refuse<S: Read + Write, T>(channel: &mut Channel<S>, served: &Result<T>) {
-    let Some(refusal) = served.as_ref().err().and_then(Refusal::of) else {
+/// Tells the other side why this one ends the sync, before it began too.
+pub fn turn_away<S: Read + Write>(channel: &mut Channel<S>, why: &VaultimeError) {
+    let Some(refusal) = Refusal::of(why) else {
         return;
     };
     if let Ok(data) = serde_json::to_vec(&refusal) {
         // The other side may have gone meanwhile.
         let _ = channel.send(REFUSED, &data);
+    }
+}
+
+/// Tells the other side why this one ends the sync, as `served` failed.
+fn refuse<S: Read + Write, T>(channel: &mut Channel<S>, served: &Result<T>) {
+    if let Err(error) = served {
+        turn_away(channel, error);
     }
 }
 

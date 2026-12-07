@@ -8,7 +8,7 @@
 //! syncs and pairings and the time a whole sync may take. A guest's sync
 //! waits for the one before it of the same guest to merge.
 
-use std::collections::HashSet;
+use std::cell::RefCell;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream, UdpSocket};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 use chrono::Utc;
 
 use super::device::Local;
-use super::pins::{self, key_text};
+use super::pins::{self, Pin};
 use super::sync::{self, Hello, UNPAIRED};
 use super::turns::{Turn, Turns};
 use super::wire::{self, Key, Limits, Pattern, Timed};
@@ -43,12 +43,22 @@ static SYNCING: Turns<Key> = Turns::new();
 thread_local! {
     /// How long a test's host lets a guest's sync wait for its turn.
     pub(super) static TEST_QUEUE: std::cell::Cell<Option<Duration>> = const { std::cell::Cell::new(None) };
+    /// How long a test's host gives a connection before it proved itself.
+    pub(super) static TEST_SHAKE: std::cell::Cell<Option<Duration>> = const { std::cell::Cell::new(None) };
 }
 
 /// Holds a guest's turn as a sync of it would.
 #[cfg(test)]
 pub(super) fn hold_turn(guest: Key) -> Turn<Key> {
     SYNCING.take(guest, Duration::ZERO).expect("a free turn")
+}
+
+fn handshake_time() -> Duration {
+    #[cfg(test)]
+    if let Some(shake) = TEST_SHAKE.get() {
+        return shake;
+    }
+    Duration::from_secs(PAIRING_HANDSHAKE_SECS)
 }
 
 fn queue_wait() -> Duration {
@@ -149,14 +159,10 @@ impl Proving {
 
 pub fn serve(stream: TcpStream, local: &Local, handshake: Place) -> Result<()> {
     let accepted = Instant::now();
-    let shake = Duration::from_secs(PAIRING_HANDSHAKE_SECS);
+    let shake = handshake_time();
     let limits = Limits::new(shake, accepted + shake);
     let stream = Timed::new(stream, limits.clone())?;
     let own = own_key()?;
-    let guests: HashSet<String> = pins::load(&local.app.app_dir)?
-        .guests()
-        .map(|pin| pin.key.clone())
-        .collect();
     let mut asked = None;
     let mut code = None;
     let answered = wire::answer(
@@ -169,7 +175,8 @@ pub fn serve(stream: TcpStream, local: &Local, handshake: Place) -> Result<()> {
                 secret
             })
         },
-        |pattern, key| pattern != Pattern::Sync || guests.contains(&key_text(key)),
+        // A sync of a key no longer pinned gets as far as hearing so.
+        |_, _| true,
     );
     let (pattern, channel) = match answered {
         Ok(answered) => answered,
@@ -220,30 +227,45 @@ fn serve_sync(
     proving: &mut Proving,
 ) -> Result<()> {
     let key = *channel.remote();
-    let pin = pins::load(&local.app.app_dir)?
-        .guest_with(&key)
-        .cloned()
-        .ok_or_else(|| VaultimeError::Invalid(UNPAIRED.into()))?;
+    let pinned = || -> Result<Pin> {
+        pins::load(&local.app.app_dir)?
+            .guest_with(&key)
+            .cloned()
+            .ok_or_else(|| VaultimeError::Invalid(UNPAIRED.into()))
+    };
+    let pin = match pinned() {
+        // Read again once its turn came, as the player may have removed
+        // it meanwhile or a sync before noted what waits.
+        Ok(pin) => RefCell::new(pin),
+        Err(error) => {
+            sync::turn_away(&mut channel, &error);
+            return Err(error);
+        }
+    };
     let addresses = home_address()
         .map(|address| {
             port(&local.app.app_dir).map(|port| vec![SocketAddr::from((address, port)).to_string()])
         })
         .transpose()?
         .unwrap_or_default();
+    let device_id = pin.borrow().device_id.clone();
     let mut syncing: Option<Turn<Key>> = None;
     let took = sync::serve(
         &mut channel,
         &Hello { addresses },
         || {
-            // Only now did the guest prove itself, so only now does it count.
-            // Its turn lasts through the merge, so the next sync of it, like
-            // the one after a phone's read, names what that merge took in.
+            // Only now did the guest prove itself, so only now does it count,
+            // with the time a whole sync may take, its wait for a turn too.
+            proving.proven()?;
+            // Its turn lasts through the merge and its note, so the next sync
+            // of it, like the one after a phone's read, names what that merge
+            // took in.
             syncing = Some(
                 SYNCING
                     .take(key, queue_wait())
                     .ok_or_else(|| VaultimeError::Busy("That device syncs already.".into()))?,
             );
-            proving.proven()?;
+            *pin.borrow_mut() = pinned()?;
             paired::outgoing(
                 &local.db,
                 &local.assets,
@@ -252,42 +274,51 @@ fn serve_sync(
             )
         },
         &local.app.app_dir,
-        &pin.device_id,
+        &device_id,
         // The database waits on a merge or a backup, so it is read only
         // once the guest proved itself and has the time of a sync.
         || {
             paired::since(
                 &local.db,
                 &local.app.app_dir,
-                &pin.device_id,
-                pin.waiting.is_some(),
+                &device_id,
+                pin.borrow().waiting.is_some(),
             )
         },
-    )?;
+    );
     drop(channel);
-    let merged = took.and_then(|_| {
-        paired::merge_received(
+    let pin = pin.into_inner();
+    let merged = match &took {
+        Ok(Some(_)) => paired::merge_received(
             &local.db,
             &local.assets,
             &local.app,
             &pin.device_id,
             Some(pin.name.clone()),
-        )
-    });
-    drop(syncing);
+        ),
+        _ => None,
+    };
     let now = Utc::now().to_rfc3339();
-    pins::update(&local.app.app_dir, |pins| {
-        if let Some(kept) = pins
+    let noted = pins::update(&local.app.app_dir, |pins| {
+        let Some(kept) = pins
             .devices
             .iter_mut()
             .find(|kept| kept.role == pin.role && kept.device_id == pin.device_id)
-        {
-            note_merged(kept, merged.as_ref(), now);
+        else {
+            return;
+        };
+        match &took {
+            Ok(_) => note_merged(kept, merged.as_ref(), now),
+            // A busy host turned it away, which is no failure of the sync.
+            Err(VaultimeError::Busy(_)) => {}
+            Err(error) => kept.last_error = Some(error.user_message()),
         }
-    })?;
+    });
+    drop(syncing);
     (local.noted)();
     if merged.is_some_and(|merged| merged.sessions_added + merged.sessions_grown > 0) {
         (local.merged)();
     }
-    Ok(())
+    took?;
+    noted
 }

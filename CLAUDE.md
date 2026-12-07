@@ -306,7 +306,8 @@ App logs: `%LOCALAPPDATA%\com.vaultime.app\logs` on Windows and
   and trusts the other's ledger keys in the ledger. The PC listens only
   while a code is open or a guest is paired, on its private address with a
   default route, and answers a pairing only while a code is open and a sync
-  only from a pinned key. A sync hands each side the other's backup for
+  only from a pinned key, telling any other key that it is no longer
+  paired. A sync hands each side the other's backup for
   paired devices, only one newer than the one it holds and only the images
   it lacks, into `paired-backups/`, where it merges as a sync folder backup
   does, and only when it is the pinned device's own.

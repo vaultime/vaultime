@@ -249,7 +249,7 @@ fn a_guest_reads_its_database_before_it_dials() {
 }
 
 #[test]
-fn a_guest_the_host_did_not_pin_gets_nothing_and_notes_why() {
+fn a_guest_the_host_did_not_pin_hears_so_and_notes_it() {
     let host = Device::new("host", HOST_KEY);
     let guest = Device::new("guest", GUEST_KEY);
     host.act();
@@ -273,14 +273,21 @@ fn a_guest_the_host_did_not_pin_gets_nothing_and_notes_why() {
         assert!(served.join().unwrap().is_err());
         failed
     });
+    assert_eq!(
+        failed.user_message(),
+        concat!(
+            "The computer no longer has this ",
+            device!(),
+            " among its paired devices. Remove the computer under Devices at home and pair again."
+        )
+    );
     assert_eq!(guest.sessions(), 0);
     let kept = pins::load(&guest.local.app.app_dir).unwrap();
-    // As the page says it, without the category of the log.
+    // As the page says it.
     assert_eq!(
         kept.hosts().next().unwrap().last_error,
         Some(failed.user_message())
     );
-    assert_ne!(failed.user_message(), failed.to_string());
 }
 
 /// A host with play, and a guest with the key `key` paired with it, the
@@ -345,6 +352,72 @@ fn a_busy_host_says_so_and_the_guest_notes_no_failure() {
     let kept = pins::load(&guest.local.app.app_dir).unwrap();
     let pin = kept.hosts().next().unwrap();
     assert_eq!((&pin.last_sync, &pin.last_error), (&None, &None));
+    let kept = pins::load(&host.local.app.app_dir).unwrap();
+    assert_eq!(kept.guests().next().unwrap().last_error, None);
+}
+
+#[test]
+fn a_sync_that_waits_for_its_turn_longer_than_a_handshake_may_take_goes_through() {
+    // Far below the wait, with room for the handshake on a busy machine.
+    const SHAKE: Duration = Duration::from_secs(1);
+    const HELD: Duration = Duration::from_secs(2);
+    let (host, guest, listener) = paired([14; 32]);
+    let merging = host::hold_turn(wire::public_of(&guest.key));
+    let synced = thread::scope(|scope| {
+        scope.spawn(move || {
+            thread::sleep(HELD);
+            drop(merging);
+        });
+        let served = scope.spawn(|| {
+            host.act();
+            host::TEST_SHAKE.set(Some(SHAKE));
+            let (stream, _) = listener.accept().unwrap();
+            host::serve_one(stream, &host.local)
+        });
+        guest.act();
+        let synced = device::sync_with(&guest.local, "host").unwrap();
+        served.join().unwrap().unwrap();
+        synced
+    });
+    let merged = synced.merged.expect("the host handed over its play");
+    assert_eq!(merged.sessions_added, 1);
+}
+
+#[test]
+fn a_guest_the_host_no_longer_pins_hears_so_and_notes_it() {
+    let (host, guest, listener) = paired([15; 32]);
+    let merging = host::hold_turn(wire::public_of(&guest.key));
+    let host_dir = host.local.app.app_dir.clone();
+    let refused = thread::scope(|scope| {
+        let served = scope.spawn(|| {
+            host.act();
+            let (stream, _) = listener.accept().unwrap();
+            host::serve_one(stream, &host.local)
+        });
+        scope.spawn(move || {
+            // Most likely while the guest waits for its turn, else before
+            // it dialed, which ends the same way.
+            thread::sleep(Duration::from_millis(200));
+            pins::update(&host_dir, |pins| pins.devices.clear()).unwrap();
+            drop(merging);
+        });
+        guest.act();
+        let refused = device::sync_with(&guest.local, "host").unwrap_err();
+        assert!(served.join().unwrap().is_err());
+        refused
+    });
+    let told = concat!(
+        "The computer no longer has this ",
+        device!(),
+        " among its paired devices. Remove the computer under Devices at home and pair again."
+    );
+    assert_eq!(refused.user_message(), told);
+    assert_eq!(guest.sessions(), 0);
+    let kept = pins::load(&guest.local.app.app_dir).unwrap();
+    assert_eq!(
+        kept.hosts().next().unwrap().last_error.as_deref(),
+        Some(told)
+    );
 }
 
 #[test]
