@@ -160,8 +160,7 @@ mod tests {
             foreground_pid: Some(pid),
             foreground_supported: true,
             foreground_known: true,
-            idle_for: None,
-            idle_supported: false,
+            idle: crate::platform::activity::IdleTime::Unknown,
         }
     }
 

@@ -26,8 +26,7 @@ fn desktop(idle_for: Duration) -> ActivitySnapshot {
         foreground_pid: None,
         foreground_supported: true,
         foreground_known: true,
-        idle_for: Some(idle_for),
-        idle_supported: true,
+        idle: IdleTime::Read(idle_for),
     }
 }
 
@@ -1019,8 +1018,7 @@ fn every_signal_decides_activity_as_documented() {
     let away = desktop(settings.idle_threshold);
     let heuristic = ActivitySnapshot {
         foreground_supported: false,
-        idle_for: None,
-        idle_supported: false,
+        idle: IdleTime::Unknown,
         ..full
     };
     let decide = |session: &ActiveSession, observation, settings, snapshot| {
@@ -1052,6 +1050,83 @@ fn every_signal_decides_activity_as_documented() {
     session.last_signal_at = now.checked_sub(quiet).unwrap();
     assert!(!decide(&session, still, &settings, &heuristic));
     assert!(!decide(&session, still, &background, &heuristic));
+}
+
+#[test]
+fn a_failed_idle_read_goes_by_the_last_reading_or_the_cpu() {
+    let f = fixture();
+    let mut session = session_after(&f, Duration::from_secs(5), chrono::Duration::seconds(5));
+    let settings = settings();
+    let now = Instant::now();
+    let failed = |at_most: Option<Duration>| ActivitySnapshot {
+        idle: at_most.map_or(IdleTime::Unknown, IdleTime::AtMost),
+        ..desktop(Duration::ZERO)
+    };
+    let quiet = GameObservation {
+        has_process_activity: false,
+        ..PLAYING
+    };
+    let decide = |session: &ActiveSession, observation, snapshot: &ActivitySnapshot| {
+        should_count_as_active(session, observation, &settings, snapshot, now)
+    };
+    session.last_signal_at = now.checked_sub(settings.idle_threshold).unwrap();
+
+    // Input a minute ago still counts, whatever the game does.
+    assert!(decide(
+        &session,
+        quiet,
+        &failed(Some(Duration::from_secs(60)))
+    ));
+    // Input longer ago than the threshold, or none known, leaves it to the
+    // game's CPU use, as a read that failed tells nothing of input since.
+    let long_ago = Some(settings.idle_threshold + Duration::from_secs(1));
+    assert!(!decide(&session, quiet, &failed(long_ago)));
+    assert!(!decide(&session, quiet, &failed(None)));
+    assert!(decide(&session, PLAYING, &failed(long_ago)));
+    assert!(decide(&session, PLAYING, &failed(None)));
+}
+
+#[test]
+fn a_failed_idle_read_measures_the_cpu_of_games() {
+    let (db, _) = library_with("Busy Game");
+    let library = games::list_local_games(&db).unwrap();
+    let mut folders = FolderCache::default();
+    let index = GameIndex::new(&library, &mut folders);
+    let mut list = ProcessList::default();
+    let this = RunningProcess::new(
+        std::process::id(),
+        "game.exe".into(),
+        Some("game.exe".into()),
+        None,
+    );
+    let failed = ActivitySnapshot {
+        idle: IdleTime::AtMost(Duration::from_secs(600)),
+        ..desktop(Duration::ZERO)
+    };
+    // The first measure starts the count, the second reads the CPU used since.
+    observe_games(
+        &library,
+        &index,
+        std::slice::from_ref(&this),
+        &failed,
+        &mut list,
+    );
+    let busy_until = Instant::now() + Duration::from_millis(200);
+    while Instant::now() < busy_until {
+        std::hint::black_box(0_u64.wrapping_add(1));
+    }
+    let observed = observe_games(
+        &library,
+        &index,
+        std::slice::from_ref(&this),
+        &failed,
+        &mut list,
+    );
+    assert!(observed.values().all(|game| game.has_process_activity));
+    // A tick that read the idle time measures nothing.
+    let read = desktop(Duration::ZERO);
+    let observed = observe_games(&library, &index, &[this], &read, &mut list);
+    assert!(observed.values().all(|game| !game.has_process_activity));
 }
 
 #[test]

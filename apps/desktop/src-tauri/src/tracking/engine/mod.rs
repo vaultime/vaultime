@@ -33,9 +33,9 @@ use crate::integrity;
 use crate::paths::path_key;
 use crate::platform;
 #[cfg(test)]
-use crate::platform::activity::ActivitySnapshot;
-#[cfg(test)]
 use crate::platform::activity::capture_activity_snapshot;
+#[cfg(test)]
+use crate::platform::activity::{ActivitySnapshot, IdleTime};
 #[cfg(test)]
 use crate::platform::process::RunningProcess;
 use crate::platform::process::{ExecutableIndex, ProcessList};

@@ -11,7 +11,7 @@ use crate::db::repo::sessions;
 use crate::db::repo::sessions::Checkpoint;
 use crate::integrity;
 use crate::platform;
-use crate::platform::activity::ActivitySnapshot;
+use crate::platform::activity::{ActivitySnapshot, IdleTime};
 use chrono::{DateTime, Utc};
 use log::{error, warn};
 use std::time::{Duration, Instant};
@@ -243,17 +243,23 @@ pub(super) fn should_count_as_active(
     activity_snapshot: &ActivitySnapshot,
     now: Instant,
 ) -> bool {
-    if activity_snapshot.idle_supported {
-        if activity_snapshot
-            .idle_for
-            .is_some_and(|idle_for| idle_for >= tracking_settings.idle_threshold)
-        {
-            return false;
+    let threshold = tracking_settings.idle_threshold;
+    match activity_snapshot.idle {
+        IdleTime::Read(idle_for) => {
+            if idle_for >= threshold {
+                return false;
+            }
         }
-    } else if !observation.has_process_activity
-        && now.saturating_duration_since(session.last_signal_at) >= tracking_settings.idle_threshold
-    {
-        return false;
+        // A failed read whose last good reading still proves recent input.
+        IdleTime::AtMost(idle_for) if idle_for < threshold => {}
+        // Else the game's CPU use stands in, as where no idle time reads.
+        IdleTime::AtMost(_) | IdleTime::Unknown => {
+            if !observation.has_process_activity
+                && now.saturating_duration_since(session.last_signal_at) >= threshold
+            {
+                return false;
+            }
+        }
     }
 
     if tracking_settings.treat_background_as_active {
@@ -281,7 +287,7 @@ pub(super) fn should_count_as_active(
     }
 
     observation.has_process_activity
-        || now.saturating_duration_since(session.last_signal_at) < tracking_settings.idle_threshold
+        || now.saturating_duration_since(session.last_signal_at) < threshold
 }
 
 pub(super) fn detect_integrity_reason(

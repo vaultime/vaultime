@@ -33,8 +33,9 @@ pub(super) fn observe_games(
         .collect();
 
     // CPU usage only stands in where the foreground window or input cannot be
-    // read, so it is measured there only and for the game processes alone.
-    let cpu = if activity_snapshot.foreground_supported && activity_snapshot.idle_supported {
+    // read, also for a tick whose read of the input failed, so it is
+    // measured there only and for the game processes alone.
+    let cpu = if activity_snapshot.foreground_supported && activity_snapshot.idle.is_read() {
         HashMap::new()
     } else {
         let pids: Vec<u32> = matched

@@ -18,6 +18,8 @@ You count as away after 5 minutes without keyboard, mouse or controller input. C
 
 Vaultime only asks the system when your last input happened. It does not record what you typed or clicked.
 
+When the system fails to answer, Vaultime goes by its last answer for as long as that still shows input within the idle time, and by the game's own activity after that, as where the system tells no input at all. An answer from before the PC slept no longer counts after it. The log notes when the answers stop and when they come back.
+
 ### Controllers
 
 Controller input counts like the keyboard and mouse.
