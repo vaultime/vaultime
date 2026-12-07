@@ -36,6 +36,10 @@ pub(super) fn turn() -> MutexGuard<'static, ()> {
 struct FakeLedger {
     known: HashMap<String, Option<HashSet<String>>>,
     trusted: Mutex<Vec<(String, HashSet<String>)>>,
+    /// Held by a backup until the time given has passed.
+    busy: bool,
+    /// Fails to write.
+    broken: bool,
 }
 
 impl Ledger for FakeLedger {
@@ -56,7 +60,19 @@ impl Ledger for FakeLedger {
             .or(Some(HashSet::new())))
     }
 
-    fn trust(&self, device_id: &str, keys: &HashSet<String>) -> Result<()> {
+    fn trust(&self, device_id: &str, keys: &HashSet<String>, until: Instant) -> Result<()> {
+        if self.busy {
+            assert!(
+                until > Instant::now(),
+                "the wait is bounded by the time left"
+            );
+            return Err(crate::error::VaultimeError::Busy(
+                "a backup holds it".into(),
+            ));
+        }
+        if self.broken {
+            return Err(crate::error::VaultimeError::Database("disk full".into()));
+        }
         self.trusted
             .lock()
             .unwrap()
@@ -209,6 +225,93 @@ fn a_phone_pairs_by_the_scanned_code_once_the_player_allows_it() {
     // The code pairs once.
     assert_eq!(pair::secret_for(Pattern::Scanned), None);
     pair::close();
+}
+
+/// Pairs a guest the player lets in with a host whose `ledger` fails to
+/// trust it, and checks that neither side pinned the other.
+fn pair_failing_on(name: &str, ledger: FakeLedger) -> (Result<()>, Result<pins::Pin>) {
+    let (host_dir, guest_dir) = (
+        folder(&format!("{name}-host")),
+        folder(&format!("{name}-guest")),
+    );
+    let (address, served) = host(&host_dir, ledger);
+    let shown = pair::open(
+        vec![address],
+        wire::public_of(&HOST_KEY),
+        introduction("pc", "pc-key"),
+    )
+    .unwrap();
+    let code = shown.scan;
+    let player = player(true);
+    let guest_ledger = FakeLedger::default();
+    let joined = guest(
+        address,
+        Pattern::Scanned,
+        Some(&code.host),
+        &code.secret,
+        &guest_dir,
+        &guest_ledger,
+    );
+    player.join().unwrap();
+    let (served, _) = served.join().unwrap();
+    assert_eq!(pins::load(&host_dir).unwrap().guests().count(), 0);
+    assert_eq!(pins::load(&guest_dir).unwrap().hosts().count(), 0);
+    assert!(guest_ledger.trusted.lock().unwrap().is_empty());
+    (served, joined)
+}
+
+#[test]
+fn a_ledger_that_stays_busy_fails_the_pairing_before_either_pins() {
+    let _turn = turn();
+    let busy = FakeLedger {
+        busy: true,
+        ..FakeLedger::default()
+    };
+    let (served, joined) = pair_failing_on("busy", busy);
+
+    assert!(matches!(served, Err(crate::error::VaultimeError::Busy(_))));
+    assert_eq!(pair::status(), Some(Status::Ended { reason: End::Busy }));
+    let Err(error) = joined else {
+        panic!("the guest pairs not");
+    };
+    assert!(error.user_message().contains("busy"), "{error}");
+    pair::close();
+}
+
+#[test]
+fn a_ledger_that_fails_ends_the_pairing_without_calling_it_busy() {
+    let _turn = turn();
+    let broken = FakeLedger {
+        broken: true,
+        ..FakeLedger::default()
+    };
+    let (served, joined) = pair_failing_on("broken", broken);
+
+    assert!(matches!(
+        served,
+        Err(crate::error::VaultimeError::Database(_))
+    ));
+    assert_eq!(pair::status(), Some(Status::Ended { reason: End::Lost }));
+    let Err(error) = joined else {
+        panic!("the guest pairs not");
+    };
+    assert!(matches!(error, crate::error::VaultimeError::Invalid(_)));
+    assert!(!error.user_message().contains("busy"), "{error}");
+    pair::close();
+}
+
+#[test]
+fn the_ledger_lets_a_pairing_wait_only_until_it_runs_out() {
+    let db = crate::db::connection::Database::open_in_memory().unwrap();
+    let keys = HashSet::from([crate::hex::encode(&[3; 32])]);
+    let held = crate::backup::ledger_moves(&db);
+    let asked = Instant::now();
+    let soon = asked + Duration::from_millis(100);
+    let waited = Ledger::trust(&db, "phone", &keys, soon);
+    assert!(matches!(waited, Err(crate::error::VaultimeError::Busy(_))));
+    assert!(asked.elapsed() >= Duration::from_millis(100));
+    drop(held);
+    Ledger::trust(&db, "phone", &keys, Instant::now() + SOON).unwrap();
 }
 
 #[test]

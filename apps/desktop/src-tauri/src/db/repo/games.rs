@@ -288,6 +288,8 @@ pub fn update_game(db: &Database, id: &str, input: &UpdateGame) -> Result<Game> 
 /// sessions as its own. The ledger notes each session as removed by the
 /// player, and the look for new games at start leaves their programs out.
 pub fn delete_game(db: &Database, id: &str) -> Result<bool> {
+    // The removals are signed with this PC's key, which a restore swaps.
+    let _ledger = crate::backup::ledger_moves(db);
     db.with_transaction(|conn| {
         let ids = with_linked(conn, id)?;
         let this = integrity::ledger::this_device().ok();
@@ -550,6 +552,30 @@ mod tests {
                 .unwrap()
                 .contains(&path_key("C:/Games/Doomed/doomed.exe"))
         );
+    }
+
+    #[test]
+    fn deleting_a_game_waits_while_the_ledger_moves() {
+        let db = test_db();
+        let game = create_game(
+            &db,
+            &CreateGame {
+                title: "Doomed".into(),
+                executable_path: Some("C:/Games/Doomed/doomed.exe".into()),
+                install_folder: None,
+                launcher_source: None,
+            },
+        )
+        .unwrap();
+        let moving = crate::backup::ledger_moves(&db);
+        std::thread::scope(|scope| {
+            let deleting = scope.spawn(|| delete_game(&db, &game.id));
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            assert!(!deleting.is_finished());
+            assert!(get_game(&db, &game.id).is_ok());
+            drop(moving);
+            assert!(deleting.join().unwrap().unwrap());
+        });
     }
 
     fn titled(db: &Database, title: &str, launcher: &str) -> String {

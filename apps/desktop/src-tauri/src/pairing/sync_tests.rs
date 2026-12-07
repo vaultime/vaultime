@@ -106,7 +106,11 @@ impl Device {
         self.act();
         self.local
             .db
-            .trust(&them.device_id, &them.ledger_keys.into_iter().collect())
+            .trust(
+                &them.device_id,
+                &them.ledger_keys.into_iter().collect(),
+                std::time::Instant::now() + std::time::Duration::from_secs(10),
+            )
             .unwrap();
         pins::update(&self.local.app.app_dir, |pins| {
             pins.pin(Pin {

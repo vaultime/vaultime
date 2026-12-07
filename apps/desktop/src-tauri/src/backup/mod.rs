@@ -22,7 +22,7 @@ use std::io::ErrorKind;
 use std::path::Path;
 #[cfg(test)]
 use std::path::PathBuf;
-use std::sync::{MutexGuard, PoisonError};
+use std::time::Instant;
 
 use log::warn;
 use rusqlite::Connection;
@@ -43,11 +43,18 @@ use crate::integrity;
 /// though not while a cloud merge downloads the images of its games, and
 /// so do the backup for paired devices and the phone's usage read. It is
 /// the lock of `db`, the app's own database, never of a staged copy.
-pub(crate) fn ledger_moves(db: &Database) -> MutexGuard<'_, ()> {
-    db.ledger_lock()
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
+pub(crate) fn ledger_moves(db: &Database) -> LedgerMoves<'_> {
+    db.ledger_lock().lock()
 }
+
+/// `ledger_moves`, waiting no later than `until`. None when another holds
+/// it that long.
+pub(crate) fn ledger_moves_until(db: &Database, until: Instant) -> Option<LedgerMoves<'_>> {
+    db.ledger_lock().try_lock_until(until)
+}
+
+/// What `ledger_moves` holds.
+pub(crate) type LedgerMoves<'db> = parking_lot::MutexGuard<'db, ()>;
 
 /// Whether this device holds something of the player's own worth keeping:
 /// play it recorded, manual sessions included, or a change the player made

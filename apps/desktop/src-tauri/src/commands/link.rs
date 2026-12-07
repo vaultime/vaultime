@@ -6,6 +6,7 @@
 //! claims its sign-in. The core keeps the link's keys, the page only shows
 //! the code and the digits.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use base64::Engine;
@@ -37,7 +38,7 @@ pub async fn cloud_link_status(app: AppHandle) -> Result<LinkStatus, VaultimeErr
             &Online::open()?,
             &own_ledger()?,
             &|device| db.with_conn(|conn| ledger::known_keys(conn, device)),
-            &mut |device, keys| db.with_conn(|conn| ledger::trust_keys(conn, device, keys)),
+            &mut |device, keys| trust_keys(&db, device, keys),
         )
     })
     .await
@@ -100,10 +101,17 @@ pub async fn cloud_claim_link(app: AppHandle) -> Result<ClaimStatus, VaultimeErr
         link::claim(
             &own_ledger()?,
             &|device| db.with_conn(|conn| ledger::known_keys(conn, device)),
-            &mut |device, keys| db.with_conn(|conn| ledger::trust_keys(conn, device, keys)),
+            &mut |device, keys| trust_keys(&db, device, keys),
         )
     })
     .await
+}
+
+/// Notes in this device's ledger that it trusts `keys` for `device`,
+/// signed with its key, which a restore swaps.
+fn trust_keys(db: &Database, device: &str, keys: &HashSet<String>) -> Result<(), VaultimeError> {
+    let _ledger = crate::backup::ledger_moves(db);
+    db.with_conn(|conn| ledger::trust_keys(conn, device, keys))
 }
 
 fn own_ledger() -> Result<OwnLedger, VaultimeError> {

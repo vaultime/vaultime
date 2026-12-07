@@ -159,8 +159,9 @@ pub fn export_sessions(
     crate::export::export_sessions(&db, Path::new(&path), format, &app_context.app_version)
 }
 
-/// Counts a closed session only up to `ended_at`, with a reason.
-#[tauri::command]
+/// Counts a closed session only up to `ended_at`, with a reason. It waits
+/// for a restore or a merge, so it runs off the main thread.
+#[tauri::command(async)]
 pub fn trim_session(
     db: State<'_, Arc<Database>>,
     session_id: String,
@@ -181,7 +182,7 @@ pub fn preview_trim(
 }
 
 /// Takes all time out of a closed session, with a reason.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn discard_session(
     db: State<'_, Arc<Database>>,
     session_id: String,
@@ -213,7 +214,7 @@ pub fn clear_away_timer(db: State<'_, Arc<Database>>) -> Result<(), VaultimeErro
 
 /// Adds play Vaultime did not see, labeled Manual. `launcher` is `steam`
 /// when Steam counted the play too.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn add_manual_session(
     db: State<'_, Arc<Database>>,
     game_id: String,
@@ -222,10 +223,9 @@ pub fn add_manual_session(
     reason: String,
     launcher: Option<String>,
 ) -> Result<Session, VaultimeError> {
-    corrections::add_manual_session(
+    corrections::add_manual_session_here(
         &db,
         &game_id,
-        &ledger::this_device()?,
         &started_at,
         runtime_ms,
         &reason,

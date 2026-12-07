@@ -30,7 +30,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
+use std::sync::{LazyLock, Mutex, PoisonError};
 
 use chrono::{DateTime, Utc};
 use log::warn;
@@ -660,7 +660,7 @@ pub(crate) fn apply_by_itself_via(
 #[expect(clippy::too_many_arguments)]
 fn apply_planned<'db>(
     db: &'db Database,
-    ledger: MutexGuard<'db, ()>,
+    ledger: super::LedgerMoves<'db>,
     asset_manager: &AssetManager,
     app_context: &AppContext,
     staged: &mut Staged,

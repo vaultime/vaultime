@@ -153,6 +153,8 @@ pub fn trim_session(
 ) -> Result<Session> {
     let reason = check_text(reason, true)?;
     let new_end = parse_time(ended_at)?;
+    // The correction is pinned with this PC's key, which a restore swaps.
+    let _ledger = crate::backup::ledger_moves(db);
     db.with_transaction(|conn| {
         let session = load(conn, session_id)?;
         let timing = trim_timing(conn, &session, new_end)?;
@@ -188,6 +190,7 @@ pub struct TrimPreview {
 /// stays in the history with its reason.
 pub fn discard_session(db: &Database, session_id: &str, reason: &str) -> Result<Session> {
     let reason = check_text(reason, true)?;
+    let _ledger = crate::backup::ledger_moves(db);
     db.with_transaction(|conn| {
         let session = load(conn, session_id)?;
         let Some(ended_at_wall) = session.ended_at_wall.clone() else {
@@ -365,6 +368,39 @@ pub fn add_manual_session(
     reason: &str,
     launcher: Option<&str>,
 ) -> Result<Session> {
+    let _ledger = crate::backup::ledger_moves(db);
+    insert_manual_session(
+        db, game_id, device_id, started_at, runtime_ms, reason, launcher,
+    )
+}
+
+/// Adds play as `add_manual_session` does, on the PC this one is once no
+/// restore runs, as a restore that takes another PC over changes it.
+pub fn add_manual_session_here(
+    db: &Database,
+    game_id: &str,
+    started_at: &str,
+    runtime_ms: i64,
+    reason: &str,
+    launcher: Option<&str>,
+) -> Result<Session> {
+    let _ledger = crate::backup::ledger_moves(db);
+    let device_id = integrity::ledger::this_device()?;
+    insert_manual_session(
+        db, game_id, &device_id, started_at, runtime_ms, reason, launcher,
+    )
+}
+
+/// Adds a Manual session while the caller holds the ledger lock.
+fn insert_manual_session(
+    db: &Database,
+    game_id: &str,
+    device_id: &str,
+    started_at: &str,
+    runtime_ms: i64,
+    reason: &str,
+    launcher: Option<&str>,
+) -> Result<Session> {
     let reason = check_text(reason, false)?;
     if launcher.is_some_and(|name| name != STEAM_SOURCE) {
         return Err(VaultimeError::Invalid(
@@ -514,6 +550,42 @@ mod tests {
         assert_eq!(trimmed.integrity_status, STATUS_EDITED);
         assert_eq!(trimmed.ended_at_wall.as_deref(), Some(new_end.as_str()));
         assert_eq!(validated(&db, &session.id).integrity_status, STATUS_EDITED);
+    }
+
+    #[test]
+    fn corrections_wait_while_the_ledger_moves() {
+        let (db, game) = setup();
+        let trimmed = played(&db, &game, 300, 120);
+        let discarded = played(&db, &game, 30, 30);
+        let end = parse_time(trimmed.ended_at_wall.as_deref().unwrap()).unwrap();
+        let new_end = integrity::format_timestamp(end - chrono::Duration::minutes(200));
+        let earlier = integrity::format_timestamp(Utc::now() - chrono::Duration::days(2));
+        let earlier_still = integrity::format_timestamp(Utc::now() - chrono::Duration::days(3));
+        // The PC each test thread is unless it acts as another.
+        devices::ensure_device(&db, "test-pc", "windows", "0.1.0").unwrap();
+        // As a restore holds it while it swaps this PC's key.
+        let moving = crate::backup::ledger_moves(&db);
+        std::thread::scope(|scope| {
+            let writes = [
+                scope.spawn(|| trim_session(&db, &trimmed.id, &new_end, "Left it on").map(drop)),
+                scope.spawn(|| discard_session(&db, &discarded.id, "Not me").map(drop)),
+                scope.spawn(|| {
+                    add_manual_session(&db, &game, DEVICE, &earlier, MINUTE, "", None).map(drop)
+                }),
+                scope.spawn(|| {
+                    add_manual_session_here(&db, &game, &earlier_still, MINUTE, "", None)
+                        .map(|session| assert_eq!(session.device_id, "test-pc"))
+                }),
+            ];
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            assert!(writes.iter().all(|write| !write.is_finished()));
+            assert_eq!(validated(&db, &trimmed.id).runtime_ms, 300 * MINUTE);
+            drop(moving);
+            for write in writes {
+                write.join().unwrap().unwrap();
+            }
+        });
+        assert_eq!(validated(&db, &trimmed.id).runtime_ms, 100 * MINUTE);
     }
 
     #[test]

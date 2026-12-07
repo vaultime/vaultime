@@ -6058,6 +6058,7 @@ dependencies = [
  "objc2-foundation",
  "objc2-game-controller",
  "objc2-service-management",
+ "parking_lot",
  "plist",
  "qrcode",
  "rcgen",

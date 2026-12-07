@@ -155,7 +155,13 @@ impl Ledger for Database {
         self.with_conn(|conn| ledger::known_keys(conn, device_id))
     }
 
-    fn trust(&self, device_id: &str, keys: &HashSet<String>) -> Result<()> {
+    fn trust(&self, device_id: &str, keys: &HashSet<String>, until: Instant) -> Result<()> {
+        // Signed with this device's key, which a restore swaps.
+        let _ledger = crate::backup::ledger_moves_until(self, until).ok_or_else(|| {
+            VaultimeError::Busy(
+                "A backup kept the ledger busy longer than the other device would wait.".into(),
+            )
+        })?;
         self.with_conn(|conn| ledger::trust_keys(conn, device_id, keys))
     }
 }

@@ -34,6 +34,7 @@ const ENDED: Record<PairingEnd, string> = {
   turned_away: "You turned the device away.",
   known_device: `The device named this ${DEVICE} or a device Vaultime knows by other keys, so Vaultime turned it away.`,
   lost: "The device stopped answering before it paired. Try again with a new code.",
+  busy: "A backup kept Vaultime busy until the device stopped waiting, so neither paired. Try again with a new code once it finished.",
 };
 
 /** States of a code the page keeps asking the core about. */

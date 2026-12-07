@@ -796,6 +796,10 @@ pub const PAIRING_HANDSHAKE_SECS: u64 = 10;
 pub const PAIRING_IDLE_SECS: u64 = 30;
 /// How long one connection between paired devices may last.
 pub const PAIRING_CONNECTION_SECS: u64 = 10 * 60;
+/// How long the host of a pairing may wait for its ledger before it pins
+/// the device it pairs with, in seconds, well inside the time that device
+/// waits for the answer, `PAIRING_IDLE_SECS`.
+pub const PAIRING_KEEP_SECS: u64 = PAIRING_IDLE_SECS / 2;
 /// How long the host waits for the player to let a device pair.
 pub const PAIRING_APPROVE_SECS: u64 = 2 * 60;
 /// Syncs a host serves at once.

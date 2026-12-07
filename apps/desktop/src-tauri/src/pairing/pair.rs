@@ -25,7 +25,8 @@ use super::pins::{self, KnownNet, Pin, Role, key_text};
 use super::wire::{Channel, Key, Pattern};
 use crate::assets::is_plain_name;
 use crate::constants::{
-    PAIRING_APPROVE_SECS, PAIRING_CODE_SECS, PAIRING_CODE_TRIES, PAIRING_INTRODUCTION_BYTES,
+    PAIRING_APPROVE_SECS, PAIRING_CODE_SECS, PAIRING_CODE_TRIES, PAIRING_CONNECTION_SECS,
+    PAIRING_INTRODUCTION_BYTES, PAIRING_KEEP_SECS,
 };
 use crate::error::{Result, VaultimeError};
 
@@ -35,6 +36,10 @@ const WELCOME: u8 = 2;
 const TURNED_AWAY: u8 = 3;
 const ACCEPTED: u8 = 4;
 const KEPT: u8 = 5;
+/// What a host that turns a guest away because its ledger stayed busy says.
+const BUSY_REASON: &[u8] = b"busy";
+/// What a host that turns a guest away because its ledger failed says.
+const FAILED_REASON: &[u8] = b"failed";
 
 /// What each side tells the other when they pair.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -54,7 +59,9 @@ pub trait Ledger {
     /// The keys this device trusts for `device_id`, `None` for one it has
     /// seen without trusting any.
     fn known(&self, device_id: &str) -> Result<Option<HashSet<String>>>;
-    fn trust(&self, device_id: &str, keys: &HashSet<String>) -> Result<()>;
+    /// Notes that this device trusts `keys` for `device_id`, waiting for
+    /// the ledger no later than `until`, and fails as busy after that.
+    fn trust(&self, device_id: &str, keys: &HashSet<String>, until: Instant) -> Result<()>;
 }
 
 /// Whether `other` may pair with `me`: never as this device, and only with
@@ -101,6 +108,9 @@ pub enum End {
     KnownDevice,
     /// The device stopped answering after the player let it in.
     Lost,
+    /// A backup held the ledger longer than the device would wait to be let
+    /// in, so neither pinned the other.
+    Busy,
 }
 
 /// The code a host shows, as the page shows it.
@@ -325,6 +335,7 @@ pub fn serve<S: Read + Write>(
             Ok(false) => Status::Ended {
                 reason: End::KnownDevice,
             },
+            Err(VaultimeError::Busy(_)) => Status::Ended { reason: End::Busy },
             Err(_) => Status::Ended { reason: End::Lost },
         },
     );
@@ -332,7 +343,8 @@ pub fn serve<S: Read + Write>(
 }
 
 /// Introduces the host to the guest the player let in, and pins it once it
-/// accepts. False when the guest turned the host away.
+/// accepts. False when the guest turned the host away. A ledger that stays
+/// busy until the guest would stop waiting fails it before either pins.
 fn welcome<S: Read + Write>(
     channel: &mut Channel<S>,
     me: &Introduction,
@@ -350,10 +362,21 @@ fn welcome<S: Read + Write>(
             ));
         }
     }
-    ledger.trust(
+    let until = Instant::now() + Duration::from_secs(PAIRING_KEEP_SECS);
+    let trusted = ledger.trust(
         &guest.device_id,
         &guest.ledger_keys.iter().cloned().collect(),
-    )?;
+        until,
+    );
+    if let Err(error) = trusted {
+        // The guest stops waiting at once and pins nothing either.
+        let reason = match &error {
+            VaultimeError::Busy(_) => BUSY_REASON,
+            _ => FAILED_REASON,
+        };
+        let _ = channel.send(TURNED_AWAY, reason);
+        return Err(error);
+    }
     pins::update(app_dir, |pins| {
         pins.pin(pin_of(Role::Guest, guest, channel.remote()));
     })?;
@@ -436,12 +459,28 @@ pub fn ask<S: Read + Write>(
         ));
     }
     channel.send(ACCEPTED, &[])?;
-    if channel.receive()?.0 != KEPT {
-        return Err(VaultimeError::Invalid(
-            "The computer did not finish the pairing.".into(),
-        ));
+    match channel.receive()? {
+        (KEPT, _) => {}
+        (TURNED_AWAY, reason) if reason == BUSY_REASON => {
+            return Err(VaultimeError::Busy(
+                "The computer was busy with a backup and did not finish the pairing. Try again in a moment."
+                    .into(),
+            ));
+        }
+        _ => {
+            return Err(VaultimeError::Invalid(
+                "The computer did not finish the pairing.".into(),
+            ));
+        }
     }
-    ledger.trust(&host.device_id, &host.ledger_keys.iter().cloned().collect())?;
+    // Nothing waits on this device any more, so it waits as long as a
+    // connection may last.
+    let until = Instant::now() + Duration::from_secs(PAIRING_CONNECTION_SECS);
+    ledger.trust(
+        &host.device_id,
+        &host.ledger_keys.iter().cloned().collect(),
+        until,
+    )?;
     let mut pin = pin_of(Role::Host, &host, channel.remote());
     // The address that answered first, the others after.
     let dialed = dialed.ip().to_string();

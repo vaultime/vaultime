@@ -37,7 +37,7 @@ pub struct Database {
     /// the first look.
     data_version: AtomicI64,
     /// Held while the ledger moves, see `backup::ledger_moves`.
-    ledger_moves: Mutex<()>,
+    ledger_moves: parking_lot::Mutex<()>,
     /// Held by a full listing of the sessions, see
     /// `sessions::list_sessions_checked`.
     full_listing: Mutex<()>,
@@ -82,7 +82,7 @@ impl Database {
             path: Some(path.to_path_buf()),
             revision: AtomicU64::new(0),
             data_version: AtomicI64::new(i64::MIN),
-            ledger_moves: Mutex::new(()),
+            ledger_moves: parking_lot::Mutex::new(()),
             full_listing: Mutex::new(()),
         };
 
@@ -105,7 +105,7 @@ impl Database {
             path: None,
             revision: AtomicU64::new(0),
             data_version: AtomicI64::new(i64::MIN),
-            ledger_moves: Mutex::new(()),
+            ledger_moves: parking_lot::Mutex::new(()),
             full_listing: Mutex::new(()),
         };
 
@@ -122,7 +122,7 @@ impl Database {
     /// The lock `backup::ledger_moves` takes. The app opens its database
     /// once, in the folder that holds the ledger's key files, so this is one
     /// lock for that folder.
-    pub(crate) fn ledger_lock(&self) -> &Mutex<()> {
+    pub(crate) fn ledger_lock(&self) -> &parking_lot::Mutex<()> {
         &self.ledger_moves
     }
 
