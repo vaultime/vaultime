@@ -16,6 +16,19 @@ session history. Cloud backup is optional and runs on a Vaultime server that
 players set up themselves, on a rented server or a NAS. The project runs no
 cloud service. Its VPS only hosts the website and the downloads.
 
+## Principles
+
+- Build it the right way from the start. The security of every connection
+  and the integrity of play data come before speed and simplicity.
+- No insecure code and no gap in integrity wherever a proper design avoids
+  it: nothing that tells others who or where a player is, trusts input it did
+  not check, or can lose, double or bend play time. Such a gap is a bug, also
+  when it looks rare.
+- No shortcuts or quick fixes, and never a weakness that the docs, a message
+  or the word "rare" explains where it can be fixed. When the right design is
+  more work, do that work. What truly cannot be avoided fails safe and says
+  what happened and what to do.
+
 ## Stack
 
 - Desktop shell: Tauri 2
