@@ -28,7 +28,9 @@ RUN curl -fsSL "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-l
  && mv "/opt/node-v${NODE_VERSION}-linux-x64" /opt/node
 
 # Command line tools 22.0, the last with the classic sdkmanager. The Tauri
-# library of the Android project still builds against platform 36.
+# library of the Android project still builds against platform 36. The
+# build tools are the version the Android Gradle plugin takes by default,
+# which it would otherwise download in every build.
 ARG CMDLINE_TOOLS=15859902
 RUN curl -fsSL "https://dl.google.com/android/repository/commandlinetools-linux-${CMDLINE_TOOLS}_latest.zip" -o /tmp/tools.zip \
  && mkdir -p /opt/android/cmdline-tools \
@@ -36,4 +38,4 @@ RUN curl -fsSL "https://dl.google.com/android/repository/commandlinetools-linux-
  && mv /opt/android/cmdline-tools/cmdline-tools /opt/android/cmdline-tools/latest \
  && rm /tmp/tools.zip \
  && yes | sdkmanager --licenses >/dev/null \
- && sdkmanager "platform-tools" "platforms;android-36" "platforms;android-37.0" "build-tools;37.0.0" "ndk;${NDK_VERSION}" >/dev/null
+ && sdkmanager "platform-tools" "platforms;android-36" "platforms;android-37.0" "build-tools;36.0.0" "ndk;${NDK_VERSION}" >/dev/null
