@@ -8,6 +8,19 @@ plugins {
     id("rust")
 }
 
+/** The rules for R8 that git keeps. */
+val OWN_RULES = "proguard-rules.pro"
+
+/**
+ * The rules for R8 that keep what the core calls through JNI, which the build
+ * scripts of the tauri and wry crates write, untracked, wry's beside its
+ * Kotlin in the folder of the app's package.
+ */
+val GENERATED_RULES = listOf(
+    "proguard-tauri.pro",
+    "src/main/java/org/vaultime/app/generated/proguard-wry.pro",
+)
+
 val tauriProperties = Properties().apply {
     val propFile = file("tauri.properties")
     if (propFile.exists()) {
@@ -59,12 +72,9 @@ configure<ApplicationExtension> {
             optimization {
                enable = true
             }
-            proguardFiles(
-                *fileTree(".") {
-                  include("**/*.pro")
-                  exclude("build/**")
-                }.files.toTypedArray()
-            )
+            // By name, as a file the build scripts write later would be
+            // missing from a list of the files found while Gradle configures.
+            proguardFiles(OWN_RULES, *GENERATED_RULES.toTypedArray())
         }
     }
     compileOptions {
@@ -91,6 +101,59 @@ kotlin {
 
 rust {
     rootDirRel = "../../../"
+}
+
+// R8 strips what the core calls through JNI without the keep rules that the
+// build scripts write, so a release build without them stops before R8 and
+// says why, instead of making an app that crashes. So does a rules file R8
+// would not read, as one a crate starts to write.
+abstract class CheckKeepRules : DefaultTask() {
+    @get:Internal
+    abstract val folder: DirectoryProperty
+
+    @get:Internal
+    abstract val read: ListProperty<String>
+
+    @get:Internal
+    abstract val generated: ListProperty<String>
+
+    @TaskAction
+    fun check() {
+        val root = folder.get().asFile
+        val missing = generated.get().filterNot { root.resolve(it).isFile }
+        if (missing.isNotEmpty()) {
+            throw GradleException(
+                "Missing in ${root.path}: ${missing.joinToString()}. The build scripts of the tauri and wry " +
+                    "crates write these rules, which keep what the core calls through JNI, and a release build " +
+                    "without them crashes on start. Build with `npx tauri android build`, whose first build of " +
+                    "the core runs those scripts, or put them back from the cache that kept them."
+            )
+        }
+        val unread = root.walkTopDown()
+            .onEnter { it.relativeTo(root).invariantSeparatorsPath != "build" }
+            .filter { it.isFile && it.extension == "pro" }
+            .map { it.relativeTo(root).invariantSeparatorsPath }
+            .filterNot { it in read.get() }
+            .toList()
+        if (unread.isNotEmpty()) {
+            throw GradleException(
+                "R8 does not read ${unread.joinToString()} in ${root.path}. Add it to the rules the release " +
+                    "build names, to GENERATED_RULES if a build script writes it, or delete it if nothing writes " +
+                    "it anymore, like the generated code of a package the app had before."
+            )
+        }
+    }
+}
+
+val checkKeepRules = tasks.register<CheckKeepRules>("checkKeepRules") {
+    folder.set(layout.projectDirectory)
+    read.set(listOf(OWN_RULES) + GENERATED_RULES)
+    generated.set(GENERATED_RULES)
+    // The core's build in Gradle may write them first.
+    mustRunAfter(tasks.matching { it.name.startsWith("rustBuild") })
+}
+tasks.matching { it.name.startsWith("minify") && it.name.endsWith("ReleaseWithR8") }.configureEach {
+    dependsOn(checkKeepRules)
 }
 
 // With vaultimeApkPerTarget the APK for every target Tauri builds comes with
