@@ -12,6 +12,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::{self, ErrorKind, Read};
 use std::path::{Component, Path, PathBuf};
+use std::sync::{Mutex, MutexGuard, PoisonError, TryLockError};
 
 use base64::Engine;
 use image::ImageFormat;
@@ -68,6 +69,48 @@ pub(crate) fn passing_file(cache_dir: &Path) -> io::Result<PathBuf> {
     let staging = staging_dir(cache_dir);
     fs::create_dir_all(&staging)?;
     Ok(staging.join(format!("{}.tmp", uuid::Uuid::new_v4())))
+}
+
+/// Held while a restore swaps the artwork cache and while a file moves into
+/// it, so a move never meets a swap halfway, which on Windows fails the one
+/// that comes second.
+static SWAPPING: Mutex<()> = Mutex::new(());
+
+#[cfg(test)]
+thread_local! {
+    /// Runs on this thread when it finds `SWAPPING` taken and is about to
+    /// wait for it, for tests of what that lock keeps apart.
+    pub(crate) static SWAP_WAITING: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+pub(crate) fn swapping_cache() -> MutexGuard<'static, ()> {
+    match SWAPPING.try_lock() {
+        Ok(guard) => return guard,
+        Err(TryLockError::Poisoned(poisoned)) => return poisoned.into_inner(),
+        Err(TryLockError::WouldBlock) => {}
+    }
+    #[cfg(test)]
+    if let Some(waiting) = SWAP_WAITING.with(std::cell::RefCell::take) {
+        waiting();
+    }
+    SWAPPING.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Writes `bytes` to `target` in the cache at `cache_dir` through a passing
+/// file beside it, so the cache never holds a file still open and a reader
+/// never finds half of one, and moves it in while no restore swaps the
+/// cache. A file there already is replaced.
+pub(crate) fn write_into_cache(cache_dir: &Path, target: &Path, bytes: &[u8]) -> io::Result<()> {
+    let passing = passing_file(cache_dir)?;
+    let moved = fs::write(&passing, bytes).and_then(|()| {
+        let _swap = swapping_cache();
+        fs::rename(&passing, target)
+    });
+    if moved.is_err() {
+        let _ = fs::remove_file(&passing);
+    }
+    moved
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1000,7 +1043,8 @@ fn cache_candidate(
     })
 }
 
-/// Writes an image under a new name in the game's cache folder.
+/// Writes an image under a new name in the game's cache folder, see
+/// `write_into_cache`.
 fn write_cached_image(
     asset_manager: &AssetManager,
     game: &Game,
@@ -1029,10 +1073,11 @@ fn write_cached_image(
     } else {
         image.write_to(&mut std::io::Cursor::new(&mut bytes), ImageFormat::Png)
     };
-    let written =
-        encoded.and_then(|()| fs::write(&cache_path, &bytes).map_err(image::ImageError::IoError));
+    let written = encoded.and_then(|()| {
+        write_into_cache(asset_manager.cache_dir(), &cache_path, &bytes)
+            .map_err(image::ImageError::IoError)
+    });
     written.map_err(|error| {
-        let _ = fs::remove_file(&cache_path);
         VaultimeError::Asset(format!(
             "failed to write cached image {}: {error}",
             cache_path.display()

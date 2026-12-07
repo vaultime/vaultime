@@ -618,6 +618,37 @@ impl Fixture {
 }
 
 #[test]
+fn a_restore_swaps_the_artwork_while_no_image_moves_in() {
+    let fixture = Fixture::new().back_up();
+    std::thread::scope(|scope| {
+        // A thumbnail moves into the cache.
+        let moving_in = crate::assets::swapping_cache();
+        let (events, event) = std::sync::mpsc::channel();
+        let fixture = &fixture;
+        let restoring = scope.spawn(move || {
+            let waits = events.clone();
+            crate::assets::SWAP_WAITING.with(|hook| {
+                *hook.borrow_mut() = Some(Box::new(move || {
+                    let _ = waits.send(false);
+                }));
+            });
+            let restored = fixture.restore().is_ok();
+            let _ = events.send(true);
+            restored
+        });
+        // The restore waits for the move, or went ahead without.
+        let swapped_first = event.recv().unwrap();
+        drop(moving_in);
+        assert!(
+            !swapped_first,
+            "the artwork was swapped while an image moved in"
+        );
+        assert!(restoring.join().unwrap());
+    });
+    fixture.finish();
+}
+
+#[test]
 fn a_restore_saves_what_it_replaces_first() {
     let fixture = Fixture::new().back_up();
     games::create_game(

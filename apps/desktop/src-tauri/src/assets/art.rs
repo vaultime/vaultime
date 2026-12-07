@@ -157,7 +157,7 @@ pub fn cover_art(cache_dir: &Path, cache_path: &str) -> Result<Art> {
     let tint = tint_of_image(thumbnail.as_ref().unwrap_or(&image));
     // A cover that can be read shows where these cannot be kept, as on a
     // full disk, with its image in place of the thumbnail.
-    if let Err(error) = keep(&cached, thumbnail.as_ref(), &tint) {
+    if let Err(error) = keep(cache_dir, &cached, thumbnail.as_ref(), &tint) {
         log::warn!("the thumbnail and colors of {cache_path} were not kept: {error}");
         return Ok(Art {
             tint: Some(tint),
@@ -191,13 +191,18 @@ fn thumbnail_of(cached: &Cached, image: &DynamicImage) -> Option<DynamicImage> {
 
 /// Writes the thumbnail, then the colors, which vouch for it. Without one a
 /// thumbnail of older rules goes first, as the colors would vouch for it.
-fn keep(cached: &Cached, thumbnail: Option<&DynamicImage>, tint: &ArtTint) -> Result<()> {
+fn keep(
+    cache_dir: &Path,
+    cached: &Cached,
+    thumbnail: Option<&DynamicImage>,
+    tint: &ArtTint,
+) -> Result<()> {
     if let Some(thumbnail) = thumbnail {
         let mut bytes = Vec::new();
         JpegEncoder::new_with_quality(&mut bytes, CACHED_JPEG_QUALITY)
             .encode_image(&thumbnail.to_rgb8())
             .map_err(|error| VaultimeError::Asset(format!("thumbnail not made: {error}")))?;
-        write_atomically(&cached.derived(THUMBNAIL_FILE), &bytes)?;
+        write_atomically(cache_dir, &cached.derived(THUMBNAIL_FILE), &bytes)?;
     } else if let Err(error) = fs::remove_file(cached.derived(THUMBNAIL_FILE))
         && error.kind() != std::io::ErrorKind::NotFound
     {
@@ -211,7 +216,7 @@ fn keep(cached: &Cached, thumbnail: Option<&DynamicImage>, tint: &ArtTint) -> Re
     };
     let bytes = serde_json::to_vec(&file)
         .map_err(|error| VaultimeError::Asset(format!("colors not written: {error}")))?;
-    write_atomically(&cached.derived(TINT_FILE), &bytes)
+    write_atomically(cache_dir, &cached.derived(TINT_FILE), &bytes)
 }
 
 /// Whether a file of the cache was made from an image, a thumbnail or its
@@ -295,21 +300,19 @@ fn read_tint(path: &Path) -> Option<ArtTint> {
     (file.rules == ART_RULES_VERSION).then_some(file.tint)
 }
 
-/// Writes under a passing name first, so a reader never finds half a file.
-/// Two writers of the same file write the same bytes, so the second one may
-/// find it taken by those bytes, and only by those, never by a thumbnail of
-/// older rules that could not be replaced.
-fn write_atomically(path: &Path, bytes: &[u8]) -> Result<()> {
-    let passing = path.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
-    let written = fs::write(&passing, bytes).and_then(|()| fs::rename(&passing, path));
-    if let Err(error) = written {
-        let _ = fs::remove_file(&passing);
-        if fs::read(path).ok().as_deref() != Some(bytes) {
-            return Err(VaultimeError::Asset(format!(
-                "failed to write {}: {error}",
-                path.display()
-            )));
-        }
+/// Writes to `path` in the cache at `cache_dir` under a passing name beside
+/// the cache first, see `super::write_into_cache`. Two writers of the same
+/// file write the same bytes, so the second one may find it taken by those
+/// bytes, and only by those, never by a thumbnail of older rules that could
+/// not be replaced.
+fn write_atomically(cache_dir: &Path, path: &Path, bytes: &[u8]) -> Result<()> {
+    if let Err(error) = super::write_into_cache(cache_dir, path, bytes)
+        && fs::read(path).ok().as_deref() != Some(bytes)
+    {
+        return Err(VaultimeError::Asset(format!(
+            "failed to write {}: {error}",
+            path.display()
+        )));
     }
     Ok(())
 }
@@ -332,10 +335,35 @@ fn is_uuid(name: &str) -> bool {
 mod tests {
     use super::*;
 
-    fn cache_dir() -> crate::test_support::Scratch {
-        let dir = crate::test_support::scratch("art");
-        fs::create_dir_all(dir.join("game-1")).unwrap();
-        dir
+    /// A cache with a game folder, in a scratch folder of its own, as the
+    /// folder beside the cache holds what comes in.
+    struct TestCache {
+        cache: PathBuf,
+        _scratch: crate::test_support::Scratch,
+    }
+
+    impl std::ops::Deref for TestCache {
+        type Target = Path;
+
+        fn deref(&self) -> &Path {
+            &self.cache
+        }
+    }
+
+    impl AsRef<Path> for TestCache {
+        fn as_ref(&self) -> &Path {
+            &self.cache
+        }
+    }
+
+    fn cache_dir() -> TestCache {
+        let scratch = crate::test_support::scratch("art");
+        let cache = scratch.join(crate::constants::ASSET_CACHE_DIR);
+        fs::create_dir_all(cache.join("game-1")).unwrap();
+        TestCache {
+            cache,
+            _scratch: scratch,
+        }
     }
 
     fn write_cover(dir: &Path, width: u32, height: u32, extension: &str) -> PathBuf {
@@ -399,6 +427,46 @@ mod tests {
         fs::remove_file(&cover).unwrap();
         assert!(matches!(known_cover(&dir, &stored), Known::Missing));
         assert!(image_art(&dir, &stored).is_none());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_thumbnail_comes_together_beside_the_cache_and_moves_in_between_swaps() {
+        let dir = cache_dir();
+        let cover = write_cover(&dir, 720, 960, "jpg");
+        let stored = cover.to_string_lossy().into_owned();
+        let staging = super::super::staging_dir(&dir);
+        let coming = || {
+            fs::read_dir(&staging)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .count()
+        };
+        let kept = || {
+            derived_files(&cover)
+                .iter()
+                .filter(|file| file.exists())
+                .count()
+        };
+        std::thread::scope(|scope| {
+            // A restore swaps the cache.
+            let swapping = super::super::swapping_cache();
+            let making = scope.spawn(|| cover_art(&dir, &stored));
+            let started = std::time::Instant::now();
+            while coming() == 0 {
+                assert!(
+                    started.elapsed() < std::time::Duration::from_secs(10),
+                    "the thumbnail was not written beside the cache"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            assert_eq!(kept(), 0, "nothing moved in meanwhile");
+            drop(swapping);
+            making.join().unwrap().unwrap();
+        });
+        assert_eq!(kept(), 2, "a thumbnail and colors");
+        assert_eq!(coming(), 0);
         fs::remove_dir_all(dir).unwrap();
     }
 
@@ -482,8 +550,8 @@ mod tests {
             .share_mode(FILE_SHARE_READ)
             .open(&path)
             .unwrap();
-        assert!(write_atomically(&path, b"newer rules").is_err());
-        assert!(write_atomically(&path, b"older rules").is_ok());
+        assert!(write_atomically(&dir, &path, b"newer rules").is_err());
+        assert!(write_atomically(&dir, &path, b"older rules").is_ok());
         drop(held);
         fs::remove_dir_all(dir).unwrap();
     }

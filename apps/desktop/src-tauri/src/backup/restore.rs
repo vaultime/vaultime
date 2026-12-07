@@ -160,6 +160,8 @@ fn swap_in(
     staged_db: &Path,
 ) -> Result<()> {
     let previous_cache = staging_dir.join(PREVIOUS_CACHE_DIR);
+    // A thumbnail or a new cover moves in before or after, never between.
+    let _swapping = crate::assets::swapping_cache();
     let had_cache = cache_dir.exists();
     if had_cache {
         fs::rename(cache_dir, &previous_cache).map_err(|error| {
