@@ -1,3 +1,4 @@
+import com.android.build.api.dsl.ApplicationExtension
 import java.util.Properties
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
@@ -14,7 +15,9 @@ val tauriProperties = Properties().apply {
     }
 }
 
-android {
+// By the type of the new DSL, as android {} reaches the deprecated old one
+// while gradle.properties turns the new DSL off.
+configure<ApplicationExtension> {
     compileSdk = 37
     namespace = "org.vaultime.app"
     defaultConfig {
