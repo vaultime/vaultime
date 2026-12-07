@@ -69,7 +69,15 @@ export function AwayTimerProvider({ children }: { children: ReactNode }) {
       value={{
         timer: shown,
         start: async (gameId) => setTimer(await api.startAwayTimer(gameId)),
-        stop: () => setSaving(true),
+        stop: () => {
+          // The core places the start by the clock now, so a clock changed
+          // since the timer started bends no length.
+          api
+            .getAwayTimer()
+            .then((current) => setTimer(current))
+            .catch(logFailure("reading the timer for play away"))
+            .finally(() => setSaving(true));
+        },
       }}
     >
       {children}
@@ -79,6 +87,7 @@ export function AwayTimerProvider({ children }: { children: ReactNode }) {
           gameTitle={game.title}
           steamGame={countedBySteam(game, earlier?.source, links, thisDeviceId)}
           timedFrom={timer.started_at}
+          timedLengthKnown={timer.length_known}
           open
           onOpenChange={setSaving}
           onAdded={() => {

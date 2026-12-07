@@ -128,7 +128,7 @@ describe("the live bar", () => {
   });
 
   it("runs the timer for play away from this PC without a cap", () => {
-    show({ timer: { game_id: "hades", started_at: new Date(NOW.getTime() - 95.5 * MINUTE_MS).toISOString() } });
+    show({ timer: { game_id: "hades", started_at: new Date(NOW.getTime() - 95.5 * MINUTE_MS).toISOString(), length_known: true } });
     expect(screen.getByText("Away from this PC").parentElement!.textContent).toBe("Away from this PC\u00a0since 19:24");
     expect(clocks()).toEqual(["01:35:30"]);
     wait(10 * MINUTE_MS);
@@ -139,7 +139,7 @@ describe("the live bar", () => {
     show({
       active: [hades],
       countedAt: { [hades.id]: NOW.getTime() },
-      timer: { game_id: "launcher", started_at: NOW.toISOString() },
+      timer: { game_id: "launcher", started_at: NOW.toISOString(), length_known: true },
     });
     wait(10 * MINUTE_MS);
     expect(clocks()).toEqual([formatClock(hades.runtime_ms + MAX_TICK_GAP_MS), "00:10:00"]);
@@ -198,7 +198,7 @@ describe("the live bar of a build that sees no game run", () => {
     expect(screen.getByText("Hades")).toBeTruthy();
     expect(screen.getByText(/^Just played/).textContent).toBe("Just played 1h 05m,");
     cleanup();
-    show({ compact: true, timer: { game_id: "tetris", started_at: new Date().toISOString() } });
+    show({ compact: true, timer: { game_id: "tetris", started_at: new Date().toISOString(), length_known: true } });
     expect(screen.getByText("Tetris")).toBeTruthy();
     expect(screen.queryByText(/Just played/)).toBeNull();
   });
@@ -225,7 +225,7 @@ describe("the live bar of a build that sees no game run", () => {
 
   it("shows the timer for play away, with its start time whole or out of sight", () => {
     can.trackLive = false;
-    show({ timer: { game_id: "hades", started_at: new Date().toISOString() } });
+    show({ timer: { game_id: "hades", started_at: new Date().toISOString(), length_known: true } });
     const away = screen.getByText(/^Away from this/);
     const since = screen.getByText(/^since \d/);
     expect(since.hasAttribute("data-layout-whole")).toBe(true);
@@ -238,7 +238,7 @@ describe("the live bar of a build that sees no game run", () => {
   it("shows the timer over the tabs of a compact window, with a way to stop it", () => {
     can.trackLive = false;
     const stop = vi.fn();
-    show({ compact: true, stop, timer: { game_id: "hades", started_at: new Date().toISOString() } });
+    show({ compact: true, stop, timer: { game_id: "hades", started_at: new Date().toISOString(), length_known: true } });
     expect(screen.getByText("Hades")).toBeTruthy();
     expect(screen.getByRole("timer")).toBeTruthy();
     act(() => screen.getByRole("button", { name: "Stop" }).click());
@@ -256,7 +256,7 @@ describe("the live bar of a build that sees no game run", () => {
     act(() => {
       window.dispatchEvent(new Event(ENVIRONMENT_EVENT));
     });
-    show({ timer: { game_id: "hades", started_at: new Date().toISOString() } });
+    show({ timer: { game_id: "hades", started_at: new Date().toISOString(), length_known: true } });
     expect(screen.queryByRole("contentinfo", { name: "Live session" })).toBeNull();
     document.documentElement.style.removeProperty("--keyboard");
   });

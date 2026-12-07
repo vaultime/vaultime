@@ -79,6 +79,7 @@ rfd = { version = "0.18", default-features = false, features = ["gtk3", "common-
 android-native-keyring-store = "2"
 android_logger = { version = "0.15", default-features = false }
 jni = "0.22"
+libc = "0.2"
 ndk-context = "0.1"
 
 [target.'cfg(target_os = "linux")'.dependencies]

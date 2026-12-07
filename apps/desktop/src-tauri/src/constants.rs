@@ -37,6 +37,15 @@ pub const MANUAL_SESSION_MAX: Duration = Duration::from_hours(24);
 /// Setting with the timer running for play away from this PC, as JSON with
 /// the game and when it started, empty while none runs.
 pub const AWAY_TIMER_SETTING: &str = "away_timer";
+/// How far the wall clock may stray from the clock that counts through sleep
+/// during a timer for play away, in milliseconds, before the timer goes by
+/// the second, as reading two clocks apart moves them a little.
+pub const AWAY_CLOCK_TOLERANCE_MS: i64 = 2_000;
+/// How far the two clocks of a timer for play away may drift apart beyond
+/// `AWAY_CLOCK_TOLERANCE_MS`, in millionths of the time it ran, as the time
+/// sync sets the wall clock right and not the clock that counts through
+/// sleep.
+pub const AWAY_CLOCK_DRIFT_PPM: i64 = 500;
 /// Launchers that give every game a folder of its own, so any game program
 /// in it counts for the game, whichever build or launcher step runs. Same
 /// as `FOLDER_MATCH_LAUNCHERS` in `lib/constants.ts`.

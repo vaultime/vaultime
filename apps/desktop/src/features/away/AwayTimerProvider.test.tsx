@@ -58,7 +58,7 @@ function renderWith(timer: AwayTimer | null, links: Partial<GameLink>[] = []) {
 
 /** A timer for Hades that started 95 and a half minutes ago. */
 function running(): AwayTimer {
-  return { game_id: "hades", started_at: new Date(Date.now() - 95.5 * MINUTE_MS).toISOString() };
+  return { game_id: "hades", started_at: new Date(Date.now() - 95.5 * MINUTE_MS).toISOString(), length_known: true };
 }
 
 describe("the timer for play away from this PC", () => {
@@ -67,7 +67,7 @@ describe("the timer for play away from this PC", () => {
   });
 
   it("starts for a game", async () => {
-    vi.mocked(api.startAwayTimer).mockResolvedValue({ game_id: "hades", started_at: new Date().toISOString() });
+    vi.mocked(api.startAwayTimer).mockResolvedValue({ game_id: "hades", started_at: new Date().toISOString(), length_known: true });
     renderWith(null);
     fireEvent.click(await screen.findByRole("button", { name: "Start" }));
     expect(await screen.findByText("Timing hades")).toBeTruthy();
@@ -90,7 +90,7 @@ describe("the timer for play away from this PC", () => {
 
   it("drops the timer of a game deleted since", async () => {
     vi.mocked(api.getAwayTimer)
-      .mockResolvedValueOnce({ game_id: "gone", started_at: new Date().toISOString() })
+      .mockResolvedValueOnce({ game_id: "gone", started_at: new Date().toISOString(), length_known: true })
       .mockResolvedValue(null);
     renderWith(null);
     await waitFor(() => expect(api.getAwayTimer).toHaveBeenCalledTimes(2));
@@ -106,11 +106,38 @@ describe("the timer for play away from this PC", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Save session" }));
     await waitFor(() => expect(api.clearAwayTimer).toHaveBeenCalled());
     expect(api.addManualSession).toHaveBeenCalledWith("hades", expect.any(String), 95 * MINUTE_MS, "", null);
-    expect(api.getAwayTimer).toHaveBeenCalledOnce();
+    // Once as the page opens and once as the timer stops, never for the link.
+    expect(api.getAwayTimer).toHaveBeenCalledTimes(2);
+  });
+
+  it("goes by the start the core reads as the timer stops", async () => {
+    renderWith(running());
+    await screen.findByText("Timing hades");
+    // The clock was set back an hour since, which the core leaves out.
+    vi.mocked(api.getAwayTimer).mockResolvedValue({
+      game_id: "hades",
+      started_at: new Date(Date.now() - 35.5 * MINUTE_MS).toISOString(),
+      length_known: true,
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Stop" }));
+    expect(await screen.findByText("Save the timed play")).toBeTruthy();
+    expect((screen.getByLabelText("Hours") as HTMLInputElement).value).toBe("0");
+    expect((screen.getByLabelText("Minutes") as HTMLInputElement).value).toBe("35");
+  });
+
+  it("asks for the length when the clock changed and the core cannot tell it", async () => {
+    renderWith(running());
+    await screen.findByText("Timing hades");
+    vi.mocked(api.getAwayTimer).mockResolvedValue({ ...running(), length_known: false });
+    fireEvent.click(screen.getByRole("button", { name: "Stop" }));
+    expect(await screen.findByText(/The clock changed while the timer ran/)).toBeTruthy();
+    expect((screen.getByLabelText("Hours") as HTMLInputElement).value).toBe("");
+    expect((screen.getByLabelText("Minutes") as HTMLInputElement).value).toBe("");
+    expect((screen.getByRole("button", { name: "Save session" }) as HTMLButtonElement).disabled).toBe(true);
   });
 
   it("asks about a timer it cannot show only once", async () => {
-    renderWith({ game_id: "kept", started_at: new Date().toISOString() });
+    renderWith({ game_id: "kept", started_at: new Date().toISOString(), length_known: true });
     await waitUntil(() => expect(api.getAwayTimer).toHaveBeenCalledTimes(2));
     await settle();
     expect(api.getAwayTimer).toHaveBeenCalledTimes(2);

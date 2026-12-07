@@ -44,6 +44,7 @@ export function AddSessionDialog({
   onOpenChange,
   onAdded,
   timedFrom,
+  timedLengthKnown = true,
   onDiscard,
 }: {
   gameId: string;
@@ -55,6 +56,8 @@ export function AddSessionDialog({
   onAdded: () => void;
   /** When the timer for play away started, which fills in the start and the length. */
   timedFrom?: string;
+  /** False when the clock changed while the timer ran, so the player enters the length. */
+  timedLengthKnown?: boolean;
   /** Sets the timed play aside. */
   onDiscard?: () => void;
 }) {
@@ -63,8 +66,9 @@ export function AddSessionDialog({
   const [startInput, setStartInput] = useState(() =>
     toLocalInput(timedFrom ? parseVaultimeDate(timedFrom) : new Date(openedAt - MANUAL_SESSION_DEFAULT_AGO_MS)),
   );
-  const [hours, setHours] = useState(() => (timedFrom ? timedLength(timedFrom, openedAt).hours : "1"));
-  const [minutes, setMinutes] = useState(() => (timedFrom ? timedLength(timedFrom, openedAt).minutes : "0"));
+  const timed = timedFrom && timedLengthKnown ? timedLength(timedFrom, openedAt) : null;
+  const [hours, setHours] = useState(() => timed?.hours ?? (timedFrom ? "" : "1"));
+  const [minutes, setMinutes] = useState(() => timed?.minutes ?? (timedFrom ? "" : "0"));
   const [reason, setReason] = useState("");
   const [throughSteam, setThroughSteam] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -105,9 +109,11 @@ export function AddSessionDialog({
           <DialogHeader>
             <DialogTitle>{timedFrom ? "Save the timed play" : "Add a session"}</DialogTitle>
             <DialogDescription>
-              {timedFrom
-                ? `Play of ${gameTitle} away from this ${DEVICE}. Change the length if the timer ran on after you stopped playing. It counts as active time and is labeled Manual.`
-                : `Play of ${gameTitle} that Vaultime did not see. It counts as active time and is labeled Manual.`}
+              {!timedFrom
+                ? `Play of ${gameTitle} that Vaultime did not see. It counts as active time and is labeled Manual.`
+                : timedLengthKnown
+                  ? `Play of ${gameTitle} away from this ${DEVICE}. Change the length if the timer ran on after you stopped playing. It counts as active time and is labeled Manual.`
+                  : `Play of ${gameTitle} away from this ${DEVICE}. The clock changed while the timer ran, so enter how long you played. It counts as active time and is labeled Manual.`}
             </DialogDescription>
           </DialogHeader>
 

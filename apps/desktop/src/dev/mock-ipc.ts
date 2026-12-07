@@ -126,7 +126,7 @@ import type {
 // binding it imports.
 let syncFolder: string | null = params.has("sync") ? "D:\\Dropbox\\Vaultime" : null;
 let awayTimer: AwayTimer | null = params.has("away")
-  ? { game_id: games[1].id, started_at: iso(Date.now() - 42 * MINUTE_MS) }
+  ? { game_id: games[1].id, started_at: iso(Date.now() - 42 * MINUTE_MS), length_known: true }
   : null;
 let syncPcs: FolderPc[] = [
   {
@@ -664,7 +664,7 @@ mockIPC((cmd, payload) => {
     case "get_away_timer":
       return awayTimer;
     case "start_away_timer":
-      awayTimer = { game_id: args.gameId as string, started_at: iso(Date.now()) };
+      awayTimer = { game_id: args.gameId as string, started_at: iso(Date.now()), length_known: true };
       return awayTimer;
     case "clear_away_timer":
       awayTimer = null;
