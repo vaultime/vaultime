@@ -7,7 +7,7 @@
 //! other it merged last, the side that hands over sends nothing when it has
 //! nothing newer, else the manifest, the taker names the files it lacks and
 //! gets those. Each merges what it took once the connection is closed. A
-//! host that cannot go on says why before it closes.
+//! side that cannot go on says why before it closes.
 
 use std::collections::BTreeSet;
 use std::fs::{self, File};
@@ -18,7 +18,7 @@ use sha2::{Digest, Sha256};
 
 use super::wire::{Channel, FRAME_DATA_BYTES};
 use crate::backup::merge::instant;
-use crate::backup::paired::{self, Incoming, Outgoing};
+use crate::backup::paired::{self, Incoming, MOVED, NEWER, Outgoing};
 use crate::constants::{HASH_BUFFER_BYTES, PAIRING_MANIFEST_BYTES, PAIRING_MESSAGE_BYTES};
 use crate::error::{Result, VaultimeError};
 use crate::hex;
@@ -47,31 +47,127 @@ struct Since {
     since: Option<String>,
 }
 
-/// Why a host ended a sync early.
-#[derive(Debug, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+/// Why a host turns away a guest it no longer pins.
+pub(super) const UNPAIRED: &str = "A device that is no longer paired.";
+
+/// Why one side ended a sync early, which it tells the other before it
+/// closes the connection.
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "why", content = "message", rename_all = "snake_case")]
 enum Refusal {
-    /// It syncs with too many devices, or still with this one.
+    /// It syncs with too many devices, or still with the other one.
     Busy,
-    /// Something failed on its side, as its message says.
+    /// It no longer has the other one among its paired devices.
+    Unpaired,
+    /// The other one continues as another device since a restore.
+    Moved,
+    /// The other one's backups are of a newer Vaultime than it reads.
+    Newer,
+    /// What the other one sent did not hold up.
+    Rejected,
+    /// Something failed on its own side, as its message says.
     Failed(String),
+    /// A reason only a newer Vaultime knows.
+    #[serde(other)]
+    Unknown,
 }
 
-impl From<Refusal> for VaultimeError {
-    fn from(refusal: Refusal) -> Self {
-        match refusal {
-            Refusal::Busy => VaultimeError::Busy(
-                "The computer is busy with another sync. Try again in a moment.".into(),
-            ),
-            Refusal::Failed(message) => {
-                VaultimeError::Backup(format!("The computer could not finish the sync. {message}"))
+impl Refusal {
+    /// What this side tells the other of `error`, nothing once the
+    /// connection is gone.
+    fn of(error: &VaultimeError) -> Option<Self> {
+        Some(match error {
+            VaultimeError::Offline(_) => return None,
+            VaultimeError::Busy(_) => Self::Busy,
+            VaultimeError::Invalid(message) => match message.as_str() {
+                UNPAIRED => Self::Unpaired,
+                MOVED => Self::Moved,
+                NEWER => Self::Newer,
+                _ => Self::Rejected,
+            },
+            error => Self::Failed(error.user_message()),
+        })
+    }
+
+    /// What this side shows of the other's refusal, which the computer
+    /// sent when `from_host`, else its guest.
+    fn heard(self, from_host: bool) -> VaultimeError {
+        let (other, others) = if from_host {
+            ("The computer", "the computer")
+        } else {
+            ("The other device", "the other device")
+        };
+        match self {
+            Self::Busy => VaultimeError::Busy(format!(
+                "{other} is busy with another sync. Try again in a moment."
+            )),
+            Self::Unpaired => VaultimeError::Invalid(format!(
+                concat!(
+                    "{other} no longer has this ",
+                    device!(),
+                    " among its paired devices. Remove {others} under Devices at home and pair again."
+                ),
+                other = other,
+                others = others,
+            )),
+            Self::Moved => VaultimeError::Invalid(format!(
+                concat!(
+                    "Since a restore, this ",
+                    device!(),
+                    " continues as another ",
+                    any_device!(),
+                    ", which {others} does not know. Remove {others} under Devices at home and pair again."
+                ),
+                others = others,
+            )),
+            Self::Newer => VaultimeError::Invalid(format!(
+                concat!(
+                    "{other} runs an older Vaultime, which cannot read the backups of this ",
+                    device!(),
+                    ". Update Vaultime there, then sync again."
+                ),
+                other = other,
+            )),
+            Self::Rejected => VaultimeError::Invalid(format!(
+                concat!(
+                    "{other} could not take the backup of this ",
+                    device!(),
+                    ". Update Vaultime on both, then sync again."
+                ),
+                other = other,
+            )),
+            Self::Failed(message) => {
+                VaultimeError::Backup(format!("{other} could not finish the sync. {message}"))
             }
+            Self::Unknown => VaultimeError::Backup(format!(
+                "{other} could not finish the sync. Update Vaultime on both, then sync again."
+            )),
         }
     }
 }
 
+/// Tells the other side why this one ends the sync, as `served` failed.
+fn refuse<S: Read + Write, T>(channel: &mut Channel<S>, served: &Result<T>) {
+    let Some(refusal) = served.as_ref().err().and_then(Refusal::of) else {
+        return;
+    };
+    if let Ok(data) = serde_json::to_vec(&refusal) {
+        // The other side may have gone meanwhile.
+        let _ = channel.send(REFUSED, &data);
+    }
+}
+
 fn unexpected() -> VaultimeError {
-    VaultimeError::Invalid("The other device sent something out of turn.".into())
+    VaultimeError::Invalid(
+        "The other device sent something out of turn. Update Vaultime on both, then sync again."
+            .into(),
+    )
+}
+
+fn too_much() -> VaultimeError {
+    VaultimeError::Invalid(
+        "The other device sent too much. Update Vaultime on both, then sync again.".into(),
+    )
 }
 
 /// The next frame, or why the other side ended the sync.
@@ -79,7 +175,7 @@ fn receive<S: Read + Write>(channel: &mut Channel<S>) -> Result<(u8, Vec<u8>)> {
     let (kind, data) = channel.receive()?;
     if kind == REFUSED {
         let refusal: Refusal = serde_json::from_slice(&data).map_err(|_| unexpected())?;
-        return Err(refusal.into());
+        return Err(refusal.heard(channel.dialed()));
     }
     Ok((kind, data))
 }
@@ -133,9 +229,7 @@ fn receive_bytes<S: Read + Write>(channel: &mut Channel<S>, kind: u8, cap: u64) 
     let data = expect(channel, kind)?;
     let length = length_of(&data)?;
     if length > cap {
-        return Err(VaultimeError::Invalid(
-            "The other device sent too much.".into(),
-        ));
+        return Err(too_much());
     }
     let mut bytes = Vec::new();
     while (bytes.len() as u64) < length {
@@ -211,9 +305,7 @@ pub fn take_in<S: Read + Write>(
     }
     let length = length_of(&data)?;
     if length > PAIRING_MANIFEST_BYTES {
-        return Err(VaultimeError::Invalid(
-            "The other device sent too much.".into(),
-        ));
+        return Err(too_much());
     }
     let mut raw = Vec::new();
     while (raw.len() as u64) < length {
@@ -245,7 +337,8 @@ fn receive_file<S: Read + Write>(channel: &mut Channel<S>, incoming: &mut Incomi
     let (partial, expected, sha256) = incoming.receive_to(index)?;
     if length != expected {
         return Err(VaultimeError::Invalid(
-            "The other device sent a file of another size.".into(),
+            "The other device sent a file of another size. Update Vaultime on both, then sync again."
+                .into(),
         ));
     }
     let failed = |error: std::io::Error| {
@@ -272,7 +365,9 @@ fn receive_file<S: Read + Write>(channel: &mut Channel<S>, incoming: &mut Incomi
         .map_err(failed)?;
     if hex::encode(&hasher.finalize()) != sha256 {
         let _ = fs::remove_file(&partial);
-        return Err(VaultimeError::Invalid("A file came in damaged.".into()));
+        return Err(VaultimeError::Invalid(
+            "A file came in damaged. Sync again.".into(),
+        ));
     }
     incoming.keep(index)
 }
@@ -283,7 +378,8 @@ fn receive_file<S: Read + Write>(channel: &mut Channel<S>, incoming: &mut Incomi
 /// here, only after the hand over, so nothing reads the database for a
 /// guest that did not prove itself. Returns when the guest's backup it took
 /// was made. A failure on this side, a busy one included, reaches the
-/// guest before the connection closes.
+/// guest before the connection closes, and one the guest tells comes back
+/// as the error.
 pub fn serve<S: Read + Write>(
     channel: &mut Channel<S>,
     hello: &Hello,
@@ -295,25 +391,13 @@ pub fn serve<S: Read + Write>(
     send_json(channel, HELLO, hello)?;
     let served =
         hand_over(channel, outgoing).and_then(|()| take_in(channel, app_dir, guest_id, since()));
-    match &served {
-        // The connection is gone, so nothing would arrive.
-        Err(VaultimeError::Offline(_)) | Ok(_) => {}
-        Err(error) => {
-            let refusal = match error {
-                VaultimeError::Busy(_) => Refusal::Busy,
-                error => Refusal::Failed(error.user_message()),
-            };
-            if let Ok(data) = serde_json::to_vec(&refusal) {
-                // The guest may have gone meanwhile.
-                let _ = channel.send(REFUSED, &data);
-            }
-        }
-    }
+    refuse(channel, &served);
     served
 }
 
 /// The guest's side: hears the host's greeting, takes in and hands over.
-/// Returns the greeting and when the host's backup it took was made.
+/// Returns the greeting and when the host's backup it took was made. A
+/// failure on this side reaches the host before the connection closes.
 pub fn ask<S: Read + Write>(
     channel: &mut Channel<S>,
     outgoing: impl FnOnce() -> Result<Option<Outgoing>>,
@@ -322,9 +406,10 @@ pub fn ask<S: Read + Write>(
     since: Option<String>,
 ) -> Result<(Hello, Option<String>)> {
     let hello: Hello = receive_json(channel, HELLO)?;
-    let took = take_in(channel, app_dir, host_id, since)?;
-    hand_over(channel, outgoing)?;
-    Ok((hello, took))
+    let asked = take_in(channel, app_dir, host_id, since)
+        .and_then(|took| hand_over(channel, outgoing).map(|()| took));
+    refuse(channel, &asked);
+    Ok((hello, asked?))
 }
 
 #[cfg(test)]
@@ -441,6 +526,42 @@ mod tests {
                 "The computer is busy with another sync. Try again in a moment.",
             ),
             (
+                VaultimeError::Invalid(UNPAIRED.into()),
+                concat!(
+                    "The computer no longer has this ",
+                    device!(),
+                    " among its paired devices. Remove the computer under Devices at home and pair again."
+                ),
+            ),
+            (
+                VaultimeError::Invalid(MOVED.into()),
+                concat!(
+                    "Since a restore, this ",
+                    device!(),
+                    " continues as another ",
+                    any_device!(),
+                    ", which the computer does not know. Remove the computer under Devices at home and pair again."
+                ),
+            ),
+            (
+                VaultimeError::Invalid(NEWER.into()),
+                concat!(
+                    "The computer runs an older Vaultime, which cannot read the backups of this ",
+                    device!(),
+                    ". Update Vaultime there, then sync again."
+                ),
+            ),
+            (
+                // Its own words about what the guest sent would name the
+                // guest as the other device.
+                too_much(),
+                concat!(
+                    "The computer could not take the backup of this ",
+                    device!(),
+                    ". Update Vaultime on both, then sync again."
+                ),
+            ),
+            (
                 VaultimeError::Backup("could not write the backup".into()),
                 "The computer could not finish the sync. Could not write the backup",
             ),
@@ -478,6 +599,89 @@ mod tests {
                 assert!(served.join().unwrap().is_err());
             });
         }
+    }
+
+    #[test]
+    fn a_guest_that_cannot_take_the_hosts_backup_tells_the_host_why() {
+        let host = Pc::new("host");
+        let guest = Pc::new("guest");
+        let game = host.game("Velvet Static", None);
+        host.play(&game, 30);
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let (served, asked) = thread::scope(|scope| {
+            let served = scope.spawn(|| {
+                host.act();
+                let (stream, _) = listener.accept().unwrap();
+                stream.set_read_timeout(Some(SOON)).unwrap();
+                let (_, mut channel) =
+                    wire::answer(stream, &[1; 32], |_| None, |_, _| true).unwrap();
+                // As a Vaultime whose backups have a newer version.
+                let newer = || {
+                    let mut outgoing =
+                        paired::outgoing(&host.db, &host.assets, &host.context, Duration::ZERO)?
+                            .unwrap();
+                    let mut manifest: serde_json::Value =
+                        serde_json::from_slice(&outgoing.manifest).unwrap();
+                    manifest["backup_version"] = (crate::constants::BACKUP_VERSION + 1).into();
+                    outgoing.manifest = serde_json::to_vec(&manifest).unwrap();
+                    Ok(Some(outgoing))
+                };
+                let hello = Hello {
+                    addresses: Vec::new(),
+                };
+                serve(
+                    &mut channel,
+                    &hello,
+                    newer,
+                    &host.context.app_dir,
+                    "guest",
+                    || None,
+                )
+            });
+            guest.act();
+            let stream = TcpStream::connect(address).unwrap();
+            stream.set_read_timeout(Some(SOON)).unwrap();
+            let mut channel = wire::dial(
+                stream,
+                Pattern::Sync,
+                &[2; 32],
+                Some(&wire::public_of(&[1; 32])),
+                None,
+            )
+            .unwrap();
+            let outgoing =
+                || paired::outgoing(&guest.db, &guest.assets, &guest.context, Duration::ZERO);
+            let asked = ask(&mut channel, outgoing, &guest.context.app_dir, "host", None);
+            (served.join().unwrap().unwrap_err(), asked.unwrap_err())
+        });
+        assert_eq!(asked.user_message(), NEWER);
+        assert_eq!(
+            served.user_message(),
+            concat!(
+                "The other device runs an older Vaultime, which cannot read the backups of this ",
+                device!(),
+                ". Update Vaultime there, then sync again."
+            )
+        );
+        assert_eq!(paired::held(&guest.context.app_dir, "host"), None);
+    }
+
+    #[test]
+    fn a_reason_of_a_newer_vaultime_still_ends_the_sync_with_advice() {
+        let read = |text: &str| serde_json::from_str::<Refusal>(text).unwrap();
+        assert_eq!(read(r#"{"why":"busy"}"#), Refusal::Busy);
+        assert_eq!(
+            read(r#"{"why":"failed","message":"Disk full"}"#),
+            Refusal::Failed("Disk full".into())
+        );
+        let later = read(r#"{"why":"something_later"}"#);
+        assert_eq!(later, Refusal::Unknown);
+        assert_eq!(
+            later.heard(false).user_message(),
+            "The other device could not finish the sync. Update Vaultime on both, then sync again."
+        );
+        assert_eq!(Refusal::of(&VaultimeError::Offline("gone".into())), None);
     }
 
     #[test]

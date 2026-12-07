@@ -82,6 +82,22 @@ fn failed(what: &str, error: impl std::fmt::Display) -> VaultimeError {
     VaultimeError::Backup(format!("{what}: {error}"))
 }
 
+/// Why a backup that a paired device hands over is turned away when that
+/// device continues as another one, as after it restored a backup of
+/// another PC and continued as it.
+pub const MOVED: &str = concat!(
+    "The other device continues as another ",
+    any_device!(),
+    " since a restore. Remove it under Devices at home and pair again."
+);
+
+/// Why a backup of a newer Vaultime than this one reads is turned away.
+pub const NEWER: &str = concat!(
+    "The other device runs a newer Vaultime, whose backups this ",
+    device!(),
+    " cannot read. Update Vaultime here, then sync again."
+);
+
 /// A backup this device hands over.
 pub struct Outgoing {
     pub created_at: String,
@@ -97,7 +113,12 @@ impl Outgoing {
         let file = self
             .files
             .get(index)
-            .ok_or_else(|| VaultimeError::Invalid("A file the backup does not have.".into()))?;
+            .ok_or_else(|| {
+                VaultimeError::Invalid(
+                    "The other device asked for a file the backup does not have. Update Vaultime on both, then sync again."
+                        .into(),
+                )
+            })?;
         Ok((
             resolve_manifest_file_path(&self.dir, &file.path)?,
             file.bytes,
@@ -192,22 +213,21 @@ pub struct Incoming {
 /// It has to be that device's own, of a version this one reads, and hold
 /// only a database and images.
 pub fn incoming(app_dir: &Path, device_id: &str, raw: Vec<u8>) -> Result<Incoming> {
-    let refused = |why: &str| VaultimeError::Invalid(format!("The other device sent {why}."));
+    let refused = |why: &str| {
+        VaultimeError::Invalid(format!(
+            "The other device sent {why}. Update Vaultime on both, then sync again."
+        ))
+    };
     let manifest: LocalBackupManifest =
         serde_json::from_slice(&raw).map_err(|_| refused("no backup"))?;
-    // As after the other device restored a backup of another PC and
-    // continued as it.
     if manifest.source_device_id != device_id {
-        return Err(VaultimeError::Invalid(
-            "The other device continues as another PC now. Remove it under Devices at home and pair again."
-                .into(),
-        ));
+        return Err(VaultimeError::Invalid(MOVED.into()));
     }
-    if !(1..=BACKUP_VERSION).contains(&manifest.backup_version) {
-        return Err(VaultimeError::Invalid(
-            "The other device runs a Vaultime this one cannot read. Update Vaultime on both."
-                .into(),
-        ));
+    if manifest.backup_version > BACKUP_VERSION {
+        return Err(VaultimeError::Invalid(NEWER.into()));
+    }
+    if manifest.backup_version == 0 {
+        return Err(refused("no backup"));
     }
     let folder = folder_of(app_dir, device_id)?;
     let taking = Taking::take(&folder)?;
@@ -265,7 +285,12 @@ impl Incoming {
             .files
             .get(index)
             .filter(|_| self.wanted.binary_search(&index).is_ok())
-            .ok_or_else(|| VaultimeError::Invalid("The other device sent a file unasked.".into()))
+            .ok_or_else(|| {
+                VaultimeError::Invalid(
+                    "The other device sent a file unasked. Update Vaultime on both, then sync again."
+                        .into(),
+                )
+            })
     }
 
     fn kept_at(&self, index: usize) -> Result<PathBuf> {
@@ -301,7 +326,8 @@ impl Incoming {
     pub fn finish(self) -> Result<()> {
         if self.kept.len() != self.wanted.len() {
             return Err(VaultimeError::Invalid(
-                "The other device left out a file it was asked for.".into(),
+                "The other device left out a file it was asked for. Update Vaultime on both, then sync again."
+                    .into(),
             ));
         }
         // A preview may be putting the backup before together.

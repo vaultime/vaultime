@@ -353,6 +353,11 @@ impl<S: Read + Write> Channel<S> {
         &self.remote
     }
 
+    /// Whether this side dialed, as a guest does.
+    pub fn dialed(&self) -> bool {
+        self.noise.is_initiator()
+    }
+
     pub fn send(&mut self, kind: u8, data: &[u8]) -> Result<()> {
         if data.len() > FRAME_DATA_BYTES {
             return Err(VaultimeError::Invalid("A frame too long to send.".into()));

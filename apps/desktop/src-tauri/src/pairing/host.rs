@@ -17,7 +17,7 @@ use chrono::Utc;
 
 use super::device::Local;
 use super::pins::{self, key_text};
-use super::sync::{self, Hello};
+use super::sync::{self, Hello, UNPAIRED};
 use super::turns::{Turn, Turns};
 use super::wire::{self, Key, Limits, Pattern, Timed};
 use super::{own_key, pair};
@@ -223,7 +223,7 @@ fn serve_sync(
     let pin = pins::load(&local.app.app_dir)?
         .guest_with(&key)
         .cloned()
-        .ok_or_else(|| VaultimeError::Invalid("A device that is no longer paired.".into()))?;
+        .ok_or_else(|| VaultimeError::Invalid(UNPAIRED.into()))?;
     let addresses = home_address()
         .map(|address| {
             port(&local.app.app_dir).map(|port| vec![SocketAddr::from((address, port)).to_string()])
