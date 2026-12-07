@@ -31,8 +31,8 @@ use crate::auth::{AccountSession, AuthenticatedAccount, DeviceSession};
 use crate::challenges::signed_by_session;
 use crate::constants::{
     BYTES_PER_MIB, DOWNLOAD_CHUNK_BYTES, MAX_BACKUP_METADATA_BYTES, MAX_BLOB_IDS_PER_BACKUP,
-    MAX_DEVICE_FIELD_CHARS, MAX_DEVICES_PER_ACCOUNT, SECS_PER_MINUTE, UPLOAD_IDLE_SECS,
-    UPLOAD_WRITE_BUFFER_BYTES,
+    MAX_DEVICE_FIELD_CHARS, MAX_DEVICES_PER_ACCOUNT, SECS_PER_MINUTE, UNSTARTED_UPLOAD_SECS,
+    UPLOAD_IDLE_SECS, UPLOAD_WRITE_BUFFER_BYTES,
 };
 use crate::error::{AppError, AppResult};
 use crate::models::{BackupRecordResponse, CreateBackupRequest, CreateDeviceBackupRequest};
@@ -200,7 +200,10 @@ async fn start_upload(
     source_pc: Option<&str>,
 ) -> AppResult<OwnedMutexGuard<()>> {
     let upload = state.limits.uploads.lock(account_id).await?;
-    prune_stale_pending_backups(state, account_id).await?;
+    // No content comes in while this holds the lock, so an unfinished backup
+    // whose content did not start by now never gets it.
+    let unstarted = UNSTARTED_UPLOAD_SECS.min(state.config.stale_pending_backup_secs);
+    prune_pending_backups(state, account_id, unstarted).await?;
     if let Some(pc) = source_pc {
         drop_abandoned_upload(state, account_id, pc).await?;
     }
@@ -596,9 +599,20 @@ async fn enforce_backup_limits(
     Ok(())
 }
 
+/// Drops the account's unfinished backups that waited longer than the
+/// operator allows for their content.
 pub(super) async fn prune_stale_pending_backups(
     state: &AppState,
     account_id: Uuid,
+) -> AppResult<()> {
+    prune_pending_backups(state, account_id, state.config.stale_pending_backup_secs).await
+}
+
+/// Drops the account's unfinished backups older than `older_than_secs`.
+async fn prune_pending_backups(
+    state: &AppState,
+    account_id: Uuid,
+    older_than_secs: i64,
 ) -> AppResult<()> {
     let stale = sqlx::query_as::<_, (Uuid, String)>(
         r#"
@@ -610,7 +624,7 @@ pub(super) async fn prune_stale_pending_backups(
         "#,
     )
     .bind(account_id)
-    .bind(state.config.stale_pending_backup_secs)
+    .bind(older_than_secs)
     .fetch_all(&state.db)
     .await?;
     remove_pending_files(state, stale).await;
@@ -988,7 +1002,7 @@ mod db_tests {
     use tower::ServiceExt;
     use uuid::Uuid;
 
-    use crate::constants::MAX_DEVICES_PER_ACCOUNT;
+    use crate::constants::{MAX_DEVICES_PER_ACCOUNT, UNSTARTED_UPLOAD_SECS};
     use crate::testing::{NewAccount, Server, error_of};
 
     fn checksum(content: &[u8]) -> String {
@@ -1231,6 +1245,26 @@ mod db_tests {
         assert!(upload.await.unwrap_err().is_cancelled());
 
         let (status, answer) = create(&server, &token, backup_of("pc-b", b"two")).await;
+        assert_eq!(status, StatusCode::CREATED, "{answer}");
+    }
+
+    #[sqlx::test]
+    async fn a_backup_whose_content_never_started_goes_with_the_next_upload(db: PgPool) {
+        let server = Server::new(db);
+        let token = server.sign_up("player@example.com").await.access;
+        let content = b"sealed backup bytes";
+        let (status, _) = create(&server, &token, backup_of("pc-a", content)).await;
+        assert_eq!(status, StatusCode::CREATED);
+        // One that may still get its content holds the others up.
+        let (status, _) = create(&server, &token, backup_of("pc-b", content)).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+
+        sqlx::query("UPDATE cloud_backups SET uploaded_at = NOW() - make_interval(secs => $1)")
+            .bind(UNSTARTED_UPLOAD_SECS as f64 + 1.0)
+            .execute(&server.db)
+            .await
+            .unwrap();
+        let (status, answer) = create(&server, &token, backup_of("pc-b", content)).await;
         assert_eq!(status, StatusCode::CREATED, "{answer}");
     }
 
