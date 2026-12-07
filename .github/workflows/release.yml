@@ -46,6 +46,8 @@ jobs:
     name: Checks
     needs: version
     uses: ./.github/workflows/ci.yml
+    with:
+      release: true
 
   # Players pull latest, so a tag that fails the checks publishes no image.
   server-image:

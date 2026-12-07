@@ -10,6 +10,11 @@ on:
   workflow_dispatch:
   # The release workflow runs these checks before it builds anything.
   workflow_call:
+    inputs:
+      release:
+        description: Set by the release workflow, whose builds keep their own files.
+        type: boolean
+        default: false
 
 # Keyed by the workflow too, which is the caller's in a release, so its
 # checks never replace a push's run waiting on the same branch.
@@ -337,9 +342,18 @@ jobs:
             vaultime-android-home.png
             vaultime-android-large-text.png
             vaultime-android-cloud.png
-            ${{ env.APK }}
           if-no-files-found: ignore
           retention-days: 14
+      # The debug build, to try a branch on a phone or look into a failed
+      # check, for a few days and never in a release run, whose own APKs are
+      # the ones to install.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: always() && !inputs.release && env.APK != ''
+        with:
+          name: android-app-debug-apk
+          path: ${{ env.APK }}
+          if-no-files-found: ignore
+          retention-days: 3
 
   api:
     name: Cloud API
