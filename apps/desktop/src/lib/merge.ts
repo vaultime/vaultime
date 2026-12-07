@@ -49,7 +49,11 @@ export function mergeHeadline(preview: MergePreview): string {
       ? `${plural(preview.vouched_now, "session")} here ${preview.vouched_now === 1 ? "passes its" : "pass their"} check now`
       : null;
   if (parts.length === 0) {
-    return vouched ? `With ${from}'s backup of ${when}, ${vouched}.` : `Nothing new to merge from ${from}'s backup of ${when}.`;
+    if (vouched) return `With ${from}'s backup of ${when}, ${vouched}.`;
+    // A first merge that brings nothing notes nothing, so the PC stays unmerged.
+    return preview.first_merge
+      ? `Nothing to merge from ${from}'s backup of ${when} yet, so ${from} stays unmerged. Merge a later backup that brings its play, and its newer backups follow by themselves.`
+      : `Nothing new to merge from ${from}'s backup of ${when}.`;
   }
   const coming = `From ${from}'s backup of ${when} come ${parts.join(" and ")}.`;
   return vouched ? `${coming} ${capitalize(vouched)}.` : coming;
@@ -59,7 +63,7 @@ export function mergeHeadline(preview: MergePreview): string {
 export function mergeNotes(preview: MergePreview, { fromCloud = false } = {}): string[] {
   const from = sourceName(preview);
   const notes = [];
-  if (preview.first_merge) {
+  if (preview.first_merge && mergeChangesSomething(preview)) {
     notes.push(
       fromCloud
         ? `Vaultime has not seen ${from} before, so it takes its ledger at its word for the keys ${from} registered with the cloud.`

@@ -36,6 +36,15 @@ describe("merge text", () => {
     expect(mergeHeadline({ ...preview, new_sessions: 0 })).toMatch(/^Nothing new to merge from Laptop's backup/);
   });
 
+  it("says a first merge that brings nothing leaves the PC unmerged", () => {
+    const nothingYet = { ...preview, new_sessions: 0, running_there: 1, first_merge: true };
+    expect(mergeHeadline(nothingYet)).toMatch(
+      /^Nothing to merge from Laptop's backup of .+ yet, so Laptop stays unmerged\. Merge a later backup/,
+    );
+    const notes = mergeNotes(nothingYet);
+    expect(notes).toEqual(["1 session still ran there and comes with the next merge."]);
+  });
+
   it("counts sessions here that pass their check now", () => {
     expect(mergeHeadline({ ...preview, new_sessions: 0, vouched_now: 2 })).toMatch(
       /^With Laptop's backup of .+, 2 sessions here pass their check now\.$/,

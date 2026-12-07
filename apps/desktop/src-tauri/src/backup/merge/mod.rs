@@ -524,9 +524,10 @@ fn apply_planned<'db>(
     if plan.sessions.is_empty() {
         staged.close();
         copy_from(db, &staged.db_path, copy_annotations)?;
-        // A first merge that brings no session leaves the PC unmerged, so
-        // its next backup waits for the player instead of coming in by
-        // itself with keys nobody looked at.
+        // A first merge that brings no session notes no trust and no
+        // backup, so the PC stays unmerged and its next backup waits for the
+        // player instead of coming in by itself with keys nobody looked at.
+        // The dialog says so.
         if !plan.trust.first_merge() {
             merged::remember(db, plan, &via, &staged.manifest);
         }
