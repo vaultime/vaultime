@@ -11,9 +11,10 @@ import { useFoundGames } from "@/features/library/use-found-games";
 import { UsageReads } from "@/features/phone/UsageReads";
 import { WhatsNewBanner } from "@/features/updates/WhatsNewBanner";
 import { PAGE_ID } from "@/lib/anchors";
+import { OPEN_SETTINGS_EVENT } from "@/lib/constants";
 import { requestFind } from "@/lib/find";
 import { otherDialogOpen } from "@/lib/found-games";
-import { CAN, PHONE } from "@/lib/platform";
+import { CAN, listen, MAC, PHONE } from "@/lib/platform";
 import { cn } from "@/lib/utils";
 import { useWindowClass } from "@/lib/window-class";
 import { AppBar } from "./AppBar";
@@ -21,10 +22,10 @@ import { CommandPalette } from "./CommandPalette";
 import { useTabPlaces } from "./history";
 import { CompactTimerBar, LiveBar } from "./LiveBar";
 import { NarrowRail } from "./NarrowRail";
-import { PLACES, TABS } from "./places";
+import { PLACES, TABS, type Place } from "./places";
 import { Rail } from "./Rail";
 import { ScrollPlaces } from "./ScrollPlaces";
-import { commandHeld, historyStepOf, keyIsTaken, opensShortcuts, placeOf } from "./shortcuts";
+import { commandHeld, dialogOpen, historyStepOf, keyIsTaken, opensShortcuts, placeOf } from "./shortcuts";
 import { ShortcutsDialog } from "./ShortcutsDialog";
 import { useGoToTab } from "./tab-link";
 import { TabBar } from "./TabBar";
@@ -75,6 +76,11 @@ export function AppLayout() {
   // Where tabs lead to their pages, as in the tabs, the narrow rail and the rail of a phone, so do their keys.
   const tabsLead = windowClass !== "expanded" || PHONE;
 
+  const openPlace = (place: Place) => {
+    if (tabsLead && TABS.some((tab) => tab.place === place.id)) goToTab(place.to);
+    else if (`${location.pathname}${location.search}` !== place.to) void navigate(place.to);
+  };
+
   // The places, the list of shortcuts and the history steps of a Mac,
   // which leave fields, menus and dialogs their keys.
   const onShortcut = useEffectEvent((event: KeyboardEvent) => {
@@ -87,10 +93,26 @@ export function AppLayout() {
     const place = CAN.openPlacesByKey ? PLACES.find((each) => each.id === placeOf(event)) : undefined;
     if ((!place && !opensShortcuts(event)) || keyIsTaken(event)) return;
     event.preventDefault();
-    if (!place) setShortcutsOpen(true);
-    else if (tabsLead && TABS.some((tab) => tab.place === place.id)) goToTab(place.to);
-    else if (`${location.pathname}${location.search}` !== place.to) void navigate(place.to);
+    if (place) openPlace(place);
+    else setShortcutsOpen(true);
   });
+
+  // Settings in the app menu of a Mac, for which the core shows the window.
+  // Its key works from fields and the palette too, which then gives way,
+  // but waits for any other dialog, so what was typed there stays.
+  const onOpenSettings = useEffectEvent(() => {
+    const settings = PLACES.find((each) => each.id === "page-settings");
+    if (!settings || dialogOpen()) return;
+    setPaletteOpen(false);
+    openPlace(settings);
+  });
+  useEffect(() => {
+    if (!MAC) return;
+    const stop = listen(OPEN_SETTINGS_EVENT, () => onOpenSettings());
+    return () => {
+      stop.then((unlisten) => unlisten()).catch(() => {});
+    };
+  }, []);
 
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {

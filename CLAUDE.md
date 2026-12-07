@@ -108,7 +108,9 @@ cloud service. Its VPS only hosts the website and the downloads.
   first thing in `setup`, before anything shows. Settings reads the login
   item's state through `SMAppService`. Vaultime takes macOS 13.3 or later
   (`minimumSystemVersion`), the first whose WebKit draws Tailwind 4, and a
-  test keeps the platforms page the same.
+  test keeps the platforms page the same. The menu bar of a Mac is Tauri's own
+  with Settings added to the app menu (`app_menu` in `desktop.rs`), which
+  sends the page `OPEN_SETTINGS_EVENT`.
 
 ## Domain
 

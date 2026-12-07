@@ -28,6 +28,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **The window comes back after a display left.** Unplugging the display the window was on while it waited in the menu bar brought it back off screen. It now comes back in the middle of the main display.
 - **Control keeps editing text.** The shortcuts took Control as well as Command, so Control+K or Control+F in a field opened the palette or the search instead of editing the text. They now take Command alone.
 - **Back and forward with Command and a bracket.** Cmd+[ and Cmd+] go back and forward, as in Safari, while no field, menu or dialog has the focus. Before, only the buttons of the top bar did.
+- **Settings in the Vaultime menu.** The menu bar has Settings under About. Its shortcut, Cmd and the comma key, works from a field too and opens the window at Settings.
 
 ### Cloud backup
 

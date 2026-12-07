@@ -57,7 +57,10 @@ export function ShortcutsDialog({ open, onOpenChange }: { open: boolean; onOpenC
         <DialogHeader>
           <DialogTitle>Keyboard shortcuts</DialogTitle>
           <DialogDescription>
-            All but {shortcutLabel("K")} and {shortcutLabel("F")} wait while a field, menu or dialog has the focus.
+            {/* Settings in the app menu of a Mac takes the key from fields and menus. */}
+            {MAC
+              ? `All but ${shortcutLabel("K")}, ${shortcutLabel("F")} and ${shortcutLabel(",")} wait while a field, menu or dialog has the focus, and ${shortcutLabel(",")} waits only for a dialog other than the search.`
+              : `All but ${shortcutLabel("K")} and ${shortcutLabel("F")} wait while a field, menu or dialog has the focus.`}
           </DialogDescription>
         </DialogHeader>
         <div className="flex flex-col gap-5">

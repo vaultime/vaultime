@@ -14,14 +14,25 @@ export const PLACE_KEYS: Record<string, string> = {
 /** The key that opens the list of shortcuts with Ctrl, or Command on a Mac. */
 export const SHORTCUTS_KEY = "/";
 
+/** Dialogs, which keep what was typed in them while they are open. */
+const DIALOGS = '[role="dialog"], [role="alertdialog"]';
+
 /** What has the focus and takes keys of its own: fields, menus, dialogs and controls moved by arrow keys. */
-const OWN_KEYS =
-  'input, textarea, select, [contenteditable]:not([contenteditable="false"]), [role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [role="combobox"], [role="grid"], [role="radiogroup"], [role="slider"], [role="tablist"]';
+const OWN_KEYS = `input, textarea, select, [contenteditable]:not([contenteditable="false"]), ${DIALOGS}, [role="menu"], [role="listbox"], [role="combobox"], [role="grid"], [role="radiogroup"], [role="slider"], [role="tablist"]`;
 
 /** Whether a key press is for what has the focus, rather than a shortcut of the app. */
 export function keyIsTaken(event: KeyboardEvent): boolean {
   if (event.defaultPrevented) return true;
   return event.target instanceof Element && event.target.closest(OWN_KEYS) !== null;
+}
+
+/**
+ * Whether a dialog other than the command palette, which carries
+ * `data-palette`, is open, under the palette too. A shortcut that leaves the
+ * page waits for it, as the page would take what was typed there along.
+ */
+export function dialogOpen(): boolean {
+  return [...document.querySelectorAll(DIALOGS)].some((dialog) => !dialog.hasAttribute("data-palette"));
 }
 
 /**

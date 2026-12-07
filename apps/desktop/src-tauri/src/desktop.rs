@@ -23,7 +23,12 @@ const QUIT: &str = "Quit";
 /// The app with the plugins and window events of the desktop, logging
 /// with `log` from right after the single instance check.
 pub(crate) fn builder(log: tauri::plugin::TauriPlugin<tauri::Wry>) -> tauri::Builder<tauri::Wry> {
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    #[cfg(target_os = "macos")]
+    let builder = builder
+        .menu(app_menu::build)
+        .on_menu_event(app_menu::on_event);
+    builder
         // Must be registered first. A second instance would track every game twice.
         .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
             // A login item that starts a second time stays out of sight, as
@@ -55,6 +60,48 @@ pub(crate) fn builder(log: tauri::plugin::TauriPlugin<tauri::Wry>) -> tauri::Bui
                 _ => {}
             }
         })
+}
+
+/// The menu bar of a Mac, which the desktops elsewhere do without.
+#[cfg_attr(
+    not(target_os = "macos"),
+    allow(dead_code, reason = "only a Mac shows the menu bar of an app")
+)]
+mod app_menu {
+    use tauri::menu::{Menu, MenuEvent, MenuItem, MenuItemKind, PredefinedMenuItem};
+    use tauri::{AppHandle, Emitter, Runtime};
+
+    use crate::constants::OPEN_SETTINGS_EVENT;
+    use crate::tray;
+
+    /// Id of Settings in the menu.
+    const SETTINGS: &str = "settings";
+    /// Where Settings goes in the menu of the app: under About and its line,
+    /// where Macs keep it.
+    const SETTINGS_POSITION: usize = 2;
+
+    /// Tauri's own menu bar, with Settings in the menu of the app.
+    pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
+        let menu = Menu::default(app)?;
+        if let Some(MenuItemKind::Submenu(app_menu)) = menu.items()?.into_iter().next() {
+            let settings =
+                MenuItem::with_id(app, SETTINGS, "Settings…", true, Some("CmdOrCtrl+,"))?;
+            let line = PredefinedMenuItem::separator(app)?;
+            app_menu.insert_items(&[&settings, &line], SETTINGS_POSITION)?;
+        }
+        Ok(menu)
+    }
+
+    /// Shows the window at Settings once Settings was picked.
+    pub fn on_event<R: Runtime>(app: &AppHandle<R>, event: MenuEvent) {
+        if event.id().as_ref() != SETTINGS {
+            return;
+        }
+        tray::show_main_window(app);
+        if let Err(error) = app.emit(OPEN_SETTINGS_EVENT, ()) {
+            log::warn!("could not open Settings: {error}");
+        }
+    }
 }
 
 /// Opens the core, starts tracking and creates the tray.

@@ -67,6 +67,9 @@ export const PAIRING_CHANGED_EVENT = "pairing-changed";
 /** Event the core sends when the look at start found new games. Same as FOUND_GAMES_EVENT in constants.rs. */
 export const FOUND_GAMES_EVENT = "found-games";
 
+/** Event the core sends when Settings in the app menu of a Mac was picked. Same as OPEN_SETTINGS_EVENT in constants.rs. */
+export const OPEN_SETTINGS_EVENT = "open-settings";
+
 // Updates
 
 /** How often a running app looks for a new version. The first look is right at start. */

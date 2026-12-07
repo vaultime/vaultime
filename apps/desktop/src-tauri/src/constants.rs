@@ -246,6 +246,9 @@ pub const WINDOW_WAYLAND_PANEL_PX: f64 = 64.0;
 /// waits before it takes the preset's size or hides, past the animation of
 /// macOS.
 pub const WINDOW_FULL_SCREEN_EXIT_WAIT: Duration = Duration::from_millis(1200);
+/// Event that tells the frontend to open Settings, as Settings in the app
+/// menu of a Mac asks. Same as `OPEN_SETTINGS_EVENT` in `lib/constants.ts`.
+pub const OPEN_SETTINGS_EVENT: &str = "open-settings";
 
 // Logging
 

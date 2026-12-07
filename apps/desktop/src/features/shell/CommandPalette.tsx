@@ -351,6 +351,8 @@ export function CommandPalette({
       <DialogPrimitive.Portal>
         <DialogPrimitive.Backdrop className="fixed inset-0 z-50 bg-ink/80 data-open:animate-in data-open:fade-in-0 data-closed:animate-out data-closed:fade-out-0" />
         <DialogPrimitive.Popup
+          // Tells it from the dialogs a shortcut that leaves the page waits for, see `dialogOpen`.
+          data-palette=""
           aria-label="Command palette"
           className={cn(
             "fixed z-50 flex flex-col overflow-hidden bg-surface outline-none data-open:animate-in data-open:fade-in-0 data-closed:animate-out data-closed:fade-out-0",
