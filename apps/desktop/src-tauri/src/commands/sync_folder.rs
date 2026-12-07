@@ -61,9 +61,13 @@ pub fn set_sync_folder(
     Ok(folder::root(&db).map(|root| root.to_string_lossy().into_owned()))
 }
 
-/// The newest backup of every PC in the sync folder.
+/// The newest backup of every PC in the sync folder, or why the folder
+/// cannot be read now, which the page shows in their place.
 #[tauri::command(async)]
 pub fn list_sync_folder_pcs(db: State<'_, Arc<Database>>) -> Result<Vec<FolderPc>, VaultimeError> {
+    if let Some(problem) = folder::reading_problem(&db) {
+        return Err(VaultimeError::Invalid(problem));
+    }
     folder::list_pcs(&db)
 }
 

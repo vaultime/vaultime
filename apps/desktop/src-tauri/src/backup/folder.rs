@@ -131,6 +131,36 @@ fn root_in(picked: &Path) -> PathBuf {
         .map_or_else(|| picked.join(SYNC_DIR), |entry| entry.path())
 }
 
+/// Why the sync folder cannot be read now, if it cannot, for the page to
+/// say in place of its backups: a drive or a network that is away, or a
+/// system that refuses Vaultime the folder.
+pub fn reading_problem(db: &Database) -> Option<String> {
+    let picked = picked(db)?;
+    let error = fs::read_dir(&picked)
+        .err()
+        .or_else(|| match fs::read_dir(root_in(&picked)) {
+            // The folder of the backups comes with the first one.
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => Some(error),
+            _ => None,
+        })?;
+    Some(match error.kind() {
+        std::io::ErrorKind::NotFound => {
+            "The sync folder is not there right now, as when its drive or network is away. Vaultime copies the newest backup in once it is back.".to_owned()
+        }
+        std::io::ErrorKind::PermissionDenied => refused(&error),
+        _ => format!("Vaultime cannot read the sync folder: {error}."),
+    })
+}
+
+/// What a refused folder says, on a Mac with where to allow it.
+fn refused(error: &std::io::Error) -> String {
+    if cfg!(target_os = "macos") {
+        "macOS does not let Vaultime open the sync folder. Allow it in System Settings, Privacy & Security, Files and Folders.".to_owned()
+    } else {
+        format!("Vaultime may not open the sync folder: {error}.")
+    }
+}
+
 /// The folder of `device_id` in the sync folder at `root`.
 fn pc_folder(root: &Path, device_id: &str) -> Result<PathBuf> {
     if !is_plain_name(device_id) {
@@ -1591,6 +1621,21 @@ mod tests {
         laptop.game("Hades", None);
         publish(&laptop.db, &back_up(&laptop)).unwrap();
         assert!(!root.join("laptop").exists());
+    }
+
+    #[test]
+    fn a_sync_folder_that_is_away_says_so() {
+        let laptop = Pc::new("laptop");
+        let picked = laptop.context.app_dir.join("Dropbox");
+        sync_folder(&laptop, &picked);
+        assert_eq!(
+            reading_problem(&laptop.db),
+            None,
+            "a folder without backups yet reads"
+        );
+        fs::remove_dir_all(&picked).unwrap();
+        let away = reading_problem(&laptop.db).unwrap();
+        assert!(away.contains("not there right now"), "{away}");
     }
 
     #[test]

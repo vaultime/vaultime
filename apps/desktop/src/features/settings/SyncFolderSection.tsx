@@ -47,6 +47,8 @@ export function SyncFolderSection({ onError }: { onError: (message: string | nul
   const autoBackup = get(SETTINGS.autoBackup);
   const [folder, setFolder] = useState<string | null>(null);
   const [pcs, setPcs] = useState<FolderPc[]>([]);
+  // Why the folder cannot be read now, said in place of its backups.
+  const [problem, setProblem] = useState<string | null>(null);
   // What is being read or changed: the folder, or a PC's merge or restore.
   const [busy, setBusy] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
@@ -70,11 +72,16 @@ export function SyncFolderSection({ onError }: { onError: (message: string | nul
   // Read again whenever the sessions change, as a merge changes what is due.
   useEffect(() => {
     let cancelled = false;
-    Promise.all([api.getSyncFolder(), api.listSyncFolderPcs()])
-      .then(([nextFolder, nextPcs]) => {
+    const listed = api.listSyncFolderPcs().then(
+      (found): [FolderPc[], string | null] => [found, null],
+      (error: unknown): [FolderPc[], string | null] => [[], describeError(error)],
+    );
+    Promise.all([api.getSyncFolder(), listed])
+      .then(([nextFolder, [nextPcs, nextProblem]]) => {
         if (cancelled) return;
         setFolder(nextFolder);
         setPcs(nextPcs);
+        setProblem(nextProblem);
       })
       .catch((error) => {
         if (!cancelled) onError(describeError(error));
@@ -104,6 +111,7 @@ export function SyncFolderSection({ onError }: { onError: (message: string | nul
       setFolder(await api.setSyncFolder(picked));
       const found = await api.listSyncFolderPcs();
       setPcs(found);
+      setProblem(null);
       // A PC that played nothing yet copies nothing, so a new one can restore first.
       setMessage(
         found.some((pc) => pc.this_pc)
@@ -124,6 +132,7 @@ export function SyncFolderSection({ onError }: { onError: (message: string | nul
       await api.setSyncFolder(null);
       setFolder(null);
       setPcs([]);
+      setProblem(null);
       setMessage(`The backups stay in the folder. New ones stay on this ${DEVICE}.`);
     });
 
@@ -212,7 +221,12 @@ export function SyncFolderSection({ onError }: { onError: (message: string | nul
           </PageRow>
         );
       })}
-      {folder && pcs.length === 0 && <p className="py-3 text-sm text-faint">No backups in the folder yet.</p>}
+      {folder && problem && (
+        <Notice tone="warning" className="mt-4 [overflow-wrap:anywhere]">
+          {problem}
+        </Notice>
+      )}
+      {folder && !problem && pcs.length === 0 && <p className="py-3 text-sm text-faint">No backups in the folder yet.</p>}
       {message && <Notice className="mt-5">{message}</Notice>}
       {restoring && (
         <RestorePreview

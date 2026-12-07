@@ -103,6 +103,16 @@ describe("the sync folder in Settings", () => {
     expect(screen.getByText(/Choose the same folder on your other PCs/)).toBeTruthy();
   });
 
+  it("says why a folder that is away cannot be read instead of finding no backups", async () => {
+    vi.mocked(api.getSyncFolder).mockResolvedValue(FOLDER);
+    vi.mocked(api.listSyncFolderPcs).mockRejectedValue("The sync folder is not there right now.");
+    renderSection();
+
+    expect(await screen.findByText("The sync folder is not there right now.")).toBeTruthy();
+    expect(screen.getByText(FOLDER)).toBeTruthy();
+    expect(screen.queryByText("No backups in the folder yet.")).toBeNull();
+  });
+
   it("says no new backup reaches the folder while automatic backups are off", async () => {
     vi.mocked(api.getSyncFolder).mockResolvedValue(FOLDER);
     vi.mocked(api.listSyncFolderPcs).mockResolvedValue([]);
