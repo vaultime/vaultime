@@ -30,11 +30,18 @@ pub fn get_auto_backup_folder(
         .into_owned()
 }
 
+/// The backup history, newest first, and while automatic backups fail why
+/// first.
 #[tauri::command(async)]
 pub fn list_backup_snapshots(
     db: State<'_, Arc<Database>>,
+    app_context: State<'_, AppContext>,
 ) -> Result<Vec<BackupSnapshot>, VaultimeError> {
-    backup_snapshots::list_snapshots(&db, BACKUP_HISTORY_LIMIT)
+    let mut snapshots = backup_snapshots::list_snapshots(&db, BACKUP_HISTORY_LIMIT)?;
+    if let Some(failed) = backup::auto::failed_check(&db, &app_context.app_dir) {
+        snapshots.insert(0, failed);
+    }
+    Ok(snapshots)
 }
 
 #[tauri::command(async)]

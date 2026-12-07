@@ -9,9 +9,10 @@
 //! to the folder the player picked, the others stay in the data folder, so
 //! a drive that is away or slow never holds up a merge or a paired device.
 
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime};
 
 use chrono::{NaiveDateTime, Utc};
@@ -27,6 +28,7 @@ use crate::constants::{
     RESTORE_SAFETY_BACKUP_PREFIX, SAFETY_BACKUP_KEEP, SAFETY_BACKUP_PREFIX,
 };
 use crate::db::connection::Database;
+use crate::db::models::BackupSnapshot;
 use crate::db::repo::{backup_snapshots, settings};
 use crate::error::{Result, VaultimeError};
 use crate::integrity;
@@ -90,16 +92,62 @@ pub fn enabled(db: &Database) -> bool {
 /// ledger lock of `ledger_moves`, never before it.
 static RUNNING: Mutex<()> = Mutex::new(());
 
+/// When the last daily check failed and why, by the data folder of the
+/// app, until a later one gets through, for the backup history to show.
+static FAILED: LazyLock<Mutex<HashMap<PathBuf, (String, String)>>> = LazyLock::new(Mutex::default);
+
 /// Makes an automatic backup when the newest one is at least `min_age` old
 /// and holds less than this one would, then deletes all but the newest few,
-/// and copies it into the sync folder. Returns the new backup, if any.
+/// and copies it into the sync folder. Returns the new backup, if any. A
+/// failure is kept for `failed_check`.
 pub fn back_up_if_due(
     db: &Database,
     asset_manager: &AssetManager,
     app_context: &AppContext,
     min_age: Duration,
 ) -> Result<Option<LocalBackupSummary>> {
-    back_up(db, asset_manager, app_context, min_age, false)
+    let done = back_up(db, asset_manager, app_context, min_age, false);
+    let mut failed = FAILED.lock().unwrap_or_else(PoisonError::into_inner);
+    match &done {
+        Ok(_) => failed.remove(&app_context.app_dir),
+        Err(error) => failed.insert(
+            app_context.app_dir.clone(),
+            (
+                Utc::now().format(HISTORY_TIME_FORMAT).to_string(),
+                error.user_message(),
+            ),
+        ),
+    };
+    done
+}
+
+/// How the backup history writes a time, as SQLite's `datetime` does.
+const HISTORY_TIME_FORMAT: &str = "%Y-%m-%d %H:%M:%S";
+
+/// The entry the backup history shows first while the daily checks of the
+/// app at `app_dir` fail: when the last one did, why and what to do.
+pub fn failed_check(db: &Database, app_dir: &Path) -> Option<BackupSnapshot> {
+    let (at, problem) = FAILED
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get(app_dir)
+        .cloned()?;
+    let next = if cfg!(desktop) {
+        "Vaultime tries again within the hour, or pick another folder with Change."
+    } else {
+        "Vaultime tries again within the hour."
+    };
+    Some(BackupSnapshot {
+        id: format!("failed-{at}"),
+        created_at: at,
+        source_device_id: None,
+        checksum: String::new(),
+        remote_path: Some(folder(db, app_dir).to_string_lossy().into_owned()),
+        restore_point_label: Some(format!(
+            "Automatic backup failed: {}. {next}",
+            problem.trim_end_matches('.')
+        )),
+    })
 }
 
 /// The check when the app starts. On a desktop it backs up as quitting would
@@ -1123,6 +1171,44 @@ mod tests {
         check();
         assert_eq!(there(&older), SAFETY_BACKUP_KEEP - 1);
         assert_eq!(backups_of(&data, &BEFORE_MERGE).len(), SAFETY_BACKUP_KEEP);
+    }
+
+    #[test]
+    fn a_daily_backup_that_fails_shows_first_in_the_history_until_one_gets_through() {
+        let pc = crate::backup::testing::Pc::new("study");
+        let blocked = pc.context.app_dir.join("blocked");
+        fs::write(&blocked, b"a file where the folder should be").unwrap();
+        let picked = blocked.join("backups");
+        settings::set_setting(
+            &pc.db,
+            AUTO_BACKUP_FOLDER_SETTING,
+            &picked.to_string_lossy(),
+        )
+        .unwrap();
+        let game = pc.game("Hades", None);
+        pc.play(&game, 30);
+
+        assert!(back_up_if_due(&pc.db, &pc.assets, &pc.context, Duration::ZERO).is_err());
+        let failed = failed_check(&pc.db, &pc.context.app_dir).unwrap();
+        let label = failed.restore_point_label.unwrap();
+        assert!(
+            label.starts_with("Automatic backup failed: Could not create the backup folder"),
+            "{label}"
+        );
+        assert!(
+            label.ends_with("pick another folder with Change."),
+            "{label}"
+        );
+        assert_eq!(
+            failed.remote_path,
+            Some(picked.to_string_lossy().into_owned())
+        );
+
+        fs::remove_file(&blocked).unwrap();
+        back_up_if_due(&pc.db, &pc.assets, &pc.context, Duration::ZERO)
+            .unwrap()
+            .unwrap();
+        assert!(failed_check(&pc.db, &pc.context.app_dir).is_none());
     }
 
     #[test]

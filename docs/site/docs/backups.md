@@ -21,7 +21,7 @@ Restore from a backup
 Restore from a file
 : The same for a backup saved as one zip file, like one a phone saved.
 
-**History** lists the latest backups with their time.
+**History** lists the latest backups with their time. While automatic backups fail, as when their folder is on a drive that is away, it says so first, with why, until one gets through.
 
 Automatic backups keep an image that did not change in one file they share. When a new backup finds that file damaged or gone, it copies the image afresh and puts the sound copy back into every backup of this PC in that folder, so restoring an older one brings the image back.
 
