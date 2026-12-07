@@ -59,6 +59,12 @@ describe("LoginItemRow", () => {
     expect((await screen.findByRole("switch", { name: /Start when you log in/ })).getAttribute("aria-checked")).toBe("true");
   });
 
+  it("says a copy macOS moved cannot start at login and what helps", () => {
+    renderRow("moved");
+    expect(loginSwitch().hasAttribute("data-disabled")).toBe(true);
+    expect(screen.getByText(/Move Vaultime to Applications and open it from there\./)).toBeTruthy();
+  });
+
   it("turns back and says why when the change fails", async () => {
     vi.mocked(enableAutostart).mockRejectedValueOnce(new Error("the login item could not be written"));
     renderRow("off");

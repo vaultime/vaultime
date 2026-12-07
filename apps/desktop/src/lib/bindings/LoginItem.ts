@@ -4,4 +4,4 @@
  * Whether Vaultime starts when the player logs in, as the settings page
  * shows it.
  */
-export type LoginItem = "on" | "off" | "blocked";
+export type LoginItem = "on" | "off" | "blocked" | "moved";

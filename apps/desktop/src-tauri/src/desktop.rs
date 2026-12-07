@@ -279,15 +279,20 @@ pub enum LoginItem {
     /// macOS keeps it from starting, as the player turned it off in System
     /// Settings, where only they can turn it on again.
     Blocked,
+    /// This copy runs from where macOS moved it to start it, which a login
+    /// item cannot start, as macOS removes it after a restart.
+    Moved,
 }
 
 /// The login item as the system has it: off where the desktop turned it
 /// off, which the switch undoes on Linux by writing the item anew and only
-/// System Settings undoes on a Mac.
+/// System Settings undoes on a Mac. A copy macOS moved can start none.
 pub(crate) fn login_item(app: &tauri::AppHandle) -> LoginItem {
     use tauri_plugin_autostart::ManagerExt;
 
-    if !app.autolaunch().is_enabled().unwrap_or(false) {
+    if std::env::current_exe().is_ok_and(|exe| moved_by_macos(&exe)) {
+        LoginItem::Moved
+    } else if !app.autolaunch().is_enabled().unwrap_or(false) {
         LoginItem::Off
     } else if !turned_off_by_desktop(app) {
         LoginItem::On

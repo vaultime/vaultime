@@ -23,6 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Closing in full screen goes back to the desktop.** The window leaves full screen before it waits in the menu bar, instead of leaving an empty black Space behind, and stays if you bring it back meanwhile.
 - **Open Vaultime works after Hide.** After Cmd+H, or Hide Others in another app, **Open Vaultime** in the menu bar brought nothing back.
 - **A start at login leaves the app in front alone.** When your Mac starts Vaultime at login, it no longer takes the focus and the menu bar. Its icons in the Dock and the menu bar come up as before and open the window.
+- **A start from the disk image keeps the login item.** Vaultime opened from the disk image or from Downloads runs from a copy that macOS removes when the Mac restarts. Such a start no longer points a working login item at that copy, and Start when you log in says to move Vaultime to Applications and open it from there.
 
 ### Cloud backup
 

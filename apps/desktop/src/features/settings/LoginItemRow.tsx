@@ -9,10 +9,15 @@ import { disableAutostart, enableAutostart, loginItem, openLoginItems } from "@/
 import type { LoginItem } from "@/lib/types";
 import { describeError } from "@/lib/utils";
 
+/** Why a copy macOS moved to start it cannot start at login, and what helps. */
+const MOVED_HINT =
+  "macOS opened this copy from a place it clears when your Mac restarts, so it cannot start when you log in. Move Vaultime to Applications and open it from there.";
+
 /**
  * The switch that starts Vaultime when the player logs in, as the system's
  * own settings have it. Where the player turned Vaultime off in System
  * Settings of a Mac, only they can turn it on there, so the row leads there.
+ * A copy macOS moved to start it says to move Vaultime first.
  */
 export function LoginItemRow({
   initial,
@@ -65,9 +70,15 @@ export function LoginItemRow({
       </PageRow>
     );
   }
+  const moved = state === "moved";
   return (
-    <PageRow label={label} htmlFor="autostart" hint={hint}>
-      <Switch id="autostart" checked={state === "on"} onCheckedChange={(checked) => void change(checked)} />
+    <PageRow label={label} htmlFor="autostart" hint={moved ? MOVED_HINT : hint}>
+      <Switch
+        id="autostart"
+        checked={state === "on"}
+        disabled={moved}
+        onCheckedChange={(checked) => void change(checked)}
+      />
     </PageRow>
   );
 }
