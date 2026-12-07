@@ -1,0 +1,267 @@
+// SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! A backup taken while the ledger lock is held and written after it, so a
+//! folder that is slow or away holds up no merge, restore or upload.
+
+use std::fs;
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use log::warn;
+use walkdir::WalkDir;
+
+use super::{
+    Described, LocalBackupManifest, LocalBackupSummary, copy_artwork, copy_hashed, create_dir,
+    export_database_snapshot, put_manifest_in_place, summary_from_manifest, write_passing_manifest,
+};
+use crate::AppContext;
+use crate::assets::AssetManager;
+use crate::constants::{ASSET_CACHE_DIR, BACKUP_SNAPSHOT_DIR, DATABASE_FILE};
+use crate::db::connection::Database;
+use crate::error::{Result, VaultimeError};
+
+/// What a backup holds, taken while the ledger lock is held: a copy of the
+/// database, and the artwork as hard links, or as copies where links do not
+/// work, in a folder of its own beside the artwork, with what its manifest
+/// says. The links keep each image as it was, as an image only ever moves
+/// into the artwork whole, and leave no file of the artwork open, which a
+/// restore that swaps the artwork trips over on Windows. The folder goes
+/// when this drops.
+pub(crate) struct Taken {
+    folder: PathBuf,
+    described: Described,
+}
+
+impl Taken {
+    /// Takes what a backup of `db` and the artwork of `asset_manager` holds
+    /// now, which `fingerprint` describes, read under the same lock. The
+    /// caller holds the ledger lock, as a restore moves the ledger and swaps
+    /// the artwork, and the artwork is linked while no image moves in.
+    pub(crate) fn take(
+        db: &Database,
+        asset_manager: &AssetManager,
+        app_context: &AppContext,
+        fingerprint: String,
+    ) -> Result<Self> {
+        let cache_dir = asset_manager.cache_dir();
+        let described = Described::of(db, app_context, fingerprint)?;
+        let folder = snapshots(&app_context.app_dir).join(&described.backup_id);
+        create_dir(&folder)?;
+        let taken = Self { folder, described };
+        export_database_snapshot(db, &taken.folder.join(DATABASE_FILE))?;
+        let _swap = crate::assets::swapping_cache();
+        link_artwork(cache_dir, &taken.folder.join(ASSET_CACHE_DIR))?;
+        Ok(taken)
+    }
+
+    /// The PC the backup names.
+    pub(crate) fn device_id(&self) -> &str {
+        &self.described.device_id
+    }
+
+    /// Writes the backup into `destination_dir` as `<prefix>-<timestamp>`,
+    /// by when it was taken, and links artwork that `previous_backup` holds
+    /// unchanged from there, all but putting its manifest in place, which
+    /// `Written::finish` does. Once, as the database moves into it.
+    pub(crate) fn write(
+        &self,
+        destination_dir: &Path,
+        prefix: &str,
+        previous_backup: Option<&Path>,
+    ) -> Result<Written> {
+        let backup_dir = self.described.make_dir(destination_dir, prefix)?;
+        let staged = self.folder.join(DATABASE_FILE);
+        let database = backup_dir.join(DATABASE_FILE);
+        // A folder on another volume, like one the player picked, gets a copy.
+        if fs::rename(&staged, &database).is_err() {
+            copy_hashed(&staged, &database)?;
+        }
+        let artwork = copy_artwork(
+            &self.folder.join(ASSET_CACHE_DIR),
+            &backup_dir,
+            previous_backup,
+        )?;
+        let manifest = self.described.manifest(&backup_dir, artwork)?;
+        write_passing_manifest(&backup_dir, &manifest)?;
+        Ok(Written {
+            backup_dir,
+            manifest,
+        })
+    }
+}
+
+impl Drop for Taken {
+    fn drop(&mut self) {
+        if let Err(error) = fs::remove_dir_all(&self.folder)
+            && error.kind() != ErrorKind::NotFound
+        {
+            warn!("could not clear {}: {error}", self.folder.display());
+        }
+    }
+}
+
+/// A backup written but for its manifest, which waits beside it under a
+/// passing name, so the backup counts as unfinished until `finish`.
+pub(crate) struct Written {
+    backup_dir: PathBuf,
+    manifest: LocalBackupManifest,
+}
+
+impl Written {
+    /// Puts the manifest in place, which makes the backup whole.
+    pub(crate) fn finish(self) -> Result<LocalBackupSummary> {
+        put_manifest_in_place(&self.backup_dir)?;
+        Ok(summary_from_manifest(&self.manifest, &self.backup_dir))
+    }
+}
+
+/// Links every image of the artwork at `cache_dir` into `folder`, or copies
+/// it where links do not work, as on FAT, never a thumbnail or colors, which
+/// no backup holds. An image deleted meanwhile is left out.
+fn link_artwork(cache_dir: &Path, folder: &Path) -> Result<()> {
+    if !cache_dir.exists() {
+        return Ok(());
+    }
+    let failed = |error: &dyn std::fmt::Display| {
+        VaultimeError::Backup(format!(
+            "failed to take the artwork {} for a backup: {error}",
+            cache_dir.display()
+        ))
+    };
+    for entry in WalkDir::new(cache_dir).min_depth(1) {
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(error)
+                if error.io_error().map(std::io::Error::kind) == Some(ErrorKind::NotFound) =>
+            {
+                continue;
+            }
+            Err(error) => return Err(failed(&error)),
+        };
+        let relative = entry
+            .path()
+            .strip_prefix(cache_dir)
+            .map_err(|error| failed(&error))?;
+        let target = folder.join(relative);
+        if entry.file_type().is_dir() {
+            create_dir(&target)?;
+            continue;
+        }
+        if crate::assets::art::is_derived(entry.path()) {
+            continue;
+        }
+        if let Some(parent) = target.parent() {
+            create_dir(parent)?;
+        }
+        let linked = fs::hard_link(entry.path(), &target).or_else(|refused| {
+            if refused.kind() != ErrorKind::NotFound {
+                note_links_refused(&refused);
+            }
+            fs::copy(entry.path(), &target).map(|_| ())
+        });
+        match linked {
+            Err(error) if error.kind() != ErrorKind::NotFound => return Err(failed(&error)),
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// Whether the artwork took no hard link in this run.
+static LINKS_REFUSED: AtomicBool = AtomicBool::new(false);
+
+/// Says once per run that the artwork takes no hard links, as Android's
+/// rules for app data may refuse them, so backups copy it while the ledger
+/// lock is held.
+fn note_links_refused(error: &std::io::Error) {
+    if !LINKS_REFUSED.swap(true, Ordering::Relaxed) {
+        warn!("the artwork takes no hard links, so backups copy it: {error}");
+    }
+}
+
+/// Where backups take what they hold beside the artwork in the data folder
+/// at `app_dir`, each in a folder of its own.
+fn snapshots(app_dir: &Path) -> PathBuf {
+    app_dir.join(BACKUP_SNAPSHOT_DIR)
+}
+
+/// Clears what a backup that was cut short took beside the artwork in the
+/// data folder at `app_dir`, at a start, before any backup runs.
+pub(super) fn sweep(app_dir: &Path) {
+    let folder = snapshots(app_dir);
+    if let Err(error) = fs::remove_dir_all(&folder)
+        && error.kind() != ErrorKind::NotFound
+    {
+        warn!("could not clear {}: {error}", folder.display());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::backup::testing::Pc;
+
+    #[test]
+    fn what_a_backup_cut_short_took_goes_at_the_next_start() {
+        let pc = Pc::new("desktop");
+        let game = pc.game("Hades", None);
+        pc.play(&game, 30);
+        let taken = {
+            let _ledger = crate::backup::ledger_moves(&pc.db);
+            let fingerprint =
+                crate::backup::fingerprint::of_backup(&pc.db, pc.assets.cache_dir()).unwrap();
+            Taken::take(&pc.db, &pc.assets, &pc.context, fingerprint).unwrap()
+        };
+        let folder = taken.folder.clone();
+        // Vaultime ends while the backup writes, so nothing clears it.
+        std::mem::forget(taken);
+        assert!(folder.join(DATABASE_FILE).is_file());
+        sweep(&pc.context.app_dir);
+        assert!(!folder.exists());
+    }
+
+    #[test]
+    fn what_was_taken_stays_as_it_was_and_holds_no_file_of_the_artwork_open() {
+        let pc = Pc::new("desktop");
+        let game = pc.game("Hades", None);
+        pc.play(&game, 30);
+        let art = pc.assets.cache_dir().join(&game);
+        fs::create_dir_all(&art).unwrap();
+        fs::write(art.join("cover.jpg"), b"cover").unwrap();
+        fs::write(art.join("cover.thumb.jpg"), b"thumbnail").unwrap();
+        let taken = {
+            let _ledger = crate::backup::ledger_moves(&pc.db);
+            let fingerprint =
+                crate::backup::fingerprint::of_backup(&pc.db, pc.assets.cache_dir()).unwrap();
+            Taken::take(&pc.db, &pc.assets, &pc.context, fingerprint).unwrap()
+        };
+        let linked = taken.folder.join(ASSET_CACHE_DIR).join(&game);
+        assert!(!linked.join("cover.thumb.jpg").exists());
+
+        // A restore swaps the artwork while the backup reads an image.
+        let reading = fs::File::open(linked.join("cover.jpg")).unwrap();
+        let aside = pc.context.app_dir.join("previous-artwork");
+        fs::rename(pc.assets.cache_dir(), &aside).unwrap();
+        fs::create_dir_all(pc.assets.cache_dir()).unwrap();
+        drop(reading);
+        fs::remove_dir_all(&aside).unwrap();
+        assert_eq!(fs::read(linked.join("cover.jpg")).unwrap(), b"cover");
+
+        let folder = pc.context.app_dir.join("nas");
+        fs::create_dir_all(&folder).unwrap();
+        let written = taken.write(&folder, "vaultime-auto", None).unwrap();
+        let backup = written.backup_dir.clone();
+        assert!(!backup.join(crate::backup::BACKUP_MANIFEST_FILE).exists());
+        let summary = written.finish().unwrap();
+        assert_eq!(summary.sessions_count, 1);
+        assert_eq!(summary.asset_file_count, 1);
+        let staging = taken.folder.clone();
+        drop(taken);
+        assert!(!staging.exists());
+        crate::backup::import_local_backup(&pc.db, &pc.assets, &pc.context, &backup, false)
+            .unwrap();
+        assert_eq!(fs::read(art.join("cover.jpg")).unwrap(), b"cover");
+    }
+}

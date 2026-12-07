@@ -18,6 +18,7 @@ use std::time::{Duration, SystemTime};
 use chrono::{NaiveDateTime, Utc};
 use log::{info, warn};
 
+use super::taken::Taken;
 use super::{BACKUP_MANIFEST_FILE, DATABASE_FILE, LocalBackupSummary, export_backup_to};
 use crate::AppContext;
 use crate::assets::AssetManager;
@@ -233,7 +234,7 @@ fn back_up(
                 info!("nothing changed since the backup {}", newest.display());
                 None
             }
-            _ => write_backup(db, asset_manager, app_context, &folder, &DAILY).map(Some)?,
+            _ => write_daily(db, asset_manager, app_context, &folder, fingerprint).map(Some)?,
         }
     };
     let newest = made
@@ -427,9 +428,11 @@ pub(crate) fn back_up_now(
     asset_manager: &AssetManager,
     app_context: &AppContext,
 ) -> Result<LocalBackupSummary> {
-    let _running = running();
     let folder = made_folder(db, app_context)?;
-    write_backup(db, asset_manager, app_context, &folder, &DAILY)
+    let _ledger = super::ledger_moves(db);
+    let _running = running();
+    let fingerprint = super::fingerprint::of_backup(db, asset_manager.cache_dir())?;
+    write_daily(db, asset_manager, app_context, &folder, fingerprint)
 }
 
 /// Copies an automatic backup into the sync folder now, as when the player
@@ -455,7 +458,7 @@ pub fn back_up_to_sync_folder(
         match newest {
             Some(newest) if noted.as_ref() == Some(&fingerprint) => newest,
             _ => PathBuf::from(
-                write_backup(db, asset_manager, app_context, &folder, &DAILY)?.backup_path,
+                write_daily(db, asset_manager, app_context, &folder, fingerprint)?.backup_path,
             ),
         }
     };
@@ -491,6 +494,27 @@ fn made(folder: PathBuf) -> Result<PathBuf> {
         ))
     })?;
     Ok(folder)
+}
+
+/// Writes a daily backup into `folder` from what `Taken` takes of the
+/// database and the artwork, which `fingerprint` describes. The caller holds
+/// the ledger lock and `RUNNING`.
+fn write_daily(
+    db: &Database,
+    asset_manager: &AssetManager,
+    app_context: &AppContext,
+    folder: &Path,
+    fingerprint: String,
+) -> Result<LocalBackupSummary> {
+    let taken = Taken::take(db, asset_manager, app_context, fingerprint)?;
+    let previous = newest_among(folder, taken.device_id(), &KINDS);
+    let summary = taken
+        .write(folder, DAILY.prefix, previous.as_deref())?
+        .finish()?;
+    note(db, &summary, &DAILY);
+    prune(folder, &DAILY, &summary.source_device_id);
+    info!("automatic backup written to {}", summary.backup_path);
+    Ok(summary)
 }
 
 fn write_backup(

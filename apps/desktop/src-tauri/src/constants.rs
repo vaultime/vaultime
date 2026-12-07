@@ -199,6 +199,9 @@ pub const ASSET_CACHE_DIR: &str = "asset-cache";
 /// moves in whole, so the cache never holds a file that is still open, which
 /// a restore that swaps the cache trips over on Windows.
 pub const ASSET_STAGING_DIR: &str = "asset-staging";
+/// Folder beside the artwork cache where a daily backup keeps what it took
+/// under the ledger lock until it is written, see `backup::taken`.
+pub const BACKUP_SNAPSHOT_DIR: &str = "backup-snapshot";
 
 // Device
 

@@ -93,6 +93,7 @@ mod files;
 mod manifest;
 mod restore;
 mod snapshot;
+mod taken;
 
 use checks::check_plain_schema;
 pub(crate) use checks::open_staged_database;
@@ -113,8 +114,10 @@ use manifest::checks_out;
 use manifest::intact_artwork;
 use manifest::is_intact;
 use manifest::load_and_validate_manifest;
+use manifest::put_manifest_in_place;
 use manifest::read_manifest;
 use manifest::write_manifest;
+use manifest::write_passing_manifest;
 use restore::create_dir;
 use restore::restore_from_staging;
 use snapshot::export_database_snapshot;
@@ -209,6 +212,7 @@ pub fn sweep(app_dir: &Path) {
     folder::sweep(app_dir);
     packed::sweep(app_dir);
     paired::sweep(app_dir);
+    taken::sweep(app_dir);
 }
 
 /// Writes a backup folder named `<prefix>-<timestamp>` into `destination_dir`.
