@@ -51,7 +51,7 @@ Below the folder, every PC with a backup there has a row:
 - **Merge** brings in another PC's sessions the first time, with the same dialog as any [merge](several-pcs.md#merge-another-pc). After that its newer backups come in by themselves within the hour, each time you open the window or come back to it, and right after a restore, as from the cloud.
 - **Restore** replaces this PC's history with that backup, after the same preview as a local restore. On a new install it sets the PC up again, see [Several PCs](several-pcs.md#setting-a-pc-up-again).
 
-A folder that is away, like a drive that is unplugged, or one the system does not let Vaultime open says so in place of the rows. On a Mac, allow Vaultime the folder in System Settings, Privacy & Security, Files and Folders.
+A folder that is away, like a drive that is unplugged, or one the system does not let Vaultime open says so in place of the rows. On a Mac, allow Vaultime the folder in System Settings, Privacy & Security, Files and Folders. When the newest backup of this PC did not get into the folder, the section says why until one does.
 
 A backup the sync service is still bringing in fails its check and waits for the next look. One whose images are not all there yet waits for them up to an hour, then comes in without the missing ones, which come at a later look once they arrived.
 

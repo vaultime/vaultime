@@ -62,13 +62,24 @@ pub fn set_sync_folder(
 }
 
 /// The newest backup of every PC in the sync folder, or why the folder
-/// cannot be read now, which the page shows in their place.
+/// cannot be read now, which the page shows in their place. Why the last
+/// backup of this PC did not get there goes on its row, on the first row
+/// while it has none there, or in their place when there are none.
 #[tauri::command(async)]
 pub fn list_sync_folder_pcs(db: State<'_, Arc<Database>>) -> Result<Vec<FolderPc>, VaultimeError> {
     if let Some(problem) = folder::reading_problem(&db) {
         return Err(VaultimeError::Invalid(problem));
     }
-    folder::list_pcs(&db)
+    let mut pcs = folder::list_pcs(&db)?;
+    if let Some(problem) = folder::publish_problem(&db) {
+        // The others stay, to merge and restore.
+        let row = pcs.iter().position(|pc| pc.this_pc).unwrap_or(0);
+        match pcs.get_mut(row) {
+            Some(row) => row.problem = Some(problem),
+            None => return Err(VaultimeError::Invalid(problem)),
+        }
+    }
+    Ok(pcs)
 }
 
 /// What merging the newest sync folder backup of a PC would bring in.

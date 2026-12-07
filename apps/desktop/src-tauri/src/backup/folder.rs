@@ -66,6 +66,10 @@ static WAITING: Waiting = LazyLock::new(Mutex::default);
 /// see `images_still_coming`.
 static IMAGES_AWAITED: LazyLock<Mutex<HashMap<String, Instant>>> = LazyLock::new(Mutex::default);
 
+/// Why the last copy into a sync folder failed, by the folder the player
+/// picked, until one gets there, for the page to show beside the log.
+static PUBLISH_PROBLEMS: LazyLock<Mutex<HashMap<PathBuf, String>>> = LazyLock::new(Mutex::default);
+
 /// The newest backup of a PC in the sync folder.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(export))]
@@ -84,6 +88,11 @@ pub struct FolderPc {
     /// Whether the backup is another one than the one merged from the sync
     /// folder last, and not older than one merged here another way.
     pub newer: bool,
+    /// Why this PC's newest backup did not reach the folder, while the last
+    /// copy failed: on this PC's row, or on the first while it has none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub problem: Option<String>,
 }
 
 /// What `pc.json` tells the other PCs about the PC whose folder it is in.
@@ -184,12 +193,44 @@ pub(super) fn is_checksum(text: &str) -> bool {
 /// and the images none of them shows. Does nothing without a sync folder.
 /// A backup there already gets only what went missing there, and the name
 /// of this PC only when it changed. It never makes the picked folder, so a
-/// drive that is away does not fill up here instead.
+/// drive that is away does not fill up here instead. A failure is kept for
+/// `publish_problem`.
 pub fn publish(db: &Database, backup: &Path) -> Result<()> {
     let _publishing = PUBLISHING.lock().unwrap_or_else(PoisonError::into_inner);
     let Some(picked) = picked(db) else {
         return Ok(());
     };
+    let published = copy_into(db, &picked, backup);
+    let mut problems = PUBLISH_PROBLEMS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    match &published {
+        Ok(()) => problems.remove(&picked),
+        Err(error) => problems.insert(picked, error.user_message()),
+    };
+    published
+}
+
+/// Why this PC's newest backup did not reach the sync folder, while the
+/// last copy into it failed.
+pub fn publish_problem(db: &Database) -> Option<String> {
+    let picked = picked(db)?;
+    let problem = PUBLISH_PROBLEMS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get(&picked)
+        .cloned()?;
+    Some(format!(
+        concat!(
+            "The newest backup of this ",
+            device!(),
+            " did not reach the sync folder: {}."
+        ),
+        problem.trim_end_matches('.')
+    ))
+}
+
+fn copy_into(db: &Database, picked: &Path, backup: &Path) -> Result<()> {
     if !picked.is_dir() {
         return Err(VaultimeError::Backup(format!(
             "the sync folder {} is not there",
@@ -202,7 +243,7 @@ pub fn publish(db: &Database, backup: &Path) -> Result<()> {
     if !super::holds_own(db)? {
         return Ok(());
     }
-    let own = pc_folder(&root_in(&picked), &manifest.source_device_id)?;
+    let own = pc_folder(&root_in(picked), &manifest.source_device_id)?;
     let name = backup
         .file_name()
         .and_then(|name| name.to_str())
@@ -441,6 +482,7 @@ pub fn list_pcs(db: &Database) -> Result<Vec<FolderPc>> {
             merged_before: trusted.contains(&device_id),
             backup_created_at: manifest.created_at,
             device_id,
+            problem: None,
         });
     }
     pcs.sort_by(|a, b| {
@@ -1621,6 +1663,27 @@ mod tests {
         laptop.game("Hades", None);
         publish(&laptop.db, &back_up(&laptop)).unwrap();
         assert!(!root.join("laptop").exists());
+    }
+
+    #[test]
+    fn a_copy_that_fails_is_kept_for_the_page() {
+        let laptop = Pc::new("laptop");
+        let root = sync_folder(&laptop, &laptop.context.app_dir.join("Dropbox"));
+        played(&laptop);
+        let backup = back_up(&laptop);
+        // A file where this PC's folder goes, so nothing can be copied in.
+        fs::create_dir_all(&root).unwrap();
+        fs::write(root.join("laptop"), b"in the way").unwrap();
+        assert!(publish(&laptop.db, &backup).is_err());
+        let problem = publish_problem(&laptop.db).unwrap();
+        assert!(
+            problem.starts_with(concat!("The newest backup of this ", device!())),
+            "{problem}"
+        );
+
+        fs::remove_file(root.join("laptop")).unwrap();
+        publish(&laptop.db, &backup).unwrap();
+        assert_eq!(publish_problem(&laptop.db), None);
     }
 
     #[test]

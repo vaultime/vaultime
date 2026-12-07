@@ -113,6 +113,30 @@ describe("the sync folder in Settings", () => {
     expect(screen.queryByText("No backups in the folder yet.")).toBeNull();
   });
 
+  it("shows why this PC's newest backup did not reach the folder beside the backups there", async () => {
+    vi.mocked(api.getSyncFolder).mockResolvedValue(FOLDER);
+    const problem = "The newest backup of this PC did not reach the sync folder: the disk is full.";
+    vi.mocked(api.listSyncFolderPcs).mockResolvedValue([
+      pc("desktop", "Desktop", { this_pc: true, problem }),
+      pc("laptop", "Laptop"),
+    ]);
+    renderSection();
+
+    expect(await screen.findByText(problem)).toBeTruthy();
+    expect(screen.getByText("Desktop, this PC")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Merge Laptop" })).toBeTruthy();
+  });
+
+  it("keeps the other PCs to merge while this one has no backup in the folder yet", async () => {
+    vi.mocked(api.getSyncFolder).mockResolvedValue(FOLDER);
+    const problem = "The newest backup of this PC did not reach the sync folder: the folder is read-only.";
+    vi.mocked(api.listSyncFolderPcs).mockResolvedValue([pc("laptop", "Laptop", { problem })]);
+    renderSection();
+
+    expect(await screen.findByText(problem)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Merge Laptop" })).toBeTruthy();
+  });
+
   it("says no new backup reaches the folder while automatic backups are off", async () => {
     vi.mocked(api.getSyncFolder).mockResolvedValue(FOLDER);
     vi.mocked(api.listSyncFolderPcs).mockResolvedValue([]);

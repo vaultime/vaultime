@@ -21,4 +21,9 @@ merged_before: boolean,
  * Whether the backup is another one than the one merged from the sync
  * folder last, and not older than one merged here another way.
  */
-newer: boolean, };
+newer: boolean, 
+/**
+ * Why this PC's newest backup did not reach the folder, while the last
+ * copy failed: on this PC's row, or on the first while it has none.
+ */
+problem?: string, };

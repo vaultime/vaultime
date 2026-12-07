@@ -163,6 +163,9 @@ export function SyncFolderSection({ onError }: { onError: (message: string | nul
       setMessage(await finishRestore("Backup", summary));
     });
 
+  // Why this PC's newest backup did not reach the folder, which the others then lack.
+  const copyProblem = pcs.find((pc) => pc.problem)?.problem;
+
   return (
     <PageSection title="Sync folder" description={`Your ${ANY_DEVICE}s share backups and play through a folder that syncs.`}>
       <PageRow
@@ -221,9 +224,9 @@ export function SyncFolderSection({ onError }: { onError: (message: string | nul
           </PageRow>
         );
       })}
-      {folder && problem && (
+      {folder && (problem ?? copyProblem) && (
         <Notice tone="warning" className="mt-4 [overflow-wrap:anywhere]">
-          {problem}
+          {problem ?? copyProblem}
         </Notice>
       )}
       {folder && !problem && pcs.length === 0 && <p className="py-3 text-sm text-faint">No backups in the folder yet.</p>}
