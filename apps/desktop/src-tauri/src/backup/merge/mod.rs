@@ -77,7 +77,7 @@ use copy::copy_artwork;
 use copy::copy_from;
 use copy::copy_in;
 use linking::chosen_links;
-pub(crate) use merged::{merged, merged_heads};
+pub(crate) use merged::{BeforeRestore, Restored, after_restore, merged, merged_heads};
 use plan::plan;
 
 /// The schema name a backup is attached under while it is copied.
@@ -95,6 +95,16 @@ pub(crate) const FAILING: &str = "failing";
 /// a backup that waited for the player before is tried again, as that may
 /// have let it in.
 static MERGES: LazyLock<Mutex<HashMap<PathBuf, u64>>> = LazyLock::new(Mutex::default);
+
+/// Counts a merge or a restore that took sessions into `db`, after which a
+/// backup that waited may come in, see `Retry`.
+pub(crate) fn took_in(db: &Database) {
+    *MERGES
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .entry(db_key(db))
+        .or_default() += 1;
+}
 
 /// The key of `db` in what automatic merges keep while Vaultime runs. Tests
 /// open many databases at once, the app one.
@@ -725,11 +735,7 @@ fn apply_planned<'db>(
     // Checks remembered for the sessions that grew or were vouched for go by
     // themselves, as these gained events or ledger entries.
     merged::remember(db, plan, &via, &staged.manifest);
-    *MERGES
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .entry(db_key(db))
-        .or_default() += 1;
+    took_in(db);
     // Quarter hours are a cache, worked out in small batches after the copy
     // and before the images download, so the stats count the play as soon
     // as the library shows it.

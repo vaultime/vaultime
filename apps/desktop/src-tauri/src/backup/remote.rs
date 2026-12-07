@@ -36,9 +36,7 @@ use super::merge::instant;
 use super::writer::{self, OwnKeys, Step, Writer};
 use crate::AppContext;
 use crate::assets::AssetManager;
-use crate::backup::{
-    LocalBackupSummary, cleanup_staging_dir, export_local_backup, hash_file, import_local_backup,
-};
+use crate::backup::{LocalBackupSummary, cleanup_staging_dir, export_local_backup, hash_file};
 use crate::cloud::client::{Answer, Refusal, Server, TOO_SOON, read, read_answer};
 use crate::cloud::session::Online;
 use crate::constants::{
@@ -823,8 +821,14 @@ pub fn restore_remote_backup(
         let (backup, extracted_dir) = fetch_backup(cloud, backup_id, &staging_dir, true)?;
 
         // The manifest check in the import confirms every artwork file too.
-        let local_summary =
-            import_local_backup(db, asset_manager, app_context, &extracted_dir, take_over)?;
+        let local_summary = super::import_backup(
+            db,
+            asset_manager,
+            app_context,
+            &extracted_dir,
+            take_over,
+            Some(&backup.id),
+        )?;
 
         Ok(RemoteBackupRestoreResult {
             backup,

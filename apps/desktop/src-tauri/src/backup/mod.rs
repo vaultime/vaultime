@@ -300,6 +300,19 @@ pub fn import_local_backup(
     backup_path: &Path,
     take_over: bool,
 ) -> Result<LocalBackupSummary> {
+    import_backup(db, asset_manager, app_context, backup_path, take_over, None)
+}
+
+/// `import_local_backup` of a backup that came from the cloud as the
+/// backup `cloud_id` there, when it did.
+pub(crate) fn import_backup(
+    db: &Database,
+    asset_manager: &AssetManager,
+    app_context: &AppContext,
+    backup_path: &Path,
+    take_over: bool,
+    cloud_id: Option<&str>,
+) -> Result<LocalBackupSummary> {
     let backup_dir = resolve_backup_dir(backup_path)?;
     let (manifest, artwork) = load_and_validate_manifest(&backup_dir)?;
 
@@ -318,6 +331,7 @@ pub fn import_local_backup(
         &staging_dir,
         &artwork,
         take_over,
+        cloud_id,
     );
     // When putting the old artwork back failed, it is still in the staging
     // folder, which then stays so nothing is lost.

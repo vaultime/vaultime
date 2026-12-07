@@ -13,6 +13,7 @@ use std::collections::{BTreeMap, HashMap};
 use chrono::{DateTime, Utc};
 
 use log::warn;
+use rusqlite::{Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
 use super::{Plan, Via, instant};
@@ -44,6 +45,9 @@ pub(crate) struct Merged {
     /// waits on this device's clock.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) waiting: BTreeMap<String, String>,
+    /// What a newer Vaultime notes beside these, kept as it is.
+    #[serde(flatten)]
+    pub(crate) newer: serde_json::Map<String, serde_json::Value>,
 }
 
 impl Merged {
@@ -105,7 +109,12 @@ fn read_each<T: serde::de::DeserializeOwned>(db: &Database, key: &str) -> HashMa
         .ok()
         .flatten()
         .unwrap_or_default();
-    let entries: HashMap<String, serde_json::Value> = match serde_json::from_str(&stored) {
+    parse_each(&stored, key)
+}
+
+/// `read_each` of the map stored as `stored`.
+fn parse_each<T: serde::de::DeserializeOwned>(stored: &str, key: &str) -> HashMap<String, T> {
+    let entries: HashMap<String, serde_json::Value> = match serde_json::from_str(stored) {
         Ok(entries) => entries,
         Err(error) => {
             if !stored.is_empty() {
@@ -146,7 +155,11 @@ enum Stored {
 
 /// What this device merged of each other device, by device.
 pub(crate) fn merged(db: &Database) -> HashMap<String, Merged> {
-    read_each::<Stored>(db, MERGED_BACKUPS_SETTING)
+    records(read_each(db, MERGED_BACKUPS_SETTING))
+}
+
+fn records(stored: HashMap<String, Stored>) -> HashMap<String, Merged> {
+    stored
         .into_iter()
         .map(|(device, stored)| {
             let record = match stored {
@@ -161,7 +174,11 @@ pub(crate) fn merged(db: &Database) -> HashMap<String, Merged> {
 /// The newest entry of each key's ledger the cloud backups merged here held,
 /// by device.
 pub(crate) fn merged_heads(db: &Database) -> HashMap<String, Vec<Head>> {
-    read_each::<StoredHeads>(db, MERGED_HEADS_SETTING)
+    heads_of(read_each(db, MERGED_HEADS_SETTING))
+}
+
+fn heads_of(stored: HashMap<String, StoredHeads>) -> HashMap<String, Vec<Head>> {
+    stored
         .into_iter()
         .map(|(device, stored)| {
             let heads = match stored {
@@ -171,6 +188,130 @@ pub(crate) fn merged_heads(db: &Database) -> HashMap<String, Vec<Head>> {
             (device, heads)
         })
         .collect()
+}
+
+/// What this device merged before a restore, see `after_restore`.
+pub(crate) struct BeforeRestore {
+    records: HashMap<String, Merged>,
+    from_cloud: HashMap<String, Vec<Head>>,
+}
+
+impl BeforeRestore {
+    pub(crate) fn of(db: &Database) -> Self {
+        Self {
+            records: merged(db),
+            from_cloud: merged_heads(db),
+        }
+    }
+}
+
+/// The backup a restore takes the library from: its device, its id and the
+/// newest entry of each of that device's keys it holds that counted for the
+/// restore, the one the backup was written with last.
+pub(crate) struct Restored<'a> {
+    pub(crate) device: &'a str,
+    pub(crate) backup_id: &'a str,
+    /// The server's id of the backup, when it came from the cloud.
+    pub(crate) cloud: Option<&'a str>,
+    pub(crate) entries: &'a [Head],
+    pub(crate) head: Option<&'a Head>,
+}
+
+/// Makes the records of a restored library, in `staged` before it takes the
+/// place of this one, say what that library merged: the backups each way
+/// brought last as the backup has them, and the backup's own device merged
+/// as far as the backup goes, so its newer backups bring what it lacks and
+/// nothing comes twice. The newest entries of each device's keys stay as far
+/// as either side saw them, as an older copy of a device stays older after a
+/// restore too. Sessions left out to wait start their wait again at the next
+/// merge, on this device's clock.
+pub(crate) fn after_restore(
+    staged: &Connection,
+    before: BeforeRestore,
+    restored: &Restored<'_>,
+    this: &str,
+) -> crate::error::Result<()> {
+    let stored = |key: &str| -> crate::error::Result<String> {
+        let value: Option<String> = staged
+            .query_row("SELECT value FROM settings WHERE key = ?1", [key], |row| {
+                row.get(0)
+            })
+            .optional()?;
+        Ok(value.unwrap_or_default())
+    };
+    let mut records = records(parse_each(
+        &stored(MERGED_BACKUPS_SETTING)?,
+        MERGED_BACKUPS_SETTING,
+    ));
+    for (device, mine) in before.records {
+        let record = records.entry(device).or_default();
+        record.heads = joined(mine.heads, &record.heads);
+    }
+    if restored.device != this
+        && let Some(head) = restored.head
+    {
+        let record = records.entry(restored.device.to_owned()).or_default();
+        record.heads = with_restored(
+            std::mem::take(&mut record.heads),
+            restored.entries,
+            &head.key,
+        );
+        record.folder = Some(restored.backup_id.to_owned());
+        record.paired = Some(restored.backup_id.to_owned());
+        if let Some(cloud) = restored.cloud {
+            record.cloud = Some(cloud.to_owned());
+        }
+    }
+    for record in records.values_mut() {
+        record.waiting.clear();
+    }
+    let mut from_cloud = heads_of(parse_each(
+        &stored(MERGED_HEADS_SETTING)?,
+        MERGED_HEADS_SETTING,
+    ));
+    for (device, mine) in before.from_cloud {
+        let heads = from_cloud.entry(device).or_default();
+        *heads = joined(mine, heads);
+    }
+    for (key, value) in [
+        (MERGED_BACKUPS_SETTING, serde_json::to_string(&records)),
+        (MERGED_HEADS_SETTING, serde_json::to_string(&from_cloud)),
+    ] {
+        let value = value.map_err(|error| {
+            crate::error::VaultimeError::Backup(format!("could not note {key}: {error}"))
+        })?;
+        settings::put_setting(staged, key, &value)?;
+    }
+    Ok(())
+}
+
+/// `heads` with the entries a restored backup holds of its device's keys,
+/// written with `head_key` last. A key this device saw the device go on from
+/// stays behind the one it went on with.
+fn with_restored(heads: Vec<Head>, entries: &[Head], head_key: &str) -> Vec<Head> {
+    let mut restored = Vec::new();
+    note(&mut restored, entries, head_key);
+    joined(heads, &restored)
+}
+
+/// Two notes of the newest entry of each key of one device as one: the
+/// newer entry of each key, and last the key it signs with in the note
+/// that knows the other's too, else in `mine`.
+fn joined(mine: Vec<Head>, theirs: &[Head]) -> Vec<Head> {
+    let knows = |heads: &[Head], key: &str| {
+        heads
+            .split_last()
+            .is_some_and(|(_, before)| before.iter().any(|head| head.key == key))
+    };
+    let signs_with = match (mine.last(), theirs.last()) {
+        (Some(ours), Some(other)) if knows(theirs, &ours.key) => other.key.clone(),
+        (Some(ours), _) => ours.key.clone(),
+        (None, Some(other)) => other.key.clone(),
+        (None, None) => return mine,
+    };
+    let mut heads = mine;
+    note(&mut heads, theirs, &signs_with);
+    heads
 }
 
 /// Notes that the backup of `manifest` that `plan` merged came `via` that
@@ -301,6 +442,56 @@ mod tests {
         assert_eq!(
             heads,
             [head("k2", 2), head("k3", 9), head("k0", 3), head("k1", 6)]
+        );
+    }
+
+    #[test]
+    fn two_notes_of_a_device_keep_the_newer_entry_of_each_key_and_its_newest_key_last() {
+        // This side saw the device go on to a new key, the other did not.
+        let mine = vec![head("k1", 9), head("k2", 3)];
+        assert_eq!(
+            joined(mine.clone(), &[head("k1", 5)]),
+            [head("k1", 9), head("k2", 3)]
+        );
+        // The other side saw it, and further.
+        assert_eq!(
+            joined(vec![head("k1", 5)], &mine),
+            [head("k1", 9), head("k2", 3)]
+        );
+        assert_eq!(joined(Vec::new(), &mine), mine);
+        assert_eq!(joined(mine.clone(), &[]), mine);
+    }
+
+    #[test]
+    fn a_restored_backup_of_an_earlier_key_never_puts_that_key_last() {
+        // This device saw the device go on to a new key without a handover,
+        // then restores an older backup of the earlier one.
+        let seen = vec![head("k1", 25), head("k2", 5)];
+        assert_eq!(
+            with_restored(seen.clone(), &[head("k1", 20)], "k1"),
+            [head("k1", 25), head("k2", 5)]
+        );
+        // A backup that goes further with the new key moves its entry on.
+        assert_eq!(
+            with_restored(seen, &[head("k1", 25), head("k2", 9)], "k2"),
+            [head("k1", 25), head("k2", 9)]
+        );
+        assert_eq!(
+            with_restored(Vec::new(), &[head("k2", 3), head("k1", 7)], "k2"),
+            [head("k1", 7), head("k2", 3)]
+        );
+    }
+
+    #[test]
+    fn fields_of_a_newer_vaultime_stay_in_a_record() {
+        let stored = r#"{"cloud":"b1","later":{"kept":true}}"#;
+        let record: Merged = serde_json::from_str(stored).unwrap();
+        assert_eq!(record.cloud.as_deref(), Some("b1"));
+        let again: serde_json::Value =
+            serde_json::from_str(&serde_json::to_string(&record).unwrap()).unwrap();
+        assert_eq!(
+            again,
+            serde_json::from_str::<serde_json::Value>(stored).unwrap()
         );
     }
 

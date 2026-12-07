@@ -3,7 +3,7 @@
 
 use super::checks::open_staged_database;
 use super::snapshot::{restore_database_snapshot, rewrite_asset_cache_paths};
-use super::{LocalBackupManifest, PREVIOUS_CACHE_DIR, RESTORED_OPEN_SESSION_REASON};
+use super::{LocalBackupManifest, PREVIOUS_CACHE_DIR, RESTORED_OPEN_SESSION_REASON, merge};
 use crate::AppContext;
 use crate::assets::AssetManager;
 use crate::constants::{ASSET_CACHE_DIR, DATABASE_FILE};
@@ -31,6 +31,7 @@ pub(super) fn restore_from_staging(
     staging_dir: &Path,
     artwork: &[String],
     take_over: bool,
+    cloud_id: Option<&str>,
 ) -> Result<Option<integrity::ledger::Takeover>> {
     let _ledger = super::ledger_moves(db);
     let staged_assets = staging_dir.join(ASSET_CACHE_DIR);
@@ -78,7 +79,14 @@ pub(super) fn restore_from_staging(
         if let Some(plan) = &planned {
             taking_over = Some(integrity::ledger::TakingOver::begin(plan)?);
         }
-        take_in_restored(db, &staged, manifest, taking_over.as_ref(), &mut new_key)?;
+        take_in_restored(
+            db,
+            &staged,
+            manifest,
+            cloud_id,
+            taking_over.as_ref(),
+            &mut new_key,
+        )?;
         rewrite_asset_cache_paths(&staged, cache_dir)?;
         // A backup made during play holds sessions that were still running.
         // Nothing tracks this PC's own here, so they are closed like after a
@@ -134,6 +142,8 @@ pub(super) fn restore_from_staging(
     }
     // Checks made before the keys taken over counted must not vouch either.
     integrity::forget_checks();
+    // Backups that waited go by what this library merged now.
+    super::merge::took_in(db);
     // The restored history gets its slices now, so the stats are right before
     // the restart. Should that fail, the next start builds them.
     if let Err(error) = crate::playtime::slices::rebuild_all(db) {
@@ -166,6 +176,7 @@ fn take_in_restored(
     db: &Database,
     staged: &Database,
     manifest: &LocalBackupManifest,
+    cloud_id: Option<&str>,
     taking_over: Option<&integrity::ledger::TakingOver>,
     new_key: &mut NewKeyStep,
 ) -> Result<()> {
@@ -196,6 +207,11 @@ fn take_in_restored(
         })
     })?;
     let seen = db.with_conn(integrity::ledger::seen_pcs)?;
+    // Read before this device's own entries go into the staged ledger.
+    let merged_before = merge::BeforeRestore::of(db);
+    let source_head = staged.with_conn(integrity::ledger::backup_head)?;
+    let source_entries =
+        staged.with_conn(|conn| integrity::ledger::held_entries(conn, trust.source_keys()))?;
     let key = new_key.key.insert(integrity::ledger::NewKey::begin()?);
     let handover = key.handover(&this)?;
     // This PC's ledger notes the restore and where it stood before. It
@@ -231,6 +247,20 @@ fn take_in_restored(
         // the PCs it has seen, so none of them counts as new again.
         trust.record(conn, true)?;
         integrity::ledger::keep_seen(conn, &seen)?;
+        merge::after_restore(
+            conn,
+            merged_before,
+            &merge::Restored {
+                device: &manifest.source_device_id,
+                backup_id: &manifest.backup_id,
+                cloud: cloud_id,
+                entries: &source_entries,
+                head: source_head
+                    .as_ref()
+                    .filter(|head| trust.source_keys().contains(&head.key)),
+            },
+            &this,
+        )?;
         // This PC's own games and sessions stay its own, also in a backup
         // of a PC that merged them. Their links to games of that PC go.
         // Links between games of this PC, like two installs of one game,

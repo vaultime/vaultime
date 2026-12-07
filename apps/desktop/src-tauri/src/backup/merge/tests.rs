@@ -1473,6 +1473,14 @@ fn merge_from_cloud(pc: &Pc, from: &Pc, backup: &Path) -> crate::error::Result<M
     )
 }
 
+/// The value of a setting in a backup's database.
+fn stored_setting(conn: &Connection, key: &str) -> String {
+    conn.query_row("SELECT value FROM settings WHERE key = ?1", [key], |row| {
+        row.get(0)
+    })
+    .unwrap()
+}
+
 fn refused_as_older<T>(result: crate::error::Result<T>) -> bool {
     result.is_err_and(|error| error.to_string().contains("older than one merged here"))
 }
@@ -1530,6 +1538,89 @@ fn an_older_copy_never_brings_back_play_removed_on_its_device() {
         );
     }
     assert_eq!(desktop.status(&removed), "missing");
+}
+
+#[test]
+fn a_restore_keeps_what_the_restored_library_merged_true_to_it() {
+    let desktop = Pc::new("desktop");
+    let laptop = Pc::new("laptop");
+    let game = laptop.game("Hades", None);
+    let first = laptop.play(&game, 20);
+    let older = laptop.back_up();
+    desktop.merge(&older, &[]);
+    // A backup of the desktop that notes a session left out to wait, on the
+    // clock of the device that made it.
+    let before = desktop.back_up();
+    rewrite(&before, |conn| {
+        let mut records: HashMap<String, merged::Merged> =
+            serde_json::from_str(&stored_setting(conn, MERGED_BACKUPS_SETTING)).unwrap();
+        let waiting = &mut records.get_mut("laptop").unwrap().waiting;
+        waiting.insert("relayed".into(), "2099-01-01T00:00:00Z".into());
+        conn.execute(
+            "UPDATE settings SET value = ?2 WHERE key = ?1",
+            [
+                MERGED_BACKUPS_SETTING,
+                &serde_json::to_string(&records).unwrap(),
+            ],
+        )
+        .unwrap();
+    });
+    let second = laptop.play(&game, 10);
+    let newer = laptop.back_up();
+    merge_from_cloud(&desktop, &laptop, &newer).unwrap();
+
+    // The desktop goes back to the library from before the laptop's newer
+    // play came in, and backups that waited are tried again.
+    let standing = Standing::of(&desktop.db);
+    restore_own(&desktop, &before);
+    assert_ne!(Standing::of(&desktop.db), standing);
+    assert_eq!(desktop.status(&second), "missing");
+    desktop.act();
+    let record = &merged::merged(&desktop.db)["laptop"];
+    assert!(
+        record.waiting.is_empty(),
+        "a wait starts again on this clock"
+    );
+    // That play comes in again once, while the older copy stays older, as
+    // the desktop had seen the laptop's ledger go further.
+    assert!(refused_as_older(desktop.preview(&older)));
+    let summary = merge_from_cloud(&desktop, &laptop, &newer).unwrap();
+    assert_eq!(summary.sessions_added, 1);
+    assert_eq!(desktop.status(&first), STATUS_LOCAL);
+    assert_eq!(desktop.status(&second), STATUS_LOCAL);
+    assert_eq!(desktop.preview(&newer).unwrap().new_sessions, 0);
+}
+
+#[test]
+fn a_restore_of_another_devices_backup_counts_that_backup_as_merged() {
+    let laptop = Pc::new("laptop");
+    let game = laptop.game("Hades", None);
+    laptop.play(&game, 20);
+    let older = laptop.back_up();
+    laptop.play(&game, 10);
+    let restored = laptop.back_up();
+    let desktop = Pc::new("desktop");
+    desktop.act();
+    crate::backup::import_backup(
+        &desktop.db,
+        &desktop.assets,
+        &desktop.context,
+        &restored,
+        false,
+        Some("cloud-backup"),
+    )
+    .unwrap();
+
+    // The same backup brings nothing it did not bring, an older copy stays
+    // out, and each way knows the backup it is.
+    desktop.act();
+    assert_eq!(desktop.preview(&restored).unwrap().new_sessions, 0);
+    assert!(refused_as_older(desktop.preview(&older)));
+    let id = crate::backup::read_manifest(&restored).unwrap().backup_id;
+    let record = &merged::merged(&desktop.db)["laptop"];
+    assert_eq!(record.folder.as_deref(), Some(id.as_str()));
+    assert_eq!(record.paired.as_deref(), Some(id.as_str()));
+    assert_eq!(record.cloud.as_deref(), Some("cloud-backup"));
 }
 
 #[test]
