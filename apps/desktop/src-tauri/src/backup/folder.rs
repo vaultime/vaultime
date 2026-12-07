@@ -263,6 +263,16 @@ fn copy_into(db: &Database, picked: &Path, backup: &Path, take: bool) -> Result<
         .ok_or_else(|| {
             VaultimeError::Backup("only automatic backups go to the sync folder".into())
         })?;
+    // A link would lead the copies and the deletes of `prune` into another
+    // folder, as one a player linked there, so these two are real folders.
+    for folder in [own.clone(), own.join(SYNC_ARTWORK_DIR)] {
+        if is_link(&folder) {
+            return Err(VaultimeError::Backup(format!(
+                "{} is a link, which Vaultime never writes through",
+                folder.display()
+            )));
+        }
+    }
     // Noted before the copy, so this copy never takes its own for another's.
     if let Some(record) = db
         .path()
@@ -272,7 +282,7 @@ fn copy_into(db: &Database, picked: &Path, backup: &Path, take: bool) -> Result<
     }
 
     let target = own.join(name);
-    let whole = is_whole(&target, &manifest);
+    let whole = !is_link(&target) && is_whole(&target, &manifest);
     // Images that went missing there or changed size since come back with
     // every copy. A new backup reads those there too, so one stored damaged,
     // as older versions copied images in unchecked, is replaced.
@@ -285,7 +295,8 @@ fn copy_into(db: &Database, picked: &Path, backup: &Path, take: bool) -> Result<
     {
         let stored = artwork.join(&file.sha256);
         let sound = if whole {
-            fs::metadata(&stored).is_ok_and(|meta| meta.is_file() && meta.len() == file.bytes)
+            fs::symlink_metadata(&stored)
+                .is_ok_and(|meta| meta.is_file() && meta.len() == file.bytes)
         } else {
             is_intact(&stored, file)
         };
@@ -439,6 +450,10 @@ fn copy_in(source: &Path, stored: &Path, file: &BackupFileEntry) -> Result<()> {
         let_go_of_damaged(source, file);
         return Ok(());
     }
+    // A link there goes itself, so nothing is written where it led.
+    if is_link(stored) {
+        remove(stored);
+    }
     fs::rename(&partial, stored).map_err(|error| {
         remove(&partial);
         VaultimeError::Backup(format!(
@@ -475,14 +490,23 @@ fn let_go_of_damaged(source: &Path, file: &BackupFileEntry) {
     }
 }
 
-/// Deletes a file or folder that may not be there.
+/// Whether `path` is a link, a junction on Windows included, which the sync
+/// folder takes only as something to replace, never to follow.
+fn is_link(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink())
+}
+
+/// Deletes a file or folder that may not be there, and a link itself,
+/// never what it leads to.
 fn remove(path: &Path) {
-    let removed = if path.is_dir() {
-        fs::remove_dir_all(path)
-    } else if path.exists() {
-        fs::remove_file(path)
-    } else {
-        Ok(())
+    let removed = match fs::symlink_metadata(path) {
+        // Windows deletes a link to a folder as a folder.
+        Ok(meta) if meta.file_type().is_symlink() => {
+            fs::remove_file(path).or_else(|_| fs::remove_dir(path))
+        }
+        Ok(meta) if meta.is_dir() => fs::remove_dir_all(path),
+        Ok(_) => fs::remove_file(path),
+        Err(_) => Ok(()),
     };
     if let Err(error) = removed {
         warn!(
@@ -506,7 +530,9 @@ fn write_pc_file(db: &Database, own: &Path, manifest: &LocalBackupManifest) {
     let written = serde_json::to_string_pretty(&file)
         .map_err(|error| error.to_string())
         .and_then(|json| {
-            if fs::read_to_string(&path).is_ok_and(|stored| stored == json) {
+            if is_link(&path) {
+                remove(&path);
+            } else if fs::read_to_string(&path).is_ok_and(|stored| stored == json) {
                 return Ok(());
             }
             fs::write(&path, json).map_err(|error| error.to_string())
@@ -517,12 +543,14 @@ fn write_pc_file(db: &Database, own: &Path, manifest: &LocalBackupManifest) {
 }
 
 /// The whole backups in a PC's folder, oldest first. Their names end in a
-/// timestamp that sorts by time, and the manifest is copied in last.
+/// timestamp that sorts by time, and the manifest is copied in last. A link
+/// is no backup, as automatic backups count none either.
 fn backups_in(folder: &Path) -> Vec<PathBuf> {
     let mut backups: Vec<PathBuf> = fs::read_dir(folder)
         .into_iter()
         .flatten()
         .filter_map(std::result::Result::ok)
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
         .filter(|entry| is_backup_name(&entry.file_name().to_string_lossy()))
         .map(|entry| entry.path())
         .filter(|path| path.join(BACKUP_MANIFEST_FILE).is_file())
@@ -1054,6 +1082,9 @@ pub fn sweep(app_dir: &Path) {
 /// and the images no kept backup shows. Images go only when every kept
 /// manifest reads, so none a kept backup shows goes.
 fn prune(own: &Path, keep: usize) {
+    if is_link(own) || is_link(&own.join(SYNC_ARTWORK_DIR)) {
+        return;
+    }
     let backups = backups_in(own);
     let surplus = backups.len().saturating_sub(keep);
     for backup in &backups[..surplus] {
@@ -2173,6 +2204,66 @@ mod tests {
         assert_eq!(backups_in(&own).len(), SYNC_BACKUP_KEEP);
         assert!(!own.join(&name).exists());
         assert!(!conflict.exists());
+    }
+
+    /// Makes `link` lead to the folder `target`, as a junction on Windows,
+    /// which needs no rights there.
+    fn link_folder(target: &Path, link: &Path) {
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(target, link).unwrap();
+        #[cfg(windows)]
+        assert!(
+            std::process::Command::new("cmd")
+                .args(["/C", "mklink", "/J"])
+                .arg(link)
+                .arg(target)
+                .output()
+                .unwrap()
+                .status
+                .success()
+        );
+    }
+
+    #[test]
+    fn links_in_the_sync_folder_are_never_written_through() {
+        let laptop = Pc::new("laptop");
+        let root = sync_folder(&laptop, &laptop.context.app_dir.join("Dropbox"));
+        let game = played(&laptop);
+        art(&laptop, &game, "cover.jpg", b"cover");
+        let elsewhere = laptop.context.app_dir.join("elsewhere");
+        fs::create_dir_all(&elsewhere).unwrap();
+        fs::write(elsewhere.join("keep.txt"), b"keep").unwrap();
+        let untouched = || {
+            let names: Vec<_> = fs::read_dir(&elsewhere)
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name())
+                .collect();
+            assert_eq!(names, ["keep.txt"]);
+        };
+        let own = root.join("laptop");
+        fs::create_dir_all(&root).unwrap();
+
+        // This PC's folder, then its images, lead elsewhere.
+        link_folder(&elsewhere, &own);
+        let refused = publish(&laptop.db, &back_up(&laptop)).unwrap_err();
+        assert!(refused.to_string().contains("link"), "{refused}");
+        untouched();
+        remove(&own);
+        fs::create_dir_all(&own).unwrap();
+        let images = own.join(SYNC_ARTWORK_DIR);
+        link_folder(&elsewhere, &images);
+        assert!(publish(&laptop.db, &back_up(&laptop)).is_err());
+        untouched();
+        remove(&images);
+
+        // A backup there that leads elsewhere is replaced by the backup.
+        let backup = back_up(&laptop);
+        let target = own.join(backup.file_name().unwrap());
+        link_folder(&elsewhere, &target);
+        publish(&laptop.db, &backup).unwrap();
+        assert!(!is_link(&target));
+        assert!(target.join(BACKUP_MANIFEST_FILE).is_file());
+        untouched();
     }
 
     fn copy_dir(from: &Path, to: &Path) {
