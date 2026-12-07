@@ -37,6 +37,11 @@ const hover = (selector: string, pick: "first" | "last" = "first") => async (pag
   await target.hover();
 };
 const none = async () => {};
+// Opens a dialog that scans a code and waits for the notice of a camera another app holds.
+const heldCamera = async (page: Page) => {
+  await click(/^Scan a code$/)(page);
+  await page.getByRole("button", { name: "Try again" }).waitFor();
+};
 
 const GAME = "/library/game-2";
 
@@ -295,6 +300,24 @@ export const SAMPLE_POPUPS: SamplePopup[] = [
     sources: ["features/journal/DaySection.tsx"],
     open: hover("[data-layout-hover]"),
     placed: "pointer",
+  },
+  // The browser of the checks has no camera, so the dialogs above say there
+  // is none. These show the notice of one another app holds, with its button.
+  {
+    name: "scan a code with a held camera",
+    path: "/cloud?camera=held",
+    text: "Join from your computer",
+    sources: ["features/cloud/JoinByCode.tsx"],
+    open: heldCamera,
+    only: "phone",
+  },
+  {
+    name: "pair with a computer with a held camera",
+    path: "/settings?camera=held",
+    text: "Devices at home",
+    sources: ["features/settings/PairWithDialog.tsx"],
+    open: heldCamera,
+    only: "phone",
   },
 ];
 

@@ -20,6 +20,7 @@ import { cloudScanCode, openAppSettings } from "@/lib/tauri";
 import type { LinkPreview } from "@/lib/types";
 import { describeError } from "@/lib/utils";
 import { formatServerAddress } from "./backups";
+import { CameraNotice } from "./CameraNotice";
 import { useCloudSession } from "./cloud-context";
 import { LinkDigits } from "./LinkDigits";
 import { useCameraFrames } from "./scan";
@@ -65,7 +66,7 @@ function JoinByCode({ onJoined }: { onJoined: (username: string) => void }) {
   const [hint, setHint] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const { video, camera } = useCameraFrames(step.kind === "scan", async (luma, width) => {
+  const { video, camera, retry } = useCameraFrames(step.kind === "scan", async (luma, width) => {
     try {
       const preview = await cloudScanCode(luma, width);
       if (!preview) return false;
@@ -224,23 +225,19 @@ function JoinByCode({ onJoined }: { onJoined: (username: string) => void }) {
         <DialogTitle>Scan the code</DialogTitle>
         <DialogDescription>On your computer, open Cloud in Vaultime and choose Add a phone.</DialogDescription>
       </DialogHeader>
-      {camera === "refused" ? (
-        <Notice tone="warning">
-          Vaultime may not use the camera. Allow it in Android&apos;s settings.
-          <Button size="sm" onClick={() => void openAppSettings().catch(() => {})}>
-            <Settings className="size-3.5" />
-            Open settings
-          </Button>
-        </Notice>
-      ) : camera === "missing" ? (
-        <Notice tone="warning">This {DEVICE} shows no camera Vaultime can use.</Notice>
-      ) : (
+      {camera === "starting" || camera === "on" ? (
         <>
           <video ref={video} muted playsInline className="aspect-square w-full rounded-lg bg-ink object-cover" />
           <p className="text-sm text-faint" aria-live="polite">
             {hint ?? "Hold the camera over the code."}
           </p>
         </>
+      ) : (
+        <CameraNotice
+          camera={camera}
+          retry={retry}
+          instead="You can sign in with your password instead: close this and connect under Your server."
+        />
       )}
       <DialogFooter>{cancel}</DialogFooter>
     </>

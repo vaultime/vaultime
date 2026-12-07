@@ -16,6 +16,7 @@ import {
 } from "@/components/ui/dialog";
 import { Field } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
+import { CameraNotice } from "@/features/cloud/CameraNotice";
 import { useCameraFrames } from "@/features/cloud/scan";
 import { firstAddressOf } from "@/lib/pairing";
 import { ANY_DEVICE, DEVICE, PHONE } from "@/lib/platform";
@@ -107,7 +108,7 @@ function PairWith({
     }
   }
 
-  const { video, camera } = useCameraFrames(
+  const { video, camera, retry } = useCameraFrames(
     step.kind === "scan",
     async (luma, width) => {
       try {
@@ -247,23 +248,7 @@ function PairWith({
         <DialogTitle>Scan the code</DialogTitle>
         <DialogDescription>{where}</DialogDescription>
       </DialogHeader>
-      {camera === "refused" ? (
-        <Notice tone="warning">
-          Vaultime may not use the camera. Allow it in Android&apos;s settings,
-          or type the code.
-          <Button
-            size="sm"
-            onClick={() => void openAppSettings().catch(() => {})}
-          >
-            <Settings className="size-3.5" />
-            Open settings
-          </Button>
-        </Notice>
-      ) : camera === "missing" ? (
-        <Notice tone="warning">
-          This {DEVICE} shows no camera Vaultime can use. Type the code instead.
-        </Notice>
-      ) : (
+      {camera === "starting" || camera === "on" ? (
         <>
           <video
             ref={video}
@@ -275,6 +260,12 @@ function PairWith({
             {hint ?? "Hold the camera over the code."}
           </p>
         </>
+      ) : (
+        <CameraNotice
+          camera={camera}
+          retry={retry}
+          instead="You can type the code instead."
+        />
       )}
       {problem}
       <DialogFooter>

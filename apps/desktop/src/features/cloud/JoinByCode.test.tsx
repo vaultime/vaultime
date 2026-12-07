@@ -19,7 +19,7 @@ vi.mock("@/lib/tauri", async (original) => ({ ...(await original<object>()), ...
 vi.mock("@/lib/constants", async (original) => ({ ...(await original<object>()), LINK_POLL_MS: 1 }));
 
 // A camera that shows one frame each time scanning starts, or none at all.
-const camera = vi.hoisted(() => ({ state: "on" }));
+const camera = vi.hoisted(() => ({ state: "on", retry: vi.fn() }));
 vi.mock("./scan", async (original) => {
   const { useEffect, useRef } = await import("react");
   return {
@@ -33,7 +33,7 @@ vi.mock("./scan", async (original) => {
         shown.current = true;
         void read("AAAAAA==", 2);
       });
-      return { video, camera: camera.state };
+      return { video, camera: camera.state, retry: camera.retry };
     },
   };
 });
@@ -57,6 +57,7 @@ function renderSection(claims: ClaimStatus[], homeNetwork: string | null = null)
 describe("joining by code", () => {
   beforeEach(() => {
     camera.state = "on";
+    camera.retry.mockClear();
     core.cloudScanCode.mockReset();
     core.openAppSettings.mockClear();
   });
@@ -143,6 +144,23 @@ describe("joining by code", () => {
     renderSection(["waiting"]);
     fireEvent.click(await screen.findByRole("button", { name: "Open settings" }));
     expect(core.openAppSettings).toHaveBeenCalledOnce();
+    expect(core.cloudScanCode).not.toHaveBeenCalled();
+  });
+
+  it("asks to close the app that holds the camera and starts it again", async () => {
+    camera.state = "held";
+    renderSection(["waiting"]);
+    expect(await screen.findByText("Another app uses the camera. Close it, then try again.")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(camera.retry).toHaveBeenCalledOnce();
+  });
+
+  it.each(["refused", "held", "failed", "missing"])("names the password where the camera is %s", async (state) => {
+    camera.state = state;
+    renderSection(["waiting"]);
+    expect(
+      await screen.findByText("You can sign in with your password instead: close this and connect under Your server."),
+    ).toBeTruthy();
     expect(core.cloudScanCode).not.toHaveBeenCalled();
   });
 });

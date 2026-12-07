@@ -1,11 +1,17 @@
 // SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { type RefObject, useEffect, useEffectEvent, useRef, useState } from "react";
+import { type RefObject, useCallback, useEffect, useEffectEvent, useRef, useState } from "react";
 import { SCAN_FRAME_MS, SCAN_FRAME_WIDTH_PX } from "@/lib/constants";
 
-/** How the camera goes: starting, showing, refused by the player, or missing. */
-export type CameraState = "starting" | "on" | "refused" | "missing";
+/**
+ * How the camera goes: starting, showing, refused by the player, held by
+ * another app, there but not started, or missing.
+ */
+export type CameraState = "starting" | "on" | "refused" | "held" | "failed" | "missing";
+
+/** The states a later start may change, so coming back to Vaultime starts the camera again. */
+const TRY_AGAIN_STATES: ReadonlySet<CameraState> = new Set(["refused", "held", "failed"]);
 
 /** The light of each pixel of an RGBA frame, with the weights of BT.601 out of 256. */
 export function lumaOf(rgba: Uint8ClampedArray): Uint8Array {
@@ -34,39 +40,65 @@ function stop(stream: MediaStream) {
 }
 
 /**
+ * Why the camera did not start, by the name of what `getUserMedia` threw:
+ * the player refused it, another app holds it, it did not start, or there
+ * is none.
+ */
+function cameraFailure(error: unknown): CameraState {
+  switch (error instanceof DOMException ? error.name : "") {
+    case "NotAllowedError":
+      return "refused";
+    case "NotReadableError":
+      return "held";
+    case "AbortError":
+      return "failed";
+    default:
+      return "missing";
+  }
+}
+
+/** The camera of `useCameraFrames`. */
+export interface CameraFrames {
+  video: RefObject<HTMLVideoElement | null>;
+  camera: CameraState;
+  /** Starts the camera again, as once the app that held it let it go. */
+  retry: () => void;
+}
+
+/**
  * Shows the back camera in the video element of the returned ref while
  * `active` and hands `read` a grey frame as base64, `width` pixels a row,
  * every SCAN_FRAME_MS until it returns true.
  */
-export function useCameraFrames(
-  active: boolean,
-  read: (luma: string, width: number) => Promise<boolean>,
-): { video: RefObject<HTMLVideoElement | null>; camera: CameraState } {
+export function useCameraFrames(active: boolean, read: (luma: string, width: number) => Promise<boolean>): CameraFrames {
   const video = useRef<HTMLVideoElement>(null);
   const [state, setState] = useState<CameraState>("starting");
-  // Counts starts, so the camera starts again after a refusal.
+  // Counts starts, so the camera starts again after a refusal or once another app let it go.
   const [attempt, setAttempt] = useState(0);
   const supported = typeof navigator !== "undefined" && typeof navigator.mediaDevices?.getUserMedia === "function";
   const onFrame = useEffectEvent(read);
+  const retry = useCallback(() => {
+    setState("starting");
+    setAttempt((count) => count + 1);
+  }, []);
 
   // Android asks no more once refused, so the player allows the camera in
-  // its settings, and coming back from there starts it again. Only a return
-  // after a refusal counts, as Android's own question may hide the page too.
+  // its settings, and coming back from there starts it again, as does coming
+  // back from the apps that held it. Only a return after that counts, as
+  // Android's own question may hide the page too.
   useEffect(() => {
-    if (state !== "refused") return;
+    if (!TRY_AGAIN_STATES.has(state)) return;
     let left = false;
     const again = () => {
       if (document.visibilityState !== "visible") {
         left = true;
         return;
       }
-      if (!left) return;
-      setState("starting");
-      setAttempt((count) => count + 1);
+      if (left) retry();
     };
     document.addEventListener("visibilitychange", again);
     return () => document.removeEventListener("visibilitychange", again);
-  }, [state]);
+  }, [state, retry]);
 
   useEffect(() => {
     if (!active || !supported) return;
@@ -95,7 +127,7 @@ export function useCameraFrames(
       try {
         stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: "environment" } } });
       } catch (error) {
-        if (!stopped) setState(error instanceof DOMException && error.name === "NotAllowedError" ? "refused" : "missing");
+        if (!stopped) setState(cameraFailure(error));
         return;
       }
       if (stopped) {
@@ -119,5 +151,5 @@ export function useCameraFrames(
     };
   }, [active, supported, attempt]);
 
-  return { video, camera: supported ? state : "missing" };
+  return { video, camera: supported ? state : "missing", retry };
 }

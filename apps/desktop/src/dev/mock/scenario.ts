@@ -54,6 +54,15 @@ if (DEMO) {
     (panel ?? window).scrollBy({ top, behavior: options.behavior ?? "auto" });
   };
 }
+
+// ?camera=held: a camera another app holds, so the dialogs that scan a code
+// show what helps, where a browser without a camera shows that it has none.
+if (params.get("camera") === "held") {
+  Object.defineProperty(navigator, "mediaDevices", {
+    configurable: true,
+    value: { getUserMedia: () => Promise.reject(new DOMException("Could not start video source", "NotReadableError")) },
+  });
+}
 export const scenario = params.get("mock");
 export const signedIn = params.get("cloud") === "1" || params.has("password");
 export const takeoverPreview = params.get("takeover") === "1";
