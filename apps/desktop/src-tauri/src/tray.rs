@@ -61,9 +61,10 @@ pub struct TrayState {
 pub enum TrayStatus {
     /// In the tray.
     Shown,
-    /// Minimized, as the desktop shows no tray icons.
+    /// Out of sight until Vaultime starts again, as the desktop shows no
+    /// tray icons.
     Hidden,
-    /// Nowhere, closing the window quits.
+    /// Out of sight until Vaultime starts again, as this system has no tray.
     None,
 }
 
@@ -93,7 +94,9 @@ pub fn create<R: Runtime>(app: &AppHandle<R>) -> TrayState {
             if shown {
                 info!("tray icon created");
             } else {
-                warn!("tray icon created, but this desktop shows none, so closing minimizes");
+                warn!(
+                    "tray icon created, but this desktop shows none, so closing hides the window"
+                );
             }
             start_status_updates(app.clone(), items);
             TrayState {
@@ -393,31 +396,19 @@ fn set_webview_memory<R: Runtime>(webview: &Webview<R>, low: bool) {
 #[cfg(not(windows))]
 fn set_webview_memory<R: Runtime>(_webview: &Webview<R>, _low: bool) {}
 
-/// Starts Vaultime out of sight for a login item: in the tray, or minimized
-/// where the desktop shows no tray icons, so it never runs without a window
-/// to come back to.
+/// Starts Vaultime out of sight for a login item, as `put_main_window_away`
+/// puts it.
 pub fn start_minimized<R: Runtime>(app: &AppHandle<R>) {
-    if app.state::<TrayState>().shown {
-        hide_main_window(app);
-    } else if let Some(window) = app.get_webview_window("main") {
-        let webview: &Webview<R> = window.as_ref();
-        let _ = webview.show();
-        let _ = window.minimize();
-        let _ = window.show();
-        // GTK on Wayland drops a minimize sent before the window is mapped.
-        let _ = window.minimize();
-    }
+    hide_main_window(app);
 }
 
-/// Puts the window away on close: into the tray, or down to the taskbar or
-/// dock when the desktop shows no tray icons, so Vaultime stays in sight.
+/// Puts the window away on close: into the tray, or out of sight where no
+/// tray shows, as tiling window managers like Sway, i3 and Hyprland leave a
+/// minimized window where it is. Starting Vaultime again shows it, as its
+/// single instance takes over the second start.
 pub fn put_main_window_away<R: Runtime>(app: &AppHandle<R>) {
-    if app.state::<TrayState>().shown {
-        if !hide_after_full_screen(app) {
-            hide_main_window(app);
-        }
-    } else if let Some(window) = app.get_webview_window("main") {
-        let _ = window.minimize();
+    if !hide_after_full_screen(app) {
+        hide_main_window(app);
     }
 }
 
@@ -478,12 +469,11 @@ pub fn setting_saved<R: Runtime>(app: &AppHandle<R>, key: &str, value: &str) {
     }
 }
 
-/// Whether closing the window should keep Vaultime running instead of quitting.
+/// Whether closing the window should keep Vaultime running instead of
+/// quitting, with or without a tray.
 pub fn close_to_tray<R: Runtime>(app: &AppHandle<R>) -> bool {
-    app.state::<TrayState>().available
-        && app
-            .try_state::<CloseToTray>()
-            .is_none_or(|held| held.0.load(Ordering::Relaxed))
+    app.try_state::<CloseToTray>()
+        .is_none_or(|held| held.0.load(Ordering::Relaxed))
 }
 
 /// Linux shows tray icons through `AppIndicator`, which is not installed

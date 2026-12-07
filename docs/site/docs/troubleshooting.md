@@ -163,7 +163,7 @@ Settings, Window picks a fixed size from Compact at 1024 by 640 to Extra large a
 
 ### No tray icon on Linux
 
-Install `libayatana-appindicator3`. Without it there is no tray, and closing the window quits Vaultime, so tracking stops until you start it again. On GNOME you also need an AppIndicator extension for the icon. Without one, closing the window minimizes Vaultime instead, so it keeps counting and stays in the dash. Settings, In the background says which of the two your desktop does.
+Install `libayatana-appindicator3` for a tray. On GNOME you also need an AppIndicator extension for the icon. Without either, closing the window hides Vaultime, so it keeps counting, and starting Vaultime again shows it. To quit it then, turn off **Keep tracking when the window is closed** under Settings, In the background, and close the window. That section also says which of the two your desktop does.
 
 ## Report a problem
 

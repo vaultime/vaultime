@@ -41,7 +41,7 @@ Steam, Heroic, Lutris and itch.io installed through Flatpak are found by discove
 
 ## Tray and keyring
 
-- The tray icon needs `libayatana-appindicator3`. GNOME shows tray icons only with an AppIndicator extension, which Ubuntu ships. Without one, closing the window minimizes Vaultime instead of hiding it.
+- The tray icon needs `libayatana-appindicator3`. GNOME shows tray icons only with an AppIndicator extension, which Ubuntu ships. Without either, closing the window hides Vaultime all the same, so it keeps counting, and starting Vaultime again shows it. To quit it then, turn off **Keep tracking when the window is closed** and close the window.
 - The app menu and the dock show the logo the package installed. Vaultime 0.7 put a copy in the accent into your own icon folder, `~/.local/share/icons/hicolor`, and later versions remove those `vaultime.png` files when they start.
 - Cloud backup keeps your sign-in and your account's key in the system keyring, and Devices at home the key this PC pairs with, so both need a keyring service such as GNOME Keyring or KWallet. Most desktops ship one.
 

@@ -13,8 +13,8 @@ use crate::db::repo::settings;
 use crate::error::VaultimeError;
 use crate::window_size::{self, SavedSize, WindowSizeState};
 
-/// Where closing the window leaves Vaultime: in the tray, minimized on a
-/// desktop that shows no tray icons, or quit without a tray.
+/// Where closing the window leaves Vaultime: in the tray, or out of sight
+/// until it starts again where no tray shows.
 #[tauri::command]
 pub fn tray_status(tray: State<'_, crate::tray::TrayState>) -> crate::tray::TrayStatus {
     tray.status()

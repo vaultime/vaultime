@@ -115,7 +115,7 @@ Hiding is for privacy, not for programs that are no games. A hidden game is left
 
 Closing the window keeps Vaultime running in the tray, and it starts when you log in. Both are switches under Settings, In the background: **Keep tracking when the window is closed** and **Start with Windows**, called **Start when you log in** on Linux. That switch follows the startup apps of your system, so it shows off when you turned Vaultime off there. The tray menu shows the game that runs, how long you played today and how long in the past seven days, as Home counts it.
 
-On Linux the tray needs `libayatana-appindicator3`, and GNOME shows tray icons only with an AppIndicator extension. Ubuntu ships one. Without the library there is no tray, and closing the window quits Vaultime. On a desktop that shows no tray icons, closing the window minimizes Vaultime instead, so it keeps counting.
+On Linux the tray needs `libayatana-appindicator3`, and GNOME shows tray icons only with an AppIndicator extension. Ubuntu ships one. Without the library, or on a desktop that shows no tray icons, closing the window hides Vaultime all the same, so it keeps counting, and starting Vaultime again shows it. To quit it there, turn off **Keep tracking when the window is closed** and close the window.
 
 ## Make it yours
 

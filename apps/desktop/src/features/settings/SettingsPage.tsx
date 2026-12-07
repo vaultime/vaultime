@@ -39,8 +39,8 @@ const TRAY = MAC ? "menu bar and the Dock" : "tray";
 
 const TRAY_HINTS: Record<TrayStatus, string> = {
   shown: `Vaultime stays in the ${TRAY}. Quit it from its menu there.`,
-  hidden: "No tray icons here, so closing minimizes Vaultime.",
-  none: "No tray here, so closing quits Vaultime.",
+  hidden: "No tray icons here, so closing hides Vaultime. Start Vaultime again to show it. To quit, turn this off and close the window.",
+  none: "No tray here, so closing hides Vaultime. Start Vaultime again to show it. To quit, turn this off and close the window.",
 };
 
 /** What the switches of the page show for the saved settings. */
@@ -279,8 +279,7 @@ export function SettingsPage() {
             >
               <Switch
                 id="close-to-tray"
-                checked={tray !== "none" && closeToTray}
-                disabled={tray === "none"}
+                checked={closeToTray}
                 onCheckedChange={(checked) =>
                   void toggle(setCloseToTray, checked, saveSetting(SETTINGS.closeToTray, checked))
                 }
