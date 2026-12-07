@@ -115,7 +115,15 @@ const FIXED: Command[] = [
   { id: "setting-idle", label: "Idle time", hint: "When time stops counting as active", kind: "Setting", to: "/settings#tracking", needs: "trackLive" },
   { id: "setting-this-pc", label: `This ${DEVICE}`, hint: "Its name and the ledger of its sessions", kind: "Setting", to: `/settings#${anchorOf(`This ${DEVICE}`)}`, needs: "meetOtherPcs" },
   { id: "setting-other-pcs", label: `Other ${ANY_DEVICE}s`, hint: `Merge the sessions of another ${ANY_DEVICE} from its backup`, kind: "Setting", to: `/settings#${anchorOf(`Other ${ANY_DEVICE}s`)}`, needs: "meetOtherPcs" },
-  { id: "setting-devices-at-home", label: "Devices at home", hint: "Pair a phone or another device over your network at home", kind: "Setting", to: "/settings#devices-at-home", needs: "pairDevices" },
+  {
+    id: "setting-devices-at-home",
+    label: "Devices at home",
+    // A phone pairs with a computer, which shows the code.
+    hint: PHONE ? "Sync with your computer over your network at home" : "Pair a phone or another device over your network at home",
+    kind: "Setting",
+    to: "/settings#devices-at-home",
+    needs: "pairDevices",
+  },
   {
     id: "setting-backups",
     label: "Local backups",

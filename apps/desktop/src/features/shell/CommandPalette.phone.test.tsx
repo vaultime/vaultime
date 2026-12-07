@@ -50,4 +50,15 @@ describe("the command palette on a phone", () => {
     expect(rows("Export as").join()).toMatch(/CSV.*JSON|JSON.*CSV/);
     expect(rows("Add a game")).toEqual([]);
   });
+
+  it("says a phone syncs with a computer at home, which shows the code to pair with", () => {
+    render(
+      <MemoryRouter>
+        <CommandPalette open onOpenChange={() => {}} />
+      </MemoryRouter>,
+    );
+    const devices = rows("Devices at home").join();
+    expect(devices).toContain("Sync with your computer over your network at home");
+    expect(devices).not.toContain("Pair a phone");
+  });
 });
