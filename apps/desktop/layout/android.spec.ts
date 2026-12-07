@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { expect, test } from "@playwright/test";
+import { expect, test } from "./fixtures";
 import { FIRST_PLAY_PAGES, SAMPLE_PAGES } from "../src/dev/sample-pages";
 import {
   ANDROID_PASSES,

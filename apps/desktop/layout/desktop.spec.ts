@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import fs from "node:fs";
-import { expect, test } from "@playwright/test";
+import { expect, test } from "./fixtures";
 import { FIRST_PLAY_PAGES, SAMPLE_PAGES } from "../src/dev/sample-pages";
 import {
   checkFocus,
