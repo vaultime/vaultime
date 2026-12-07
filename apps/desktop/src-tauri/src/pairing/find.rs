@@ -33,6 +33,11 @@
 //!   random bytes to the end. It names the probe's nonce only inside its
 //!   tags, is never larger than a probe, and fails its tag when sent again
 //!   from another address.
+//! - A gate, `GATE_BYTES` long, which the guest opens the connection an
+//!   answer led it to with: the answer's nonce and the tag of `GATE_LABEL`,
+//!   both nonces, the probe's first, the address in four bytes and the port
+//!   in two, big-endian. The host lets a sync in only by the gate of an
+//!   answer it gave lately, once, so only its guest gets to its handshake.
 
 use std::net::{Ipv4Addr, SocketAddrV4};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -52,12 +57,15 @@ const PORT_LABEL: &[u8] = b"vaultime find port 1";
 const PROBE_LABEL: &[u8] = b"vaultime find probe 1";
 const MASK_LABEL: &[u8] = b"vaultime find mask 1";
 const ANSWER_LABEL: &[u8] = b"vaultime find answer 1";
+const GATE_LABEL: &[u8] = b"vaultime find gate 1";
 
 /// The length of a probe and of an answer.
 pub const MESSAGE_BYTES: usize = 64;
 const NONCE_BYTES: usize = 16;
 const TAG_BYTES: usize = 32;
 const PORT_BYTES: usize = 2;
+/// The length of a gate.
+pub const GATE_BYTES: usize = NONCE_BYTES + TAG_BYTES;
 const _: () = assert!(NONCE_BYTES + TAG_BYTES <= MESSAGE_BYTES);
 const _: () = assert!(NONCE_BYTES + PORT_BYTES + TAG_BYTES <= MESSAGE_BYTES);
 const PORT_SPAN: u32 = PAIRING_DYNAMIC_PORT_HIGHEST as u32 - PAIRING_DYNAMIC_PORT_LOWEST as u32 + 1;
@@ -66,6 +74,12 @@ const _: () = assert!((u16::MAX as u32 + 1).is_multiple_of(PORT_SPAN));
 
 pub type Message = [u8; MESSAGE_BYTES];
 pub type Nonce = [u8; NONCE_BYTES];
+pub type Gate = [u8; GATE_BYTES];
+
+/// The nonce of the answer `gate` follows, by which the host finds it.
+pub fn gate_nonce(gate: &Gate) -> Nonce {
+    gate[..NONCE_BYTES].try_into().expect("a nonce's length")
+}
 
 /// The port of the dynamic range that two bytes pick.
 pub fn dynamic_port(bytes: [u8; 2]) -> u16 {
@@ -243,6 +257,33 @@ impl FindKey {
             at: SocketAddrV4::new(from, port),
         })
     }
+
+    fn gate_mac(&self, answered: &Answered) -> Hmac<Sha256> {
+        let mut mac = self.mac(GATE_LABEL, answered.epoch);
+        mac.update(&answered.probe);
+        mac.update(&answered.answer);
+        mac.update(&answered.at.ip().octets());
+        mac.update(&answered.at.port().to_be_bytes());
+        mac
+    }
+
+    /// The gate a guest opens the connection `answered` led it to with.
+    pub fn gate(&self, answered: &Answered) -> Gate {
+        let mut gate = [0; GATE_BYTES];
+        gate[..NONCE_BYTES].copy_from_slice(&answered.answer);
+        gate[NONCE_BYTES..].copy_from_slice(&self.gate_mac(answered).finalize().into_bytes());
+        gate
+    }
+
+    /// Whether `gate` is the one of `answered`, its tag checked in constant
+    /// time.
+    pub fn opens(&self, answered: &Answered, gate: &Gate) -> bool {
+        gate_nonce(gate) == answered.answer
+            && self
+                .gate_mac(answered)
+                .verify_slice(&gate[NONCE_BYTES..])
+                .is_ok()
+    }
 }
 
 #[cfg(test)]
@@ -349,6 +390,51 @@ mod tests {
                 "{place}"
             );
         }
+    }
+
+    #[test]
+    fn a_gate_opens_only_the_connection_its_answer_led_to() {
+        let key = key();
+        let (nonce, _) = key.probe(EPOCH).unwrap();
+        let (answered, answer) = key.answer(EPOCH, &nonce, AT).unwrap();
+        let read = key.read_answer(EPOCH, &nonce, HOST, &answer).unwrap();
+        let gate = key.gate(&read);
+        assert!(key.opens(&answered, &gate));
+        assert_eq!(gate_nonce(&gate), answered.answer);
+        assert!(!other().opens(&answered, &gate));
+        let changed = [
+            Answered {
+                epoch: EPOCH + 1,
+                ..answered
+            },
+            Answered {
+                probe: [9; NONCE_BYTES],
+                ..answered
+            },
+            Answered {
+                answer: [9; NONCE_BYTES],
+                ..answered
+            },
+            Answered {
+                at: SocketAddrV4::new(Ipv4Addr::new(192, 168, 1, 21), AT.port()),
+                ..answered
+            },
+            Answered {
+                at: SocketAddrV4::new(HOST, AT.port() + 1),
+                ..answered
+            },
+        ];
+        for answered in changed {
+            assert!(!key.opens(&answered, &gate), "{answered:?}");
+        }
+        for place in [0, NONCE_BYTES, GATE_BYTES - 1] {
+            let mut changed = gate;
+            changed[place] ^= 1;
+            assert!(!key.opens(&answered, &changed), "{place}");
+        }
+        // Another answer to the same probe makes another gate.
+        let (again, _) = key.answer(EPOCH, &nonce, AT).unwrap();
+        assert!(!key.opens(&again, &gate));
     }
 
     #[test]

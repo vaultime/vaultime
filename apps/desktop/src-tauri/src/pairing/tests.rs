@@ -91,22 +91,14 @@ fn host(
     let address = listener.local_addr().unwrap();
     let app_dir = app_dir.to_path_buf();
     let handle = thread::spawn(move || {
-        let (stream, _) = listener.accept().unwrap();
+        let (mut stream, _) = listener.accept().unwrap();
         stream.set_read_timeout(Some(SOON)).unwrap();
-        let mut code = None;
-        let answered = wire::answer(
-            stream,
-            &HOST_KEY,
-            |pattern| {
-                pair::secret_for(pattern).map(|(open, secret)| {
-                    code = Some(open);
-                    secret
-                })
-            },
-            |_, _| true,
-        );
+        let opening = wire::read_opening(&mut stream).unwrap();
+        let code = pair::secret_for(opening.pattern);
+        let secret = code.map(|(_, secret)| secret);
+        let answered = wire::answer(stream, &opening, &HOST_KEY, secret.as_ref(), |_| true);
         let served = match answered {
-            Ok((_, channel)) => pair::serve(channel, &app_dir, &ledger, code.unwrap(), || Ok(())),
+            Ok(channel) => pair::serve(channel, &app_dir, &ledger, code.unwrap().0, || Ok(())),
             Err(error) => {
                 pair::failed_try(&error);
                 Err(error)
@@ -127,7 +119,8 @@ fn guest(
 ) -> Result<pins::Pin> {
     let stream = TcpStream::connect(address).unwrap();
     stream.set_read_timeout(Some(SOON)).unwrap();
-    let channel = wire::dial(stream, pattern, &GUEST_KEY, host, Some(psk))?;
+    let opening = wire::Opening::pairing(pattern);
+    let channel = wire::dial(stream, &opening, &GUEST_KEY, host, Some(psk))?;
     pair::ask(
         channel,
         &introduction("phone", "phone-key"),

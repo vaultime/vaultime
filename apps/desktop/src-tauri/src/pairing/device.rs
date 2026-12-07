@@ -21,7 +21,7 @@ use super::pair::{Introduction, Ledger};
 use super::pins::{self, KnownNet, Pin, Role};
 use super::sync;
 use super::turns::Turns;
-use super::wire::{self, Limits, Pattern, Timed};
+use super::wire::{self, Limits, Opening, Timed};
 use crate::AppContext;
 use crate::assets::AssetManager;
 use crate::backup::cloud_merge::AutoMerge;
@@ -392,7 +392,8 @@ fn sync_once(local: &Local, pin: &Pin, reading: Reading) -> Result<Done> {
     let key = FindKey::new(&host_key, &wire::public_of(&own));
     let (stream, found) = dial_host(local, pin, &key)?;
     let dialed = found.answered.at;
-    let mut channel = wire::dial(stream, Pattern::Sync, &own, Some(&host_key), None)?;
+    let opening = Opening::sync(key.gate(&found.answered));
+    let mut channel = wire::dial(stream, &opening, &own, Some(&host_key), None)?;
     let (hello, asked) = sync::ask(
         &mut channel,
         // The guest syncs when it wants its play to go, so it always hands

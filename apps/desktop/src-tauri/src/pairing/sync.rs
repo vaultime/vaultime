@@ -499,9 +499,27 @@ mod tests {
 
     use super::*;
     use crate::backup::testing::Pc;
-    use crate::pairing::wire::{self, Pattern};
+    use crate::pairing::find::GATE_BYTES;
+    use crate::pairing::wire::{self, Channel, Opening};
 
     const SOON: Duration = Duration::from_secs(10);
+
+    /// Answers a sync as a host with the key `[1; 32]` that let its gate in.
+    fn host_channel(mut stream: TcpStream) -> Channel<TcpStream> {
+        stream.set_read_timeout(Some(SOON)).unwrap();
+        let opening = wire::read_opening(&mut stream).unwrap();
+        wire::answer(stream, &opening, &[1; 32], None, |_| true).unwrap()
+    }
+
+    /// Dials the host at `address` for a sync as a guest with the key
+    /// `[2; 32]`.
+    fn guest_channel(address: std::net::SocketAddr) -> Channel<TcpStream> {
+        let stream = TcpStream::connect(address).unwrap();
+        stream.set_read_timeout(Some(SOON)).unwrap();
+        let opening = Opening::sync([0; GATE_BYTES]);
+        let host = wire::public_of(&[1; 32]);
+        wire::dial(stream, &opening, &[2; 32], Some(&host), None).unwrap()
+    }
 
     /// One sync between `host` and `guest` over loopback, each giving its
     /// newest backup and naming `since` for the other's.
@@ -517,9 +535,7 @@ mod tests {
             let served = scope.spawn(|| {
                 host.act();
                 let (stream, _) = listener.accept().unwrap();
-                stream.set_read_timeout(Some(SOON)).unwrap();
-                let (_, mut channel) =
-                    wire::answer(stream, &[1; 32], |_| None, |_, _| true).unwrap();
+                let mut channel = host_channel(stream);
                 let proven = Cell::new(false);
                 let outgoing = || {
                     proven.set(true);
@@ -543,16 +559,7 @@ mod tests {
                 served.took.unwrap()
             });
             guest.act();
-            let stream = TcpStream::connect(address).unwrap();
-            stream.set_read_timeout(Some(SOON)).unwrap();
-            let mut channel = wire::dial(
-                stream,
-                Pattern::Sync,
-                &[2; 32],
-                Some(&wire::public_of(&[1; 32])),
-                None,
-            )
-            .unwrap();
+            let mut channel = guest_channel(address);
             let outgoing =
                 || paired::outgoing(&guest.db, &guest.assets, &guest.context, Duration::ZERO);
             let (hello, asked) = ask(
@@ -657,9 +664,7 @@ mod tests {
             thread::scope(|scope| {
                 let served = scope.spawn(|| {
                     let (stream, _) = listener.accept().unwrap();
-                    stream.set_read_timeout(Some(SOON)).unwrap();
-                    let (_, mut channel) =
-                        wire::answer(stream, &[1; 32], |_| None, |_, _| true).unwrap();
+                    let mut channel = host_channel(stream);
                     let hello = Hello {
                         addresses: Vec::new(),
                     };
@@ -672,16 +677,7 @@ mod tests {
                         || None,
                     )
                 });
-                let stream = TcpStream::connect(address).unwrap();
-                stream.set_read_timeout(Some(SOON)).unwrap();
-                let mut channel = wire::dial(
-                    stream,
-                    Pattern::Sync,
-                    &[2; 32],
-                    Some(&wire::public_of(&[1; 32])),
-                    None,
-                )
-                .unwrap();
+                let mut channel = guest_channel(address);
                 let refused = ask(&mut channel, || Ok(None), unused, "host", None).unwrap_err();
                 assert_eq!(refused.user_message(), told);
                 assert!(served.join().unwrap().is_err());
@@ -703,9 +699,7 @@ mod tests {
             let served = scope.spawn(|| {
                 host.act();
                 let (stream, _) = listener.accept().unwrap();
-                stream.set_read_timeout(Some(SOON)).unwrap();
-                let (_, mut channel) =
-                    wire::answer(stream, &[1; 32], |_| None, |_, _| true).unwrap();
+                let mut channel = host_channel(stream);
                 // As a Vaultime whose backups have a newer version.
                 let newer = || {
                     let mut outgoing =
@@ -730,16 +724,7 @@ mod tests {
                 )
             });
             guest.act();
-            let stream = TcpStream::connect(address).unwrap();
-            stream.set_read_timeout(Some(SOON)).unwrap();
-            let mut channel = wire::dial(
-                stream,
-                Pattern::Sync,
-                &[2; 32],
-                Some(&wire::public_of(&[1; 32])),
-                None,
-            )
-            .unwrap();
+            let mut channel = guest_channel(address);
             let outgoing =
                 || paired::outgoing(&guest.db, &guest.assets, &guest.context, Duration::ZERO);
             let (_, asked) =
@@ -807,9 +792,7 @@ mod tests {
         thread::scope(|scope| {
             let served = scope.spawn(|| {
                 let (stream, _) = listener.accept().unwrap();
-                stream.set_read_timeout(Some(SOON)).unwrap();
-                let (_, mut channel) =
-                    wire::answer(stream, &[1; 32], |_| None, |_, _| true).unwrap();
+                let mut channel = host_channel(stream);
                 let (mut handed, mut read) = (false, false);
                 let served = serve(
                     &mut channel,
@@ -829,17 +812,7 @@ mod tests {
                 );
                 (served.is_err(), handed, read)
             });
-            let stream = TcpStream::connect(address).unwrap();
-            stream.set_read_timeout(Some(SOON)).unwrap();
-            let channel = wire::dial(
-                stream,
-                Pattern::Sync,
-                &[2; 32],
-                Some(&wire::public_of(&[1; 32])),
-                None,
-            )
-            .unwrap();
-            drop(channel);
+            drop(guest_channel(address));
             assert_eq!(served.join().unwrap(), (true, false, false));
         });
     }

@@ -156,7 +156,8 @@ fn join(
         .iter()
         .find(|net| Some(std::net::IpAddr::V4(net.address)) == from)
         .map(KnownNet::of);
-    let channel = wire::dial(stream, pattern, &own, host, Some(psk))?;
+    let opening = wire::Opening::pairing(pattern);
+    let channel = wire::dial(stream, &opening, &own, host, Some(psk))?;
     let pin = pair::ask(channel, &me, dialed, met, &local.app.app_dir, &*local.db)?;
     Ok(PairedDevice::from(&pin))
 }

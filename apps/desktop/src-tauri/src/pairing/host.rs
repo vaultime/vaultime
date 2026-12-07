@@ -145,47 +145,29 @@ pub fn serve(stream: TcpStream, local: &Local, handshake: Place) -> Result<()> {
     let accepted = Instant::now();
     let shake = handshake_time();
     let limits = Limits::new(shake, accepted + shake);
-    let stream = Timed::new(stream, limits.clone())?;
-    let own = own_key(Reading::Background)?;
-    let mut asked = None;
-    let mut code = None;
-    let answered = wire::answer(
-        stream,
-        &own,
-        |pattern| {
-            asked = Some(pattern);
-            pair::secret_for(pattern).map(|(open, secret)| {
-                code = Some(open);
-                secret
-            })
-        },
-        // A sync of a key no longer pinned gets as far as hearing so.
-        |_, _| true,
-    );
-    let (pattern, channel) = match answered {
-        Ok(answered) => answered,
-        Err(error) => {
-            if matches!(asked, Some(Pattern::Scanned | Pattern::Typed)) {
-                pair::failed_try(&error);
-            }
-            return Err(error);
-        }
-    };
+    let mut stream = Timed::new(stream, limits.clone())?;
+    let opening = wire::read_opening(&mut stream)?;
     let mut proving = Proving {
         handshake: Some(handshake),
         syncing: None,
         limits,
         accepted,
     };
-    match (pattern, code) {
-        (Pattern::Sync, _) => serve_sync(channel, local, &mut proving),
-        (_, Some(code)) => pair::serve(channel, &local.app.app_dir, &*local.db, code, || {
-            proving.proven()
-        }),
-        _ => Err(VaultimeError::Invalid(
-            "No code is open to pair with.".into(),
-        )),
+    if opening.pattern == Pattern::Sync {
+        let own = own_key(Reading::Background)?;
+        // A sync of a key no longer pinned gets as far as hearing so.
+        let channel = wire::answer(stream, &opening, &own, None, |_| true)?;
+        return serve_sync(channel, local, &mut proving);
     }
+    // Only while a code is open, whose opening read the key.
+    let (code, secret) = pair::secret_for(opening.pattern)
+        .ok_or_else(|| VaultimeError::Invalid("No code is open to pair with.".into()))?;
+    let own = own_key(Reading::Background)?;
+    let channel = wire::answer(stream, &opening, &own, Some(&secret), |_| true)
+        .inspect_err(pair::failed_try)?;
+    pair::serve(channel, &local.app.app_dir, &*local.db, code, || {
+        proving.proven()
+    })
 }
 
 /// What a pin notes of a backup it handed over that did not merge.

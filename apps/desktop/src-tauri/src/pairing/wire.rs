@@ -2,9 +2,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The encrypted channel between two paired devices: one cleartext byte that
-//! names the handshake, a Noise handshake, then frames of one kind byte and
-//! data. Each Noise message travels with its length in two bytes before it,
-//! as the Noise specification suggests for streams.
+//! names the handshake, for a sync the gate of the answer that led the guest
+//! there (`find`), a Noise handshake whose prologue holds both, then frames
+//! of one kind byte and data. Each Noise message travels with its length in
+//! two bytes before it, as the Noise specification suggests for streams.
 
 use std::io::{self, Read, Write};
 use std::net::TcpStream;
@@ -14,6 +15,7 @@ use std::time::{Duration, Instant};
 use snow::{Builder, HandshakeState, TransportState};
 use x25519_dalek::{PublicKey, StaticSecret};
 
+use super::find::{GATE_BYTES, Gate};
 use crate::error::{Result, VaultimeError};
 
 pub const KEY_BYTES: usize = 32;
@@ -73,6 +75,61 @@ impl Pattern {
     fn knows_host(self) -> bool {
         self != Self::Typed
     }
+}
+
+/// What a dial sends in the clear before its handshake.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Opening {
+    pub pattern: Pattern,
+    /// The gate a sync opens with, none for a pairing.
+    pub gate: Option<Gate>,
+}
+
+impl Opening {
+    /// The opening of a pairing by `pattern`.
+    pub fn pairing(pattern: Pattern) -> Self {
+        Self {
+            pattern,
+            gate: None,
+        }
+    }
+
+    /// The opening of a sync, with the gate of the answer that led there.
+    pub fn sync(gate: Gate) -> Self {
+        Self {
+            pattern: Pattern::Sync,
+            gate: Some(gate),
+        }
+    }
+
+    fn bytes(&self) -> Result<Vec<u8>> {
+        if self.gate.is_some() != (self.pattern == Pattern::Sync) {
+            return Err(VaultimeError::Invalid(
+                "Only a sync opens with a gate.".into(),
+            ));
+        }
+        let mut bytes = vec![self.pattern.byte()];
+        bytes.extend(self.gate.iter().flatten());
+        Ok(bytes)
+    }
+}
+
+/// Reads what a dial sent before its handshake.
+pub fn read_opening<S: Read>(stream: &mut S) -> Result<Opening> {
+    let mut byte = [0];
+    stream
+        .read_exact(&mut byte)
+        .map_err(|error| broke(&error))?;
+    let pattern = Pattern::from_byte(byte[0])
+        .ok_or_else(|| VaultimeError::Invalid("A handshake of another kind.".into()))?;
+    if pattern != Pattern::Sync {
+        return Ok(Opening::pairing(pattern));
+    }
+    let mut gate = [0; GATE_BYTES];
+    stream
+        .read_exact(&mut gate)
+        .map_err(|error| broke(&error))?;
+    Ok(Opening::sync(gate))
 }
 
 fn noise_error(error: snow::Error) -> VaultimeError {
@@ -230,9 +287,9 @@ fn builder<'a>(pattern: Pattern, own: &'a Key, prologue: &'a [u8]) -> Result<Bui
         .map_err(noise_error)
 }
 
-fn prologue(pattern: Pattern) -> Vec<u8> {
+fn prologue(opened: &[u8]) -> Vec<u8> {
     let mut prologue = PROLOGUE.to_vec();
-    prologue.push(pattern.byte());
+    prologue.extend_from_slice(opened);
     prologue
 }
 
@@ -281,16 +338,18 @@ fn shake<S: Read + Write>(
     Ok((state.into_transport_mode().map_err(noise_error)?, remote))
 }
 
-/// Dials as the guest. `host` is the host's key where the pattern knows it,
-/// `psk` the secret of a pairing.
+/// Dials as the guest, opening with `opening`. `host` is the host's key
+/// where the pattern knows it, `psk` the secret of a pairing.
 pub fn dial<S: Read + Write>(
     mut stream: S,
-    pattern: Pattern,
+    opening: &Opening,
     own: &Key,
     host: Option<&Key>,
     psk: Option<&Key>,
 ) -> Result<Channel<S>> {
-    let prologue = prologue(pattern);
+    let pattern = opening.pattern;
+    let opened = opening.bytes()?;
+    let prologue = prologue(&opened);
     let mut builder = builder(pattern, own, &prologue)?;
     if pattern.knows_host() {
         let host = host
@@ -303,44 +362,34 @@ pub fn dial<S: Read + Write>(
         builder = builder.psk(place, psk).map_err(noise_error)?;
     }
     let state = builder.build_initiator().map_err(noise_error)?;
-    write_message_byte(&mut stream, pattern.byte())?;
+    stream.write_all(&opened).map_err(|error| broke(&error))?;
     let (noise, remote) = shake(&mut stream, state, |remote| usable_key(own, remote))?;
     Ok(Channel::new(stream, noise, remote))
 }
 
-fn write_message_byte<S: Write>(stream: &mut S, byte: u8) -> Result<()> {
-    stream.write_all(&[byte]).map_err(|error| broke(&error))
-}
-
-/// Answers a dial as the host. `secret` gives the secret of the code open
-/// for a pairing, none when no code is, `admit` whether the guest's key may
-/// go on.
+/// Answers as the host a dial that opened with `opening`, which it read and
+/// let in. `secret` is the secret of the code open for a pairing, `admit`
+/// whether the guest's key may go on.
 pub fn answer<S: Read + Write>(
     mut stream: S,
+    opening: &Opening,
     own: &Key,
-    secret: impl FnOnce(Pattern) -> Option<Key>,
-    mut admit: impl FnMut(Pattern, &Key) -> bool,
-) -> Result<(Pattern, Channel<S>)> {
-    let mut byte = [0];
-    stream
-        .read_exact(&mut byte)
-        .map_err(|error| broke(&error))?;
-    let pattern = Pattern::from_byte(byte[0])
-        .ok_or_else(|| VaultimeError::Invalid("A handshake of another kind.".into()))?;
-    let prologue = prologue(pattern);
+    secret: Option<&Key>,
+    mut admit: impl FnMut(&Key) -> bool,
+) -> Result<Channel<S>> {
+    let pattern = opening.pattern;
+    let prologue = prologue(&opening.bytes()?);
     let mut builder = builder(pattern, own, &prologue)?;
-    let psk = pattern.psk_place().map(|place| (place, secret(pattern)));
-    if let Some((place, psk)) = &psk {
-        let psk = psk
-            .as_ref()
-            .ok_or_else(|| VaultimeError::Invalid("No code is open to pair with.".into()))?;
-        builder = builder.psk(*place, psk).map_err(noise_error)?;
+    if let Some(place) = pattern.psk_place() {
+        let psk =
+            secret.ok_or_else(|| VaultimeError::Invalid("No code is open to pair with.".into()))?;
+        builder = builder.psk(place, psk).map_err(noise_error)?;
     }
     let state = builder.build_responder().map_err(noise_error)?;
     let (noise, remote) = shake(&mut stream, state, |remote| {
-        usable_key(own, remote) && admit(pattern, remote)
+        usable_key(own, remote) && admit(remote)
     })?;
-    Ok((pattern, Channel::new(stream, noise, remote)))
+    Ok(Channel::new(stream, noise, remote))
 }
 
 impl<S: Read + Write> Channel<S> {
@@ -409,26 +458,34 @@ mod tests {
         [byte; KEY_BYTES]
     }
 
+    const GATE: Gate = [4; GATE_BYTES];
+
+    fn opening(pattern: Pattern) -> Opening {
+        if pattern == Pattern::Sync {
+            Opening::sync(GATE)
+        } else {
+            Opening::pairing(pattern)
+        }
+    }
+
     /// A host on a loopback port that answers one dial with the code's
     /// `secret` and `admit`, echoes one frame and returns what it saw.
     fn host(
         own: Key,
         secret: Option<Key>,
         admit: Option<Key>,
-    ) -> (u16, thread::JoinHandle<Result<(Pattern, Key)>>) {
+    ) -> (u16, thread::JoinHandle<Result<(Opening, Key)>>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         let handle = thread::spawn(move || {
-            let (stream, _) = listener.accept().unwrap();
-            let (pattern, mut channel) = answer(
-                stream,
-                &own,
-                |_| secret,
-                |_, remote| admit.is_none_or(|admitted| admitted == *remote),
-            )?;
+            let (mut stream, _) = listener.accept().unwrap();
+            let opening = read_opening(&mut stream)?;
+            let mut channel = answer(stream, &opening, &own, secret.as_ref(), |remote| {
+                admit.is_none_or(|admitted| admitted == *remote)
+            })?;
             let (kind, data) = channel.receive()?;
             channel.send(kind + 1, &data)?;
-            Ok((pattern, *channel.remote()))
+            Ok((opening, *channel.remote()))
         });
         (port, handle)
     }
@@ -442,7 +499,7 @@ mod tests {
     ) -> Result<(u8, Vec<u8>, Key)> {
         let stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
         stream.set_read_timeout(Some(SOON)).unwrap();
-        let mut channel = dial(stream, pattern, own, host, psk)?;
+        let mut channel = dial(stream, &opening(pattern), own, host, psk)?;
         channel.send(7, b"newest")?;
         let (kind, data) = channel.receive()?;
         Ok((kind, data, *channel.remote()))
@@ -495,9 +552,48 @@ mod tests {
             .unwrap();
             assert_eq!((kind, data.as_slice()), (8, b"newest".as_slice()));
             assert_eq!(seen_host, public_of(&host_key));
-            let (seen_pattern, seen_guest) = handle.join().unwrap().unwrap();
-            assert_eq!((seen_pattern, seen_guest), (pattern, public_of(&guest_key)));
+            let (seen, seen_guest) = handle.join().unwrap().unwrap();
+            assert_eq!(
+                (seen, seen_guest),
+                (opening(pattern), public_of(&guest_key))
+            );
         }
+    }
+
+    #[test]
+    fn a_handshake_holds_what_came_before_it_so_a_gate_changed_on_the_way_fails() {
+        let (host_key, guest_key) = (key(1), key(2));
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let host = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut opening = read_opening(&mut stream)?;
+            // As by someone on the way, who let the handshake through.
+            opening.gate = Some([5; GATE_BYTES]);
+            answer(stream, &opening, &host_key, None, |_| true).map(|_| ())
+        });
+        let stream = TcpStream::connect(address).unwrap();
+        stream.set_read_timeout(Some(SOON)).unwrap();
+        let dialed = dial(
+            stream,
+            &Opening::sync(GATE),
+            &guest_key,
+            Some(&public_of(&host_key)),
+            None,
+        );
+        assert!(dialed.is_err());
+        assert!(host.join().unwrap().is_err());
+        // A sync opens with a gate and a pairing without.
+        let no_gate = Opening {
+            pattern: Pattern::Sync,
+            gate: None,
+        };
+        assert!(no_gate.bytes().is_err());
+        let gated = Opening {
+            pattern: Pattern::Typed,
+            gate: Some(GATE),
+        };
+        assert!(gated.bytes().is_err());
     }
 
     #[test]
