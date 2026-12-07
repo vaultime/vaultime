@@ -34,6 +34,7 @@ export function CloudPage() {
     account,
     autoBackup,
     autoBackupError,
+    autoUploads,
     deleteBackup,
     getStorage,
     homeNetwork,
@@ -152,11 +153,12 @@ export function CloudPage() {
     shownAccount.current = accountId;
   }, [accountId]);
 
+  // An automatic backup while the page is open shows in its list too.
   useEffect(() => {
     if (accountId && reachable) {
       loadBackups(accountId);
     }
-  }, [accountId, reachable]);
+  }, [accountId, reachable, autoUploads]);
 
   function showDone(message: string) {
     setErrorMessage(null);
@@ -231,12 +233,12 @@ export function CloudPage() {
       );
     } catch (error) {
       if (stillShown()) setErrorMessage(describeError(error));
-      return;
     } finally {
       setRemoteBackupBusy(false);
     }
 
     // Past the backup limit or the space, the server removed the oldest ones.
+    // A refusal too soon after the last backup shows that one.
     if (accountId) {
       await fetchBackups(accountId);
     }

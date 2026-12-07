@@ -305,3 +305,29 @@ describe("the account on the Cloud page", () => {
     expect(loadCachedBackups("account-1")?.map((backup) => backup.id)).toEqual(["backup-1"]);
   });
 });
+
+describe("the list of cloud backups", () => {
+  beforeEach(() => {
+    window.localStorage.clear();
+  });
+
+  it("reads again when an automatic backup went up while the page is open", async () => {
+    const listBackups = vi.fn(async () => [cloudBackup("this-pc")]);
+    const { update } = renderPage(cloudBackup("this-pc"), restored(null), { listBackups, autoUploads: 0 });
+    await waitFor(() => expect(listBackups).toHaveBeenCalledOnce());
+    update({ autoUploads: 1 });
+    await waitFor(() => expect(listBackups).toHaveBeenCalledTimes(2));
+  });
+
+  it("reads again when Back up now comes too soon after an automatic backup, which then shows", async () => {
+    const listBackups = vi.fn(async () => [cloudBackup("this-pc")]);
+    const uploadRemoteBackup = vi.fn(async () => {
+      throw { kind: "cloud", message: "wait at least 15 minutes between cloud backups" };
+    });
+    renderPage(cloudBackup("this-pc"), restored(null), { listBackups, uploadRemoteBackup });
+    await waitFor(() => expect(listBackups).toHaveBeenCalledOnce());
+    fireEvent.click(screen.getByRole("button", { name: "Back up now" }));
+    expect(await screen.findByText("Wait at least 15 minutes between cloud backups")).toBeTruthy();
+    await waitFor(() => expect(listBackups).toHaveBeenCalledTimes(2));
+  });
+});

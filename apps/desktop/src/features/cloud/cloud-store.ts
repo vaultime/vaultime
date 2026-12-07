@@ -88,6 +88,8 @@ export interface CloudState {
   autoBackup: boolean;
   /** Why the last automatic backup failed, until one succeeds. */
   autoBackupError: string | null;
+  /** Counts the automatic backups this run uploaded, so a list of backups on screen reads again. */
+  autoUploads: number;
   /** Newer backups of PCs merged before that did not come in by themselves, as they need the player. */
   waitingMerges: AutoMerge[];
   /** Kept here until the player says they saved it, so leaving the Cloud page never loses it. */
@@ -133,6 +135,7 @@ export class CloudStore {
       writerMoved: null,
       autoBackup: settings.autoBackup,
       autoBackupError: null,
+      autoUploads: 0,
       waitingMerges: [],
       recoveryKey: null,
       homeNetwork: null,
@@ -260,7 +263,11 @@ export class CloudStore {
       if (uploaded) {
         void info("automatic cloud backup uploaded");
         // The server took this PC's backup, so no other install writes as it.
-        this.setFor(generation, { autoBackupError: null, writerMoved: null });
+        this.setFor(generation, {
+          autoBackupError: null,
+          writerMoved: null,
+          autoUploads: this.state.autoUploads + 1,
+        });
       } else {
         this.setFor(generation, { autoBackupError: null });
       }

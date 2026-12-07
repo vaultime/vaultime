@@ -80,6 +80,7 @@ export function CloudSessionProvider({ children }: { children: ReactNode }) {
       writerMoved: state.writerMoved,
       autoBackup: state.autoBackup,
       autoBackupError: state.autoBackupError,
+      autoUploads: state.autoUploads,
       setAutoBackup: store.setAutoBackup,
       signIn: store.signIn,
       signUp: store.signUp,
