@@ -569,6 +569,9 @@ pub const CLOUD_AUTO_BACKUP_INTERVAL_SECS: i64 = 24 * 60 * 60;
 /// 15 minute floor between two backups of a device, with room for a clock
 /// that runs ahead. Same as `PHONE_CLOUD_BACKUP_INTERVAL_MS` in the pages.
 pub const PHONE_CLOUD_BACKUP_INTERVAL_SECS: i64 = 20 * 60;
+/// The longest wait for its next backup that this device takes from a
+/// server, as a server may name any.
+pub const CLOUD_PACE_MAX_SECS: i64 = 24 * 60 * 60;
 /// Setting with the id and fingerprint of this PC's last cloud backup, as
 /// JSON, so the automatic one waits until something changed.
 pub const CLOUD_UPLOADED_SETTING: &str = "cloud_uploaded";

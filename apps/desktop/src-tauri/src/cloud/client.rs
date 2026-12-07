@@ -26,6 +26,8 @@ use crate::hex;
 const SIGNATURE_HEADER: &str = "vaultime-signature";
 /// Error code of the server when another install now writes as this PC.
 const WRITER_MOVED: &str = "writer_moved";
+/// The code of a backup the server refuses as too soon after the last.
+pub(crate) const TOO_SOON: &str = "too_soon";
 
 /// The client of the server this device reached last, with the checks it
 /// made for it, so the next requests there reuse its connections and the
@@ -57,6 +59,8 @@ struct Problem {
     #[serde(default)]
     code: Option<String>,
     message: String,
+    #[serde(default)]
+    retry_after_secs: Option<i64>,
 }
 
 /// What the server answered to a request that failed.
@@ -65,27 +69,35 @@ pub struct Refusal {
     pub status: StatusCode,
     pub code: Option<String>,
     pub message: String,
+    /// When a refusal for now lifts, in seconds, as the server says it.
+    pub retry_after_secs: Option<i64>,
 }
 
 impl Refusal {
     fn of(response: Response) -> Self {
         let status = response.status();
         let body = response.text().unwrap_or_default();
-        let (code, message) = match serde_json::from_str::<Envelope>(&body) {
-            Ok(envelope) => (envelope.error.code, envelope.error.message),
+        let (code, message, retry_after_secs) = match serde_json::from_str::<Envelope>(&body) {
+            Ok(envelope) => (
+                envelope.error.code,
+                envelope.error.message,
+                envelope.error.retry_after_secs,
+            ),
             // A proxy in front of a server that is down answers with a page.
             Err(_) if !body.trim().is_empty() && !body.trim().starts_with('<') => {
-                (None, body.trim().to_owned())
+                (None, body.trim().to_owned(), None)
             }
             Err(_) => (
                 None,
                 format!("the cloud server answered with error {}", status.as_u16()),
+                None,
             ),
         };
         Self {
             status,
             code,
             message,
+            retry_after_secs,
         }
     }
 
@@ -95,6 +107,8 @@ impl Refusal {
             VaultimeError::SignedOut(self.message)
         } else if self.code.as_deref() == Some(WRITER_MOVED) {
             VaultimeError::WriterMoved(self.message)
+        } else if self.code.as_deref() == Some(TOO_SOON) {
+            VaultimeError::Busy(self.message)
         } else {
             VaultimeError::Cloud(self.message)
         }
@@ -442,6 +456,11 @@ mod tests {
                 "409 Conflict",
                 r#"{"error":{"code":"writer_moved","message":"another install writes as this PC"}}"#,
                 "writer_moved",
+            ),
+            (
+                "409 Conflict",
+                r#"{"error":{"code":"too_soon","message":"wait at least 15 minutes between cloud backups","retry_after_secs":60}}"#,
+                "busy",
             ),
             ("502 Bad Gateway", "<html>down</html>", "cloud"),
         ];

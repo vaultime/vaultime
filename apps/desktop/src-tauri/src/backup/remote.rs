@@ -15,6 +15,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::Write;
 use std::path::{Component, Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 
 use chrono::{DateTime, TimeDelta, Utc};
 use log::warn;
@@ -38,12 +39,12 @@ use crate::assets::AssetManager;
 use crate::backup::{
     LocalBackupSummary, cleanup_staging_dir, export_local_backup, hash_file, import_local_backup,
 };
-use crate::cloud::client::{Answer, Refusal, Server, read, read_answer};
+use crate::cloud::client::{Answer, Refusal, Server, TOO_SOON, read, read_answer};
 use crate::cloud::session::Online;
 use crate::constants::{
     ASSET_CACHE_DIR, BACKUP_KEY_BYTES, CLOUD_AUTO_BACKUP_INTERVAL_SECS, CLOUD_AUTO_BACKUP_SETTING,
-    CLOUD_TRANSFER_TIMEOUT, CLOUD_UPLOADED_SETTING, DATABASE_FILE, MAX_ARTWORK_IDS_PER_REQUEST,
-    PHONE_CLOUD_BACKUP_INTERVAL_SECS,
+    CLOUD_PACE_MAX_SECS, CLOUD_TRANSFER_TIMEOUT, CLOUD_UPLOADED_SETTING, DATABASE_FILE,
+    MAX_ARTWORK_IDS_PER_REQUEST, PHONE_CLOUD_BACKUP_INTERVAL_SECS,
 };
 use crate::db::connection::Database;
 use crate::db::repo::{devices, settings};
@@ -58,6 +59,29 @@ const ARCHIVE_FORMAT: &str = "zip";
 const ARTWORK_INDEX_FILE: &str = "artwork.json";
 /// Error code of the API when a backup refers to artwork it does not hold.
 const MISSING_ARTWORK: &str = "missing_artwork";
+
+/// The account whose server refused a backup of this device as too soon
+/// after the last, and when it takes the next.
+static NEXT_TAKEN: Mutex<Option<(String, DateTime<Utc>)>> = Mutex::new(None);
+
+/// Notes that the server of `account` takes the next backup in `secs`, at
+/// most `CLOUD_PACE_MAX_SECS`.
+fn note_pace(account: &str, secs: i64) {
+    let wait = TimeDelta::try_seconds(secs.clamp(0, CLOUD_PACE_MAX_SECS)).unwrap_or_default();
+    if let Some(taken) = Utc::now().checked_add_signed(wait) {
+        *NEXT_TAKEN.lock().unwrap_or_else(PoisonError::into_inner) =
+            Some((account.to_owned(), taken));
+    }
+}
+
+/// Whether the server of `account` takes no backup of this device yet.
+fn paced(account: &str) -> bool {
+    NEXT_TAKEN
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .as_ref()
+        .is_some_and(|(paced, taken)| paced == account && Utc::now() < *taken)
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(
@@ -471,6 +495,11 @@ pub fn back_up_if_due(
     if settings::get_setting(db, CLOUD_AUTO_BACKUP_SETTING)?.as_deref() == Some("false") {
         return Ok(None);
     }
+    // A server that paces backups more slowly said when it takes the next,
+    // so none is made before.
+    if paced(&online.account_id) {
+        return Ok(None);
+    }
     let cloud = Cloud::Device(online);
     let this = ledger::this_device()?;
     let newest = list_backups(&cloud)?
@@ -501,14 +530,18 @@ pub fn back_up_if_due(
     ) {
         return Ok(None);
     }
-    let result = upload(
+    let result = match upload(
         db,
         asset_manager,
         app_context,
         &cloud,
         None,
         Some(AUTOMATIC_LABEL),
-    )?;
+    ) {
+        // Too soon for the server is no failure, the next check goes on.
+        Err(VaultimeError::Busy(_)) => return Ok(None),
+        other => other?,
+    };
     remember_upload(db, &result.backup.id, &fingerprint);
     Ok(Some(result))
 }
@@ -1200,6 +1233,12 @@ fn create_and_upload_backup(
 
     let created = match api.json::<RemoteBackupRecord>(Method::POST, "/backups", Some(&request))? {
         Ok(created) => created,
+        Err(refusal) if refusal.code.as_deref() == Some(TOO_SOON) => {
+            if let (Api::Device(online), Some(secs)) = (api, refusal.retry_after_secs) {
+                note_pace(&online.account_id, secs);
+            }
+            return Err(refusal.into_error());
+        }
         Err(refusal)
             if refusal.status == StatusCode::CONFLICT
                 && refusal.code.as_deref() == Some(MISSING_ARTWORK) =>
@@ -1283,6 +1322,18 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn a_servers_pace_holds_only_its_account_and_at_most_a_day() {
+        // Accounts of its own, as other tests may back up meanwhile.
+        note_pace("paced-account", i64::MAX);
+        assert!(paced("paced-account"));
+        assert!(!paced("another-account"));
+        let (_, taken) = NEXT_TAKEN.lock().unwrap().clone().unwrap();
+        assert!(taken <= Utc::now() + TimeDelta::seconds(CLOUD_PACE_MAX_SECS));
+        note_pace("paced-account", -5);
+        assert!(!paced("paced-account"));
+    }
 
     #[test]
     fn artwork_paths_stay_inside_the_artwork_folder() {
