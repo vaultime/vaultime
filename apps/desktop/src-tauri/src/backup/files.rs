@@ -183,7 +183,7 @@ pub(super) fn resolve_manifest_file_path(
             .components()
             .any(|component| !matches!(component, std::path::Component::Normal(_)))
     {
-        return Err(VaultimeError::Backup(format!(
+        return Err(VaultimeError::Refused(format!(
             "backup manifest contains an unsafe path: {relative_path}"
         )));
     }
@@ -281,16 +281,16 @@ pub(super) fn extract_capped(
 ) -> Result<()> {
     fs::create_dir_all(destination_dir).map_err(archive_io)?;
     let archive_file = File::open(archive_path).map_err(archive_io)?;
-    let mut archive = zip::ZipArchive::new(archive_file).map_err(archive_error)?;
+    let mut archive = zip::ZipArchive::new(archive_file).map_err(unreadable_archive)?;
     if archive.len() > entries_max {
-        return Err(VaultimeError::Backup(
+        return Err(VaultimeError::Refused(
             "the backup archive holds too many files".into(),
         ));
     }
 
     let mut unpacked = 0_u64;
     for index in 0..archive.len() {
-        let mut entry = archive.by_index(index).map_err(archive_error)?;
+        let mut entry = archive.by_index(index).map_err(unreadable_archive)?;
         // Some tools, like PowerShell's Compress-Archive, write `\` between
         // names.
         let name = String::from_utf8_lossy(entry.name_raw()).replace('\\', "/");
@@ -300,7 +300,7 @@ pub(super) fn extract_capped(
             .enclosed_name()
             .and_then(|_| resolve_manifest_file_path(destination_dir, &name).ok())
             .ok_or_else(|| {
-                VaultimeError::Backup(format!(
+                VaultimeError::Refused(format!(
                     "backup archive entry contains an unsafe path: {name}"
                 ))
             })?;
@@ -321,9 +321,9 @@ pub(super) fn extract_capped(
         let mut file = File::create(&target_path).map_err(archive_io)?;
         // One byte past the room tells an entry that is too large.
         let written =
-            std::io::copy(&mut (&mut entry).take(room + 1), &mut file).map_err(archive_io)?;
+            std::io::copy(&mut (&mut entry).take(room + 1), &mut file).map_err(unpack_io)?;
         if written > room {
-            return Err(VaultimeError::Backup(format!(
+            return Err(VaultimeError::Refused(format!(
                 "the backup archive unpacks too large at {name}"
             )));
         }
@@ -340,6 +340,25 @@ fn archive_io(error: std::io::Error) -> VaultimeError {
 
 fn archive_error(error: ZipError) -> VaultimeError {
     VaultimeError::Backup(format!("archive error: {error}"))
+}
+
+/// An archive that does not read as one, refused as it is unless the disk
+/// failed meanwhile.
+fn unreadable_archive(error: ZipError) -> VaultimeError {
+    match error {
+        ZipError::Io(error) => archive_io(error),
+        error => VaultimeError::Refused(format!("the backup archive is damaged: {error}")),
+    }
+}
+
+/// A file of the archive that does not unpack, refused when its data is
+/// damaged rather than the disk full.
+fn unpack_io(error: std::io::Error) -> VaultimeError {
+    if error.kind() == std::io::ErrorKind::InvalidData {
+        VaultimeError::Refused(format!("the backup archive is damaged: {error}"))
+    } else {
+        archive_io(error)
+    }
 }
 
 pub(super) fn compute_overall_checksum(

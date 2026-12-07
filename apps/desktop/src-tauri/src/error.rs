@@ -65,6 +65,9 @@ pub enum VaultimeError {
     Busy(String),
     /// Input the core refuses, with a message for the user.
     Invalid(String),
+    /// A backup refused for what it holds, which trying the same one again
+    /// never changes, with a message for the user.
+    Refused(String),
 }
 
 impl fmt::Display for VaultimeError {
@@ -92,7 +95,7 @@ impl fmt::Display for VaultimeError {
             }
             Self::NotFound(msg) => write!(f, "not found: {msg}"),
             Self::Busy(msg) => write!(f, "busy: {msg}"),
-            Self::Invalid(msg) => write!(f, "{msg}"),
+            Self::Invalid(msg) | Self::Refused(msg) => write!(f, "{msg}"),
         }
     }
 }
@@ -116,7 +119,7 @@ impl VaultimeError {
             Self::UntrustedCertificate { .. } => "untrusted_certificate",
             Self::NotFound(_) => "not_found",
             Self::Busy(_) => "busy",
-            Self::Invalid(_) => "invalid",
+            Self::Invalid(_) | Self::Refused(_) => "invalid",
         }
     }
 
@@ -143,7 +146,8 @@ impl VaultimeError {
             | Self::WriterMoved(message)
             | Self::NotFound(message)
             | Self::Busy(message)
-            | Self::Invalid(message) => message,
+            | Self::Invalid(message)
+            | Self::Refused(message) => message,
         };
         let mut chars = message.chars();
         chars.next().map_or_else(String::new, |first| {
@@ -211,5 +215,11 @@ mod tests {
         }
         let other = serde_json::to_value(VaultimeError::Offline("gone".into())).unwrap();
         assert_eq!(other.get("changed"), None);
+        // A refused backup reads like any input the core refuses.
+        let refused = serde_json::to_value(VaultimeError::Refused("too new".into())).unwrap();
+        assert_eq!(
+            refused,
+            serde_json::json!({ "kind": "invalid", "message": "Too new" })
+        );
     }
 }

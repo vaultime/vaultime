@@ -473,8 +473,8 @@ pub(super) fn put_together(
     load_and_validate_manifest(staged).map(|_| ()).map_err(|_| {
         let other_version = read_manifest(staged)
             .is_ok_and(|manifest| !(1..=BACKUP_VERSION).contains(&manifest.backup_version));
-        VaultimeError::Invalid(
-            if other_version {
+        if other_version {
+            VaultimeError::Refused(
                 concat!(
                     "The newest backup of that ",
                     any_device!(),
@@ -482,11 +482,11 @@ pub(super) fn put_together(
                     device!(),
                     "."
                 )
-            } else {
-                still_coming
-            }
-            .into(),
-        )
+                .into(),
+            )
+        } else {
+            VaultimeError::Invalid(still_coming.into())
+        }
     })
 }
 

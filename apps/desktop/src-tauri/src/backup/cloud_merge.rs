@@ -41,9 +41,9 @@ const SAME_LAUNCHER: &str = "launcher";
 /// no call reads a copy another one is removing.
 static STAGING: Mutex<()> = Mutex::new(());
 
-/// The backups the last automatic merge left for the player or that failed
-/// in a way that `lasts`, by PC, with `merge::merges_so_far` when it did, so
-/// the next check downloads them again only once another merge may have let
+/// The backups the last automatic merge left for the player or refused in a
+/// way that `lasts`, by PC, with `merge::merges_so_far` when it did, so the
+/// next check downloads them again only once another merge may have let
 /// them in.
 static WAITING: LazyLock<Mutex<HashMap<String, (AutoMerge, u64)>>> = LazyLock::new(Mutex::default);
 
@@ -273,19 +273,14 @@ pub fn merge_due_cloud_backups(
     Ok(done.into_iter().map(|(merge, ..)| merge).collect())
 }
 
-/// Whether a merge of a backup that came whole and failed with `error` fails
-/// the same way until a newer one comes or another merge takes play in, as
-/// one of a Vaultime this device cannot read or one older than one merged
-/// here does. A download cut short, a server that could not be reached or
-/// one that answered with an error is tried again at the next check.
+/// Whether a merge that failed with `error` fails the same way when it
+/// downloads the same backup again, as one refused for what it holds does,
+/// like one of a Vaultime this device cannot read or one older than one
+/// merged here. Only a backup that came whole is refused so. A download cut
+/// short, a server that could not be reached, a busy database or sessions
+/// that changed here while it merged are tried again at the next check.
 fn lasts(error: &VaultimeError) -> bool {
-    matches!(
-        error,
-        VaultimeError::Backup(_)
-            | VaultimeError::Invalid(_)
-            | VaultimeError::Integrity(_)
-            | VaultimeError::NotFound(_)
-    )
+    matches!(error, VaultimeError::Refused(_))
 }
 
 /// Merges the newest backup of `pc` without the player, as far as it can,
@@ -309,7 +304,7 @@ fn merge_one(
         // The listing names the PC its uploader gave. The keys go by the PC
         // the backup itself names, and the two have to agree.
         if source != pc.device_id {
-            return Err(VaultimeError::Backup(format!(
+            return Err(VaultimeError::Refused(format!(
                 "the backup is of {source}, not of {}",
                 pc.device_id
             )));
@@ -323,8 +318,6 @@ fn merge_one(
         };
         merge::apply_by_itself(db, asset_manager, app_context, &folder, Some(cloud))
     });
-    let came_whole = staging_folder(app_context, &pc.backup_id)
-        .is_ok_and(|folder| folder.join("backup").is_dir());
     discard(app_context, &pc.backup_id);
     let mut outcome = AutoMerge {
         device_id: pc.device_id,
@@ -357,7 +350,7 @@ fn merge_one(
                 outcome.device_id
             );
             outcome.outcome = "error";
-            failed_for_good = came_whole && lasts(&error);
+            failed_for_good = lasts(&error);
         }
     }
     Some((outcome, failed_for_good))
@@ -1147,11 +1140,21 @@ mod tests {
 
     #[test]
     fn a_backup_that_cannot_merge_is_not_downloaded_again_while_the_server_may_change() {
-        assert!(lasts(&VaultimeError::Backup("older".into())));
-        assert!(lasts(&VaultimeError::Invalid("from this PC".into())));
+        assert!(lasts(&VaultimeError::Refused("older".into())));
         assert!(!lasts(&VaultimeError::Offline("no network".into())));
         assert!(!lasts(&VaultimeError::Cloud("server error".into())));
         assert!(!lasts(&VaultimeError::Busy("locked".into())));
+        // A change here while it merged, a copy that read differently or
+        // could not be staged, and a busy ledger pass.
+        assert!(!lasts(&VaultimeError::Invalid(
+            "Sessions here changed while merging, so nothing was merged. Try again.".into()
+        )));
+        assert!(!lasts(&VaultimeError::Backup(
+            "failed to stage the backup database: disk full".into()
+        )));
+        assert!(!lasts(&VaultimeError::Integrity(
+            "ledger: database is locked".into()
+        )));
     }
 
     #[test]

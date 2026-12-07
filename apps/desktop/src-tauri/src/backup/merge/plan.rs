@@ -41,7 +41,7 @@ pub(super) fn plan(
     let staged_db = staged.db()?;
     // Trust recorded in a ledger that fails its check cannot be relied on.
     if db.with_conn(|conn| ledger::any_broken(conn, &ledger::own_keys()?))? {
-        return Err(VaultimeError::Invalid(
+        return Err(VaultimeError::Refused(
             concat!("This ", device!(), "'s ledger was changed outside Vaultime, so it cannot vouch for sessions of another ", any_device!(), " now.").into(),
         ));
     }
@@ -53,7 +53,7 @@ pub(super) fn plan(
     // does and brings nothing.
     let from_cloud = merged_heads(db).remove(&source).unwrap_or_default();
     if registered.is_some() && !from_cloud.is_empty() && !comes_after(&from_cloud)? {
-        return Err(VaultimeError::Backup(OLDER.into()));
+        return Err(VaultimeError::Refused(OLDER.into()));
     }
     let head = staged_db.with_conn(ledger::backup_head)?;
     let goes_past = comes_after(&merged(db).remove(&source).unwrap_or_default().heads)?;
@@ -480,7 +480,7 @@ fn refuse_unmergeable(
     let claimed = ledger::claimed_keys(staged, source)?;
     if source == this {
         let ours = ledger::own_keys()?;
-        return Err(VaultimeError::Invalid(
+        return Err(VaultimeError::Refused(
             if !claimed.is_empty() && claimed.is_disjoint(&ours) {
                 concat!(
                     "This backup comes from a ",
@@ -498,7 +498,7 @@ fn refuse_unmergeable(
         ));
     }
     if claimed.is_empty() {
-        return Err(VaultimeError::Invalid(
+        return Err(VaultimeError::Refused(
             concat!(
                 "The ",
                 any_device!(),
@@ -508,7 +508,7 @@ fn refuse_unmergeable(
         ));
     }
     if ledger::any_broken(staged, trusted)? {
-        return Err(VaultimeError::Invalid(
+        return Err(VaultimeError::Refused(
             "The ledger in this backup was changed outside Vaultime, so nothing can be merged from it.".into(),
         ));
     }

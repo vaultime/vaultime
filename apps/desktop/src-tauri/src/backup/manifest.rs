@@ -33,16 +33,18 @@ pub(super) fn load_and_validate_manifest(
     let manifest = read_manifest(backup_dir)?;
 
     if manifest.backup_version > BACKUP_VERSION {
-        return Err(VaultimeError::Backup(format!(
+        return Err(VaultimeError::Refused(format!(
             "this backup was made by a newer Vaultime version (backup version {}). Update Vaultime and try again.",
             manifest.backup_version
         )));
     }
     if manifest.backup_version == 0 {
-        return Err(VaultimeError::Backup("unsupported backup version 0".into()));
+        return Err(VaultimeError::Refused(
+            "unsupported backup version 0".into(),
+        ));
     }
     if uuid::Uuid::parse_str(&manifest.backup_id).is_err() {
-        return Err(VaultimeError::Backup(
+        return Err(VaultimeError::Refused(
             "backup manifest has an invalid backup id".into(),
         ));
     }
@@ -58,7 +60,7 @@ pub(super) fn load_and_validate_manifest(
     );
 
     if manifest.overall_checksum != expected_checksum {
-        return Err(VaultimeError::Backup(
+        return Err(VaultimeError::Refused(
             "backup manifest checksum does not match the file inventory".into(),
         ));
     }
@@ -68,7 +70,7 @@ pub(super) fn load_and_validate_manifest(
 
 /// What a restore says of a folder or a file that holds no backup.
 pub(super) fn not_a_backup() -> VaultimeError {
-    VaultimeError::Invalid("This is not a Vaultime backup.".into())
+    VaultimeError::Refused("This is not a Vaultime backup.".into())
 }
 
 /// Reads the manifest in `backup_dir` without checking the files it lists.
@@ -79,7 +81,7 @@ pub(super) fn read_manifest(backup_dir: &Path) -> Result<LocalBackupManifest> {
         not_a_backup()
     })?;
     serde_json::from_str(&manifest_json).map_err(|error| {
-        VaultimeError::Backup(format!(
+        VaultimeError::Refused(format!(
             "failed to parse backup manifest {}: {error}",
             manifest_path.display()
         ))
@@ -96,7 +98,7 @@ fn validate_manifest_files(
     manifest: &LocalBackupManifest,
 ) -> Result<Vec<String>> {
     if !manifest.files.iter().any(|file| file.path == DATABASE_FILE) {
-        return Err(VaultimeError::Backup(
+        return Err(VaultimeError::Refused(
             "backup manifest does not list the database".into(),
         ));
     }
@@ -107,7 +109,7 @@ fn validate_manifest_files(
         let intact = is_intact(&resolved_path, file);
         if file.path == DATABASE_FILE {
             if !intact {
-                return Err(VaultimeError::Backup(
+                return Err(VaultimeError::Refused(
                     "the backup database does not match its checksum".into(),
                 ));
             }

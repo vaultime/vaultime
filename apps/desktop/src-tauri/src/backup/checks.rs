@@ -21,7 +21,7 @@ pub(crate) fn open_staged_database(path: &Path) -> Result<Database> {
     let staged = Database::open(path)?;
     check_same_schema(&staged).map_err(|refused| {
         if newer {
-            VaultimeError::Backup(NEWER_SCHEMA.into())
+            VaultimeError::Refused(NEWER_SCHEMA.into())
         } else {
             refused
         }
@@ -76,7 +76,7 @@ fn forget_newer_migrations(database_path: &Path) -> Result<bool> {
     // schema check that fails.
     conn.execute_batch(&statements).map_err(|error| {
         log::warn!("a backup of a newer version did not take this version's indexes: {error}");
-        VaultimeError::Backup(NEWER_SCHEMA.into())
+        VaultimeError::Refused(NEWER_SCHEMA.into())
     })?;
     Ok(true)
 }
@@ -107,7 +107,7 @@ pub(super) fn check_plain_schema(database_path: &Path) -> Result<()> {
         )
         .map_err(check_failed)?;
     if odd > 0 {
-        return Err(VaultimeError::Backup(FOREIGN_SCHEMA.into()));
+        return Err(VaultimeError::Refused(FOREIGN_SCHEMA.into()));
     }
     Ok(())
 }
@@ -121,7 +121,7 @@ fn check_integrity(database_path: &Path) -> Result<()> {
         .query_row("PRAGMA integrity_check(1)", [], |row| row.get(0))
         .map_err(check_failed)?;
     if verdict != "ok" {
-        return Err(VaultimeError::Backup(
+        return Err(VaultimeError::Refused(
             "this backup database is damaged, so it was not used".into(),
         ));
     }
@@ -133,7 +133,7 @@ fn check_integrity(database_path: &Path) -> Result<()> {
 /// or a key left out could let a copy take rows its check never saw.
 fn check_same_schema(staged: &Database) -> Result<()> {
     if staged.with_conn(schema_of)? != *fresh_schema()? {
-        return Err(VaultimeError::Backup(FOREIGN_SCHEMA.into()));
+        return Err(VaultimeError::Refused(FOREIGN_SCHEMA.into()));
     }
     Ok(())
 }
@@ -189,7 +189,7 @@ fn check_restored_ids(database_path: &Path) -> Result<()> {
         .and_then(Iterator::collect::<rusqlite::Result<Vec<_>>>)
         .map_err(check_failed)?;
     if ids.iter().any(|id| !is_plain_name(id)) {
-        return Err(VaultimeError::Backup(
+        return Err(VaultimeError::Refused(
             "this backup holds a game id Vaultime cannot use, so it was not restored".into(),
         ));
     }
