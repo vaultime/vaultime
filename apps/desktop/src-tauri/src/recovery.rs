@@ -73,10 +73,16 @@ pub fn open_database(
     if !reason.ends_with('.') {
         reason.push('.');
     }
-    let Some(newest) = auto::newest_complete(&folder, &context.device_id) else {
+    let Some(newest) = auto::newest_to_recover(&context.app_dir, &folder, &context.device_id)
+    else {
+        let data = context.app_dir.join(AUTO_BACKUP_DIR);
+        let looked = if folder == data {
+            folder.display().to_string()
+        } else {
+            format!("{} or {}", folder.display(), data.display())
+        };
         return Err(Stop::Fatal(format!(
-            "Vaultime could not open its database. {reason}\n\nThere is no automatic backup in {} to start from. The database is {}.",
-            folder.display(),
+            "Vaultime could not open its database. {reason}\n\nThere is no automatic backup in {looked} to start from. The database is {}.",
             db_path.display()
         )));
     };
@@ -405,6 +411,71 @@ mod tests {
             "{stopped:?}"
         );
         assert_eq!(fs::read_to_string(&db_path).unwrap(), "this is no database");
+        fs::remove_dir_all(&context.app_dir).unwrap();
+    }
+
+    #[test]
+    fn a_picked_folder_that_is_away_still_leaves_the_backups_in_the_data_folder() {
+        let (_scratch, context, assets, db_path) = played_and_backed_up();
+        let away = context.app_dir.join("away");
+        {
+            let db = Database::open(&db_path).unwrap();
+            crate::db::repo::settings::set_setting(
+                &db,
+                AUTO_BACKUP_FOLDER_SETTING,
+                &away.to_string_lossy(),
+            )
+            .unwrap();
+        }
+        // The migrations then run again and fail, while the database answers.
+        Connection::open(&db_path)
+            .unwrap()
+            .execute("DELETE FROM _migrations", [])
+            .unwrap();
+
+        let mut asked = None;
+        let (database, _) = open_database(&context, &assets, &db_path, |_, backup| {
+            asked = Some(backup.to_path_buf());
+            true
+        })
+        .unwrap();
+        assert!(
+            asked
+                .unwrap()
+                .starts_with(context.app_dir.join(AUTO_BACKUP_DIR))
+        );
+        assert_eq!(
+            crate::db::repo::sessions::list_all_sessions(&database)
+                .unwrap()
+                .len(),
+            1
+        );
+        drop(database);
+
+        // With no backup in either folder, it names both.
+        for backup in fs::read_dir(context.app_dir.join(AUTO_BACKUP_DIR)).unwrap() {
+            fs::remove_dir_all(backup.unwrap().path()).unwrap();
+        }
+        {
+            let db = Database::open(&db_path).unwrap();
+            crate::db::repo::settings::set_setting(
+                &db,
+                AUTO_BACKUP_FOLDER_SETTING,
+                &away.to_string_lossy(),
+            )
+            .unwrap();
+        }
+        Connection::open(&db_path)
+            .unwrap()
+            .execute("DELETE FROM _migrations", [])
+            .unwrap();
+        let stopped = open_database(&context, &assets, &db_path, |_, _| true).err();
+        assert!(
+            matches!(&stopped, Some(Stop::Fatal(message))
+                if message.contains(&*away.to_string_lossy())
+                    && message.contains(&*context.app_dir.join(AUTO_BACKUP_DIR).to_string_lossy())),
+            "{stopped:?}"
+        );
         fs::remove_dir_all(&context.app_dir).unwrap();
     }
 

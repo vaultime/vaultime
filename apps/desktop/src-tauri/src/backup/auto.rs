@@ -520,6 +520,17 @@ fn newest_among(folder: &Path, device: &str, kinds: &[&Kind]) -> Option<PathBuf>
         .max_by_key(|backup| started_at(backup))
 }
 
+/// The newest automatic backup of `device` to start from when the database
+/// does not open, as `newest_complete` finds it in `folder`, where the daily
+/// ones go, and in the data folder at `app_dir`, where the others stay, so
+/// a folder that is away still leaves those.
+pub fn newest_to_recover(app_dir: &Path, folder: &Path, device: &str) -> Option<PathBuf> {
+    [folder.to_path_buf(), app_dir.join(AUTO_BACKUP_DIR)]
+        .iter()
+        .filter_map(|folder| newest_complete(folder, device))
+        .max_by_key(|backup| started_at(backup))
+}
+
 /// The newest backup of one sort of `device` in `folder` that finished.
 fn newest_of(folder: &Path, device: &str, kind: &Kind) -> Option<PathBuf> {
     backups_of(folder, kind)
@@ -1040,6 +1051,23 @@ mod tests {
             for_paired(&pc.db, &pc.assets, &pc.context, Duration::ZERO).unwrap(),
             handed,
             "one that holds what the database holds is handed over again"
+        );
+
+        // Starting over finds the newest in either folder, also with the
+        // picked one away.
+        assert_eq!(newest_complete(&away, "desktop"), None);
+        assert_eq!(
+            newest_to_recover(&pc.context.app_dir, &away, "desktop"),
+            Some(handed.clone())
+        );
+        fs::rename(pc.context.app_dir.join("unplugged"), &away).unwrap();
+        assert_eq!(
+            newest_to_recover(&pc.context.app_dir, &away, "desktop"),
+            Some(handed)
+        );
+        assert_eq!(
+            newest_to_recover(&pc.context.app_dir, &data, "desktop"),
+            newest_complete(&data, "desktop")
         );
     }
 
