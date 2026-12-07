@@ -189,6 +189,37 @@ describe("the library", () => {
     expect(screen.getByText("main false,other false")).toBeTruthy();
   });
 
+  it("ends a load that a newer one overtook only once the newer one showed", async () => {
+    let library!: ReturnType<typeof useLibrary>;
+    function Grab() {
+      library = useLibrary();
+      return null;
+    }
+    start(<Grab />);
+    await wait();
+    const settles = () => {
+      let settle!: (games: Game[]) => void;
+      const promise = new Promise<Game[]>((resolve) => (settle = resolve));
+      return { promise, settle };
+    };
+    const older = settles();
+    const newer = settles();
+    vi.mocked(listGames).mockReturnValueOnce(older.promise).mockReturnValueOnce(newer.promise);
+    let ended = false;
+    act(() => {
+      void library.refresh().then(() => {
+        ended = true;
+      });
+      void library.refresh();
+    });
+    await act(async () => older.settle([]));
+    await wait();
+    expect(ended).toBe(false);
+    await act(async () => newer.settle([]));
+    await wait();
+    expect(ended).toBe(true);
+  });
+
   it("tries a failed load again at the next poll", async () => {
     start();
     await wait();

@@ -118,8 +118,10 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
   const countedJson = useRef("{}");
   const pageVisible = usePageVisible();
 
-  const refresh = useCallback(async () => {
-    const load = ++loads.current;
+  // The newest load, which one it overtook ends with.
+  const latest = useRef<Promise<void>>(Promise.resolve());
+
+  const loadLibrary = useCallback(async (load: number) => {
     // Read before the lists, so a change that lands meanwhile moves it again.
     loadedDay.current = toDayKey(new Date());
     loadedRevision.current = await api.getLibraryRevision().catch(() => null);
@@ -184,6 +186,15 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
       logFailure("checking the chains of the sessions")(checkError);
     }
   }, []);
+
+  // A caller waits until what it changed shows, so a load a newer one
+  // overtook ends once that one did.
+  const refresh = useCallback(() => {
+    const load = ++loads.current;
+    const loading = loadLibrary(load).then(() => (load === loads.current ? undefined : latest.current));
+    latest.current = loading;
+    return loading;
+  }, [loadLibrary]);
 
   // Polls only while the window is seen. The tracker runs in the core either way.
   useEffect(() => {
