@@ -557,16 +557,14 @@ fn newest_age(folder: &Path, device: &str) -> Option<Duration> {
 }
 
 /// How long ago `backup` finished, by its manifest, which is written last.
+/// Unknown for a time ahead of the clock, as after the clock was set back
+/// or a sync service wrote the file, so the backup is due rather than never.
 fn finished_ago(backup: &Path) -> Option<Duration> {
     let finished = fs::metadata(backup.join(BACKUP_MANIFEST_FILE))
         .ok()?
         .modified()
         .ok()?;
-    Some(
-        SystemTime::now()
-            .duration_since(finished)
-            .unwrap_or_default(),
-    )
+    SystemTime::now().duration_since(finished).ok()
 }
 
 /// The newest automatic backup of `device` in `folder` that finished, to
@@ -972,6 +970,28 @@ mod tests {
         });
         assert!(
             back_up_on_quit(&pc.db, &pc.assets, &pc.context)
+                .unwrap()
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn a_backup_that_finished_ahead_of_the_clock_makes_the_next_one_due() {
+        let pc = crate::backup::testing::Pc::new("desktop");
+        let game = pc.game("Hades", None);
+        pc.play(&game, 30);
+        let made = back_up_if_due(&pc.db, &pc.assets, &pc.context, AUTO_BACKUP_INTERVAL)
+            .unwrap()
+            .unwrap();
+        fs::File::options()
+            .write(true)
+            .open(Path::new(&made.backup_path).join(BACKUP_MANIFEST_FILE))
+            .unwrap()
+            .set_modified(SystemTime::now() + Duration::from_hours(48))
+            .unwrap();
+        pc.play(&game, 10);
+        assert!(
+            back_up_if_due(&pc.db, &pc.assets, &pc.context, AUTO_BACKUP_INTERVAL)
                 .unwrap()
                 .is_some()
         );
