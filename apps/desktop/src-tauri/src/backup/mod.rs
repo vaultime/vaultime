@@ -382,6 +382,14 @@ pub(crate) fn fill_missing_artwork(
     })
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Runs in `fill_missing_artwork_from` on this thread once the images are
+    /// copied and before they move in, for tests of what comes between.
+    pub(crate) static BEFORE_MOVING_IN: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
 /// Copies the images `manifest` lists that artwork rows here name but whose
 /// files are missing, from where `stored_at` says its backup keeps each, as
 /// after a merge that came while a sync service still brought them. A merge
@@ -395,53 +403,81 @@ fn fill_missing_artwork_from(
     manifest: &LocalBackupManifest,
     stored_at: &dyn Fn(&BackupFileEntry) -> Option<PathBuf>,
 ) -> usize {
-    // A restore swaps the artwork, which nothing may copy into meanwhile.
-    let _ledger = ledger_moves(db);
-    let Ok(rows) = crate::db::repo::game_assets::list_cache_paths(db) else {
-        return 0;
-    };
     let cache_dir = asset_manager.cache_dir();
-    let missing: std::collections::HashSet<String> = rows
-        .iter()
-        .filter_map(|row| {
-            let row = Path::new(row);
-            let name = row.file_name()?.to_str()?;
-            let game = row.parent()?.file_name()?.to_str()?;
-            let path = format!("{ASSET_CACHE_DIR}/{game}/{name}");
-            (is_artwork_path(&path) && !cache_dir.join(game).join(name).exists()).then_some(path)
-        })
-        .collect();
-    if missing.is_empty() {
-        return 0;
-    }
-    let mut filled = 0;
-    for file in manifest
+    let missing = missing_artwork(db, cache_dir);
+    let wanted: Vec<(&BackupFileEntry, PathBuf, PathBuf)> = manifest
         .files
         .iter()
         .filter(|file| missing.contains(&file.path))
-    {
-        let (Some(source), Some(target)) = (
-            stored_at(file).filter(|source| is_intact(source, file)),
-            file.path
-                .strip_prefix(&format!("{ASSET_CACHE_DIR}/"))
-                .map(|inside| cache_dir.join(inside)),
-        ) else {
-            continue;
-        };
-        // Its row is in already, so a cover read meanwhile must never find
-        // half the image.
-        let passing = target.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
-        let copied = target
-            .parent()
-            .map_or(Ok(()), fs::create_dir_all)
-            .and_then(|()| fs::copy(&source, &passing))
-            .and_then(|_| fs::rename(&passing, &target));
-        match copied {
-            Ok(()) => filled += 1,
+        .filter_map(|file| {
+            let target = cache_dir.join(file.path.strip_prefix(&format!("{ASSET_CACHE_DIR}/"))?);
+            Some((file, stored_at(file)?, target))
+        })
+        .collect();
+    if wanted.is_empty() {
+        return 0;
+    }
+    // A restore swaps the artwork, which must never hold a file still open
+    // then, and a cover read meanwhile must never find half an image, as its
+    // row is in already. So each image comes together in the folder beside
+    // the artwork, checked as it is copied, outside the ledger lock, as a
+    // sync folder that stops answering must hold up nothing else, and moves
+    // in under it.
+    let mut passed = Vec::new();
+    for (file, source, target) in wanted {
+        let passing = match crate::assets::passing_file(cache_dir) {
+            Ok(passing) => passing,
             Err(error) => {
-                let _ = fs::remove_file(&passing);
                 warn!("missing artwork {} not filled in: {error}", file.path);
+                continue;
             }
+        };
+        match copy_hashed(&source, &passing) {
+            Ok((bytes, sha256)) if bytes == file.bytes && sha256 == file.sha256 => {
+                passed.push((file.path.as_str(), passing, target));
+            }
+            copied => {
+                let _ = fs::remove_file(&passing);
+                if let Err(error) = copied {
+                    warn!("missing artwork {} not filled in: {error}", file.path);
+                }
+            }
+        }
+    }
+    #[cfg(test)]
+    if let Some(meanwhile) = BEFORE_MOVING_IN.with(std::cell::RefCell::take) {
+        meanwhile();
+    }
+    let mut failed = Vec::new();
+    let filled = {
+        let _ledger = ledger_moves(db);
+        // Its row may have changed, or its image come another way, meanwhile.
+        let still_missing = missing_artwork(db, cache_dir);
+        let mut filled = 0;
+        for (path, passing, target) in passed
+            .iter()
+            .filter(|(path, ..)| still_missing.contains(*path))
+        {
+            let moved = target
+                .parent()
+                .map_or(Ok(()), fs::create_dir_all)
+                .and_then(|()| fs::rename(passing, target));
+            match moved {
+                Ok(()) => filled += 1,
+                Err(error) => failed.push(format!("{path}: {error}")),
+            }
+        }
+        filled
+    };
+    if let Some(first) = failed.first() {
+        warn!(
+            "{} missing images did not move into the artwork folder, the first {first}",
+            failed.len()
+        );
+    }
+    for (_, passing, _) in &passed {
+        if passing.exists() {
+            let _ = fs::remove_file(passing);
         }
     }
     if filled > 0 {
@@ -449,6 +485,23 @@ fn fill_missing_artwork_from(
         db.bump_revision();
     }
     filled
+}
+
+/// The artwork that rows here name but whose files are missing from
+/// `cache_dir`, as the paths a manifest lists.
+fn missing_artwork(db: &Database, cache_dir: &Path) -> std::collections::HashSet<String> {
+    let Ok(rows) = crate::db::repo::game_assets::list_cache_paths(db) else {
+        return std::collections::HashSet::new();
+    };
+    rows.iter()
+        .filter_map(|row| {
+            let row = Path::new(row);
+            let name = row.file_name()?.to_str()?;
+            let game = row.parent()?.file_name()?.to_str()?;
+            let path = format!("{ASSET_CACHE_DIR}/{game}/{name}");
+            (is_artwork_path(&path) && !cache_dir.join(game).join(name).exists()).then_some(path)
+        })
+        .collect()
 }
 
 /// Writes the settings and rows that stay with a PC from a backup into `db`,

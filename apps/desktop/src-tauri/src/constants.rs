@@ -195,6 +195,10 @@ pub const VACUUM_MIN_FREE_PERCENT: i64 = 25;
 /// Folder of cached artwork in Vaultime's data folder, under the same name
 /// in backups.
 pub const ASSET_CACHE_DIR: &str = "asset-cache";
+/// Folder beside the artwork cache where an image comes together before it
+/// moves in whole, so the cache never holds a file that is still open, which
+/// a restore that swaps the cache trips over on Windows.
+pub const ASSET_STAGING_DIR: &str = "asset-staging";
 
 // Device
 

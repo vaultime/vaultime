@@ -25,7 +25,7 @@ use crate::constants::{
     ART_THREADS_MAX, ARTWORK_BACKFILL_SETTING, ARTWORK_BACKFILL_VERSION,
     ARTWORK_PENALTY_SCREENSHOT_PATH, ARTWORK_SCORE_COVER, ARTWORK_SCORE_HERO, ARTWORK_SCORE_LOGO,
     ARTWORK_SCORE_POSTER, ARTWORK_SCORE_SCREENSHOT, ARTWORK_SCORE_STEAM_COVER,
-    ARTWORK_SWEEP_MIN_AGE, ASSET_SCAN_DEPTH, BANNER_HEIGHT_PX, BANNER_WIDTH_PX,
+    ARTWORK_SWEEP_MIN_AGE, ASSET_SCAN_DEPTH, ASSET_STAGING_DIR, BANNER_HEIGHT_PX, BANNER_WIDTH_PX,
     CACHED_JPEG_QUALITY, COVER_HEIGHT_PX, COVER_WIDTH_PX, ICON_MAX_SIZE_PX,
     MAX_ARTWORK_SOURCE_BYTES, MAX_LIBRARY_PREVIEWS, MAX_SCANNED_ASSETS, PLAYER_ARTWORK_SOURCE,
     SCREENSHOT_MAX_HEIGHT_PX, SCREENSHOT_MAX_WIDTH_PX, STEAM_SOURCE,
@@ -53,6 +53,21 @@ impl AssetManager {
     pub fn cache_dir(&self) -> &Path {
         &self.cache_dir
     }
+}
+
+/// The folder beside the cache at `cache_dir` where an image comes together
+/// before it moves in, see `ASSET_STAGING_DIR`. It is on the same volume, so
+/// the move is a rename.
+pub(crate) fn staging_dir(cache_dir: &Path) -> PathBuf {
+    cache_dir.with_file_name(ASSET_STAGING_DIR)
+}
+
+/// A fresh name in the folder beside the cache at `cache_dir` for a file
+/// that moves into the cache once whole.
+pub(crate) fn passing_file(cache_dir: &Path) -> io::Result<PathBuf> {
+    let staging = staging_dir(cache_dir);
+    fs::create_dir_all(&staging)?;
+    Ok(staging.join(format!("{}.tmp", uuid::Uuid::new_v4())))
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -407,9 +422,23 @@ pub fn backfill_steam_covers(db: &Database, asset_manager: &AssetManager) -> Res
 
 /// Removes cached images that no asset uses any more, as a crash between
 /// writing an image and its row leaves them behind. Only images in the game
-/// folders of the cache go, once they are `ARTWORK_SWEEP_MIN_AGE` old.
-/// Returns how many went.
+/// folders of the cache go, once they are `ARTWORK_SWEEP_MIN_AGE` old, and
+/// so do files of that age that a crash left in the folder beside it.
+/// Returns how many images went.
 pub fn sweep_cache(db: &Database, asset_manager: &AssetManager) -> Result<usize> {
+    if let Ok(passing) = fs::read_dir(staging_dir(asset_manager.cache_dir())) {
+        for file in passing.flatten() {
+            let old = file
+                .metadata()
+                .and_then(|metadata| metadata.modified())
+                .ok()
+                .and_then(|modified| modified.elapsed().ok())
+                .is_some_and(|age| age >= ARTWORK_SWEEP_MIN_AGE);
+            if old && file.file_type().is_ok_and(|kind| kind.is_file()) {
+                let _ = fs::remove_file(file.path());
+            }
+        }
+    }
     // Matched by game folder and file name, so a cache that moved still counts.
     let used: HashSet<(String, String)> = game_assets::list_cache_paths(db)?
         .iter()
@@ -1208,10 +1237,11 @@ mod tests {
     }
 
     fn test_cache() -> (crate::test_support::Scratch, AssetManager) {
+        // A folder of its own, as the folder beside it holds what comes in.
         let dir = crate::test_support::scratch("asset-test");
-        fs::create_dir_all(&dir).unwrap();
-        let cache = AssetManager::new(dir.to_path_buf());
-        (dir, cache)
+        let cache = dir.join(crate::constants::ASSET_CACHE_DIR);
+        fs::create_dir_all(&cache).unwrap();
+        (dir, AssetManager::new(cache))
     }
 
     #[test]
@@ -1945,7 +1975,9 @@ mod tests {
         let game = create_game(&db);
         let folder = asset_manager.cache_dir().join(&game.id);
         fs::create_dir_all(&folder).unwrap();
-        let file = |name: &str, age_hours: u64| {
+        let staging = staging_dir(asset_manager.cache_dir());
+        fs::create_dir_all(&staging).unwrap();
+        let in_folder = |folder: &Path, name: &str, age_hours: u64| {
             let path = folder.join(name);
             fs::write(&path, b"image").unwrap();
             let when = std::time::SystemTime::now() - std::time::Duration::from_hours(age_hours);
@@ -1957,6 +1989,7 @@ mod tests {
                 .unwrap();
             path
         };
+        let file = |name: &str, age_hours: u64| in_folder(&folder, name, age_hours);
         let id = || uuid::Uuid::new_v4().to_string();
         let used_id = id();
         let orphan_id = id();
@@ -1968,6 +2001,8 @@ mod tests {
         let young = file(&format!("{}.jpg", id()), 0);
         let foreign = file("notes.txt", 2);
         let named = file("cover.jpg", 2);
+        let left = in_folder(&staging, &format!("{}.tmp", id()), 2);
+        let coming = in_folder(&staging, &format!("{}.tmp", id()), 0);
         game_assets::create_asset(
             &db,
             &game.id,
@@ -1980,12 +2015,12 @@ mod tests {
         .unwrap();
 
         // The colors of an image go with it, a passing file left by a crash
-        // goes too, and only images count.
+        // goes too, in the cache or beside it, and only images count.
         assert_eq!(sweep_cache(&db, &asset_manager).unwrap(), 1);
-        for gone in [&orphan, &orphan_tint, &passing] {
+        for gone in [&orphan, &orphan_tint, &passing, &left] {
             assert!(!gone.exists(), "{}", gone.display());
         }
-        for kept in [&used, &used_tint, &young, &foreign, &named] {
+        for kept in [&used, &used_tint, &young, &foreign, &named, &coming] {
             assert!(kept.exists(), "{}", kept.display());
         }
 

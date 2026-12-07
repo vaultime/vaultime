@@ -208,31 +208,38 @@ fn back_up(
     if !enabled(db) {
         return Ok(None);
     }
-    // Made before the locks, as a folder that is away may take long to say so.
+    // Made and read before the locks, as a folder that is away or a share
+    // that stops answering may take long to say so.
     let folder = made_folder(db, app_context)?;
+    let device = this_pc()?;
+    let fresh = newest_age(&folder, &device).is_some_and(|age| age < min_age);
+    let newest = newest_of(&folder, &device, &DAILY);
+    let noted = newest.as_deref().and_then(fingerprint_of);
     // A restore moves the ledger, which a backup must not read halfway.
     let ledger = quit_ledger.unwrap_or_else(|| super::ledger_moves(db));
     let running = running();
-    let device = this_pc()?;
+    // A restore meanwhile may have made this PC another one, whose backups
+    // were not looked at.
+    let fresh = fresh && this_pc()? == device;
     // The backup the sync folder gets: a new one, or the newest when it holds
     // what this one would, as a sync folder that was away gets it once it is
     // back.
-    let (made, newest) = if newest_age(&folder, &device).is_some_and(|age| age < min_age) {
-        (None, newest_of(&folder, &device, &DAILY))
+    let made = if fresh {
+        None
     } else {
         let fingerprint = super::fingerprint::of_backup(db, asset_manager.cache_dir())?;
-        match newest_of(&folder, &device, &DAILY) {
-            Some(newest) if fingerprint_of(&newest).is_some_and(|noted| noted == fingerprint) => {
+        match &newest {
+            Some(newest) if noted.as_ref() == Some(&fingerprint) => {
                 info!("nothing changed since the backup {}", newest.display());
-                (None, Some(newest))
+                None
             }
-            _ => {
-                let summary = write_backup(db, asset_manager, app_context, &folder, &DAILY)?;
-                let path = PathBuf::from(&summary.backup_path);
-                (Some(summary), Some(path))
-            }
+            _ => write_backup(db, asset_manager, app_context, &folder, &DAILY).map(Some)?,
         }
     };
+    let newest = made
+        .as_ref()
+        .map(|summary| PathBuf::from(&summary.backup_path))
+        .or(newest);
     // A sync folder that does not answer must hold up no merge and no other
     // backup.
     drop(running);
@@ -370,35 +377,31 @@ pub(crate) fn note_before_restore(
     );
 }
 
-/// The backup to hand a paired device: one made for paired devices in the
-/// data folder while it holds what the database holds, else the newest
-/// automatic one while it does and its folder is there, else a new one for
-/// paired devices, also while automatic backups are off. That is made again
-/// at most every `min_age`, and until then the newest one is handed over.
+/// The backup to hand a paired device, from the data folder alone, as the
+/// guest fetches it once this returned and a folder the player picked may
+/// be slow, away or changed by a sync service by then: the newest one made
+/// for paired devices or the newest daily one there while it holds what
+/// the database holds, else a new one for paired devices, also while
+/// automatic backups are off. That is made again at most every `min_age`,
+/// and until then the newest one is handed over.
 pub fn for_paired(
     db: &Database,
     asset_manager: &AssetManager,
     app_context: &AppContext,
     min_age: Duration,
 ) -> Result<PathBuf> {
-    // Looked at before the locks, as a share that is away may take long to
-    // say so. One that is away is never made.
-    let daily_folder = Some(folder(db, &app_context.app_dir)).filter(|folder| folder.is_dir());
     // A restore moves the ledger, which a backup must not read halfway.
     let _ledger = super::ledger_moves(db);
     let _running = running();
     let folder = made_data_folder(app_context)?;
     let device = this_pc()?;
     let paired = newest_of(&folder, &device, &PAIRED);
-    let daily = daily_folder
-        .as_deref()
-        .and_then(|daily_folder| newest_of(daily_folder, &device, &DAILY));
+    let daily = newest_of(&folder, &device, &DAILY);
     let fingerprint = super::fingerprint::of_backup(db, asset_manager.cache_dir())?;
-    // The one in the data folder first, which a guest fetches the fastest.
     if let Some(same) = [&paired, &daily]
         .into_iter()
         .flatten()
-        .find(|backup| fingerprint_of(backup).is_some_and(|noted| noted == fingerprint))
+        .find(|backup| fingerprint_of(backup).as_ref() == Some(&fingerprint))
     {
         return Ok(same.clone());
     }
@@ -439,17 +442,18 @@ pub fn back_up_to_sync_folder(
     asset_manager: &AssetManager,
     app_context: &AppContext,
 ) -> Result<PathBuf> {
-    // Made before the locks, as a folder that is away may take long to say so.
+    // Made and read before the locks, as a folder that is away or a share
+    // that stops answering may take long to say so.
     let folder = made_folder(db, app_context)?;
+    let newest = newest_of(&folder, &this_pc()?, &DAILY);
+    let noted = newest.as_deref().and_then(fingerprint_of);
     let backup = {
         // A restore moves the ledger, which a backup must not read halfway.
         let _ledger = super::ledger_moves(db);
         let _running = running();
         let fingerprint = super::fingerprint::of_backup(db, asset_manager.cache_dir())?;
-        match newest_of(&folder, &this_pc()?, &DAILY) {
-            Some(newest) if fingerprint_of(&newest).is_some_and(|noted| noted == fingerprint) => {
-                newest
-            }
+        match newest {
+            Some(newest) if noted.as_ref() == Some(&fingerprint) => newest,
             _ => PathBuf::from(
                 write_backup(db, asset_manager, app_context, &folder, &DAILY)?.backup_path,
             ),
@@ -1114,18 +1118,15 @@ mod tests {
             "a folder that is away is never made"
         );
 
-        // A daily backup that holds more is handed over while its folder is there.
+        // A daily backup in the folder the player picked is never handed
+        // over, as the guest fetches it later, when that folder may be away
+        // or a sync service may have changed it.
         pc.play(&game, 10);
         fs::create_dir_all(&away).unwrap();
         let daily = back_up_if_due(&pc.db, &pc.assets, &pc.context, Duration::ZERO)
             .unwrap()
             .unwrap();
         assert!(Path::new(&daily.backup_path).starts_with(&away));
-        let handed = for_paired(&pc.db, &pc.assets, &pc.context, Duration::ZERO).unwrap();
-        assert_eq!(handed, PathBuf::from(&daily.backup_path));
-
-        // Away again, a backup for paired devices is made in the data folder.
-        fs::rename(&away, pc.context.app_dir.join("unplugged")).unwrap();
         let handed = for_paired(&pc.db, &pc.assets, &pc.context, Duration::ZERO).unwrap();
         assert!(handed.starts_with(&data));
         assert_eq!(
@@ -1136,6 +1137,7 @@ mod tests {
 
         // Starting over finds the newest in either folder, also with the
         // picked one away.
+        fs::rename(&away, pc.context.app_dir.join("unplugged")).unwrap();
         assert_eq!(newest_complete(&away, "desktop"), None);
         assert_eq!(
             newest_to_recover(&pc.context.app_dir, &away, "desktop"),
@@ -1149,6 +1151,19 @@ mod tests {
         assert_eq!(
             newest_to_recover(&pc.context.app_dir, &data, "desktop"),
             newest_complete(&data, "desktop")
+        );
+
+        // A daily one in the data folder is handed over while it holds what
+        // the database holds.
+        settings::set_setting(&pc.db, AUTO_BACKUP_FOLDER_SETTING, "").unwrap();
+        pc.play(&game, 10);
+        let daily = back_up_if_due(&pc.db, &pc.assets, &pc.context, Duration::ZERO)
+            .unwrap()
+            .unwrap();
+        assert!(Path::new(&daily.backup_path).starts_with(&data));
+        assert_eq!(
+            for_paired(&pc.db, &pc.assets, &pc.context, Duration::ZERO).unwrap(),
+            PathBuf::from(&daily.backup_path)
         );
     }
 

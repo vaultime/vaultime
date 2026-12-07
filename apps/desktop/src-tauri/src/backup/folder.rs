@@ -1410,6 +1410,137 @@ mod tests {
         );
     }
 
+    /// The PC `other` and a PC that merged its backup in the sync folder,
+    /// which lies in the folder of `other`, and lost the cover it took in,
+    /// with the cover's place. Each test names another PC, as the wait for
+    /// images is kept by PC for the whole app.
+    fn lost_cover(other: &str) -> (Pc, Pc, PathBuf) {
+        let cellar = Pc::new(other);
+        let desktop = Pc::new("desktop");
+        let shared = cellar.context.app_dir.join("Dropbox");
+        sync_folder(&cellar, &shared);
+        sync_folder(&desktop, &shared);
+        let game = played(&cellar);
+        art(&cellar, &game, "cover.jpg", b"cover");
+        let cached = cellar.assets.cache_dir().join(&game).join("cover.jpg");
+        crate::db::repo::game_assets::create_asset(
+            &cellar.db,
+            &game,
+            "cover",
+            "user_picked",
+            "/games/cover.jpg",
+            Some(&cached.to_string_lossy()),
+            Some("cover-hash"),
+        )
+        .unwrap();
+        publish(&cellar.db, &back_up(&cellar)).unwrap();
+        desktop.act();
+        preview_merge(&desktop.db, &desktop.context, other, false).unwrap();
+        merge_backup(
+            &desktop.db,
+            &desktop.assets,
+            &desktop.context,
+            other,
+            &[link(&game)],
+            false,
+        )
+        .unwrap();
+        let cover = desktop.assets.cache_dir().join(&game).join("cover.jpg");
+        fs::remove_file(&cover).unwrap();
+        (cellar, desktop, cover)
+    }
+
+    /// The files in the folder beside the artwork of `pc`.
+    fn coming_in(pc: &Pc) -> Vec<PathBuf> {
+        fs::read_dir(crate::assets::staging_dir(pc.assets.cache_dir()))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|file| file.path())
+            .collect()
+    }
+
+    #[test]
+    fn images_come_in_without_the_ledger_lock() {
+        let (_cellar, desktop, cover) = lost_cover("cellar");
+        std::thread::scope(|scope| {
+            // A restore holds the ledger lock. The image is copied and
+            // checked beside the artwork meanwhile, and moved in once the
+            // lock is free.
+            let restoring = crate::backup::ledger_moves(&desktop.db);
+            let desktop = &desktop;
+            let filling = scope.spawn(move || {
+                desktop.act();
+                fill_in_images(&desktop.db, &desktop.assets)
+            });
+            let copying = Instant::now();
+            while coming_in(desktop).is_empty() {
+                assert!(
+                    copying.elapsed() < Duration::from_secs(10),
+                    "the image waited for the ledger lock"
+                );
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert!(
+                fs::read_dir(cover.parent().unwrap())
+                    .unwrap()
+                    .next()
+                    .is_none()
+            );
+            drop(restoring);
+            assert_eq!(filling.join().unwrap(), 1);
+        });
+        assert_eq!(fs::read(&cover).unwrap(), b"cover");
+        assert_eq!(fs::read_dir(cover.parent().unwrap()).unwrap().count(), 1);
+        assert!(coming_in(&desktop).is_empty());
+    }
+
+    #[test]
+    fn a_restore_while_images_come_in_goes_through() {
+        let (_cellar, desktop, cover) = lost_cover("attic");
+        let restore_point = desktop.back_up();
+        std::thread::scope(|scope| {
+            let (copied, was_copied) = std::sync::mpsc::channel();
+            let (go_on, goes_on) = std::sync::mpsc::channel::<()>();
+            let desktop = &desktop;
+            let filling = scope.spawn(move || {
+                desktop.act();
+                crate::backup::BEFORE_MOVING_IN.with(|meanwhile| {
+                    *meanwhile.borrow_mut() = Some(Box::new(move || {
+                        let _ = copied.send(());
+                        let _ = goes_on.recv();
+                    }));
+                });
+                fill_in_images(&desktop.db, &desktop.assets)
+            });
+            was_copied
+                .recv_timeout(Duration::from_secs(10))
+                .expect("the image was not copied");
+            // Held open, as an image still being written, which on Windows
+            // keeps the folder around it from being moved.
+            let open: Vec<fs::File> = coming_in(desktop)
+                .iter()
+                .map(|file| fs::File::open(file).unwrap())
+                .collect();
+            assert!(!open.is_empty());
+            desktop.act();
+            let restored = super::super::import_local_backup(
+                &desktop.db,
+                &desktop.assets,
+                &desktop.context,
+                &restore_point,
+                false,
+            );
+            drop(open);
+            let _ = go_on.send(());
+            assert!(restored.is_ok(), "{restored:?}");
+            // The restored history names the cover, which it lacks too.
+            assert_eq!(filling.join().unwrap(), 1);
+        });
+        assert_eq!(fs::read(&cover).unwrap(), b"cover");
+        assert!(coming_in(&desktop).is_empty());
+    }
+
     fn link(game: &str) -> GameChoice {
         GameChoice {
             game_id: game.into(),
