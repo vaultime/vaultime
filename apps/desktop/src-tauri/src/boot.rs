@@ -156,11 +156,38 @@ pub enum StartNotice {
 }
 
 /// The name a PC goes by until the player names it: its host name.
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", target_os = "macos")))]
 fn first_name() -> Option<String> {
     hostname::get()
         .ok()
         .map(|name| name.to_string_lossy().into_owned())
+}
+
+/// The name a Mac goes by until the player names it: the computer name its
+/// Sharing settings give, like `Kim's MacBook Pro`, else its host name
+/// without the ".local" of the network at home.
+#[cfg(target_os = "macos")]
+fn first_name() -> Option<String> {
+    let computer = std::process::Command::new("/usr/sbin/scutil")
+        .args(["--get", "ComputerName"])
+        .output()
+        .ok()
+        .filter(|out| out.status.success())
+        .and_then(|out| String::from_utf8(out.stdout).ok())
+        .map(|name| name.trim().to_owned())
+        .filter(|name| !name.is_empty());
+    computer.or_else(|| {
+        hostname::get()
+            .ok()
+            .map(|name| without_local(&name.to_string_lossy()))
+    })
+}
+
+/// A host name without the ".local" that a Mac names itself by in the
+/// network at home.
+#[cfg(any(test, target_os = "macos"))]
+fn without_local(name: &str) -> String {
+    name.strip_suffix(".local").unwrap_or(name).to_owned()
 }
 
 /// The name a device goes by until the player names it. Android's host name
@@ -364,6 +391,13 @@ fn device_id(app_dir: &Path, existing_install: bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_mac_leaves_the_local_network_out_of_its_host_name() {
+        assert_eq!(without_local("Kims-MacBook-Pro.local"), "Kims-MacBook-Pro");
+        assert_eq!(without_local("studio"), "studio");
+        assert_eq!(without_local("local"), "local");
+    }
 
     #[test]
     fn a_phone_goes_by_its_maker_and_model() {
