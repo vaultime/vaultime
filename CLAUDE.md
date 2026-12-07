@@ -310,7 +310,9 @@ App logs: `%LOCALAPPDATA%\com.vaultime.app\logs` on Windows and
   paired. A sync hands each side the other's backup for
   paired devices, only one newer than the one it holds and only the images
   it lacks, into `paired-backups/`, where it merges as a sync folder backup
-  does, and only when it is the pinned device's own.
+  does, and only when it is the pinned device's own. A side that cannot
+  take the other's backup says why and the sync goes on, so each side
+  still gets what it can read, as from a phone that updates later.
 - A phone also joins an account by the QR code a signed-in PC shows
   (`cloud/link.rs`). The code holds the server, the account and a one-time
   secret the server never sees. Both screens show digits the player

@@ -210,6 +210,19 @@ pub(super) const NOT_MERGED: &str =
 
 /// Notes on the pin of a sync that went through how the backup it handed
 /// over fared, `merged` none when nothing came or it waits as it did.
+/// Adds to what `pin` noted of the merge why a half of the sync with it
+/// failed. A busy side is no failure of the sync.
+pub(super) fn note_failed_half(pin: &mut pins::Pin, error: &VaultimeError) {
+    if matches!(error, VaultimeError::Busy(_)) {
+        return;
+    }
+    let message = error.user_message();
+    pin.last_error = Some(match pin.last_error.take() {
+        Some(before) => format!("{before} {message}"),
+        None => message,
+    });
+}
+
 pub(super) fn note_merged(pin: &mut pins::Pin, merged: Option<&AutoMerge>, now: String) {
     pin.last_sync = Some(now);
     pin.last_error = merged
@@ -250,7 +263,7 @@ fn serve_sync(
         .unwrap_or_default();
     let device_id = pin.borrow().device_id.clone();
     let mut syncing: Option<Turn<Key>> = None;
-    let took = sync::serve(
+    let served = sync::serve(
         &mut channel,
         &Hello { addresses },
         || {
@@ -285,11 +298,12 @@ fn serve_sync(
                 pin.borrow().waiting.is_some(),
             )
         },
-    );
+    )
+    .map(sync::Exchange::split);
     drop(channel);
     let pin = pin.into_inner();
-    let merged = match &took {
-        Ok(Some(_)) => paired::merge_received(
+    let merged = match &served {
+        Ok((Some(_), _)) => paired::merge_received(
             &local.db,
             &local.assets,
             &local.app,
@@ -307,8 +321,13 @@ fn serve_sync(
         else {
             return;
         };
-        match &took {
-            Ok(_) => note_merged(kept, merged.as_ref(), now),
+        match &served {
+            Ok((_, went)) => {
+                note_merged(kept, merged.as_ref(), now);
+                if let Err(error) = went {
+                    note_failed_half(kept, error);
+                }
+            }
             // A busy host turned it away, which is no failure of the sync.
             Err(VaultimeError::Busy(_)) => {}
             Err(error) => kept.last_error = Some(error.user_message()),
@@ -319,6 +338,6 @@ fn serve_sync(
     if merged.is_some_and(|merged| merged.sessions_added + merged.sessions_grown > 0) {
         (local.merged)();
     }
-    took?;
+    served?.1?;
     noted
 }

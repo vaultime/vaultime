@@ -6,8 +6,9 @@
 //! devices, the host first: the side that takes says which backup of the
 //! other it merged last, the side that hands over sends nothing when it has
 //! nothing newer, else the manifest, the taker names the files it lacks and
-//! gets those. Each merges what it took once the connection is closed. A
-//! side that cannot go on says why before it closes.
+//! gets those, or says why it turns the backup away, and the sync goes on.
+//! Each merges what it took once the connection is closed. A side that
+//! cannot go on says why before it closes.
 
 use std::collections::BTreeSet;
 use std::fs::{self, File};
@@ -33,6 +34,7 @@ const FILE: u8 = 15;
 const DATA: u8 = 16;
 const DONE: u8 = 17;
 const REFUSED: u8 = 18;
+const SKIPPED: u8 = 19;
 
 /// What a host tells its guest first.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -51,7 +53,7 @@ struct Since {
 pub(super) const UNPAIRED: &str = "A device that is no longer paired.";
 
 /// Why one side ended a sync early, which it tells the other before it
-/// closes the connection.
+/// closes the connection, or turned away the other's backup.
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "why", content = "message", rename_all = "snake_case")]
 enum Refusal {
@@ -73,11 +75,9 @@ enum Refusal {
 }
 
 impl Refusal {
-    /// What this side tells the other of `error`, nothing once the
-    /// connection is gone.
-    fn of(error: &VaultimeError) -> Option<Self> {
-        Some(match error {
-            VaultimeError::Offline(_) => return None,
+    /// What this side tells the other of `error`.
+    fn of(error: &VaultimeError) -> Self {
+        match error {
             VaultimeError::Busy(_) => Self::Busy,
             VaultimeError::Invalid(message) => match message.as_str() {
                 UNPAIRED => Self::Unpaired,
@@ -86,7 +86,7 @@ impl Refusal {
                 _ => Self::Rejected,
             },
             error => Self::Failed(error.user_message()),
-        })
+        }
     }
 
     /// What this side shows of the other's refusal, which the computer
@@ -146,14 +146,19 @@ impl Refusal {
     }
 }
 
+/// Sends why this side stops, as a frame of `kind`.
+fn tell<S: Read + Write>(channel: &mut Channel<S>, kind: u8, why: &VaultimeError) -> Result<()> {
+    let data = serde_json::to_vec(&Refusal::of(why))
+        .map_err(|error| VaultimeError::Invalid(error.to_string()))?;
+    channel.send(kind, &data)
+}
+
 /// Tells the other side why this one ends the sync, before it began too.
 pub fn turn_away<S: Read + Write>(channel: &mut Channel<S>, why: &VaultimeError) {
-    let Some(refusal) = Refusal::of(why) else {
-        return;
-    };
-    if let Ok(data) = serde_json::to_vec(&refusal) {
+    // A connection that is gone would carry nothing.
+    if !matches!(why, VaultimeError::Offline(_)) {
         // The other side may have gone meanwhile.
-        let _ = channel.send(REFUSED, &data);
+        drop(tell(channel, REFUSED, why));
     }
 }
 
@@ -162,6 +167,12 @@ fn refuse<S: Read + Write, T>(channel: &mut Channel<S>, served: &Result<T>) {
     if let Err(error) = served {
         turn_away(channel, error);
     }
+}
+
+/// What this side shows of the reason in `data` that the other side gave.
+fn heard<S: Read + Write>(channel: &Channel<S>, data: &[u8]) -> Result<VaultimeError> {
+    let refusal: Refusal = serde_json::from_slice(data).map_err(|_| unexpected())?;
+    Ok(refusal.heard(channel.dialed()))
 }
 
 fn unexpected() -> VaultimeError {
@@ -181,8 +192,7 @@ fn too_much() -> VaultimeError {
 fn receive<S: Read + Write>(channel: &mut Channel<S>) -> Result<(u8, Vec<u8>)> {
     let (kind, data) = channel.receive()?;
     if kind == REFUSED {
-        let refusal: Refusal = serde_json::from_slice(&data).map_err(|_| unexpected())?;
-        return Err(refusal.heard(channel.dialed()));
+        return Err(heard(channel, &data)?);
     }
     Ok((kind, data))
 }
@@ -231,10 +241,14 @@ fn length_of(data: &[u8]) -> Result<u64> {
     ))
 }
 
-/// The bytes a frame of `kind` announced, at most `cap` of them.
-fn receive_bytes<S: Read + Write>(channel: &mut Channel<S>, kind: u8, cap: u64) -> Result<Vec<u8>> {
-    let data = expect(channel, kind)?;
-    let length = length_of(&data)?;
+/// The bytes `first`, a frame that gave their length, announced, at most
+/// `cap` of them.
+fn bytes_after<S: Read + Write>(
+    channel: &mut Channel<S>,
+    first: &[u8],
+    cap: u64,
+) -> Result<Vec<u8>> {
+    let length = length_of(first)?;
     if length > cap {
         return Err(too_much());
     }
@@ -249,13 +263,21 @@ fn receive_bytes<S: Read + Write>(channel: &mut Channel<S>, kind: u8, cap: u64) 
     Ok(bytes)
 }
 
+/// The bytes a frame of `kind` announced, at most `cap` of them.
+fn receive_bytes<S: Read + Write>(channel: &mut Channel<S>, kind: u8, cap: u64) -> Result<Vec<u8>> {
+    let first = expect(channel, kind)?;
+    bytes_after(channel, &first, cap)
+}
+
 /// Hands over the backup `outgoing` gives unless the other side merged it
 /// or a newer one before, which it says first. `outgoing` runs only once
-/// that first frame came in sealed, which proves the other side.
+/// that first frame came in sealed, which proves the other side. The inner
+/// error is why the other side turned the backup away, after which the sync
+/// goes on.
 pub fn hand_over<S: Read + Write>(
     channel: &mut Channel<S>,
     outgoing: impl FnOnce() -> Result<Option<Outgoing>>,
-) -> Result<()> {
+) -> Result<Result<()>> {
     let since: Since = receive_json(channel, SINCE)?;
     let outgoing = outgoing()?;
     let newer = outgoing.as_ref().filter(|outgoing| {
@@ -265,11 +287,19 @@ pub fn hand_over<S: Read + Write>(
             .is_none_or(|since| instant(&outgoing.created_at) > instant(since))
     });
     let Some(outgoing) = newer else {
-        return channel.send(NOTHING_NEWER, &[]);
+        return channel.send(NOTHING_NEWER, &[]).map(Ok);
     };
     send_bytes(channel, MANIFEST, &outgoing.manifest)?;
+    let (kind, data) = receive(channel)?;
+    match kind {
+        WANT => {}
+        SKIPPED => return Ok(Err(heard(channel, &data)?)),
+        _ => return Err(unexpected()),
+    }
     // Each file goes once, however often the other side names it.
-    let wanted: BTreeSet<usize> = receive_json(channel, WANT)?;
+    let wanted: BTreeSet<usize> =
+        serde_json::from_slice(&bytes_after(channel, &data, PAIRING_MESSAGE_BYTES as u64)?)
+            .map_err(|_| unexpected())?;
     let mut buffer = vec![0; FRAME_DATA_BYTES];
     for index in wanted {
         let (path, length) = outgoing.file(index)?;
@@ -291,37 +321,35 @@ pub fn hand_over<S: Read + Write>(
             left -= take as u64;
         }
     }
-    channel.send(DONE, &[])
+    channel.send(DONE, &[]).map(Ok)
 }
 
 /// Takes in the other side's backup unless it has none newer than `since`,
 /// the newest of it merged here. Returns the backup that came in whole, kept
-/// in its folder for the merge.
+/// in its folder for the merge, or as the inner error why this side turned
+/// it away before any file came, which the other side hears, and the sync
+/// goes on.
 pub fn take_in<S: Read + Write>(
     channel: &mut Channel<S>,
     app_dir: &std::path::Path,
     device_id: &str,
     since: Option<String>,
-) -> Result<Option<String>> {
+) -> Result<Result<Option<String>>> {
     send_json(channel, SINCE, &Since { since })?;
     let (kind, data) = receive(channel)?;
     match kind {
-        NOTHING_NEWER => return Ok(None),
+        NOTHING_NEWER => return Ok(Ok(None)),
         MANIFEST => {}
         _ => return Err(unexpected()),
     }
-    let length = length_of(&data)?;
-    if length > PAIRING_MANIFEST_BYTES {
-        return Err(too_much());
-    }
-    let mut raw = Vec::new();
-    while (raw.len() as u64) < length {
-        raw.extend_from_slice(&expect(channel, DATA)?);
-    }
-    if raw.len() as u64 != length {
-        return Err(unexpected());
-    }
-    let mut incoming = paired::incoming(app_dir, device_id, raw)?;
+    let raw = bytes_after(channel, &data, PAIRING_MANIFEST_BYTES)?;
+    let mut incoming = match paired::incoming(app_dir, device_id, raw) {
+        Ok(incoming) => incoming,
+        Err(error) => {
+            tell(channel, SKIPPED, &error)?;
+            return Ok(Err(error));
+        }
+    };
     send_json(channel, WANT, &incoming.wanted())?;
     for _ in 0..incoming.wanted().len() {
         receive_file(channel, &mut incoming)?;
@@ -329,7 +357,7 @@ pub fn take_in<S: Read + Write>(
     expect(channel, DONE)?;
     let created_at = incoming.created_at().to_owned();
     incoming.finish()?;
-    Ok(Some(created_at))
+    Ok(Ok(Some(created_at)))
 }
 
 /// Writes the next file into its place, checking its length and checksum as
@@ -379,14 +407,45 @@ fn receive_file<S: Read + Write>(channel: &mut Channel<S>, incoming: &mut Incomi
     incoming.keep(index)
 }
 
+/// How the two halves of a sync went once both sides got past the
+/// greeting: taking in the other side's backup, made when, and handing over
+/// this side's. A half the other side turned away carries why.
+#[derive(Debug)]
+pub struct Exchange {
+    pub took: Result<Option<String>>,
+    pub handed: Result<()>,
+}
+
+impl Exchange {
+    /// The backup taken, if one came, and how the sync went as one result:
+    /// the half that failed, both halves' reasons when both did, and a busy
+    /// side only when nothing else failed.
+    pub fn split(self) -> (Option<String>, Result<()>) {
+        let (took, not_taken) = match self.took {
+            Ok(took) => (took, None),
+            Err(error) => (None, Some(error)),
+        };
+        let went = match (not_taken, self.handed.err()) {
+            (None, None) => Ok(()),
+            (Some(error), None | Some(VaultimeError::Busy(_)))
+            | (None | Some(VaultimeError::Busy(_)), Some(error)) => Err(error),
+            (Some(first), Some(second)) => Err(VaultimeError::Backup(format!(
+                "{} {}",
+                first.user_message(),
+                second.user_message()
+            ))),
+        };
+        (took, went)
+    }
+}
+
 /// The host's side once a pinned guest finished the handshake: greets it,
 /// hands over and takes in. `outgoing` runs once the guest's first frame
 /// came in, and `since`, which names the newest backup of the guest merged
 /// here, only after the hand over, so nothing reads the database for a
-/// guest that did not prove itself. Returns when the guest's backup it took
-/// was made. A failure on this side, a busy one included, reaches the
-/// guest before the connection closes, and one the guest tells comes back
-/// as the error.
+/// guest that did not prove itself. A failure that ends the sync on this
+/// side, a busy one included, reaches the guest before the connection
+/// closes.
 pub fn serve<S: Read + Write>(
     channel: &mut Channel<S>,
     hello: &Hello,
@@ -394,29 +453,43 @@ pub fn serve<S: Read + Write>(
     app_dir: &std::path::Path,
     guest_id: &str,
     since: impl FnOnce() -> Option<String>,
-) -> Result<Option<String>> {
+) -> Result<Exchange> {
     send_json(channel, HELLO, hello)?;
-    let served =
-        hand_over(channel, outgoing).and_then(|()| take_in(channel, app_dir, guest_id, since()));
-    refuse(channel, &served);
-    served
+    let handed = hand_over(channel, outgoing);
+    refuse(channel, &handed);
+    let handed = handed?;
+    let took = take_in(channel, app_dir, guest_id, since());
+    refuse(channel, &took);
+    Ok(Exchange {
+        took: took.flatten(),
+        handed,
+    })
 }
 
 /// The guest's side: hears the host's greeting, takes in and hands over.
-/// Returns the greeting and when the host's backup it took was made. A
-/// failure on this side reaches the host before the connection closes.
+/// A failure that ends the sync on this side reaches the host before the
+/// connection closes, and the host's backup that came in stays for the
+/// merge however handing over went.
 pub fn ask<S: Read + Write>(
     channel: &mut Channel<S>,
     outgoing: impl FnOnce() -> Result<Option<Outgoing>>,
     app_dir: &std::path::Path,
     host_id: &str,
     since: Option<String>,
-) -> Result<(Hello, Option<String>)> {
+) -> Result<(Hello, Exchange)> {
     let hello: Hello = receive_json(channel, HELLO)?;
-    let asked = take_in(channel, app_dir, host_id, since)
-        .and_then(|took| hand_over(channel, outgoing).map(|()| took));
-    refuse(channel, &asked);
-    Ok((hello, asked?))
+    let took = take_in(channel, app_dir, host_id, since);
+    refuse(channel, &took);
+    let took = took?;
+    let handed = hand_over(channel, outgoing);
+    refuse(channel, &handed);
+    Ok((
+        hello,
+        Exchange {
+            took,
+            handed: handed.flatten(),
+        },
+    ))
 }
 
 #[cfg(test)]
@@ -454,7 +527,7 @@ mod tests {
                     proven.set(true);
                     paired::outgoing(&host.db, &host.assets, &host.context, Duration::ZERO)
                 };
-                serve(
+                let served = serve(
                     &mut channel,
                     &Hello {
                         addresses: vec!["10.0.0.2:1".into()],
@@ -467,7 +540,9 @@ mod tests {
                         host_since
                     },
                 )
-                .unwrap()
+                .unwrap();
+                served.handed.unwrap();
+                served.took.unwrap()
             });
             guest.act();
             let stream = TcpStream::connect(address).unwrap();
@@ -482,7 +557,7 @@ mod tests {
             .unwrap();
             let outgoing =
                 || paired::outgoing(&guest.db, &guest.assets, &guest.context, Duration::ZERO);
-            let (hello, took) = ask(
+            let (hello, asked) = ask(
                 &mut channel,
                 outgoing,
                 &guest.context.app_dir,
@@ -491,7 +566,8 @@ mod tests {
             )
             .unwrap();
             assert_eq!(hello.addresses, ["10.0.0.2:1"]);
-            (served.join().unwrap(), took)
+            asked.handed.unwrap();
+            (served.join().unwrap(), asked.took.unwrap())
         })
     }
 
@@ -609,11 +685,13 @@ mod tests {
     }
 
     #[test]
-    fn a_guest_that_cannot_take_the_hosts_backup_tells_the_host_why() {
+    fn a_guest_that_cannot_read_the_hosts_backup_says_why_and_still_hands_over_its_own() {
         let host = Pc::new("host");
         let guest = Pc::new("guest");
         let game = host.game("Velvet Static", None);
         host.play(&game, 30);
+        let other = guest.game("Lantern Rows", None);
+        guest.play(&other, 20);
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
         let (served, asked) = thread::scope(|scope| {
@@ -659,19 +737,46 @@ mod tests {
             .unwrap();
             let outgoing =
                 || paired::outgoing(&guest.db, &guest.assets, &guest.context, Duration::ZERO);
-            let asked = ask(&mut channel, outgoing, &guest.context.app_dir, "host", None);
-            (served.join().unwrap().unwrap_err(), asked.unwrap_err())
+            let (_, asked) =
+                ask(&mut channel, outgoing, &guest.context.app_dir, "host", None).unwrap();
+            (served.join().unwrap().unwrap(), asked)
         });
-        assert_eq!(asked.user_message(), NEWER);
+        assert_eq!(asked.took.unwrap_err().user_message(), NEWER);
+        asked.handed.unwrap();
+        assert_eq!(paired::held(&guest.context.app_dir, "host"), None);
         assert_eq!(
-            served.user_message(),
+            served.handed.unwrap_err().user_message(),
             concat!(
                 "The other device runs an older Vaultime, which cannot read the backups of this ",
                 device!(),
                 ". Update Vaultime there, then sync again."
             )
         );
-        assert_eq!(paired::held(&guest.context.app_dir, "host"), None);
+        let took = served
+            .took
+            .unwrap()
+            .expect("the guest handed over its play");
+        assert_eq!(paired::held(&host.context.app_dir, "guest"), Some(took));
+    }
+
+    #[test]
+    fn the_halves_of_a_sync_read_as_one_result() {
+        let busy = || VaultimeError::Busy("A backup of that device comes in already.".into());
+        let newer = || VaultimeError::Invalid(NEWER.into());
+        let split = |took, handed| Exchange { took, handed }.split();
+        let (took, went) = split(Ok(Some("made".into())), Ok(()));
+        assert_eq!(took.as_deref(), Some("made"));
+        went.unwrap();
+        // A busy side never hides a failure.
+        let (took, went) = split(Err(busy()), Err(newer()));
+        assert_eq!(
+            (took, went.unwrap_err().user_message()),
+            (None, NEWER.into())
+        );
+        let (_, went) = split(Ok(None), Err(busy()));
+        assert!(matches!(went, Err(VaultimeError::Busy(_))));
+        let (_, went) = split(Err(newer()), Err(VaultimeError::Invalid(MOVED.into())));
+        assert_eq!(went.unwrap_err().user_message(), format!("{NEWER} {MOVED}"));
     }
 
     #[test]
@@ -688,7 +793,6 @@ mod tests {
             later.heard(false).user_message(),
             "The other device could not finish the sync. Update Vaultime on both, then sync again."
         );
-        assert_eq!(Refusal::of(&VaultimeError::Offline("gone".into())), None);
     }
 
     #[test]

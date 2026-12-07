@@ -12,7 +12,7 @@ use chrono::Utc;
 use log::{info, warn};
 use serde::Serialize;
 
-use super::host::note_merged;
+use super::host::{note_failed_half, note_merged};
 use super::pair::{Introduction, Ledger};
 use super::pins::{self, Pin, Role};
 use super::sync;
@@ -218,7 +218,7 @@ pub fn sync_with(local: &Local, device_id: &str) -> Result<Synced> {
         .ok_or_else(|| VaultimeError::NotFound("That device is not paired.".into()))?;
     let result = sync_once(local, &pin);
     // Play that came in reaches the pages even when the pins fail to write.
-    if let Ok((synced, _)) = &result
+    if let Ok((synced, ..)) = &result
         && synced
             .merged
             .as_ref()
@@ -236,10 +236,13 @@ pub fn sync_with(local: &Local, device_id: &str) -> Result<Synced> {
             return;
         };
         match &result {
-            Ok((synced, addresses)) => {
+            Ok((synced, addresses, went)) => {
                 note_merged(kept, synced.merged.as_ref(), now);
                 if !addresses.is_empty() {
                     kept.addresses.clone_from(addresses);
+                }
+                if let Err(error) = went {
+                    note_failed_half(kept, error);
                 }
             }
             Err(VaultimeError::Busy(_)) => {}
@@ -247,7 +250,8 @@ pub fn sync_with(local: &Local, device_id: &str) -> Result<Synced> {
         }
     })?;
     (local.noted)();
-    result.map(|(synced, _)| synced)
+    let (synced, _, went) = result?;
+    went.map(|()| synced)
 }
 
 /// Syncs with every host this device paired with as a guest, one after
@@ -285,7 +289,9 @@ pub fn start_guest_syncs(local: std::sync::Arc<Local>) {
     }
 }
 
-fn sync_once(local: &Local, pin: &Pin) -> Result<(Synced, Vec<String>)> {
+/// One sync with the host `pin` names: what came in, where the host
+/// listens and how the sync went once both got past the greeting.
+fn sync_once(local: &Local, pin: &Pin) -> Result<(Synced, Vec<String>, Result<()>)> {
     let host_key = pin
         .key()
         .ok_or_else(|| VaultimeError::Invalid("The pin of that device is damaged.".into()))?;
@@ -307,7 +313,7 @@ fn sync_once(local: &Local, pin: &Pin) -> Result<(Synced, Vec<String>)> {
     }
     let (stream, dialed) = dial_any(&pin.addresses, Duration::from_secs(PAIRING_IDLE_SECS))?;
     let mut channel = wire::dial(stream, Pattern::Sync, &own, Some(&host_key), None)?;
-    let (hello, took) = sync::ask(
+    let (hello, asked) = sync::ask(
         &mut channel,
         // The guest syncs when it wants its play to go, so it always hands
         // over what it holds now.
@@ -317,10 +323,17 @@ fn sync_once(local: &Local, pin: &Pin) -> Result<(Synced, Vec<String>)> {
         since,
     )?;
     drop(channel);
-    info!(
-        "synced with the paired device {} at {dialed}",
-        pin.device_id
-    );
+    let (took, went) = asked.split();
+    match &went {
+        Ok(()) => info!(
+            "synced with the paired device {} at {dialed}",
+            pin.device_id
+        ),
+        Err(error) => warn!(
+            "synced only in part with the paired device {} at {dialed}: {error}",
+            pin.device_id
+        ),
+    }
     let merged = took.and_then(|_| {
         paired::merge_received(
             &local.db,
@@ -344,5 +357,6 @@ fn sync_once(local: &Local, pin: &Pin) -> Result<(Synced, Vec<String>)> {
             merged,
         },
         addresses,
+        went,
     ))
 }

@@ -86,6 +86,10 @@ Check that the computer is on, that Vaultime runs there and that both devices ar
 
 The device was removed under Devices at home on the computer. Remove the computer under Settings, Devices at home on this device too, then pair them again if they should sync.
 
+### A paired device runs an older Vaultime
+
+When one of two paired devices runs a newer Vaultime whose backups the other cannot read yet, a sync says so on both, and each still takes the play it can read. Update Vaultime on the older one, from the [website](https://vaultime.org/#download) or the store you installed it from, to get the newer one's play there too.
+
 ### Signing in or pairing fails on Linux
 
 The sign-in and the key this PC pairs with are kept in the system keyring. If an error mentions secure storage, install and start a keyring service such as GNOME Keyring or KWallet.

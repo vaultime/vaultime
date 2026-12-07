@@ -17,6 +17,7 @@ use super::pins::{self, Pin, Role, key_text};
 use super::tests::TEST_KEY;
 use super::wire::{self, Key};
 use crate::assets::AssetManager;
+use crate::backup::paired;
 use crate::backup::testing::Pc;
 use crate::constants::{ASSET_CACHE_DIR, DATABASE_FILE, MERGED_BACKUPS_SETTING};
 use crate::db::connection::Database;
@@ -417,6 +418,53 @@ fn a_guest_the_host_no_longer_pins_hears_so_and_notes_it() {
     assert_eq!(
         kept.hosts().next().unwrap().last_error.as_deref(),
         Some(told)
+    );
+}
+
+#[test]
+fn a_guest_that_continues_as_another_pc_still_takes_the_hosts_play_and_both_say_why() {
+    let (host, guest, listener) = paired([16; 32]);
+    guest.act();
+    let other = guest.pc.game("Lantern Rows", None);
+    guest.pc.play(&other, 20);
+    // As after the guest restored a backup of another PC and continued as it.
+    pins::update(&host.local.app.app_dir, |pins| {
+        for pin in &mut pins.devices {
+            pin.device_id = "before".into();
+        }
+    })
+    .unwrap();
+    let refused = thread::scope(|scope| {
+        let served = scope.spawn(|| {
+            host.act();
+            let (stream, _) = listener.accept().unwrap();
+            host::serve_one(stream, &host.local)
+        });
+        guest.act();
+        let refused = device::sync_with(&guest.local, "host").unwrap_err();
+        assert!(served.join().unwrap().is_err());
+        refused
+    });
+    let told = concat!(
+        "Since a restore, this ",
+        device!(),
+        " continues as another ",
+        any_device!(),
+        ", which the computer does not know. Remove the computer under Devices at home and pair again."
+    );
+    assert_eq!(refused.user_message(), told);
+    // The host's play that came in first still counts.
+    assert_eq!(guest.sessions(), 2);
+    assert_eq!(guest.merges.load(Ordering::SeqCst), 1);
+    let kept = pins::load(&guest.local.app.app_dir).unwrap();
+    let pin = kept.hosts().next().unwrap();
+    assert_eq!(pin.last_error.as_deref(), Some(told));
+    assert!(pin.last_sync.is_some());
+    assert_eq!(host.sessions(), 1);
+    let kept = pins::load(&host.local.app.app_dir).unwrap();
+    assert_eq!(
+        kept.guests().next().unwrap().last_error.as_deref(),
+        Some(paired::MOVED)
     );
 }
 
