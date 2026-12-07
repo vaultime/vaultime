@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { useEffect, useEffectEvent } from "react";
+import { MAC } from "@/lib/platform";
 import { TABS } from "./places";
 
 /** The key that opens a place with Ctrl, or Command on a Mac: the tabs in their order, and Settings. */
@@ -24,19 +25,28 @@ export function keyIsTaken(event: KeyboardEvent): boolean {
 }
 
 /**
+ * Whether the key of the shortcuts is held: Command on a Mac, where Control
+ * and a letter edit text, as Control and K cuts to the end of the line, and
+ * Ctrl or the system key elsewhere.
+ */
+export function commandHeld(event: KeyboardEvent, mac = MAC): boolean {
+  return mac ? event.metaKey && !event.ctrlKey : event.ctrlKey || event.metaKey;
+}
+
+/**
  * The place a press of Ctrl, or Command, and a key opens, by its id in
  * `PLACES`, or null. Digits count by where they sit, so a keyboard that
  * types them with Shift opens the places too.
  */
 export function placeOf(event: KeyboardEvent): string | null {
-  if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey) return null;
+  if (!commandHeld(event) || event.altKey || event.shiftKey) return null;
   const key = event.code.startsWith("Digit") ? event.code.slice("Digit".length) : event.key;
   return Object.keys(PLACE_KEYS).find((place) => PLACE_KEYS[place] === key) ?? null;
 }
 
 /** Whether a press opens the list of shortcuts, with Shift where a keyboard types the slash with it. */
 export function opensShortcuts(event: KeyboardEvent): boolean {
-  return (event.ctrlKey || event.metaKey) && !event.altKey && event.key === SHORTCUTS_KEY;
+  return commandHeld(event) && !event.altKey && event.key === SHORTCUTS_KEY;
 }
 
 /**

@@ -5,7 +5,7 @@ import { act, fireEvent, screen, waitFor, within } from "@testing-library/react"
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { COMPACT_QUERY } from "@/lib/window-class";
 import { loadSampleData, openApp } from "@/test/app";
-import { placeOf, stepOf } from "./shortcuts";
+import { commandHeld, placeOf, stepOf } from "./shortcuts";
 
 beforeAll(() => loadSampleData());
 
@@ -46,6 +46,16 @@ describe("the keys of the app", () => {
     expect(placeOf(press({ key: ",", metaKey: true }))).toBe("page-settings");
     expect(placeOf(press({ key: "2", ctrlKey: true, shiftKey: true }))).toBeNull();
     expect(placeOf(press({ key: "5", code: "Digit5", ctrlKey: true }))).toBeNull();
+  });
+
+  it("take Command alone on a Mac, where Control and a letter edit text", () => {
+    const press = (init: KeyboardEventInit) => new KeyboardEvent("keydown", init);
+    expect(commandHeld(press({ key: "k", metaKey: true }), true)).toBe(true);
+    expect(commandHeld(press({ key: "k", ctrlKey: true }), true)).toBe(false);
+    // Control and Command and F put a window in full screen.
+    expect(commandHeld(press({ key: "f", ctrlKey: true, metaKey: true }), true)).toBe(false);
+    expect(commandHeld(press({ key: "k", ctrlKey: true }), false)).toBe(true);
+    expect(commandHeld(press({ key: "k", metaKey: true }), false)).toBe(true);
   });
 
   it("open the places, but not from a field or the palette", { timeout: 20_000 }, async () => {

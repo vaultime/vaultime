@@ -24,7 +24,7 @@ import { NarrowRail } from "./NarrowRail";
 import { PLACES, TABS } from "./places";
 import { Rail } from "./Rail";
 import { ScrollPlaces } from "./ScrollPlaces";
-import { keyIsTaken, opensShortcuts, placeOf } from "./shortcuts";
+import { commandHeld, keyIsTaken, opensShortcuts, placeOf } from "./shortcuts";
 import { ShortcutsDialog } from "./ShortcutsDialog";
 import { useGoToTab } from "./tab-link";
 import { TabBar } from "./TabBar";
@@ -88,7 +88,7 @@ export function AppLayout() {
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {
       onShortcut(event);
-      if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey) return;
+      if (!commandHeld(event) || event.altKey || event.shiftKey) return;
       const key = event.key.toLowerCase();
       if (key === "k") {
         event.preventDefault();

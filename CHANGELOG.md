@@ -26,6 +26,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A start from the disk image keeps the login item.** Vaultime opened from the disk image or from Downloads runs from a copy that macOS removes when the Mac restarts. Such a start no longer points a working login item at that copy, and Start when you log in says to move Vaultime to Applications and open it from there.
 - **macOS 13.3 or later.** The disk image opened on older Macs, whose WebKit cannot draw Vaultime's pages. It now asks for macOS 13.3, the first to bring a WebKit that can.
 - **The window comes back after a display left.** Unplugging the display the window was on while it waited in the menu bar brought it back off screen. It now comes back in the middle of the main display.
+- **Control keeps editing text.** The shortcuts took Control as well as Command, so Control+K or Control+F in a field opened the palette or the search instead of editing the text. They now take Command alone.
 
 ### Cloud backup
 
