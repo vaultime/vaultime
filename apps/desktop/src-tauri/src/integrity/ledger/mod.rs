@@ -60,6 +60,8 @@ pub(crate) use checks::trusted_by;
 pub(crate) use identity::NewKey;
 #[cfg(test)]
 pub(crate) use identity::act_as;
+#[cfg(test)]
+pub(crate) use identity::acting_as;
 use identity::identity;
 pub use identity::key_id;
 pub use identity::load_key;

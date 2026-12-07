@@ -253,6 +253,12 @@ pub(crate) fn act_as(pc: Option<&(SigningKey, String)>) {
     TEST_PC.with(|current| *current.borrow_mut() = pc.cloned());
 }
 
+/// The PC this test thread acts as, for another thread to act as it too.
+#[cfg(test)]
+pub(crate) fn acting_as() -> (SigningKey, String) {
+    identity().unwrap()
+}
+
 /// This PC's signing key and device id.
 pub(super) fn identity() -> Result<(SigningKey, String)> {
     with_identity(|identity| (identity.key.clone(), identity.device.clone()))

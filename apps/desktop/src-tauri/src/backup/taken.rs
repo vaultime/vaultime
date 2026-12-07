@@ -21,6 +21,7 @@ use crate::assets::AssetManager;
 use crate::constants::{ASSET_CACHE_DIR, BACKUP_SNAPSHOT_DIR, DATABASE_FILE};
 use crate::db::connection::Database;
 use crate::error::{Result, VaultimeError};
+use crate::integrity;
 
 /// What a backup holds, taken while the ledger lock is held: a copy of the
 /// database, and the artwork as hard links, or as copies where links do not
@@ -32,6 +33,8 @@ use crate::error::{Result, VaultimeError};
 pub(crate) struct Taken {
     folder: PathBuf,
     described: Described,
+    /// The key this PC signed with, which every restore replaces.
+    key_id: Option<String>,
 }
 
 impl Taken {
@@ -49,7 +52,11 @@ impl Taken {
         let described = Described::of(db, app_context, fingerprint)?;
         let folder = snapshots(&app_context.app_dir).join(&described.backup_id);
         create_dir(&folder)?;
-        let taken = Self { folder, described };
+        let taken = Self {
+            folder,
+            described,
+            key_id: integrity::ledger::key_id().ok(),
+        };
         export_database_snapshot(db, &taken.folder.join(DATABASE_FILE))?;
         let _swap = crate::assets::swapping_cache();
         link_artwork(cache_dir, &taken.folder.join(ASSET_CACHE_DIR))?;
@@ -59,6 +66,14 @@ impl Taken {
     /// The PC the backup names.
     pub(crate) fn device_id(&self) -> &str {
         &self.described.device_id
+    }
+
+    /// Whether this PC is still the PC this was taken as: no restore came
+    /// between, which starts a new key and may make this PC continue as
+    /// another one. The caller holds the ledger lock.
+    pub(crate) fn still_this_pc(&self) -> bool {
+        integrity::ledger::this_device().is_ok_and(|device| device == self.described.device_id)
+            && integrity::ledger::key_id().ok() == self.key_id
     }
 
     /// Writes the backup into `destination_dir` as `<prefix>-<timestamp>`,
@@ -114,6 +129,16 @@ impl Written {
     pub(crate) fn finish(self) -> Result<LocalBackupSummary> {
         put_manifest_in_place(&self.backup_dir)?;
         Ok(summary_from_manifest(&self.manifest, &self.backup_dir))
+    }
+
+    /// Deletes the backup, which no longer counts.
+    pub(crate) fn discard(self) {
+        if let Err(error) = fs::remove_dir_all(&self.backup_dir) {
+            warn!(
+                "could not delete the backup {}: {error}",
+                self.backup_dir.display()
+            );
+        }
     }
 }
 

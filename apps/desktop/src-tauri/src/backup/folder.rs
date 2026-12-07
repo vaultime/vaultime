@@ -298,7 +298,7 @@ fn copy_into(db: &Database, picked: &Path, backup: &Path, take: bool) -> Result<
             is_intact(&stored, file)
         };
         if !sound {
-            copy_in(&backup.join(&file.path), &stored, file)?;
+            copy_in(db, backup, &stored, file)?;
         }
     }
     sync_folder(&artwork)?;
@@ -317,7 +317,7 @@ fn copy_into(db: &Database, picked: &Path, backup: &Path, take: bool) -> Result<
             .inspect_err(|_| remove(&partial))?;
         if copied != (database.bytes, database.sha256.clone()) {
             remove(&partial);
-            let_go_of_damaged(&source, database);
+            let_go_of_damaged(db, backup, database);
             return Err(VaultimeError::Backup(
                 "the database of the backup is damaged, so the next backup goes in its place"
                     .into(),
@@ -424,13 +424,15 @@ fn copy(source: &Path, target: &Path) -> Result<()> {
     })
 }
 
-/// Copies the image `file` names from `source`, its copy in the backup, to
+/// Copies the image `file` names from its copy in the local `backup` to
 /// `stored` through a partial file, checked as it is copied, so an image cut
 /// short or damaged never takes the name of a whole one, and one there
 /// already is replaced. One the backup lost or holds damaged stays out, and
 /// a damaged one goes from the backup too, so the next daily backup finds
 /// it lost, copies it afresh and puts it back into the older backups.
-fn copy_in(source: &Path, stored: &Path, file: &BackupFileEntry) -> Result<()> {
+fn copy_in(db: &Database, backup: &Path, stored: &Path, file: &BackupFileEntry) -> Result<()> {
+    let source = backup.join(&file.path);
+    let source = source.as_path();
     if !source.is_file() {
         warn!(
             "the image {} is not in the backup, so it stays out of the sync folder",
@@ -448,7 +450,7 @@ fn copy_in(source: &Path, stored: &Path, file: &BackupFileEntry) -> Result<()> {
             "the image {} of the backup is damaged, so it stays out of the sync folder until the next backup",
             file.path
         );
-        let_go_of_damaged(source, file);
+        let_go_of_damaged(db, backup, file);
         return Ok(());
     }
     // A link there goes itself, so nothing is written where it led.
@@ -465,22 +467,27 @@ fn copy_in(source: &Path, stored: &Path, file: &BackupFileEntry) -> Result<()> {
 
 #[cfg(test)]
 thread_local! {
-    /// Runs in `let_go_of_damaged` on this thread before it takes the lock,
+    /// Runs in `let_go_of_damaged` on this thread before it takes the locks,
     /// for tests of what a backup does meanwhile.
     static LETTING_GO: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
         const { std::cell::RefCell::new(None) };
 }
 
-/// Deletes `source`, the copy of `file` in a local backup that turned out
+/// Deletes the copy of `file` in the local `backup` that turned out
 /// damaged, so the next daily backup finds it lost and makes it afresh.
-/// It is read again under the lock of the automatic backups first, as one
-/// may have put a sound copy back meanwhile, see `Earlier::repair`.
-fn let_go_of_damaged(source: &Path, file: &BackupFileEntry) {
+/// It is read again first under the locks of the automatic backups, as one
+/// may have put a sound copy back meanwhile, see `Earlier::repair`: the one
+/// daily backups hold and the ledger lock the others hold, in that order.
+fn let_go_of_damaged(db: &Database, backup: &Path, file: &BackupFileEntry) {
+    let source = backup.join(&file.path);
+    let source = source.as_path();
+    let backup_folder = backup.parent().unwrap_or(backup);
     #[cfg(test)]
     if let Some(meanwhile) = LETTING_GO.with(std::cell::RefCell::take) {
         meanwhile();
     }
-    let _running = super::auto::running();
+    let _running = super::auto::running_in(backup_folder);
+    let _ledger = super::ledger_moves(db);
     if is_intact(source, file) {
         return;
     }

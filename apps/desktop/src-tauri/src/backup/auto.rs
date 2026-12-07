@@ -12,7 +12,7 @@
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
+use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError, TryLockError};
 use std::time::{Duration, SystemTime};
 
 use chrono::{NaiveDateTime, Utc};
@@ -87,11 +87,27 @@ pub fn enabled(db: &Database) -> bool {
         .is_none_or(|value| value != "false")
 }
 
-/// Held while an automatic backup is written. The daily check, the backup on
-/// quit and the one before a merge may overlap, and each prunes the folder,
-/// which would take a backup the others are still writing. Taken after the
-/// ledger lock of `ledger_moves`, never before it.
-static RUNNING: Mutex<()> = Mutex::new(());
+/// A lock for each folder daily backups go to, held while one is written
+/// there: the daily check, the backup on quit and the one for a new sync
+/// folder, which prune the folder and would take a backup another is still
+/// writing. Taken before the ledger lock of `ledger_moves`, never after it,
+/// as a daily backup holds that lock only while it takes what it holds and
+/// while it puts its manifest in place. The backups before a merge, for
+/// paired devices and before a restore take none: they hold the ledger lock
+/// throughout, which keeps them apart, stay in the data folder and prune
+/// only their own sort, so none of them waits for a folder the player
+/// picked. Each lock lives as long as the app, and there are only as many
+/// as folders were picked.
+static RUNNING: LazyLock<Mutex<HashMap<PathBuf, &'static Mutex<()>>>> =
+    LazyLock::new(Mutex::default);
+
+#[cfg(test)]
+thread_local! {
+    /// Runs on this thread once a daily backup is written but for its
+    /// manifest, outside the ledger lock, for tests of what goes on meanwhile.
+    static WRITING: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+}
 
 /// When the last daily check failed and why, by the data folder of the
 /// app, until a later one gets through, for the backup history to show.
@@ -194,64 +210,151 @@ fn back_up(
     min_age: Duration,
     quitting: bool,
 ) -> Result<Option<LocalBackupSummary>> {
-    // A merge or an upload may hold the ledger for long, and quitting never
-    // waits, also not for the database a merge copies into, which reading a
-    // setting would.
-    let quit_ledger = if quitting {
-        let Some(ledger) = free_ledger(db) else {
-            info!("a merge or an upload runs, so the backup waits for the next start");
-            return Ok(None);
-        };
-        Some(ledger)
-    } else {
-        None
+    // Quitting never waits: not for another daily backup, which may write
+    // into a folder that is slow, and not for a merge or an upload, which
+    // hold the ledger lock for long, and a merge the database too, which
+    // reading a setting would wait for.
+    let skipped = || {
+        info!("another backup, a merge or an upload runs, so the backup waits for the next start");
+        Ok(None)
     };
-    if !enabled(db) {
+    let settings = || (enabled(db), folder(db, &app_context.app_dir));
+    let (enabled, picked) = if quitting {
+        let Some(_ledger) = free_ledger(db) else {
+            return skipped();
+        };
+        settings()
+    } else {
+        settings()
+    };
+    if !enabled {
         return Ok(None);
     }
-    // Made and read before the locks, as a folder that is away or a share
-    // that stops answering may take long to say so.
-    let folder = made_folder(db, app_context)?;
+    let Some(running) = running_for(&picked, quitting) else {
+        return skipped();
+    };
+    // Made and read outside the ledger lock, as a folder that is away or a
+    // share that stops answering may take long to say so.
+    let folder = made_folder(picked, app_context)?;
     let device = this_pc()?;
     let fresh = newest_age(&folder, &device).is_some_and(|age| age < min_age);
     let newest = newest_of(&folder, &device, &DAILY);
     let noted = newest.as_deref().and_then(fingerprint_of);
-    // A restore moves the ledger, which a backup must not read halfway.
-    let ledger = quit_ledger.unwrap_or_else(|| super::ledger_moves(db));
-    let running = running();
-    // A restore meanwhile may have made this PC another one, whose backups
-    // were not looked at.
-    let fresh = fresh && this_pc()? == device;
-    // The backup the sync folder gets: a new one, or the newest when it holds
-    // what this one would, as a sync folder that was away gets it once it is
-    // back.
-    let made = if fresh {
-        None
-    } else {
-        let fingerprint = super::fingerprint::of_backup(db, asset_manager.cache_dir())?;
-        match &newest {
-            Some(newest) if noted.as_ref() == Some(&fingerprint) => {
-                info!("nothing changed since the backup {}", newest.display());
-                None
-            }
-            _ => write_daily(db, asset_manager, app_context, &folder, fingerprint).map(Some)?,
-        }
+    let due = {
+        let Some(_ledger) = ledger_for(db, quitting) else {
+            return skipped();
+        };
+        take_if_due(
+            db,
+            asset_manager,
+            app_context,
+            &device,
+            fresh,
+            noted.as_deref(),
+        )?
     };
-    let newest = made
-        .as_ref()
-        .map(|summary| PathBuf::from(&summary.backup_path))
-        .or(newest);
-    // A sync folder that does not answer must hold up no merge and no other
-    // backup.
-    drop(running);
-    drop(ledger);
+    // The backup the sync folder gets: the new one, or the newest when it
+    // holds what a new one would, as a sync folder that was away gets it
+    // once it is back.
+    let (made, copied) = match &due {
+        Due::Taken(taken) => {
+            let made = write_daily(db, &folder, taken, quitting)?;
+            let copied = made
+                .as_ref()
+                .map(|summary| PathBuf::from(&summary.backup_path));
+            (made, copied)
+        }
+        Due::Unchanged => {
+            if let Some(newest) = &newest {
+                info!("nothing changed since the backup {}", newest.display());
+            }
+            (None, newest)
+        }
+        Due::Fresh => (None, newest),
+    };
+    drop(due);
     if !quitting {
         drop_left_behind(&folder, app_context, &device);
-        if let Some(newest) = newest {
-            copy_to_sync_folder(db, &newest);
-        }
+    }
+    // A sync folder that does not answer must hold up no other backup.
+    drop(running);
+    if !quitting && let Some(copied) = copied {
+        copy_to_sync_folder(db, &copied);
     }
     Ok(made)
+}
+
+/// What a daily backup starts from, see `take_if_due`.
+enum Due {
+    /// The newest is younger than asked for.
+    Fresh,
+    /// The newest holds what a new one would.
+    Unchanged,
+    /// A new one, taken.
+    Taken(Taken),
+}
+
+/// Whether a daily backup is due, from whether the newest of `device` in
+/// its folder is younger than asked, `fresh`, and what it holds, `noted`,
+/// both read before the ledger lock, which the caller holds now, and if so
+/// takes it. A restore meanwhile may have made this PC another one, whose
+/// backups were not looked at, so a new one is taken then.
+fn take_if_due(
+    db: &Database,
+    asset_manager: &AssetManager,
+    app_context: &AppContext,
+    device: &str,
+    fresh: bool,
+    noted: Option<&str>,
+) -> Result<Due> {
+    let same_pc = this_pc()? == device;
+    if same_pc && fresh {
+        return Ok(Due::Fresh);
+    }
+    let fingerprint = super::fingerprint::of_backup(db, asset_manager.cache_dir())?;
+    if same_pc && noted == Some(fingerprint.as_str()) {
+        return Ok(Due::Unchanged);
+    }
+    Taken::take(db, asset_manager, app_context, fingerprint).map(Due::Taken)
+}
+
+/// Writes the daily backup `taken` holds into `folder` outside the ledger
+/// lock, as a folder the player picked may be slow or away, and under it
+/// puts its manifest in place and notes it, unless a restore came between,
+/// whose new key or takeover makes it the backup of a PC this one no longer
+/// is. Play since it was taken goes into the next one. The lock of the
+/// folder, see `running_in`, is held.
+fn write_daily(
+    db: &Database,
+    folder: &Path,
+    taken: &Taken,
+    quitting: bool,
+) -> Result<Option<LocalBackupSummary>> {
+    let device = taken.device_id();
+    let previous = newest_among(folder, device, &KINDS);
+    let written = taken.write(folder, DAILY.prefix, previous.as_deref())?;
+    #[cfg(test)]
+    if let Some(meanwhile) = WRITING.with(std::cell::RefCell::take) {
+        meanwhile();
+    }
+    let summary = {
+        let Some(_ledger) = ledger_for(db, quitting) else {
+            info!("a merge or an upload came, so the backup waits for the next start");
+            written.discard();
+            return Ok(None);
+        };
+        if !taken.still_this_pc() {
+            info!("a restore came while the backup was written, so it is left out");
+            written.discard();
+            return Ok(None);
+        }
+        let summary = written.finish()?;
+        note(db, &summary, &DAILY);
+        summary
+    };
+    prune(folder, &DAILY, device);
+    info!("automatic backup written to {}", summary.backup_path);
+    Ok(Some(summary))
 }
 
 /// Deletes the backups before a merge and for paired devices that older
@@ -294,10 +397,44 @@ fn same_folder(a: &Path, b: &Path) -> bool {
     a == b || matches!((fs::canonicalize(a), fs::canonicalize(b)), (Ok(a), Ok(b)) if a == b)
 }
 
-/// The lock of `RUNNING`, also for what deletes a file of an automatic
-/// backup that turned out damaged, as a backup may put it back meanwhile.
-pub(super) fn running() -> MutexGuard<'static, ()> {
-    RUNNING.lock().unwrap_or_else(PoisonError::into_inner)
+/// The lock of `folder` in `RUNNING`, made the first time.
+fn lock_of(folder: &Path) -> &'static Mutex<()> {
+    RUNNING
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .entry(folder.to_path_buf())
+        .or_insert_with(|| Box::leak(Box::new(Mutex::new(()))))
+}
+
+/// The lock held while a daily backup is written into `folder`, also for
+/// what deletes a file of one there that turned out damaged, as a backup may
+/// put it back meanwhile.
+pub(super) fn running_in(folder: &Path) -> MutexGuard<'static, ()> {
+    lock_of(folder)
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+}
+
+/// `running_in`, which quitting takes only while it is free.
+fn running_for(folder: &Path, quitting: bool) -> Option<MutexGuard<'static, ()>> {
+    if !quitting {
+        return Some(running_in(folder));
+    }
+    match lock_of(folder).try_lock() {
+        Ok(guard) => Some(guard),
+        Err(TryLockError::Poisoned(poisoned)) => Some(poisoned.into_inner()),
+        Err(TryLockError::WouldBlock) => None,
+    }
+}
+
+/// The ledger lock of `ledger_moves`, which quitting takes only while it is
+/// free.
+fn ledger_for(db: &Database, quitting: bool) -> Option<super::LedgerMoves<'_>> {
+    if quitting {
+        free_ledger(db)
+    } else {
+        Some(super::ledger_moves(db))
+    }
 }
 
 /// The ledger lock of `ledger_moves`, when it is free now.
@@ -321,7 +458,6 @@ pub fn back_up_before_merge(
     asset_manager: &AssetManager,
     app_context: &AppContext,
 ) -> Result<LocalBackupSummary> {
-    let _running = running();
     let folder = made_data_folder(app_context)?;
     write_backup(db, asset_manager, app_context, &folder, &BEFORE_MERGE)
 }
@@ -350,7 +486,6 @@ pub(crate) fn back_up_before_restore(
     if empty {
         return Ok(None);
     }
-    let _running = running();
     let folder = made_data_folder(app_context)?;
     let fingerprint = super::fingerprint::of_backup(db, asset_manager.cache_dir())?;
     if let Some(newest) = newest_of(&folder, &this_pc()?, &BEFORE_RESTORE)
@@ -393,7 +528,6 @@ pub fn for_paired(
 ) -> Result<PathBuf> {
     // A restore moves the ledger, which a backup must not read halfway.
     let _ledger = super::ledger_moves(db);
-    let _running = running();
     let folder = made_data_folder(app_context)?;
     let device = this_pc()?;
     let paired = newest_of(&folder, &device, &PAIRED);
@@ -428,11 +562,22 @@ pub(crate) fn back_up_now(
     asset_manager: &AssetManager,
     app_context: &AppContext,
 ) -> Result<LocalBackupSummary> {
-    let folder = made_folder(db, app_context)?;
-    let _ledger = super::ledger_moves(db);
-    let _running = running();
-    let fingerprint = super::fingerprint::of_backup(db, asset_manager.cache_dir())?;
-    write_daily(db, asset_manager, app_context, &folder, fingerprint)
+    let folder = made_folder(folder(db, &app_context.app_dir), app_context)?;
+    let _running = running_in(&folder);
+    let taken = {
+        let _ledger = super::ledger_moves(db);
+        let fingerprint = super::fingerprint::of_backup(db, asset_manager.cache_dir())?;
+        Taken::take(db, asset_manager, app_context, fingerprint)?
+    };
+    write_daily(db, &folder, &taken, false)?.ok_or_else(restored_meanwhile)
+}
+
+/// What a daily backup that had to be made says when a restore came while
+/// it was written.
+fn restored_meanwhile() -> VaultimeError {
+    VaultimeError::Backup(
+        "a restore came while the backup was written, so it was left out. Try again".into(),
+    )
 }
 
 /// Copies an automatic backup into the sync folder now, as when the player
@@ -445,32 +590,44 @@ pub fn back_up_to_sync_folder(
     asset_manager: &AssetManager,
     app_context: &AppContext,
 ) -> Result<PathBuf> {
-    // Made and read before the locks, as a folder that is away or a share
-    // that stops answering may take long to say so.
-    let folder = made_folder(db, app_context)?;
-    let newest = newest_of(&folder, &this_pc()?, &DAILY);
+    let picked = folder(db, &app_context.app_dir);
+    let running = running_in(&picked);
+    // Made and read outside the ledger lock, as a folder that is away or a
+    // share that stops answering may take long to say so.
+    let folder = made_folder(picked, app_context)?;
+    let device = this_pc()?;
+    let newest = newest_of(&folder, &device, &DAILY);
     let noted = newest.as_deref().and_then(fingerprint_of);
-    let backup = {
+    let due = {
         // A restore moves the ledger, which a backup must not read halfway.
         let _ledger = super::ledger_moves(db);
-        let _running = running();
-        let fingerprint = super::fingerprint::of_backup(db, asset_manager.cache_dir())?;
-        match newest {
-            Some(newest) if noted.as_ref() == Some(&fingerprint) => newest,
-            _ => PathBuf::from(
-                write_daily(db, asset_manager, app_context, &folder, fingerprint)?.backup_path,
-            ),
-        }
+        take_if_due(
+            db,
+            asset_manager,
+            app_context,
+            &device,
+            false,
+            noted.as_deref(),
+        )?
     };
+    let backup = match &due {
+        Due::Taken(taken) => write_daily(db, &folder, taken, false)?
+            .map(|summary| PathBuf::from(summary.backup_path))
+            .ok_or_else(restored_meanwhile)?,
+        Due::Unchanged | Due::Fresh => newest.ok_or_else(restored_meanwhile)?,
+    };
+    drop(due);
+    // The copy reads the backup outside the lock, as it may delete a file of
+    // it that turned out damaged, which takes the lock.
+    drop(running);
     super::folder::take_and_publish(db, &backup)?;
     Ok(backup)
 }
 
-/// The folder automatic backups go to, made when it is the one in the data
-/// folder. One the player picked is never made, so a drive that is away does
-/// not fill up the system disk instead, as a Mac would under `/Volumes`.
-fn made_folder(db: &Database, app_context: &AppContext) -> Result<PathBuf> {
-    let folder = folder(db, &app_context.app_dir);
+/// `folder`, the one daily backups go to, made when it is the one in the
+/// data folder. One the player picked is never made, so a drive that is away
+/// does not fill up the system disk instead, as a Mac would under `/Volumes`.
+fn made_folder(folder: PathBuf, app_context: &AppContext) -> Result<PathBuf> {
     if folder != app_context.app_dir.join(AUTO_BACKUP_DIR) && !folder.is_dir() {
         return Err(VaultimeError::Backup(format!(
             "the folder for automatic backups, {}, is not there, as when its drive is away",
@@ -494,27 +651,6 @@ fn made(folder: PathBuf) -> Result<PathBuf> {
         ))
     })?;
     Ok(folder)
-}
-
-/// Writes a daily backup into `folder` from what `Taken` takes of the
-/// database and the artwork, which `fingerprint` describes. The caller holds
-/// the ledger lock and `RUNNING`.
-fn write_daily(
-    db: &Database,
-    asset_manager: &AssetManager,
-    app_context: &AppContext,
-    folder: &Path,
-    fingerprint: String,
-) -> Result<LocalBackupSummary> {
-    let taken = Taken::take(db, asset_manager, app_context, fingerprint)?;
-    let previous = newest_among(folder, taken.device_id(), &KINDS);
-    let summary = taken
-        .write(folder, DAILY.prefix, previous.as_deref())?
-        .finish()?;
-    note(db, &summary, &DAILY);
-    prune(folder, &DAILY, &summary.source_device_id);
-    info!("automatic backup written to {}", summary.backup_path);
-    Ok(summary)
 }
 
 fn write_backup(
@@ -976,6 +1112,137 @@ mod tests {
             "a recovery starts from the newest of either sort"
         );
         fs::remove_dir_all(folder).unwrap();
+    }
+
+    /// Points the daily backups of `pc` at a folder of its own and returns it.
+    fn picked_folder(pc: &crate::backup::testing::Pc) -> PathBuf {
+        let picked = pc.context.app_dir.join("nas");
+        fs::create_dir_all(&picked).unwrap();
+        settings::set_setting(
+            &pc.db,
+            AUTO_BACKUP_FOLDER_SETTING,
+            &picked.to_string_lossy(),
+        )
+        .unwrap();
+        picked
+    }
+
+    /// Makes the next daily backup on this thread stall once it is written
+    /// but for its manifest: it says so on the first channel and goes on once
+    /// the second sends the PC to act as from then on, or drops.
+    fn stall_daily_backup() -> (
+        mpsc::Receiver<()>,
+        mpsc::Sender<(ed25519_dalek::SigningKey, String)>,
+        impl FnOnce(),
+    ) {
+        let (stalled, stall) = mpsc::channel();
+        let (release, released) = mpsc::channel();
+        let arm = move || {
+            WRITING.with(|hook| {
+                *hook.borrow_mut() = Some(Box::new(move || {
+                    let _ = stalled.send(());
+                    if let Ok(pc) = released.recv() {
+                        integrity::ledger::act_as(Some(&pc));
+                    }
+                }));
+            });
+        };
+        (stall, release, arm)
+    }
+
+    #[test]
+    fn a_merge_goes_on_while_a_daily_backup_writes_into_a_folder_that_stalls() {
+        let laptop = crate::backup::testing::Pc::new("laptop");
+        let theirs = laptop.game("Celeste", None);
+        laptop.play(&theirs, 20);
+        let backup = laptop.back_up();
+        let desktop = crate::backup::testing::Pc::new("desktop");
+        let picked = picked_folder(&desktop);
+        let game = desktop.game("Hades", None);
+        desktop.play(&game, 30);
+        let (stall, release, arm) = stall_daily_backup();
+        std::thread::scope(|scope| {
+            let desktop = &desktop;
+            let daily = scope.spawn(move || {
+                desktop.act();
+                arm();
+                back_up_if_due(
+                    &desktop.db,
+                    &desktop.assets,
+                    &desktop.context,
+                    Duration::ZERO,
+                )
+            });
+            stall.recv().unwrap();
+            // The merge saves its backup in the data folder meanwhile.
+            let (done, merged) = mpsc::channel();
+            let backup = &backup;
+            scope.spawn(move || {
+                let _ = done.send(desktop.merge(backup, &[]).safety_backup_path);
+            });
+            let merged = merged.recv_timeout(Duration::from_secs(10));
+            drop(release);
+            let before = merged.expect("the merge waited for the folder").unwrap();
+            assert!(Path::new(&before).starts_with(desktop.context.app_dir.join(AUTO_BACKUP_DIR)));
+            let made = daily.join().unwrap().unwrap().unwrap();
+            assert!(Path::new(&made.backup_path).starts_with(&picked));
+        });
+    }
+
+    #[test]
+    fn a_daily_backup_a_restore_came_between_is_left_out() {
+        let pc = crate::backup::testing::Pc::new("desktop");
+        let picked = picked_folder(&pc);
+        let game = pc.game("Hades", None);
+        pc.play(&game, 30);
+        let restored = pc.back_up();
+        pc.play(&game, 10);
+        let (stall, release, arm) = stall_daily_backup();
+        std::thread::scope(|scope| {
+            let pc = &pc;
+            let daily = scope.spawn(move || {
+                pc.act();
+                arm();
+                back_up_if_due(&pc.db, &pc.assets, &pc.context, Duration::ZERO)
+            });
+            stall.recv().unwrap();
+            // The restore swaps the artwork and starts a new key meanwhile.
+            super::super::import_local_backup(&pc.db, &pc.assets, &pc.context, &restored, false)
+                .unwrap();
+            release.send(integrity::ledger::acting_as()).unwrap();
+            assert!(daily.join().unwrap().unwrap().is_none());
+        });
+        assert!(backups_of(&picked, &DAILY).is_empty());
+    }
+
+    #[test]
+    fn quitting_never_waits_for_a_daily_backup_that_stalls() {
+        let pc = crate::backup::testing::Pc::new("desktop");
+        picked_folder(&pc);
+        let game = pc.game("Hades", None);
+        pc.play(&game, 30);
+        let (stall, release, arm) = stall_daily_backup();
+        std::thread::scope(|scope| {
+            let pc = &pc;
+            let daily = scope.spawn(move || {
+                pc.act();
+                arm();
+                back_up_if_due(&pc.db, &pc.assets, &pc.context, Duration::ZERO)
+            });
+            stall.recv().unwrap();
+            let (done, quit) = mpsc::channel();
+            scope.spawn(move || {
+                pc.act();
+                let _ = done.send(back_up_on_quit(&pc.db, &pc.assets, &pc.context).unwrap());
+            });
+            let quit = quit.recv_timeout(Duration::from_secs(10));
+            drop(release);
+            assert!(
+                quit.expect("quitting waited for the daily backup")
+                    .is_none()
+            );
+            assert!(daily.join().unwrap().unwrap().is_some());
+        });
     }
 
     #[test]
