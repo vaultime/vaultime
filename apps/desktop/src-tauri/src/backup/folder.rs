@@ -25,9 +25,9 @@ use serde::{Deserialize, Serialize};
 use super::cloud_merge::{AutoMerge, Waiting};
 use super::merge::{self, GameChoice, MergePreview, MergeSummary, Retry, Standing, Via};
 use super::{
-    BACKUP_MANIFEST_FILE, LocalBackupManifest, LocalBackupSummary, cleanup_staging_dir, create_dir,
-    import_local_backup, inspect_local_backup, is_artwork_path, load_and_validate_manifest,
-    read_manifest, resolve_manifest_file_path,
+    BACKUP_MANIFEST_FILE, BackupFileEntry, LocalBackupManifest, LocalBackupSummary,
+    cleanup_staging_dir, create_dir, import_local_backup, inspect_local_backup, is_artwork_path,
+    is_intact, load_and_validate_manifest, read_manifest, resolve_manifest_file_path,
 };
 use crate::AppContext;
 use crate::assets::{AssetManager, is_plain_name};
@@ -271,7 +271,11 @@ fn copy_into(db: &Database, picked: &Path, backup: &Path, take: bool) -> Result<
         note_published(&record, &own, name, take)?;
     }
 
-    // Images that went missing there since come back with every copy.
+    let target = own.join(name);
+    let whole = is_whole(&target, &manifest);
+    // Images that went missing there or changed size since come back with
+    // every copy. A new backup reads those there too, so one stored damaged,
+    // as older versions copied images in unchecked, is replaced.
     let artwork = own.join(SYNC_ARTWORK_DIR);
     create_dir(&artwork)?;
     for file in manifest
@@ -280,17 +284,36 @@ fn copy_into(db: &Database, picked: &Path, backup: &Path, take: bool) -> Result<
         .filter(|file| is_artwork_path(&file.path) && is_checksum(&file.sha256))
     {
         let stored = artwork.join(&file.sha256);
-        if !stored.is_file() {
-            copy_in(&backup.join(&file.path), &stored)?;
+        let sound = if whole {
+            fs::metadata(&stored).is_ok_and(|meta| meta.is_file() && meta.len() == file.bytes)
+        } else {
+            is_intact(&stored, file)
+        };
+        if !sound {
+            copy_in(&backup.join(&file.path), &stored, file)?;
         }
     }
 
-    let target = own.join(name);
-    if !is_whole(&target, backup) {
+    if !whole {
         let partial = own.join(format!(".{name}{PARTIAL}"));
         remove(&partial);
         create_dir(&partial)?;
-        copy(&backup.join(DATABASE_FILE), &partial.join(DATABASE_FILE))?;
+        let database = manifest
+            .files
+            .iter()
+            .find(|file| file.path == DATABASE_FILE)
+            .ok_or_else(|| VaultimeError::Backup("the backup lists no database".into()))?;
+        let source = backup.join(DATABASE_FILE);
+        let copied = super::copy_hashed(&source, &partial.join(DATABASE_FILE))
+            .inspect_err(|_| remove(&partial))?;
+        if copied != (database.bytes, database.sha256.clone()) {
+            remove(&partial);
+            let_go_of_damaged(&source, database);
+            return Err(VaultimeError::Backup(
+                "the database of the backup is damaged, so the next backup goes in its place"
+                    .into(),
+            ));
+        }
         // The manifest goes last, so a backup that has one is whole.
         copy(
             &backup.join(BACKUP_MANIFEST_FILE),
@@ -369,14 +392,18 @@ fn note_published(record: &Path, own: &Path, name: &str, take: bool) -> Result<(
         })
 }
 
-/// Whether the copy of `backup` at `target` is there whole: its manifest,
-/// which went in last, and its database as long as the one copied, so one
-/// whose database was deleted or cut short there is copied again.
-fn is_whole(target: &Path, backup: &Path) -> bool {
-    let length = |path: &Path| fs::metadata(path).ok().map(|meta| meta.len());
-    target.join(BACKUP_MANIFEST_FILE).is_file()
-        && length(&target.join(DATABASE_FILE))
-            .is_some_and(|copied| Some(copied) == length(&backup.join(DATABASE_FILE)))
+/// Whether the copy of the backup `manifest` describes is there whole at
+/// `target`: its manifest, which went in last, the same, and its database
+/// as the manifest lists it, so one whose database was deleted, cut short
+/// or damaged there is copied again.
+fn is_whole(target: &Path, manifest: &LocalBackupManifest) -> bool {
+    manifest
+        .files
+        .iter()
+        .find(|file| file.path == DATABASE_FILE)
+        .is_some_and(|database| is_intact(&target.join(DATABASE_FILE), database))
+        && read_manifest(target)
+            .is_ok_and(|copied| copied.overall_checksum == manifest.overall_checksum)
 }
 
 fn copy(source: &Path, target: &Path) -> Result<()> {
@@ -385,19 +412,67 @@ fn copy(source: &Path, target: &Path) -> Result<()> {
     })
 }
 
-/// Copies through a partial file, so an image cut short never takes the name
-/// of a whole one.
-fn copy_in(source: &Path, target: &Path) -> Result<()> {
-    let mut partial = target.as_os_str().to_owned();
+/// Copies the image `file` names from `source`, its copy in the backup, to
+/// `stored` through a partial file, checked as it is copied, so an image cut
+/// short or damaged never takes the name of a whole one, and one there
+/// already is replaced. One the backup lost or holds damaged stays out, and
+/// a damaged one goes from the backup too, so the next daily backup finds
+/// it lost, copies it afresh and puts it back into the older backups.
+fn copy_in(source: &Path, stored: &Path, file: &BackupFileEntry) -> Result<()> {
+    if !source.is_file() {
+        warn!(
+            "the image {} is not in the backup, so it stays out of the sync folder",
+            file.path
+        );
+        return Ok(());
+    }
+    let mut partial = stored.as_os_str().to_owned();
     partial.push(PARTIAL);
     let partial = PathBuf::from(partial);
-    copy(source, &partial)?;
-    fs::rename(&partial, target).map_err(|error| {
+    let copied = super::copy_hashed(source, &partial).inspect_err(|_| remove(&partial))?;
+    if copied != (file.bytes, file.sha256.clone()) {
+        remove(&partial);
+        warn!(
+            "the image {} of the backup is damaged, so it stays out of the sync folder until the next backup",
+            file.path
+        );
+        let_go_of_damaged(source, file);
+        return Ok(());
+    }
+    fs::rename(&partial, stored).map_err(|error| {
         remove(&partial);
         VaultimeError::Backup(format!(
             "could not store an image in the sync folder: {error}"
         ))
     })
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Runs in `let_go_of_damaged` on this thread before it takes the lock,
+    /// for tests of what a backup does meanwhile.
+    static LETTING_GO: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Deletes `source`, the copy of `file` in a local backup that turned out
+/// damaged, so the next daily backup finds it lost and makes it afresh.
+/// It is read again under the lock of the automatic backups first, as one
+/// may have put a sound copy back meanwhile, see `Earlier::repair`.
+fn let_go_of_damaged(source: &Path, file: &BackupFileEntry) {
+    #[cfg(test)]
+    if let Some(meanwhile) = LETTING_GO.with(std::cell::RefCell::take) {
+        meanwhile();
+    }
+    let _running = super::auto::running();
+    if is_intact(source, file) {
+        return;
+    }
+    if let Err(error) = fs::remove_file(source)
+        && error.kind() != std::io::ErrorKind::NotFound
+    {
+        warn!("could not let go of the damaged {}: {error}", file.path);
+    }
 }
 
 /// Deletes a file or folder that may not be there.
@@ -1231,6 +1306,108 @@ mod tests {
             daily.join().unwrap().unwrap().unwrap();
         });
         assert_eq!(backups_in(&root.join("laptop")).len(), 1);
+    }
+
+    #[test]
+    fn images_are_checked_as_they_are_copied_in() {
+        let laptop = Pc::new("laptop");
+        let root = sync_folder(&laptop, &laptop.context.app_dir.join("Dropbox"));
+        let game = played(&laptop);
+        art(&laptop, &game, "cover.jpg", b"cover");
+        let backup = back_up(&laptop);
+        let own = root.join("laptop");
+        let local = backup.join(ASSET_CACHE_DIR).join(&game).join("cover.jpg");
+        let stored = || {
+            let images: Vec<PathBuf> = fs::read_dir(own.join(SYNC_ARTWORK_DIR))
+                .unwrap()
+                .map(|entry| entry.unwrap().path())
+                .collect();
+            images
+        };
+
+        // A copy in the backup whose bytes went bad stays out, and goes from
+        // the backup, so the next one copies it afresh.
+        fs::write(&local, b"c0ver").unwrap();
+        publish(&laptop.db, &backup).unwrap();
+        assert!(stored().is_empty());
+        assert!(!local.exists());
+        assert_eq!(backups_in(&own).len(), 1, "the rest of the backup goes in");
+
+        // One stored damaged, as older versions copied images in unchecked,
+        // is replaced by the next backup, and one cut short by any copy.
+        let backup = back_up(&laptop);
+        publish(&laptop.db, &backup).unwrap();
+        let image = stored().pop().unwrap();
+        fs::write(&image, b"c0ver").unwrap();
+        publish(&laptop.db, &backup).unwrap();
+        assert_eq!(
+            fs::read(&image).unwrap(),
+            b"c0ver",
+            "the same backup reads no image"
+        );
+        fs::write(&image, b"cov").unwrap();
+        publish(&laptop.db, &backup).unwrap();
+        assert_eq!(fs::read(&image).unwrap(), b"cover");
+        fs::write(&image, b"c0ver").unwrap();
+        laptop.play(&game, 10);
+        publish(&laptop.db, &back_up(&laptop)).unwrap();
+        assert_eq!(fs::read(&image).unwrap(), b"cover");
+    }
+
+    #[test]
+    fn an_image_a_backup_put_back_meanwhile_stays() {
+        let laptop = Pc::new("laptop");
+        sync_folder(&laptop, &laptop.context.app_dir.join("Dropbox"));
+        let game = played(&laptop);
+        art(&laptop, &game, "cover.jpg", b"cover");
+        let backup = back_up(&laptop);
+        let local = backup.join(ASSET_CACHE_DIR).join(&game).join("cover.jpg");
+        fs::write(&local, b"c0ver").unwrap();
+        let put_back = local.clone();
+        LETTING_GO.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move || fs::write(&put_back, b"cover").unwrap()));
+        });
+        publish(&laptop.db, &backup).unwrap();
+        assert_eq!(fs::read(&local).unwrap(), b"cover");
+    }
+
+    #[test]
+    fn a_database_damaged_there_or_in_the_backup_is_never_whole() {
+        let laptop = Pc::new("laptop");
+        let root = sync_folder(&laptop, &laptop.context.app_dir.join("Dropbox"));
+        played(&laptop);
+        let backup = back_up(&laptop);
+        publish(&laptop.db, &backup).unwrap();
+        let copied = root
+            .join("laptop")
+            .join(backup.file_name().unwrap())
+            .join(DATABASE_FILE);
+        let local = fs::read(backup.join(DATABASE_FILE)).unwrap();
+
+        // Damaged there without a change of size, it is copied again.
+        let mut damaged = local.clone();
+        damaged[0] ^= 1;
+        fs::write(&copied, &damaged).unwrap();
+        publish(&laptop.db, &backup).unwrap();
+        assert_eq!(fs::read(&copied).unwrap(), local);
+
+        // Damaged in the backup, it stays out and goes from the backup, so
+        // the next check makes a new backup that goes in.
+        let next = back_up(&laptop);
+        fs::write(next.join(DATABASE_FILE), &damaged).unwrap();
+        let refused = publish(&laptop.db, &next).unwrap_err();
+        assert!(refused.to_string().contains("damaged"), "{refused}");
+        assert!(!root.join("laptop").join(next.file_name().unwrap()).exists());
+        assert!(!next.join(DATABASE_FILE).exists());
+        let made =
+            auto::back_up_if_due(&laptop.db, &laptop.assets, &laptop.context, Duration::ZERO)
+                .unwrap()
+                .unwrap();
+        assert!(
+            root.join("laptop")
+                .join(Path::new(&made.backup_path).file_name().unwrap())
+                .is_dir()
+        );
     }
 
     fn link(game: &str) -> GameChoice {

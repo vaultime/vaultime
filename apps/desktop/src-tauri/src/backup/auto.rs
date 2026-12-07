@@ -286,7 +286,9 @@ fn same_folder(a: &Path, b: &Path) -> bool {
     a == b || matches!((fs::canonicalize(a), fs::canonicalize(b)), (Ok(a), Ok(b)) if a == b)
 }
 
-fn running() -> MutexGuard<'static, ()> {
+/// The lock of `RUNNING`, also for what deletes a file of an automatic
+/// backup that turned out damaged, as a backup may put it back meanwhile.
+pub(super) fn running() -> MutexGuard<'static, ()> {
     RUNNING.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
