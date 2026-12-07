@@ -4,7 +4,7 @@
 import { useEffect, useEffectEvent, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
 import { CLOUD_AUTO_BACKUP_CHECK_MS, PHONE_CLOUD_CHECK_MS } from "@/lib/constants";
 import { CAN, PHONE } from "@/lib/platform";
-import { usePageVisible } from "@/lib/use-page-visible";
+import { useOnShown, usePageVisible } from "@/lib/use-page-visible";
 import { SETTINGS } from "@/lib/settings";
 import { useSettings } from "@/features/settings/settings-context";
 import { CloudSessionContext, type CloudSessionContextValue } from "./cloud-context";
@@ -51,6 +51,11 @@ export function CloudSessionProvider({ children }: { children: ReactNode }) {
       window.clearInterval(timer);
     };
   }, [store, initializing, accountId, state.autoBackup, awake]);
+  // A desktop waits in the tray for hours between its checks, so showing the
+  // window checks at once. A phone checks each time it comes back above.
+  useOnShown(() => {
+    if (!PHONE && !initializing && accountId) void store.checkCloud();
+  });
 
   const value = useMemo<CloudSessionContextValue>(
     () => ({

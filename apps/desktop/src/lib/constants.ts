@@ -53,6 +53,8 @@ export const WHATS_NEW_COVERS = 5;
 export const SEEN_GAMES_CHECK_MS = 10 * MINUTE_MS;
 /** How often the running app brings in newer backups from the sync folder. */
 export const SYNC_FOLDER_CHECK_MS = HOUR_MS;
+/** Least time between two checks for play of other devices that showing the window starts. */
+export const SHOWN_CHECK_MIN_MS = MINUTE_MS;
 
 /** Event the core sends when games, covers or sessions changed. Same as LIBRARY_CHANGED_EVENT in constants.rs. */
 export const LIBRARY_CHANGED_EVENT = "library-changed";
