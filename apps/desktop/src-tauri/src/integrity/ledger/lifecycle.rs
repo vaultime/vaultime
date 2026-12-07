@@ -147,6 +147,28 @@ pub(crate) fn backup_head(conn: &Connection) -> Result<Option<Head>> {
     .map_err(ledger_error)
 }
 
+/// The newest entry of each key's ledger in `conn`, the one written last at
+/// the end.
+pub(crate) fn newest_entries(conn: &Connection) -> Result<Vec<Head>> {
+    // With one MAX, SQLite takes the other columns from the row it picked.
+    let mut stmt = conn
+        .prepare(
+            "SELECT key_id, MAX(sequence), hash_self, rowid FROM ledger_entries
+                 GROUP BY key_id ORDER BY rowid",
+        )
+        .map_err(ledger_error)?;
+    let rows = stmt
+        .query_map([], |row| {
+            Ok(Head {
+                key: row.get(0)?,
+                sequence: row.get(1)?,
+                hash: row.get(2)?,
+            })
+        })
+        .map_err(ledger_error)?;
+    rows.collect::<rusqlite::Result<_>>().map_err(ledger_error)
+}
+
 /// The newest entry `conn` holds of each of `keys`. A key among them that
 /// handed over to another one gets an entry no entry of it can pass, as a
 /// key signs nothing after its handover, also where the restore that handed

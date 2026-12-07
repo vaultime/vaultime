@@ -269,6 +269,22 @@ pub(super) fn summarize_database(database_path: &Path) -> Result<(i64, i64, i64)
     Ok((games_count, sessions_count, assets_count))
 }
 
+/// The newest entry of each key's ledger in the backup database at
+/// `database_path`, the one written last at the end. None when it cannot be
+/// read, which only costs the hint.
+pub(super) fn ledger_heads_of(database_path: &Path) -> Option<Vec<integrity::ledger::Head>> {
+    let conn =
+        Connection::open_with_flags(database_path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .ok()?;
+    match integrity::ledger::newest_entries(&conn) {
+        Ok(heads) => Some(heads),
+        Err(error) => {
+            warn!("the manifest names no ledger entries: {error}");
+            None
+        }
+    }
+}
+
 fn count_table(conn: &Connection, table: &str) -> Result<i64> {
     conn.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
         row.get(0)

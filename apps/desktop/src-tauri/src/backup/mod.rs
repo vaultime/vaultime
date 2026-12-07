@@ -91,6 +91,7 @@ use manifest::write_manifest;
 use restore::create_dir;
 use restore::restore_from_staging;
 use snapshot::export_database_snapshot;
+use snapshot::ledger_heads_of;
 use snapshot::list_applied_migrations;
 #[cfg(test)]
 use snapshot::restore_database_snapshot;
@@ -142,6 +143,11 @@ struct LocalBackupManifest {
     /// the copy. Older versions wrote none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     fingerprint: Option<String>,
+    /// The newest entry of each key's ledger the backup holds, the one it
+    /// wrote last at the end, so the sync folder tells a PC's newest backup
+    /// without opening each. Older versions wrote none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ledger_heads: Option<Vec<integrity::ledger::Head>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -221,6 +227,7 @@ pub(crate) fn export_backup_to(
 
     let schema_migrations = list_applied_migrations(db)?;
     let (games_count, sessions_count, assets_count) = summarize_database(&backup_db_path)?;
+    let ledger_heads = ledger_heads_of(&backup_db_path);
     let files = collect_backup_files(&backup_dir)?;
     let overall_checksum = compute_overall_checksum(
         &backup_id,
@@ -244,6 +251,7 @@ pub(crate) fn export_backup_to(
         assets_count,
         files,
         fingerprint: Some(fingerprint),
+        ledger_heads,
     };
 
     write_manifest(&backup_dir, &manifest)?;

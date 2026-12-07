@@ -275,13 +275,66 @@ fn backups_in(folder: &Path) -> Vec<PathBuf> {
     backups
 }
 
-/// The newest backup in a PC's folder whose manifest reads, with it.
-fn newest_backup(folder: &Path) -> Option<(PathBuf, LocalBackupManifest)> {
-    backups_in(folder).into_iter().rev().find_map(|backup| {
-        read_manifest(&backup)
-            .ok()
-            .map(|manifest| (backup, manifest))
-    })
+/// A backup in a PC's folder of the sync folder: where it is, its manifest
+/// and the newest entry of each key's ledger it holds, the one it wrote
+/// last at the end, none for one still syncing.
+type FolderBackup = (PathBuf, LocalBackupManifest, Vec<ledger::Head>);
+
+/// The newest backup in a PC's folder whose manifest reads. The names carry
+/// the clock of the PC that wrote them, which may have run ahead for a
+/// while, so the one whose ledger holds the newest entry of each other one
+/// counts, else the one with the newest name, also while that one does not
+/// read.
+fn newest_backup(folder: &Path) -> Option<FolderBackup> {
+    let readable: Vec<FolderBackup> = backups_in(folder)
+        .into_iter()
+        .rev()
+        .filter_map(|backup| {
+            let manifest = read_manifest(&backup).ok()?;
+            let heads = ledger_of(&backup, &manifest);
+            Some((backup, manifest, heads))
+        })
+        .collect();
+    // One with the newest name that does not read yet may still be syncing,
+    // and its merge says so.
+    if readable
+        .first()
+        .is_some_and(|(_, _, heads)| heads.is_empty())
+    {
+        return readable.into_iter().next();
+    }
+    let holds = |heads: &[ledger::Head], entry: &ledger::Head| {
+        heads.iter().any(|held| {
+            held.key == entry.key
+                && (held.sequence > entry.sequence
+                    || (held.sequence == entry.sequence && held.hash == entry.hash))
+        })
+    };
+    let holds_every_other = |index: usize| {
+        let heads = &readable[index].2;
+        !heads.is_empty()
+            && readable.iter().enumerate().all(|(other, (_, _, theirs))| {
+                other == index || theirs.last().is_none_or(|head| holds(heads, head))
+            })
+    };
+    let newest = (0..readable.len()).find(|index| holds_every_other(*index));
+    readable.into_iter().nth(newest.unwrap_or(0))
+}
+
+/// The newest entry of each key's ledger a backup in the sync folder holds,
+/// as its manifest names them, else as its database holds them, for a
+/// backup of a version that named none. Empty for one still syncing.
+fn ledger_of(backup: &Path, manifest: &LocalBackupManifest) -> Vec<ledger::Head> {
+    if let Some(heads) = &manifest.ledger_heads {
+        return heads.clone();
+    }
+    rusqlite::Connection::open_with_flags(
+        backup.join(DATABASE_FILE),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .ok()
+    .and_then(|conn| ledger::newest_entries(&conn).ok())
+    .unwrap_or_default()
 }
 
 /// The newest backup of every PC in the sync folder, this one's too. A
@@ -307,7 +360,7 @@ pub fn list_pcs(db: &Database) -> Result<Vec<FolderPc>> {
         if !is_plain_name(&device_id) {
             continue;
         }
-        let Some((_, manifest)) = newest_backup(&entry.path()) else {
+        let Some((_, manifest, _)) = newest_backup(&entry.path()) else {
             continue;
         };
         if manifest.source_device_id != device_id {
@@ -361,7 +414,7 @@ fn staged(
     }
     let root = root(db).ok_or_else(|| VaultimeError::Invalid("No sync folder is set.".into()))?;
     let own = pc_folder(&root, device_id)?;
-    let (newest, manifest) = newest_backup(&own).ok_or_else(|| {
+    let (newest, manifest, _) = newest_backup(&own).ok_or_else(|| {
         VaultimeError::Invalid(
             concat!("That ", any_device!(), " has no backup in the sync folder.").into(),
         )
@@ -964,6 +1017,66 @@ mod tests {
         .unwrap();
         assert_eq!(due()[0].outcome, "merged");
         assert_eq!(desktop.status(&renewed.id), crate::integrity::STATUS_LOCAL);
+    }
+
+    #[test]
+    fn the_newest_backup_goes_by_its_ledger_not_by_the_clock_in_its_name() {
+        let (laptop, desktop, root) = two_pcs();
+        let game = laptop.game("Hades", None);
+        laptop.play(&game, 30);
+        publish(&laptop.db, &back_up(&laptop)).unwrap();
+        // The laptop's clock ran ahead when it wrote that one.
+        let folder = root.join("laptop");
+        let ahead = folder.join(format!("{AUTO_BACKUP_PREFIX}-9999"));
+        fs::rename(&backups_in(&folder)[0], &ahead).unwrap();
+        laptop.play(&game, 10);
+        let later = back_up(&laptop);
+        publish(&laptop.db, &later).unwrap();
+        let later_id = read_manifest(&later).unwrap().backup_id;
+
+        desktop.act();
+        let newest = || {
+            let pcs = list_pcs(&desktop.db).unwrap();
+            pcs.into_iter()
+                .find(|pc| pc.device_id == "laptop")
+                .unwrap()
+                .backup_id
+        };
+        assert_eq!(newest(), later_id);
+        assert_eq!(backups_in(&folder).last(), Some(&ahead));
+
+        // Each manifest names the newest entry of each key's ledger, the one
+        // written last at the end.
+        let held = rusqlite::Connection::open(later.join(DATABASE_FILE)).unwrap();
+        let heads = ledger::newest_entries(&held).unwrap();
+        assert_eq!(heads.last(), ledger::backup_head(&held).unwrap().as_ref());
+        drop(held);
+        assert_eq!(read_manifest(&later).unwrap().ledger_heads, Some(heads));
+        // One of an older version names none and is read from its database.
+        let manifests: Vec<(PathBuf, String)> = backups_in(&folder)
+            .iter()
+            .map(|backup| {
+                let path = backup.join(BACKUP_MANIFEST_FILE);
+                let text = fs::read_to_string(&path).unwrap();
+                (path, text)
+            })
+            .collect();
+        for (path, text) in &manifests {
+            let mut manifest: serde_json::Value = serde_json::from_str(text).unwrap();
+            manifest
+                .as_object_mut()
+                .unwrap()
+                .remove("ledger_heads")
+                .unwrap();
+            fs::write(path, manifest.to_string()).unwrap();
+        }
+        assert_eq!(newest(), later_id);
+        // With the entries named, the listing needs no database.
+        for (path, text) in &manifests {
+            fs::write(path, text).unwrap();
+            fs::write(path.with_file_name(DATABASE_FILE), b"not a database").unwrap();
+        }
+        assert_eq!(newest(), later_id);
     }
 
     #[test]

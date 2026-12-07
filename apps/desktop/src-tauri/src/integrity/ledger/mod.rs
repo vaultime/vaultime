@@ -85,6 +85,7 @@ pub(crate) use lifecycle::fresh_install;
 pub(crate) use lifecycle::held_entries;
 pub(crate) use lifecycle::holds;
 pub(crate) use lifecycle::may_take_over;
+pub(crate) use lifecycle::newest_entries;
 pub(crate) use lifecycle::plan_takeover;
 pub use lifecycle::record_restored;
 pub(crate) use lifecycle::taken_over_keys;
