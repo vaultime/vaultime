@@ -22,7 +22,7 @@ use crate::error::{Result, VaultimeError};
 
 /// Which start of the phone a read ran in, and when the phone started by
 /// its clock at that read.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct PhoneClock {
     /// Android's count of the phone's starts.
     pub boot: i64,

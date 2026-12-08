@@ -162,12 +162,53 @@ impl Phone {
         events: impl Fn(&Self) -> Vec<RawUsageEvent>,
         minutes: i64,
     ) -> UsageRead {
+        self.read_with(db, None, events, minutes)
+    }
+
+    /// The same with the usage journal in `journal` before what Android
+    /// still holds, as a phone reads both.
+    fn read_with(
+        &self,
+        db: &Database,
+        journal: Option<&std::path::Path>,
+        events: impl Fn(&Self) -> Vec<RawUsageEvent>,
+        minutes: i64,
+    ) -> UsageRead {
         let log = ClockLog::parse(&self.log.join("\n"));
         let now = self.at(minutes);
         let start = read_start(db, Some(self.clock()), &log, now).unwrap();
         let mut history = events(self);
         history.extend(self.restarts());
+        if let Some(dir) = journal {
+            history = super::super::journal::read_before(
+                dir,
+                (start.fetch_from_ms(), now),
+                history,
+                |copied_in| start.known_moved_since(copied_in),
+            );
+        }
         read(db, PHONE, start, Some(self.clock()), &history, now).unwrap()
+    }
+
+    /// The daily copy of the history `events` gives, now, into the journal
+    /// in `dir`, each line with the clock it was copied in, or without one
+    /// as an older Vaultime copied it.
+    fn copy(
+        &self,
+        dir: &std::path::Path,
+        events: impl Fn(&Self) -> Vec<RawUsageEvent>,
+        with_clock: bool,
+    ) {
+        let lines: Vec<String> = events(self)
+            .into_iter()
+            .map(|event| RawUsageEvent {
+                copied_in: with_clock.then(|| self.clock()),
+                ..event
+            })
+            .map(|event| serde_json::to_string(&event).unwrap())
+            .collect();
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::write(dir.join("2026-11-29.jsonl"), lines.join("\n")).unwrap();
     }
 }
 
@@ -320,6 +361,52 @@ fn first_read_names_no_guess() {
     phone.open(40);
     let read = phone.read(&db, evening, 45);
     assert_eq!((read.sessions, read.clock_guess), (1, None));
+}
+
+/// The puzzle from 20:50 to 21:20.
+fn puzzle(phone: &Phone) -> Vec<RawUsageEvent> {
+    vec![resumed(phone.at(50), PUZZLE), paused(phone.at(80), PUZZLE)]
+}
+
+#[test]
+fn journal_copy_follows_restart() {
+    let (db, _) = phone_with(&[GAME, PUZZLE]);
+    let journal = crate::test_support::scratch("journal-restart");
+    let mut phone = Phone::new();
+    assert_eq!(phone.read(&db, evening, 45).sessions, 1);
+
+    // The puzzle, copied at 21:30, a day ahead at 21:40 and a restart at
+    // 21:50. Android lost the puzzle by the next read, which takes it from
+    // the copy, moved as Android moved the rest.
+    phone.copy(&journal, puzzle, true);
+    phone.set(100, DAY);
+    phone.restart(110);
+    let read = phone.read_with(&db, Some(&journal), |_| Vec::new(), 120);
+    assert_eq!((read.sessions, read.clock_guess), (1, None));
+    let puzzle = &all_sessions(&db)[1];
+    assert_eq!(puzzle.started_at_wall, wall(50));
+    assert!(!guessed(&db, &puzzle.id));
+    assert_eq!(place_of(&db, &puzzle.id), Some((BOOT, (DAY + 50) * MINUTE)));
+}
+
+#[test]
+fn old_journal_line_is_guessed() {
+    let (db, _) = phone_with(&[GAME, PUZZLE]);
+    let journal = crate::test_support::scratch("journal-old");
+    let mut phone = Phone::new();
+    assert_eq!(phone.read(&db, evening, 45).sessions, 1);
+
+    // A copy of an older Vaultime names no clock, so nothing tells how far
+    // Android moved it since.
+    phone.copy(&journal, puzzle, false);
+    phone.restart(110);
+    let read = phone.read_with(&db, Some(&journal), |_| Vec::new(), 120);
+    assert_eq!(read.sessions, 1);
+    assert_eq!(read.clock_guess, Some(ClockGuess::of([(at(50), at(80))])));
+    // Nor where it lies on the phone's timeline.
+    let puzzle = &all_sessions(&db)[1];
+    assert!(guessed(&db, &puzzle.id));
+    assert_eq!(place_of(&db, &puzzle.id), None);
 }
 
 #[test]

@@ -51,6 +51,21 @@ class CopiedUntilTest {
   }
 
   @Test
+  fun followsASetAcrossARestart() {
+    val restarted = PhoneClock(BOOT + 1, NOW + DAY)
+    val log = listOf(
+      ClockLog.Line(ClockLog.START, BOOT, clock.startedMs, 0),
+      ClockLog.Line(ClockLog.SET, BOOT, clock.startedMs + DAY, HOUR),
+      ClockLog.Line(ClockLog.START, BOOT + 1, restarted.startedMs, 0),
+    )
+    val kept = CopiedUntil.line(NOW, clock)
+    val later = NOW + 2 * DAY
+    assertEquals(CopyStart(NOW + DAY, restarted), CopiedUntil.start(kept, restarted, later, NOW - KEPT_MS, log))
+    // Without the start of the new boot the log cannot tell, so the place stays.
+    assertEquals(CopyStart(NOW, restarted), CopiedUntil.start(kept, restarted, later, NOW - KEPT_MS, log.dropLast(1)))
+  }
+
+  @Test
   fun aPlacePastNowCountsAsNone() {
     val kept = CopiedUntil.line(NOW + DAY, clock)
     assertEquals(NOW - KEPT_MS, start(kept, clock).fromMs)

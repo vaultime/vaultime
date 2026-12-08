@@ -136,6 +136,74 @@ object ClockLog {
   }
 
   /**
+   * How far Android moved what it recorded while the clock was [earlier],
+   * with the phone's clock [now], as the core's `PhoneClock::moved_since`
+   * tells it: the change of the clock within one start, and across restarts
+   * from [lines], the change in [earlier]'s start up to its end and in each
+   * later start from its beginning. Null where the lines do not follow every
+   * start since from its beginning, or a start's clock began before the
+   * last line of the start before, as when its chip lost power, and where
+   * [earlier] may have run in another start under its count than the
+   * newest, see [inNewestStart].
+   */
+  fun movedSince(lines: List<Line?>, now: PhoneClock, earlier: PhoneClock): Long? {
+    val read = lines.takeLastWhile { it != null }.filterNotNull()
+    if (!inNewestStart(read, earlier)) return null
+    if (now.boot == earlier.boot) return now.startedMs - earlier.startedMs
+    if (now.boot < earlier.boot) return null
+    val byBoot = read.groupBy { it.boot }.mapValues { startsIn(it.value) }
+    var moved = 0L
+    var last = now.startedMs
+    for (boot in now.boot downTo earlier.boot + 1) {
+      // A count that holds two starts hides how they followed one another.
+      val starts = byBoot[boot]?.takeIf { it.size == 1 } ?: return null
+      val first = starts.last().first()
+      val before = byBoot[boot - 1]?.last()?.last() ?: return null
+      if (first.kind != START || first.startedMs < before.startedMs + before.sinceBootMs) return null
+      moved += last - first.startedMs
+      last = before.startedMs
+    }
+    return moved + last - earlier.startedMs
+  }
+
+  /**
+   * The lines of one count of starts, in the order written, split into the
+   * starts they hold as the core's `Started::of` splits them: anew at each
+   * start line after the first line and where the time since the start
+   * goes back, as a phone that did not count a start leaves.
+   */
+  private fun startsIn(lines: List<Line>): List<List<Line>> {
+    val starts = mutableListOf<MutableList<Line>>()
+    for (line in lines) {
+      val start = starts.lastOrNull()
+      if (start != null && line.kind != START && line.sinceBootMs >= start.last().sinceBootMs) {
+        start.add(line)
+      } else {
+        starts.add(mutableListOf(line))
+      }
+    }
+    return starts
+  }
+
+  /**
+   * Whether [clock] ran in the newest start under its count, as the core's
+   * `ClockLog::in_newest_start` tells it: always where the count holds one
+   * start, else only where a line of its newest start notes that clock,
+   * give or take a change Android leaves alone, and no line of an earlier
+   * one does.
+   */
+  private fun inNewestStart(lines: List<Line>, clock: PhoneClock): Boolean {
+    val starts = startsIn(lines.filter { it.boot == clock.boot })
+    if (starts.size <= 1) return true
+    val notes = { line: Line -> abs(line.startedMs - clock.startedMs) <= PhoneClock.CLOCK_SET_MS }
+    return starts.last().any(notes) && starts.dropLast(1).flatten().none(notes)
+  }
+
+  /** The same, nothing for a change Android leaves alone, as `PhoneClock::set_since`. */
+  fun setSince(lines: List<Line?>, now: PhoneClock, earlier: PhoneClock): Long? =
+    movedSince(lines, now, earlier)?.let { if (abs(it) > PhoneClock.CLOCK_SET_MS) it else 0L }
+
+  /**
    * [lines] as kept once they grow past [MAX_LINES]: the newest starts that
    * fit in half of it, each start whole, so the core never finds a start
    * without its first line. The newest start stays whole however long it

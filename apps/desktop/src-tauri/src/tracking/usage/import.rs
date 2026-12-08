@@ -255,7 +255,7 @@ impl ReadStart {
 
     /// The same where the clock log tells, None where it does not. A phone
     /// that tells no clock tells nothing, which counts as nothing moved.
-    fn known_moved_since(&self, read_in: Option<PhoneClock>) -> Option<i64> {
+    pub fn known_moved_since(&self, read_in: Option<PhoneClock>) -> Option<i64> {
         match (self.clock, read_in) {
             (Some(clock), Some(read_in)) => clock.moved_since(read_in, &self.log),
             (Some(_), None) => None,
@@ -960,8 +960,8 @@ struct Placing<'a> {
     /// From where in the clock now the history holds the start of the
     /// phone that runs now, see `current_start_in`.
     current_from: Option<i64>,
-    /// When each event came that the read cannot place on the phone's
-    /// timeline, in order, see `RawUsageEvent::unplaced`.
+    /// When each event came that the read could not move into the clock
+    /// now, in order, see `RawUsageEvent::unplaced`.
     unplaced: Vec<i64>,
 }
 
@@ -977,8 +977,9 @@ impl<'a> Placing<'a> {
     /// `stretches`, as Android lists them now, as the read writes them:
     /// each cut where the clock changed within it, at the time the clock
     /// showed, as `following` places it. On a phone that tells no clock, as
-    /// Android lists them. A piece that reaches an unplaced event lies at
-    /// no place the read knows on the timeline.
+    /// Android lists them. A piece that reaches an unplaced event lies at a
+    /// time the log cannot tell, like one around a set it missed, and at no
+    /// place the read knows on the timeline.
     fn pieces(&self, stretches: &[(i64, i64)]) -> Vec<Piece> {
         let mut pieces = Vec::with_capacity(stretches.len());
         for &(from, to) in stretches {
@@ -1002,7 +1003,7 @@ impl<'a> Placing<'a> {
                     listed: (begins, ends),
                     shown: (shown.at_ms, ends.saturating_sub(moved)),
                     clock: Some(shown.clock),
-                    known: shown.known,
+                    known: if unplaced { Known::Unseen } else { shown.known },
                     placed: !unplaced && self.placed(begins, &shown),
                 });
                 begins = ends;
@@ -1035,8 +1036,8 @@ impl<'a> Placing<'a> {
     }
 }
 
-/// When each of `events` came that a read cannot place on the phone's
-/// timeline, in order.
+/// When each of `events` came that a read could not move into the clock
+/// now, in order.
 fn unplaced_in(events: &[RawUsageEvent]) -> Vec<i64> {
     let mut times: Vec<i64> = events
         .iter()

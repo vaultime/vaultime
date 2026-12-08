@@ -230,6 +230,28 @@ fn the_phone_reads_the_kinds_and_writes_the_journal_the_core_expects() {
         worker.contains(&format!("const val KEPT_DAYS = {kept_days}L")),
         "the worker copies as far back as the first read goes"
     );
+    // The clock the worker notes on each line, as a read takes it.
+    let copied = std::fs::read_to_string(kotlin.join("CopiedUntil.kt")).unwrap();
+    let line = RawUsageEvent {
+        copied_in: Some(PhoneClock {
+            boot: 4,
+            started_ms: 7,
+        }),
+        ..resumed(1, GAME)
+    };
+    let written = serde_json::to_string(&line).unwrap();
+    for (name, value) in [
+        ("COPIED_IN", "copied_in"),
+        ("BOOT", "boot"),
+        ("STARTED_MS", "started_ms"),
+    ] {
+        assert!(copied.contains(&format!("const val {name} = \"{value}\"")));
+        assert!(written.contains(&format!("\"{value}\":")), "{value}");
+    }
+    assert_eq!(
+        serde_json::from_str::<RawUsageEvent>(&written).unwrap(),
+        line
+    );
     let clock = std::fs::read_to_string(kotlin.join("PhoneClock.kt")).unwrap();
     assert!(
         clock.contains(&format!(

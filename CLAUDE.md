@@ -156,8 +156,8 @@ Core entities: `Game`, `GameAsset`, `Session`, `SessionEvent`, `Device`,
   set moves (`timeline`: Android's count of starts and the time since that
   start), null where the read cannot tell, as for play of an earlier start
   before the log began, play under a count of starts that holds two starts,
-  as a phone that did not count one leaves, and play only the usage journal
-  holds, whose times a set since may have moved.
+  as a phone that did not count one leaves, and a line of the usage journal
+  it cannot move into the clock now.
 
 ### Ledger
 

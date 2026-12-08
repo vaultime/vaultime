@@ -3,8 +3,9 @@
 
 //! The usage journal: what the phone's daily worker copied from the usage
 //! history, which Android keeps only about ten days, so a read weeks later
-//! still finds it. The worker writes a file of JSON lines per day and only
-//! reads the list of packages to copy, which a read leaves for it.
+//! still finds it. The worker writes a file of JSON lines per day, each with
+//! the clock it copied it in, and only reads the list of packages to copy,
+//! which a read leaves for it.
 
 use std::fs;
 use std::io::{BufRead, BufReader};
@@ -12,6 +13,7 @@ use std::path::{Path, PathBuf};
 
 use log::warn;
 
+use super::clock::PhoneClock;
 use super::events::RawUsageEvent;
 use crate::constants::{USAGE_FIRST_READ_MS, USAGE_JOURNAL_EXTENSION, USAGE_PACKAGES_FILE};
 
@@ -74,10 +76,20 @@ fn events_in(path: &Path) -> DayFile {
     day
 }
 
-/// The journal's events from `since_ms` on, in the order it holds them,
-/// each unplaced, see `RawUsageEvent::unplaced`. A file that does not read
-/// whole is said in the log, and its events that read count.
-fn read(dir: &Path, since_ms: i64) -> Vec<RawUsageEvent> {
+/// The journal's events from `since_ms` on in the clock now, in the order it
+/// holds them. Android moved its history by every set of the clock since a
+/// copy, so each moves as far as `moved` tells for the clock it was copied
+/// in, None for a line of an older Vaultime, which names none. One `moved`
+/// cannot tell keeps the time it was copied at and counts as unplaced, and
+/// so does one it would move past `now_ms`, where no play lies, as after a
+/// clock that lost its time. A file that does not read whole is said in the
+/// log, and its events that read count.
+fn read(
+    dir: &Path,
+    since_ms: i64,
+    now_ms: i64,
+    moved: impl Fn(Option<PhoneClock>) -> Option<i64>,
+) -> Vec<RawUsageEvent> {
     let mut events = Vec::new();
     for path in day_files(dir) {
         let day = events_in(&path);
@@ -87,27 +99,37 @@ fn read(dir: &Path, since_ms: i64) -> Vec<RawUsageEvent> {
                 path.display()
             );
         }
-        events.extend(
-            day.events
-                .into_iter()
-                .filter(|event| event.at_ms >= since_ms)
-                .map(|event| RawUsageEvent {
-                    unplaced: true,
-                    ..event
-                }),
-        );
+        for mut event in day.events {
+            let at_ms = moved(event.copied_in)
+                .map(|by| event.at_ms.saturating_add(by))
+                .filter(|at_ms| *at_ms <= now_ms);
+            match at_ms {
+                Some(at_ms) => {
+                    event.at_ms = at_ms;
+                    event.copied_in = None;
+                }
+                None => event.unplaced = true,
+            }
+            if event.at_ms >= since_ms {
+                events.push(event);
+            }
+        }
     }
     events
 }
 
 /// The journal's events from `since_ms` on that lie before the first of
-/// `live`, the events Android still holds, followed by those. Android moves
-/// its stored history when the clock is corrected while the journal keeps
-/// the times it copied, so where both hold the same play, Android's copy in
-/// the current time counts.
-pub fn read_before(dir: &Path, since_ms: i64, live: Vec<RawUsageEvent>) -> Vec<RawUsageEvent> {
+/// `live`, the events Android still holds, followed by those, all in the
+/// clock now as `read` moves them up to `now_ms`. Where both hold the same play, Android's
+/// copy counts.
+pub fn read_before(
+    dir: &Path,
+    (since_ms, now_ms): (i64, i64),
+    live: Vec<RawUsageEvent>,
+    moved: impl Fn(Option<PhoneClock>) -> Option<i64>,
+) -> Vec<RawUsageEvent> {
     let first_live = live.iter().map(|event| event.at_ms).min();
-    let mut events: Vec<RawUsageEvent> = read(dir, since_ms)
+    let mut events: Vec<RawUsageEvent> = read(dir, since_ms, now_ms, moved)
         .into_iter()
         .filter(|event| first_live.is_none_or(|first| event.at_ms < first))
         .collect();
@@ -189,19 +211,15 @@ mod tests {
     use super::super::events::testing::*;
     use super::*;
 
+    /// A read's time, after every event the tests write.
+    const NOW: i64 = 10_000;
+
     fn midnight(year: i32, month: u32, day: u32) -> i64 {
         chrono::NaiveDate::from_ymd_opt(year, month, day)
             .unwrap()
             .and_time(chrono::NaiveTime::MIN)
             .and_utc()
             .timestamp_millis()
-    }
-
-    fn copied(event: RawUsageEvent) -> RawUsageEvent {
-        RawUsageEvent {
-            unplaced: true,
-            ..event
-        }
     }
 
     fn write_day(dir: &Path, day: &str, events: &[RawUsageEvent]) {
@@ -234,14 +252,80 @@ mod tests {
         fs::write(dir.join(USAGE_PACKAGES_FILE), "a\nb").unwrap();
 
         assert_eq!(
-            read(&dir, 150),
+            read(&dir, 150, NOW, |_| Some(0)),
+            [paused(200, "a"), resumed(300, "b"), paused(400, "b")]
+        );
+        assert!(read(&dir.join("missing"), 0, NOW, |_| Some(0)).is_empty());
+    }
+
+    #[test]
+    fn moves_each_line_by_its_copy() {
+        let dir = crate::test_support::scratch("usage-journal-moved");
+        fs::create_dir_all(&dir).unwrap();
+        let copied = |boot, event: RawUsageEvent| RawUsageEvent {
+            copied_in: Some(PhoneClock {
+                boot,
+                started_ms: 0,
+            }),
+            ..event
+        };
+        // Copied before a set of 1000 that the log follows, after it, in a
+        // start it cannot follow, and by an older Vaultime.
+        write_day(
+            &dir,
+            "2026-11-29",
+            &[
+                copied(4, resumed(100, "a")),
+                copied(5, paused(1200, "a")),
+                copied(3, resumed(300, "b")),
+                paused(400, "b"),
+            ],
+        );
+        let moved = |clock: Option<PhoneClock>| match clock.map(|clock| clock.boot) {
+            Some(4) => Some(1000),
+            Some(5) => Some(0),
+            _ => None,
+        };
+        let unplaced = |event: RawUsageEvent, boot| RawUsageEvent {
+            unplaced: true,
+            ..copied(boot, event)
+        };
+        let old = RawUsageEvent {
+            unplaced: true,
+            ..paused(400, "b")
+        };
+        assert_eq!(
+            read(&dir, 0, NOW, moved),
             [
-                copied(paused(200, "a")),
-                copied(resumed(300, "b")),
-                copied(paused(400, "b"))
+                resumed(1100, "a"),
+                paused(1200, "a"),
+                unplaced(resumed(300, "b"), 3),
+                old.clone()
             ]
         );
-        assert!(read(&dir.join("missing"), 0).is_empty());
+        assert_eq!(
+            read(&dir, 1150, NOW, moved)[0],
+            paused(1200, "a"),
+            "from the place in the clock now"
+        );
+        // A move past now, as Android lists no play there, keeps the time
+        // it was copied at.
+        let past_now = |clock: Option<PhoneClock>| match clock.map(|clock| clock.boot) {
+            Some(4) => Some(2 * NOW),
+            boot => moved(boot.map(|boot| PhoneClock {
+                boot,
+                started_ms: 0,
+            })),
+        };
+        assert_eq!(
+            read(&dir, 0, NOW, past_now),
+            [
+                unplaced(resumed(100, "a"), 4),
+                paused(1200, "a"),
+                unplaced(resumed(300, "b"), 3),
+                old
+            ]
+        );
     }
 
     #[test]
@@ -262,16 +346,15 @@ mod tests {
         // correction after the worker copied it.
         let live = vec![resumed(297, "b"), paused(397, "b")];
         assert_eq!(
-            read_before(&dir, 150, live),
-            [
-                copied(paused(200, "a")),
-                resumed(297, "b"),
-                paused(397, "b")
-            ]
+            read_before(&dir, (150, NOW), live, |_| Some(0)),
+            [paused(200, "a"), resumed(297, "b"), paused(397, "b")]
         );
         // With nothing from Android the journal counts whole.
-        assert_eq!(read_before(&dir, 0, Vec::new()), read(&dir, 0));
-        assert_eq!(read(&dir, 0).len(), 4);
+        assert_eq!(
+            read_before(&dir, (0, NOW), Vec::new(), |_| Some(0)),
+            read(&dir, 0, NOW, |_| Some(0))
+        );
+        assert_eq!(read(&dir, 0, NOW, |_| Some(0)).len(), 4);
     }
 
     #[test]

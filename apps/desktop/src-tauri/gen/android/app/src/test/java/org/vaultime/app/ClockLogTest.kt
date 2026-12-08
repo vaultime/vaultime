@@ -20,6 +20,57 @@ class ClockLogTest {
 
   private fun set(by: Long) = clock.copy(startedMs = clock.startedMs + by)
 
+  private fun line(kind: String, boot: Long, startedMs: Long) = ClockLog.Line(kind, boot, startedMs, SINCE)
+
+  @Test
+  fun followsSetsAcrossRestarts() {
+    // A day ahead in one start, an hour back in the next.
+    val lines = listOf(
+      line(ClockLog.START, BOOT, STARTED),
+      line(ClockLog.SET, BOOT, STARTED + DAY),
+      line(ClockLog.START, BOOT + 1, STARTED + 2 * DAY),
+      line(ClockLog.SET, BOOT + 1, STARTED + 2 * DAY - HOUR),
+    )
+    val now = PhoneClock(BOOT + 1, STARTED + 2 * DAY - HOUR)
+    assertEquals(DAY - HOUR, ClockLog.movedSince(lines, now, clock))
+    assertEquals(-HOUR, ClockLog.movedSince(lines, now, PhoneClock(BOOT, STARTED + DAY)))
+    val drifted = PhoneClock(BOOT + 1, STARTED + 2 * DAY + 1_500)
+    assertEquals("a change Android leaves alone", 0L, ClockLog.setSince(lines, drifted, PhoneClock(BOOT + 1, STARTED + 2 * DAY)))
+    // Automatic time right after a start breaks nothing.
+    val timed = listOf(line(ClockLog.START, BOOT, STARTED), line(ClockLog.START, BOOT + 1, STARTED + DAY), line(ClockLog.SET, BOOT + 1, STARTED + DAY + 400))
+    assertEquals(400L, ClockLog.movedSince(timed, PhoneClock(BOOT + 1, STARTED + DAY + 400), clock))
+  }
+
+  @Test
+  fun uncountedStartBreaksFollow() {
+    // Started again an hour later without counting it.
+    val twice = listOf(line(ClockLog.START, BOOT, STARTED), line(ClockLog.START, BOOT, STARTED + HOUR))
+    val now = PhoneClock(BOOT, STARTED + HOUR)
+    assertNull(ClockLog.movedSince(twice, now, clock))
+    assertEquals(DAY, ClockLog.movedSince(twice, PhoneClock(BOOT, STARTED + HOUR + DAY), now))
+    // Its time since the start going back says the same.
+    val back = listOf(line(ClockLog.START, BOOT, STARTED), ClockLog.Line(ClockLog.SEEN, BOOT, STARTED + HOUR, SINCE - 1))
+    assertNull(ClockLog.movedSince(back, now, clock))
+    // A later count follows only its newest start, and nothing before it.
+    val counted = listOf(line(ClockLog.START, BOOT - 1, STARTED - DAY)) + twice + line(ClockLog.START, BOOT + 1, STARTED + 2 * DAY)
+    val next = PhoneClock(BOOT + 1, STARTED + 2 * DAY)
+    assertEquals(0L, ClockLog.movedSince(counted, next, now))
+    assertNull(ClockLog.movedSince(counted, next, clock))
+    assertNull(ClockLog.movedSince(counted, next, PhoneClock(BOOT - 1, STARTED - DAY)))
+  }
+
+  @Test
+  fun gapTellsNothing() {
+    val now = PhoneClock(BOOT + 1, STARTED + DAY)
+    val missed = listOf(line(ClockLog.START, BOOT, STARTED), line(ClockLog.SEEN, BOOT + 1, STARTED + DAY))
+    assertNull("a start the log missed", ClockLog.movedSince(missed, now, clock))
+    val behind = listOf(line(ClockLog.START, BOOT, STARTED), line(ClockLog.START, BOOT + 1, STARTED - DAY), line(ClockLog.SET, BOOT + 1, STARTED + DAY))
+    assertNull("a clock that went back across the restart", ClockLog.movedSince(behind, now, clock))
+    val broken = listOf(line(ClockLog.START, BOOT, STARTED), null, line(ClockLog.START, BOOT + 1, STARTED + DAY))
+    assertNull("a broken line", ClockLog.movedSince(broken, now, clock))
+    assertNull("a later start", ClockLog.movedSince(missed, clock, now))
+  }
+
   @Test
   fun bootNotesStart() {
     assertEquals(ClockLog.Line(ClockLog.START, BOOT, STARTED, SINCE), note(ClockLog.Heard.BOOT, emptyList()))

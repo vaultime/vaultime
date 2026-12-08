@@ -33,13 +33,24 @@ class UsageJournalWorker(context: Context, params: WorkerParameters) : Worker(co
     val now = System.currentTimeMillis()
     val clock = UsageHistory.clock(context, now)
     // From where the last copy ended, as Android may hold a run back for
-    // days, moved as Android moved its history since.
+    // days, moved as Android moved its history since, also across restarts
+    // the clock log follows.
     val copiedFile = File(dir, COPIED_UNTIL_FILE)
     val oldest = now - TimeUnit.DAYS.toMillis(KEPT_DAYS)
-    val start = CopiedUntil.start(copiedFile.takeIf { it.isFile }?.readText(), clock, now, oldest)
+    val clockLog = File(context.dataDir, ClockLog.FILE).takeIf { it.isFile }?.readText()
+    val start = CopiedUntil.start(
+      copiedFile.takeIf { it.isFile }?.readText(),
+      clock,
+      now,
+      oldest,
+      clockLog?.let(ClockLog::parse).orEmpty(),
+    )
     val events = UsageHistory.read(context, start.fromMs, now, packages)
     if (events.isNotEmpty()) {
       val day = File(dir, "${LocalDate.now()}.$JOURNAL_EXTENSION")
+      // Each line notes the clock it was copied in, so the core finds it
+      // where Android moved the history since.
+      start.clock?.let { copiedIn -> events.forEach { CopiedUntil.note(it, copiedIn) } }
       val lines = events.joinToString(separator = "\n", postfix = "\n") { it.toString() }
       day.appendText(JournalLines.lead(day) + lines)
     }

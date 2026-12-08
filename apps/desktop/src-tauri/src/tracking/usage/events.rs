@@ -5,6 +5,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use super::clock::PhoneClock;
+
 /// One entry of the usage history as the phone recorded it: Android's event
 /// type, its time in milliseconds since 1970, the app and its activity.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -15,10 +17,13 @@ pub struct RawUsageEvent {
     pub package: String,
     #[serde(default)]
     pub class: String,
-    /// Whether a read cannot place it on the phone's timeline, as for a
-    /// line of the usage journal, which keeps the time it was copied at
-    /// while a set of the clock since may have moved Android's history.
-    /// Never stored.
+    /// On a line of the usage journal, the phone's clock the worker copied
+    /// it in, from which a read moves it into the clock now. None for what
+    /// Android lists now and for a line an older Vaultime copied.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub copied_in: Option<PhoneClock>,
+    /// Whether a read could not move it into the clock now, so its time is
+    /// a guess. Never stored.
     #[serde(skip)]
     pub unplaced: bool,
 }
@@ -90,6 +95,7 @@ pub(crate) mod testing {
             at_ms,
             package: package.into(),
             class: class.into(),
+            copied_in: None,
             unplaced: false,
         }
     }
