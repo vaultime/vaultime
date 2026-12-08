@@ -2,11 +2,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use crate::backup::{sync_dir, sync_written};
-use crate::constants::{DEVICE_KEY_FILE, DEVICE_KEY_PREVIOUS_FILE, DEVICE_KEYS_FILE};
+use crate::constants::{
+    DEVICE_KEY_FILE, DEVICE_KEY_PASSING_FILE, DEVICE_KEY_PREVIOUS_FILE, DEVICE_KEYS_FILE,
+};
 use crate::error::{Result, VaultimeError};
 use crate::hex;
 use ed25519_dalek::SigningKey;
 use log::warn;
+use rusqlite::Connection;
 #[cfg(test)]
 use std::collections::HashMap;
 use std::collections::HashSet;
@@ -33,8 +36,9 @@ pub(super) struct Identity {
     /// Whether a key file was there when the key loaded, or its ledger
     /// began since, so a ledger without entries was emptied.
     pub(super) key_before: bool,
-    /// Whether the key was made at this start where no key file was, so a
-    /// start that stops before its ledger began can drop it again.
+    /// Whether the key was made where no key file was and waits under its
+    /// passing name, see `load_key`, so a start that stops before its
+    /// ledger began can drop it again.
     pub(super) made_now: bool,
 }
 
@@ -47,8 +51,16 @@ static IDENTITY: Mutex<Option<Identity>> = Mutex::new(None);
 /// key file out, so the key stays on this PC. A damaged file is set aside
 /// for a new key, and the ledger goes on under that one. Its older entries
 /// stay checkable, as each names the key it was signed with.
+///
+/// A first start's key waits under its passing name until the ledger's
+/// first entry under it committed, see `note_began`, so a start that went
+/// down in between leaves no key file that reads as an emptied ledger. The
+/// next start goes on with that key: it signed nothing that stayed, or its
+/// first entry committed and only the move went down, which this start
+/// finishes.
 pub fn load_key(app_dir: &Path, device_id: &str) -> Result<()> {
     let path = app_dir.join(DEVICE_KEY_FILE);
+    let passing = app_dir.join(DEVICE_KEY_PASSING_FILE);
     let saved = match fs::read_to_string(&path) {
         Ok(saved) => Some(saved),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
@@ -59,30 +71,48 @@ pub fn load_key(app_dir: &Path, device_id: &str) -> Result<()> {
             )));
         }
     };
-    let parsed = saved.as_deref().and_then(|saved| {
-        hex::decode(saved.trim()).and_then(|bytes| <[u8; 32]>::try_from(bytes).ok())
-    });
+    let parsed = saved.as_deref().and_then(parse_seed);
     let key_before = saved.is_some();
     let seed = if let Some(seed) = parsed {
-        seed
-    } else {
-        if saved.is_some() {
-            let aside = path.with_extension("damaged");
-            warn!(
-                "{} is damaged, set aside as {}",
-                path.display(),
-                aside.display()
-            );
-            crate::backup::move_durably(&path, &aside).map_err(|error| {
-                VaultimeError::Integrity(format!("failed to set {} aside: {error}", path.display()))
-            })?;
+        // A key left under its passing name was replaced since, see `NewKey`.
+        if let Err(error) = fs::remove_file(&passing)
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            warn!("{} stays: {error}", passing.display());
         }
+        seed
+    } else if !key_before {
+        if let Some(seed) = read_optional(&passing)?.as_deref().and_then(parse_seed) {
+            seed
+        } else {
+            let seed = random_seed()?;
+            replace_private(&passing, &hex::encode(&seed))?;
+            seed
+        }
+    } else {
+        let aside = path.with_extension("damaged");
+        warn!(
+            "{} is damaged, set aside as {}",
+            path.display(),
+            aside.display()
+        );
+        crate::backup::move_durably(&path, &aside).map_err(|error| {
+            VaultimeError::Integrity(format!("failed to set {} aside: {error}", path.display()))
+        })?;
         let seed = random_seed()?;
         replace_private(&path, &hex::encode(&seed))?;
         seed
     };
     let key = SigningKey::from_bytes(&seed);
-    let own = list_own_keys(app_dir, [hex::encode(key.verifying_key().as_bytes())])?;
+    let current = hex::encode(key.verifying_key().as_bytes());
+    // A key under its passing name is listed once it is in place.
+    let own = if key_before {
+        list_own_keys(app_dir, [current])?
+    } else {
+        let mut own = list_own_keys(app_dir, [])?;
+        own.insert(current);
+        own
+    };
     install(Identity {
         key,
         device: device_id.to_owned(),
@@ -93,6 +123,11 @@ pub fn load_key(app_dir: &Path, device_id: &str) -> Result<()> {
         made_now: !key_before,
     });
     Ok(())
+}
+
+/// The seed a key file holds in hex, if it reads.
+fn parse_seed(saved: &str) -> Option<[u8; 32]> {
+    hex::decode(saved.trim()).and_then(|bytes| <[u8; 32]>::try_from(bytes).ok())
 }
 
 /// Whether this PC had a key before this start or its ledger began since,
@@ -106,27 +141,50 @@ pub(super) fn app_dir() -> Result<Option<PathBuf>> {
     with_identity(|identity| identity.app_dir.clone())
 }
 
-/// Notes that this PC's ledger began, see `key_before`.
+/// Notes that this PC's ledger began, see `key_before`, once its first
+/// entry committed, and moves a key that waits under its passing name in
+/// place. Should the move fail, the key stays there, safe on the disk, and
+/// the next start moves it, see `load_key`.
 pub(crate) fn note_began() -> Result<()> {
-    with_identity(|identity| {
+    let waiting = with_identity(|identity| {
         identity.key_before = true;
-        identity.made_now = false;
-    })
+        let made_now = std::mem::take(&mut identity.made_now);
+        let key = hex::encode(identity.key.verifying_key().as_bytes());
+        identity
+            .app_dir
+            .clone()
+            .filter(|_| made_now)
+            .map(|dir| (dir, key))
+    })?;
+    if let Some((app_dir, key)) = waiting {
+        let passing = app_dir.join(DEVICE_KEY_PASSING_FILE);
+        if let Err(error) = crate::backup::move_durably(&passing, &app_dir.join(DEVICE_KEY_FILE)) {
+            warn!(
+                "the ledger key stays as {} until the next start: {error}",
+                passing.display()
+            );
+        } else if let Err(error) = list_own_keys(&app_dir, [key]) {
+            warn!("the ledger key is listed as this PC's own at the next start: {error}");
+        }
+    }
+    Ok(())
 }
 
 /// Drops the key this start made where no key file was, as a start that
 /// stops before its ledger began signed nothing with it, so the next start
-/// makes its own and still begins the ledger with the sessions it finds.
-pub(crate) fn drop_key_made_now() -> Result<()> {
-    let app_dir = with_identity(|identity| {
-        identity
-            .made_now
-            .then(|| identity.app_dir.clone())
-            .flatten()
+/// makes its own and still begins the ledger with the sessions it finds. A
+/// key whose first entry committed at an earlier start stays.
+pub(crate) fn drop_key_made_now(conn: &Connection) -> Result<()> {
+    let (app_dir, key) = with_identity(|identity| {
+        let key = hex::encode(identity.key.verifying_key().as_bytes());
+        (identity.app_dir.clone().filter(|_| identity.made_now), key)
     })?;
+    if super::tail(conn, &key)?.is_some() {
+        return Ok(());
+    }
     match app_dir {
         Some(app_dir) => {
-            let path = app_dir.join(DEVICE_KEY_FILE);
+            let path = app_dir.join(DEVICE_KEY_PASSING_FILE);
             fs::remove_file(&path)
                 .and_then(|()| sync_dir(&app_dir))
                 .map_err(|error| {
@@ -440,7 +498,9 @@ pub(super) fn handover_message(device: &str, new_key: &str) -> String {
 /// key stays one of its own and is kept to hand over to the new one. Dropped
 /// before `keep`, it puts the key and its files back as they were.
 pub(crate) struct NewKey {
-    before: Option<(SigningKey, HashSet<String>)>,
+    /// The key it replaced, the keys counted as own then and whether that
+    /// key waited under its passing name.
+    before: Option<(SigningKey, HashSet<String>, bool)>,
     written: Vec<(PathBuf, Option<String>)>,
 }
 
@@ -455,7 +515,8 @@ impl NewKey {
                 .own
                 .insert(hex::encode(old.verifying_key().as_bytes()));
             identity.previous.push(old.clone());
-            (old, own)
+            // The new key goes straight in place.
+            (old, own, std::mem::take(&mut identity.made_now))
         })?;
         Ok(Self {
             before: Some(before),
@@ -467,7 +528,7 @@ impl NewKey {
     /// to the new key, for the new ledger's first entry.
     pub(crate) fn handover(&self, device: &str) -> Result<(String, String)> {
         use ed25519_dalek::Signer;
-        let (old, _) = self
+        let (old, ..) = self
             .before
             .as_ref()
             .ok_or_else(|| VaultimeError::Integrity("the new key is kept already".into()))?;
@@ -484,7 +545,7 @@ impl NewKey {
         let old = self
             .before
             .as_ref()
-            .map(|(old, _)| old.clone())
+            .map(|(old, ..)| old.clone())
             .ok_or_else(|| VaultimeError::Integrity("the new key is kept already".into()))?;
         let new = identity()?.0;
         // The old seed first: a start that finds the new key finds it kept.
@@ -520,13 +581,14 @@ impl NewKey {
 
 impl Drop for NewKey {
     fn drop(&mut self) {
-        if let Some((old, own)) = self.before.take() {
+        if let Some((old, own, made_now)) = self.before.take() {
             let _ = with_identity(|identity| {
                 identity
                     .previous
                     .retain(|key| key.verifying_key() != old.verifying_key());
                 identity.key = old;
                 identity.own = own;
+                identity.made_now = made_now;
             });
         }
         for (path, previous) in self.written.drain(..).rev() {

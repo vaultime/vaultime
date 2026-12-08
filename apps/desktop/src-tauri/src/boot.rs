@@ -18,7 +18,8 @@ use crate::appearance::BackgroundStore;
 use crate::assets::{self, AssetManager};
 use crate::constants::{
     APPEARANCE_DIR, ASSET_CACHE_DIR, AUTO_BACKUP_CHECK_INTERVAL, AUTO_BACKUP_INTERVAL,
-    DATABASE_FILE, DEVICE_ID_FILE, DEVICE_KEY_FILE, DEVICE_KEYS_FILE, LIBRARY_CHANGED_EVENT,
+    DATABASE_FILE, DEVICE_ID_FILE, DEVICE_KEY_FILE, DEVICE_KEY_PASSING_FILE, DEVICE_KEYS_FILE,
+    LIBRARY_CHANGED_EVENT,
 };
 use crate::db::connection::Database;
 use crate::db::repo::devices;
@@ -120,20 +121,23 @@ pub fn boot(app_dir: PathBuf, ask: impl FnOnce(&str, &Path) -> bool) -> Result<C
     info!("device registered: {device_id} ({platform} v{version})");
     // Sessions recorded without a ledger would count as this PC's own
     // without a pin, so a ledger that does not begin stops the start.
-    let begun = database
-        .with_transaction(integrity::ledger::open)
-        .and_then(|begun| {
+    let begun = match database.with_transaction(integrity::ledger::open) {
+        // Its first entry committed, so what began stays.
+        Ok(begun) => {
             let carried = begun.carried;
-            begun.keep()?;
-            Ok(carried)
-        });
+            begun.keep().map(|()| carried)
+        }
+        Err(error) => {
+            if let Err(error) = database.with_conn(integrity::ledger::drop_key_made_now) {
+                log::warn!("the key made at this start stays: {error}");
+            }
+            Err(error)
+        }
+    };
     match begun {
         Ok(Some(count)) => info!("the ledger of this PC began with {count} sessions"),
         Ok(None) => {}
         Err(error) => {
-            if let Err(error) = integrity::ledger::drop_key_made_now() {
-                log::warn!("the key made at this start stays: {error}");
-            }
             let mut message = format!(
                 concat!(
                     "Vaultime could not begin the ledger of this ",
@@ -499,7 +503,7 @@ fn check_against_ledger(
         if !has_ledger(&conn)? {
             return Ok(None);
         }
-        integrity::ledger::last_named_device(&conn, &own_public_keys(app_dir)?)
+        integrity::ledger::last_named_device(&conn, &own_public_keys(app_dir, true)?)
     });
     match named {
         Ok(Some(named)) if named != saved => Err(Stop::Fatal(format!(
@@ -563,7 +567,7 @@ fn recovered_id(app_dir: &Path, db_path: &Path, id_path: &Path) -> Result<String
         ))
     };
     let conn = open_read_only(db_path).map_err(|error| stop(error.user_message()))?;
-    let keys = own_public_keys(app_dir).map_err(|error| stop(error.user_message()))?;
+    let keys = own_public_keys(app_dir, false).map_err(|error| stop(error.user_message()))?;
     if !has_ledger(&conn).map_err(|error| stop(error.user_message()))? {
         // Keys without a ledger mean it was emptied, which no install
         // from before ledgers can tell from.
@@ -574,6 +578,7 @@ fn recovered_id(app_dir: &Path, db_path: &Path, id_path: &Path) -> Result<String
             .map(|name| name.to_string_lossy().into_owned())
             .map_err(|error| stop(format!("this {} has no host name: {error}", device!())));
     }
+    let keys = own_public_keys(app_dir, true).map_err(|error| stop(error.user_message()))?;
     match integrity::ledger::named_device(&conn, &keys) {
         Ok(Some(id)) => {
             log::warn!("the device id file was gone, the ledger names this PC {id}");
@@ -587,8 +592,14 @@ fn recovered_id(app_dir: &Path, db_path: &Path, id_path: &Path) -> Result<String
 }
 
 /// The public keys this PC signed its ledger with, as `device-keys` lists
-/// them and as the key file holds the current one, in hex.
-fn own_public_keys(app_dir: &Path) -> crate::error::Result<std::collections::HashSet<String>> {
+/// them and as the key file holds the current one, in hex, and with
+/// `passing` the one a first start left under its passing name, whose first
+/// entry may have committed. Not for telling an emptied ledger, as that key
+/// may have signed nothing.
+fn own_public_keys(
+    app_dir: &Path,
+    passing: bool,
+) -> crate::error::Result<std::collections::HashSet<String>> {
     let read = |name: &str| match fs::read_to_string(app_dir.join(name)) {
         Ok(contents) => Ok(contents),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
@@ -602,11 +613,18 @@ fn own_public_keys(app_dir: &Path) -> crate::error::Result<std::collections::Has
         .filter(|line| crate::hex::decode(line).is_some_and(|bytes| bytes.len() == 32))
         .map(str::to_lowercase)
         .collect();
-    let seed = crate::hex::decode(read(DEVICE_KEY_FILE)?.trim())
-        .and_then(|bytes| <[u8; 32]>::try_from(bytes).ok());
-    if let Some(seed) = seed {
-        let key = ed25519_dalek::SigningKey::from_bytes(&seed);
-        keys.insert(crate::hex::encode(key.verifying_key().as_bytes()));
+    let files: &[&str] = if passing {
+        &[DEVICE_KEY_FILE, DEVICE_KEY_PASSING_FILE]
+    } else {
+        &[DEVICE_KEY_FILE]
+    };
+    for name in files {
+        let seed = crate::hex::decode(read(name)?.trim())
+            .and_then(|bytes| <[u8; 32]>::try_from(bytes).ok());
+        if let Some(seed) = seed {
+            let key = ed25519_dalek::SigningKey::from_bytes(&seed);
+            keys.insert(crate::hex::encode(key.verifying_key().as_bytes()));
+        }
     }
     Ok(keys)
 }
@@ -917,6 +935,7 @@ mod tests {
         };
         assert!(message.contains("could not begin the ledger"), "{message}");
         assert!(!dir.join(DEVICE_KEY_FILE).exists());
+        assert!(!dir.join(DEVICE_KEY_PASSING_FILE).exists());
 
         // Once it can, it begins with the sessions it finds.
         let database = Database::open(&dir.join(DATABASE_FILE)).unwrap();
@@ -924,6 +943,58 @@ mod tests {
         drop(database);
         let started = boot(dir.to_path_buf(), |_, _| unreachable!()).unwrap();
         assert_eq!(problem_of(&started.database, &session), None);
+        integrity::ledger::act_as(None);
+    }
+
+    /// A data folder of `this-pc` from before ledgers with one session,
+    /// whose start went down after it loaded its key. Returns the session.
+    fn down_after_key(dir: &Path) -> String {
+        fs::create_dir_all(dir).unwrap();
+        fs::write(dir.join(DEVICE_ID_FILE), "this-pc").unwrap();
+        let database = Database::open(&dir.join(DATABASE_FILE)).unwrap();
+        devices::ensure_device(&database, "this-pc", "linux", "0.0.0").unwrap();
+        let session = played_once(&database, "this-pc");
+        execute(&database, "DELETE FROM ledger_entries");
+        drop(database);
+        integrity::ledger::load_key(dir, "this-pc").unwrap();
+        assert!(!dir.join(DEVICE_KEY_FILE).exists());
+        assert!(dir.join(DEVICE_KEY_PASSING_FILE).exists());
+        session
+    }
+
+    #[test]
+    fn first_start_down_before_begin() {
+        let dir = crate::test_support::scratch("down-before-begin");
+        let session = down_after_key(&dir);
+
+        // The next start begins as a first one, with the sessions it finds.
+        let started = boot(dir.to_path_buf(), |_, _| unreachable!()).unwrap();
+        assert_eq!(problem_of(&started.database, &session), None);
+        assert!(dir.join(DEVICE_KEY_FILE).exists());
+        assert!(!dir.join(DEVICE_KEY_PASSING_FILE).exists());
+        integrity::ledger::act_as(None);
+    }
+
+    #[test]
+    fn first_start_down_before_move() {
+        let dir = crate::test_support::scratch("down-before-move");
+        let session = down_after_key(&dir);
+        let key = integrity::ledger::key_id().unwrap();
+        // The first entry committed, the key never moved in place.
+        let database = Database::open(&dir.join(DATABASE_FILE)).unwrap();
+        drop(database.with_transaction(integrity::ledger::open).unwrap());
+        drop(database);
+
+        // The next start goes on with that key and moves it in place.
+        let started = boot(dir.to_path_buf(), |_, _| unreachable!()).unwrap();
+        assert_eq!(integrity::ledger::key_id().unwrap(), key);
+        assert_eq!(problem_of(&started.database, &session), None);
+        assert!(!dir.join(DEVICE_KEY_PASSING_FILE).exists());
+        let listed = fs::read_to_string(dir.join(DEVICE_KEYS_FILE)).unwrap();
+        assert!(listed.contains(&key));
+        drop(started);
+        boot(dir.to_path_buf(), |_, _| unreachable!()).unwrap();
+        assert_eq!(integrity::ledger::key_id().unwrap(), key);
         integrity::ledger::act_as(None);
     }
 

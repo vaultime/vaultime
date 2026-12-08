@@ -3,7 +3,9 @@
 
 use super::*;
 use crate::constants::CHECKPOINT_PIN_INTERVAL_SECS;
-use crate::constants::{DEVICE_KEY_FILE, DEVICE_KEY_PREVIOUS_FILE, DEVICE_KEYS_FILE};
+use crate::constants::{
+    DEVICE_KEY_FILE, DEVICE_KEY_PASSING_FILE, DEVICE_KEY_PREVIOUS_FILE, DEVICE_KEYS_FILE,
+};
 use crate::db::connection::Database;
 use crate::db::models::CreateGame;
 use crate::db::repo::sessions::Checkpoint;
@@ -475,13 +477,17 @@ fn key_files_written_whole() {
     fs::create_dir_all(&dir).unwrap();
     // What a write cut short left beside the key file, and a list whose
     // last line has no line break.
-    let staged = dir.join(format!("{DEVICE_KEY_FILE}.new"));
+    let staged = dir.join(format!("{DEVICE_KEY_PASSING_FILE}.new"));
     fs::write(&staged, "cut").unwrap();
     let earlier = hex::encode(test_pc("before").0.verifying_key().as_bytes());
     fs::write(dir.join(DEVICE_KEYS_FILE), &earlier).unwrap();
 
     load_key(&dir, "this-pc").unwrap();
+    // The first entry committed.
+    super::identity::note_began().unwrap();
     let current = key_id().unwrap();
+    assert!(dir.join(DEVICE_KEY_FILE).exists());
+    assert!(!dir.join(DEVICE_KEY_PASSING_FILE).exists());
     let listed = fs::read_to_string(dir.join(DEVICE_KEYS_FILE)).unwrap();
     assert_eq!(
         listed.lines().collect::<Vec<_>>(),
@@ -489,6 +495,24 @@ fn key_files_written_whole() {
     );
     assert!(!staged.exists());
     assert!(!dir.join(format!("{DEVICE_KEYS_FILE}.new")).exists());
+    act_as(None);
+}
+
+#[test]
+fn new_key_replaces_waiting_key() {
+    let dir = crate::test_support::scratch("new-over-waiting");
+    fs::create_dir_all(&dir).unwrap();
+    // A first start's key waits under its passing name when a restore at
+    // the start gives the PC a new key.
+    load_key(&dir, "this-pc").unwrap();
+    let mut key = NewKey::begin().unwrap();
+    key.write_files(&dir).unwrap();
+    key.keep();
+    let new = key_id().unwrap();
+    super::identity::note_began().unwrap();
+    load_key(&dir, "this-pc").unwrap();
+    assert_eq!(key_id().unwrap(), new);
+    assert!(!dir.join(DEVICE_KEY_PASSING_FILE).exists());
     act_as(None);
 }
 

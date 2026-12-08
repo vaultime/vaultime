@@ -214,6 +214,9 @@ pub const DEVICE_ID_FILE: &str = "device-id";
 /// File next to the database that holds the key this PC signs its ledger
 /// with. Backups leave it out.
 pub const DEVICE_KEY_FILE: &str = "device-key";
+/// The name a key made at a first start waits under until the ledger's
+/// first entry under it committed. Backups leave it out.
+pub const DEVICE_KEY_PASSING_FILE: &str = "device-key.passing";
 /// File next to the key that lists every public key this PC has signed
 /// with, so its older entries still count as its own after a new key.
 pub const DEVICE_KEYS_FILE: &str = "device-keys";

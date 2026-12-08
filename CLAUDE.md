@@ -157,7 +157,10 @@ Core entities: `Game`, `GameAsset`, `Session`, `SessionEvent`, `Device`,
 - A start begins the ledger (`ledger::open`) and stops when it cannot. An
   empty ledger takes in the sessions it finds only on a PC that had no key
   before. Else it was emptied, takes in none and goes on under a new key
-  the old one hands over to.
+  the old one hands over to. A key made where none was waits as
+  `device-key.passing` until the first entry under it committed
+  (`ledger::note_began`), and a start that finds it there goes on with it,
+  so a crash in between never reads as an emptied ledger.
 - A ledger of the current key that fails its check goes on under a new key
   (`ledger::go_on_after_break`), whose first entry names the break with the
   old key's handover. Sessions pinned only in the failing ledger stay
