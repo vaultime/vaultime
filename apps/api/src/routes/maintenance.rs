@@ -130,8 +130,9 @@ mod db_tests {
             .await
             .unwrap();
             sqlx::query(
-                "INSERT INTO cloud_challenges (challenge_hash, account_id, purpose, expires_at)
-                 VALUES ($1, $2, 'test', NOW() + make_interval(secs => $3))",
+                "INSERT INTO cloud_challenges
+                     (challenge_hash, account_id, purpose, expires_at, key_generation)
+                 VALUES ($1, $2, 'test', NOW() + make_interval(secs => $3), 0)",
             )
             .bind(format!("{username}-challenge"))
             .bind(account)

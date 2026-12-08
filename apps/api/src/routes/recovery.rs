@@ -56,26 +56,36 @@ pub async fn recover(
     if !limits.auth_by_client.allow(&client) || !limits.try_recovery(&name, &client) {
         return Err(AppError::too_many_requests());
     }
-    let row = sqlx::query_as::<_, (Uuid, String, String, String, String)>(
-        "SELECT a.id, a.access_state, k.recovery_hash, k.recovery_wrap, k.key_id
+    // Read after the account's lock, in a statement of its own, so the
+    // challenge carries the generation of the very recovery key it checked.
+    let mut tx = state.db.begin().await?;
+    sqlx::query("SELECT 1 FROM cloud_accounts WHERE username = $1 FOR SHARE")
+        .bind(&name)
+        .execute(&mut *tx)
+        .await?;
+    let row = sqlx::query_as::<_, (Uuid, String, String, String, String, i64)>(
+        "SELECT a.id, a.access_state, k.recovery_hash, k.recovery_wrap, k.key_id, k.key_generation
          FROM cloud_accounts a
          JOIN cloud_account_keys k ON k.account_id = a.id
          WHERE a.username = $1",
     )
     .bind(&name)
-    .fetch_optional(&state.db)
+    .fetch_optional(&mut *tx)
     .await?;
-    let Some((account_id, access_state, _, recovery_wrap, key_id)) =
+    let Some((account_id, access_state, _, recovery_wrap, key_id, generation)) =
         row.filter(|row| same_hash(&row.2, &presented))
     else {
         return Err(AppError::unauthorized("invalid username or recovery key"));
     };
+    let challenge = if access_state == "active" {
+        Some(issue(&mut tx, account_id, Purpose::Recovery, generation).await?)
+    } else {
+        None
+    };
+    tx.commit().await?;
     failures::forget(&state.db, &failures::name_key(&name)).await?;
     limits.signed_in(&name, &client);
-    if access_state != "active" {
-        return Err(AppError::forbidden("this account is locked"));
-    }
-    let challenge = issue(&state.db, account_id, Purpose::Recovery).await?;
+    let challenge = challenge.ok_or_else(|| AppError::forbidden("this account is locked"))?;
     Ok(Json(RecoveryResponse {
         account_id,
         challenge,
@@ -94,7 +104,7 @@ pub async fn recovered_password(
     body: Bytes,
 ) -> AppResult<StatusCode> {
     let payload: NewPasswordRequest = parse(&body)?;
-    let account_id = signed_by_account(
+    let signed = signed_by_account(
         &state.db,
         &headers,
         (method.as_str(), uri.path()),
@@ -103,7 +113,7 @@ pub async fn recovered_password(
     )
     .await?;
     let mut tx = state.db.begin().await?;
-    set_password(&mut tx, account_id, &payload, None).await?;
+    set_password(&mut tx, signed.account_id, &payload, None).await?;
     tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -149,7 +159,8 @@ pub async fn new_recovery_key(
     let mut tx = state.db.begin().await?;
     sqlx::query(
         "UPDATE cloud_account_keys
-         SET recovery_hash = $2, recovery_wrap = $3, updated_at = clock_timestamp()
+         SET recovery_hash = $2, recovery_wrap = $3, key_generation = key_generation + 1,
+             updated_at = clock_timestamp()
          WHERE account_id = $1",
     )
     .bind(session.account_id)
@@ -185,7 +196,8 @@ async fn set_password(
     sqlx::query(
         "UPDATE cloud_account_keys
          SET kdf_salt = $2, kdf_memory_kib = $3, kdf_passes = $4, kdf_lanes = $5,
-             login_hash = $6, password_wrap = $7, updated_at = clock_timestamp()
+             login_hash = $6, password_wrap = $7, key_generation = key_generation + 1,
+             updated_at = clock_timestamp()
          WHERE account_id = $1",
     )
     .bind(account_id)
@@ -229,7 +241,8 @@ mod tests {
         CHALLENGES_PER_WINDOW_PER_SESSION, LOGIN_FAILURES_PER_WINDOW_PER_NAME_AND_CLIENT,
         MAX_OPEN_CHALLENGES_PER_SESSION,
     };
-    use crate::testing::{NewAccount, Server, error_of};
+    use crate::keys::{LoginKind, login_hash};
+    use crate::testing::{NewAccount, Server, error_of, key_change, until_held_up};
 
     /// What the app sends for a new password made from `seed`.
     fn new_password(seed: &str, sign_out_others: bool) -> (Value, String) {
@@ -608,12 +621,118 @@ mod tests {
         assert!(revoked);
     }
 
+    /// A new recovery key, made from `seed`, as the app sends it.
+    fn new_recovery_key(seed: &str) -> Value {
+        json!({
+            "recovery_login_key": NewAccount::new(seed).recovery_login_key(),
+            "recovery_wrap": "dd".repeat(72),
+        })
+    }
+
     /// What a device sends to describe itself, a change that leaves the keys.
     fn description() -> Value {
         json!({
             "client_device_id": "pc", "device_name": "PC",
             "platform": "windows", "app_version": "0.8.0",
         })
+    }
+
+    #[sqlx::test]
+    async fn key_changes_count_generation(db: PgPool) {
+        let server = Server::new(db.clone());
+        let (anna, desk) = signed_up(&server, "anna").await;
+        let generation = || {
+            sqlx::query_scalar::<_, i64>("SELECT key_generation FROM cloud_account_keys")
+                .fetch_one(&db)
+        };
+        server.add_device(&anna, "phone").await;
+        let (status, _) = server
+            .change(
+                &anna,
+                &desk,
+                Method::POST,
+                "/v2/devices/current",
+                &description(),
+            )
+            .await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        assert_eq!(
+            generation().await.unwrap(),
+            0,
+            "a sign-in and a change keep it"
+        );
+
+        let (body, _) = new_password("anna again", false);
+        let (status, _) = server
+            .change(&anna, &desk, Method::POST, "/v2/account/password", &body)
+            .await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        assert_eq!(generation().await.unwrap(), 1);
+        let recovery = new_recovery_key("anna's new key");
+        let (status, _) = server
+            .change(
+                &anna,
+                &desk,
+                Method::POST,
+                "/v2/account/recovery",
+                &recovery,
+            )
+            .await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        assert_eq!(generation().await.unwrap(), 2);
+        let (_, answer) = server
+            .send(
+                Method::POST,
+                "/v2/auth/recover",
+                None,
+                Some(json!({ "username": "anna", "recovery_login_key": recovery["recovery_login_key"] })),
+            )
+            .await;
+        let (body, _) = new_password("anna third", false);
+        let challenge = answer["challenge"].as_str().unwrap();
+        let signature = anna.sign_change(challenge, "POST", "/v2/auth/recover/password", &body);
+        let (status, _) = server
+            .send_signed(
+                Method::POST,
+                "/v2/auth/recover/password",
+                None,
+                &body,
+                signature,
+            )
+            .await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        assert_eq!(generation().await.unwrap(), 3);
+    }
+
+    #[sqlx::test]
+    async fn recovery_waits_for_new_key(db: PgPool) {
+        let server = Server::new(db.clone());
+        let (anna, _) = signed_up(&server, "anna").await;
+        let recover = || {
+            server.send(
+                Method::POST,
+                "/v2/auth/recover",
+                None,
+                Some(
+                    json!({ "username": "anna", "recovery_login_key": anna.recovery_login_key() }),
+                ),
+            )
+        };
+
+        // The old recovery key arrives while the new one is being written.
+        let mut change = key_change(&db).await;
+        let next = NewAccount::new("anna's new key").recovery_login_key();
+        sqlx::query("UPDATE cloud_account_keys SET recovery_hash = $1")
+            .bind(login_hash(&LoginKind::Recovery, &next).unwrap())
+            .execute(&mut *change)
+            .await
+            .unwrap();
+        let commit = async {
+            until_held_up(&db).await;
+            change.commit().await.unwrap();
+        };
+        let ((status, answer), ()) = tokio::join!(recover(), commit);
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{answer}");
     }
 
     #[sqlx::test]

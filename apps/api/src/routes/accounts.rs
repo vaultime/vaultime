@@ -24,7 +24,7 @@ use crate::auth::{
     AuthenticatedAccount, DeviceSession, check_signup_code, create_device_access_token,
     generate_refresh_token, hash_refresh_token, refresh_token_expiry,
 };
-use crate::challenges::{NOT_SIGNED, Purpose, SIGNATURE_HEADER, issue, signed_by_account_at};
+use crate::challenges::{Lock, Purpose, SIGNATURE_HEADER, issue, signed_by_account};
 use crate::error::{AppError, AppResult};
 use crate::failures;
 use crate::keys::{
@@ -311,27 +311,37 @@ pub async fn login(
     let failures_key = failures::name_key(&name);
     failures::attempt(&state.db, &failures_key).await?;
 
-    let row = sqlx::query_as::<_, (Uuid, String, String, String, String)>(
-        "SELECT a.id, a.access_state, k.login_hash, k.password_wrap, k.key_id
+    // Read after the account's lock, in a statement of its own, so the
+    // challenge carries the generation of the very login key it checked.
+    let mut tx = state.db.begin().await?;
+    sqlx::query("SELECT 1 FROM cloud_accounts WHERE username = $1 FOR SHARE")
+        .bind(&name)
+        .execute(&mut *tx)
+        .await?;
+    let row = sqlx::query_as::<_, (Uuid, String, String, String, String, i64)>(
+        "SELECT a.id, a.access_state, k.login_hash, k.password_wrap, k.key_id, k.key_generation
          FROM cloud_accounts a
          JOIN cloud_account_keys k ON k.account_id = a.id
          WHERE a.username = $1",
     )
     .bind(&name)
-    .fetch_optional(&state.db)
+    .fetch_optional(&mut *tx)
     .await?;
     // An account of 0.7 has no keys and fails like a name of no account.
-    let Some((account_id, access_state, _, password_wrap, key_id)) =
+    let Some((account_id, access_state, _, password_wrap, key_id, generation)) =
         row.filter(|row| same_hash(&row.2, &presented))
     else {
         return Err(AppError::unauthorized("invalid username or password"));
     };
+    let challenge = if access_state == "active" {
+        Some(issue(&mut tx, account_id, Purpose::SignIn, generation).await?)
+    } else {
+        None
+    };
+    tx.commit().await?;
     failures::forget(&state.db, &failures_key).await?;
     limits.signed_in(&name, &client);
-    if access_state != "active" {
-        return Err(AppError::forbidden("this account is locked"));
-    }
-    let challenge = issue(&state.db, account_id, Purpose::SignIn).await?;
+    let challenge = challenge.ok_or_else(|| AppError::forbidden("this account is locked"))?;
     Ok(Json(SignInResponse {
         account_id,
         challenge,
@@ -352,7 +362,7 @@ pub async fn register_device(
     let payload: RegisterDeviceRequest = serde_json::from_slice(&body)
         .map_err(|error| AppError::bad_request(format!("the request is not a device: {error}")))?;
     let device = NewDevice::of(&payload)?;
-    let (account_id, issued_at) = signed_by_account_at(
+    let signed = signed_by_account(
         &state.db,
         &headers,
         (method.as_str(), uri.path()),
@@ -360,27 +370,16 @@ pub async fn register_device(
         Purpose::SignIn,
     )
     .await?;
+    let account_id = signed.account_id;
     let mut tx = state.db.begin().await?;
+    // The update below locks the account as strongly.
+    signed.hold(&mut tx, Lock::NoKeyUpdate).await?;
     let username = sqlx::query_scalar::<_, String>(
         "UPDATE cloud_accounts SET last_login_at = NOW() WHERE id = $1 RETURNING username",
     )
     .bind(account_id)
     .fetch_one(&mut *tx)
     .await?;
-    // A new password or recovery key that committed while this waited for
-    // the account ends the sign-ins begun before it, as `end_all` does for
-    // those it finds. A challenge issued between that change writing and
-    // committing still counts, a rare edge only a lock in the sign-in closes.
-    let begun_before = sqlx::query_scalar::<_, bool>(
-        "SELECT updated_at > $2 FROM cloud_account_keys WHERE account_id = $1",
-    )
-    .bind(account_id)
-    .bind(issued_at)
-    .fetch_one(&mut *tx)
-    .await?;
-    if begun_before {
-        return Err(AppError::forbidden(NOT_SIGNED));
-    }
     let account = AccountResponse {
         id: account_id,
         username,
@@ -435,12 +434,14 @@ mod tests {
 
     use futures_util::future::join_all;
 
+    use crate::challenges::KEYS_CHANGED;
     use crate::constants::{
         DEFAULT_KDF_MEMORY_KIB, LOGIN_FAILURES_PER_WINDOW_PER_NAME_AND_CLIENT,
         SIGN_IN_FAILURES_BEFORE_WAIT,
     };
     use crate::failures;
-    use crate::testing::{NewAccount, Server, Session, error_of};
+    use crate::keys::{LoginKind, login_hash};
+    use crate::testing::{NewAccount, Server, Session, error_of, key_change, until_held_up};
 
     #[sqlx::test]
     async fn a_device_signs_in_with_the_login_key_and_its_signed_registration(db: PgPool) {
@@ -525,11 +526,7 @@ mod tests {
         let signature = anna.sign_change(challenge, "POST", "/v2/devices/register", &phone);
 
         // The challenge is used up while a password change holds the account.
-        let mut change = db.begin().await.unwrap();
-        sqlx::query("SELECT id FROM cloud_accounts FOR UPDATE")
-            .execute(&mut *change)
-            .await
-            .unwrap();
+        let change = key_change(&db).await;
         let register = server.send_signed(
             Method::POST,
             "/v2/devices/register",
@@ -538,15 +535,38 @@ mod tests {
             signature,
         );
         let commit = async {
-            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-            sqlx::query("UPDATE cloud_account_keys SET updated_at = NOW()")
-                .execute(&mut *change)
-                .await
-                .unwrap();
+            until_held_up(&db).await;
             change.commit().await.unwrap();
         };
         let ((status, answer), ()) = tokio::join!(register, commit);
-        assert_eq!(status, StatusCode::FORBIDDEN, "{answer}");
+        assert_eq!(status, StatusCode::CONFLICT, "{answer}");
+        assert_eq!(error_of(&answer).1, KEYS_CHANGED);
+    }
+
+    #[sqlx::test]
+    async fn sign_in_waits_for_new_password(db: PgPool) {
+        let server = Server::new(db.clone());
+        let anna = NewAccount::new("anna");
+        server.sign_up_device(&anna).await;
+
+        // The old password arrives while the new one is being written.
+        let next = NewAccount::new("anna again");
+        let mut change = key_change(&db).await;
+        sqlx::query("UPDATE cloud_account_keys SET login_hash = $1")
+            .bind(login_hash(&LoginKind::Password, &next.login_key()).unwrap())
+            .execute(&mut *change)
+            .await
+            .unwrap();
+        let old_key = anna.login_key();
+        let login = server.log_in("anna", &old_key);
+        let commit = async {
+            until_held_up(&db).await;
+            change.commit().await.unwrap();
+        };
+        let ((status, answer), ()) = tokio::join!(login, commit);
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{answer}");
+        let (status, _) = server.log_in("anna", &next.login_key()).await;
+        assert_eq!(status, StatusCode::OK);
     }
 
     #[sqlx::test]

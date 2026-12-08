@@ -609,6 +609,42 @@ impl Drop for Server {
     }
 }
 
+/// Waits until a request on this test's database waits for a lock, as one
+/// that a transaction of the test holds up.
+pub async fn until_held_up(db: &PgPool) {
+    for _ in 0..1000 {
+        let waiting: bool = sqlx::query_scalar(
+            "SELECT EXISTS (
+                 SELECT 1 FROM pg_stat_activity
+                 WHERE datname = current_database() AND wait_event_type = 'Lock'
+             )",
+        )
+        .fetch_one(db)
+        .await
+        .unwrap();
+        if waiting {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    panic!("no request waited for a lock");
+}
+
+/// Holds every account as a change of its keys does, with the generation
+/// of their keys counted up, until the transaction ends.
+pub async fn key_change(db: &PgPool) -> sqlx::Transaction<'static, sqlx::Postgres> {
+    let mut tx = db.begin().await.unwrap();
+    sqlx::query("SELECT id FROM cloud_accounts FOR UPDATE")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE cloud_account_keys SET key_generation = key_generation + 1")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    tx
+}
+
 /// The code and message of an error answer.
 pub fn error_of(answer: &Value) -> (&str, &str) {
     (

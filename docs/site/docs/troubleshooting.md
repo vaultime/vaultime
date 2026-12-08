@@ -139,6 +139,10 @@ The server ends a sign-in that went 30 days without reaching it, after a new pas
 
 Pick **Forgot your password?** under Sign in on the Cloud page and set a new one with your recovery key. Lost the recovery key too? On a device that is still signed in, pick **New recovery key** under Account, then set the new password with that key. Without the recovery key or a signed-in device nobody can open your cloud backups, whoever runs the server included. Your local history and local backups depend on neither.
 
+### The password or the recovery key changed meanwhile
+
+Another device changed the account's password or recovery key while this one signed in. The server refuses what was begun before such a change. Try again, with the new password if there is one.
+
 ### The email of an account of 0.7 does not sign in
 
 An account made with Vaultime 0.7 signs in with its email only once a PC still signed in to it with 0.7 moved it, see [Moving from 0.7](backups.md#moving-from-07). Until then the sign-in says the username or password is wrong. Install the newest Vaultime from the [website](https://vaultime.org/#download) on such a PC and pick **Move your account** there. If no PC is still signed in with 0.7, the account cannot move: create a new account.

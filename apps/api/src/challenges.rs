@@ -3,13 +3,19 @@
 
 //! One-time challenges an account's signing key signs, so only an app that
 //! holds the account key can register a device or change the account. A
-//! login key alone, as a proxy's log might hold it, is not enough. A
-//! change's challenge belongs to the session that asked for it.
+//! login key alone, as a proxy's log might hold it, is not enough.
+//!
+//! Each challenge carries the generation of the account's keys it was
+//! issued under, read under the account's lock, which every change of the
+//! password or the recovery key takes and counts up. A signed request
+//! counts only once `Signed::hold` finds that generation still in place,
+//! under the same lock in the transaction that makes the change, so a
+//! sign-in, recovery or change begun before a key change never lands after
+//! it. A change's challenge also belongs to the session that asked for it.
 
 use axum::http::{HeaderMap, Method, Uri};
-use chrono::{DateTime, Utc};
 use sha2::{Digest, Sha256};
-use sqlx::{PgExecutor, PgPool};
+use sqlx::{PgExecutor, PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
 use crate::AppState;
@@ -26,6 +32,10 @@ pub const SIGNATURE_HEADER: &str = "vaultime-signature";
 
 /// Why a request without a sound signature over an open challenge is refused.
 pub const NOT_SIGNED: &str = "the request is not signed by the account";
+
+/// Why a request begun before a change of the account's keys is refused.
+pub const KEYS_CHANGED: &str =
+    "the password or the recovery key of this account changed meanwhile, so try again";
 
 /// What a challenge may be used for.
 #[derive(Clone, Copy)]
@@ -48,12 +58,58 @@ impl Purpose {
     }
 }
 
+/// How `Signed::hold` locks the account: as strongly as the rest of the
+/// transaction will, which then never waits for a stronger lock while
+/// another transaction waits for its.
+#[derive(Clone, Copy)]
+pub enum Lock {
+    Share,
+    NoKeyUpdate,
+}
+
+/// The generation of the account's keys under a shared lock of the account,
+/// which a change of its keys waits for, or `None` for an account without
+/// keys.
+pub async fn key_generation(
+    tx: &mut Transaction<'_, Postgres>,
+    account_id: Uuid,
+) -> AppResult<Option<i64>> {
+    Ok(locked_generation(tx, account_id, Lock::Share).await?)
+}
+
+async fn locked_generation(
+    tx: &mut Transaction<'_, Postgres>,
+    account_id: Uuid,
+    lock: Lock,
+) -> sqlx::Result<Option<i64>> {
+    let lock_account = match lock {
+        Lock::Share => "SELECT 1 FROM cloud_accounts WHERE id = $1 FOR SHARE",
+        Lock::NoKeyUpdate => "SELECT 1 FROM cloud_accounts WHERE id = $1 FOR NO KEY UPDATE",
+    };
+    sqlx::query(lock_account)
+        .bind(account_id)
+        .execute(&mut **tx)
+        .await?;
+    // A statement of its own, whose snapshot comes after the lock, so it
+    // reads what a change of keys that held the account committed.
+    sqlx::query_scalar("SELECT key_generation FROM cloud_account_keys WHERE account_id = $1")
+        .bind(account_id)
+        .fetch_optional(&mut **tx)
+        .await
+}
+
 /// Hands out a sign-in or recovery challenge, good once and for a few
-/// minutes. Each use keeps its own count, so recoveries never push out
-/// sign-ins. Its times come from the database's clock, as the times of
-/// changes to the account's keys do.
-pub async fn issue(db: &PgPool, account_id: Uuid, purpose: Purpose) -> AppResult<String> {
-    let challenge = insert(db, account_id, purpose, None).await?;
+/// minutes. `generation` is the one `tx` read under the account's lock
+/// together with the key it checked. Each use keeps its own count, so
+/// recoveries never push out sign-ins. Its times come from the database's
+/// clock.
+pub async fn issue(
+    tx: &mut Transaction<'_, Postgres>,
+    account_id: Uuid,
+    purpose: Purpose,
+    generation: i64,
+) -> AppResult<String> {
+    let challenge = insert(tx, account_id, purpose, generation, None).await?;
     sqlx::query(
         "DELETE FROM cloud_challenges
          WHERE account_id = $1 AND purpose = $2 AND challenge_hash NOT IN (
@@ -65,7 +121,7 @@ pub async fn issue(db: &PgPool, account_id: Uuid, purpose: Purpose) -> AppResult
     .bind(account_id)
     .bind(purpose.as_str())
     .bind(MAX_OPEN_CHALLENGES_PER_ACCOUNT)
-    .execute(db)
+    .execute(&mut **tx)
     .await?;
     Ok(challenge)
 }
@@ -81,10 +137,15 @@ pub async fn issue_for_session(state: &AppState, session: &DeviceSession) -> App
     {
         return Err(AppError::too_many_requests());
     }
+    let mut tx = state.db.begin().await?;
+    let generation = key_generation(&mut tx, session.account_id)
+        .await?
+        .ok_or_else(|| AppError::forbidden(NOT_SIGNED))?;
     let challenge = insert(
-        &state.db,
+        &mut tx,
         session.account_id,
         Purpose::Change,
+        generation,
         Some(session.family_id),
     )
     .await?;
@@ -98,28 +159,32 @@ pub async fn issue_for_session(state: &AppState, session: &DeviceSession) -> App
     )
     .bind(session.family_id)
     .bind(MAX_OPEN_CHALLENGES_PER_SESSION)
-    .execute(&state.db)
+    .execute(&mut *tx)
     .await?;
+    tx.commit().await?;
     Ok(challenge)
 }
 
 async fn insert(
-    db: &PgPool,
+    tx: &mut Transaction<'_, Postgres>,
     account_id: Uuid,
     purpose: Purpose,
+    generation: i64,
     family_id: Option<Uuid>,
 ) -> AppResult<String> {
     let challenge = hex::encode(random_bytes::<CHALLENGE_BYTES>()?);
     sqlx::query(
-        "INSERT INTO cloud_challenges (challenge_hash, account_id, purpose, expires_at, family_id)
-         VALUES ($1, $2, $3, NOW() + make_interval(secs => $4), $5)",
+        "INSERT INTO cloud_challenges
+             (challenge_hash, account_id, purpose, expires_at, key_generation, family_id)
+         VALUES ($1, $2, $3, NOW() + make_interval(secs => $4), $5, $6)",
     )
     .bind(digest(&challenge))
     .bind(account_id)
     .bind(purpose.as_str())
     .bind(CHALLENGE_TTL_SECS)
+    .bind(generation)
     .bind(family_id)
-    .execute(db)
+    .execute(&mut **tx)
     .await?;
     Ok(challenge)
 }
@@ -134,40 +199,52 @@ pub async fn end_all<'e>(db: impl PgExecutor<'e>, account_id: Uuid) -> AppResult
     Ok(())
 }
 
+/// A request the account signed over a challenge that is now used up. It
+/// counts only once `hold` passed in the transaction that makes the change.
+pub struct Signed {
+    pub account_id: Uuid,
+    generation: i64,
+    /// The session a change's challenge belongs to.
+    family_id: Option<Uuid>,
+}
+
+impl Signed {
+    /// Locks the account in `tx` and checks that its keys are those the
+    /// challenge was issued under and that the session that asked for it
+    /// still stands. A change of keys or a sign-out that committed first
+    /// refuses the request, and one that comes later waits for `tx`.
+    pub async fn hold(&self, tx: &mut Transaction<'_, Postgres>, lock: Lock) -> AppResult<()> {
+        let generation = locked_generation(tx, self.account_id, lock).await?;
+        if generation != Some(self.generation) {
+            return Err(AppError::conflict(KEYS_CHANGED));
+        }
+        if let Some(family_id) = self.family_id {
+            let stands = sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS (
+                     SELECT 1 FROM cloud_refresh_tokens
+                     WHERE family_id = $1 AND revoked_at IS NULL AND expires_at > NOW()
+                 )",
+            )
+            .bind(family_id)
+            .fetch_one(&mut **tx)
+            .await?;
+            if !stands {
+                return Err(AppError::unauthorized("access token is invalid or expired"));
+            }
+        }
+        Ok(())
+    }
+}
+
 /// Checks that the account's signing key signed this request over one of
-/// its challenges, and uses that challenge up. Returns the account.
+/// its challenges for `purpose`, and uses that challenge up.
 pub async fn signed_by_account(
     db: &PgPool,
     headers: &HeaderMap,
     request: (&str, &str),
     body: &[u8],
     purpose: Purpose,
-) -> AppResult<Uuid> {
-    Ok(signed_by_account_at(db, headers, request, body, purpose)
-        .await?
-        .0)
-}
-
-/// `signed_by_account`, with when the challenge was issued.
-pub async fn signed_by_account_at(
-    db: &PgPool,
-    headers: &HeaderMap,
-    request: (&str, &str),
-    body: &[u8],
-    purpose: Purpose,
-) -> AppResult<(Uuid, DateTime<Utc>)> {
-    let (account_id, issued_at, _) = signed_with(db, headers, request, body, purpose).await?;
-    Ok((account_id, issued_at))
-}
-
-/// `signed_by_account_at`, with the session a change's challenge belongs to.
-async fn signed_with(
-    db: &PgPool,
-    headers: &HeaderMap,
-    request: (&str, &str),
-    body: &[u8],
-    purpose: Purpose,
-) -> AppResult<(Uuid, DateTime<Utc>, Option<Uuid>)> {
+) -> AppResult<Signed> {
     let refused = || AppError::forbidden(NOT_SIGNED);
     let (challenge, signature) = headers
         .get(SIGNATURE_HEADER)
@@ -176,23 +253,25 @@ async fn signed_with(
         .ok_or_else(refused)?;
     // Used up outside the caller's transaction, so even a wrong signature
     // costs the challenge.
-    let (account_id, key, issued_at, family_id) =
-        sqlx::query_as::<_, (Uuid, String, DateTime<Utc>, Option<Uuid>)>(
+    let (account_id, key, generation, family_id) =
+        sqlx::query_as::<_, (Uuid, String, i64, Option<Uuid>)>(
             "DELETE FROM cloud_challenges c
              USING cloud_account_keys k
              WHERE c.challenge_hash = $1 AND c.purpose = $2 AND c.expires_at > NOW()
                AND k.account_id = c.account_id
-             RETURNING c.account_id, k.signing_key,
-                 c.expires_at - make_interval(secs => $3), c.family_id",
+             RETURNING c.account_id, k.signing_key, c.key_generation, c.family_id",
         )
         .bind(digest(challenge))
         .bind(purpose.as_str())
-        .bind(CHALLENGE_TTL_SECS)
         .fetch_optional(db)
         .await?
         .ok_or_else(refused)?;
     verify_change(&signing_key(&key)?, challenge, request, body, signature)?;
-    Ok((account_id, issued_at, family_id))
+    Ok(Signed {
+        account_id,
+        generation,
+        family_id,
+    })
 }
 
 /// Checks a change a signed-in device signed over a challenge it asked for,
@@ -203,8 +282,8 @@ pub async fn signed_by_session(
     headers: &HeaderMap,
     (method, uri): (&Method, &Uri),
     body: &[u8],
-) -> AppResult<()> {
-    let (account_id, _, family_id) = signed_with(
+) -> AppResult<Signed> {
+    let signed = signed_by_account(
         db,
         headers,
         (method.as_str(), uri.path()),
@@ -212,10 +291,10 @@ pub async fn signed_by_session(
         Purpose::Change,
     )
     .await?;
-    if account_id != session.account_id || family_id != Some(session.family_id) {
+    if signed.account_id != session.account_id || signed.family_id != Some(session.family_id) {
         return Err(AppError::forbidden(NOT_SIGNED));
     }
-    Ok(())
+    Ok(signed)
 }
 
 /// Drops challenges nobody used in time.
