@@ -176,31 +176,36 @@ const SCROLL_SHARE = 0.9;
 const STILL = "*, *::before, *::after { transition: none !important; animation: none !important; caret-color: transparent !important }";
 const BOX_COLOR = "#ff3b5c";
 
-/** Waits two frames, so a scroll has been told, then until the document stops changing. */
+/**
+ * Waits two frames, so a scroll has been told, then until the document stops
+ * changing. A page that still changes after SETTLE_MAX_MS fails, as it would
+ * be measured halfway.
+ */
 async function settle(page: Page) {
-  await page.evaluate(
+  const quiet = await page.evaluate(
     ({ quiet, max }) =>
-      new Promise<void>((resolve) => {
+      new Promise<boolean>((resolve) => {
         requestAnimationFrame(() =>
           requestAnimationFrame(() => {
-            let timer = setTimeout(done, quiet);
-            const limit = setTimeout(done, max);
+            let timer = setTimeout(() => done(true), quiet);
+            const limit = setTimeout(() => done(false), max);
             const observer = new MutationObserver(() => {
               clearTimeout(timer);
-              timer = setTimeout(done, quiet);
+              timer = setTimeout(() => done(true), quiet);
             });
             observer.observe(document.documentElement, { subtree: true, childList: true, attributes: true, characterData: true });
-            function done() {
+            function done(settled: boolean) {
               observer.disconnect();
               clearTimeout(timer);
               clearTimeout(limit);
-              resolve();
+              resolve(settled);
             }
           }),
         );
       }),
     { quiet: QUIET_MS, max: SETTLE_MAX_MS },
   );
+  expect.soft(quiet, `the page settled within ${SETTLE_MAX_MS} ms at ${page.url()}`).toBe(true);
 }
 
 /**
@@ -209,22 +214,23 @@ async function settle(page: Page) {
  * then a few rounds of the page's task queue without a change. React
  * queues the renders a scroll starts on that same queue, so they have run
  * by then, and nothing waits for a quiet spell that a scroll seldom needs.
+ * A page still changing after SETTLE_MAX_MS fails.
  */
 async function scrollAndSettle(page: Page, which: "page" | "other", step = 0) {
-  await page.evaluate(
+  const calmed = await page.evaluate(
     ({ which, step, share, rounds, max }) =>
-      new Promise<void>((resolve) => {
+      new Promise<boolean>((resolve) => {
         let changed = false;
         let calm = 0;
         let unheard = 0;
         const observer = new MutationObserver(() => (changed = true));
         observer.observe(document.documentElement, { subtree: true, childList: true, attributes: true, characterData: true });
-        const limit = setTimeout(done, max);
+        const limit = setTimeout(() => done(false), max);
         const queue = new MessageChannel();
         queue.port1.onmessage = () => {
           calm = changed ? 0 : calm + 1;
           changed = false;
-          if (calm >= rounds) done();
+          if (calm >= rounds) done(true);
           else queue.port2.postMessage(null);
         };
         const drain = () => requestAnimationFrame(() => queue.port2.postMessage(null));
@@ -237,15 +243,16 @@ async function scrollAndSettle(page: Page, which: "page" | "other", step = 0) {
           area.addEventListener("scroll", () => --unheard || drain(), { once: true });
         }
         if (!unheard) drain();
-        function done() {
+        function done(calmed: boolean) {
           observer.disconnect();
           clearTimeout(limit);
           queue.port1.close();
-          resolve();
+          resolve(calmed);
         }
       }),
     { which, step, share: SCROLL_SHARE, rounds: SCROLL_QUIET_ROUNDS, max: SETTLE_MAX_MS },
   );
+  expect.soft(calmed, `the page settled within ${SETTLE_MAX_MS} ms after a scroll at ${page.url()}`).toBe(true);
 }
 
 /**
@@ -289,6 +296,7 @@ async function openStill(page: Page, path: string, text: string, benign?: RegExp
     await settle(page);
     if (loading === 0) break;
   }
+  expect.soft(loading, `loads still running after ${LOAD_ROUNDS} rounds at ${path}`).toBe(0);
   return errors;
 }
 
