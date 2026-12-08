@@ -134,14 +134,14 @@ fn read_start_in(conn: &Connection, clock: Option<PhoneClock>, now_ms: i64) -> R
 /// same event may come twice. A session is written once no later stretch
 /// can join it: its last stretch ended `USAGE_JOIN_GAP_MS` before `now_ms`
 /// and no stretch of its game that is still open began within
-/// `USAGE_JOIN_GAP_MS` of that end. The next read starts
-/// at the first stretch that waits, so none is cut in two, and a session
-/// that one of its game already covers is never written again, nor play a
-/// first read finds before `first_read_floors`. Without phone games nothing
-/// moves, so the first games picked bring the history before them along.
-/// `start` is what `read_start` gave for `clock` and `now_ms` when `events`
-/// were fetched. Once a restore or another read changed it, nothing is
-/// written and the next read starts over.
+/// `USAGE_JOIN_GAP_MS` of that end. The next read starts at the first
+/// session that waits, so none is cut in two, and a session that one of its
+/// game already covers is never written again, nor play a first read finds
+/// before `first_read_floors`. Without phone games nothing moves, so the
+/// first games picked bring the history before them along. `start` is what
+/// `read_start` gave for `clock` and `now_ms` when `events` were fetched.
+/// Once a restore or another read changed it, nothing is written and the
+/// next read starts over.
 pub fn read(
     db: &Database,
     device_id: &str,
@@ -199,13 +199,19 @@ pub fn read(
             .collect();
         events.sort_by_key(|event| event.at_ms);
 
-        let (ready, waiting, waiting_from) =
-            sessions_of(stretches::in_front(&events, &tracked), now_ms);
+        let found = sessions_of(stretches::in_front(&events, &tracked), now_ms);
         let mut written = 0;
-        for session in &ready {
+        let mut waiting_from = now_ms;
+        let mut waiting = Vec::new();
+        for session in &found {
             let Some(game_id) = games.get(&session.package) else {
                 continue;
             };
+            if session.waiting {
+                waiting_from = waiting_from.min(session.start_ms());
+                waiting.push(session.as_waiting(game_id));
+                continue;
+            }
             let span = (session.start_ms(), session.end_ms());
             if covered(
                 conn,
@@ -228,13 +234,23 @@ pub fn read(
         Ok(UsageRead {
             sessions: written,
             read_until_ms: Some(read_until_ms),
-            waiting: waiting_plays(&waiting, &games),
+            waiting: by_game(waiting),
         })
     })?;
     if read.sessions > 0 {
         info!("wrote {} sessions from the usage history", read.sessions);
     }
     Ok(read)
+}
+
+/// How far Android moved what this device recorded in the clock `read_in`,
+/// with the phone's clock now at `clock`: every change since, within one
+/// start of the phone, else `moved_ms`, the change since the last read.
+fn moved_since(clock: Option<PhoneClock>, read_in: Option<PhoneClock>, moved_ms: i64) -> i64 {
+    clock
+        .zip(read_in)
+        .and_then(|(clock, read_in)| clock.moved_since(read_in))
+        .unwrap_or(moved_ms)
 }
 
 /// Where the first read of this device starts for each package: at the
@@ -301,11 +317,13 @@ fn read_until_in(conn: &Connection) -> Result<Option<i64>> {
     Ok(value.and_then(|value| value.trim().parse().ok()))
 }
 
-/// The stretches of one game that make one session.
+/// The stretches of one game that make one session, and whether a later
+/// stretch may still join it.
 #[derive(Debug, PartialEq, Eq)]
 struct PhoneSession {
     package: String,
     stretches: Vec<(i64, i64)>,
+    waiting: bool,
 }
 
 impl PhoneSession {
@@ -316,21 +334,23 @@ impl PhoneSession {
     fn end_ms(&self) -> i64 {
         self.stretches.last().map_or(0, |stretch| stretch.1)
     }
+
+    fn as_waiting(&self, game_id: &str) -> WaitingPlay {
+        WaitingPlay {
+            game_id: game_id.to_owned(),
+            from_ms: self.start_ms(),
+            until_ms: self.end_ms(),
+            in_front_ms: self.stretches.iter().map(|(from, to)| to - from).sum(),
+        }
+    }
 }
 
 /// Joins the stretches of each game less than `USAGE_JOIN_GAP_MS` apart
-/// into sessions. Returns those no later stretch can join, those that wait
-/// with the stretches still open up to `now_ms`, and where the next read
-/// starts so the waiting ones are read whole again.
-fn sessions_of(in_front: InFront, now_ms: i64) -> (Vec<PhoneSession>, Vec<PhoneSession>, i64) {
+/// into sessions, a stretch still open up to `now_ms`. The last session of
+/// a game waits while its game is still in front or left it less than
+/// `USAGE_JOIN_GAP_MS` before `now_ms`.
+fn sessions_of(in_front: InFront, now_ms: i64) -> Vec<PhoneSession> {
     let InFront { closed, open } = in_front;
-    let mut waiting: Vec<PhoneSession> = open
-        .iter()
-        .map(|(package, from)| PhoneSession {
-            package: package.clone(),
-            stretches: vec![(*from, now_ms.max(*from))],
-        })
-        .collect();
     let mut by_game: BTreeMap<String, Vec<(i64, i64)>> = BTreeMap::new();
     for stretch in closed {
         by_game
@@ -338,13 +358,18 @@ fn sessions_of(in_front: InFront, now_ms: i64) -> (Vec<PhoneSession>, Vec<PhoneS
             .or_default()
             .push((stretch.from_ms, stretch.to_ms));
     }
-    let mut ready = Vec::new();
-    let mut waiting_from = open.values().copied().fold(now_ms, i64::min);
+    for (package, from) in &open {
+        by_game
+            .entry(package.clone())
+            .or_default()
+            .push((*from, now_ms.max(*from)));
+    }
+    let mut sessions = Vec::new();
     for (package, mut stretches) in by_game {
         stretches.sort_unstable();
-        let mut sessions: Vec<Vec<(i64, i64)>> = Vec::new();
+        let mut joined: Vec<Vec<(i64, i64)>> = Vec::new();
         for stretch in stretches {
-            match sessions.last_mut() {
+            match joined.last_mut() {
                 Some(session)
                     if session
                         .last()
@@ -352,51 +377,36 @@ fn sessions_of(in_front: InFront, now_ms: i64) -> (Vec<PhoneSession>, Vec<PhoneS
                 {
                     session.push(stretch);
                 }
-                _ => sessions.push(vec![stretch]),
+                _ => joined.push(vec![stretch]),
             }
         }
-        let still_open = open.get(&package).copied();
-        for stretches in sessions {
-            let session = PhoneSession {
+        let still_open = open.contains_key(&package);
+        let count = joined.len();
+        for (index, stretches) in joined.into_iter().enumerate() {
+            let end = stretches.last().map_or(now_ms, |last| last.1);
+            let waiting = index + 1 == count && (still_open || now_ms - end < USAGE_JOIN_GAP_MS);
+            sessions.push(PhoneSession {
                 package: package.clone(),
                 stretches,
-            };
-            let end = session.end_ms();
-            let joinable = now_ms - end < USAGE_JOIN_GAP_MS
-                || still_open.is_some_and(|from| from - end < USAGE_JOIN_GAP_MS);
-            if joinable {
-                waiting_from = waiting_from.min(session.start_ms());
-                waiting.push(session);
-            } else {
-                ready.push(session);
-            }
+                waiting,
+            });
         }
     }
-    (ready, waiting, waiting_from)
+    sessions
 }
 
-/// The play `waiting` holds back, one entry per game of `games`, which maps
-/// packages to games, the earliest first.
-fn waiting_plays(waiting: &[PhoneSession], games: &HashMap<String, String>) -> Vec<WaitingPlay> {
-    let mut by_game: BTreeMap<&str, WaitingPlay> = BTreeMap::new();
-    for session in waiting {
-        let Some(game_id) = games.get(&session.package) else {
-            continue;
-        };
-        let in_front_ms: i64 = session.stretches.iter().map(|(from, to)| to - from).sum();
+/// The play that waits, one entry per game, the earliest first.
+fn by_game(waiting: Vec<WaitingPlay>) -> Vec<WaitingPlay> {
+    let mut by_game: BTreeMap<String, WaitingPlay> = BTreeMap::new();
+    for play in waiting {
         by_game
-            .entry(game_id)
-            .and_modify(|play| {
-                play.from_ms = play.from_ms.min(session.start_ms());
-                play.until_ms = play.until_ms.max(session.end_ms());
-                play.in_front_ms += in_front_ms;
+            .entry(play.game_id.clone())
+            .and_modify(|known| {
+                known.from_ms = known.from_ms.min(play.from_ms);
+                known.until_ms = known.until_ms.max(play.until_ms);
+                known.in_front_ms += play.in_front_ms;
             })
-            .or_insert_with(|| WaitingPlay {
-                game_id: game_id.clone(),
-                from_ms: session.start_ms(),
-                until_ms: session.end_ms(),
-                in_front_ms,
-            });
+            .or_insert(play);
     }
     let mut plays: Vec<WaitingPlay> = by_game.into_values().collect();
     plays.sort_by_key(|play| play.from_ms);
@@ -406,11 +416,11 @@ fn waiting_plays(waiting: &[PhoneSession], games: &HashMap<String, String>) -> V
 /// Whether a session read from the usage history before already covers part
 /// of the time from `start_ms` to `end_ms`, as when the same days are read
 /// again. It covers the span it was read with, from its start to its first
-/// end, so a correction that shortened it brings none of its time back, and a
-/// session the player added or timed keeps no read play out. The span moves
-/// as far as Android moved its history since that session was read: by how
-/// far `clock` lies from the clock this device read it in, within one start
-/// of the phone, else by `moved_ms`, the change since the last read.
+/// end, so a correction that shortened it brings none of its time back, and
+/// a session the player added or timed keeps no read play out. The span moves as far as Android
+/// moved its history since that session was read: by how far `clock` lies
+/// from the clock this device read it in, within one start of the phone,
+/// else by `moved_ms`, the change since the last read.
 fn covered(
     conn: &Connection,
     game_id: &str,
@@ -454,10 +464,7 @@ fn covered(
             return false;
         };
         let to = ended.as_deref().and_then(slices::wall_ms).unwrap_or(from);
-        let moved = clock
-            .zip(*read_in)
-            .and_then(|(clock, read_in)| clock.moved_since(read_in))
-            .unwrap_or(moved_ms);
+        let moved = moved_since(clock, *read_in, moved_ms);
         from.saturating_add(moved) < end_ms && to.saturating_add(moved) > start_ms
     }))
 }
@@ -483,23 +490,11 @@ fn write_session(
 ) -> Result<()> {
     let id = uuid::Uuid::new_v4().to_string();
     let start_ms = session.start_ms();
-    let runtime_ms: i64 = session.stretches.iter().map(|(from, to)| to - from).sum();
-    let started_at_wall = wall(start_ms)?;
     conn.execute(
         "INSERT INTO sessions
-            (id, game_id, device_id, started_at_wall, ended_at_wall,
-             elapsed_monotonic_ms, active_ms, idle_ms, runtime_ms,
-             integrity_status, closed_cleanly)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6, 0, ?6, ?7, 1)",
-        params![
-            id,
-            game_id,
-            device_id,
-            started_at_wall,
-            wall(session.end_ms())?,
-            runtime_ms,
-            STATUS_LOCAL
-        ],
+            (id, game_id, device_id, started_at_wall, integrity_status, closed_cleanly)
+         VALUES (?1, ?2, ?3, ?4, ?5, 0)",
+        params![id, game_id, device_id, wall(start_ms)?, STATUS_LOCAL],
     )?;
 
     let mut start = json!({
@@ -515,31 +510,47 @@ fn write_session(
         start[READ_CLOCK_FIELD] = json!(clock);
     }
     append(conn, &id, "started", start_ms, 0, &start)?;
+    let (counted, last, _) =
+        append_stretches(conn, &id, start_ms, (0, start_ms), &session.stretches, true)?;
+    finish_row(conn, &id, counted, Some(last))
+}
 
-    let mut counted = 0;
-    let mut previous_end = start_ms;
-    for (index, &(from, to)) in session.stretches.iter().enumerate() {
-        if index > 0 {
+/// Appends the parts of `stretches` past `last_ms` to a session that began
+/// at `start_ms` and whose newest event, at `last_ms`, counted `counted_ms`:
+/// a gap that counts nowhere before each stretch that begins after it, and a
+/// checkpoint at the end of each, the last an end when `ends`. A session
+/// that ends with nothing new ends at `last_ms`. The counted time and the
+/// newest event's time after it, and whether it appended any.
+fn append_stretches(
+    conn: &Connection,
+    session_id: &str,
+    start_ms: i64,
+    (mut counted, mut last): (i64, i64),
+    stretches: &[(i64, i64)],
+    ends: bool,
+) -> Result<(i64, i64, bool)> {
+    let new: Vec<(i64, i64)> = stretches
+        .iter()
+        .copied()
+        .filter(|(_, to)| *to > last)
+        .collect();
+    for (index, &(from, to)) in new.iter().enumerate() {
+        if from > last {
             append(
                 conn,
-                &id,
+                session_id,
                 "tracking_gap",
                 from,
                 counted,
-                &json!({ "wall_gap_ms": from - previous_end }),
+                &json!({ "wall_gap_ms": from - last }),
             )?;
+            counted += to - from;
+        } else {
+            counted += to - last;
         }
-        counted += to - from;
-        previous_end = to;
-        if index + 1 == session.stretches.len() {
-            let end = json!({
-                "runtime_ms": counted,
-                "active_ms": counted,
-                "idle_ms": 0,
-                "integrity_status": STATUS_LOCAL,
-                "closed_cleanly": true,
-            });
-            append(conn, &id, "ended", to, counted, &end)?;
+        last = to;
+        if ends && index + 1 == new.len() {
+            append_end(conn, session_id, last, counted)?;
         } else {
             let checkpoint = json!({
                 "runtime_ms": counted,
@@ -549,10 +560,48 @@ fn write_session(
                 "drift_ms": 0,
                 "integrity_status": STATUS_LOCAL,
             });
-            append(conn, &id, "heartbeat", to, counted, &checkpoint)?;
+            append(conn, session_id, "heartbeat", to, counted, &checkpoint)?;
         }
     }
-    slices::rebuild_session_and_around(conn, &id)
+    if ends && new.is_empty() {
+        append_end(conn, session_id, last, counted)?;
+    }
+    Ok((counted, last, ends || !new.is_empty()))
+}
+
+fn append_end(conn: &Connection, session_id: &str, at_ms: i64, counted: i64) -> Result<()> {
+    let end = json!({
+        "runtime_ms": counted,
+        "active_ms": counted,
+        "idle_ms": 0,
+        "integrity_status": STATUS_LOCAL,
+        "closed_cleanly": true,
+    });
+    append(conn, session_id, "ended", at_ms, counted, &end)
+}
+
+/// Gives a session's row the totals of its newest event, and its end at
+/// `end_ms` once it has one, then places its time again.
+fn finish_row(
+    conn: &Connection,
+    session_id: &str,
+    counted: i64,
+    end_ms: Option<i64>,
+) -> Result<()> {
+    let ended_at_wall = end_ms.map(wall).transpose()?;
+    let updated = conn.execute(
+        "UPDATE sessions
+             SET ended_at_wall = ?1, elapsed_monotonic_ms = ?2, active_ms = ?2, idle_ms = 0,
+                 runtime_ms = ?2, closed_cleanly = ?3
+             WHERE id = ?4 AND ended_at_wall IS NULL",
+        params![ended_at_wall, counted, end_ms.is_some(), session_id],
+    )?;
+    if updated != 1 {
+        return Err(VaultimeError::Tracking(format!(
+            "the read session {session_id} is gone or ended already"
+        )));
+    }
+    slices::rebuild_session_and_around(conn, session_id)
 }
 
 fn append(
