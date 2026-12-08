@@ -3,7 +3,7 @@
 
 import type { Page } from "@playwright/test";
 import { expect, test } from "./fixtures";
-import { probe, type Finding, type Rule } from "./probe";
+import { focusStop, probe, type Finding, type Rule } from "./probe";
 
 /** What the probe finds on a page made of `body`. */
 async function probed(page: Page, body: string, phone = false, textScale = 1): Promise<Finding[]> {
@@ -180,6 +180,30 @@ test.describe("the probe", () => {
     expect(await broken(page, swatch, true)).toEqual(["small-target"]);
     expect(await broken(page, `<p style="font-size: 10px">Tiny</p>`, true)).toEqual(["tiny-text"]);
     expect(await broken(page, `<p style="font-size: 10px">Tiny</p>`)).toEqual([]);
+  });
+
+  test("sees only a focus that draws", async ({ page }) => {
+    await page.setContent(`<!doctype html><style>
+      button { outline: none; border: 0; background: none; margin: 8px }
+      #ring:focus { outline: 2px solid red }
+      #color:focus { outline-color: red }
+      #shadow:focus { box-shadow: 0 0 0 0 red, 0 0 0 4px rgb(0 0 0 / 0) }
+      #border:focus { border-color: red }
+      #fill:focus { background: rgb(255 0 0 / 0.2) }
+    </style>${["ring", "color", "shadow", "border", "fill"].map((id) => `<button id="${id}">${id}</button>`).join("")}`);
+    const shows = async (id: string) => {
+      await page.focus(`#${id}`);
+      const stop = await page.evaluate(focusStop, "data-met");
+      return stop !== null && stop !== "again" && stop.shows;
+    };
+    expect(await shows("ring")).toBe(true);
+    expect(await shows("color")).toBe(false);
+    expect(await shows("shadow")).toBe(false);
+    expect(await shows("border")).toBe(false);
+    expect(await shows("fill")).toBe(true);
+    // The walk ends where it began.
+    await page.focus("#ring");
+    expect(await page.evaluate(focusStop, "data-met")).toBe("again");
   });
 
   test("finds sentences about play that wrap with too little or too much room", async ({ page }) => {

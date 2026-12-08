@@ -54,6 +54,98 @@ export interface ProbeResult {
   texts: number;
 }
 
+/** What the walk with Tab met at a stop: nothing focused, the first stop again, or a control and whether its focus shows. */
+export type FocusStop = null | "again" | { name: string; shows: boolean };
+
+/**
+ * Whether the focused element shows its focus: the control, what it holds
+ * and the boxes just around it look different once it loses the focus. Only
+ * what draws counts: an outline or a border with a width and a color, a
+ * shadow with a size and a color, a fill, the text's color and lines, and
+ * the opacity. It marks the element with `mark` and gives the focus back,
+ * so Tab goes on from there in every engine. It runs inside the page and is
+ * sent there as source, so it keeps every helper inside.
+ */
+export function focusStop(mark: string): FocusStop {
+  // Boxes inside and around the control that may show its focus.
+  const INSIDE = 40;
+  const AROUND = 3;
+  const el = document.activeElement;
+  if (!(el instanceof HTMLElement) || el === document.body) return null;
+  if (el.hasAttribute(mark)) return "again";
+
+  const alphaOf = (color: string) => {
+    if (color === "transparent") return 0;
+    const raw = color.match(/\/\s*([\d.]+%?)\s*\)$/)?.[1] ?? color.match(/^rgba\(.*,\s*([\d.]+)\)$/)?.[1];
+    if (!raw) return 1;
+    return raw.endsWith("%") ? parseFloat(raw) / 100 : parseFloat(raw);
+  };
+  // The shadows of a list, split at the commas outside a color's brackets.
+  const shadowsOf = (value: string) => {
+    const shadows: string[] = [];
+    let depth = 0;
+    let start = 0;
+    [...value].forEach((char, index) => {
+      if (char === "(") depth++;
+      else if (char === ")") depth--;
+      else if (char === "," && depth === 0) {
+        shadows.push(value.slice(start, index));
+        start = index + 1;
+      }
+    });
+    shadows.push(value.slice(start));
+    return shadows.map((shadow) => shadow.trim());
+  };
+  const drawnShadow = (shadow: string) => {
+    if (shadow === "none") return false;
+    const color = shadow.match(/[a-z-]+\([^)]*\)|transparent/)?.[0] ?? "";
+    const lengths = [...shadow.replace(color, "").matchAll(/-?[\d.]+px/g)].map((length) => parseFloat(length[0]));
+    return alphaOf(color) > 0 && lengths.some((length) => length !== 0);
+  };
+  const looks = (style: CSSStyleDeclaration) => {
+    const parts: string[] = [];
+    if (style.outlineStyle !== "none" && parseFloat(style.outlineWidth) > 0 && alphaOf(style.outlineColor) > 0) {
+      parts.push(`outline ${style.outlineStyle} ${style.outlineWidth} ${style.outlineColor} ${style.outlineOffset}`);
+    }
+    for (const side of ["top", "right", "bottom", "left"]) {
+      const width = parseFloat(style.getPropertyValue(`border-${side}-width`));
+      const color = style.getPropertyValue(`border-${side}-color`);
+      if (width > 0 && style.getPropertyValue(`border-${side}-style`) !== "none" && alphaOf(color) > 0) {
+        parts.push(`border ${side} ${width} ${color}`);
+      }
+    }
+    parts.push(`shadow ${shadowsOf(style.boxShadow).filter(drawnShadow).join(", ")}`);
+    parts.push(`fill ${alphaOf(style.backgroundColor) > 0 ? style.backgroundColor : "none"}`);
+    parts.push(`text ${style.color} ${style.textDecorationLine} ${style.opacity}`);
+    return parts.join("|");
+  };
+  const near: Element[] = [el, ...[...el.querySelectorAll("*")].slice(0, INSIDE)];
+  for (let node = el.parentElement, up = 0; node && up < AROUND; node = node.parentElement, up++) near.push(node);
+  const look = () =>
+    near
+      .flatMap((node) => [
+        getComputedStyle(node),
+        // A box before or after it draws only with content.
+        ...(["::before", "::after"] as const)
+          .map((pseudo) => getComputedStyle(node, pseudo))
+          .filter((style) => style.content !== "none" && style.content !== "normal"),
+      ])
+      .map(looks)
+      .join("\n");
+
+  const focused = look();
+  el.blur();
+  const shows = focused !== look();
+  el.setAttribute(mark, "");
+  el.focus({ preventScroll: true });
+  const name = (el.getAttribute("aria-label") ?? el.textContent ?? "").trim().replace(/\s+/g, " ").slice(0, INSIDE);
+  const path = [el, el.parentElement, el.parentElement?.parentElement]
+    .filter((node): node is HTMLElement => node !== null && node !== undefined)
+    .map((node) => node.tagName.toLowerCase())
+    .join(" < ");
+  return { name: `${name || el.tagName.toLowerCase()} (${path})`, shows };
+}
+
 /**
  * Measures the page as the window shows it now. It runs inside the page and
  * is sent there as source, so it imports nothing and keeps every helper and

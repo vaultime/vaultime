@@ -4,7 +4,7 @@
 import { expect, type Page, type TestInfo } from "@playwright/test";
 import { TEXT_SIZE_CHOICES_PERCENT } from "../src/lib/constants";
 import { CARD_ROOT, POPUP_ROOT, type SamplePopup } from "./popups";
-import { probe, type Finding } from "./probe";
+import { focusStop, probe, type Finding } from "./probe";
 
 export interface Size {
   name: string;
@@ -405,9 +405,7 @@ const MET = "data-layout-met";
 
 /**
  * Walks the page with Tab, as a player with a keyboard does, and fails for
- * a stop that shows nothing of the focus: the control, what it holds and the
- * boxes just around it look the same once it loses the focus. The focus then
- * goes back, so Tab goes on from there in every engine.
+ * a stop that shows nothing of the focus (see `focusStop`).
  */
 export async function checkFocus(page: Page, path: string, text: string, size: Size) {
   await page.setViewportSize({ width: size.width, height: size.height });
@@ -416,30 +414,7 @@ export async function checkFocus(page: Page, path: string, text: string, size: S
   let met = 0;
   for (let stop = 0; stop < FOCUS_STOPS; stop++) {
     await page.keyboard.press("Tab");
-    const seen = await page.evaluate((mark) => {
-      const el = document.activeElement;
-      if (!(el instanceof HTMLElement) || el === document.body) return null;
-      if (el.hasAttribute(mark)) return "again";
-      const PROPS = ["outline-style", "outline-width", "outline-color", "box-shadow", "background-color", "border-color", "color", "text-decoration-line", "opacity"];
-      const near = [el, ...[...el.querySelectorAll("*")].slice(0, 40)];
-      for (let node = el.parentElement, up = 0; node && up < 3; node = node.parentElement, up++) near.push(node);
-      const looks = () =>
-        near
-          .flatMap((node) => [getComputedStyle(node), getComputedStyle(node, "::after"), getComputedStyle(node, "::before")])
-          .map((style) => PROPS.map((prop) => style.getPropertyValue(prop)).join("|"))
-          .join("\n");
-      const focused = looks();
-      el.blur();
-      const shows = focused !== looks();
-      el.setAttribute(mark, "");
-      el.focus({ preventScroll: true });
-      const name = (el.getAttribute("aria-label") ?? el.textContent ?? "").trim().replace(/\s+/g, " ").slice(0, 40);
-      const path = [el, el.parentElement, el.parentElement?.parentElement]
-        .filter(Boolean)
-        .map((node) => node!.tagName.toLowerCase())
-        .join(" < ");
-      return { name: `${name || el.tagName.toLowerCase()} (${path})`, shows };
-    }, MET);
+    const seen = await page.evaluate(focusStop, MET);
     if (!seen) continue;
     if (seen === "again") break;
     met++;
