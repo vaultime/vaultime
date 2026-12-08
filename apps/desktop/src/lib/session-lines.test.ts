@@ -275,6 +275,14 @@ describe("sessionTrustNote", () => {
     expect(sessionTrustNote(played, [event(played.id, "started", {})])).toBeNull();
   });
 
+  it("says when a phone's times are a guess", () => {
+    const played = session(at(2026, 9, 29, 21, 0), 60);
+    const guessed = [event(played.id, "ended", { runtime_ms: HOUR_MS, clock_guessed: true })];
+    expect(sessionTrustNote(played, guessed)).toBe(
+      "The phone's clock may have been set while Vaultime could not follow it, so this play may show twice or at another time.",
+    );
+  });
+
   it("gives the reason of a correction and of a session added by hand", () => {
     const edited = session(at(2026, 9, 29, 21, 0), 30, { integrity_status: "edited" });
     const corrected = [

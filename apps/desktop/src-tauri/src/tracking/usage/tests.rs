@@ -251,6 +251,7 @@ fn an_evening_with_a_game_is_one_session_of_active_time() {
             sessions: 1,
             read_until_ms: Some(at(60)),
             waiting: vec![],
+            clock_guess: None,
         }
     );
 
@@ -378,6 +379,7 @@ fn a_game_still_in_front_waits_and_is_never_cut_in_two() {
                 until_ms: at(40),
                 in_front_ms: (20 + 15) * MINUTE,
             }],
+            clock_guess: None,
         }
     );
     let [held] = &all_sessions(&db)[..] else {
@@ -395,6 +397,7 @@ fn a_game_still_in_front_waits_and_is_never_cut_in_two() {
             sessions: 1,
             read_until_ms: Some(at(90)),
             waiting: vec![],
+            clock_guess: None,
         }
     );
     let [session] = &all_sessions(&db)[..] else {
@@ -424,6 +427,7 @@ fn a_session_that_just_ended_waits_until_nothing_can_join_it() {
                 until_ms: at(30),
                 in_front_ms: 30 * MINUTE,
             }],
+            clock_guess: None,
         }
     );
 
@@ -797,6 +801,7 @@ fn the_first_games_picked_bring_the_history_before_them() {
             sessions: 0,
             read_until_ms: None,
             waiting: vec![],
+            clock_guess: None,
         }
     );
     assert_eq!(
@@ -903,6 +908,7 @@ fn history_before_the_last_read_and_after_now_is_left_alone() {
             sessions: 0,
             read_until_ms: Some(at(120 + margin)),
             waiting: vec![],
+            clock_guess: None,
         }
     );
     assert!(all_sessions(&db).is_empty());
@@ -956,6 +962,7 @@ fn a_clock_that_ran_ahead_leaves_nothing_unread_once_it_is_back() {
             sessions: 1,
             read_until_ms: Some(at(60)),
             waiting: vec![],
+            clock_guess: None,
         }
     );
     let [session] = &all_sessions(&db)[..] else {
@@ -1011,6 +1018,7 @@ fn a_read_whose_place_moved_since_its_events_were_fetched_writes_nothing() {
             sessions: 0,
             read_until_ms: None,
             waiting: vec![],
+            clock_guess: None,
         }
     );
     assert!(all_sessions(&db).is_empty());

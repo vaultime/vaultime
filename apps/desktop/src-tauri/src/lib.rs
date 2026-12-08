@@ -384,6 +384,8 @@ fn command_handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'sta
         #[cfg(mobile)]
         phone::usage::read_usage,
         #[cfg(mobile)]
+        phone::usage::hide_clock_guess,
+        #[cfg(mobile)]
         phone::usage::list_phone_apps,
         #[cfg(mobile)]
         phone::usage::add_phone_games,

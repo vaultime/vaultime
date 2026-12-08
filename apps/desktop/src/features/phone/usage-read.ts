@@ -70,5 +70,5 @@ async function readOnce(refresh: Refresh) {
     await refresh().catch(logFailure("loading the library"));
     if (CAN.pairDevices) void syncPaired();
   }
-  noteUsage({ countedUntilMs: done.read_until_ms, waiting: done.waiting });
+  noteUsage({ countedUntilMs: done.read_until_ms, waiting: done.waiting, clockGuess: done.clock_guess ?? null });
 }

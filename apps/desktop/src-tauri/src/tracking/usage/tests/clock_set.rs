@@ -64,6 +64,17 @@ fn moved(events: &[RawUsageEvent], minutes: i64) -> Vec<RawUsageEvent> {
         .collect()
 }
 
+/// Whether one of `session_id`'s events says its times are a guess.
+fn guessed(db: &Database, session_id: &str) -> bool {
+    let events = db
+        .with_conn(|conn| crate::integrity::load_session_events(conn, session_id))
+        .unwrap();
+    events.iter().any(|event| {
+        serde_json::from_str::<serde_json::Value>(&event.payload_json).unwrap()["clock_guessed"]
+            == true
+    })
+}
+
 /// What the start of `session_id` notes.
 fn start_of(db: &Database, session_id: &str) -> serde_json::Value {
     let events = db
@@ -191,6 +202,7 @@ fn held_play_ends_at_set() {
         (evening.ended_at_wall.as_deref(), evening.runtime_ms),
         (Some(wall(30).as_str()), 30 * MINUTE)
     );
+    assert!(!guessed(&db, &evening.id) && !guessed(&db, &later.id));
     assert_eq!(later.started_at_wall, wall(98));
     assert_eq!(later.ended_at_wall.as_deref(), Some(wall(110).as_str()));
     assert_eq!(later.runtime_ms, 12 * MINUTE);
@@ -283,6 +295,7 @@ fn a_clock_set_back_past_the_place_reads_on_from_where_it_moved() {
         (Some(wall(-60).as_str()), 10 * MINUTE)
     );
     assert_eq!(start_of(&db, &rest.id)["clock_set_ms"], -120 * MINUTE);
+    assert!(!guessed(&db, &puzzle.id) && !guessed(&db, &rest.id));
     assert_sound(&db, &puzzle);
     assert_sound(&db, &rest);
 }
@@ -341,9 +354,8 @@ fn seconds_of_drift_keep_the_clock_android_keeps() {
     let started = &events_of(&db, &ids[0])[0];
     let payload: serde_json::Value = serde_json::from_str(&started.payload_json).unwrap();
     assert_eq!(payload["read_clock"], serde_json::json!(steady));
-    let kept =
-        crate::db::repo::settings::get_setting(&db, crate::constants::USAGE_READ_CLOCK_SETTING);
-    assert_eq!(kept.unwrap(), Some(serde_json::to_string(&steady).unwrap()));
+    let kept = db.with_conn(super::clock::stored_in).unwrap().unwrap();
+    assert_eq!(kept.clock, steady);
 
     // Another second and a half makes three, which Android applies to its
     // whole history, and the read follows from the clock it kept.

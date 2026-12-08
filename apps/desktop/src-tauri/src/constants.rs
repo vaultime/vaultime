@@ -363,6 +363,9 @@ pub const USAGE_READ_PACKAGES_SETTING: &str = "usage_read_packages";
 /// `USAGE_READ_UNTIL_SETTING` counted in, so the next read follows a change
 /// of the clock. A restore drops it with the place.
 pub const USAGE_READ_CLOCK_SETTING: &str = "usage_read_clock";
+/// Setting with where play lies that a phone wrote with times it could only
+/// guess, as JSON, which Home names until the player hides it.
+pub const USAGE_CLOCK_GUESS_SETTING: &str = "usage_clock_guess";
 /// Largest change of a phone's clock that a read leaves alone, keeping the
 /// clock it counted in before, as Android moves its stored usage history
 /// only for a larger one. Same as `CLOCK_SET_MS` in `PhoneClock.kt`, which

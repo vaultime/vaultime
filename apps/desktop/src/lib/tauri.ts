@@ -75,6 +75,7 @@ import type {
   TrimPreview,
   UpdateGameInput,
   UsageRead,
+  ClockGuess,
   WindowLook,
   WindowSizeChoice,
   WindowSizeState,
@@ -532,6 +533,15 @@ export async function removeUnsavedDocument(uri: string): Promise<void> {
 /** On a phone, reads play from the usage history since the last read. */
 export async function readUsage(): Promise<UsageRead> {
   return invoke<UsageRead>("read_usage");
+}
+
+/**
+ * On a phone, takes away the line about play whose times a read guessed while
+ * it still names `shown`, the play the page showed it for, and gives what it
+ * names after, so play a read named meanwhile keeps its line.
+ */
+export async function hideClockGuess(shown: ClockGuess): Promise<ClockGuess | null> {
+  return invoke<ClockGuess | null>("hide_clock_guess", { shown });
 }
 
 /** On a phone, the apps to pick games from, games first. */

@@ -25,6 +25,8 @@ struct Start {
 struct Phone {
     starts: Vec<Start>,
     log: Vec<String>,
+    /// Whether Vaultime is stopped, so the phone notes nothing.
+    stopped: bool,
 }
 
 impl Phone {
@@ -33,6 +35,7 @@ impl Phone {
         let mut phone = Self {
             starts: Vec::new(),
             log: Vec::new(),
+            stopped: false,
         };
         phone.begin(BOOT, -DAY, -DAY);
         phone
@@ -53,6 +56,9 @@ impl Phone {
     }
 
     fn note(&mut self, name: &str, minutes: i64) {
+        if self.stopped {
+            return;
+        }
         let start = self.current();
         let line = format!(
             "{name} {} {} {} .",
@@ -61,6 +67,28 @@ impl Phone {
             (minutes - start.began) * MINUTE
         );
         self.log.push(line);
+    }
+
+    /// Vaultime force stopped, so Android tells it nothing.
+    fn stop(&mut self) {
+        self.stopped = true;
+    }
+
+    /// Vaultime opened again at `minutes`, which notes the clock: as seen
+    /// in a start the log has no line of, else as after a stop.
+    fn open(&mut self, minutes: i64) {
+        self.stopped = false;
+        let boot = self.current().boot;
+        let prefix = format!(" {boot} ");
+        let seen = self.log.iter().any(|line| line.contains(&prefix));
+        self.note(if seen { "stopped" } else { "seen" }, minutes);
+    }
+
+    /// Its clock set `by` minutes with the note of it failing, as on a full
+    /// disk, which removes the log.
+    fn set_failing(&mut self, by: i64) {
+        self.starts.last_mut().unwrap().last += by;
+        self.log.clear();
     }
 
     /// Its clock set `by` minutes at `minutes`.
@@ -143,6 +171,25 @@ impl Phone {
     }
 }
 
+/// Whether one of `session_id`'s events says its times are a guess.
+fn guessed(db: &Database, session_id: &str) -> bool {
+    let events = db
+        .with_conn(|conn| crate::integrity::load_session_events(conn, session_id))
+        .unwrap();
+    events.iter().any(|event| {
+        serde_json::from_str::<serde_json::Value>(&event.payload_json).unwrap()["clock_guessed"]
+            == true
+    })
+}
+
+/// That `read` names no guessed play and no session holds guessed times.
+fn assert_followed(db: &Database, read: &UsageRead) {
+    assert_eq!(read.clock_guess, None);
+    for session in all_sessions(db) {
+        assert!(!guessed(db, &session.id), "{session:?}");
+    }
+}
+
 fn starts(db: &Database) -> Vec<String> {
     all_sessions(db)
         .into_iter()
@@ -194,12 +241,176 @@ fn spans(db: &Database, session_id: &str) -> Vec<(i64, i64)> {
 }
 
 #[test]
+fn stopped_phone_names_guessed_play() {
+    let (db, _) = phone_with(&[GAME]);
+    let mut phone = Phone::new();
+    assert_eq!(phone.read(&db, evening, 45).sessions, 1);
+
+    // Vaultime stopped, a day ahead at 20:50, started again at 21:00 and
+    // opened at 21:10. The evening comes again a day later, which the read
+    // cannot tell from new play, so it writes it, notes the guess and says
+    // where.
+    phone.stop();
+    phone.set(50, DAY);
+    phone.restart(60);
+    phone.open(70);
+    let read = phone.read(&db, evening, 90);
+    assert_eq!(read.sessions, 1);
+    let named = ClockGuess::of([(at(DAY), at(DAY + 30))]);
+    assert_eq!(read.clock_guess.as_ref(), Some(&named));
+    let [first, copy] = all_sessions(&db).try_into().unwrap();
+    assert_eq!(copy.started_at_wall, wall(DAY));
+    assert!(guessed(&db, &copy.id) && !guessed(&db, &first.id));
+
+    // The line stays until the player hides it, and hiding the line for
+    // other days than it names now keeps it.
+    assert_eq!(
+        phone.read(&db, evening, 100).clock_guess.as_ref(),
+        Some(&named)
+    );
+    let other = ClockGuess::of([(at(0), at(30))]);
+    assert_eq!(hide_clock_guess(&db, other).unwrap().as_ref(), Some(&named));
+
+    // The same once more, two days on, is named apart from it.
+    phone.stop();
+    phone.set(120, DAY);
+    phone.restart(130);
+    phone.open(140);
+    let read = phone.read(&db, evening, 160);
+    assert_eq!(read.sessions, 1);
+    let both = ClockGuess::of([(at(DAY), at(DAY + 30)), (at(2 * DAY), at(2 * DAY + 30))]);
+    assert_eq!(both.plays.len(), 2);
+    assert_eq!(read.clock_guess.as_ref(), Some(&both));
+    assert_eq!(hide_clock_guess(&db, both).unwrap(), None);
+    assert_eq!(phone.read(&db, evening, 170).clock_guess, None);
+}
+
+#[test]
+fn unseen_sets_flag_their_play() {
+    let (db, _) = phone_with(&[GAME, PUZZLE]);
+    let mut phone = Phone::new();
+    assert_eq!(phone.read(&db, evening, 45).sessions, 1);
+
+    // Vaultime stopped, an hour ahead at 20:50, the puzzle from 21:00 to
+    // 21:10, back by an hour at 21:15 and opened at 21:20. Nothing tells
+    // when the clock was set, so the puzzle keeps the times Android lists.
+    phone.stop();
+    phone.set(50, 60);
+    phone.set(75, -60);
+    phone.open(80);
+    let later = |phone: &Phone| {
+        let mut history = evening(phone);
+        history.extend([resumed(phone.at(60), PUZZLE), paused(phone.at(70), PUZZLE)]);
+        history
+    };
+    let read = phone.read(&db, later, 90);
+    assert_eq!(read.sessions, 1);
+    assert_eq!(read.clock_guess, Some(ClockGuess::of([(at(60), at(70))])));
+    let puzzle = &all_sessions(&db)[1];
+    assert_eq!(puzzle.started_at_wall, wall(60));
+    assert!(guessed(&db, &puzzle.id));
+}
+
+#[test]
+fn first_read_names_no_guess() {
+    let (db, _) = phone_with(&[GAME]);
+    // Vaultime installed and opened at 20:40, so its log begins then.
+    let mut phone = Phone::new();
+    phone.log.clear();
+    phone.open(40);
+    let read = phone.read(&db, evening, 45);
+    assert_eq!((read.sessions, read.clock_guess), (1, None));
+}
+
+#[test]
+fn fresh_install_names_earlier_start() {
+    let (db, _) = phone_with(&[GAME]);
+    // Played from 20:00 to 20:30, started again at 20:40, played from 20:45
+    // to 20:48, and Vaultime installed and opened at 20:50, so its log
+    // begins then. The evening lies in a start it has no line of.
+    let mut phone = Phone::new();
+    phone.restart(40);
+    phone.log.clear();
+    phone.open(50);
+    let later = |phone: &Phone| {
+        let mut history = evening(phone);
+        history.extend([resumed(phone.at(45), GAME), paused(phone.at(48), GAME)]);
+        history
+    };
+    let read = phone.read(&db, later, 60);
+    assert_eq!(read.sessions, 2);
+    assert_eq!(read.clock_guess, Some(ClockGuess::of([(at(0), at(30))])));
+    let [earlier, current] = all_sessions(&db).try_into().unwrap();
+    assert!(guessed(&db, &earlier.id) && place_of(&db, &earlier.id).is_none());
+    assert!(!guessed(&db, &current.id) && place_of(&db, &current.id).is_some());
+}
+
+#[test]
+fn read_keeps_line_of_clock() {
+    let (db, _) = phone_with(&[GAME]);
+    let mut phone = Phone::new();
+    // Vaultime first looked at the clock at 19:50.
+    phone.log.clear();
+    phone.open(-10);
+    assert_eq!(phone.read(&db, evening, 45).sessions, 1);
+
+    // A read at 20:50 takes the time, the clock is set an hour ahead, and
+    // the read finds the new clock and the phone's line of the set.
+    let now = phone.at(50);
+    phone.set(50, 60);
+    let log = ClockLog::parse(&phone.log.join("\n"));
+    let start = read_start(&db, Some(phone.clock()), &log, now).unwrap();
+    read(
+        &db,
+        PHONE,
+        start,
+        Some(phone.clock()),
+        &evening(&phone),
+        now,
+    )
+    .unwrap();
+    let kept = || db.with_conn(super::clock::stored_in).unwrap().unwrap();
+    assert_eq!(kept().since_boot_ms, Some((DAY + 50) * MINUTE));
+    assert_eq!(phone.read(&db, evening, 70).clock_guess, None);
+
+    // One that finds no line of its clock keeps a time before every line.
+    let start = read_start(&db, Some(phone.clock()), &NO_LOG, phone.at(80)).unwrap();
+    read(&db, PHONE, start, Some(phone.clock()), &[], phone.at(80)).unwrap();
+    assert_eq!(kept().since_boot_ms, Some(super::clock::UNNOTED_MS));
+}
+
+#[test]
+fn failed_note_breaks_follow() {
+    let (db, _) = phone_with(&[GAME, PUZZLE]);
+    let mut phone = Phone::new();
+    assert_eq!(phone.read(&db, evening, 45).sessions, 1);
+
+    // A day ahead at 20:50 with its note failing, the puzzle from 20:52 to
+    // 20:58, back at 21:00, which begins the log anew with the clock the
+    // last read kept, and read at 21:10. That line came after the read, so
+    // nothing tells where the puzzle was played.
+    phone.set_failing(DAY);
+    phone.set(60, -DAY);
+    let later = |phone: &Phone| {
+        let mut history = evening(phone);
+        history.extend([resumed(phone.at(52), PUZZLE), paused(phone.at(58), PUZZLE)]);
+        history
+    };
+    let read = phone.read(&db, later, 70);
+    assert_eq!(read.sessions, 1);
+    assert_eq!(read.clock_guess, Some(ClockGuess::of([(at(52), at(58))])));
+    assert!(guessed(&db, &all_sessions(&db)[1].id));
+}
+
+#[test]
 fn unread_play_keeps_shown_times() {
     let (db, _) = phone_with(&[GAME]);
     let mut phone = Phone::new();
     // A day ahead at 20:40, after the evening, and read at 21:00.
     phone.set(40, DAY);
-    assert_eq!(phone.read(&db, evening, 60).sessions, 1);
+    let read = phone.read(&db, evening, 60);
+    assert_eq!(read.sessions, 1);
+    assert_followed(&db, &read);
     let [session] = all_sessions(&db).try_into().unwrap();
     assert_eq!(session.started_at_wall, wall(0));
     assert_eq!(session.ended_at_wall.as_deref(), Some(wall(30).as_str()));
@@ -229,7 +440,9 @@ fn set_between_stretches_splits() {
     let mut phone = Phone::new();
     // A day ahead at 20:32, between the two stretches, read at 21:10.
     phone.set(32, DAY);
-    assert_eq!(phone.read(&db, |phone| twice(phone, 34), 70).sessions, 2);
+    let read = phone.read(&db, |phone| twice(phone, 34), 70);
+    assert_eq!(read.sessions, 2);
+    assert_followed(&db, &read);
     let [before, after] = all_sessions(&db).try_into().unwrap();
     assert_eq!(bounds(&before), (wall(0), Some(wall(30)), 30 * MINUTE));
     assert_eq!(
@@ -461,7 +674,9 @@ fn set_then_restart_counts_once() {
         history.extend([resumed(phone.at(65), PUZZLE), paused(phone.at(75), PUZZLE)]);
         history
     };
-    assert_eq!(phone.read(&db, later, 90).sessions, 1);
+    let read = phone.read(&db, later, 90);
+    assert_eq!(read.sessions, 1);
+    assert_followed(&db, &read);
     assert_eq!(starts(&db), [wall(0), wall(DAY + 65)]);
     assert_eq!(read_until(&db).unwrap(), Some(at(DAY + 90)));
     for session in all_sessions(&db) {
@@ -501,7 +716,9 @@ fn two_restarts_follow_each_set() {
         history.extend([resumed(phone.at(70), PUZZLE), paused(phone.at(80), PUZZLE)]);
         history
     };
-    assert_eq!(phone.read(&db, later, 100).sessions, 1);
+    let read = phone.read(&db, later, 100);
+    assert_eq!(read.sessions, 1);
+    assert_followed(&db, &read);
     assert_eq!(phone.read(&db, later, 110).sessions, 0);
     assert_eq!(starts(&db), [wall(0), wall(DAY + 10)]);
 }
@@ -525,7 +742,9 @@ fn held_play_ends_at_restart_set() {
     };
     // The evening ends at its checkpoint, and the clock showed the second
     // stretch as 21:35 to 21:50, in a session of its own.
-    assert_eq!(phone.read(&db, again, 80).sessions, 2);
+    let read = phone.read(&db, again, 80);
+    assert_eq!(read.sessions, 2);
+    assert_followed(&db, &read);
     let [evening, later] = all_sessions(&db).try_into().unwrap();
     assert_eq!(bounds(&evening), (wall(0), Some(wall(30)), 30 * MINUTE));
     assert_eq!(bounds(&later), (wall(95), Some(wall(110)), 15 * MINUTE));
@@ -637,4 +856,55 @@ fn log_less_read_places_current_start() {
     let [before, after] = all_sessions(&db).try_into().unwrap();
     assert_eq!(place_of(&db, &before.id), None);
     assert_eq!(place_of(&db, &after.id), Some((BOOT + 1, 10 * MINUTE)));
+}
+
+#[test]
+fn restart_play_beside_old_read() {
+    let (db, _) = phone_with(&[GAME]);
+    let mut phone = Phone::new();
+    assert_eq!(phone.read(&db, evening, 45).sessions, 1);
+
+    // Vaultime stopped, two hours back at 20:50, started again at 21:00 and
+    // opened at 21:10. Played from 22:00 to 22:30, which the clock showed as
+    // 20:00 to 20:30, where the read cannot tell that the evening lies no
+    // more, and read at 23:00. The play lies in the start that runs now,
+    // where the evening never was, so the read writes it.
+    phone.stop();
+    phone.set(50, -120);
+    phone.restart(60);
+    phone.open(70);
+    let later = |phone: &Phone| {
+        let mut history = evening(phone);
+        history.extend([resumed(phone.at(120), GAME), paused(phone.at(150), GAME)]);
+        history
+    };
+    let read = phone.read(&db, later, 180);
+    assert_eq!(read.sessions, 1);
+    assert_followed(&db, &read);
+    let mut places = Vec::new();
+    for session in all_sessions(&db) {
+        assert_eq!(bounds(&session), (wall(0), Some(wall(30)), 30 * MINUTE));
+        places.push(place_of(&db, &session.id));
+    }
+    places.sort_unstable();
+    assert_eq!(
+        places,
+        [Some((BOOT, DAY * MINUTE)), Some((BOOT + 1, 60 * MINUTE))]
+    );
+}
+
+#[test]
+fn stopped_restart_writes_nothing_twice() {
+    let (db, _) = phone_with(&[GAME]);
+    let mut phone = Phone::new();
+    assert_eq!(phone.read(&db, evening, 45).sessions, 1);
+
+    // Vaultime stopped, started again at 20:50 and opened at 21:00, the
+    // clock as it was. The read cannot follow the start before and has no
+    // place of the evening, which it finds where Android lists it still.
+    phone.stop();
+    phone.restart(50);
+    phone.open(60);
+    assert_eq!(phone.read(&db, evening, 70).sessions, 0);
+    assert_eq!(all_sessions(&db).len(), 1);
 }

@@ -3,7 +3,7 @@
 
 // The phone of the preview: usage access, its apps and the games picked from them.
 
-import { ANDROID_LAUNCHER } from "@/lib/constants";
+import { ANDROID_LAUNCHER, DAY_MS } from "@/lib/constants";
 import { addGame, allGames } from "@/dev/mock/library";
 import { now, params } from "@/dev/mock/scenario";
 import type { Game, PhoneApp, UsageRead } from "@/lib/types";
@@ -22,6 +22,8 @@ const APPS: Omit<PhoneApp, "in_library">[] = [
 
 // Off with `access=off` until the page opens Android's settings.
 let access = params.get("access") !== "off";
+/** Whether the line about play whose times were a guess was hidden. */
+let guessHidden = false;
 
 function packageOf(game: Game): string | null {
   try {
@@ -55,7 +57,8 @@ export const mockPhone = {
     });
   },
   // Holds back a few minutes of the first phone game, as a read does right after play, so the layout
-  // checks measure the bar about it. `waiting=0` holds nothing back, as the store pictures ask.
+  // checks measure the bar about it. `waiting=0` holds nothing back, as the store pictures ask. It also
+  // names two days of play whose times were a guess, until hidden, which `clockguess=0` leaves out.
   read(): UsageRead {
     const counting = access && phoneGames().length > 0;
     const first = phoneGames()[0];
@@ -63,6 +66,16 @@ export const mockPhone = {
       counting && first && params.get("waiting") !== "0"
         ? [{ game_id: first.id, from_ms: now - 6 * 60_000, until_ms: now - 60_000, in_front_ms: 5 * 60_000 }]
         : [];
-    return { sessions: 0, read_until_ms: counting ? (waiting[0]?.from_ms ?? now) : null, waiting };
+    const guessed = counting && params.get("clockguess") !== "0" && !guessHidden;
+    return {
+      sessions: 0,
+      read_until_ms: counting ? (waiting[0]?.from_ms ?? now) : null,
+      waiting,
+      ...(guessed ? { clock_guess: { plays: [{ from_ms: now - 3 * DAY_MS, until_ms: now - 2 * DAY_MS }] } } : {}),
+    };
+  },
+  hideGuess(): null {
+    guessHidden = true;
+    return null;
   },
 };

@@ -222,9 +222,21 @@ impl ClockLog {
     /// Whether its newest line of `clock`'s start notes `clock`, give or
     /// take a change Android leaves alone.
     pub fn holds(&self, clock: PhoneClock) -> bool {
-        self.newest_in(clock.boot).is_some_and(|noted| {
-            noted.started_ms.abs_diff(clock.started_ms) <= USAGE_CLOCK_SET_MS.unsigned_abs()
-        })
+        self.noted_at(clock).is_some()
+    }
+
+    /// How long after the phone's start the line that holds `clock` was
+    /// written, see `holds`, None where no line holds it.
+    pub(super) fn noted_at(&self, clock: PhoneClock) -> Option<i64> {
+        self.lines
+            .iter()
+            .rev()
+            .find(|line| line.clock.boot == clock.boot)
+            .filter(|line| {
+                line.clock.started_ms.abs_diff(clock.started_ms)
+                    <= USAGE_CLOCK_SET_MS.unsigned_abs()
+            })
+            .map(|line| line.since_boot_ms)
     }
 
     /// The newest clock it notes in the phone's start `boot`.
@@ -250,6 +262,19 @@ impl ClockLog {
         }
         let mut parts: Vec<Part> = Vec::new();
         let mut from_ms = i64::MAX;
+        let opening = starts
+            .first()
+            .filter(|start| !start.lines.is_empty())
+            .map(|start| Opening {
+                boot: start.boot,
+                from_start: start.from_start && !start.doubtful,
+                noted: start
+                    .lines
+                    .iter()
+                    .map(|line| (line.clock.started_ms, line.since_boot_ms))
+                    .collect(),
+                earlier: start.earlier.clone(),
+            });
         for (index, start) in starts.iter().enumerate() {
             let last = start.last_ms(now);
             // Where the start began in the clock now.
@@ -315,6 +340,7 @@ impl ClockLog {
         Following {
             now,
             from_ms,
+            opening,
             parts,
             doubtful: starts
                 .iter()
@@ -460,11 +486,26 @@ pub(super) struct Following {
     now: PhoneClock,
     /// From where in the clock now the log places what Android lists.
     from_ms: i64,
+    /// The first start it follows.
+    opening: Option<Opening>,
     /// The parts of the starts it follows, oldest first.
     parts: Vec<Part>,
     /// The counts of starts it follows that hold more than one start, see
     /// `Started::doubtful`.
     doubtful: Vec<i64>,
+}
+
+/// The first start the clock log follows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Opening {
+    boot: i64,
+    /// Whether the log follows it from the phone's start, never where its
+    /// count holds two starts, see `Started::doubtful`.
+    from_start: bool,
+    /// The clock and the time since the phone's start of each of its lines.
+    noted: Vec<(i64, i64)>,
+    /// The clocks the lines of earlier starts under its count note.
+    earlier: Vec<i64>,
 }
 
 /// A part of a start of the phone in which its clock stayed the same, as far
@@ -519,6 +560,36 @@ impl Following {
         }
     }
 
+    /// Whether the log follows what a read recorded in the clock `earlier`,
+    /// so no set it missed lies between that read and the log: the start of
+    /// that clock is one it follows after the first, or the first, which it
+    /// follows from the phone's start or where a line notes that clock, at
+    /// or before the read where `earlier` says when it ran.
+    pub(super) fn follows(&self, earlier: Kept) -> bool {
+        let Some(opening) = &self.opening else {
+            return false;
+        };
+        let clock = earlier.clock;
+        if clock.boot != opening.boot {
+            return clock.boot > opening.boot && clock.boot <= self.now.boot;
+        }
+        let notes = |started_ms: i64| {
+            started_ms.abs_diff(clock.started_ms) <= USAGE_CLOCK_SET_MS.unsigned_abs()
+        };
+        // Of a count that holds two starts, a clock an earlier one notes
+        // may have run in it.
+        if opening.earlier.iter().any(|&started_ms| notes(started_ms)) {
+            return false;
+        }
+        opening.from_start
+            || opening.noted.iter().any(|&(started_ms, since_boot_ms)| {
+                notes(started_ms)
+                    && earlier
+                        .since_boot_ms
+                        .is_none_or(|read| since_boot_ms <= read)
+            })
+    }
+
     /// The moments in the clock now between `from_ms` and `to_ms` where the
     /// clock changed, or where the log began or its sureness changed, so
     /// each stretch between two of them lies in one clock.
@@ -534,9 +605,26 @@ impl Following {
     }
 }
 
+/// The time since the phone's start a read keeps for the line that held its
+/// clock where no line did: before every line, as no line notes a negative
+/// time.
+pub(super) const UNNOTED_MS: i64 = -1;
+
+/// The clock a read counted in, kept beside where it stopped, and how long
+/// after the phone's start the line of the clock log was written that held
+/// that clock as the read found it, `UNNOTED_MS` where none did, which reads
+/// before this field kept no note of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct Kept {
+    #[serde(flatten)]
+    pub(super) clock: PhoneClock,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) since_boot_ms: Option<i64>,
+}
+
 /// The clock of the read that set where the last read stopped, None when
 /// that read had none.
-pub(super) fn stored_in(conn: &Connection) -> Result<Option<PhoneClock>> {
+pub(super) fn stored_in(conn: &Connection) -> Result<Option<Kept>> {
     let value: Option<String> = conn
         .query_row(
             "SELECT value FROM settings WHERE key = ?1",
@@ -549,7 +637,7 @@ pub(super) fn stored_in(conn: &Connection) -> Result<Option<PhoneClock>> {
 
 /// Keeps `clock` beside where a read stopped, or drops the one kept before
 /// when the read had none.
-pub(super) fn store_in(conn: &Connection, clock: Option<PhoneClock>) -> Result<()> {
+pub(super) fn store_in(conn: &Connection, clock: Option<Kept>) -> Result<()> {
     let Some(clock) = clock else {
         conn.execute(
             "DELETE FROM settings WHERE key = ?1",
@@ -582,6 +670,14 @@ mod tests {
 
     fn clock(boot: i64, started_ms: i64) -> PhoneClock {
         PhoneClock { boot, started_ms }
+    }
+
+    /// A clock kept by a read that noted no time since the start.
+    fn kept(boot: i64, started_ms: i64) -> Kept {
+        Kept {
+            clock: clock(boot, started_ms),
+            since_boot_ms: None,
+        }
     }
 
     #[test]
@@ -771,6 +867,21 @@ mod tests {
     }
 
     #[test]
+    fn uncounted_start_follows_newest() {
+        let twice = log(&[line("start", 7, START), line("start", 7, START + DAY)]);
+        let following = twice.follow(clock(7, START + DAY));
+        assert!(following.follows(kept(7, START + DAY)));
+        assert!(!following.follows(kept(7, START)), "the earlier start");
+        assert!(
+            !following.follows(kept(7, START + HOUR)),
+            "a clock no line notes"
+        );
+        // A clock both starts note may have run in either.
+        let close = log(&[line("start", 7, START), line("start", 7, START + 1_000)]);
+        assert!(!close.follow(clock(7, START)).follows(kept(7, START)));
+    }
+
+    #[test]
     fn follow_places_each_moment() {
         const MINUTE: i64 = 60_000;
         // A day ahead an hour after the start, an hour back at a moment
@@ -801,6 +912,8 @@ mod tests {
             "while stopped"
         );
         assert_eq!(shown(200).known, Known::Sure);
+        assert!(following.follows(kept(7, START + DAY)));
+        assert!(!following.follows(kept(6, START)), "before the log");
         assert_eq!(
             following.cuts(listed(0), listed(200)),
             [listed(60), listed(120), listed(180)]
@@ -818,6 +931,36 @@ mod tests {
             (shown.at_ms, shown.known),
             (START + 50 * MINUTE, Known::BeforeLog)
         );
+        // A clock of that start other than the first line's may lie before a
+        // set the log missed.
+        assert!(late.follow(clock(7, START)).follows(kept(7, START + 1_000)));
+        assert!(!late.follow(clock(7, START)).follows(kept(7, START - HOUR)));
+        let set_after = log(&[
+            noted("seen", 7, START, 100),
+            noted("set", 7, START + HOUR, 200),
+        ]);
+        assert!(
+            set_after
+                .follow(clock(7, START + HOUR))
+                .follows(kept(7, START + HOUR))
+        );
+        assert!(
+            !ClockLog::EMPTY
+                .follow(clock(7, START))
+                .follows(kept(7, START))
+        );
+        // A line of the read's clock written after the read, as when the
+        // note of a set between failed and took the log with it.
+        let after_read = Kept {
+            since_boot_ms: Some(150 * MINUTE),
+            ..kept(7, START + HOUR)
+        };
+        assert!(!set_after.follow(clock(7, START + HOUR)).follows(after_read));
+        let read_later = Kept {
+            since_boot_ms: Some(250 * MINUTE),
+            ..after_read
+        };
+        assert!(set_after.follow(clock(7, START + HOUR)).follows(read_later));
     }
 
     #[test]
@@ -904,7 +1047,10 @@ mod tests {
     #[test]
     fn keeps_the_clock_beside_the_place_and_drops_it_without_one() {
         let db = crate::db::connection::Database::open_in_memory().unwrap();
-        let clock = PhoneClock::new(3, START, 1_000);
+        let clock = Kept {
+            clock: PhoneClock::new(3, START, 1_000),
+            since_boot_ms: Some(1_000),
+        };
         db.with_conn(|conn| {
             assert_eq!(stored_in(conn)?, None);
             store_in(conn, Some(clock))?;
@@ -913,6 +1059,10 @@ mod tests {
             assert_eq!(stored_in(conn)?, None);
             settings::put_setting(conn, USAGE_READ_CLOCK_SETTING, "not a clock")?;
             assert_eq!(stored_in(conn)?, None);
+            // As a read before the time since the start was kept left it.
+            let older = serde_json::to_string(&clock.clock).unwrap();
+            settings::put_setting(conn, USAGE_READ_CLOCK_SETTING, &older)?;
+            assert_eq!(stored_in(conn)?.map(|kept| kept.since_boot_ms), Some(None));
             Ok(())
         })
         .unwrap();

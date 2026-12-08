@@ -41,7 +41,8 @@
 // Devices at home leaves out the line that asks for Nearby devices.
 // ?pausing=0 has Android never pause Vaultime, so a phone's Home leaves out
 // the line about it, as the store pictures show it. ?waiting=0 has a phone's
-// read hold no play back, so Home leaves out the line about that too.
+// read hold no play back, so Home leaves out the line about that too, and
+// ?clockguess=0 leaves out the line about play that may show twice.
 // ?offline=1 leaves the cloud server out of reach. ?cloud=off turns cloud
 // backup off, so the Cloud page leaves the menu, and ?cloudfresh=1 leaves the
 // switch unset, as on a PC from before it.
@@ -607,6 +608,8 @@ mockIPC((cmd, payload) => {
       return mockPhone.openAccess();
     case "read_usage":
       return mockPhone.read();
+    case "hide_clock_guess":
+      return mockPhone.hideGuess();
     case "pauses_when_unused":
       // So the layout checks measure the line that says so.
       return params.get("pausing") !== "0";

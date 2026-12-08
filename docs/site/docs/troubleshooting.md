@@ -23,6 +23,12 @@ Add it by hand with **Add a game** and pick its program. Discovery reads the com
 
 Android 15 and later hold usage access back for an app installed from a file, like `Vaultime.apk` from the website, and say they denied the access or keep its switch grey. Once you tapped **Give usage access** in the setup of Vaultime or **Allow usage access** on Home, either one offers **Open App info**, which opens App info for Vaultime. There, tap the menu in its corner, choose **Allow restricted settings** and confirm, then turn usage access on again. The menu shows this choice only after Android refused once.
 
+### Home says play may show twice
+
+On a phone, Home says "This device's clock may have been set while Vaultime could not follow it, so play from 3 to 5 December may show twice." Android tells Vaultime each time the phone starts and each time its clock is set, also while Vaultime is closed, but not while it is force stopped, in App info or by a phone that does so to save battery, until you open it again. Before Vaultime was set up or updated to a version that follows the clock, nothing told it either, and a phone whose storage ran full may have kept Vaultime from noting it. If the phone restarted or its clock was set meanwhile, Vaultime cannot tell how far Android moved the times of the play it read before. Play it then reads from those days keeps the times Android lists, and its lines in the journal say the times may be off. Play that Android lists at the time of play Vaultime read before counts as that play, so the same time is never written twice.
+
+Check those days in the journal. A session that shows the same play as one before it, at another time, can lose its time on the phone with **Correct the time** and **Take out all its time** once it ended, see [Correct a session](journal-and-stats.md#correct-a-session). Then pick **Hide** on Home. To keep it from happening, leave Vaultime running in the background and turn off any setting that force stops apps.
+
 ### A game runs but no session starts
 
 - Open the game's page and check the program under Tracking. After an update or a move to another drive the game may start from a new path. **Edit** points it at the right one.

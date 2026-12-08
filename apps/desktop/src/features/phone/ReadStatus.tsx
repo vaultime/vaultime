@@ -7,6 +7,7 @@ import { DEVICE } from "@/lib/platform";
 import * as api from "@/lib/tauri";
 import { formatMomentOnDay } from "@/lib/time";
 import { cn, logFailure } from "@/lib/utils";
+import { ClockGuessNotice } from "./ClockGuessNotice";
 import { PauseNotice } from "./PauseNotice";
 import { RestrictedAccessNotice } from "./RestrictedAccessNotice";
 import { useUsageStatus } from "./usage-status";
@@ -19,8 +20,9 @@ function CountedUntil({ ms }: { ms: number }) {
 /**
  * Where the phone's count of play stands, in place of a live session, which
  * a phone never sees: up to when the usage history is read, or that Vaultime
- * may not read it yet, with the way to allow it, and whether Android would
- * stop its daily copy.
+ * may not read it yet, with the way to allow it, whether Android would stop
+ * its daily copy, and play that may show twice after the clock was set while
+ * Vaultime could not follow it.
  */
 export function ReadStatus({ className }: { className?: string }) {
   const { access, countedUntilMs } = useUsageStatus();
@@ -53,6 +55,7 @@ export function ReadStatus({ className }: { className?: string }) {
         </>
       )}
       {access !== false && <PauseNotice className="basis-full" />}
+      <ClockGuessNotice className="basis-full" />
     </div>
   );
 }

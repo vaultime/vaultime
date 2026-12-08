@@ -372,6 +372,7 @@ export function sessionTrustNote(session: Session, events: SessionEvent[]): stri
   const notes: string[] = [];
   let gapMs = 0;
   let clockSetMs: number | null = null;
+  let clockGuessed = false;
 
   for (const event of events) {
     if (event.session_id !== session.id) continue;
@@ -386,6 +387,7 @@ export function sessionTrustNote(session: Session, events: SessionEvent[]): stri
     if (event.event_type === "started" && typeof payload?.clock_set_ms === "number") {
       clockSetMs = payload.clock_set_ms;
     }
+    if (payload?.clock_guessed === true) clockGuessed = true;
     const withReason = (lead: string) => `${lead}${quotedReason(playerReason(payload))}.`;
     if (event.event_type === "corrected") {
       const previousMs = previousRuntimeMs(payload);
@@ -410,5 +412,8 @@ export function sessionTrustNote(session: Session, events: SessionEvent[]): stri
   if (notes.length === 0 && status === "recovered") notes.push("Rebuilt after an unclean exit.");
   if (gapMs >= MINUTE_MS) notes.push(`${formatHoursMinutes(gapMs)} of sleep or pause left out.`);
   if (clockSetMs !== null) notes.push(clockSetNote(clockSetMs));
+  if (clockGuessed) {
+    notes.push("The phone's clock may have been set while Vaultime could not follow it, so this play may show twice or at another time.");
+  }
   return notes.length > 0 ? notes.join(" ") : null;
 }

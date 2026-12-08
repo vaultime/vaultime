@@ -184,6 +184,7 @@ pub(crate) fn read_now(usage: &Usage, db: &Database, context: &AppContext) -> Re
             sessions: 0,
             read_until_ms: usage::read_until(db)?,
             waiting: Vec::new(),
+            clock_guess: usage::clock_guess(db)?,
         });
     }
     // Without it the read still counts, its play only does not meet the
@@ -263,6 +264,16 @@ pub fn read_usage(
     context: State<'_, AppContext>,
 ) -> Result<UsageRead> {
     read_now(&usage, &db, &context)
+}
+
+/// Takes away the line about play whose times a read guessed while it still
+/// names `shown`, and says what it names after.
+#[tauri::command(async)]
+pub fn hide_clock_guess(
+    db: State<'_, Arc<Database>>,
+    shown: usage::ClockGuess,
+) -> Result<Option<usage::ClockGuess>> {
+    usage::hide_clock_guess(&db, shown)
 }
 
 /// The apps of the phone to pick games from, games first.
