@@ -12,8 +12,9 @@ const NOTHING_PLAYING: ReadonlySet<string> = new Set();
 
 /**
  * The game a page is about, else the one the player picked for the other
- * pages while it is in the library, else the one playing, else the one played
- * last, as Home shows it.
+ * pages while it is in the library and not hidden, else the one playing,
+ * else the one played last, as Home shows it. A hidden game lights only
+ * its own page.
  */
 export function gameInFront(
   summaries: GameSummary[],
@@ -24,7 +25,7 @@ export function gameInFront(
 ): GameSummary | null {
   if (pageGameId) return summaries.find((summary) => summary.game.id === pageGameId) ?? null;
   return (
-    summaries.find((summary) => summary.game.id === pickedGameId) ??
+    visible.find((summary) => summary.game.id === pickedGameId) ??
     visible.find((summary) => playing.has(summary.game.id)) ??
     visible.find((summary) => summary.lastPlayedAt) ??
     null

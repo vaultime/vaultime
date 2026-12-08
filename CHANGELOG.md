@@ -212,6 +212,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **The zoom of Frame the cover shows on a phone.** On a phone the slider sat below the fold, so the dialog looked as if it ended under the picture. It now follows the picture right away.
 - **Backup files named .ZIP open too.** On Linux the file picker of Restore from a file and of Pick a file under Other PCs left out backups named with a capital .ZIP, and on a phone Pick a file greyed out zips a cloud drive marked with the older Windows type. Both pickers now offer the same files.
 - **A hidden game stays hidden while it runs.** The live bar, the timer for play away, the foot of the rail, the tray menu and the menu bar of a Mac named a game you hid, with its cover and colors, and Home named it as your longest session. They now call it a hidden game, without its title, cover or colors.
+- **A game you hid no longer lights the other pages.** A game picked under Your game in Settings, Appearance went on coloring every page after you hid it. It now lights only its own page, and the other pages take the game you play or played last.
 
 ## [0.7.1] - 2026-11-18
 

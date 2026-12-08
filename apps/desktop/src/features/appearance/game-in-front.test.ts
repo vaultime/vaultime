@@ -41,4 +41,8 @@ describe("gameInFront", () => {
     expect(gameInFront(all, all, new Set(), "recent", "older")).toBe(recent);
     expect(gameInFront(all, all, new Set(), undefined, "removed")).toBe(recent);
   });
+
+  it("skips a picked game once hidden", () => {
+    expect(gameInFront([recent, hidden], [recent], new Set(), undefined, "hidden")).toBe(recent);
+  });
 });
