@@ -131,7 +131,8 @@ export function OtherPcsSection({ onError }: { onError: (message: string | null)
     setMessage(null);
     setBusy(pc.backup_id);
     try {
-      const dismiss = () => void cloud.discardCloudMerge(pc.backup_id).catch(() => {});
+      const dismiss = () =>
+        void cloud.discardCloudMerge(pc.backup_id).catch((error: unknown) => onError(describeError(error)));
       const preview = await cloud.previewCloudMerge(pc.backup_id, false);
       if (open.current === false) return dismiss();
       setPending({

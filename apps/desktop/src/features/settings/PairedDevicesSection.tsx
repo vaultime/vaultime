@@ -256,7 +256,7 @@ export function PairedDevicesSection({
             api.pairingMerge(pending.deviceId, choices, trustNewKeys)
           }
           onClose={() => {
-            void api.pairingDiscardMerge(pending.deviceId).catch(() => {});
+            void api.pairingDiscardMerge(pending.deviceId).catch((error: unknown) => onError(describeError(error)));
             setPending(null);
           }}
           onMerged={(done) => {

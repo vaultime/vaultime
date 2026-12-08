@@ -17,7 +17,7 @@ Vaultime saves a backup of this PC before each merge, so restoring that backup u
 
 ### From a sync folder
 
-With the same [sync folder](backups.md#sync-folder) on both PCs, Settings, Sync folder lists the newest backup of each PC in it. Pick **Merge** and the same dialog shows what would come in. After that first merge, newer backups of that PC come in by themselves within the hour, each time you open the window or come back to it, and right after a restore, under the same rules as from the cloud.
+With the same [sync folder](backups.md#sync-folder) on both PCs, Settings, Sync folder lists the newest backup of each PC in it. Pick **Merge** and the same dialog shows what would come in. After that first merge, newer backups of that PC come in by themselves within the hour, each time you open the window or come back to it, and right after a restore, under the same rules as from the cloud. While a merge preview shows a backup of a PC, from the sync folder, the cloud or a paired device, that backup does not come in by itself. Closing the preview lets go of the copy it read, and when Vaultime cannot remove that copy, as when another program holds a file in it, it says so and removes it at the next start, while merges by themselves go on.
 
 ### From the cloud
 

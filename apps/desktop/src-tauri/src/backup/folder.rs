@@ -46,6 +46,10 @@ use crate::integrity::ledger;
 /// call reads a copy another one is removing.
 static STAGING: Mutex<()> = Mutex::new(());
 
+/// The copies the previews the player has open show, changed only under
+/// `STAGING`.
+static PREVIEWS: super::previews::Open = super::previews::Open::new();
+
 /// Held while a backup is copied into the sync folder, apart from the locks
 /// of automatic backups, so a sync folder that does not answer holds up no
 /// merge and no quitting.
@@ -789,8 +793,9 @@ fn staging_folder(app_context: &AppContext, device_id: &str) -> Result<PathBuf> 
 }
 
 /// The newest backup of `device_id` in the sync folder, put together in
-/// staging with its images back in place, and checked. With `reuse`, a copy
-/// put together before stays, so a merge takes the backup its preview showed.
+/// staging with its images back in place, and checked. With `reuse`, the
+/// copy an open preview shows stays, so a merge takes the backup its preview
+/// showed.
 fn staged(
     db: &Database,
     app_context: &AppContext,
@@ -799,7 +804,7 @@ fn staged(
 ) -> Result<PathBuf> {
     let folder = staging_folder(app_context, device_id)?;
     let staged = folder.join("backup");
-    if reuse && staged.join(BACKUP_MANIFEST_FILE).is_file() {
+    if reuse && PREVIEWS.shows(&staged) && staged.join(BACKUP_MANIFEST_FILE).is_file() {
         return Ok(staged);
     }
     let root = root(db).ok_or_else(|| VaultimeError::Invalid("No sync folder is set.".into()))?;
@@ -963,12 +968,33 @@ pub(super) fn put_together(
     })
 }
 
-fn discard_staged(app_context: &AppContext, device_id: &str) {
-    if let Ok(folder) = staging_folder(app_context, device_id)
-        && folder.exists()
-    {
-        cleanup_staging_dir(&folder);
+/// Lets the copy of the backup of `device_id` go, which no preview shows
+/// from then on, and says why when it could not.
+fn discard_staged(app_context: &AppContext, device_id: &str) -> Result<()> {
+    let Ok(folder) = staging_folder(app_context, device_id) else {
+        return Ok(());
+    };
+    PREVIEWS.close(&folder.join("backup"));
+    super::previews::let_go(&folder)
+}
+
+/// Keeps what `staged` put together shown while `read` of it worked, else
+/// lets it go at once.
+fn shown<T>(
+    app_context: &AppContext,
+    device_id: &str,
+    staged: Result<PathBuf>,
+    read: impl FnOnce(&Path) -> Result<T>,
+) -> Result<T> {
+    let read = staged.and_then(|staged| {
+        let read = read(&staged)?;
+        PREVIEWS.show(&staged);
+        Ok(read)
+    });
+    if read.is_err() {
+        let _ = discard_staged(app_context, device_id);
     }
+    read
 }
 
 /// What merging the newest sync folder backup of `device_id` would bring in.
@@ -980,8 +1006,10 @@ pub fn preview_merge(
     trust_new_keys: bool,
 ) -> Result<MergePreview> {
     let _staging = staging();
-    let staged = staged(db, app_context, device_id, false)?;
-    merge::preview(db, app_context, &staged, trust_new_keys)
+    let staged = staged(db, app_context, device_id, false);
+    shown(app_context, device_id, staged, |staged| {
+        merge::preview(db, app_context, staged, trust_new_keys)
+    })
 }
 
 /// Merges the backup the preview put together with the player's choices, as
@@ -1009,14 +1037,15 @@ pub fn merge_backup(
     if summary.is_ok() {
         super::fill_missing_artwork(db, asset_manager, &staged);
     }
-    discard_staged(app_context, device_id);
+    let _ = discard_staged(app_context, device_id);
     summary
 }
 
-/// Lets the backup of `device_id` a preview put together go.
-pub fn discard(app_context: &AppContext, device_id: &str) {
+/// Lets the backup of `device_id` a preview put together go, and says why
+/// when it could not.
+pub fn discard(app_context: &AppContext, device_id: &str) -> Result<()> {
     let _staging = staging();
-    discard_staged(app_context, device_id);
+    discard_staged(app_context, device_id)
 }
 
 /// The newest sync folder backup of `device_id` as a restore would see it.
@@ -1026,8 +1055,10 @@ pub fn inspect(
     device_id: &str,
 ) -> Result<LocalBackupSummary> {
     let _staging = staging();
-    let staged = staged(db, app_context, device_id, false)?;
-    inspect_local_backup(db, &staged)
+    let staged = staged(db, app_context, device_id, false);
+    shown(app_context, device_id, staged, |staged| {
+        inspect_local_backup(db, staged)
+    })
 }
 
 /// Restores the backup `inspect` put together and lets it go. `take_over`
@@ -1042,7 +1073,7 @@ pub fn restore(
     let _staging = staging();
     let staged = staged(db, app_context, device_id, true)?;
     let summary = import_local_backup(db, asset_manager, app_context, &staged, take_over);
-    discard_staged(app_context, device_id);
+    let _ = discard_staged(app_context, device_id);
     summary
 }
 
@@ -1100,7 +1131,7 @@ fn merge_one(
     // A preview the player has open keeps the copy it shows. The next check
     // merges.
     if staging_folder(app_context, &pc.device_id)
-        .is_ok_and(|folder| folder.join("backup").join(BACKUP_MANIFEST_FILE).is_file())
+        .is_ok_and(|folder| PREVIEWS.shows(&folder.join("backup")))
     {
         return None;
     }
@@ -1108,7 +1139,8 @@ fn merge_one(
     let merged = wait_for_images(db, &pc.device_id)
         .and_then(|()| staged(db, app_context, &pc.device_id, false))
         .and_then(|staged| merge_by_itself(db, asset_manager, app_context, &staged, Via::Folder));
-    discard_staged(app_context, &pc.device_id);
+    // A copy that stays behind stops nothing, and the next start clears it.
+    let _ = discard_staged(app_context, &pc.device_id);
     let retry = Retry::after(db, &pc.device_id, before, merged.as_ref());
     let mut outcome = AutoMerge {
         device_id: pc.device_id,
@@ -2077,8 +2109,39 @@ mod tests {
         desktop.act();
         preview_merge(&desktop.db, &desktop.context, "laptop", false).unwrap();
         assert!(due().is_empty(), "an open preview keeps its backup");
-        discard(&desktop.context, "laptop");
+        discard(&desktop.context, "laptop").unwrap();
         assert_eq!(due().len(), 1);
+
+        // A copy a let-go left behind, as when another program held a file
+        // in it, stops nothing.
+        laptop.play(&game, 5);
+        publish(&laptop.db, &back_up(&laptop)).unwrap();
+        desktop.act();
+        let left = staging_folder(&desktop.context, "laptop")
+            .unwrap()
+            .join("backup");
+        fs::create_dir_all(&left).unwrap();
+        fs::write(left.join(BACKUP_MANIFEST_FILE), b"{}").unwrap();
+        assert_eq!(due()[0].outcome, "merged");
+
+        // Nor does it stand in for the newest backup in a merge the player
+        // starts.
+        let third = laptop.play(&game, 5);
+        publish(&laptop.db, &back_up(&laptop)).unwrap();
+        desktop.act();
+        fs::create_dir_all(&left).unwrap();
+        fs::write(left.join(BACKUP_MANIFEST_FILE), b"{}").unwrap();
+        let summary = merge_backup(
+            &desktop.db,
+            &desktop.assets,
+            &desktop.context,
+            "laptop",
+            &[],
+            false,
+        )
+        .unwrap();
+        assert_eq!(summary.sessions_added, 1);
+        assert_eq!(desktop.events(&third), laptop.events(&third));
     }
 
     #[test]
@@ -2232,7 +2295,7 @@ mod tests {
         // The player's merge goes without it.
         let preview = preview_merge(&desktop.db, &desktop.context, "attic", false).unwrap();
         assert_eq!(preview.new_sessions, 1);
-        discard(&desktop.context, "attic");
+        discard(&desktop.context, "attic").unwrap();
         fs::rename(&on_its_way, &image).unwrap();
         wait().unwrap();
 

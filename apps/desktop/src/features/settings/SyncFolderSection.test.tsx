@@ -81,7 +81,7 @@ function renderSection(values: Record<string, string> = {}, waiting: AutoMerge[]
   const { unmount, rerender } = render(tree(waiting));
   // The merges that wait after the next automatic check.
   const wait = (merges: AutoMerge[]) => rerender(tree(merges));
-  return { unmount, wait };
+  return { unmount, wait, onError };
 }
 
 describe("the sync folder in Settings", () => {
@@ -273,6 +273,19 @@ describe("the sync folder in Settings", () => {
     expect(discarded()).toEqual(["laptop", "deck", "laptop", "laptop"]);
     unmount();
     expect(discarded()).toHaveLength(4);
+  });
+
+  it("says when letting go fails", async () => {
+    vi.mocked(api.getSyncFolder).mockResolvedValue(FOLDER);
+    vi.mocked(api.listSyncFolderPcs).mockResolvedValue([pc("laptop", "Laptop")]);
+    vi.mocked(api.inspectSyncBackup).mockResolvedValue(laptopBackup());
+    vi.mocked(api.discardSyncMerge).mockRejectedValueOnce(new Error("Vaultime could not remove the copy"));
+    const { onError } = renderSection();
+
+    fireEvent.click(await screen.findByRole("button", { name: /Restore/ }));
+    await screen.findByRole("button", { name: /Replace with this backup/ });
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(onError).toHaveBeenCalledWith("Vaultime could not remove the copy"));
   });
 
   it("lets go of an open preview's copy when Settings closes", async () => {

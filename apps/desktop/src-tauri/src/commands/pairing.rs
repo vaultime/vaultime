@@ -298,8 +298,12 @@ pub fn pairing_merge(
     Ok(summary)
 }
 
-/// Lets go of a backup a preview put together.
+/// Lets go of a backup a preview put together, and says why when it could
+/// not.
 #[tauri::command(async)]
-pub fn pairing_discard_merge(app_context: State<'_, AppContext>, device_id: String) {
-    paired::discard(&app_context, &device_id);
+pub fn pairing_discard_merge(
+    app_context: State<'_, AppContext>,
+    device_id: String,
+) -> Result<(), VaultimeError> {
+    paired::discard(&app_context, &device_id)
 }

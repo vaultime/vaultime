@@ -91,6 +91,7 @@ pub(crate) fn holds_own(db: &Database) -> Result<bool> {
 mod checks;
 mod files;
 mod manifest;
+mod previews;
 mod restore;
 mod snapshot;
 mod taken;

@@ -26,7 +26,7 @@ use super::merge::{
 use super::remote::{
     self, CLOUD_STAGING_DIR, Cloud, PC_NAME_FIELD, RemoteBackupRecord, SOURCE_PC_FIELD,
 };
-use super::{BACKUP_MANIFEST_FILE, cleanup_staging_dir, crypto, load_and_validate_manifest};
+use super::{cleanup_staging_dir, crypto, load_and_validate_manifest};
 use crate::AppContext;
 use crate::assets::AssetManager;
 use crate::constants::BACKUP_KEY_BYTES;
@@ -42,6 +42,10 @@ const SAME_LAUNCHER: &str = "launcher";
 /// Held while a downloaded backup is staged, checked, merged or let go, so
 /// no call reads a copy another one is removing.
 static STAGING: Mutex<()> = Mutex::new(());
+
+/// The copies the previews the player has open show, changed only under
+/// `STAGING`.
+static PREVIEWS: super::previews::Open = super::previews::Open::new();
 
 /// The backups the last automatic merge left for the player or refused for
 /// what they hold, by database and PC, with what each waits for, so the
@@ -181,10 +185,13 @@ pub fn preview_cloud_merge(
     let _staging = staging();
     let preview = staged(app_context, cloud, backup_id).and_then(|(folder, source)| {
         let registered = registered_keys_of(cloud, &source)?;
-        merge::preview_from_cloud(db, app_context, &folder, trust_new_keys, &registered)
+        let preview =
+            merge::preview_from_cloud(db, app_context, &folder, trust_new_keys, &registered)?;
+        PREVIEWS.show(&folder);
+        Ok(preview)
     });
     if preview.is_err() {
-        discard(app_context, backup_id);
+        let _ = discard(app_context, backup_id);
     }
     preview
 }
@@ -217,22 +224,25 @@ pub fn merge_cloud_backup(
             fetch_artwork: &fetch,
         },
     );
-    discard(app_context, backup_id);
+    let _ = discard(app_context, backup_id);
     summary
 }
 
-/// Lets the downloaded copy of the cloud backup `backup_id` go.
-pub fn discard_cloud_merge(app_context: &AppContext, backup_id: &str) {
+/// Lets the downloaded copy of the cloud backup `backup_id` go, and says why
+/// when it could not.
+pub fn discard_cloud_merge(app_context: &AppContext, backup_id: &str) -> Result<()> {
     let _staging = staging();
-    discard(app_context, backup_id);
+    discard(app_context, backup_id)
 }
 
-fn discard(app_context: &AppContext, backup_id: &str) {
-    if let Ok(folder) = staging_folder(app_context, backup_id)
-        && folder.exists()
-    {
-        cleanup_staging_dir(&folder);
-    }
+/// Lets the downloaded copy of the cloud backup `backup_id` go, which no
+/// preview shows from then on.
+fn discard(app_context: &AppContext, backup_id: &str) -> Result<()> {
+    let Ok(folder) = staging_folder(app_context, backup_id) else {
+        return Ok(());
+    };
+    PREVIEWS.close(&folder.join("backup"));
+    super::previews::let_go(&folder)
 }
 
 /// Merges the newest backup of every PC merged here before that has a newer
@@ -302,7 +312,7 @@ fn merge_one(
     pc: CloudPc,
 ) -> Option<(AutoMerge, Option<Retry>)> {
     if staging_folder(app_context, &pc.backup_id)
-        .is_ok_and(|folder| folder.join("backup").join(BACKUP_MANIFEST_FILE).is_file())
+        .is_ok_and(|folder| PREVIEWS.shows(&folder.join("backup")))
     {
         return None;
     }
@@ -325,7 +335,8 @@ fn merge_one(
         };
         merge::apply_by_itself(db, asset_manager, app_context, &folder, Some(cloud))
     });
-    discard(app_context, &pc.backup_id);
+    // A copy that stays behind stops nothing, and the next start clears it.
+    let _ = discard(app_context, &pc.backup_id);
     let retry = Retry::after(db, &pc.device_id, before, merged.as_ref());
     let mut outcome = AutoMerge {
         device_id: pc.device_id,
@@ -380,11 +391,12 @@ pub(crate) fn automatic_choices(preview: &MergePreview) -> Vec<GameChoice> {
 }
 
 /// The folder of the downloaded cloud backup `backup_id` and the PC it is
-/// of, downloaded first when it is not there yet.
+/// of, downloaded first unless an open preview shows it, so a copy that a
+/// failed let-go left behind, maybe in part, is never taken.
 fn staged(app_context: &AppContext, cloud: &Cloud, backup_id: &str) -> Result<(PathBuf, String)> {
     let folder = staging_folder(app_context, backup_id)?;
     let backup = folder.join("backup");
-    if !backup.is_dir() {
+    if !(PREVIEWS.shows(&backup) && backup.is_dir()) {
         let download = folder.join("download");
         cleanup_staging_dir(&folder);
         fs::create_dir_all(&download).map_err(|error| {
@@ -1122,7 +1134,7 @@ mod tests {
     }
 
     #[test]
-    fn an_automatic_merge_leaves_the_copy_a_preview_shows() {
+    fn merge_skips_only_previewed_copy() {
         let folder = crate::test_support::scratch("held-preview");
         let context = AppContext {
             app_dir: folder.to_path_buf(),
@@ -1132,10 +1144,11 @@ mod tests {
         let backup_id = uuid::Uuid::new_v4().to_string();
         let held = staging_folder(&context, &backup_id).unwrap().join("backup");
         fs::create_dir_all(&held).unwrap();
-        fs::write(held.join(BACKUP_MANIFEST_FILE), "{}").unwrap();
-        // Nothing may be asked of this server.
+        fs::write(held.join(crate::backup::BACKUP_MANIFEST_FILE), "{}").unwrap();
+        PREVIEWS.show(&held);
+        // Nothing may be asked of this server, which no connection reaches.
         let cloud = Cloud::Token {
-            api_base_url: "http://127.0.0.1:9",
+            api_base_url: "http://127.0.0.1:0",
             access_token: "token",
             key: &KEY,
         };
@@ -1150,9 +1163,17 @@ mod tests {
         };
 
         let assets = AssetManager::new(folder.join(crate::constants::ASSET_CACHE_DIR));
-        let outcome = merge_one(&database(), &assets, &context, &cloud, &HashMap::new(), pc);
-        assert_eq!(outcome, None);
-        assert!(held.join(BACKUP_MANIFEST_FILE).is_file());
+        let db = database();
+        let merge = |pc| merge_one(&db, &assets, &context, &cloud, &HashMap::new(), pc);
+        assert_eq!(merge(pc.clone()), None);
+        assert!(held.join(crate::backup::BACKUP_MANIFEST_FILE).is_file());
+
+        // A copy a preview no longer shows, as one a let-go left behind,
+        // stops nothing and is never taken.
+        PREVIEWS.close(&held);
+        let (outcome, _) = merge(pc).unwrap();
+        assert_eq!(outcome.outcome, "error", "the server did not answer");
+        assert!(!held.exists());
     }
 
     /// What the fake server answers for one automatic merge of a cloud

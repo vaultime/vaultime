@@ -48,8 +48,7 @@ pub async fn trust_server_certificate(
 #[tauri::command]
 pub async fn discard_cloud_merge(app: AppHandle, backup_id: String) -> Result<(), VaultimeError> {
     on_blocking_pool(move || {
-        backup::cloud_merge::discard_cloud_merge(&app.state::<AppContext>(), &backup_id);
-        Ok(())
+        backup::cloud_merge::discard_cloud_merge(&app.state::<AppContext>(), &backup_id)
     })
     .await
 }

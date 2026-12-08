@@ -115,10 +115,14 @@ pub fn merge_sync_backup(
     )
 }
 
-/// Lets go of a sync folder backup a preview put together.
+/// Lets go of a sync folder backup a preview put together, and says why
+/// when it could not.
 #[tauri::command(async)]
-pub fn discard_sync_merge(app_context: State<'_, AppContext>, device_id: String) {
-    folder::discard(&app_context, &device_id);
+pub fn discard_sync_merge(
+    app_context: State<'_, AppContext>,
+    device_id: String,
+) -> Result<(), VaultimeError> {
+    folder::discard(&app_context, &device_id)
 }
 
 /// Merges the newer sync folder backups of the PCs merged here before, as

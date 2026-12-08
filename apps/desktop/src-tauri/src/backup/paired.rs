@@ -21,7 +21,7 @@ use super::folder::{is_checksum, merge_by_itself, put_together};
 use super::merge::{self, GameChoice, MergePreview, MergeSummary, Retry, Standing, Via};
 use super::{
     BACKUP_MANIFEST_FILE, LocalBackupManifest, auto, cleanup_staging_dir, create_dir,
-    is_artwork_path, resolve_manifest_file_path,
+    is_artwork_path, previews, resolve_manifest_file_path,
 };
 use crate::AppContext;
 use crate::assets::{AssetManager, is_plain_name};
@@ -41,6 +41,9 @@ const PARTIAL: &str = ".partial";
 
 /// Held while a handed over backup is put together, merged or let go.
 static STAGING: Mutex<()> = Mutex::new(());
+/// The copies the previews the player has open show, changed only under
+/// `STAGING`.
+static PREVIEWS: previews::Open = previews::Open::new();
 /// What the backup held of each device waits for before a sync asks for it
 /// again, by the folder it is held in, see `Retry`.
 static HELD_WAITS: Mutex<Option<HashMap<PathBuf, Retry>>> = Mutex::new(None);
@@ -502,16 +505,13 @@ impl Incoming {
 }
 
 /// The handed over backup of `device_id`, put together in staging and
-/// checked. With `reuse`, a copy put together before stays, so a merge
+/// checked. With `reuse`, the copy an open preview shows stays, so a merge
 /// takes the backup its preview showed.
 fn staged(app_context: &AppContext, device_id: &str, reuse: bool) -> Result<PathBuf> {
     let folder = folder_of(&app_context.app_dir, device_id)?;
-    let staging = app_context
-        .app_dir
-        .join(PAIRING_STAGING_DIR)
-        .join(device_id);
+    let staging = staging_of(app_context, device_id);
     let staged = staging.join(BACKUP);
-    if reuse && staged.join(BACKUP_MANIFEST_FILE).is_file() {
+    if reuse && PREVIEWS.shows(&staged) && staged.join(BACKUP_MANIFEST_FILE).is_file() {
         return Ok(staged);
     }
     let backup = folder.join(BACKUP);
@@ -537,15 +537,23 @@ fn staged(app_context: &AppContext, device_id: &str, reuse: bool) -> Result<Path
     Ok(staged)
 }
 
-fn discard_staged(app_context: &AppContext, device_id: &str) {
-    if is_plain_name(device_id) {
-        cleanup_staging_dir(
-            &app_context
-                .app_dir
-                .join(PAIRING_STAGING_DIR)
-                .join(device_id),
-        );
+/// Where the handed over backup of `device_id` is put together.
+fn staging_of(app_context: &AppContext, device_id: &str) -> PathBuf {
+    app_context
+        .app_dir
+        .join(PAIRING_STAGING_DIR)
+        .join(device_id)
+}
+
+/// Lets the copy of the backup of `device_id` go, which no preview shows
+/// from then on, and says why when it could not.
+fn discard_staged(app_context: &AppContext, device_id: &str) -> Result<()> {
+    if !is_plain_name(device_id) {
+        return Ok(());
     }
+    let staging = staging_of(app_context, device_id);
+    PREVIEWS.close(&staging.join(BACKUP));
+    previews::let_go(&staging)
 }
 
 /// Merges the backup `device_id` handed over by itself, or says why it
@@ -559,13 +567,7 @@ pub fn merge_received(
     name: Option<String>,
 ) -> Option<AutoMerge> {
     let _staging = staging();
-    let previewed = app_context
-        .app_dir
-        .join(PAIRING_STAGING_DIR)
-        .join(device_id)
-        .join(BACKUP)
-        .join(BACKUP_MANIFEST_FILE);
-    if is_plain_name(device_id) && previewed.is_file() {
+    if PREVIEWS.shows(&staging_of(app_context, device_id).join(BACKUP)) {
         return None;
     }
     let before = Standing::of(db);
@@ -576,7 +578,8 @@ pub fn merge_received(
             merge_by_itself(db, asset_manager, app_context, &staged, Via::Paired)?,
         ))
     });
-    discard_staged(app_context, device_id);
+    // A copy that stays behind stops nothing, and the next start clears it.
+    let _ = discard_staged(app_context, device_id);
     let retry = Retry::after(
         db,
         device_id,
@@ -616,7 +619,8 @@ pub fn merge_received(
 }
 
 /// What merging the backup `device_id` handed over would bring in. It stays
-/// put together until it is merged or let go.
+/// put together until it is merged or let go, and a preview that fails lets
+/// it go at once.
 pub fn preview_merge(
     db: &Database,
     app_context: &AppContext,
@@ -624,8 +628,15 @@ pub fn preview_merge(
     trust_new_keys: bool,
 ) -> Result<MergePreview> {
     let _staging = staging();
-    let staged = staged(app_context, device_id, false)?;
-    merge::preview(db, app_context, &staged, trust_new_keys)
+    let preview = staged(app_context, device_id, false).and_then(|staged| {
+        let preview = merge::preview(db, app_context, &staged, trust_new_keys)?;
+        PREVIEWS.show(&staged);
+        Ok(preview)
+    });
+    if preview.is_err() {
+        let _ = discard_staged(app_context, device_id);
+    }
+    preview
 }
 
 /// Merges the backup the preview put together with the player's choices,
@@ -652,21 +663,22 @@ pub fn merge_backup(
     if summary.is_ok() {
         super::fill_missing_artwork(db, asset_manager, &staged);
     }
-    discard_staged(app_context, device_id);
+    let _ = discard_staged(app_context, device_id);
     summary
 }
 
-/// Lets the backup a preview put together go.
-pub fn discard(app_context: &AppContext, device_id: &str) {
+/// Lets the backup a preview put together go, and says why when it could
+/// not.
+pub fn discard(app_context: &AppContext, device_id: &str) -> Result<()> {
     let _staging = staging();
-    discard_staged(app_context, device_id);
+    discard_staged(app_context, device_id)
 }
 
 /// Lets go of everything `device_id` handed over, once it is no longer
 /// paired.
 pub fn forget(app_context: &AppContext, device_id: &str) {
     let _staging = staging();
-    discard_staged(app_context, device_id);
+    let _ = discard_staged(app_context, device_id);
     if let Ok(folder) = folder_of(&app_context.app_dir, device_id) {
         cleanup_staging_dir(&folder);
     }
@@ -776,7 +788,7 @@ mod tests {
 
         let staged = staged(&phone.context, "laptop", false).unwrap();
         assert!(staged.join(DATABASE_FILE).is_file());
-        discard(&phone.context, "laptop");
+        discard(&phone.context, "laptop").unwrap();
         forget(&phone.context, "laptop");
         assert_eq!(held(app_dir, "laptop"), None);
     }
@@ -982,6 +994,44 @@ mod tests {
         assert!(error.to_string().contains("left out"));
         assert_eq!(held(app_dir, "laptop"), None);
         assert!(incoming(app_dir, "laptop", outgoing.manifest.clone()).is_ok());
+    }
+
+    #[test]
+    fn open_preview_holds_paired_merge() {
+        let laptop = Pc::new("laptop");
+        let phone = Pc::new("phone");
+        let outgoing = handed_over(&laptop);
+        let mut came =
+            incoming(&phone.context.app_dir, "laptop", outgoing.manifest.clone()).unwrap();
+        bring(&mut came, &outgoing);
+        came.finish().unwrap();
+        phone.act();
+        let merge = || merge_received(&phone.db, &phone.assets, &phone.context, "laptop", None);
+
+        // A copy a let-go left behind, as when another program held a file
+        // in it, stops nothing.
+        let left = staging_of(&phone.context, "laptop").join(BACKUP);
+        fs::create_dir_all(&left).unwrap();
+        fs::write(left.join(BACKUP_MANIFEST_FILE), b"{}").unwrap();
+        assert!(merge().is_some());
+
+        preview_merge(&phone.db, &phone.context, "laptop", true).unwrap();
+        assert!(merge().is_none(), "an open preview keeps its copy");
+        discard(&phone.context, "laptop").unwrap();
+        assert!(merge().is_some());
+
+        // Nor does it stand in for the backup in a merge the player starts.
+        fs::create_dir_all(&left).unwrap();
+        fs::write(left.join(BACKUP_MANIFEST_FILE), b"{}").unwrap();
+        merge_backup(
+            &phone.db,
+            &phone.assets,
+            &phone.context,
+            "laptop",
+            &[],
+            true,
+        )
+        .unwrap();
     }
 
     #[test]

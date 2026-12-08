@@ -31,11 +31,12 @@ function pcHint(pc: FolderPc, waiting: AutoMerge | undefined): string {
 
 /**
  * Lets go of the copy a merge or restore preview put together. The hourly
- * merge leaves a PC out while its copy is there, so every way out of a
- * preview lets it go.
+ * merge leaves a PC out while its preview is open, so every way out of a
+ * preview lets it go, and one that could not go says why through
+ * `onError` while Settings is open.
  */
-function letGo(deviceId: string): Promise<void> {
-  return api.discardSyncMerge(deviceId).catch(() => {});
+function letGo(deviceId: string, onError?: (message: string) => void): Promise<void> {
+  return api.discardSyncMerge(deviceId).catch((error: unknown) => onError?.(describeError(error)));
 }
 
 /** The sync folder: where it is, the backups of this PC and the others in it, their merges and restores. */
@@ -124,7 +125,7 @@ export function SyncFolderSection({ onError }: { onError: (message: string | nul
   async function closeRestore() {
     if (!restoring) return;
     setRestoring(null);
-    await letGo(restoring.deviceId);
+    await letGo(restoring.deviceId, onError);
   }
 
   const stop = () =>
@@ -249,7 +250,7 @@ export function SyncFolderSection({ onError }: { onError: (message: string | nul
           readAgain={(trustNewKeys) => api.previewSyncMerge(pending.deviceId, trustNewKeys)}
           mergeWith={(choices, trustNewKeys) => api.mergeSyncBackup(pending.deviceId, choices, trustNewKeys)}
           onClose={() => {
-            void letGo(pending.deviceId);
+            void letGo(pending.deviceId, onError);
             setPending(null);
           }}
           onMerged={(done) => {
