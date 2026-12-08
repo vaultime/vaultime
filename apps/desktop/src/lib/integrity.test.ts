@@ -50,6 +50,7 @@ describe("session log", () => {
   it("names known events and spells out unknown ones", () => {
     expect(formatIntegrityEventType("tracking_gap")).toBe("Sleep or pause left out");
     expect(formatIntegrityEventType("added_manually")).toBe("Added by you");
+    expect(formatIntegrityEventType("clock_step")).toBe("System clock changed");
     expect(formatIntegrityEventType("some_new_event")).toBe("Some new event");
   });
 
@@ -70,12 +71,49 @@ describe("session log", () => {
     expect(getIntegrityEventDetail(event("integrity_flagged", { reason: "wall_clock_drift_exceeded" }))).toBe(
       "The system clock ran too fast or too slow over the session",
     );
+    expect(getIntegrityEventDetail(event("integrity_flagged", { reason: "clock_set_back", offset_ms: -1_803_000 }))).toBe(
+      "The system clock was set 30m back in all",
+    );
+    // Just past the two minutes a session may move, never "2m".
+    expect(getIntegrityEventDetail(event("integrity_flagged", { reason: "clock_set_ahead", offset_ms: 120_001 }))).toBe(
+      "The system clock was set 2m 01s ahead in all",
+    );
+    // A day measured a few milliseconds long still reads as one.
+    expect(getIntegrityEventDetail(event("integrity_flagged", { reason: "clock_set_ahead", offset_ms: 86_400_350 }))).toBe(
+      "The system clock was set 1 day ahead in all",
+    );
+    expect(getIntegrityEventDetail(event("integrity_flagged", { reason: "clock_set_ahead" }))).toBe(
+      "The system clock was set ahead too far",
+    );
+    expect(getIntegrityEventDetail(event("integrity_flagged", { reason: "monotonic_clock_jumped" }))).toBe(
+      "Vaultime's own clocks disagreed",
+    );
     expect(getIntegrityEventDetail(event("integrity_flagged", { reason: "odd_new_reason" }))).toBe("Odd new reason");
     expect(getIntegrityEventDetail(event("integrity_flagged", "{broken"))).toBe("Marked as suspicious");
     expect(getIntegrityEventDetail(event("recovered", { reason: "startup_orphan_cleanup" }))).toBe(
       "Closed when Vaultime started again",
     );
     expect(getIntegrityEventDetail(event("recovered"))).toBe("Closed after Vaultime was interrupted");
+  });
+
+  it("words a clock step", () => {
+    expect(getIntegrityEventDetail(event("clock_step", { step_ms: -3_000 }))).toBe("Set 3s back. The time counts in full.");
+    expect(getIntegrityEventDetail(event("clock_step", { step_ms: 90_000 }))).toBe(
+      "Set 1m 30s ahead. The time counts in full.",
+    );
+    expect(getIntegrityEventDetail(event("clock_step", { step_ms: 180_400 }))).toBe(
+      "Set 3m ahead. The time counts in full.",
+    );
+    expect(getIntegrityEventDetail(event("clock_step", { step_ms: -7_500_000 }))).toBe(
+      "Set 2h 05m back. The time counts in full.",
+    );
+    expect(getIntegrityEventDetail(event("clock_step", { step_ms: 86_400_400 }))).toBe(
+      "Set 1 day ahead. The time counts in full.",
+    );
+    expect(getIntegrityEventDetail(event("clock_step", { step_ms: 89_500 }))).toBe(
+      "Set 1m 30s ahead. The time counts in full.",
+    );
+    expect(getIntegrityEventDetail(event("clock_step", "{broken"))).toBe("The time counts in full.");
   });
 
   it("shows a correction with the old and new time and the reason", () => {
@@ -98,6 +136,11 @@ describe("session log", () => {
     );
     expect(getIntegrityEventDetail(event("tracking_gap"))).toBe(
       "Time while the PC slept or tracking paused was not counted",
+    );
+    // The real length of a pause the clock that counts through sleep measured.
+    const stepped = { wall_gap_ms: 2 * 3_600_000 + 40_000, since_boot_gap_ms: 2 * 3_600_000, clock_step_ms: 40_000 };
+    expect(getIntegrityEventDetail(event("tracking_gap", stepped))).toBe(
+      "2h 00m not counted while the PC slept or tracking paused, and the system clock was set 40s ahead meanwhile",
     );
     expect(getIntegrityEventDetail(event("started"))).toBe("First entry in the session's record");
     expect(getIntegrityEventDetail(event("ended"))).toBe("Session closed cleanly");

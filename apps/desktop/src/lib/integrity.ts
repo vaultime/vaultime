@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import { CLOCK_CHANGE_SECONDS_MAX_MS, DAY_MS, MINUTE_MS, SECOND_MS } from "@/lib/constants";
 import { formatHoursMinutes } from "@/lib/time";
 import type { SessionEvent } from "@/lib/types";
 import { capitalize } from "@/lib/words";
@@ -55,6 +56,64 @@ export function getIntegrityMeta(status: string): IntegrityMeta {
   }
 }
 
+/**
+ * How far a clock was set, to the nearest second, as durations read: "3s",
+ * "1m 30s", "3m", "30m", "2h 05m", and "2 days" within a second of whole days.
+ */
+export function formatClockChange(ms: number): string {
+  const by = Math.abs(ms);
+  const days = Math.round(by / DAY_MS);
+  if (days > 0 && Math.abs(by - days * DAY_MS) < SECOND_MS) return `${days} ${days === 1 ? "day" : "days"}`;
+  const whole = Math.round(by / SECOND_MS) * SECOND_MS;
+  if (whole < MINUTE_MS) return `${whole / SECOND_MS}s`;
+  const seconds = (whole % MINUTE_MS) / SECOND_MS;
+  if (whole < CLOCK_CHANGE_SECONDS_MAX_MS && seconds > 0) {
+    return `${Math.floor(whole / MINUTE_MS)}m ${String(seconds).padStart(2, "0")}s`;
+  }
+  return formatHoursMinutes(whole);
+}
+
+/**
+ * How far a clock flag says the clock moved in all, as `formatClockChange` words it, rounded up to the next
+ * second where seconds show, as a session flags only past two minutes and one just past them never reads
+ * "2m". Longer changes round as `formatClockChange` does, so a day still reads "1 day".
+ */
+export function formatFlaggedChange(ms: number): string {
+  const by = Math.abs(ms);
+  const shown = by < CLOCK_CHANGE_SECONDS_MAX_MS ? Math.ceil(by / SECOND_MS) * SECOND_MS : by;
+  return formatClockChange(Math.sign(ms) * shown);
+}
+
+/** "3s back" or "1m 30s ahead" for a change of the clock by `ms`. */
+function clockChange(ms: number): string {
+  return `${formatClockChange(ms)} ${ms < 0 ? "back" : "ahead"}`;
+}
+
+/** How long a pause really lasted, by the clock that counts through sleep where it measured it, else by the wall clock. */
+export function pauseMs(payload: Record<string, unknown> | null): number | null {
+  if (typeof payload?.since_boot_gap_ms === "number") return payload.since_boot_gap_ms;
+  if (typeof payload?.wall_gap_ms !== "number") return null;
+  return payload.wall_gap_ms - (typeof payload.clock_step_ms === "number" ? payload.clock_step_ms : 0);
+}
+
+/** Why the clock flagged a session, with how far its changes moved it in all where the flag says. */
+function clockReason(reason: string, payload: Record<string, unknown> | null): string | null {
+  const offset = typeof payload?.offset_ms === "number" ? payload.offset_ms : null;
+  switch (reason) {
+    case "clock_set_back":
+    case "clock_set_ahead": {
+      const direction = reason === "clock_set_back" ? "back" : "ahead";
+      return offset === null
+        ? `The system clock was set ${direction} too far`
+        : `The system clock was set ${formatFlaggedChange(offset)} ${direction} in all`;
+    }
+    case "monotonic_clock_jumped":
+      return "Vaultime's own clocks disagreed";
+    default:
+      return null;
+  }
+}
+
 function formatIntegrityReason(reason: string | null | undefined): string {
   switch (reason) {
     case "wall_clock_moved_backwards":
@@ -82,6 +141,8 @@ export function formatIntegrityEventType(eventType: string): string {
       return "Tracking ended";
     case "tracking_gap":
       return "Sleep or pause left out";
+    case "clock_step":
+      return "System clock changed";
     case "corrected":
       return "Corrected";
     case "added_manually":
@@ -126,7 +187,7 @@ export function getIntegrityEventDetail(event: SessionEvent): string {
   const payload = parseIntegrityPayload(event.payload_json);
   const reason =
     typeof payload?.reason === "string"
-      ? formatIntegrityReason(payload.reason)
+      ? (clockReason(payload.reason, payload) ?? formatIntegrityReason(payload.reason))
       : null;
 
   switch (event.event_type) {
@@ -148,11 +209,16 @@ export function getIntegrityEventDetail(event: SessionEvent): string {
     case "ended":
       return "Session closed cleanly";
     case "tracking_gap": {
-      const gapMs =
-        typeof payload?.wall_gap_ms === "number" ? payload.wall_gap_ms : null;
+      const gapMs = pauseMs(payload);
+      const step = typeof payload?.clock_step_ms === "number" ? payload.clock_step_ms : 0;
+      const moved = step === 0 ? "" : `, and the system clock was set ${clockChange(step)} meanwhile`;
       return gapMs === null
         ? "Time while the PC slept or tracking paused was not counted"
-        : `${formatHoursMinutes(gapMs)} not counted while the PC slept or tracking paused`;
+        : `${formatHoursMinutes(gapMs)} not counted while the PC slept or tracking paused${moved}`;
+    }
+    case "clock_step": {
+      const step = typeof payload?.step_ms === "number" ? payload.step_ms : null;
+      return step === null ? "The time counts in full." : `Set ${clockChange(step)}. The time counts in full.`;
     }
     default:
       return "Recorded";

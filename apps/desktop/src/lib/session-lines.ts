@@ -9,7 +9,6 @@ import {
   DAYS_PER_WEEK,
   HOUR_MS,
   MINUTE_MS,
-  SECOND_MS,
   MONTHS_PER_YEAR,
   SESSION_LEFT_RUNNING_MIN_MS,
   SESSION_LEFT_RUNNING_MIN_SHARE,
@@ -22,8 +21,11 @@ import {
   WORKING_DAYS_PER_WEEK,
 } from "@/lib/constants";
 import {
+  formatClockChange,
+  formatFlaggedChange,
   normalizeIntegrityStatus,
   parseIntegrityPayload,
+  pauseMs,
   playerReason,
   previousRuntimeMs,
   quotedReason,
@@ -54,8 +56,21 @@ const REASON_NOTES: Record<string, string> = {
   wall_clock_moved_backwards: "The system clock moved back during it.",
   wall_clock_step_mismatch: "The system clock jumped during it.",
   wall_clock_drift_exceeded: "The system clock drifted away from real time.",
+  clock_set_back: "The system clock was set back too far during it.",
+  clock_set_ahead: "The system clock was set ahead too far during it.",
+  monotonic_clock_jumped: "Vaultime's own clocks disagreed during it.",
   startup_orphan_cleanup: "Rebuilt after Vaultime closed without ending it.",
 };
+
+/** Why a flag or a recovery happened, with how far the clock moved in all where a clock flag says. */
+function reasonNote(reason: unknown, payload: Record<string, unknown> | null): string | undefined {
+  if (typeof reason !== "string") return undefined;
+  const offset = typeof payload?.offset_ms === "number" ? payload.offset_ms : null;
+  if ((reason === "clock_set_back" || reason === "clock_set_ahead") && offset !== null) {
+    return `The system clock was set ${formatFlaggedChange(offset)} ${reason === "clock_set_back" ? "back" : "ahead"} in all during it.`;
+  }
+  return REASON_NOTES[reason];
+}
 
 function withArticle(word: string): string {
   return `${/^[aeiou]/i.test(word) ? "An" : "A"} ${word}`;
@@ -377,12 +392,7 @@ export function countedWithCopyNote(
 
 /** How far a phone's clock was set before a session that goes on from the one before, in plain words. */
 function clockSetNote(setMs: number): string {
-  const by = Math.abs(setMs);
-  const minutes = Math.round(by / MINUTE_MS) * MINUTE_MS;
-  const days = minutes / DAY_MS;
-  let amount = formatHoursMinutes(minutes);
-  if (Math.round(by / SECOND_MS) < MINUTE_MS / SECOND_MS) amount = `${Math.round(by / SECOND_MS)}s`;
-  else if (Number.isInteger(days)) amount = `${days} ${days === 1 ? "day" : "days"}`;
+  const amount = formatClockChange(setMs);
   return `Goes on from the session before, after the phone's clock was set ${amount} ${setMs > 0 ? "ahead" : "back"}.`;
 }
 
@@ -425,13 +435,12 @@ export function sessionTrustNote(session: Session, events: SessionEvent[]): stri
   for (const event of events) {
     if (event.session_id !== session.id) continue;
     const payload = parseIntegrityPayload(event.payload_json);
-    const reason = typeof payload?.reason === "string" ? REASON_NOTES[payload.reason] : undefined;
+    const reason = reasonNote(payload?.reason, payload);
     if ((event.event_type === "integrity_flagged" || event.event_type === "recovered") && reason) {
       if (!notes.includes(reason)) notes.push(reason);
     }
-    if (event.event_type === "tracking_gap" && typeof payload?.wall_gap_ms === "number") {
-      gapMs += payload.wall_gap_ms;
-    }
+    const pause = event.event_type === "tracking_gap" ? pauseMs(payload) : null;
+    if (pause !== null) gapMs += pause;
     if (event.event_type === "started" && typeof payload?.clock_set_ms === "number") {
       clockSetMs = payload.clock_set_ms;
     }

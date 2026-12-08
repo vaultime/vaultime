@@ -321,6 +321,25 @@ describe("sessionTrustNote", () => {
     );
   });
 
+  it("counts a pause without its step", () => {
+    const played = session(at(2026, 9, 29, 21, 0), 60);
+    const pause = { wall_gap_ms: 2 * HOUR_MS + 40_000, since_boot_gap_ms: 2 * HOUR_MS, clock_step_ms: 40_000 };
+    const back = { wall_gap_ms: 30 * MINUTE_MS, clock_step_ms: -30 * MINUTE_MS };
+    const events = [event(played.id, "tracking_gap", pause), event(played.id, "tracking_gap", back)];
+    expect(sessionTrustNote(played, events)).toBe("3h 00m of sleep or pause left out.");
+    // A change of the clock that keeps it Local says nothing here.
+    expect(sessionTrustNote(played, [event(played.id, "clock_step", { step_ms: -3_000 })])).toBeNull();
+  });
+
+  it("words a flagged clock change", () => {
+    const set = [event(flagged.id, "integrity_flagged", { reason: "clock_set_back", offset_ms: -180_000 })];
+    expect(sessionTrustNote(flagged, set)).toBe("The system clock was set 3m back in all during it.");
+    const past = [event(flagged.id, "integrity_flagged", { reason: "clock_set_back", offset_ms: -120_400 })];
+    expect(sessionTrustNote(flagged, past)).toBe("The system clock was set 2m 01s back in all during it.");
+    const jumped = [event(flagged.id, "integrity_flagged", { reason: "monotonic_clock_jumped" })];
+    expect(sessionTrustNote(flagged, jumped)).toBe("Vaultime's own clocks disagreed during it.");
+  });
+
   it("gives the reason of a correction and of a session added by hand", () => {
     const edited = session(at(2026, 9, 29, 21, 0), 30, { integrity_status: "edited" });
     const corrected = [

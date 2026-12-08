@@ -43,7 +43,7 @@ A suspicious session stays Suspicious when you correct it, so a correction can n
 
 - **The journal** shows the label next to each session and the reason under it.
 - **The library** marks a game when one of its sessions from the last 30 days is Suspicious or Recovered.
-- **A game's page** counts all of its Suspicious and Recovered sessions, and its event log shows when and why a session was flagged.
+- **A game's page** counts all of its Suspicious and Recovered sessions, and its event log shows when and why a session was flagged, and each change of the system clock a session noted, with its size.
 
 ## What the labels can and cannot do
 

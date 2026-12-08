@@ -348,6 +348,8 @@ export const JOURNAL_LINK_FLASH_MS = 1800;
 
 // Time phrases
 
+/** Below this a change of the clock shows its seconds, which tell it apart from the two minutes a session's clock may move. */
+export const CLOCK_CHANGE_SECONDS_MAX_MS = 10 * MINUTE_MS;
 /** Longest session that reads as a quick look. Same as SESSION_QUICK_MAX_MS in constants.rs. */
 export const SESSION_QUICK_MAX_MS = 20 * MINUTE_MS;
 /** Longest session that reads as short. Same as SESSION_SHORT_MAX_MS in constants.rs. */
