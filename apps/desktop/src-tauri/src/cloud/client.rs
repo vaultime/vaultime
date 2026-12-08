@@ -169,6 +169,15 @@ impl Server {
         Ok(server)
     }
 
+    /// The server at `address` on connections of its own, so its first
+    /// request makes a handshake and its checks see the certificate the
+    /// server shows now, not one an open connection still holds.
+    pub fn unshared(address: &str) -> Result<Self> {
+        let address = checked_base_url(address)?;
+        let (tls, refused) = certificate::tls_with(certificate::pin_for(&address, None)?)?;
+        Self::with_tls(address, tls, refused)
+    }
+
     /// The certificate the checks for this server let through last.
     pub fn seen(&self) -> Option<Seen> {
         self.refused.seen()

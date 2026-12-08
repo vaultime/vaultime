@@ -217,7 +217,17 @@ impl Online {
         &self,
         build: impl Fn(&Server, &str) -> RequestBuilder,
     ) -> Result<Answer<T>> {
-        read_answer(self.exchange(|server, token| Ok(build(server, token)))?)
+        self.send_over(&self.server, build)
+    }
+
+    /// `send` through `server`, a client of the same address, like one on
+    /// connections of its own.
+    pub fn send_over<T: DeserializeOwned>(
+        &self,
+        server: &Server,
+        build: impl Fn(&Server, &str) -> RequestBuilder,
+    ) -> Result<Answer<T>> {
+        read_answer(self.exchange_over(server, |server, token| Ok(build(server, token)))?)
     }
 
     /// The same for an answer read as it comes, like a download, or a
@@ -226,11 +236,19 @@ impl Online {
         &self,
         build: impl Fn(&Server, &str) -> Result<RequestBuilder>,
     ) -> Result<Answer<Response>> {
-        let answer = self.server.exchange(build(&self.server, &self.token())?)?;
+        self.exchange_over(&self.server, build)
+    }
+
+    fn exchange_over(
+        &self,
+        server: &Server,
+        build: impl Fn(&Server, &str) -> Result<RequestBuilder>,
+    ) -> Result<Answer<Response>> {
+        let answer = server.exchange(build(server, &self.token())?)?;
         match answer {
             Err(refusal) if refusal.status == StatusCode::UNAUTHORIZED => {
                 self.renew()?;
-                self.server.exchange(build(&self.server, &self.token())?)
+                server.exchange(build(server, &self.token())?)
             }
             answer => Ok(answer),
         }

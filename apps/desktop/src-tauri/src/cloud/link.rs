@@ -41,6 +41,8 @@ const SCHEME: &str = "vaultime-link";
 const VERSION: &str = "1";
 const KEY_BYTES: usize = 32;
 const NONCE_BYTES: usize = 24;
+/// Bytes of a SHA-256 digest.
+const DIGEST_BYTES: usize = 32;
 
 /// What a link's QR code holds.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -55,10 +57,9 @@ pub struct LinkCode {
     pub pc_key: [u8; KEY_BYTES],
     /// The one-time secret only the camera carries.
     pub secret: [u8; KEY_BYTES],
-    /// The fingerprint of the server's own certificate the PC trusts, in
-    /// the form `certificate::fingerprint` writes, the only one the phone
-    /// takes while it joins.
-    pub pin: Option<String>,
+    /// SHA-256 of the certificate the PC saw for the server, the only one
+    /// the phone takes while it joins.
+    pub certificate: [u8; DIGEST_BYTES],
 }
 
 impl Drop for LinkCode {
@@ -79,10 +80,8 @@ impl LinkCode {
                 .append_pair("u", &self.username)
                 .append_pair("k", &self.key_id)
                 .append_pair("p", &URL_SAFE_NO_PAD.encode(self.pc_key))
-                .append_pair("x", &URL_SAFE_NO_PAD.encode(self.secret));
-            if let Some(pin) = self.pin.as_deref().and_then(pin_bytes) {
-                pairs.append_pair("c", &URL_SAFE_NO_PAD.encode(pin));
-            }
+                .append_pair("x", &URL_SAFE_NO_PAD.encode(self.secret))
+                .append_pair("c", &URL_SAFE_NO_PAD.encode(self.certificate));
         }
         url.into()
     }
@@ -103,11 +102,13 @@ impl LinkCode {
             key_id: field("k")?,
             pc_key: key_of(&field("p")?)?,
             secret: key_of(&field("x")?)?,
-            pin: match field("c") {
-                Some(pin) => Some(pin_text(&key_of(&pin)?)),
-                None => None,
-            },
+            certificate: key_of(&field("c")?)?,
         })
+    }
+
+    /// The certificate as the checks name it.
+    fn pin(&self) -> String {
+        pin_text(&self.certificate)
     }
 }
 
@@ -117,12 +118,12 @@ fn over_https(address: &str) -> bool {
     Url::parse(address).is_ok_and(|url| url.scheme() == "https")
 }
 
-fn key_of(text: &str) -> Option<[u8; KEY_BYTES]> {
+fn key_of<const N: usize>(text: &str) -> Option<[u8; N]> {
     URL_SAFE_NO_PAD.decode(text).ok()?.try_into().ok()
 }
 
-/// The bytes of a stored fingerprint, pairs of hex digits between colons.
-fn pin_bytes(pin: &str) -> Option<[u8; KEY_BYTES]> {
+/// The bytes of a fingerprint, pairs of hex digits between colons.
+fn pin_bytes(pin: &str) -> Option<[u8; DIGEST_BYTES]> {
     hex::decode(&pin.replace(':', ""))?.try_into().ok()
 }
 
@@ -436,9 +437,25 @@ pub fn open(online: &Online) -> Result<OpenedLink> {
             "A phone joins only a server reached over https.".into(),
         ));
     }
-    let pin = secure_storage::load_server_certificate(address)?;
     let secret = random()?;
     let (own, pc_key) = one_time_key()?;
+    let id = link_id(&token(&secret));
+    // On connections of its own, so the code names the certificate the
+    // server shows now.
+    let fresh = Server::unshared(address)?;
+    let reply: OpenedReply = online
+        .send_over(&fresh, |server, token| {
+            server
+                .request(Method::POST, "/v2/links", Some(token))
+                .json(&json!({ "id": id }))
+        })?
+        .map_err(Refusal::into_error)?;
+    let certificate = fresh
+        .seen()
+        .and_then(|seen| pin_bytes(&seen.fingerprint))
+        .ok_or_else(|| {
+            VaultimeError::Cloud("could not tell which certificate the server showed".into())
+        })?;
     let code = LinkCode {
         server: address.to_owned(),
         account_id: online.account_id.clone(),
@@ -446,12 +463,10 @@ pub fn open(online: &Online) -> Result<OpenedLink> {
         key_id: online.key.key_id(),
         pc_key,
         secret,
-        pin,
+        certificate,
     };
     let text = code.text();
     let rows = qr_rows(&text)?;
-    let id = link_id(&token(&secret));
-    let reply: OpenedReply = online.call(Method::POST, "/v2/links", Some(&json!({ "id": id })))?;
     *opened() = Some(Opened {
         code,
         text: text.clone(),
@@ -688,7 +703,7 @@ pub enum ClaimStatus {
 
 /// A code this phone read, then joined with.
 enum PhoneLink {
-    Read { code: LinkCode, text: String },
+    Read { code: Box<LinkCode>, text: String },
     Joined(Box<Joining>),
 }
 
@@ -728,7 +743,7 @@ pub fn read(text: &str) -> Result<LinkPreview> {
         username: code.username.clone(),
     };
     *joining() = Some(PhoneLink::Read {
-        code,
+        code: Box::new(code),
         text: text.trim().to_owned(),
     });
     Ok(preview)
@@ -776,18 +791,18 @@ pub fn join(me: &OwnLedger, name: &str) -> Result<String> {
     refuse_while_signed_in()?;
     let mut guard = joining();
     let joining = match guard.take() {
-        Some(PhoneLink::Read { code, text }) => Box::new(start_join(code, &text, me, name)?),
+        Some(PhoneLink::Read { code, text }) => Box::new(start_join(*code, &text, me, name)?),
         Some(PhoneLink::Joined(joining)) => joining,
         None => return Err(no_code()),
     };
     let digits = joining.agreement.digits.clone();
     let (address, pin, body) = (
         joining.code.server.clone(),
-        joining.code.pin.clone(),
+        joining.code.pin(),
         joining.body.clone(),
     );
     *guard = Some(PhoneLink::Joined(joining));
-    let server = Server::with_pin(&address, pin)?;
+    let server = Server::with_pin(&address, Some(pin))?;
     let request = server
         .request(Method::POST, "/v2/links/join", None)
         .json(&body);
@@ -849,7 +864,7 @@ pub fn claim(me: &OwnLedger, known: Known<'_>, trust: Trust<'_>) -> Result<Claim
     let Some(PhoneLink::Joined(joining)) = guard.as_ref() else {
         return Err(no_code());
     };
-    let server = Server::with_pin(&joining.code.server, joining.code.pin.clone())?;
+    let server = Server::with_pin(&joining.code.server, Some(joining.code.pin()))?;
     let body = json!({ "token": joining.body["token"], "claim": hex::encode(&joining.claim) });
     let response = match server.exchange(
         server
@@ -993,7 +1008,7 @@ mod tests {
         TURN.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn code(pin: Option<&str>) -> LinkCode {
+    fn code() -> LinkCode {
         LinkCode {
             server: "https://vaultime.example.com:8443".into(),
             account_id: "6f1c2a4e-1d1b-4b3a-9c1e-2f3a4b5c6d7e".into(),
@@ -1001,26 +1016,24 @@ mod tests {
             key_id: "00112233445566778899aabbccddeeff".into(),
             pc_key: [7; KEY_BYTES],
             secret: [9; KEY_BYTES],
-            pin: pin.map(str::to_owned),
+            certificate: [0xAB; DIGEST_BYTES],
         }
     }
 
     #[test]
     fn a_code_reads_back_as_it_was_made() {
-        let pin = pin_text(&[0xAB; KEY_BYTES]);
-        for made in [code(None), code(Some(&pin))] {
-            let text = made.text();
-            assert!(
-                text.starts_with("vaultime-link:1?s=https%3A%2F%2F"),
-                "{text}"
-            );
-            assert_eq!(LinkCode::parse(&format!(" {text}\n")), Some(made));
-        }
+        let made = code();
+        let text = made.text();
+        assert!(
+            text.starts_with("vaultime-link:1?s=https%3A%2F%2F"),
+            "{text}"
+        );
+        assert_eq!(LinkCode::parse(&format!(" {text}\n")), Some(made));
     }
 
     #[test]
     fn a_server_typed_with_capitals_is_still_reached_over_https() {
-        let mut made = code(None);
+        let mut made = code();
         made.server = "Https://NAS.local:8443".into();
         assert_eq!(LinkCode::parse(&made.text()), Some(made));
         assert!(over_https("HTTPS://192.168.1.20:8080"));
@@ -1029,7 +1042,7 @@ mod tests {
 
     #[test]
     fn any_other_text_is_no_code() {
-        let text = code(None).text();
+        let text = code().text();
         for other in [
             String::new(),
             "https://vaultime.example.com".into(),
@@ -1037,6 +1050,8 @@ mod tests {
             text.replacen("https%3A", "http%3A", 1),
             text.replacen("&x=", "&y=", 1),
             text.replacen("&p=", "&p=AA", 1),
+            // A code without the certificate its PC saw.
+            text.replacen("&c=", "&d=", 1),
         ] {
             assert_eq!(LinkCode::parse(&other), None, "{other}");
         }
@@ -1053,7 +1068,7 @@ mod tests {
 
     #[test]
     fn only_who_saw_the_code_opens_the_request() {
-        let text = code(None).text();
+        let text = code().text();
         let secret = [9; KEY_BYTES];
         let sealed = seal_request(&text, &secret, b"request").unwrap();
         assert_eq!(
@@ -1067,7 +1082,7 @@ mod tests {
 
     #[test]
     fn both_devices_agree_and_a_changed_request_agrees_on_nothing() {
-        let text = code(None).text();
+        let text = code().text();
         let secret = [9; KEY_BYTES];
         let (pc, pc_key) = one_time_key().unwrap();
         let (phone, phone_key) = one_time_key().unwrap();
@@ -1114,7 +1129,7 @@ mod tests {
     #[test]
     fn the_code_a_pc_shows_reads_back_from_a_camera_frame() {
         let _turn = turn();
-        let code = code(Some(&pin_text(&[7; KEY_BYTES])));
+        let code = code();
         let rows = qr_rows(&code.text()).unwrap();
         assert!(rows.iter().all(|row| row.len() == rows.len()));
         let (width, luma) = drawn(&rows);
@@ -1135,7 +1150,7 @@ mod tests {
     #[test]
     fn pairing_names_cloud_setting() {
         let _turn = turn();
-        let code = code(Some(&pin_text(&[7; KEY_BYTES])));
+        let code = code();
         let (width, luma) = drawn(&qr_rows(&code.text()).unwrap());
         let refused = crate::pairing::code::read_frame(width, &luma).unwrap_err();
         assert!(
@@ -1160,12 +1175,12 @@ mod tests {
 
     /// The fingerprint of a certificate no test server shows.
     fn any_pin() -> String {
-        pin_text(&[7; KEY_BYTES])
+        pin_text(&[7; DIGEST_BYTES])
     }
 
-    /// A link a PC opened for the account of `key` at `server`, which trusts
-    /// the certificate of `pin` there.
-    fn opened_link(server: &str, key: &AccountKey, pin: Option<String>) -> Opened {
+    /// A link a PC opened for the account of `key` at `server`, which
+    /// showed the PC the certificate of fingerprint `pin`.
+    fn opened_link(server: &str, key: &AccountKey, pin: &str) -> Opened {
         let (own, pc_key) = one_time_key().unwrap();
         let code = LinkCode {
             server: server.into(),
@@ -1174,7 +1189,7 @@ mod tests {
             key_id: key.key_id(),
             pc_key,
             secret: random().unwrap(),
-            pin,
+            certificate: pin_bytes(pin).unwrap(),
         };
         let text = code.text();
         let id = link_id(&token(&code.secret));
@@ -1214,7 +1229,7 @@ mod tests {
     #[test]
     fn pc_weighs_phone_claim() {
         let key = AccountKey::new().unwrap();
-        let link = opened_link("https://vaultime.example.com", &key, None);
+        let link = opened_link("https://vaultime.example.com", &key, &any_pin());
         let phone = device("phone-1", "b");
         let (joining, request) = joined_by(&link, &phone);
         let (_, agreement, _) = read_request(&link, Some(&request), &device("pc-1", "a"), &nobody)
@@ -1251,7 +1266,7 @@ mod tests {
 
         // Nothing, a request for another code, one that is not a request
         // and one with a key of low order cannot be read.
-        let (_, elsewhere) = joined_by(&opened_link(&link.code.server, &key, None), &phone);
+        let (_, elsewhere) = joined_by(&opened_link(&link.code.server, &key, &any_pin()), &phone);
         let seal = |raw: &[u8]| seal_request(&link.text, &link.code.secret, raw).unwrap();
         let low = PhoneRequest {
             ephemeral: encode_key(&[0; KEY_BYTES]),
@@ -1300,7 +1315,7 @@ mod tests {
     fn a_pc_trusts_the_keys_of_the_phone_it_let_in_once_it_claimed() {
         let _turn = turn();
         let key = AccountKey::new().unwrap();
-        let link = opened_link("https://vaultime.example.com", &key, None);
+        let link = opened_link("https://vaultime.example.com", &key, &any_pin());
         let phone = device("phone-1", "b");
         let (joining, request) = joined_by(&link, &phone);
         let (address, served) = serve(vec![
@@ -1342,7 +1357,7 @@ mod tests {
     fn unproven_phone_joins_without_keys() {
         let _turn = turn();
         let key = AccountKey::new().unwrap();
-        let link = opened_link("https://vaultime.example.com", &key, None);
+        let link = opened_link("https://vaultime.example.com", &key, &any_pin());
         let (joining, request) = joined_by(&link, &device("phone-1", "b"));
         let (address, served) = serve(vec![
             state("joined", Some(&request)),
@@ -1374,7 +1389,7 @@ mod tests {
     fn pc_ends_link_naming_itself() {
         let _turn = turn();
         let key = AccountKey::new().unwrap();
-        let link = opened_link("https://vaultime.example.com", &key, None);
+        let link = opened_link("https://vaultime.example.com", &key, &any_pin());
         let id = link.id.clone();
         let (_, request) = joined_by(&link, &device("pc-1", "b"));
         let (address, served) = serve(vec![
@@ -1414,7 +1429,7 @@ mod tests {
         let online = signed_in(&address, &key);
         let mut trust = |_: &str, _: &HashSet<String>| -> Result<()> { panic!("trusted") };
         for reason in [LinkEnd::SecondPhone, LinkEnd::Expired] {
-            *opened() = Some(opened_link(&address, &key, None));
+            *opened() = Some(opened_link(&address, &key, &any_pin()));
             let seen = status(&online, &device("pc-1", "a"), &nobody, &mut trust).unwrap();
             assert_eq!(seen, ended(reason));
             assert!(opened().is_none());
@@ -1450,7 +1465,7 @@ mod tests {
         let key = AccountKey::new().unwrap();
         let pin = certificate.fingerprint.clone();
         let (address, served) = serve_tls_for(certificate, |address| {
-            let link = opened_link(address, &key, Some(pin.clone()));
+            let link = opened_link(address, &key, &pin);
             let (started, request) = joined_by(&link, &phone);
             let (_, agreement, _) = read_request(&link, Some(&request), &pc, &nobody)
                 .unwrap()
@@ -1552,7 +1567,7 @@ mod tests {
         certificate::trust_authority(Some(authority));
         let (address, served) = serve_tls_for(certificate, |_| vec![("200 OK", "{}".into())]);
         // A code of a PC that saw another certificate there.
-        let link = opened_link(&address, &AccountKey::new().unwrap(), Some(any_pin()));
+        let link = opened_link(&address, &AccountKey::new().unwrap(), &any_pin());
         read(&link.text).unwrap();
         let refused = join(&device("phone-1", "b"), "Pixel").unwrap_err();
         assert!(
@@ -1573,6 +1588,43 @@ mod tests {
         certificate::trust_authority(None);
         *joining() = None;
         assert_eq!(served.join().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn qr_code_names_seen_certificate() {
+        let _turn = turn();
+        let (certificate, authority) = TestCertificate::signed();
+        let pin = certificate.fingerprint.clone();
+        // The PC trusts the server through an authority of its system.
+        certificate::trust_authority(Some(authority));
+        let expires = json!({ "expires_at": Utc::now() + TimeDelta::minutes(5) }).to_string();
+        let (address, served) = serve_tls_for(certificate, |_| vec![("201 Created", expires)]);
+        let online = signed_in(&address, &AccountKey::new().unwrap());
+        let shown = open(&online).unwrap();
+        certificate::trust_authority(None);
+        *opened() = None;
+        let code = LinkCode::parse(&shown.text).unwrap();
+        assert_eq!(code.pin(), pin);
+        assert_eq!(
+            secure_storage::load_server_certificate(&address).unwrap(),
+            None
+        );
+        assert!(
+            served.join().unwrap()[0]
+                .head
+                .starts_with("POST /v2/links ")
+        );
+    }
+
+    #[test]
+    fn unreadable_store_opens_no_link() {
+        let _turn = turn();
+        let online = signed_in("https://vaultime.example.com", &AccountKey::new().unwrap());
+        // The read of the certificate trusted for the server fails.
+        secure_storage::fail_next(1, true);
+        let error = open(&online).unwrap_err();
+        assert!(error.to_string().contains("secure storage"), "{error}");
+        assert!(opened().is_none());
     }
 
     #[test]
