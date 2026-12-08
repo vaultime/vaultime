@@ -27,7 +27,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use walkdir::WalkDir;
-use zeroize::Zeroize;
+use zeroize::{Zeroize, Zeroizing};
 
 use super::crypto::{self, ArtworkNamer, Opener};
 use super::files::{create_archive, extract_archive, relative_path};
@@ -377,8 +377,8 @@ impl Keys {
                 account: None,
             },
             Cloud::Device(online) => Self {
-                encrypt: online.key.backup_key(),
-                names: online.key.names_key(),
+                encrypt: *online.key.backup_key(),
+                names: *online.key.names_key(),
                 namer: ArtworkNamer::with_key(&online.key.artwork_key())?,
                 legacy: online.key.legacy().copied(),
                 account: Some(online.account_id.clone()),
@@ -426,14 +426,14 @@ impl Keys {
 
 /// The keys that open the PC names of the account's backups. An account
 /// that moved from 0.7 has backups whose names its 0.7 key sealed.
-pub(crate) fn names_keys(cloud: &Cloud) -> Vec<[u8; BACKUP_KEY_BYTES]> {
-    match *cloud {
+pub(crate) fn names_keys(cloud: &Cloud) -> Zeroizing<Vec<[u8; BACKUP_KEY_BYTES]>> {
+    Zeroizing::new(match *cloud {
         Cloud::Token { key, .. } => vec![*key],
-        Cloud::Device(online) => [Some(online.key.names_key()), online.key.legacy().copied()]
+        Cloud::Device(online) => [Some(*online.key.names_key()), online.key.legacy().copied()]
             .into_iter()
             .flatten()
             .collect(),
-    }
+    })
 }
 
 pub fn upload_remote_backup(
@@ -1480,7 +1480,7 @@ mod tests {
         use crate::cloud::session::{self, Stored};
         use chrono::{TimeDelta, Utc};
 
-        let key = AccountKey::keeping([4; BACKUP_KEY_BYTES]).unwrap();
+        let key = AccountKey::keeping(&[4; BACKUP_KEY_BYTES]).unwrap();
         let stored = Stored {
             server: "https://cloud.example.com".into(),
             account_id: "account-1".into(),
@@ -1494,8 +1494,8 @@ mod tests {
         session::keep(&stored, &key).unwrap();
         let online = Online::open().unwrap();
         assert_eq!(
-            names_keys(&Cloud::Device(&online)),
-            [key.names_key(), [4; BACKUP_KEY_BYTES]]
+            *names_keys(&Cloud::Device(&online)),
+            [*key.names_key(), [4; BACKUP_KEY_BYTES]]
         );
     }
 

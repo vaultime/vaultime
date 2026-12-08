@@ -16,13 +16,14 @@ use reqwest::{Method, StatusCode};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use zeroize::Zeroizing;
 
 use super::client::{Answer, Refusal, Server, read_answer};
 use super::keys::AccountKey;
 use crate::backup::remote::checked_base_url;
 use crate::constants::TOKEN_RENEWAL_MARGIN_SECS;
 use crate::error::{Result, VaultimeError};
-use crate::secure_storage;
+use crate::secure_storage::{self, Secret, SecretText};
 
 /// Shown when this device is not signed in.
 pub const NOT_SIGNED_IN: &str = "sign in to use cloud backup.";
@@ -70,8 +71,8 @@ pub struct Stored {
     pub username: String,
     /// The server's row of this device, which every token is bound to.
     pub device_id: String,
-    pub access_token: String,
-    pub refresh_token: String,
+    pub access_token: SecretText,
+    pub refresh_token: SecretText,
     pub expires_at: DateTime<Utc>,
     pub refresh_expires_at: DateTime<Utc>,
 }
@@ -79,8 +80,8 @@ pub struct Stored {
 /// Tokens of a session, as the server hands them out.
 #[derive(Debug, Deserialize)]
 pub struct Tokens {
-    pub access_token: String,
-    pub refresh_token: String,
+    pub access_token: SecretText,
+    pub refresh_token: SecretText,
     pub expires_at: DateTime<Utc>,
     pub refresh_expires_at: DateTime<Utc>,
 }
@@ -263,7 +264,7 @@ impl Online {
             let request = self.server.signed_request(
                 method.clone(),
                 path,
-                Some(&self.token()),
+                Some(&*self.token()),
                 body,
                 (&challenge.challenge, &signer),
             )?;
@@ -288,7 +289,7 @@ impl Online {
             .clone()
     }
 
-    fn token(&self) -> String {
+    fn token(&self) -> SecretText {
         self.tokens().access_token
     }
 
@@ -384,8 +385,9 @@ pub(super) fn end_on_server(server: &Server, path: &str, refresh_token: &str) {
     }
 }
 
-fn to_json(stored: &Stored) -> Result<String> {
+fn to_json(stored: &Stored) -> Result<Secret> {
     serde_json::to_string(stored)
+        .map(Zeroizing::new)
         .map_err(|error| VaultimeError::Cloud(format!("failed to keep the sign-in: {error}")))
 }
 

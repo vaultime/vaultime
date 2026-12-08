@@ -11,6 +11,7 @@ use std::path::Path;
 
 use ed25519_dalek::SigningKey;
 use log::warn;
+use zeroize::Zeroizing;
 
 use super::binding::{self, Binding, CopiedFrom, Kept};
 use super::identity::{
@@ -536,7 +537,7 @@ fn finish_move(app_dir: &Path, found: &Binding) {
     };
     let kept = quietly(|| {
         in_file.iter().chain(&previous).try_for_each(|key| {
-            let seed = hex::encode(&key.to_bytes());
+            let seed = Zeroizing::new(hex::encode(&*Zeroizing::new(key.to_bytes())));
             match secure_storage::load_ledger_key(&public_of(key))? {
                 Some(saved) if saved == seed => Ok(()),
                 _ => store_seed(key),
@@ -585,7 +586,9 @@ mod tests {
     }
 
     fn stored(public: &str) -> Option<String> {
-        secure_storage::load_ledger_key(public).unwrap()
+        secure_storage::load_ledger_key(public)
+            .unwrap()
+            .map(|seed| seed.as_str().to_owned())
     }
 
     fn bound(dir: &Path) -> Binding {

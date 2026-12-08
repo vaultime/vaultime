@@ -156,7 +156,7 @@ pub struct PhoneRequest {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Grant {
     /// The account key in its stored form.
-    pub account_key: String,
+    pub account_key: crate::secure_storage::SecretText,
     /// The PC's ledger device id and keys, which the phone trusts.
     pub device_id: String,
     pub ledger_keys: Vec<String>,
@@ -625,7 +625,7 @@ pub fn approve(online: &Online, own: &OwnLedger) -> Result<()> {
         .ok_or_else(|| VaultimeError::Invalid("No phone waits to be let in.".into()))?;
     let ledger_keys = own.sorted_keys();
     let grant = Grant {
-        account_key: online.key.stored(),
+        account_key: online.key.stored().into(),
         proofs: ledger::prove(Side::Pc, &own.device_id, &ledger_keys, agreement.heard())?,
         device_id: own.device_id.clone(),
         ledger_keys,
@@ -1437,7 +1437,7 @@ mod tests {
             *joining() = Some(PhoneLink::Joined(Box::new(started)));
             // Signed with the ledger key of the test's PC, as `approve` does.
             let grant = Grant {
-                account_key: key.stored(),
+                account_key: key.stored().into(),
                 device_id: pc.device_id.clone(),
                 ledger_keys: pc.sorted_keys(),
                 proofs: ledger::prove(
@@ -1516,7 +1516,7 @@ mod tests {
             // A grant that does not open.
             Box::new(|_, _, session| json!({ "session": session, "grant": "00ff" }).to_string()),
             Box::new(changed(|grant, _| {
-                grant.account_key = AccountKey::new().unwrap().stored();
+                grant.account_key = AccountKey::new().unwrap().stored().into();
             })),
             Box::new(changed(|_, session| {
                 session["account"]["id"] = json!("account-2");

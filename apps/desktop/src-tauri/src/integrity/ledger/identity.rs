@@ -19,6 +19,7 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 #[cfg(not(test))]
 use std::sync::{Mutex, PoisonError};
+use zeroize::Zeroizing;
 
 /// Who this PC is in its ledger.
 #[derive(Clone)]
@@ -103,9 +104,13 @@ static IDENTITY: Mutex<Option<Identity>> = Mutex::new(None);
 /// a store that took it holds it.
 pub(super) fn store_seed(key: &SigningKey) -> Result<()> {
     let public = public_of(key);
-    let seed = hex::encode(&key.to_bytes());
+    let seed = Zeroizing::new(hex::encode(&*Zeroizing::new(key.to_bytes())));
     secure_storage::store_ledger_key(&public, &seed)?;
-    if secure_storage::load_ledger_key(&public)?.as_deref() == Some(seed.as_str()) {
+    if secure_storage::load_ledger_key(&public)?
+        .as_deref()
+        .map(String::as_str)
+        == Some(seed.as_str())
+    {
         Ok(())
     } else {
         Err(VaultimeError::Integrity(

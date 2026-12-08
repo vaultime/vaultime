@@ -14,6 +14,7 @@ use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use hmac::{Hmac, KeyInit, Mac};
 use sha2::Sha256;
+use zeroize::Zeroizing;
 
 use crate::error::{Result, VaultimeError};
 use crate::secure_storage;
@@ -193,7 +194,7 @@ pub fn own_key(reading: Reading) -> std::result::Result<wire::Key, KeyTrouble> {
             getrandom::fill(&mut key).map_err(|error| {
                 VaultimeError::Invalid(format!("no randomness for a key: {error}"))
             })?;
-            secure_storage::store_pairing_key(&URL_SAFE_NO_PAD.encode(key))?;
+            secure_storage::store_pairing_key(&Zeroizing::new(URL_SAFE_NO_PAD.encode(key)))?;
             key
         }
         (None, _) => return Err(KeyTrouble::Missing),

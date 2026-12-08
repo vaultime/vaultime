@@ -14,6 +14,7 @@ use chrono::{DateTime, Utc};
 use reqwest::{Method, StatusCode};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use zeroize::Zeroizing;
 
 use super::client::{Answer, Refusal, Server};
 use super::keys::{AccountKey, KdfSettings, KdfWire, PasswordKeys, RecoveryKey, stretch};
@@ -24,7 +25,7 @@ use crate::constants::PRIVATE_FILE_MODE;
 use crate::constants::{BACKUP_KEY_BYTES, MIN_PASSWORD_CHARS, MIN_PASSWORD_DISTINCT_CHARS};
 use crate::error::{Result, VaultimeError};
 use crate::hex;
-use crate::secure_storage;
+use crate::secure_storage::{self, SecretText};
 
 /// This device as it names itself to the server.
 pub struct ThisDevice {
@@ -216,7 +217,7 @@ fn new_keys(
     Ok(json!({
         "kdf": password.kdf,
         "login_key": password.login_key,
-        "recovery_login_key": hex::encode(&recovery.login_key()),
+        "recovery_login_key": hex::encode(&*recovery.login_key()),
         "password_wrap": password.password_wrap,
         "recovery_wrap": key.wrap_with_recovery(recovery)?,
         "key_id": key.key_id(),
@@ -229,7 +230,7 @@ fn new_keys(
 #[derive(Deserialize)]
 struct OldSession {
     server: String,
-    refresh_token: String,
+    refresh_token: SecretText,
     user: OldUser,
 }
 
@@ -306,7 +307,7 @@ pub fn move_old_account(
         None => old_key_from(&server, &access_token, &old.user.id, old_passphrase)?,
     };
     let key = match legacy {
-        Some(legacy) => AccountKey::keeping(legacy)?,
+        Some(legacy) => AccountKey::keeping(&legacy)?,
         None => AccountKey::new()?,
     };
     let recovery = RecoveryKey::new()?;
@@ -314,7 +315,7 @@ pub fn move_old_account(
     let reply: SessionReply = server
         .self_signed(
             "/v2/auth/upgrade",
-            Some(&access_token),
+            Some(&*access_token),
             &body,
             ("vaultime upgrade v1", &key.signing_key()),
             MOVE_LOST,
@@ -328,7 +329,7 @@ pub fn move_old_account(
 /// Renews the sign-in of 0.7, whose kept access token may have run out, and
 /// keeps the new tokens, so a move that fails later can be tried again.
 /// Returns the new access token.
-fn renew_old(server: &Server, old: &OldSession) -> Result<String> {
+fn renew_old(server: &Server, old: &OldSession) -> Result<SecretText> {
     let renewed: Answer<serde_json::Value> = server.send(
         server
             .request(Method::POST, "/v1/auth/refresh", None)
@@ -345,7 +346,7 @@ fn renew_old(server: &Server, old: &OldSession) -> Result<String> {
     keep_old_tokens(&renewed)?;
     renewed["access_token"]
         .as_str()
-        .map(str::to_owned)
+        .map(SecretText::from)
         .ok_or_else(|| VaultimeError::Cloud("the server sent no access token".into()))
 }
 
@@ -364,7 +365,7 @@ fn old_key_from(
     access_token: &str,
     account_id: &str,
     passphrase: Option<&str>,
-) -> Result<Option<[u8; BACKUP_KEY_BYTES]>> {
+) -> Result<Option<Zeroizing<[u8; BACKUP_KEY_BYTES]>>> {
     let backups: Vec<OldBackup> = server
         .send(server.request(Method::GET, "/v1/backups", Some(access_token)))?
         .map_err(Refusal::into_error)?;
@@ -467,7 +468,7 @@ pub fn recover(
             .request(Method::POST, "/v2/auth/recover", None)
             .json(&json!({
                 "username": username.trim(),
-                "recovery_login_key": hex::encode(&recovery.login_key()),
+                "recovery_login_key": hex::encode(&*recovery.login_key()),
             })),
     )?;
     let reply = answer.map_err(|refusal| {
@@ -542,7 +543,7 @@ pub fn new_recovery_key() -> Result<String> {
     let online = Online::open()?;
     let recovery = RecoveryKey::new()?;
     let body = json!({
-        "recovery_login_key": hex::encode(&recovery.login_key()),
+        "recovery_login_key": hex::encode(&*recovery.login_key()),
         "recovery_wrap": online.key.wrap_with_recovery(&recovery)?,
     });
     online
@@ -920,7 +921,7 @@ mod tests {
         let requests = served.join().unwrap();
         assert_eq!(
             requests[0].json()["recovery_login_key"],
-            hex::encode(&recovery.login_key())
+            hex::encode(&*recovery.login_key())
         );
         let body = requests[1].json();
         assert_eq!(body["sign_out_others"], false);
@@ -1013,7 +1014,7 @@ mod tests {
         let body = requests[1].json();
         assert_eq!(
             body["recovery_login_key"],
-            hex::encode(&recovery.login_key())
+            hex::encode(&*recovery.login_key())
         );
         let opened = AccountKey::open_recovery_wrap(
             body["recovery_wrap"].as_str().unwrap(),
@@ -1115,7 +1116,7 @@ mod tests {
     }
 
     /// This install signed in with 0.7, its backup key set from a passphrase.
-    fn signed_in_with_old(server: &str) -> [u8; 32] {
+    fn signed_in_with_old(server: &str) -> Zeroizing<[u8; 32]> {
         let old = json!({
             "server": server, "access_token": "old-access", "refresh_token": "old-refresh",
             "expires_at": Utc::now(), "refresh_expires_at": Utc::now() + TimeDelta::days(30),
@@ -1164,6 +1165,17 @@ mod tests {
     }
 
     #[test]
+    fn old_tokens_wiped() {
+        // Wiped once dropped, and kept out of debug output.
+        let old: OldSession = serde_json::from_value(json!({
+            "server": "http://old", "refresh_token": "old-refresh", "user": { "id": "user-1" },
+        }))
+        .unwrap();
+        let _: &SecretText = &old.refresh_token;
+        let _: fn(&Server, &OldSession) -> Result<SecretText> = renew_old;
+    }
+
+    #[test]
     fn an_old_account_moves_with_a_new_password_and_keeps_its_backup_key() {
         let (address, served) = serve(vec![
             health(),
@@ -1195,7 +1207,7 @@ mod tests {
             requests[2].header("vaultime-signature").unwrap(),
         );
         // The new password opens the account key, with the old backup key in it.
-        assert_eq!(moved_key(&sent, NEW_PASSWORD).legacy(), Some(&legacy));
+        assert_eq!(moved_key(&sent, NEW_PASSWORD).legacy(), Some(&*legacy));
         assert!(RecoveryKey::parse(&recovery).is_some());
         // The sign-in of 0.8 replaces the old one.
         assert!(session::kept().unwrap().is_some());
@@ -1249,7 +1261,7 @@ mod tests {
         assert_eq!(requests[2].header("authorization"), Some("Bearer renewed"));
         assert_eq!(
             moved_key(&requests[9].json(), NEW_PASSWORD).legacy(),
-            Some(&legacy)
+            Some(&*legacy)
         );
     }
 

@@ -13,6 +13,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use argon2::Argon2;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
+use zeroize::Zeroizing;
 
 use crate::constants::BACKUP_KEY_BYTES;
 use crate::error::{Result, VaultimeError};
@@ -86,9 +87,56 @@ pub fn is_quiet() -> bool {
     QUIET.get()
 }
 
+/// A secret as the store gave it, wiped from memory once dropped.
+pub type Secret = Zeroizing<String>;
+
+/// Secret text inside what is kept or sent as JSON, like the tokens of a
+/// sign-in, wiped from memory once dropped and never shown in debug output.
+#[derive(Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(transparent)]
+pub struct SecretText(String);
+
+impl Drop for SecretText {
+    fn drop(&mut self) {
+        zeroize::Zeroize::zeroize(&mut self.0);
+    }
+}
+
+impl std::ops::Deref for SecretText {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl From<&str> for SecretText {
+    fn from(text: &str) -> Self {
+        Self(text.to_owned())
+    }
+}
+
+impl From<Secret> for SecretText {
+    fn from(mut secret: Secret) -> Self {
+        Self(std::mem::take(&mut *secret))
+    }
+}
+
+impl PartialEq<&str> for SecretText {
+    fn eq(&self, other: &&str) -> bool {
+        self.0 == *other
+    }
+}
+
+impl std::fmt::Debug for SecretText {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("SecretText(..)")
+    }
+}
+
 /// What this run read from the store or wrote to it last, by entry, with
 /// the turn of that call, so a slower call never takes a newer one's place.
-type Held = BTreeMap<String, (u64, Option<String>)>;
+type Held = BTreeMap<String, (u64, Option<Secret>)>;
 
 /// Hands out the turns of the calls on the store.
 static TURNS: AtomicU64 = AtomicU64::new(1);
@@ -138,7 +186,7 @@ pub fn account_session_open() -> Result<bool> {
 
 /// Holds `value` for `account` as the call of `turn` found it, unless a
 /// newer call left its answer.
-fn hold(account: &str, turn: u64, value: Option<String>) {
+fn hold(account: &str, turn: u64, value: Option<Secret>) {
     holding(|held| {
         if held.get(account).is_none_or(|(noted, _)| *noted < turn) {
             held.insert(account.to_owned(), (turn, value));
@@ -146,7 +194,7 @@ fn hold(account: &str, turn: u64, value: Option<String>) {
     });
 }
 
-fn read(account: &str) -> Result<Option<String>> {
+fn read(account: &str) -> Result<Option<Secret>> {
     // A read counts from its start, as a write that ended meanwhile may be
     // in its answer or not.
     let turn = next_turn();
@@ -175,7 +223,7 @@ fn write(account: &str, value: &str) -> Result<()> {
         store::set(account, value)?;
     }
     // A write counts from its end, as every read that starts after sees it.
-    hold(account, next_turn(), Some(value.to_owned()));
+    hold(account, next_turn(), Some(Zeroizing::new(value.to_owned())));
     Ok(())
 }
 
@@ -195,7 +243,7 @@ pub fn store_cloud_session(session_json: &str) -> Result<()> {
     write(CLOUD_SESSION_ACCOUNT, session_json)
 }
 
-pub fn load_cloud_session() -> Result<Option<String>> {
+pub fn load_cloud_session() -> Result<Option<Secret>> {
     read(CLOUD_SESSION_ACCOUNT)
 }
 
@@ -207,7 +255,7 @@ pub fn store_account_session(json: &str) -> Result<()> {
     write(ACCOUNT_SESSION_ACCOUNT, json)
 }
 
-pub fn load_account_session() -> Result<Option<String>> {
+pub fn load_account_session() -> Result<Option<Secret>> {
     read(ACCOUNT_SESSION_ACCOUNT)
 }
 
@@ -219,7 +267,7 @@ pub fn store_account_key(account_id: &str, stored: &str) -> Result<()> {
     write(&format!("{ACCOUNT_KEY_ACCOUNT_PREFIX}{account_id}"), stored)
 }
 
-pub fn load_account_key(account_id: &str) -> Result<Option<String>> {
+pub fn load_account_key(account_id: &str) -> Result<Option<Secret>> {
     read(&format!("{ACCOUNT_KEY_ACCOUNT_PREFIX}{account_id}"))
 }
 
@@ -230,22 +278,25 @@ pub fn store_server_certificate(address: &str, fingerprint: &str) -> Result<()> 
     )
 }
 
+/// The fingerprint trusted for `address`, which is no secret, so it comes
+/// back plain.
 pub fn load_server_certificate(address: &str) -> Result<Option<String>> {
     read(&format!("{SERVER_CERTIFICATE_ACCOUNT_PREFIX}{address}"))
+        .map(|pin| pin.map(|pin| pin.as_str().to_owned()))
 }
 
 pub fn store_pairing_key(stored: &str) -> Result<()> {
     write(PAIRING_KEY_ACCOUNT, stored)
 }
 
-pub fn load_pairing_key() -> Result<Option<String>> {
+pub fn load_pairing_key() -> Result<Option<Secret>> {
     read(PAIRING_KEY_ACCOUNT)
 }
 
 /// What a read of a secret that never asks the player found.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Quiet {
-    Found(String),
+    Found(Secret),
     Missing,
     /// The store keeps it locked until the player unlocks it.
     Locked,
@@ -263,7 +314,7 @@ pub fn store_sync_folder_key(scope: &str, stored: &str) -> Result<()> {
     write(&format!("{SYNC_FOLDER_KEY_ACCOUNT}{scope}"), stored)
 }
 
-pub fn load_sync_folder_key(scope: &str) -> Result<Option<String>> {
+pub fn load_sync_folder_key(scope: &str) -> Result<Option<Secret>> {
     read(&format!("{SYNC_FOLDER_KEY_ACCOUNT}{scope}"))
 }
 
@@ -289,7 +340,7 @@ pub fn store_ledger_key(public: &str, seed: &str) -> Result<()> {
 /// The seed of the ledger key `public` in hex, None when the store holds
 /// none. Quietly, a store that would ask fails as locked, also when it
 /// holds no such entry, as only a store open to the call can tell.
-pub fn load_ledger_key(public: &str) -> Result<Option<String>> {
+pub fn load_ledger_key(public: &str) -> Result<Option<Secret>> {
     read(&format!("{LEDGER_KEY_ACCOUNT_PREFIX}{public}"))
 }
 
@@ -319,23 +370,28 @@ pub fn store_cloud_backup_key(
             "This passphrase does not open the cloud backups of this account.".into(),
         ));
     }
-    let encoded = STANDARD.encode(key);
+    let encoded = Zeroizing::new(STANDARD.encode(key.as_slice()));
     write(&backup_key_account(account_id), &encoded)
 }
 
 /// The account's backup key, None while no passphrase is set on this PC.
-pub fn find_cloud_backup_key(account_id: &str) -> Result<Option<[u8; BACKUP_KEY_BYTES]>> {
+pub fn find_cloud_backup_key(
+    account_id: &str,
+) -> Result<Option<Zeroizing<[u8; BACKUP_KEY_BYTES]>>> {
     let Some(encoded) = load_cloud_backup_key_encoded(account_id)? else {
         return Ok(None);
     };
-    let decoded = STANDARD
-        .decode(encoded)
-        .map_err(|error| VaultimeError::Cloud(format!("invalid stored backup key: {error}")))?;
-
-    let bytes: [u8; BACKUP_KEY_BYTES] = decoded
-        .try_into()
-        .map_err(|_| VaultimeError::Cloud("stored backup key has an unexpected length".into()))?;
-
+    let decoded =
+        Zeroizing::new(STANDARD.decode(encoded.as_bytes()).map_err(|error| {
+            VaultimeError::Cloud(format!("invalid stored backup key: {error}"))
+        })?);
+    if decoded.len() != BACKUP_KEY_BYTES {
+        return Err(VaultimeError::Cloud(
+            "stored backup key has an unexpected length".into(),
+        ));
+    }
+    let mut bytes = Zeroizing::new([0; BACKUP_KEY_BYTES]);
+    bytes.copy_from_slice(&decoded);
     Ok(Some(bytes))
 }
 
@@ -343,11 +399,14 @@ pub fn clear_cloud_backup_key(account_id: &str) -> Result<()> {
     remove(&backup_key_account(account_id))
 }
 
-fn derive_cloud_backup_key(account_id: &str, passphrase: &str) -> Result<[u8; BACKUP_KEY_BYTES]> {
+fn derive_cloud_backup_key(
+    account_id: &str,
+    passphrase: &str,
+) -> Result<Zeroizing<[u8; BACKUP_KEY_BYTES]>> {
     let salt = format!("vaultime-cloud-backup-passphrase:{account_id}");
-    let mut output = [0_u8; BACKUP_KEY_BYTES];
+    let mut output = Zeroizing::new([0_u8; BACKUP_KEY_BYTES]);
     Argon2::default()
-        .hash_password_into(passphrase.as_bytes(), salt.as_bytes(), &mut output)
+        .hash_password_into(passphrase.as_bytes(), salt.as_bytes(), &mut *output)
         .map_err(|error| VaultimeError::Cloud(format!("failed to derive backup key: {error}")))?;
     Ok(output)
 }
@@ -356,7 +415,7 @@ fn backup_key_account(account_id: &str) -> String {
     format!("{CLOUD_BACKUP_KEY_ACCOUNT_PREFIX}{account_id}")
 }
 
-fn load_cloud_backup_key_encoded(account_id: &str) -> Result<Option<String>> {
+fn load_cloud_backup_key_encoded(account_id: &str) -> Result<Option<Secret>> {
     read(&backup_key_account(account_id))
 }
 
@@ -417,10 +476,10 @@ mod keyring_store {
         None
     }
 
-    pub(super) fn get(account: &str) -> Result<Option<String>> {
+    pub(super) fn get(account: &str) -> Result<Option<super::Secret>> {
         let _calling = calling();
         match entry(account)?.get_password() {
-            Ok(value) => Ok(Some(value)),
+            Ok(value) => Ok(Some(zeroize::Zeroizing::new(value))),
             Err(Error::NoEntry) => Ok(None),
             Err(error) => Err(failed(error)),
         }
@@ -463,9 +522,9 @@ mod keyring_store {
     pub(super) fn get_quietly(account: &str) -> Result<super::Quiet> {
         secrets::with_item(account, |item| match item {
             secrets::Item::Unlocked(item) => {
-                let secret = item.get_secret().map_err(secrets::failed)?;
-                String::from_utf8(secret)
-                    .map(super::Quiet::Found)
+                let secret = zeroize::Zeroizing::new(item.get_secret().map_err(secrets::failed)?);
+                std::str::from_utf8(&secret)
+                    .map(|text| super::Quiet::Found(zeroize::Zeroizing::new(text.to_owned())))
                     .map_err(|_| {
                         VaultimeError::Cloud(
                             "secure storage error: a secret that is no text".into(),
@@ -644,7 +703,7 @@ mod keyring_store {
         let _calling = calling();
         let _quiet = keychain_quiet()?;
         match entry(account)?.get_password() {
-            Ok(value) => Ok(super::Quiet::Found(value)),
+            Ok(value) => Ok(super::Quiet::Found(zeroize::Zeroizing::new(value))),
             Err(Error::NoEntry) => Ok(super::Quiet::Missing),
             Err(error) if would_ask(&error) => Ok(super::Quiet::Locked),
             Err(error) => Err(failed(error)),
@@ -962,13 +1021,13 @@ mod memory_store {
         })
     }
 
-    pub(super) fn get(account: &str) -> Result<Option<String>> {
+    pub(super) fn get(account: &str) -> Result<Option<super::Secret>> {
         answers_player(true)?;
         Ok(fetch(account))
     }
 
-    fn fetch(account: &str) -> Option<String> {
-        with(|secrets| secrets.get(account).cloned())
+    fn fetch(account: &str) -> Option<super::Secret> {
+        with(|secrets| secrets.get(account).cloned().map(zeroize::Zeroizing::new))
     }
 
     pub(super) fn get_quietly(account: &str) -> Result<super::Quiet> {
@@ -1015,6 +1074,11 @@ mod tests {
     use super::*;
 
     const ACCOUNT: &str = "account-1";
+
+    /// `text` as the store gives a secret back.
+    fn secret(text: &str) -> Option<Secret> {
+        Some(Zeroizing::new(text.to_owned()))
+    }
     const PASSPHRASE: &str = "correct horse battery staple";
 
     #[test]
@@ -1032,16 +1096,16 @@ mod tests {
         // what the store held before.
         let began = next_turn();
         write(account, "new").unwrap();
-        hold(account, began, Some("old".into()));
-        assert_eq!(held().as_deref(), Some("new"));
+        hold(account, began, secret("old"));
+        assert_eq!(held(), secret("new"));
         // One that began after it counts.
         let began = next_turn();
-        hold(account, began, Some("newer".into()));
-        assert_eq!(held().as_deref(), Some("newer"));
+        hold(account, began, secret("newer"));
+        assert_eq!(held(), secret("newer"));
         // So does a removal that ended after a read began.
         let began = next_turn();
         remove(account).unwrap();
-        hold(account, began, Some("newer".into()));
+        hold(account, began, secret("newer"));
         assert_eq!(held(), None);
     }
 
@@ -1052,20 +1116,14 @@ mod tests {
     fn os_credential_store_round_trip() {
         let account = "test-round-trip";
         keyring_store::set(account, "secret-value").unwrap();
-        assert_eq!(
-            keyring_store::get(account).unwrap().as_deref(),
-            Some("secret-value")
-        );
+        assert_eq!(keyring_store::get(account).unwrap(), secret("secret-value"));
         // An unlocked store answers calls that never ask the same.
         assert_eq!(
             keyring_store::get_quietly(account).unwrap(),
-            Quiet::Found("secret-value".into())
+            Quiet::Found(Zeroizing::new("secret-value".into()))
         );
         assert!(keyring_store::set_quietly(account, "renewed").unwrap());
-        assert_eq!(
-            keyring_store::get(account).unwrap().as_deref(),
-            Some("renewed")
-        );
+        assert_eq!(keyring_store::get(account).unwrap(), secret("renewed"));
         assert!(keyring_store::delete_quietly(account).unwrap());
         assert_eq!(keyring_store::get(account).unwrap(), None);
         keyring_store::set(account, "secret-value").unwrap();
@@ -1083,21 +1141,15 @@ mod tests {
         assert_eq!(quietly(load_account_session).unwrap_err().kind(), "locked");
         assert!(quietly(is_quiet) && !is_quiet());
         // Read once as the player asked, it is held for the run.
-        assert_eq!(load_account_session().unwrap().as_deref(), Some("{}"));
-        assert_eq!(
-            quietly(load_account_session).unwrap().as_deref(),
-            Some("{}")
-        );
+        assert_eq!(load_account_session().unwrap(), secret("{}"));
+        assert_eq!(quietly(load_account_session).unwrap(), secret("{}"));
         // A write waits for the player, and what is held stays as it was.
         assert_eq!(
             quietly(|| store_account_session("[]")).unwrap_err().kind(),
             "locked"
         );
         assert_eq!(quietly(clear_account_session).unwrap_err().kind(), "locked");
-        assert_eq!(
-            quietly(load_account_session).unwrap().as_deref(),
-            Some("{}")
-        );
+        assert_eq!(quietly(load_account_session).unwrap(), secret("{}"));
         assert!(!account_session_open().unwrap());
         // What the player writes is held too.
         clear_account_session().unwrap();
@@ -1105,7 +1157,7 @@ mod tests {
         lock_quietly(false);
         assert!(account_session_open().unwrap());
         quietly(|| store_account_session("[]")).unwrap();
-        assert_eq!(load_account_session().unwrap().as_deref(), Some("[]"));
+        assert_eq!(load_account_session().unwrap(), secret("[]"));
     }
 
     #[cfg(debug_assertions)]
@@ -1133,7 +1185,7 @@ mod tests {
     fn backup_key_derivation_is_stable() {
         let key = derive_cloud_backup_key(ACCOUNT, PASSPHRASE).unwrap();
         assert_eq!(
-            crate::hex::encode(&key),
+            crate::hex::encode(&*key),
             "b1b95eb48a327cdd6aeb2d20d560f2798763232685640fbe390ccbf5d8ecdcc9"
         );
     }
@@ -1142,7 +1194,7 @@ mod tests {
     fn keeps_the_sign_in_until_it_is_cleared() {
         assert_eq!(load_cloud_session().unwrap(), None);
         store_cloud_session("{}").unwrap();
-        assert_eq!(load_cloud_session().unwrap().as_deref(), Some("{}"));
+        assert_eq!(load_cloud_session().unwrap(), secret("{}"));
         clear_cloud_session().unwrap();
         clear_cloud_session().unwrap();
         assert_eq!(load_cloud_session().unwrap(), None);

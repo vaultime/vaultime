@@ -304,7 +304,7 @@ pub(crate) fn may_share() -> Result<bool> {
 /// goes on under a new one. A key held in memory alone goes into the store
 /// once it takes it. Returns where the key stands then.
 pub fn read_key(db: &Database, as_player: bool) -> Result<KeyState> {
-    let call = |work: &dyn Fn() -> Result<Option<String>>| {
+    let call = |work: &dyn Fn() -> Result<Option<secure_storage::Secret>>| {
         if as_player { work() } else { quietly(work) }
     };
     let (current, key, kept, owes) = with_identity(|identity| {

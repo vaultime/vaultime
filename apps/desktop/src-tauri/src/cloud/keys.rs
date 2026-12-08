@@ -152,8 +152,8 @@ pub fn stretch(password: &str, settings: &KdfSettings) -> Result<PasswordKeys> {
             VaultimeError::Cloud(format!("failed to stretch the password: {error}"))
         })?;
     Ok(PasswordKeys {
-        login_key: expand(&*stretched, LOGIN_KEY_INFO),
-        key_encryption: expand(&*stretched, KEY_ENCRYPTION_INFO),
+        login_key: *expand(&*stretched, LOGIN_KEY_INFO),
+        key_encryption: *expand(&*stretched, KEY_ENCRYPTION_INFO),
     })
 }
 
@@ -247,17 +247,17 @@ impl RecoveryKey {
             .join("-")
     }
 
-    pub fn login_key(&self) -> [u8; LOGIN_KEY_BYTES] {
+    pub fn login_key(&self) -> Zeroizing<[u8; LOGIN_KEY_BYTES]> {
         expand(&self.0, RECOVERY_LOGIN_INFO)
     }
 
-    fn key_encryption(&self) -> [u8; ACCOUNT_KEY_BYTES] {
+    fn key_encryption(&self) -> Zeroizing<[u8; ACCOUNT_KEY_BYTES]> {
         expand(&self.0, RECOVERY_KEY_ENCRYPTION_INFO)
     }
 
     /// A key made from this one for `info` alone, as the sync folder wraps
     /// its key with one.
-    pub(crate) fn derive(&self, info: &[u8]) -> [u8; ACCOUNT_KEY_BYTES] {
+    pub(crate) fn derive(&self, info: &[u8]) -> Zeroizing<[u8; ACCOUNT_KEY_BYTES]> {
         expand(&self.0, info)
     }
 
@@ -299,9 +299,9 @@ enum Wrapper<'a> {
 }
 
 impl Wrapper<'_> {
-    fn key(&self) -> [u8; ACCOUNT_KEY_BYTES] {
+    fn key(&self) -> Zeroizing<[u8; ACCOUNT_KEY_BYTES]> {
         match self {
-            Self::Password(keys, _) => keys.key_encryption,
+            Self::Password(keys, _) => Zeroizing::new(keys.key_encryption),
             Self::Recovery(key) => key.key_encryption(),
         }
     }
@@ -325,10 +325,10 @@ impl AccountKey {
 
     /// A new account key for an account of 0.7 that keeps `legacy`, the key
     /// its passphrase gave, for the backups made with it.
-    pub fn keeping(legacy: [u8; ACCOUNT_KEY_BYTES]) -> Result<Self> {
+    pub fn keeping(legacy: &[u8; ACCOUNT_KEY_BYTES]) -> Result<Self> {
         Ok(Self {
             key: random()?,
-            legacy: Some(legacy),
+            legacy: Some(*legacy),
         })
     }
 
@@ -347,22 +347,22 @@ impl AccountKey {
     }
 
     /// Encrypts backups and artwork.
-    pub fn backup_key(&self) -> [u8; ACCOUNT_KEY_BYTES] {
+    pub fn backup_key(&self) -> Zeroizing<[u8; ACCOUNT_KEY_BYTES]> {
         expand(&self.key, BACKUP_INFO)
     }
 
     /// Names artwork by its content.
-    pub fn artwork_key(&self) -> [u8; ACCOUNT_KEY_BYTES] {
+    pub fn artwork_key(&self) -> Zeroizing<[u8; ACCOUNT_KEY_BYTES]> {
         expand(&self.key, ARTWORK_INFO)
     }
 
     /// Seals device names.
-    pub fn names_key(&self) -> [u8; ACCOUNT_KEY_BYTES] {
+    pub fn names_key(&self) -> Zeroizing<[u8; ACCOUNT_KEY_BYTES]> {
         expand(&self.key, NAMES_INFO)
     }
 
     /// Seals the key of the player's sync folder for the account's devices.
-    pub fn folder_wrap_key(&self) -> [u8; ACCOUNT_KEY_BYTES] {
+    pub fn folder_wrap_key(&self) -> Zeroizing<[u8; ACCOUNT_KEY_BYTES]> {
         expand(&self.key, FOLDER_WRAP_INFO)
     }
 
@@ -399,8 +399,8 @@ impl AccountKey {
     }
 
     /// The key as the credential store keeps it.
-    pub fn stored(&self) -> String {
-        hex::encode(&self.plain())
+    pub fn stored(&self) -> Zeroizing<String> {
+        Zeroizing::new(hex::encode(&self.plain()))
     }
 
     pub fn from_stored(text: &str) -> Option<Self> {
@@ -409,7 +409,7 @@ impl AccountKey {
 
     fn wrap(&self, wrapper: &Wrapper) -> Result<String> {
         let nonce: [u8; WRAP_NONCE_BYTES] = random()?;
-        let sealed = XChaCha20Poly1305::new(&wrapper.key().into())
+        let sealed = XChaCha20Poly1305::new((&*wrapper.key()).into())
             .encrypt(
                 &XNonce::from(nonce),
                 Payload {
@@ -431,7 +431,7 @@ impl AccountKey {
         }
         let (nonce, sealed) = rest.split_at_checked(WRAP_NONCE_BYTES)?;
         let plain = Zeroizing::new(
-            XChaCha20Poly1305::new(&wrapper.key().into())
+            XChaCha20Poly1305::new((&*wrapper.key()).into())
                 .decrypt(
                     &XNonce::from(<[u8; WRAP_NONCE_BYTES]>::try_from(nonce).ok()?),
                     Payload {
@@ -469,11 +469,11 @@ impl AccountKey {
 }
 
 /// HKDF-SHA256 of `key` under `info`, without a salt, as every input is a
-/// random or stretched key already.
-fn expand<const N: usize>(key: &[u8], info: &[u8]) -> [u8; N] {
-    let mut out = [0_u8; N];
+/// random or stretched key already, wiped once dropped.
+fn expand<const N: usize>(key: &[u8], info: &[u8]) -> Zeroizing<[u8; N]> {
+    let mut out = Zeroizing::new([0_u8; N]);
     Hkdf::<Sha256>::new(None, key)
-        .expand(info, &mut out)
+        .expand(info, &mut *out)
         .expect("HKDF gives up to 8160 bytes");
     out
 }
@@ -516,7 +516,7 @@ mod tests {
             "5f4c272707d5484e89ea700f535092c5f11e94ed79b8a963eec925bf5e8820e3"
         );
         assert_eq!(
-            hex::encode(&account.backup_key()),
+            hex::encode(&*account.backup_key()),
             "4356dc3617c929805b894f20ae30b6e0004d08651188759e8849a797f7ced5aa"
         );
     }
@@ -547,7 +547,7 @@ mod tests {
 
     #[test]
     fn the_recovery_wrap_carries_the_key_of_0_7_along() {
-        let account = AccountKey::keeping([5; ACCOUNT_KEY_BYTES]).unwrap();
+        let account = AccountKey::keeping(&[5; ACCOUNT_KEY_BYTES]).unwrap();
         let recovery = RecoveryKey::new().unwrap();
         let wrap = account.wrap_with_recovery(&recovery).unwrap();
         let opened = AccountKey::open_recovery_wrap(&wrap, &recovery, &account.key_id()).unwrap();
@@ -557,12 +557,27 @@ mod tests {
     }
 
     #[test]
-    fn subkeys_differ_from_each_other_and_the_key() {
+    fn derived_keys_wiped() {
+        // Each comes wrapped, so nothing of it stays once dropped.
         let account = AccountKey::new().unwrap();
-        let keys = [
+        let recovery = RecoveryKey::new().unwrap();
+        let _: [Zeroizing<[u8; ACCOUNT_KEY_BYTES]>; 4] = [
             account.backup_key(),
             account.artwork_key(),
             account.names_key(),
+            account.folder_wrap_key(),
+        ];
+        let _: Zeroizing<[u8; LOGIN_KEY_BYTES]> = recovery.login_key();
+        let _: Zeroizing<[u8; ACCOUNT_KEY_BYTES]> = recovery.derive(b"test");
+    }
+
+    #[test]
+    fn subkeys_differ_from_each_other_and_the_key() {
+        let account = AccountKey::new().unwrap();
+        let keys = [
+            *account.backup_key(),
+            *account.artwork_key(),
+            *account.names_key(),
             account.key,
         ];
         for (index, key) in keys.iter().enumerate() {
