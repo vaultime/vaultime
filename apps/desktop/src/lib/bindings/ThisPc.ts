@@ -14,4 +14,8 @@ fresh: boolean,
 /**
  * Where the key its ledger signs with stands.
  */
-key: LedgerKeyState, };
+key: LedgerKeyState, 
+/**
+ * The name of the PC whose copied data folder this PC started from.
+ */
+copied_from: string | null, };

@@ -163,7 +163,7 @@ Each PC keeps its id in the file `device-id` in its data folder, and its session
 
 ### This PC became a new PC after I copied its data folder
 
-A data folder copied to another machine starts as a new PC, as the key that signs the old PC's ledger stays in the old machine's credential store. The old PC's play comes in as that PC's and counts. See [The ledger](ledger.md#a-copied-data-folder).
+A data folder copied to another machine starts as a new PC, as the key that signs the old PC's ledger stays in the old machine's credential store. The old PC's play comes in as that PC's and counts, and Settings, This PC names the PC it started from. See [The ledger](ledger.md#a-copied-data-folder).
 
 ### Vaultime says it could not bring in the play of a copied data folder
 

@@ -242,7 +242,8 @@ async function openAsset(gameId: string, assetId: string): Promise<ArtworkSource
 }
 
 // ?ledger=missing or ?ledger=broken shows the ledger with a problem, and
-// ?key=waiting, unkept or in_file where its key stands.
+// ?key=waiting, unkept or in_file where its key stands. ?copied shows a PC
+// that started from a copy of the Laptop's data folder.
 const ledgerProblem = params.get("ledger");
 const keyStates: LedgerKeyState[] = ["ready", "waiting", "unkept", "in_file"];
 const keyState = keyStates.find((state) => state === params.get("key")) ?? "ready";
@@ -260,6 +261,7 @@ let thisPc: ThisPc = {
   },
   fresh: takeoverPreview,
   key: keyState,
+  copied_from: params.has("copied") ? "Laptop" : null,
 };
 
 /** The Laptop's backup, which a fresh install would take over unless asked not to. */

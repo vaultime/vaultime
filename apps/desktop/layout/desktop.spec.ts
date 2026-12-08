@@ -75,6 +75,13 @@ test("ledger key that waits", async ({ page }, info) => {
   await checkPage(page, info, withState("/settings", `${DESKTOP_STATES[0]}&key=waiting`), "Appearance", sizes, { phone: false, gate: true });
 });
 
+// The row of Settings, This PC, for a data folder copied from another PC,
+// in the smallest window at each text size.
+test("copied data folder", async ({ page }, info) => {
+  const sizes = [DESKTOP_SIZES[0], ...DESKTOP_TEXT_SCALES.map((textScale) => ({ ...DESKTOP_SIZES[0], textScale }))];
+  await checkPage(page, info, withState("/settings", `${DESKTOP_STATES[0]}&copied`), "Appearance", sizes, { phone: false, gate: true });
+});
+
 // The smallest free window and the compact preset squeeze a dialog most, and
 // the smallest at the largest text even more.
 const SQUEEZING = ["free minimum", "compact"];

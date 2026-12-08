@@ -116,6 +116,12 @@ export function ThisPcSection({ onError }: { onError: (message: string | null) =
           <span className="text-soft">{pc.ledger.broken ? "Changed" : sound ? "In order" : "Sessions missing"}</span>
         </span>
       </PageRow>
+      {pc.copied_from && (
+        <PageRow
+          label="Started from a copy"
+          hint={`This ${DEVICE} started from a copy of ${pc.copied_from}'s data folder and goes on as a ${DEVICE} of its own. ${pc.copied_from}'s play stays ${pc.copied_from}'s.`}
+        />
+      )}
       {keyHint && (
         <PageRow
           label="Key"

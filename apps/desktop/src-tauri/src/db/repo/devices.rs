@@ -50,6 +50,19 @@ pub fn merged_pc_name(conn: &rusqlite::Connection, device_id: &str) -> Result<Op
     .map_err(map_db)
 }
 
+/// The name of the device `device_id`, its id where it has none, or `None`
+/// for one the database does not know.
+pub fn name_of(conn: &rusqlite::Connection, device_id: &str) -> Result<Option<String>> {
+    use rusqlite::OptionalExtension;
+    conn.query_row(
+        "SELECT COALESCE(name, id) FROM devices WHERE id = ?1",
+        [device_id],
+        |row| row.get::<_, String>(0),
+    )
+    .optional()
+    .map_err(map_db)
+}
+
 /// Registers this PC on its first start and keeps its app version current.
 pub fn ensure_device(db: &Database, id: &str, platform: &str, app_version: &str) -> Result<Device> {
     db.with_conn(|conn| {

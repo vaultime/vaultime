@@ -106,7 +106,7 @@ function renderPage(
 }
 
 function thisPc(fresh: boolean): ThisPc {
-  return { device_id: "this-pc", name: "Desk", fresh, ledger: {} as ThisPc["ledger"], key: "ready" };
+  return { device_id: "this-pc", name: "Desk", fresh, ledger: {} as ThisPc["ledger"], key: "ready", copied_from: null };
 }
 
 /** Opens the restore dialog of the only backup and confirms it. Returns the dialog's text. */

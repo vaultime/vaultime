@@ -15,6 +15,7 @@ function thisPc(key: LedgerKeyState): ThisPc {
     name: "Desk",
     fresh: false,
     key,
+    copied_from: null,
     ledger: {
       key_id: "5f0c".padEnd(64, "0"),
       began_at: null,
@@ -57,6 +58,12 @@ describe("ThisPcSection", () => {
     core.getThisPc.mockReset();
     core.unlockLedgerKey.mockReset();
     core.signWithNewKey.mockReset();
+  });
+
+  it("names the PC it was copied from", async () => {
+    core.getThisPc.mockResolvedValue({ ...thisPc("ready"), copied_from: "Laptop" });
+    renderSection();
+    expect(await screen.findByText(/started from a copy of Laptop's data folder/)).toBeTruthy();
   });
 
   it("hides a key in order", async () => {

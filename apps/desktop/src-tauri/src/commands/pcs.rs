@@ -69,6 +69,8 @@ pub struct ThisPc {
     pub fresh: bool,
     /// Where the key its ledger signs with stands.
     pub key: ledger::KeyState,
+    /// The name of the PC whose copied data folder this PC started from.
+    pub copied_from: Option<String>,
 }
 
 fn this_pc(db: &Database, device_id: &str) -> Result<ThisPc, VaultimeError> {
@@ -79,6 +81,12 @@ fn this_pc(db: &Database, device_id: &str) -> Result<ThisPc, VaultimeError> {
         ledger: db.with_conn(ledger::report)?,
         fresh: db.with_conn(ledger::may_take_over)?,
         key: ledger::key_state()?,
+        copied_from: ledger::copied_from()?
+            .map(|from| {
+                db.with_conn(|conn| devices::name_of(conn, &from.device_id))
+                    .map(|name| name.unwrap_or(from.device_id))
+            })
+            .transpose()?,
     })
 }
 

@@ -101,7 +101,7 @@ A data folder copied to another machine carries the mark of the machine it came 
 3. It gives the PC a new id and a new key.
 4. It restores that backup with the takeover off, as for a backup of another PC. The old PC's games and sessions come in as that PC's, its trust comes along, and this PC tracks none of its games.
 
-Its ledger begins by naming the PC it was copied from and where that PC's ledger stood, in place of a handover, which only the old key in the other machine's store could sign. Nothing records before the restore went through, and a start that went down in between goes on where it stopped. When the restore keeps failing, the start's message names the backup. Move it out of its folder, and Vaultime starts without that play, which Settings, Other PCs can merge later.
+Its ledger begins by naming the PC it was copied from and where that PC's ledger stood, in place of a handover, which only the old key in the other machine's store could sign. Settings, This PC says which PC's data folder it started from. Nothing records before the restore went through, and a start that went down in between goes on where it stopped. When the restore keeps failing, the start's message names the backup. Move it out of its folder, and Vaultime starts without that play, which Settings, Other PCs can merge later.
 
 A copy made by an earlier Vaultime, which marked no folder, still carries the key file. Started on another machine, it moves that key into the store as the PC it was copied from, and both copies then back up as that PC, see [Backups](backups.md#sync-folder).
 
