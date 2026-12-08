@@ -58,6 +58,41 @@ fn clock_ahead() -> &'static AtomicBool {
     CLOCK_AHEAD.with(|flag| *flag)
 }
 
+/// A renewed sign-in the credential store did not take, kept for this run
+/// and written again at each later use, as the server renews only its
+/// refresh token from then on.
+#[cfg(not(test))]
+fn unsaved() -> &'static Mutex<Option<Stored>> {
+    static UNSAVED: Mutex<Option<Stored>> = Mutex::new(None);
+    &UNSAVED
+}
+
+/// The same for each test thread, as each keeps a credential store of its own.
+#[cfg(test)]
+fn unsaved() -> &'static Mutex<Option<Stored>> {
+    thread_local! {
+        static UNSAVED: &'static Mutex<Option<Stored>> = Box::leak(Box::default());
+    }
+    UNSAVED.with(|unsaved| *unsaved)
+}
+
+fn unsaved_sign_in() -> MutexGuard<'static, Option<Stored>> {
+    unsaved().lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Writes a renewed sign-in the credential store did not take before, for a
+/// caller that holds `WRITES`.
+fn write_unsaved() {
+    let mut unsaved = unsaved_sign_in();
+    let Some(stored) = unsaved.as_ref() else {
+        return;
+    };
+    match to_json(stored).and_then(|json| secure_storage::store_account_session(&json)) {
+        Ok(()) => *unsaved = None,
+        Err(error) => log::warn!("the renewed sign-in is still not kept: {error}"),
+    }
+}
+
 /// Whether the access token of `stored` runs out soon by this device's clock.
 fn runs_out_soon(stored: &Stored) -> bool {
     stored.expires_at <= Utc::now() + TimeDelta::seconds(TOKEN_RENEWAL_MARGIN_SECS)
@@ -94,6 +129,7 @@ struct Challenge {
 /// Keeps a new sign-in, replacing any before it and its key.
 pub fn keep(stored: &Stored, key: &AccountKey) -> Result<()> {
     let _writes = writes();
+    *unsaved_sign_in() = None;
     secure_storage::store_account_key(&stored.account_id, &key.stored())?;
     secure_storage::store_account_session(&to_json(stored)?)?;
     crate::backup::folder::forget_shared();
@@ -102,6 +138,9 @@ pub fn keep(stored: &Stored, key: &AccountKey) -> Result<()> {
 
 /// The sign-in as kept, None while signed out.
 pub fn kept() -> Result<Option<Stored>> {
+    if let Some(unsaved) = unsaved_sign_in().clone() {
+        return Ok(Some(unsaved));
+    }
     secure_storage::load_account_session()?
         .map(|json| {
             serde_json::from_str(&json).map_err(|error| {
@@ -159,6 +198,7 @@ pub fn forget() -> Result<Option<Stored>> {
 /// The same, for a caller that holds `WRITES`.
 fn forget_kept() -> Result<Option<Stored>> {
     let kept = kept().ok().flatten();
+    *unsaved_sign_in() = None;
     secure_storage::clear_account_session()?;
     secure_storage::clear_account_key()?;
     crate::backup::folder::forget_shared();
@@ -180,6 +220,7 @@ impl Online {
     pub fn open() -> Result<Self> {
         end_pending_sign_outs();
         let writes = writes();
+        write_unsaved();
         let stored = kept()?.ok_or_else(|| VaultimeError::SignedOut(NOT_SIGNED_IN.into()))?;
         let Some(key) = secure_storage::load_account_key(&stored.account_id)?
             .and_then(|text| AccountKey::from_stored(&text))
@@ -357,6 +398,9 @@ impl Online {
         if secure_storage::is_quiet() && !secure_storage::account_session_open()? {
             return Err(secure_storage::locked());
         }
+        // Before the server spends the refresh token, so a store that takes
+        // no writes keeps the old one, which the server still renews.
+        once_more(secure_storage::check_writes)?;
         // The server says when the sign-in ran out, as this device's clock
         // may be set ahead.
         let renewed: Answer<Tokens> = self.server.send(
@@ -400,20 +444,26 @@ impl Online {
                 "this device's clock runs ahead of the cloud server's, so the sign-in is renewed only when the server asks"
             );
         }
-        // This request goes on with the new tokens even when the store fails.
         *self.stored.lock().unwrap_or_else(PoisonError::into_inner) = next.clone();
         let json = to_json(&next)?;
-        if let Err(error) = once_more(|| secure_storage::store_account_session(&json)) {
-            log::warn!("the renewed sign-in was not kept, so only this request uses it: {error}");
+        match once_more(|| secure_storage::store_account_session(&json)) {
+            Ok(()) => *unsaved_sign_in() = None,
+            Err(error) => {
+                log::warn!(
+                    "the renewed sign-in was not kept, so it is written again at the next use: {error}"
+                );
+                *unsaved_sign_in() = Some(next);
+            }
         }
         drop(writes);
         Ok(())
     }
 }
 
-/// Runs `step` on the credential store once more when it fails. A renewal
-/// whose new tokens are lost keeps the old refresh token, which signs this
-/// device out once the server's short grace for it ran out.
+/// Runs `step` on the credential store once more when it fails, as new
+/// tokens kept in memory alone are lost when Vaultime closes, and the old
+/// refresh token signs this device out once the server's short grace for
+/// it ran out.
 fn once_more<T>(step: impl Fn() -> Result<T>) -> Result<T> {
     step().or_else(|error| {
         log::warn!("the credential store failed during a renewal, trying once more: {error}");
@@ -871,26 +921,52 @@ mod tests {
         served.join().unwrap();
     }
 
+    /// The refresh token the credential store holds.
+    fn stored_refresh_token() -> String {
+        let json = secure_storage::load_account_session().unwrap().unwrap();
+        serde_json::from_str::<Stored>(&json)
+            .unwrap()
+            .refresh_token
+            .to_string()
+    }
+
     #[test]
     fn renewed_tokens_are_kept_through_a_credential_store_that_fails_once() {
         let (address, served) = serve(vec![("200 OK", tokens())]);
         signed_in(&address, TimeDelta::seconds(5));
-        secure_storage::fail_next(1, false);
+        // The check of the store before the renewal takes two writes.
+        secure_storage::fail_after(2, 1, false);
         let online = Online::open().unwrap();
         assert_eq!(online.tokens().refresh_token, "new-refresh");
-        assert_eq!(kept().unwrap().unwrap().refresh_token, "new-refresh");
+        assert_eq!(stored_refresh_token(), "new-refresh");
         served.join().unwrap();
     }
 
     #[test]
-    fn renewed_tokens_serve_the_request_when_the_credential_store_fails_twice() {
+    fn renewed_tokens_survive_failures() {
         let (address, served) = serve(vec![("200 OK", tokens())]);
         signed_in(&address, TimeDelta::seconds(5));
-        secure_storage::fail_next(2, false);
+        secure_storage::fail_after(2, 2, false);
         let online = Online::open().unwrap();
         assert_eq!(online.tokens().access_token, "new-access");
+        assert_eq!(stored_refresh_token(), "old-refresh");
+        // This run uses them and writes them again at the next use.
+        assert_eq!(kept().unwrap().unwrap().refresh_token, "new-refresh");
+        drop(online);
+        assert_eq!(Online::open().unwrap().tokens().access_token, "new-access");
+        assert_eq!(stored_refresh_token(), "new-refresh");
+        assert_eq!(served.join().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn store_refusing_writes_renews_nothing() {
+        let (address, served) = serve(Vec::new());
+        signed_in(&address, TimeDelta::seconds(5));
+        secure_storage::fail_next(2, false);
+        let error = Online::open().err().unwrap();
+        assert!(error.to_string().contains("secure storage"), "{error}");
         assert_eq!(kept().unwrap().unwrap().refresh_token, "old-refresh");
-        served.join().unwrap();
+        assert!(served.join().unwrap().is_empty());
     }
 
     #[test]
