@@ -675,11 +675,19 @@ fn upload(
         let online = cloud.0;
         let api = Api::new(cloud)?;
         let keys = Keys::of(cloud)?;
-        let writers = move_to_tags(db, online, listed)?;
-        // A PC another install backs up as learns it before the export.
-        let tag = Tags::of(&online.key).tag(&ledger::this_device()?);
-        let writer = writers.iter().find(|writer| writer.ledger_device_id == tag);
-        let (step, _) = db.with_conn(|conn| step_of(conn, online, (writer, &tag)))?;
+        // Read before anything goes up, so no read after it fails an upload
+        // that went through.
+        let known = Known::of(db, &online.key)?;
+        let writers = move_to_tags(online, listed, &known)?;
+        // A PC another install backs up as learns it before the export. The
+        // check reads the ledger as a restore leaves it, never halfway.
+        let step = {
+            let _ledger = super::ledger_moves(db);
+            let tag = Tags::of(&online.key).tag(&ledger::this_device()?);
+            let writer = writers.iter().find(|writer| writer.ledger_device_id == tag);
+            db.with_conn(|conn| step_of(conn, online, (writer, &tag)))?
+                .0
+        };
         if step == Step::Moved {
             return Err(VaultimeError::WriterMoved(MOVED.into()));
         }
@@ -718,7 +726,7 @@ fn upload(
             &format!("/backups/{}/content", created.backup.id),
             &prepared.archive,
         )?;
-        open_record(&mut backup, &keys.names, &Known::of(db, &online.key)?);
+        open_record(&mut backup, &keys.names, &known);
 
         Ok(RemoteBackupUploadResult {
             backup,
@@ -932,15 +940,14 @@ struct ListedDevice {
 /// its ledger, which the server holds under its tag. Its backups are
 /// `listed`. Returns the writers of the account's PCs as they are then.
 fn move_to_tags(
-    db: &Database,
     online: &Online,
     listed: &[RemoteBackupRecord],
+    known: &Known,
 ) -> Result<Vec<Writer>> {
     let writers: Vec<Writer> = online.call(Method::GET, "/v2/writers", None::<&()>)?;
     let registered: Vec<LedgerKeysRecord> =
         online.call(Method::GET, "/v2/ledger-keys", None::<&()>)?;
     let devices: Vec<ListedDevice> = online.call(Method::GET, "/v2/devices", None::<&()>)?;
-    let known = Known::of(db, &online.key)?;
     let clear: BTreeSet<String> = listed
         .iter()
         .filter_map(source_of)
@@ -2881,14 +2888,14 @@ mod tests {
     fn moved_pc_stops_before_export() {
         use crate::cloud::fake::serve;
         use crate::cloud::keys::AccountKey;
-        use std::sync::{Arc, mpsc};
-        use std::time::Duration;
 
         let (_root, context, db, assets) = pc("moved-early");
-        let db = Arc::new(db);
         ledger::act_as(Some(&ledger::test_pc("moved")));
         db.with_transaction(|conn| ledger::begin_if_empty(conn, "first_start"))
             .unwrap();
+        // A key whose chain the export would begin, so an export shows.
+        ledger::NewKey::begin().unwrap().keep();
+        let before = db.with_conn(ledger::this_tail).unwrap();
         let key = AccountKey::new().unwrap();
         // Another install writes as this PC, from an entry this one lacks.
         let writers = json!([{
@@ -2902,20 +2909,10 @@ mod tests {
         let (address, served) = serve(answers);
         let online = crate::cloud::fake::signed_in(&address, "account-1", &key);
 
-        // The export would wait for the ledger lock, which a merge holds.
-        let merging = super::super::ledger_moves(&db);
-        let (done, refused) = mpsc::channel();
-        let (pc, uploading) = (ledger::acting_as(), Arc::clone(&db));
-        std::thread::spawn(move || {
-            ledger::act_as(Some(&pc));
-            let cloud = Cloud(&online);
-            let result = upload_remote_backup(&uploading, &assets, &context, &cloud, None);
-            done.send(result.map(drop)).unwrap();
-        });
-        let refused = refused.recv_timeout(Duration::from_secs(30));
-        drop(merging);
-        assert_eq!(refused.unwrap().unwrap_err().kind(), "writer_moved");
+        let refused = upload_remote_backup(&db, &assets, &context, &Cloud(&online), None);
+        assert_eq!(refused.unwrap_err().kind(), "writer_moved");
         assert_eq!(served.join().unwrap().len(), 4);
+        assert_eq!(db.with_conn(ledger::this_tail).unwrap(), before);
         ledger::act_as(None);
     }
 
