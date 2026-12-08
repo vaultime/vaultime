@@ -377,6 +377,8 @@ fn a_busy_host_says_so_and_the_guest_notes_no_failure() {
             host::serve_one(stream, &host.local, &guest.public())
         });
         guest.act();
+        // Its last try, as it tries a busy host a few times.
+        device::TEST_BUSY.set(Some((1, Duration::ZERO)));
         let refused = device::sync_with(&guest.local, "host", Reading::Background).unwrap_err();
         assert!(served.join().unwrap().is_err());
         refused
@@ -388,6 +390,32 @@ fn a_busy_host_says_so_and_the_guest_notes_no_failure() {
     assert_eq!((&pin.last_sync, &pin.last_error), (&None, &None));
     let kept = pins::load(&host.local.app.app_dir).unwrap();
     assert_eq!(kept.guests().next().unwrap().last_error, None);
+}
+
+#[test]
+fn busy_host_tried_again() {
+    let (host, guest, listener) = paired([24; 32]);
+    let merging = host::hold_turn(wire::public_of(&guest.key));
+    let synced = thread::scope(|scope| {
+        let served = scope.spawn(|| {
+            host.act();
+            host::TEST_QUEUE.set(Some(Duration::from_millis(50)));
+            let (stream, _) = listener.accept().unwrap();
+            let busy = host::serve_one(stream, &host.local, &guest.public());
+            assert!(matches!(busy, Err(VaultimeError::Busy(_))), "{busy:?}");
+            // The sync before it merged meanwhile.
+            drop(merging);
+            let (stream, _) = listener.accept().unwrap();
+            host::serve_one(stream, &host.local, &guest.public())
+        });
+        guest.act();
+        device::TEST_BUSY.set(Some((2, Duration::from_millis(50))));
+        let synced = device::sync_with(&guest.local, "host", Reading::Background).unwrap();
+        served.join().unwrap().unwrap();
+        synced
+    });
+    let merged = synced.merged.expect("the host handed over its play");
+    assert_eq!(merged.sessions_added, 1);
 }
 
 #[test]

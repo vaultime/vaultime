@@ -27,8 +27,8 @@ use crate::assets::AssetManager;
 use crate::backup::cloud_merge::AutoMerge;
 use crate::backup::paired;
 use crate::constants::{
-    LIBRARY_CHANGED_EVENT, PAIRING_CHANGED_EVENT, PAIRING_CONNECTION_SECS, PAIRING_GUEST_SYNC_SECS,
-    PAIRING_HANDSHAKE_SECS, PAIRING_IDLE_SECS,
+    LIBRARY_CHANGED_EVENT, PAIRING_BUSY_RETRY_SECS, PAIRING_BUSY_TRIES, PAIRING_CHANGED_EVENT,
+    PAIRING_CONNECTION_SECS, PAIRING_GUEST_SYNC_SECS, PAIRING_HANDSHAKE_SECS, PAIRING_IDLE_SECS,
 };
 use crate::db::connection::Database;
 use crate::db::repo::devices;
@@ -342,6 +342,38 @@ pub struct Synced {
 /// The hosts this device syncs with now, by id.
 static SYNCING: Turns<String> = Turns::new();
 
+#[cfg(test)]
+thread_local! {
+    /// How often a test's guest tries a busy host and how long it waits
+    /// between.
+    pub(super) static TEST_BUSY: std::cell::Cell<Option<(u32, Duration)>> = const { std::cell::Cell::new(None) };
+}
+
+/// How often a guest tries a busy host and how long it waits between.
+fn busy_tries() -> (u32, Duration) {
+    #[cfg(test)]
+    if let Some(tries) = TEST_BUSY.get() {
+        return tries;
+    }
+    (
+        PAIRING_BUSY_TRIES,
+        Duration::from_secs(PAIRING_BUSY_RETRY_SECS),
+    )
+}
+
+/// Runs `sync` again after a wait while the host turns it away as busy, up
+/// to a few times, as a host busy with other syncs is free soon.
+fn while_busy<T>(mut sync: impl FnMut() -> Result<T>) -> Result<T> {
+    let (tries, wait) = busy_tries();
+    for _ in 1..tries {
+        match sync() {
+            Err(VaultimeError::Busy(_)) => std::thread::sleep(wait),
+            done => return done,
+        }
+    }
+    sync()
+}
+
 /// Syncs with the host `device_id` this device paired with as a guest, and
 /// notes how it went on its pin, reading the pairing key by `reading`. A
 /// host that is busy is no failure, as the next sync gets its turn.
@@ -365,7 +397,7 @@ pub fn sync_with(local: &Local, device_id: &str, reading: Reading) -> Result<Syn
     let locked = matches!(own, Err(KeyTrouble::Locked));
     let result = own
         .map_err(VaultimeError::from)
-        .and_then(|own| sync_once(local, &pin, &own));
+        .and_then(|own| while_busy(|| sync_once(local, &pin, &own)));
     // Play that came in reaches the pages even when the pins fail to write.
     if let Ok(Done { synced, .. }) = &result
         && synced

@@ -864,6 +864,11 @@ pub const PAIRING_TYPED_SYMBOLS: usize = 26;
 pub const PAIRING_HANDSHAKE_SECS: u64 = 10;
 /// How long one side of a pairing waits for the next frame.
 pub const PAIRING_IDLE_SECS: u64 = 30;
+/// Tries of a sync with a host that is busy with other syncs, the first
+/// included.
+pub const PAIRING_BUSY_TRIES: u32 = 3;
+/// How long a guest waits before it tries a busy host again.
+pub const PAIRING_BUSY_RETRY_SECS: u64 = 10;
 /// How long one connection between paired devices may last, and each half
 /// of a sync, so a slow first half never leaves the second no time.
 pub const PAIRING_CONNECTION_SECS: u64 = 10 * 60;
