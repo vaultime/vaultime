@@ -241,16 +241,32 @@ pub async fn logout(
 ) -> AppResult<Json<LogoutResponse>> {
     let hashed = hash_refresh_token(&payload.refresh_token, &state.config.refresh_token_pepper);
 
+    let mut tx = state.db.begin().await?;
+    // A renewal and a signed change hold the account while they run, so
+    // the sign-out waits for them and the token a renewal hands out ends
+    // with the rest.
+    sqlx::query(
+        "SELECT 1 FROM cloud_refresh_tokens t
+         JOIN cloud_accounts a ON a.id = t.account_id
+         WHERE t.token_hash = $1
+         FOR NO KEY UPDATE OF a",
+    )
+    .bind(&hashed)
+    .fetch_optional(&mut *tx)
+    .await?;
+    // The whole family ends, so a token that a lost answer left behind, or
+    // one handed out after it, never keeps the session alive.
     sqlx::query(
         r#"
         UPDATE cloud_refresh_tokens
         SET revoked_at = COALESCE(revoked_at, NOW()), last_used_at = NOW()
-        WHERE token_hash = $1
+        WHERE family_id = (SELECT family_id FROM cloud_refresh_tokens WHERE token_hash = $1)
         "#,
     )
     .bind(hashed)
-    .execute(&state.db)
+    .execute(&mut *tx)
     .await?;
+    tx.commit().await?;
 
     Ok(Json(LogoutResponse { success: true }))
 }
@@ -317,7 +333,7 @@ mod tests {
     use serde_json::json;
     use sqlx::PgPool;
 
-    use crate::testing::{NewAccount, Server, Session, error_of};
+    use crate::testing::{NewAccount, Server, Session, error_of, until_held_up};
 
     #[sqlx::test]
     async fn the_account_cap_closes_sign_ups_once_reached(db: PgPool) {
@@ -474,6 +490,18 @@ mod tests {
             }
         };
 
+        // The app signs out with a token a renewal already replaced, as when
+        // the answer of that renewal got lost, and the renewed one ends too.
+        let (status, renewed) = server
+            .send(
+                Method::POST,
+                "/v2/auth/refresh",
+                None,
+                Some(json!({ "refresh_token": pc.refresh })),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{renewed}");
+        let renewed = Session::of(&renewed);
         for (path, token) in [
             ("/v2/auth/logout", pc.refresh.clone()),
             ("/v1/auth/logout", old.refresh.clone()),
@@ -483,7 +511,7 @@ mod tests {
             assert_eq!(status, StatusCode::OK, "{answer}");
         }
         assert_eq!(
-            refresh("/v2/auth/refresh", pc.refresh).await,
+            refresh("/v2/auth/refresh", renewed.refresh).await,
             StatusCode::UNAUTHORIZED
         );
         assert_eq!(
@@ -494,6 +522,42 @@ mod tests {
             refresh("/v2/auth/refresh", phone.refresh).await,
             StatusCode::OK
         );
+    }
+
+    #[sqlx::test]
+    async fn sign_out_waits_for_renewal(db: PgPool) {
+        let server = Server::new(db.clone());
+        let anna = NewAccount::new("anna");
+        let pc = server.sign_up_device(&anna).await;
+        // A renewal under way holds the account and hands out the next token
+        // of the session, which only its commit shows.
+        let mut renewal = db.begin().await.unwrap();
+        sqlx::query("SELECT 1 FROM cloud_accounts FOR SHARE")
+            .execute(&mut *renewal)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO cloud_refresh_tokens (account_id, family_id, token_hash, expires_at, device_id)
+             SELECT account_id, family_id, 'renewed', expires_at, device_id FROM cloud_refresh_tokens",
+        )
+        .execute(&mut *renewal)
+        .await
+        .unwrap();
+        let body = json!({ "refresh_token": pc.refresh });
+        let sign_out = server.send(Method::POST, "/v2/auth/logout", None, Some(body));
+        let commit = async {
+            until_held_up(&db).await;
+            renewal.commit().await.unwrap();
+        };
+        let ((status, answer), ()) = tokio::join!(sign_out, commit);
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        let open: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM cloud_refresh_tokens WHERE revoked_at IS NULL",
+        )
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        assert_eq!(open, 0, "the renewed token ended too");
     }
 
     #[sqlx::test]
