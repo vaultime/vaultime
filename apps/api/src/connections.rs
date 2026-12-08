@@ -5,9 +5,11 @@
 //! request comes in or waits for its answer leaves a warning in the log,
 //! without the client's address. A request that got lost on the way then
 //! shows whether it reached the server. As clients can cause such lines at
-//! will, each kind comes at most so often, with how many came since.
+//! will, each kind comes at most so often, with how many came since. Where
+//! clients reach the server directly, a connection that stays idle is cut.
 
 use std::fmt::Display;
+use std::future::Future;
 use std::io::{self, ErrorKind, IoSlice};
 use std::net::SocketAddr;
 use std::pin::Pin;
@@ -18,7 +20,7 @@ use std::time::Duration;
 use axum::serve::Listener;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::time::{Instant, Interval, MissedTickBehavior};
+use tokio::time::{Instant, Interval, MissedTickBehavior, Sleep};
 use tracing::{Level, info, warn};
 
 use crate::constants::{ACCEPT_RETRY_MS, LOG_REPEAT_INTERVAL_SECS};
@@ -34,6 +36,16 @@ pub struct Watched<S> {
     /// The connections of the listener that ended with something
     /// unanswered, which the log names only so often.
     ends: Arc<Tally>,
+    idle: Option<Idle>,
+}
+
+/// How long a connection may go without a byte either way.
+struct Idle {
+    limit: Duration,
+    last_byte: Instant,
+    /// Wakes the connection when the limit may have passed. It is set again
+    /// only then, not with every byte.
+    timer: Pin<Box<Sleep>>,
 }
 
 impl<S> Watched<S> {
@@ -43,6 +55,22 @@ impl<S> Watched<S> {
             inner,
             unanswered: false,
             ends,
+            idle: None,
+        }
+    }
+
+    /// One that is cut once no byte came or went for `limit`.
+    pub fn idle_for(inner: S, limit: Duration, ends: Arc<Tally>) -> Self {
+        let last_byte = Instant::now();
+        Self {
+            inner,
+            unanswered: false,
+            ends,
+            idle: Some(Idle {
+                limit,
+                last_byte,
+                timer: Box::pin(tokio::time::sleep_until(last_byte + limit)),
+            }),
         }
     }
 
@@ -51,6 +79,69 @@ impl<S> Watched<S> {
         if std::mem::take(&mut self.unanswered) {
             self.ends.note(Some(why));
         }
+    }
+
+    fn moved(&mut self) {
+        if let Some(idle) = &mut self.idle {
+            idle.last_byte = Instant::now();
+        }
+    }
+
+    /// For a read or write that waits: the error that cuts the connection
+    /// once it stayed idle too long, else the wait.
+    fn waiting<T>(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<T>> {
+        let Some(idle) = &mut self.idle else {
+            return Poll::Pending;
+        };
+        let limit = loop {
+            if idle.timer.as_mut().poll(cx).is_pending() {
+                return Poll::Pending;
+            }
+            let deadline = idle.last_byte + idle.limit;
+            if deadline <= Instant::now() {
+                break idle.limit;
+            }
+            idle.timer.as_mut().reset(deadline);
+        };
+        let error = io::Error::new(
+            ErrorKind::TimedOut,
+            format!(
+                "no byte came or went for {} s, so the server cut it",
+                limit.as_secs()
+            ),
+        );
+        self.ended(&error);
+        Poll::Ready(Err(error))
+    }
+
+    fn wrote(
+        &mut self,
+        written: Poll<io::Result<usize>>,
+        cx: &mut Context<'_>,
+    ) -> Poll<io::Result<usize>> {
+        match &written {
+            Poll::Ready(Ok(count)) if *count > 0 => {
+                self.unanswered = false;
+                self.moved();
+            }
+            Poll::Ready(Err(error)) => self.ended(error),
+            Poll::Pending => return self.waiting(cx),
+            Poll::Ready(Ok(_)) => {}
+        }
+        written
+    }
+
+    fn settled(
+        &mut self,
+        done: Poll<io::Result<()>>,
+        cx: &mut Context<'_>,
+    ) -> Poll<io::Result<()>> {
+        match &done {
+            Poll::Ready(Err(error)) => self.ended(error),
+            Poll::Pending => return self.waiting(cx),
+            Poll::Ready(Ok(())) => {}
+        }
+        done
     }
 }
 
@@ -70,10 +161,14 @@ impl<S: AsyncRead + Unpin> AsyncRead for Watched<S> {
         let (before, room) = (buf.filled().len(), buf.remaining());
         let read = Pin::new(&mut this.inner).poll_read(cx, buf);
         match &read {
-            Poll::Ready(Ok(())) if buf.filled().len() > before => this.unanswered = true,
+            Poll::Ready(Ok(())) if buf.filled().len() > before => {
+                this.unanswered = true;
+                this.moved();
+            }
             Poll::Ready(Ok(())) if room > 0 => this.ended(&"the client closed it"),
             Poll::Ready(Err(error)) => this.ended(error),
-            _ => {}
+            Poll::Pending => return this.waiting(cx),
+            Poll::Ready(Ok(())) => {}
         }
         read
     }
@@ -87,8 +182,7 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for Watched<S> {
     ) -> Poll<io::Result<usize>> {
         let this = &mut *self;
         let written = Pin::new(&mut this.inner).poll_write(cx, data);
-        this.wrote(&written);
-        written
+        this.wrote(written, cx)
     }
 
     fn poll_write_vectored(
@@ -98,8 +192,7 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for Watched<S> {
     ) -> Poll<io::Result<usize>> {
         let this = &mut *self;
         let written = Pin::new(&mut this.inner).poll_write_vectored(cx, data);
-        this.wrote(&written);
-        written
+        this.wrote(written, cx)
     }
 
     fn is_write_vectored(&self) -> bool {
@@ -109,29 +202,13 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for Watched<S> {
     fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         let this = &mut *self;
         let flushed = Pin::new(&mut this.inner).poll_flush(cx);
-        if let Poll::Ready(Err(error)) = &flushed {
-            this.ended(error);
-        }
-        flushed
+        this.settled(flushed, cx)
     }
 
     fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         let this = &mut *self;
         let shut = Pin::new(&mut this.inner).poll_shutdown(cx);
-        if let Poll::Ready(Err(error)) = &shut {
-            this.ended(error);
-        }
-        shut
-    }
-}
-
-impl<S> Watched<S> {
-    fn wrote(&mut self, written: &Poll<io::Result<usize>>) {
-        match written {
-            Poll::Ready(Ok(count)) if *count > 0 => self.unanswered = false,
-            Poll::Ready(Err(error)) => self.ended(error),
-            _ => {}
-        }
+        this.settled(shut, cx)
     }
 }
 

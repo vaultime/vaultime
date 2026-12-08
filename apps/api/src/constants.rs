@@ -260,6 +260,13 @@ pub const CERTIFICATE_KEY_FILE: &str = "key.pem";
 pub const CERTIFICATE_NAME: &str = "vaultime";
 /// Longest a client may take for its TLS handshake.
 pub const TLS_HANDSHAKE_TIMEOUT_SECS: u64 = 10;
+/// Longest a connection to a server with its own certificate may go
+/// without a byte either way before the server cuts it, in seconds: the
+/// longest wait of a request for its account's upload lock and the longest
+/// pause of an upload, so nothing the server still allows is cut, and far
+/// above the 15 s `CLOUD_IDLE_CONNECTION_TIMEOUT` of the desktop core, so
+/// the server never closes a connection the app is about to use again.
+pub const TLS_IDLE_SECS: u64 = UPLOAD_LOCK_WAIT_SECS + UPLOAD_IDLE_SECS;
 /// Wait before taking connections again after the system refused one.
 pub const ACCEPT_RETRY_MS: u64 = 1000;
 /// How often the log says again a kind of line that clients can cause at
