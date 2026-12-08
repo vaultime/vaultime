@@ -237,9 +237,6 @@ pub const MACHINE_ID_WAIT_SECS: i64 = 5;
 /// Databases whose ledger check is remembered at once: the app's own and a
 /// backup being merged or restored.
 pub const LEDGER_CHECKS_REMEMBERED: usize = 4;
-/// Merged sessions whose quarter hours are worked out per transaction, so a
-/// large merge never holds up the tracker for long.
-pub const MERGE_SLICE_BATCH: usize = 200;
 /// Most read-only connections that check session chains at once. Eight
 /// checked a long history 2.3 times faster than one.
 pub const CHAIN_CHECK_THREADS_MAX: usize = 8;

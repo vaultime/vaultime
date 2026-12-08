@@ -5013,3 +5013,50 @@ fn foreign_link_points_at_this_pc() {
     laptop.merge(&desktop.back_up(), &[]);
     assert!(!one_game(&laptop, &theirs, &ours));
 }
+
+#[test]
+fn failed_slices_keep_merge_out() {
+    let desktop = Pc::new("desktop");
+    let laptop = Pc::new("laptop");
+    let game = laptop.game("Hades", None);
+    let played = laptop.play(&game, 20);
+    let backup = laptop.back_up();
+    let slices = |trigger: &str| {
+        desktop
+            .db
+            .with_conn(|conn| conn.execute_batch(trigger).map_err(map_db))
+            .unwrap();
+    };
+    // As when the disk is full.
+    slices(
+        "CREATE TEMP TRIGGER full BEFORE INSERT ON play_slices
+         BEGIN SELECT RAISE(ABORT, 'disk full'); END;",
+    );
+    desktop.act();
+    assert!(
+        apply(
+            &desktop.db,
+            &desktop.assets,
+            &desktop.context,
+            &backup,
+            &[],
+            false
+        )
+        .is_err()
+    );
+    assert_eq!(desktop.status(&played), "missing");
+    slices("DROP TRIGGER full;");
+    desktop.merge(&backup, &[]);
+    let counted: i64 = desktop
+        .db
+        .with_conn(|conn| {
+            conn.query_row(
+                "SELECT COALESCE(SUM(runtime_ms), 0) FROM play_slices",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(map_db)
+        })
+        .unwrap();
+    assert_eq!(counted, 20 * MINUTE);
+}

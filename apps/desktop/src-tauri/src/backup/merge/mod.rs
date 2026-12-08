@@ -34,7 +34,6 @@ use std::sync::{LazyLock, Mutex, PoisonError};
 
 use chrono::{DateTime, Utc};
 use log::warn;
-#[cfg(test)]
 use rusqlite::Connection;
 #[cfg(test)]
 use rusqlite::params;
@@ -54,7 +53,6 @@ use crate::assets::AssetManager;
 use crate::constants::{ASSET_CACHE_DIR, DATABASE_FILE};
 use crate::db::connection::Database;
 use crate::db::models::Session;
-#[cfg(test)]
 use crate::db::repo::games;
 #[cfg(test)]
 use crate::db::repo::map_db;
@@ -723,7 +721,7 @@ fn apply_planned<'db>(
         // merge, count with nothing to take in, so the PC's next backups come
         // in by themselves.
         let trusts = plan.trust.vouches_new_keys() || (by_player && plan.trust.adds_keys());
-        let relinked = copy_from(db, &staged.db_path, |conn| {
+        copy_from(db, &staged.db_path, |conn| {
             copy_annotations(conn)?;
             let relinked = take_ledgers_and_links(conn, plan)?;
             if trusts {
@@ -736,21 +734,20 @@ fn apply_planned<'db>(
             if trusts || !plan.trust.first_merge() {
                 merged::remember(conn, plan, &via, &staged.manifest)?;
             }
-            Ok(relinked)
+            rebuild_slices(conn, plan, &[], &relinked)
         })?;
         if trusts {
             summary.trusted_new_keys = Some(true);
         }
-        rebuild_relinked(db, &relinked);
         return Ok(summary);
     }
     summary.safety_backup_path =
         Some(auto::back_up_before_merge(db, asset_manager, app_context)?.backup_path);
-    let now_ms = chrono::Utc::now().timestamp_millis();
-    let before = db.with_conn(|conn| slices::spans_beside_sessions(conn, &grown(plan), now_ms))?;
-
     staged.close();
-    let (copied_assets, relinked) = copy_from(db, &staged.db_path, |conn| {
+    let copied_assets = copy_from(db, &staged.db_path, |conn| {
+        // Read before the copy changes them.
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        let before = slices::spans_beside_sessions(conn, &grown(plan), now_ms)?;
         let copied = copy_in(
             conn,
             plan,
@@ -765,34 +762,12 @@ fn apply_planned<'db>(
             settings::note_player_change(conn)?;
         }
         merged::remember(conn, plan, &via, &staged.manifest)?;
-        Ok((copied, relinked))
+        rebuild_slices(conn, plan, &before, &relinked)?;
+        Ok(copied)
     })?;
     // Checks remembered for the sessions that grew or were vouched for go by
     // themselves, as these gained events or ledger entries.
     took_in(db);
-    // Quarter hours are a cache, worked out in small batches after the copy
-    // and before the images download, so the stats count the play as soon
-    // as the library shows it.
-    let merged: Vec<String> = plan
-        .sessions
-        .iter()
-        .filter(|planned| !matches!(planned.take, Take::Vouch))
-        .map(|planned| planned.session.id.clone())
-        .collect();
-    // The merge is done. Should this fail, the next start builds every slice.
-    if let Err(error) = slices::rebuild_aside_around_spans(db, &before)
-        .and_then(|()| slices::rebuild_merged(db, &merged))
-        .and_then(|()| {
-            // Games that count as another one now step aside as that one does.
-            plan.moved.iter().try_for_each(|(old, _)| {
-                let shown = db.with_conn(|conn| crate::db::repo::games::shown_id(conn, old))?;
-                crate::library::rebuild_linked(db, &shown)
-            })
-        })
-    {
-        warn!("play slices not rebuilt after the merge: {error}");
-    }
-    rebuild_relinked(db, &relinked);
     // The images download without the lock. Should a restore come
     // meanwhile, those of games it took away go at the next start.
     let _ledger = match via.cloud() {
@@ -826,15 +801,32 @@ fn grown(plan: &Plan) -> Vec<&str> {
         .collect()
 }
 
-/// Works out again where the play of `shown` games fell, whose links a
-/// merge took from another device. Should that fail, the next start builds
-/// every slice.
-fn rebuild_relinked(db: &Database, shown: &[String]) {
-    for game in shown {
-        if let Err(error) = crate::library::rebuild_linked(db, game) {
-            warn!("play slices of a linked game not rebuilt after the merge: {error}");
-        }
+/// Works out, in the merge's transaction, the quarter hours of what `plan`
+/// took in and of the sessions that stepped aside around it and around
+/// `before`, see `slices::rebuild_merged_in`, so the stats count the play as
+/// soon as the library shows it. Sessions only vouched for keep theirs.
+/// Games that count as another one now step aside as that one does, and so
+/// do the `relinked` games, whose links the merge took from another device.
+fn rebuild_slices(
+    conn: &Connection,
+    plan: &Plan,
+    before: &[(String, String, String)],
+    relinked: &[String],
+) -> Result<()> {
+    let merged: Vec<&str> = plan
+        .sessions
+        .iter()
+        .filter(|planned| !matches!(planned.take, Take::Vouch))
+        .map(|planned| planned.session.id.as_str())
+        .collect();
+    slices::rebuild_merged_in(conn, &merged, before)?;
+    for (old, _) in &plan.moved {
+        slices::rebuild_for_game_in(conn, &games::shown_id(conn, old)?)?;
     }
+    for game in relinked {
+        slices::rebuild_for_game_in(conn, game)?;
+    }
+    Ok(())
 }
 
 /// Fetches the artwork files of `copied` that `staged` lists but does not

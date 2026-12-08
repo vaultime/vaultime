@@ -12,7 +12,6 @@ use crate::db::repo::map_db;
 use crate::error::{Result, VaultimeError};
 use crate::integrity::{self, ledger};
 use crate::paths::file_name;
-use crate::playtime::slices;
 use log::warn;
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use std::collections::HashSet;
@@ -164,15 +163,6 @@ pub(super) fn copy_in(
                 "Sessions here changed while merging, so nothing was merged. Try again.".into(),
             ));
         }
-    }
-    // Until the merged sessions have their quarter hours, the next start
-    // builds every slice again. Sessions only vouched for keep theirs.
-    if plan
-        .sessions
-        .iter()
-        .any(|planned| !matches!(planned.take, Take::Vouch))
-    {
-        slices::mark_stale(conn)?;
     }
     // This PC is never merged into itself, also when its own sessions come
     // back after it was set up again.

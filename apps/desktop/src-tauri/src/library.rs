@@ -6,13 +6,10 @@
 //! it touches once more in the change's own transaction, so no page reads
 //! the change without them, and a change whose slices fail is not saved.
 
-use log::warn;
-
 use crate::assets::{self, AssetManager};
-use crate::constants::PLAY_SLICES_VERSION_SETTING;
 use crate::db::connection::Database;
 use crate::db::models::Game;
-use crate::db::repo::{games, settings};
+use crate::db::repo::games;
 use crate::error::Result;
 use crate::playtime::slices;
 
@@ -24,12 +21,6 @@ pub fn link_game(db: &Database, game_id: &str, linked_game_id: Option<&str>) -> 
         games::link_by_player(conn, game_id, linked_game_id)?;
         slices::rebuild_for_game_in(conn, &games::shown_id(conn, game_id)?)
     })
-}
-
-/// Works out once more where the time of `shown` and every game that counts
-/// as it fell, after games were linked to it outside `link_game`.
-pub(crate) fn rebuild_linked(db: &Database, shown: &str) -> Result<()> {
-    stale_unless(db, slices::rebuild_for_game(db, shown))
 }
 
 /// Makes a game count only while no other game runs, like a launcher, or
@@ -66,18 +57,6 @@ pub fn delete_game(db: &Database, asset_manager: &AssetManager, game_id: &str) -
         assets::remove_game_caches(asset_manager, &ids);
     }
     Ok(deleted)
-}
-
-/// Passes on `rebuilt`, the slices worked out again after a change that is
-/// saved already. Should that have failed, the next start builds every slice.
-fn stale_unless(db: &Database, rebuilt: Result<()>) -> Result<()> {
-    if let Err(error) = &rebuilt {
-        warn!("slices not rebuilt after a change to the library: {error}");
-        if let Err(error) = settings::set_setting(db, PLAY_SLICES_VERSION_SETTING, "0") {
-            warn!("slices not marked for a rebuild: {error}");
-        }
-    }
-    rebuilt
 }
 
 #[cfg(test)]

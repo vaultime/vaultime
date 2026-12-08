@@ -567,7 +567,9 @@ fn launcher_and_open_elsewhere_timings(
                     rows.collect::<rusqlite::Result<_>>().map_err(map_db)
                 })
                 .unwrap();
-            slices::rebuild_merged(db, &ids).unwrap();
+            let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
+            db.with_transaction(|conn| slices::rebuild_merged_in(conn, &ids, &[]))
+                .unwrap();
             format!("{} sessions", ids.len())
         },
     );

@@ -18,13 +18,13 @@ use chrono::DateTime;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::constants::{
-    MERGE_SLICE_BATCH, PLAY_SLICE_MS, PLAY_SLICES_VERSION, PLAY_SLICES_VERSION_SETTING,
-    SESSION_SPREAD_MAX_MS, SESSION_TIME_MAX_MS, SPAN_JOIN_MAX_DENSITY_GAP_PER_MILLE,
+    PLAY_SLICE_MS, PLAY_SLICES_VERSION, PLAY_SLICES_VERSION_SETTING, SESSION_SPREAD_MAX_MS,
+    SESSION_TIME_MAX_MS, SPAN_JOIN_MAX_DENSITY_GAP_PER_MILLE,
 };
 use crate::db::connection::Database;
 use crate::db::models::{Session, SessionEvent};
+use crate::db::repo::map_db;
 use crate::db::repo::sessions::stored_session;
-use crate::db::repo::{map_db, settings};
 use crate::error::Result;
 use crate::integrity;
 use crate::tracking::live::LiveCounters;
@@ -1054,90 +1054,48 @@ pub fn rebuild_session_and_around(conn: &Connection, session_id: &str) -> Result
 }
 
 /// Marks the slices as stale inside the caller's transaction, so the next
-/// start builds every slice again unless `rebuild_merged` finishes first.
-/// Slices that were stale already stay stale after it.
+/// start builds every slice again.
 pub(crate) fn mark_stale(conn: &Connection) -> Result<()> {
-    let built: Option<String> = conn
-        .query_row(
-            "SELECT value FROM settings WHERE key = ?1",
-            [PLAY_SLICES_VERSION_SETTING],
-            |row| row.get(0),
-        )
-        .optional()?;
-    let current = built.as_deref() == Some(PLAY_SLICES_VERSION.to_string().as_str());
-    settings::put_setting(
-        conn,
-        PLAY_SLICES_VERSION_SETTING,
-        if current { MERGE_PENDING } else { "0" },
-    )
+    crate::db::repo::settings::put_setting(conn, PLAY_SLICES_VERSION_SETTING, "0")
 }
 
-/// The slice version while a merge works out the slices of what it took in,
-/// when they were current before it. Like any value but the current version,
-/// it makes the next start build every slice again.
-const MERGE_PENDING: &str = "merge";
-
-/// Works out the slices of merged sessions, and of the sessions that step
-/// aside around them on the same PC, a batch at a time, so the tracker gets
-/// the database in between. The merge marked the slices stale when it took
-/// the sessions in, and this marks them current once it is done, unless they
-/// were stale before the merge or were marked stale since.
-pub fn rebuild_merged(db: &Database, ids: &[String]) -> Result<()> {
-    if ids.is_empty() {
-        return Ok(());
-    }
-    let merged: std::collections::HashSet<&String> = ids.iter().collect();
+/// Works out, in a merge's transaction, the slices of the sessions `ids` it
+/// took in and of the sessions that step aside around them on the same PC,
+/// and around `before`, the spans and PCs where sessions that grew lay
+/// before the merge.
+pub fn rebuild_merged_in(
+    conn: &Connection,
+    ids: &[&str],
+    before: &[(String, String, String)],
+) -> Result<()> {
+    let merged: std::collections::HashSet<&str> = ids.iter().copied().collect();
     // Time added by hand counts around play recorded elsewhere, so it is
     // placed once the recorded sessions of the same merge have their spans.
-    let by_hand = db.with_conn(|conn| {
-        let mut by_hand = std::collections::HashSet::new();
-        for id in ids {
-            if added_by_hand(conn, id)? {
-                by_hand.insert(id.clone());
-            }
+    let mut by_hand = std::collections::HashSet::new();
+    for id in ids {
+        if added_by_hand(conn, id)? {
+            by_hand.insert(*id);
         }
-        Ok(by_hand)
-    })?;
+    }
     let mut ids = ids.to_vec();
     ids.sort_by_key(|id| by_hand.contains(id));
+    let mut longest = LongestBeside::default();
     let mut around = std::collections::BTreeSet::new();
-    for batch in ids.chunks(MERGE_SLICE_BATCH) {
-        db.with_transaction(|conn| {
-            for id in batch {
-                rebuild_session(conn, id)?;
-                if let Some((start, Some(end), game_id, device)) = span_of(conn, id)?
-                    && !steps_aside(conn, &game_id)?
-                {
-                    around.extend(aside_sessions_around(conn, &start, &end, &device)?);
-                }
-            }
-            Ok(())
-        })?;
+    for (from, to, device) in before {
+        around.extend(aside_sessions_around(conn, from, to, device)?);
     }
-    let around: Vec<String> = around
-        .into_iter()
-        .filter(|id| !merged.contains(id))
-        .collect();
-    for batch in around.chunks(MERGE_SLICE_BATCH) {
-        db.with_transaction(|conn| {
-            for id in batch {
-                rebuild_session(conn, id)?;
-            }
-            Ok(())
-        })?;
+    for id in &ids {
+        rebuild_session_with(conn, id, &mut longest)?;
+        if let Some((start, Some(end), game_id, device)) = span_of(conn, id)?
+            && !steps_aside(conn, &game_id)?
+        {
+            around.extend(aside_sessions_around(conn, &start, &end, &device)?);
+        }
     }
-    db.with_conn(|conn| {
-        conn.execute(
-            "UPDATE settings SET value = ?2, updated_at = datetime('now')
-             WHERE key = ?1 AND value = ?3",
-            params![
-                PLAY_SLICES_VERSION_SETTING,
-                PLAY_SLICES_VERSION.to_string(),
-                MERGE_PENDING
-            ],
-        )?;
-        Ok(())
-    })
+    for id in around.iter().filter(|id| !merged.contains(id.as_str())) {
+        rebuild_session_with(conn, id, &mut longest)?;
+    }
+    Ok(())
 }
 
 /// The clock spans and PCs of the sessions of a game and of the games
@@ -2042,36 +2000,6 @@ mod tests {
         rebuild_aside_around_spans(&db, &before).unwrap();
         assert_eq!(counted(&db), 30 * MINUTE);
         ledger::act_as(None);
-    }
-
-    #[test]
-    fn a_merge_leaves_a_full_rebuild_pending_from_before() {
-        use crate::playtime::testing::{database, game, played};
-
-        let db = database();
-        let one = game(&db, "One");
-        let id = played(&db, &one, "2026-10-01T18:00:00Z", 30);
-        let merge = |db: &Database| {
-            db.with_transaction(mark_stale).unwrap();
-            rebuild_merged(db, std::slice::from_ref(&id)).unwrap();
-        };
-
-        // Current before the merge, so current after it.
-        ensure_current(&db).unwrap();
-        merge(&db);
-        assert_eq!(ensure_current(&db).unwrap(), 0);
-
-        // A new way of counting waits for the next start, merge or not.
-        settings::set_setting(&db, PLAY_SLICES_VERSION_SETTING, "0").unwrap();
-        merge(&db);
-        assert_eq!(ensure_current(&db).unwrap(), 1);
-        assert_eq!(ensure_current(&db).unwrap(), 0);
-
-        // Marked stale while the merge built its slices.
-        db.with_transaction(mark_stale).unwrap();
-        settings::set_setting(&db, PLAY_SLICES_VERSION_SETTING, "0").unwrap();
-        rebuild_merged(&db, std::slice::from_ref(&id)).unwrap();
-        assert_eq!(ensure_current(&db).unwrap(), 1);
     }
 
     #[test]
