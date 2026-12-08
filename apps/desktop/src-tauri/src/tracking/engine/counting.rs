@@ -18,11 +18,14 @@ use log::{error, warn};
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
-/// The three clocks of one tick, read at the same moment, and how long the
+/// The clocks of one tick, read at the same moment, and how long the
 /// tracker had waited for the database until then.
 pub(super) struct Clocks {
     pub(super) now: Instant,
     pub(super) wall: DateTime<Utc>,
+    /// The time since boot by the clock that counts through sleep, which
+    /// nothing steps like the wall clock.
+    pub(super) since_boot_ms: Option<i64>,
     /// How long the PC had slept since boot.
     pub(super) asleep_ms: Option<i64>,
     /// How long the tracker's thread had waited for the database in all.
@@ -34,6 +37,7 @@ impl Clocks {
         Self {
             now: Instant::now(),
             wall: Utc::now(),
+            since_boot_ms: platform::clock::since_boot_ms(),
             asleep_ms: platform::clock::asleep_ms(),
             waited_ms: waited_for_database_ms(),
         }
@@ -49,6 +53,9 @@ pub(super) fn waited_for_database_ms() -> i64 {
 pub(super) struct ElapsedMs {
     pub(super) mono: i64,
     pub(super) wall: i64,
+    /// By the clock that counts through sleep, None where it does not read
+    /// or went back.
+    pub(super) since_boot: Option<i64>,
     /// How long the PC slept, None where the system does not say.
     pub(super) slept: Option<i64>,
     /// How long the tracker waited for the database meanwhile.
@@ -72,10 +79,17 @@ impl ElapsedMs {
             }
     }
 
-    /// Whether more time passed on either clock than a tick takes, so a game
-    /// may have ended unseen in between.
+    /// Whether more time passed than a tick takes, so a game may have ended
+    /// unseen in between: on the monotonic clock or the clock that counts
+    /// through sleep, or where that does not read, on the wall clock.
     pub(super) fn is_long(&self) -> bool {
-        self.mono.max(self.wall) > MAX_TICK_GAP_MS
+        self.mono.max(self.since_boot.unwrap_or(self.wall)) > MAX_TICK_GAP_MS
+    }
+
+    /// The time that really passed: by the clock that counts through sleep,
+    /// or where that does not read, by the monotonic clock.
+    pub(super) fn reference(&self) -> i64 {
+        self.since_boot.unwrap_or(self.mono)
     }
 }
 
@@ -121,6 +135,7 @@ pub(super) fn apply_observation(
         )?;
         session.last_tick_at = now;
         session.last_wall_at = current_wall;
+        session.last_since_boot_ms = clocks.since_boot_ms;
         session.last_asleep_ms = clocks.asleep_ms;
         session.last_waited_ms = clocks.waited_ms;
         session.skipped_wall_ms += wall_delta_ms.max(0);
@@ -198,10 +213,14 @@ fn count_part(
     session.last_wall_at = current_wall;
     // The sleep and the wait move on with the last part only, so a write
     // that fails before it leaves the rest of the tick to the next one with
-    // the wait that explains it.
+    // the wait that explains it. The clock that counts through sleep moves
+    // with the parts before it, as the monotonic clock does.
     if last {
+        session.last_since_boot_ms = clocks.since_boot_ms;
         session.last_asleep_ms = clocks.asleep_ms;
         session.last_waited_ms = clocks.waited_ms;
+    } else {
+        session.last_since_boot_ms = session.last_since_boot_ms.map(|ms| ms + part_ms);
     }
     session.last_tick_active = Some(active);
 

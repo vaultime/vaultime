@@ -112,6 +112,7 @@ pub(super) fn start_sessions(
     for (game_id, observation) in observed_games {
         if observation.is_running && !active.contains_key(game_id) && !withheld.contains(game_id) {
             let (started, started_wall) = (Instant::now(), Utc::now());
+            let since_boot = crate::platform::clock::since_boot_ms();
             // As of its start, so its first tick leaves out a wait to create it.
             let waited_ms = waited_for_database_ms();
             match sessions::create_session_at(db, game_id, device_id, started_wall) {
@@ -125,6 +126,7 @@ pub(super) fn start_sessions(
                         session.integrity_status.clone(),
                     );
                     active_session.last_waited_ms = waited_ms;
+                    active_session.last_since_boot_ms = since_boot;
                     if observation.has_foreground_window {
                         active_session.last_foreground_at = Some(started);
                     }

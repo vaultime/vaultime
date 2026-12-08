@@ -48,8 +48,11 @@ fn boot_id() -> Option<String> {
     Some(id.trim().to_owned()).filter(|id| !id.is_empty())
 }
 
+/// The time since the device started, sleep included, in milliseconds.
+/// Only a restart, which ends every session, sets it back, and nothing
+/// steps it like the wall clock. None where the system does not tell it.
 #[cfg(any(target_os = "linux", target_os = "android"))]
-fn since_boot_ms() -> Option<i64> {
+pub fn since_boot_ms() -> Option<i64> {
     clock_ms(libc::CLOCK_BOOTTIME)
 }
 
@@ -78,7 +81,7 @@ fn boot_id() -> Option<String> {
 
 /// Its monotonic clock counts through sleep.
 #[cfg(target_os = "macos")]
-fn since_boot_ms() -> Option<i64> {
+pub fn since_boot_ms() -> Option<i64> {
     clock_ms(libc::CLOCK_MONOTONIC)
 }
 
@@ -94,7 +97,7 @@ fn boot_id() -> Option<String> {
 
 /// The interrupt time, which counts through sleep.
 #[cfg(windows)]
-fn since_boot_ms() -> Option<i64> {
+pub fn since_boot_ms() -> Option<i64> {
     use windows_sys::Win32::System::WindowsProgramming::QueryInterruptTime;
     // It counts in units of 100 nanoseconds.
     const UNITS_PER_MS: u64 = 10_000;
@@ -120,7 +123,7 @@ fn boot_id() -> Option<String> {
     target_os = "macos",
     windows
 )))]
-fn since_boot_ms() -> Option<i64> {
+pub fn since_boot_ms() -> Option<i64> {
     None
 }
 

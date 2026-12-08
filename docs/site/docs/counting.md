@@ -43,7 +43,7 @@ When a game is gone at a check that came more than a minute after the last one, 
 
 ## When a session ends
 
-A session ends once the game is missing at two checks in a row, so a game that restarts itself, after an update for example, stays one session when it is back within about ten seconds. The session's time counts up to the last check that saw the game.
+A session ends once the game is missing at two checks in a row, so a game that restarts itself, after an update for example, stays one session when it is back within about ten seconds. The session's time counts up to the last check that saw the game. It ends as long after that check as really passed by a clock that a change of the system clock does not move, so a change in those last seconds does not move its end.
 
 ## How a game is recognized
 
