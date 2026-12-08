@@ -35,7 +35,7 @@ use super::wire::Key;
 use crate::constants::{
     PAIRING_ADDRESS_CHECK_SECS, PAIRING_ANSWERED_SECS, PAIRING_DYNAMIC_PORT_LOWEST, PAIRING_EVENTS,
     PAIRING_FIND_DATAGRAMS, PAIRING_GUEST_LISTEN_TICK_MS, PAIRING_LISTEN_TICK_MS,
-    PAIRING_LOG_EVERY_SECS,
+    PAIRING_LOG_EVERY_SECS, PAIRING_PROBE_SKEW_SECS,
 };
 use crate::error::{Result, VaultimeError};
 
@@ -317,7 +317,7 @@ fn listen(local: &Arc<Local>, setup: &Setup) -> Result<()> {
     let mut bound: Vec<Bound> = Vec::new();
     // Probes of a test's epoch were sent before it began.
     let since = setup.epoch.map_or_else(
-        || find::second_at(SystemTime::now()),
+        || find::second_at(SystemTime::now()).saturating_sub(PAIRING_PROBE_SKEW_SECS),
         |epoch| find::second_of_epoch(epoch.saturating_sub(1)),
     );
     let mut looks = Answerer::new(setup.hear_at, since);
@@ -329,7 +329,13 @@ fn listen(local: &Arc<Local>, setup: &Setup) -> Result<()> {
     // Sockets read only in part, which wait for no new event.
     let mut ready: BTreeSet<Token> = BTreeSet::new();
     while wanted(local, &mut guests) && !setup.stop.load(Ordering::SeqCst) {
-        if checked.is_none_or(|checked| checked.elapsed() >= ADDRESS_CHECK) {
+        // A code just opened may name an address the last check did not
+        // see yet, as after the router gave this computer a new one.
+        let code_waits = CODE
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_some();
+        if code_waits || checked.is_none_or(|checked| checked.elapsed() >= ADDRESS_CHECK) {
             checked = Some(Instant::now());
             let homes = (setup.homes)();
             addresses = homes.iter().map(|net| net.address).collect();

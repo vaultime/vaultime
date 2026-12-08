@@ -893,6 +893,9 @@ pub const PAIRING_HANDSHAKES_AT_ONCE: usize = 8;
 /// Of those, the most one address holds, so one device never takes them
 /// all.
 pub const PAIRING_HANDSHAKES_PER_SENDER: usize = 2;
+/// How far behind the clock of a guest may run for the probes it sends
+/// right after a listener began to hear still to get answers.
+pub const PAIRING_PROBE_SKEW_SECS: u64 = 120;
 /// The largest manifest of a backup a paired device takes.
 pub const PAIRING_MANIFEST_BYTES: u64 = 8 * 1024 * 1024;
 /// The largest database of a backup a paired device takes.
