@@ -17,12 +17,13 @@ use crate::tracking::live::LiveSessions;
 use crate::tracking::seen::SeenPrograms;
 use chrono::{DateTime, Utc};
 use log::{debug, error, info};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
 pub(super) fn poll_tick(
     db: &Database,
     device_id: &str,
+    withheld: &HashSet<String>,
     live: &LiveSessions,
     kept: &mut Kept,
     seen: &mut SeenPrograms,
@@ -65,7 +66,7 @@ pub(super) fn poll_tick(
         &library.programs,
     );
 
-    start_sessions(db, device_id, live, active, &observed_games);
+    start_sessions(db, device_id, withheld, live, active, &observed_games);
 
     // All clocks are read together after the work above, which can wait on
     // the database while a backup runs. Reading them apart would look like a
@@ -98,15 +99,18 @@ pub(super) fn poll_tick(
 
 /// Opens a session for each game that began running. Its live clock starts
 /// at zero as of its start.
+/// Starts a session for each running game without one, but the games
+/// `withheld`, which still have one open that did not close.
 pub(super) fn start_sessions(
     db: &Database,
     device_id: &str,
+    withheld: &HashSet<String>,
     live: &LiveSessions,
     active: &mut HashMap<String, ActiveSession>,
     observed_games: &HashMap<String, GameObservation>,
 ) {
     for (game_id, observation) in observed_games {
-        if observation.is_running && !active.contains_key(game_id) {
+        if observation.is_running && !active.contains_key(game_id) && !withheld.contains(game_id) {
             let (started, started_wall) = (Instant::now(), Utc::now());
             // As of its start, so its first tick leaves out a wait to create it.
             let waited_ms = waited_for_database_ms();

@@ -471,8 +471,9 @@ struct Tracker {
 
 impl Tracker {
     /// One tick, as the PC the ledger names now. As a new one, at the start
-    /// and after a takeover, it first closes the sessions that PC left open,
-    /// and tracks nothing until they are, so no game has two open at once.
+    /// and after a takeover, it first closes the sessions that PC left open.
+    /// The game of one that does not close gets no new session until it
+    /// does, so no game has two open at once, and the others are tracked.
     fn tick(&mut self, db: &Database, live: &LiveSessions) {
         let device_id = match integrity::ledger::this_device() {
             Ok(device_id) => device_id,
@@ -481,20 +482,25 @@ impl Tracker {
                 return;
             }
         };
+        let mut withheld = HashSet::new();
         if self.tracked_as.as_deref() != Some(device_id.as_str()) {
             let closed = run_guarded("closing the sessions left open", || {
-                close_orphaned_sessions(db, &device_id)
+                withheld = close_orphaned_sessions(db, &device_id, &self.active)?;
+                Ok(())
             });
             if closed != Guarded::Done {
                 return;
             }
-            info!("tracking as {device_id}");
-            self.tracked_as = Some(device_id.clone());
+            if withheld.is_empty() {
+                info!("tracking as {device_id}");
+                self.tracked_as = Some(device_id.clone());
+            }
         }
         let ticked = run_guarded("tracking poll", || {
             poll_tick(
                 db,
                 &device_id,
+                &withheld,
                 live,
                 &mut self.kept,
                 &mut self.seen,

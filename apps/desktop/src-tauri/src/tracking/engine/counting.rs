@@ -15,6 +15,7 @@ use crate::platform;
 use crate::platform::activity::{ActivitySnapshot, IdleTime};
 use chrono::{DateTime, Utc};
 use log::{error, warn};
+use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 /// The three clocks of one tick, read at the same moment, and how long the
@@ -463,23 +464,35 @@ pub(super) fn parse_wall_timestamp(value: &str) -> DateTime<Utc> {
         .map_or_else(|_| Utc::now(), |timestamp| timestamp.with_timezone(&Utc))
 }
 
-/// Closes any sessions left open from a previous run, for example after a
-/// crash. Fails when one of them did not close, so it is tried again.
-pub(super) fn close_orphaned_sessions(db: &Database, device_id: &str) -> crate::error::Result<()> {
-    let orphans = sessions::get_active_sessions(db, device_id)?;
+/// Closes the sessions of this PC left open from a previous run, as after a
+/// crash, but those in `tracked`. Returns the games of the ones that did not
+/// close, which get no new session until they do.
+pub(super) fn close_orphaned_sessions(
+    db: &Database,
+    device_id: &str,
+    tracked: &HashMap<String, ActiveSession>,
+) -> crate::error::Result<HashSet<String>> {
+    let orphans: Vec<_> = sessions::get_active_sessions(db, device_id)?
+        .into_iter()
+        .filter(|open| {
+            !tracked
+                .values()
+                .any(|session| session.session_id == open.id)
+        })
+        .collect();
+    let mut still_open = HashSet::new();
     if orphans.is_empty() {
-        return Ok(());
+        return Ok(still_open);
     }
     warn!(
         "found {} orphaned session(s) from previous run, closing",
         orphans.len()
     );
-    let mut failed = None;
     for session in orphans {
         if let Err(error) = sessions::recover_session(db, &session.id, "startup_orphan_cleanup") {
             error!("failed to close orphaned session {}: {error}", session.id);
-            failed = Some(error);
+            still_open.insert(session.game_id);
         }
     }
-    failed.map_or(Ok(()), Err)
+    Ok(still_open)
 }

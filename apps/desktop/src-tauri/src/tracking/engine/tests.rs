@@ -180,7 +180,16 @@ fn a_game_added_while_tracking_counts_from_the_next_tick() {
     let mut kept = Kept::default();
     let mut seen = SeenPrograms::default();
     let mut active = HashMap::new();
-    poll_tick(&db, "device", &live, &mut kept, &mut seen, &mut active).unwrap();
+    poll_tick(
+        &db,
+        "device",
+        &HashSet::new(),
+        &live,
+        &mut kept,
+        &mut seen,
+        &mut active,
+    )
+    .unwrap();
     assert!(active.is_empty());
 
     // This test's own program stands in for a game.
@@ -198,13 +207,40 @@ fn a_game_added_while_tracking_counts_from_the_next_tick() {
         },
     )
     .unwrap();
-    poll_tick(&db, "device", &live, &mut kept, &mut seen, &mut active).unwrap();
+    poll_tick(
+        &db,
+        "device",
+        &HashSet::new(),
+        &live,
+        &mut kept,
+        &mut seen,
+        &mut active,
+    )
+    .unwrap();
     assert_eq!(active.len(), 1);
     // The start moved the library, the ticks of the running session do not.
-    poll_tick(&db, "device", &live, &mut kept, &mut seen, &mut active).unwrap();
+    poll_tick(
+        &db,
+        "device",
+        &HashSet::new(),
+        &live,
+        &mut kept,
+        &mut seen,
+        &mut active,
+    )
+    .unwrap();
     let revision = kept.library.as_ref().unwrap().revision;
     assert_eq!(revision, db.revision());
-    poll_tick(&db, "device", &live, &mut kept, &mut seen, &mut active).unwrap();
+    poll_tick(
+        &db,
+        "device",
+        &HashSet::new(),
+        &live,
+        &mut kept,
+        &mut seen,
+        &mut active,
+    )
+    .unwrap();
     assert_eq!(kept.library.as_ref().unwrap().revision, revision);
     end_all_sessions(&db, &live, active);
 }
@@ -422,7 +458,16 @@ fn tick_timings() {
     let mut seen = SeenPrograms::default();
     let mut kept = Kept::default();
     time("whole tick", &mut || {
-        poll_tick(&db, "device", &live, &mut kept, &mut seen, &mut active).unwrap();
+        poll_tick(
+            &db,
+            "device",
+            &HashSet::new(),
+            &live,
+            &mut kept,
+            &mut seen,
+            &mut active,
+        )
+        .unwrap();
     });
 }
 
@@ -622,7 +667,7 @@ fn this_test_as_a_game(db: &Database) -> crate::db::models::Game {
 }
 
 #[test]
-fn the_tracker_tracks_only_once_the_sessions_left_open_are_closed() {
+fn the_tracker_tracks_a_game_only_once_its_session_left_open_is_closed() {
     let db = Database::open_in_memory().unwrap();
     devices::ensure_device(&db, "pc", "test", "0.1.0").unwrap();
     integrity::ledger::act_as(Some(&integrity::ledger::test_pc("pc")));
@@ -859,7 +904,8 @@ fn a_start_closes_only_the_sessions_this_pc_left_open() {
     let f = fixture();
     devices::ensure_device(&f.db, "laptop", "test", "0.1.0").unwrap();
     let theirs = sessions::create_session(&f.db, &f.game_id, "laptop").unwrap();
-    close_orphaned_sessions(&f.db, "device").unwrap();
+    let still_open = close_orphaned_sessions(&f.db, "device", &HashMap::new()).unwrap();
+    assert!(still_open.is_empty());
     assert!(
         sessions::get_active_sessions(&f.db, "device")
             .unwrap()
@@ -871,6 +917,44 @@ fn a_start_closes_only_the_sessions_this_pc_left_open() {
 }
 
 #[test]
+fn a_session_the_tracker_holds_is_left_open() {
+    let f = fixture();
+    let session = session_after(&f, Duration::ZERO, chrono::Duration::zero());
+    let tracked = HashMap::from([(f.game_id.clone(), session)]);
+    let still_open = close_orphaned_sessions(&f.db, "device", &tracked).unwrap();
+    assert!(still_open.is_empty());
+    let open = sessions::get_active_sessions(&f.db, "device").unwrap();
+    assert_eq!(open.len(), 1);
+}
+
+#[test]
+fn only_a_game_with_a_session_left_open_waits_for_it() {
+    let (db, left_open) = library_with("Left Open");
+    let other = games::create_game(
+        &db,
+        &CreateGame {
+            title: "Other".into(),
+            executable_path: Some("other.exe".into()),
+            install_folder: None,
+            launcher_source: None,
+        },
+    )
+    .unwrap();
+    let running = HashMap::from([(left_open.clone(), PLAYING), (other.id.clone(), PLAYING)]);
+    let mut active = HashMap::new();
+    let withheld = HashSet::from([left_open]);
+    start_sessions(
+        &db,
+        "device",
+        &withheld,
+        &LiveSessions::default(),
+        &mut active,
+        &running,
+    );
+    assert_eq!(active.keys().collect::<Vec<_>>(), [&other.id]);
+}
+
+#[test]
 fn a_new_session_counts_from_its_start() {
     let (db, game_id) = library_with("New Game");
     let live = LiveSessions::default();
@@ -879,9 +963,23 @@ fn a_new_session_counts_from_its_start() {
         (game_id.clone(), PLAYING),
         ("not-running".to_owned(), GameObservation::default()),
     ]);
-    start_sessions(&db, "device", &live, &mut active, &observed);
+    start_sessions(
+        &db,
+        "device",
+        &HashSet::new(),
+        &live,
+        &mut active,
+        &observed,
+    );
     // A game already tracked keeps its session.
-    start_sessions(&db, "device", &live, &mut active, &observed);
+    start_sessions(
+        &db,
+        "device",
+        &HashSet::new(),
+        &live,
+        &mut active,
+        &observed,
+    );
 
     let open = sessions::get_active_sessions(&db, "device").unwrap();
     assert_eq!(open.len(), 1);
@@ -904,7 +1002,7 @@ fn checkpoints_leave_the_library_revision_and_a_start_and_an_end_move_it() {
     let mut active = HashMap::new();
     let running = HashMap::from([(game_id.clone(), PLAYING)]);
     let before = db.revision();
-    start_sessions(&db, "device", &live, &mut active, &running);
+    start_sessions(&db, "device", &HashSet::new(), &live, &mut active, &running);
     let started = db.revision();
     assert!(started > before);
 
