@@ -187,7 +187,7 @@ pub async fn cloud_reclaim_pc(app: AppHandle) -> Result<(), VaultimeError> {
 
 /// Runs `work` through this device's sign-in.
 fn signed_in<T>(work: impl FnOnce(&Cloud) -> Result<T, VaultimeError>) -> Result<T, VaultimeError> {
-    work(&Cloud::Device(&Online::open()?))
+    work(&Cloud(&Online::open()?))
 }
 
 fn pcs(app: &AppHandle, cloud: &Cloud) -> Result<Vec<CloudPc>, VaultimeError> {

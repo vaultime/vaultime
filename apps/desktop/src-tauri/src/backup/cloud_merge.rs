@@ -737,19 +737,21 @@ mod tests {
         }
     }
 
-    /// Runs against a real API that allows back to back backups, after
-    /// `artwork_is_uploaded_once_and_restores` on the same account, through
-    /// `scripts/cloud-e2e.sh`.
+    /// Runs against a real API with open sign-ups that allows back to back
+    /// backups, through `scripts/cloud-e2e.sh`.
     #[test]
-    #[ignore = "needs a running API, set VAULTIME_E2E_API and VAULTIME_E2E_TOKEN"]
+    #[ignore = "needs a running API with open sign-ups, set VAULTIME_E2E_API"]
     fn two_pcs_merge_through_the_cloud() {
         let api = std::env::var("VAULTIME_E2E_API").unwrap();
-        let token = std::env::var("VAULTIME_E2E_TOKEN").unwrap();
-        let cloud = Cloud::Token {
-            api_base_url: &api,
-            access_token: &token,
-            key: &[3; BACKUP_KEY_BYTES],
+        let name = format!("two-{}", &uuid::Uuid::new_v4().simple().to_string()[..12]);
+        let device = crate::cloud::account::ThisDevice {
+            client_device_id: format!("{name}-install"),
+            name: None,
         };
+        crate::cloud::account::sign_up(&api, &name, "e2e password, long enough", None, &device)
+            .unwrap();
+        let online = crate::cloud::session::Online::open().unwrap();
+        let cloud = Cloud(&online);
         let mut laptop = Pc::new("laptop-e2e", "Laptop");
         let desktop = Pc::new("desktop-e2e", "Desktop");
         laptop.act();
@@ -851,13 +853,12 @@ mod tests {
         ledger::act_as(None);
     }
 
-    /// An account of 0.7 with a backup in the format of 0.7 moves to the
-    /// keys of 0.8 from the install still signed in to it. Its old sign-in
-    /// stops working, and another PC merges the old backup through its own
-    /// sign-in, as the old backup key came along.
+    /// An account of 0.7 moves to the keys of 0.8 from the install still
+    /// signed in to it, taking the key of its 0.7 passphrase along for its
+    /// backups of 0.7, and its old sign-in stops working.
     #[test]
     #[ignore = "needs a running API with open sign-ups, set VAULTIME_E2E_API"]
-    fn an_old_account_moves_and_its_old_backup_still_merges() {
+    fn old_account_keeps_backup_key() {
         use crate::cloud::account::{self, ThisDevice};
         use crate::cloud::session::Online;
         use crate::secure_storage;
@@ -883,28 +884,6 @@ mod tests {
             .unwrap()
             .unwrap();
 
-        let laptop = Pc::new("laptop-old-e2e", "Laptop");
-        laptop.act();
-        let game = crate::db::repo::games::create_game(
-            &laptop.db,
-            &crate::db::models::CreateGame {
-                title: "Celeste".into(),
-                executable_path: Some("/games/Celeste.exe".into()),
-                install_folder: None,
-                launcher_source: None,
-            },
-        )
-        .unwrap()
-        .id;
-        let played = laptop.play(&game);
-        let token = old["access_token"].as_str().unwrap();
-        let uploaded = laptop.upload(&Cloud::Token {
-            api_base_url: &api,
-            access_token: token,
-            key: &legacy,
-        });
-        assert_ne!(uploaded.payload_summary.encryption, crypto::SCHEME_BOUND);
-
         let device = ThisDevice {
             client_device_id: "laptop-old-e2e".into(),
             name: Some("Laptop".into()),
@@ -919,29 +898,7 @@ mod tests {
             .send()
             .unwrap();
         assert_eq!(refused.status(), reqwest::StatusCode::UNAUTHORIZED);
-
-        let online = Online::open().unwrap();
-        let cloud = Cloud::Device(&online);
-        let desktop = Pc::new("desktop-old-e2e", "Desktop");
-        let merged = merge_cloud_backup(
-            &desktop.db,
-            &desktop.assets,
-            &desktop.context,
-            &cloud,
-            &uploaded.backup.id,
-            &[],
-            true,
-        )
-        .unwrap();
-        assert_eq!(merged.sessions_added, 1);
-        assert!(
-            crate::db::repo::sessions::list_all_sessions(&desktop.db)
-                .unwrap()
-                .iter()
-                .any(|session| session.id == played)
-        );
-        drop(laptop);
-        ledger::act_as(None);
+        assert_eq!(Online::open().unwrap().key.legacy(), Some(&*legacy));
     }
 
     /// The same through device sign-ins of a new account on that API: bound
@@ -961,7 +918,7 @@ mod tests {
                 .unwrap();
         assert!(crate::cloud::keys::RecoveryKey::parse(&recovery).is_some());
         let online = crate::cloud::session::Online::open().unwrap();
-        let cloud = Cloud::Device(&online);
+        let cloud = Cloud(&online);
         let laptop = Pc::new("laptop-device-e2e", "Laptop");
         let desktop = Pc::new("desktop-device-e2e", "Desktop");
         laptop.act();
@@ -1087,11 +1044,25 @@ mod tests {
         );
     }
 
-    /// The laptop lost its key file. Its next backup waits for the player,
-    /// and the check after that knows without downloading it again.
+    /// The laptop lost its key file, so the server turns its next backup
+    /// away until the player takes its place back. That backup then waits
+    /// for the player on the desktop, and the check after that knows without
+    /// downloading it again.
     fn a_new_key_waits_for_the_player(laptop: &mut Pc, desktop: &Pc, cloud: &Cloud, game: &str) {
         laptop.me = ledger::test_pc("laptop-e2e");
         laptop.play(game);
+        laptop.act();
+        let refused = remote::upload_remote_backup(
+            &laptop.db,
+            &laptop.assets,
+            &laptop.context,
+            cloud,
+            None,
+            None,
+        )
+        .unwrap_err();
+        assert_eq!(refused.kind(), "writer_moved", "{refused}");
+        remote::reclaim_pc(&laptop.db, cloud.0).unwrap();
         let renewed = laptop.upload(cloud);
         let done = desktop.merge_due(cloud);
         assert_eq!(done.len(), 1, "{done:?}");
@@ -1147,11 +1118,8 @@ mod tests {
         fs::write(held.join(crate::backup::BACKUP_MANIFEST_FILE), "{}").unwrap();
         PREVIEWS.show(&held);
         // Nothing may be asked of this server, which no connection reaches.
-        let cloud = Cloud::Token {
-            api_base_url: "http://127.0.0.1:0",
-            access_token: "token",
-            key: &KEY,
-        };
+        let online = signed_in("http://127.0.0.1:0");
+        let cloud = Cloud(&online);
         let pc = CloudPc {
             device_id: "laptop".into(),
             name: None,
@@ -1215,14 +1183,23 @@ mod tests {
         (desktop, listed)
     }
 
+    /// This device signed in to an account that moved from 0.7, whose
+    /// backups of 0.7 open with `KEY`.
+    fn signed_in(address: &str) -> crate::cloud::session::Online {
+        let key = crate::cloud::keys::AccountKey::keeping(&KEY).unwrap();
+        crate::cloud::fake::signed_in(address, "account", &key)
+    }
+
     fn merge_due_from(desktop: &crate::backup::testing::Pc, address: &str) -> Vec<AutoMerge> {
-        let cloud = Cloud::Token {
-            api_base_url: address,
-            access_token: "token",
-            key: &KEY,
-        };
+        let online = signed_in(address);
         desktop.act();
-        merge_due_cloud_backups(&desktop.db, &desktop.assets, &desktop.context, &cloud).unwrap()
+        merge_due_cloud_backups(
+            &desktop.db,
+            &desktop.assets,
+            &desktop.context,
+            &Cloud(&online),
+        )
+        .unwrap()
     }
 
     #[test]
@@ -1291,11 +1268,8 @@ mod tests {
             "500 Internal Server Error",
             r#"{"error":{"message":"down"}}"#.into(),
         )]);
-        let cloud = Cloud::Token {
-            api_base_url: &address,
-            access_token: "token",
-            key: &KEY,
-        };
+        let online = signed_in(&address);
+        let cloud = Cloud(&online);
 
         desktop.act();
         assert!(

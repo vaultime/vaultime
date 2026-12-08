@@ -198,3 +198,26 @@ fn parse_request(bytes: &[u8]) -> Option<Request> {
         body: String::from_utf8_lossy(&bytes[end + 4..end + 4 + length]).into_owned(),
     })
 }
+
+/// This device signed in to `account` with `key` on the server at
+/// `address`, its token good for a while, so opening it asks nothing.
+pub fn signed_in(
+    address: &str,
+    account: &str,
+    key: &super::keys::AccountKey,
+) -> super::session::Online {
+    use chrono::{TimeDelta, Utc};
+
+    let stored = super::session::Stored {
+        server: address.into(),
+        account_id: account.into(),
+        username: "anna".into(),
+        device_id: "this-row".into(),
+        access_token: "access".into(),
+        refresh_token: "refresh".into(),
+        expires_at: Utc::now() + TimeDelta::minutes(15),
+        refresh_expires_at: Utc::now() + TimeDelta::days(30),
+    };
+    super::session::keep(&stored, key).unwrap();
+    super::session::Online::open().unwrap()
+}

@@ -178,14 +178,14 @@ echo "== running the desktop round trip"
 # The Tauri build script needs the frontend folder to exist.
 mkdir -p "$repo/apps/desktop/dist"
 cd "$repo/apps/desktop/src-tauri"
-if ! VAULTIME_E2E_API="$url" VAULTIME_E2E_TOKEN="$token" \
+if ! VAULTIME_E2E_API="$url" \
   cargo test --lib artwork_is_uploaded_once_and_restores -- --ignored --nocapture; then
   echo "== API log"
   docker logs "$api" 2>&1 | tail -"$log_tail_lines"
   exit 1
 fi
 echo "== two PCs merge through the cloud"
-if ! VAULTIME_E2E_API="$url" VAULTIME_E2E_TOKEN="$token" \
+if ! VAULTIME_E2E_API="$url" \
   cargo test --lib two_pcs_merge_through_the_cloud -- --ignored --nocapture; then
   echo "== API log"
   docker logs "$api" 2>&1 | tail -"$log_tail_lines"
@@ -200,7 +200,7 @@ if ! VAULTIME_E2E_API="$url" \
 fi
 echo "== an old account moves"
 if ! VAULTIME_E2E_API="$url" \
-  cargo test --lib an_old_account_moves_and_its_old_backup_still_merges -- --ignored --nocapture; then
+  cargo test --lib old_account_keeps_backup_key -- --ignored --nocapture; then
   echo "== API log"
   docker logs "$api" 2>&1 | tail -"$log_tail_lines"
   exit 1

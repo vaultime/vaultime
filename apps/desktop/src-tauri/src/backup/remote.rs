@@ -6,10 +6,10 @@
 //! image, and every backup that shows the same image refers to the same
 //! upload, so artwork takes its space on the server only once.
 //!
-//! A device signed in from 0.8 on binds every file to what it is and moves
-//! the newest entry of its PC's ledger on the server with each backup, see
-//! `writer`. A sign-in of 0.7 sends its token and uses the key of its
-//! passphrase until the account moves.
+//! A device binds every file to what it is and moves the newest entry of
+//! its PC's ledger on the server with each backup, see `writer`. Backups an
+//! account made with 0.7 still open with the key of its passphrase, which
+//! the move to 0.8 took along.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{self, File};
@@ -37,7 +37,7 @@ use super::writer::{self, OwnKeys, Step, Writer};
 use crate::AppContext;
 use crate::assets::AssetManager;
 use crate::backup::{LocalBackupSummary, cleanup_staging_dir, export_local_backup, hash_file};
-use crate::cloud::client::{Answer, Refusal, Server, TOO_SOON, read, read_answer};
+use crate::cloud::client::{Answer, Refusal, TOO_SOON, read, read_answer};
 use crate::cloud::session::Online;
 use crate::constants::{
     ASSET_CACHE_DIR, BACKUP_KEY_BYTES, CLOUD_AUTO_BACKUP_INTERVAL_SECS, CLOUD_AUTO_BACKUP_SETTING,
@@ -200,8 +200,8 @@ struct CreateBackupRequest<'a> {
     metadata_json: Value,
     client_device_id: Option<&'a str>,
     blob_ids: &'a [String],
-    #[serde(flatten, skip_serializing_if = "Option::is_none")]
-    ledger: Option<&'a LedgerMove>,
+    #[serde(flatten)]
+    ledger: &'a LedgerMove,
 }
 
 /// How a backup brings its PC's ledger on the server from the entry the
@@ -236,68 +236,30 @@ struct ArtworkFile {
     bytes: u64,
 }
 
-/// Where the account's backups are and the keys that open them. The
-/// caller loads the keys, so backups never reach the credential store.
-#[derive(Clone, Copy)]
-pub enum Cloud<'a> {
-    /// A sign-in of 0.7: its token and the key of its passphrase. Only the
-    /// tests and the round trip use it, until the server drops the API of
-    /// 0.7 and it goes too.
-    Token {
-        api_base_url: &'a str,
-        access_token: &'a str,
-        key: &'a [u8; BACKUP_KEY_BYTES],
-    },
-    /// This device's sign-in from 0.8 on.
-    Device(&'a Online),
-}
+/// Where the account's backups are and the keys that open them: this
+/// device's sign-in. The caller loads it, so backups never reach the
+/// credential store.
+pub struct Cloud<'a>(pub &'a Online);
 
-/// The API a signed in PC talks to.
-enum Api<'a> {
-    Token { server: Server, token: &'a str },
-    Device(&'a Online),
-}
+/// The API a signed in device talks to.
+struct Api<'a>(&'a Online);
 
 impl<'a> Api<'a> {
     fn new(cloud: &Cloud<'a>) -> Result<Self> {
-        Ok(match *cloud {
-            Cloud::Token {
-                api_base_url,
-                access_token,
-                ..
-            } => Self::Token {
-                server: Server::new(api_base_url)?,
-                token: access_token,
-            },
-            Cloud::Device(online) => Self::Device(online),
-        })
+        Ok(Self(cloud.0))
     }
 
-    /// The path of `route` in the API this sign-in speaks.
-    fn path(&self, route: &str) -> String {
-        match self {
-            Self::Token { .. } => format!("/v1{route}"),
-            Self::Device(_) => format!("/v2{route}"),
-        }
-    }
-
-    /// Sends the request `build` makes for `route`. A sign-in of this device
-    /// renews itself once when the server refuses its token.
+    /// Sends the request `build` makes for `route`, renewing the sign-in
+    /// once when the server refuses its token.
     fn exchange(
         &self,
         method: &Method,
         route: &str,
         build: impl Fn(RequestBuilder) -> Result<RequestBuilder>,
     ) -> Result<Answer<Response>> {
-        let path = self.path(route);
-        match self {
-            Self::Token { server, token } => {
-                server.exchange(build(server.request(method.clone(), &path, Some(token)))?)
-            }
-            Self::Device(online) => online.exchange(|server, token| {
-                build(server.request(method.clone(), &path, Some(token)))
-            }),
-        }
+        let path = format!("/v2{route}");
+        self.0
+            .exchange(|server, token| build(server.request(method.clone(), &path, Some(token))))
     }
 
     fn json<T: DeserializeOwned>(
@@ -354,8 +316,7 @@ struct Keys {
     names: [u8; BACKUP_KEY_BYTES],
     namer: ArtworkNamer,
     legacy: Option<[u8; BACKUP_KEY_BYTES]>,
-    /// None for a sign-in of 0.7, whose files are not bound.
-    account: Option<String>,
+    account: String,
 }
 
 impl Drop for Keys {
@@ -368,30 +329,14 @@ impl Drop for Keys {
 
 impl Keys {
     fn of(cloud: &Cloud) -> Result<Self> {
-        Ok(match *cloud {
-            Cloud::Token { key, .. } => Self {
-                encrypt: *key,
-                names: *key,
-                namer: ArtworkNamer::new(key)?,
-                legacy: Some(*key),
-                account: None,
-            },
-            Cloud::Device(online) => Self {
-                encrypt: *online.key.backup_key(),
-                names: *online.key.names_key(),
-                namer: ArtworkNamer::with_key(&online.key.artwork_key())?,
-                legacy: online.key.legacy().copied(),
-                account: Some(online.account_id.clone()),
-            },
+        let online = cloud.0;
+        Ok(Self {
+            encrypt: *online.key.backup_key(),
+            names: *online.key.names_key(),
+            namer: ArtworkNamer::with_key(&online.key.artwork_key())?,
+            legacy: online.key.legacy().copied(),
+            account: online.account_id.clone(),
         })
-    }
-
-    fn scheme(&self) -> &'static str {
-        if self.account.is_some() {
-            crypto::SCHEME_BOUND
-        } else {
-            crypto::SCHEME
-        }
     }
 
     /// Encrypts `plain` into `sealed`, bound to what `context` names for
@@ -402,19 +347,18 @@ impl Keys {
         sealed: &Path,
         context: impl FnOnce(&str) -> String,
     ) -> Result<()> {
-        match &self.account {
-            Some(account) => crypto::encrypt_bound(plain, sealed, &self.encrypt, &context(account)),
-            None => crypto::encrypt_file(plain, sealed, &self.encrypt),
-        }
+        crypto::encrypt_bound(plain, sealed, &self.encrypt, &context(&self.account))
     }
 
+    /// Opens what `seal` sealed, and files of 0.7, which are bound to
+    /// nothing, with the key of 0.7.
     fn open(
         &self,
         sealed: &Path,
         plain: &Path,
         context: impl FnOnce(&str) -> String,
     ) -> Result<()> {
-        let context = self.account.as_deref().map_or_default(context);
+        let context = context(&self.account);
         let opener = Opener {
             key: &self.encrypt,
             context: &context,
@@ -427,13 +371,13 @@ impl Keys {
 /// The keys that open the PC names of the account's backups. An account
 /// that moved from 0.7 has backups whose names its 0.7 key sealed.
 pub(crate) fn names_keys(cloud: &Cloud) -> Zeroizing<Vec<[u8; BACKUP_KEY_BYTES]>> {
-    Zeroizing::new(match *cloud {
-        Cloud::Token { key, .. } => vec![*key],
-        Cloud::Device(online) => [Some(*online.key.names_key()), online.key.legacy().copied()]
+    let key = &cloud.0.key;
+    Zeroizing::new(
+        [Some(*key.names_key()), key.legacy().copied()]
             .into_iter()
             .flatten()
             .collect(),
-    })
+    )
 }
 
 pub fn upload_remote_backup(
@@ -507,7 +451,7 @@ pub fn back_up_if_due(
     if paced(&online.account_id) {
         return Ok(None);
     }
-    let cloud = Cloud::Device(online);
+    let cloud = Cloud(online);
     let this = ledger::this_device()?;
     let listed = list_backups(&cloud)?;
     let in_account = in_account(&listed);
@@ -599,38 +543,19 @@ fn upload(
     let staging_dir = create_staging_dir(&app_context.app_dir, "upload")?;
 
     let result = (|| {
+        let online = cloud.0;
         let api = Api::new(cloud)?;
         let keys = Keys::of(cloud)?;
-        let key_check = match cloud {
-            Cloud::Token { key, .. } => {
-                // A wrong passphrase on this PC would make backups nobody can
-                // open and rotate out the ones that the right passphrase opens.
-                let check = crypto::key_check(key)?;
-                if newest_key_check(&api)?.is_some_and(|stored| stored != check) {
-                    return Err(VaultimeError::Cloud(WRONG_PASSPHRASE.into()));
-                }
-                Some(check)
-            }
-            Cloud::Device(_) => None,
-        };
-        if let Cloud::Device(_) = cloud {
-            db.with_transaction(ledger::begin_this_key)?.keep()?;
-        }
+        db.with_transaction(ledger::begin_this_key)?.keep()?;
         let export_root = staging_dir.join("export");
         fs::create_dir_all(&export_root).map_err(map_backup_io)?;
 
         let local_summary = export_local_backup(db, asset_manager, app_context, &export_root)?;
         let backup_dir = PathBuf::from(&local_summary.backup_path);
         let pc = local_summary.source_device_id.clone();
-        // Only a backup of this device's sign-in is bound to the newest entry
-        // of this PC's ledger it holds.
-        let head = match cloud {
-            Cloud::Device(_) => Some(backup_head(&backup_dir)?),
-            Cloud::Token { .. } => None,
-        };
-        let head = head
-            .as_ref()
-            .map(|(sequence, hash)| (*sequence, hash.as_str()));
+        // The backup is bound to the newest entry of this PC's ledger it holds.
+        let (head_sequence, head_hash) = backup_head(&backup_dir)?;
+        let head = (head_sequence, head_hash.as_str());
 
         let artwork = index_artwork(&backup_dir, &keys.namer)?;
         write_artwork_index(&backup_dir, &artwork)?;
@@ -643,29 +568,24 @@ fn upload(
         })?;
         let encrypted_path = staging_dir.join(format!("{}.enc", local_summary.backup_id));
         keys.seal(&archive_path, &encrypted_path, |account| {
-            head.map_or_default(|head| crypto::backup_context(account, &pc, head))
+            crypto::backup_context(account, &pc, head)
         })?;
 
         let (archive_size_bytes, archive_checksum) = hash_file(&encrypted_path)?;
         let payload_summary = payload_summary_from_local(
             &local_summary,
-            (keys.scheme(), archive_checksum),
+            (crypto::SCHEME_BOUND, archive_checksum),
             archive_size_bytes,
             artwork.iter().map(|file| file.bytes).sum(),
         );
         let blob_ids = unique_blob_ids(&artwork);
-        let ledger = if let (Cloud::Device(online), Some(head)) = (cloud, head) {
-            Some(move_ledger(
-                online,
-                &backup_dir,
-                &pc,
-                head,
-                &payload_summary.archive_checksum,
-            )?)
-        } else {
-            register_ledger_keys(&api, &pc);
-            None
-        };
+        let ledger = move_ledger(
+            online,
+            &backup_dir,
+            &pc,
+            head,
+            &payload_summary.archive_checksum,
+        )?;
         let pc_name = devices::get_device(db, &pc)
             .ok()
             .and_then(|device| device.name)
@@ -674,12 +594,11 @@ fn upload(
         let request = UploadRequest {
             client_device_id,
             label,
-            key_check: key_check.as_deref(),
             pc_name: pc_name.as_deref(),
             payload_summary: &payload_summary,
             blob_ids: &blob_ids,
             archive_path: &encrypted_path,
-            ledger: ledger.as_ref(),
+            ledger: &ledger,
         };
 
         // Artwork no backup refers to may be cleaned up on the server right
@@ -861,8 +780,6 @@ pub fn restore_remote_backup(
     result
 }
 
-/// Field of a backup's metadata that holds the key check.
-const KEY_CHECK_FIELD: &str = "key_check";
 /// Field of a backup's metadata that holds its PC's name, sealed with the
 /// backup key, so the server never reads it.
 pub(crate) const PC_NAME_FIELD: &str = "pc_name";
@@ -870,13 +787,6 @@ pub(crate) const PC_NAME_FIELD: &str = "pc_name";
 pub(crate) const SOURCE_PC_FIELD: &str = "source_device_id";
 /// The label of the automatic cloud backup.
 const AUTOMATIC_LABEL: &str = "Automatic";
-const WRONG_PASSPHRASE: &str = concat!(
-    "The backup passphrase on this ",
-    device!(),
-    " does not open your cloud backups. Change it on the Cloud page, under This ",
-    device!(),
-    "."
-);
 
 /// Downloads the complete cloud backup `backup_id` into `staging_dir`,
 /// checks and decrypts it and, `with_artwork`, puts its artwork in place.
@@ -999,42 +909,6 @@ pub(crate) fn registered_keys(cloud: &Cloud) -> Result<HashMap<String, HashSet<S
             )
         })
         .collect())
-}
-
-/// Registers the keys this PC's ledger signs with as the keys of
-/// `device_id`, so another PC merging its backups counts them. The server
-/// keeps every key it was given. A server that refuses them never stops an
-/// upload. Only a sign-in of 0.7 does this, from 0.8 on keys come in as
-/// writers.
-fn register_ledger_keys(api: &Api, device_id: &str) {
-    let mut keys: Vec<String> = match ledger::own_keys() {
-        Ok(keys) => keys.into_iter().collect(),
-        Err(error) => {
-            warn!("this PC's ledger keys are not registered: {error}");
-            return;
-        }
-    };
-    keys.sort();
-    let body = json!({ "ledger_device_id": device_id, "public_keys": keys });
-    match api.json::<Value>(Method::POST, "/ledger-keys", Some(&body)) {
-        Ok(Ok(_)) => {}
-        Ok(Err(refusal)) => warn!(
-            "the cloud server did not take this PC's ledger keys: {}",
-            refusal.status
-        ),
-        Err(error) => warn!("this PC's ledger keys are not registered: {error}"),
-    }
-}
-
-/// The key check of the newest complete backup, `None` without one.
-fn newest_key_check(api: &Api) -> Result<Option<String>> {
-    let backups: Vec<RemoteBackupRecord> = api.get("/backups")?;
-    Ok(backups
-        .into_iter()
-        .filter(|backup| backup.status == "complete")
-        .max_by(|a, b| a.uploaded_at.cmp(&b.uploaded_at))
-        .and_then(|backup| backup.metadata_json)
-        .and_then(|metadata| metadata.get(KEY_CHECK_FIELD)?.as_str().map(str::to_owned)))
 }
 
 /// How the app names itself to a cloud server, as some proxies refuse
@@ -1216,14 +1090,12 @@ fn artwork_target(extracted_dir: &Path, path: &str) -> Result<PathBuf> {
 struct UploadRequest<'a> {
     client_device_id: Option<&'a str>,
     label: Option<&'a str>,
-    /// The key check of a sign-in of 0.7.
-    key_check: Option<&'a str>,
     /// The PC's name, sealed with the backup key.
     pc_name: Option<&'a str>,
     payload_summary: &'a RemoteBackupPayloadSummary,
     blob_ids: &'a [String],
     archive_path: &'a Path,
-    ledger: Option<&'a LedgerMove>,
+    ledger: &'a LedgerMove,
 }
 
 /// Creates the backup and uploads its archive. `None` when the server lacks
@@ -1235,13 +1107,8 @@ fn create_and_upload_backup(
     let mut metadata_json = serde_json::to_value(upload.payload_summary).map_err(|error| {
         VaultimeError::Cloud(format!("failed to serialize backup metadata: {error}"))
     })?;
-    if let Some(metadata) = metadata_json.as_object_mut() {
-        if let Some(key_check) = upload.key_check {
-            metadata.insert(KEY_CHECK_FIELD.into(), key_check.into());
-        }
-        if let Some(pc_name) = upload.pc_name {
-            metadata.insert(PC_NAME_FIELD.into(), pc_name.into());
-        }
+    if let (Some(metadata), Some(pc_name)) = (metadata_json.as_object_mut(), upload.pc_name) {
+        metadata.insert(PC_NAME_FIELD.into(), pc_name.into());
     }
     let request = CreateBackupRequest {
         label: upload
@@ -1262,8 +1129,8 @@ fn create_and_upload_backup(
     let created = match api.json::<RemoteBackupRecord>(Method::POST, "/backups", Some(&request))? {
         Ok(created) => created,
         Err(refusal) if refusal.code.as_deref() == Some(TOO_SOON) => {
-            if let (Api::Device(online), Some(secs)) = (api, refusal.retry_after_secs) {
-                note_pace(&online.account_id, secs);
+            if let Some(secs) = refusal.retry_after_secs {
+                note_pace(&api.0.account_id, secs);
             }
             return Err(refusal.into_error());
         }
@@ -1394,18 +1261,15 @@ mod tests {
             )
         };
         let (address, served) = crate::cloud::fake::serve(vec![refused(), refused()]);
-        let cloud = Cloud::Token {
-            api_base_url: &address,
-            access_token: "token",
-            key: &[3; BACKUP_KEY_BYTES],
-        };
+        let key = crate::cloud::keys::AccountKey::new().unwrap();
+        let online = crate::cloud::fake::signed_in(&address, "account", &key);
         let paths: Vec<String> = artwork.iter().map(|file| file.path.clone()).collect();
 
-        assert!(fetch_artwork(&cloud, &folder, &paths).is_ok());
+        assert!(fetch_artwork(&Cloud(&online), &folder, &paths).is_ok());
         let requests = served.join().unwrap();
         for (request, id) in requests.iter().zip(&ids) {
             assert!(
-                request.head.starts_with(&format!("GET /v1/blobs/{id} ")),
+                request.head.starts_with(&format!("GET /v2/blobs/{id} ")),
                 "{}",
                 request.head
             );
@@ -1494,7 +1358,7 @@ mod tests {
         session::keep(&stored, &key).unwrap();
         let online = Online::open().unwrap();
         assert_eq!(
-            *names_keys(&Cloud::Device(&online)),
+            *names_keys(&Cloud(&online)),
             [*key.names_key(), [4; BACKUP_KEY_BYTES]]
         );
     }
@@ -1539,7 +1403,7 @@ mod tests {
         let online = signed_in(address, "account-1");
 
         // The upload gets as far as the server.
-        let cloud = Cloud::Device(&online);
+        let cloud = Cloud(&online);
         let refused = upload_remote_backup(&db, &assets, &context, &cloud, None, None).unwrap_err();
         assert_ne!(refused.kind(), "integrity", "{refused}");
         reclaim_pc(&db, &online).unwrap();
@@ -1729,31 +1593,28 @@ mod tests {
         root.join("asset-cache").join(path)
     }
 
-    fn storage(api: &str, token: &str) -> Value {
-        reqwest::blocking::Client::new()
-            .get(format!("{api}/v1/storage"))
-            .bearer_auth(token)
-            .send()
-            .unwrap()
-            .json()
-            .unwrap()
-    }
-
-    /// Runs against a real API that keeps two backups, allows back to back
-    /// backups and cleans up unused artwork at once:
+    /// Runs against a real API with open sign-ups that keeps two backups,
+    /// allows back to back backups and cleans up unused artwork at once:
+    /// `VAULTIME_OPEN_SIGNUPS=true`,
     /// `VAULTIME_MAX_COMPLETE_BACKUPS_PER_ACCOUNT=2`,
     /// `VAULTIME_MIN_BACKUP_INTERVAL_SECONDS=0` and
     /// `VAULTIME_STALE_PENDING_BACKUP_SECONDS=0`.
     #[test]
-    #[ignore = "needs a running API, set VAULTIME_E2E_API and VAULTIME_E2E_TOKEN"]
+    #[ignore = "needs a running API with open sign-ups, set VAULTIME_E2E_API"]
     fn artwork_is_uploaded_once_and_restores() {
+        use crate::cloud::account::{self, ThisDevice};
+        use crate::cloud::keys::AccountKey;
+        use crate::cloud::session;
+
         let api = std::env::var("VAULTIME_E2E_API").unwrap();
-        let token = std::env::var("VAULTIME_E2E_TOKEN").unwrap();
-        let cloud = Cloud::Token {
-            api_base_url: &api,
-            access_token: &token,
-            key: &[3_u8; BACKUP_KEY_BYTES],
+        let name = format!("art-{}", &uuid::Uuid::new_v4().simple().to_string()[..12]);
+        let device = ThisDevice {
+            client_device_id: "source-device".into(),
+            name: None,
         };
+        account::sign_up(&api, &name, "e2e password, long enough", None, &device).unwrap();
+        let online = Online::open().unwrap();
+        let cloud = Cloud(&online);
         let (root, context, db, assets) = pc("source");
         fs::create_dir_all(artwork(&root, "one")).unwrap();
         fs::create_dir_all(artwork(&root, "two")).unwrap();
@@ -1771,9 +1632,9 @@ mod tests {
         let third = upload().unwrap();
         assert_eq!(third.artwork_uploaded, 1);
         // Keeping two backups, the first is gone and the second still needs cover-a.
-        let with_both = storage(&api, &token)["artwork_bytes"].as_i64().unwrap();
+        let with_both = storage(&online).unwrap().artwork_bytes;
         assert_eq!(upload().unwrap().artwork_uploaded, 0);
-        let cleaned = storage(&api, &token)["artwork_bytes"].as_i64().unwrap();
+        let cleaned = storage(&online).unwrap().artwork_bytes;
         assert!(
             cleaned < with_both,
             "cover-a was cleaned up: {with_both} -> {cleaned}"
@@ -1801,15 +1662,13 @@ mod tests {
             );
         }
 
+        // The same sign-in with a key of another account opens nothing.
+        session::keep(&online.tokens(), &AccountKey::new().unwrap()).unwrap();
         let wrong_key = restore_remote_backup(
             &other_db,
             &other_assets,
             &other_context,
-            &Cloud::Token {
-                api_base_url: &api,
-                access_token: &token,
-                key: &[4_u8; BACKUP_KEY_BYTES],
-            },
+            &Cloud(&Online::open().unwrap()),
             &third.backup.id,
             true,
         );
