@@ -40,7 +40,8 @@ class UsageJournalWorker(context: Context, params: WorkerParameters) : Worker(co
     val events = UsageHistory.read(context, start.fromMs, now, packages)
     if (events.isNotEmpty()) {
       val day = File(dir, "${LocalDate.now()}.$JOURNAL_EXTENSION")
-      day.appendText(events.joinToString(separator = "\n", postfix = "\n") { it.toString() })
+      val lines = events.joinToString(separator = "\n", postfix = "\n") { it.toString() }
+      day.appendText(JournalLines.lead(day) + lines)
     }
     copiedFile.writeText(CopiedUntil.line(now, start.clock))
     return Result.success()

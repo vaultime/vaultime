@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use log::warn;
 
 use super::events::RawUsageEvent;
-use crate::constants::{USAGE_JOURNAL_EXTENSION, USAGE_PACKAGES_FILE};
+use crate::constants::{USAGE_FIRST_READ_MS, USAGE_JOURNAL_EXTENSION, USAGE_PACKAGES_FILE};
 
 /// The journal's files, oldest first, as their names are their days.
 fn day_files(dir: &Path) -> Vec<PathBuf> {
@@ -34,26 +34,66 @@ fn day_files(dir: &Path) -> Vec<PathBuf> {
     files
 }
 
-/// The events of one file. A line that does not read, like the last one of
-/// a copy cut short, is left out.
-fn events_in(path: &Path) -> Vec<RawUsageEvent> {
-    let Ok(file) = fs::File::open(path) else {
-        return Vec::new();
-    };
-    BufReader::new(file)
-        .lines()
-        .map_while(Result::ok)
-        .filter_map(|line| serde_json::from_str(&line).ok())
-        .collect()
+/// What one file of the journal holds.
+#[derive(Debug, Default)]
+struct DayFile {
+    events: Vec<RawUsageEvent>,
+    /// Why some of it did not read, like a line a copy cut short or a file
+    /// the phone would not open, None when all of it read.
+    incomplete: Option<String>,
 }
 
-/// The journal's events from `since_ms` on, in the order it holds them.
+/// The events of one file, and whether any of it did not read.
+fn events_in(path: &Path) -> DayFile {
+    let file = match fs::File::open(path) {
+        Ok(file) => file,
+        Err(error) => {
+            return DayFile {
+                events: Vec::new(),
+                incomplete: Some(error.to_string()),
+            };
+        }
+    };
+    let mut day = DayFile::default();
+    let mut unread = 0;
+    for line in BufReader::new(file).lines() {
+        match line {
+            Ok(line) => match serde_json::from_str(&line) {
+                Ok(event) => day.events.push(event),
+                Err(_) => unread += 1,
+            },
+            Err(error) => {
+                day.incomplete = Some(error.to_string());
+                return day;
+            }
+        }
+    }
+    if unread > 0 {
+        day.incomplete = Some(format!("{unread} lines do not read"));
+    }
+    day
+}
+
+/// The journal's events from `since_ms` on, in the order it holds them. A
+/// file that does not read whole is said in the log, and its events that
+/// read count.
 fn read(dir: &Path, since_ms: i64) -> Vec<RawUsageEvent> {
-    day_files(dir)
-        .iter()
-        .flat_map(|path| events_in(path))
-        .filter(|event| event.at_ms >= since_ms)
-        .collect()
+    let mut events = Vec::new();
+    for path in day_files(dir) {
+        let day = events_in(&path);
+        if let Some(why) = &day.incomplete {
+            warn!(
+                "the usage journal {} did not read whole: {why}",
+                path.display()
+            );
+        }
+        events.extend(
+            day.events
+                .into_iter()
+                .filter(|event| event.at_ms >= since_ms),
+        );
+    }
+    events
 }
 
 /// The journal's events from `since_ms` on that lie before the first of
@@ -73,20 +113,57 @@ pub fn read_before(dir: &Path, since_ms: i64, live: Vec<RawUsageEvent>) -> Vec<R
 
 /// Removes the files whose every event lies before `read_until_ms`, which
 /// no read needs again. The newest file stays, as the worker may still be
-/// writing it.
+/// writing it. One that did not read whole stays while a read could still
+/// need its day, `USAGE_FIRST_READ_MS` before `read_until_ms`, as a file
+/// that would not open may read later, and goes after that with a line in
+/// the log.
 pub fn prune(dir: &Path, read_until_ms: i64) {
     let files = day_files(dir);
     let Some((_, older)) = files.split_last() else {
         return;
     };
     for path in older {
-        let done = events_in(path)
-            .iter()
-            .all(|event| event.at_ms < read_until_ms);
+        let day = events_in(path);
+        if let Some(why) = day.incomplete {
+            if !long_past(path, read_until_ms) {
+                warn!(
+                    "kept the usage journal {}, which did not read whole: {why}",
+                    path.display()
+                );
+                continue;
+            }
+            warn!(
+                "removed the usage journal {}, which never read whole and no read needs: {why}",
+                path.display()
+            );
+            if let Err(error) = fs::remove_file(path) {
+                warn!("could not remove {}: {error}", path.display());
+            }
+            continue;
+        }
+        let done = day.events.iter().all(|event| event.at_ms < read_until_ms);
         if done && let Err(error) = fs::remove_file(path) {
             warn!("could not remove {}: {error}", path.display());
         }
     }
+}
+
+/// Whether the day a journal file is named for ended more than
+/// `USAGE_FIRST_READ_MS` before `read_until_ms`, in any time zone. A file
+/// named otherwise never is.
+fn long_past(path: &Path, read_until_ms: i64) -> bool {
+    path.file_stem()
+        .and_then(|stem| stem.to_str())
+        .and_then(|stem| chrono::NaiveDate::parse_from_str(stem, "%Y-%m-%d").ok())
+        .and_then(|day| day.succ_opt())
+        .and_then(|next| next.succ_opt())
+        .map(|after| {
+            after
+                .and_time(chrono::NaiveTime::MIN)
+                .and_utc()
+                .timestamp_millis()
+        })
+        .is_some_and(|ended| ended < read_until_ms.saturating_sub(USAGE_FIRST_READ_MS))
 }
 
 /// Leaves the packages of the phone games for the worker, one per line, so
@@ -107,6 +184,14 @@ pub fn leave_packages(dir: &Path, packages: &[String]) {
 mod tests {
     use super::super::events::testing::*;
     use super::*;
+
+    fn midnight(year: i32, month: u32, day: u32) -> i64 {
+        chrono::NaiveDate::from_ymd_opt(year, month, day)
+            .unwrap()
+            .and_time(chrono::NaiveTime::MIN)
+            .and_utc()
+            .timestamp_millis()
+    }
 
     fn write_day(dir: &Path, day: &str, events: &[RawUsageEvent]) {
         let lines: Vec<String> = events
@@ -186,6 +271,38 @@ mod tests {
         assert_eq!(left, ["2026-11-29", "2026-11-30"]);
 
         prune(&dir, 1_000);
+        assert_eq!(day_files(&dir).len(), 1, "the newest stays");
+    }
+
+    #[test]
+    fn keeps_damaged_day_while_needed() {
+        let dir = crate::test_support::scratch("usage-journal-unread");
+        fs::create_dir_all(&dir).unwrap();
+        write_day(&dir, "2026-11-27", &[resumed(100, "a"), paused(150, "a")]);
+        // Old events beside a line that does not read, which may be play.
+        let cut = dir.join(format!("2026-11-28.{USAGE_JOURNAL_EXTENSION}"));
+        write_day(&dir, "2026-11-28", &[resumed(200, "a")]);
+        let mut text = fs::read_to_string(&cut).unwrap();
+        text.push_str("\n{\"kind\":2,\"at_");
+        fs::write(&cut, text).unwrap();
+        write_day(&dir, "2026-11-30", &[resumed(400, "a")]);
+
+        assert!(events_in(&cut).incomplete.is_some());
+        assert_eq!(events_in(&cut).events, [resumed(200, "a")]);
+        // Read up to 2026-11-30, so a read may still need the 28th.
+        prune(&dir, midnight(2026, 11, 30));
+        let left: Vec<String> = fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert!(!left.contains(&format!("2026-11-27.{USAGE_JOURNAL_EXTENSION}")));
+        assert!(left.contains(&format!("2026-11-28.{USAGE_JOURNAL_EXTENSION}")));
+        assert!(left.contains(&format!("2026-11-30.{USAGE_JOURNAL_EXTENSION}")));
+
+        // Once no read can need its day any more, it goes.
+        prune(&dir, midnight(2026, 12, 1) + USAGE_FIRST_READ_MS);
+        assert!(!cut.exists());
         assert_eq!(day_files(&dir).len(), 1, "the newest stays");
     }
 
