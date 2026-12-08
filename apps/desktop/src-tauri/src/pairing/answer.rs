@@ -4,8 +4,10 @@
 //! The host's side of finding: it hears its paired guests on the ports of
 //! their pairings (`find`) and answers each with where it takes the
 //! connection. A datagram that fails its tag costs one HMAC for each
-//! pairing heard on its port and nothing else: no read of the credential
-//! store, no answer and no line in the log. A probe that passes is answered
+//! pairing and epoch heard on its port and each address it may have gone
+//! to, and nothing else: no read of the credential store, no answer and no
+//! line in the log. Only a probe sent to one of the host's addresses at home
+//! or the broadcast of its network passes. A probe that passes is answered
 //! only from home, once by its nonce, a pairing at one address once in
 //! `PAIRING_FIND_REPEAT_MS`, at most `PAIRING_FIND_ANSWERS` times in
 //! `PAIRING_FIND_WINDOW_SECS` and only from an address of the host's in a
@@ -97,15 +99,20 @@ pub(super) struct Answers {
 
 impl Answers {
     /// The reply to `data` from `source` at `now` on a port where `heard`
-    /// come, none for anything but a new probe of one of them from home
-    /// within the limits. `here` gives the address of this host's at home
-    /// its answer would come from, and `listen_at` the port it takes
-    /// connections on there.
+    /// come, none for anything but a new probe of one of them from home,
+    /// sent to one of the addresses `to`, within the limits. `here` gives the
+    /// address of this host's at home its answer would come from, and
+    /// `listen_at` the port it takes connections on there.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "each says one thing of the datagram"
+    )]
     pub(super) fn reply(
         &mut self,
         heard: &[(FindKey, u64)],
         data: &[u8],
         source: SocketAddr,
+        to: &[Ipv4Addr],
         now: Instant,
         here: impl FnOnce(SocketAddr) -> Option<Ipv4Addr>,
         listen_at: impl FnOnce(Ipv4Addr) -> Option<u16>,
@@ -114,7 +121,8 @@ impl Answers {
             return None;
         }
         let (key, epoch, nonce) = heard.iter().find_map(|(key, epoch)| {
-            key.read_probe(*epoch, data)
+            to.iter()
+                .find_map(|to| key.read_probe(*epoch, *to, data))
                 .map(|nonce| (*key, *epoch, nonce))
         })?;
         // Noted before anything else, so no probe passes twice, not even
@@ -272,14 +280,15 @@ impl Answerer {
     }
 
     /// Answers up to `PAIRING_FIND_DATAGRAMS` of what waits at the socket of
-    /// `token`, so a flood never keeps the listener from its other work.
-    /// `here` gives the address of this host's at home an answer to a
-    /// device would come from, `listen_at` the port it takes connections on
-    /// there.
+    /// `token`, so a flood never keeps the listener from its other work. `to`
+    /// are this host's addresses at home and the broadcasts of their
+    /// networks, `here` gives the one of them an answer to a device would
+    /// come from, `listen_at` the port it takes connections on there.
     pub fn hear(
         &mut self,
         registry: &Registry,
         token: Token,
+        to: &[Ipv4Addr],
         here: impl Fn(SocketAddr) -> Option<Ipv4Addr>,
         mut listen_at: impl FnMut(Ipv4Addr) -> Option<u16>,
     ) -> Hearing {
@@ -314,6 +323,7 @@ impl Answerer {
                 &heard.pairs,
                 &self.buffer[..length],
                 source,
+                to,
                 Instant::now(),
                 &here,
                 &mut listen_at,
@@ -354,6 +364,9 @@ pub(super) mod tests {
     use crate::pairing::wire::KEY_BYTES;
 
     const EPOCH: u64 = 1_965_000;
+    const LOOPBACK: Ipv4Addr = Ipv4Addr::LOCALHOST;
+    /// The address of a test's host at home.
+    const HOME: Ipv4Addr = Ipv4Addr::new(192, 168, 1, 20);
     /// The port a test's host takes connections on.
     pub(in crate::pairing) const PORT: u16 = 51_234;
     /// How long a test waits for an answer it should not get.
@@ -413,6 +426,7 @@ pub(super) mod tests {
                 let hearing = self.answerer.hear(
                     self.poll.registry(),
                     event.token(),
+                    &[Ipv4Addr::LOCALHOST],
                     |_| Some(Ipv4Addr::LOCALHOST),
                     |address| {
                         self.bound.push(address);
@@ -461,7 +475,7 @@ pub(super) mod tests {
         let key = guest(2);
         let epoch = free_epoch(&[key]);
         let mut host = Host::new(&[key], epoch);
-        let (nonce, probe) = key.probe(epoch).unwrap();
+        let (nonce, probe) = key.probe(epoch, Ipv4Addr::LOCALHOST).unwrap();
         let device = send(&[(key.port(epoch), probe)]);
         let hearing = host.answer();
         let answers = heard(&device, QUIET);
@@ -484,7 +498,7 @@ pub(super) mod tests {
         let mut noise = [0; MESSAGE_BYTES];
         getrandom::fill(&mut noise).unwrap();
         let device = send(&[
-            (key.port(epoch), guest(4).probe(epoch).unwrap().1),
+            (key.port(epoch), guest(4).probe(epoch, LOOPBACK).unwrap().1),
             (key.port(epoch), noise),
             (key.port(epoch), [0; MESSAGE_BYTES]),
         ]);
@@ -508,7 +522,7 @@ pub(super) mod tests {
             // address only once in a while.
             let mut host = Host::new(&[key], epoch);
             // A guest sends in its own epoch alone.
-            let device = send(&[(key.port(off), key.probe(off).unwrap().1)]);
+            let device = send(&[(key.port(off), key.probe(off, LOOPBACK).unwrap().1)]);
             host.answer();
             assert_eq!(heard(&device, QUIET).len(), answered, "a guest in {off}");
         }
@@ -533,7 +547,7 @@ pub(super) mod tests {
         );
         assert_eq!(host.answerer.sockets[&first.port(epoch)].pairs.len(), 2);
         for (key, other) in [(first, second), (second, first)] {
-            let (nonce, probe) = key.probe(epoch).unwrap();
+            let (nonce, probe) = key.probe(epoch, LOOPBACK).unwrap();
             let device = send(&[(key.port(epoch), probe)]);
             host.answer();
             let answers = heard(&device, QUIET);
@@ -557,7 +571,10 @@ pub(super) mod tests {
             host.answerer.ports(),
             plan(&[kept], epoch).keys().copied().collect::<Vec<_>>()
         );
-        let device = send(&[(removed.port(epoch), removed.probe(epoch).unwrap().1)]);
+        let device = send(&[(
+            removed.port(epoch),
+            removed.probe(epoch, LOOPBACK).unwrap().1,
+        )]);
         host.answer();
         assert!(heard(&device, QUIET).is_empty());
     }
@@ -591,9 +608,9 @@ pub(super) mod tests {
         thread::sleep(QUIET);
         let token = Token(usize::from(key.port(epoch)));
         let registry = host.poll.registry();
-        let first = host.answerer.hear(registry, token, |_| None, |_| None);
+        let first = host.answerer.hear(registry, token, &[], |_| None, |_| None);
         assert!(first.more);
-        let rest = host.answerer.hear(registry, token, |_| None, |_| None);
+        let rest = host.answerer.hear(registry, token, &[], |_| None, |_| None);
         assert!(!rest.more);
     }
 
@@ -604,11 +621,12 @@ pub(super) mod tests {
         source: SocketAddr,
         now: Instant,
     ) -> Option<Reply> {
-        let (_, probe) = key.probe(EPOCH).unwrap();
+        let (_, probe) = key.probe(EPOCH, HOME).unwrap();
         answers.reply(
             &[(key, EPOCH)],
             &probe,
             source,
+            &[HOME],
             now,
             |_| Some(Ipv4Addr::LOCALHOST),
             |_| Some(PORT),
@@ -630,8 +648,8 @@ pub(super) mod tests {
         ] {
             assert_eq!(reply(&mut answers, key, at(away), now), None, "{away}");
         }
-        let (_, probe) = key.probe(EPOCH).unwrap();
-        let moved = answers.reply(&heard, &probe, home, now, |_| None, |_| Some(PORT));
+        let (_, probe) = key.probe(EPOCH, HOME).unwrap();
+        let moved = answers.reply(&heard, &probe, home, &[HOME], now, |_| None, |_| Some(PORT));
         assert_eq!(moved, Some(Reply::Moved));
         for source in ["10.0.0.4:1", "169.254.3.4:1", "127.0.0.1:1"] {
             assert!(
@@ -659,9 +677,9 @@ pub(super) mod tests {
         let mut answers = Answers::default();
         let now = Instant::now();
         let home = at("192.168.1.30:50000");
-        let (_, probe) = key.probe(EPOCH).unwrap();
+        let (_, probe) = key.probe(EPOCH, HOME).unwrap();
         let answer = |answers: &mut Answers, at: Instant, here: Option<Ipv4Addr>| {
-            answers.reply(&heard, &probe, home, at, |_| here, |_| Some(PORT))
+            answers.reply(&heard, &probe, home, &[HOME], at, |_| here, |_| Some(PORT))
         };
         // Held back once for a move, it never passes again.
         assert_eq!(answer(&mut answers, now, None), Some(Reply::Moved));
@@ -694,16 +712,46 @@ pub(super) mod tests {
     #[test]
     fn a_host_that_takes_no_connections_answers_nothing() {
         let key = guest(2);
-        let (_, probe) = key.probe(EPOCH).unwrap();
+        let (_, probe) = key.probe(EPOCH, HOME).unwrap();
         let mut answers = Answers::default();
         let reply = answers.reply(
             &[(key, EPOCH)],
             &probe,
             at("192.168.1.30:50000"),
+            &[HOME],
             Instant::now(),
             |_| Some(Ipv4Addr::LOCALHOST),
             |_| None,
         );
         assert_eq!(reply, None);
+    }
+
+    #[test]
+    fn a_probe_that_went_to_an_address_the_host_had_before_is_answered_nowhere() {
+        let key = guest(2);
+        let heard = [(key, EPOCH)];
+        let mut answers = Answers::default();
+        let now = Instant::now();
+        let here = [HOME, Ipv4Addr::new(192, 168, 1, 255)];
+        let reply = |answers: &mut Answers, to: Ipv4Addr, source: &str| {
+            let (_, probe) = key.probe(EPOCH, to).unwrap();
+            answers.reply(
+                &heard,
+                &probe,
+                at(source),
+                &here,
+                now,
+                |_| Some(HOME),
+                |_| Some(PORT),
+            )
+        };
+        // The device that holds the host's old address now sends it on.
+        let old = Ipv4Addr::new(192, 168, 1, 7);
+        assert_eq!(reply(&mut answers, old, "192.168.1.7:50000"), None);
+        // Sent to where the host is now, straight or by broadcast, it passes.
+        for (to, source) in [(here[0], "192.168.1.30:1"), (here[1], "192.168.1.31:1")] {
+            let answered = reply(&mut answers, to, source);
+            assert!(matches!(answered, Some(Reply::Answer { .. })), "{to}");
+        }
     }
 }

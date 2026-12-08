@@ -25,7 +25,11 @@
 //!   bytes of the tag of `PORT_LABEL`, big-endian, modulo the size of the
 //!   range.
 //! - A probe, `MESSAGE_BYTES` long: a random nonce of `NONCE_BYTES`, the
-//!   tag of `PROBE_LABEL` and the nonce, and random bytes to the end.
+//!   tag of `PROBE_LABEL`, the nonce and the IPv4 address it goes to in four
+//!   bytes, and random bytes to the end. The host reads it only for an
+//!   address of its own at home or the broadcast of its network there, so a
+//!   probe that went to an address the host had before, which another
+//!   device may hold now, gets an answer nowhere.
 //! - An answer, as long: a random nonce of its own, the port masked with
 //!   the first two bytes of the tag of `MASK_LABEL` and both nonces, the
 //!   probe's first, the tag of `ANSWER_LABEL`, both nonces, the IPv4
@@ -159,26 +163,28 @@ impl FindKey {
         dynamic_port([tag[0], tag[1]])
     }
 
-    fn probe_mac(&self, epoch: u64, nonce: &Nonce) -> Hmac<Sha256> {
+    fn probe_mac(&self, epoch: u64, nonce: &Nonce, to: Ipv4Addr) -> Hmac<Sha256> {
         let mut mac = self.mac(PROBE_LABEL, epoch);
         mac.update(nonce);
+        mac.update(&to.octets());
         mac
     }
 
-    /// A new probe of `epoch` and its nonce.
-    pub fn probe(&self, epoch: u64) -> Result<(Nonce, Message)> {
+    /// A new probe of `epoch` to `to` and its nonce.
+    pub fn probe(&self, epoch: u64, to: Ipv4Addr) -> Result<(Nonce, Message)> {
         let mut message = random()?;
         let nonce: Nonce = message[..NONCE_BYTES].try_into().expect("a nonce's length");
-        let tag = self.probe_mac(epoch, &nonce).finalize().into_bytes();
+        let tag = self.probe_mac(epoch, &nonce, to).finalize().into_bytes();
         message[NONCE_BYTES..][..TAG_BYTES].copy_from_slice(&tag);
         Ok((nonce, message))
     }
 
-    /// The nonce of `data` when it is a probe of this pairing in `epoch`.
-    pub fn read_probe(&self, epoch: u64, data: &[u8]) -> Option<Nonce> {
+    /// The nonce of `data` when it is a probe of this pairing in `epoch`
+    /// sent to `to`.
+    pub fn read_probe(&self, epoch: u64, to: Ipv4Addr, data: &[u8]) -> Option<Nonce> {
         let message: &Message = data.try_into().ok()?;
         let nonce: Nonce = message[..NONCE_BYTES].try_into().ok()?;
-        self.probe_mac(epoch, &nonce)
+        self.probe_mac(epoch, &nonce, to)
             .verify_slice(&message[NONCE_BYTES..][..TAG_BYTES])
             .ok()?;
         Some(nonce)
@@ -295,6 +301,7 @@ mod tests {
     const EPOCH: u64 = 1_965_000;
     const HOST: Ipv4Addr = Ipv4Addr::new(192, 168, 1, 20);
     const AT: SocketAddrV4 = SocketAddrV4::new(HOST, 51_234);
+    const BROADCAST: Ipv4Addr = Ipv4Addr::new(192, 168, 1, 255);
 
     fn key() -> FindKey {
         FindKey::new(&[1; KEY_BYTES], &[2; KEY_BYTES])
@@ -328,7 +335,8 @@ mod tests {
     fn probes_and_answers_share_no_fixed_bytes() {
         // Thirty-two random bytes agree by chance at one place in 2^248.
         let key = key();
-        let probes: Vec<(Nonce, Message)> = (0..32).map(|_| key.probe(EPOCH).unwrap()).collect();
+        let probes: Vec<(Nonce, Message)> =
+            (0..32).map(|_| key.probe(EPOCH, HOST).unwrap()).collect();
         let messages: Vec<Message> = probes.iter().map(|(_, probe)| *probe).collect();
         assert_eq!(fixed_place(&messages), None);
         let answers: Vec<Message> = probes
@@ -344,27 +352,32 @@ mod tests {
     }
 
     #[test]
-    fn a_probe_reads_only_with_its_key_and_epoch() {
+    fn a_probe_reads_only_with_its_key_and_epoch_where_it_went() {
         let key = key();
-        let (nonce, probe) = key.probe(EPOCH).unwrap();
-        assert_eq!(key.read_probe(EPOCH, &probe), Some(nonce));
-        assert_eq!(other().read_probe(EPOCH, &probe), None);
-        assert_eq!(key.read_probe(EPOCH + 1, &probe), None);
-        assert_eq!(key.read_probe(EPOCH, &probe[..MESSAGE_BYTES - 1]), None);
+        let (nonce, probe) = key.probe(EPOCH, HOST).unwrap();
+        assert_eq!(key.read_probe(EPOCH, HOST, &probe), Some(nonce));
+        assert_eq!(other().read_probe(EPOCH, HOST, &probe), None);
+        assert_eq!(key.read_probe(EPOCH + 1, HOST, &probe), None);
+        // Read for another address, as when it went to one the host had.
+        assert_eq!(key.read_probe(EPOCH, BROADCAST, &probe), None);
+        let (nonce, sent) = key.probe(EPOCH, BROADCAST).unwrap();
+        assert_eq!(key.read_probe(EPOCH, BROADCAST, &sent), Some(nonce));
+        let short = &probe[..MESSAGE_BYTES - 1];
+        assert_eq!(key.read_probe(EPOCH, HOST, short), None);
         let mut longer = probe.to_vec();
         longer.push(0);
-        assert_eq!(key.read_probe(EPOCH, &longer), None);
+        assert_eq!(key.read_probe(EPOCH, HOST, &longer), None);
         for place in [0, NONCE_BYTES, NONCE_BYTES + TAG_BYTES - 1] {
             let mut changed = probe;
             changed[place] ^= 1;
-            assert_eq!(key.read_probe(EPOCH, &changed), None, "{place}");
+            assert_eq!(key.read_probe(EPOCH, HOST, &changed), None, "{place}");
         }
     }
 
     #[test]
     fn an_answer_names_the_port_only_to_its_probe_from_where_it_came() {
         let key = key();
-        let (nonce, probe) = key.probe(EPOCH).unwrap();
+        let (nonce, probe) = key.probe(EPOCH, HOST).unwrap();
         let (answered, answer) = key.answer(EPOCH, &nonce, AT).unwrap();
         assert_eq!(answered.at, AT);
         assert_eq!(
@@ -375,7 +388,7 @@ mod tests {
         // send the guest elsewhere.
         let elsewhere = Ipv4Addr::new(192, 168, 1, 66);
         assert_eq!(key.read_answer(EPOCH, &nonce, elsewhere, &answer), None);
-        let (other_nonce, _) = key.probe(EPOCH).unwrap();
+        let (other_nonce, _) = key.probe(EPOCH, HOST).unwrap();
         assert_eq!(key.read_answer(EPOCH, &other_nonce, HOST, &answer), None);
         assert_eq!(key.read_answer(EPOCH + 1, &nonce, HOST, &answer), None);
         assert_eq!(other().read_answer(EPOCH, &nonce, HOST, &answer), None);
@@ -395,7 +408,7 @@ mod tests {
     #[test]
     fn a_gate_opens_only_the_connection_its_answer_led_to() {
         let key = key();
-        let (nonce, _) = key.probe(EPOCH).unwrap();
+        let (nonce, _) = key.probe(EPOCH, HOST).unwrap();
         let (answered, answer) = key.answer(EPOCH, &nonce, AT).unwrap();
         let read = key.read_answer(EPOCH, &nonce, HOST, &answer).unwrap();
         let gate = key.gate(&read);

@@ -27,7 +27,7 @@ use super::answer::Answerer;
 use super::device::Local;
 use super::find::{self, FindKey};
 use super::host;
-use super::net::{home_networks, source_toward};
+use super::net::{HomeNet, home_networks, source_toward};
 use super::pair;
 use super::pins::{self, Pin, Pins};
 use super::tickets::TICKETS;
@@ -179,8 +179,9 @@ pub fn ensure(local: &Arc<Local>) {
 struct Setup {
     /// Where it hears looks.
     hear_at: Ipv4Addr,
-    /// This PC's addresses at home, one of which each answer comes from.
-    homes: fn() -> Vec<Ipv4Addr>,
+    /// This PC's networks at home, from an address in one of which each
+    /// answer comes.
+    homes: fn() -> Vec<HomeNet>,
     /// The address this PC sends from toward a device.
     toward: fn(SocketAddr) -> Option<Ipv4Addr>,
     /// The epoch a test hears in, none for the clock's.
@@ -201,7 +202,7 @@ impl Setup {
             // All addresses, as Linux hands a broadcast only to a socket
             // bound so.
             hear_at: Ipv4Addr::UNSPECIFIED,
-            homes: || home_networks().iter().map(|net| net.address).collect(),
+            homes: home_networks,
             toward: source_toward,
             epoch: None,
             answered: Duration::from_secs(PAIRING_ANSWERED_SECS),
@@ -288,6 +289,8 @@ fn listen(local: &Arc<Local>, setup: &Setup) -> Result<()> {
     let mut bound: Vec<Bound> = Vec::new();
     let mut looks = Answerer::new(setup.hear_at);
     let mut addresses = Vec::new();
+    // Where a probe may have gone: those and the broadcasts of their networks.
+    let mut destinations = Vec::new();
     let mut checked: Option<Instant> = None;
     let mut guests = Guests::default();
     // Sockets read only in part, which wait for no new event.
@@ -295,7 +298,12 @@ fn listen(local: &Arc<Local>, setup: &Setup) -> Result<()> {
     while wanted(local, &mut guests) && !setup.stop.load(Ordering::SeqCst) {
         if checked.is_none_or(|checked| checked.elapsed() >= ADDRESS_CHECK) {
             checked = Some(Instant::now());
-            addresses = (setup.homes)();
+            let homes = (setup.homes)();
+            addresses = homes.iter().map(|net| net.address).collect();
+            destinations = homes
+                .iter()
+                .flat_map(|net| [net.address, net.broadcast()])
+                .collect();
         }
         let code = CODE.lock().unwrap_or_else(PoisonError::into_inner).take();
         if let Some(socket) = code {
@@ -348,6 +356,7 @@ fn listen(local: &Arc<Local>, setup: &Setup) -> Result<()> {
                 let hearing = looks.hear(
                     poll.registry(),
                     token,
+                    &destinations,
                     |device| (setup.toward)(device).filter(|from| addresses.contains(from)),
                     |address| listen_at(&mut bound, address, poll.registry()),
                 );
@@ -552,7 +561,7 @@ mod tests {
     fn look(device: &UdpSocket, key: FindKey, epoch: u64, wait: Duration) -> Option<Answered> {
         let until = Instant::now() + wait;
         while Instant::now() < until {
-            let (nonce, probe) = key.probe(epoch).unwrap();
+            let (nonce, probe) = key.probe(epoch, Ipv4Addr::LOCALHOST).unwrap();
             device
                 .send_to(&probe, (Ipv4Addr::LOCALHOST, key.port(epoch)))
                 .unwrap();
@@ -607,7 +616,7 @@ mod tests {
                 let serving = Arc::clone(&local);
                 let setup = Setup {
                     hear_at: Ipv4Addr::LOCALHOST,
-                    homes: || vec![Ipv4Addr::LOCALHOST],
+                    homes: || vec![crate::pairing::look::LOOPBACK],
                     toward,
                     epoch: Some(epoch),
                     answered: ANSWERED,

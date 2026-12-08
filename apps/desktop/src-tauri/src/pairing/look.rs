@@ -258,7 +258,7 @@ fn probe(key: &FindKey, routes: &[Route], epoch: u64, wait: Duration) -> Option<
             else {
                 continue;
             };
-            let (nonce, probe) = key.probe(epoch).ok()?;
+            let (nonce, probe) = key.probe(epoch, route.to).ok()?;
             match socket.send_to(&probe, SocketAddr::from((route.to, port))) {
                 Ok(_) => sent.push(Sent {
                     nonce,

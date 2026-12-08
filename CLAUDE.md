@@ -296,9 +296,11 @@ Core entities: `Game`, `GameAsset`, `Session`, `SessionEvent`, `Device`,
   Android by range alone and only over Wi-Fi or
   Ethernet, from its address there: probes straight to the host's last
   addresses, then a broadcast, to ports of 49152 to 65535 that change every
-  15 minutes, tagged with a key of both static keys (`find.rs`). The
-  host hears on every address while a guest is paired and answers only from
-  its private address with a default route (`answer.rs`). It takes
+  15 minutes, tagged with a key of both static keys and where they went
+  (`find.rs`). The host hears on every address while a guest is paired,
+  reads a probe only as sent to its own addresses at home or their
+  broadcasts and answers only from its private address with a default
+  route (`answer.rs`). It takes
   connections only at the address of an open code and for
   `PAIRING_ANSWERED_SECS` at one it answered from, each time on a new port
   of that range (`listener.rs`). It lets a pairing in only while a code is
