@@ -73,6 +73,8 @@ pub struct Refusal {
     pub message: String,
     /// When a refusal for now lifts, in seconds, as the server says it.
     pub retry_after_secs: Option<i64>,
+    /// Whether the message is the server's own, from its error envelope.
+    said: bool,
 }
 
 impl Refusal {
@@ -90,20 +92,23 @@ impl Refusal {
     fn of(response: Response) -> Self {
         let status = response.status();
         let body = response.text().unwrap_or_default();
-        let (code, message, retry_after_secs) = match serde_json::from_str::<Envelope>(&body) {
+        let (code, message, retry_after_secs, said) = match serde_json::from_str::<Envelope>(&body)
+        {
             Ok(envelope) => (
                 envelope.error.code,
                 envelope.error.message,
                 envelope.error.retry_after_secs,
+                true,
             ),
             // A proxy in front of a server that is down answers with a page.
             Err(_) if !body.trim().is_empty() && !body.trim().starts_with('<') => {
-                (None, body.trim().to_owned(), None)
+                (None, body.trim().to_owned(), None, false)
             }
             Err(_) => (
                 None,
                 format!("the cloud server answered with error {}", status.as_u16()),
                 None,
+                false,
             ),
         };
         Self {
@@ -111,7 +116,14 @@ impl Refusal {
             code,
             message,
             retry_after_secs,
+            said,
         }
+    }
+
+    /// Whether the message is the server's own, not a proxy's text or one
+    /// made up for the status.
+    pub fn said(&self) -> bool {
+        self.said
     }
 
     /// The error the page gets for it.

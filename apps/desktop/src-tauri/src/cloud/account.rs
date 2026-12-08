@@ -408,22 +408,42 @@ enum Settled<T> {
     Landed,
     /// Its answer got lost, and the server did not say whether it made it.
     Unknown,
-    /// Every answer got lost, and the server says it made nothing yet.
-    Lost,
+    /// Every answer got lost, or the server turned the last try down for
+    /// now, with the reason it gave if it gave one, and it says it made
+    /// nothing yet.
+    Lost(Option<String>),
+}
+
+/// `text`, followed by the reason the server gave when it turned the last
+/// try down for now, if it did.
+fn with_reason(text: &str, reason: Option<&str>) -> String {
+    match reason {
+        Some(reason) => format!("{text} The server said: {reason}"),
+        None => text.to_owned(),
+    }
 }
 
 /// Sends a change the server makes once with `send`. When its answer got
 /// lost, asks the server with `landed` whether it made the change, and
-/// sends it again while it says no. A refusal of a change that went out
-/// before, as `sent_before` says at first, may mean the one before came
-/// through late, so `landed` decides then.
+/// sends it again while it says no. Once a change went out before, as
+/// `sent_before` says at first, the one before may still come through late,
+/// so a refusal for good is the server's only when `landed` says it made nothing,
+/// and a send that fails leaves it unknown.
 fn settle<T>(
     mut sent_before: bool,
     mut send: impl FnMut() -> Result<Once<T>>,
     landed: impl Fn() -> Landed,
 ) -> Result<Settled<T>> {
     for _ in 0..=LOST_ANSWER_RESENDS {
-        let answer = match send()? {
+        let once = match send() {
+            Ok(once) => once,
+            Err(error) if sent_before => {
+                log::warn!("sending a change again failed: {error}");
+                return Ok(Settled::Unknown);
+            }
+            Err(error) => return Err(error),
+        };
+        let answer = match once {
             Once::Answered(answer) => answer,
             Once::Lost(error) => {
                 log::warn!("the answer to a change got lost: {error}");
@@ -437,11 +457,26 @@ fn settle<T>(
         };
         return match answer {
             Ok(answer) => Ok(Settled::Answered(answer)),
-            Err(_) if sent_before && matches!(landed(), Landed::Yes) => Ok(Settled::Landed),
+            Err(refusal) if sent_before => match landed() {
+                Landed::Yes => Ok(Settled::Landed),
+                Landed::No if refusal.is_final() => Err(refusal.into_error()),
+                // A server that failed or asked to wait may still make the
+                // one sent before.
+                Landed::No => {
+                    let said = refusal.said();
+                    let reason = refusal.into_error().user_message();
+                    log::warn!("a change sent again was not taken: {reason}");
+                    Ok(Settled::Lost(said.then_some(reason)))
+                }
+                Landed::Unknown => {
+                    log::warn!("a change sent again was refused: {}", refusal.into_error());
+                    Ok(Settled::Unknown)
+                }
+            },
             Err(refusal) => Err(refusal.into_error()),
         };
     }
-    Ok(Settled::Lost)
+    Ok(Settled::Lost(None))
 }
 
 /// A sign-up or a move whose answer got lost before Vaultime could tell
@@ -548,9 +583,10 @@ impl Making<'_> {
             }
             Settled::Landed => self.finish(account),
             Settled::Unknown => Ok(self.keep(account, self.lost.unsettled)),
-            Settled::Lost => {
-                self.keep(account, self.lost.resent);
-                Err(VaultimeError::Offline(self.lost.resent.into()))
+            Settled::Lost(reason) => {
+                let resent = with_reason(self.lost.resent, reason.as_deref());
+                self.keep(account, &resent);
+                Err(VaultimeError::Offline(resent))
             }
         }
     }
@@ -575,7 +611,7 @@ impl Making<'_> {
 
     /// Keeps `account` for the next try, and returns its key with what is
     /// not finished.
-    fn keep(&self, account: Box<NewAccount>, unsettled_text: &'static str) -> ShownKey {
+    fn keep(&self, account: Box<NewAccount>, unsettled_text: &str) -> ShownKey {
         let shown = ShownKey::of(&account.recovery, Some(unsettled_text));
         *unsettled() = Some(Unsettled {
             server: self.server.address().to_owned(),
@@ -998,7 +1034,10 @@ pub fn change_password(current: &str, new: &str, sign_out_others: bool) -> Resul
     match settled {
         Settled::Answered(()) | Settled::Landed => Ok(()),
         Settled::Unknown => Err(VaultimeError::Offline(PASSWORD_UNKNOWN.into())),
-        Settled::Lost => Err(VaultimeError::Offline(PASSWORD_LOST.into())),
+        Settled::Lost(reason) => Err(VaultimeError::Offline(with_reason(
+            PASSWORD_LOST,
+            reason.as_deref(),
+        ))),
     }
 }
 
@@ -1041,7 +1080,11 @@ pub fn new_recovery_key(password: &str) -> Result<ShownKey> {
     Ok(match settled {
         Settled::Answered(()) | Settled::Landed => ShownKey::of(&recovery, None),
         // One sent last may still come through.
-        Settled::Unknown | Settled::Lost => ShownKey::of(&recovery, Some(RECOVERY_KEY_UNSETTLED)),
+        Settled::Unknown => ShownKey::of(&recovery, Some(RECOVERY_KEY_UNSETTLED)),
+        Settled::Lost(reason) => ShownKey::of(
+            &recovery,
+            Some(&with_reason(RECOVERY_KEY_UNSETTLED, reason.as_deref())),
+        ),
     })
 }
 
@@ -1088,15 +1131,15 @@ pub fn delete_account(password: &str) -> Result<()> {
     )?;
     let pending = match settled {
         Settled::Answered(()) | Settled::Landed => None,
-        Settled::Unknown => Some(DELETE_UNKNOWN),
-        Settled::Lost => Some(DELETE_LOST),
+        Settled::Unknown => Some(DELETE_UNKNOWN.to_owned()),
+        Settled::Lost(reason) => Some(with_reason(DELETE_LOST, reason.as_deref())),
     };
     if let Some(pending) = pending {
         // A sign-in the server refused meanwhile is forgotten already.
         return Err(if session::kept()?.is_none() {
             VaultimeError::SignedOut(DELETE_SIGNED_OUT.into())
         } else {
-            VaultimeError::Offline(pending.into())
+            VaultimeError::Offline(pending)
         });
     }
     // The server holds nothing of it anymore, so a sign-in kept by mistake
@@ -1680,6 +1723,84 @@ mod tests {
     }
 
     #[test]
+    fn busy_resend_leaves_unsettled() {
+        // The server failed the second try, and the first may still come through.
+        let (address, served) = serve(vec![
+            kdf(&KdfSettings::new().unwrap()),
+            challenge("c5"),
+            no_answer(),
+            ("401 Unauthorized", String::new()),
+            challenge("c6"),
+            (
+                "503 Service Unavailable",
+                r#"{"error":{"message":"the server is being updated"}}"#.into(),
+            ),
+            ("401 Unauthorized", String::new()),
+        ]);
+        signed_in(&address, &AccountKey::new().unwrap());
+        let unsettled = new_recovery_key(PASSWORD).unwrap().unsettled.unwrap();
+        assert!(unsettled.contains("Keep both"));
+        assert!(unsettled.contains("server is being updated"), "{unsettled}");
+        served.join().unwrap();
+    }
+
+    #[test]
+    fn bare_refusal_adds_no_reason() {
+        // As above, from a proxy in front that answers with its own text.
+        let (address, served) = serve(vec![
+            kdf(&KdfSettings::new().unwrap()),
+            challenge("c5"),
+            no_answer(),
+            ("401 Unauthorized", String::new()),
+            challenge("c6"),
+            ("503 Service Unavailable", "Down for now".into()),
+            ("401 Unauthorized", String::new()),
+        ]);
+        signed_in(&address, &AccountKey::new().unwrap());
+        let unsettled = new_recovery_key(PASSWORD).unwrap().unsettled.unwrap();
+        assert!(unsettled.contains("Keep both"));
+        assert!(!unsettled.contains("server said"), "{unsettled}");
+        served.join().unwrap();
+    }
+
+    #[test]
+    fn failed_resend_leaves_unsettled() {
+        // The first may still come through after the server said it had not.
+        let (address, served) = serve(vec![
+            kdf(&KdfSettings::new().unwrap()),
+            challenge("c5"),
+            no_answer(),
+            ("401 Unauthorized", String::new()),
+            no_answer(),
+        ]);
+        signed_in(&address, &AccountKey::new().unwrap());
+        let shown = new_recovery_key(PASSWORD).unwrap();
+        assert!(shown.unsettled.unwrap().contains("Keep both"));
+        served.join().unwrap();
+    }
+
+    #[test]
+    fn refused_password_resend_unknown() {
+        let current = KdfSettings::new().unwrap();
+        let wrong =
+            r#"{"error":{"code":"wrong_password","message":"the current password is wrong"}}"#;
+        let (address, served) = serve(vec![
+            kdf(&current),
+            challenge("c6"),
+            no_answer(),
+            kdf(&current),
+            challenge("c7"),
+            ("403 Forbidden", wrong.into()),
+            no_answer(),
+        ]);
+        signed_in(&address, &AccountKey::new().unwrap());
+        let error = change_password(PASSWORD, NEW_PASSWORD, false).unwrap_err();
+        assert_eq!(error.kind(), "offline", "{error}");
+        assert!(error.to_string().contains("may have changed"), "{error}");
+        served.join().unwrap();
+    }
+
+    #[test]
     fn unknown_recovery_key_shown_unsettled() {
         let current = KdfSettings::new().unwrap();
         let (address, served) = serve(vec![
@@ -1899,6 +2020,10 @@ mod tests {
         signed_in(&address, &AccountKey::new().unwrap());
         let error = delete_account(PASSWORD).unwrap_err();
         assert_eq!(error.kind(), "signed_out", "{error}");
+        assert!(
+            error.to_string().contains("may have been deleted"),
+            "{error}"
+        );
         assert_eq!(session::kept().unwrap(), None);
         served.join().unwrap();
     }
@@ -2008,6 +2133,24 @@ mod tests {
         let shown = sign_up_shown(&address, " anna ", PASSWORD, None, &device()).unwrap();
         assert_eq!(shown.key, unsettled.key);
         signed_up_with(&shown, &served.join().unwrap());
+    }
+
+    #[test]
+    fn refused_sign_up_keeps_key() {
+        // Taken by the first, which came through after the server said no.
+        let made_up =
+            json!({ "salt": "ab".repeat(16), "memory_kib": 65536, "passes": 3, "lanes": 4 });
+        let taken = r#"{"error":{"code":"conflict","message":"this username is taken"}}"#;
+        let (address, served) = serve(vec![
+            no_answer(),
+            ("200 OK", made_up.to_string()),
+            ("409 Conflict", taken.into()),
+            no_answer(),
+        ]);
+        let shown = sign_up_shown(&address, "anna", PASSWORD, None, &device()).unwrap();
+        assert!(shown.unsettled.unwrap().contains("could not tell"));
+        assert!(RecoveryKey::parse(&shown.key).is_some());
+        served.join().unwrap();
     }
 
     #[test]
