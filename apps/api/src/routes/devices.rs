@@ -498,7 +498,7 @@ mod db_tests {
         let path = format!("/v2/devices/{phone}");
         let remove = server.delete_signed(&anna, &pc.access, &path);
         let renew = async {
-            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            until_held_up(&db).await;
             sqlx::query(
                 "INSERT INTO cloud_refresh_tokens (account_id, family_id, token_hash, expires_at,
                      device_id)

@@ -710,7 +710,7 @@ mod tests {
         let body = anna.proven(body, &anna.login_key());
         let change = server.change(&anna, &desk, Method::POST, "/v2/account/password", &body);
         let finish = async {
-            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            until_held_up(&db).await;
             refresh.commit().await.unwrap();
         };
         let ((status, answer), ()) = tokio::join!(change, finish);
