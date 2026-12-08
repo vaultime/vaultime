@@ -5,6 +5,7 @@
 // the URL parameters ask.
 
 import { params } from "@/dev/mock/scenario";
+import { MAC } from "@/lib/platform";
 import { MOCK_CLOUD_PASSWORD, MOCK_RECOVERY_KEY, MOCK_SIGNUP_CODE, mockCodeRequired } from "@/dev/mock/cloud";
 
 /** Types into a React controlled input. */
@@ -107,9 +108,9 @@ if (params.get("scan") === "1") {
   }
 }
 
-// ?palette=1 opens the command palette once the app has rendered.
+// ?palette=1 opens the command palette once the app has rendered, with Command on a Mac.
 if (params.get("palette") === "1") {
-  setTimeout(() => window.dispatchEvent(new KeyboardEvent("keydown", { key: "k", ctrlKey: true })), 500);
+  setTimeout(() => window.dispatchEvent(new KeyboardEvent("keydown", { key: "k", ctrlKey: !MAC, metaKey: MAC })), 500);
 }
 
 // Picks a format and switches of the year card once it is open.
