@@ -236,15 +236,18 @@ fn merge(
 }
 
 fn merge_due(app: &AppHandle, cloud: &Cloud) -> Result<Vec<AutoMerge>, VaultimeError> {
+    let (db, assets) = (app.state::<Arc<Database>>(), app.state::<AssetManager>());
+    let filled = backup::remote::fill_in_artwork(&db, &assets, cloud);
     let done = backup::cloud_merge::merge_due_cloud_backups(
-        &app.state::<Arc<Database>>(),
-        &app.state::<AssetManager>(),
+        &db,
+        &assets,
         &app.state::<AppContext>(),
         cloud,
     )?;
-    if done
-        .iter()
-        .any(|merge| merge.sessions_added + merge.sessions_grown > 0)
+    if filled > 0
+        || done
+            .iter()
+            .any(|merge| merge.sessions_added + merge.sessions_grown > 0)
     {
         let _ = app.emit(LIBRARY_CHANGED_EVENT, ());
     }

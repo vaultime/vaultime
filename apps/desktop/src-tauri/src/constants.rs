@@ -665,6 +665,10 @@ pub const CLOUD_PACE_MAX_SECS: i64 = 24 * 60 * 60;
 /// Setting with the id and fingerprint of this PC's last cloud backup, as
 /// JSON, so the automatic one waits until something changed.
 pub const CLOUD_UPLOADED_SETTING: &str = "cloud_uploaded";
+/// Setting with the images that cloud merges took in without their files,
+/// as their download or its check failed, as JSON, so the next merge checks
+/// fetch them again.
+pub const CLOUD_MISSED_ARTWORK_SETTING: &str = "cloud_missed_artwork";
 /// Setting that shows the Cloud page and lets this PC sign in with `true`.
 /// Same as `SETTINGS.cloudBackup` in `lib/settings.ts`.
 pub const CLOUD_BACKUP_SETTING: &str = "cloud_backup";

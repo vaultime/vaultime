@@ -215,7 +215,7 @@ pub fn merge_cloud_backup(
     let _staging = staging();
     let (folder, source) = staged(app_context, cloud, backup_id)?;
     let registered = registered_keys_of(cloud, &source)?;
-    let fetch = |folder: &Path, paths: &[String]| remote::fetch_artwork(cloud, folder, paths);
+    let fetch = |folder: &Path, paths: &[String]| remote::fetch_artwork(db, cloud, folder, paths);
     let summary = merge::apply_from_cloud(
         db,
         asset_manager,
@@ -338,7 +338,8 @@ fn merge_one(
             )));
         }
         let keys = remote::registered_of(registered, tags, &source);
-        let fetch = |folder: &Path, paths: &[String]| remote::fetch_artwork(cloud, folder, paths);
+        let fetch =
+            |folder: &Path, paths: &[String]| remote::fetch_artwork(db, cloud, folder, paths);
         let cloud = FromCloud {
             backup_id: &pc.backup_id,
             registered: &keys,
@@ -414,7 +415,7 @@ fn staged(app_context: &AppContext, cloud: &Cloud, backup_id: &str) -> Result<(P
             VaultimeError::Backup(format!("failed to stage the backup: {error}"))
         })?;
         let fetched =
-            remote::fetch_backup(cloud, backup_id, &download, false).and_then(|(_, extracted)| {
+            remote::fetch_backup(cloud, backup_id, &download).and_then(|(_, extracted)| {
                 fs::rename(&extracted, &backup).map_err(|error| {
                     VaultimeError::Backup(format!("failed to stage the backup: {error}"))
                 })

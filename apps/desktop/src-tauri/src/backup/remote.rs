@@ -25,7 +25,7 @@ use log::warn;
 use reqwest::Method;
 use reqwest::blocking::{Body, RequestBuilder, Response};
 use reqwest::header::CONTENT_TYPE;
-use rusqlite::{Connection, OpenFlags};
+use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -35,18 +35,22 @@ use zeroize::{Zeroize, Zeroizing};
 use super::crypto::{self, ArtworkNamer, Opener};
 use super::files::{create_archive, extract_archive, relative_path};
 use super::fingerprint;
+use super::manifest::{is_intact, read_manifest};
 use super::merge::instant;
 use super::writer::{self, OwnKeys, Step, Writer};
 use crate::AppContext;
 use crate::assets::AssetManager;
-use crate::backup::{LocalBackupSummary, cleanup_staging_dir, export_local_backup, hash_file};
+use crate::backup::{
+    BackupFileEntry, LocalBackupSummary, cleanup_staging_dir, export_local_backup, hash_file,
+};
 use crate::cloud::client::{Answer, Refusal, TOO_SOON, read, read_answer};
 use crate::cloud::session::Online;
 use crate::cloud::tags::{self, Known, Tags};
 use crate::constants::{
     ASSET_CACHE_DIR, BACKUP_KEY_BYTES, CLOUD_AUTO_BACKUP_INTERVAL_SECS, CLOUD_AUTO_BACKUP_SETTING,
-    CLOUD_PACE_MAX_SECS, CLOUD_TRANSFER_TIMEOUT, CLOUD_UPLOADED_SETTING, DATABASE_FILE,
-    MAX_LEDGER_KEYS_PER_PC, PHONE_CLOUD_BACKUP_INTERVAL_SECS,
+    CLOUD_MISSED_ARTWORK_SETTING, CLOUD_PACE_MAX_SECS, CLOUD_TRANSFER_TIMEOUT,
+    CLOUD_UPLOADED_SETTING, DATABASE_FILE, MAX_LEDGER_KEYS_PER_PC,
+    PHONE_CLOUD_BACKUP_INTERVAL_SECS,
 };
 use crate::db::connection::Database;
 use crate::db::repo::{devices, settings};
@@ -909,7 +913,11 @@ pub fn restore_remote_backup(
     let staging_dir = create_staging_dir(&app_context.app_dir, "restore")?;
 
     let result = (|| {
-        let (mut backup, extracted_dir) = fetch_backup(cloud, backup_id, &staging_dir, true)?;
+        let (mut backup, extracted_dir) = fetch_backup(cloud, backup_id, &staging_dir)?;
+        let index = read_artwork_index(&extracted_dir)?;
+        fs::remove_file(extracted_dir.join(ARTWORK_INDEX_FILE)).map_err(map_backup_io)?;
+        put_in_place(cloud, &extracted_dir, &index)?;
+        let missed = missed_in(&extracted_dir, &index)?;
         let names = cloud.0.key.names_key();
         open_record(&mut backup, &names, &Known::of(db, &cloud.0.key)?);
 
@@ -922,6 +930,12 @@ pub fn restore_remote_backup(
             take_over,
             Some(&backup.id),
         )?;
+        // The restored games keep the rows of the images that did not come.
+        if !missed.is_empty()
+            && let Err(error) = note_missed(db, &missed)
+        {
+            warn!("could not note the images to fetch again: {error}");
+        }
 
         Ok(RemoteBackupRestoreResult {
             backup,
@@ -945,16 +959,13 @@ pub(crate) const SOURCE_PC_FIELD: &str = "source_device_id";
 /// The label of the automatic cloud backup.
 const AUTOMATIC_LABEL: &str = "Automatic";
 
-/// Downloads the complete cloud backup `backup_id` into `staging_dir`,
-/// checks and decrypts it and, `with_artwork`, puts its artwork in place.
-/// Without, the index of its artwork stays in the folder for
-/// `fetch_artwork`. Returns its record and the folder of the backup, ready
-/// to restore or merge.
+/// Downloads the complete cloud backup `backup_id` into `staging_dir` and
+/// checks and decrypts it, without its artwork, whose index stays in the
+/// folder. Returns its record and the folder of the backup.
 pub(crate) fn fetch_backup(
     cloud: &Cloud,
     backup_id: &str,
     staging_dir: &Path,
-    with_artwork: bool,
 ) -> Result<(RemoteBackupRecord, PathBuf)> {
     // The id comes from the server and ends up in request paths.
     let backup_id = uuid::Uuid::parse_str(backup_id)
@@ -987,33 +998,208 @@ pub(crate) fn fetch_backup(
 
     let extracted_dir = staging_dir.join("extracted");
     extract_archive(&decrypted_archive_path, &extracted_dir)?;
-    if with_artwork {
-        let index = read_artwork_index(&extracted_dir)?;
-        fs::remove_file(extracted_dir.join(ARTWORK_INDEX_FILE)).map_err(map_backup_io)?;
-        put_artwork(&api, &keys, &extracted_dir, &index, staging_dir)?;
-    }
     Ok((backup, extracted_dir))
 }
 
 /// Puts the artwork files `paths` of the backup in `backup_dir`, fetched
-/// without its artwork, in place from the index it holds.
-pub(crate) fn fetch_artwork(cloud: &Cloud, backup_dir: &Path, paths: &[String]) -> Result<()> {
+/// without its artwork, in place from the index it holds. Those that do not
+/// come, or not as its manifest lists them, are noted for `fill_in_artwork`.
+pub(crate) fn fetch_artwork(
+    db: &Database,
+    cloud: &Cloud,
+    backup_dir: &Path,
+    paths: &[String],
+) -> Result<()> {
     let wanted: HashSet<&str> = paths.iter().map(String::as_str).collect();
     let index: BTreeMap<String, String> = read_artwork_index(backup_dir)?
         .into_iter()
         .filter(|(path, _)| wanted.contains(path.as_str()))
         .collect();
+    let put = put_in_place(cloud, backup_dir, &index);
+    let missed = missed_in(backup_dir, &index)?;
+    if !missed.is_empty() {
+        note_missed(db, &missed)?;
+    }
+    put
+}
+
+/// Puts the artwork of `index` in place in `backup_dir`, see `put_artwork`.
+fn put_in_place(cloud: &Cloud, backup_dir: &Path, index: &BTreeMap<String, String>) -> Result<()> {
     let sealed_dir = backup_dir.join(".artwork");
-    fs::create_dir_all(&sealed_dir).map_err(map_backup_io)?;
-    let put = put_artwork(
-        &Api::new(cloud)?,
-        &Keys::of(cloud)?,
-        backup_dir,
-        &index,
-        &sealed_dir,
-    );
+    let put = fs::create_dir_all(&sealed_dir)
+        .map_err(map_backup_io)
+        .and_then(|()| {
+            let (api, keys) = (Api::new(cloud)?, Keys::of(cloud)?);
+            put_artwork(&api, &keys, backup_dir, index, &sealed_dir)
+        });
     let _ = fs::remove_dir_all(&sealed_dir);
     put
+}
+
+/// The images of `index` that the manifest in `backup_dir` lists and that
+/// are not in place as it lists them.
+fn missed_in(backup_dir: &Path, index: &BTreeMap<String, String>) -> Result<Vec<MissedImage>> {
+    Ok(read_manifest(backup_dir)?
+        .files
+        .into_iter()
+        .filter_map(|file| {
+            let blob_id = index.get(&file.path)?;
+            let target = artwork_target(backup_dir, &file.path).ok()?;
+            (is_blob_id(blob_id) && !is_intact(&target, &file)).then(|| MissedImage {
+                blob_id: blob_id.clone(),
+                path: file.path,
+                bytes: file.bytes,
+                sha256: file.sha256,
+            })
+        })
+        .collect())
+}
+
+/// An image a cloud merge took in without its file, which later merge
+/// checks fetch again.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct MissedImage {
+    /// Its path in the backup, in the artwork folder.
+    path: String,
+    blob_id: String,
+    /// Its size and SHA-256 as the backup's manifest lists them.
+    bytes: u64,
+    sha256: String,
+}
+
+fn missed_images(conn: &Connection) -> Result<Vec<MissedImage>> {
+    let stored: Option<String> = conn
+        .query_row(
+            "SELECT value FROM settings WHERE key = ?1",
+            [CLOUD_MISSED_ARTWORK_SETTING],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(stored
+        .and_then(|stored| serde_json::from_str(&stored).ok())
+        .unwrap_or_default())
+}
+
+/// Changes the noted images with `change`, in one transaction.
+fn change_missed(db: &Database, change: impl FnOnce(&mut Vec<MissedImage>)) -> Result<()> {
+    Database::live_writes(|| {
+        db.with_transaction(|conn| {
+            let mut missed = missed_images(conn)?;
+            change(&mut missed);
+            let stored = serde_json::to_string(&missed).map_err(|error| {
+                VaultimeError::Backup(format!("could not note the images: {error}"))
+            })?;
+            settings::put_setting(conn, CLOUD_MISSED_ARTWORK_SETTING, &stored)
+        })
+    })
+}
+
+fn note_missed(db: &Database, missed: &[MissedImage]) -> Result<()> {
+    change_missed(db, |noted| {
+        noted.retain(|image| !missed.iter().any(|new| new.path == image.path));
+        noted.extend_from_slice(missed);
+    })
+}
+
+/// Fetches the images that cloud merges took in without their files again,
+/// each as its backup's manifest listed it, and puts those that come in
+/// place. An image whose game or picture is gone here is let go, one that
+/// fails again waits for the next check. Returns how many came.
+pub(crate) fn fill_in_artwork(db: &Database, asset_manager: &AssetManager, cloud: &Cloud) -> usize {
+    let missed = match db.with_conn(missed_images) {
+        Ok(missed) if !missed.is_empty() => missed,
+        Ok(_) => return 0,
+        Err(error) => {
+            warn!("could not read the images to fetch again: {error}");
+            return 0;
+        }
+    };
+    let opened = Api::new(cloud).and_then(|api| Ok((api, Keys::of(cloud)?)));
+    let (api, keys) = match opened {
+        Ok(opened) => opened,
+        Err(error) => {
+            warn!("could not fetch images again: {error}");
+            return 0;
+        }
+    };
+    let mut done = Vec::new();
+    let mut came = 0;
+    for image in missed {
+        match fill_in(db, asset_manager, (&api, &keys), &image) {
+            Ok(filled) => {
+                came += usize::from(filled);
+                done.push(image);
+            }
+            Err(error) => warn!("the image {} did not come again: {error}", image.path),
+        }
+    }
+    if let Err(error) = change_missed(db, |noted| noted.retain(|image| !done.contains(image))) {
+        warn!("could not note the images that came: {error}");
+    }
+    came
+}
+
+/// Puts `image` in place unless it is there or its game no longer has it.
+/// Returns whether it came.
+fn fill_in(
+    db: &Database,
+    asset_manager: &AssetManager,
+    (api, keys): (&Api, &Keys),
+    image: &MissedImage,
+) -> Result<bool> {
+    // A merge copies the files of a game's folder, which name its rows.
+    let parts: Vec<&str> = image.path.split('/').collect();
+    let [ASSET_CACHE_DIR, game, name] = parts[..] else {
+        return Ok(false);
+    };
+    if artwork_target(Path::new(""), &image.path).is_err() || !is_blob_id(&image.blob_id) {
+        return Ok(false);
+    }
+    let target = asset_manager.cache_dir().join(game).join(name);
+    let file = BackupFileEntry {
+        path: image.path.clone(),
+        bytes: image.bytes,
+        sha256: image.sha256.clone(),
+    };
+    let listed = db.with_conn(|conn| {
+        Ok(conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM game_assets WHERE cache_path = ?1)",
+            [target.to_string_lossy()],
+            |row| row.get::<_, bool>(0),
+        )?)
+    })?;
+    if !listed || is_intact(&target, &file) {
+        return Ok(false);
+    }
+    let parent = target.parent().unwrap_or(&target);
+    fs::create_dir_all(parent).map_err(map_backup_io)?;
+    // A cover read meanwhile never finds half the image.
+    let passing = target.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
+    let sealed = passing.with_extension("enc");
+    let came = api
+        .download(&format!("/blobs/{}", image.blob_id), &sealed)
+        .and_then(|()| {
+            keys.open(&sealed, &passing, |account| {
+                crypto::artwork_context(account, &image.blob_id)
+            })
+        })
+        .and_then(|()| {
+            if is_intact(&passing, &file) {
+                fs::rename(&passing, &target).map_err(map_backup_io)
+            } else {
+                Err(VaultimeError::Backup(
+                    "the image is not the one its backup lists".into(),
+                ))
+            }
+        });
+    let _ = fs::remove_file(&sealed);
+    let _ = fs::remove_file(&passing);
+    came.map(|()| true)
+}
+
+/// Whether `id` is a blob id as the server takes it.
+fn is_blob_id(id: &str) -> bool {
+    id.len() == 64 && id.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
 /// Every backup of the account, the newest upload first.
@@ -1298,7 +1484,7 @@ fn put_artwork(
             fs::copy(earlier, &target).map_err(map_backup_io)?;
             continue;
         }
-        if blob_id.len() != 64 || !blob_id.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        if !is_blob_id(blob_id) {
             return Err(VaultimeError::Backup(format!(
                 "the artwork index names an invalid id for {path}"
             )));
@@ -1468,10 +1654,37 @@ mod tests {
         assert!(artwork_target(root, "asset-cache/game/../../x").is_err());
     }
 
+    /// Writes a manifest that lists `files` with their content into
+    /// `folder`.
+    fn list_in_manifest(folder: &Path, files: &[(&str, &[u8])]) {
+        use sha2::{Digest, Sha256};
+        let files: Vec<Value> = files
+            .iter()
+            .map(|(path, content)| {
+                json!({
+                    "path": path, "bytes": content.len(),
+                    "sha256": crate::hex::encode(&Sha256::digest(content)),
+                })
+            })
+            .collect();
+        let manifest = json!({
+            "backup_id": uuid::Uuid::new_v4().to_string(), "backup_version": 1,
+            "created_at": "2026-12-02T12:00:00Z", "app_version": "0.8.0",
+            "source_device_id": "desk", "schema_migrations": [], "overall_checksum": "",
+            "games_count": 0, "sessions_count": 0, "assets_count": 0, "files": files,
+        });
+        fs::write(
+            folder.join(super::super::BACKUP_MANIFEST_FILE),
+            manifest.to_string(),
+        )
+        .unwrap();
+    }
+
     #[test]
     fn an_image_that_does_not_come_down_leaves_the_next_one_to_come() {
         let folder = crate::test_support::scratch("artwork-fetch");
         fs::create_dir_all(&*folder).unwrap();
+        let db = crate::playtime::testing::database();
         let ids = ["a".repeat(64), "b".repeat(64)];
         let artwork: Vec<ArtworkFile> = ids
             .iter()
@@ -1483,6 +1696,10 @@ mod tests {
             })
             .collect();
         write_artwork_index(&folder, &artwork).unwrap();
+        list_in_manifest(
+            &folder,
+            &[(&artwork[0].path, b"first"), (&artwork[1].path, b"second")],
+        );
         let refused = || {
             (
                 "500 Internal Server Error",
@@ -1494,7 +1711,7 @@ mod tests {
         let online = crate::cloud::fake::signed_in(&address, "account", &key);
         let paths: Vec<String> = artwork.iter().map(|file| file.path.clone()).collect();
 
-        assert!(fetch_artwork(&Cloud(&online), &folder, &paths).is_ok());
+        assert!(fetch_artwork(&db, &Cloud(&online), &folder, &paths).is_ok());
         let requests = served.join().unwrap();
         for (request, id) in requests.iter().zip(&ids) {
             assert!(
@@ -1503,6 +1720,160 @@ mod tests {
                 request.head
             );
         }
+        // Both are fetched again later, as the manifest lists them.
+        let missed = db.with_conn(missed_images).unwrap();
+        let noted: Vec<(&str, &str, u64)> = missed
+            .iter()
+            .map(|image| (image.path.as_str(), image.blob_id.as_str(), image.bytes))
+            .collect();
+        assert_eq!(
+            noted,
+            [
+                (paths[0].as_str(), ids[0].as_str(), 5),
+                (paths[1].as_str(), ids[1].as_str(), 6)
+            ]
+        );
+    }
+
+    #[test]
+    fn restore_notes_missed_images() {
+        use crate::cloud::fake::serve_bytes;
+        use crate::cloud::keys::AccountKey;
+        use crate::db::repo::game_assets;
+
+        let laptop = crate::backup::testing::Pc::new("laptop-cover");
+        let game = laptop.game("Hades", None);
+        let cover = laptop.assets.cache_dir().join(&game).join("cover.jpg");
+        fs::create_dir_all(cover.parent().unwrap()).unwrap();
+        fs::write(&cover, b"cover").unwrap();
+        let cached = cover.to_string_lossy().into_owned();
+        game_assets::create_asset(
+            &laptop.db,
+            &game,
+            "cover",
+            "local_import",
+            "cover.jpg",
+            Some(&cached),
+            None,
+        )
+        .unwrap();
+        let backup = laptop.back_up();
+        // As an upload leaves it: the cover goes apart, named in the index.
+        let path = format!("{ASSET_CACHE_DIR}/{game}/cover.jpg");
+        fs::remove_file(backup.join(&path)).unwrap();
+        let blob_id = "a".repeat(64);
+        let artwork = ArtworkFile {
+            path: path.clone(),
+            blob_id: blob_id.clone(),
+            bytes: 5,
+        };
+        write_artwork_index(&backup, &[artwork]).unwrap();
+        let staging = laptop.context.app_dir.join("sealing");
+        fs::create_dir_all(&staging).unwrap();
+        let (archive, sealed) = (staging.join("backup.zip"), staging.join("backup.enc"));
+        create_archive(&backup, &archive, |_| true).unwrap();
+        let legacy = [5; BACKUP_KEY_BYTES];
+        crypto::encrypt_file(&archive, &sealed, &legacy).unwrap();
+        let id = uuid::Uuid::new_v4().to_string();
+        let record = json!({
+            "id": id, "label": null, "storage_key": "k",
+            "checksum": hash_file(&sealed).unwrap().1, "size_bytes": 1,
+            "backup_created_at": "2026-12-02T12:00:00Z", "uploaded_at": "2026-12-02T12:00:00Z",
+            "status": "complete", "client_device_id": null, "metadata_json": null,
+        });
+        let (address, served) = serve_bytes(vec![
+            ("200 OK", record.to_string().into_bytes()),
+            ("200 OK", fs::read(&sealed).unwrap()),
+            ("500 Internal Server Error", b"{}".to_vec()),
+        ]);
+        let key = AccountKey::keeping(&legacy).unwrap();
+        let online = crate::cloud::fake::signed_in(&address, "account", &key);
+        let desktop = crate::backup::testing::Pc::new("desktop-cover");
+        desktop.act();
+
+        let (db, assets, context) = (&desktop.db, &desktop.assets, &desktop.context);
+        restore_remote_backup(db, assets, context, &Cloud(&online), &id, false).unwrap();
+        assert_eq!(served.join().unwrap().len(), 3);
+        let missed = db.with_conn(missed_images).unwrap();
+        let noted: Vec<(&str, &str, u64)> = missed
+            .iter()
+            .map(|image| (image.path.as_str(), image.blob_id.as_str(), image.bytes))
+            .collect();
+        assert_eq!(noted, [(path.as_str(), blob_id.as_str(), 5)]);
+    }
+
+    #[test]
+    fn missed_images_filled_later() {
+        use crate::cloud::fake::serve_bytes;
+        use crate::cloud::keys::AccountKey;
+        use crate::db::repo::{game_assets, games};
+        use sha2::{Digest, Sha256};
+
+        let (root, _context, db, assets) = pc("fill-in");
+        let game = games::create_game(
+            &db,
+            &crate::db::models::CreateGame {
+                title: "Hades".into(),
+                executable_path: None,
+                install_folder: None,
+                launcher_source: None,
+            },
+        )
+        .unwrap();
+        let target = |name: &str| assets.cache_dir().join(&game.id).join(name);
+        for name in ["cover.jpg", "banner.jpg"] {
+            let cache_path = target(name).to_string_lossy().into_owned();
+            game_assets::create_asset(
+                &db,
+                &game.id,
+                "cover",
+                "cloud",
+                name,
+                Some(&cache_path),
+                None,
+            )
+            .unwrap();
+        }
+        let image = |name: &str, blob: char, content: &[u8]| MissedImage {
+            path: format!("{ASSET_CACHE_DIR}/{}/{name}", game.id),
+            blob_id: blob.to_string().repeat(64),
+            bytes: content.len() as u64,
+            sha256: crate::hex::encode(&Sha256::digest(content)),
+        };
+        // The cover comes, the banner fails again, and the game lost the icon.
+        let missed = [
+            image("cover.jpg", 'a', b"cover"),
+            image("banner.jpg", 'b', b"banner"),
+            image("icon.png", 'c', b"icon"),
+        ];
+        note_missed(&db, &missed).unwrap();
+        let key = AccountKey::new().unwrap();
+        let plain = root.join("cover-plain");
+        fs::write(&plain, b"cover").unwrap();
+        let sealed = root.join("cover-sealed");
+        let online = crate::cloud::fake::signed_in("http://127.0.0.1:9", "account", &key);
+        Keys::of(&Cloud(&online))
+            .unwrap()
+            .seal(&plain, &sealed, |account| {
+                crypto::artwork_context(account, &missed[0].blob_id)
+            })
+            .unwrap();
+        let (address, served) = serve_bytes(vec![
+            ("200 OK", fs::read(&sealed).unwrap()),
+            ("500 Internal Server Error", b"{}".to_vec()),
+        ]);
+        let online = crate::cloud::fake::signed_in(&address, "account", &key);
+
+        assert_eq!(fill_in_artwork(&db, &assets, &Cloud(&online)), 1);
+        assert_eq!(served.join().unwrap().len(), 2);
+        assert_eq!(fs::read(target("cover.jpg")).unwrap(), b"cover");
+        assert!(!target("banner.jpg").exists());
+        assert_eq!(db.with_conn(missed_images).unwrap(), [missed[1].clone()]);
+        let left: Vec<_> = fs::read_dir(assets.cache_dir().join(&game.id))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(left, ["cover.jpg"]);
     }
 
     /// A complete backup the server took at `uploaded_at`.
