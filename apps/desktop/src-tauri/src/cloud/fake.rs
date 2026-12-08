@@ -3,12 +3,38 @@
 
 //! A server on this PC for tests that answers requests in turn.
 
-use std::io::{Read, Write};
-use std::net::TcpListener;
+use std::io::{ErrorKind, Read, Write};
+use std::net::{TcpListener, TcpStream};
 use std::sync::Arc;
 use std::thread;
+use std::time::{Duration, Instant};
 
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
+
+/// How long the server waits for the next request, so a test whose code
+/// sends fewer than it answers fails instead of hanging.
+const NEXT_REQUEST_WAIT: Duration = Duration::from_secs(10);
+
+/// The next connection, or None once none came in `NEXT_REQUEST_WAIT`.
+fn next_connection(listener: &TcpListener) -> Option<TcpStream> {
+    listener.set_nonblocking(true).unwrap();
+    let deadline = Instant::now() + NEXT_REQUEST_WAIT;
+    loop {
+        match listener.accept() {
+            Ok((stream, _)) => {
+                stream.set_nonblocking(false).unwrap();
+                return Some(stream);
+            }
+            Err(error) if error.kind() == ErrorKind::WouldBlock => {
+                if Instant::now() >= deadline {
+                    return None;
+                }
+                thread::sleep(Duration::from_millis(1));
+            }
+            Err(error) => panic!("the test server could not take a connection: {error}"),
+        }
+    }
+}
 
 /// One request as the fake server got it.
 pub struct Request {
@@ -76,7 +102,9 @@ pub fn serve_fn(
     let served = thread::spawn(move || {
         let mut requests = Vec::new();
         for _ in 0..count {
-            let (mut stream, _) = listener.accept().unwrap();
+            let Some(mut stream) = next_connection(&listener) else {
+                break;
+            };
             requests.push(read_request(&mut stream));
             let (status, body) = answer(&requests);
             write_answer(&mut stream, status, body.as_bytes());
@@ -107,17 +135,16 @@ fn answer(
     let address = format!("http://{}", listener.local_addr().unwrap());
     let answers = answers(&address);
     let served = thread::spawn(move || {
-        answers
-            .into_iter()
-            .enumerate()
-            .map(|(index, (status, body))| {
-                let (mut stream, _) = listener.accept().unwrap();
-                let request = read_request(&mut stream);
-                meanwhile(index);
-                write_answer(&mut stream, status, &body);
-                request
-            })
-            .collect()
+        let mut requests = Vec::new();
+        for (index, (status, body)) in answers.into_iter().enumerate() {
+            let Some(mut stream) = next_connection(&listener) else {
+                break;
+            };
+            requests.push(read_request(&mut stream));
+            meanwhile(index);
+            write_answer(&mut stream, status, &body);
+        }
+        requests
     });
     (address, served)
 }
@@ -200,7 +227,9 @@ pub fn serve_tls_for(
         let mut requests = Vec::new();
         let mut next = answers.next();
         while let Some((status, body)) = &next {
-            let (stream, _) = listener.accept().unwrap();
+            let Some(stream) = next_connection(&listener) else {
+                break;
+            };
             let connection = rustls::ServerConnection::new(Arc::clone(&config)).unwrap();
             let mut tls = rustls::StreamOwned::new(connection, stream);
             let Some(request) = try_read_request(&mut tls) else {
