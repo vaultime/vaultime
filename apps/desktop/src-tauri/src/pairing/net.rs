@@ -1,11 +1,51 @@
 // SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The tables this device's networks at home are read from, as each system
-//! tells them without a permission: the addresses of its links, its
-//! default routes and the hardware addresses of its neighbors.
+//! The networks at home this device is in, as the system tells them
+//! without a permission: its private address in each, the prefix of that
+//! network and the hardware address of its router. A network counts only
+//! where the system sends traffic for the internet through a router in it,
+//! which leaves out tunnels, whose routes name no router, and the adapters
+//! of virtual machines, which have no route of that kind.
 
-use std::net::Ipv4Addr;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
+
+/// One network at home this device is in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HomeNet {
+    /// This device's address in it.
+    pub address: Ipv4Addr,
+    /// The length of the network's prefix.
+    pub prefix: u8,
+    /// The hardware address of its router, none where the system does not
+    /// tell it without a permission.
+    pub router: Option<[u8; 6]>,
+}
+
+/// The prefixes a network at home may have. Longer ones are links between
+/// two devices, which send no broadcast.
+const PREFIXES: std::ops::RangeInclusive<u8> = 1..=30;
+
+fn mask(prefix: u8) -> u32 {
+    u32::MAX.checked_shl(32 - u32::from(prefix)).unwrap_or(0)
+}
+
+impl HomeNet {
+    /// Whether `address` lies in this network.
+    pub fn contains(&self, address: Ipv4Addr) -> bool {
+        (u32::from(address) ^ u32::from(self.address)) & mask(self.prefix) == 0
+    }
+
+    /// The network's own address, its first.
+    pub fn network(&self) -> Ipv4Addr {
+        Ipv4Addr::from(u32::from(self.address) & mask(self.prefix))
+    }
+
+    /// The address that reaches every device of the network.
+    pub fn broadcast(&self) -> Ipv4Addr {
+        Ipv4Addr::from(u32::from(self.address) | !mask(self.prefix))
+    }
+}
 
 /// An IPv4 address of a link of this device.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -28,6 +68,76 @@ struct Neighbor {
     link: u32,
     address: Ipv4Addr,
     hardware: [u8; 6],
+}
+
+/// The networks at home among `interfaces`: a private address on a link
+/// whose default route goes through a router in its network.
+fn home(interfaces: &[Interface], routes: &[Route], neighbors: &[Neighbor]) -> Vec<HomeNet> {
+    let mut found = Vec::new();
+    for interface in interfaces {
+        if !interface.address.is_private() || !PREFIXES.contains(&interface.prefix) {
+            continue;
+        }
+        let net = HomeNet {
+            address: interface.address,
+            prefix: interface.prefix,
+            router: None,
+        };
+        let Some(route) = routes.iter().find(|route| {
+            route.link == interface.link
+                && net.contains(route.gateway)
+                && ![net.address, net.network(), net.broadcast()].contains(&route.gateway)
+        }) else {
+            continue;
+        };
+        let hardware = neighbors
+            .iter()
+            .find(|neighbor| neighbor.link == route.link && neighbor.address == route.gateway)
+            .map(|neighbor| neighbor.hardware)
+            .filter(|hardware| *hardware != [0; 6] && hardware[0] & 1 == 0);
+        let net = HomeNet {
+            router: hardware,
+            ..net
+        };
+        if !found.contains(&net) {
+            found.push(net);
+        }
+    }
+    found
+}
+
+/// The networks at home this device is in now.
+pub fn home_networks() -> Vec<HomeNet> {
+    let (interfaces, routes, neighbors) = system::read();
+    home(&interfaces, &routes, &neighbors)
+}
+
+/// An address in a range no network routes, to find the one this device
+/// sends from toward the internet without sending anything.
+const OUTSIDE: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1)), 9);
+
+/// The address this device sends from to reach `to`, found without sending
+/// anything.
+pub fn source_toward(to: SocketAddr) -> Option<Ipv4Addr> {
+    let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).ok()?;
+    socket.connect(to).ok()?;
+    match socket.local_addr().ok()?.ip() {
+        IpAddr::V4(address) => Some(address),
+        IpAddr::V6(_) => None,
+    }
+}
+
+/// This PC's address in the network at home a code names: the one it sends
+/// from toward the internet where that lies in a network at home, as a
+/// tunnel that takes all traffic does not, else that of the first one.
+pub fn home_address() -> Option<Ipv4Addr> {
+    let homes = home_networks();
+    let outward = source_toward(OUTSIDE);
+    homes
+        .iter()
+        .find(|net| Some(net.address) == outward)
+        .or_else(|| homes.first())
+        .map(|net| net.address)
 }
 
 /// The prefix length of `netmask`, none for one whose ones do not lead.
@@ -499,6 +609,14 @@ mod tests {
 
     const ROUTER: [u8; 6] = [0x3c, 0xa6, 0x2f, 0x10, 0x20, 0x30];
 
+    fn interface(link: u32, address: [u8; 4], prefix: u8) -> Interface {
+        Interface {
+            link,
+            address: Ipv4Addr::from(address),
+            prefix,
+        }
+    }
+
     fn route(link: u32, gateway: [u8; 4]) -> Route {
         Route {
             link,
@@ -507,10 +625,85 @@ mod tests {
     }
 
     #[test]
-    fn a_netmask_reads_as_its_prefix() {
+    fn a_network_knows_its_range() {
+        let net = HomeNet {
+            address: Ipv4Addr::new(192, 168, 68, 57),
+            prefix: 22,
+            router: None,
+        };
+        assert_eq!(net.network(), Ipv4Addr::new(192, 168, 68, 0));
+        assert_eq!(net.broadcast(), Ipv4Addr::new(192, 168, 71, 255));
+        assert!(net.contains(Ipv4Addr::new(192, 168, 70, 3)));
+        assert!(!net.contains(Ipv4Addr::new(192, 168, 72, 3)));
         assert_eq!(prefix_of(Ipv4Addr::new(255, 255, 252, 0)), Some(22));
         assert_eq!(prefix_of(Ipv4Addr::new(255, 0, 255, 0)), None);
         assert_eq!(prefix_of(Ipv4Addr::UNSPECIFIED), Some(0));
+    }
+
+    #[test]
+    fn only_a_private_link_whose_default_route_has_a_router_in_it_is_at_home() {
+        let interfaces = [
+            interface(1, [192, 168, 1, 30], 24),
+            // A tunnel that takes all traffic routes without a router.
+            interface(2, [10, 8, 0, 2], 24),
+            // A virtual machine's adapter has no default route.
+            interface(3, [172, 22, 0, 1], 20),
+            // A mesh network's address is no private one.
+            interface(4, [100, 101, 102, 103], 10),
+            interface(5, [10, 0, 0, 7], 8),
+            // A router outside the link's network does not count.
+            interface(6, [192, 168, 9, 4], 24),
+        ];
+        let routes = [
+            route(1, [192, 168, 1, 1]),
+            route(4, [100, 64, 0, 1]),
+            route(5, [10, 0, 0, 1]),
+            route(6, [192, 168, 10, 1]),
+        ];
+        let neighbors = [Neighbor {
+            link: 1,
+            address: Ipv4Addr::new(192, 168, 1, 1),
+            hardware: ROUTER,
+        }];
+        let found = home(&interfaces, &routes, &neighbors);
+        assert_eq!(
+            found,
+            [
+                HomeNet {
+                    address: Ipv4Addr::new(192, 168, 1, 30),
+                    prefix: 24,
+                    router: Some(ROUTER),
+                },
+                HomeNet {
+                    address: Ipv4Addr::new(10, 0, 0, 7),
+                    prefix: 8,
+                    router: None,
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn a_router_is_known_only_by_a_hardware_address_of_its_own() {
+        let interfaces = [interface(1, [192, 168, 1, 30], 24)];
+        let routes = [route(1, [192, 168, 1, 1])];
+        for hardware in [[0; 6], [0xff; 6], [0x01, 0, 0x5e, 0, 0, 1]] {
+            let neighbors = [Neighbor {
+                link: 1,
+                address: Ipv4Addr::new(192, 168, 1, 1),
+                hardware,
+            }];
+            assert_eq!(home(&interfaces, &routes, &neighbors)[0].router, None);
+        }
+        // Nor by a neighbor of the same address on another link.
+        let neighbors = [Neighbor {
+            link: 2,
+            address: Ipv4Addr::new(192, 168, 1, 1),
+            hardware: ROUTER,
+        }];
+        assert_eq!(home(&interfaces, &routes, &neighbors)[0].router, None);
+        // A link between two devices is none at home.
+        assert!(home(&[interface(1, [192, 168, 1, 30], 31)], &routes, &[]).is_empty());
     }
 
     #[test]
@@ -623,16 +816,21 @@ mod tests {
     }
 
     #[test]
-    fn this_pc_reads_its_links_and_routes() {
+    fn this_pc_reads_its_links_and_routes_and_its_networks_without_loopback() {
         // A machine that reaches outside has a link and a route, which a
         // reader that fails reads as none. A phone reads its networks from
         // Android instead.
-        let outside = std::net::UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))
-            .and_then(|socket| socket.connect((Ipv4Addr::new(192, 0, 2, 1), 9)));
-        if cfg!(not(target_os = "android")) && outside.is_ok() {
+        if cfg!(not(target_os = "android")) && source_toward(OUTSIDE).is_some() {
             let (interfaces, routes, _) = system::read();
             assert!(!interfaces.is_empty(), "no link read");
             assert!(!routes.is_empty(), "no default route read");
+        }
+        // Whatever network the machine is in, none at home is loopback, and
+        // the address a code names is one of them.
+        let homes = home_networks();
+        assert!(homes.iter().all(|net| net.address.is_private()));
+        if let Some(address) = home_address() {
+            assert!(homes.iter().any(|net| net.address == address));
         }
     }
 }

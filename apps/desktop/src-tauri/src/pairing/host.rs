@@ -9,13 +9,14 @@
 //! waits for the one before it of the same guest to merge.
 
 use std::cell::RefCell;
-use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream, UdpSocket};
+use std::net::{SocketAddr, TcpStream};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use chrono::Utc;
 
 use super::device::Local;
+use super::net::home_address;
 use super::pins::{self, Pin};
 use super::sync::{self, Hello, UNPAIRED};
 use super::turns::{Turn, Turns};
@@ -29,10 +30,6 @@ use crate::constants::{
     PAIRING_SYNC_QUEUE_SECS, PAIRING_SYNCS_AT_ONCE,
 };
 use crate::error::{Result, VaultimeError};
-
-/// An address in a range no network routes, to find the one this PC sends
-/// from without sending anything.
-const PROBE: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1)), 9);
 
 static HANDSHAKES: AtomicUsize = AtomicUsize::new(0);
 static SYNCS: AtomicUsize = AtomicUsize::new(0);
@@ -67,19 +64,6 @@ fn queue_wait() -> Duration {
         return wait;
     }
     Duration::from_secs(PAIRING_SYNC_QUEUE_SECS)
-}
-
-/// This PC's address in the network at home: the one it sends from on its
-/// default route, when that is a private one. Mesh VPN ranges and link-local
-/// addresses are left out, and so are adapters without a default route,
-/// like those of virtual machines.
-pub fn home_address() -> Option<Ipv4Addr> {
-    let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).ok()?;
-    socket.connect(PROBE).ok()?;
-    match socket.local_addr().ok()?.ip() {
-        IpAddr::V4(address) if address.is_private() => Some(address),
-        _ => None,
-    }
 }
 
 /// The port this PC listens on, picked once from a range most programs

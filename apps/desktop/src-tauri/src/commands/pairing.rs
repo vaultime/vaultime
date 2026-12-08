@@ -68,7 +68,7 @@ fn open(local: &Arc<Local>) -> Result<OpenedPairing, VaultimeError> {
 
     use crate::pairing::host;
 
-    let address = host::home_address().ok_or_else(|| {
+    let address = crate::pairing::net::home_address().ok_or_else(|| {
         VaultimeError::Offline(
             concat!(
                 "This ",

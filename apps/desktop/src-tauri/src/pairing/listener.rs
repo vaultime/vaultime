@@ -15,7 +15,8 @@ use std::time::{Duration, Instant};
 use log::{info, warn};
 
 use super::device::Local;
-use super::host::{self, home_address, port};
+use super::host::{self, port};
+use super::net::home_address;
 use super::{pair, pins};
 use crate::constants::{
     PAIRING_ADDRESS_CHECK_SECS, PAIRING_GUEST_LISTEN_TICK_MS, PAIRING_HANDSHAKE_SECS,
