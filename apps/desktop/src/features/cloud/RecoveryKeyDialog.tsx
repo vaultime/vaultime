@@ -62,6 +62,7 @@ export function RecoveryKeyDialog() {
             recoveryKey={recoveryKey.key}
             replaced={recoveryKey.replaced}
             exposed={recoveryKey.exposed}
+            pending={recoveryKey.pending}
             onDone={dismissRecoveryKey}
           />
         )}
@@ -75,12 +76,14 @@ export function RecoveryKeyContent({
   recoveryKey,
   replaced,
   exposed,
+  pending = false,
   onDone,
   kind = "account",
 }: {
   recoveryKey: string;
   replaced: boolean;
   exposed: string | null;
+  pending?: boolean;
   onDone: () => void;
   kind?: RecoveryKind;
 }) {
@@ -120,7 +123,9 @@ export function RecoveryKeyContent({
         <DialogTitle>{text.title}</DialogTitle>
         <DialogDescription>
           {text.opens} Vaultime shows it only this once.
-          {replaced && ` ${text.replaced}`}
+          {pending
+            ? " The server's answer got lost, so it works only once Vaultime finished. Keep it anyway."
+            : replaced && ` ${text.replaced}`}
         </DialogDescription>
       </DialogHeader>
       {exposed && !shownAnyway ? (

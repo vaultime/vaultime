@@ -9,6 +9,7 @@
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use chrono::{DateTime, Utc};
 use reqwest::{Method, StatusCode};
@@ -227,11 +228,16 @@ pub fn new_password_problem(password: &str) -> Option<String> {
 
 // What a change the server makes once says when its answer got lost and
 // Vaultime could not tell whether it went through.
-const SIGN_UP_UNKNOWN: &str = "the server's answer got lost and the server did not answer \
-    again, so the account may have been made. Try to sign in with it, and if that works, make \
-    a new recovery key.";
+const SIGN_UP_UNSETTLED: &str = "the server's answer got lost and the server did not answer \
+    again, so Vaultime could not tell whether it made the account. Keep the recovery key it \
+    showed, which is the account's if it did, and pick Create account again once the server \
+    answers: Vaultime then finishes the account with the same keys.";
+const SIGN_UP_SIGN_IN_LATER: &str = "the server made the account, but this device could not sign \
+    in to it yet. Pick Create account again to sign in.";
 const SIGN_UP_LOST: &str = "the server's answers got lost, and it holds no such account yet. \
     Pick Create account again once the server answers.";
+const SIGN_UP_FIRST_PASSWORD: &str = "the server made this account with the password you typed \
+    the first time. Type that one again to finish the account.";
 const MOVE_LOST: &str = "the server's answer got lost, so the account may have moved. \
     Try again, and if Vaultime says it moved, sign in with the new password and make a new \
     recovery key.";
@@ -239,6 +245,25 @@ const PASSWORD_LOST: &str = "the server's answer got lost, so the password may h
     If the old one no longer works, use the new one.";
 const RECOVERY_KEY_LOST: &str = "the server's answer got lost, so the recovery key you saved \
     may no longer work. Make a new one now.";
+
+/// A recovery key to show once.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+pub struct ShownKey {
+    pub key: String,
+    /// What is not finished yet and what to do, when the server's answer
+    /// got lost before Vaultime could finish. None once the key works.
+    pub unsettled: Option<String>,
+}
+
+impl ShownKey {
+    fn of(recovery: &RecoveryKey, unsettled: Option<&str>) -> Self {
+        Self {
+            key: recovery.display(),
+            unsettled: unsettled.map(str::to_owned),
+        }
+    }
+}
 
 /// The keys of a new account, made once, so a change sent again after its
 /// answer got lost sends the same.
@@ -264,6 +289,11 @@ impl NewAccount {
             },
             recovery: RecoveryKey::new()?,
         })
+    }
+
+    /// Whether these keys came from `password`.
+    fn of_password(&self, password: &str) -> Result<bool> {
+        Ok(stretch(password, &self.settings)?.login_key == self.keys.login_key)
     }
 
     fn body<'a>(&self, device: &'a ThisDevice) -> Result<NewKeys<'a>> {
@@ -320,8 +350,34 @@ fn landed(server: &Server, username: &str, settings: &KdfSettings) -> Landed {
     }
 }
 
+/// A change whose answer got lost before Vaultime could tell whether the
+/// server made it, kept while Vaultime runs, so trying again checks first
+/// and finishes it with the same keys.
+enum Unsettled {
+    SignUp {
+        server: String,
+        username: String,
+        account: Box<NewAccount>,
+    },
+}
+
+#[cfg(not(test))]
+fn unsettled() -> MutexGuard<'static, Option<Unsettled>> {
+    static UNSETTLED: Mutex<Option<Unsettled>> = Mutex::new(None);
+    UNSETTLED.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The same for each test thread, as each keeps a credential store of its own.
+#[cfg(test)]
+fn unsettled() -> MutexGuard<'static, Option<Unsettled>> {
+    thread_local! {
+        static UNSETTLED: &'static Mutex<Option<Unsettled>> = Box::leak(Box::default());
+    }
+    UNSETTLED.with(|unsettled| unsettled.lock().unwrap_or_else(PoisonError::into_inner))
+}
+
 /// Makes an account with new keys and signs this device in. Returns the
-/// recovery key to show once.
+/// recovery key, failing while the account is not finished.
 pub fn sign_up(
     address: &str,
     username: &str,
@@ -329,11 +385,64 @@ pub fn sign_up(
     signup_code: Option<&str>,
     device: &ThisDevice,
 ) -> Result<String> {
+    let shown = sign_up_shown(address, username, password, signup_code, device)?;
+    match shown.unsettled {
+        None => Ok(shown.key),
+        Some(unsettled) => Err(VaultimeError::Offline(unsettled)),
+    }
+}
+
+/// The same, with the recovery key to show once also when the account is
+/// not finished. A sign-up whose answer got lost before Vaultime could tell
+/// whether the server made the account is finished by the next one with
+/// the same server, username and password.
+pub fn sign_up_shown(
+    address: &str,
+    username: &str,
+    password: &str,
+    signup_code: Option<&str>,
+    device: &ThisDevice,
+) -> Result<ShownKey> {
     store_answers()?;
     let server = Server::new(address)?;
     let username = username.trim();
     let signup_code = signup_code.map(str::trim).filter(|code| !code.is_empty());
-    let account = NewAccount::new(password, None)?;
+    let taken = unsettled().take();
+    let begun = match taken {
+        Some(Unsettled::SignUp {
+            server: at,
+            username: named,
+            account,
+        }) if at == server.address() && named == username => Some(account),
+        other => {
+            *unsettled() = other;
+            None
+        }
+    };
+    let account = match begun {
+        Some(account) => {
+            let same = account.of_password(password)?;
+            match account.landed(&server, username) {
+                Landed::Yes if same => return finish_sign_up(&server, username, device, account),
+                Landed::No if same => account,
+                Landed::No => Box::new(NewAccount::new(password, None)?),
+                Landed::Yes => {
+                    keep_sign_up(&server, username, account);
+                    return Err(VaultimeError::Invalid(SIGN_UP_FIRST_PASSWORD.into()));
+                }
+                Landed::Unknown => {
+                    let shown = ShownKey::of(&account.recovery, Some(SIGN_UP_UNSETTLED));
+                    keep_sign_up(&server, username, account);
+                    return if same {
+                        Ok(shown)
+                    } else {
+                        Err(VaultimeError::Offline(SIGN_UP_UNSETTLED.into()))
+                    };
+                }
+            }
+        }
+        None => Box::new(NewAccount::new(password, None)?),
+    };
     let body = SignUp {
         keys: account.body(device)?,
         username,
@@ -350,7 +459,7 @@ pub fn sign_up(
         let landed = match once {
             Once::Answered(Ok(reply)) => {
                 keep_session(&server, reply, &account.key)?;
-                return Ok(account.recovery.display());
+                return Ok(ShownKey::of(&account.recovery, None));
             }
             // The first may have come through late.
             Once::Answered(Err(refusal)) if sent > 0 => match account.landed(&server, username) {
@@ -361,15 +470,43 @@ pub fn sign_up(
             Once::Lost(_) => account.landed(&server, username),
         };
         match landed {
-            Landed::Yes => {
-                account.sign_in(&server, username, device)?;
-                return Ok(account.recovery.display());
-            }
+            Landed::Yes => return finish_sign_up(&server, username, device, account),
             Landed::No => {}
-            Landed::Unknown => return Err(VaultimeError::Offline(SIGN_UP_UNKNOWN.into())),
+            Landed::Unknown => {
+                let shown = ShownKey::of(&account.recovery, Some(SIGN_UP_UNSETTLED));
+                keep_sign_up(&server, username, account);
+                return Ok(shown);
+            }
         }
     }
+    keep_sign_up(&server, username, account);
     Err(VaultimeError::Offline(SIGN_UP_LOST.into()))
+}
+
+/// Signs this device in to the account a sign-up made, whose answer got lost.
+fn finish_sign_up(
+    server: &Server,
+    username: &str,
+    device: &ThisDevice,
+    account: Box<NewAccount>,
+) -> Result<ShownKey> {
+    match account.sign_in(server, username, device) {
+        Ok(()) => Ok(ShownKey::of(&account.recovery, None)),
+        Err(error) => {
+            log::warn!("the account was made, but signing in to it failed: {error}");
+            let shown = ShownKey::of(&account.recovery, Some(SIGN_UP_SIGN_IN_LATER));
+            keep_sign_up(server, username, account);
+            Ok(shown)
+        }
+    }
+}
+
+fn keep_sign_up(server: &Server, username: &str, account: Box<NewAccount>) {
+    *unsettled() = Some(Unsettled::SignUp {
+        server: server.address().to_owned(),
+        username: username.to_owned(),
+        account,
+    });
 }
 
 /// The keys of a new account, as a sign-up and a move from 0.7 send them.
@@ -754,6 +891,8 @@ pub fn new_recovery_key(password: &str) -> Result<String> {
 /// Signs this device out and forgets its keys. The server ends the session
 /// when it can be reached.
 pub fn sign_out() -> Result<()> {
+    // A change begun before is the player's to leave behind.
+    *unsettled() = None;
     // Forgotten first, so a renewal that ends meanwhile ends its own tokens.
     // A server that cannot be reached hears of it later.
     if let Some(ended) = session::forget()? {
@@ -959,7 +1098,9 @@ mod tests {
     #[test]
     fn a_new_account_signs_itself_and_keeps_its_sign_in() {
         let (address, served) = serve(vec![("201 Created", session_reply("anna"))]);
-        let recovery = sign_up(&address, " Anna ", PASSWORD, Some(" code "), &device()).unwrap();
+        let shown = sign_up_shown(&address, " Anna ", PASSWORD, Some(" code "), &device()).unwrap();
+        assert_eq!(shown.unsettled, None);
+        let recovery = shown.key;
         assert!(RecoveryKey::parse(&recovery).is_some());
 
         let requests = served.join().unwrap();
@@ -1344,11 +1485,12 @@ mod tests {
 
     /// Checks that `shown` is the recovery key of the account the first
     /// request of `requests` made, and that this device is signed in to it.
-    fn signed_up_with(shown: &str, requests: &[Request]) {
+    fn signed_up_with(shown: &ShownKey, requests: &[Request]) {
+        assert_eq!(shown.unsettled, None);
         let sent = requests[0].json();
         let opened = AccountKey::open_recovery_wrap(
             sent["recovery_wrap"].as_str().unwrap(),
-            &RecoveryKey::parse(shown).unwrap(),
+            &RecoveryKey::parse(&shown.key).unwrap(),
             sent["key_id"].as_str().unwrap(),
         );
         assert!(opened == Some(session::Online::open().unwrap().key));
@@ -1358,7 +1500,7 @@ mod tests {
     fn lost_sign_up_signs_in() {
         // A proxy that gave up waiting for the server's answer.
         let (address, served) = serve_fn(4, made_account(vec!["504 Gateway Timeout"], 1));
-        let shown = sign_up(&address, "anna", PASSWORD, None, &device()).unwrap();
+        let shown = sign_up_shown(&address, "anna", PASSWORD, None, &device()).unwrap();
         let requests = served.join().unwrap();
         assert!(requests[1].head.starts_with("POST /v2/auth/params "));
         assert!(requests[3].head.starts_with("POST /v2/devices/register "));
@@ -1374,7 +1516,7 @@ mod tests {
             ("200 OK", made_up.to_string()),
             ("201 Created", session_reply("anna")),
         ]);
-        let shown = sign_up(&address, "anna", PASSWORD, None, &device()).unwrap();
+        let shown = sign_up_shown(&address, "anna", PASSWORD, None, &device()).unwrap();
         let requests = served.join().unwrap();
         let (first, again) = (requests[0].json(), requests[2].json());
         assert_eq!(
@@ -1385,12 +1527,25 @@ mod tests {
     }
 
     #[test]
-    fn unknown_sign_up_says_so() {
-        let (address, served) = serve(vec![(NO_ANSWER, String::new()), (NO_ANSWER, String::new())]);
-        let error = sign_up(&address, "anna", PASSWORD, None, &device()).unwrap_err();
-        assert!(error.to_string().contains("may have been made"), "{error}");
-        assert_eq!(served.join().unwrap().len(), 2);
+    fn unknown_sign_up_finished_later() {
+        let (address, served) = serve_fn(5, made_account(vec![NO_ANSWER, NO_ANSWER], 1));
+        let unsettled = sign_up_shown(&address, "anna", PASSWORD, None, &device()).unwrap();
+        assert!(unsettled.unsettled.unwrap().contains("could not tell"));
         assert_eq!(session::kept().unwrap(), None);
+        // Trying again asks the server first and finishes with the same keys.
+        let shown = sign_up_shown(&address, " anna ", PASSWORD, None, &device()).unwrap();
+        assert_eq!(shown.key, unsettled.key);
+        signed_up_with(&shown, &served.join().unwrap());
+    }
+
+    #[test]
+    fn sign_up_takes_first_password() {
+        let (address, served) = serve_fn(6, made_account(vec![NO_ANSWER, NO_ANSWER], 2));
+        sign_up_shown(&address, "anna", PASSWORD, None, &device()).unwrap();
+        let error = sign_up_shown(&address, "anna", NEW_PASSWORD, None, &device()).unwrap_err();
+        assert!(error.to_string().contains("first time"), "{error}");
+        let shown = sign_up_shown(&address, "anna", PASSWORD, None, &device()).unwrap();
+        signed_up_with(&shown, &served.join().unwrap());
     }
 
     #[test]

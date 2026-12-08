@@ -17,7 +17,7 @@ const KEY = "7KQ2-M9XT-RAH4-WP3N-ZD8B-VC6F-EJ1G";
 function renderKey(replaced = false, exposed: string | null = null) {
   const dismissRecoveryKey = vi.fn();
   const dialog = (shown: boolean) => {
-    const recoveryKey = shown ? { key: KEY, replaced, exposed } : null;
+    const recoveryKey = shown ? { key: KEY, replaced, exposed, pending: false } : null;
     const cloud = { recoveryKey, dismissRecoveryKey } as unknown as CloudSessionContextValue;
     return (
       <CloudSessionContext.Provider value={cloud}>

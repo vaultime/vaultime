@@ -65,6 +65,7 @@ import type {
   SessionList,
   SessionNote,
   Setting,
+  ShownKey,
   StartNotice,
   SteamPlaytimePreview,
   StepsAsideHint,
@@ -167,8 +168,8 @@ export async function cloudSignUp(
   username: string,
   password: string,
   signupCode: string | null,
-): Promise<string> {
-  return invoke<string>("cloud_sign_up", { server, username, password, signupCode });
+): Promise<ShownKey> {
+  return invoke<ShownKey>("cloud_sign_up", { server, username, password, signupCode });
 }
 
 export async function cloudSignIn(server: string, username: string, password: string): Promise<void> {

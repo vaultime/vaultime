@@ -73,6 +73,8 @@ export interface ShownRecoveryKey {
   replaced: boolean;
   /** Why the window is not kept out of screenshots, so the key stays hidden until the player shows it, or null. */
   exposed: string | null;
+  /** Whether the server's answer got lost before Vaultime could tell that the key works. */
+  pending: boolean;
 }
 
 /** What the pages show of the cloud. */
@@ -427,11 +429,11 @@ export class CloudStore {
    * sets a new password on its own, so the window is out of screenshots and
    * shared screens before its first frame and until it closes.
    */
-  private async showRecoveryKey(key: string, replaced: boolean) {
+  private async showRecoveryKey(key: string, replaced: boolean, pending = false) {
     const exposed = await holdProtection("the key");
     // A key shown meanwhile holds the protection already.
     if (this.state.recoveryKey) void protectWindow(false).catch(() => {});
-    this.set({ recoveryKey: { key, replaced, exposed } });
+    this.set({ recoveryKey: { key, replaced, exposed, pending } });
   }
 
   readonly dismissRecoveryKey = () => {
@@ -447,15 +449,17 @@ export class CloudStore {
 
   /** Makes the account and shows its recovery key. `signupCode` only for a server that asks for one. */
   readonly signUp = async (server: string, username: string, password: string, signupCode: string | null) => {
-    const recoveryKey = await cloudSignUp(server, username, password, signupCode).catch(async (error: unknown) => {
+    const shown = await cloudSignUp(server, username, password, signupCode).catch(async (error: unknown) => {
       // A server that started asking for a code since its check gets the field shown now.
       if (coreErrorKind(error) !== "offline") {
         await this.connectServer(server).catch(logFailure("checking the server again"));
       }
       throw error;
     });
-    // Shown before anything else can fail, as the account exists from here.
-    await this.showRecoveryKey(recoveryKey, false);
+    // Shown before anything else can fail, as the account may exist from here.
+    await this.showRecoveryKey(shown.key, false, shown.unsettled !== null);
+    // The form says what is not finished and what to do.
+    if (shown.unsettled !== null) throw new Error(shown.unsettled);
     await this.signedInAnew();
   };
 

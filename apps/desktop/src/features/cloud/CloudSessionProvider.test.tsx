@@ -315,10 +315,15 @@ describe("signing in and out", () => {
   });
 });
 
+/** What the core hands back for a sign-up, not finished while `unsettled` says why. */
+function shownKey(unsettled: string | null = null) {
+  return { key: "7KQ2-M9XT-RAH4-WP3N-ZD8B-VC6F-EJ1G", unsettled };
+}
+
 describe("the recovery key", () => {
   it("stays in view over any page until the player says they saved it", async () => {
     vi.mocked(cloudAccount).mockResolvedValueOnce(null);
-    vi.mocked(cloudSignUp).mockResolvedValueOnce("7KQ2-M9XT-RAH4-WP3N-ZD8B-VC6F-EJ1G");
+    vi.mocked(cloudSignUp).mockResolvedValueOnce(shownKey());
     const { seen, element } = watch();
     start({ cloud_backup: "true" }, true, element);
     await waitUntil(() => expect(seen.current?.initializing).toBe(false));
@@ -332,7 +337,7 @@ describe("the recovery key", () => {
 
   it("keeps the window out of shared screens from before its first frame until it closes", async () => {
     vi.mocked(cloudAccount).mockResolvedValueOnce(null);
-    vi.mocked(cloudSignUp).mockResolvedValueOnce("7KQ2-M9XT-RAH4-WP3N-ZD8B-VC6F-EJ1G");
+    vi.mocked(cloudSignUp).mockResolvedValueOnce(shownKey());
     let protect = () => {};
     vi.mocked(protectWindow)
       .mockClear()
@@ -359,7 +364,7 @@ describe("the recovery key", () => {
 
   it("hides the key when unprotected", async () => {
     vi.mocked(cloudAccount).mockResolvedValueOnce(null);
-    vi.mocked(cloudSignUp).mockResolvedValueOnce("7KQ2-M9XT-RAH4-WP3N-ZD8B-VC6F-EJ1G");
+    vi.mocked(cloudSignUp).mockResolvedValueOnce(shownKey());
     vi.mocked(protectWindow).mockRejectedValueOnce(new Error("no window"));
     const { seen, element } = watch();
     start({ cloud_backup: "true" }, true, element);
@@ -372,9 +377,27 @@ describe("the recovery key", () => {
     expect(screen.getByRole("dialog").textContent).toContain("7KQ2-M9XT-RAH4-WP3N-ZD8B-VC6F-EJ1G");
   });
 
+  it("shows an unsettled key", async () => {
+    vi.mocked(cloudAccount).mockResolvedValueOnce(null);
+    vi.mocked(cloudSignUp).mockResolvedValueOnce(shownKey("the server's answer got lost."));
+    const { seen, element } = watch();
+    start({ cloud_backup: "true" }, true, element);
+    await waitUntil(() => expect(seen.current?.initializing).toBe(false));
+    let failed: unknown = null;
+    await act(async () => {
+      await seen.current!.signUp(ACCOUNT.server, "player", "four words in a row", null).catch((error) => {
+        failed = error;
+      });
+    });
+    expect(failed).toEqual(new Error("the server's answer got lost."));
+    expect(seen.current?.recoveryKey).toEqual({ key: shownKey().key, replaced: false, exposed: null, pending: true });
+    expect((await screen.findByRole("dialog")).textContent).toContain("works only once Vaultime finished");
+    expect(cloudAccount).toHaveBeenCalledOnce();
+  });
+
   it("shows even when reading the new sign-in fails, as the account exists", async () => {
     vi.mocked(cloudAccount).mockResolvedValueOnce(null);
-    vi.mocked(cloudSignUp).mockResolvedValueOnce("7KQ2-M9XT-RAH4-WP3N-ZD8B-VC6F-EJ1G");
+    vi.mocked(cloudSignUp).mockResolvedValueOnce(shownKey());
     const { seen, element } = watch();
     start({ cloud_backup: "true" }, true, element);
     await waitUntil(() => expect(seen.current?.initializing).toBe(false));

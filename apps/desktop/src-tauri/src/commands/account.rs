@@ -61,9 +61,9 @@ pub async fn cloud_sign_up(
     username: String,
     password: String,
     signup_code: Option<String>,
-) -> Result<String, VaultimeError> {
+) -> Result<account::ShownKey, VaultimeError> {
     on_blocking_pool(move || {
-        account::sign_up(
+        account::sign_up_shown(
             &server,
             &username,
             &password,

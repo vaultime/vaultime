@@ -134,7 +134,7 @@ export function cloudIpc(cmd: string, args: Record<string, unknown>): unknown {
       if (params.get("signup") === "closed") refused("cloud", "this server takes no new accounts");
       if (mockCodeRequired && args.signupCode !== MOCK_SIGNUP_CODE) refused("cloud", "the sign-up code is not right");
       account = signedInAs(String(args.username));
-      return MOCK_RECOVERY_KEY;
+      return { key: MOCK_RECOVERY_KEY, unsettled: null };
     case "cloud_recover":
       reachable();
       if (!sameKey(args.recoveryKey)) refused("invalid", "the username or the recovery key is wrong.");
