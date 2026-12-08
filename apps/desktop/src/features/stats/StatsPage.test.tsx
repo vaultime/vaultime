@@ -36,6 +36,12 @@ describe("the stats page", () => {
     await heading("Last year");
   });
 
+  it("says how long the top game ran", { timeout: 20_000 }, async () => {
+    await openStats();
+    // Each game's share counts the time it ran, which games side by side share.
+    expect(await screen.findByText(/^.+ ran for \d+ % of your playtime\.$/)).toBeTruthy();
+  });
+
   it("heads a view that cannot be read and keeps its steps", { timeout: 20_000 }, async () => {
     await openStats();
     failing.add("get_all_time_play");

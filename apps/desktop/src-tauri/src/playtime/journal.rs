@@ -937,7 +937,8 @@ mod tests {
         let year = year_play(&db, &live, &Berlin, 2026, date("2026-10-08"), now_ms).unwrap();
         for day in &week.days {
             assert_eq!(day.played_ms, stats.played[&day.day], "{}", day.day);
-            assert_eq!(day.played_ms, year.played[&day.day], "{}", day.day);
+            let in_year = year.played_days.iter().find(|each| each.bucket == day.day);
+            assert_eq!(Some(day.played_ms), in_year.map(|each| each.played_ms));
         }
         let played: Vec<i64> = week.days.iter().map(|day| day.played_ms / MINUTE).collect();
         assert_eq!(played, [60, 240, 180]);

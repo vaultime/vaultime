@@ -9,13 +9,14 @@
 import {
   DAY_MS,
   DAYS_PER_WEEK,
+  HOUR_MS,
   SESSION_LONG_MAX_MS,
   SESSION_PLAIN_MAX_MS,
   SESSION_QUICK_MAX_MS,
   SESSION_SHORT_MAX_MS,
 } from "@/lib/constants";
 import { countsAsPlay } from "@/lib/sessions";
-import { parseVaultimeDate, startOfDay, toDayKey } from "@/lib/time";
+import { parseVaultimeDate, startOfDay, toDayKey, weekdayOf } from "@/lib/time";
 import type {
   DayShare,
   Game,
@@ -26,6 +27,7 @@ import type {
   JournalWeekPlay,
   LauncherPlay,
   LauncherTime,
+  PeriodPlay,
   PlayRun,
   RecentPlay,
   RunPiece,
@@ -63,10 +65,18 @@ function runtimeWithin({ session, start, end }: Span, from: number, to: number):
   return overlap > 0 ? Math.round((session.runtime_ms * overlap) / (end - start)) : 0;
 }
 
-/** Time with a game running between `from` and `to`, the densest session counting at each moment. */
-function playedBetween(spans: Span[], from: number, to: number): number {
+/**
+ * Time with a game running between `from` and `to`, the densest session
+ * counting at each moment, or of what `pick` reads from each session.
+ */
+function playedBetween(
+  spans: Span[],
+  from: number,
+  to: number,
+  pick: (session: Session) => number = (session) => session.runtime_ms,
+): number {
   const inside = spans.filter((span) => touches(span, from, to));
-  const untimed = inside.filter((span) => span.end <= span.start).reduce((sum, span) => sum + span.session.runtime_ms, 0);
+  const untimed = inside.filter((span) => span.end <= span.start).reduce((sum, span) => sum + pick(span.session), 0);
   const timed = inside.filter((span) => span.end > span.start);
   const bounds = [...new Set(timed.flatMap((span) => [Math.max(span.start, from), Math.min(span.end, to)]))].sort(
     (a, b) => a - b,
@@ -76,10 +86,43 @@ function playedBetween(spans: Span[], from: number, to: number): number {
     const [a, b] = [bounds[index], bounds[index + 1]];
     const densities = timed
       .filter((span) => span.start <= a && span.end >= b)
-      .map((span) => span.session.runtime_ms / (span.end - span.start));
+      .map((span) => pick(span.session) / (span.end - span.start));
     if (densities.length > 0) played += (b - a) * Math.max(...densities);
   }
   return Math.round(played);
+}
+
+/** The time played between `from` and `to` as `bucket`, games side by side counted once, null without play. */
+function periodPlay(spans: Span[], bucket: string, from: number, to: number): PeriodPlay | null {
+  const played = playedBetween(spans, from, to);
+  if (played <= 0) return null;
+  const active = Math.min(played, playedBetween(spans, from, to, (session) => session.active_ms));
+  return { bucket, played_ms: played, active_ms: active, idle_ms: played - active };
+}
+
+/** The time played in each hour of the week from `from` up to `to`, the same hour of every week added up. */
+function weekPlay(spans: Span[], from: number, to: number): PeriodPlay[] {
+  const hours = new Set<number>();
+  for (const span of spans) {
+    const first = new Date(Math.max(span.start, from));
+    first.setMinutes(0, 0, 0);
+    for (let hour = first.getTime(); hour < Math.min(Math.max(span.end, span.start + 1), to); hour += HOUR_MS) {
+      hours.add(hour);
+    }
+  }
+  const week = new Map<string, PeriodPlay>();
+  for (const hour of hours) {
+    const at = new Date(hour);
+    const key = `${weekdayOf(at)}-${at.getHours()}`;
+    const part = periodPlay(spans, key, hour, hour + HOUR_MS);
+    if (!part) continue;
+    const total = week.get(key) ?? { bucket: key, played_ms: 0, active_ms: 0, idle_ms: 0 };
+    total.played_ms += part.played_ms;
+    total.active_ms += part.active_ms;
+    total.idle_ms += part.idle_ms;
+    week.set(key, total);
+  }
+  return [...week.values()].sort((a, b) => a.bucket.localeCompare(b.bucket));
 }
 
 /** Runs of overlapping parts with their pieces, as the core draws a strip. */
@@ -298,7 +341,7 @@ function playedDays(sessions: Session[], now: number): Set<string> {
 
 /** What `get_year_play` answers for `year`, the launchers of `games` for the time by launcher. */
 export function estimateYearPlay(sessions: Session[], year: number, now = Date.now(), games: Game[] = []): YearPlay {
-  return estimatePlayBetween(sessions, `${year}-01-01`, `${year + 1}-01-01`, now, games);
+  return estimatePlayBetween(sessions, `${year}-01-01`, `${year + 1}-01-01`, now, games, "month");
 }
 
 /** What `get_all_time_play` says: every day from the first session up to today. */
@@ -307,7 +350,14 @@ export function estimateAllTimePlay(sessions: Session[], now = Date.now(), games
     (min, session) => Math.min(min, parseVaultimeDate(session.started_at_wall).getTime()),
     now,
   );
-  return estimatePlayBetween(sessions, toDayKey(new Date(first)), toDayKey(startOfDay(new Date(now), 1)), now, games);
+  return estimatePlayBetween(
+    sessions,
+    toDayKey(new Date(first)),
+    toDayKey(startOfDay(new Date(now), 1)),
+    now,
+    games,
+    "year",
+  );
 }
 
 /**
@@ -329,8 +379,18 @@ function estimateLauncherPlay(sessions: Session[], games: Game[], from: Date, to
     .sort((a, b) => b.runtime_ms - a.runtime_ms);
 }
 
-/** The stats page's numbers for the local days `from` up to but not including `to`, both "2026-01-01". */
-function estimatePlayBetween(sessions: Session[], from: string, to: string, now: number, games: Game[]): YearPlay {
+/**
+ * The stats page's numbers for the local days `from` up to but not
+ * including `to`, both "2026-01-01", by `period`, the months or the years.
+ */
+function estimatePlayBetween(
+  sessions: Session[],
+  from: string,
+  to: string,
+  now: number,
+  games: Game[],
+  period: "month" | "year",
+): YearPlay {
   const days = playedDays(sessions, now);
   const inYear = [...days].filter((day) => day >= from && day < to).sort();
   let longest: Streak | null = null;
@@ -351,16 +411,32 @@ function estimatePlayBetween(sessions: Session[], from: string, to: string, now:
   }
   const spans = sessions.filter(countsAsPlay).map((session) => spanOf(session, now));
   const [start, end] = [parseVaultimeDate(from), parseVaultimeDate(to)];
-  const played: Record<string, number> = {};
+  const dayPlay: PeriodPlay[] = [];
   for (let day = start; day < end; day = startOfDay(day, 1)) {
-    const ms = playedBetween(spans, day.getTime(), startOfDay(day, 1).getTime());
-    if (ms > 0) played[toDayKey(day)] = ms;
+    const part = periodPlay(spans, toDayKey(day), day.getTime(), startOfDay(day, 1).getTime());
+    if (part) dayPlay.push(part);
   }
+  const periods: PeriodPlay[] = [];
+  for (let at = start; at < end; ) {
+    const next =
+      period === "month" ? new Date(at.getFullYear(), at.getMonth() + 1, 1) : new Date(at.getFullYear() + 1, 0, 1);
+    const key =
+      period === "month" ? `${at.getFullYear()}-${String(at.getMonth() + 1).padStart(2, "0")}` : String(at.getFullYear());
+    const part = periodPlay(spans, key, at.getTime(), Math.min(next.getTime(), end.getTime()));
+    if (part) periods.push(part);
+    at = next;
+  }
+  const sum = (pick: (part: PeriodPlay) => number) => dayPlay.reduce((total, part) => total + pick(part), 0);
   return {
     days: estimatePlayTotals(sessions, from, to, "day", null, new Date(now)),
-    hours: estimatePlayTotals(sessions, from, to, "hour_of_week", null, new Date(now)),
     played_ms: playedBetween(spans, start.getTime(), end.getTime()),
-    played,
+    active_ms: sum((part) => part.active_ms),
+    idle_ms: sum((part) => part.idle_ms),
+    played_days: dayPlay,
+    periods,
+    period_games: estimatePlayTotals(sessions, from, to, period, null, new Date(now)),
+    week: weekPlay(spans, start.getTime(), end.getTime()),
+    games: gameTimes(sessions, start, end, now),
     days_played: inYear.length,
     longest_streak: longest,
     current_streak: current,

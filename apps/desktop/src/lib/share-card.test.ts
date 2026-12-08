@@ -17,6 +17,7 @@ import {
   shareChoices,
   shareFileName,
   stackBlocks,
+  topGameNote,
   type ShareGameInfo,
   type ShareOptions,
 } from "./share-card";
@@ -112,6 +113,19 @@ describe("buildShareCard", () => {
     for (const format of SHARE_FORMAT_IDS) {
       expect(gamesFor(card, format)).toHaveLength(SHARE_TOP_GAMES[format]);
     }
+  });
+
+  it("splits the games side by side within the bar", () => {
+    const sessions = [
+      session(at(2026, 3, 1, 20), 120, { id: "elden", game_id: "a" }),
+      session(at(2026, 3, 1, 20), 120, { id: "hades", game_id: "b" }),
+    ];
+    const card = cardFor(sessions)!;
+    expect(card.activeMs).toBe(2 * HOUR_MS);
+    expect(card.games.map((game) => game.share)).toEqual([0.5, 0.5]);
+    // The note counts that time once, and says nothing the bar's halves deny.
+    expect(card.topShare).toBe(1);
+    expect(topGameNote(card)).toBe("The game you played most was active for 100 % of your active time.");
   });
 
   it("gives each game its mark and a hue for a typeset cover", () => {

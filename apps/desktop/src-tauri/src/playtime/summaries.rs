@@ -22,11 +22,11 @@ use crate::db::repo::map_db;
 use crate::db::repo::sessions::row_to_session;
 use crate::error::Result;
 use crate::integrity;
-use crate::playtime::journal::{GameTime, local_day};
+use crate::playtime::journal::{GameTime, game_times, local_day};
 use crate::playtime::slices::slices_from;
 use crate::playtime::totals::{
-    LauncherPlay, PlayTotal, StatsTotals, day_start_ms, day_totals, fill_set_aside,
-    open_session_spans, open_sessions, placed_until, stats_totals,
+    Bucket, LauncherPlay, PeriodPlay, PlayTotal, StatsTotals, day_start_ms, day_totals,
+    fill_set_aside, open_session_spans, open_sessions, placed_until, stats_totals,
 };
 use crate::tracking::live::LiveSessions;
 
@@ -47,13 +47,25 @@ pub struct Streak {
 pub struct YearPlay {
     /// Each game's time per day.
     pub days: Vec<PlayTotal>,
-    /// Each game's time per hour of the week.
-    pub hours: Vec<PlayTotal>,
     /// Clock time with a game running, games side by side counted once.
     pub played_ms: i64,
-    /// The same by local day, "2026-10-05", as the journal's days count it.
-    /// Days without play are left out.
-    pub played: BTreeMap<String, i64>,
+    /// Of that, the time some game was played actively.
+    pub active_ms: i64,
+    /// And the time the games only ran idle.
+    pub idle_ms: i64,
+    /// The time played on each local day with play, "2026-10-05", as the
+    /// journal's days count it, with its active and idle time.
+    pub played_days: Vec<PeriodPlay>,
+    /// The time played in each month of a year, or in each year of all
+    /// time, those without play left out.
+    pub periods: Vec<PeriodPlay>,
+    /// Each game's time in each of those months or years.
+    pub period_games: Vec<PlayTotal>,
+    /// The time played in each hour of the week, the same hour of every week
+    /// added up, as `PlayTotal::bucket` names it.
+    pub week: Vec<PeriodPlay>,
+    /// Each game's time, the most first.
+    pub games: Vec<GameTime>,
     pub days_played: usize,
     /// The longest run of days with play in the year, the earliest on a tie.
     pub longest_streak: Option<Streak>,
@@ -249,7 +261,7 @@ pub fn year_play<Tz: TimeZone>(
 ) -> Result<YearPlay> {
     let first = NaiveDate::from_ymd_opt(year, 1, 1).unwrap_or(today);
     let next = NaiveDate::from_ymd_opt(year + 1, 1, 1).unwrap_or(today);
-    play_between(db, live, tz, (first, next), today, now_ms)
+    play_between(db, live, tz, (first, next), Bucket::Month, today, now_ms)
 }
 
 /// Every day from the first session up to today, for the stats page's all
@@ -267,6 +279,7 @@ pub fn all_time_play<Tz: TimeZone>(
         live,
         tz,
         (first, today + TimeDelta::days(1)),
+        Bucket::Year,
         today,
         now_ms,
     )
@@ -286,21 +299,25 @@ fn first_session_day<Tz: TimeZone>(db: &Database, tz: &Tz) -> Result<Option<Naiv
 }
 
 /// The stats page's numbers for the local days `first` up to but not
-/// including `next`.
+/// including `next`, by `period`, the months or the years.
 fn play_between<Tz: TimeZone>(
     db: &Database,
     live: &LiveSessions,
     tz: &Tz,
     (first, next): (NaiveDate, NaiveDate),
+    period: Bucket,
     today: NaiveDate,
     now_ms: i64,
 ) -> Result<YearPlay> {
     let links = games::links(db)?;
     let StatsTotals {
         days: totals,
-        hours,
         launchers,
-    } = stats_totals(db, live, tz, &links, (first, next), now_ms)?;
+        period_games,
+        played_days: day_play,
+        periods,
+        week,
+    } = stats_totals(db, live, tz, &links, (first, next), period, now_ms)?;
     let played_days: BTreeSet<NaiveDate> = totals
         .days_played()
         .into_iter()
@@ -314,14 +331,20 @@ fn play_between<Tz: TimeZone>(
         *sessions_by_game.entry(shown.clone()).or_default() += 1;
         session_lengths[length_class(shown_runtime(session))] += 1;
     }
+    let sum = |pick: fn(&PeriodPlay) -> i64| day_play.iter().map(pick).sum();
     Ok(YearPlay {
-        hours,
         played_ms: totals.played_ms(),
+        active_ms: sum(|day| day.active_ms),
+        idle_ms: sum(|day| day.idle_ms),
+        games: game_times(&totals),
+        played_days: day_play,
+        periods,
+        period_games,
+        week,
         days_played: played_days.len(),
         longest_streak: longest_run(&played_days),
         current_streak: current_streak(db, live, tz, (today, now_ms), STREAK_FIRST_LOOK_DAYS)?,
         days: totals.games,
-        played: totals.played,
         sessions_count: started.len(),
         sessions_by_game,
         session_lengths,
@@ -406,7 +429,7 @@ pub fn recent_play<Tz: TimeZone>(
     let totals = day_totals(db, live, tz, from, today + TimeDelta::days(1), now_ms)?;
     let started = started_sessions(db, live, tz, from, None, now_ms)?;
     let longest = longest_of(&started);
-    let games = crate::playtime::journal::game_times(&totals);
+    let games = game_times(&totals);
     Ok(RecentPlay {
         played_ms: totals.played_ms(),
         runtime_ms: games.iter().map(|game| game.runtime_ms).sum(),
@@ -579,6 +602,98 @@ mod tests {
         assert_eq!(year.current_streak, 2);
         assert_eq!(year.days_played, 6);
         assert_eq!(year.played_ms, 180 * MINUTE);
+    }
+
+    /// The year 2026 as of 1 October, 12:00 UTC.
+    fn year_2026(db: &Database) -> YearPlay {
+        year_play(
+            db,
+            &LiveSessions::default(),
+            &Berlin,
+            2026,
+            date("2026-10-01"),
+            utc("2026-10-01T12:00:00Z").timestamp_millis(),
+        )
+        .unwrap()
+    }
+
+    /// Each period's time played, active and idle, in minutes.
+    fn minutes(periods: &[PeriodPlay]) -> Vec<(&str, i64, i64, i64)> {
+        periods
+            .iter()
+            .map(|period| {
+                (
+                    period.bucket.as_str(),
+                    period.played_ms / MINUTE,
+                    period.active_ms / MINUTE,
+                    period.idle_ms / MINUTE,
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn periods_count_games_once() {
+        let db = database();
+        let (a, b) = (game(&db, "A"), game(&db, "B"));
+        // 19:00 to 21:00 and 20:00 to 22:00 in Berlin on a Monday.
+        played(&db, &a, "2026-03-02T18:00:00Z", 120);
+        played(&db, &b, "2026-03-02T19:00:00Z", 120);
+        played(&db, &a, "2026-04-01T08:00:00Z", 30);
+        let year = year_2026(&db);
+        assert_eq!(
+            minutes(&year.periods),
+            [("2026-03", 180, 180, 0), ("2026-04", 30, 30, 0)]
+        );
+        assert_eq!(
+            minutes(&year.played_days),
+            [("2026-03-02", 180, 180, 0), ("2026-04-01", 30, 30, 0)]
+        );
+        // The hour both ran counts once.
+        let week = minutes(&year.week);
+        assert!(week.contains(&("0-20", 60, 60, 0)));
+        assert_eq!(week.iter().map(|hour| hour.1).sum::<i64>(), 210);
+        assert_eq!(
+            (year.played_ms, year.active_ms, year.idle_ms),
+            (210 * MINUTE, 210 * MINUTE, 0)
+        );
+        // Each game keeps all of its time.
+        let march: Vec<(&str, i64)> = year
+            .period_games
+            .iter()
+            .filter(|total| total.bucket == "2026-03")
+            .map(|total| (total.game_id.as_str(), total.runtime_ms / MINUTE))
+            .collect();
+        assert_eq!(march.len(), 2);
+        assert!(march.iter().all(|(_, minutes)| *minutes == 120));
+        let games: Vec<i64> = year
+            .games
+            .iter()
+            .map(|time| time.runtime_ms / MINUTE)
+            .collect();
+        assert_eq!(games, [150, 120]);
+    }
+
+    #[test]
+    fn idle_beside_play_counts_active() {
+        use crate::playtime::testing::{Mark, recorded};
+        let db = database();
+        let (a, b) = (game(&db, "A"), game(&db, "B"));
+        played(&db, &a, "2026-03-02T18:00:00Z", 60);
+        // Idle from 19:00 to 20:30 in Berlin, the first hour beside A.
+        recorded(
+            &db,
+            &b,
+            "device",
+            "2026-03-02T18:00:00Z",
+            &[Mark::Check(90, 90, 0)],
+        );
+        let year = year_2026(&db);
+        assert_eq!(minutes(&year.periods), [("2026-03", 90, 60, 30)]);
+        assert_eq!(
+            (year.played_ms, year.active_ms, year.idle_ms),
+            (90 * MINUTE, 60 * MINUTE, 30 * MINUTE)
+        );
     }
 
     #[test]

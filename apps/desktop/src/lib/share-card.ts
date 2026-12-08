@@ -44,7 +44,10 @@ export interface ShareGame {
   title: string | null;
   cover: string | null;
   activeMs: number;
-  /** Share of the year's active time, from 0 to 1. */
+  /**
+   * Share of the active time of all games added up, from 0 to 1, so the
+   * shares of games played side by side never add up to more than the bar.
+   */
   share: number;
   /** Its journal mark, one color or two for art with two. */
   marks: Oklch[];
@@ -81,6 +84,15 @@ export interface ShareCard {
 
 /** The most games any format names. */
 const MOST_GAMES = Math.max(...Object.values(SHARE_TOP_GAMES));
+
+/**
+ * What a card without titles says under the bar of its games: how long the
+ * game played most was active, games side by side counted once. It never
+ * says the game took that share, as the bar splits the time between games.
+ */
+export function topGameNote(card: Pick<ShareCard, "topShare">): string {
+  return `The game you played most was active for ${Math.round(card.topShare * 100)} % of your active time.`;
+}
 
 /** A game the card may name, for the player to leave off or put back. */
 export interface ShareChoice {
@@ -140,7 +152,7 @@ export function buildShareCard({
   options: Pick<ShareOptions, "showGames" | "showPcName" | "mode">;
   now?: Date;
 }): ShareCard | null {
-  if (stats.runtimeMs < MINUTE_MS) return null;
+  if (stats.playedMs < MINUTE_MS) return null;
   const { year } = stats;
 
   // Marks as the stats page gives them, so a game keeps its color.
@@ -152,6 +164,7 @@ export function buildShareCard({
   const markOf = new Map(stats.games.map((game, index) => [game.gameId, parseOklchList(marks[index].fill)]));
 
   const byActive = byActivity(stats);
+  const gamesActiveMs = stats.games.reduce((sum, game) => sum + game.activeMs, 0);
   const shown = (gameId: string) => {
     const info = gameInfo(gameId);
     return info !== undefined && !info.hidden;
@@ -166,7 +179,7 @@ export function buildShareCard({
         title: options.showGames ? info.title : null,
         cover: options.showGames ? info.cover : null,
         activeMs: game.activeMs,
-        share: stats.activeMs > 0 ? game.activeMs / stats.activeMs : 0,
+        share: gamesActiveMs > 0 ? game.activeMs / gamesActiveMs : 0,
         marks: markOf.get(game.gameId) ?? [],
         hue: info.colors[0]?.hue ?? (info.cover ? null : stableHash(info.title) % 360),
       };

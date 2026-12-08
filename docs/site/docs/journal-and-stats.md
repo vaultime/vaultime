@@ -81,7 +81,7 @@ Games
 : The eight games you played most that year, or of all time.
 
 Month by month
-: Each month's hours. Point at a month to see its games.
+: Each month's hours, active below and idle above. Point at a month to see its games.
 
 Year by year
 : Only in All time, in place of the calendar and the months: each year's hours since your first session. Point at a year to see its games. Streaks there run across New Year.
@@ -118,4 +118,4 @@ Look
 
 ### What the stats count
 
-Stats are worked out in quarter hours from each session's record, so time lands on the day and hour it happened. Time a launcher [set aside](counting.md#launchers-that-step-aside) counts nowhere, a session whose time you took out counts nowhere, and playtime imported from Steam stays out because Steam does not say when you played.
+Stats are worked out in quarter hours from each session's record, so time lands on the day and hour it happened. Two games side by side count their shared time once in every time played, the hours at the top, each day, month and year, the hours of the week and the share each game took, while each game's own hours count all of its time. A stretch you played one game while another sat idle counts as active. Time a launcher [set aside](counting.md#launchers-that-step-aside) counts nowhere, a session whose time you took out counts nowhere, and playtime imported from Steam stays out because Steam does not say when you played.

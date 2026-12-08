@@ -3,8 +3,7 @@
 
 import { describe, expect, it } from "vitest";
 import { MINUTE_MS } from "@/lib/constants";
-import { estimateAllTimePlay, estimateYearSessions } from "@/test/play-estimates";
-import { estimatePlayTotals } from "@/test/play-totals";
+import { estimateAllTimePlay, estimateYearPlay } from "@/test/play-estimates";
 import { at, session } from "@/test/sessions";
 import type { Session, YearPlay } from "@/lib/types";
 import { allTimeStats, daysSoFar, heatLevel, shapeOf, yearStats } from "./stats";
@@ -13,19 +12,7 @@ const now = new Date(2026, 8, 30, 21, 0);
 
 /** The stats of `year` with the totals the core would give for `sessions`. */
 function statsFor(sessions: Session[], year = 2026, play: Partial<YearPlay> = {}) {
-  const [from, to] = [`${year}-01-01`, `${year + 1}-01-01`];
-  return yearStats(sessions, year, {
-    days: estimatePlayTotals(sessions, from, to, "day", null, now),
-    hours: estimatePlayTotals(sessions, from, to, "hour_of_week", null, now),
-    played_ms: 0,
-    played: {},
-    days_played: 0,
-    longest_streak: null,
-    current_streak: 0,
-    launchers: [],
-    ...estimateYearSessions(sessions, year),
-    ...play,
-  });
+  return yearStats(sessions, year, { ...estimateYearPlay(sessions, year, now.getTime()), ...play });
 }
 
 describe("allTimeStats", () => {
@@ -63,9 +50,11 @@ describe("yearStats", () => {
       session(at(2026, 3, 2, 20, 30), 60, { game_id: "b" }),
     ]);
     expect(stats.sessionsCount).toBe(2);
-    expect(stats.runtimeMs).toBe(180 * MINUTE_MS);
+    expect(stats.games.reduce((sum, game) => sum + game.runtimeMs, 0)).toBe(180 * MINUTE_MS);
+    expect(stats.playedMs).toBe(150 * MINUTE_MS);
     expect(stats.months[0].activeMs).toBe(60 * MINUTE_MS);
-    expect(stats.months[2].activeMs).toBe(120 * MINUTE_MS);
+    // The half hour both ran counts once.
+    expect(stats.months[2].activeMs).toBe(90 * MINUTE_MS);
     expect(stats.months[2].games.map((game) => game.gameId)).toEqual(["a", "b"]);
     expect(stats.games.map((game) => game.gameId)).toEqual(["b", "a"]);
     expect(stats.games.map((game) => game.sessionsCount)).toEqual([1, 1]);
@@ -84,7 +73,9 @@ describe("yearStats", () => {
   });
 
   it("brightens a day by its time played, as the journal counts the day", () => {
-    const stats = statsFor([], 2026, { played: { "2026-03-02": 90 * MINUTE_MS } });
+    const stats = statsFor([], 2026, {
+      played_days: [{ bucket: "2026-03-02", played_ms: 90 * MINUTE_MS, active_ms: 90 * MINUTE_MS, idle_ms: 0 }],
+    });
     expect(stats.played.get("2026-03-02")).toBe(90 * MINUTE_MS);
     expect(heatLevel(stats.played.get("2026-03-02") ?? 0)).toBe(3);
     expect(heatLevel(stats.played.get("2026-03-03") ?? 0)).toBe(0);
@@ -105,6 +96,43 @@ describe("yearStats", () => {
     const stats = statsFor([session(at(2026, 3, 1, 23, 30), 60)]);
     expect(stats.weekClock[6][23]).toBe(30 * MINUTE_MS);
     expect(stats.weekClock[0][0]).toBe(30 * MINUTE_MS);
+  });
+
+  it("counts games side by side once", () => {
+    const minutes = (played: number, active: number) => ({
+      played_ms: played * MINUTE_MS,
+      active_ms: active * MINUTE_MS,
+      idle_ms: (played - active) * MINUTE_MS,
+    });
+    const game = (bucket: string, gameId: string, runtime: number, active = runtime) => ({
+      bucket,
+      game_id: gameId,
+      runtime_ms: runtime * MINUTE_MS,
+      active_ms: active * MINUTE_MS,
+      idle_ms: (runtime - active) * MINUTE_MS,
+    });
+    // B ran for 90 minutes, 30 of them idle, and A was played through the hour B was played.
+    const stats = statsFor([], 2026, {
+      ...minutes(90, 60),
+      played_days: [{ bucket: "2026-03-02", ...minutes(90, 60) }],
+      days: [game("2026-03-02", "a", 60), game("2026-03-02", "b", 90, 60)],
+      periods: [{ bucket: "2026-03", ...minutes(90, 60) }],
+      period_games: [game("2026-03", "a", 60), game("2026-03", "b", 90, 60)],
+      week: [{ bucket: "0-20", ...minutes(60, 60) }],
+      games: [
+        { game_id: "b", runtime_ms: 90 * MINUTE_MS, active_ms: 60 * MINUTE_MS, idle_ms: 30 * MINUTE_MS },
+        { game_id: "a", runtime_ms: 60 * MINUTE_MS, active_ms: 60 * MINUTE_MS, idle_ms: 0 },
+      ],
+    });
+    expect([stats.playedMs, stats.activeMs, stats.idleMs]).toEqual([90, 60, 30].map((each) => each * MINUTE_MS));
+    expect(stats.months[2]).toMatchObject({ runtimeMs: 90 * MINUTE_MS, activeMs: 60 * MINUTE_MS });
+    expect(stats.months[2].games.map((each) => each.gameId)).toEqual(["b", "a"]);
+    expect(stats.days.get("2026-03-02")).toMatchObject({ runtimeMs: 90 * MINUTE_MS, idleMs: 30 * MINUTE_MS });
+    expect(stats.weekClock[0][20]).toBe(60 * MINUTE_MS);
+    expect(stats.games.map((each) => [each.gameId, each.runtimeMs / MINUTE_MS])).toEqual([
+      ["b", 90],
+      ["a", 60],
+    ]);
   });
 
   it("takes time played and streaks from the core", () => {

@@ -377,7 +377,8 @@ export function StatsPage() {
             <PageSection
               title="Games"
               description={
-                top ? `${titleOf(top.gameId)} took ${percent(top.runtimeMs, stats.runtimeMs)} % of your playtime.` : undefined
+                // Ran, not took, as a game beside it ran through the same time.
+                top ? `${titleOf(top.gameId)} ran for ${percent(top.runtimeMs, stats.playedMs)} % of your playtime.` : undefined
               }
             >
               <div className="mb-3 flex justify-end">
@@ -391,7 +392,7 @@ export function StatsPage() {
                     summary={byGame.get(game.gameId)}
                     cover={covers[game.gameId] ?? null}
                     topMs={top?.runtimeMs ?? 0}
-                    share={percent(game.runtimeMs, stats.runtimeMs)}
+                    share={percent(game.runtimeMs, stats.playedMs)}
                   />
                 ))}
               </ol>

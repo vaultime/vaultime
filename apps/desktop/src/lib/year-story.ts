@@ -228,11 +228,13 @@ function busiestWeek(stats: YearStats, named: (gameId: string) => boolean): Year
   const best = [...weeks.values()].sort((a, b) => b.playedMs - a.playedMs || a.start.getTime() - b.start.getTime())[0];
   if (!best) return null;
   const byGame = new Map<string, number>();
+  // Time some game was active, games side by side once, as the top games share it.
   let activeMs = 0;
   for (const day of best.days) {
-    for (const game of stats.days.get(day)?.games ?? []) {
+    const play = stats.days.get(day);
+    activeMs += play?.activeMs ?? 0;
+    for (const game of play?.games ?? []) {
       byGame.set(game.gameId, (byGame.get(game.gameId) ?? 0) + game.activeMs);
-      activeMs += game.activeMs;
     }
   }
   const games = [...byGame]

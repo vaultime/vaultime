@@ -21,6 +21,7 @@ import {
   calendarGrid,
   gamesFor,
   stackBlocks,
+  topGameNote,
   type ShareCard,
   type ShareGame,
   type ShareOptions,
@@ -699,7 +700,7 @@ class Painter {
     const countSize = scale.year * 0.42;
     const barHeight = Math.max(6, scale.caption * 0.5);
     this.font(GEIST, scale.small, 400);
-    const note = `The game you played most took ${Math.round(card.topShare * 100)} % of your active time.`;
+    const note = topGameNote(card);
     const noteLines = wrapWords(ctx, note, width, 2);
     const height = scale.statLabel * 2 + countSize * 0.74 + scale.gap + barHeight + scale.gap * 0.8 + noteLines.length * scale.small * 1.45;
     return {

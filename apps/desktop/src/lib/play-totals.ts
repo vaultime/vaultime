@@ -69,16 +69,3 @@ export function runtimeByHour(totals: PlayTotal[]): number[] {
 export function mostActiveFirst(a: { activeMs: number; runtimeMs: number }, b: { activeMs: number; runtimeMs: number }) {
   return b.activeMs - a.activeMs || b.runtimeMs - a.runtimeMs;
 }
-
-/** Each game's time over all the totals, the most runtime first. */
-export function sumByGame(totals: PlayTotal[]): GamePlay[] {
-  const games = new Map<string, GamePlay>();
-  for (const total of totals) {
-    const game = games.get(total.game_id) ?? { gameId: total.game_id, runtimeMs: 0, activeMs: 0, idleMs: 0 };
-    game.runtimeMs += total.runtime_ms;
-    game.activeMs += total.active_ms;
-    game.idleMs += total.idle_ms;
-    games.set(total.game_id, game);
-  }
-  return [...games.values()].sort((a, b) => b.runtimeMs - a.runtimeMs);
-}

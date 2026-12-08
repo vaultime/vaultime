@@ -397,10 +397,12 @@ fn copy_spans(
     Ok(spans)
 }
 
-/// Where `Span::amounts` keeps the runtime.
+/// Where `Span::amounts` and the sums of this module keep the runtime.
 const RUNTIME: usize = 0;
-/// Where it keeps the active time.
+/// Where they keep the active time.
 const ACTIVE: usize = 1;
+/// Where they keep the idle time.
+const IDLE: usize = 2;
 
 /// A piece of a stretch in one quarter hour: a start, an end and its share
 /// of the stretch's runtime, active and idle time, spread evenly.
@@ -474,23 +476,27 @@ fn clock_overlap(groups: &[Vec<Piece>], measure: usize) -> i64 {
 }
 
 /// Clock time with a game running in each quarter hour, games side by side
-/// counted once. `once` holds each shown game's time per quarter hour and
-/// `spans` the stretches it was placed from. Where one game ran, that is its
-/// time in the slices exactly. Where several did, the stretches tell how
-/// much of their time overlapped on the clock, which is taken out.
+/// counted once, and how much of it some game was played actively and how
+/// much the games only ran idle. `once` holds each shown game's time per
+/// quarter hour and `spans` the stretches it was placed from. Where one game
+/// ran, that is its time in the slices exactly. Where several did, the
+/// stretches tell how much of their time overlapped on the clock, which is
+/// taken out.
 fn played_by_slice(
     once: &BTreeMap<(String, i64), [i64; 3]>,
     spans: &[(String, Span)],
-) -> BTreeMap<i64, i64> {
-    // The sum, the largest and the count of the games in each quarter hour.
-    let mut cells: BTreeMap<i64, (i64, i64, usize)> = BTreeMap::new();
-    for ((_, start_ms), [runtime_ms, _, _]) in once {
-        if *runtime_ms <= 0 {
+) -> BTreeMap<i64, [i64; 3]> {
+    // The sums, the largest and the count of the games in each quarter hour.
+    let mut cells: BTreeMap<i64, ([i64; 3], [i64; 3], usize)> = BTreeMap::new();
+    for ((_, start_ms), amounts) in once {
+        if amounts[RUNTIME] <= 0 {
             continue;
         }
         let cell = cells.entry(*start_ms).or_default();
-        cell.0 += runtime_ms;
-        cell.1 = cell.1.max(*runtime_ms);
+        for (index, amount) in amounts.iter().enumerate() {
+            cell.0[index] += amount;
+            cell.1[index] = cell.1[index].max(*amount);
+        }
         cell.2 += 1;
     }
     let shared: BTreeSet<i64> = cells
@@ -523,8 +529,59 @@ fn played_by_slice(
                 return (start_ms, sum);
             };
             let groups: Vec<Vec<Piece>> = games.values().cloned().collect();
-            let overlap = clock_overlap(&groups, RUNTIME);
-            (start_ms, (sum - overlap).clamp(largest, sum))
+            let once = |measure: usize| {
+                (sum[measure] - clock_overlap(&groups, measure))
+                    .clamp(largest[measure], sum[measure])
+            };
+            let played = once(RUNTIME);
+            let active = once(ACTIVE).min(played);
+            // A moment one game was played in and another sat idle is active.
+            let idle = (played - active).clamp(0, sum[IDLE]);
+            (start_ms, [played, active, idle])
+        })
+        .collect()
+}
+
+/// Time played in one period, games side by side counted once.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+pub struct PeriodPlay {
+    /// The period, as `PlayTotal::bucket` names it.
+    pub bucket: String,
+    /// Clock time with a game running.
+    pub played_ms: i64,
+    /// Of that, the time some game was played actively.
+    pub active_ms: i64,
+    /// And the time the games only ran idle.
+    pub idle_ms: i64,
+}
+
+/// The time played of each bucket with play in `played`, quarter hours as
+/// `played_by_slice` gives them, oldest bucket first.
+fn periods_of<Tz: TimeZone>(
+    tz: &Tz,
+    played: &BTreeMap<i64, [i64; 3]>,
+    bucket: Bucket,
+) -> Vec<PeriodPlay> {
+    let mut periods: BTreeMap<String, [i64; 3]> = BTreeMap::new();
+    for (start_ms, amounts) in played {
+        if amounts[RUNTIME] <= 0 {
+            continue;
+        }
+        if let Some(key) = bucket_of(tz, *start_ms, bucket) {
+            let total = periods.entry(key).or_default();
+            for (sum, amount) in total.iter_mut().zip(amounts) {
+                *sum += amount;
+            }
+        }
+    }
+    periods
+        .into_iter()
+        .map(|(bucket, [played_ms, active_ms, idle_ms])| PeriodPlay {
+            bucket,
+            played_ms,
+            active_ms,
+            idle_ms,
         })
         .collect()
 }
@@ -1234,47 +1291,53 @@ pub fn day_totals<Tz: TimeZone>(
         now_ms,
         Some(from_ms),
     )?;
-    Ok(days_of(tz, &once_at_a_time(&range, &links), &range.spans))
+    let once = once_at_a_time(&range, &links);
+    Ok(days_of(tz, &once, &played_by_slice(&once, &range.spans)))
 }
 
-/// `DayTotals` of `once`, each shown game's time per quarter hour, and the
-/// stretches it was placed from.
+/// `DayTotals` of `once`, each shown game's time per quarter hour, and of
+/// `played`, the time played in each, as `played_by_slice` gives it.
 fn days_of<Tz: TimeZone>(
     tz: &Tz,
     once: &BTreeMap<(String, i64), [i64; 3]>,
-    spans: &[(String, Span)],
+    played: &BTreeMap<i64, [i64; 3]>,
 ) -> DayTotals {
-    let mut played: BTreeMap<String, i64> = BTreeMap::new();
-    for (start_ms, ms) in played_by_slice(once, spans) {
-        if let Some(day) = bucket_of(tz, start_ms, Bucket::Day)
-            && ms > 0
-        {
-            *played.entry(day).or_default() += ms;
-        }
-    }
     DayTotals {
         games: bucketed(tz, once, Bucket::Day),
-        played,
+        played: periods_of(tz, played, Bucket::Day)
+            .into_iter()
+            .map(|day| (day.bucket, day.played_ms))
+            .collect(),
     }
 }
 
-/// The days, the hours of the week and the launchers of the stats page for
-/// the local days `from` up to but not including `to`, as `day_totals` and
-/// `play_totals` give the first two, from one read.
+/// What the stats page shows for the local days `from` up to but not
+/// including `to`, from one read: each game's time per day and per
+/// `period`, the time played per day, per `period` and per hour of the
+/// week, and the launchers.
 pub(crate) struct StatsTotals {
     pub days: DayTotals,
-    pub hours: Vec<PlayTotal>,
     pub launchers: Vec<LauncherPlay>,
+    /// Each game's time per month or year.
+    pub period_games: Vec<PlayTotal>,
+    /// The time played on each day with play.
+    pub played_days: Vec<PeriodPlay>,
+    /// The same per month or year.
+    pub periods: Vec<PeriodPlay>,
+    /// The same per hour of the week, the same hour of every week added up.
+    pub week: Vec<PeriodPlay>,
 }
 
-/// `StatsTotals` from the local day `from` up to but not including `to`.
-/// Running sessions count up to the tracker's latest tick, at `now_ms`.
+/// `StatsTotals` from the local day `from` up to but not including `to`,
+/// with `period` the months or the years. Running sessions count up to the
+/// tracker's latest tick, at `now_ms`.
 pub(crate) fn stats_totals<Tz: TimeZone>(
     db: &Database,
     live: &LiveSessions,
     tz: &Tz,
     links: &HashMap<String, String>,
     (from, to): (NaiveDate, NaiveDate),
+    period: Bucket,
     now_ms: i64,
 ) -> Result<StatsTotals> {
     let from_ms = day_start_ms(tz, from);
@@ -1289,10 +1352,14 @@ pub(crate) fn stats_totals<Tz: TimeZone>(
         Some(from_ms),
     )?;
     let once = once_at_a_time(&range, links);
+    let played = played_by_slice(&once, &range.spans);
     Ok(StatsTotals {
-        days: days_of(tz, &once, &range.spans),
-        hours: bucketed(tz, &once, Bucket::HourOfWeek),
+        days: days_of(tz, &once, &played),
         launchers: launchers_of(db, &range, links)?,
+        period_games: bucketed(tz, &once, period),
+        played_days: periods_of(tz, &played, Bucket::Day),
+        periods: periods_of(tz, &played, period),
+        week: periods_of(tz, &played, Bucket::HourOfWeek),
     })
 }
 

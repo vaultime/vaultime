@@ -114,6 +114,14 @@ describe("yearStory", () => {
     ]);
   });
 
+  it("shares the week's active time with games side by side once", () => {
+    const { week } = storyOf([played("elden", 3, 2, 20, 120), played("hades", 3, 2, 20, 60)]);
+    expect(week?.games.map((game) => [game.gameId, game.share])).toEqual([
+      ["elden", 1],
+      ["hades", 0.5],
+    ]);
+  });
+
   it("adds up the hours of the day across the week", () => {
     const { hours } = storyOf([
       played("elden", 3, 2, 20, 60),
