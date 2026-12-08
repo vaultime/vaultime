@@ -148,7 +148,9 @@ Core entities: `Game`, `GameAsset`, `Session`, `SessionEvent`, `Device`,
   takes nothing keeps the key in `device-key`, bound the same way, until
   one answers. Backups leave all of them out. The key files of earlier
   versions move into the store and go at a later start that still finds
-  every key there (`ledger/loading.rs`). `device-keys` lists every
+  every key there (`ledger/loading.rs`), and a key file the binding does
+  not name, an older Vaultime's after a downgrade, goes on as the current
+  key with the bound one among the earlier. `device-keys` lists every
   public key it has signed with, and `ledger::count_own_keys` adds those its
   own ledgers name, by a handover in a sound one or a `took_over` entry.
   Key files are written whole, synced and moved in place

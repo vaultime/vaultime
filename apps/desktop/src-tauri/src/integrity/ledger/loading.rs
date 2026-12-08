@@ -302,6 +302,16 @@ fn from_binding(app_dir: &Path, found: Binding) -> Result<Loaded> {
     let pending = clear_pending(&found);
     let in_file =
         read_optional(&app_dir.join(DEVICE_KEY_FILE))?.and_then(|saved| key_from(&saved, None));
+    if let Some(key) = in_file.as_ref().filter(|key| !found.names(&public_of(key))) {
+        let mut loaded = after_downgrade(app_dir, &found, key.clone())?;
+        if pending.is_some() {
+            loaded.pending = pending;
+            if let Err(error) = binding::write(app_dir, &loaded.binding()) {
+                warn!("the key binding is written again at the next start: {error}");
+            }
+        }
+        return Ok(loaded);
+    }
     let file_key = current_in_files(app_dir, &found, in_file)?;
     let mut loaded = match found.kept {
         Kept::Memory => {
@@ -383,6 +393,31 @@ fn from_binding(app_dir: &Path, found: Binding) -> Result<Loaded> {
         if let Err(error) = binding::write(app_dir, &loaded.binding()) {
             warn!("the key binding is written again at the next start: {error}");
         }
+    }
+    Ok(loaded)
+}
+
+/// The key an older Vaultime made and keeps in `device-key` after this one
+/// moved the keys into the store, as after going back to it for a while.
+/// It signed last, so it goes on as the current key, and the key the
+/// binding `found` names joins the earlier ones, whose seeds stay in the
+/// store. Nothing could sign a handover to it, so other devices confirm it
+/// once. Pins a run before owed are still signed late.
+fn after_downgrade(app_dir: &Path, found: &Binding, key: SigningKey) -> Result<Loaded> {
+    warn!("an older Vaultime signed with a key of its own, so this PC goes on with it");
+    let mut earlier = found.earlier.clone();
+    earlier.push(found.current.clone());
+    let mut loaded = migrate(
+        app_dir,
+        key,
+        &read_previous(app_dir)?,
+        &earlier,
+        false,
+        found.copied_from.clone(),
+    )?;
+    if found.owes {
+        loaded.owes = true;
+        binding::write(app_dir, &loaded.binding())?;
     }
     Ok(loaded)
 }
@@ -884,6 +919,30 @@ mod tests {
         load_key(&dir, "pc").unwrap();
         assert!(!dir.join(DEVICE_KEY_FILE).exists());
         assert_eq!(loaded().1, public_of(&key));
+        act_as(None);
+    }
+
+    #[test]
+    fn downgrade_key_goes_on() {
+        let dir = folder();
+        let (earlier, key) = (test_pc("earlier").0, test_pc("current").0);
+        bind(&dir, &key, &[&earlier], Kept::Store, None);
+        for stored_key in [&earlier, &key] {
+            secure_storage::store_ledger_key(&public_of(stored_key), &seed_of(stored_key)).unwrap();
+        }
+        // An older Vaultime found no key file and made a key of its own.
+        let older = test_pc("older").0;
+        fs::write(dir.join(DEVICE_KEY_FILE), seed_of(&older)).unwrap();
+        load_key(&dir, "pc").unwrap();
+        assert_eq!(loaded().1, public_of(&older));
+        assert_eq!(stored(&public_of(&older)), Some(seed_of(&older)));
+        let found = bound(&dir);
+        assert_eq!(found.kept, Kept::Store);
+        assert_eq!(found.earlier, [public_of(&earlier), public_of(&key)]);
+        // The next start ends the move of its file.
+        load_key(&dir, "pc").unwrap();
+        assert_eq!(loaded().1, public_of(&older));
+        assert!(!dir.join(DEVICE_KEY_FILE).exists());
         act_as(None);
     }
 
