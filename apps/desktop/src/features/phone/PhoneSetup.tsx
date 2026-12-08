@@ -3,6 +3,7 @@
 
 import { type ReactNode, useEffect, useState } from "react";
 import { Loader2 } from "lucide-react";
+import { ErrorLine } from "@/components/layout/ErrorLine";
 import { Button } from "@/components/ui/button";
 import { PhoneAppList } from "@/features/phone/PhoneAppList";
 import { RestrictedAccessNotice } from "@/features/phone/RestrictedAccessNotice";
@@ -99,9 +100,7 @@ function AccessStep({ onStep }: { onStep: (step: Step) => void }) {
       </p>
       {asked && <RestrictedAccessNotice className="mt-5" />}
       {error && (
-        <p role="alert" className="mt-4 text-ui text-destructive">
-          {error}
-        </p>
+        <ErrorLine className="mt-4 text-ui text-destructive">{error}</ErrorLine>
       )}
       <div className="mt-6 flex flex-wrap items-center gap-2">
         <Button onClick={() => void ask()}>Give usage access</Button>
@@ -133,9 +132,7 @@ function GamesStep({ onStep }: { onStep: (step: Step) => void }) {
         games, so the days it counted before count only once.
       </p>
       {phone.error && (
-        <p role="alert" className="mt-4 text-ui text-destructive">
-          {phone.error}
-        </p>
+        <ErrorLine className="mt-4 text-ui text-destructive">{phone.error}</ErrorLine>
       )}
       <div className="mt-4 min-h-0 flex-1 overflow-y-auto">
         <PhoneAppList apps={phone.apps ? phone.shown : null} picked={phone.picked} onToggle={phone.toggle} />

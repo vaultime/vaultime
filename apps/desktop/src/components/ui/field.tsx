@@ -29,7 +29,7 @@ export function Field({
         <Label htmlFor={id}>{label}</Label>
         {children}
         {message && (
-          <p id={messageId} className={cn("text-xs", problem ? "text-amber" : "text-faint")}>
+          <p id={messageId} className={cn("text-xs [overflow-wrap:anywhere]", problem ? "text-amber" : "text-faint")}>
             {message}
           </p>
         )}

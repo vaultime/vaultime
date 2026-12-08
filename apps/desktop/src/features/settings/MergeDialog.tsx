@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { useMemo, useRef, useState } from "react";
+import { ErrorLine } from "@/components/layout/ErrorLine";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -168,7 +169,7 @@ export function MergeDialog({
             Vaultime saves a backup of this {DEVICE} first, so a restore can undo the merge.
           </p>
         )}
-        {error && <p className="text-ui text-amber">{error}</p>}
+        {error && <ErrorLine className="text-ui">{error}</ErrorLine>}
         <DialogFooter>
           <Button variant="ghost" disabled={merging} onClick={onClose}>
             {nothing ? "Close" : "Cancel"}

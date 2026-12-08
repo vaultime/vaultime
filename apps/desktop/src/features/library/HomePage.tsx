@@ -3,6 +3,7 @@
 
 import { useEffect, useState } from "react";
 import { useNavigate } from "react-router";
+import { ErrorLine } from "@/components/layout/ErrorLine";
 import { Button } from "@/components/ui/button";
 import { useHeldBack } from "@/features/phone/held-back";
 import { ReadStatus } from "@/features/phone/ReadStatus";
@@ -71,9 +72,7 @@ export function HomePage() {
     return (
       <div className="px-(--gutter) pt-12">
         <h1 className="font-display text-title">Your library did not load</h1>
-        <p role="alert" className="mt-3 max-w-[560px] text-amber">
-          {error}
-        </p>
+        <ErrorLine className="mt-3 max-w-[560px]">{error}</ErrorLine>
         <Button variant="outline" className="mt-6" onClick={() => void refresh()}>
           Try again
         </Button>
@@ -99,9 +98,9 @@ export function HomePage() {
       )}
 
       {error && (
-        <p role="alert" className="border-b border-rule px-(--gutter) py-3 text-sm text-amber">
+        <ErrorLine className="border-b border-rule px-(--gutter) py-3 text-sm">
           Could not load your library: {error}
-        </p>
+        </ErrorLine>
       )}
 
       {PHONE && <ReadStatus className="border-b border-rule px-(--gutter) py-3" />}

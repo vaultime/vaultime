@@ -23,6 +23,7 @@ import {
   Sparkles,
   X,
 } from "lucide-react";
+import { ErrorLine } from "@/components/layout/ErrorLine";
 import { LauncherMark } from "@/components/brand/LauncherMark";
 import { Dialog } from "@/components/ui/dialog";
 import { Cover } from "@/components/media/Cover";
@@ -397,9 +398,7 @@ export function CommandPalette({
             </label>
           </div>
           {failure && (
-            <p role="alert" className="border-b border-rule px-5 py-3 text-sm text-amber">
-              {failure}
-            </p>
+            <ErrorLine className="border-b border-rule px-5 py-3 text-sm">{failure}</ErrorLine>
           )}
 
           <ul

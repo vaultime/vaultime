@@ -3,6 +3,7 @@
 
 import { useState } from "react";
 import { Navigate, useSearchParams } from "react-router";
+import { ErrorLine } from "@/components/layout/ErrorLine";
 import { Button } from "@/components/ui/button";
 import { PhoneGamesDialog } from "@/features/phone/PhoneGamesDialog";
 import { timeOnLauncher } from "@/lib/launchers";
@@ -60,9 +61,7 @@ export function LibraryPage() {
     return (
       <div className="px-(--gutter) pt-12">
         <h1 className="font-display text-title">Your library did not load</h1>
-        <p role="alert" className="mt-3 max-w-[560px] text-amber">
-          {error}
-        </p>
+        <ErrorLine className="mt-3 max-w-[560px]">{error}</ErrorLine>
         <Button variant="outline" className="mt-6" onClick={() => void refresh()}>
           Try again
         </Button>
@@ -73,9 +72,9 @@ export function LibraryPage() {
   return (
     <div className="pb-16">
       {error && (
-        <p role="alert" className="border-b border-rule px-(--gutter) py-3 text-sm text-amber">
+        <ErrorLine className="border-b border-rule px-(--gutter) py-3 text-sm">
           Could not load your library: {error}
-        </p>
+        </ErrorLine>
       )}
 
       {/* Each view starts with its own filter and search, so it shows what its rail row counts. */}
