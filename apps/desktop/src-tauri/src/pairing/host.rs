@@ -427,6 +427,7 @@ mod tests {
             waiting: None,
             networks: Vec::new(),
             locked: false,
+            removal: None,
         };
         let refused = AutoMerge {
             device_id: "phone".into(),

@@ -23,6 +23,7 @@ const HOST: PairedDevice = {
   last_error: null,
   waiting: null,
   locked: false,
+  removed: null,
 };
 
 function typeAndPair(address: string, code: string) {

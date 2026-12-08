@@ -351,15 +351,7 @@ pub fn pairing_remove(
     device_id: String,
     role: Role,
 ) -> Result<(), VaultimeError> {
-    let left = pins::update(&app_context.app_dir, |pins| {
-        pins.devices
-            .retain(|pin| pin.role != role || pin.device_id != device_id);
-        pins.devices.iter().any(|pin| pin.device_id == device_id)
-    })?;
-    if !left {
-        paired::forget(&app_context, &device_id);
-    }
-    Ok(())
+    device::forget(&app_context, role, &device_id, |_| true).map(drop)
 }
 
 /// What merging the backup a paired device handed over would bring in.

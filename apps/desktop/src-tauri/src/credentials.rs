@@ -99,6 +99,7 @@ mod tests {
             waiting: None,
             networks: Vec::new(),
             locked: true,
+            removal: None,
         }
     }
 

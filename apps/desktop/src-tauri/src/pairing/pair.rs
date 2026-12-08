@@ -558,6 +558,7 @@ fn pin_of(role: Role, other: &Introduction, key: &Key) -> Pin {
         waiting: None,
         networks: Vec::new(),
         locked: false,
+        removal: None,
     }
 }
 

@@ -36,6 +36,7 @@ const PHONE_GUEST: PairedDevice = {
   last_error: null,
   waiting: null,
   locked: false,
+  removed: null,
 };
 const LAPTOP_HOST: PairedDevice = {
   ...PHONE_GUEST,

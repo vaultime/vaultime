@@ -29,6 +29,7 @@ const pairedPhone: PairedDevice = {
   last_error: locked ? LOCKED_NOTE : null,
   waiting: null,
   locked,
+  removed: null,
 };
 
 let devices: PairedDevice[] = PHONE

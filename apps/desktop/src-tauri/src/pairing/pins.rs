@@ -15,6 +15,7 @@ use std::sync::{Mutex, PoisonError};
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use chrono::Utc;
 use serde::{Deserialize, Serialize};
 
 use super::answer::from_home;
@@ -55,6 +56,26 @@ pub enum Role {
     Host,
 }
 
+/// Where a pairing ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export, rename = "PairedRemoved"))]
+pub enum Removed {
+    /// The player removed the other device here, which has yet to hear it.
+    Here,
+    /// The other device removed this one and said so.
+    There,
+}
+
+/// A pairing that ended, which its pin keeps until the other side heard it
+/// or the player forgets it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Removal {
+    pub side: Removed,
+    /// When, as RFC 3339.
+    pub at: String,
+}
+
 /// One paired device.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Pin {
@@ -85,11 +106,31 @@ pub struct Pin {
     /// this device's pairing key without asking, which Unlock answers.
     #[serde(default)]
     pub locked: bool,
+    /// How the pairing ended, none while it holds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub removal: Option<Removal>,
 }
 
 impl Pin {
     pub fn key(&self) -> Option<Key> {
         key_of(&self.key)
+    }
+
+    /// Where the pairing ended, none while it holds.
+    pub fn removed(&self) -> Option<Removed> {
+        self.removal.as_ref().map(|removal| removal.side)
+    }
+
+    /// Notes that the pairing ended on `side` now. What its syncs noted
+    /// no longer matters, and nothing it handed over waits any longer.
+    pub fn note_removed(&mut self, side: Removed) {
+        self.removal = Some(Removal {
+            side,
+            at: Utc::now().to_rfc3339(),
+        });
+        self.last_error = None;
+        self.waiting = None;
+        self.locked = false;
     }
 }
 
@@ -189,6 +230,13 @@ impl Pins {
 
     pub fn hosts(&self) -> impl Iterator<Item = &Pin> {
         self.devices.iter().filter(|pin| pin.role == Role::Host)
+    }
+
+    /// Whether a pairing with `device_id` holds, in either role.
+    pub fn holds(&self, device_id: &str) -> bool {
+        self.devices
+            .iter()
+            .any(|pin| pin.device_id == device_id && pin.removal.is_none())
     }
 
     /// The guest that holds `key`.
@@ -300,6 +348,7 @@ mod tests {
             waiting: None,
             networks: Vec::new(),
             locked: false,
+            removal: None,
         }
     }
 
@@ -326,6 +375,23 @@ mod tests {
         assert_eq!(pins.guest_with(&[3; 32]).unwrap().device_id, "phone");
         assert!(pins.guest_with(&[1; 32]).is_none());
         assert_eq!(pins.guest_with(&[2; 32]).unwrap().key(), Some([2; 32]));
+    }
+
+    #[test]
+    fn removed_pin_no_longer_holds() {
+        let mut pins = Pins::default();
+        pins.pin(pin(Role::Guest, "phone", 1));
+        pins.pin(pin(Role::Host, "phone", 2));
+        pins.devices[0].last_error = Some("The last sync failed.".into());
+        pins.devices[0].waiting = Some("new_key".into());
+        pins.devices[0].note_removed(Removed::Here);
+        let removed = &pins.devices[0];
+        assert_eq!(removed.removed(), Some(Removed::Here));
+        assert_eq!((&removed.last_error, &removed.waiting), (&None, &None));
+        // Its other pairing still holds.
+        assert!(pins.holds("phone"));
+        pins.devices[1].note_removed(Removed::There);
+        assert!(!pins.holds("phone"));
     }
 
     #[test]

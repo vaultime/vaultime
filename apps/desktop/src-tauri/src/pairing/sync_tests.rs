@@ -126,6 +126,7 @@ impl Device {
                 waiting: None,
                 networks: Vec::new(),
                 locked: false,
+                removal: None,
             });
         })
         .unwrap();

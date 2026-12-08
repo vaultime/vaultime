@@ -17,7 +17,7 @@ use super::host::{note_failed_half, note_merged};
 use super::look::{Found, Looked, look};
 use super::net::HomeNet;
 use super::pair::{Introduction, Ledger};
-use super::pins::{self, KnownNet, Pin, Role};
+use super::pins::{self, KnownNet, Pin, Removed, Role};
 use super::sync;
 use super::turns::Turns;
 use super::wire::{self, Limits, Opening, Timed};
@@ -52,6 +52,8 @@ pub struct PairedDevice {
     /// Whether a sync failed as the credential store would not give the
     /// pairing key without asking, which Unlock answers.
     pub locked: bool,
+    /// Where the pairing ended, none while it holds.
+    pub removed: Option<Removed>,
 }
 
 impl From<&Pin> for PairedDevice {
@@ -66,6 +68,7 @@ impl From<&Pin> for PairedDevice {
             last_error: pin.last_error.clone(),
             waiting: pin.waiting.clone(),
             locked: pin.locked,
+            removed: pin.removed(),
         }
     }
 }
@@ -110,6 +113,35 @@ pub fn list(db: &Database, app_dir: &std::path::Path) -> Result<Vec<PairedDevice
             device
         })
         .collect())
+}
+
+/// Lets go of what `device_id` handed over unless a pairing with it still
+/// `holds`.
+pub(super) fn let_go_unless(app: &AppContext, holds: bool, device_id: &str) {
+    if !holds {
+        paired::forget(app, device_id);
+    }
+}
+
+/// Lets go of the pin of `device_id` in `role` that `which` picks, and of
+/// what that device handed over once no pairing with it holds. True when
+/// such a pin was there.
+pub fn forget(
+    app: &AppContext,
+    role: Role,
+    device_id: &str,
+    which: impl Fn(&Pin) -> bool,
+) -> Result<bool> {
+    let (dropped, holds) = pins::update(&app.app_dir, |pins| {
+        let before = pins.devices.len();
+        pins.devices
+            .retain(|pin| pin.role != role || pin.device_id != device_id || !which(pin));
+        (pins.devices.len() < before, pins.holds(device_id))
+    })?;
+    if dropped {
+        let_go_unless(app, holds, device_id);
+    }
+    Ok(dropped)
 }
 
 /// What a pairing reads and writes on this device.

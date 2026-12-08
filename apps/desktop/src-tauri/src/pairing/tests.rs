@@ -436,6 +436,7 @@ fn pair_claiming(name: &str, known: &[&str], pinned: bool, known_host: &[&str]) 
                 waiting: None,
                 networks: Vec::new(),
                 locked: false,
+                removal: None,
             });
         })
         .unwrap();
@@ -713,6 +714,7 @@ fn guest_pin(device_id: &str) -> pins::Pin {
         waiting: None,
         networks: Vec::new(),
         locked: false,
+        removal: None,
     }
 }
 
