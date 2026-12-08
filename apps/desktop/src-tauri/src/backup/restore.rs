@@ -115,9 +115,10 @@ pub(super) fn restore_from_staging(
         // A backup made during play holds sessions that were still running.
         // Nothing tracks this PC's own here, so they are closed like after a
         // crash. Those of other PCs stay open until a merge brings their end,
-        // as only the PC that recorded a session may close it, and so do
-        // those the PC this one takes over left running, which ran on after
-        // its backup there.
+        // as only the PC that recorded a session may close it. So do those
+        // the PC this one takes over left running, which ran on after its
+        // backup there, and those a phone's usage read holds open, which its
+        // next read continues or ends.
         for session in sessions::get_active_sessions(&staged, &this)? {
             sessions::recover_session(&staged, &session.id, RESTORED_OPEN_SESSION_REASON)?;
         }

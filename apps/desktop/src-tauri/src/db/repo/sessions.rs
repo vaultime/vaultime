@@ -19,6 +19,32 @@ use crate::db::repo::map_db;
 use crate::error::{Result, VaultimeError};
 use crate::integrity;
 use crate::playtime::slices;
+use crate::tracking::usage::USAGE_SOURCE;
+
+/// The condition on `sessions` that leaves out a session a phone's read of
+/// its usage history holds open, as the game may still come back. No
+/// tracker runs it, and only the next read of that phone continues or ends
+/// it, so nothing closes it as left over.
+fn not_held_by_a_read() -> String {
+    format!(
+        "NOT EXISTS (SELECT 1 FROM session_events AS started
+             WHERE started.session_id = sessions.id AND started.sequence = 1
+               AND json_extract(started.payload_json, '$.source') = '{USAGE_SOURCE}')"
+    )
+}
+
+/// Whether a phone's read of its usage history wrote `session_id`, which
+/// that phone's reads alone continue and end.
+pub(crate) fn read_from_usage(conn: &Connection, session_id: &str) -> Result<bool> {
+    let source: Option<Option<String>> = conn
+        .prepare_cached(
+            "SELECT json_extract(payload_json, '$.source') FROM session_events
+                 WHERE session_id = ?1 AND sequence = 1",
+        )?
+        .query_row([session_id], |row| row.get(0))
+        .optional()?;
+    Ok(source.flatten().as_deref() == Some(USAGE_SOURCE))
+}
 
 pub(crate) fn row_to_session(row: &Row) -> rusqlite::Result<Session> {
     Ok(Session {
@@ -336,11 +362,18 @@ pub fn record_tracking_gap(
 /// Closes a session nothing tracks any more, for example after a crash. It
 /// ends where its record ends, the last moment the tracker saw it, not now.
 /// Time past its newest pinned checkpoint counts up to one pin interval, and
-/// a session that ran further, or was flagged, is Suspicious.
+/// a session that ran further, or was flagged, is Suspicious. A session a
+/// phone's usage read holds open is refused, as only that phone's next read
+/// knows its end.
 pub fn recover_session(db: &Database, session_id: &str, reason: &str) -> Result<Session> {
     let recovered_at = integrity::now_timestamp();
 
     db.with_transaction(|conn| {
+        if read_from_usage(conn, session_id)? {
+            return Err(VaultimeError::Tracking(
+                "a session a phone's usage read holds open is never recovered".into(),
+            ));
+        }
         let session = attach_validated_status(conn, stored_session(conn, session_id)?)?;
         let status = if session.integrity_status == integrity::STATUS_SUSPICIOUS {
             integrity::STATUS_SUSPICIOUS
@@ -424,17 +457,19 @@ fn wall_ms(value: &str) -> Option<i64> {
         .map(|time| time.timestamp_millis())
 }
 
-/// The sessions `device_id` recorded that have not been closed yet. Those of
-/// other PCs stay open until a merge brings their end, as only the PC that
-/// recorded a session may close it.
+/// The sessions `device_id` recorded that have not been closed yet, those
+/// a tracker runs or ran. Those of other PCs stay open until a merge brings
+/// their end, as only the PC that recorded a session may close it, and so do
+/// those a phone's usage read holds open, see `not_held_by_a_read`.
 pub fn get_active_sessions(db: &Database, device_id: &str) -> Result<Vec<Session>> {
     db.with_conn(|conn| {
         // Named, so a lost index fails loudly instead of slowing every poll.
-        let mut stmt = conn.prepare_cached(
+        let mut stmt = conn.prepare_cached(&format!(
             "SELECT * FROM sessions INDEXED BY idx_sessions_running
-                 WHERE ended_at_wall IS NULL AND device_id = ?1
+                 WHERE ended_at_wall IS NULL AND device_id = ?1 AND {}
                  ORDER BY started_at_wall DESC",
-        )?;
+            not_held_by_a_read()
+        ))?;
 
         let rows = stmt.query_map([device_id], row_to_session)?;
         let sessions = rows.collect::<rusqlite::Result<Vec<_>>>()?;
@@ -500,20 +535,22 @@ pub struct RunningSession {
     pub runtime_ms: i64,
 }
 
-/// The sessions running on `device_id`, oldest first. It skips the
-/// integrity check, so it stays cheap to call often.
+/// The sessions running on `device_id`, oldest first, without those a
+/// phone's usage read holds open. It skips the integrity check, so it stays
+/// cheap to call often.
 pub fn running_on(db: &Database, device_id: &str) -> Result<Vec<RunningSession>> {
     db.with_conn(|conn| {
-        let mut stmt = conn.prepare_cached(
+        let mut stmt = conn.prepare_cached(&format!(
             "SELECT sessions.id, games.title, sessions.runtime_ms
                  FROM sessions INDEXED BY idx_sessions_running
                  JOIN games ON games.id = COALESCE(
                      (SELECT linked_game_id FROM game_links
                       WHERE game_links.game_id = sessions.game_id),
                      sessions.game_id)
-                 WHERE sessions.ended_at_wall IS NULL AND sessions.device_id = ?1
+                 WHERE sessions.ended_at_wall IS NULL AND sessions.device_id = ?1 AND {}
                  ORDER BY sessions.started_at_wall",
-        )?;
+            not_held_by_a_read()
+        ))?;
         let rows = stmt.query_map([device_id], |row| {
             Ok(RunningSession {
                 session_id: row.get(0)?,
@@ -919,6 +956,60 @@ mod tests {
 
         let active = get_active_sessions(&db, DEV_ID).unwrap();
         assert_eq!(active.len(), 1);
+    }
+
+    /// An open session as a phone's read of its usage history writes one.
+    fn held_by_a_read(db: &Database, game_id: &str) -> String {
+        let id = uuid::Uuid::new_v4().to_string();
+        let start = "2026-11-30T20:00:00.000Z";
+        db.with_transaction(|conn| {
+            conn.execute(
+                "INSERT INTO sessions (id, game_id, device_id, started_at_wall)
+                     VALUES (?1, ?2, ?3, ?4)",
+                params![id, game_id, DEV_ID, start],
+            )?;
+            let payload =
+                json!({ "game_id": game_id, "device_id": DEV_ID, "source": USAGE_SOURCE });
+            integrity::append_session_event(
+                conn,
+                &id,
+                "started",
+                start,
+                Some(0),
+                &payload.to_string(),
+            )
+        })
+        .unwrap();
+        id
+    }
+
+    #[test]
+    fn held_read_never_running_or_recovered() {
+        let db = test_db();
+        let game_id = seed_game(&db);
+        let held = held_by_a_read(&db, &game_id);
+        let tracked = create_session(&db, &game_id, DEV_ID).unwrap();
+        db.with_conn(|conn| {
+            assert!(read_from_usage(conn, &held)?);
+            assert!(!read_from_usage(conn, &tracked.id)?);
+            Ok(())
+        })
+        .unwrap();
+
+        let active: Vec<String> = get_active_sessions(&db, DEV_ID)
+            .unwrap()
+            .into_iter()
+            .map(|session| session.id)
+            .collect();
+        assert_eq!(active, std::slice::from_ref(&tracked.id));
+        let running: Vec<String> = running_on(&db, DEV_ID)
+            .unwrap()
+            .into_iter()
+            .map(|session| session.session_id)
+            .collect();
+        assert_eq!(running, [tracked.id]);
+        assert!(recover_session(&db, &held, "startup_orphan_cleanup").is_err());
+        assert_eq!(get_session(&db, &held).unwrap().ended_at_wall, None);
     }
 
     #[test]

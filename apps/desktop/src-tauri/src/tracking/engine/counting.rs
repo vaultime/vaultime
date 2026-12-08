@@ -465,7 +465,8 @@ pub(super) fn parse_wall_timestamp(value: &str) -> DateTime<Utc> {
 }
 
 /// Closes the sessions of this PC left open from a previous run, as after a
-/// crash, but those in `tracked`. Returns the games of the ones that did not
+/// crash, but those in `tracked` and those a phone's usage read holds open,
+/// which `get_active_sessions` leaves out. Returns the games of the ones that did not
 /// close, which get no new session until they do.
 pub(super) fn close_orphaned_sessions(
     db: &Database,

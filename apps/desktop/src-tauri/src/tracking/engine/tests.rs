@@ -917,6 +917,44 @@ fn a_start_closes_only_the_sessions_this_pc_left_open() {
 }
 
 #[test]
+fn engine_leaves_held_read_open() {
+    let f = fixture();
+    // As a phone's read writes one, which no tracker runs.
+    let held = uuid::Uuid::new_v4().to_string();
+    let start = "2026-11-30T20:00:00.000Z";
+    f.db.with_transaction(|conn| {
+        conn.execute(
+            "INSERT INTO sessions (id, game_id, device_id, started_at_wall)
+                 VALUES (?1, ?2, 'device', ?3)",
+            rusqlite::params![held, f.game_id, start],
+        )?;
+        let payload = serde_json::json!({
+            "game_id": f.game_id,
+            "device_id": "device",
+            "source": crate::tracking::usage::USAGE_SOURCE,
+        });
+        integrity::append_session_event(
+            conn,
+            &held,
+            "started",
+            start,
+            Some(0),
+            &payload.to_string(),
+        )
+    })
+    .unwrap();
+    let still_open = close_orphaned_sessions(&f.db, "device", &HashMap::new()).unwrap();
+    assert!(still_open.is_empty());
+    let open: Vec<String> = sessions::list_all_sessions(&f.db)
+        .unwrap()
+        .into_iter()
+        .filter(|session| session.ended_at_wall.is_none())
+        .map(|session| session.id)
+        .collect();
+    assert_eq!(open, [held], "the tracker's own left over session closed");
+}
+
+#[test]
 fn a_session_the_tracker_holds_is_left_open() {
     let f = fixture();
     let session = session_after(&f, Duration::ZERO, chrono::Duration::zero());
