@@ -79,15 +79,18 @@ thread_local! {
 /// so a new install that signs in to restore a backup next leaves no empty
 /// device behind.
 pub(crate) fn holds_own(db: &Database) -> Result<bool> {
+    db.with_conn(holds_own_in)
+}
+
+/// `holds_own` of the database `conn`.
+pub(crate) fn holds_own_in(conn: &Connection) -> Result<bool> {
     let this = integrity::ledger::this_device()?;
-    db.with_conn(|conn| {
-        let played: bool = conn.query_row(
-            "SELECT EXISTS(SELECT 1 FROM sessions WHERE device_id = ?1)",
-            [&this],
-            |row| row.get(0),
-        )?;
-        Ok(played || crate::db::repo::settings::player_changed_on(conn, &this)?)
-    })
+    let played: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sessions WHERE device_id = ?1)",
+        [&this],
+        |row| row.get(0),
+    )?;
+    Ok(played || crate::db::repo::settings::player_changed_on(conn, &this)?)
 }
 
 mod checks;

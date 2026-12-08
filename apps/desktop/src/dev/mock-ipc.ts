@@ -262,6 +262,7 @@ let thisPc: ThisPc = {
   fresh: takeoverPreview,
   key: keyState,
   copied_from: params.has("copied") ? "Laptop" : null,
+  copy_backup: params.has("copied") ? "C:\\Users\\Kim\\AppData\\Roaming\\com.vaultime.app\\backups\\vaultime-copied-20261208T120000Z" : null,
 };
 
 /** The Laptop's backup, which a fresh install would take over unless asked not to. */
@@ -278,7 +279,7 @@ function laptopBackup(takeOver: boolean): LocalBackupSummary {
     assets_count: 7,
     asset_file_count: 7,
     backup_path: "D:\\Backups\\Laptop\\vaultime-backup-20261003T120000Z",
-    continues_as: thisPc.fresh && takeOver ? { device_id: "laptop", name: "Laptop" } : null,
+    continues_as: (thisPc.fresh || thisPc.copy_backup) && takeOver ? { device_id: "laptop", name: "Laptop" } : null,
   };
 }
 

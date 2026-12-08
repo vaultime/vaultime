@@ -103,6 +103,8 @@ A data folder copied to another machine carries the mark of the machine it came 
 
 Its ledger begins by naming the PC it was copied from and where that PC's ledger stood, in place of a handover, which only the old key in the other machine's store could sign. Settings, This PC says which PC's data folder it started from. Nothing records before the restore went through, and a start that went down in between goes on where it stopped. When the restore keeps failing, the start's message names the backup. Move it out of its folder, and Vaultime starts without that play, which Settings, Other PCs can merge later.
 
+While the new PC holds nothing of yours of its own, no play it recorded and no change you made to its library, Settings, This PC offers **Continue as** with the old PC's name. It restores the saved backup with the switch that this PC is the old one set up again, as a fresh install that restores that PC's backup first does, see [Several PCs](several-pcs.md#setting-a-pc-up-again). That suits a move to a new computer by copying the folder, and a machine whose id changed, as after a Linux reinstall that kept the home folder.
+
 A copy made by an earlier Vaultime, which marked no folder, still carries the key file. Started on another machine, it moves that key into the store as the PC it was copied from, and both copies then back up as that PC, see [Backups](backups.md#sync-folder).
 
 Vaultime writes the binding and its key files whole next to the old ones, waits until they are on the disk and only then moves them in place, and waits again until the move is on the disk, so a power cut leaves either the old file or the new one.

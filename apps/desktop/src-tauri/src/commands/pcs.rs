@@ -71,17 +71,31 @@ pub struct ThisPc {
     pub key: ledger::KeyState,
     /// The name of the PC whose copied data folder this PC started from.
     pub copied_from: Option<String>,
+    /// The backup of that copied data folder while this PC may still
+    /// continue as the PC it came from by restoring it, see
+    /// `ledger::continues_copy`.
+    pub copy_backup: Option<String>,
 }
 
 fn this_pc(db: &Database, device_id: &str) -> Result<ThisPc, VaultimeError> {
     let device = devices::get_device(db, device_id)?;
+    let copy = ledger::copied_from()?;
+    let mut copy_backup = None;
+    if let Some(from) = &copy
+        && let Some(backup) = &from.backup
+        && Path::new(backup).is_dir()
+        && db.with_conn(|conn| ledger::continues_copy(conn, &from.device_id))?
+    {
+        copy_backup = Some(backup.clone());
+    }
     Ok(ThisPc {
         name: device.name.unwrap_or_else(|| device.id.clone()),
         device_id: device.id,
         ledger: db.with_conn(ledger::report)?,
         fresh: db.with_conn(ledger::may_take_over)?,
         key: ledger::key_state()?,
-        copied_from: ledger::copied_from()?
+        copy_backup,
+        copied_from: copy
             .map(|from| {
                 db.with_conn(|conn| devices::name_of(conn, &from.device_id))
                     .map(|name| name.unwrap_or(from.device_id))

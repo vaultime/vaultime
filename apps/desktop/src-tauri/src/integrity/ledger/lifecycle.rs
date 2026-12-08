@@ -473,6 +473,20 @@ pub(crate) fn may_take_over(conn: &Connection) -> Result<bool> {
     Ok(!cfg!(mobile) && fresh_install(conn)?)
 }
 
+/// Whether this PC, made from a copied data folder of the PC `source`, may
+/// still continue as that PC by restoring its backup: while it holds
+/// nothing of the player's own, see `backup::holds_own`, as a fresh install
+/// that restores that backup first would.
+pub(crate) fn continues_copy(conn: &Connection, source: &str) -> Result<bool> {
+    let Some(from) = super::identity::copied_from()? else {
+        return Ok(false);
+    };
+    Ok(!cfg!(mobile)
+        && from.restored
+        && from.device_id == source
+        && !crate::backup::holds_own_in(conn)?)
+}
+
 /// Whether this PC is a fresh install with no history of its own: it holds
 /// no session at all and has merged no PC, and its ledger is sound and holds
 /// nothing but the entries that began it, signed with its own keys. Every
@@ -532,7 +546,10 @@ pub(crate) fn plan_takeover(
     staged: &Connection,
     source: &str,
 ) -> Result<Option<Takeover>> {
-    if source == this_device()? || !may_take_over(local)? || is_phone(staged, source)? {
+    if source == this_device()?
+        || !(may_take_over(local)? || continues_copy(local, source)?)
+        || is_phone(staged, source)?
+    {
         return Ok(None);
     }
     if !super::trust::head_sound(staged, source)? {
@@ -630,10 +647,14 @@ impl TakingOver {
         Ok(())
     }
 
-    /// Keeps the takeover.
+    /// Keeps the takeover. A PC made from a copied data folder that took
+    /// over the PC it came from is no longer a copy.
     pub(crate) fn keep(mut self) {
         self.before = None;
         self.written.clear();
+        if let Err(error) = super::identity::forget_copy() {
+            warn!("the note of the copy goes at the next start: {error}");
+        }
     }
 }
 

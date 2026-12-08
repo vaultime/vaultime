@@ -1220,6 +1220,86 @@ mod tests {
     }
 
     #[test]
+    fn copy_continues_as_old_pc() {
+        let dir = crate::test_support::scratch("copy-continues");
+        let first = boot(dir.to_path_buf(), |_, _| unreachable!()).unwrap();
+        let old = first.context.device_id.clone();
+        let session = played_once(&first.database, &old);
+        drop(first);
+        integrity::ledger::act_on_machine(Some("other-machine"));
+        let second = boot(dir.to_path_buf(), |_, _| unreachable!()).unwrap();
+        let backup = integrity::ledger::copied_from()
+            .unwrap()
+            .unwrap()
+            .backup
+            .unwrap();
+        let assets = second.assets();
+        let summary = backup::import_local_backup(
+            &second.database,
+            &assets,
+            &second.context,
+            Path::new(&backup),
+            true,
+        )
+        .unwrap();
+        assert_eq!(
+            summary.continues_as.map(|pc| pc.device_id),
+            Some(old.clone())
+        );
+        assert_eq!(integrity::ledger::this_device().unwrap(), old);
+        assert_eq!(problem_of(&second.database, &session), None);
+        // No longer a copy, now and at the next start.
+        assert!(integrity::ledger::copied_from().unwrap().is_none());
+        assert!(
+            !fs::read_to_string(dir.join(DEVICE_KEY_BINDING_FILE))
+                .unwrap()
+                .contains("copied_from")
+        );
+        drop(second);
+        let third = boot(dir.to_path_buf(), |_, _| unreachable!()).unwrap();
+        assert_eq!(third.context.device_id, old);
+        assert!(integrity::ledger::copied_from().unwrap().is_none());
+        integrity::ledger::act_on_machine(Some("test-machine"));
+        integrity::ledger::act_as(None);
+    }
+
+    #[test]
+    fn copy_with_own_play_stays_new_pc() {
+        let dir = crate::test_support::scratch("copy-stays");
+        let first = boot(dir.to_path_buf(), |_, _| unreachable!()).unwrap();
+        let old = first.context.device_id.clone();
+        played_once(&first.database, &old);
+        drop(first);
+        integrity::ledger::act_on_machine(Some("other-machine"));
+        let second = boot(dir.to_path_buf(), |_, _| unreachable!()).unwrap();
+        let new = second.context.device_id.clone();
+        let may = |db: &Database| {
+            db.with_conn(|conn| integrity::ledger::continues_copy(conn, &old))
+                .unwrap()
+        };
+        assert!(may(&second.database));
+        played_once(&second.database, &new);
+        assert!(!may(&second.database));
+        let backup = integrity::ledger::copied_from()
+            .unwrap()
+            .unwrap()
+            .backup
+            .unwrap();
+        let summary = backup::import_local_backup(
+            &second.database,
+            &second.assets(),
+            &second.context,
+            Path::new(&backup),
+            true,
+        )
+        .unwrap();
+        assert_eq!(summary.continues_as, None);
+        assert_eq!(integrity::ledger::this_device().unwrap(), new);
+        integrity::ledger::act_on_machine(Some("test-machine"));
+        integrity::ledger::act_as(None);
+    }
+
+    #[test]
     fn locked_store_starts() {
         use integrity::ledger::KeyState;
         let dir = crate::test_support::scratch("locked-store");

@@ -90,10 +90,22 @@ pub fn load_key(app_dir: &Path, device_id: &str) -> Result<Folder> {
         )?;
         return Ok(Folder::Copied);
     }
-    let loaded = match found {
+    let mut loaded = match found {
         Some(found) => from_binding(app_dir, found)?,
         None => without_binding(app_dir)?,
     };
+    // A copy that took over the PC it came from went down before the note
+    // of the copy went, see `forget_copy`.
+    if loaded
+        .copied_from
+        .as_ref()
+        .is_some_and(|from| from.device_id == device_id)
+    {
+        loaded.copied_from = None;
+        if let Err(error) = binding::write(app_dir, &loaded.binding()) {
+            warn!("the note of the copy goes at the next start: {error}");
+        }
+    }
     install_loaded(app_dir, device_id, loaded)?;
     Ok(Folder::Own)
 }
@@ -576,6 +588,23 @@ mod tests {
         // The next start goes on with it.
         load_key(&dir, "pc").unwrap();
         assert_eq!(loaded().1, current);
+        act_as(None);
+    }
+
+    #[test]
+    fn copy_note_goes_after_takeover() {
+        let dir = folder();
+        let from = CopiedFrom {
+            device_id: "old".into(),
+            head: None,
+            backup: None,
+            restored: true,
+        };
+        begin_as_copy(&dir, "new", from).unwrap();
+        // The copy took over the old PC and went down before the note went.
+        assert_eq!(load_key(&dir, "old").unwrap(), Folder::Own);
+        assert!(super::super::identity::copied_from().unwrap().is_none());
+        assert!(bound(&dir).copied_from.is_none());
         act_as(None);
     }
 

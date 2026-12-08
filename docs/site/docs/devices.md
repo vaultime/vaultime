@@ -40,7 +40,7 @@ A phone is a device of its own. Its play shows on your PCs beside theirs, and it
 3. Pair your devices at home again. A pairing belongs to the install, not to its backups, so first remove the old PC on each device and pick **Forget now** on its row, as the old install cannot hear it. The new install keeps no key that could prove it is the old PC, so each device says it only says it is, and its play counts there once you confirm its key with **Merge** on its row.
 4. With cloud backup, sign in on the new PC, and once the old one is gone, pick **Remove** on it under Your devices.
 
-Copying the old PC's data folder to the new PC instead makes the new one a PC of its own that holds the old one's play as that PC's, see [The ledger](ledger.md#a-copied-data-folder).
+Copying the old PC's data folder to the new PC instead makes the new one a PC of its own that holds the old one's play as that PC's. Before you play or change anything there, **Continue as** under Settings, This PC makes it continue as the old PC, as a restore does, see [The ledger](ledger.md#a-copied-data-folder).
 
 ## Replace a phone
 

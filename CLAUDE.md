@@ -188,7 +188,9 @@ Core entities: `Game`, `GameAsset`, `Session`, `SessionEvent`, `Device`,
   pairings, removes its key files, takes a new id and key and notes `copied_from` in the binding.
   The start then restores that backup with the takeover off before
   anything records and stops while it fails. The new key's ledger names
-  the copy in a `began` entry with reason `copied`.
+  the copy in a `began` entry with reason `copied`. While it holds nothing
+  of the player's own it may take over the PC it came from like a fresh
+  install (`ledger::continues_copy`), and the takeover drops the note.
 - A ledger of the current key that fails its check goes on under a new key
   (`ledger::go_on_after_break`), whose first entry names the break with the
   old key's handover. Sessions pinned only in the failing ledger stay

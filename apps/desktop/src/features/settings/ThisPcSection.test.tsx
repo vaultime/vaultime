@@ -5,8 +5,11 @@ import type { ContextType } from "react";
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { CloudSessionContext } from "@/features/cloud/cloud-context";
+import { LibraryContext } from "@/features/library/library-context";
+import { SettingsContext } from "@/features/settings/settings-context";
 import { LEDGER_KEY_CHANGED_EVENT } from "@/lib/constants";
-import type { LedgerKeyState, ThisPc } from "@/lib/types";
+import type { LedgerKeyState, LocalBackupSummary, ThisPc } from "@/lib/types";
+import { fakeSettings } from "@/test/settings";
 import { ThisPcSection } from "./ThisPcSection";
 
 function thisPc(key: LedgerKeyState): ThisPc {
@@ -16,6 +19,7 @@ function thisPc(key: LedgerKeyState): ThisPc {
     fresh: false,
     key,
     copied_from: null,
+    copy_backup: null,
     ledger: {
       key_id: "5f0c".padEnd(64, "0"),
       began_at: null,
@@ -32,6 +36,8 @@ const core = vi.hoisted(() => ({
   getThisPc: vi.fn(),
   unlockLedgerKey: vi.fn(),
   signWithNewKey: vi.fn(),
+  inspectLocalBackup: vi.fn(),
+  importLocalBackup: vi.fn(),
 }));
 vi.mock("@/lib/tauri", async (original) => ({ ...(await original<object>()), ...core }));
 const events = vi.hoisted(() => new Map<string, () => void>());
@@ -45,16 +51,25 @@ vi.mock("@tauri-apps/api/event", () => ({
 function renderSection() {
   const onError = vi.fn();
   const cloud = { account: null, describeDevice: vi.fn() } as unknown as NonNullable<ContextType<typeof CloudSessionContext>>;
+  const library = { refresh: vi.fn(async () => {}), thisDeviceId: "this-pc", games: [] } as unknown as NonNullable<
+    ContextType<typeof LibraryContext>
+  >;
   render(
-    <CloudSessionContext.Provider value={cloud}>
-      <ThisPcSection onError={onError} />
-    </CloudSessionContext.Provider>,
+    <SettingsContext.Provider value={fakeSettings()}>
+      <LibraryContext.Provider value={library}>
+        <CloudSessionContext.Provider value={cloud}>
+          <ThisPcSection onError={onError} />
+        </CloudSessionContext.Provider>
+      </LibraryContext.Provider>
+    </SettingsContext.Provider>,
   );
   return { onError };
 }
 
 describe("ThisPcSection", () => {
   beforeEach(() => {
+    core.inspectLocalBackup.mockReset();
+    core.importLocalBackup.mockReset();
     core.getThisPc.mockReset();
     core.unlockLedgerKey.mockReset();
     core.signWithNewKey.mockReset();
@@ -64,6 +79,32 @@ describe("ThisPcSection", () => {
     core.getThisPc.mockResolvedValue({ ...thisPc("ready"), copied_from: "Laptop" });
     renderSection();
     expect(await screen.findByText(/started from a copy of Laptop's data folder/)).toBeTruthy();
+  });
+
+  it("continues as the PC it was copied from", async () => {
+    const path = "C:\\data\\backups\\vaultime-copied-20261208T120000Z";
+    const copied = { ...thisPc("ready"), copied_from: "Laptop", copy_backup: path };
+    core.getThisPc.mockResolvedValueOnce(copied).mockResolvedValue({ ...thisPc("ready"), name: "Laptop" });
+    const backup = {
+      backup_id: "copied",
+      created_at: "2026-12-08T12:00:00.000Z",
+      source_device_id: "laptop",
+      games_count: 7,
+      sessions_count: 52,
+      asset_file_count: 7,
+      backup_path: path,
+      continues_as: { device_id: "laptop", name: "Laptop", keys: [] },
+    } as unknown as LocalBackupSummary;
+    core.inspectLocalBackup.mockResolvedValue(backup);
+    core.importLocalBackup.mockResolvedValue(backup);
+    renderSection();
+    const continueAs = await screen.findByRole("button", { name: "Continue as Laptop" });
+    await act(async () => fireEvent.click(continueAs));
+    expect(core.inspectLocalBackup).toHaveBeenCalledWith(path);
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: /Replace with this backup/ })));
+    expect(core.importLocalBackup).toHaveBeenCalledWith(path, true);
+    expect(screen.getByText("Backup restored. This PC continues as Laptop.")).toBeTruthy();
+    expect(screen.queryByText("Started from a copy")).toBeNull();
   });
 
   it("hides a key in order", async () => {

@@ -2,15 +2,17 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { useEffect, useState } from "react";
-import { PageRow, PageSection } from "@/components/layout/Page";
+import { Notice, PageRow, PageSection } from "@/components/layout/Page";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { useCloudSession } from "@/features/cloud/cloud-context";
+import { RestorePreview } from "@/features/settings/RestorePreview";
+import { useFinishRestore } from "@/features/settings/use-finish-restore";
 import { DEVICE_NAME_MAX_CHARS, LEDGER_KEY_CHANGED_EVENT } from "@/lib/constants";
 import { ledgerSentence } from "@/lib/sentences";
 import * as api from "@/lib/tauri";
 import { formatCalendarDay } from "@/lib/time";
-import type { LedgerKeyState, ThisPc } from "@/lib/types";
+import type { LedgerKeyState, LocalBackupSummary, ThisPc } from "@/lib/types";
 import { describeError, logFailure } from "@/lib/utils";
 import { ANY_DEVICE, DEVICE, listen } from "@/lib/platform";
 
@@ -35,7 +37,12 @@ export function ThisPcSection({ onError }: { onError: (message: string | null) =
   const [busy, setBusy] = useState(false);
   // Offered once Unlock did not open the store, for a store that lost the key or no longer opens.
   const [stillLocked, setStillLocked] = useState(false);
+  // The backup of the copied data folder, about to be restored to continue as the PC it came from.
+  const [copyPreview, setCopyPreview] = useState<LocalBackupSummary | null>(null);
+  const [takeOver, setTakeOver] = useState(true);
+  const [message, setMessage] = useState<string | null>(null);
   const { account, describeDevice } = useCloudSession();
+  const finishRestore = useFinishRestore();
 
   useEffect(() => {
     let cancelled = false;
@@ -72,6 +79,36 @@ export function ThisPcSection({ onError }: { onError: (message: string | null) =
     }
   }
 
+  async function run(task: () => Promise<void>) {
+    setBusy(true);
+    onError(null);
+    try {
+      await task();
+    } catch (error) {
+      onError(describeError(error));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const previewCopy = (path: string) =>
+    run(async () => {
+      setMessage(null);
+      setTakeOver(true);
+      setCopyPreview(await api.inspectLocalBackup(path));
+    });
+
+  const continueAsCopy = () =>
+    run(async () => {
+      if (!copyPreview) return;
+      // Only a takeover the preview offered, as in the other restores.
+      const offered = Boolean(copyPreview.continues_as);
+      const summary = await api.importLocalBackup(copyPreview.backup_path, takeOver && offered);
+      setCopyPreview(null);
+      setMessage(await finishRestore("Backup", summary));
+      setPc(await api.getThisPc());
+    });
+
   async function saveName() {
     if (!pc) return;
     if (name.trim() === "" || name.trim() === pc.name) {
@@ -92,6 +129,7 @@ export function ThisPcSection({ onError }: { onError: (message: string | null) =
   if (!pc) return null;
   const sound = !pc.ledger.broken && pc.ledger.missing_sessions === 0;
   const keyHint = keySentence(pc.key);
+  const copyBackup = pc.copy_backup;
   return (
     <PageSection title={`This ${DEVICE}`} description="Helps you notice sessions changed or removed outside Vaultime.">
       <PageRow label="Name" htmlFor="pc-name" hint={`How this ${DEVICE} shows up on your other ${ANY_DEVICE}s.`} field>
@@ -119,9 +157,27 @@ export function ThisPcSection({ onError }: { onError: (message: string | null) =
       {pc.copied_from && (
         <PageRow
           label="Started from a copy"
-          hint={`This ${DEVICE} started from a copy of ${pc.copied_from}'s data folder and goes on as a ${DEVICE} of its own. ${pc.copied_from}'s play stays ${pc.copied_from}'s.`}
+          hint={`This ${DEVICE} started from a copy of ${pc.copied_from}'s data folder and goes on as a ${DEVICE} of its own. ${pc.copied_from}'s play stays ${pc.copied_from}'s.${copyBackup ? ` Until it holds play or changes of its own, it can continue as ${pc.copied_from} instead, as when you moved to this ${DEVICE}.` : ""}`}
+        >
+          {copyBackup && (
+            <Button variant="outline" size="sm" disabled={busy} onClick={() => void previewCopy(copyBackup)}>
+              Continue as {pc.copied_from}
+            </Button>
+          )}
+        </PageRow>
+      )}
+      {copyPreview && (
+        <RestorePreview
+          id="copy-take-over"
+          summary={copyPreview}
+          takeOver={takeOver}
+          busy={busy}
+          onTakeOverChange={setTakeOver}
+          onRestore={() => void continueAsCopy()}
+          onCancel={() => setCopyPreview(null)}
         />
       )}
+      {message && <Notice className="mt-5">{message}</Notice>}
       {keyHint && (
         <PageRow
           label="Key"

@@ -18,4 +18,10 @@ key: LedgerKeyState,
 /**
  * The name of the PC whose copied data folder this PC started from.
  */
-copied_from: string | null, };
+copied_from: string | null, 
+/**
+ * The backup of that copied data folder while this PC may still
+ * continue as the PC it came from by restoring it, see
+ * `ledger::continues_copy`.
+ */
+copy_backup: string | null, };

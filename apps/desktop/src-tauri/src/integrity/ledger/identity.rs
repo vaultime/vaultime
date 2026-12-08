@@ -769,6 +769,29 @@ pub(crate) fn note_copy_restored() -> Result<()> {
     }
 }
 
+/// Drops the note of the copied data folder this PC came from once it
+/// continues as the PC it came from.
+pub(crate) fn forget_copy() -> Result<()> {
+    let found = with_identity(|identity| {
+        let continued = identity
+            .copied_from
+            .as_ref()
+            .is_some_and(|from| from.device_id == identity.device);
+        if !continued {
+            return None;
+        }
+        identity.copied_from = None;
+        identity
+            .app_dir
+            .clone()
+            .map(|dir| (dir, identity.binding()))
+    })?;
+    match found {
+        Some((dir, binding)) => binding::write(&dir, &binding),
+        None => Ok(()),
+    }
+}
+
 /// The device id this PC's ledger names.
 pub fn this_device() -> Result<String> {
     with_identity(|identity| identity.device.clone())
