@@ -96,6 +96,7 @@ pub(crate) fn router(state: AppState) -> Router {
             "/v2/backups/{backup_id}/download",
             get(backups::download_backup),
         )
+        .route("/v2/blobs", get(blobs::list_blobs))
         .route(
             "/v2/blobs/{blob_id}",
             get(blobs::download_blob).put(blobs::upload_blob),

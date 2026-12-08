@@ -243,6 +243,22 @@ pub async fn download_blob(
     .await
 }
 
+/// The ids of the images the account holds, so a device can tell which of
+/// its images are there under names it no longer gives new ones, without
+/// naming any of the others that way.
+pub async fn list_blobs(
+    auth: DeviceSession,
+    State(state): State<AppState>,
+) -> AppResult<Json<Vec<String>>> {
+    let ids = sqlx::query_scalar::<_, String>(
+        "SELECT id FROM cloud_blobs WHERE account_id = $1 ORDER BY id",
+    )
+    .bind(auth.account_id())
+    .fetch_all(&state.db)
+    .await?;
+    Ok(Json(ids))
+}
+
 pub async fn storage(
     auth: DeviceSession,
     State(state): State<AppState>,
@@ -572,6 +588,31 @@ mod db_tests {
             created["id"].as_str().unwrap().to_owned(),
             created["missing_blob_ids"].clone(),
         )
+    }
+
+    #[sqlx::test]
+    async fn lists_own_images_only(db: PgPool) {
+        let server = Server::new(db);
+        let (_, desk, mut pc) = anna(&server).await;
+        let token = desk.access;
+        let both = [id(2), id(1)];
+        create(&server, &token, &mut pc, b"one", &both).await;
+        for blob in &both {
+            assert_eq!(
+                put(&server, &token, blob, b"art").await,
+                StatusCode::CREATED
+            );
+        }
+        let listed = server
+            .send(Method::GET, "/v2/blobs", Some(&token), None)
+            .await;
+        assert_eq!(listed, (StatusCode::OK, json!(ids([1, 2]))));
+
+        let ben = server.sign_up_device(&NewAccount::new("ben")).await.access;
+        let listed = server
+            .send(Method::GET, "/v2/blobs", Some(&ben), None)
+            .await;
+        assert_eq!(listed, (StatusCode::OK, json!([])));
     }
 
     #[sqlx::test]
