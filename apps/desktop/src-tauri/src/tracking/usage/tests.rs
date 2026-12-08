@@ -979,6 +979,34 @@ fn a_restore_on_a_phone_that_read_play_itself_reads_its_days_again() {
 }
 
 #[test]
+fn earlier_open_copy_covers_to_checkpoint() {
+    const EARLIER: &str = "earlier-install";
+    let (db, _) = phone_with(&[GAME]);
+    for device in [PHONE, EARLIER] {
+        devices::ensure_device(&db, device, "android", "0.8.0").unwrap();
+        devices::note_phone_id(&db, device, PIXEL_ID).unwrap();
+    }
+    // The earlier install held play from 20:00 open at 20:35 and was gone
+    // before its next read, while the game ran on to 20:50.
+    assert_eq!(
+        read_as(&db, EARLIER, &[resumed(at(0), GAME)], 35).sessions,
+        1
+    );
+    let history = [resumed(at(0), GAME), paused(at(50), GAME)];
+    assert_eq!(read_at(&db, &history, 70).sessions, 1);
+    let [mine] = all_sessions(&db)
+        .into_iter()
+        .filter(|session| session.device_id == PHONE)
+        .collect::<Vec<_>>()
+        .try_into()
+        .unwrap();
+    assert_eq!(mine.started_at_wall, wall(35));
+    assert_eq!(mine.runtime_ms, 15 * MINUTE);
+    assert_sound(&db, &mine);
+    assert_eq!(read_at(&db, &history, 90).sessions, 0, "nothing twice");
+}
+
+#[test]
 fn earlier_install_covers_own_time() {
     const EARLIER: &str = "earlier-install";
     let (db, ids) = phone_with(&[GAME]);

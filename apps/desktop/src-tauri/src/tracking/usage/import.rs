@@ -206,7 +206,8 @@ pub fn read(
                 tally.waits(session.as_waiting(game_id));
             }
             let span = (session.start_ms(), session.end_ms());
-            if covered(
+            let rest;
+            let session = match covered(
                 conn,
                 &session.package,
                 device_id,
@@ -214,8 +215,16 @@ pub fn read(
                 current.clock,
                 current.moved_ms,
             )? {
-                continue;
-            }
+                Cover::Whole => continue,
+                Cover::None => session,
+                Cover::Until(until) => match session.after(until) {
+                    Some(after) => {
+                        rest = after;
+                        &rest
+                    }
+                    None => continue,
+                },
+            };
             write_session(conn, game_id, device_id, session, current.clock, now_ms)?;
             tally.changed += 1;
         }
@@ -344,6 +353,21 @@ impl PhoneSession {
 
     fn end_ms(&self) -> i64 {
         self.stretches.last().map_or(0, |stretch| stretch.1)
+    }
+
+    /// The part of it after `until_ms`, None when nothing is left.
+    fn after(&self, until_ms: i64) -> Option<Self> {
+        let stretches: Vec<(i64, i64)> = self
+            .stretches
+            .iter()
+            .filter(|(_, to)| *to > until_ms)
+            .map(|(from, to)| ((*from).max(until_ms), *to))
+            .collect();
+        (!stretches.is_empty()).then(|| Self {
+            package: self.package.clone(),
+            stretches,
+            waiting: self.waiting,
+        })
     }
 
     fn as_waiting(&self, game_id: &str) -> WaitingPlay {
@@ -527,12 +551,24 @@ fn go_on(conn: &Connection, held: &Held, stretches: &[(i64, i64)], ends: bool) -
     Ok(true)
 }
 
+/// How much of a session sessions read before cover.
+#[derive(Debug, PartialEq, Eq)]
+enum Cover {
+    None,
+    Whole,
+    /// Only sessions an earlier install on the phone left open, up to this
+    /// moment, their newest event. That install is gone, so nothing ends
+    /// them, and the play after it counts as the rest of this session.
+    Until(i64),
+}
+
 /// Whether a session of `package` read on this phone before already covers
 /// part of the time from `start_ms` to `end_ms`, as when the same days are
 /// read again. A session read by `device_id` counts, and one read by an
 /// earlier install of Vaultime on the same phone, which notes the same
 /// phone id, so a phone set up again never writes the days that one read,
-/// whatever it is called. It covers the span it was read with, from its
+/// whatever it is called. One that install left open covers only up to its
+/// newest event. It covers the span it was read with, from its
 /// start to its first end, or to its newest event while a read holds it
 /// open, so a correction that shortened it brings none of its time back,
 /// and a session the player added or timed keeps no read play out. The span
@@ -546,7 +582,7 @@ fn covered(
     (start_ms, end_ms): (i64, i64),
     clock: Option<PhoneClock>,
     moved_ms: i64,
-) -> Result<bool> {
+) -> Result<Cover> {
     let mut stmt = conn.prepare(&format!(
         "SELECT started.event_time_wall,
                 COALESCE(
@@ -559,7 +595,8 @@ fn covered(
                           ORDER BY last.sequence DESC LIMIT 1)
                     END),
                 json_extract(started.payload_json, '$.{READ_CLOCK_FIELD}.boot'),
-                json_extract(started.payload_json, '$.{READ_CLOCK_FIELD}.started_ms')
+                json_extract(started.payload_json, '$.{READ_CLOCK_FIELD}.started_ms'),
+                sessions.ended_at_wall IS NULL AND sessions.device_id != ?3
            FROM session_events started
            JOIN sessions ON sessions.id = started.session_id
            JOIN devices AS theirs ON theirs.id = sessions.device_id
@@ -580,17 +617,30 @@ fn covered(
                 row.get::<_, String>(0)?,
                 row.get::<_, Option<String>>(1)?,
                 read_in,
+                row.get::<_, bool>(4)?,
             ))
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
-    Ok(rows.iter().any(|(started, ended, read_in)| {
+    let mut until = None;
+    for (started, ended, read_in, left_open) in &rows {
         let Some(from) = slices::wall_ms(started) else {
-            return false;
+            continue;
         };
         let to = ended.as_deref().and_then(slices::wall_ms).unwrap_or(from);
         let moved = moved_since(clock, *read_in, moved_ms);
-        from.saturating_add(moved) < end_ms && to.saturating_add(moved) > start_ms
-    }))
+        let (from, to) = (from.saturating_add(moved), to.saturating_add(moved));
+        if from < end_ms && to > start_ms {
+            if !left_open {
+                return Ok(Cover::Whole);
+            }
+            until = until.max(Some(to));
+        }
+    }
+    Ok(match until {
+        Some(until) if until < end_ms => Cover::Until(until),
+        Some(_) => Cover::Whole,
+        None => Cover::None,
+    })
 }
 
 fn wall(ms: i64) -> Result<String> {
