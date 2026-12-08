@@ -15,7 +15,7 @@ use std::io::{self, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 
 use flate2::Compression;
-use flate2::write::DeflateEncoder;
+use flate2::write::{DeflateDecoder, DeflateEncoder};
 use log::{info, warn};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -25,7 +25,7 @@ use super::seal::{self, Binding, Kind, Refusal, Sealed};
 use super::{is_checksum, is_link, let_go_of_damaged, note_published, put_file, remove};
 use crate::backup::{
     BACKUP_MANIFEST_FILE, BackupFileEntry, LocalBackupManifest, compact_timestamp, create_dir,
-    hash_file, is_artwork_path,
+    hash_file, is_artwork_path, resolve_manifest_file_path,
 };
 use crate::constants::{
     AUTO_BACKUP_PREFIX, DATABASE_FILE, SYNC_BACKUP_KEEP, SYNC_HEAD_MAX_BYTES, SYNC_OUTGOING_DIR,
@@ -37,6 +37,10 @@ use crate::error::{Result, VaultimeError};
 
 /// Random bytes in the name of a sealed file.
 const NAME_BYTES: usize = 16;
+/// Bytes of a PC tag, the name of its folder.
+const TAG_BYTES: usize = 16;
+/// Ending of the folder beside a staged backup where its packs are opened.
+const SCRATCH_EXTENSION: &str = "packs";
 
 /// A file of a sealed backup, as its head names it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -107,11 +111,19 @@ fn kind_of(name: &str) -> Option<Kind> {
     let kind = [Kind::Head, Kind::Body, Kind::Pack]
         .into_iter()
         .find(|kind| self::extension(*kind) == extension)?;
-    (stem.len() == 2 * NAME_BYTES
-        && stem
+    is_hex(stem, NAME_BYTES).then_some(kind)
+}
+
+/// Whether `folder` is named as a PC's sealed folder is.
+pub(super) fn is_tag(folder: &str) -> bool {
+    is_hex(folder, TAG_BYTES)
+}
+
+fn is_hex(text: &str, bytes: usize) -> bool {
+    text.len() == 2 * bytes
+        && text
             .bytes()
-            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f')))
-    .then_some(kind)
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 /// How `note_published` and the record of this copy's backups name a head:
@@ -183,6 +195,20 @@ fn read_head(
         .any(|ours| ours == tag)
     {
         return Err(Refusal::Failed("the head of another PC"));
+    }
+    // The names and sizes come from the folder, so a head names only files
+    // of its own folder, and images of a size a backup holds.
+    let named_well = kind_of(&head.body.name) == Some(Kind::Body)
+        && head
+            .packs
+            .iter()
+            .all(|pack| kind_of(&pack.name) == Some(Kind::Pack))
+        && head.images.iter().all(|image| {
+            image.pack < head.packs.len()
+                && image.bytes <= crate::constants::ARCHIVE_ENTRY_MAX_BYTES
+        });
+    if !named_well {
+        return Err(Refusal::Failed("a head that names files it may not"));
     }
     Ok(Found {
         file: file.to_owned(),
@@ -603,6 +629,236 @@ pub(super) fn prune(own: &Path, ring: &Ring, tag: &str, keep: usize) {
     }
 }
 
+/// Opens `part` of a backup in `own` into `output`, checked against what
+/// its head names: cut while it is shorter, failed when longer, or when
+/// it opens to other bytes.
+fn open_part(
+    own: &Path,
+    ring: &Ring,
+    tag: &str,
+    part: &Part,
+    kind: Kind,
+    output: impl Write,
+) -> std::result::Result<(), Refusal> {
+    let file = File::open(own.join(&part.name)).map_err(|error| match error.kind() {
+        io::ErrorKind::NotFound => Refusal::Cut,
+        _ => Refusal::Io(error),
+    })?;
+    let len = file.metadata().map_err(Refusal::Io)?.len();
+    if len < part.bytes {
+        return Err(Refusal::Cut);
+    }
+    if len > part.bytes {
+        return Err(Refusal::Failed("longer than its head says"));
+    }
+    let mut input = Hashed {
+        inner: BufReader::new(file),
+        hash: Sha256::new(),
+    };
+    let binding = Binding {
+        kind,
+        folder: ring.folder(),
+        tag,
+        name: &part.name,
+    };
+    let plain = seal::open(&mut input, output, &ring.seal_keys(), &binding, part.plain)?;
+    if plain != part.plain || crate::hex::encode(&input.hash.finalize()) != part.sha256 {
+        return Err(Refusal::Failed("other bytes than its head names"));
+    }
+    Ok(())
+}
+
+/// Puts together the backup `found` of the PC whose folder is `own` in
+/// `staged`: the database inflated, stopped at the length its manifest
+/// names, the manifest, and the images cut out of their packs, of which one
+/// whose pack has not come is left out. A body still syncing fails with
+/// `still_coming`.
+pub(super) fn put_together(
+    own: &Path,
+    ring: &Ring,
+    tag: &str,
+    found: &Found,
+    staged: &Path,
+    still_coming: &'static str,
+) -> Result<()> {
+    let damaged = |why: &dyn std::fmt::Display| {
+        VaultimeError::Invalid(format!(
+            "A backup in the sync folder does not open, as when it is damaged, so it is left out: {why}."
+        ))
+    };
+    let database = found
+        .manifest
+        .files
+        .iter()
+        .find(|file| file.path == DATABASE_FILE)
+        .ok_or_else(|| damaged(&"it lists no database"))?;
+    if database.bytes > crate::constants::ARCHIVE_ENTRY_MAX_BYTES {
+        return Err(damaged(&"its database is larger than a backup holds"));
+    }
+    create_dir(staged)?;
+    let target = File::create(staged.join(DATABASE_FILE)).map_err(io_error)?;
+    let mut inflating = DeflateDecoder::new(Capped {
+        inner: io::BufWriter::new(target),
+        left: database.bytes,
+        hash: Sha256::new(),
+    });
+    match open_part(own, ring, tag, &found.head.body, Kind::Body, &mut inflating) {
+        Ok(()) => {}
+        Err(Refusal::Cut) => return Err(VaultimeError::Invalid(still_coming.into())),
+        Err(refusal) => return Err(damaged(&refusal)),
+    }
+    let mut capped = inflating.finish().map_err(|error| damaged(&error))?;
+    capped.inner.flush().map_err(io_error)?;
+    let inflated = (
+        database.bytes - capped.left,
+        crate::hex::encode(&capped.hash.finalize()),
+    );
+    if inflated != (database.bytes, database.sha256.clone()) {
+        return Err(damaged(&"its database is not the one its manifest names"));
+    }
+    fs::write(staged.join(BACKUP_MANIFEST_FILE), &found.head.manifest).map_err(io_error)?;
+    let scratch = staged.with_extension(SCRATCH_EXTENSION);
+    cut_images(own, ring, tag, found, &scratch, &|image| {
+        found
+            .manifest
+            .files
+            .iter()
+            .filter(|file| file.sha256 == image.sha256 && is_artwork_path(&file.path))
+            .filter_map(|file| resolve_manifest_file_path(staged, &file.path).ok())
+            .collect()
+    });
+    super::validate_staged(staged, still_coming)
+}
+
+/// Cuts the images of `found` that `targets` names places for out of their
+/// packs, each into every place it names, through `scratch`, which it
+/// clears after. An image whose pack has not come whole, or which does not
+/// match its checksum, is left out. Returns how many images came.
+pub(super) fn cut_images(
+    own: &Path,
+    ring: &Ring,
+    tag: &str,
+    found: &Found,
+    scratch: &Path,
+    targets: &dyn Fn(&Image) -> Vec<PathBuf>,
+) -> usize {
+    let mut cut = 0;
+    for (index, pack) in found.head.packs.iter().enumerate() {
+        let wanted: Vec<(&Image, Vec<PathBuf>)> = found
+            .head
+            .images
+            .iter()
+            .filter(|image| image.pack == index)
+            .map(|image| (image, targets(image)))
+            .filter(|(_, targets)| !targets.is_empty())
+            .collect();
+        if wanted.is_empty() || create_dir(scratch).is_err() {
+            continue;
+        }
+        let opened = scratch.join(&pack.name);
+        let read = File::create(&opened)
+            .map_err(Refusal::Io)
+            .and_then(|file| open_part(own, ring, tag, pack, Kind::Pack, io::BufWriter::new(file)));
+        if let Err(refusal) = read {
+            info!("the pack {} of {tag} is left out: {refusal}", pack.name);
+            continue;
+        }
+        for (image, targets) in wanted {
+            match cut_one(&opened, image, &targets) {
+                Ok(()) => cut += 1,
+                Err(error) => warn!("an image of the pack {} is left out: {error}", pack.name),
+            }
+        }
+    }
+    remove(scratch);
+    cut
+}
+
+/// Copies `image` out of the opened pack at `opened` into each of
+/// `targets`, once its checksum matched.
+fn cut_one(opened: &Path, image: &Image, targets: &[PathBuf]) -> Result<()> {
+    use std::io::Seek;
+    let mut pack = File::open(opened).map_err(io_error)?;
+    pack.seek(io::SeekFrom::Start(image.offset))
+        .map_err(io_error)?;
+    let mut bytes = Vec::new();
+    pack.take(image.bytes)
+        .read_to_end(&mut bytes)
+        .map_err(io_error)?;
+    if bytes.len() as u64 != image.bytes
+        || crate::hex::encode(&Sha256::digest(&bytes)) != image.sha256
+    {
+        return Err(VaultimeError::Backup(
+            "it does not match its checksum".into(),
+        ));
+    }
+    for target in targets {
+        if let Some(parent) = target.parent() {
+            create_dir(parent)?;
+        }
+        fs::write(target, &bytes).map_err(io_error)?;
+    }
+    Ok(())
+}
+
+/// How many images of `found` lie in packs that are not in `own` at their
+/// full length yet, as a sync service brings files in any order.
+pub(super) fn missing_images(own: &Path, found: &Found) -> usize {
+    let there: Vec<bool> = found
+        .head
+        .packs
+        .iter()
+        .map(|pack| fs::metadata(own.join(&pack.name)).is_ok_and(|meta| meta.len() == pack.bytes))
+        .collect();
+    found
+        .head
+        .images
+        .iter()
+        .filter(|image| !there.get(image.pack).copied().unwrap_or(false))
+        .count()
+}
+
+/// Hashes what is read through it, as the sealed bytes of a file.
+struct Hashed<R> {
+    inner: R,
+    hash: Sha256,
+}
+
+impl<R: Read> Read for Hashed<R> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        let read = self.inner.read(buffer)?;
+        self.hash.update(&buffer[..read]);
+        Ok(read)
+    }
+}
+
+/// Takes at most `left` bytes and hashes them, so an inflating body stops
+/// at the length its manifest names and never fills the disk.
+struct Capped<W> {
+    inner: W,
+    left: u64,
+    hash: Sha256,
+}
+
+impl<W: Write> Write for Capped<W> {
+    fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
+        if buffer.len() as u64 > self.left {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "it inflates past the length its manifest names",
+            ));
+        }
+        let written = self.inner.write(buffer)?;
+        self.hash.update(&buffer[..written]);
+        self.left -= written as u64;
+        Ok(written)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.inner.flush()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::time::Duration;
@@ -799,5 +1055,433 @@ mod tests {
         assert!(refused.to_string().contains("damaged"), "{refused}");
         assert!(!next.join(DATABASE_FILE).exists());
         assert_eq!(files(&own, Kind::Head).len(), 1);
+    }
+
+    /// Two PCs that share an encrypted sync folder and its key, with the
+    /// folder and the keys.
+    pub(in crate::backup::folder) fn sharing(laptop: &Pc, desktop: &Pc) -> (PathBuf, Ring) {
+        let (root, ring) = encrypted(laptop);
+        sync_folder(desktop, &laptop.context.app_dir.join("Dropbox"));
+        laptop.act();
+        let key::Held::Keys(keys) = key::held(&laptop.db, Reading::Player).unwrap() else {
+            panic!("no key");
+        };
+        key::keep(&desktop.db, keys).unwrap();
+        (root, ring)
+    }
+
+    fn link(game: &str) -> crate::backup::merge::GameChoice {
+        crate::backup::merge::GameChoice {
+            game_id: game.into(),
+            linked_game_id: None,
+        }
+    }
+
+    /// Every file under `folder` with its path from there.
+    fn every_file(folder: &Path) -> Vec<(String, Vec<u8>)> {
+        walkdir::WalkDir::new(folder)
+            .into_iter()
+            .filter_map(std::result::Result::ok)
+            .map(|entry| {
+                let path = entry.path().strip_prefix(folder).unwrap();
+                let bytes = if entry.file_type().is_file() {
+                    fs::read(entry.path()).unwrap()
+                } else {
+                    Vec::new()
+                };
+                (path.to_string_lossy().into_owned(), bytes)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn no_trace() {
+        let laptop = Pc::new("kim-laptop-7f3a");
+        let desktop = Pc::new("kim-desktop-9c1e");
+        let (root, _) = sharing(&laptop, &desktop);
+        devices::rename_device(&laptop.db, "kim-laptop-7f3a", "Kim Okafor's Laptop").unwrap();
+        let game = laptop.game("Velvet Static Overdrive", Some("2290410"));
+        let cover = b"VELVET-STATIC-COVER-IMAGE-BYTES-0123456789".repeat(40);
+        art(&laptop, &game, "cover.jpg", &cover);
+        let cached = laptop.assets.cache_dir().join(&game).join("cover.jpg");
+        crate::db::repo::game_assets::create_asset(
+            &laptop.db,
+            &game,
+            "cover",
+            "user_picked",
+            "/games/cover.jpg",
+            Some(&cached.to_string_lossy()),
+            Some("cover-hash"),
+        )
+        .unwrap();
+        laptop.play(&game, 90);
+        super::super::publish(&laptop.db, &back_up(&laptop)).unwrap();
+
+        desktop.act();
+        let pcs = super::super::list_pcs(&desktop.db).unwrap();
+        assert_eq!(pcs.len(), 1);
+        assert_eq!(pcs[0].name.as_deref(), Some("Kim Okafor's Laptop"));
+        super::super::preview_merge(&desktop.db, &desktop.context, "kim-laptop-7f3a", false)
+            .unwrap();
+        let merged = super::super::merge_backup(
+            &desktop.db,
+            &desktop.assets,
+            &desktop.context,
+            "kim-laptop-7f3a",
+            &[link(&game)],
+            false,
+        )
+        .unwrap();
+        assert_eq!(merged.sessions_added, 1);
+        assert_eq!(
+            fs::read(desktop.assets.cache_dir().join(&game).join("cover.jpg")).unwrap(),
+            cover
+        );
+        played(&desktop);
+        super::super::publish(&desktop.db, &back_up(&desktop)).unwrap();
+        assert_eq!(super::super::list_pcs(&desktop.db).unwrap().len(), 2);
+
+        let cover_sha = crate::hex::encode(&Sha256::digest(&cover));
+        let secrets: [&[u8]; 9] = [
+            b"kim-laptop-7f3a",
+            b"kim-desktop-9c1e",
+            b"Kim Okafor",
+            b"Velvet Static",
+            b"2290410",
+            b"SQLite format 3",
+            b"VELVET-STATIC-COVER",
+            cover_sha.as_bytes(),
+            &Sha256::digest(&cover),
+        ];
+        let files = every_file(&root);
+        assert!(
+            files.len() > 6,
+            "{:?}",
+            files.iter().map(|(path, _)| path).collect::<Vec<_>>()
+        );
+        for (path, bytes) in &files {
+            for secret in secrets {
+                let shows = |haystack: &[u8]| {
+                    haystack
+                        .windows(secret.len())
+                        .any(|window| window == secret)
+                };
+                assert!(
+                    !shows(path.as_bytes()),
+                    "{path} names {}",
+                    String::from_utf8_lossy(secret)
+                );
+                assert!(
+                    !shows(bytes),
+                    "{path} holds {}",
+                    String::from_utf8_lossy(secret)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn head_names_checked() {
+        let laptop = Pc::new("laptop");
+        let (root, ring) = encrypted(&laptop);
+        played(&laptop);
+        super::super::publish(&laptop.db, &back_up(&laptop)).unwrap();
+        let tag = ring.newest().tag("laptop");
+        let own = root.join(&tag);
+        let mut found = heads_in(&own, &ring, &tag).remove(0);
+        found.head.packs.push(Part {
+            name: "../../vaultime.db".into(),
+            bytes: 1,
+            sha256: String::new(),
+            plain: 1,
+        });
+        let json = serde_json::to_vec(&found.head).unwrap();
+        let name = random_name(Kind::Head).unwrap();
+        let binding = Binding {
+            kind: Kind::Head,
+            folder: ring.folder(),
+            tag: &tag,
+            name: &name,
+        };
+        put_file(&own, &name, |out| {
+            seal::seal(
+                json.as_slice(),
+                json.len() as u64,
+                out,
+                &ring.newest().seal_key(),
+                &binding,
+            )
+        })
+        .unwrap();
+        assert!(read_head(&own, &name, &ring, &tag).is_err());
+        assert!(read_head(&own, &found.file, &ring, &tag).is_ok());
+    }
+
+    #[test]
+    fn damaged_newest_gives_way() {
+        let laptop = Pc::new("laptop");
+        let desktop = Pc::new("desktop");
+        let (root, ring) = sharing(&laptop, &desktop);
+        let game = played(&laptop);
+        super::super::publish(&laptop.db, &back_up(&laptop)).unwrap();
+        let older = laptop.play(&game, 10);
+        let newer = laptop.play(&game, 10);
+        let tag = ring.newest().tag("laptop");
+        let own = root.join(&tag);
+        let before = heads_in(&own, &ring, &tag).len();
+        super::super::publish(&laptop.db, &back_up(&laptop)).unwrap();
+        let newest = heads_in(&own, &ring, &tag).pop().unwrap();
+        assert_eq!(heads_in(&own, &ring, &tag).len(), before + 1);
+
+        // Damaged, its body still opens to nothing that checks out.
+        let body = own.join(&newest.head.body.name);
+        let mut bytes = fs::read(&body).unwrap();
+        let middle = bytes.len() / 2;
+        bytes[middle] ^= 1;
+        fs::write(&body, &bytes).unwrap();
+        desktop.act();
+        let seen = super::super::inspect(&desktop.db, &desktop.context, "laptop").unwrap();
+        assert_ne!(seen.backup_id, newest.manifest.backup_id);
+        assert_eq!(
+            seen.sessions_count, 1,
+            "the older backup, without {older} and {newer}"
+        );
+
+        // Cut short, it waits as one still syncing.
+        bytes.truncate(middle);
+        fs::write(&body, &bytes).unwrap();
+        let waiting = super::super::inspect(&desktop.db, &desktop.context, "laptop").unwrap_err();
+        assert!(
+            waiting.to_string().contains("still be syncing"),
+            "{waiting}"
+        );
+    }
+
+    #[test]
+    fn syncing_images_filled_in_later() {
+        let shed = Pc::new("shed");
+        let desktop = Pc::new("desktop");
+        let (root, ring) = sharing(&shed, &desktop);
+        let game = played(&shed);
+        art(&shed, &game, "cover.jpg", b"cover");
+        let cached = shed.assets.cache_dir().join(&game).join("cover.jpg");
+        crate::db::repo::game_assets::create_asset(
+            &shed.db,
+            &game,
+            "cover",
+            "user_picked",
+            "/games/cover.jpg",
+            Some(&cached.to_string_lossy()),
+            Some("cover-hash"),
+        )
+        .unwrap();
+        super::super::publish(&shed.db, &back_up(&shed)).unwrap();
+        let tag = ring.newest().tag("shed");
+        let found = heads_in(&root.join(&tag), &ring, &tag).pop().unwrap();
+        let pack = root.join(&tag).join(&found.head.packs[0].name);
+        let away = root.join("on-its-way");
+        fs::rename(&pack, &away).unwrap();
+
+        desktop.act();
+        assert!(super::super::wait_for_images(&desktop.db, "shed").is_err());
+        super::super::preview_merge(&desktop.db, &desktop.context, "shed", false).unwrap();
+        super::super::merge_backup(
+            &desktop.db,
+            &desktop.assets,
+            &desktop.context,
+            "shed",
+            &[link(&game)],
+            false,
+        )
+        .unwrap();
+        let cover = desktop.assets.cache_dir().join(&game).join("cover.jpg");
+        assert!(!cover.exists(), "the player's merge goes without it");
+        fs::rename(&away, &pack).unwrap();
+        super::super::wait_for_images(&desktop.db, "shed").unwrap();
+        assert_eq!(
+            super::super::fill_in_images(&desktop.db, &desktop.assets),
+            1
+        );
+        assert_eq!(fs::read(&cover).unwrap(), b"cover");
+        assert!(
+            !desktop
+                .context
+                .app_dir
+                .join(SYNC_OUTGOING_DIR)
+                .join(format!("images-{tag}"))
+                .exists()
+        );
+    }
+
+    #[test]
+    fn sealed_stay_out_without_key() {
+        let laptop = Pc::new("laptop");
+        let desktop = Pc::new("desktop");
+        encrypted(&laptop);
+        let shared = laptop.context.app_dir.join("Dropbox");
+        sync_folder(&desktop, &shared);
+        played(&laptop);
+        super::super::publish(&laptop.db, &back_up(&laptop)).unwrap();
+        desktop.act();
+        assert!(super::super::list_pcs(&desktop.db).unwrap().is_empty());
+        let refused = super::super::inspect(&desktop.db, &desktop.context, "laptop").unwrap_err();
+        assert!(refused.to_string().contains("no backup"), "{refused}");
+    }
+
+    fn bytes_in(path: &Path) -> u64 {
+        fs::read_dir(path).map_or(0, |entries| {
+            entries
+                .flatten()
+                .map(|entry| match entry.file_type() {
+                    Ok(kind) if kind.is_dir() => bytes_in(&entry.path()),
+                    _ => entry.metadata().map_or(0, |meta| meta.len()),
+                })
+                .sum()
+        })
+    }
+
+    /// Sessions of `minutes` from `start` on, one a day, with a checkpoint
+    /// every 30 s as the tracker writes them.
+    fn evenings(pc: &Pc, games: &[String], sessions: i64, minutes: i64) {
+        use chrono::{TimeDelta, Utc};
+        use serde_json::json;
+
+        use crate::integrity;
+        let first = Utc::now() - TimeDelta::days(sessions + 1);
+        for day in 0..sessions {
+            let game = &games[usize::try_from(day).unwrap() % games.len()];
+            let start = first + TimeDelta::days(day);
+            let session =
+                crate::db::repo::sessions::create_session_at(&pc.db, game, "laptop", start)
+                    .unwrap();
+            pc.db
+                .with_transaction(|conn| {
+                    let total = minutes * 60_000;
+                    let mut at = 0;
+                    while at + 30_000 < total {
+                        at += 30_000;
+                        integrity::append_session_event(
+                            conn,
+                            &session.id,
+                            "heartbeat",
+                            &integrity::format_timestamp(start + TimeDelta::milliseconds(at)),
+                            Some(at),
+                            &json!({
+                                "runtime_ms": at, "active_ms": at, "idle_ms": 0,
+                                "wall_elapsed_ms": at, "drift_ms": 0, "integrity_status": "local",
+                            })
+                            .to_string(),
+                        )?;
+                    }
+                    let end = integrity::format_timestamp(start + TimeDelta::milliseconds(total));
+                    integrity::append_session_event(
+                        conn,
+                        &session.id,
+                        "ended",
+                        &end,
+                        Some(total),
+                        &json!({
+                            "runtime_ms": total, "active_ms": total, "idle_ms": 0,
+                            "integrity_status": "local", "closed_cleanly": true,
+                        })
+                        .to_string(),
+                    )?;
+                    conn.execute(
+                        "UPDATE sessions SET ended_at_wall = ?1, runtime_ms = ?2,
+                             elapsed_monotonic_ms = ?2, active_ms = ?2, closed_cleanly = 1
+                         WHERE id = ?3",
+                        rusqlite::params![end, total, session.id],
+                    )?;
+                    Ok(())
+                })
+                .unwrap();
+        }
+    }
+
+    #[test]
+    #[ignore = "builds 1,000 hours of play and prints timings"]
+    fn sealed_copy_timings() {
+        let laptop = Pc::new("laptop");
+        let desktop = Pc::new("desktop");
+        let (root, ring) = sharing(&laptop, &desktop);
+        laptop.act();
+        // 1,000 hours over 40 games, each with a cover of 300 KB that does
+        // not compress, as a photo does.
+        let games: Vec<String> = (0..40)
+            .map(|index| {
+                let game = laptop.game(&format!("Game {index}"), None);
+                let mut cover = vec![0; 300 * 1024];
+                getrandom::fill(&mut cover).unwrap();
+                art(&laptop, &game, "cover.jpg", &cover);
+                let cached = laptop.assets.cache_dir().join(&game).join("cover.jpg");
+                crate::db::repo::game_assets::create_asset(
+                    &laptop.db,
+                    &game,
+                    "cover",
+                    "user_picked",
+                    "/games/cover.jpg",
+                    Some(&cached.to_string_lossy()),
+                    None,
+                )
+                .unwrap();
+                game
+            })
+            .collect();
+        let built = std::time::Instant::now();
+        evenings(&laptop, &games, 667, 90);
+        println!("built 1,000 hours in {:?}", built.elapsed());
+
+        let timed = |label: &str, run: &mut dyn FnMut()| {
+            let begin = std::time::Instant::now();
+            run();
+            println!("{label}: {:?}", begin.elapsed());
+        };
+        let mut backup = PathBuf::new();
+        timed("local backup", &mut || backup = back_up(&laptop));
+        let manifest = crate::backup::read_manifest(&backup).unwrap();
+        let database = fs::metadata(backup.join(crate::constants::DATABASE_FILE))
+            .unwrap()
+            .len();
+        println!(
+            "backup: {} bytes, database {database} bytes",
+            bytes_in(&backup)
+        );
+        timed("first sealed copy", &mut || {
+            super::super::publish(&laptop.db, &backup).unwrap();
+        });
+        let own = root.join(ring.newest().tag("laptop"));
+        println!(
+            "sealed folder: {} bytes, body {} bytes",
+            bytes_in(&own),
+            files(&own, Kind::Body)
+                .iter()
+                .map(|name| fs::metadata(own.join(name)).unwrap().len())
+                .sum::<u64>()
+        );
+        let plain = laptop.context.app_dir.join("Plain").join("Vaultime");
+        fs::create_dir_all(&plain).unwrap();
+        timed("plain copy, for comparison", &mut || {
+            super::super::copy_plain(&laptop.db, &plain, &backup, None, &manifest, false).unwrap();
+        });
+        println!("plain folder: {} bytes", bytes_in(&plain));
+
+        evenings(&laptop, &games[..1], 1, 90);
+        timed("next sealed copy, no new image", &mut || {
+            super::super::publish(&laptop.db, &back_up(&laptop)).unwrap();
+        });
+        desktop.act();
+        timed("list the PCs", &mut || {
+            assert_eq!(super::super::list_pcs(&desktop.db).unwrap().len(), 1);
+        });
+        timed("put the backup together on another PC", &mut || {
+            super::super::staged(
+                &desktop.db,
+                &desktop.context,
+                "laptop",
+                false,
+                key::Reading::Background,
+            )
+            .unwrap();
+        });
     }
 }

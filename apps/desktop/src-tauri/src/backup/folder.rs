@@ -20,13 +20,9 @@
 mod key;
 #[cfg_attr(
     not(test),
-    expect(dead_code, reason = "the sealed reader of the next step uses the rest")
+    expect(dead_code, reason = "changing the key uses the rest")
 )]
 mod seal;
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the sealed reader of the next step uses the rest")
-)]
 mod sealed;
 
 use std::collections::{HashMap, HashSet};
@@ -83,6 +79,11 @@ static WAITING: Waiting = LazyLock::new(Mutex::default);
 /// Until when this PC waits for images the backups of a PC list, by PC,
 /// see `images_still_coming`.
 static IMAGES_AWAITED: LazyLock<Mutex<HashMap<String, Instant>>> = LazyLock::new(Mutex::default);
+
+/// Since when the newest sealed backup of a PC has stayed cut, by its
+/// folder, with its head, see `put_together_sealed`.
+static CUT_SINCE: LazyLock<Mutex<HashMap<String, (String, Instant)>>> =
+    LazyLock::new(Mutex::default);
 
 /// Why the last copy into a sync folder failed, by the folder the player
 /// picked, until one gets there, for the page to show beside the log.
@@ -825,13 +826,20 @@ fn newest_backup(folder: &Path) -> Option<FolderBackup> {
             Some((backup, manifest, heads))
         })
         .collect();
+    let newest = newest_of(&readable, |(_, _, heads)| heads);
+    readable.into_iter().nth(newest?)
+}
+
+/// Which of `readable`, newest name first, is the newest backup by the
+/// ledger heads `heads_of` gives, see `newest_backup`.
+fn newest_of<T>(readable: &[T], heads_of: impl Fn(&T) -> &Vec<ledger::Head>) -> Option<usize> {
     // One with the newest name that does not read yet may still be syncing,
     // and its merge says so.
     if readable
         .first()
-        .is_some_and(|(_, _, heads)| heads.is_empty())
+        .is_some_and(|first| heads_of(first).is_empty())
     {
-        return readable.into_iter().next();
+        return Some(0);
     }
     let holds = |heads: &[ledger::Head], entry: &ledger::Head| {
         heads.iter().any(|held| {
@@ -841,14 +849,20 @@ fn newest_backup(folder: &Path) -> Option<FolderBackup> {
         })
     };
     let holds_every_other = |index: usize| {
-        let heads = &readable[index].2;
+        let heads = heads_of(&readable[index]);
         !heads.is_empty()
-            && readable.iter().enumerate().all(|(other, (_, _, theirs))| {
-                other == index || theirs.last().is_none_or(|head| holds(heads, head))
+            && readable.iter().enumerate().all(|(other, theirs)| {
+                other == index
+                    || heads_of(theirs)
+                        .last()
+                        .is_none_or(|head| holds(heads, head))
             })
     };
-    let newest = (0..readable.len()).find(|index| holds_every_other(*index));
-    readable.into_iter().nth(newest.unwrap_or(0))
+    (!readable.is_empty()).then(|| {
+        (0..readable.len())
+            .find(|index| holds_every_other(*index))
+            .unwrap_or(0)
+    })
 }
 
 /// The newest entry of each key's ledger a backup in the sync folder holds,
@@ -867,12 +881,106 @@ fn ledger_of(backup: &Path, manifest: &LocalBackupManifest) -> Vec<ledger::Head>
     .unwrap_or_default()
 }
 
+/// The newest backup of a PC in the sync folder, plain or sealed.
+struct Newest {
+    manifest: LocalBackupManifest,
+    heads: Vec<ledger::Head>,
+    /// The name the PC gave itself in the folder.
+    name: Option<String>,
+    at: At,
+}
+
+/// Where a backup of the sync folder lies.
+enum At {
+    Plain {
+        backup: PathBuf,
+        artwork: PathBuf,
+    },
+    /// In the sealed folder `own` of the PC `tag` names, with the PC's
+    /// older backups there newest first, for one that does not open.
+    Sealed {
+        own: PathBuf,
+        tag: String,
+        found: Box<sealed::Found>,
+        older: Vec<sealed::Found>,
+    },
+}
+
+/// The newest plain backup in `own`, the folder of `device_id`.
+fn newest_plain(own: &Path, device_id: &str) -> Option<Newest> {
+    let (backup, manifest, heads) =
+        newest_backup(own).filter(|(_, manifest, _)| manifest.source_device_id == device_id)?;
+    let name = fs::read_to_string(own.join(SYNC_PC_FILE))
+        .ok()
+        .and_then(|json| serde_json::from_str::<PcFile>(&json).ok())
+        .and_then(|file| file.name);
+    Some(Newest {
+        manifest,
+        heads,
+        name,
+        at: At::Plain {
+            backup,
+            artwork: own.join(SYNC_ARTWORK_DIR),
+        },
+    })
+}
+
+/// The newest sealed backup in `own`, the folder `tag` names.
+fn newest_sealed(own: &Path, ring: &key::Ring, tag: &str) -> Option<Newest> {
+    let mut readable: Vec<(sealed::Found, Vec<ledger::Head>)> = sealed::heads_in(own, ring, tag)
+        .into_iter()
+        .rev()
+        .map(|found| {
+            let heads = found.manifest.ledger_heads.clone().unwrap_or_default();
+            (found, heads)
+        })
+        .collect();
+    let newest = newest_of(&readable, |(_, heads)| heads)?;
+    let (found, heads) = readable.remove(newest);
+    Some(Newest {
+        manifest: found.manifest.clone(),
+        name: found.head.name.clone(),
+        heads,
+        at: At::Sealed {
+            own: own.to_path_buf(),
+            tag: tag.to_owned(),
+            found: Box::new(found),
+            older: readable.into_iter().map(|(found, _)| found).collect(),
+        },
+    })
+}
+
+/// The newest backup of `device_id` in the sync folder at `root`: sealed
+/// when this PC holds the key and finds one, else plain.
+fn newest_in(root: &Path, ring: Option<&key::Ring>, device_id: &str) -> Result<Option<Newest>> {
+    let sealed = ring.and_then(|ring| {
+        ring.tags(device_id)
+            .into_iter()
+            .find_map(|tag| newest_sealed(&root.join(&tag), ring, &tag))
+    });
+    Ok(sealed.or(newest_plain(&pc_folder(root, device_id)?, device_id)))
+}
+
+/// The keys this PC reads the sync folder at `root` with, the way `reading`
+/// allows, none while it cannot, which leaves its sealed backups out.
+fn ring_of(db: &Database, root: &Path, reading: key::Reading) -> Result<Option<key::Ring>> {
+    Ok(match key::access(db, root, reading)? {
+        key::Access::Open(ring) => Some(ring),
+        _ => None,
+    })
+}
+
 /// The newest backup of every PC in the sync folder, this one's too. A
 /// folder counts only with the backups of the PC it is named after.
 pub fn list_pcs(db: &Database) -> Result<Vec<FolderPc>> {
+    list_pcs_by(db, key::Reading::Player)
+}
+
+fn list_pcs_by(db: &Database, reading: key::Reading) -> Result<Vec<FolderPc>> {
     let Some(root) = root(db) else {
         return Ok(Vec::new());
     };
+    let ring = ring_of(db, &root, reading)?;
     let this = ledger::this_device()?;
     let merged = merge::merged(db)?;
     let trusted = db.with_conn(ledger::trusted_devices)?;
@@ -880,40 +988,53 @@ pub fn list_pcs(db: &Database) -> Result<Vec<FolderPc>> {
         .into_iter()
         .map(|device| (device.id.clone(), device))
         .collect();
-    let mut pcs = Vec::new();
+    let mut newest: HashMap<String, Newest> = HashMap::new();
     for entry in fs::read_dir(&root)
         .into_iter()
         .flatten()
         .filter_map(std::result::Result::ok)
     {
-        let device_id = entry.file_name().to_string_lossy().into_owned();
-        if !is_plain_name(&device_id) {
+        let folder = entry.file_name().to_string_lossy().into_owned();
+        if !is_plain_name(&folder) {
             continue;
         }
-        let Some((_, manifest, heads)) = newest_backup(&entry.path()) else {
+        let found = match &ring {
+            Some(ring) if sealed::is_tag(&folder) => newest_sealed(&entry.path(), ring, &folder),
+            _ => newest_plain(&entry.path(), &folder),
+        };
+        let Some(found) = found else {
             continue;
         };
-        if manifest.source_device_id != device_id {
-            continue;
+        // A PC's sealed backups count over plain ones it left.
+        let device_id = found.manifest.source_device_id.clone();
+        if newest
+            .get(&device_id)
+            .is_none_or(|kept| matches!(kept.at, At::Plain { .. }))
+        {
+            newest.insert(device_id, found);
         }
-        let named = fs::read_to_string(entry.path().join(SYNC_PC_FILE))
-            .ok()
-            .and_then(|json| serde_json::from_str::<PcFile>(&json).ok())
-            .and_then(|file| file.name);
-        let record = merged.get(&device_id);
-        pcs.push(FolderPc {
-            name: named.or_else(|| known.get(&device_id).and_then(|device| device.name.clone())),
-            newer: record
-                .is_none_or(|record| record.newer_in_folder(&manifest.backup_id, heads.last())),
-            backup_id: manifest.backup_id,
-            sessions_count: manifest.sessions_count,
-            this_pc: device_id == this,
-            merged_before: trusted.contains(&device_id),
-            backup_created_at: manifest.created_at,
-            device_id,
-            problem: None,
-        });
     }
+    let mut pcs: Vec<FolderPc> = newest
+        .into_iter()
+        .map(|(device_id, found)| {
+            let record = merged.get(&device_id);
+            FolderPc {
+                name: found
+                    .name
+                    .or_else(|| known.get(&device_id).and_then(|device| device.name.clone())),
+                newer: record.is_none_or(|record| {
+                    record.newer_in_folder(&found.manifest.backup_id, found.heads.last())
+                }),
+                backup_id: found.manifest.backup_id,
+                sessions_count: found.manifest.sessions_count,
+                this_pc: device_id == this,
+                merged_before: trusted.contains(&device_id),
+                backup_created_at: found.manifest.created_at,
+                device_id,
+                problem: None,
+            }
+        })
+        .collect();
     pcs.sort_by(|a, b| {
         (a.name.as_deref().unwrap_or(&a.device_id)).cmp(b.name.as_deref().unwrap_or(&b.device_id))
     });
@@ -933,12 +1054,13 @@ fn staging_folder(app_context: &AppContext, device_id: &str) -> Result<PathBuf> 
 /// The newest backup of `device_id` in the sync folder, put together in
 /// staging with its images back in place, and checked. With `reuse`, the
 /// copy an open preview shows stays, so a merge takes the backup its preview
-/// showed.
+/// showed. The key is read the way `reading` allows.
 fn staged(
     db: &Database,
     app_context: &AppContext,
     device_id: &str,
     reuse: bool,
+    reading: key::Reading,
 ) -> Result<PathBuf> {
     let folder = staging_folder(app_context, device_id)?;
     let staged = folder.join("backup");
@@ -946,24 +1068,86 @@ fn staged(
         return Ok(staged);
     }
     let root = root(db).ok_or_else(|| VaultimeError::Invalid("No sync folder is set.".into()))?;
-    let own = pc_folder(&root, device_id)?;
-    let (newest, manifest, _) = newest_backup(&own).ok_or_else(|| {
+    let ring = ring_of(db, &root, reading)?;
+    let newest = newest_in(&root, ring.as_ref(), device_id)?.ok_or_else(|| {
         VaultimeError::Invalid(
             concat!("That ", any_device!(), " has no backup in the sync folder.").into(),
         )
     })?;
     cleanup_staging_dir(&folder);
-    if let Err(error) = put_together(
-        &newest,
-        &manifest,
-        &own.join(SYNC_ARTWORK_DIR),
-        &staged,
-        STILL_COMING,
-    ) {
+    let put = match (&newest.at, &ring) {
+        (At::Plain { backup, artwork }, _) => {
+            put_together(backup, &newest.manifest, artwork, &staged, STILL_COMING)
+        }
+        (
+            At::Sealed {
+                own,
+                tag,
+                found,
+                older,
+            },
+            Some(ring),
+        ) => put_together_sealed(own, ring, tag, found, older, &staged),
+        (At::Sealed { .. }, None) => Err(VaultimeError::Invalid(STILL_COMING.into())),
+    };
+    if let Err(error) = put {
         cleanup_staging_dir(&folder);
         return Err(error);
     }
     Ok(staged)
+}
+
+/// Puts together the sealed backup `found` in `staged`, or while its body
+/// does not open, as when it is damaged, the newest of `older` that does.
+/// One still syncing waits, until it stayed cut `SYNC_IMAGES_WAIT`.
+fn put_together_sealed(
+    own: &Path,
+    ring: &key::Ring,
+    tag: &str,
+    found: &sealed::Found,
+    older: &[sealed::Found],
+    staged: &Path,
+) -> Result<()> {
+    let first = match sealed::put_together(own, ring, tag, found, staged, STILL_COMING) {
+        Ok(()) => {
+            CUT_SINCE
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .remove(tag);
+            return Ok(());
+        }
+        Err(error) => error,
+    };
+    if matches!(&first, VaultimeError::Invalid(why) if why == STILL_COMING) {
+        let mut cut = CUT_SINCE.lock().unwrap_or_else(PoisonError::into_inner);
+        let since = cut
+            .entry(tag.to_owned())
+            .or_insert_with(|| (found.file.clone(), Instant::now()));
+        if since.0 != found.file {
+            *since = (found.file.clone(), Instant::now());
+        }
+        if since.1.elapsed() < SYNC_IMAGES_WAIT {
+            return Err(first);
+        }
+    }
+    warn!("the newest sealed backup in {tag} is left out: {first}");
+    for older in older {
+        cleanup_staging_dir(staged);
+        match sealed::put_together(own, ring, tag, older, staged, STILL_COMING) {
+            Ok(()) => {
+                warn!(
+                    "the older sealed backup {} in {tag} came instead",
+                    older.file
+                );
+                return Ok(());
+            }
+            Err(error) => warn!(
+                "the older sealed backup {} in {tag} is left out: {error}",
+                older.file
+            ),
+        }
+    }
+    Err(first)
 }
 
 /// What a backup of the sync folder that is not whole yet says.
@@ -979,30 +1163,33 @@ const STILL_COMING: &str = concat!(
 /// fill them in.
 fn wait_for_images(db: &Database, device_id: &str) -> Result<()> {
     let root = root(db).ok_or_else(|| VaultimeError::Invalid("No sync folder is set.".into()))?;
-    let own = pc_folder(&root, device_id)?;
-    match newest_backup(&own) {
-        Some((_, manifest, _))
-            if images_still_coming(device_id, &manifest, &own.join(SYNC_ARTWORK_DIR)) =>
-        {
-            Err(VaultimeError::Invalid(STILL_COMING.into()))
-        }
-        _ => Ok(()),
+    let ring = ring_of(db, &root, key::Reading::Background)?;
+    let Some(newest) = newest_in(&root, ring.as_ref(), device_id)? else {
+        return Ok(());
+    };
+    let missing = match &newest.at {
+        At::Plain { artwork, .. } => newest
+            .manifest
+            .files
+            .iter()
+            .filter(|file| is_artwork_path(&file.path) && is_checksum(&file.sha256))
+            .filter(|file| !artwork.join(&file.sha256).is_file())
+            .count(),
+        At::Sealed { own, found, .. } => sealed::missing_images(own, found),
+    };
+    if images_still_coming(device_id, missing) {
+        return Err(VaultimeError::Invalid(STILL_COMING.into()));
     }
+    Ok(())
 }
 
-/// Whether images the newest backup of `device_id` lists, as `manifest`
-/// does, are not in `artwork` yet and this PC has waited less than
-/// `SYNC_IMAGES_WAIT` since a look first missed one, as a sync service brings
-/// files in any order. The wait starts again only once every image came, so
-/// newer backups never make it longer. After that the backups go without
-/// them, and later looks fill them in, see `fill_in_images`.
-fn images_still_coming(device_id: &str, manifest: &LocalBackupManifest, artwork: &Path) -> bool {
-    let missing = manifest
-        .files
-        .iter()
-        .filter(|file| is_artwork_path(&file.path) && is_checksum(&file.sha256))
-        .filter(|file| !artwork.join(&file.sha256).is_file())
-        .count();
+/// Whether the newest backup of `device_id` misses `missing` images and
+/// this PC has waited less than `SYNC_IMAGES_WAIT` since a look first missed
+/// one, as a sync service brings files in any order. The wait starts again
+/// only once every image came, so newer backups never make it longer. After
+/// that the backups go without them, and later looks fill them in, see
+/// `fill_in_images`.
+fn images_still_coming(device_id: &str, missing: usize) -> bool {
     let mut awaited = IMAGES_AWAITED
         .lock()
         .unwrap_or_else(PoisonError::into_inner);
@@ -1034,22 +1221,71 @@ pub fn fill_in_images(db: &Database, asset_manager: &AssetManager) -> usize {
     let (Some(root), Ok(known)) = (root(db), devices::list_devices(db)) else {
         return 0;
     };
+    let ring = ring_of(db, &root, key::Reading::Background).ok().flatten();
     let known: HashSet<String> = known.into_iter().map(|device| device.id).collect();
     let mut filled = 0;
     for device_id in known {
-        let Ok(own) = pc_folder(&root, &device_id) else {
+        let Ok(Some(newest)) = newest_in(&root, ring.as_ref(), &device_id) else {
             continue;
         };
-        let Some((_, manifest, _)) =
-            newest_backup(&own).filter(|(_, manifest, _)| manifest.source_device_id == device_id)
-        else {
-            continue;
+        filled += match (&newest.at, &ring) {
+            (At::Plain { artwork, .. }, _) => {
+                super::fill_missing_artwork_from(db, asset_manager, &newest.manifest, &|file| {
+                    is_checksum(&file.sha256).then(|| artwork.join(&file.sha256))
+                })
+            }
+            (
+                At::Sealed {
+                    own, tag, found, ..
+                },
+                Some(ring),
+            ) => fill_in_sealed(db, asset_manager, own, ring, tag, found),
+            (At::Sealed { .. }, None) => 0,
         };
-        let artwork = own.join(SYNC_ARTWORK_DIR);
-        filled += super::fill_missing_artwork_from(db, asset_manager, &manifest, &|file| {
-            is_checksum(&file.sha256).then(|| artwork.join(&file.sha256))
-        });
     }
+    filled
+}
+
+/// `fill_in_images` for the sealed backup `found`: the images missing here
+/// are cut out of their packs into staging first.
+fn fill_in_sealed(
+    db: &Database,
+    asset_manager: &AssetManager,
+    own: &Path,
+    ring: &key::Ring,
+    tag: &str,
+    found: &sealed::Found,
+) -> usize {
+    let missing = super::missing_artwork(db, asset_manager.cache_dir());
+    let wanted: HashSet<&str> = found
+        .manifest
+        .files
+        .iter()
+        .filter(|file| missing.contains(&file.path))
+        .map(|file| file.sha256.as_str())
+        .collect();
+    let Some(scratch) = db
+        .path()
+        .and_then(Path::parent)
+        .map(|data| data.join(SYNC_OUTGOING_DIR).join(format!("images-{tag}")))
+    else {
+        return 0;
+    };
+    if wanted.is_empty() {
+        return 0;
+    }
+    let images = scratch.join("images");
+    sealed::cut_images(own, ring, tag, found, &scratch.join("packs"), &|image| {
+        if wanted.contains(image.sha256.as_str()) {
+            vec![images.join(&image.sha256)]
+        } else {
+            Vec::new()
+        }
+    });
+    let filled = super::fill_missing_artwork_from(db, asset_manager, &found.manifest, &|file| {
+        Some(images.join(&file.sha256)).filter(|image| image.is_file())
+    });
+    remove(&scratch);
     filled
 }
 
@@ -1089,6 +1325,12 @@ pub(super) fn put_together(
             copy(&stored, &target)?;
         }
     }
+    validate_staged(staged, still_coming)
+}
+
+/// Checks a backup put together in `staged`. One of another backup version
+/// says so, any other that does not check out fails with `still_coming`.
+fn validate_staged(staged: &Path, still_coming: &'static str) -> Result<()> {
     load_and_validate_manifest(staged).map(|_| ()).map_err(|_| {
         let other_version = read_manifest(staged)
             .is_ok_and(|manifest| !(1..=BACKUP_VERSION).contains(&manifest.backup_version));
@@ -1147,7 +1389,7 @@ pub fn preview_merge(
     trust_new_keys: bool,
 ) -> Result<MergePreview> {
     let _staging = staging();
-    let staged = staged(db, app_context, device_id, false);
+    let staged = staged(db, app_context, device_id, false, key::Reading::Player);
     shown(app_context, device_id, staged, |staged| {
         merge::preview(db, app_context, staged, trust_new_keys)
     })
@@ -1165,7 +1407,7 @@ pub fn merge_backup(
     trust_new_keys: bool,
 ) -> Result<MergeSummary> {
     let _staging = staging();
-    let staged = staged(db, app_context, device_id, true)?;
+    let staged = staged(db, app_context, device_id, true, key::Reading::Player)?;
     let summary = merge::apply_via(
         db,
         asset_manager,
@@ -1196,7 +1438,7 @@ pub fn inspect(
     device_id: &str,
 ) -> Result<LocalBackupSummary> {
     let _staging = staging();
-    let staged = staged(db, app_context, device_id, false);
+    let staged = staged(db, app_context, device_id, false, key::Reading::Player);
     shown(app_context, device_id, staged, |staged| {
         inspect_local_backup(db, staged)
     })
@@ -1212,7 +1454,7 @@ pub fn restore(
     take_over: bool,
 ) -> Result<LocalBackupSummary> {
     let _staging = staging();
-    let staged = staged(db, app_context, device_id, true)?;
+    let staged = staged(db, app_context, device_id, true, key::Reading::Player)?;
     let summary = import_local_backup(db, asset_manager, app_context, &staged, take_over);
     let _ = discard_staged(app_context, device_id);
     summary
@@ -1230,7 +1472,7 @@ pub fn merge_due(
         return Ok(Vec::new());
     }
     let _staging = staging();
-    let pcs = list_pcs(db)?;
+    let pcs = list_pcs_by(db, key::Reading::Background)?;
     let here = merge::db_key(db);
     let mut waiting = WAITING.lock().unwrap_or_else(PoisonError::into_inner);
     let mut done = Vec::new();
@@ -1281,7 +1523,15 @@ fn merge_one(
     }
     let before = Standing::of(db);
     let merged = wait_for_images(db, &pc.device_id)
-        .and_then(|()| staged(db, app_context, &pc.device_id, false))
+        .and_then(|()| {
+            staged(
+                db,
+                app_context,
+                &pc.device_id,
+                false,
+                key::Reading::Background,
+            )
+        })
         .and_then(|staged| merge_by_itself(db, asset_manager, app_context, &staged, Via::Folder));
     // A copy that stays behind stops nothing, and the next start clears it.
     let _ = discard_staged(app_context, &pc.device_id);
