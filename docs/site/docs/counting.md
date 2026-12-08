@@ -57,7 +57,7 @@ Each game that runs gets a session of its own. Time played counts clock time onc
 
 ### One game, two installs
 
-A game installed twice, like through Steam and GOG, can count as one game. Both installs keep their own sessions, and when both run at the same time, or the game runs on two PCs at once, that time counts once in every total: the library, the game's page, the journal and the stats. A game can only be played once at a time.
+A game installed twice, like through Steam and GOG, can count as one game. Both installs keep their own sessions, and when both run at the same time, or the game runs on two PCs at once, that time counts once in every total, to the minute: the library, the game's page, the journal and the stats. A game can only be played once at a time, so a stretch you played one install while the other sat idle counts as active.
 
 ### Launchers that step aside
 

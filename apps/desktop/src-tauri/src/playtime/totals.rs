@@ -168,10 +168,13 @@ fn open_session_slices(
 /// What was played between two moments, running sessions up to the latest
 /// tick.
 struct RangePlay {
-    /// Each slice with the game that recorded it.
-    slices: Vec<(String, Slice)>,
+    /// Each slice with its session and the game that recorded it.
+    slices: Vec<(String, String, Slice)>,
     /// Each stretch with the game it counts as. Empty unless asked for.
     spans: Vec<(String, Span)>,
+    /// The stretches of the sessions in quarter hours that copies of one
+    /// game share, by session, which tell how long the copies ran at once.
+    copies: HashMap<String, Vec<Span>>,
 }
 
 /// A read of `table`, the slices or the stretches, in `range` from `?1` up
@@ -228,20 +231,21 @@ fn range_play(
     db.with_transaction(|conn| {
         let mut stmt = conn.prepare_cached(&range_sql(
             "play_slices",
-            "play_slices.slice_start, play_slices.runtime_ms, play_slices.active_ms,
-                 play_slices.idle_ms",
+            "play_slices.session_id, play_slices.slice_start, play_slices.runtime_ms,
+                 play_slices.active_ms, play_slices.idle_ms",
             "play_slices.slice_start >= ?1 AND play_slices.slice_start < ?2",
             game_id.is_some(),
         ))?;
-        let mut slices: Vec<(String, Slice)> =
+        let mut slices: Vec<(String, String, Slice)> =
             range_rows(&mut stmt, (from_ms, to_ms), game_id, |row| {
                 Ok((
+                    row.get::<_, String>(1)?,
                     row.get::<_, String>(0)?,
                     Slice {
-                        start_ms: row.get(1)?,
-                        runtime_ms: row.get(2)?,
-                        active_ms: row.get(3)?,
-                        idle_ms: row.get(4)?,
+                        start_ms: row.get(2)?,
+                        runtime_ms: row.get(3)?,
+                        active_ms: row.get(4)?,
+                        idle_ms: row.get(5)?,
                     },
                 ))
             })?;
@@ -269,6 +273,7 @@ fn range_play(
             })?;
             spans.extend(rows.into_iter().map(|(game, span)| (shown(game), span)));
         }
+        let mut open = HashMap::new();
         for session in open_sessions(conn, game_id)? {
             if placed_until(conn, live, &session)?.is_none_or(|until| until < from_ms) {
                 continue;
@@ -278,34 +283,167 @@ fn range_play(
                 slices_from(&placed)
                     .into_iter()
                     .filter(|slice| slice.start_ms >= from_ms && slice.start_ms < to_ms)
-                    .map(|slice| (session.game_id.clone(), slice)),
+                    .map(|slice| (session.id.clone(), session.game_id.clone(), slice)),
             );
             if let Some(spans_from) = spans_from {
                 let game = shown(session.game_id.clone());
                 spans.extend(
                     placed
-                        .into_iter()
+                        .iter()
                         .filter(|span| span.end_ms >= spans_from && span.start_ms < to_ms)
-                        .map(|span| (game.clone(), span)),
+                        .map(|span| (game.clone(), *span)),
                 );
             }
+            open.insert(session.id, placed);
         }
-        Ok(RangePlay { slices, spans })
+        let copies = copy_spans(conn, &by_shown_game(&slices, links), open)?;
+        Ok(RangePlay {
+            slices,
+            spans,
+            copies,
+        })
     })
 }
 
-/// Clock time with something running among `pieces`, each a start, an end
-/// and the runtime spread evenly between them, the densest piece counting
-/// at each moment. A piece without length counts in full.
+/// `slices`, each a session, the game that recorded it and a slice, with
+/// the game it counts as in place of the one that recorded it.
+fn by_shown_game<'a>(
+    slices: &'a [(String, String, Slice)],
+    links: &'a HashMap<String, String>,
+) -> Vec<(&'a str, &'a str, Slice)> {
+    slices
+        .iter()
+        .map(|(session, game, slice)| {
+            (
+                links.get(game).map_or(game.as_str(), String::as_str),
+                session.as_str(),
+                *slice,
+            )
+        })
+        .collect()
+}
+
+/// The quarter hours that copies of one game share, each as the indexes of
+/// their slices in `slices`, which hold the shown game, the session and the
+/// slice. A slice that holds more than a quarter hour on its own, time
+/// without a stretch of clock, has no place on the clock to share.
+fn shared_cells(slices: &[(&str, &str, Slice)]) -> Vec<Vec<usize>> {
+    let mut cells: HashMap<(&str, i64), Vec<usize>> = HashMap::new();
+    for (index, (game, _, slice)) in slices.iter().enumerate() {
+        if slice.runtime_ms <= PLAY_SLICE_MS {
+            cells.entry((game, slice.start_ms)).or_default().push(index);
+        }
+    }
+    cells
+        .into_values()
+        .filter(|indices| indices.len() > 1)
+        .collect()
+}
+
+/// The stretches `counted_once` needs for `slices`, those of the sessions
+/// in quarter hours that copies of one game share, by session: running
+/// ones as `open` placed them, the others as stored.
+fn copy_spans(
+    conn: &rusqlite::Connection,
+    slices: &[(&str, &str, Slice)],
+    mut open: HashMap<String, Vec<Span>>,
+) -> Result<HashMap<String, Vec<Span>>> {
+    let mut sessions: BTreeSet<&str> = BTreeSet::new();
+    let (mut from_ms, mut to_ms) = (i64::MAX, i64::MIN);
+    for indices in shared_cells(slices) {
+        for index in indices {
+            let (_, session, slice) = &slices[index];
+            sessions.insert(session);
+            from_ms = from_ms.min(slice.start_ms);
+            to_ms = to_ms.max(slice.start_ms + PLAY_SLICE_MS);
+        }
+    }
+    let mut spans: HashMap<String, Vec<Span>> = HashMap::new();
+    let stored: Vec<&str> = sessions
+        .iter()
+        .copied()
+        .filter(|session| !open.contains_key(*session))
+        .collect();
+    if !stored.is_empty() {
+        let mut stmt = conn.prepare_cached(
+            "SELECT session_id, span_start, span_end, runtime_ms, active_ms, idle_ms
+                 FROM play_spans
+                 WHERE session_id IN (SELECT value FROM json_each(?1))
+                   AND span_end >= ?2 AND span_start < ?3",
+        )?;
+        let ids = serde_json::to_string(&stored).unwrap_or_default();
+        let rows = stmt.query_map(params![ids, from_ms, to_ms], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                Span {
+                    start_ms: row.get(1)?,
+                    end_ms: row.get(2)?,
+                    runtime_ms: row.get(3)?,
+                    active_ms: row.get(4)?,
+                    idle_ms: row.get(5)?,
+                },
+            ))
+        })?;
+        for row in rows {
+            let (session, span) = row?;
+            spans.entry(session).or_default().push(span);
+        }
+    }
+    for session in sessions {
+        if let Some(placed) = open.remove(session) {
+            spans.insert(session.to_owned(), placed);
+        }
+    }
+    Ok(spans)
+}
+
+/// Where `Span::amounts` keeps the runtime.
+const RUNTIME: usize = 0;
+/// Where it keeps the active time.
+const ACTIVE: usize = 1;
+
+/// A piece of a stretch in one quarter hour: a start, an end and its share
+/// of the stretch's runtime, active and idle time, spread evenly.
+type Piece = (i64, i64, [f64; 3]);
+
+/// The part of `span` in the quarter hour from `cell`, if any. A stretch
+/// without length lies where it ended.
 #[allow(
     clippy::cast_precision_loss,
     reason = "milliseconds of play fit f64 exactly"
 )]
-fn clock_once(pieces: &[(i64, i64, f64)]) -> f64 {
+fn piece_in(span: &Span, cell: i64) -> Option<Piece> {
+    let length = span.length_ms();
+    if length == 0 {
+        return (slice_of(span.end_ms) == cell).then(|| {
+            (
+                span.start_ms,
+                span.end_ms,
+                span.amounts().map(|ms| ms as f64),
+            )
+        });
+    }
+    let (from, to) = (
+        span.start_ms.max(cell),
+        span.end_ms.min(cell + PLAY_SLICE_MS),
+    );
+    (to > from).then(|| {
+        let part = (to - from) as f64 / length as f64;
+        (from, to, span.amounts().map(|ms| ms as f64 * part))
+    })
+}
+
+/// Clock time of `measure` among `pieces`, the densest piece counting at
+/// each moment. A piece without length counts in full.
+#[allow(
+    clippy::cast_precision_loss,
+    reason = "milliseconds of play fit f64 exactly"
+)]
+fn clock_once(pieces: &[Piece], measure: usize) -> f64 {
     let untimed: f64 = pieces
         .iter()
         .filter(|(start, end, _)| end <= start)
-        .map(|(_, _, runtime)| runtime)
+        .map(|(_, _, amounts)| amounts[measure])
         .sum();
     let mut bounds: Vec<i64> = pieces
         .iter()
@@ -320,11 +458,19 @@ fn clock_once(pieces: &[(i64, i64, f64)]) -> f64 {
         let densest = pieces
             .iter()
             .filter(|(start, end, _)| end > start && *start <= from && *end >= to)
-            .map(|(start, end, runtime)| runtime / (end - start) as f64)
+            .map(|(start, end, amounts)| amounts[measure] / (end - start) as f64)
             .fold(0.0, f64::max);
         timed += densest * (to - from) as f64;
     }
     untimed + timed
+}
+
+/// How much of `measure` the groups of `pieces` share on the clock: what
+/// each group counts on its own, added up, minus what all count at once.
+fn clock_overlap(groups: &[Vec<Piece>], measure: usize) -> i64 {
+    let each: f64 = groups.iter().map(|own| clock_once(own, measure)).sum();
+    let all: Vec<Piece> = groups.iter().flatten().copied().collect();
+    (each - clock_once(&all, measure)).max(0.0).round() as i64
 }
 
 /// Clock time with a game running in each quarter hour, games side by side
@@ -332,10 +478,6 @@ fn clock_once(pieces: &[(i64, i64, f64)]) -> f64 {
 /// `spans` the stretches it was placed from. Where one game ran, that is its
 /// time in the slices exactly. Where several did, the stretches tell how
 /// much of their time overlapped on the clock, which is taken out.
-#[allow(
-    clippy::cast_precision_loss,
-    reason = "milliseconds of play fit f64 exactly"
-)]
 fn played_by_slice(
     once: &BTreeMap<(String, i64), [i64; 3]>,
     spans: &[(String, Span)],
@@ -356,63 +498,32 @@ fn played_by_slice(
         .filter(|(_, (_, _, games))| *games > 1)
         .map(|(start_ms, _)| *start_ms)
         .collect();
-    let mut pieces: HashMap<i64, Vec<(&str, i64, i64, f64)>> = HashMap::new();
-    if !shared.is_empty() {
-        for (game, span) in spans {
-            if span.runtime_ms <= 0 {
-                continue;
-            }
-            let length = span.length_ms();
-            if length == 0 {
-                let cell = slice_of(span.start_ms);
-                if shared.contains(&cell) {
-                    pieces.entry(cell).or_default().push((
-                        game,
-                        span.start_ms,
-                        span.end_ms,
-                        span.runtime_ms as f64,
-                    ));
-                }
-                continue;
-            }
-            for &cell in shared.range(slice_of(span.start_ms)..span.end_ms) {
-                let (from, to) = (
-                    span.start_ms.max(cell),
-                    span.end_ms.min(cell + PLAY_SLICE_MS),
-                );
-                if to > from {
-                    let share = span.runtime_ms as f64 * (to - from) as f64 / length as f64;
-                    pieces
-                        .entry(cell)
-                        .or_default()
-                        .push((game, from, to, share));
-                }
+    // The pieces of each game in each quarter hour that games share.
+    let mut pieces: HashMap<i64, BTreeMap<&str, Vec<Piece>>> = HashMap::new();
+    for (game, span) in spans {
+        if span.runtime_ms <= 0 || shared.is_empty() {
+            continue;
+        }
+        let first = slice_of(span.start_ms);
+        for &cell in shared.range(first..=slice_of(span.end_ms)) {
+            if let Some(piece) = piece_in(span, cell) {
+                pieces
+                    .entry(cell)
+                    .or_default()
+                    .entry(game.as_str())
+                    .or_default()
+                    .push(piece);
             }
         }
     }
     cells
         .into_iter()
         .map(|(start_ms, (sum, largest, _))| {
-            let Some(cell) = pieces.get(&start_ms) else {
+            let Some(games) = pieces.get(&start_ms) else {
                 return (start_ms, sum);
             };
-            let all: Vec<(i64, i64, f64)> = cell
-                .iter()
-                .map(|&(_, from, to, runtime)| (from, to, runtime))
-                .collect();
-            let games: BTreeSet<&str> = cell.iter().map(|(game, ..)| *game).collect();
-            let each: f64 = games
-                .iter()
-                .map(|game| {
-                    let own: Vec<(i64, i64, f64)> = cell
-                        .iter()
-                        .filter(|(other, ..)| other == game)
-                        .map(|&(_, from, to, runtime)| (from, to, runtime))
-                        .collect();
-                    clock_once(&own)
-                })
-                .sum();
-            let overlap = (each - clock_once(&all)).max(0.0).round() as i64;
+            let groups: Vec<Vec<Piece>> = games.values().cloned().collect();
+            let overlap = clock_overlap(&groups, RUNTIME);
             (start_ms, (sum - overlap).clamp(largest, sum))
         })
         .collect()
@@ -485,43 +596,60 @@ pub fn fill_set_aside(
     })
 }
 
-/// Each slice as it counts, in the order given, each with the shown game it
-/// belongs to. One game cannot be played twice at once, so where two of its
-/// copies ran at the same time, like linked installs or two PCs, the quarter
-/// hour holds no more than it lasts, shared by what each copy ran. Their
-/// active and idle time shrink alike. A slice that holds more than a quarter
-/// hour on its own, time without a stretch of clock, has no place on the
-/// clock to share and counts in full.
-fn counted_once(slices: &[(&str, Slice)]) -> Vec<Slice> {
-    let mut cells: HashMap<(&str, i64), Vec<usize>> = HashMap::new();
-    for (index, (game, slice)) in slices.iter().enumerate() {
-        if slice.runtime_ms <= PLAY_SLICE_MS {
-            cells.entry((game, slice.start_ms)).or_default().push(index);
-        }
-    }
-    let mut counted: Vec<Slice> = slices.iter().map(|(_, slice)| *slice).collect();
-    for indices in cells.into_values() {
-        let whole: i64 = indices
-            .iter()
-            .map(|&index| slices[index].1.runtime_ms)
-            .sum();
-        if whole <= PLAY_SLICE_MS {
-            continue;
-        }
+/// Each slice as it counts, in the order given, from `slices`, which hold
+/// the shown game, the session and the slice. One game cannot be played
+/// twice at once, so where copies of it ran at the same time, like linked
+/// installs or two PCs, the time their stretches in `spans` overlap on the
+/// clock counts once, shared by what each copy ran, and a quarter hour holds
+/// no more than it lasts. A moment one copy was played in while another sat
+/// idle counts as active. A slice that holds more than a quarter hour on its
+/// own, time without a stretch of clock, has no place on the clock to share
+/// and counts in full.
+fn counted_once(slices: &[(&str, &str, Slice)], spans: &HashMap<String, Vec<Span>>) -> Vec<Slice> {
+    let mut counted: Vec<Slice> = slices.iter().map(|(_, _, slice)| *slice).collect();
+    for indices in shared_cells(slices) {
+        let cell = slices[indices[0]].2.start_ms;
         let measure = |pick: fn(&Slice) -> i64| -> Vec<i64> {
             indices
                 .iter()
-                .map(|&index| pick(&slices[index].1))
+                .map(|&index| pick(&slices[index].2))
                 .collect()
         };
-        let shrunk = |parts: &[i64]| {
-            let sum: i64 = parts.iter().sum();
-            let kept = i128::from(sum) * i128::from(PLAY_SLICE_MS) / i128::from(whole);
-            apportion(parts, i64::try_from(kept).unwrap_or(sum))
-        };
-        let runtime = apportion(&measure(|slice| slice.runtime_ms), PLAY_SLICE_MS);
-        let active = shrunk(&measure(|slice| slice.active_ms));
-        let idle = shrunk(&measure(|slice| slice.idle_ms));
+        let runtimes = measure(|slice| slice.runtime_ms);
+        let whole: i64 = runtimes.iter().sum();
+        let largest = runtimes.iter().copied().max().unwrap_or(0);
+        let mut seen = HashSet::new();
+        let groups: Vec<Vec<Piece>> = indices
+            .iter()
+            .map(|&index| slices[index].1)
+            .filter(|session| seen.insert(*session))
+            .map(|session| {
+                spans
+                    .get(session)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|span| piece_in(span, cell))
+                    .collect()
+            })
+            .collect();
+        let kept = (whole - clock_overlap(&groups, RUNTIME))
+            .min(PLAY_SLICE_MS)
+            .max(largest);
+        if kept >= whole {
+            continue;
+        }
+        // Active where any copy was, as with games side by side.
+        let actives = measure(|slice| slice.active_ms);
+        let idles = measure(|slice| slice.idle_ms);
+        let active_sum: i64 = actives.iter().sum();
+        let largest_active = actives.iter().copied().max().unwrap_or(0);
+        let kept_active = (active_sum - clock_overlap(&groups, ACTIVE))
+            .clamp(largest_active, active_sum)
+            .min(kept);
+        let kept_idle = (kept - kept_active).clamp(0, idles.iter().sum::<i64>());
+        let runtime = apportion(&runtimes, kept);
+        let active = apportion(&actives, kept_active);
+        let idle = apportion(&idles, kept_idle);
         for (part, &index) in indices.iter().enumerate() {
             counted[index].runtime_ms = runtime[part];
             counted[index].active_ms = active[part];
@@ -627,20 +755,12 @@ fn cut_at_later_copies(
 /// Each shown game's time per quarter hour, its copies running at the same
 /// time counted once.
 fn once_at_a_time(
-    slices: &[(String, Slice)],
+    range: &RangePlay,
     links: &HashMap<String, String>,
 ) -> BTreeMap<(String, i64), [i64; 3]> {
-    let shown: Vec<(&str, Slice)> = slices
-        .iter()
-        .map(|(game, slice)| {
-            (
-                links.get(game).map_or(game.as_str(), String::as_str),
-                *slice,
-            )
-        })
-        .collect();
+    let shown = by_shown_game(&range.slices, links);
     let mut summed: BTreeMap<(String, i64), [i64; 3]> = BTreeMap::new();
-    for ((game, _), slice) in shown.iter().zip(counted_once(&shown)) {
+    for ((game, _, _), slice) in shown.iter().zip(counted_once(&shown, &range.copies)) {
         let total = summed
             .entry(((*game).to_owned(), slice.start_ms))
             .or_default();
@@ -652,13 +772,13 @@ fn once_at_a_time(
 }
 
 /// Stored slices from `from_ms` on in quarter hours that copies of one shown
-/// game fill past their length, each with its session and its shown game.
+/// game share, each with its session and its shown game.
 fn stored_shared_slices(
     conn: &rusqlite::Connection,
     from_ms: i64,
 ) -> Result<Vec<(String, String, Slice)>> {
-    // Only a quarter hour that holds two slices or more can be filled past
-    // its length, and the index of slice starts finds those alone.
+    // Only a quarter hour that holds two slices or more can be shared, and
+    // the index of slice starts finds those alone.
     let mut stmt = conn.prepare_cached(
         "WITH crowded AS (
                  SELECT slice_start FROM play_slices
@@ -675,7 +795,7 @@ fn stored_shared_slices(
                  WHERE play_slices.runtime_ms <= ?1 AND play_slices.slice_start >= ?2),
              shared AS (
                  SELECT game, slice_start FROM placed
-                 GROUP BY game, slice_start HAVING SUM(runtime_ms) > ?1)
+                 GROUP BY game, slice_start HAVING COUNT(*) > 1)
              SELECT placed.session_id, placed.game, placed.slice_start, placed.runtime_ms,
                     placed.active_ms, placed.idle_ms
              FROM placed JOIN shared USING (game, slice_start)",
@@ -780,38 +900,83 @@ pub fn fill_copy_overlap(
     if sessions.is_empty() {
         return Ok(());
     }
+    let (slices, spans) = db.with_transaction(|conn| copy_slices(conn, live, sessions, now_ms))?;
+    if slices.is_empty() {
+        return Ok(());
+    }
+    let cells: Vec<(&str, &str, Slice)> = slices
+        .iter()
+        .map(|(session, game, slice)| (game.as_str(), session.as_str(), *slice))
+        .collect();
+    let mut shared: HashMap<&str, [i64; 3]> = HashMap::new();
+    for ((session, _, slice), counted) in slices.iter().zip(counted_once(&cells, &spans)) {
+        let lost = [
+            slice.runtime_ms - counted.runtime_ms,
+            slice.active_ms - counted.active_ms,
+            slice.idle_ms - counted.idle_ms,
+        ];
+        if lost != [0; 3] {
+            let sum = shared.entry(session.as_str()).or_default();
+            for (total, part) in sum.iter_mut().zip(lost) {
+                *total += part;
+            }
+        }
+    }
+    for session in sessions.iter_mut() {
+        if let Some([runtime_ms, active_ms, idle_ms]) = shared.get(session.id.as_str()) {
+            session.copy_overlap_ms = *runtime_ms;
+            session.copy_overlap_active_ms = *active_ms;
+            session.copy_overlap_idle_ms = *idle_ms;
+        }
+    }
+    Ok(())
+}
+
+/// The slices `fill_copy_overlap` shares out for `sessions`, each with its
+/// session and its shown game, and the stretches of those that share a
+/// quarter hour.
+type CopySlices = (Vec<(String, String, Slice)>, HashMap<String, Vec<Span>>);
+
+/// `CopySlices` for `sessions`, read in one snapshot.
+fn copy_slices(
+    conn: &rusqlite::Connection,
+    live: &LiveSessions,
+    sessions: &[Session],
+    now_ms: i64,
+) -> Result<CopySlices> {
     let any_closed = sessions
         .iter()
         .any(|session| session.ended_at_wall.is_some());
-    let slices: Vec<(String, String, Slice)> = db.with_transaction(|conn| {
-        let beside = running_beside_copies(conn)?;
-        // Only quarter hours with time of the given sessions matter, so
-        // nothing before the first of them is read or placed.
-        let asked: HashSet<&str> = sessions.iter().map(|session| session.id.as_str()).collect();
-        let mut placed: HashMap<String, Vec<Slice>> = HashMap::new();
-        for (running, _) in &beside {
-            if asked.contains(running.id.as_str()) {
-                placed.insert(
-                    running.id.clone(),
-                    open_session_slices(conn, live, running, now_ms)?,
-                );
-            }
+    let beside = running_beside_copies(conn)?;
+    // Only quarter hours with time of the given sessions matter, so
+    // nothing before the first of them is read or placed.
+    let asked: HashSet<&str> = sessions.iter().map(|session| session.id.as_str()).collect();
+    let mut placed: HashMap<String, Vec<Span>> = HashMap::new();
+    for (running, _) in &beside {
+        if asked.contains(running.id.as_str()) {
+            placed.insert(
+                running.id.clone(),
+                open_session_spans(conn, live, running, now_ms)?,
+            );
         }
-        let closed: Vec<&str> = sessions
-            .iter()
-            .filter(|session| session.ended_at_wall.is_some())
-            .map(|session| session.id.as_str())
-            .collect();
-        let Some(from_ms) = placed
-            .values()
-            .flatten()
-            .map(|slice| slice.start_ms)
-            .chain(first_stored_slice(conn, &closed)?)
-            .min()
-        else {
-            return Ok(Vec::new());
-        };
-        let mut slices = Vec::new();
+    }
+    let closed: Vec<&str> = sessions
+        .iter()
+        .filter(|session| session.ended_at_wall.is_some())
+        .map(|session| session.id.as_str())
+        .collect();
+    let Some(from_ms) = placed
+        .values()
+        .flat_map(|spans| slices_from(spans))
+        .map(|slice| slice.start_ms)
+        .chain(first_stored_slice(conn, &closed)?)
+        .min()
+    else {
+        return Ok((Vec::new(), HashMap::new()));
+    };
+    let mut slices = Vec::new();
+    let mut open = HashMap::new();
+    {
         let mut seen: HashSet<(String, i64)> = HashSet::new();
         let mut add = |session: String, game: String, slice: Slice| {
             if seen.insert((session.clone(), slice.start_ms)) {
@@ -834,45 +999,22 @@ pub fn fill_copy_overlap(
                 None if placed_until(conn, live, &running)?
                     .is_some_and(|until| until >= from_ms) =>
                 {
-                    open_session_slices(conn, live, &running, now_ms)?
+                    open_session_spans(conn, live, &running, now_ms)?
                 }
                 None => Vec::new(),
             };
-            for slice in own {
+            for slice in slices_from(&own) {
                 add(running.id.clone(), game.clone(), slice);
             }
+            open.insert(running.id, own);
         }
-        Ok(slices)
-    })?;
-    if slices.is_empty() {
-        return Ok(());
     }
-    let cells: Vec<(&str, Slice)> = slices
+    let cells: Vec<(&str, &str, Slice)> = slices
         .iter()
-        .map(|(_, game, slice)| (game.as_str(), *slice))
+        .map(|(session, game, slice)| (game.as_str(), session.as_str(), *slice))
         .collect();
-    let mut shared: HashMap<&str, [i64; 3]> = HashMap::new();
-    for ((session, _, slice), counted) in slices.iter().zip(counted_once(&cells)) {
-        let lost = [
-            slice.runtime_ms - counted.runtime_ms,
-            slice.active_ms - counted.active_ms,
-            slice.idle_ms - counted.idle_ms,
-        ];
-        if lost != [0; 3] {
-            let sum = shared.entry(session.as_str()).or_default();
-            for (total, part) in sum.iter_mut().zip(lost) {
-                *total += part;
-            }
-        }
-    }
-    for session in sessions.iter_mut() {
-        if let Some([runtime_ms, active_ms, idle_ms]) = shared.get(session.id.as_str()) {
-            session.copy_overlap_ms = *runtime_ms;
-            session.copy_overlap_active_ms = *active_ms;
-            session.copy_overlap_idle_ms = *idle_ms;
-        }
-    }
-    Ok(())
+    let spans = copy_spans(conn, &cells, open)?;
+    Ok((slices, spans))
 }
 
 /// Each game's time per bucket in `once`, oldest bucket first.
@@ -932,7 +1074,7 @@ pub fn play_totals<Tz: TimeZone>(
         now_ms,
         None,
     )?;
-    Ok(bucketed(tz, &once_at_a_time(&range.slices, &links), bucket))
+    Ok(bucketed(tz, &once_at_a_time(&range, &links), bucket))
 }
 
 /// The time one launcher's copies played in a stretch of days.
@@ -951,24 +1093,16 @@ pub struct LauncherPlay {
 /// count once, as in `play_totals`.
 fn launchers_of(
     db: &Database,
-    slices: &[(String, Slice)],
+    range: &RangePlay,
     links: &HashMap<String, String>,
 ) -> Result<Vec<LauncherPlay>> {
     let launcher_of: HashMap<String, Option<String>> = games::list_all_games(db)?
         .into_iter()
         .map(|game| (game.id, game.launcher_source))
         .collect();
-    let shown: Vec<(&str, Slice)> = slices
-        .iter()
-        .map(|(game, slice)| {
-            (
-                links.get(game).map_or(game.as_str(), String::as_str),
-                *slice,
-            )
-        })
-        .collect();
+    let shown = by_shown_game(&range.slices, links);
     let mut by_launcher: BTreeMap<Option<String>, i64> = BTreeMap::new();
-    for ((recorded, _), slice) in slices.iter().zip(counted_once(&shown)) {
+    for ((_, recorded, _), slice) in range.slices.iter().zip(counted_once(&shown, &range.copies)) {
         let launcher = launcher_of.get(recorded).cloned().flatten();
         *by_launcher.entry(launcher).or_default() += slice.runtime_ms;
     }
@@ -1028,7 +1162,7 @@ pub(crate) fn counted_until(
         Some(quarter),
     )?;
     let (mut whole, mut cut) = (0, 0);
-    for ((_, start_ms), [runtime_ms, _, _]) in once_at_a_time(&range.slices, links) {
+    for ((_, start_ms), [runtime_ms, _, _]) in once_at_a_time(&range, links) {
         if start_ms < quarter {
             whole += runtime_ms;
         } else {
@@ -1100,11 +1234,7 @@ pub fn day_totals<Tz: TimeZone>(
         now_ms,
         Some(from_ms),
     )?;
-    Ok(days_of(
-        tz,
-        &once_at_a_time(&range.slices, &links),
-        &range.spans,
-    ))
+    Ok(days_of(tz, &once_at_a_time(&range, &links), &range.spans))
 }
 
 /// `DayTotals` of `once`, each shown game's time per quarter hour, and the
@@ -1158,11 +1288,11 @@ pub(crate) fn stats_totals<Tz: TimeZone>(
         now_ms,
         Some(from_ms),
     )?;
-    let once = once_at_a_time(&range.slices, links);
+    let once = once_at_a_time(&range, links);
     Ok(StatsTotals {
         days: days_of(tz, &once, &range.spans),
         hours: bucketed(tz, &once, Bucket::HourOfWeek),
-        launchers: launchers_of(db, &range.slices, links)?,
+        launchers: launchers_of(db, &range, links)?,
     })
 }
 
@@ -1774,6 +1904,55 @@ mod tests {
         testing::played(&db, &steam, "2026-10-02T18:00:00Z", 60);
         testing::played(&db, &gog, "2026-10-02T18:30:00Z", 60);
         assert_eq!(played_that_day(&db), (90, 90));
+    }
+
+    #[test]
+    fn copies_count_overlap_once() {
+        let db = testing::database();
+        let (steam, gog) = (game(&db, "Steam copy"), game(&db, "GOG copy"));
+        games::link_game(&db, &gog, Some(&steam)).unwrap();
+        // Seven minutes each, four of them at once, in one quarter hour.
+        testing::played(&db, &steam, "2026-10-02T18:00:00Z", 7);
+        testing::played(&db, &gog, "2026-10-02T18:03:00Z", 7);
+        assert_eq!(day_minutes(&db, &steam), 10);
+        assert_eq!(played_that_day(&db), (10, 10));
+        let once = counted_once_by_session(&db, &LiveSessions::default(), 0);
+        assert_eq!(
+            once.iter().map(|measures| measures[0]).sum::<i64>(),
+            10 * MINUTE
+        );
+    }
+
+    #[test]
+    fn alternating_copies_count_fully() {
+        let db = testing::database();
+        let (steam, gog) = (game(&db, "Steam copy"), game(&db, "GOG copy"));
+        games::link_game(&db, &gog, Some(&steam)).unwrap();
+        testing::played(&db, &steam, "2026-10-02T18:00:00Z", 6);
+        testing::played(&db, &gog, "2026-10-02T18:06:00Z", 6);
+        testing::played(&db, &steam, "2026-10-02T18:12:00Z", 3);
+        assert_eq!(day_minutes(&db, &steam), 15);
+        let once = counted_once_by_session(&db, &LiveSessions::default(), 0);
+        assert!(once.iter().all(|measures| measures[0] == measures[1]));
+        assert_eq!(
+            once.iter().map(|measures| measures[0]).sum::<i64>(),
+            15 * MINUTE
+        );
+    }
+
+    #[test]
+    fn idle_copy_beside_play_is_active() {
+        use testing::Mark::Check;
+        let db = testing::database();
+        let (steam, gog) = (game(&db, "Steam copy"), game(&db, "GOG copy"));
+        games::link_game(&db, &gog, Some(&steam)).unwrap();
+        // One copy sat idle while the other was played.
+        let start = "2026-10-02T18:00:00Z";
+        testing::recorded(&db, &steam, "device", start, &[Check(6, 6, 0)]);
+        testing::recorded(&db, &gog, "device", start, &[Check(6, 6, 6)]);
+        let once = counted_once_by_session(&db, &LiveSessions::default(), 0);
+        let sum = |measure: usize| once.iter().map(|measures| measures[measure]).sum::<i64>();
+        assert_eq!([sum(0), sum(1), sum(2)], [6 * MINUTE, 6 * MINUTE, 0]);
     }
 
     #[test]
