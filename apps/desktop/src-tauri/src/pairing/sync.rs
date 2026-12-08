@@ -9,7 +9,9 @@
 //! gets those, or says why it turns the backup away, and the sync goes on.
 //! Each half gets its own time, so a long first half leaves the second its
 //! own. Each merges what it took once the connection is closed. A side that
-//! cannot go on says why before it closes.
+//! cannot go on says why before it closes. A host whose pairing ended says
+//! farewell in place of its first offer, only once the guest's first frame
+//! proved it, and the guest confirms it once it let go of the pairing too.
 
 use std::collections::BTreeSet;
 use std::fs::{self, File};
@@ -35,6 +37,7 @@ const DATA: u8 = 16;
 const DONE: u8 = 17;
 const REFUSED: u8 = 18;
 const SKIPPED: u8 = 19;
+const FAREWELL: u8 = 20;
 
 /// What a host tells its guest first.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -323,24 +326,45 @@ pub fn hand_over<S: Read + Write>(
     channel.send(DONE, &[]).map(Ok)
 }
 
-/// Takes in the other side's backup unless it is `since`, the one of it held
-/// or merged here. Returns the id of the backup that came in whole, kept in
-/// its folder for the merge, or as the inner error why this side turned it
-/// away before any file came, which the other side hears, and the sync
-/// goes on.
-pub fn take_in<S: Read + Write>(
-    channel: &mut Channel<S>,
-    app_dir: &std::path::Path,
-    device_id: &str,
-    since: Option<String>,
-) -> Result<Result<Option<String>>> {
+/// What the side that hands over offers once the other said which backup
+/// of it that one holds.
+enum Offer {
+    Nothing,
+    /// The frame that gave the manifest's length.
+    Manifest(Vec<u8>),
+    /// The host ended the pairing.
+    Farewell,
+}
+
+/// Says that this side holds `since` of the other's backups and hears
+/// what the other offers.
+fn ask_since<S: Read + Write>(channel: &mut Channel<S>, since: Option<String>) -> Result<Offer> {
     send_json(channel, SINCE, &Since { since })?;
     let (kind, data) = receive(channel)?;
     match kind {
-        NOTHING_NEWER => return Ok(Ok(None)),
-        MANIFEST => {}
-        _ => return Err(unexpected()),
+        NOTHING_NEWER => Ok(Offer::Nothing),
+        MANIFEST => Ok(Offer::Manifest(data)),
+        FAREWELL => Ok(Offer::Farewell),
+        _ => Err(unexpected()),
     }
+}
+
+/// Takes in the backup the other side offered. Returns the id of the
+/// backup that came in whole, kept in its folder for the merge, or as the
+/// inner error why this side turned it away before any file came, which
+/// the other side hears, and the sync goes on.
+fn take_in<S: Read + Write>(
+    channel: &mut Channel<S>,
+    app_dir: &std::path::Path,
+    device_id: &str,
+    offer: Offer,
+) -> Result<Result<Option<String>>> {
+    let data = match offer {
+        Offer::Nothing => return Ok(Ok(None)),
+        Offer::Manifest(data) => data,
+        // Only in place of the host's first offer.
+        Offer::Farewell => return Err(unexpected()),
+    };
     let raw = bytes_after(channel, &data, PAIRING_MANIFEST_BYTES)?;
     let mut incoming = match paired::incoming(app_dir, device_id, raw) {
         Ok(incoming) => incoming,
@@ -459,12 +483,23 @@ pub fn serve<S: Read + Write>(
     refuse(channel, &handed);
     let handed = handed?;
     next_half();
-    let took = take_in(channel, app_dir, guest_id, since());
+    let took =
+        ask_since(channel, since()).and_then(|offer| take_in(channel, app_dir, guest_id, offer));
     refuse(channel, &took);
     Ok(Exchange {
         took: took.flatten(),
         handed,
     })
+}
+
+/// How a sync went on the guest's side.
+#[derive(Debug)]
+pub enum Asked {
+    /// With the host's greeting.
+    Exchanged(Hello, Exchange),
+    /// The host ended the pairing, which it said in place of its first
+    /// offer, and waits for this side to confirm it.
+    Farewell,
 }
 
 /// The guest's side: hears the host's greeting, takes in and hands over,
@@ -479,21 +514,53 @@ pub fn ask<S: Read + Write>(
     host_id: &str,
     since: Option<String>,
     next_half: impl FnOnce(),
-) -> Result<(Hello, Exchange)> {
+) -> Result<Asked> {
     let hello: Hello = receive_json(channel, HELLO)?;
-    let took = take_in(channel, app_dir, host_id, since);
+    let took = ask_since(channel, since).and_then(|offer| match offer {
+        Offer::Farewell => Ok(None),
+        offer => take_in(channel, app_dir, host_id, offer).map(Some),
+    });
     refuse(channel, &took);
-    let took = took?;
+    let Some(took) = took? else {
+        return Ok(Asked::Farewell);
+    };
     next_half();
     let handed = hand_over(channel, outgoing);
     refuse(channel, &handed);
-    Ok((
+    Ok(Asked::Exchanged(
         hello,
         Exchange {
             took,
             handed: handed.flatten(),
         },
     ))
+}
+
+/// The host's side with a guest whose pairing ended: greets it, hears its
+/// first frame, which proves it, as `proven` notes, says farewell and
+/// hears the guest confirm it.
+pub fn part<S: Read + Write>(
+    channel: &mut Channel<S>,
+    proven: impl FnOnce() -> Result<()>,
+) -> Result<()> {
+    // A guest whose pairing ended learns nothing of where this host is.
+    send_json(
+        channel,
+        HELLO,
+        &Hello {
+            addresses: Vec::new(),
+        },
+    )?;
+    let first = receive_json(channel, SINCE).and_then(|_: Since| proven());
+    refuse(channel, &first);
+    first?;
+    channel.send(FAREWELL, &[])?;
+    expect(channel, FAREWELL).map(drop)
+}
+
+/// Confirms the host's farewell once this side let go of the pairing too.
+pub fn farewell<S: Read + Write>(channel: &mut Channel<S>) -> Result<()> {
+    channel.send(FAREWELL, &[])
 }
 
 #[cfg(test)]
@@ -509,6 +576,15 @@ mod tests {
     use crate::pairing::wire::{self, Channel, Opening};
 
     const SOON: Duration = Duration::from_secs(10);
+
+    impl Asked {
+        fn exchanged(self) -> (Hello, Exchange) {
+            match self {
+                Self::Exchanged(hello, exchange) => (hello, exchange),
+                Self::Farewell => panic!("a farewell in place of a sync"),
+            }
+        }
+    }
 
     /// Answers a sync as a host with the key `[1; 32]` that let its gate in.
     fn host_channel(mut stream: TcpStream) -> Channel<TcpStream> {
@@ -577,7 +653,8 @@ mod tests {
                 guest_since,
                 || {},
             )
-            .unwrap();
+            .unwrap()
+            .exchanged();
             assert_eq!(hello.addresses, ["10.0.0.2"]);
             asked.handed.unwrap();
             (served.join().unwrap(), asked.took.unwrap())
@@ -746,7 +823,8 @@ mod tests {
                 None,
                 || {},
             )
-            .unwrap();
+            .unwrap()
+            .exchanged();
             (served.join().unwrap().unwrap(), asked)
         });
         assert_eq!(asked.took.unwrap_err().user_message(), NEWER);
@@ -815,7 +893,8 @@ mod tests {
             let (_, asked) = ask(&mut channel, slow, unused, "host", None, || {
                 limits.renew(LASTS);
             })
-            .unwrap();
+            .unwrap()
+            .exchanged();
             asked.handed.unwrap();
             let served = served.join().unwrap().unwrap();
             served.handed.unwrap();
@@ -857,6 +936,84 @@ mod tests {
             later.heard(false).user_message(),
             "The other device could not finish the sync. Update Vaultime on both, then sync again."
         );
+    }
+
+    /// Runs `host` on the host's side of one connection and `guest` on the
+    /// guest's.
+    fn both<H: Send, G>(
+        host: impl FnOnce(&mut Channel<TcpStream>) -> H + Send,
+        guest: impl FnOnce(&mut Channel<TcpStream>) -> G,
+    ) -> (H, G) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        thread::scope(|scope| {
+            let served = scope.spawn(move || {
+                let (stream, _) = listener.accept().unwrap();
+                host(&mut host_channel(stream))
+            });
+            let asked = guest(&mut guest_channel(address));
+            (served.join().unwrap(), asked)
+        })
+    }
+
+    /// A guest's sync with a host that said farewell, which it confirms
+    /// when `confirms`.
+    fn ask_removed(channel: &mut Channel<TcpStream>, confirms: bool) -> Result<Asked> {
+        let unused = std::path::Path::new("unused");
+        let asked = ask(channel, || Ok(None), unused, "host", None, || {})?;
+        if confirms {
+            farewell(channel)?;
+        }
+        Ok(asked)
+    }
+
+    #[test]
+    fn farewell_waits_for_proof() {
+        let (parted, asked) = both(
+            |channel| {
+                let mut proven = false;
+                let parted = part(channel, || {
+                    proven = true;
+                    Ok(())
+                });
+                (parted.is_ok(), proven)
+            },
+            |channel| ask_removed(channel, true),
+        );
+        assert_eq!(parted, (true, true));
+        assert!(matches!(asked, Ok(Asked::Farewell)));
+
+        // A guest that never confirms leaves the host as it was.
+        let (parted, asked) = both(
+            |channel| part(channel, || Ok(())),
+            |channel| ask_removed(channel, false),
+        );
+        assert!(parted.is_err());
+        assert!(matches!(asked, Ok(Asked::Farewell)));
+
+        // As a first message sent again, which never seals a frame: the
+        // host neither counts it nor says farewell.
+        let (parted, ()) = both(
+            |channel| {
+                let mut proven = false;
+                let parted = part(channel, || {
+                    proven = true;
+                    Ok(())
+                });
+                (parted.is_err(), proven)
+            },
+            |_| (),
+        );
+        assert_eq!(parted, (true, false));
+
+        // A busy host says so, and the guest tries again.
+        let busy = || Err(VaultimeError::Busy("Too many devices sync at once.".into()));
+        let (parted, asked) = both(
+            |channel| part(channel, busy),
+            |channel| ask_removed(channel, true),
+        );
+        assert!(parted.is_err());
+        assert!(matches!(asked, Err(VaultimeError::Busy(_))));
     }
 
     #[test]

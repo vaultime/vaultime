@@ -16,7 +16,7 @@ use super::host;
 use super::look::{self, TestFind};
 use super::net::HomeNet;
 use super::pair::Ledger;
-use super::pins::{self, KnownNet, Pin, Role, key_text};
+use super::pins::{self, KnownNet, Pin, Removed, Role, key_text};
 use super::tests::TEST_KEY;
 use super::wire::{self, Key, Opening};
 use super::{KEY_LOCKED, Reading};
@@ -779,6 +779,68 @@ fn unproven_connection_leaves_pin() {
         assert!(served.join().unwrap().is_err());
     });
     assert_eq!(pins::load(&host.local.app.app_dir).unwrap(), before);
+}
+
+/// Lets `host` serve one connection while `guest` runs `side`.
+fn served_while<T>(
+    host: &Device,
+    guest: &Device,
+    listener: &TcpListener,
+    side: impl FnOnce() -> T,
+) -> T {
+    thread::scope(|scope| {
+        let served = scope.spawn(|| {
+            host.act();
+            let (stream, _) = listener.accept().unwrap();
+            host::serve_one(stream, &host.local, &guest.public())
+        });
+        guest.act();
+        let done = side();
+        served.join().unwrap().unwrap();
+        done
+    })
+}
+
+#[test]
+fn guest_hears_its_removal() {
+    let (host, guest, listener) = paired([30; 32]);
+    guest.act();
+    let other = guest.pc.game("Lantern Rows", None);
+    guest.pc.play(&other, 20);
+    sync(&host, &guest, &listener);
+    let (host_dir, guest_dir) = (&host.local.app.app_dir, &guest.local.app.app_dir);
+    assert!(paired::held(guest_dir, "host").is_some());
+    host.act();
+    let game = host.pc.game("Velvet Static", None);
+    host.pc.play(&game, 15);
+
+    pins::update(host_dir, |pins| pins.devices[0].note_removed(Removed::Here)).unwrap();
+    let refused = served_while(&host, &guest, &listener, || {
+        device::sync_with(&guest.local, "host", Reading::Background).unwrap_err()
+    });
+    assert_eq!(refused.user_message(), device::REMOVED_THERE);
+    // The computer's new play no longer comes, nothing it handed over
+    // before stays, and neither side holds the other's.
+    assert_eq!(guest.sessions(), 2);
+    assert_eq!(paired::held(guest_dir, "host"), None);
+    assert_eq!(paired::held(host_dir, "guest"), None);
+    assert!(pins::load(host_dir).unwrap().devices.is_empty());
+    let kept = pins::load(guest_dir).unwrap();
+    let pin = kept.hosts().next().unwrap();
+    assert_eq!(pin.removed(), Some(Removed::There));
+    assert_eq!(pin.last_error, None);
+    // It dials that computer no more, and Forget lets go of it.
+    let again = device::sync_with(&guest.local, "host", Reading::Background);
+    assert!(
+        matches!(again, Err(VaultimeError::NotFound(_))),
+        "{again:?}"
+    );
+    assert!(device::sync_all(&guest.local).unwrap().is_empty());
+    let forgotten = device::forget(&guest.local.app, Role::Host, "host", |pin| {
+        pin.removal.is_some()
+    });
+    assert!(forgotten.unwrap());
+    assert!(pins::load(guest_dir).unwrap().devices.is_empty());
 }
 
 #[test]

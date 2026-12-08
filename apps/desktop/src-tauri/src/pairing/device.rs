@@ -381,6 +381,13 @@ fn dial_host(local: &Local, pin: &Pin, key: &FindKey) -> Result<(Timed, Found)> 
     Err(way_in(message, pin))
 }
 
+/// What a guest says once its host removed it.
+pub(super) const REMOVED_THERE: &str = concat!(
+    "The computer removed this ",
+    device!(),
+    ", so the pairing ended here too."
+);
+
 /// How the sync with a paired device went.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(export, rename = "PairedSync"))]
@@ -439,16 +446,25 @@ pub fn sync_with(local: &Local, device_id: &str, reading: Reading) -> Result<Syn
         .ok_or_else(|| VaultimeError::Busy("A sync with that computer still runs.".into()))?;
     let pin = pins::load(&local.app.app_dir)?
         .hosts()
-        .find(|pin| pin.device_id == device_id)
+        .find(|pin| pin.device_id == device_id && pin.removal.is_none())
         .cloned()
         .ok_or_else(|| VaultimeError::NotFound("That device is not paired.".into()))?;
     // Before the dial, as the host gives the first frame only seconds and
     // the credential store may make this device wait.
     let own = super::own_key(reading);
     let locked = matches!(own, Err(KeyTrouble::Locked));
-    let result = own
+    let result = match own
         .map_err(VaultimeError::from)
-        .and_then(|own| while_busy(|| sync_once(local, &pin, &own)));
+        .and_then(|own| while_busy(|| sync_once(local, &pin, &own)))
+    {
+        Ok(Once::Synced(done)) => Ok(done),
+        // Its pin says so already.
+        Ok(Once::Removed) => {
+            (local.noted)();
+            return Err(VaultimeError::Invalid(REMOVED_THERE.into()));
+        }
+        Err(error) => Err(error),
+    };
     // Play that came in reaches the pages even when the pins fail to write.
     if let Ok(Done { synced, .. }) = &result
         && synced
@@ -489,10 +505,12 @@ pub fn sync_with(local: &Local, device_id: &str, reading: Reading) -> Result<Syn
 }
 
 /// Syncs with every host this device paired with as a guest, one after
-/// another. A host that does not answer is noted on its pin.
+/// another, but those that removed it. A host that does not answer is
+/// noted on its pin.
 pub fn sync_all(local: &Local) -> Result<Vec<Synced>> {
     let hosts: Vec<String> = pins::load(&local.app.app_dir)?
         .hosts()
+        .filter(|pin| pin.removal.is_none())
         .map(|pin| pin.device_id.clone())
         .collect();
     let mut synced = Vec::new();
@@ -526,6 +544,13 @@ pub fn start_guest_syncs(local: std::sync::Arc<Local>) {
     }
 }
 
+/// What one sync with a host came to.
+enum Once {
+    Synced(Done),
+    /// The host removed this device, which its pin now keeps.
+    Removed,
+}
+
 /// What one sync with a host came to once both got past the greeting.
 struct Done {
     synced: Synced,
@@ -536,8 +561,31 @@ struct Done {
     went: Result<()>,
 }
 
+/// Keeps on the pin that its host removed this device, then confirms it,
+/// so the host lets go only of a pairing that ended here too.
+fn heard_removed(local: &Local, pin: &Pin, channel: &mut wire::Channel<Timed>) -> Result<()> {
+    let holds = pins::update(&local.app.app_dir, |pins| {
+        if let Some(kept) = pins.devices.iter_mut().find(|kept| {
+            kept.role == Role::Host && kept.device_id == pin.device_id && kept.key == pin.key
+        }) {
+            kept.note_removed(Removed::There);
+        }
+        pins.holds(&pin.device_id)
+    })?;
+    let named = super::log_name(&pin.device_id);
+    info!("the paired {named} removed this device");
+    // Before letting go, which may wait for a merge, as the host waits only
+    // so long. One that gets lost leaves the host's record until its time
+    // is up.
+    if let Err(error) = sync::farewell(channel) {
+        warn!("could not confirm to the paired {named} that the pairing ended: {error}");
+    }
+    let_go_unless(&local.app, holds, &pin.device_id);
+    Ok(())
+}
+
 /// One sync with the host `pin` names, as this device with the key `own`.
-fn sync_once(local: &Local, pin: &Pin, own: &wire::Key) -> Result<Done> {
+fn sync_once(local: &Local, pin: &Pin, own: &wire::Key) -> Result<Once> {
     let host_key = pin
         .key()
         .ok_or_else(|| VaultimeError::Invalid("The pin of that device is damaged.".into()))?;
@@ -565,7 +613,7 @@ fn sync_once(local: &Local, pin: &Pin, own: &wire::Key) -> Result<Done> {
     let opening = Opening::sync(key.gate(&found.answered));
     let limits = stream.limits();
     let mut channel = wire::dial(stream, &opening, own, Some(&host_key), None)?;
-    let (hello, asked) = sync::ask(
+    let asked = sync::ask(
         &mut channel,
         // The guest syncs when it wants its play to go, so it always hands
         // over what it holds now.
@@ -575,6 +623,10 @@ fn sync_once(local: &Local, pin: &Pin, own: &wire::Key) -> Result<Done> {
         since,
         || limits.renew(Duration::from_secs(PAIRING_CONNECTION_SECS)),
     )?;
+    let sync::Asked::Exchanged(hello, asked) = asked else {
+        heard_removed(local, pin, &mut channel)?;
+        return Ok(Once::Removed);
+    };
     drop(channel);
     let (took, went) = asked.split();
     let named = super::log_name(&pin.device_id);
@@ -599,7 +651,7 @@ fn sync_once(local: &Local, pin: &Pin, own: &wire::Key) -> Result<Done> {
     }
     // The address that answered first, as it likely answers next time.
     let first = dialed.ip().to_string();
-    Ok(Done {
+    Ok(Once::Synced(Done {
         synced: Synced {
             device_id: pin.device_id.clone(),
             merged,
@@ -609,5 +661,5 @@ fn sync_once(local: &Local, pin: &Pin, own: &wire::Key) -> Result<Done> {
         ),
         met: KnownNet::of(&found.net),
         went,
-    })
+    }))
 }

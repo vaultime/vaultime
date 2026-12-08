@@ -10,7 +10,7 @@
 //! first frame decrypts. Then it takes
 //! one of a few places for syncs and pairings and the time a whole sync may
 //! take. A guest's sync waits for the one before it of the same guest to
-//! merge.
+//! merge. A guest whose pairing ended hears farewell in place of a sync.
 
 use std::cell::{Cell, RefCell};
 use std::net::{IpAddr, SocketAddr, TcpStream};
@@ -19,15 +19,16 @@ use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use chrono::Utc;
+use log::info;
 
-use super::device::Local;
+use super::device::{self, Local};
 use super::net::home_networks;
-use super::pins::{self, Pin};
+use super::pins::{self, Pin, Removed, Role};
 use super::sync::{self, Hello, UNPAIRED};
 use super::tickets::TICKETS;
 use super::turns::{Turn, Turns};
 use super::wire::{self, Key, Limits, Opening, Pattern, Timed};
-use super::{KeyTrouble, Reading, own_key, pair};
+use super::{KeyTrouble, Reading, log_name, own_key, pair};
 use crate::backup::cloud_merge::AutoMerge;
 use crate::backup::paired;
 use crate::constants::{
@@ -281,6 +282,14 @@ pub(super) fn note_merged(pin: &mut pins::Pin, merged: Option<&AutoMerge>, now: 
     }
 }
 
+/// The turn of the guest with `key`, which lasts through its merge and
+/// its note.
+fn turn_of(key: Key) -> Result<Turn<Key>> {
+    SYNCING
+        .take(key, queue_wait())
+        .ok_or_else(|| VaultimeError::Busy("That device syncs already.".into()))
+}
+
 fn serve_sync(
     mut channel: wire::Channel<Timed>,
     local: &Local,
@@ -294,14 +303,18 @@ fn serve_sync(
             .ok_or_else(|| VaultimeError::Invalid(UNPAIRED.into()))
     };
     let pin = match pinned() {
-        // Read again once its turn came, as the player may have removed
-        // it meanwhile or a sync before noted what waits.
-        Ok(pin) => RefCell::new(pin),
+        Ok(pin) => pin,
         Err(error) => {
             sync::turn_away(&mut channel, &error);
             return Err(error);
         }
     };
+    if pin.removal.is_some() {
+        return part(channel, local, proving, &pin);
+    }
+    // Read again once its turn came, as the player may have removed it
+    // meanwhile or a sync before noted what waits.
+    let pin = RefCell::new(pin);
     let addresses = home_networks()
         .iter()
         .map(|net| net.address.to_string())
@@ -323,11 +336,7 @@ fn serve_sync(
             // Its turn lasts through the merge and its note, so the next sync
             // of it, like the one after a phone's read, names what that merge
             // took in.
-            syncing = Some(
-                SYNCING
-                    .take(key, queue_wait())
-                    .ok_or_else(|| VaultimeError::Busy("That device syncs already.".into()))?,
-            );
+            syncing = Some(turn_of(key)?);
             *pin.borrow_mut() = pinned()?;
             paired::outgoing(
                 &local.db,
@@ -390,6 +399,39 @@ fn serve_sync(
     }
     served?.1?;
     noted
+}
+
+/// Says farewell to the guest `pin` names, whose pairing ended, once its
+/// first frame proved it. A guest removed here that heard it leaves no pin
+/// behind.
+fn part(
+    mut channel: wire::Channel<Timed>,
+    local: &Local,
+    proving: &mut Proving,
+    pin: &Pin,
+) -> Result<()> {
+    let key = *channel.remote();
+    let mut syncing = None;
+    let parted = sync::part(&mut channel, || {
+        proving.proven()?;
+        // A sync of it that still merges goes first.
+        syncing = Some(turn_of(key)?);
+        Ok(())
+    });
+    drop(channel);
+    parted?;
+    if pin.removed() == Some(Removed::Here) {
+        let heard = |kept: &Pin| kept.key == pin.key && kept.removed() == Some(Removed::Here);
+        if device::forget(&local.app, Role::Guest, &pin.device_id, heard)? {
+            info!(
+                "the paired {} heard that this computer removed it",
+                log_name(&pin.device_id)
+            );
+            (local.noted)();
+        }
+    }
+    drop(syncing);
+    Ok(())
 }
 
 #[cfg(test)]
