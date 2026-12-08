@@ -718,25 +718,68 @@ fn the_first_games_picked_bring_the_history_before_them() {
 }
 
 #[test]
-fn a_game_added_later_counts_from_where_the_last_read_stopped() {
+fn later_pick_reads_kept_history() {
+    use crate::constants::USAGE_FIRST_READ_MS;
     let margin = USAGE_REREAD_MARGIN_MS / MINUTE;
-    let (db, _) = phone_with(&[GAME]);
-    let earlier = [resumed(at(0), PUZZLE), paused(at(20), PUZZLE)];
-    read_at(&db, &earlier, 60 + margin);
+    let (db, ids) = phone_with(&[GAME]);
+    let earlier = [
+        resumed(at(0), PUZZLE),
+        paused(at(20), PUZZLE),
+        resumed(at(30), GAME),
+        paused(at(40), GAME),
+    ];
+    assert_eq!(read_at(&db, &earlier, 60 + margin).sessions, 1);
     assert_eq!(read_until(&db).unwrap(), Some(at(60 + margin)));
 
+    // The puzzle picked a day later reads back as far as Android keeps the
+    // history, the game from where the last read stopped.
     let id = add_game(&db, PUZZLE);
+    let later = 24 * 60 + 60 + margin;
+    let start = read_start(&db, None, at(later)).unwrap();
+    assert_eq!(start.from_ms, at(60));
+    assert_eq!(start.fetch_from_ms(), at(later) - USAGE_FIRST_READ_MS);
     let mut history = earlier.to_vec();
     history.extend([
-        resumed(at(70 + margin), PUZZLE),
-        paused(at(90 + margin), PUZZLE),
+        resumed(at(later - 50), PUZZLE),
+        paused(at(later - 30), PUZZLE),
     ]);
-    read_at(&db, &history, 120 + margin);
-    let [session] = &all_sessions(&db)[..] else {
-        panic!("one session, the one after the last read");
-    };
-    assert_eq!(session.game_id, id);
-    assert_eq!(session.started_at_wall, wall(70 + margin));
+    assert_eq!(read_at(&db, &history, later).sessions, 2);
+    let mut puzzle: Vec<String> = all_sessions(&db)
+        .into_iter()
+        .filter(|session| session.game_id == id)
+        .map(|session| session.started_at_wall)
+        .collect();
+    puzzle.sort();
+    assert_eq!(puzzle, [wall(0), wall(later - 50)]);
+    assert_eq!(
+        all_sessions(&db)
+            .iter()
+            .filter(|session| session.game_id == ids[0])
+            .count(),
+        1,
+        "the game read before is not read again"
+    );
+
+    // Read since, it starts from the place like every game.
+    assert_eq!(
+        read_start(&db, None, at(later + 60))
+            .unwrap()
+            .fetch_from_ms(),
+        at(later) - USAGE_REREAD_MARGIN_MS
+    );
+}
+
+#[test]
+fn pick_during_fetch_read_next() {
+    let (db, _) = phone_with(&[GAME]);
+    read_at(&db, &[], 60);
+    let fetched = read_start(&db, None, at(120)).unwrap();
+    add_game(&db, PUZZLE);
+    let history = [resumed(at(0), PUZZLE), paused(at(20), PUZZLE)];
+    // The history fetched lacks the puzzle, so the read writes nothing.
+    let stale = read(&db, PHONE, fetched, None, &[], at(120)).unwrap();
+    assert_eq!(stale.sessions, 0);
+    assert_eq!(read_at(&db, &history, 130).sessions, 1);
 }
 
 #[test]
@@ -860,7 +903,7 @@ fn a_read_whose_place_moved_since_its_events_were_fetched_writes_nothing() {
     // A restore dropped the place while the events were on their way, so
     // they leave out the play the restored history lacks.
     drop_read_until(&db);
-    let late = read(&db, PHONE, fetched, None, &history[1..], at(0)).unwrap();
+    let late = read(&db, PHONE, fetched.clone(), None, &history[1..], at(0)).unwrap();
     assert_eq!(
         late,
         UsageRead {

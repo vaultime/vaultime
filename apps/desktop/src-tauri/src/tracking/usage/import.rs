@@ -15,8 +15,9 @@ use super::clock::{self, PhoneClock};
 use super::events::RawUsageEvent;
 use super::stretches::{self, InFront};
 use crate::constants::{
-    CHECKPOINT_PIN_INTERVAL_SECS, USAGE_FIRST_READ_MS, USAGE_JOIN_GAP_MS, USAGE_READ_UNTIL_SETTING,
-    USAGE_REREAD_FOLLOWED_MS, USAGE_REREAD_MARGIN_MS,
+    CHECKPOINT_PIN_INTERVAL_SECS, USAGE_FIRST_READ_MS, USAGE_JOIN_GAP_MS,
+    USAGE_READ_PACKAGES_SETTING, USAGE_READ_UNTIL_SETTING, USAGE_REREAD_FOLLOWED_MS,
+    USAGE_REREAD_MARGIN_MS,
 };
 use crate::db::connection::Database;
 use crate::db::repo::settings;
@@ -77,8 +78,9 @@ pub fn reread_from(read_until_ms: i64) -> i64 {
 }
 
 /// Where a read of the usage history starts, from where the last read
-/// stopped and how far the phone's clock was set since.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// stopped and how far the phone's clock was set since, and which games
+/// it reads.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReadStart {
     /// Where the last read stopped, moved as Android moved its history
     /// since, None for a first read.
@@ -87,8 +89,32 @@ pub struct ReadStart {
     moved_ms: i64,
     /// The phone's clock the read counts in.
     clock: Option<PhoneClock>,
-    /// Where the history is fetched from.
+    /// Where the history of the games read before is fetched from.
     pub from_ms: i64,
+    /// The packages of this device's games, each once, in order.
+    packages: Vec<String>,
+    /// Those of them no read since the place began read yet, whose first
+    /// read goes back as far as Android keeps the history.
+    first_reads: Vec<String>,
+    /// Where the first reads go back to.
+    first_from_ms: i64,
+}
+
+impl ReadStart {
+    /// The packages whose history the read takes.
+    pub fn packages(&self) -> &[String] {
+        &self.packages
+    }
+
+    /// Where the history is fetched from, for the games read before and
+    /// those read the first time.
+    pub fn fetch_from_ms(&self) -> i64 {
+        if self.first_reads.is_empty() {
+            self.from_ms
+        } else {
+            self.from_ms.min(self.first_from_ms)
+        }
+    }
 }
 
 /// Where a read at `now_ms` starts, with the phone's clock at `clock`. Within
@@ -99,7 +125,9 @@ pub struct ReadStart {
 /// ahead, counts as none, so the play after the clock came back is read.
 /// While the clock lies no more than `USAGE_CLOCK_SET_MS` from the one kept
 /// with the place, the read counts in that one, as Android moves nothing
-/// until the difference grows past it.
+/// until the difference grows past it. A game picked since the last read
+/// is read back as far as Android keeps the history, `USAGE_FIRST_READ_MS`,
+/// like every game at the first read.
 pub fn read_start(db: &Database, clock: Option<PhoneClock>, now_ms: i64) -> Result<ReadStart> {
     db.with_conn(|conn| read_start_in(conn, clock, now_ms))
 }
@@ -115,17 +143,49 @@ fn read_start_in(conn: &Connection, clock: Option<PhoneClock>, now_ms: i64) -> R
     let since = read_until_in(conn)?
         .map(|place| place.saturating_add(moved_ms))
         .filter(|since| *since <= now_ms);
+    let first_from_ms = now_ms.saturating_sub(USAGE_FIRST_READ_MS);
     let from_ms = match (since, followed) {
-        (None, _) => now_ms.saturating_sub(USAGE_FIRST_READ_MS),
+        (None, _) => first_from_ms,
         (Some(since), Some(_)) => since.saturating_sub(USAGE_REREAD_FOLLOWED_MS),
         (Some(since), None) => reread_from(since),
+    };
+    let this = crate::integrity::ledger::this_device().ok();
+    let mut packages: Vec<String> = super::games::by_package(conn, this.as_deref())?
+        .into_keys()
+        .collect();
+    packages.sort();
+    // Without a list, as after an older Vaultime read, every game counts as
+    // read before.
+    let first_reads = match (since, read_packages_in(conn)?) {
+        (Some(_), Some(read)) => packages
+            .iter()
+            .filter(|package| !read.contains(*package))
+            .cloned()
+            .collect(),
+        _ => Vec::new(),
     };
     Ok(ReadStart {
         since,
         moved_ms,
         clock,
         from_ms,
+        packages,
+        first_reads,
+        first_from_ms,
     })
+}
+
+/// The packages the reads since the place began read, None when no read
+/// kept the list.
+fn read_packages_in(conn: &Connection) -> Result<Option<HashSet<String>>> {
+    let value: Option<String> = conn
+        .query_row(
+            "SELECT value FROM settings WHERE key = ?1",
+            [USAGE_READ_PACKAGES_SETTING],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(value.and_then(|value| serde_json::from_str(&value).ok()))
 }
 
 /// Writes the sessions of this device's phone games that `events` hold,
@@ -144,8 +204,8 @@ fn read_start_in(conn: &Connection, clock: Option<PhoneClock>, now_ms: i64) -> R
 /// phone games nothing moves, so the first games picked bring the history
 /// before them along. `start` is what
 /// `read_start` gave for `clock` and `now_ms` when `events` were fetched.
-/// Once a restore or another read changed it, nothing is written and the
-/// next read starts over.
+/// Once a restore, another read or a game picked meanwhile changed it,
+/// nothing is written and the next read starts over.
 pub fn read(
     db: &Database,
     device_id: &str,
@@ -182,11 +242,19 @@ pub fn read(
             );
         }
         let tracked: HashSet<String> = games.keys().cloned().collect();
+        // Before where the games read before start, only the games read the
+        // first time count, with the phone's own events that end stretches.
+        let reads_back = |event: &RawUsageEvent| {
+            !current.first_reads.is_empty()
+                && event.at_ms >= current.first_from_ms
+                && (current.first_reads.contains(&event.package)
+                    || !tracked.contains(&event.package))
+        };
         let mut seen = HashSet::new();
         let mut events: Vec<RawUsageEvent> = events
             .iter()
             .filter(|event| {
-                (since.is_none() || event.at_ms >= current.from_ms)
+                (since.is_none() || event.at_ms >= current.from_ms || reads_back(event))
                     && event.at_ms <= now_ms
                     && DateTime::from_timestamp_millis(event.at_ms).is_some()
             })
@@ -233,6 +301,15 @@ pub fn read(
         let read_until_ms = tally.waiting_from;
         settings::put_setting(conn, USAGE_READ_UNTIL_SETTING, &read_until_ms.to_string())?;
         clock::store_in(conn, current.clock)?;
+        // A game the player removed stays read, so picking it again never
+        // brings back what was removed with it.
+        let mut read = read_packages_in(conn)?.unwrap_or_default();
+        read.extend(current.packages.iter().cloned());
+        let mut read: Vec<String> = read.into_iter().collect();
+        read.sort();
+        let read = serde_json::to_string(&read)
+            .map_err(|error| VaultimeError::Tracking(error.to_string()))?;
+        settings::put_setting(conn, USAGE_READ_PACKAGES_SETTING, &read)?;
         Ok(UsageRead {
             sessions: tally.changed,
             read_until_ms: Some(read_until_ms),

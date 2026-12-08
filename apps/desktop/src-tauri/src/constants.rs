@@ -342,6 +342,11 @@ pub const USAGE_LATE_STOP_MS: i64 = 15_000;
 /// back as far as Android keeps the history and brings in what the restored
 /// sessions lack.
 pub const USAGE_READ_UNTIL_SETTING: &str = "usage_read_until";
+/// Setting with the packages the reads of the usage history read since
+/// `USAGE_READ_UNTIL_SETTING` began, as JSON, so a game picked later is read
+/// back as far as Android keeps the history. A restore drops it with the
+/// place.
+pub const USAGE_READ_PACKAGES_SETTING: &str = "usage_read_packages";
 /// Setting with the phone's clock the read that set
 /// `USAGE_READ_UNTIL_SETTING` counted in, so the next read follows a change
 /// of the clock. A restore drops it with the place.
