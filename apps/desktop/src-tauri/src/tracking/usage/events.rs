@@ -21,18 +21,21 @@ pub struct RawUsageEvent {
 const ACTIVITY_RESUMED: i32 = 1;
 const ACTIVITY_PAUSED: i32 = 2;
 const SCREEN_NON_INTERACTIVE: i32 = 16;
+const ACTIVITY_STOPPED: i32 = 23;
 const DEVICE_SHUTDOWN: i32 = 26;
 const DEVICE_STARTUP: i32 = 27;
 
 /// The event types a read asks the phone for, all others move no stretch.
-/// An activity always pauses before it stops, and the stop of a screen may
-/// come after another one of the same kind came to the front, so a stop
-/// moves none. The Kotlin side names them, and a test holds it to this list.
+/// An activity pauses before it stops, unless its app went away while it
+/// was in front, as when the app crashed, so only a stop without a pause
+/// before it ends a stretch. The Kotlin side names them, and a test holds it
+/// to this list.
 #[cfg(test)]
-pub(super) const STRETCH_KINDS: [i32; 5] = [
+pub(super) const STRETCH_KINDS: [i32; 6] = [
     ACTIVITY_RESUMED,
     ACTIVITY_PAUSED,
     SCREEN_NON_INTERACTIVE,
+    ACTIVITY_STOPPED,
     DEVICE_SHUTDOWN,
     DEVICE_STARTUP,
 ];
@@ -44,6 +47,9 @@ pub(super) enum UsageKind {
     Resumed,
     /// An activity of the app left the front.
     Left,
+    /// An activity of the app stopped, after it left the front or, when its
+    /// app went away, without leaving it first.
+    Stopped,
     /// The screen turned off.
     ScreenOff,
     /// The phone shut down.
@@ -58,6 +64,7 @@ impl RawUsageEvent {
         match self.kind {
             ACTIVITY_RESUMED => Some(UsageKind::Resumed),
             ACTIVITY_PAUSED => Some(UsageKind::Left),
+            ACTIVITY_STOPPED => Some(UsageKind::Stopped),
             SCREEN_NON_INTERACTIVE => Some(UsageKind::ScreenOff),
             DEVICE_SHUTDOWN => Some(UsageKind::Shutdown),
             DEVICE_STARTUP => Some(UsageKind::Startup),
@@ -70,9 +77,6 @@ impl RawUsageEvent {
 #[cfg(test)]
 pub(crate) mod testing {
     use super::*;
-
-    /// Android's type of an activity that stopped, which the core skips.
-    const ACTIVITY_STOPPED: i32 = 23;
 
     fn event(kind: i32, at_ms: i64, package: &str, class: &str) -> RawUsageEvent {
         RawUsageEvent {

@@ -6,7 +6,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use super::events::{RawUsageEvent, UsageKind};
-use crate::constants::USAGE_SEAMLESS_GAP_MS;
+use crate::constants::{USAGE_LATE_STOP_MS, USAGE_SEAMLESS_GAP_MS};
 
 /// A stretch an app spent in front, in milliseconds since 1970.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -27,54 +27,122 @@ pub(super) struct InFront {
 /// The stretches the apps in `tracked` spent in front, from `events` in the
 /// order they happened. A stretch opens when an activity of the app comes
 /// to the front and closes once none of its activities is there any more,
-/// the screen turns off or the phone shuts down. In split screen another
-/// app comes to the front beside it, which leaves its stretch open. A start
-/// without a shutdown before it, as after a crash, closes every stretch at
-/// the last event before it, the last moment known.
+/// the screen turns off or the phone shuts down. An activity leaves the
+/// front when it pauses, or when it stops without pausing, as its app went
+/// away, like after a crash. In split screen another app comes to the front
+/// beside it, which leaves its stretch open. A start without a shutdown
+/// before it, as after a crash of the phone, closes every stretch at the
+/// last event before it, the last moment known.
 pub(super) fn in_front(events: &[RawUsageEvent], tracked: &HashSet<String>) -> InFront {
     let mut in_front = InFront::default();
     // The activities of each tracked app in front now.
     let mut activities: HashMap<&str, HashSet<&str>> = HashMap::new();
+    let mut screens = Screens::default();
     let mut last_ms = None;
     for event in events {
         let Some(kind) = event.usage_kind() else {
             continue;
         };
         let package = event.package.as_str();
+        let class = event.class.as_str();
         match kind {
             UsageKind::Resumed if tracked.contains(package) => {
-                activities
-                    .entry(package)
-                    .or_default()
-                    .insert(event.class.as_str());
+                activities.entry(package).or_default().insert(class);
+                screens.resumed(package, class, event.at_ms);
                 in_front
                     .open
                     .entry(package.to_owned())
                     .or_insert(event.at_ms);
             }
             UsageKind::Left if tracked.contains(package) => {
-                let still = activities.get_mut(package).is_some_and(|open| {
-                    open.remove(event.class.as_str());
-                    !open.is_empty()
-                });
-                if !still {
-                    activities.remove(package);
-                    in_front.close(package, event.at_ms);
+                screens.paused(package, class, event.at_ms);
+                leave(&mut activities, &mut in_front, package, class, event.at_ms);
+            }
+            UsageKind::Stopped if tracked.contains(package) => {
+                if !screens.stops_a_paused_one(package, class, event.at_ms) {
+                    leave(&mut activities, &mut in_front, package, class, event.at_ms);
                 }
             }
             UsageKind::ScreenOff | UsageKind::Shutdown => {
                 activities.clear();
+                screens = Screens::default();
                 in_front.close_all(event.at_ms);
             }
             UsageKind::Startup => {
                 activities.clear();
+                screens = Screens::default();
                 in_front.close_all(last_ms.unwrap_or(event.at_ms));
             }
-            UsageKind::Resumed | UsageKind::Left => {}
+            UsageKind::Resumed | UsageKind::Left | UsageKind::Stopped => {}
         }
         last_ms = Some(event.at_ms);
     }
     in_front.seamless()
+}
+
+/// Takes the activity `class` of `package` out of the front, and closes the
+/// app's stretch at `at_ms` once none of its activities is there.
+fn leave<'a>(
+    activities: &mut HashMap<&'a str, HashSet<&'a str>>,
+    in_front: &mut InFront,
+    package: &'a str,
+    class: &str,
+    at_ms: i64,
+) {
+    let Some(open) = activities.get_mut(package) else {
+        return;
+    };
+    if !open.remove(class) {
+        return;
+    }
+    if open.is_empty() {
+        activities.remove(package);
+        in_front.close(package, at_ms);
+    }
+}
+
+/// When the screens of each kind last came to the front and paused, so a
+/// stop tells the late stop of a screen that paused before from one that
+/// went away while in front.
+#[derive(Default)]
+struct Screens<'a> {
+    resumed_at: HashMap<(&'a str, &'a str), i64>,
+    /// The pauses of each kind of screen that no stop followed yet.
+    pausing: HashMap<(&'a str, &'a str), Vec<i64>>,
+}
+
+impl<'a> Screens<'a> {
+    fn resumed(&mut self, package: &'a str, class: &'a str, at_ms: i64) {
+        self.resumed_at.insert((package, class), at_ms);
+    }
+
+    fn paused(&mut self, package: &'a str, class: &'a str, at_ms: i64) {
+        self.pausing
+            .entry((package, class))
+            .or_default()
+            .push(at_ms);
+    }
+
+    /// Whether a stop at `at_ms` belongs to a screen of that kind that
+    /// paused before: one that paused and no screen of its kind came back
+    /// since, or that came back at most `USAGE_LATE_STOP_MS` before, as
+    /// Android stops the old screen only once the new one settled. A pause
+    /// further back was the same screen coming back without a stop.
+    fn stops_a_paused_one(&mut self, package: &'a str, class: &'a str, at_ms: i64) -> bool {
+        let resumed = self.resumed_at.get(&(package, class)).copied();
+        let Some(pausing) = self.pausing.get_mut(&(package, class)) else {
+            return false;
+        };
+        pausing.retain(|paused| {
+            !resumed
+                .is_some_and(|resumed| *paused <= resumed && at_ms - resumed > USAGE_LATE_STOP_MS)
+        });
+        if pausing.is_empty() {
+            return false;
+        }
+        pausing.remove(0);
+        true
+    }
 }
 
 impl InFront {
@@ -259,6 +327,58 @@ mod tests {
         let read = in_front(&[resumed(7 * MINUTE, GAME)], &tracked());
         assert!(read.closed.is_empty());
         assert_eq!(read.open, BTreeMap::from([(GAME.to_owned(), 7 * MINUTE)]));
+    }
+
+    #[test]
+    fn stop_without_pause_leaves_front() {
+        // The game crashed at 20:30, so Android stops its screen without a pause.
+        let read = in_front(
+            &[
+                resumed(0, GAME),
+                stopped_activity(30 * MINUTE, GAME, "Main"),
+            ],
+            &tracked(),
+        );
+        assert_eq!(read.closed, vec![stretch(0, 30 * MINUTE)]);
+        assert!(read.open.is_empty());
+
+        // Another of its screens still in front keeps it there.
+        let read = in_front(
+            &[
+                resumed_activity(0, GAME, "Main"),
+                resumed_activity(MINUTE, GAME, "Overlay"),
+                stopped_activity(30 * MINUTE, GAME, "Overlay"),
+            ],
+            &tracked(),
+        );
+        assert!(read.closed.is_empty());
+        assert_eq!(read.open, BTreeMap::from([(GAME.to_owned(), 0)]));
+    }
+
+    #[test]
+    fn returned_screen_ends_on_later_stop() {
+        // A dialog of another app paused the game, which came back without
+        // a stop, then crashed long after.
+        let events = [
+            resumed(0, GAME),
+            paused(10 * MINUTE, GAME),
+            resumed(10 * MINUTE + USAGE_SEAMLESS_GAP_MS - 1, GAME),
+            stopped_activity(30 * MINUTE, GAME, "Main"),
+        ];
+        let read = in_front(&events, &tracked());
+        assert_eq!(read.closed, vec![stretch(0, 30 * MINUTE)]);
+
+        // A stop just after a screen of the same kind came back is the old
+        // one's, however late Android writes it within the wait.
+        let late = [
+            resumed(0, GAME),
+            paused(10 * MINUTE, GAME),
+            resumed(10 * MINUTE + 50, GAME),
+            stopped_activity(10 * MINUTE + 50 + USAGE_LATE_STOP_MS, GAME, "Main"),
+        ];
+        let read = in_front(&late, &tracked());
+        assert!(read.closed.is_empty());
+        assert_eq!(read.open, BTreeMap::from([(GAME.to_owned(), 0)]));
     }
 
     #[test]

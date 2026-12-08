@@ -331,6 +331,12 @@ pub const USAGE_JOIN_GAP_MS: i64 = 10 * 60 * 1000;
 /// move between two of its screens, are one stretch, the move counted as
 /// play.
 pub const USAGE_SEAMLESS_GAP_MS: i64 = 3_000;
+/// Longest time after a screen of a phone app came back to the front
+/// within which a stop still belongs to an earlier screen of the same kind
+/// that paused before it, as Android stops the old screen only once the new
+/// one settled, waiting up to ten seconds for that. A stop later than that
+/// ends the app's stretch, as its screen went away while in front.
+pub const USAGE_LATE_STOP_MS: i64 = 15_000;
 /// Setting with the time, in milliseconds since 1970, up to which this
 /// device read its usage history. A restore drops it, so the next read goes
 /// back as far as Android keeps the history and brings in what the restored

@@ -20,8 +20,9 @@ import org.json.JSONObject
  */
 object UsageHistory {
   // The event types the core counts, the same as in its usage/events.rs,
-  // which a test of the core checks. Activity events only of the games.
-  private val APP_KINDS = setOf(1, 2)
+  // which a test of the core checks. Activity events only of the games:
+  // resumed, paused and stopped.
+  private val APP_KINDS = setOf(1, 2, 23)
   // The screen and the phone's own events, whichever app they name.
   private val SYSTEM_KINDS = setOf(16, 26, 27)
 
