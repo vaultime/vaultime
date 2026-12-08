@@ -6,4 +6,9 @@ export type CloudBackupRecord = { id: string, label: string | null, storage_key:
  * The key that wrote the backup's PC and the newest entry of its
  * ledger the backup holds, for backups from 0.8 on.
  */
-writer_key?: string, head_sequence?: number, head_hash?: string, };
+writer_key?: string, head_sequence?: number, head_hash?: string, 
+/**
+ * Seconds since the server took the backup, by its own clock, so its
+ * age never depends on this device's. Servers from before it send none.
+ */
+age_secs?: number, };

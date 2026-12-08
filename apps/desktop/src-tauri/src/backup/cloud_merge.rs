@@ -508,6 +508,7 @@ mod tests {
             status: "complete".into(),
             client_device_id: None,
             metadata_json: Some(metadata),
+            age_secs: None,
             writer_key: None,
             head_sequence: None,
             head_hash: None,

@@ -19,6 +19,7 @@ use std::fs::{self, File};
 use std::io::Write;
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
 
 use chrono::{DateTime, TimeDelta, Utc};
 use log::warn;
@@ -65,26 +66,27 @@ const ARCHIVE_FORMAT: &str = "zip";
 const ARTWORK_INDEX_FILE: &str = "artwork.json";
 
 /// The account whose server refused a backup of this device as too soon
-/// after the last, and when it takes the next.
-static NEXT_TAKEN: Mutex<Option<(String, DateTime<Utc>)>> = Mutex::new(None);
+/// after the last, and when it takes the next, by the monotonic clock, so a
+/// clock set on this device moves it neither way.
+static NEXT_TAKEN: Mutex<Option<(String, Instant)>> = Mutex::new(None);
 
 /// Notes that the server of `account` takes the next backup in `secs`, at
 /// most `CLOUD_PACE_MAX_SECS`.
 fn note_pace(account: &str, secs: i64) {
-    let wait = TimeDelta::try_seconds(secs.clamp(0, CLOUD_PACE_MAX_SECS)).unwrap_or_default();
-    if let Some(taken) = Utc::now().checked_add_signed(wait) {
+    let wait = Duration::from_secs(secs.clamp(0, CLOUD_PACE_MAX_SECS).unsigned_abs());
+    if let Some(taken) = Instant::now().checked_add(wait) {
         *NEXT_TAKEN.lock().unwrap_or_else(PoisonError::into_inner) =
             Some((account.to_owned(), taken));
     }
 }
 
-/// Whether the server of `account` takes no backup of this device yet.
-fn paced(account: &str) -> bool {
+/// Whether the server of `account` takes no backup of this device at `now`.
+fn paced(account: &str, now: Instant) -> bool {
     NEXT_TAKEN
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .as_ref()
-        .is_some_and(|(paced, taken)| paced == account && Utc::now() < *taken)
+        .is_some_and(|(paced, taken)| paced == account && now < *taken)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -156,6 +158,11 @@ pub struct RemoteBackupRecord {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, ts(optional))]
     pub head_hash: Option<String>,
+    /// Seconds since the server took the backup, by its own clock, so its
+    /// age never depends on this device's. Servers from before it send none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub age_secs: Option<i64>,
 }
 
 impl RemoteBackupRecord {
@@ -445,7 +452,7 @@ pub fn back_up_if_due(
     ledger::ensure_shareable()?;
     // A server that paces backups more slowly said when it takes the next,
     // so none is made before.
-    if paced(&online.account_id) {
+    if paced(&online.account_id, Instant::now()) {
         return Ok(None);
     }
     let cloud = Cloud(online);
@@ -507,8 +514,9 @@ pub(crate) fn source_of(backup: &RemoteBackupRecord) -> Option<&str> {
 }
 
 /// Whether the automatic cloud backup is due: this PC has none on the
-/// server, or its newest is `interval_secs` old and it changed since `last`,
-/// its last upload.
+/// server, or its newest is `interval_secs` old by the server's clock and it
+/// changed since `last`, its last upload. Only a server that sends no age
+/// leaves it to this device's clock, `now`.
 fn due(
     newest: Option<&RemoteBackupRecord>,
     last: Option<&Uploaded>,
@@ -519,8 +527,11 @@ fn due(
     let Some(newest) = newest else {
         return true;
     };
-    let fresh =
-        instant(&newest.uploaded_at).is_some_and(|at| now - at < TimeDelta::seconds(interval_secs));
+    let fresh = match newest.age_secs {
+        Some(age) => age < interval_secs,
+        None => instant(&newest.uploaded_at)
+            .is_some_and(|at| now - at < TimeDelta::seconds(interval_secs)),
+    };
     let unchanged =
         last.is_some_and(|last| last.backup_id == newest.id && last.fingerprint == fingerprint);
     !(fresh || unchanged)
@@ -1635,13 +1646,15 @@ mod tests {
     #[test]
     fn a_servers_pace_holds_only_its_account_and_at_most_a_day() {
         // Accounts of its own, as other tests may back up meanwhile.
+        let now = Instant::now();
         note_pace("paced-account", i64::MAX);
-        assert!(paced("paced-account"));
-        assert!(!paced("another-account"));
-        let (_, taken) = NEXT_TAKEN.lock().unwrap().clone().unwrap();
-        assert!(taken <= Utc::now() + TimeDelta::seconds(CLOUD_PACE_MAX_SECS));
+        assert!(paced("paced-account", now));
+        assert!(!paced("another-account", now));
+        let day = Duration::from_secs(CLOUD_PACE_MAX_SECS.unsigned_abs());
+        assert!(paced("paced-account", now + day / 2));
+        assert!(!paced("paced-account", Instant::now() + day));
         note_pace("paced-account", -5);
-        assert!(!paced("paced-account"));
+        assert!(!paced("paced-account", Instant::now()));
     }
 
     #[test]
@@ -1936,6 +1949,24 @@ mod tests {
         assert!(!due_after("2026-12-02T11:46:00Z"));
         assert!(!due_after("2026-12-02T11:41:00Z"));
         assert!(due_after("2026-12-02T11:39:00Z"));
+    }
+
+    #[test]
+    fn due_by_server_clock() {
+        let due_at = |age_secs: i64| {
+            // This device's clock runs a day ahead of the server's.
+            let mut newest = backup_at("2026-12-01T12:00:00Z");
+            newest.age_secs = Some(age_secs);
+            due(
+                Some(&newest),
+                None,
+                "f1",
+                noon(),
+                PHONE_CLOUD_BACKUP_INTERVAL_SECS,
+            )
+        };
+        assert!(!due_at(PHONE_CLOUD_BACKUP_INTERVAL_SECS - 1));
+        assert!(due_at(PHONE_CLOUD_BACKUP_INTERVAL_SECS));
     }
 
     #[test]
