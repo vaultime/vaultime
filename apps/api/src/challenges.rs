@@ -213,13 +213,23 @@ pub struct Signed {
 
 impl Signed {
     /// Locks the account in `tx` and checks that its keys are those the
-    /// challenge was issued under and that the session that asked for it
-    /// still stands. A change of keys or a sign-out that committed first
-    /// refuses the request, and one that comes later waits for `tx`.
+    /// challenge was issued under, that the operator did not lock it and
+    /// that the session that asked for it still stands. A change of keys, a
+    /// lock or a sign-out that committed first refuses the request, and one
+    /// that comes later waits for `tx`.
     pub async fn hold(&self, tx: &mut Transaction<'_, Postgres>, lock: Lock) -> AppResult<()> {
         let generation = locked_generation(tx, self.account_id, lock).await?;
         if generation != Some(self.generation) {
             return Err(AppError::conflict(KEYS_CHANGED));
+        }
+        let active = sqlx::query_scalar::<_, bool>(
+            "SELECT access_state = 'active' FROM cloud_accounts WHERE id = $1",
+        )
+        .bind(self.account_id)
+        .fetch_one(&mut **tx)
+        .await?;
+        if !active {
+            return Err(AppError::forbidden("this account is locked"));
         }
         if let Some(family_id) = self.family_id {
             let stands = sqlx::query_scalar::<_, bool>(

@@ -620,6 +620,37 @@ mod tests {
     }
 
     #[sqlx::test]
+    async fn locked_account_registers_nothing(db: PgPool) {
+        let server = Server::new(db.clone());
+        let anna = NewAccount::new("anna");
+        server.sign_up_device(&anna).await;
+        let (status, answer) = server.log_in("anna", &anna.login_key()).await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        let challenge = answer["challenge"].as_str().unwrap();
+        // The operator locks the account after the sign-in began.
+        sqlx::query("UPDATE cloud_accounts SET access_state = 'locked'")
+            .execute(&db)
+            .await
+            .unwrap();
+        let device = json!({
+            "client_device_id": tag("phone"), "device_name": "Vaultime Android",
+            "platform": "android", "app_version": "0.8.0",
+        });
+        let signature = anna.sign_change(challenge, "POST", "/v2/devices/register", &device);
+        let (status, answer) = server
+            .send_signed(
+                Method::POST,
+                "/v2/devices/register",
+                None,
+                &device,
+                signature,
+            )
+            .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{answer}");
+        assert_eq!(error_of(&answer).1, "this account is locked");
+    }
+
+    #[sqlx::test]
     async fn sign_in_waits_for_new_password(db: PgPool) {
         let server = Server::new(db.clone());
         let anna = NewAccount::new("anna");

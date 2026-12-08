@@ -49,7 +49,7 @@ Without a code, anyone who reaches the server can create an account, and the ser
 
 Each account encrypts its backups with its own key, which only the account's PCs open with its password. You cannot read your friends' backups, and they cannot read yours.
 
-To lock an account, run this in the folder of the server. Set it back to `active` to let the account in again.
+To lock an account, run this in the folder of the server. Its devices can then neither sign in nor back up, and a change one of them began before is refused. Set it back to `active` to let the account in again.
 
 ```
 docker compose exec db psql -U vaultime -c "UPDATE cloud_accounts SET access_state = 'locked' WHERE username = 'friend'"
