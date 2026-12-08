@@ -11,6 +11,8 @@ use std::collections::HashSet;
 
 use serde::Deserialize;
 
+use crate::error::Result;
+
 /// The writer the server keeps for a PC.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct Writer {
@@ -54,32 +56,33 @@ pub struct OwnKeys<'a> {
 /// How the next backup continues from `writer`, the server's writer of this
 /// PC. `holds` tells whether this PC's ledger holds an entry of a key, and
 /// `can_hand_over` whether it still keeps the private half of an earlier
-/// key of its own.
+/// key of its own. A ledger that does not read is an error, never another
+/// install.
 pub fn step(
     writer: Option<&Writer>,
     own: &OwnKeys,
-    holds: impl FnOnce(&str, (i64, &str)) -> bool,
+    holds: impl FnOnce(&str, (i64, &str)) -> Result<bool>,
     can_hand_over: impl FnOnce(&str) -> bool,
-) -> Step {
+) -> Result<Step> {
     let Some(writer) = writer else {
-        return Step::Register;
+        return Ok(Step::Register);
     };
     let key = writer.key.as_str();
-    if key.eq_ignore_ascii_case(own.current) {
-        if holds(key, writer.head()) {
+    Ok(if key.eq_ignore_ascii_case(own.current) {
+        if holds(key, writer.head())? {
             Step::Continue
         } else {
             Step::Moved
         }
     } else if can_hand_over(key) {
         Step::HandOver
-    } else if own.taken_over.contains(&key.to_ascii_lowercase()) && holds(key, writer.head()) {
+    } else if own.taken_over.contains(&key.to_ascii_lowercase()) && holds(key, writer.head())? {
         // A PC that went on backing up after the backup this one took over
         // from is still in use, and the player decides which one counts.
         Step::Reclaim
     } else {
         Step::Moved
-    }
+    })
 }
 
 /// What the writer key signs for a backup that brings its PC's ledger from
@@ -132,9 +135,10 @@ mod tests {
         step(
             row.as_ref(),
             &own,
-            |_, head| holds && head == (9, "h9"),
+            |_, head| Ok(holds && head == (9, "h9")),
             |_| earlier,
         )
+        .unwrap()
     }
 
     #[test]
@@ -161,6 +165,20 @@ mod tests {
             Step::Reclaim
         );
         assert_eq!(step_for(Some("cc33"), true, false, &["bb22"]), Step::Moved);
+    }
+
+    #[test]
+    fn ledger_error_not_other_install() {
+        let taken_over = HashSet::from(["bb22".to_owned()]);
+        let own = OwnKeys {
+            current: MINE,
+            taken_over: &taken_over,
+        };
+        for key in [MINE, "bb22"] {
+            let unreadable = || Err(crate::error::VaultimeError::Integrity("unreadable".into()));
+            let stepped = step(Some(&writer(key)), &own, |_, _| unreadable(), |_| false);
+            assert_eq!(stepped.unwrap_err().kind(), "integrity");
+        }
     }
 
     #[test]

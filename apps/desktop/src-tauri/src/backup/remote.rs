@@ -738,9 +738,9 @@ fn move_ledger(
     let step = writer::step(
         writer,
         &own,
-        |key, (sequence, hash)| ledger::holds(&conn, key, sequence, hash).unwrap_or(false),
+        |key, (sequence, hash)| ledger::holds(&conn, key, sequence, hash),
         |_| handover.is_some(),
-    );
+    )?;
     let base: (i64, String) = match (step, writer) {
         (Step::Continue | Step::HandOver, Some(writer)) => {
             (writer.head_sequence, writer.head_hash.clone())
