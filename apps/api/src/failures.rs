@@ -5,8 +5,8 @@
 //! `SIGN_IN_FAILURES_BEFORE_WAIT` of them each further try waits twice as
 //! long as the last, so guessing stays slow across restarts. A right
 //! password or recovery key forgets the count, and it starts over a day
-//! after it began, so one address, held to a few tries a day in memory,
-//! never makes the owner wait alone.
+//! after it began, so one address, held to a few tries a day in memory
+//! while the server runs, stays below the wait.
 
 use chrono::{DateTime, Duration, Utc};
 use sqlx::{PgExecutor, PgPool};

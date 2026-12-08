@@ -132,7 +132,7 @@ pub const LOGIN_FAILURES_PER_WINDOW_PER_NAME_AND_CLIENT: u32 = 10;
 /// Failed sign-ins per account name from one client address within
 /// `SIGN_IN_FAILURES_FORGOTTEN_SECS`. Less than half of
 /// `SIGN_IN_FAILURES_BEFORE_WAIT`, as one day of a name's count can span two
-/// of an address, so one address alone never makes the owner wait.
+/// of an address, so one address stays below the wait while the server runs.
 pub const LOGIN_FAILURES_PER_DAY_PER_NAME_AND_CLIENT: u32 = 30;
 /// Keys a rate limiter tracks at most, so a flood of addresses cannot fill
 /// the memory. Past it new keys go uncounted.
@@ -205,7 +205,7 @@ pub const MAINTENANCE_INTERVAL_SECS: u64 = 60 * 60;
 
 /// Sign-in tries for one account name, within a day of the first, before
 /// each further try waits. More than twice what one address may try at it
-/// in a day, so one address alone never makes the owner wait.
+/// in a day while the server runs.
 pub const SIGN_IN_FAILURES_BEFORE_WAIT: i32 = 100;
 /// The first wait after that many, in seconds. Each further wrong password doubles it.
 pub const SIGN_IN_FIRST_WAIT_SECS: i64 = 60;
