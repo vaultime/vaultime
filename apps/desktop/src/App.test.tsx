@@ -11,6 +11,7 @@ import { COUNTED_ON_ANDROID } from "@/lib/launchers";
 import { pausesWhenUnused } from "@/lib/tauri";
 import { COMPACT_QUERY } from "@/lib/window-class";
 import { loadSampleData, openApp as open } from "@/test/app";
+import { settle } from "@/test/waits";
 
 // The last two games of the sample are picked among a phone's apps.
 beforeAll(() => loadSampleData("?android=1"));
@@ -34,8 +35,22 @@ describe("every page", () => {
     const errors = vi.spyOn(console, "error");
     open(path);
     expect((await screen.findAllByText(new RegExp(text), undefined, { timeout: 8000 })).length).toBeGreaterThan(0);
-    await waitFor(() => expect(screen.queryByText(/did not load/)).toBeNull());
+    // The page's reads have come back, so a failed one shows by now.
+    await settle();
+    expect(screen.queryAllByText(/did not load|could not be read|could not read/).map((line) => line.textContent)).toEqual([]);
+    expect(screen.queryAllByRole("alert").map((line) => line.textContent)).toEqual([]);
     expect(errors).not.toHaveBeenCalled();
+  });
+});
+
+describe("the texts of the sample pages", () => {
+  it("are their pages' own", { timeout: 20_000 }, async () => {
+    // On another page, the rail, the tabs and the bars show none of them.
+    open("/settings");
+    await screen.findAllByText(/Appearance/, undefined, { timeout: 8000 });
+    await settle();
+    const elsewhere = SAMPLE_PAGES.filter(([path]) => path !== "/settings");
+    expect(elsewhere.filter(([, text]) => screen.queryAllByText(new RegExp(text)).length > 0)).toEqual([]);
   });
 });
 
