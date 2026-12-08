@@ -11,13 +11,27 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { useLibrary, useRunningSession } from "@/features/library/library-context";
 import { CorrectSessionDialog } from "@/features/sessions/components/CorrectSessionDialog";
-import { MINUTE_MS, SESSION_NOTE_MAX_CHARS } from "@/lib/constants";
+import { MINUTE_MS, SESSION_NOTE_MAX_CHARS, USAGE_JOIN_GAP_MS } from "@/lib/constants";
 import { isMergedPc, recordedElsewhere } from "@/lib/devices";
 import { recordedThrough } from "@/lib/links";
 import { describeSession, sessionAmounts, sessionTrustNote } from "@/lib/session-lines";
-import { formatHoursMinutes, formatSessionStart } from "@/lib/time";
+import { formatClockTime, formatHoursMinutes, formatSessionStart, parseVaultimeDate } from "@/lib/time";
 import type { Session, SessionEvent } from "@/lib/types";
 import { cn, describeError } from "@/lib/utils";
+
+/**
+ * What a session a phone's usage read holds open says after its numbers: up
+ * to when it counts, and who adds its end. `elsewhere` names the phone that
+ * recorded it, null on that phone itself.
+ */
+function heldLine(session: Session, elsewhere: string | null): string | null {
+  if (!session.held_on || !session.ended_at_wall) return null;
+  const until = formatClockTime(parseVaultimeDate(session.ended_at_wall));
+  if (!elsewhere) {
+    return `Counted up to ${until}. Vaultime adds the end once ${USAGE_JOIN_GAP_MS / MINUTE_MS} minutes pass without the game.`;
+  }
+  return `Played on ${elsewhere} up to ${until}. The phone adds the end once Vaultime opens there.`;
+}
 
 /** One session as a sentence, with its numbers, a note of its own and the trust label. */
 export function SessionLine({
@@ -87,7 +101,8 @@ export function SessionLine({
   const through = recordedThrough(session, links, thisDeviceId);
   // Only the PC that recorded a merged session may change its history.
   const merged = isMergedPc(devices, session.device_id);
-  const correctable = Boolean(onCorrected) && !live && !merged && !session.still_running_on;
+  const correctable = Boolean(onCorrected) && !live && !merged && !session.still_running_on && !session.held_on;
+  const held = heldLine(session, elsewhere);
   const [editing, setEditing] = useState(false);
   const noteButton = useRef<HTMLButtonElement>(null);
   const [draft, setDraft] = useState("");
@@ -173,12 +188,13 @@ export function SessionLine({
         {session.set_aside_ms >= MINUTE_MS && (
           <span> {formatHoursMinutes(session.set_aside_ms)} set aside for other play at the same time.</span>
         )}
-        {elsewhere && (
+        {elsewhere && !held && (
           <span>
             {" "}
             Played on {elsewhere}.{merged && ` Only ${elsewhere} can correct it.`}
           </span>
         )}
+        {held && <span> {held}</span>}
         {through && <span> Played through {through}.</span>}
         {session.still_running_on && (
           <span>

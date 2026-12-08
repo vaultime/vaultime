@@ -55,7 +55,7 @@ export function HomePage() {
     };
   }, [sessions, today, refreshed]);
 
-  // A phone's play its read holds back comes before the play it wrote.
+  // A phone's play its read holds open comes before the play it ended.
   const featured =
     visible.find((summary) => playing.has(summary.game.id)) ??
     held.map((play) => visible.find((summary) => summary.game.id === play.gameId)).find(Boolean) ??

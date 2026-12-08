@@ -18,7 +18,7 @@ let next: Refresh | null = null;
  * Reads play from the phone's usage history and notes what the read found.
  * One read runs at a time, and one asked for meanwhile follows it, so each
  * starts where the one before it stopped and none is dropped. Play a read
- * wrote shows through `refresh` before the play it held back leaves, and
+ * wrote shows through `refresh` before the play it held open leaves, and
  * goes to the paired computers at once. Resolves once no read runs.
  */
 export function readUsageHistory(refresh: Refresh): Promise<void> {

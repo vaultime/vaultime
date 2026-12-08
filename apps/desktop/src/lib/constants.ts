@@ -43,7 +43,7 @@ export const AUTO_BACKUP_KEEP = 7;
 export const SYNC_BACKUP_KEEP = 3;
 /** Time a program from a game folder runs in front before Discover offers it. Same as `SEEN_RUNNING_MIN` in constants.rs. */
 export const SEEN_RUNNING_MIN_MS = 10 * MINUTE_MS;
-/** Stretches of one game in front of a phone less than this apart make one session, so a read holds play back as long. Same as `USAGE_JOIN_GAP_MS` in constants.rs. */
+/** Stretches of one game in front of a phone less than this apart make one session, so held play ends once this passes without the game. Same as `USAGE_JOIN_GAP_MS` in constants.rs. */
 export const USAGE_JOIN_GAP_MS = 10 * MINUTE_MS;
 /** How long past the end of that gap the page reads again, so the read finds the gap over. */
 export const USAGE_LATER_READ_SLACK_MS = 2 * SECOND_MS;

@@ -10,7 +10,7 @@ export interface UsageStatus {
   access: boolean | null;
   /** Up to when play is counted, in milliseconds since 1970, null before the first read counted any. */
   countedUntilMs: number | null;
-  /** Play the last read held back, as it may still go on. */
+  /** Play the last read held open, as it may still go on. */
   waiting: WaitingPlay[];
 }
 

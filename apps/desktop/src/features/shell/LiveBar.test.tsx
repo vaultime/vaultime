@@ -158,20 +158,22 @@ describe("the live bar of a build that sees no game run", () => {
     return { game_id, from_ms: until_ms - minutes * MINUTE_MS, until_ms, in_front_ms: minutes * MINUTE_MS };
   }
 
-  it("shows the play a read holds back like a running game, and when it goes into the journal", () => {
+  it("shows held play like a game", () => {
     can.trackLive = false;
     noteUsage({ waiting: [waiting("hades", 5)] });
     show({});
     const played = screen.getByText(/^Just played/).parentElement!;
-    const journal = screen.getByText(/^in your journal/);
+    const journal = screen.getByText(/^session open till/);
     expect(screen.getByText("Hades")).toBeTruthy();
+    // The time the session holds, never more on top of it.
     expect(played.textContent).toBe("Just played 5m,");
-    const due = formatClockTime(new Date(Date.now() - MINUTE_MS + USAGE_JOIN_GAP_MS));
-    expect(journal.textContent).toBe(`in your journal from ${due}`);
+    // Open until the gap passes, which the session line in the journal explains.
+    const until = formatClockTime(new Date(Date.now() - MINUTE_MS + USAGE_JOIN_GAP_MS));
+    expect(journal.textContent).toBe(`session open till ${until}`);
     expect(screen.getByRole("link", { name: "Open Hades" }).getAttribute("href")).toBe("/library/hades");
     // The parts wrap onto lines of their own where they do not fit side by side, the time and the play whole.
     expect(played.hasAttribute("data-layout-whole")).toBe(true);
-    expect(screen.getByText(due).hasAttribute("data-layout-whole")).toBe(true);
+    expect(screen.getByText(until).hasAttribute("data-layout-whole")).toBe(true);
     expect(journal.parentElement!.className).toContain("flex-wrap");
   });
 

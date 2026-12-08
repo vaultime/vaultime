@@ -57,7 +57,7 @@ export function usePhoneApps(active: boolean) {
     setError(null);
     try {
       await api.addPhoneGames(chosen.map(({ package: pkg, label }) => ({ package: pkg, label })));
-      // As every read does, so what it held back shows and is read again.
+      // As every read does, so what it held open shows and is read again.
       // The caller loads the library once the games are in.
       await readUsageHistory(() => Promise.resolve());
       return true;

@@ -5,7 +5,7 @@ import { useMemo } from "react";
 import { useLibrary } from "@/features/library/library-context";
 import { useUsageStatus } from "./usage-status";
 
-/** Play of one game the last read held back, as the library shows the game. */
+/** Play of one game the last read held open, as the library shows the game. */
 export interface HeldBackPlay {
   /** The game the library shows, which a phone game linked to another device's game counts as. */
   gameId: string;
@@ -16,7 +16,7 @@ export interface HeldBackPlay {
 }
 
 /**
- * The play a phone's last read holds back, as coming back to a game within
+ * The play a phone's last read holds open, as coming back to a game within
  * the gap continues its session, latest first and one entry per game.
  */
 export function useHeldBack(): HeldBackPlay[] {

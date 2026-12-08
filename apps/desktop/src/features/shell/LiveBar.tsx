@@ -58,7 +58,7 @@ export function LiveBar() {
 
   if (typing) return null;
   if (!current && timer) return <TimedBar timer={timer} onStop={stop} />;
-  // A build that sees no game run shows a timer, or the play its last read holds back.
+  // A build that sees no game run shows a timer, or the play its last read holds open.
   if (!current && !CAN.trackLive) return <JustPlayedBar />;
   if (!current) {
     // Games that came with another PC's sessions are not watched here.
@@ -217,7 +217,7 @@ function TimedBar({ timer, onStop }: { timer: AwayTimer; onStop: () => void }) {
 }
 
 /**
- * The latest game a phone's last read held back, as coming back to it within
+ * The latest game a phone's last read held open, as coming back to it within
  * the gap continues its session, with its title and wash and how many other
  * games wait. Null while nothing waits.
  */
@@ -231,7 +231,11 @@ function useJustPlayed() {
   return { play, title, others: held.length - 1, style: tint ? wash(tint.fill) : undefined };
 }
 
-/** The game just played, how long it was in front, when a read writes it, and its game page. */
+/**
+ * The game just played, how long it was in front, until when its session
+ * stays open, and its game page. The session line in the journal says why it
+ * ends then.
+ */
 function JustPlayed({ played }: { played: NonNullable<ReturnType<typeof useJustPlayed>> }) {
   const { covers } = useLibrary();
   const { play: latest, title, others } = played;
@@ -243,7 +247,7 @@ function JustPlayed({ played }: { played: NonNullable<ReturnType<typeof useJustP
           {title}
           {others > 0 && <span className="ml-2 text-xs font-normal text-faint">and {others} more</span>}
         </span>
-        {/* When a read writes it says why the journal does not show it yet, so it wraps onto lines of its own. */}
+        {/* Until when the session stays open wraps onto a line of its own where it does not fit beside the play. */}
         <span className="flex flex-wrap gap-x-1 text-xs text-faint">
           <span data-layout-whole className="flex items-center gap-2 whitespace-nowrap">
             <span className="size-1.5 shrink-0 rounded-full bg-accent ring-3 ring-accent/25" />
@@ -256,7 +260,7 @@ function JustPlayed({ played }: { played: NonNullable<ReturnType<typeof useJustP
             </span>
           </span>
           <span>
-            in your journal from{" "}
+            session open till{" "}
             <span data-layout-whole className="font-mono whitespace-nowrap">
               {formatClockTime(new Date(latest.untilMs + USAGE_JOIN_GAP_MS))}
             </span>
@@ -297,7 +301,7 @@ function GameLink({ gameId, title }: { gameId: string; title: string }) {
 /**
  * The live part of the compact shell, over the tabs: a running timer for
  * play away with the way to stop it, or else the play a phone's last read
- * holds back. A phone sees no game run, so this is all it shows live.
+ * holds open. A phone sees no game run, so this is all it shows live.
  */
 export function CompactTimerBar() {
   const { timer } = useAwayTimer();
@@ -307,7 +311,7 @@ export function CompactTimerBar() {
 }
 
 /**
- * The play a phone's last read holds back, over the tabs. A window as low as
+ * The play a phone's last read holds open, over the tabs. A window as low as
  * a phone held across keeps its room for the page, where Home names the game.
  */
 function CompactJustPlayed() {
