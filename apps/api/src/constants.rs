@@ -322,6 +322,33 @@ pub const CERTIFICATE_KEY_FILE: &str = "key.pem";
 pub const CERTIFICATE_NAME: &str = "vaultime";
 /// Longest a client may take for its TLS handshake.
 pub const TLS_HANDSHAKE_TIMEOUT_SECS: u64 = 10;
+/// TLS handshakes the server works on at once, of all addresses together.
+/// Past them each new connection closes the oldest handshake of the address
+/// that works on the most, which frees a place among
+/// `MAX_OPEN_TLS_CONNECTIONS` too, so a flood of connections that never
+/// finish their handshake can use up neither memory nor file handles, nor
+/// keep a device on another address out.
+pub const MAX_PENDING_TLS_HANDSHAKES: usize = 256;
+/// TLS handshakes the server works on at once for one address. Past them it
+/// closes new connections of that address at once, so one device that opens
+/// connections and stays silent cannot hold every handshake of
+/// `MAX_PENDING_TLS_HANDSHAKES`. The app makes a few at a time.
+pub const MAX_PENDING_TLS_HANDSHAKES_PER_ADDRESS: usize = 8;
+/// Connections to a server with its own certificate that one address may
+/// hold at once, those in their handshake included. Past them the server
+/// closes new ones of that address at once, so one device cannot use up the
+/// file handles all addresses share. The app keeps a few open at a time.
+pub const MAX_OPEN_TLS_CONNECTIONS_PER_ADDRESS: usize = 32;
+/// Connections to a server with its own certificate open at once, of all
+/// addresses together, those in their handshake included. Past them a new
+/// one closes a connection without a request in flight, of the address that
+/// holds the most such connections, its oldest first, and while every
+/// connection has a request in flight the server closes the new one, until
+/// one of them ends, which the deadlines of each request (`requests.rs`)
+/// see to. So a device with many addresses can use up neither memory nor
+/// file handles, and no request in flight ends for a new connection. Room
+/// for 16 addresses at `MAX_OPEN_TLS_CONNECTIONS_PER_ADDRESS`.
+pub const MAX_OPEN_TLS_CONNECTIONS: usize = 512;
 /// Longest a connection to a server with its own certificate may go
 /// without a byte either way before the server cuts it, in seconds, as one
 /// whose request waits for its answer: the longest wait of a request for

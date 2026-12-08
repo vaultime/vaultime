@@ -24,10 +24,14 @@ use tokio_rustls::TlsAcceptor;
 use tokio_rustls::server::TlsStream;
 use tracing::Level;
 
-use crate::connections::{Tally, Watched, accept, flush_every, unanswered_ends};
+use crate::connections::{
+    Caps, PerAddress, Slot, Tally, Watched, accept, flush_every, unanswered_ends,
+};
 use crate::constants::{
     CERTIFICATE_DIR, CERTIFICATE_FILE, CERTIFICATE_KEY_FILE, CERTIFICATE_NAME,
-    LOG_REPEAT_INTERVAL_SECS, TLS_HANDSHAKE_TIMEOUT_SECS, TLS_IDLE_SECS,
+    LOG_REPEAT_INTERVAL_SECS, MAX_OPEN_TLS_CONNECTIONS, MAX_OPEN_TLS_CONNECTIONS_PER_ADDRESS,
+    MAX_PENDING_TLS_HANDSHAKES, MAX_PENDING_TLS_HANDSHAKES_PER_ADDRESS, TLS_HANDSHAKE_TIMEOUT_SECS,
+    TLS_IDLE_SECS,
 };
 use crate::error::AppError;
 
@@ -117,13 +121,21 @@ pub fn fingerprint(cert: &CertificateDer<'_>) -> String {
 /// without the client's address, as is a connection that ends later with
 /// a request unanswered, each kind only so often. Clients reach this
 /// listener directly, with no proxy that holds back the slow ones, so a
-/// connection that stays idle is cut.
+/// connection that stays idle is cut, and an address gets only so many
+/// connections and handshakes at once. So do all of them together, where a
+/// new connection closes another, the one that was quiet the longest.
 pub struct TlsListener {
     tcp: TcpListener,
     acceptor: TlsAcceptor,
-    handshakes: JoinSet<Option<(TlsStream<TcpStream>, SocketAddr)>>,
+    handshakes: JoinSet<Option<(TlsStream<TcpStream>, SocketAddr, Slot)>>,
     handshake: Duration,
     idle: Duration,
+    per_address: PerAddress,
+    /// See `MAX_OPEN_TLS_CONNECTIONS_PER_ADDRESS` and
+    /// `MAX_PENDING_TLS_HANDSHAKES_PER_ADDRESS`.
+    caps: Caps,
+    /// See `MAX_OPEN_TLS_CONNECTIONS` and `MAX_PENDING_TLS_HANDSHAKES`.
+    all: Caps,
     noted: Arc<Noted>,
     /// See `Watched::ends`.
     ends: Arc<Tally>,
@@ -177,6 +189,15 @@ impl TlsListener {
             handshakes: JoinSet::new(),
             handshake,
             idle,
+            per_address: PerAddress::default(),
+            caps: Caps {
+                connections: MAX_OPEN_TLS_CONNECTIONS_PER_ADDRESS,
+                handshakes: MAX_PENDING_TLS_HANDSHAKES_PER_ADDRESS,
+            },
+            all: Caps {
+                connections: MAX_OPEN_TLS_CONNECTIONS,
+                handshakes: MAX_PENDING_TLS_HANDSHAKES,
+            },
             noted: Arc::default(),
             ends: unanswered_ends(),
             flush: flush_every(Duration::from_secs(LOG_REPEAT_INTERVAL_SECS)),
@@ -195,6 +216,7 @@ impl TlsListener {
         ] {
             tally.flush();
         }
+        self.per_address.flush();
     }
 }
 
@@ -206,11 +228,26 @@ impl Listener for TlsListener {
         loop {
             tokio::select! {
                 (stream, peer) = accept(&self.tcp) => {
+                    // Closed at once, so one address cannot hold the
+                    // handshakes and file handles all of them share.
+                    let Some(mut slot) = self.per_address.take(peer.ip(), self.caps, self.all) else {
+                        continue;
+                    };
+                    let closed = slot.closed();
                     let (acceptor, timeout) = (self.acceptor.clone(), self.handshake);
                     let noted = Arc::clone(&self.noted);
                     self.handshakes.spawn(async move {
-                        match tokio::time::timeout(timeout, acceptor.accept(stream)).await {
-                            Ok(Ok(stream)) => Some((stream, peer)),
+                        let shaking = tokio::time::timeout(timeout, acceptor.accept(stream));
+                        let shook = tokio::select! {
+                            shook = shaking => shook,
+                            // Closed to make room for a new connection.
+                            () = closed => return None,
+                        };
+                        match shook {
+                            Ok(Ok(stream)) => {
+                                slot.shook_hands();
+                                Some((stream, peer, slot))
+                            }
                             Ok(Err(error)) if turned_down(&error) => {
                                 noted.turned_down.note(Some(&error));
                                 None
@@ -227,9 +264,9 @@ impl Listener for TlsListener {
                     });
                 }
                 Some(done) = self.handshakes.join_next(), if !self.handshakes.is_empty() => {
-                    if let Ok(Some((stream, peer))) = done {
+                    if let Ok(Some((stream, peer, slot))) = done {
                         let ends = Arc::clone(&self.ends);
-                        return (Watched::idle_for(stream, self.idle, ends), peer);
+                        return (Watched::idle_for(stream, self.idle, ends).holding(slot), peer);
                     }
                 }
                 _ = self.flush.tick() => self.flush_tallies(),
@@ -267,6 +304,7 @@ mod tests {
 
     use super::*;
     use crate::connections::tests::{capture_logs, text, until_logged};
+    use crate::requests::tests::big_app;
     use crate::requests::{self, Deadlines};
 
     /// Serves `app` over https with the certificate kept in `dir`, with
@@ -290,6 +328,15 @@ mod tests {
 
     /// A client of the certificate kept in `dir`, connected to `address`.
     async fn client(dir: &Path, address: SocketAddr) -> tokio_rustls::client::TlsStream<TcpStream> {
+        let stream = TcpStream::connect(address).await.unwrap();
+        handshake(dir, stream).await.unwrap()
+    }
+
+    /// A handshake over `stream` with the certificate kept in `dir`.
+    async fn handshake(
+        dir: &Path,
+        stream: TcpStream,
+    ) -> io::Result<tokio_rustls::client::TlsStream<TcpStream>> {
         let cert = CertificateDer::from_pem_file(dir.join(CERTIFICATE_DIR).join(CERTIFICATE_FILE))
             .unwrap();
         let mut roots = RootCertStore::empty();
@@ -300,11 +347,62 @@ mod tests {
                 .unwrap()
                 .with_root_certificates(roots)
                 .with_no_client_auth();
-        let stream = TcpStream::connect(address).await.unwrap();
         TlsConnector::from(Arc::new(client))
             .connect(ServerName::try_from(CERTIFICATE_NAME).unwrap(), stream)
             .await
-            .unwrap()
+    }
+
+    /// A connection to `address` from the loopback address `from`, which
+    /// the server tells apart from 127.0.0.1. macOS answers on 127.0.0.1
+    /// alone, so the tests try other addresses elsewhere.
+    #[cfg(not(target_os = "macos"))]
+    async fn connect_from(from: &str, address: SocketAddr) -> TcpStream {
+        let socket = tokio::net::TcpSocket::new_v4().unwrap();
+        socket
+            .bind(SocketAddr::new(from.parse().unwrap(), 0))
+            .unwrap();
+        socket.connect(address).await.unwrap()
+    }
+
+    /// A connection over `stream` that got an answer, which the server
+    /// gives only once it counts the connection as past its handshake.
+    async fn answered(dir: &Path, stream: TcpStream) -> tokio_rustls::client::TlsStream<TcpStream> {
+        let mut tls = handshake(dir, stream).await.unwrap();
+        tls.write_all(b"GET / HTTP/1.1\r\nhost: vaultime\r\n\r\n")
+            .await
+            .unwrap();
+        // The answer of the empty app ends with its headers.
+        let mut answer = Vec::new();
+        while !answer.ends_with(b"\r\n\r\n") {
+            answer.push(tls.read_u8().await.unwrap());
+        }
+        tls
+    }
+
+    /// Serves `app` over https with the certificate kept in `dir`, with the
+    /// listener's caps changed by `adjust`.
+    async fn serve_capped(
+        dir: &Path,
+        app: Router,
+        adjust: impl FnOnce(&mut TlsListener),
+    ) -> SocketAddr {
+        serve_capped_under(dir, app, Deadlines::direct(), adjust).await
+    }
+
+    /// The same under `deadlines`.
+    async fn serve_capped_under(
+        dir: &Path,
+        app: Router,
+        deadlines: Deadlines,
+        adjust: impl FnOnce(&mut TlsListener),
+    ) -> SocketAddr {
+        let own = own_certificate(dir).unwrap();
+        let tcp = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = tcp.local_addr().unwrap();
+        let mut listener = TlsListener::with_limits(tcp, own.config, LONG, LONG);
+        adjust(&mut listener);
+        tokio::spawn(requests::serve(listener, app, deadlines, pending()));
+        address
     }
 
     /// Whether the server closed `stream` within `CLOSE_WAIT`.
@@ -345,6 +443,281 @@ mod tests {
                 0o600
             );
         }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn full_closes_oldest_handshake() {
+        let dir = data_dir("cap");
+        let address =
+            serve_capped(&dir, Router::new(), |listener| listener.all.handshakes = 1).await;
+        // Connected but silent, it holds the one handshake the server works on.
+        let mut stalled = TcpStream::connect(address).await.unwrap();
+        tokio::time::timeout(CLOSE_WAIT, client(&dir, address))
+            .await
+            .unwrap();
+        assert!(closed(&mut stalled).await);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Serves `app` with room for one connection of all addresses.
+    async fn serve_one(dir: &Path, app: Router, deadlines: Deadlines) -> SocketAddr {
+        serve_capped_under(dir, app, deadlines, |listener| {
+            listener.all.connections = 1;
+        })
+        .await
+    }
+
+    #[tokio::test]
+    async fn fresh_connection_closable() {
+        let dir = data_dir("fresh");
+        let address = serve_one(&dir, Router::new(), Deadlines::direct()).await;
+        // Past its handshake, it never sends a request.
+        let mut fresh = client(&dir, address).await;
+        tokio::time::timeout(CLOSE_WAIT, client(&dir, address))
+            .await
+            .unwrap();
+        assert!(closed(&mut fresh).await);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn keep_alive_closable() {
+        let dir = data_dir("keep-alive");
+        let address = serve_one(&dir, Router::new(), Deadlines::direct()).await;
+        // Its answer came, and it waits for its next request.
+        let mut kept = answered(&dir, TcpStream::connect(address).await.unwrap()).await;
+        tokio::time::timeout(CLOSE_WAIT, client(&dir, address))
+            .await
+            .unwrap();
+        assert!(closed(&mut kept).await);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn trickled_head_closable() {
+        let dir = data_dir("trickle");
+        let address = serve_one(&dir, Router::new(), Deadlines::direct()).await;
+        let mut trickling = client(&dir, address).await;
+        trickling
+            .write_all(b"GET / HTTP/1.1\r\nhost: vault")
+            .await
+            .unwrap();
+        trickling.flush().await.unwrap();
+        tokio::time::timeout(CLOSE_WAIT, client(&dir, address))
+            .await
+            .unwrap();
+        assert!(closed(&mut trickling).await);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn stalled_download_kept() {
+        let dir = data_dir("stalled");
+        let pause = SHORT * 3;
+        let deadlines = Deadlines {
+            pause,
+            ..Deadlines::direct()
+        };
+        let address = serve_one(&dir, big_app(), deadlines).await;
+        let mut download = client(&dir, address).await;
+        download
+            .write_all(b"GET /big HTTP/1.1\r\nhost: vaultime\r\n\r\n")
+            .await
+            .unwrap();
+        // The answer began, and then its reader stopped reading.
+        let mut began = [0_u8; 12];
+        download.read_exact(&mut began).await.unwrap();
+        let stalled = tokio::time::Instant::now();
+        // A new connection is closed while the download holds the one place.
+        let turned_away = TcpStream::connect(address).await.unwrap();
+        assert!(handshake(&dir, turned_away).await.is_err());
+        // Its deadline frees the place.
+        tokio::time::timeout(CLOSE_WAIT, async {
+            loop {
+                let stream = TcpStream::connect(address).await.unwrap();
+                if handshake(&dir, stream).await.is_ok() {
+                    break;
+                }
+                tokio::time::sleep(SHORT / 10).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(stalled.elapsed() >= pause / 2, "freed before its deadline");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[tokio::test]
+    async fn handshake_cap_spares_lone_address() {
+        let dir = data_dir("busiest");
+        let address =
+            serve_capped(&dir, Router::new(), |listener| listener.all.handshakes = 3).await;
+        // Connected but silent, each holds a handshake, the lone one longest.
+        let mut lone = connect_from("127.0.0.2", address).await;
+        let mut first = connect_from("127.0.0.3", address).await;
+        let mut second = connect_from("127.0.0.3", address).await;
+        let new = connect_from("127.0.0.4", address).await;
+        tokio::time::timeout(CLOSE_WAIT, handshake(&dir, new))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(closed(&mut first).await);
+        assert!(open(&mut lone).await);
+        assert!(open(&mut second).await);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Whether `stream` stays open for a while.
+    #[cfg(not(target_os = "macos"))]
+    async fn open(stream: &mut TcpStream) -> bool {
+        let mut byte = [0_u8; 1];
+        tokio::time::timeout(SHORT, stream.read(&mut byte))
+            .await
+            .is_err()
+    }
+
+    /// An app whose `/upload` waits for `lock`, as an upload waits for its
+    /// account's, before it reads its body, and whose `/download` sends a
+    /// part, waits for `lock` and sends the rest.
+    #[cfg(not(target_os = "macos"))]
+    fn waiting_app(lock: Arc<tokio::sync::Mutex<()>>) -> Router {
+        use axum::body::{Body, Bytes};
+        use futures_util::StreamExt;
+        let upload_lock = Arc::clone(&lock);
+        let upload = move |body: Body| async move {
+            let _upload = upload_lock.lock().await;
+            axum::body::to_bytes(body, usize::MAX)
+                .await
+                .unwrap()
+                .len()
+                .to_string()
+        };
+        let download = move || async move {
+            let first = futures_util::stream::once(async { Bytes::from_static(b"first") });
+            let rest = futures_util::stream::once(async move {
+                let _download = lock.lock().await;
+                Bytes::from_static(b"second")
+            });
+            let parts = first.chain(rest).map(Ok::<_, std::convert::Infallible>);
+            axum::response::Response::builder()
+                .header(axum::http::header::CONTENT_LENGTH, "firstsecond".len())
+                .body(Body::from_stream(parts))
+                .unwrap()
+        };
+        Router::new()
+            .route("/", get(|| async { "ok" }))
+            .route("/upload", post(upload))
+            .route("/download", get(download))
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[tokio::test]
+    async fn flood_spares_requests_in_flight() {
+        const LENGTH: usize = 16;
+        let dir = data_dir("flood");
+        let lock = Arc::new(tokio::sync::Mutex::new(()));
+        // Another upload of the account holds its lock.
+        let held = Arc::clone(&lock).lock_owned().await;
+        let address = serve_capped(&dir, waiting_app(Arc::clone(&lock)), |listener| {
+            listener.caps = Caps {
+                connections: 2,
+                handshakes: 1,
+            };
+            listener.all = Caps {
+                connections: 4,
+                handshakes: 2,
+            };
+        })
+        .await;
+        // An upload that waits for the lock, and a download under way.
+        let stream = connect_from("127.0.0.2", address).await;
+        let mut upload = handshake(&dir, stream).await.unwrap();
+        let head = format!(
+            "POST /upload HTTP/1.1\r\nhost: vaultime\r\nconnection: close\r\ncontent-length: {LENGTH}\r\n\r\n"
+        );
+        upload.write_all(head.as_bytes()).await.unwrap();
+        let stream = connect_from("127.0.0.3", address).await;
+        let mut download = handshake(&dir, stream).await.unwrap();
+        download
+            .write_all(b"GET /download HTTP/1.1\r\nhost: vaultime\r\nconnection: close\r\n\r\n")
+            .await
+            .unwrap();
+        let mut began = Vec::new();
+        while !began.ends_with(b"first") {
+            began.push(download.read_u8().await.unwrap());
+        }
+
+        // A flood of one connection per address, each of which gets in.
+        let mut flood = Vec::new();
+        for last in 4..=11 {
+            let from = format!("127.0.0.{last}");
+            flood.push(answered(&dir, connect_from(&from, address).await).await);
+        }
+        // Then handshakes that never finish, each from an address of its own.
+        let mut stalled = Vec::new();
+        for from in ["127.0.0.12", "127.0.0.13"] {
+            stalled.push(connect_from(from, address).await);
+        }
+        let probe = answered(&dir, connect_from("127.0.0.14", address).await).await;
+
+        drop(held);
+        upload.write_all(&[b'x'; LENGTH]).await.unwrap();
+        let mut answer = String::new();
+        upload.read_to_string(&mut answer).await.unwrap();
+        assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
+        assert!(answer.ends_with(&LENGTH.to_string()), "{answer}");
+        let mut rest = String::new();
+        download.read_to_string(&mut rest).await.unwrap();
+        assert_eq!(rest, "second");
+        drop((flood, stalled, probe));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn handshakes_capped_per_address() {
+        let dir = data_dir("address");
+        let address =
+            serve_capped(&dir, Router::new(), |listener| listener.caps.handshakes = 1).await;
+        // Connected but silent, it holds the one handshake of its address.
+        let _stalled = TcpStream::connect(address).await.unwrap();
+        let mut turned_away = TcpStream::connect(address).await.unwrap();
+        assert!(closed(&mut turned_away).await);
+        #[cfg(not(target_os = "macos"))]
+        handshake(&dir, connect_from("127.0.0.2", address).await)
+            .await
+            .unwrap();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn connections_capped_per_address() {
+        let dir = data_dir("open");
+        let address = serve_capped(&dir, Router::new(), |listener| {
+            listener.caps.connections = 1
+        })
+        .await;
+        let open = client(&dir, address).await;
+        let turned_away = TcpStream::connect(address).await.unwrap();
+        assert!(handshake(&dir, turned_away).await.is_err());
+        #[cfg(not(target_os = "macos"))]
+        handshake(&dir, connect_from("127.0.0.2", address).await)
+            .await
+            .unwrap();
+        // The address gets its place back once its connection ends.
+        drop(open);
+        tokio::time::timeout(CLOSE_WAIT, async {
+            loop {
+                let stream = TcpStream::connect(address).await.unwrap();
+                if handshake(&dir, stream).await.is_ok() {
+                    break;
+                }
+                tokio::time::sleep(SHORT / 10).await;
+            }
+        })
+        .await
+        .unwrap();
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -432,6 +805,29 @@ mod tests {
         for line in ["a TLS handshake failed", "a TLS handshake took too long"] {
             assert_eq!(text(&logged).matches(line).count(), 1, "{}", text(&logged));
         }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn handshake_counts_flushed() {
+        let (logged, _guard) = capture_logs();
+        let dir = data_dir("flushed");
+        let address = serve_capped(&dir, Router::new(), |listener| {
+            listener.flush = flush_every(SHORT);
+        })
+        .await;
+        // The first is said at once, the second only by the count.
+        for _ in 0..2 {
+            // Plain http where a handshake belongs.
+            let mut stream = TcpStream::connect(address).await.unwrap();
+            stream.write_all(b"GET / HTTP/1.1\r\n\r\n").await.unwrap();
+            assert!(closed(&mut stream).await);
+        }
+        until_logged(
+            &logged,
+            "a TLS handshake failed, once more since the last such line",
+        )
+        .await;
         let _ = std::fs::remove_dir_all(dir);
     }
 

@@ -199,7 +199,12 @@ where
         let Some(connected) = request.extensions().get::<Connected>().cloned() else {
             return Box::pin(self.0.call(request));
         };
-        let held = connected.connection.hand_over();
+        let Some(held) = connected.connection.hand_over() else {
+            // Its table asked the connection to close, which ends it before
+            // this answer goes out.
+            let closing = StatusCode::SERVICE_UNAVAILABLE.into_response();
+            return Box::pin(std::future::ready(Ok(closing)));
+        };
         let answering = self.0.call(request);
         Box::pin(async move {
             let response = answering.await?;
@@ -375,7 +380,7 @@ impl HttpBody for Timed {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::future::pending;
 
     use axum::routing::{get, post};
@@ -417,7 +422,8 @@ mod tests {
     /// The parts it comes in.
     const PART_BYTES: usize = 64 * 1024;
 
-    fn app() -> Router {
+    /// An app whose `/big` sends `BIG_BYTES`.
+    pub(crate) fn big_app() -> Router {
         let big = || async {
             let part = Bytes::from(vec![0_u8; PART_BYTES]);
             let parts = futures_util::stream::repeat(part)
@@ -431,6 +437,10 @@ mod tests {
         Router::new()
             .route("/", get(|| async { "ok" }))
             .route("/big", get(big))
+    }
+
+    fn app() -> Router {
+        big_app()
             .route("/echo", post(|body: String| async move { body }))
             .route_layer(body_limit(1024))
     }

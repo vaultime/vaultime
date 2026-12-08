@@ -7,12 +7,20 @@
 //! shows whether it reached the server. As clients can cause such lines at
 //! will, each kind comes at most so often, with how many came since. An
 //! answer that passes its deadline ends its connection, and where clients
-//! reach the server directly, so does a connection that stays idle.
+//! reach the server directly, so does a connection that stays idle. There
+//! one address gets only so many connections at once, and once all of them
+//! together hold what the server takes, a new one closes a connection
+//! without a request in flight, of the address that holds the most such
+//! connections, or is closed itself while every connection has a request
+//! in flight.
 
+use std::cmp::Reverse;
+use std::collections::hash_map::Entry;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt::Display;
 use std::future::Future;
 use std::io::{self, ErrorKind, IoSlice};
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -20,6 +28,7 @@ use std::task::{Context, Poll};
 use std::time::Duration;
 
 use axum::serve::Listener;
+use futures_util::task::AtomicWaker;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::time::{Instant, Interval, MissedTickBehavior, Sleep};
@@ -31,8 +40,9 @@ use crate::constants::{ACCEPT_RETRY_MS, LOG_REPEAT_INTERVAL_SECS};
 /// server has not answered yet. The rest of a request the server answered
 /// early, which hyper reads after the answer, counts too, as bytes do not
 /// tell where a request ends. It ends the connection once the answer it
-/// writes passes its deadline (`Connection::answering`), and with an idle
-/// limit once no byte came or went for that long.
+/// writes passes its deadline (`Connection::answering`), with an idle limit
+/// once no byte came or went for that long, and with a slot once its table
+/// asks it to close to make room for a new connection.
 pub struct Watched<S> {
     inner: S,
     /// Bytes came in after the last ones went out.
@@ -51,6 +61,9 @@ pub struct Watched<S> {
     /// Wakes the connection when a deadline may have passed. It is set again
     /// only then, not with every byte.
     timer: Option<Pin<Box<Sleep>>>,
+    /// The place of the connection among those of its address, which it
+    /// frees when it drops.
+    slot: Option<Slot>,
 }
 
 /// Why the server cuts a connection.
@@ -97,7 +110,16 @@ impl<S> Watched<S> {
             last_byte: now,
             last_write: now,
             timer: None,
+            slot: None,
         }
+    }
+
+    /// One that holds `slot` until it drops, so its table may ask it to
+    /// close.
+    pub fn holding(mut self, slot: Slot) -> Self {
+        self.connection = Arc::clone(&slot.connection);
+        self.slot = Some(slot);
+        self
     }
 
     /// What the requests on the connection are at, which they tell it.
@@ -141,9 +163,33 @@ impl<S> Watched<S> {
         idle.into_iter().chain(answer).min_by_key(|(at, _)| *at)
     }
 
+    /// The error that ends the connection once its table asked it to close
+    /// to make room for a new one. With `cx`, an ask that comes later wakes
+    /// the task.
+    fn made_room(&mut self, cx: Option<&mut Context<'_>>) -> Option<io::Error> {
+        self.slot.as_ref()?;
+        let asked = match cx {
+            Some(cx) => self.connection.poll_closed(cx).is_ready(),
+            None => self.connection.asked(),
+        };
+        if !asked {
+            return None;
+        }
+        let error = io::Error::new(
+            ErrorKind::ConnectionAborted,
+            "the server closed it to make room for a new connection",
+        );
+        self.ended(&error);
+        Some(error)
+    }
+
     /// For a read or write that waits: the error that cuts the connection
-    /// once it passed a deadline, else the wait.
+    /// once it passed a deadline or its table closes it to make room, else
+    /// the wait.
     fn waiting<T>(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<T>> {
+        if let Some(error) = self.made_room(Some(cx)) {
+            return Poll::Ready(Err(error));
+        }
         let cut = loop {
             let Some((deadline, cut)) = self.deadline() else {
                 return Poll::Pending;
@@ -204,6 +250,9 @@ impl<S: AsyncRead + Unpin> AsyncRead for Watched<S> {
         buf: &mut ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
         let this = &mut *self;
+        if let Some(error) = this.made_room(None) {
+            return Poll::Ready(Err(error));
+        }
         let (before, room) = (buf.filled().len(), buf.remaining());
         let read = Pin::new(&mut this.inner).poll_read(cx, buf);
         match &read {
@@ -224,6 +273,9 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for Watched<S> {
         data: &[u8],
     ) -> Poll<io::Result<usize>> {
         let this = &mut *self;
+        if let Some(error) = this.made_room(None) {
+            return Poll::Ready(Err(error));
+        }
         let written = Pin::new(&mut this.inner).poll_write(cx, data);
         this.wrote(written, cx)
     }
@@ -234,6 +286,9 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for Watched<S> {
         data: &[IoSlice<'_>],
     ) -> Poll<io::Result<usize>> {
         let this = &mut *self;
+        if let Some(error) = this.made_room(None) {
+            return Poll::Ready(Err(error));
+        }
         let written = Pin::new(&mut this.inner).poll_write_vectored(cx, data);
         this.wrote(written, cx)
     }
@@ -244,6 +299,9 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for Watched<S> {
 
     fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         let this = &mut *self;
+        if let Some(error) = this.made_room(None) {
+            return Poll::Ready(Err(error));
+        }
         let flushed = Pin::new(&mut this.inner).poll_flush(cx);
         if let Poll::Ready(Ok(())) = flushed {
             this.connection.flushed();
@@ -253,6 +311,9 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for Watched<S> {
 
     fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         let this = &mut *self;
+        if let Some(error) = this.made_room(None) {
+            return Poll::Ready(Err(error));
+        }
         let shut = Pin::new(&mut this.inner).poll_shutdown(cx);
         this.settled(shut, cx)
     }
@@ -272,22 +333,30 @@ pub fn poll_until(
     timer.as_mut().poll(cx)
 }
 
-/// What the requests on one connection are at, which its stream and its
-/// requests share: how many are in flight, each from when hyper hands it
-/// over until its answer went out whole, and the deadlines of the answer
+/// What a connection and the requests on it are at, which its stream, its
+/// requests and the table of its listener share: whether the server asked
+/// it to close, how many requests are in flight, each from when hyper hands
+/// it over until its answer went out whole, and the deadlines of the answer
 /// the server writes, which the stream keeps.
 #[derive(Default)]
 pub struct Connection {
-    /// `IN_FLIGHT` for each request in flight, and `UNFLUSHED` while the
-    /// end of an answer waits to go out.
+    /// `CLOSING` once the server asked the connection to close, `IN_FLIGHT`
+    /// for each request in flight, and `UNFLUSHED` while the end of an
+    /// answer waits to go out. All in one word, so the server never closes
+    /// a connection with a request in flight, nor hands one over to a
+    /// connection it closes.
     state: AtomicUsize,
+    /// The task that waits for the connection, which an ask to close wakes.
+    waker: AtomicWaker,
     answer: Mutex<Option<Answering>>,
 }
 
+/// In `Connection::state`, the server asked the connection to close.
+const CLOSING: usize = 1;
 /// In `Connection::state`, the end of an answer waits to go out.
-const UNFLUSHED: usize = 1;
+const UNFLUSHED: usize = 2;
 /// In `Connection::state`, one request in flight.
-const IN_FLIGHT: usize = 2;
+const IN_FLIGHT: usize = 4;
 
 /// The deadlines of the answer the server writes on a connection.
 #[derive(Clone, Copy)]
@@ -301,10 +370,52 @@ pub struct Answering {
 }
 
 impl Connection {
-    /// Holds a request in flight until the guard drops.
-    pub fn hand_over(self: &Arc<Self>) -> InFlight {
-        self.state.fetch_add(IN_FLIGHT, Ordering::AcqRel);
-        InFlight(Arc::clone(self))
+    /// Holds a request in flight until the guard drops, unless the server
+    /// asked the connection to close.
+    pub fn hand_over(self: &Arc<Self>) -> Option<InFlight> {
+        self.state
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |state| {
+                (state & CLOSING == 0).then_some(state + IN_FLIGHT)
+            })
+            .ok()?;
+        Some(InFlight(Arc::clone(self)))
+    }
+
+    /// Asks the connection to close unless a request is in flight on it, or
+    /// the end of an answer waits to go out, and says whether it did.
+    fn close_idle(&self) -> bool {
+        let asked = self
+            .state
+            .compare_exchange(0, CLOSING, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok();
+        if asked {
+            self.waker.wake();
+        }
+        asked
+    }
+
+    /// Whether `close_idle` would close it.
+    fn idle(&self) -> bool {
+        self.state.load(Ordering::Acquire) == 0
+    }
+
+    fn asked(&self) -> bool {
+        self.state.load(Ordering::Acquire) & CLOSING != 0
+    }
+
+    /// Ready once the server asked the connection to close, else wakes the
+    /// task when it does.
+    fn poll_closed(&self, cx: &mut Context<'_>) -> Poll<()> {
+        if self.asked() {
+            return Poll::Ready(());
+        }
+        self.waker.register(cx.waker());
+        // An ask between the first look and the register found no waker.
+        if self.asked() {
+            Poll::Ready(())
+        } else {
+            Poll::Pending
+        }
     }
 
     /// Puts the answer of a request in flight under `answer`.
@@ -340,6 +451,285 @@ impl Drop for InFlight {
         // The end first, so the answer never looks out before it is.
         self.0.state.fetch_or(UNFLUSHED, Ordering::AcqRel);
         self.0.state.fetch_sub(IN_FLIGHT, Ordering::AcqRel);
+    }
+}
+
+/// What each address holds of a listener that clients reach directly, so
+/// that no one address takes what all of them share. An address counts
+/// alone, as the server sees no device behind it. Once all of them together
+/// hold what the server takes, a new connection closes one without a
+/// request in flight, in its handshake, waiting for its next request or
+/// with the head of one still coming, of the address that holds the most
+/// such connections, its oldest first. While every connection has a
+/// request in flight, the new one is closed instead, until one of them
+/// ends, which the deadlines of each phase of a request see to
+/// (`requests`). So a device with many addresses can use up neither memory
+/// nor file handles, and no request in flight ends for a new connection.
+#[derive(Clone, Default)]
+pub struct PerAddress(Arc<Mutex<Table>>);
+
+struct Table {
+    held: HashMap<IpAddr, Held>,
+    /// The connections of all addresses together.
+    connections: usize,
+    /// Of them those still in their handshake.
+    handshakes: usize,
+    /// The number of the next connection, so the oldest has the lowest.
+    next: u64,
+    /// New connections closed at once as their address held too many.
+    turned_away: Tally,
+    /// Connections closed to make room at the cap of connections.
+    closed_for_connections: Tally,
+    /// Handshakes closed to make room at the cap of handshakes.
+    closed_for_handshakes: Tally,
+    /// New connections closed at once as every connection had a request in
+    /// flight.
+    full: Tally,
+}
+
+impl Default for Table {
+    fn default() -> Self {
+        Self {
+            held: HashMap::new(),
+            connections: 0,
+            handshakes: 0,
+            next: 0,
+            turned_away: Tally::new(
+                Level::WARN,
+                "a device opened more connections at once than the server takes from one \
+                 address, so it closes the new ones until some of the others end",
+            ),
+            closed_for_connections: Tally::new(
+                Level::WARN,
+                "the server holds as many connections as it takes from all addresses together, \
+                 so a new one closed one without a request in flight, of the address that held \
+                 the most of them",
+            ),
+            closed_for_handshakes: Tally::new(
+                Level::WARN,
+                "the server works on as many handshakes as it takes from all addresses \
+                 together, so a new connection closed the oldest handshake of the address that \
+                 held the most",
+            ),
+            full: Tally::new(
+                Level::WARN,
+                "the server holds as many connections as it takes from all addresses together, \
+                 each with a request in flight, so it closes new ones until one of them ends",
+            ),
+        }
+    }
+}
+
+/// What one address holds.
+#[derive(Default)]
+struct Held {
+    /// Its connections by their number.
+    open: BTreeMap<u64, Open>,
+    /// Of them those still in their handshake.
+    handshakes: usize,
+}
+
+/// A connection of an address.
+struct Open {
+    handshaking: bool,
+    connection: Arc<Connection>,
+}
+
+/// What one address, or all of them together, may hold at once.
+#[derive(Clone, Copy)]
+pub struct Caps {
+    pub connections: usize,
+    pub handshakes: usize,
+}
+
+impl PerAddress {
+    /// A slot for a new connection of `address` in its handshake, or none
+    /// while the address is at one of `caps`. At one of `all`, the caps of
+    /// all addresses together, it first closes another connection: at the
+    /// cap of handshakes a handshake (`Table::close_handshake`), which frees
+    /// a place among the connections too, else one without a request in
+    /// flight (`Table::close_idle`), or none while every connection has one.
+    pub fn take(&self, address: IpAddr, caps: Caps, all: Caps) -> Option<Slot> {
+        self.take_at(address, caps, all, Instant::now())
+    }
+
+    fn take_at(&self, address: IpAddr, caps: Caps, all: Caps, now: Instant) -> Option<Slot> {
+        let address = address.to_canonical();
+        let mut table = self.table();
+        let (open, handshakes) = table
+            .held
+            .get(&address)
+            .map_or((0, 0), |held| (held.open.len(), held.handshakes));
+        if open >= caps.connections || handshakes >= caps.handshakes {
+            table.turned_away.note_at(None, now);
+            return None;
+        }
+        if table.handshakes >= all.handshakes {
+            if table.close_handshake() {
+                table.closed_for_handshakes.note_at(None, now);
+            }
+        } else if table.connections >= all.connections {
+            if !table.close_idle() {
+                table.full.note_at(None, now);
+                return None;
+            }
+            table.closed_for_connections.note_at(None, now);
+        }
+        let id = table.next;
+        table.next += 1;
+        let connection = Arc::new(Connection::default());
+        let open = Open {
+            handshaking: true,
+            connection: Arc::clone(&connection),
+        };
+        let held = table.held.entry(address).or_default();
+        held.open.insert(id, open);
+        held.handshakes += 1;
+        table.connections += 1;
+        table.handshakes += 1;
+        Some(Slot {
+            table: self.clone(),
+            address,
+            id,
+            connection,
+        })
+    }
+
+    /// Says how many came of each kind of line the table counts since the
+    /// log last said it.
+    pub fn flush(&self) {
+        self.flush_at(Instant::now());
+    }
+
+    fn flush_at(&self, now: Instant) {
+        let table = self.table();
+        for tally in [
+            &table.turned_away,
+            &table.closed_for_connections,
+            &table.closed_for_handshakes,
+            &table.full,
+        ] {
+            tally.flush_at(now);
+        }
+    }
+
+    fn table(&self) -> MutexGuard<'_, Table> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+impl Table {
+    /// Closes the oldest handshake of the address that works on the most
+    /// handshakes, and says whether there was one.
+    fn close_handshake(&mut self) -> bool {
+        let chosen = self
+            .held
+            .iter()
+            .filter_map(|(address, held)| {
+                let (oldest, _) = held.open.iter().find(|(_, open)| open.handshaking)?;
+                Some((held.handshakes, Reverse(*oldest), *address))
+            })
+            .max();
+        chosen.is_some_and(|(_, Reverse(id), address)| self.close(address, id))
+    }
+
+    /// Closes a connection without a request in flight, of the address that
+    /// holds the most such connections, its oldest first, and says whether
+    /// there was one.
+    fn close_idle(&mut self) -> bool {
+        let mut idle: Vec<(IpAddr, Vec<u64>)> = self
+            .held
+            .iter()
+            .map(|(address, held)| {
+                let ids = held
+                    .open
+                    .iter()
+                    .filter(|(_, open)| open.connection.idle())
+                    .map(|(id, _)| *id)
+                    .collect();
+                (*address, ids)
+            })
+            .filter(|(_, ids): &(IpAddr, Vec<u64>)| !ids.is_empty())
+            .collect();
+        idle.sort_unstable_by_key(|(_, ids)| (Reverse(ids.len()), ids[0]));
+        // One that got a request meanwhile stays, and the next one goes.
+        idle.into_iter()
+            .flat_map(|(address, ids)| ids.into_iter().map(move |id| (address, id)))
+            .any(|(address, id)| self.close(address, id))
+    }
+
+    /// Asks the connection `id` of `address` to close unless it has a
+    /// request in flight, takes it off the table, and says whether it did.
+    fn close(&mut self, address: IpAddr, id: u64) -> bool {
+        let closed = self
+            .held
+            .get(&address)
+            .and_then(|held| held.open.get(&id))
+            .is_some_and(|open| open.connection.close_idle());
+        if closed {
+            self.release(address, id);
+        }
+        closed
+    }
+
+    /// Takes the connection `id` of `address` off the table, unless it went
+    /// already.
+    fn release(&mut self, address: IpAddr, id: u64) {
+        let Entry::Occupied(mut entry) = self.held.entry(address) else {
+            return;
+        };
+        let held = entry.get_mut();
+        let Some(open) = held.open.remove(&id) else {
+            return;
+        };
+        if open.handshaking {
+            held.handshakes -= 1;
+            self.handshakes -= 1;
+        }
+        if held.open.is_empty() {
+            entry.remove();
+        }
+        self.connections -= 1;
+    }
+
+    /// Counts the connection `id` of `address` as past its handshake.
+    fn shook_hands(&mut self, address: IpAddr, id: u64) {
+        if let Some(held) = self.held.get_mut(&address)
+            && let Some(open) = held.open.get_mut(&id)
+            && std::mem::take(&mut open.handshaking)
+        {
+            held.handshakes -= 1;
+            self.handshakes -= 1;
+        }
+    }
+}
+
+/// A connection of one address, counted until it drops or the server
+/// closes it to make room, and its handshake until it finished.
+pub struct Slot {
+    table: PerAddress,
+    address: IpAddr,
+    id: u64,
+    connection: Arc<Connection>,
+}
+
+impl Slot {
+    /// Counts the connection as past its handshake.
+    pub fn shook_hands(&mut self) {
+        self.table.table().shook_hands(self.address, self.id);
+    }
+
+    /// Waits until the server asks the connection to close to make room for
+    /// a new one.
+    pub fn closed(&self) -> impl Future<Output = ()> + Send + 'static {
+        let connection = Arc::clone(&self.connection);
+        std::future::poll_fn(move |cx| connection.poll_closed(cx))
+    }
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        self.table.table().release(self.address, self.id);
     }
 }
 
@@ -695,6 +1085,253 @@ pub(crate) mod tests {
             drop(cut);
         }
         until_logged(&logged, "once more since the last such line").await;
+    }
+
+    /// Caps of all addresses together that a test does not reach.
+    const ROOMY: Caps = Caps {
+        connections: 64,
+        handshakes: 64,
+    };
+
+    fn address(last: u8) -> IpAddr {
+        IpAddr::from([192, 0, 2, last])
+    }
+
+    #[test]
+    fn caps_each_address_alone() {
+        let held = PerAddress::default();
+        let caps = Caps {
+            connections: 2,
+            handshakes: 1,
+        };
+        let one = address(1);
+        let mut first = held.take(one, caps, ROOMY).unwrap();
+        assert!(held.take(one, caps, ROOMY).is_none());
+        // The same address as an IPv6 socket sees it.
+        let mapped = "::ffff:192.0.2.1".parse().unwrap();
+        assert!(held.take(mapped, caps, ROOMY).is_none());
+        assert!(held.take(address(2), caps, ROOMY).is_some());
+        first.shook_hands();
+        let mut second = held.take(one, caps, ROOMY).unwrap();
+        second.shook_hands();
+        assert!(
+            held.take(one, caps, ROOMY).is_none(),
+            "two connections are open"
+        );
+        drop((first, second));
+        assert!(held.take(one, caps, ROOMY).is_some());
+        let table = held.table();
+        assert!(table.held.is_empty(), "nothing stays behind");
+        assert_eq!((table.connections, table.handshakes), (0, 0));
+    }
+
+    #[test]
+    fn dropped_stream_frees_slot() {
+        let held = PerAddress::default();
+        let caps = Caps {
+            connections: 1,
+            handshakes: 1,
+        };
+        let one = address(1);
+        let mut slot = held.take(one, caps, ROOMY).unwrap();
+        slot.shook_hands();
+        let stream = Watched::new(tokio::io::empty(), unanswered_ends()).holding(slot);
+        assert!(held.take(one, caps, ROOMY).is_none());
+        drop(stream);
+        assert!(held.take(one, caps, ROOMY).is_some());
+    }
+
+    /// Slots that the server asked to close, by their names.
+    fn closed<'a>(slots: &[(&'a str, &Slot)]) -> Vec<&'a str> {
+        slots
+            .iter()
+            .filter(|(_, slot)| slot.connection.asked())
+            .map(|(name, _)| *name)
+            .collect()
+    }
+
+    #[test]
+    fn closing_spares_requests() {
+        let connection = Arc::new(Connection::default());
+        let request = connection.hand_over().unwrap();
+        assert!(!connection.close_idle(), "a request is in flight");
+        drop(request);
+        assert!(!connection.close_idle(), "its answer has not gone out");
+        connection.flushed();
+        assert!(connection.close_idle());
+        assert!(connection.hand_over().is_none(), "it closes");
+    }
+
+    #[test]
+    fn full_closes_idle_of_busiest_address() {
+        let held = PerAddress::default();
+        let all = Caps {
+            connections: 5,
+            handshakes: 8,
+        };
+        // The oldest, on the address that holds the most.
+        let mut busy = held.take(address(1), ROOMY, all).unwrap();
+        busy.shook_hands();
+        let _request = busy.connection.hand_over().unwrap();
+        let mut lone = held.take(address(2), ROOMY, all).unwrap();
+        lone.shook_hands();
+        let mut first = held.take(address(1), ROOMY, all).unwrap();
+        first.shook_hands();
+        let second = held.take(address(1), ROOMY, all).unwrap();
+        // Its answer went out, and it waits for the next request.
+        let mut answered = held.take(address(3), ROOMY, all).unwrap();
+        answered.shook_hands();
+        drop(answered.connection.hand_over());
+        answered.connection.flushed();
+        let slots = [
+            ("busy", &busy),
+            ("lone", &lone),
+            ("first", &first),
+            ("second", &second),
+            ("answered", &answered),
+        ];
+        let mut newer = Vec::new();
+        for names in [
+            &["first"][..],
+            &["lone", "first"],
+            &["lone", "first", "second"],
+            &["lone", "first", "second", "answered"],
+        ] {
+            let new = held.take(address(9), ROOMY, all).unwrap();
+            newer.push((new.connection.hand_over(), new));
+            assert_eq!(closed(&slots), names);
+        }
+        // Only requests in flight are left, so a new one is closed.
+        assert!(held.take(address(10), ROOMY, all).is_none());
+        assert!(!busy.connection.asked());
+        assert!(!newer.iter().any(|(_, slot)| slot.connection.asked()));
+    }
+
+    #[test]
+    fn full_closes_handshake_of_busiest_address() {
+        let held = PerAddress::default();
+        let all = Caps {
+            connections: 8,
+            handshakes: 3,
+        };
+        let lone = held.take(address(1), ROOMY, all).unwrap();
+        let first = held.take(address(2), ROOMY, all).unwrap();
+        let second = held.take(address(2), ROOMY, all).unwrap();
+        let _new = held.take(address(3), ROOMY, all).unwrap();
+        let slots = [("lone", &lone), ("first", &first), ("second", &second)];
+        assert_eq!(closed(&slots), ["first"]);
+        let table = held.table();
+        assert_eq!((table.connections, table.handshakes), (3, 3));
+    }
+
+    #[test]
+    fn full_warns_each_interval() {
+        let (logged, _guard) = capture_logs();
+        let warned = |line: &str| text(&logged).matches(line).count();
+        let start = Instant::now();
+        let interval = Duration::from_secs(LOG_REPEAT_INTERVAL_SECS);
+        for (all, line) in [
+            (
+                (1, 8),
+                "so a new one closed one without a request in flight",
+            ),
+            ((8, 1), "as many handshakes as it takes"),
+        ] {
+            let held = PerAddress::default();
+            let all = Caps {
+                connections: all.0,
+                handshakes: all.1,
+            };
+            // Each new one closes the one before, so the server never holds none.
+            let mut open = Vec::new();
+            for last in 1..=4 {
+                open.push(held.take_at(address(last), ROOMY, all, start).unwrap());
+            }
+            assert_eq!(warned(line), 1);
+            open.push(
+                held.take_at(address(5), ROOMY, all, start + interval)
+                    .unwrap(),
+            );
+            assert_eq!(warned(line), 2);
+        }
+        // A request in flight on the one connection the server takes.
+        let held = PerAddress::default();
+        let all = Caps {
+            connections: 1,
+            handshakes: 8,
+        };
+        let busy = held.take_at(address(1), ROOMY, all, start).unwrap();
+        let _request = busy.connection.hand_over().unwrap();
+        for _ in 0..3 {
+            assert!(held.take_at(address(2), ROOMY, all, start).is_none());
+        }
+        assert_eq!(warned("each with a request in flight"), 1);
+        let logged = text(&logged);
+        assert_eq!(
+            logged
+                .matches("and 2 more since the last such line")
+                .count(),
+            2,
+            "{logged}"
+        );
+        assert!(!logged.contains("192.0.2"), "{logged}");
+    }
+
+    #[test]
+    fn turned_away_warns_each_interval() {
+        let (logged, _guard) = capture_logs();
+        let warned = || text(&logged).matches("more connections at once").count();
+        let held = PerAddress::default();
+        let caps = Caps {
+            connections: 1,
+            handshakes: 1,
+        };
+        let start = Instant::now();
+        let first = held.take_at(address(1), caps, ROOMY, start).unwrap();
+        assert!(held.take_at(address(1), caps, ROOMY, start).is_none());
+        // Another address, and the first again after it held nothing.
+        let _other = held.take_at(address(2), caps, ROOMY, start).unwrap();
+        assert!(held.take_at(address(2), caps, ROOMY, start).is_none());
+        drop(first);
+        let _again = held.take_at(address(1), caps, ROOMY, start).unwrap();
+        assert!(held.take_at(address(1), caps, ROOMY, start).is_none());
+        assert_eq!(warned(), 1);
+        held.flush_at(start);
+        assert_eq!(warned(), 2);
+        let later = start + Duration::from_secs(LOG_REPEAT_INTERVAL_SECS);
+        assert!(held.take_at(address(1), caps, ROOMY, later).is_none());
+        assert_eq!(warned(), 3);
+        let logged = text(&logged);
+        assert!(
+            logged.contains("2 more times since the last such line"),
+            "{logged}"
+        );
+        assert!(!logged.contains("192.0.2"), "{logged}");
+    }
+
+    #[tokio::test]
+    async fn closed_slot_ends_stream() {
+        let held = PerAddress::default();
+        let all = Caps {
+            connections: 1,
+            handshakes: 1,
+        };
+        let (_client, server) = tokio::io::duplex(64);
+        let mut slot = held.take(address(1), ROOMY, all).unwrap();
+        slot.shook_hands();
+        let mut stream = Watched::new(server, unanswered_ends()).holding(slot);
+        let reading = tokio::spawn(async move {
+            let mut byte = [0_u8; 1];
+            stream.read(&mut byte).await
+        });
+        // The read waits for a byte that never comes.
+        tokio::task::yield_now().await;
+        let _newer = held.take(address(2), ROOMY, all).unwrap();
+        let read = tokio::time::timeout(Duration::from_secs(5), reading)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(read.unwrap_err().kind(), ErrorKind::ConnectionAborted);
     }
 
     #[tokio::test]
