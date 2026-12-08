@@ -70,6 +70,43 @@ describe("the journal", () => {
     expect(screen.queryByText(/could not be read/)).toBeNull();
   });
 
+  it("reads a failed first week again", { timeout: 20_000 }, async () => {
+    const { navigate } = openApp("/home");
+    failing.add("get_journal_week");
+    act(() => navigate("/journal"));
+    expect(await screen.findByText(/The week could not be read/, undefined, { timeout: 8000 })).toBeTruthy();
+    failing.clear();
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await heading("This week");
+  });
+
+  it("refuses an unreachable typed day", { timeout: 20_000 }, async () => {
+    await openJournal();
+    fireEvent.click(screen.getByRole("button", { name: "Go to a day" }));
+    const field = screen.getAllByLabelText("Go to a day").find((element) => element.tagName === "INPUT")!;
+    fireEvent.change(field, { target: { value: "0002-03-14" } });
+    fireEvent.blur(field);
+    expect(screen.getByRole("alert").textContent).toMatch(/^Pick a day from .+ up to today\.$/);
+    expect(screen.getByRole("heading", { level: 1, name: "This week" })).toBeTruthy();
+    // It belongs to the day typed, so another week leaves it behind.
+    fireEvent.click(screen.getByRole("button", { name: "Previous week" }));
+    await heading("Last week");
+    expect(screen.queryByText(/^Pick a day from/)).toBeNull();
+    // Nor does it come back with the week it was typed on.
+    fireEvent.click(screen.getByRole("button", { name: "Next week" }));
+    await heading("This week");
+    expect(screen.queryByText(/^Pick a day from/)).toBeNull();
+  });
+
+  it("says why flags did not read", { timeout: 20_000 }, async () => {
+    failing.add("get_notable_events_for_sessions");
+    await openJournal();
+    expect(await screen.findByText(/could not read why sessions of this week are flagged/)).toBeTruthy();
+    failing.clear();
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(screen.queryByText(/could not read why/)).toBeNull());
+  });
+
   it("reads the events of the week's sessions only", { timeout: 20_000 }, async () => {
     type Invoke = (cmd: string, args?: Record<string, unknown>, ...rest: unknown[]) => Promise<unknown>;
     const internals = (window as unknown as { __TAURI_INTERNALS__: { invoke: Invoke } }).__TAURI_INTERNALS__;

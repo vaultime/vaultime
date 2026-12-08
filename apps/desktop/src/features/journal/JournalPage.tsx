@@ -7,6 +7,7 @@ import { CalendarDays, ChevronLeft, ChevronRight } from "lucide-react";
 import { FirstPlay } from "@/components/layout/FirstPlay";
 import { Notice, PageHeader, StepButton } from "@/components/layout/Page";
 import { PhraseText } from "@/components/media/PhraseText";
+import { Button } from "@/components/ui/button";
 import { useAppearance } from "@/features/appearance/appearance-context";
 import { useLibrary, usePlaying } from "@/features/library/library-context";
 import { useSettings } from "@/features/settings/settings-context";
@@ -21,7 +22,7 @@ import { formatDate, isoWeekNumber, isoWeekYear, parseVaultimeDate, startOfDay, 
 import type { DayShare, JournalWeekPlay, Session, SessionEvent, SessionScreenshots } from "@/lib/types";
 import { useRefreshWhile } from "@/lib/use-refresh-while";
 import { scrollMotion } from "@/lib/anchors";
-import { describeError, logFailure } from "@/lib/utils";
+import { describeError } from "@/lib/utils";
 import { DaySection } from "./DaySection";
 import { ScreenshotViewer } from "./ScreenshotViewer";
 import { WeekGames } from "./WeekGames";
@@ -75,6 +76,12 @@ export function JournalPage() {
   const goButton = useRef<HTMLButtonElement>(null);
   // Shown as a field to type a day in where the webview has no date picker.
   const [typingDay, setTypingDay] = useState(false);
+  // Why a typed day leads nowhere, with the week it was typed on, so it goes once the page moves to another.
+  const [dayProblem, setDayProblem] = useState<{ monday: string; text: string } | null>(null);
+  if (dayProblem && dayProblem.monday !== monday) setDayProblem(null);
+  // Counts the player's tries to read again what failed.
+  const [attempt, setAttempt] = useState(0);
+  const readAgain = () => setAttempt((count) => count + 1);
 
   // Read again when a session starts or ends, when a status changes, on a
   // new day, and while a game runs and this week is on the page, as its time
@@ -95,7 +102,7 @@ export function JournalPage() {
     return () => {
       cancelled = true;
     };
-  }, [monday, sessions, statusChanges, today, refreshed]);
+  }, [monday, sessions, statusChanges, today, refreshed, attempt]);
 
   const byGame = useMemo(() => new Map(summaries.map((summary) => [summary.game.id, summary])), [summaries]);
   // Kept between polls, so session lines can reuse their sentences.
@@ -193,20 +200,26 @@ export function JournalPage() {
   ]
     .sort()
     .join(",");
+  const [eventsError, setEventsError] = useState<string | null>(null);
   useEffect(() => {
     let cancelled = false;
     (weekIds ? api.getNotableEventsForSessions(weekIds.split(",")) : Promise.resolve([]))
       .then((next) => {
-        if (!cancelled) setEvents(next);
+        if (cancelled) return;
+        setEvents(next);
+        setEventsError(null);
       })
-      .catch(logFailure("loading what explains the week's flagged sessions"));
+      .catch((error) => {
+        if (!cancelled) setEventsError(describeError(error));
+      });
     return () => {
       cancelled = true;
     };
-  }, [weekIds, sessions]);
+  }, [weekIds, sessions, attempt]);
 
   // Steam screenshots of the sessions that began in the week, read from Steam's folder each time.
   const [screenshots, setScreenshots] = useState<Map<string, SessionScreenshots>>(() => new Map());
+  const [screenshotsError, setScreenshotsError] = useState<string | null>(null);
   const startedIds = days.flatMap((day) => day.sessionIds).sort().join(",");
   const showScreenshots = setting(SETTINGS.journalScreenshots);
   const [viewing, setViewing] = useState<{ sessionId: string; index: number } | null>(null);
@@ -216,6 +229,7 @@ export function JournalPage() {
       .then((found) => {
         if (cancelled) return;
         setScreenshots(new Map(found.map((each) => [each.session_id, each])));
+        setScreenshotsError(null);
         // A viewer whose screenshot went away closes for good, never to open again by itself.
         setViewing((open) =>
           open && found.some((each) => each.session_id === open.sessionId && open.index < each.shots.length)
@@ -223,11 +237,13 @@ export function JournalPage() {
             : null,
         );
       })
-      .catch(logFailure("loading the week's Steam screenshots"));
+      .catch((error) => {
+        if (!cancelled) setScreenshotsError(describeError(error));
+      });
     return () => {
       cancelled = true;
     };
-  }, [startedIds, showScreenshots, sessions]);
+  }, [startedIds, showScreenshots, sessions, attempt]);
   const screenshotsOf = useCallback((sessionId: string) => screenshots.get(sessionId), [screenshots]);
   const openScreenshot = useCallback((sessionId: string, index: number) => setViewing({ sessionId, index }), []);
 
@@ -246,7 +262,14 @@ export function JournalPage() {
   };
   useStepKeys(stepWeek);
 
-  const failed = weekError && <Notice tone="warning">The week could not be read: {weekError}</Notice>;
+  const failed = weekError && (
+    <Notice tone="warning">
+      <span>The week could not be read: {weekError}</span>
+      <Button variant="outline" size="sm" onClick={readAgain}>
+        Try again
+      </Button>
+    </Notice>
+  );
   if (!loaded) return null;
   // Once a week was shown, the header and its steps stay. A week that could
   // not be read heads its notice in place of the week, so the steps go on from it.
@@ -263,8 +286,18 @@ export function JournalPage() {
   const goToTyped = (day: string) => {
     if (!typingDay) return;
     setTypingDay(false);
-    const whole = /^\d{4}-\d{2}-\d{2}$/.test(day) && earliest !== null;
-    if (whole && day >= toDayKey(earliest) && day <= toDayKey(now)) goToDay(day);
+    if (!day || earliest === null) return setDayProblem(null);
+    const whole = /^\d{4}-\d{2}-\d{2}$/.test(day);
+    if (whole && day >= toDayKey(earliest) && day <= toDayKey(now)) {
+      setDayProblem(null);
+      goToDay(day);
+      return;
+    }
+    // A day before the first session or after today has no week to show.
+    setDayProblem({
+      monday,
+      text: `Pick a day from ${formatDate(earliest, { day: "numeric", month: "long", year: "numeric" })} up to today.`,
+    });
   };
   const now = new Date();
   const [top] = play.game_times;
@@ -364,6 +397,23 @@ export function JournalPage() {
       </PageHeader>
 
       <div className="px-(--gutter)">
+        {dayProblem && (
+          <Notice tone="warning" className="mt-6">
+            {dayProblem.text}
+          </Notice>
+        )}
+        {!failed && (eventsError || screenshotsError) && (
+          <Notice tone="warning" className="mt-6">
+            <span>
+              {eventsError && `Vaultime could not read why sessions of this week are flagged: ${eventsError}`}
+              {eventsError && screenshotsError && " "}
+              {screenshotsError && `Vaultime could not read the Steam screenshots of this week: ${screenshotsError}`}
+            </span>
+            <Button variant="outline" size="sm" onClick={readAgain}>
+              Try again
+            </Button>
+          </Notice>
+        )}
         {failed ? (
           <div className="mt-6">{failed}</div>
         ) : earliest === null ? null : (

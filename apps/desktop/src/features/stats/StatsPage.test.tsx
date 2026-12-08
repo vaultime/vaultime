@@ -42,6 +42,16 @@ describe("the stats page", () => {
     expect(await screen.findByText(/^.+ ran for \d+ % of your playtime\.$/)).toBeTruthy();
   });
 
+  it("reads a failed first year again", { timeout: 20_000 }, async () => {
+    const { navigate } = openApp("/home");
+    failing.add("get_year_play");
+    act(() => navigate("/stats"));
+    expect(await screen.findByText(/The year could not be read/, undefined, { timeout: 8000 })).toBeTruthy();
+    failing.clear();
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await heading("This year");
+  });
+
   it("heads a view that cannot be read and keeps its steps", { timeout: 20_000 }, async () => {
     await openStats();
     failing.add("get_all_time_play");

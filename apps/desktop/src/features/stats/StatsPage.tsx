@@ -128,6 +128,8 @@ export function StatsPage() {
   const key = view === "all" ? "all" : String(askedYear);
   // Reads again while a game runs and the window is seen, and when it shows again.
   const refreshed = useRefreshWhile(playing, STATS_REFRESH_MS);
+  // Counts the player's tries to read again what failed.
+  const [attempt, setAttempt] = useState(0);
 
   // Read again whenever a session starts or ends.
   useEffect(() => {
@@ -144,7 +146,7 @@ export function StatsPage() {
     return () => {
       cancelled = true;
     };
-  }, [key, sessions, refreshed]);
+  }, [key, sessions, refreshed, attempt]);
 
   const byGame = useMemo(() => new Map(summaries.map((summary) => [summary.game.id, summary])), [summaries]);
   const titleOf = useCallback((gameId: string) => byGame.get(gameId)?.game.title ?? "a removed game", [byGame]);
@@ -190,7 +192,12 @@ export function StatsPage() {
 
   const failed = playError && (
     <Notice tone="warning">
-      {view === "all" ? "Your play" : "The year"} could not be read: {playError}
+      <span>
+        {view === "all" ? "Your play" : "The year"} could not be read: {playError}
+      </span>
+      <Button variant="outline" size="sm" onClick={() => setAttempt((count) => count + 1)}>
+        Try again
+      </Button>
     </Notice>
   );
   if (!loaded) return null;
