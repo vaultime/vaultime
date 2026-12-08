@@ -6,6 +6,7 @@ import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import { toDayKey } from "@/lib/time";
 import type { JournalWeekPlay } from "@/lib/types";
 import { failing, loadSampleData, openApp } from "@/test/app";
+import { settle } from "@/test/waits";
 
 beforeAll(() => loadSampleData());
 
@@ -68,6 +69,31 @@ describe("the journal", () => {
     fireEvent.click(screen.getByRole("button", { name: "Previous week" }));
     await heading(/^Week of /);
     expect(screen.queryByText(/could not be read/)).toBeNull();
+  });
+
+  it("ignores a late week", { timeout: 20_000 }, async () => {
+    await openJournal();
+    // Holds back the answer for the week paged to first.
+    type Invoke = (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
+    const internals = (window as unknown as { __TAURI_INTERNALS__: { invoke: Invoke } }).__TAURI_INTERNALS__;
+    const answer = internals.invoke;
+    let release: (() => void) | null = null;
+    internals.invoke = (cmd, args) => {
+      if (cmd !== "get_journal_week" || release) return answer(cmd, args);
+      return new Promise((resolve) => (release = () => resolve(answer(cmd, args))));
+    };
+    try {
+      fireEvent.click(screen.getByRole("button", { name: "Previous week" }));
+      fireEvent.click(await screen.findByRole("button", { name: "Next week" }));
+      await heading("This week");
+      await settle();
+      const shown = document.querySelector("main")?.textContent;
+      await act(async () => release?.());
+      expect(screen.getByRole("heading", { level: 1, name: "This week" })).toBeTruthy();
+      expect(document.querySelector("main")?.textContent).toBe(shown);
+    } finally {
+      internals.invoke = answer;
+    }
   });
 
   it("reads a failed first week again", { timeout: 20_000 }, async () => {

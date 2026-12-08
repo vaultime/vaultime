@@ -4,6 +4,7 @@
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import { failing, loadSampleData, openApp } from "@/test/app";
+import { settle } from "@/test/waits";
 
 beforeAll(() => loadSampleData());
 
@@ -40,6 +41,31 @@ describe("the stats page", () => {
     await openStats();
     // Each game's share counts the time it ran, which games side by side share.
     expect(await screen.findByText(/^.+ ran for \d+ % of your playtime\.$/)).toBeTruthy();
+  });
+
+  it("ignores a late year", { timeout: 20_000 }, async () => {
+    await openStats();
+    // Holds back the answer for the year stepped to first.
+    type Invoke = (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
+    const internals = (window as unknown as { __TAURI_INTERNALS__: { invoke: Invoke } }).__TAURI_INTERNALS__;
+    const answer = internals.invoke;
+    let release: (() => void) | null = null;
+    internals.invoke = (cmd, args) => {
+      if (cmd !== "get_year_play" || release) return answer(cmd, args);
+      return new Promise((resolve) => (release = () => resolve(answer(cmd, args))));
+    };
+    try {
+      fireEvent.click(screen.getByRole("button", { name: "Previous year" }));
+      fireEvent.click(await screen.findByRole("button", { name: "Next year" }));
+      await heading("This year");
+      await settle();
+      const shown = document.querySelector("main")?.textContent;
+      await act(async () => release?.());
+      expect(screen.getByRole("heading", { level: 1, name: "This year" })).toBeTruthy();
+      expect(document.querySelector("main")?.textContent).toBe(shown);
+    } finally {
+      internals.invoke = answer;
+    }
   });
 
   it("reads a failed first year again", { timeout: 20_000 }, async () => {
