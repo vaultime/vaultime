@@ -686,10 +686,9 @@ one-line comment, never into the name.
 - Subjects read `<file or module>: <message>`, lowercase and imperative, like
   `desktop/tracking: skip time while the machine sleeps`. A plain body is
   optional.
-- A commit holds one behavior with its tests and docs, about 400 changed
-  lines or fewer without lock and generated files, and builds and passes the
-  checks on its own. A larger feature lands as a series of such steps. Only a
-  pure move of code may be larger.
+- A commit holds one behavior with its tests and docs, and builds and passes
+  the checks on its own. A larger feature lands as a series of such steps,
+  split where the behavior splits, never by line count.
 - Work reaches `main` only through a branch: push it, run
   `gh workflow run ci.yml --ref <branch>`, and once it passes open a pull
   request that says what changed, why, and how it was checked. Author and
