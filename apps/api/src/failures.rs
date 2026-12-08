@@ -9,22 +9,25 @@
 //! never makes the owner wait alone.
 
 use chrono::{DateTime, Duration, Utc};
-use sha2::{Digest, Sha256};
 use sqlx::{PgExecutor, PgPool};
 
+use crate::config::Config;
 use crate::constants::{
     SECS_PER_MINUTE, SIGN_IN_FAILURES_BEFORE_WAIT, SIGN_IN_FAILURES_FORGOTTEN_SECS,
     SIGN_IN_FIRST_WAIT_SECS, SIGN_IN_LONGEST_WAIT_SECS,
 };
 use crate::error::{AppError, AppResult};
+use crate::keys::keyed_hash;
 
 /// How a name is kept, so a typed name that belongs to no account is never
-/// stored as typed.
-pub fn name_key(name: &str) -> String {
-    let mut hasher = Sha256::new();
-    hasher.update(b"vaultime sign-in name v1\n");
-    hasher.update(name.as_bytes());
-    hex::encode(hasher.finalize())
+/// stored as typed. Keyed with the server's hash secret, so a copy of the
+/// database alone cannot be matched against a list of likely names.
+pub fn name_key(config: &Config, name: &str) -> String {
+    hex::encode(keyed_hash(
+        config.hash_secret.as_bytes(),
+        "vaultime sign-in name v2",
+        name.as_bytes(),
+    ))
 }
 
 /// Counts a try before its password is checked, and refuses it while the
@@ -131,11 +134,17 @@ mod tests {
     }
 
     #[test]
-    fn names_are_kept_as_hashes() {
-        let key = name_key("player@example.com");
+    fn names_kept_keyed() {
+        let config = Config::for_tests();
+        let key = name_key(&config, "player@example.com");
         assert_eq!(key.len(), 64);
         assert!(!key.contains("player"));
-        assert_ne!(key, name_key("other@example.com"));
+        assert_ne!(key, name_key(&config, "other@example.com"));
+        let other = Config {
+            hash_secret: "another-hash-secret".into(),
+            ..Config::for_tests()
+        };
+        assert_ne!(key, name_key(&other, "player@example.com"));
     }
 
     #[test]

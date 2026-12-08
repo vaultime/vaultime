@@ -13,7 +13,7 @@ Cloud backup runs on a Vaultime server that you set up, for yourself or for you 
 ## Set it up
 
 1. Download [compose.yaml](https://github.com/vaultime/vaultime/blob/main/deploy/server/compose.yaml) and [.env.example](https://github.com/vaultime/vaultime/blob/main/deploy/server/.env.example) into a folder of their own on the machine.
-2. Copy `.env.example` to `.env`. Fill in each of the three secrets with a random value of its own, made with `openssl rand -hex 32`, and pick a sign-up code for `VAULTIME_SIGNUP_CODE`, at least 8 characters, such as three words of your choice.
+2. Copy `.env.example` to `.env`. Fill in each of the four secrets with a random value of its own, made with `openssl rand -hex 32`, and pick a sign-up code for `VAULTIME_SIGNUP_CODE`, at least 8 characters, such as three words of your choice.
 3. Start the server in one of the three ways below.
 4. In Vaultime, turn on **Use cloud backup** under Settings, Cloud backup. On the Cloud page, type the address under **Your server**, pick **Connect** and create your account with the sign-up code.
 
@@ -66,11 +66,11 @@ A new backup comes in before older ones make room for it, so an account can brie
 
 ## Updates
 
-`docker compose pull` and then `docker compose up -d` bring the newest server. It updates its database by itself when it starts. Update the server before the apps, as Vaultime 0.8 and later turn away a server older than 0.8. A server of 0.8 keeps the backups of Vaultime 0.7, but an app of 0.7 no longer makes an account there, backs up to it or restores from it, so update the apps soon after. To stay on one version, set `VAULTIME_VERSION` in `.env`. A server that ran 0.8 does not go back to 0.7, as its database names accounts by username from then on.
+`docker compose pull` and then `docker compose up -d` bring the newest server. It updates its database by itself when it starts. Update the server before the apps, as Vaultime 0.8 and later turn away a server older than 0.8. A server of 0.8 needs a fourth secret, so add `VAULTIME_HASH_SECRET` to `.env` first, with a value of its own from `openssl rand -hex 32`. Until it is there, Docker Compose and the server refuse to start and say so. The made-up sign-in settings the server gives for a name without an account come from it, so they change once with the update, and someone who asked for a name before and asks again can tell that it has no account. A server of 0.8 keeps the backups of Vaultime 0.7, but an app of 0.7 no longer makes an account there, backs up to it or restores from it, so update the apps soon after. To stay on one version, set `VAULTIME_VERSION` in `.env`. A server that ran 0.8 does not go back to 0.7, as its database names accounts by username from then on.
 
 ## Backups of the server
 
-Everything on the server comes from the PCs. Each PC keeps its whole history and uploads a new backup once something changed, so a lost server costs only the accounts: create them again and each PC uploads anew. To keep a copy of the server anyway, stop it with `docker compose stop`, copy the Docker volumes `vaultime_db` and `vaultime_backups` and keep `.env` with them. The database opens only with the password in it, and a new `VAULTIME_REFRESH_TOKEN_PEPPER` signs every device out.
+Everything on the server comes from the PCs. Each PC keeps its whole history and uploads a new backup once something changed, so a lost server costs only the accounts: create them again and each PC uploads anew. To keep a copy of the server anyway, stop it with `docker compose stop`, copy the Docker volumes `vaultime_db` and `vaultime_backups` and keep `.env` with them. The database opens only with the password in it, a new `VAULTIME_REFRESH_TOKEN_PEPPER` signs every device out, and a new `VAULTIME_HASH_SECRET` starts the counts of wrong passwords over. Change that secret only if it leaked, as a new one also changes what the server makes up for names without an account, which tells anyone who asked for a name before that it has none.
 
 The server does not run as root. The volumes in `compose.yaml` need nothing, but a folder of your own mounted at `/data` instead has to belong to user and group 10001, for example with `chown -R 10001:10001` on it, or every upload fails.
 

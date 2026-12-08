@@ -2,7 +2,10 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! Abuse limits kept in memory. They reset when the process restarts and are
-//! never written anywhere, client addresses included.
+//! never written anywhere, client addresses included. Each limiter keeps
+//! its keys as hashes keyed with a random key it makes at the start, so
+//! the counts alone, without that key, cannot be matched against a list
+//! of addresses.
 
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
@@ -10,7 +13,6 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use axum::http::HeaderMap;
-use sha2::{Digest, Sha256};
 use tokio::sync::OwnedMutexGuard;
 use uuid::Uuid;
 
@@ -22,6 +24,7 @@ use crate::constants::{
     RATE_LIMIT_MAX_KEYS, RATE_WINDOW_SECS, SIGN_IN_FAILURES_FORGOTTEN_SECS, UPLOAD_LOCK_WAIT_SECS,
 };
 use crate::error::{AppError, AppResult};
+use crate::keys::keyed_hash;
 
 pub struct Limits {
     /// Asks for the password settings, sign-ups, sign-ins, refreshes and
@@ -131,19 +134,24 @@ pub fn spawn_pruning(limits: Arc<Limits>) {
     });
 }
 
-/// Counts requests per key in fixed windows. Keys are kept as hashes, so a
-/// long key costs no more memory than a short one.
+/// Counts requests per key in fixed windows. Keys are kept as keyed
+/// hashes, so a long key costs no more memory than a short one.
 pub struct RateLimiter {
     window: Duration,
     max: u32,
+    /// The key of the hashes, which never leaves the process.
+    key: [u8; 32],
     entries: Mutex<HashMap<[u8; 32], (Instant, u32)>>,
 }
 
 impl RateLimiter {
     pub fn new(window: Duration, max: u32) -> Self {
+        let mut key = [0_u8; 32];
+        getrandom::fill(&mut key).expect("the system gives random bytes");
         Self {
             window,
             max,
+            key,
             entries: Mutex::new(HashMap::new()),
         }
     }
@@ -158,12 +166,12 @@ impl RateLimiter {
         self.entries
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .remove(&digest(key));
+            .remove(&self.digest(key));
     }
 
     /// Counts for `key` and returns the count in the current window.
     fn count(&self, key: &str, now: Instant) -> u32 {
-        let key = digest(key);
+        let key = self.digest(key);
         let mut entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
         // A full limiter lets new keys through uncounted. Refusing them would
         // let a flood of addresses lock out every owner, while the wait per
@@ -185,10 +193,10 @@ impl RateLimiter {
             .unwrap_or_else(PoisonError::into_inner)
             .retain(|_, (started, _)| now.duration_since(*started) < self.window);
     }
-}
 
-fn digest(key: &str) -> [u8; 32] {
-    Sha256::digest(key.as_bytes()).into()
+    fn digest(&self, key: &str) -> [u8; 32] {
+        keyed_hash(&self.key, "vaultime rate limit v1", key.as_bytes())
+    }
 }
 
 /// One upload at a time per account, so a quota check sees every stored byte.
@@ -274,6 +282,7 @@ fn is_local(address: IpAddr) -> bool {
 #[cfg(test)]
 mod tests {
     use axum::http::HeaderValue;
+    use sha2::Digest;
 
     use super::*;
 
@@ -363,6 +372,16 @@ mod tests {
         }
         assert!(limits.try_sign_in("anna", "10.0.0.1"));
         assert!(limits.try_recovery("anna", "10.0.0.1"));
+    }
+
+    #[test]
+    fn keys_kept_keyed() {
+        let (one, other) = (RateLimiter::new(Duration::from_secs(60), 2), Limits::new());
+        one.count("10.0.0.1", Instant::now());
+        let kept = *one.entries.lock().unwrap().keys().next().unwrap();
+        let plain: [u8; 32] = sha2::Sha256::digest(b"10.0.0.1").into();
+        assert_ne!(kept, plain);
+        assert_ne!(kept, other.auth_by_client.digest("10.0.0.1"));
     }
 
     #[test]

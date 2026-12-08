@@ -93,7 +93,7 @@ pub async fn recover(
         None
     };
     tx.commit().await?;
-    failures::forget(&state.db, &failures::name_key(&name)).await?;
+    failures::forget(&state.db, &failures::name_key(&state.config, &name)).await?;
     limits.signed_in(&name, &client);
     let challenge = challenge.ok_or_else(|| AppError::forbidden("this account is locked"))?;
     Ok(Json(RecoveryResponse {
@@ -190,7 +190,7 @@ impl CurrentPassword {
         if !limits.auth_by_client.allow(&client) || !limits.try_sign_in(&name, &client) {
             return Err(AppError::too_many_requests());
         }
-        failures::attempt(&state.db, &failures::name_key(&name)).await?;
+        failures::attempt(&state.db, &failures::name_key(&state.config, &name)).await?;
         Ok(Self {
             presented,
             key_id: proof.key_id.trim().to_ascii_lowercase(),
@@ -220,7 +220,7 @@ impl CurrentPassword {
     /// Forgets the tries at the name once the change went through, as a
     /// right password at a sign-in does.
     async fn passed(&self, state: &AppState) -> AppResult<()> {
-        failures::forget(&state.db, &failures::name_key(&self.name)).await?;
+        failures::forget(&state.db, &failures::name_key(&state.config, &self.name)).await?;
         state.limits.signed_in(&self.name, &self.client);
         Ok(())
     }

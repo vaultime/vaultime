@@ -89,7 +89,8 @@ pub const DEFAULT_OPEN_SIGNUPS: bool = false;
 /// `VAULTIME_OWN_CERTIFICATE` is unset. Off, as Caddy or the proxy of a NAS
 /// usually answers over https in front of it.
 pub const DEFAULT_OWN_CERTIFICATE: bool = false;
-/// Shortest access token secret and refresh token pepper, in characters.
+/// Shortest access token secret, refresh token pepper and hash secret, in
+/// characters.
 /// Operators fill them in by hand, `openssl rand -hex 32` gives 64.
 pub const MIN_SECRET_CHARS: usize = 32;
 /// Shortest sign-up code, in characters. The limit of requests per address

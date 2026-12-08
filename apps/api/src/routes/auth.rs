@@ -368,6 +368,31 @@ mod tests {
     }
 
     #[sqlx::test]
+    async fn made_up_settings_follow_secret(db: PgPool) {
+        let settings = |adjust: fn(&mut crate::config::Config)| {
+            let server = Server::with(db.clone(), adjust);
+            async move {
+                let body = json!({ "username": "nobody" });
+                let (status, answer) = server
+                    .send(Method::POST, "/v2/auth/params", None, Some(body))
+                    .await;
+                assert_eq!(status, StatusCode::OK, "{answer}");
+                answer
+            }
+        };
+        let first = settings(|_| {}).await;
+        assert_eq!(
+            settings(|config| config.access_token_secret = "another-access-secret".into()).await,
+            first,
+            "a new access token secret tells nothing about which names have accounts"
+        );
+        assert_ne!(
+            settings(|config| config.hash_secret = "another-hash-secret".into()).await,
+            first
+        );
+    }
+
+    #[sqlx::test]
     async fn wrong_passwords_make_a_name_wait_across_restarts(db: PgPool) {
         let server = Server::new(db.clone());
         let anna = NewAccount::new("anna");
@@ -378,7 +403,7 @@ mod tests {
                 "INSERT INTO cloud_sign_in_failures (name_hash, failures, last_failed_at)
                  VALUES ($1, $2, NOW())",
             )
-            .bind(crate::failures::name_key(name))
+            .bind(crate::failures::name_key(&server.state.config, name))
             .bind(crate::constants::SIGN_IN_FAILURES_BEFORE_WAIT - 1)
             .execute(&db)
             .await
@@ -409,7 +434,10 @@ mod tests {
             .fetch_all(&db)
             .await
             .unwrap();
-        assert_eq!(kept, [crate::failures::name_key("nobody")]);
+        assert_eq!(
+            kept,
+            [crate::failures::name_key(&restarted.state.config, "nobody")]
+        );
     }
 
     #[sqlx::test]

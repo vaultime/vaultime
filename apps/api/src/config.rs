@@ -22,6 +22,10 @@ pub struct Config {
     pub backup_root: PathBuf,
     pub access_token_secret: String,
     pub refresh_token_pepper: String,
+    /// Keys the hashes the server keeps of what it must not keep as typed,
+    /// like the names wrong passwords were tried at, and the made-up
+    /// settings of names that belong to no account.
+    pub hash_secret: String,
     /// Whether the server answers over https with a certificate of its own.
     pub own_certificate: bool,
     /// Whether the server takes new accounts at all.
@@ -50,6 +54,14 @@ impl Config {
     fn read(vars: &Vars<'_>) -> Result<Self, AppError> {
         let access_token_secret = vars.secret("VAULTIME_ACCESS_TOKEN_SECRET")?;
         let refresh_token_pepper = vars.secret("VAULTIME_REFRESH_TOKEN_PEPPER")?;
+        let hash_secret = vars.secret("VAULTIME_HASH_SECRET")?;
+        // The same value would key the hashes as the tokens are signed, and
+        // a secret that leaked through one would undo both.
+        if hash_secret == access_token_secret || hash_secret == refresh_token_pepper {
+            return Err(AppError::configuration(
+                "VAULTIME_HASH_SECRET must differ from the other secrets",
+            ));
+        }
         Ok(Self {
             bind: vars
                 .required("VAULTIME_API_BIND")?
@@ -61,6 +73,7 @@ impl Config {
             backup_root: PathBuf::from(vars.required("VAULTIME_BACKUP_ROOT")?),
             access_token_secret,
             refresh_token_pepper,
+            hash_secret,
             own_certificate: vars.boolean("VAULTIME_OWN_CERTIFICATE", DEFAULT_OWN_CERTIFICATE)?,
             open_signups: vars.boolean("VAULTIME_OPEN_SIGNUPS", DEFAULT_OPEN_SIGNUPS)?,
             signup_code_digest: vars.signup_code("VAULTIME_SIGNUP_CODE")?,
@@ -239,6 +252,7 @@ impl Config {
             backup_root: env::temp_dir(),
             access_token_secret: "test-access-secret".into(),
             refresh_token_pepper: "test-pepper".into(),
+            hash_secret: "test-hash-secret".into(),
             own_certificate: false,
             open_signups: false,
             signup_code_digest: None,
@@ -272,6 +286,7 @@ mod tests {
                 "VAULTIME_REFRESH_TOKEN_PEPPER",
                 "p".repeat(MIN_SECRET_CHARS),
             ),
+            ("VAULTIME_HASH_SECRET", "h".repeat(MIN_SECRET_CHARS)),
         ]
     }
 
@@ -288,7 +303,7 @@ mod tests {
     #[test]
     fn starts_with_every_secret_set() {
         let config = read(&required()).unwrap();
-        assert_eq!(config.refresh_token_pepper, "p".repeat(MIN_SECRET_CHARS));
+        assert_eq!(config.hash_secret, "h".repeat(MIN_SECRET_CHARS));
         assert!(!config.open_signups);
     }
 
@@ -301,6 +316,42 @@ mod tests {
             Err(AppError::Configuration(message))
                 if message.ends_with("such as one from openssl rand -hex 32")
         ));
+    }
+
+    #[test]
+    fn hash_secret_required() {
+        let mut set = required();
+        set.retain(|(name, _)| *name != "VAULTIME_HASH_SECRET");
+        assert!(matches!(
+            read(&set),
+            Err(AppError::Configuration(message))
+                if message.starts_with("missing env var VAULTIME_HASH_SECRET, set it")
+        ));
+    }
+
+    #[test]
+    fn the_hash_secret_is_its_own() {
+        for other in [
+            "VAULTIME_ACCESS_TOKEN_SECRET",
+            "VAULTIME_REFRESH_TOKEN_PEPPER",
+        ] {
+            let mut set = required();
+            let copied = set
+                .iter()
+                .find(|(name, _)| *name == other)
+                .unwrap()
+                .1
+                .clone();
+            set.retain(|(name, _)| *name != "VAULTIME_HASH_SECRET");
+            set.push(("VAULTIME_HASH_SECRET", copied));
+            assert!(
+                matches!(
+                    read(&set),
+                    Err(AppError::Configuration(message)) if message.starts_with("VAULTIME_HASH_SECRET")
+                ),
+                "{other}"
+            );
+        }
     }
 
     #[test]

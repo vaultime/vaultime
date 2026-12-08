@@ -77,7 +77,7 @@ pub async fn kdf_settings(
     .fetch_optional(&state.db)
     .await?;
     Ok(Json(stored.unwrap_or_else(|| {
-        KdfSettings::made_up(&name, &state.config.access_token_secret)
+        KdfSettings::made_up(&name, &state.config.hash_secret)
     })))
 }
 
@@ -222,7 +222,7 @@ async fn check_old_password(
     if !limits.auth_by_client.allow(&client) || !limits.try_sign_in(&name, &client) {
         return Err(AppError::too_many_requests());
     }
-    let failures_key = failures::name_key(&name);
+    let failures_key = failures::name_key(&state.config, &name);
     failures::attempt(&state.db, &failures_key).await?;
     if !same_old_password(state, hash, password.to_owned()).await? {
         return Err(AppError::wrong_password(WRONG_OLD_PASSWORD));
@@ -388,7 +388,7 @@ pub async fn login(
     if !limits.auth_by_client.allow(&client) || !limits.try_sign_in(&name, &client) {
         return Err(AppError::too_many_requests());
     }
-    let failures_key = failures::name_key(&name);
+    let failures_key = failures::name_key(&state.config, &name);
     failures::attempt(&state.db, &failures_key).await?;
 
     // Read after the account's lock, in a statement of its own, so the
@@ -685,7 +685,7 @@ mod tests {
             "INSERT INTO cloud_sign_in_failures (name_hash, failures, last_failed_at)
              VALUES ($1, $2, NOW())",
         )
-        .bind(failures::name_key("anna"))
+        .bind(failures::name_key(&server.state.config, "anna"))
         .bind(SIGN_IN_FAILURES_BEFORE_WAIT - 1)
         .execute(&db)
         .await
@@ -725,6 +725,7 @@ mod tests {
         let server = Server::new(db.clone());
         let anna = NewAccount::new("anna");
         server.sign_up_device(&anna).await;
+        let config = &server.state.config;
         let waiting_since = |began: &'static str| {
             let db = db.clone();
             async move {
@@ -737,7 +738,7 @@ mod tests {
                          SET failures = EXCLUDED.failures, retry_after = EXCLUDED.retry_after,
                              counting_since = EXCLUDED.counting_since",
                     )
-                    .bind(failures::name_key(name))
+                    .bind(failures::name_key(config, name))
                     .bind(SIGN_IN_FAILURES_BEFORE_WAIT)
                     .bind(began)
                     .execute(&db)
@@ -760,7 +761,7 @@ mod tests {
             "SELECT failures, counting_since > NOW() - INTERVAL '1 minute'
              FROM cloud_sign_in_failures WHERE name_hash = $1",
         )
-        .bind(failures::name_key("nobody"))
+        .bind(failures::name_key(&server.state.config, "nobody"))
         .fetch_one(&db)
         .await
         .unwrap();

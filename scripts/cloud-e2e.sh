@@ -73,6 +73,8 @@ field() { "$python" -c "import json, sys; print(json.load(sys.stdin)['$1'])"; }
 # Every API shares the database and this pepper, so an account of 0.7 made
 # below renews its sign-in at each of them.
 pepper=$(secret)
+# And this key of the hashes the server keeps.
+hash_secret=$(secret)
 # The password each account of 0.7 signed in with, and its hash as a server
 # of 0.7 kept it. The tests of apps/api use the same.
 old_password="an old password 1"
@@ -128,6 +130,7 @@ start_api() {
     -e VAULTIME_DATABASE_URL="postgres://vaultime:e2e@$db:5432/vaultime" \
     -e VAULTIME_ACCESS_TOKEN_SECRET="$(secret)" \
     -e VAULTIME_REFRESH_TOKEN_PEPPER="$pepper" \
+    -e VAULTIME_HASH_SECRET="$hash_secret" \
     -e VAULTIME_MIN_BACKUP_INTERVAL_SECONDS=0 \
     -e VAULTIME_STALE_PENDING_BACKUP_SECONDS=0 \
     "$@" "$image" >/dev/null

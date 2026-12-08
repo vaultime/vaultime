@@ -31,15 +31,27 @@ pub struct KdfSettings {
     pub lanes: i32,
 }
 
+/// An HMAC-SHA256 of `value` keyed with the server's hash secret. Each use
+/// has a label of its own, so no two uses ever share a hash.
+pub fn keyed_hash(secret: &[u8], label: &str, value: &[u8]) -> [u8; 32] {
+    let mut mac =
+        <Hmac<Sha256> as KeyInit>::new_from_slice(secret).expect("HMAC takes keys of any length");
+    mac.update(label.as_bytes());
+    mac.update(b"\n");
+    mac.update(value);
+    mac.finalize().into_bytes().into()
+}
+
 impl KdfSettings {
     /// The settings a name of no account gets, the same each time, so
-    /// asking tells nobody whether the account exists.
+    /// asking tells nobody whether the account exists. `secret` is the
+    /// server's hash secret, never one that signs tokens.
     pub fn made_up(name: &str, secret: &str) -> Self {
-        let mut mac = <Hmac<Sha256> as KeyInit>::new_from_slice(secret.as_bytes())
-            .expect("HMAC takes keys of any length");
-        mac.update(b"vaultime fake salt v1\n");
-        mac.update(name.as_bytes());
-        let digest = mac.finalize().into_bytes();
+        let digest = keyed_hash(
+            secret.as_bytes(),
+            "vaultime made-up salt v2",
+            name.as_bytes(),
+        );
         Self {
             salt: hex::encode(&digest[..KDF_SALT_BYTES]),
             memory_kib: DEFAULT_KDF_MEMORY_KIB,
@@ -238,6 +250,19 @@ mod tests {
         assert_ne!(
             first.salt,
             KdfSettings::made_up("anna", "other-secret").salt
+        );
+    }
+
+    #[test]
+    fn hashes_differ_by_label() {
+        let hash = keyed_hash(b"secret", "one", b"anna");
+        assert_eq!(hash, keyed_hash(b"secret", "one", b"anna"));
+        assert_ne!(hash, keyed_hash(b"secret", "two", b"anna"));
+        assert_ne!(hash, keyed_hash(b"other", "one", b"anna"));
+        // The label ends where the value begins.
+        assert_ne!(
+            keyed_hash(b"secret", "a", b"b"),
+            keyed_hash(b"secret", "ab", b"")
         );
     }
 

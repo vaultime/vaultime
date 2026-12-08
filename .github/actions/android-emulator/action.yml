@@ -40,7 +40,8 @@ runs:
         export VAULTIME_DATABASE_URL="$DATABASE_URL"
         VAULTIME_ACCESS_TOKEN_SECRET=$(openssl rand -hex 32)
         VAULTIME_REFRESH_TOKEN_PEPPER=$(openssl rand -hex 32)
-        export VAULTIME_ACCESS_TOKEN_SECRET VAULTIME_REFRESH_TOKEN_PEPPER
+        VAULTIME_HASH_SECRET=$(openssl rand -hex 32)
+        export VAULTIME_ACCESS_TOKEN_SECRET VAULTIME_REFRESH_TOKEN_PEPPER VAULTIME_HASH_SECRET
         # How long the server gets to answer its health check, in seconds.
         server_wait_secs=120
         log="$RUNNER_TEMP/vaultime-server.log"
