@@ -416,7 +416,10 @@ struct Published {
 /// backup this copy did not put there, which another copy that runs as
 /// this PC put there, as after its data folder was copied, unless the
 /// player `take`s the folder back. The first time every backup there counts
-/// as this copy's, as earlier versions noted none.
+/// as this copy's, as earlier versions noted none. The record keeps the
+/// names from the oldest backup there on, so it stays small, and a backup
+/// older than every name it keeps counts as this copy's, as one a sync
+/// service brought back after it was deleted.
 fn note_published(record: &Path, own: &Path, name: &str, take: bool) -> Result<()> {
     let there: Vec<String> = backups_in(own)
         .iter()
@@ -426,10 +429,12 @@ fn note_published(record: &Path, own: &Path, name: &str, take: bool) -> Result<(
         .ok()
         .and_then(|json| serde_json::from_str::<Published>(&json).ok())
         .map(|published| published.backups.into_iter().collect());
-    if !take
-        && let Some(noted) = &noted
-        && there.iter().any(|backup| !noted.contains(backup))
-    {
+    let oldest_noted = noted.as_ref().and_then(|noted| noted.iter().min().cloned());
+    let foreign = |backup: &String| {
+        noted.as_ref().is_some_and(|noted| !noted.contains(backup))
+            && oldest_noted.as_ref().is_none_or(|oldest| backup > oldest)
+    };
+    if !take && there.iter().any(foreign) {
         return Err(VaultimeError::Invalid(
             concat!(
                 "The sync folder holds a backup of this ",
@@ -443,8 +448,20 @@ fn note_published(record: &Path, own: &Path, name: &str, take: bool) -> Result<(
             .into(),
         ));
     }
-    let mut backups: Vec<String> = noted.into_iter().flatten().chain(there).collect();
-    backups.push(name.to_owned());
+    let oldest_there = there
+        .iter()
+        .map(String::as_str)
+        .chain([name])
+        .min()
+        .unwrap_or(name)
+        .to_owned();
+    let mut backups: Vec<String> = noted
+        .into_iter()
+        .flatten()
+        .chain(there)
+        .chain([name.to_owned()])
+        .filter(|backup| *backup >= oldest_there)
+        .collect();
     backups.sort();
     backups.dedup();
     let failed = |error: String| {
@@ -2342,6 +2359,17 @@ mod tests {
             publish(&laptop.db, &back_up(&laptop)).unwrap();
         }
         assert!(!own.join(&name).exists());
+        let record = laptop
+            .db
+            .path()
+            .unwrap()
+            .with_file_name(SYNC_PUBLISHED_FILE);
+        let noted: Published = serde_json::from_str(&fs::read_to_string(record).unwrap()).unwrap();
+        assert!(
+            noted.backups.len() <= SYNC_BACKUP_KEEP + 1,
+            "{:?}",
+            noted.backups
+        );
 
         // A sync service brings the deleted one back, and keeps a copy of it
         // under another name.
