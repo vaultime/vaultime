@@ -189,9 +189,9 @@ export async function cloudChangePassword(current: string, next: string, signOut
   return invoke<void>("cloud_change_password", { current, new: next, signOutOthers });
 }
 
-/** Replaces the recovery key. Returns the new one, which the page shows once. */
-export async function cloudNewRecoveryKey(): Promise<string> {
-  return invoke<string>("cloud_new_recovery_key");
+/** Replaces the recovery key, with the current password. Returns the new one, which the page shows once. */
+export async function cloudNewRecoveryKey(password: string): Promise<string> {
+  return invoke<string>("cloud_new_recovery_key", { password });
 }
 
 export async function cloudSignOut(): Promise<void> {

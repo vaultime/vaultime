@@ -177,11 +177,17 @@ describe("the account on the Cloud page", () => {
     expect(reclaimPc).toHaveBeenCalledOnce();
   });
 
-  it("asks the core for a new recovery key, which the provider shows", async () => {
+  it("asks the password for a new recovery key", async () => {
     const newRecoveryKey = vi.fn(async () => {});
     renderPage(cloudBackup("this-pc"), restored(null), { newRecoveryKey });
     fireEvent.click(await screen.findByRole("button", { name: "New recovery key" }));
-    await waitFor(() => expect(newRecoveryKey).toHaveBeenCalledOnce());
+    fireEvent.click(await screen.findByRole("button", { name: "Make a new key" }));
+    expect(await screen.findByText("Enter your password.")).toBeTruthy();
+    expect(newRecoveryKey).not.toHaveBeenCalled();
+    fireEvent.change(screen.getByLabelText("Password"), { target: { value: "my password" } });
+    fireEvent.click(screen.getByRole("button", { name: "Make a new key" }));
+    await waitFor(() => expect(newRecoveryKey).toHaveBeenCalledWith("my password"));
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Make a new key" })).toBeNull());
   });
 
   const oldAccount: OldAccount = { server: "https://vaultime.example.com", username: "player@example.com", has_backup_key: false };

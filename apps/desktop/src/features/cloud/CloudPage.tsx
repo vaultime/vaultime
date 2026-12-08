@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import { MoveAccountForm, RecoverForm, SignInForm, SignUpForm } from "@/features/cloud/AccountForms";
 import { ChangePasswordDialog } from "@/features/cloud/ChangePasswordDialog";
+import { NewRecoveryKeyDialog } from "@/features/cloud/NewRecoveryKeyDialog";
 import { ServerForm } from "@/features/cloud/ServerForm";
 import { useCloudSession } from "@/features/cloud/cloud-context";
 import { useLibrary } from "@/features/library/library-context";
@@ -41,7 +42,6 @@ export function CloudPage() {
     initializing,
     listBackups,
     locked,
-    newRecoveryKey,
     oldAccount,
     reclaimPc,
     restoreRemoteBackup,
@@ -62,6 +62,7 @@ export function CloudPage() {
   const [storage, setStorage] = useState<CloudStorage | null>(null);
   const [remoteBackupBusy, setRemoteBackupBusy] = useState(false);
   const [passwordDialogOpen, setPasswordDialogOpen] = useState(false);
+  const [recoveryDialogOpen, setRecoveryDialogOpen] = useState(false);
   const [restoreDialogOpen, setRestoreDialogOpen] = useState(false);
   const [remoteBackups, setRemoteBackups] = useState<CloudBackupRecord[]>([]);
   // Whether the server listed the backups, now or last time, so a list that
@@ -187,12 +188,6 @@ export function CloudPage() {
       await signOut();
       setRecovering(false);
       return "Signed out of cloud backup.";
-    });
-
-  const handleNewRecoveryKey = () =>
-    accountAction(async () => {
-      await newRecoveryKey();
-      return null;
     });
 
   const handleUnlock = () =>
@@ -504,7 +499,7 @@ export function CloudPage() {
                   <KeyRound className="size-3.5" />
                   Change password
                 </Button>
-                <Button variant="outline" size="sm" onClick={() => void handleNewRecoveryKey()} disabled={authBusy}>
+                <Button variant="outline" size="sm" onClick={() => setRecoveryDialogOpen(true)} disabled={authBusy}>
                   <ShieldCheck className="size-3.5" />
                   New recovery key
                 </Button>
@@ -529,6 +524,8 @@ export function CloudPage() {
           </PageRow>
         </PageSection>
       </div>
+
+      <NewRecoveryKeyDialog open={recoveryDialogOpen} onOpenChange={setRecoveryDialogOpen} />
 
       <ChangePasswordDialog
         open={passwordDialogOpen}

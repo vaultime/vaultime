@@ -567,10 +567,13 @@ mod tests {
             ),
             (
                 "/v2/account/recovery",
-                json!({
-                    "recovery_login_key": NewAccount::new("again").recovery_login_key(),
-                    "recovery_wrap": "dd".repeat(72),
-                }),
+                anna.proven(
+                    json!({
+                        "recovery_login_key": NewAccount::new("again").recovery_login_key(),
+                        "recovery_wrap": "dd".repeat(72),
+                    }),
+                    &NewAccount::new("again").login_key(),
+                ),
             ),
         ];
         for (byte, (path, body)) in (2..).zip(changes) {

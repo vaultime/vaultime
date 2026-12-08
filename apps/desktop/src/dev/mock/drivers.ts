@@ -51,6 +51,16 @@ if (passwordStep) {
   }
 }
 
+// Opens the dialog of a new recovery key, and with "made" makes one, which shows it.
+const recoveryStep = params.get("recovery");
+if (recoveryStep) {
+  setTimeout(() => clickButton("New recovery key"), 800);
+  if (recoveryStep === "made") {
+    setTimeout(() => typeInto("cloud-recovery-password", MOCK_CLOUD_PASSWORD), 1200);
+    setTimeout(() => clickButton("Make a new key"), 1600);
+  }
+}
+
 const signInStep = params.get("signin");
 if (signInStep) {
   setTimeout(() => {

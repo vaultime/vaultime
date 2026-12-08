@@ -226,11 +226,13 @@ impl CurrentPassword {
     }
 }
 
-/// Replaces the recovery key from a signed-in device, as when the saved one
-/// was lost. The old one stops working.
+/// Replaces the recovery key from a signed-in device that proves the
+/// current password, as when the saved one was lost. The old one stops
+/// working.
 pub async fn new_recovery_key(
     session: DeviceSession,
     State(state): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
     method: Method,
     uri: Uri,
     headers: HeaderMap,
@@ -240,8 +242,12 @@ pub async fn new_recovery_key(
     let recovery_hash = login_hash(&LoginKind::Recovery, &payload.recovery_login_key)?;
     check_wrap("recovery_wrap", &payload.recovery_wrap)?;
     let signed = signed_by_session(&state.db, &session, &headers, (&method, &uri), &body).await?;
+    let current =
+        CurrentPassword::counted(&state, peer, &headers, session.account_id, &payload.proof)
+            .await?;
     let mut tx = state.db.begin().await?;
     signed.hold(&mut tx, Lock::Update).await?;
+    current.check(&mut tx, session.account_id).await?;
     sqlx::query(
         "UPDATE cloud_account_keys
          SET recovery_hash = $2, recovery_wrap = $3, key_generation = key_generation + 1,
@@ -256,6 +262,7 @@ pub async fn new_recovery_key(
     end_all(&mut *tx, session.account_id).await?;
     links::end_all(&mut *tx, session.account_id).await?;
     tx.commit().await?;
+    current.passed(&state).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -553,6 +560,7 @@ mod tests {
             "recovery_login_key": fresh.recovery_login_key(),
             "recovery_wrap": "dd".repeat(72),
         });
+        let body = anna.proven(body, &login_key);
         let challenge = challenge_of(desk.clone()).await;
         let signature = anna.sign_change(&challenge, "POST", "/v2/account/recovery", &body);
         let (status, answer) = server
@@ -630,7 +638,7 @@ mod tests {
             .await;
         assert_eq!(status, StatusCode::FORBIDDEN, "begun with the old password");
 
-        let (body, _) = new_password("anna alone", true);
+        let (body, alone) = new_password("anna alone", true);
         let body = anna.proven(body, &kept);
         let (status, _) = server.change(&anna, &desk, Method::POST, path, &body).await;
         assert_eq!(status, StatusCode::NO_CONTENT);
@@ -648,6 +656,7 @@ mod tests {
             "recovery_login_key": fresh.recovery_login_key(),
             "recovery_wrap": "dd".repeat(72),
         });
+        let body = anna.proven(body, &alone);
         let (status, _) = server
             .change(&anna, &desk, Method::POST, "/v2/account/recovery", &body)
             .await;
@@ -779,6 +788,39 @@ mod tests {
     }
 
     #[sqlx::test]
+    async fn recovery_key_needs_proof(db: PgPool) {
+        let server = Server::new(db.clone());
+        let (anna, desk) = signed_up(&server, "anna").await;
+        let path = "/v2/account/recovery";
+        let recover = |key: String| {
+            server.send(
+                Method::POST,
+                "/v2/auth/recover",
+                None,
+                Some(json!({ "username": "anna", "recovery_login_key": key })),
+            )
+        };
+        let body = new_recovery_key("anna's new key");
+        let wrong = anna.proven(body.clone(), &NewAccount::new("ben").login_key());
+        let (status, answer) = server
+            .change(&anna, &desk, Method::POST, path, &wrong)
+            .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{answer}");
+        assert_eq!(error_of(&answer).0, "wrong_password");
+        let (status, _) = server.change(&anna, &desk, Method::POST, path, &body).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "a proof is needed");
+        assert_eq!(recover(anna.recovery_login_key()).await.0, StatusCode::OK);
+
+        let right = anna.proven(body.clone(), &anna.login_key());
+        let (status, answer) = server
+            .change(&anna, &desk, Method::POST, path, &right)
+            .await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{answer}");
+        let fresh = body["recovery_login_key"].as_str().unwrap().to_owned();
+        assert_eq!(recover(fresh).await.0, StatusCode::OK);
+    }
+
+    #[sqlx::test]
     async fn key_changes_count_generation(db: PgPool) {
         let server = Server::new(db.clone());
         let (anna, desk) = signed_up(&server, "anna").await;
@@ -803,14 +845,14 @@ mod tests {
             "a sign-in and a change keep it"
         );
 
-        let (body, _) = new_password("anna again", false);
+        let (body, again) = new_password("anna again", false);
         let body = anna.proven(body, &anna.login_key());
         let (status, _) = server
             .change(&anna, &desk, Method::POST, "/v2/account/password", &body)
             .await;
         assert_eq!(status, StatusCode::NO_CONTENT);
         assert_eq!(generation().await.unwrap(), 1);
-        let recovery = new_recovery_key("anna's new key");
+        let recovery = anna.proven(new_recovery_key("anna's new key"), &again);
         let (status, _) = server
             .change(
                 &anna,
@@ -923,7 +965,7 @@ mod tests {
 
         // The laptop's new recovery key, signed while another device's new
         // password holds the account.
-        let body = new_recovery_key("the laptop's key");
+        let body = anna.proven(new_recovery_key("the laptop's key"), &anna.login_key());
         let challenge = server.challenge(&laptop).await;
         let signature = anna.sign_change(&challenge, "POST", "/v2/account/recovery", &body);
         let change = key_change(&db).await;

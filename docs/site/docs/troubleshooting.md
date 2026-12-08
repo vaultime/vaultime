@@ -137,7 +137,7 @@ The server ends a sign-in that went 30 days without reaching it, after a new pas
 
 ### I forgot my password
 
-Pick **Forgot your password?** under Sign in on the Cloud page and set a new one with your recovery key. Lost the recovery key too? On a device that is still signed in, pick **New recovery key** under Account, then set the new password with that key. Without the recovery key or a signed-in device nobody can open your cloud backups, whoever runs the server included. Your local history and local backups depend on neither.
+Pick **Forgot your password?** under Sign in on the Cloud page and set a new one with your recovery key. Without the password and the recovery key nobody can open your cloud backups, whoever runs the server included. A device that is still signed in keeps its history and can still restore your backups, so create a new account there and back up to it. Your local history and local backups depend on neither.
 
 ### The password or the recovery key changed meanwhile
 

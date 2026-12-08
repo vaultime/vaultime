@@ -565,14 +565,19 @@ pub fn describe(device: &ThisDevice) -> Result<()> {
         .map_err(Refusal::into_error)
 }
 
-/// Replaces the recovery key. Returns the new one to show once.
-pub fn new_recovery_key() -> Result<String> {
+/// Replaces the recovery key, with the current password, which the server
+/// checks. Returns the new one to show once.
+pub fn new_recovery_key(password: &str) -> Result<String> {
     let online = Online::open()?;
+    let proof = Proof::of(&online, password)?;
     let recovery = RecoveryKey::new()?;
-    let body = json!({
-        "recovery_login_key": hex::encode(&*recovery.login_key()),
-        "recovery_wrap": online.key.wrap_with_recovery(&recovery)?,
-    });
+    let body = Proven {
+        change: json!({
+            "recovery_login_key": hex::encode(&*recovery.login_key()),
+            "recovery_wrap": online.key.wrap_with_recovery(&recovery)?,
+        }),
+        proof,
+    };
     online
         .change_once::<()>(
             Method::POST,
@@ -1029,18 +1034,24 @@ mod tests {
     }
 
     #[test]
-    fn a_new_recovery_key_opens_the_wrap_the_server_keeps() {
+    fn new_recovery_key_opens_wrap() {
         let key = AccountKey::new().unwrap();
+        let settings = KdfSettings::new().unwrap();
+        let keys = stretch(PASSWORD, &settings).unwrap();
         let (address, served) = serve(vec![
+            ("200 OK", serde_json::to_string(&settings.wire()).unwrap()),
             ("200 OK", r#"{"challenge":"c3"}"#.into()),
             ("204 No Content", String::new()),
         ]);
         signed_in(&address, &key);
-        let shown = new_recovery_key().unwrap();
+        let shown = new_recovery_key(PASSWORD).unwrap();
         let recovery = RecoveryKey::parse(&shown).unwrap();
 
         let requests = served.join().unwrap();
-        let body = requests[1].json();
+        assert_eq!(requests[0].json()["username"], "anna");
+        let body = requests[2].json();
+        assert_eq!(body["current_login_key"], hex::encode(&keys.login_key));
+        assert_eq!(body["key_id"], key.key_id());
         assert_eq!(
             body["recovery_login_key"],
             hex::encode(&*recovery.login_key())
@@ -1070,12 +1081,19 @@ mod tests {
         assert_eq!(session::kept().unwrap(), None);
 
         let key = AccountKey::new().unwrap();
-        let (address, served) = serve(vec![("200 OK", r#"{"challenge":"c5"}"#.into()), lost()]);
+        let settings = KdfSettings::new().unwrap();
+        let (address, served) = serve(vec![
+            ("200 OK", serde_json::to_string(&settings.wire()).unwrap()),
+            ("200 OK", r#"{"challenge":"c5"}"#.into()),
+            lost(),
+        ]);
         signed_in(&address, &key);
-        says(new_recovery_key().unwrap_err(), "Make a new one now");
+        says(
+            new_recovery_key(PASSWORD).unwrap_err(),
+            "Make a new one now",
+        );
         served.join().unwrap();
 
-        let settings = KdfSettings::new().unwrap();
         let (address, served) = serve(vec![
             ("200 OK", serde_json::to_string(&settings.wire()).unwrap()),
             ("200 OK", r#"{"challenge":"c6"}"#.into()),

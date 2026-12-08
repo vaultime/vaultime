@@ -104,6 +104,8 @@ pub struct DeviceNewPasswordRequest {
 pub struct NewRecoveryKeyRequest {
     pub recovery_login_key: String,
     pub recovery_wrap: String,
+    #[serde(flatten)]
+    pub proof: KeyChangeProof,
 }
 
 /// A challenge for the account's signing key to sign.

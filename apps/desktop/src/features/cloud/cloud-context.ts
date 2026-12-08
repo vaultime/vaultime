@@ -65,8 +65,8 @@ export interface CloudSessionContextValue {
   /** Moves the account of 0.7 with a new password and shows its recovery key. */
   moveOldAccount: (newPassword: string, oldPassphrase: string | null) => Promise<void>;
   changePassword: (current: string, next: string, signOutOthers: boolean) => Promise<void>;
-  /** Replaces the recovery key and shows the new one. */
-  newRecoveryKey: () => Promise<void>;
+  /** Replaces the recovery key with the current password and shows the new one. */
+  newRecoveryKey: (password: string) => Promise<void>;
   /** A new recovery key, shown until the player says they saved it. */
   recoveryKey: ShownRecoveryKey | null;
   dismissRecoveryKey: () => void;

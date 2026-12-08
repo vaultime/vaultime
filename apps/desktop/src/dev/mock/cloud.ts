@@ -155,6 +155,7 @@ export function cloudIpc(cmd: string, args: Record<string, unknown>): unknown {
       return null;
     case "cloud_new_recovery_key":
       reachable();
+      if (args.password !== MOCK_CLOUD_PASSWORD) refused("invalid", "the current password is wrong.");
       return MOCK_RECOVERY_KEY;
     case "cloud_save_recovery_key":
       return String(args.path);

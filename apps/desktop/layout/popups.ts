@@ -190,11 +190,20 @@ export const SAMPLE_POPUPS: SamplePopup[] = [
     open: none,
   },
   {
-    name: "the recovery key",
+    name: "a new recovery key",
     path: "/cloud?cloud=1",
     text: "Cloud",
-    sources: ["features/cloud/RecoveryKeyDialog.tsx"],
+    sources: ["features/cloud/NewRecoveryKeyDialog.tsx"],
     open: click(/^New recovery key$/),
+  },
+  {
+    name: "the recovery key",
+    path: "/cloud?cloud=1&recovery=made",
+    text: "Cloud",
+    sources: ["features/cloud/RecoveryKeyDialog.tsx"],
+    open: async (page) => {
+      await page.getByRole("button", { name: "Copy" }).first().waitFor();
+    },
   },
   {
     name: "the code for a phone",

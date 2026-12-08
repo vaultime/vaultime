@@ -132,7 +132,7 @@ On the Cloud page, type the address of the server under **Your server** and pick
 Vaultime then shows your recovery key once. Copy it or save it as a file, keep it where only you can reach it, and tick that you did. With it you can set a new password when you forget yours. On Windows and a phone the window stays out of screenshots, recordings and shared screens while it shows the key. Elsewhere, or when that fails, the key stays hidden until you pick **Show anyway**, and **Copy** and **Save as file** work meanwhile.
 
 > [!CAUTION]
-> Your password, your recovery key and the devices signed in to your account are the only ways into your cloud backups. A signed-in device makes a new recovery key without asking for the password, so keep your devices locked. Nobody else can let you in, whoever runs the server included. Your local backups depend on none of them.
+> Your password, your recovery key and the devices signed in to your account are the only ways into your cloud backups. A new password or recovery key needs the current password, also on a signed-in device, so whoever reaches your unlocked PC cannot lock you out. Nobody else can let you in, whoever runs the server included. Your local backups depend on none of them.
 
 ### Signing in
 
@@ -140,7 +140,7 @@ On another PC, connect to the same server and sign in with your username and pas
 
 A phone joins without a password. On a PC that is signed in, pick **Add a phone** under Your devices, then **Show the code**. On the phone, turn on **Use cloud backup** under Settings, Cloud backup, then pick **Scan a code** on the Cloud page and hold the camera over it. Both screens then show the same six digits. Pick **Let it in** on the PC only if they match, and the phone signs in to your account and backs up as a device of its own. The code holds a secret the server never sees, and your account's key reaches the phone sealed for it alone. A code works for one phone and a few minutes, and a second phone that scans it ends it. On Windows the window stays out of screenshots and shared screens while it shows the code. Elsewhere, or when that fails, the code stays hidden until you pick **Show anyway**. Where the phone's camera cannot scan, as when it has none or Vaultime may not use it, connect and sign in on the phone with your username and password, as on another PC.
 
-**Forgot your password?** under Sign in sets a new password with your recovery key. **New recovery key** under Account replaces the recovery key from a PC that is signed in, as when the saved one is lost. The old one stops working, and Vaultime shows the new one once. A sign-in, a recovery or a change from another device that is under way while the password or the recovery key changes is refused and asks to try again.
+**Forgot your password?** under Sign in sets a new password with your recovery key. **New recovery key** under Account replaces the recovery key from a PC that is signed in, as when the saved one is lost, once you enter your password. The old one stops working, and Vaultime shows the new one once. A sign-in, a recovery or a change from another device that is under way while the password or the recovery key changes is refused and asks to try again.
 
 ### Moving from 0.7
 

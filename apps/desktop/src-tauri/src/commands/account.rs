@@ -115,10 +115,11 @@ pub async fn cloud_change_password(
     on_blocking_pool(move || account::change_password(&current, &new, sign_out_others)).await
 }
 
-/// Replaces the recovery key. Returns the new one, which the page shows once.
+/// Replaces the recovery key, with the current password. Returns the new
+/// one, which the page shows once.
 #[tauri::command]
-pub async fn cloud_new_recovery_key() -> Result<String, VaultimeError> {
-    on_blocking_pool(account::new_recovery_key).await
+pub async fn cloud_new_recovery_key(password: String) -> Result<String, VaultimeError> {
+    on_blocking_pool(move || account::new_recovery_key(&password)).await
 }
 
 /// Saves the recovery key the page shows to a text file the player picked.
