@@ -248,6 +248,15 @@ describe("the live bar of a build that sees no game run", () => {
     expect(stop).toHaveBeenCalledOnce();
   });
 
+  it("names Stop by its game", () => {
+    show({
+      active: [hades],
+      countedAt: { [hades.id]: NOW.getTime() },
+      timer: { game_id: "tetris", started_at: new Date().toISOString(), length_known: true },
+    });
+    expect(screen.getByRole("button", { name: "Stop the timer for Tetris" })).toBeTruthy();
+  });
+
   it("hides a hidden game's name", () => {
     const secret = { ...hades, id: "secret-now", game_id: "secret" };
     show({ active: [secret], countedAt: { [secret.id]: NOW.getTime() } });

@@ -62,6 +62,14 @@ describe("the year heatmap", () => {
     expect(within(months[11]).queryAllByRole("gridcell")).toHaveLength(0);
   });
 
+  it("says days open the journal", () => {
+    const { grid } = show(HEATMAP_MONTHS_BELOW_PX);
+    press(grid, "End");
+    expect(screen.getByText("Enter opens this day in the journal")).toBeTruthy();
+    fireEvent.mouseEnter(document.getElementById("heatmap-2026-11-20")!);
+    expect(screen.getByText("Click to open this day in the journal")).toBeTruthy();
+  });
+
   it("moves along a week's row in a month and between weeks up and down", () => {
     const { grid } = show(HEATMAP_MONTHS_BELOW_PX - 1);
     press(grid, "End");
