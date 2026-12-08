@@ -318,6 +318,7 @@ fn format_hours_minutes(ms: i64) -> String {
 /// Brings the main window back from the tray or the taskbar.
 pub fn show_main_window<R: Runtime>(app: &AppHandle<R>) {
     SHOWS.fetch_add(1, Ordering::Relaxed);
+    crate::backup::guarded::note_window_shown();
     // macOS shows no window of a hidden app, and Cmd+H hides Vaultime, as
     // does Hide Others in any other app.
     #[cfg(target_os = "macos")]

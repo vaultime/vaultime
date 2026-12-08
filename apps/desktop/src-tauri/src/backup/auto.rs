@@ -10,7 +10,8 @@
 //! a drive that is away or slow never holds up a merge, a paired device or
 //! quitting, whose backup the next daily one carries over. Which backup is
 //! newer goes by its place in line, never by a clock that can be set back,
-//! and how old one is by the clock that counts through sleep where it can.
+//! and how old one is by the clock that counts through sleep where it can. A
+//! folder macOS asks about waits until the window showed, see `guarded`.
 
 use std::collections::HashMap;
 use std::fs;
@@ -22,6 +23,7 @@ use std::time::{Duration, SystemTime};
 use chrono::{NaiveDateTime, Utc};
 use log::{info, warn};
 
+use super::guarded;
 use super::taken::Taken;
 use super::{BACKUP_MANIFEST_FILE, DATABASE_FILE, LocalBackupSummary, export_backup_to};
 use crate::AppContext;
@@ -294,17 +296,26 @@ fn back_up(
     };
     let device = this_pc()?;
     let data = app_context.app_dir.join(AUTO_BACKUP_DIR);
-    // Quitting reads no folder the player picked, so this run, else the
-    // history, says when the newest daily backup was made, wherever it went.
-    let (enabled, picked, made_lately) = if quitting {
+    // Quitting reads no folder the player picked, and neither does a check
+    // while that is one macOS asks about and the window never showed. The
+    // backup then waits in the data folder as a backup on quit, which the
+    // next check that reaches the folder carries there, and this run, else
+    // the history, says when the newest daily backup was made.
+    let (enabled, picked, made_lately, stand_in) = if quitting {
         let Some(_ledger) = free_ledger(db) else {
             return skipped();
         };
-        let made_lately = daily_finished_within(&app_context.app_dir, &device, min_age)
-            .unwrap_or_else(|| noted_within(db, &device, min_age));
-        (enabled(db)?, data.clone(), made_lately)
+        let made_lately = daily_made_within(db, &app_context.app_dir, &device, min_age);
+        (enabled(db)?, data.clone(), made_lately, true)
     } else {
-        (enabled(db)?, folder(db, &app_context.app_dir)?, false)
+        let picked = folder(db, &app_context.app_dir)?;
+        if guarded::may_reach(&picked) {
+            (enabled(db)?, picked, false, false)
+        } else {
+            info!("the folder for automatic backups waits until the window showed");
+            let made_lately = daily_made_within(db, &app_context.app_dir, &device, min_age);
+            (enabled(db)?, data.clone(), made_lately, true)
+        }
     };
     if !enabled {
         return Ok(None);
@@ -317,15 +328,15 @@ fn back_up(
     let Some(folder) = made_folder(&picked, app_context)? else {
         return Err(away(&picked));
     };
-    if !quitting {
+    if !stand_in {
         carry_over(db, app_context, &folder, &device);
     }
-    // Quitting also reads the daily ones of the data folder, where they go
-    // unless the player picked another.
-    let kinds: &[&Kind] = if quitting {
-        &[&DAILY, &QUIT]
+    // The data folder standing in also holds the daily ones, unless the
+    // player picked another folder.
+    let (kinds, kind): (&[&Kind], _) = if stand_in {
+        (&[&DAILY, &QUIT], &QUIT)
     } else {
-        &[&DAILY]
+        (&[&DAILY], &DAILY)
     };
     let fresh = made_lately || newest_age(&folder, &device, kinds).is_some_and(|age| age < min_age);
     let newest = newest_among(&folder, &device, kinds);
@@ -352,7 +363,7 @@ fn back_up(
     // once it is back.
     let (made, copied) = match &due {
         Due::Taken(taken) => {
-            let made = write_daily(db, app_context, &folder, taken, quitting)?;
+            let made = write_daily(db, app_context, &folder, taken, kind, quitting)?;
             let copied = made
                 .as_ref()
                 .map(|summary| PathBuf::from(&summary.backup_path));
@@ -367,15 +378,25 @@ fn back_up(
         Due::Fresh => (None, newest),
     };
     drop(due);
-    if !quitting {
+    if !stand_in {
         drop_left_behind(&folder, app_context, &device);
     }
     // A sync folder that does not answer must hold up no other backup.
     drop(running);
+    // A backup on quit that waits for its folder goes to the sync folder as
+    // the daily one it becomes.
     if !quitting && let Some(copied) = copied {
         copy_to_sync_folder(db, &copied);
     }
     Ok(made)
+}
+
+/// Whether this run, else the backup history, says the newest daily backup
+/// of `device` was made less than `min_age` ago, see `daily_finished_within`
+/// and `noted_within`.
+fn daily_made_within(db: &Database, app_dir: &Path, device: &str, min_age: Duration) -> bool {
+    daily_finished_within(app_dir, device, min_age)
+        .unwrap_or_else(|| noted_within(db, device, min_age))
 }
 
 /// What a daily backup starts from, see `take_if_due`.
@@ -432,15 +453,16 @@ fn take_if_due(
 /// in place and after, and such a backup is deleted once it is let go. A
 /// crash between leaves a true backup of what this PC held before the
 /// restore. Play since it was taken goes into the next one. The lock of the
-/// folder, see `running_in`, is held. On quit it is a backup on quit.
+/// folder, see `running_in`, is held. It is a backup of `kind`, the daily
+/// sort or one on quit, and quitting never waits for the ledger lock.
 fn write_daily(
     db: &Database,
     app_context: &AppContext,
     folder: &Path,
     taken: &Taken,
+    kind: &Kind,
     quitting: bool,
 ) -> Result<Option<LocalBackupSummary>> {
-    let kind = if quitting { &QUIT } else { &DAILY };
     let device = taken.device_id();
     let previous = newest_among(folder, device, &KINDS);
     let written = taken.write(folder, kind.prefix, previous.as_deref())?;
@@ -491,50 +513,39 @@ fn left_out(still_this_pc: Option<bool>) -> Option<&'static str> {
     }
 }
 
-/// Carries the newest backup on quit of `device`, which waits in the data
-/// folder, into `folder`, the one daily backups go to, as a daily one,
-/// unless that holds a newer one or one that holds the same, then deletes
-/// the backups on quit. In the data folder itself it is renamed, into
-/// another folder copied and checked, and the history follows it. One that
-/// could not be carried waits for the next check. The lock of `folder` is
-/// held, and the data folder is tidied to delete them, see `TIDYING`.
+/// Carries the backups on quit of `device`, which wait in the data folder,
+/// into `folder`, the one daily backups go to, as daily ones, oldest first,
+/// each unless that holds a newer one or one that holds the same, then
+/// deletes the backups on quit. Several wait after checks that kept out of
+/// a folder macOS asks about. In the data folder itself each is renamed,
+/// into another folder copied and checked, and the history follows it. One
+/// that could not be carried waits with the rest for the next check. The
+/// lock of `folder` is held, and the data folder is tidied to delete them,
+/// see `TIDYING`.
 fn carry_over(db: &Database, app_context: &AppContext, folder: &Path, device: &str) {
     let data = app_context.app_dir.join(AUTO_BACKUP_DIR);
     let quits: Vec<PathBuf> = backups_of(&data, &QUIT)
         .into_iter()
         .filter(|backup| made_by(backup, device))
         .collect();
-    let Some(quit) = quits.last() else {
+    if quits.is_empty() {
         return;
-    };
-    let newest = newest_of(folder, device, &DAILY);
-    let newer_there = newest
-        .as_deref()
-        .is_some_and(|newest| place_of(newest) >= place_of(quit));
-    let held_there = fingerprint_of(quit)
-        .is_some_and(|holds| newest.as_deref().and_then(fingerprint_of) == Some(holds));
-    if !newer_there && !held_there {
-        let carried = if same_folder(folder, &data) {
-            // A repair of the data folder never meets it halfway renamed.
-            let _tidying = tidying(&data);
-            renamed_daily(quit)
-        } else {
-            super::carry(quit, folder, DAILY.prefix, newest.as_deref())
-        };
-        match carried {
+    }
+    let mut newest = newest_of(folder, device, &DAILY);
+    let mut carried_any = false;
+    for quit in &quits {
+        let newer_there = newest
+            .as_deref()
+            .is_some_and(|newest| place_of(newest) >= place_of(quit));
+        let held_there = fingerprint_of(quit)
+            .is_some_and(|holds| newest.as_deref().and_then(fingerprint_of) == Some(holds));
+        if newer_there || held_there {
+            continue;
+        }
+        match carry_one(db, &data, folder, quit, newest.as_deref()) {
             Ok(carried) => {
-                info!("carried the backup on quit to {}", carried.display());
-                let finished = lock(&FINISHED).get(quit).cloned();
-                if let Some(at) = finished {
-                    note_finished(&carried, at);
-                }
-                if let Err(error) = backup_snapshots::repoint(
-                    db,
-                    &quit.to_string_lossy(),
-                    &carried.to_string_lossy(),
-                ) {
-                    warn!("the backup history still names the backup on quit: {error}");
-                }
+                newest = Some(carried);
+                carried_any = true;
             }
             Err(error) => {
                 warn!(
@@ -546,19 +557,48 @@ fn carry_over(db: &Database, app_context: &AppContext, folder: &Path, device: &s
             }
         }
     }
+    if carried_any {
+        prune_to(folder, &DAILY, device, DAILY.keep, newest.as_deref());
+    }
     for quit in &quits {
         super::remove_backup_dir(quit);
     }
 }
 
+/// Carries the backup on quit `quit` into `folder` as a daily one, linking
+/// the images it shares with `previous`, and points the history at it.
+fn carry_one(
+    db: &Database,
+    data: &Path,
+    folder: &Path,
+    quit: &Path,
+    previous: Option<&Path>,
+) -> Result<PathBuf> {
+    let carried = if same_folder(folder, data) {
+        // A repair of the data folder never meets it halfway renamed.
+        let _tidying = tidying(data);
+        renamed_daily(quit)
+    } else {
+        super::carry(quit, folder, DAILY.prefix, previous)
+    }?;
+    info!("carried the backup on quit to {}", carried.display());
+    let finished = lock(&FINISHED).get(quit).cloned();
+    if let Some(at) = finished {
+        note_finished(&carried, at);
+    }
+    if let Err(error) =
+        backup_snapshots::repoint(db, &quit.to_string_lossy(), &carried.to_string_lossy())
+    {
+        warn!("the backup history still names the backup on quit: {error}");
+    }
+    Ok(carried)
+}
+
 /// Renames the backup on quit `quit` to a daily one in its folder.
 fn renamed_daily(quit: &Path) -> Result<PathBuf> {
-    let stamp = quit
-        .file_name()
-        .and_then(|name| name.to_str())
-        .and_then(|name| name.strip_prefix(QUIT.prefix))
-        .ok_or_else(|| VaultimeError::Backup("not a backup on quit".into()))?;
-    let daily = quit.with_file_name(format!("{}{stamp}", DAILY.prefix));
+    let name =
+        daily_name(quit).ok_or_else(|| VaultimeError::Backup("not a backup on quit".into()))?;
+    let daily = quit.with_file_name(name);
     fs::rename(quit, &daily).map_err(|error| {
         VaultimeError::Backup(format!("could not rename the backup on quit: {error}"))
     })?;
@@ -687,11 +727,28 @@ fn free_ledger(db: &Database) -> Option<super::LedgerMoves<'_>> {
 }
 
 /// Copies an automatic backup into the sync folder, if one is set. One that
-/// is away, like a NAS that is off, gets a backup at a later check.
+/// is away, like a NAS that is off, or one macOS asks about while the window
+/// never showed, gets a backup at a later check.
 fn copy_to_sync_folder(db: &Database, backup: &Path) {
-    if let Err(error) = super::folder::publish(db, backup) {
+    if super::folder::waits(db) {
+        info!("the sync folder waits until the window showed");
+        return;
+    }
+    let as_daily = daily_name(backup);
+    let published = match &as_daily {
+        Some(name) => super::folder::publish_as(db, backup, name),
+        None => super::folder::publish(db, backup),
+    };
+    if let Err(error) = published {
         warn!("could not copy the backup into the sync folder: {error}");
     }
+}
+
+/// The name of the daily backup the backup on quit `backup` becomes once
+/// carried, none for another sort.
+fn daily_name(backup: &Path) -> Option<String> {
+    let stamp = backup.file_name()?.to_str()?.strip_prefix(QUIT.prefix)?;
+    Some(format!("{}{stamp}", DAILY.prefix))
 }
 
 /// Saves a backup before a merge in the data folder, also when daily backups
@@ -826,7 +883,7 @@ pub(crate) fn back_up_now(
         let sequence = next_in_line(&app_context.app_dir, seen)?;
         Taken::take(db, asset_manager, app_context, fingerprint, sequence)?
     };
-    write_daily(db, app_context, &folder, &taken, false)?.ok_or_else(restored_meanwhile)
+    write_daily(db, app_context, &folder, &taken, &DAILY, false)?.ok_or_else(restored_meanwhile)
 }
 
 /// What a daily backup that had to be made says when a restore came while
@@ -886,7 +943,7 @@ pub fn back_up_to_sync_folder(
         )?
     };
     let backup = match &due {
-        Due::Taken(taken) => write_daily(db, app_context, &folder, taken, false)?
+        Due::Taken(taken) => write_daily(db, app_context, &folder, taken, &DAILY, false)?
             .map(|summary| PathBuf::from(summary.backup_path))
             .ok_or_else(restored_meanwhile)?,
         Due::Unchanged | Due::Fresh => newest.ok_or_else(restored_meanwhile)?,
@@ -2724,6 +2781,132 @@ mod tests {
             .unwrap()
             .unwrap();
         assert!(failed_check(&pc.db, &pc.context.app_dir).is_none());
+    }
+
+    #[test]
+    fn guarded_folder_waits_for_window() {
+        let pc = crate::backup::testing::Pc::new("desktop");
+        let picked = picked_folder(&pc);
+        let sync = pc.context.app_dir.join("iCloud Drive");
+        fs::create_dir_all(&sync).unwrap();
+        settings::set_setting(
+            &pc.db,
+            crate::constants::SYNC_FOLDER_SETTING,
+            &sync.to_string_lossy(),
+        )
+        .unwrap();
+        guarded::guard_for_test(&picked);
+        guarded::guard_for_test(&sync);
+        let game = pc.game("Hades", None);
+        pc.play(&game, 30);
+        let untouched = |folder: &Path| fs::read_dir(folder).unwrap().next().is_none();
+
+        // The login item started Vaultime, whose window never showed, so the
+        // backup waits in the data folder.
+        let waiting = back_up_at_start(&pc.db, &pc.assets, &pc.context)
+            .unwrap()
+            .unwrap();
+        let data = pc.context.app_dir.join(AUTO_BACKUP_DIR);
+        assert_eq!(
+            newest_of(&data, "desktop", &QUIT),
+            Some(PathBuf::from(&waiting.backup_path))
+        );
+        assert!(untouched(&picked) && untouched(&sync));
+        // A day later the window still never showed.
+        pc.play(&game, 10);
+        let next = back_up_if_due(&pc.db, &pc.assets, &pc.context, Duration::ZERO)
+            .unwrap()
+            .unwrap();
+        assert_eq!(backups_of(&data, &QUIT).len(), 2);
+        assert!(untouched(&picked) && untouched(&sync));
+
+        // Once it showed, the next check carries both there.
+        guarded::note_window_shown();
+        assert!(
+            back_up_if_due(&pc.db, &pc.assets, &pc.context, AUTO_BACKUP_INTERVAL)
+                .unwrap()
+                .is_none()
+        );
+        let carried: Vec<String> = backups_of(&picked, &DAILY)
+            .iter()
+            .map(|backup| super::super::read_manifest(backup).unwrap().backup_id)
+            .collect();
+        assert_eq!(carried, [waiting.backup_id, next.backup_id]);
+        assert!(backups_of(&data, &QUIT).is_empty());
+        assert!(!untouched(&sync), "the sync folder got its copy");
+    }
+
+    #[test]
+    fn waiting_backup_reaches_sync_folder() {
+        let pc = crate::backup::testing::Pc::new("desktop");
+        let picked = picked_folder(&pc);
+        let sync = pc.context.app_dir.join("Sync");
+        fs::create_dir_all(&sync).unwrap();
+        settings::set_setting(
+            &pc.db,
+            crate::constants::SYNC_FOLDER_SETTING,
+            &sync.to_string_lossy(),
+        )
+        .unwrap();
+        // Only the folder of the daily backups is one macOS asks about.
+        guarded::guard_for_test(&picked);
+        let game = pc.game("Hades", None);
+        pc.play(&game, 30);
+        let synced = || -> Vec<String> {
+            let own = sync.join(crate::constants::SYNC_DIR).join("desktop");
+            fs::read_dir(own).map_or_else(
+                |_| Vec::new(),
+                |entries| {
+                    entries
+                        .filter_map(std::result::Result::ok)
+                        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+                        .filter(|name| name.starts_with(DAILY.prefix))
+                        .collect()
+                },
+            )
+        };
+
+        let waiting = back_up_at_start(&pc.db, &pc.assets, &pc.context)
+            .unwrap()
+            .unwrap();
+        let name = daily_name(Path::new(&waiting.backup_path)).unwrap();
+        assert_eq!(synced(), std::slice::from_ref(&name));
+
+        // Carried later under that name, it is not copied twice.
+        guarded::note_window_shown();
+        back_up_if_due(&pc.db, &pc.assets, &pc.context, AUTO_BACKUP_INTERVAL).unwrap();
+        assert_eq!(synced(), [name]);
+    }
+
+    #[test]
+    fn guarded_sync_copy_waits_for_window() {
+        let pc = crate::backup::testing::Pc::new("desktop");
+        let sync = pc.context.app_dir.join("iCloud Drive");
+        fs::create_dir_all(&sync).unwrap();
+        settings::set_setting(
+            &pc.db,
+            crate::constants::SYNC_FOLDER_SETTING,
+            &sync.to_string_lossy(),
+        )
+        .unwrap();
+        guarded::guard_for_test(&sync);
+        let game = pc.game("Hades", None);
+        pc.play(&game, 30);
+        let untouched = || fs::read_dir(&sync).unwrap().next().is_none();
+
+        // The daily backup goes to the data folder, and its copy waits.
+        back_up_if_due(&pc.db, &pc.assets, &pc.context, Duration::ZERO)
+            .unwrap()
+            .unwrap();
+        assert!(untouched());
+
+        guarded::note_window_shown();
+        assert!(
+            back_up_if_due(&pc.db, &pc.assets, &pc.context, AUTO_BACKUP_INTERVAL)
+                .unwrap()
+                .is_none()
+        );
+        assert!(!untouched(), "the sync folder got its copy");
     }
 
     #[test]

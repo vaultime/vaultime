@@ -113,6 +113,13 @@ fn picked(db: &Database) -> Option<PathBuf> {
     (!picked.is_empty()).then(|| PathBuf::from(picked))
 }
 
+/// Whether the work Vaultime does by itself keeps out of the sync folder for
+/// now, as one macOS asks about waits until the window showed, see
+/// `guarded`.
+pub fn waits(db: &Database) -> bool {
+    picked(db).is_some_and(|picked| !super::guarded::may_reach(&picked))
+}
+
 /// The folder backups sync in: `Vaultime` in the folder the player picked,
 /// or the picked folder itself when it has that name, as when a second PC
 /// picks the folder the first one made. None without a sync folder.
@@ -198,22 +205,29 @@ pub(super) fn is_checksum(text: &str) -> bool {
 /// drive that is away does not fill up here instead. A failure is kept for
 /// `publish_problem`.
 pub fn publish(db: &Database, backup: &Path) -> Result<()> {
-    publish_taking(db, backup, false)
+    publish_taking(db, backup, None, false)
+}
+
+/// `publish` of the backup on quit in `backup` under `name`, that of the
+/// daily backup it becomes once carried, as while the folder of the daily
+/// ones waits.
+pub fn publish_as(db: &Database, backup: &Path, name: &str) -> Result<()> {
+    publish_taking(db, backup, Some(name), false)
 }
 
 /// `publish` as when the player picks the sync folder: this PC's folder
 /// there becomes this copy's again, also from another copy of Vaultime that
 /// put backups into it as this PC, which stops then, see `note_published`.
 pub fn take_and_publish(db: &Database, backup: &Path) -> Result<()> {
-    publish_taking(db, backup, true)
+    publish_taking(db, backup, None, true)
 }
 
-fn publish_taking(db: &Database, backup: &Path, take: bool) -> Result<()> {
+fn publish_taking(db: &Database, backup: &Path, name: Option<&str>, take: bool) -> Result<()> {
     let _publishing = PUBLISHING.lock().unwrap_or_else(PoisonError::into_inner);
     let Some(picked) = picked(db) else {
         return Ok(());
     };
-    let published = copy_into(db, &picked, backup, take);
+    let published = copy_into(db, &picked, backup, name, take);
     let mut problems = PUBLISH_PROBLEMS
         .lock()
         .unwrap_or_else(PoisonError::into_inner);
@@ -276,7 +290,13 @@ pub fn publish_problem(db: &Database) -> Option<String> {
     ))
 }
 
-fn copy_into(db: &Database, picked: &Path, backup: &Path, take: bool) -> Result<()> {
+fn copy_into(
+    db: &Database,
+    picked: &Path,
+    backup: &Path,
+    name: Option<&str>,
+    take: bool,
+) -> Result<()> {
     if !picked.is_dir() {
         return Err(VaultimeError::Backup(format!(
             "the sync folder {} is not there",
@@ -288,9 +308,8 @@ fn copy_into(db: &Database, picked: &Path, backup: &Path, take: bool) -> Result<
         return Ok(());
     }
     let own = pc_folder(&root_in(picked), &manifest.source_device_id)?;
-    let name = backup
-        .file_name()
-        .and_then(|name| name.to_str())
+    let name = name
+        .or_else(|| backup.file_name().and_then(|name| name.to_str()))
         .filter(|name| name.starts_with(&format!("{AUTO_BACKUP_PREFIX}-")))
         .ok_or_else(|| {
             VaultimeError::Backup("only automatic backups go to the sync folder".into())
@@ -890,6 +909,9 @@ fn images_still_coming(device_id: &str, manifest: &LocalBackupManifest, artwork:
 /// knows, as images a sync service brought only after the merge or restore
 /// that wanted them, also when no newer backup comes. Returns how many came.
 pub fn fill_in_images(db: &Database, asset_manager: &AssetManager) -> usize {
+    if waits(db) {
+        return 0;
+    }
     let (Some(root), Ok(known)) = (root(db), devices::list_devices(db)) else {
         return 0;
     };
@@ -1085,6 +1107,9 @@ pub fn merge_due(
     asset_manager: &AssetManager,
     app_context: &AppContext,
 ) -> Result<Vec<AutoMerge>> {
+    if waits(db) {
+        return Ok(Vec::new());
+    }
     let _staging = staging();
     let pcs = list_pcs(db)?;
     let here = merge::db_key(db);
@@ -1891,6 +1916,28 @@ mod tests {
     }
 
     #[test]
+    fn guarded_sync_folder_waits() {
+        let (laptop, desktop, root) = two_pcs();
+        let game = laptop.game("Hades", Some("1145360"));
+        laptop.play(&game, 30);
+        publish(&laptop.db, &back_up(&laptop)).unwrap();
+        laptop.act();
+        let keys = ledger::own_keys().unwrap();
+        desktop.act();
+        desktop
+            .db
+            .with_conn(|conn| ledger::trust_keys(conn, "laptop", &keys))
+            .unwrap();
+        super::super::guarded::guard_for_test(root.parent().unwrap());
+
+        let due = || merge_due(&desktop.db, &desktop.assets, &desktop.context).unwrap();
+        assert!(due().is_empty(), "the window never showed");
+        super::super::guarded::note_window_shown();
+        let done = due();
+        assert_eq!((done.len(), done[0].outcome), (1, "merged"));
+    }
+
+    #[test]
     fn a_backup_with_a_new_key_is_tried_again_once_the_key_counts() {
         let (laptop, desktop, _root) = two_pcs();
         let game = laptop.game("Hades", None);
@@ -2261,6 +2308,11 @@ mod tests {
         // Without a newer backup, the next look brings it, and the library
         // reads again to show it.
         fs::remove_file(&cover).unwrap();
+        // Not while macOS would ask for the folder from a Vaultime whose
+        // window never showed.
+        super::super::guarded::guard_for_test(&shared);
+        assert_eq!(fill_in_images(&desktop.db, &desktop.assets), 0);
+        super::super::guarded::note_window_shown();
         let revision = desktop.db.revision();
         assert_eq!(fill_in_images(&desktop.db, &desktop.assets), 1);
         assert_eq!(fs::read(&cover).unwrap(), b"cover");

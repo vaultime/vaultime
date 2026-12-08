@@ -133,6 +133,11 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         keep_out_of_app_nap();
         crate::platform::activity::watch_front_app();
     }
+    // The window shows at the end of the setup unless the login item started
+    // Vaultime, so the first backup goes where the player picked.
+    if !tray::started_minimized() {
+        crate::backup::guarded::note_window_shown();
+    }
     boot::start_automatic_backups(Arc::clone(&database), core.assets(), core.context.clone());
     boot::start_backfills(app.handle().clone(), Arc::clone(&database), core.assets());
 

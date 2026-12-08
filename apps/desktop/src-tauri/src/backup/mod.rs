@@ -8,6 +8,7 @@ pub mod cloud_merge;
 pub mod crypto;
 pub(crate) mod fingerprint;
 pub mod folder;
+pub mod guarded;
 pub mod merge;
 pub mod packed;
 pub mod paired;
