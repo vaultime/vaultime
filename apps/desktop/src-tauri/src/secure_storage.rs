@@ -647,6 +647,34 @@ mod tests {
     const ACCOUNT: &str = "account-1";
     const PASSPHRASE: &str = "correct horse battery staple";
 
+    #[test]
+    fn late_answer_keeps_newer() {
+        let account = "test-turns";
+        forget_held();
+        // What this run holds, as a read the store turns away answers.
+        let held = || {
+            lock_quietly(true);
+            let held = quietly(|| read(account));
+            lock_quietly(false);
+            held.unwrap()
+        };
+        // A read that began before a write ended answers after it, with
+        // what the store held before.
+        let began = next_turn();
+        write(account, "new").unwrap();
+        hold(account, began, Some("old".into()));
+        assert_eq!(held().as_deref(), Some("new"));
+        // One that began after it counts.
+        let began = next_turn();
+        hold(account, began, Some("newer".into()));
+        assert_eq!(held().as_deref(), Some("newer"));
+        // So does a removal that ended after a read began.
+        let began = next_turn();
+        remove(account).unwrap();
+        hold(account, began, Some("newer".into()));
+        assert_eq!(held(), None);
+    }
+
     // Writes to the real OS credential store, so it only runs on request:
     // cargo test -- --ignored os_credential_store
     #[test]
