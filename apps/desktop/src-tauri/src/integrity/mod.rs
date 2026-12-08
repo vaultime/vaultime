@@ -3,6 +3,7 @@
 
 //! Session event hashing, chain validation and trust scoring.
 
+mod clock_steps;
 pub mod ledger;
 
 use std::borrow::Cow;
@@ -271,7 +272,8 @@ fn chain_problem(session: &Session, events: &[SessionEvent]) -> Option<&'static 
     let problem = check_time_range(session, events, &fields)
         .or_else(|| check_after_close(events))
         .or_else(|| check_status_history(events, &fields, added_by_hand))
-        .or_else(|| check_corrections(events));
+        .or_else(|| check_corrections(events))
+        .or_else(|| clock_steps::check_clock_steps(events));
     if problem.is_some() {
         return problem;
     }

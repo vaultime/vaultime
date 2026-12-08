@@ -27,6 +27,7 @@ There is no Verified label. Vaultime saves it for a check done by a server, and 
 
 - The system clock was set back or ahead while the game ran, by more than two minutes in all besides a second and 500 millionths of the session's time, also while the PC slept. Smaller changes, as when Windows sets the clock right by a few seconds, are noted in the session's log and keep it Local, see [When the clock changes](counting.md#when-the-clock-changes).
 - Vaultime's steady clock ran ahead of the clock that keeps running through sleep, which counts all the time it counts.
+- The changes of the clock the session's log notes do not add up, or passed two minutes in all without the label.
 - The session's log or its totals were changed outside Vaultime, so they no longer match.
 - The session names another game or another PC than when it started.
 - Something was added to the session after it ended, other than a correction.

@@ -6,7 +6,7 @@ Each session keeps a log that only grows, and each PC keeps a signed ledger over
 
 A session is not a single number that gets overwritten. It is a list of events: tracking started, the times saved along the way, sleep left out, changes of the system clock, the end, and later any correction you make. Each event carries a fingerprint of the one before it, so the events form a chain. The session's totals must match its newest event that counts time.
 
-Changing an event, removing one or editing the totals breaks the chain or the match, and the session turns [Suspicious](trust-labels.md). Corrections are events too. They name the old values and your reason, so nothing is overwritten without a trace. The event log on a game's page shows the newest events of its sessions, without the times saved along the way.
+Changing an event, removing one or editing the totals breaks the chain or the match, and the session turns [Suspicious](trust-labels.md). A change of the system clock is noted with its size, and the check adds those sizes up again, so a session whose changes passed two minutes in all without the label fails too. Corrections are events too. They name the old values and your reason, so nothing is overwritten without a trace. The event log on a game's page shows the newest events of its sessions, without the times saved along the way.
 
 ## The ledger
 

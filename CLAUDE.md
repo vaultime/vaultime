@@ -449,7 +449,8 @@ Core entities: `Game`, `GameAsset`, `Session`, `SessionEvent`, `Device`,
   `CLOCK_OFFSET_MAX_MS` or less in all, a limit its start names,
   and a monotonic clock that runs ahead of the clock that counts through
   sleep flags it. A session ends by that clock, so no step no event notes
-  reaches its end.
+  reaches its end. The chain check repeats that judgement from the events
+  of a session whose start names the limit (`integrity/clock_steps.rs`).
 - Expect suspend and resume, crashes and unclear process exits.
 - Keep debug visibility high. Tracking correctness is the biggest product
   risk.

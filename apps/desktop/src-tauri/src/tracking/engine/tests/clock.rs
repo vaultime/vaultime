@@ -570,3 +570,56 @@ fn trim_cuts_the_later_time() {
         ]
     );
 }
+
+/// Why the session's record fails its checks as it stands, if it does.
+fn check(d: &Driven) -> Option<String> {
+    d.f.db
+        .with_conn(|conn| {
+            let session =
+                sessions::stored_session(conn, &d.f.session_id).map_err(crate::db::repo::map_db)?;
+            integrity::validate_session_history(conn, &session)
+        })
+        .unwrap()
+}
+
+#[test]
+fn tracked_steps_pass_check() {
+    // Small corrections, back and ahead.
+    let mut d = driven().with_boot_clock();
+    d.awake_ticks(2);
+    d.set_clock(seconds(-3)).unwrap();
+    d.set_clock(seconds(3)).unwrap();
+    d.awake_ticks(2);
+    assert_eq!(check(&d), None);
+    end_and_place(&mut d);
+    assert_eq!(check(&d), None);
+
+    // A large step back with its flag.
+    let mut d = driven().with_boot_clock();
+    d.awake_ticks(12);
+    d.set_clock(chrono::Duration::minutes(-30)).unwrap();
+    d.awake_ticks(2);
+    end_and_place(&mut d);
+    assert_eq!(check(&d), None);
+
+    // A step inside a sleep past the limit, one within it, and drift that
+    // stays unnoted.
+    for step in [chrono::Duration::hours(-3), seconds(40), seconds(2)] {
+        let mut d = driven().with_boot_clock();
+        d.awake_ticks(2);
+        let slept = Duration::from_hours(1);
+        let wall = chrono::Duration::from_std(slept + POLL_INTERVAL).unwrap() + step;
+        d.clock_tick(POLL_INTERVAL, slept + POLL_INTERVAL, slept, wall)
+            .unwrap();
+        d.awake_ticks(2);
+        assert_eq!(check(&d), None);
+    }
+
+    // Small steps that add up, noted as they did until flagged.
+    let mut d = driven().with_boot_clock();
+    while is_local(&d) {
+        d.set_clock(chrono::Duration::milliseconds(-900)).unwrap();
+    }
+    d.awake_ticks(2);
+    assert_eq!(check(&d), None);
+}
