@@ -274,7 +274,9 @@ fn back_up(
     };
     // Made and read outside the ledger lock, as a folder that is away or a
     // share that stops answering may take long to say so.
-    let folder = made_folder(picked, app_context)?;
+    let Some(folder) = made_folder(&picked, app_context)? else {
+        return Err(away(&picked));
+    };
     if !quitting {
         carry_over(db, app_context, &folder, &device);
     }
@@ -744,7 +746,8 @@ pub(crate) fn back_up_now(
     asset_manager: &AssetManager,
     app_context: &AppContext,
 ) -> Result<LocalBackupSummary> {
-    let folder = made_folder(folder(db, &app_context.app_dir), app_context)?;
+    let picked = folder(db, &app_context.app_dir);
+    let folder = made_folder(&picked, app_context)?.ok_or_else(|| away(&picked))?;
     let _running = running_in(&folder);
     let taken = {
         let _ledger = super::ledger_moves(db);
@@ -766,17 +769,28 @@ fn restored_meanwhile() -> VaultimeError {
 /// picks one, so the other PCs find this one right away: the newest while it
 /// holds what the database holds, else a new one. This PC's folder there
 /// becomes this copy's again, see `folder::take_and_publish`. Returns the one
-/// copied.
+/// copied, none while the folder of automatic backups is on a drive that is
+/// away, which leaves the copy to the next check that reaches it, while the
+/// folder there becomes this copy's again now and the Sync folder section
+/// says the copy waits.
 pub fn back_up_to_sync_folder(
     db: &Database,
     asset_manager: &AssetManager,
     app_context: &AppContext,
-) -> Result<PathBuf> {
+) -> Result<Option<PathBuf>> {
     let picked = folder(db, &app_context.app_dir);
     let running = running_in(&picked);
     // Made and read outside the ledger lock, as a folder that is away or a
     // share that stops answering may take long to say so.
-    let folder = made_folder(picked, app_context)?;
+    let Some(folder) = made_folder(&picked, app_context)? else {
+        let why = format!(
+            "it waits until the folder for automatic backups, {}, is there again",
+            picked.display()
+        );
+        info!("{why}");
+        super::folder::take_while_waiting(db, &why)?;
+        return Ok(None);
+    };
     let device = this_pc()?;
     let newest = newest_of(&folder, &device, &DAILY);
     let noted = newest.as_deref().and_then(fingerprint_of);
@@ -803,20 +817,27 @@ pub fn back_up_to_sync_folder(
     // must hold up no other backup.
     drop(running);
     super::folder::take_and_publish(db, &backup)?;
-    Ok(backup)
+    Ok(Some(backup))
 }
 
 /// `folder`, the one daily backups go to, made when it is the one in the
-/// data folder. One the player picked is never made, so a drive that is away
-/// does not fill up the system disk instead, as a Mac would under `/Volumes`.
-fn made_folder(folder: PathBuf, app_context: &AppContext) -> Result<PathBuf> {
+/// data folder, none for one the player picked that is not there. One the
+/// player picked is never made, so a drive that is away does not fill up
+/// the system disk instead, as a Mac would under `/Volumes`.
+fn made_folder(folder: &Path, app_context: &AppContext) -> Result<Option<PathBuf>> {
     if folder != app_context.app_dir.join(AUTO_BACKUP_DIR) && !folder.is_dir() {
-        return Err(VaultimeError::Backup(format!(
-            "the folder for automatic backups, {}, is not there, as when its drive is away",
-            folder.display()
-        )));
+        return Ok(None);
     }
-    made(folder)
+    made(folder.to_path_buf()).map(Some)
+}
+
+/// Why daily backups cannot go to `folder`, one the player picked that is
+/// not there.
+fn away(folder: &Path) -> VaultimeError {
+    VaultimeError::Backup(format!(
+        "the folder for automatic backups, {}, is not there, as when its drive is away",
+        folder.display()
+    ))
 }
 
 /// The folder in Vaultime's data folder for the backups that stay with this
@@ -1595,6 +1616,48 @@ mod tests {
             .collect();
         assert_eq!(left.len(), 1, "{left:?}");
         assert!(super::super::checks_out(&left[0]));
+    }
+
+    #[test]
+    fn a_sync_folder_picked_while_the_backup_drive_is_away_is_taken_back_and_waits() {
+        let pc = crate::backup::testing::Pc::new("desktop");
+        let picked = picked_folder(&pc);
+        let game = pc.game("Hades", None);
+        pc.play(&game, 30);
+        let sync = pc.context.app_dir.join("Dropbox");
+        fs::create_dir_all(&sync).unwrap();
+        settings::set_setting(
+            &pc.db,
+            crate::constants::SYNC_FOLDER_SETTING,
+            &sync.to_string_lossy(),
+        )
+        .unwrap();
+        let copied = back_up_to_sync_folder(&pc.db, &pc.assets, &pc.context)
+            .unwrap()
+            .unwrap();
+        let mine = super::super::folder::root(&pc.db).unwrap().join("desktop");
+        // Another copy that runs as this PC put a backup there since.
+        let theirs = mine.join("vaultime-auto-29991231T000000000Z");
+        fs::create_dir_all(&theirs).unwrap();
+        fs::write(theirs.join(BACKUP_MANIFEST_FILE), b"{}").unwrap();
+
+        // The player picks the folder again while the backup drive is away.
+        let away = picked.with_file_name("nas-away");
+        fs::rename(&picked, &away).unwrap();
+        let copied_away = back_up_to_sync_folder(&pc.db, &pc.assets, &pc.context).unwrap();
+        assert_eq!(copied_away, None);
+        let problem = super::super::folder::publish_problem(&pc.db).unwrap();
+        assert!(problem.contains("waits until"), "{problem}");
+
+        fs::rename(&away, &picked).unwrap();
+        pc.play(&game, 10);
+        let made = back_up_if_due(&pc.db, &pc.assets, &pc.context, Duration::ZERO)
+            .unwrap()
+            .unwrap();
+        assert_eq!(super::super::folder::publish_problem(&pc.db), None);
+        let made = Path::new(&made.backup_path).file_name().unwrap();
+        assert!(mine.join(made).is_dir());
+        assert_ne!(Path::new(made), copied.file_name().map(Path::new).unwrap());
     }
 
     #[test]

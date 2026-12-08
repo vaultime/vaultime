@@ -220,6 +220,39 @@ fn publish_taking(db: &Database, backup: &Path, take: bool) -> Result<()> {
     published
 }
 
+/// Takes this PC's folder in the sync folder back for this copy, as picking
+/// the folder does, while no backup can go there yet, and says `why` until
+/// one does, see `publish_problem`.
+pub fn take_while_waiting(db: &Database, why: &str) -> Result<()> {
+    let _publishing = PUBLISHING.lock().unwrap_or_else(PoisonError::into_inner);
+    let Some(picked) = picked(db) else {
+        return Ok(());
+    };
+    PUBLISH_PROBLEMS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .insert(picked.clone(), why.to_owned());
+    // A PC that holds nothing of its own copies nothing yet, see `copy_into`.
+    let device = {
+        let _ledger = super::ledger_moves(db);
+        if !super::holds_own(db)? {
+            return Ok(());
+        }
+        ledger::this_device()?
+    };
+    let own = pc_folder(&root_in(&picked), &device)?;
+    let newest = backups_in(&own)
+        .last()
+        .and_then(|backup| Some(backup.file_name()?.to_str()?.to_owned()));
+    let record = db
+        .path()
+        .map(|path| path.with_file_name(SYNC_PUBLISHED_FILE));
+    match (newest, record) {
+        (Some(newest), Some(record)) => note_published(&record, &own, &newest, true),
+        _ => Ok(()),
+    }
+}
+
 /// Why this PC's newest backup did not reach the sync folder, while the
 /// last copy into it failed.
 pub fn publish_problem(db: &Database) -> Option<String> {
@@ -2217,13 +2250,15 @@ mod tests {
         let laptop = Pc::new("laptop");
         let root = sync_folder(&laptop, &laptop.context.app_dir.join("Dropbox"));
         played(&laptop);
-        let first =
-            auto::back_up_to_sync_folder(&laptop.db, &laptop.assets, &laptop.context).unwrap();
+        let first = auto::back_up_to_sync_folder(&laptop.db, &laptop.assets, &laptop.context)
+            .unwrap()
+            .unwrap();
         assert_eq!(backups_in(&root.join("laptop")).len(), 1);
 
         // Picked again with nothing new, the same backup goes in.
-        let again =
-            auto::back_up_to_sync_folder(&laptop.db, &laptop.assets, &laptop.context).unwrap();
+        let again = auto::back_up_to_sync_folder(&laptop.db, &laptop.assets, &laptop.context)
+            .unwrap()
+            .unwrap();
         assert_eq!(again, first);
         let daily = fs::read_dir(first.parent().unwrap()).unwrap().count();
         assert_eq!(daily, 1, "no second daily backup");

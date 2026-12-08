@@ -50,7 +50,8 @@ pub fn set_sync_folder(
             }
             let before = settings::get_setting(&db, SYNC_FOLDER_SETTING)?.unwrap_or_default();
             settings::set_setting(&db, SYNC_FOLDER_SETTING, path)?;
-            // A folder that takes no backup, like a full or read-only one, is not kept.
+            // A folder that takes no backup, like a full or read-only one, is not
+            // kept. One whose backup waits for a backup drive that is away is.
             if let Err(error) = auto::back_up_to_sync_folder(&db, &asset_manager, &app_context) {
                 settings::set_setting(&db, SYNC_FOLDER_SETTING, &before)?;
                 return Err(error);
