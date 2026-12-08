@@ -598,7 +598,7 @@ mod tests {
             app: pc.context.clone(),
             merged: Box::new(|| {}),
             noted: Box::new(|| {}),
-            home: Box::new(|| true),
+            home: Box::new(|| Ok(true)),
             networks: Box::new(Vec::new),
         });
         let stop = Arc::new(AtomicBool::new(false));

@@ -71,14 +71,18 @@ impl From<&Pin> for PairedDevice {
 }
 
 #[cfg(target_os = "android")]
-fn home_allowed<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> bool {
+fn home_allowed<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Result<bool> {
     crate::phone::network::home_allowed(app)
 }
 
 /// Only Android asks the player for the network at home.
 #[cfg(not(target_os = "android"))]
-fn home_allowed<R: tauri::Runtime>(_: &tauri::AppHandle<R>) -> bool {
-    true
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "Android's answer may fail, which a sync says"
+)]
+fn home_allowed<R: tauri::Runtime>(_: &tauri::AppHandle<R>) -> Result<bool> {
+    Ok(true)
 }
 
 #[cfg(target_os = "android")]
@@ -118,8 +122,8 @@ pub struct Local {
     /// Tells the pages that a sync's outcome was noted on its pin.
     pub noted: Box<dyn Fn() + Send + Sync>,
     /// Whether this device may reach devices at home now, which Android
-    /// 17 and later ask the player for.
-    pub home: Box<dyn Fn() -> bool + Send + Sync>,
+    /// 17 and later ask the player for, or why Android did not say.
+    pub home: Box<dyn Fn() -> Result<bool> + Send + Sync>,
     /// The networks at home this device is in now.
     pub networks: Box<dyn Fn() -> Vec<HomeNet> + Send + Sync>,
 }
@@ -171,11 +175,15 @@ pub fn introduction(db: &Database) -> Result<Introduction> {
     let device_id = ledger::this_device()?;
     let mut ledger_keys: Vec<String> = ledger::own_keys()?.into_iter().collect();
     ledger_keys.sort();
+    // A device without a name shows as what it is, while a database that
+    // fails stops the pairing rather than leave it nameless.
+    let name = match devices::get_device(db, &device_id) {
+        Ok(device) => device.name.unwrap_or_default(),
+        Err(VaultimeError::NotFound(_)) => String::new(),
+        Err(error) => return Err(error),
+    };
     Ok(Introduction {
-        name: devices::get_device(db, &device_id)
-            .ok()
-            .and_then(|device| device.name)
-            .unwrap_or_default(),
+        name,
         device_id,
         platform: std::env::consts::OS.into(),
         app_version: env!("CARGO_PKG_VERSION").into(),
@@ -454,10 +462,19 @@ fn sync_once(local: &Local, pin: &Pin, own: &wire::Key) -> Result<Done> {
     let since = paired::since(&local.db, &local.app.app_dir, &pin.device_id);
     // Android lets a dial without it only time out, which reads like a
     // computer that is away.
-    if !(local.home)() {
-        return Err(VaultimeError::Offline(
-            "Android keeps Vaultime from your computer at home. Allow Nearby devices for Vaultime in its settings.".into(),
-        ));
+    match (local.home)() {
+        Ok(true) => {}
+        Ok(false) => {
+            return Err(VaultimeError::Offline(
+                "Android keeps Vaultime from your computer at home. Allow Nearby devices for Vaultime in its settings.".into(),
+            ));
+        }
+        Err(error) => {
+            return Err(VaultimeError::Offline(format!(
+                "Android did not say whether Vaultime may reach your computer at home, so it does not look for it. Sync again in a moment. ({})",
+                error.user_message()
+            )));
+        }
     }
     let key = FindKey::new(&host_key, &wire::public_of(own));
     let (stream, found) = dial_host(local, pin, &key)?;

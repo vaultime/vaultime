@@ -59,7 +59,7 @@ impl Device {
                 counted.fetch_add(1, Ordering::SeqCst);
             }),
             noted: Box::new(|| {}),
-            home: Box::new(|| true),
+            home: Box::new(|| Ok(true)),
             networks: Box::new(Vec::new),
         });
         Self {
@@ -537,27 +537,58 @@ fn syncs_with_one_host_asked_for_at_once_take_turns() {
 }
 
 #[test]
-fn a_device_android_keeps_from_home_says_so_without_dialing() {
+fn android_block_stops_dial() {
+    type Home = Box<dyn Fn() -> crate::error::Result<bool> + Send + Sync>;
     let (_host, guest, listener) = paired([12; 32]);
-    let kept_away = Local {
-        db: Arc::clone(&guest.local.db),
-        assets: AssetManager::new(guest.local.app.app_dir.join(ASSET_CACHE_DIR)),
-        app: guest.local.app.clone(),
-        merged: Box::new(|| {}),
-        noted: Box::new(|| {}),
-        home: Box::new(|| false),
-        networks: Box::new(Vec::new),
-    };
-    guest.act();
-    let failed = device::sync_with(&kept_away, "host", Reading::Background).unwrap_err();
-    assert!(failed.user_message().contains("Allow Nearby devices"));
-    listener.set_nonblocking(true).unwrap();
-    assert!(listener.accept().is_err(), "the guest dialed");
-    let kept = pins::load(&guest.local.app.app_dir).unwrap();
-    assert_eq!(
-        kept.hosts().next().unwrap().last_error,
-        Some(failed.user_message())
+    let cases: [(Home, &str); 2] = [
+        (Box::new(|| Ok(false)), "Allow Nearby devices"),
+        (
+            Box::new(|| Err(VaultimeError::Cloud("no answer".into()))),
+            "Android did not say",
+        ),
+    ];
+    for (home, says) in cases {
+        let kept_away = Local {
+            db: Arc::clone(&guest.local.db),
+            assets: AssetManager::new(guest.local.app.app_dir.join(ASSET_CACHE_DIR)),
+            app: guest.local.app.clone(),
+            merged: Box::new(|| {}),
+            noted: Box::new(|| {}),
+            home,
+            networks: Box::new(Vec::new),
+        };
+        guest.act();
+        let failed = device::sync_with(&kept_away, "host", Reading::Background).unwrap_err();
+        assert!(failed.user_message().contains(says), "{failed}");
+        listener.set_nonblocking(true).unwrap();
+        assert!(listener.accept().is_err(), "the guest dialed");
+        let kept = pins::load(&guest.local.app.app_dir).unwrap();
+        assert_eq!(
+            kept.hosts().next().unwrap().last_error,
+            Some(failed.user_message())
+        );
+    }
+}
+
+#[test]
+fn failing_database_stops_pairing() {
+    let device = Device::new("nameless", [23; 32]);
+    device.act();
+    assert!(
+        !device::introduction(&device.local.db)
+            .unwrap()
+            .name
+            .is_empty()
     );
+    device
+        .local
+        .db
+        .with_conn(|conn| {
+            conn.execute_batch("PRAGMA foreign_keys = OFF; DROP TABLE devices;")
+                .map_err(map_db)
+        })
+        .unwrap();
+    assert!(device::introduction(&device.local.db).is_err());
 }
 
 #[test]
@@ -612,7 +643,7 @@ fn a_guest_that_finds_no_host_dials_nothing_and_says_what_to_check() {
             app: guest.local.app.clone(),
             merged: Box::new(|| {}),
             noted: Box::new(|| {}),
-            home: Box::new(|| true),
+            home: Box::new(|| Ok(true)),
             networks: Box::new(move || networks.clone()),
         };
         guest.act();
