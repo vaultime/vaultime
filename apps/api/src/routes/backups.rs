@@ -34,7 +34,7 @@ use crate::challenges::{Lock, Signed, signed_by_session};
 use crate::constants::{
     BYTES_PER_MIB, DOWNLOAD_CHUNK_BYTES, MAX_BACKUP_METADATA_BYTES, MAX_BLOB_IDS_PER_BACKUP,
     MAX_DEVICE_FIELD_CHARS, MAX_DEVICES_PER_ACCOUNT, SECS_PER_MINUTE, UNSTARTED_UPLOAD_SECS,
-    UPLOAD_IDLE_SECS, UPLOAD_WRITE_BUFFER_BYTES,
+    UPLOAD_DEADLINE_SECS, UPLOAD_IDLE_SECS, UPLOAD_WRITE_BUFFER_BYTES,
 };
 use crate::error::{AppError, AppResult};
 use crate::models::{
@@ -489,8 +489,35 @@ async fn find_backup(
 
 /// Streams the body to `path` and returns its size and SHA-256 hex digest. Returns `None` as soon
 /// as the body grows past `max_bytes`. The file is on disk once this returns, so a crash after the
-/// database calls it stored cannot leave it empty.
+/// database calls it stored cannot leave it empty. A body that pauses too long or does not
+/// arrive within `UPLOAD_DEADLINE_SECS` fails, as the account's upload lock waits for it.
 pub(super) async fn receive_body(
+    body: Body,
+    path: &Path,
+    max_bytes: i64,
+) -> AppResult<Option<(i64, String)>> {
+    let deadline = std::time::Duration::from_secs(UPLOAD_DEADLINE_SECS);
+    receive_within(body, path, max_bytes, deadline).await
+}
+
+/// `receive_body` with `deadline` for the whole body.
+async fn receive_within(
+    body: Body,
+    path: &Path,
+    max_bytes: i64,
+    deadline: std::time::Duration,
+) -> AppResult<Option<(i64, String)>> {
+    tokio::time::timeout(deadline, stream_to_file(body, path, max_bytes))
+        .await
+        .map_err(|_| {
+            let minutes = deadline.as_secs() / SECS_PER_MINUTE.unsigned_abs();
+            AppError::bad_request(format!(
+                "the upload did not finish within {minutes} minutes"
+            ))
+        })?
+}
+
+async fn stream_to_file(
     body: Body,
     path: &Path,
     max_bytes: i64,
@@ -1082,6 +1109,25 @@ mod tests {
                 .unwrap(),
             None
         );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn trickled_upload_times_out() {
+        let root = scratch_dir("trickle");
+        let path = root.join("upload.part");
+        // A byte well within each pause, for ever.
+        let trickle = futures_util::stream::unfold((), |()| async {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            Some((Ok::<_, std::io::Error>(Bytes::from_static(b"x")), ()))
+        });
+        let deadline = std::time::Duration::from_millis(200);
+        let received = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            receive_within(Body::from_stream(trickle), &path, i64::MAX, deadline),
+        )
+        .await;
+        assert!(matches!(received, Ok(Err(AppError::BadRequest(_)))));
         std::fs::remove_dir_all(root).unwrap();
     }
 }

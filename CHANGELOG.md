@@ -58,6 +58,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Signing out ends the whole sign-in.** The server ended only the token a sign-out named, so a token handed out after it, as when the answer of a renewal got lost, kept the sign-in alive for up to 30 days. It now ends every token of that sign-in, and a device that could not reach the server when you signed out tells it later, as does one whose kept sign-in lost its key.
 - **Delete your cloud account.** A signed-in device that proves the account's password can delete the account on the server, which then removes its devices, sign-ins, keys, backups and artwork. Before, only whoever runs the server could.
 - **A copied sign-in cannot fill your account.** The server takes images only for a backup that the PC's own key signed, so someone holding a copy of a device's sign-in can no longer fill the account with made-up images until every backup fails for lack of space.
+- **A slow upload ends in time.** The server gives each upload of a backup or an image 30 minutes in all, as long as Vaultime waits for one, so a device that sends a little at a time can no longer keep your other devices from backing up for good.
 
 ### Backups
 

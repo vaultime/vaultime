@@ -141,6 +141,12 @@ pub const RATE_LIMIT_MAX_KEYS: usize = 100_000;
 pub const UPLOAD_LOCK_WAIT_SECS: u64 = 60;
 /// Longest pause between two parts of an upload before it counts as stalled, in seconds.
 pub const UPLOAD_IDLE_SECS: u64 = 120;
+/// Longest time the whole body of one upload, a backup's content or an
+/// image, may take, in seconds, so a client that sends a little before each
+/// pause runs out holds the account's upload lock no longer. As long as the
+/// app waits for one transfer, `CLOUD_TRANSFER_TIMEOUT` in the desktop
+/// core's `constants.rs`.
+pub const UPLOAD_DEADLINE_SECS: u64 = 30 * 60;
 /// How long an unfinished backup may make no progress, no artwork and no
 /// content coming in, before the next upload of the account drops it, in
 /// seconds: the longest wait for the account's upload lock and the longest
