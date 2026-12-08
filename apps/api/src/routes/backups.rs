@@ -54,6 +54,7 @@ const BACKUP_RECORD_SELECT: &str = "
     LEFT JOIN cloud_devices d ON d.id = b.device_id
 ";
 
+/// Every backup of the account, the one the server took last first.
 pub async fn list_backups<A: AccountSession>(
     auth: A,
     State(state): State<AppState>,
@@ -61,7 +62,7 @@ pub async fn list_backups<A: AccountSession>(
     let rows = sqlx::query_as::<_, BackupRecordResponse>(AssertSqlSafe(format!(
         "WITH b AS (SELECT * FROM cloud_backups WHERE account_id = $1)
          {BACKUP_RECORD_SELECT}
-         ORDER BY b.uploaded_at DESC"
+         ORDER BY b.taken_order DESC"
     )))
     .bind(auth.account_id())
     .fetch_all(&state.db)
@@ -715,7 +716,9 @@ struct Complete {
 /// it is the newest of the PC that made it. Rotation keeps those, so every PC
 /// can merge the latest of every other one. Only a PC that registered its
 /// ledger keys has a newest backup, so the number kept this way stays as
-/// limited as those PCs. A backup that names no PC is no PC's newest.
+/// limited as those PCs. A backup that names no PC is no PC's newest. The
+/// newest is the one the server took last, never by a clock that may have
+/// been set back.
 async fn complete_backups(state: &AppState, account_id: Uuid) -> AppResult<Vec<Complete>> {
     Ok(sqlx::query_as::<_, Complete>(
         r#"
@@ -725,7 +728,7 @@ async fn complete_backups(state: &AppState, account_id: Uuid) -> AppResult<Vec<C
                )
                AND ROW_NUMBER() OVER (
                    PARTITION BY b.metadata_json->>$2
-                   ORDER BY b.uploaded_at DESC, b.id DESC
+                   ORDER BY b.taken_order DESC
                ) = 1) IS TRUE AS newest,
                (b.size_bytes + COALESCE((
                    SELECT SUM(art.size_bytes)
@@ -742,7 +745,7 @@ async fn complete_backups(state: &AppState, account_id: Uuid) -> AppResult<Vec<C
                ), 0))::BIGINT AS frees
         FROM cloud_backups b
         WHERE b.account_id = $1 AND b.status = 'complete'
-        ORDER BY b.uploaded_at DESC, b.id DESC
+        ORDER BY b.taken_order DESC
         "#,
     )
     .bind(account_id)
@@ -791,7 +794,7 @@ fn removal_order(backups: &[Complete], keep_id: Uuid) -> Vec<&Complete> {
 pub(super) async fn rotate_account(state: &AppState, account_id: Uuid) -> AppResult<()> {
     let newest = sqlx::query_scalar::<_, Uuid>(
         "SELECT id FROM cloud_backups WHERE account_id = $1 AND status = 'complete'
-         ORDER BY uploaded_at DESC, id DESC
+         ORDER BY taken_order DESC
          LIMIT 1",
     )
     .bind(account_id)
@@ -844,7 +847,7 @@ async fn fits_beside_what_stays(
                   AND metadata_json->>$3 IN (
                       SELECT ledger_device_id FROM cloud_ledger_keys WHERE account_id = $1
                   )
-                ORDER BY metadata_json->>$3, uploaded_at DESC, id DESC
+                ORDER BY metadata_json->>$3, taken_order DESC
             ) newest
         )
         SELECT
@@ -1514,6 +1517,35 @@ mod db_tests {
 
         let list = listed(&server, &token).await;
         assert_eq!(ids(&list), [a3.as_str(), b1.as_str()]);
+    }
+
+    #[sqlx::test]
+    async fn clock_set_back_keeps_newest(db: PgPool) {
+        let server = Server::with(db, |config| {
+            config.max_complete_backups_per_account = 2;
+            config.min_backup_interval_secs = 0;
+        });
+        let (anna, desk) = anna(&server).await;
+        let token = desk.access;
+        let mut a = server.pc(&anna, "pc-a").await;
+        let mut b = server.pc(&anna, "pc-b").await;
+        let a1 = server.back_up(&anna, &token, &mut a, b"a1").await;
+        let b1 = server.back_up(&anna, &token, &mut b, b"b1").await;
+        // The server took a1 while its clock ran a day ahead.
+        sqlx::query(
+            "UPDATE cloud_backups SET uploaded_at = NOW() + INTERVAL '1 day' WHERE id = $1",
+        )
+        .bind(Uuid::parse_str(&a1).unwrap())
+        .execute(&server.db)
+        .await
+        .unwrap();
+        let a2 = server.back_up(&anna, &token, &mut a, b"a2").await;
+
+        super::rotate_account(&server.state, server.account_id("anna").await)
+            .await
+            .unwrap();
+        let list = listed(&server, &token).await;
+        assert_eq!(ids(&list), [a2.as_str(), b1.as_str()]);
     }
 
     #[sqlx::test]
