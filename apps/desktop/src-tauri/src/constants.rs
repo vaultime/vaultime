@@ -702,10 +702,20 @@ pub const SYNC_PUBLISHED_FILE: &str = "sync-published.json";
 /// put together for a merge or a restore.
 pub const SYNC_STAGING_DIR: &str = ".sync-staging";
 /// Folder in Vaultime's data folder with the newest backup each paired
-/// device handed over, laid out as its folder in a sync folder.
-pub const PAIRING_DIR: &str = "paired-backups";
+/// device handed over, laid out as its folder in a sync folder. A
+/// development build pairs apart from the installed app, so it keeps its
+/// own.
+pub const PAIRING_DIR: &str = if cfg!(debug_assertions) {
+    "paired-backups-dev"
+} else {
+    "paired-backups"
+};
 /// Folder in Vaultime's data folder where those are put together.
-pub const PAIRING_STAGING_DIR: &str = ".paired-staging";
+pub const PAIRING_STAGING_DIR: &str = if cfg!(debug_assertions) {
+    ".paired-staging-dev"
+} else {
+    ".paired-staging"
+};
 /// Backups of a PC kept in the sync folder, older ones are deleted. Same as
 /// `SYNC_BACKUP_KEEP` in `lib/constants.ts`.
 pub const SYNC_BACKUP_KEEP: usize = 3;

@@ -25,7 +25,13 @@ use crate::constants::PRIVATE_FILE_MODE;
 use crate::constants::{PAIRING_CODE_ADDRESSES, PAIRING_KNOWN_NETWORKS};
 use crate::error::{Result, VaultimeError};
 
-pub const PINS_FILE: &str = "paired-devices.json";
+/// The file of the pins. A development build pairs with a key of its own,
+/// so it keeps pins of its own too, never the installed app's.
+pub const PINS_FILE: &str = if cfg!(debug_assertions) {
+    "paired-devices-dev.json"
+} else {
+    "paired-devices.json"
+};
 
 /// Held while the file is read and written again.
 static WRITING: Mutex<()> = Mutex::new(());
@@ -359,6 +365,17 @@ mod tests {
         assert!(!networks[0].waits_for_router(&net(3, None)));
         assert!(!networks[0].waits_for_router(&net(2, Some([5; 6]))));
         assert!(!networks[1].waits_for_router(&net(PAIRING_KNOWN_NETWORKS as u8, None)));
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    fn dev_builds_pair_apart() {
+        use crate::constants::{PAIRING_DIR, PAIRING_STAGING_DIR};
+        assert_eq!(PINS_FILE, "paired-devices-dev.json");
+        assert_eq!(
+            (PAIRING_DIR, PAIRING_STAGING_DIR),
+            ("paired-backups-dev", ".paired-staging-dev")
+        );
     }
 
     #[test]

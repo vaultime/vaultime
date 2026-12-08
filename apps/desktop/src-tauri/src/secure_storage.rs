@@ -12,7 +12,7 @@ use crate::error::{Result, VaultimeError};
 
 // Renaming the service or an account would lose the stored logins and keys.
 // Development builds keep their own entries, as a renewal from one would end
-// the sign-in of the installed app.
+// the sign-in of the installed app, and they pair with a key of their own.
 const INSTALLED_SERVICE: &str = "de.codfish.vaultime";
 const KEYRING_SERVICE: &str = if cfg!(debug_assertions) {
     "de.codfish.vaultime.dev"
@@ -192,17 +192,6 @@ mod keyring_store {
         super::KEYRING_SERVICE
     };
 
-    /// The pairing key goes with the pins next to the database, which a
-    /// development build shares with the installed app, so both keep it in
-    /// the installed app's entry.
-    fn service(account: &str) -> &'static str {
-        if account == super::PAIRING_KEY_ACCOUNT && !cfg!(test) {
-            super::INSTALLED_SERVICE
-        } else {
-            SERVICE
-        }
-    }
-
     /// Held through every call on macOS, so none overlaps a quiet read,
     /// which turns the keychain's prompts off for the whole app.
     #[cfg(target_os = "macos")]
@@ -259,7 +248,7 @@ mod keyring_store {
         let secrets = SecretService::connect(EncryptionType::Dh).map_err(failed)?;
         let found = secrets
             .search_items(std::collections::HashMap::from([
-                ("service", service(account)),
+                ("service", SERVICE),
                 ("username", account),
             ]))
             .map_err(failed)?;
@@ -307,7 +296,7 @@ mod keyring_store {
     }
 
     fn entry(account: &str) -> Result<Entry> {
-        Entry::new(service(account), account).map_err(|error| {
+        Entry::new(SERVICE, account).map_err(|error| {
             VaultimeError::Cloud(format!("failed to access secure storage: {error}"))
         })
     }

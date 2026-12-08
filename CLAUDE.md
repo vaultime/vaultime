@@ -498,7 +498,8 @@ above all in tracking and integrity code.
 - `npm ci`, `npm run typecheck`, `npm run lint`, `npm test`, `npm run build`.
   `npm run tauri dev` starts the app, and debug builds keep their cloud
   sign-in in keyring entries of their own, so trying one never signs out an
-  installed Vaultime. Before every dev and build run Tauri runs
+  installed Vaultime, and pair with a key, pins and received backups of
+  their own (`paired-devices-dev.json`, `paired-backups-dev`). Before every dev and build run Tauri runs
   `scripts/third-party-notices.mjs`, which writes the gitignored
   `public/third-party-notices.txt` that Settings, About shows.
 - Tests live next to the code. Logic tests (`*.test.ts`) run in six time
