@@ -76,3 +76,5 @@ If `device-key` goes missing, for example after a fresh install without the old 
 A fresh install that restores the PC's last backup before anything else continues as that PC and takes over the keys the backup names for it, see [Several PCs](several-pcs.md#setting-a-pc-up-again).
 
 A copy of the whole data folder keeps the key. A backup made in Vaultime does not, on purpose.
+
+Vaultime writes its key files whole next to the old ones, waits until they are on the disk and only then moves them in place, so a power cut leaves either the old file or the new one.

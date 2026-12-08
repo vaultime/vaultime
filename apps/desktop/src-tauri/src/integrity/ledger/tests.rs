@@ -470,6 +470,29 @@ fn a_loaded_key_counts_the_keys_this_pc_signed_with_before() {
 }
 
 #[test]
+fn key_files_written_whole() {
+    let dir = crate::test_support::scratch("key-files");
+    fs::create_dir_all(&dir).unwrap();
+    // What a write cut short left beside the key file, and a list whose
+    // last line has no line break.
+    let staged = dir.join(format!("{DEVICE_KEY_FILE}.new"));
+    fs::write(&staged, "cut").unwrap();
+    let earlier = hex::encode(test_pc("before").0.verifying_key().as_bytes());
+    fs::write(dir.join(DEVICE_KEYS_FILE), &earlier).unwrap();
+
+    load_key(&dir, "this-pc").unwrap();
+    let current = key_id().unwrap();
+    let listed = fs::read_to_string(dir.join(DEVICE_KEYS_FILE)).unwrap();
+    assert_eq!(
+        listed.lines().collect::<Vec<_>>(),
+        [earlier.as_str(), current.as_str()]
+    );
+    assert!(!staged.exists());
+    assert!(!dir.join(format!("{DEVICE_KEYS_FILE}.new")).exists());
+    act_as(None);
+}
+
+#[test]
 fn a_new_key_keeps_the_old_one_to_hand_over_or_puts_it_back() {
     let dir = crate::test_support::scratch("new-key");
     fs::create_dir_all(&dir).unwrap();

@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+use crate::backup::{sync_dir, sync_written};
 use crate::constants::{DEVICE_KEY_FILE, DEVICE_KEY_PREVIOUS_FILE, DEVICE_KEYS_FILE};
 use crate::error::{Result, VaultimeError};
 use crate::hex;
@@ -72,12 +73,17 @@ pub fn load_key(app_dir: &Path, device_id: &str) -> Result<()> {
                 path.display(),
                 aside.display()
             );
-            fs::rename(&path, &aside).map_err(|error| {
-                VaultimeError::Integrity(format!("failed to set {} aside: {error}", path.display()))
-            })?;
+            fs::rename(&path, &aside)
+                .and_then(|()| sync_dir(app_dir))
+                .map_err(|error| {
+                    VaultimeError::Integrity(format!(
+                        "failed to set {} aside: {error}",
+                        path.display()
+                    ))
+                })?;
         }
         let seed = random_seed()?;
-        write_private(&path, &hex::encode(&seed))?;
+        replace_private(&path, &hex::encode(&seed))?;
         seed
     };
     let key = SigningKey::from_bytes(&seed);
@@ -126,9 +132,14 @@ pub(crate) fn drop_key_made_now() -> Result<()> {
     match app_dir {
         Some(app_dir) => {
             let path = app_dir.join(DEVICE_KEY_FILE);
-            fs::remove_file(&path).map_err(|error| {
-                VaultimeError::Integrity(format!("failed to remove {}: {error}", path.display()))
-            })
+            fs::remove_file(&path)
+                .and_then(|()| sync_dir(&app_dir))
+                .map_err(|error| {
+                    VaultimeError::Integrity(format!(
+                        "failed to remove {}: {error}",
+                        path.display()
+                    ))
+                })
         }
         None => Ok(()),
     }
@@ -156,17 +167,19 @@ fn read_optional(path: &Path) -> Result<Option<String>> {
     }
 }
 
-/// Replaces a file only this user may read, so a crash leaves either the
-/// old contents or the new ones.
+/// Replaces a file only this user may read, so a crash or a power cut
+/// leaves either the old contents or the new ones, both on the disk.
 fn replace_private(path: &Path, contents: &str) -> Result<()> {
     let mut staged = path.as_os_str().to_owned();
     staged.push(".new");
     let staged = PathBuf::from(staged);
     let _ = fs::remove_file(&staged);
     write_private(&staged, contents)?;
-    fs::rename(&staged, path).map_err(|error| {
-        VaultimeError::Integrity(format!("failed to write {}: {error}", path.display()))
-    })
+    fs::rename(&staged, path)
+        .and_then(|()| path.parent().map_or(Ok(()), sync_dir))
+        .map_err(|error| {
+            VaultimeError::Integrity(format!("failed to write {}: {error}", path.display()))
+        })
 }
 
 /// Adds `keys`, public keys in hex, to the list of keys this PC counts as
@@ -192,22 +205,21 @@ fn list_own_keys(
         .filter(|line| hex::decode(line).is_some_and(|bytes| bytes.len() == 32))
         .map(str::to_owned)
         .collect();
-    let mut new = String::new();
+    let mut contents = listed;
+    let mut added = false;
     for key in keys {
         if listed_keys.insert(key.clone()) {
-            new.push_str(&key);
-            new.push('\n');
+            if !contents.is_empty() && !contents.ends_with('\n') {
+                contents.push('\n');
+            }
+            contents.push_str(&key);
+            contents.push('\n');
+            added = true;
         }
     }
-    if !new.is_empty() {
-        let mut file = fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&path)
-            .map_err(|error| {
-                VaultimeError::Integrity(format!("failed to open {}: {error}", path.display()))
-            })?;
-        std::io::Write::write_all(&mut file, new.as_bytes()).map_err(|error| {
+    // Written whole, never appended to, so a power cut cannot cut it short.
+    if added {
+        super::lifecycle::replace_file(&path, &contents).map_err(|error| {
             VaultimeError::Integrity(format!("failed to write {}: {error}", path.display()))
         })?;
     }
@@ -247,9 +259,11 @@ fn write_private(path: &Path, contents: &str) -> Result<()> {
     let mut file = options.open(path).map_err(|error| {
         VaultimeError::Integrity(format!("failed to create {}: {error}", path.display()))
     })?;
-    std::io::Write::write_all(&mut file, contents.as_bytes()).map_err(|error| {
-        VaultimeError::Integrity(format!("failed to write {}: {error}", path.display()))
-    })
+    std::io::Write::write_all(&mut file, contents.as_bytes())
+        .and_then(|()| sync_written(&file))
+        .map_err(|error| {
+            VaultimeError::Integrity(format!("failed to write {}: {error}", path.display()))
+        })
 }
 
 /// Runs `f` on this PC's identity.
@@ -525,9 +539,11 @@ impl Drop for NewKey {
         for (path, previous) in self.written.drain(..).rev() {
             let undone = match previous {
                 Some(contents) => replace_private(&path, &contents),
-                None => fs::remove_file(&path).map_err(|error| {
-                    VaultimeError::Integrity(format!("{}: {error}", path.display()))
-                }),
+                None => fs::remove_file(&path)
+                    .and_then(|()| path.parent().map_or(Ok(()), sync_dir))
+                    .map_err(|error| {
+                        VaultimeError::Integrity(format!("{}: {error}", path.display()))
+                    }),
             };
             if let Err(error) = undone {
                 warn!("could not put {} back: {error}", path.display());

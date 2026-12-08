@@ -684,8 +684,9 @@ fn named_in(payload: &str) -> Option<String> {
         .filter(|device| !device.is_empty())
 }
 
-/// Writes a file next to `path` and moves it in place, so a crash leaves
-/// either the old contents or the new ones.
+/// Writes a file next to `path` and moves it in place, so a crash or a
+/// power cut leaves either the old contents or the new ones, both on the
+/// disk.
 pub(crate) fn replace_file(path: &Path, contents: &str) -> std::io::Result<()> {
     let mut staged = path.as_os_str().to_owned();
     staged.push(".new");
@@ -693,9 +694,10 @@ pub(crate) fn replace_file(path: &Path, contents: &str) -> std::io::Result<()> {
     {
         let mut file = fs::File::create(&staged)?;
         std::io::Write::write_all(&mut file, contents.as_bytes())?;
-        file.sync_all()?;
+        crate::backup::sync_written(&file)?;
     }
-    fs::rename(&staged, path)
+    fs::rename(&staged, path)?;
+    path.parent().map_or(Ok(()), crate::backup::sync_dir)
 }
 
 fn read_optional(path: &Path) -> Result<Option<String>> {

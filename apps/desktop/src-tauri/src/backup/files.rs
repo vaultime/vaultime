@@ -187,7 +187,7 @@ pub(super) fn sync_file(path: &Path) -> std::io::Result<()> {
 /// system refuses it, with ENOTSUP, EOPNOTSUPP, ENOTTY, EINVAL or ENOSYS.
 /// Then plain fsync does, as SQLite's `full_fsync` in `os_unix.c` falls back
 /// to it after any error of the full sync.
-pub(super) fn sync_written(file: &File) -> std::io::Result<()> {
+pub(crate) fn sync_written(file: &File) -> std::io::Result<()> {
     or_plain_fsync(file.sync_all(), || plain_fsync(file))
 }
 
@@ -237,7 +237,7 @@ fn plain_fsync(file: &File) -> std::io::Result<()> {
 /// SQLite's `unixSync` in `os_unix.c` treat it. Windows needs no such call, as a
 /// file's name reaches the disk with the file, which is why SQLite syncs
 /// no folder there either.
-pub(super) fn sync_dir(dir: &Path) -> std::io::Result<()> {
+pub(crate) fn sync_dir(dir: &Path) -> std::io::Result<()> {
     #[cfg(unix)]
     if let Err(error) = File::open(dir).and_then(|dir| sync_written(&dir))
         && !folder_sync_refused(&error)

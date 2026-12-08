@@ -109,7 +109,7 @@ use files::is_artwork_path;
 use files::resolve_backup_dir;
 use files::resolve_manifest_file_path;
 use files::summary_from_manifest;
-use files::sync_dir;
+pub(crate) use files::{sync_dir, sync_written};
 use manifest::checks_out;
 use manifest::intact_artwork;
 use manifest::is_intact;
