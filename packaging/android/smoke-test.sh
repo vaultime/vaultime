@@ -101,20 +101,26 @@ adb() {
 # Puts a system setting back as it was, unset included, and reads it again
 # to see that it took: the value it had, or for one that was unset anything
 # but the value the check set, as Android may write its default in its place.
+# Android may still be settling a turn of the screen and write over it, so it
+# tries again for as long as the page may take to hear of a change.
 put_back() {
-  local now
-  if [ "$2" = null ]; then
-    adb shell settings delete system "$1" >/dev/null || return 1
-  else
-    adb shell settings put system "$1" "$2" || return 1
-  fi
-  now=$(adb shell settings get system "$1") || return 1
-  now=${now%$'\r'}
-  if [ "$2" = null ]; then
-    [ "$now" != "$3" ]
-  else
-    [ "$now" = "$2" ]
-  fi
+  local now try
+  for ((try = 1; try <= change_budget; try++)); do
+    if [ "$2" = null ]; then
+      adb shell settings delete system "$1" >/dev/null || return 1
+    else
+      adb shell settings put system "$1" "$2" || return 1
+    fi
+    now=$(adb shell settings get system "$1") || return 1
+    now=${now%$'\r'}
+    if [ "$2" = null ]; then
+      [ "$now" != "$3" ] && return 0
+    else
+      [ "$now" = "$2" ] && return 0
+    fi
+    sleep 1
+  done
+  return 1
 }
 
 # The display size wm overrides the screen's own with, or reset for none.
