@@ -80,45 +80,26 @@ pub(crate) fn router(state: AppState) -> Router {
         )
         .route(
             "/v2/backups/{backup_id}/content",
-            put(backups::upload_backup_content::<DeviceSession>),
+            put(backups::upload_backup_content),
         )
         .route("/v2/writers", get(writers::list).post(writers::move_writer))
         .route(
             "/v2/backups/{backup_id}",
-            get(backups::get_backup::<DeviceSession>).delete(backups::delete_signed_backup),
+            get(backups::get_backup).delete(backups::delete_signed_backup),
         )
         .route(
             "/v2/backups/{backup_id}/download",
-            get(backups::download_backup::<DeviceSession>),
+            get(backups::download_backup),
         )
         .route(
             "/v2/blobs/{blob_id}",
-            get(blobs::download_blob::<DeviceSession>).put(blobs::upload_blob),
+            get(blobs::download_blob).put(blobs::upload_blob),
         )
-        .route("/v2/storage", get(blobs::storage::<DeviceSession>))
+        .route("/v2/storage", get(blobs::storage))
         .route(
             "/v1/backups",
-            get(backups::list_backups::<AuthenticatedAccount>)
-                .post(backups::create_backup)
-                .layer(DefaultBodyLimit::max(MAX_BACKUP_REQUEST_BYTES)),
+            get(backups::list_backups::<AuthenticatedAccount>),
         )
-        .route(
-            "/v1/backups/{backup_id}",
-            get(backups::get_backup::<AuthenticatedAccount>),
-        )
-        .route(
-            "/v1/backups/{backup_id}/content",
-            put(backups::upload_backup_content::<AuthenticatedAccount>),
-        )
-        .route(
-            "/v1/backups/{backup_id}/download",
-            get(backups::download_backup::<AuthenticatedAccount>),
-        )
-        .route(
-            "/v1/blobs/{blob_id}",
-            get(blobs::download_blob::<AuthenticatedAccount>),
-        )
-        .route("/v1/storage", get(blobs::storage::<AuthenticatedAccount>))
         .layer(TraceLayer::new_for_http())
         .with_state(state)
 }

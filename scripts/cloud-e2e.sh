@@ -20,14 +20,11 @@ network=vaultime-e2e
 db=vaultime-e2e-db
 api=vaultime-e2e-api
 port=19005
-# A second API with little storage, to see old backups make room.
-small_api=vaultime-e2e-api-small
-small_port=19006
-# Its storage and largest backup, in bytes.
-small_account_bytes=3145728
-small_backup_bytes=4194304
-# Its grace for a retried refresh, short so the test can wait it out.
-small_grace_secs=2
+# A second API with a short grace for a retried refresh, so the test can
+# wait it out.
+grace_api=vaultime-e2e-api-grace
+grace_port=19006
+grace_secs=2
 # A third API that leaves sign-ups closed, as they are by default, then
 # takes accounts only with a sign-up code.
 closed_api=vaultime-e2e-api-closed
@@ -50,7 +47,7 @@ python=$(command -v python3 || command -v python)
 
 # Removing with -v takes the /data volume of each API along.
 cleanup() {
-  docker rm -f -v "$api" "$small_api" "$closed_api" "$tls_api" "$db" >/dev/null 2>&1 || true
+  docker rm -f -v "$api" "$grace_api" "$closed_api" "$tls_api" "$db" >/dev/null 2>&1 || true
   docker network rm "$network" >/dev/null 2>&1 || true
   [ -n "$prebuilt" ] || docker image rm "$image" >/dev/null 2>&1 || true
 }
@@ -232,82 +229,12 @@ docker restart "$tls_api" >/dev/null
 await_api "$tls_api" curl -fsSk "https://127.0.0.1:$tls_port/healthz"
 [ "$(docker logs "$tls_api" 2>&1 | grep -oE "([0-9A-F]{2}:){31}[0-9A-F]{2}" | sort -u)" = "$fingerprint" ] \
   || { echo "the API made a new certificate when it started again"; exit 1; }
-echo "== old backups make room"
-small_url="http://127.0.0.1:$small_port"
-start_api "$small_api" "$small_port" -e VAULTIME_OPEN_SIGNUPS=true \
-  -e VAULTIME_MAX_ACCOUNT_BYTES="$small_account_bytes" \
-  -e VAULTIME_MAX_BACKUP_BYTES="$small_backup_bytes" \
-  -e VAULTIME_MAX_COMPLETE_BACKUPS_PER_ACCOUNT=3 \
-  -e VAULTIME_REFRESH_REUSE_GRACE_SECONDS="$small_grace_secs"
-small_token=$(curl -fsS -X POST "$small_url/v1/auth/signup" -H "content-type: application/json" \
-  -d '{"email":"rotation@example.com","password":"e2e-password-1234"}' | field access_token)
-"$python" - "$small_url" "$small_token" "$small_account_bytes" <<'EOF'
-import hashlib
-import json
-import os
-import sys
-import urllib.error
-import urllib.request
-
-url, token, account_bytes = sys.argv[1], sys.argv[2], int(sys.argv[3])
-MIB = 1024 * 1024
-
-
-def call(method, path, body=None, content_type="application/json"):
-    request = urllib.request.Request(url + path, data=body, method=method)
-    request.add_header("authorization", f"Bearer {token}")
-    if body is not None:
-        request.add_header("content-type", content_type)
-    try:
-        with urllib.request.urlopen(request) as response:
-            return response.status, json.loads(response.read() or b"null")
-    except urllib.error.HTTPError as error:
-        return error.code, json.loads(error.read() or b"null")
-
-
-def upload(size):
-    content = os.urandom(size)
-    checksum = hashlib.sha256(content).hexdigest()
-    status, backup = call("POST", "/v1/backups", json.dumps(
-        {"checksum": checksum, "backup_created_at": "2026-10-03T12:00:00Z"}).encode())
-    assert status == 201, (status, backup)
-    status, _ = call("PUT", f"/v1/backups/{backup['id']}/content", content, "application/octet-stream")
-    return backup["id"], status
-
-
-def stored():
-    status, backups = call("GET", "/v1/backups")
-    assert status == 200, status
-    return [backup["id"] for backup in backups if backup["status"] == "complete"]
-
-
-first, _ = upload(MIB + MIB // 4)
-second, _ = upload(MIB + MIB // 4)
-third, status = upload(MIB + MIB // 4)
-assert status == 200, f"the third backup was turned away: {status}"
-kept = stored()
-assert first not in kept and second in kept and third in kept, f"the oldest backup did not make room: {kept}"
-status, storage = call("GET", "/v1/storage")
-assert storage["backup_bytes"] + storage["artwork_bytes"] <= account_bytes, storage
-
-# At the count limit, so a backup turned away must not cost one by count
-# either.
-fourth, status = upload(MIB // 4)
-assert status == 200, f"a small backup was turned away: {status}"
-kept = stored()
-assert len(kept) == 3, kept
-
-# A backup that does not fit even alone goes, and the older ones stay.
-_, status = upload(3 * MIB + MIB // 2)
-assert status == 413, f"a backup larger than the storage was kept: {status}"
-assert stored() == kept, f"older backups went for a backup that did not fit: {stored()}"
-print("old backups made room")
-EOF
-
 echo "== a refresh retried right after it renewed"
-session=$(curl -fsS -X POST "$small_url/v1/auth/signup" -H "content-type: application/json" \
+grace_url="http://127.0.0.1:$grace_port"
+start_api "$grace_api" "$grace_port" -e VAULTIME_REFRESH_REUSE_GRACE_SECONDS="$grace_secs"
+session=$(curl -fsS -X POST "$grace_url/v1/auth/signup" -H "content-type: application/json" \
   -d '{"email":"retry@example.com","password":"e2e-password-1234"}')
-renew() { curl -s -w '\n%{http_code}' -X POST "$small_url/v1/auth/refresh" \
+renew() { curl -s -w '\n%{http_code}' -X POST "$grace_url/v1/auth/refresh" \
   -H "content-type: application/json" -d "{\"refresh_token\":\"$1\"}"; }
 first=$(field refresh_token <<<"$session")
 lost=$(renew "$first" | head -1 | field refresh_token)
@@ -319,12 +246,12 @@ next=$(renew "$again")
 next=$(head -1 <<<"$next" | field refresh_token)
 # The unused token of the first refresh coming back later is a copy in
 # someone else's hands, so the whole session ends.
-sleep $((small_grace_secs + 1))
+sleep $((grace_secs + 1))
 [ "$(renew "$lost" | tail -1)" = 401 ] || { echo "the unused token of the first refresh still renews"; exit 1; }
 [ "$(renew "$next" | tail -1)" = 401 ] || { echo "a copied token did not end its session"; exit 1; }
 
 # The reused refresh token above is expected to log a warning, not an error.
 no_errors "$api"
-no_errors "$small_api"
+no_errors "$grace_api"
 no_errors "$tls_api"
 echo "Cloud round trip passed"

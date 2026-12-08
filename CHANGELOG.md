@@ -39,7 +39,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Cloud backup
 
-- **Update the server first.** Cloud backup needs a Vaultime server of 0.8 or later. This version turns an older server away and says its owner needs to update it, so update the server before the apps.
+- **Update the server first.** Cloud backup needs a Vaultime server of 0.8 or later. This version turns an older server away and says its owner needs to update it, so update the server before the apps. Such a server keeps the backups of Vaultime 0.7, but an app of 0.7 no longer backs up to it or restores from it, so update the apps soon after.
 - **One password, which never leaves your PC.** Cloud backup no longer asks for a separate backup passphrase. Your password, at least 15 characters, opens your backups on every PC that signs in with it, and Vaultime stretches it on your PC, so the server never sees it. Accounts take a username instead of an email address, and an account made before signs in with its email once a PC moved it.
 - **A recovery key.** A new account gets a recovery key, shown once to copy or save as a file. It sets a new password when you forget yours. A signed-in PC can make a new one, and the old one stops working.
 - **Moving from 0.7.** A PC still signed in with 0.7 moves the account with a new password, and backups made with 0.7 stay readable. Your other PCs then sign in with the new password.

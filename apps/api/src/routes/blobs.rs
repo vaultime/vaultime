@@ -174,8 +174,8 @@ async fn receive_wanted(
     Ok(())
 }
 
-pub async fn download_blob<A: AccountSession>(
-    auth: A,
+pub async fn download_blob(
+    auth: DeviceSession,
     State(state): State<AppState>,
     AxumPath(blob_id): AxumPath<String>,
 ) -> AppResult<Response> {
@@ -197,8 +197,8 @@ pub async fn download_blob<A: AccountSession>(
     .await
 }
 
-pub async fn storage<A: AccountSession>(
-    auth: A,
+pub async fn storage(
+    auth: DeviceSession,
     State(state): State<AppState>,
 ) -> AppResult<Json<StorageResponse>> {
     let (backup_bytes, artwork_bytes) = usage_parts(&state, auth.account_id()).await?;

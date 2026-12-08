@@ -269,15 +269,12 @@ pub struct CreateBackupRequest {
     pub checksum: String,
     pub backup_created_at: DateTime<Utc>,
     pub metadata_json: Option<Value>,
-    pub client_device_id: Option<String>,
-    /// Artwork blobs the backup needs. Older clients put artwork into the
-    /// backup itself and send none.
     #[serde(default)]
     pub blob_ids: Vec<String>,
 }
 
-/// A backup from 0.8 on and how it moves its PC's ledger, which the server
-/// does together with it.
+/// A backup and how it moves its PC's ledger, which the server does
+/// together with it.
 #[derive(Debug, Deserialize)]
 pub struct CreateDeviceBackupRequest {
     #[serde(flatten)]

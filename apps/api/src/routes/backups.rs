@@ -29,7 +29,7 @@ use super::blobs::{
 };
 use super::writers::{self, Head};
 use crate::AppState;
-use crate::auth::{AccountSession, AuthenticatedAccount, DeviceSession};
+use crate::auth::{AccountSession, DeviceSession};
 use crate::challenges::signed_by_session;
 use crate::constants::{
     BYTES_PER_MIB, DOWNLOAD_CHUNK_BYTES, MAX_BACKUP_METADATA_BYTES, MAX_BLOB_IDS_PER_BACKUP,
@@ -67,49 +67,6 @@ pub async fn list_backups<A: AccountSession>(
     .await?;
 
     Ok(Json(rows))
-}
-
-pub async fn create_backup(
-    auth: AuthenticatedAccount,
-    State(state): State<AppState>,
-    Json(payload): Json<CreateBackupRequest>,
-) -> AppResult<(StatusCode, Json<BackupRecordResponse>)> {
-    let backup = NewBackup::of(&payload)?;
-    let _upload = start_upload(&state, auth.account_id, backup.source_pc.as_deref()).await?;
-
-    let client_device_id = payload
-        .client_device_id
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty());
-
-    // An app of 0.7 can no longer register a device, so a backup names one
-    // only while the account still lists the device it registered before.
-    let device_id = match client_device_id {
-        None => None,
-        Some(client_device_id) => {
-            sqlx::query_scalar::<_, Uuid>(
-                "SELECT id FROM cloud_devices WHERE account_id = $1 AND client_device_id = $2",
-            )
-            .bind(auth.account_id)
-            .bind(client_device_id)
-            .fetch_optional(&state.db)
-            .await?
-        }
-    };
-
-    // An app of 0.7 uploads its artwork first, so the server holds all of it.
-    let mut transaction = state.db.begin().await?;
-    let created = insert_backup(&mut transaction, auth.account_id, device_id, backup, None).await?;
-    if !created.missing_blob_ids.is_empty() {
-        return Err(AppError::missing_artwork(format!(
-            "{} artwork files of this backup are not on the server",
-            created.missing_blob_ids.len()
-        )));
-    }
-    transaction.commit().await?;
-
-    Ok((StatusCode::CREATED, Json(created.backup)))
 }
 
 /// A backup of a device signed in from 0.8 on. It moves its PC's ledger to
@@ -282,8 +239,8 @@ async fn insert_backup(
     })
 }
 
-pub async fn upload_backup_content<A: AccountSession>(
-    auth: A,
+pub async fn upload_backup_content(
+    auth: DeviceSession,
     State(state): State<AppState>,
     AxumPath(backup_id): AxumPath<Uuid>,
     request: Request,
@@ -292,17 +249,15 @@ pub async fn upload_backup_content<A: AccountSession>(
     let backup = find_backup(&state, auth.account_id(), backup_id).await?;
     // A device fills only the backups it made, so no other session can drop
     // a PC's unfinished upload with a body that fails.
-    if let Some(device_id) = auth.device_id() {
-        let own = sqlx::query_scalar::<_, bool>(
-            "SELECT EXISTS(SELECT 1 FROM cloud_backups WHERE id = $1 AND device_id = $2)",
-        )
-        .bind(backup_id)
-        .bind(device_id)
-        .fetch_one(&state.db)
-        .await?;
-        if !own {
-            return Err(AppError::forbidden("another device made this backup"));
-        }
+    let own = sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS(SELECT 1 FROM cloud_backups WHERE id = $1 AND device_id = $2)",
+    )
+    .bind(backup_id)
+    .bind(auth.device_id)
+    .fetch_one(&state.db)
+    .await?;
+    if !own {
+        return Err(AppError::forbidden("another device made this backup"));
     }
     if backup.status == "complete" {
         return Err(AppError::conflict(
@@ -414,8 +369,8 @@ pub async fn upload_backup_content<A: AccountSession>(
     Ok(Json(row))
 }
 
-pub async fn get_backup<A: AccountSession>(
-    auth: A,
+pub async fn get_backup(
+    auth: DeviceSession,
     State(state): State<AppState>,
     AxumPath(backup_id): AxumPath<Uuid>,
 ) -> AppResult<Json<BackupRecordResponse>> {
@@ -424,8 +379,8 @@ pub async fn get_backup<A: AccountSession>(
     ))
 }
 
-pub async fn download_backup<A: AccountSession>(
-    auth: A,
+pub async fn download_backup(
+    auth: DeviceSession,
     State(state): State<AppState>,
     AxumPath(backup_id): AxumPath<Uuid>,
 ) -> AppResult<Response> {
@@ -998,7 +953,6 @@ mod tests {
             checksum: "a".repeat(64),
             backup_created_at: Utc::now(),
             metadata_json: Some(metadata_json),
-            client_device_id: None,
             blob_ids: Vec::new(),
         };
         let fits = "x".repeat(MAX_BACKUP_METADATA_BYTES - r#"{"note":""}"#.len());
