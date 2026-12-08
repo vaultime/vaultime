@@ -194,7 +194,11 @@ pub fn serve(stream: TcpStream, local: &Local, handshake: Shaking) -> Result<()>
         accepted,
     };
     if opening.pattern == Pattern::Sync {
-        return serve_gated(stream, &opening, to, local, &mut proving);
+        // A guest's sync runs in the background here, so its merge never
+        // asks the store.
+        return crate::secure_storage::quietly(|| {
+            serve_gated(stream, &opening, to, local, &mut proving)
+        });
     }
     // Only while a code is open, whose opening read the key.
     let (code, secret) = pair::secret_for(opening.pattern, sender)

@@ -122,8 +122,28 @@ pub fn boot(app_dir: PathBuf, ask: impl FnOnce(&str, &Path) -> bool) -> Result<C
         return Err(Stop::Fatal(message));
     }
     info!("device registered: {device_id} ({platform} v{version})");
-    // Sessions recorded without a ledger would count as this PC's own
-    // without a pin, so a ledger that does not begin stops the start.
+    begin_ledger(&database, restored.as_deref())?;
+    if let Err(error) =
+        database.with_conn(|conn| db::repo::settings::note_changes_from_before(conn, &device_id))
+    {
+        log::warn!("the player's changes from before were not noted: {error}");
+    }
+
+    Ok(Core {
+        context,
+        database,
+        asset_cache_dir,
+        appearance_dir,
+        first_start,
+        restored,
+    })
+}
+
+/// Readies this PC's ledger, see `integrity::ledger::open`. Sessions
+/// recorded without a ledger would count as this PC's own without a pin, so
+/// a ledger that does not begin stops the start, with the note of a start
+/// from a backup, `restored`, which says where the old database went.
+fn begin_ledger(database: &Database, restored: Option<&str>) -> Result<(), Stop> {
     let begun =
         match crate::secure_storage::quietly(|| database.with_transaction(integrity::ledger::open))
         {
@@ -151,26 +171,13 @@ pub fn boot(app_dir: PathBuf, ask: impl FnOnce(&str, &Path) -> bool) -> Result<C
                 ),
                 error.user_message()
             );
-            if let Some(note) = &restored {
+            if let Some(note) = restored {
                 message = format!("{message}\n\n{note}");
             }
             return Err(Stop::Fatal(message));
         }
     }
-    if let Err(error) =
-        database.with_conn(|conn| db::repo::settings::note_changes_from_before(conn, &device_id))
-    {
-        log::warn!("the player's changes from before were not noted: {error}");
-    }
-
-    Ok(Core {
-        context,
-        database,
-        asset_cache_dir,
-        appearance_dir,
-        first_start,
-        restored,
-    })
+    Ok(())
 }
 
 /// What the page says about the start in a shell without message boxes of
@@ -597,10 +604,10 @@ fn recovered_id(app_dir: &Path, db_path: &Path, id_path: &Path) -> Result<String
 }
 
 /// The public keys this PC signed its ledger with, as `device-keys` lists
-/// them and as the key file holds the current one, in hex, and with
-/// `passing` the one a first start left under its passing name, whose first
-/// entry may have committed. Not for telling an emptied ledger, as that key
-/// may have signed nothing.
+/// them, the binding names them and the key files of an older Vaultime
+/// hold them, in hex, and with `passing` the one a first start made, whose
+/// first entry may have committed, also under its passing name. Not for
+/// telling an emptied ledger, as that key may have signed nothing.
 fn own_public_keys(
     app_dir: &Path,
     passing: bool,
@@ -618,6 +625,7 @@ fn own_public_keys(
         .filter(|line| crate::hex::decode(line).is_some_and(|bytes| bytes.len() == 32))
         .map(str::to_lowercase)
         .collect();
+    keys.extend(integrity::ledger::bound_keys(app_dir, passing)?);
     let files: &[&str] = if passing {
         &[DEVICE_KEY_FILE, DEVICE_KEY_PASSING_FILE]
     } else {
@@ -637,6 +645,7 @@ fn own_public_keys(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::constants::DEVICE_KEY_BINDING_FILE;
 
     #[test]
     fn a_mac_leaves_the_local_network_out_of_its_host_name() {
@@ -807,7 +816,7 @@ mod tests {
         // Without the keys it signed with, the ledger cannot say.
         fs::remove_file(dir.join(DEVICE_ID_FILE)).unwrap();
         fs::remove_file(dir.join(DEVICE_KEYS_FILE)).unwrap();
-        fs::remove_file(dir.join(DEVICE_KEY_FILE)).unwrap();
+        fs::remove_file(dir.join(DEVICE_KEY_BINDING_FILE)).unwrap();
         let Err(Stop::Fatal(message)) = device_id(&dir, &db_path) else {
             panic!("the start stops");
         };
@@ -939,8 +948,7 @@ mod tests {
             panic!("the start stops");
         };
         assert!(message.contains("could not begin the ledger"), "{message}");
-        assert!(!dir.join(DEVICE_KEY_FILE).exists());
-        assert!(!dir.join(DEVICE_KEY_PASSING_FILE).exists());
+        assert!(!dir.join(DEVICE_KEY_BINDING_FILE).exists());
 
         // Once it can, it begins with the sessions it finds.
         let database = Database::open(&dir.join(DATABASE_FILE)).unwrap();
@@ -962,9 +970,15 @@ mod tests {
         execute(&database, "DELETE FROM ledger_entries");
         drop(database);
         integrity::ledger::load_key(dir, "this-pc").unwrap();
-        assert!(!dir.join(DEVICE_KEY_FILE).exists());
-        assert!(dir.join(DEVICE_KEY_PASSING_FILE).exists());
+        assert!(unbegun(dir));
         session
+    }
+
+    /// Whether the binding in `dir` says the ledger of its key did not begin.
+    fn unbegun(dir: &Path) -> bool {
+        fs::read_to_string(dir.join(DEVICE_KEY_BINDING_FILE))
+            .unwrap()
+            .contains("\"unbegun\": true")
     }
 
     #[test]
@@ -975,8 +989,7 @@ mod tests {
         // The next start begins as a first one, with the sessions it finds.
         let started = boot(dir.to_path_buf(), |_, _| unreachable!()).unwrap();
         assert_eq!(problem_of(&started.database, &session), None);
-        assert!(dir.join(DEVICE_KEY_FILE).exists());
-        assert!(!dir.join(DEVICE_KEY_PASSING_FILE).exists());
+        assert!(!unbegun(&dir));
         integrity::ledger::act_as(None);
     }
 
@@ -985,16 +998,16 @@ mod tests {
         let dir = crate::test_support::scratch("down-before-move");
         let session = down_after_key(&dir);
         let key = integrity::ledger::key_id().unwrap();
-        // The first entry committed, the key never moved in place.
+        // The first entry committed, the binding was not told.
         let database = Database::open(&dir.join(DATABASE_FILE)).unwrap();
         drop(database.with_transaction(integrity::ledger::open).unwrap());
         drop(database);
 
-        // The next start goes on with that key and moves it in place.
+        // The next start goes on with that key and notes it began.
         let started = boot(dir.to_path_buf(), |_, _| unreachable!()).unwrap();
         assert_eq!(integrity::ledger::key_id().unwrap(), key);
         assert_eq!(problem_of(&started.database, &session), None);
-        assert!(!dir.join(DEVICE_KEY_PASSING_FILE).exists());
+        assert!(!unbegun(&dir));
         let listed = fs::read_to_string(dir.join(DEVICE_KEYS_FILE)).unwrap();
         assert!(listed.contains(&key));
         drop(started);

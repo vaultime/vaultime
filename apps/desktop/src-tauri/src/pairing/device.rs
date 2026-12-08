@@ -600,6 +600,11 @@ pub fn sync_with(local: &Local, device_id: &str, reading: Reading) -> Result<Syn
 /// another, and tells those the player removed here. A host that does not
 /// answer is noted on its pin.
 pub fn sync_all(local: &Local) -> Result<Vec<Synced>> {
+    // Nothing the merges of a sync in the background do may ask the store.
+    crate::secure_storage::quietly(|| sync_hosts(local))
+}
+
+fn sync_hosts(local: &Local) -> Result<Vec<Synced>> {
     if let Err(error) = sweep(&local.app) {
         warn!("could not let go of the removed pairings: {error}");
     }

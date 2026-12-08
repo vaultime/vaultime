@@ -4,8 +4,7 @@
 use super::binding::{self, Binding, Kept};
 use crate::backup::{sync_dir, sync_written};
 use crate::constants::{
-    DEVICE_KEY_BINDING_FILE, DEVICE_KEY_FILE, DEVICE_KEY_PASSING_FILE, DEVICE_KEY_PREVIOUS_FILE,
-    DEVICE_KEYS_FILE,
+    DEVICE_KEY_BINDING_FILE, DEVICE_KEY_FILE, DEVICE_KEY_PREVIOUS_FILE, DEVICE_KEYS_FILE,
 };
 use crate::error::{Result, VaultimeError};
 use crate::hex;
@@ -13,9 +12,7 @@ use crate::secure_storage;
 use ed25519_dalek::SigningKey;
 use log::warn;
 use rusqlite::Connection;
-#[cfg(test)]
-use std::collections::HashMap;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 #[cfg(test)]
@@ -26,23 +23,62 @@ use std::sync::{Mutex, PoisonError};
 /// Who this PC is in its ledger.
 #[derive(Clone)]
 pub(super) struct Identity {
+    /// The public half of the key it signs with, in hex.
+    pub(super) current: String,
+    /// That key.
     pub(super) key: SigningKey,
     /// The device id its ledger names, which a takeover changes.
     pub(super) device: String,
     /// Keys it counts as its own besides the current one: the ones it signed
     /// with before and the ones it took over.
     pub(super) own: HashSet<String>,
-    /// Earlier keys whose private halves it keeps for a handover.
-    pub(super) previous: Vec<SigningKey>,
-    /// The data folder its key files are in, unknown to a test PC.
+    /// The keys restores replaced, oldest first, whose seeds it keeps for a
+    /// handover.
+    pub(super) earlier: Vec<String>,
+    /// The seeds of earlier keys this run read or made, by public half.
+    pub(super) seeds: HashMap<String, SigningKey>,
+    /// The data folder its binding is in, unknown to a test PC.
     pub(super) app_dir: Option<PathBuf>,
-    /// Whether a key file was there when the key loaded, or its ledger
-    /// began since, so a ledger without entries was emptied.
+    /// Whether a key was there when it loaded, or its ledger began since,
+    /// so a ledger without entries was emptied.
     pub(super) key_before: bool,
-    /// Whether the key was made where no key file was and waits under its
-    /// passing name, see `load_key`, so a start that stops before its
-    /// ledger began can drop it again.
+    /// Whether this start made the key and its ledger did not begin yet,
+    /// see `binding::Binding::unbegun`, so a start that stops before can
+    /// drop it again.
     pub(super) made_now: bool,
+    /// Where the key is kept.
+    pub(super) kept: Kept,
+}
+
+impl Identity {
+    /// A PC that holds `key`, kept in the store, with nothing else known.
+    #[cfg(test)]
+    pub(super) fn holding(key: SigningKey, device: String) -> Self {
+        Self {
+            current: public_of(&key),
+            key,
+            device,
+            own: HashSet::new(),
+            earlier: Vec::new(),
+            seeds: HashMap::new(),
+            app_dir: None,
+            key_before: false,
+            made_now: false,
+            kept: Kept::Store,
+        }
+    }
+
+    /// What the binding says of this PC.
+    pub(super) fn binding(&self) -> Binding {
+        Binding {
+            current: self.current.clone(),
+            earlier: self.earlier.clone(),
+            marker: binding::marker(&self.current),
+            kept: self.kept,
+            pending: None,
+            unbegun: self.made_now,
+        }
+    }
 }
 
 /// This PC's identity, from when its key is loaded.
@@ -64,6 +100,15 @@ pub(super) fn store_seed(key: &SigningKey) -> Result<()> {
     }
 }
 
+/// The key whose seed `saved` holds in hex, if it reads as one with the
+/// public half `public`, or as any key without one.
+pub(super) fn key_from(saved: &str, public: Option<&str>) -> Option<SigningKey> {
+    let key = parse_seed(saved).map(|seed| SigningKey::from_bytes(&seed))?;
+    public
+        .is_none_or(|public| public_of(&key).eq_ignore_ascii_case(public))
+        .then_some(key)
+}
+
 pub(super) fn public_of(key: &SigningKey) -> String {
     hex::encode(key.verifying_key().as_bytes())
 }
@@ -79,82 +124,86 @@ pub(super) fn key_before() -> Result<bool> {
     with_identity(|identity| identity.key_before)
 }
 
-/// The data folder this PC's key files are in, unknown to a test PC.
+/// The data folder this PC's binding is in, unknown to a test PC.
 pub(super) fn app_dir() -> Result<Option<PathBuf>> {
     with_identity(|identity| identity.app_dir.clone())
 }
 
 /// Notes that this PC's ledger began, see `key_before`, once its first
-/// entry committed, and moves a key that waits under its passing name in
-/// place. Should the move fail, the key stays there, safe on the disk, and
-/// the next start moves it, see `load_key`.
+/// entry committed, and says so in the binding. Should that write fail,
+/// the next start goes on with the same key and finds the entry.
 pub(crate) fn note_began() -> Result<()> {
-    let waiting = with_identity(|identity| {
+    let began = with_identity(|identity| {
         identity.key_before = true;
         let made_now = std::mem::take(&mut identity.made_now);
-        let key = hex::encode(identity.key.verifying_key().as_bytes());
+        let binding = identity.binding();
         identity
             .app_dir
             .clone()
             .filter(|_| made_now)
-            .map(|dir| (dir, key))
+            .map(|dir| (dir, binding))
     })?;
-    if let Some((app_dir, key)) = waiting {
-        let passing = app_dir.join(DEVICE_KEY_PASSING_FILE);
-        if let Err(error) = crate::backup::move_durably(&passing, &app_dir.join(DEVICE_KEY_FILE)) {
-            warn!(
-                "the ledger key stays as {} until the next start: {error}",
-                passing.display()
-            );
-        } else if let Err(error) = list_own_keys(&app_dir, [key]) {
+    if let Some((app_dir, binding)) = began {
+        if let Err(error) = binding::write(&app_dir, &binding) {
+            warn!("the key binding notes the ledger's beginning at the next start: {error}");
+        } else if let Err(error) = list_own_keys(&app_dir, [binding.current]) {
             warn!("the ledger key is listed as this PC's own at the next start: {error}");
         }
     }
     Ok(())
 }
 
-/// Drops the key this start made where no key file was, as a start that
-/// stops before its ledger began signed nothing with it, so the next start
-/// makes its own and still begins the ledger with the sessions it finds. A
-/// key whose first entry committed at an earlier start stays.
+/// Drops the key this start made where none was, as a start that stops
+/// before its ledger began signed nothing with it, so the next start makes
+/// its own and still begins the ledger with the sessions it finds. A key
+/// whose first entry committed at an earlier start stays.
 pub(crate) fn drop_key_made_now(conn: &Connection) -> Result<()> {
-    let (app_dir, key) = with_identity(|identity| {
-        let key = hex::encode(identity.key.verifying_key().as_bytes());
-        (identity.app_dir.clone().filter(|_| identity.made_now), key)
+    let (app_dir, key, kept) = with_identity(|identity| {
+        (
+            identity.app_dir.clone().filter(|_| identity.made_now),
+            identity.current.clone(),
+            identity.kept,
+        )
     })?;
     if super::tail(conn, &key)?.is_some() {
         return Ok(());
     }
-    match app_dir {
-        Some(app_dir) => {
-            let path = app_dir.join(DEVICE_KEY_PASSING_FILE);
-            fs::remove_file(&path)
-                .and_then(|()| sync_dir(&app_dir))
-                .map_err(|error| {
-                    VaultimeError::Integrity(format!(
-                        "failed to remove {}: {error}",
-                        path.display()
-                    ))
-                })?;
-            // The next start keeps its own key, so this one leaves the store.
-            binding::remove(&app_dir)?;
-            if let Err(error) = secure_storage::quietly(|| secure_storage::clear_ledger_key(&key)) {
-                warn!("the dropped key stays in the credential store: {error}");
-            }
-            Ok(())
-        }
-        None => Ok(()),
+    let Some(app_dir) = app_dir else {
+        return Ok(());
+    };
+    // The key file first: one without its binding reads as an older
+    // Vaultime's key, whose ledger began.
+    if kept == Kept::File {
+        let path = app_dir.join(DEVICE_KEY_FILE);
+        remove_durably(&path)?;
     }
+    binding::remove(&app_dir)?;
+    if let Err(error) = secure_storage::quietly(|| secure_storage::clear_ledger_key(&key)) {
+        warn!("the dropped key stays in the credential store: {error}");
+    }
+    Ok(())
 }
 
-/// The earlier keys kept next to the key file, a seed in hex a line.
+/// Removes the file at `path`, if it is there, and waits until that is on
+/// the disk.
+pub(super) fn remove_durably(path: &Path) -> Result<()> {
+    let removed = match fs::remove_file(path) {
+        Ok(()) => path.parent().map_or(Ok(()), sync_dir),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error),
+    };
+    removed.map_err(|error| {
+        VaultimeError::Integrity(format!("failed to remove {}: {error}", path.display()))
+    })
+}
+
+/// The earlier keys kept next to the key file before the store held them,
+/// a seed in hex a line.
 pub(super) fn read_previous(app_dir: &Path) -> Result<Vec<SigningKey>> {
     let listed = read_optional(&app_dir.join(DEVICE_KEY_PREVIOUS_FILE))?.unwrap_or_default();
     Ok(listed
         .lines()
-        .filter_map(|line| hex::decode(line.trim()))
-        .filter_map(|bytes| <[u8; 32]>::try_from(bytes).ok())
-        .map(|seed| SigningKey::from_bytes(&seed))
+        .filter_map(|line| key_from(line, None))
         .collect())
 }
 
@@ -189,16 +238,7 @@ pub(super) fn list_own_keys(
     keys: impl IntoIterator<Item = String>,
 ) -> Result<HashSet<String>> {
     let path = app_dir.join(DEVICE_KEYS_FILE);
-    let listed = match fs::read_to_string(&path) {
-        Ok(listed) => listed,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
-        Err(error) => {
-            return Err(VaultimeError::Integrity(format!(
-                "failed to read {}: {error}",
-                path.display()
-            )));
-        }
-    };
+    let listed = read_optional(&path)?.unwrap_or_default();
     let mut listed_keys: HashSet<String> = listed
         .lines()
         .map(str::trim)
@@ -268,7 +308,7 @@ fn write_private(path: &Path, contents: &str) -> Result<()> {
 
 /// Runs `f` on this PC's identity.
 #[cfg(not(test))]
-fn with_identity<T>(f: impl FnOnce(&mut Identity) -> T) -> Result<T> {
+pub(super) fn with_identity<T>(f: impl FnOnce(&mut Identity) -> T) -> Result<T> {
     let mut held = IDENTITY.lock().unwrap_or_else(PoisonError::into_inner);
     let identity = held.as_mut().ok_or_else(|| {
         VaultimeError::Integrity(concat!("this ", device!(), "'s ledger key is not loaded").into())
@@ -297,7 +337,7 @@ static SHARED_TEST_KEY: OnceLock<SigningKey> = OnceLock::new();
 
 /// Runs `f` on the identity of the PC this test thread acts as.
 #[cfg(test)]
-fn with_identity<T>(f: impl FnOnce(&mut Identity) -> T) -> Result<T> {
+pub(super) fn with_identity<T>(f: impl FnOnce(&mut Identity) -> T) -> Result<T> {
     let (key, device) = TEST_PC.with(|pc| pc.borrow().clone()).unwrap_or_else(|| {
         let key = SHARED_TEST_KEY.get_or_init(|| SigningKey::from_bytes(&random_seed().unwrap()));
         (key.clone(), "test-pc".to_owned())
@@ -305,16 +345,8 @@ fn with_identity<T>(f: impl FnOnce(&mut Identity) -> T) -> Result<T> {
     TEST_IDENTITIES.with(|identities| {
         let mut identities = identities.borrow_mut();
         let identity = identities
-            .entry(hex::encode(key.verifying_key().as_bytes()))
-            .or_insert_with(|| Identity {
-                key,
-                device,
-                own: HashSet::new(),
-                previous: Vec::new(),
-                app_dir: None,
-                key_before: false,
-                made_now: false,
-            });
+            .entry(public_of(&key))
+            .or_insert_with(|| Identity::holding(key, device));
         Ok(f(identity))
     })
 }
@@ -324,10 +356,7 @@ fn with_identity<T>(f: impl FnOnce(&mut Identity) -> T) -> Result<T> {
 pub(super) fn install(identity: Identity) {
     let pc = (identity.key.clone(), identity.device.clone());
     TEST_IDENTITIES.with(|identities| {
-        identities.borrow_mut().insert(
-            hex::encode(identity.key.verifying_key().as_bytes()),
-            identity,
-        );
+        identities.borrow_mut().insert(public_of(&pc.0), identity);
     });
     act_as(Some(&pc));
 }
@@ -350,23 +379,35 @@ pub(crate) fn act_as(pc: Option<&(SigningKey, String)>) {
 /// The PC this test thread acts as, for another thread to act as it too.
 #[cfg(test)]
 pub(crate) fn acting_as() -> (SigningKey, String) {
-    identity().unwrap()
+    (signing_key().unwrap(), this_device().unwrap())
 }
 
-/// This PC's signing key and device id.
-pub(super) fn identity() -> Result<(SigningKey, String)> {
-    with_identity(|identity| (identity.key.clone(), identity.device.clone()))
+/// The key this PC signs with.
+pub(super) fn signing_key() -> Result<SigningKey> {
+    with_identity(|identity| identity.key.clone())
 }
 
 /// Signs `message` with this PC's key, as a backup tells the server where
 /// it brings the PC's ledger. Returns the key's id and the signature in hex.
 pub(crate) fn sign(message: &[u8]) -> Result<(String, String)> {
     use ed25519_dalek::Signer;
-    let (key, _) = identity()?;
-    Ok((
-        hex::encode(key.verifying_key().as_bytes()),
-        hex::encode(&key.sign(message).to_bytes()),
-    ))
+    let key = signing_key()?;
+    Ok((public_of(&key), hex::encode(&key.sign(message).to_bytes())))
+}
+
+/// The seed of the earlier key `public`, from this run or the credential
+/// store. None when neither keeps it.
+fn earlier_seed(public: &str) -> Result<Option<SigningKey>> {
+    if let Some(key) = with_identity(|identity| identity.seeds.get(public).cloned())? {
+        return Ok(Some(key));
+    }
+    let Some(key) =
+        secure_storage::load_ledger_key(public)?.and_then(|saved| key_from(&saved, Some(public)))
+    else {
+        return Ok(None);
+    };
+    with_identity(|identity| identity.seeds.insert(public.to_owned(), key.clone()))?;
+    Ok(Some(key))
 }
 
 /// Signs `message` with `key_id`, an earlier key of this PC it still keeps,
@@ -374,24 +415,22 @@ pub(crate) fn sign(message: &[u8]) -> Result<(String, String)> {
 /// keeps no such key.
 pub(crate) fn sign_as(key_id: &str, message: &[u8]) -> Result<Option<String>> {
     use ed25519_dalek::Signer;
-    with_identity(|identity| {
+    let earlier = with_identity(|identity| {
         identity
-            .previous
+            .earlier
             .iter()
-            .find(|key| hex::encode(key.verifying_key().as_bytes()).eq_ignore_ascii_case(key_id))
-            .map(|key| hex::encode(&key.sign(message).to_bytes()))
-    })
+            .find(|key| key.eq_ignore_ascii_case(key_id))
+            .cloned()
+    })?;
+    let Some(earlier) = earlier else {
+        return Ok(None);
+    };
+    Ok(earlier_seed(&earlier)?.map(|key| hex::encode(&key.sign(message).to_bytes())))
 }
 
 /// The public keys of the earlier keys this PC keeps for a handover.
 pub(super) fn kept_keys() -> Result<HashSet<String>> {
-    with_identity(|identity| {
-        identity
-            .previous
-            .iter()
-            .map(|key| hex::encode(key.verifying_key().as_bytes()))
-            .collect()
-    })
+    with_identity(|identity| identity.earlier.iter().cloned().collect())
 }
 
 /// Signs `message` with this PC's key and every earlier key it keeps, as
@@ -399,24 +438,17 @@ pub(super) fn kept_keys() -> Result<HashSet<String>> {
 /// hex.
 pub(crate) fn sign_all(message: &[u8]) -> Result<Vec<(String, String)>> {
     use ed25519_dalek::Signer;
-    with_identity(|identity| {
-        let current = identity.key.verifying_key();
-        // A step that made a new key and went down kept that key as well.
-        std::iter::once(&identity.key)
-            .chain(
-                identity
-                    .previous
-                    .iter()
-                    .filter(|key| key.verifying_key() != current),
-            )
-            .map(|key| {
-                (
-                    hex::encode(key.verifying_key().as_bytes()),
-                    hex::encode(&key.sign(message).to_bytes()),
-                )
-            })
-            .collect()
-    })
+    let key = signing_key()?;
+    let current = public_of(&key);
+    let earlier = with_identity(|identity| identity.earlier.clone())?;
+    let mut keys = vec![key];
+    for public in earlier.iter().filter(|public| **public != current) {
+        keys.extend(earlier_seed(public)?);
+    }
+    Ok(keys
+        .iter()
+        .map(|key| (public_of(key), hex::encode(&key.sign(message).to_bytes())))
+        .collect())
 }
 
 /// The key this PC kept last for a handover, with its signature that hands
@@ -434,32 +466,32 @@ pub(super) fn pending_handover(
     gone: bool,
 ) -> Result<Option<(String, String)>> {
     use ed25519_dalek::Signer;
-    with_identity(|identity| {
-        let current = identity.key.verifying_key();
-        let waiting: Vec<(&SigningKey, String)> = identity
-            .previous
-            .iter()
-            .filter(|key| key.verifying_key() != current)
-            .map(|key| (key, hex::encode(key.verifying_key().as_bytes())))
-            .filter(|(_, key)| !handed_over.contains(key))
-            .collect();
-        let mut chosen = None;
-        for (key, id) in waiting.iter().rev() {
-            if has_ledger(id)? {
-                chosen = Some((*key, id));
-                break;
-            }
+    let (current, earlier) =
+        with_identity(|identity| (identity.current.clone(), identity.earlier.clone()))?;
+    let waiting: Vec<&String> = earlier
+        .iter()
+        .filter(|key| **key != current && !handed_over.contains(*key))
+        .collect();
+    let mut chosen = None;
+    for key in waiting.iter().rev() {
+        if has_ledger(key)? {
+            chosen = Some(*key);
+            break;
         }
-        let oldest = waiting.first().filter(|_| gone).map(|(key, id)| (*key, id));
-        let Some((old, old_key)) = chosen.or(oldest) else {
-            return Ok(None);
-        };
-        let message = handover_message(device, &hex::encode(current.as_bytes()));
-        Ok(Some((
-            old_key.clone(),
-            hex::encode(&old.sign(message.as_bytes()).to_bytes()),
-        )))
-    })?
+    }
+    let oldest = waiting.first().copied().filter(|_| gone);
+    let Some(old_key) = chosen.or(oldest) else {
+        return Ok(None);
+    };
+    let Some(old) = earlier_seed(old_key)? else {
+        warn!("the earlier key {old_key} is no longer kept, so it hands nothing over");
+        return Ok(None);
+    };
+    let message = handover_message(device, &current);
+    Ok(Some((
+        old_key.clone(),
+        hex::encode(&old.sign(message.as_bytes()).to_bytes()),
+    )))
 }
 
 /// What an earlier key signs to hand `device`'s ledger over to `new_key`.
@@ -470,29 +502,33 @@ pub(super) fn handover_message(device: &str, new_key: &str) -> String {
 /// A new key for this PC, which every restore starts, so its ledger begins a
 /// new chain where the restored copy of the old one would step back. The old
 /// key stays one of its own and is kept to hand over to the new one. Dropped
-/// before `keep`, it puts the key and its files back as they were.
+/// before `keep`, it puts the key, its store entry and its files back as
+/// they were.
 pub(crate) struct NewKey {
-    /// The key it replaced, the keys counted as own then and whether that
-    /// key waited under its passing name.
-    before: Option<(SigningKey, HashSet<String>, bool)>,
+    /// This PC's identity before it.
+    before: Option<Identity>,
     written: Vec<(PathBuf, Option<String>)>,
     /// The public half of the new key once the credential store holds it.
     stored: Option<String>,
 }
 
 impl NewKey {
-    /// Makes this PC sign with a new key from now on.
+    /// Makes this PC sign with a new key from now on, which the old key
+    /// hands over to.
     pub(crate) fn begin() -> Result<Self> {
         let new = SigningKey::from_bytes(&random_seed()?);
         let before = with_identity(|identity| {
-            let old = std::mem::replace(&mut identity.key, new);
-            let own = identity.own.clone();
-            identity
-                .own
-                .insert(hex::encode(old.verifying_key().as_bytes()));
-            identity.previous.push(old.clone());
+            let before = identity.clone();
+            let old = std::mem::replace(&mut identity.key, new.clone());
+            let old_public = std::mem::replace(&mut identity.current, public_of(&new));
+            identity.own.insert(old_public.clone());
+            if !identity.earlier.contains(&old_public) {
+                identity.earlier.push(old_public.clone());
+            }
+            identity.seeds.insert(old_public, old);
             // The new key goes straight in place.
-            (old, own, std::mem::take(&mut identity.made_now))
+            identity.made_now = false;
+            before
         })?;
         Ok(Self {
             before: Some(before),
@@ -501,87 +537,86 @@ impl NewKey {
         })
     }
 
+    /// The old key, which hands over to the new one.
+    fn old(&self) -> Result<&SigningKey> {
+        self.before
+            .as_ref()
+            .map(|before| &before.key)
+            .ok_or_else(|| VaultimeError::Integrity("the new key is kept already".into()))
+    }
+
     /// The old key's id and its signature that hands `device`'s ledger over
     /// to the new key, for the new ledger's first entry.
     pub(crate) fn handover(&self, device: &str) -> Result<(String, String)> {
         use ed25519_dalek::Signer;
-        let (old, ..) = self
-            .before
-            .as_ref()
-            .ok_or_else(|| VaultimeError::Integrity("the new key is kept already".into()))?;
+        let old = self.old()?;
         let message = handover_message(device, &key_id()?);
         Ok((
-            hex::encode(old.verifying_key().as_bytes()),
+            public_of(old),
             hex::encode(&old.sign(message.as_bytes()).to_bytes()),
         ))
     }
 
-    /// Writes the new key next to the database and into the credential
-    /// store and keeps the old one's seed, so the next start signs with the
-    /// new key and can still hand over. The binding names the new key
-    /// pending first, so a start after a crash takes it out of the store
-    /// again unless it became the current one.
+    /// Keeps the new key where the old one was kept: in the credential
+    /// store, or in the key file on a machine whose store took none. The
+    /// binding names the new key pending first, so a start after a crash
+    /// takes it out of the store again unless it became the current one. A
+    /// store that does not take it fails the step, as the old key there
+    /// shows the store is meant to hold it.
     pub(crate) fn write_files(&mut self, app_dir: &Path) -> Result<()> {
-        let old = self
+        let old = self.old()?.clone();
+        let old_kept = self
             .before
             .as_ref()
-            .map(|(old, ..)| old.clone())
-            .ok_or_else(|| VaultimeError::Integrity("the new key is kept already".into()))?;
-        let new = identity()?.0;
+            .map_or(Kept::Store, |before| before.kept);
+        let new = signing_key()?;
         let (old_public, new_public) = (public_of(&old), public_of(&new));
         let binding_path = app_dir.join(DEVICE_KEY_BINDING_FILE);
         self.written
             .push((binding_path.clone(), read_optional(&binding_path)?));
-        let found = binding::read(app_dir)?;
-        let mut binding = found.clone().unwrap_or_else(|| Binding {
-            current: old_public.clone(),
-            earlier: Vec::new(),
-            marker: binding::marker(&old_public),
-            kept: Kept::File,
-            pending: None,
-        });
+        let mut binding = with_identity(|identity| identity.binding())?;
+        binding.current.clone_from(&old_public);
+        binding.marker = binding::marker(&old_public);
+        binding.earlier.retain(|key| *key != old_public);
+        binding.kept = old_kept;
         binding.pending = Some(new_public.clone());
         binding::write(app_dir, &binding)?;
-        match store_seed(&new) {
-            Ok(()) => self.stored = Some(new_public.clone()),
-            Err(error) => warn!("the new ledger key stays in its file for now: {error}"),
-        }
-        // The old seed first: a start that finds the new key finds it kept.
-        let previous_path = app_dir.join(DEVICE_KEY_PREVIOUS_FILE);
-        let listed = read_optional(&previous_path)?;
-        let mut previous = listed.clone().unwrap_or_default();
-        if !previous.is_empty() && !previous.ends_with('\n') {
-            previous.push('\n');
-        }
-        previous.push_str(&hex::encode(&old.to_bytes()));
-        previous.push('\n');
-        self.written.push((previous_path.clone(), listed));
-        replace_private(&previous_path, &previous)?;
+        let kept = match store_seed(&new) {
+            Ok(()) => {
+                self.stored = Some(new_public.clone());
+                Kept::Store
+            }
+            Err(error) if old_kept == Kept::Store => return Err(error),
+            Err(error) => {
+                warn!("the new ledger key stays in its file for now: {error}");
+                Kept::File
+            }
+        };
         let keys_path = app_dir.join(DEVICE_KEYS_FILE);
         self.written
             .push((keys_path.clone(), read_optional(&keys_path)?));
-        list_own_keys(
-            app_dir,
-            [&old, &new].map(|key| hex::encode(key.verifying_key().as_bytes())),
-        )?;
-        let key_path = app_dir.join(DEVICE_KEY_FILE);
-        self.written
-            .push((key_path.clone(), read_optional(&key_path)?));
-        replace_private(&key_path, &hex::encode(&new.to_bytes()))?;
-        if !binding.earlier.contains(&old_public) {
-            binding.earlier.push(old_public);
+        list_own_keys(app_dir, [old_public, new_public.clone()])?;
+        if kept == Kept::File {
+            // The old seed first: a start that finds the new key finds it kept.
+            let previous_path = app_dir.join(DEVICE_KEY_PREVIOUS_FILE);
+            let listed = read_optional(&previous_path)?;
+            let mut previous = listed.clone().unwrap_or_default();
+            if !previous.is_empty() && !previous.ends_with('\n') {
+                previous.push('\n');
+            }
+            previous.push_str(&hex::encode(&old.to_bytes()));
+            previous.push('\n');
+            self.written.push((previous_path.clone(), listed));
+            replace_private(&previous_path, &previous)?;
+            let key_path = app_dir.join(DEVICE_KEY_FILE);
+            self.written
+                .push((key_path.clone(), read_optional(&key_path)?));
+            replace_private(&key_path, &hex::encode(&new.to_bytes()))?;
         }
-        binding.earlier.retain(|key| *key != new_public);
-        // The earlier keys are in the store only where the old one was.
-        let kept_before = found.is_some_and(|found| found.kept == Kept::Store);
-        binding.kept = if kept_before && self.stored.is_some() {
-            Kept::Store
-        } else {
-            Kept::File
-        };
-        binding.marker = binding::marker(&new_public);
-        binding.current = new_public;
-        binding.pending = None;
+        let binding = with_identity(|identity| {
+            identity.kept = kept;
+            identity.binding()
+        })?;
         binding::write(app_dir, &binding)
     }
 
@@ -595,17 +630,18 @@ impl NewKey {
 
 impl Drop for NewKey {
     fn drop(&mut self) {
-        let old_public = self.before.as_ref().map(|(old, ..)| public_of(old));
-        if let Some((old, own, made_now)) = self.before.take() {
-            let _ = with_identity(|identity| {
-                identity
-                    .previous
-                    .retain(|key| key.verifying_key() != old.verifying_key());
-                identity.key = old;
-                identity.own = own;
-                identity.made_now = made_now;
-            });
-        }
+        let Some(before) = self.before.take() else {
+            return;
+        };
+        let old_public = before.current.clone();
+        let _ = with_identity(|identity| {
+            identity.key = before.key;
+            identity.current = before.current;
+            identity.own = before.own;
+            identity.earlier = before.earlier;
+            identity.made_now = before.made_now;
+            identity.kept = before.kept;
+        });
         // An entry that stays is named pending, so a later start removes it.
         let stays = self.stored.take().filter(|public| {
             secure_storage::clear_ledger_key(public)
@@ -613,18 +649,14 @@ impl Drop for NewKey {
                 .is_err()
         });
         for (path, mut previous) in self.written.drain(..).rev() {
-            if let (Some(public), Some(old)) = (&stays, &old_public)
+            if let Some(public) = &stays
                 && path.ends_with(DEVICE_KEY_BINDING_FILE)
             {
-                previous = naming_pending(previous.as_deref(), old, public).or(previous);
+                previous = naming_pending(previous.as_deref(), &old_public, public).or(previous);
             }
             let undone = match previous {
                 Some(contents) => replace_private(&path, &contents),
-                None => fs::remove_file(&path)
-                    .and_then(|()| path.parent().map_or(Ok(()), sync_dir))
-                    .map_err(|error| {
-                        VaultimeError::Integrity(format!("{}: {error}", path.display()))
-                    }),
+                None => remove_durably(&path),
             };
             if let Err(error) = undone {
                 warn!("could not put {} back: {error}", path.display());
@@ -643,8 +675,9 @@ fn naming_pending(before: Option<&str>, old: &str, pending: &str) -> Option<Stri
             current: old.to_owned(),
             earlier: Vec::new(),
             marker: binding::marker(old),
-            kept: Kept::File,
+            kept: Kept::Store,
             pending: None,
+            unbegun: false,
         },
     };
     binding.pending = Some(pending.to_owned());
@@ -653,7 +686,7 @@ fn naming_pending(before: Option<&str>, old: &str, pending: &str) -> Option<Stri
 
 /// This PC's public key in hex, which names its ledger.
 pub fn key_id() -> Result<String> {
-    Ok(hex::encode(identity()?.0.verifying_key().as_bytes()))
+    with_identity(|identity| identity.current.clone())
 }
 
 /// Every key this PC counts as its own: the ones it has signed with, the
@@ -661,34 +694,31 @@ pub fn key_id() -> Result<String> {
 pub(crate) fn own_keys() -> Result<HashSet<String>> {
     with_identity(|identity| {
         let mut keys = identity.own.clone();
-        keys.insert(hex::encode(identity.key.verifying_key().as_bytes()));
+        keys.insert(identity.current.clone());
         keys
     })
 }
 
 /// The keys this PC signed with, from its first to the one it signs with
 /// now, as each restore handed its ledger over to the next. The kept keys
-/// come in the order they were kept, and the current one last, also when a
-/// step that made it went down and kept it too, or while it waits under its
-/// passing name. Keys it counts as its own without their seeds, as ones it
-/// took over or found only in a ledger, are older than all of these and in
-/// no line.
+/// come in the order they were kept, and the current one last. Keys it
+/// counts as its own without their seeds, as ones it took over or found
+/// only in a ledger, are older than all of these and in no line.
 pub(crate) fn key_line() -> Result<Vec<String>> {
     with_identity(|identity| {
-        let current = identity.key.verifying_key();
         identity
-            .previous
+            .earlier
             .iter()
-            .filter(|key| key.verifying_key() != current)
-            .chain(std::iter::once(&identity.key))
-            .map(|key| hex::encode(key.verifying_key().as_bytes()))
+            .filter(|key| **key != identity.current)
+            .chain(std::iter::once(&identity.current))
+            .cloned()
             .collect()
     })
 }
 
 /// The device id this PC's ledger names.
 pub fn this_device() -> Result<String> {
-    Ok(identity()?.1)
+    with_identity(|identity| identity.device.clone())
 }
 
 /// Makes this PC continue as `device_id`, counting `keys` as its own too,
@@ -721,7 +751,7 @@ mod key_line_tests {
         let second = key_id().unwrap();
         assert_eq!(key_line().unwrap(), [first.clone(), second.clone()]);
         // A step that went down kept the key it made as well.
-        with_identity(|identity| identity.previous.insert(0, identity.key.clone())).unwrap();
+        with_identity(|identity| identity.earlier.push(identity.current.clone())).unwrap();
         assert_eq!(key_line().unwrap(), [first, second]);
         drop(step);
         act_as(None);

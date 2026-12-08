@@ -12,7 +12,7 @@ Changing an event, removing one or editing the totals breaks the chain or the ma
 
 A chain inside the database can be rebuilt by someone who rewrites the whole database. That is what the ledger is for.
 
-Each PC keeps a ledger, a second chain that it signs with a key of its own. The key is in the file `device-key` next to the database, and a copy in the system's credential store, which the file `device-key-binding` names. Neither goes into a backup or leaves the PC through Vaultime. The ledger:
+Each PC keeps a ledger, a second chain that it signs with a key of its own. The key is in the system's credential store: the Credential Manager on Windows, kept on this PC alone, the keyring on Linux, the keychain on a Mac and a store sealed by Android's Keystore on a phone. The file `device-key-binding` next to the database names the key, the keys it replaced and a mark of this machine made from its id. Neither goes into a backup or leaves the PC through Vaultime, and a copy of the data folder does not carry the key. A machine whose credential store takes nothing, as a Linux desktop without a keyring service, keeps the key in the file `device-key` next to the database, bound the same way, until a store answers. The ledger:
 
 - pins a session's record when the session starts, every five minutes while it runs, idle time included, when it ends and when it is corrected,
 - notes every session you remove, together with its game,
@@ -23,13 +23,17 @@ Next to its own ledger, a PC keeps the ledgers of the other devices it trusts th
 
 The file `device-keys` lists every public key the PC has signed with or took over, so older entries still count as its own after a new key. The ledger names them too: each new key's first entry names the key that handed the PC over to it, and a takeover names the keys it took over. So when `device-keys` is lost or older than the ledger, Vaultime counts those keys as its own again at the next start and lists them in the file once more.
 
-Every restore gives the PC a new key. Its ledger goes on in a new chain, whose first entry the old key signs to hand the PC over to the new one, instead of going on from the restored copy of the old chain. The old key stays in `device-key-previous`, which never goes into a backup either. A restore writes the new key before it puts the restored history in place, so a PC that goes down in between starts with the new key and the history it had. The new key's first entry then still carries the handover.
+Every restore gives the PC a new key. Its ledger goes on in a new chain, whose first entry the old key signs to hand the PC over to the new one, instead of going on from the restored copy of the old chain. The old key stays in the credential store under its own entry, so it can still hand the PC over on your cloud server. A restore keeps the new key before it puts the restored history in place, so a PC that goes down in between starts with the new key and the history it had. The new key's first entry then still carries the handover.
 
 Between two pins, Vaultime saves a session's time every 30 seconds without pinning it. After a crash, a session counts up to its last saved note, but at most five minutes past the last one the ledger holds. A session whose notes run further, as when the last one was raised outside Vaultime, counts up to those five minutes and turns Suspicious. Sessions recorded before Vaultime pinned these notes keep their time as it was.
 
 A session that was rewritten outside Vaultime, even with its own log rebuilt to match, no longer matches what the ledger pinned and turns Suspicious. So does a session no ledger knows. Sessions recorded before the ledger existed were taken in as they were when it began.
 
-The ledger begins on the first start of a PC, and a start where it cannot begin stops with a message, as play recorded then would have no pins. The key a first start makes waits under a passing name until the ledger began, so a PC that goes down in between starts again as on its first start, and one that went down just after the ledger began finishes moving the key in place. A ledger found empty on a PC that already had its key was emptied outside Vaultime. It takes in no session then, so every session it held turns Suspicious, and it goes on under a new key that the old key hands the PC over to, as your other PCs and your cloud server may hold entries of the old key.
+The ledger begins on the first start of a PC, and a start where it cannot begin stops with a message, as play recorded then would have no pins. The binding notes that the key a first start makes has not begun its ledger yet, so a PC that goes down in between starts again as on its first start, and one that went down just after the ledger began notes it at the next start. A ledger found empty on a PC that already had its key was emptied outside Vaultime. It takes in no session then, so every session it held turns Suspicious, and it goes on under a new key that the old key hands the PC over to, as your other PCs and your cloud server may hold entries of the old key.
+
+## When the credential store is locked
+
+Vaultime reads the key at a start without letting the credential store ask, as nothing should ask for a password before you opened its window. A store that would ask, like a Linux keyring that did not unlock at sign-in, stops the start with a message, unless the key files of an earlier version still hold the key, which then sign until the store opens. Unlock the store and start Vaultime again.
 
 ## Checking the ledger
 
@@ -60,7 +64,7 @@ Changed
 > [!CAUTION]
 > The ledger shows changes. It does not prevent them, and it is no proof for anyone else.
 
-- Someone with your PC and its key file can rewrite the history and the ledger together, and nothing will look wrong.
+- Someone with your PC can rewrite the history and the ledger together, and nothing will look wrong. On Windows and Linux any program you run can read the key while the credential store is open, as neither store checks who asks. The store keeps the key out of copies of the data folder and out of backups other tools make.
 - Removing the newest sessions together with the newest ledger entries leaves a shorter ledger that still checks out.
 - A made up backup of a PC this one has never seen can bring in made up play, since such a PC is taken at its word, see [Several PCs](several-pcs.md#which-sessions-count).
 - Up to five minutes past the last note the ledger holds can be added to a session that was cut off without anything looking wrong.
@@ -71,10 +75,12 @@ All of this helps you trust your own records and notice when something went wron
 
 ## When the key is lost
 
-If `device-key` goes missing, for example after a fresh install without the old data folder, Vaultime makes a new key and goes on. The PC's earlier entries still count through `device-keys` when that file survived. Other PCs that merge from this one see a new key and count its sessions only once you confirm the backup comes from this PC, see [Several PCs](several-pcs.md#new-keys).
+If the credential store answers without the key, for example after it was wiped, or the key is gone with its binding, as after a fresh install without the old data folder, Vaultime makes a new key and goes on. A store that does not answer is never taken for one that lost the key, and on Linux only an open keyring tells. The PC's earlier entries still count through `device-keys` when that file survived. Other PCs that merge from this one see a new key and count its sessions only once you confirm the backup comes from this PC, see [Several PCs](several-pcs.md#new-keys).
+
+Vaultime 0.8 moves the key files of earlier versions, `device-key` and `device-key-previous`, into the credential store at its first start, reads each key back, and removes the files at a later start once the store still holds every key. While the store is locked, the PC signs from the files as before. Going back to an older Vaultime afterwards gives the PC a new key, which your other PCs ask you once to confirm, see [Several PCs](several-pcs.md#new-keys).
 
 A fresh install that restores the PC's last backup before anything else continues as that PC and takes over the keys the backup names for it, see [Several PCs](several-pcs.md#setting-a-pc-up-again).
 
-A copy of the whole data folder keeps the key. A backup made in Vaultime does not, on purpose.
+A backup made in Vaultime never carries the key, on purpose.
 
-Vaultime writes its key files whole next to the old ones, waits until they are on the disk and only then moves them in place, and waits again until the move is on the disk, so a power cut leaves either the old file or the new one.
+Vaultime writes the binding and its key files whole next to the old ones, waits until they are on the disk and only then moves them in place, and waits again until the move is on the disk, so a power cut leaves either the old file or the new one.

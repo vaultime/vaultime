@@ -158,12 +158,10 @@ mod tests {
 
     #[test]
     fn proofs_come_from_held_keys() {
-        use crate::constants::{
-            DEVICE_KEY_FILE, DEVICE_KEY_PASSING_FILE, DEVICE_KEY_PREVIOUS_FILE,
-        };
+        use super::super::loading::load_key;
         let dir = crate::test_support::scratch("claims-keys");
         std::fs::create_dir_all(&dir).unwrap();
-        super::super::loading::load_key(&dir, "pc-keys").unwrap();
+        load_key(&dir, "pc-keys").unwrap();
         // How the claim stands with a device that trusts `known`, and how
         // many keys signed it.
         let claim = |known: &str| {
@@ -180,13 +178,10 @@ mod tests {
             );
             (stands, proofs.len())
         };
-        // A first start's key proves it while it waits under its passing
-        // name and once the ledger began.
+        // A first start's key proves it before and once the ledger began.
         let first = identity::key_id().unwrap();
-        assert!(dir.join(DEVICE_KEY_PASSING_FILE).exists());
         assert_eq!(claim(&first), (Standing::Proven, 1));
         identity::note_began().unwrap();
-        assert!(dir.join(DEVICE_KEY_FILE).exists());
         assert_eq!(claim(&first), (Standing::Proven, 1));
         // Under a new key, as after a restore or a changed ledger, the kept
         // key still proves it to a device that trusts only that one.
@@ -196,15 +191,12 @@ mod tests {
         let second = identity::key_id().unwrap();
         assert_eq!(claim(&first), (Standing::Proven, 2));
         assert_eq!(claim(&second), (Standing::Proven, 2));
+        // A new run reads the kept key from the store.
+        crate::secure_storage::forget_held();
+        load_key(&dir, "pc-keys").unwrap();
+        assert_eq!(claim(&first), (Standing::Proven, 2));
         // A step that went down kept the new key too, which signs once.
-        let seed = std::fs::read_to_string(dir.join(DEVICE_KEY_FILE)).unwrap();
-        let kept = std::fs::read_to_string(dir.join(DEVICE_KEY_PREVIOUS_FILE)).unwrap();
-        std::fs::write(
-            dir.join(DEVICE_KEY_PREVIOUS_FILE),
-            format!("{kept}{}\n", seed.trim()),
-        )
-        .unwrap();
-        super::super::loading::load_key(&dir, "pc-keys").unwrap();
+        identity::with_identity(|pc| pc.earlier.push(pc.current.clone())).unwrap();
         assert_eq!(claim(&second), (Standing::Proven, 2));
         // A key counted as own without its seed, as one taken over or found
         // only in a ledger, is offered but proves nothing.

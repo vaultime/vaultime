@@ -34,8 +34,8 @@ Inside the data folder:
 `app-icons`
 : On a phone, the covers made from the icons of your games.
 
-`device-id`, `device-key`, `device-key-previous`, `device-keys`, `device-key-binding`
-: This PC's random id, the key that signs its ledger, the keys that restores replaced, the list of keys it has signed with, and which of them the system's credential store holds as well, with a mark of this machine made from its id that never leaves it. See [The ledger and integrity](ledger.md).
+`device-id`, `device-keys`, `device-key-binding`
+: This PC's random id, the list of keys it has signed its ledger with, and which key signs now and which ones restores replaced, with a mark of this machine made from its id that never leaves it. The keys themselves are in the system's credential store, and on a machine without one in `device-key` next to the binding. See [The ledger and integrity](ledger.md).
 
 `paired-devices.json`
 : The devices this PC paired with at home: their id, name and system, the key each one proves itself with, the address of each PC among them, the networks where this device reached it, by their range and the hardware address of their router where the system tells it, and when they last synced. No backup carries it.

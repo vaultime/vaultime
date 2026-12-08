@@ -140,8 +140,15 @@ Core entities: `Game`, `GameAsset`, `Session`, `SessionEvent`, `Device`,
 
 ### Ledger
 
-- Each PC keeps a ledger, a hash chain signed with the key in `device-key`
-  next to the database, which backups leave out. `device-keys` lists every
+- Each PC keeps a ledger, a hash chain signed with a key the system's
+  credential store keeps, an entry per key under the installed app's
+  service in every build, local to the PC on Windows. `device-key-binding`
+  next to the database names the current key, the earlier ones and a
+  marker of the machine (`ledger/binding.rs`), and a machine whose store
+  takes nothing keeps the key in `device-key`, bound the same way, until
+  one answers. Backups leave all of them out. The key files of earlier
+  versions move into the store and go at a later start that still finds
+  every key there (`ledger/loading.rs`). `device-keys` lists every
   public key it has signed with, and `ledger::count_own_keys` adds those its
   own ledgers name, by a handover in a sound one or a `took_over` entry.
   Key files are written whole, synced and moved in place
@@ -157,10 +164,15 @@ Core entities: `Game`, `GameAsset`, `Session`, `SessionEvent`, `Device`,
 - A start begins the ledger (`ledger::open`) and stops when it cannot. An
   empty ledger takes in the sessions it finds only on a PC that had no key
   before. Else it was emptied, takes in none and goes on under a new key
-  the old one hands over to. A key made where none was waits as
-  `device-key.passing` until the first entry under it committed
-  (`ledger::note_began`), and a start that finds it there goes on with it,
+  the old one hands over to. The binding notes a key made where none was
+  as `unbegun` until the first entry under it committed
+  (`ledger::note_began`), and a start that finds it so goes on with it,
   so a crash in between never reads as an emptied ledger.
+- Work in the background and the start read the key only quietly. A store
+  that would ask stops the start, unless a key file of an older Vaultime
+  still holds the key, which signs until the store opens. A store that
+  answers without the key lost it, and the PC goes on under a new key
+  without a handover.
 - A ledger of the current key that fails its check goes on under a new key
   (`ledger::go_on_after_break`), whose first entry names the break with the
   old key's handover. Sessions pinned only in the failing ledger stay

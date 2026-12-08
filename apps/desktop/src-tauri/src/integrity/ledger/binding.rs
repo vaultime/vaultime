@@ -43,6 +43,20 @@ pub(super) struct Binding {
     /// it went down, which a start removes unless it became the current one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) pending: Option<String>,
+    /// Whether the current key's ledger has not begun yet, so a start that
+    /// goes on with it begins it as on a first start.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(super) unbegun: bool,
+}
+
+impl Binding {
+    /// Whether the binding names the key `public`: as the current key, as
+    /// an earlier one or as one a step began to keep.
+    pub(super) fn names(&self, public: &str) -> bool {
+        self.current == public
+            || self.earlier.iter().any(|key| key == public)
+            || self.pending.as_deref() == Some(public)
+    }
 }
 
 /// The binding in `app_dir`. None when there is none, or when it does not
@@ -80,6 +94,16 @@ pub(super) fn write(app_dir: &Path, binding: &Binding) -> Result<()> {
     super::lifecycle::replace_file(&path, &text).map_err(|error| {
         VaultimeError::Integrity(format!("failed to write {}: {error}", path.display()))
     })
+}
+
+/// The public keys the binding in `app_dir` names: the earlier ones and the
+/// current one, which with `unbegun` false only once its ledger began, as
+/// a key whose ledger never began may have signed nothing.
+pub(crate) fn bound_keys(app_dir: &Path, unbegun: bool) -> Result<Vec<String>> {
+    Ok(read(app_dir)?.map_or_else(Vec::new, |found| {
+        let current = (unbegun || !found.unbegun).then_some(found.current);
+        found.earlier.into_iter().chain(current).collect()
+    }))
 }
 
 /// Removes the binding in `app_dir`, if there is one.
@@ -195,6 +219,7 @@ mod tests {
             marker: marker("aa"),
             kept: Kept::Store,
             pending: None,
+            unbegun: true,
         };
         write(&dir, &binding).unwrap();
         assert_eq!(read(&dir).unwrap(), Some(binding));

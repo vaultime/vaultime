@@ -39,6 +39,7 @@ mod pins;
 mod report;
 mod trust;
 
+pub(crate) use binding::bound_keys;
 #[cfg(test)]
 use checks::ENTRY_COLUMNS;
 #[cfg(test)]
@@ -67,7 +68,6 @@ pub(crate) use identity::act_as;
 #[cfg(test)]
 pub(crate) use identity::acting_as;
 pub(crate) use identity::drop_key_made_now;
-use identity::identity;
 pub use identity::key_id;
 pub(crate) use identity::key_line;
 pub(crate) use identity::own_keys;
@@ -75,6 +75,7 @@ pub(crate) use identity::own_keys;
 use identity::restore_identity;
 pub(crate) use identity::sign;
 pub(crate) use identity::sign_as;
+use identity::signing_key;
 #[cfg(test)]
 use identity::switch_identity;
 #[cfg(test)]
@@ -229,7 +230,7 @@ fn append(
     session_id: Option<&str>,
     payload: &Value,
 ) -> Result<()> {
-    let (mut key, _) = identity()?;
+    let mut key = signing_key()?;
     let mut key_id = hex::encode(key.verifying_key().as_bytes());
     let mut last = tail(conn, &key_id)?;
     // A ledger that fails its check goes on under a new key, which begins
@@ -237,7 +238,7 @@ fn append(
     if last.is_some() && checks::ledger_state(conn)?.broken.contains(&key_id) {
         match lifecycle::go_on_after_break(conn) {
             Ok(_) => {
-                key = identity()?.0;
+                key = signing_key()?;
                 key_id = hex::encode(key.verifying_key().as_bytes());
                 last = tail(conn, &key_id)?;
             }

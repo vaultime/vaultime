@@ -135,7 +135,9 @@ pub fn merge_due_sync_backups(
     asset_manager: State<'_, AssetManager>,
     app_context: State<'_, AppContext>,
 ) -> Result<Vec<AutoMerge>, VaultimeError> {
-    let done = folder::merge_due(&db, &asset_manager, &app_context)?;
+    // The page asks for these by itself, so they never ask the store.
+    let done =
+        crate::secure_storage::quietly(|| folder::merge_due(&db, &asset_manager, &app_context))?;
     let filled = folder::fill_in_images(&db, &asset_manager);
     if filled > 0
         || done

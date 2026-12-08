@@ -3,16 +3,13 @@
 
 use super::*;
 use crate::constants::CHECKPOINT_PIN_INTERVAL_SECS;
-use crate::constants::{
-    DEVICE_KEY_FILE, DEVICE_KEY_PASSING_FILE, DEVICE_KEY_PREVIOUS_FILE, DEVICE_KEYS_FILE,
-};
+use crate::constants::{DEVICE_KEY_FILE, DEVICE_KEYS_FILE};
 use crate::db::connection::Database;
 use crate::db::models::CreateGame;
 use crate::db::repo::sessions::Checkpoint;
 use crate::db::repo::{devices, games, map_db, sessions};
 use crate::hex;
 use crate::integrity::{self, STATUS_LOCAL, STATUS_SUSPICIOUS};
-use ed25519_dalek::SigningKey;
 use rusqlite::Connection;
 use serde_json::json;
 use std::collections::HashSet;
@@ -125,12 +122,17 @@ fn crashed_after(db: &Database, game: &str, seconds: i64) -> String {
 
 /// The event types the ledger pinned for a session, in order.
 fn pinned_types(db: &Database, session: &str) -> Vec<String> {
+    pinned_as(db, session, ENTRY_PINNED)
+}
+
+/// The event types entries of `entry_type` pinned for a session, in order.
+fn pinned_as(db: &Database, session: &str, entry_type: &str) -> Vec<String> {
     db.with_conn(|conn| {
         let mut stmt = conn.prepare(
             "SELECT json_extract(payload_json, '$.event_type') FROM ledger_entries
-                     WHERE session_id = ?1 AND entry_type = 'pinned' ORDER BY sequence",
+                     WHERE session_id = ?1 AND entry_type = ?2 ORDER BY rowid",
         )?;
-        let rows = stmt.query_map([session], |row| row.get(0))?;
+        let rows = stmt.query_map([session, entry_type], |row| row.get(0))?;
         rows.collect::<rusqlite::Result<_>>().map_err(map_db)
     })
     .unwrap()
@@ -260,8 +262,14 @@ fn pins_every_event_of_a_session_but_its_checkpoints() {
 fn finds_a_session_rebuilt_with_a_sound_chain() {
     let (db, game) = setup();
     let session = played(&db, &game);
-    // A longer session written over the ended event, hashed like the
-    // tracker would, with the row to match.
+    lengthen_end(&db, &session);
+    assert_eq!(problem(&db, &session).as_deref(), Some("ledger_mismatch"));
+    assert_eq!(listed(&db, &session).integrity_status, STATUS_SUSPICIOUS);
+}
+
+/// Writes a longer session over the ended event, hashed like the tracker
+/// would, with the row to match.
+fn lengthen_end(db: &Database, session: &str) {
     db.with_conn(|conn| {
             let (sequence, wall, previous): (i64, String, String) = conn
                 .query_row(
@@ -272,7 +280,7 @@ fn finds_a_session_rebuilt_with_a_sound_chain() {
                 )?;
             let payload = r#"{"runtime_ms":7200000,"active_ms":7200000,"idle_ms":0,"integrity_status":"local","closed_cleanly":true}"#;
             let hash = integrity::compute_event_hash(
-                &session,
+                session,
                 sequence,
                 "ended",
                 &wall,
@@ -294,8 +302,6 @@ fn finds_a_session_rebuilt_with_a_sound_chain() {
         })
         .unwrap();
     integrity::forget_checks();
-    assert_eq!(problem(&db, &session).as_deref(), Some("ledger_mismatch"));
-    assert_eq!(listed(&db, &session).integrity_status, STATUS_SUSPICIOUS);
 }
 
 #[test]
@@ -423,22 +429,18 @@ fn a_damaged_key_file_is_set_aside_for_a_new_key() {
         fs::read_to_string(dir.join(DEVICE_KEY_FILE).with_extension("damaged")).unwrap(),
         "not a key"
     );
-    let fresh = fs::read_to_string(dir.join(DEVICE_KEY_FILE)).unwrap();
-    assert_eq!(hex::decode(&fresh).map(|bytes| bytes.len()), Some(32));
-    let public = hex::encode(
-        SigningKey::from_bytes(&<[u8; 32]>::try_from(hex::decode(&fresh).unwrap()).unwrap())
-            .verifying_key()
-            .as_bytes(),
+    let public = key_id().unwrap();
+    assert!(
+        crate::secure_storage::load_ledger_key(&public)
+            .unwrap()
+            .is_some()
     );
     let listed = fs::read_to_string(dir.join(DEVICE_KEYS_FILE)).unwrap();
     assert_eq!(listed.lines().collect::<Vec<_>>(), [public.as_str()]);
     // Kept from then on.
     load_key(&dir, "key-test").unwrap();
-    assert_eq!(
-        fs::read_to_string(dir.join(DEVICE_KEY_FILE)).unwrap(),
-        fresh
-    );
-    fs::remove_dir_all(&dir).ok();
+    assert_eq!(key_id().unwrap(), public);
+    act_as(None);
 }
 
 #[test]
@@ -475,26 +477,24 @@ fn a_loaded_key_counts_the_keys_this_pc_signed_with_before() {
 fn key_files_written_whole() {
     let dir = crate::test_support::scratch("key-files");
     fs::create_dir_all(&dir).unwrap();
-    // What a write cut short left beside the key file, and a list whose
-    // last line has no line break.
-    let staged = dir.join(format!("{DEVICE_KEY_PASSING_FILE}.new"));
-    fs::write(&staged, "cut").unwrap();
+    // A list whose last line has no line break.
     let earlier = hex::encode(test_pc("before").0.verifying_key().as_bytes());
     fs::write(dir.join(DEVICE_KEYS_FILE), &earlier).unwrap();
 
     load_key(&dir, "this-pc").unwrap();
-    // The first entry committed.
-    super::identity::note_began().unwrap();
     let current = key_id().unwrap();
-    assert!(dir.join(DEVICE_KEY_FILE).exists());
-    assert!(!dir.join(DEVICE_KEY_PASSING_FILE).exists());
-    let listed = fs::read_to_string(dir.join(DEVICE_KEYS_FILE)).unwrap();
+    // Listed once its first entry committed.
+    let listed = || fs::read_to_string(dir.join(DEVICE_KEYS_FILE)).unwrap();
+    assert_eq!(listed(), earlier);
+    super::identity::note_began().unwrap();
+    assert!(!binding::read(&dir).unwrap().unwrap().unbegun);
     assert_eq!(
-        listed.lines().collect::<Vec<_>>(),
+        listed().lines().collect::<Vec<_>>(),
         [earlier.as_str(), current.as_str()]
     );
-    assert!(!staged.exists());
-    assert!(!dir.join(format!("{DEVICE_KEYS_FILE}.new")).exists());
+    for name in [DEVICE_KEYS_FILE, crate::constants::DEVICE_KEY_BINDING_FILE] {
+        assert!(!dir.join(format!("{name}.new")).exists());
+    }
     act_as(None);
 }
 
@@ -502,17 +502,16 @@ fn key_files_written_whole() {
 fn new_key_replaces_waiting_key() {
     let dir = crate::test_support::scratch("new-over-waiting");
     fs::create_dir_all(&dir).unwrap();
-    // A first start's key waits under its passing name when a restore at
-    // the start gives the PC a new key.
+    // A first start's key whose ledger did not begin when a restore at the
+    // start gives the PC a new key, which goes straight in place.
     load_key(&dir, "this-pc").unwrap();
     let mut key = NewKey::begin().unwrap();
     key.write_files(&dir).unwrap();
     key.keep();
     let new = key_id().unwrap();
-    super::identity::note_began().unwrap();
+    assert!(!binding::read(&dir).unwrap().unwrap().unbegun);
     load_key(&dir, "this-pc").unwrap();
     assert_eq!(key_id().unwrap(), new);
-    assert!(!dir.join(DEVICE_KEY_PASSING_FILE).exists());
     act_as(None);
 }
 
@@ -523,7 +522,7 @@ fn a_new_key_keeps_the_old_one_to_hand_over_or_puts_it_back() {
     load_key(&dir, "this-pc").unwrap();
     let old = key_id().unwrap();
     let read = |file: &str| fs::read_to_string(dir.join(file)).ok();
-    let files = || [DEVICE_KEY_FILE, DEVICE_KEYS_FILE, DEVICE_KEY_PREVIOUS_FILE].map(&read);
+    let files = || [DEVICE_KEYS_FILE, crate::constants::DEVICE_KEY_BINDING_FILE].map(&read);
     let before = files();
 
     // Given up before it is kept, as when a restore fails.
@@ -558,6 +557,14 @@ fn a_new_key_keeps_the_old_one_to_hand_over_or_puts_it_back() {
     fs::remove_dir_all(&dir).ok();
 }
 
+/// Forgets the earlier keys the binding in `dir` names, as a lost list of
+/// the keys restores replaced.
+fn forget_earlier(dir: &Path) {
+    let mut found = binding::read(dir).unwrap().unwrap();
+    found.earlier.clear();
+    binding::write(dir, &found).unwrap();
+}
+
 /// A PC with a key file in `dir` that played once, then restored, so a new
 /// key took over from the old one. Returns the database, the game, the
 /// session of the old key and the old key.
@@ -583,7 +590,7 @@ fn handed_over_keys_survive_lost_list() {
     let later = played(&db, &game);
 
     fs::remove_file(dir.join(DEVICE_KEYS_FILE)).unwrap();
-    fs::remove_file(dir.join(DEVICE_KEY_PREVIOUS_FILE)).unwrap();
+    forget_earlier(&dir);
     load_key(&dir, DEVICE).unwrap();
     integrity::forget_checks();
     assert!(!own_keys().unwrap().contains(&old));
@@ -688,8 +695,9 @@ fn cut_restore_keeps_handover() {
     played(&db, &game);
     assert_eq!(handed_over_to(&db, &after_two), Some(new.clone()));
 
-    // A key after a damaged key file gets no second handover of that key.
-    fs::write(dir.join(DEVICE_KEY_FILE), "not a key").unwrap();
+    // A key after a damaged entry gets no second handover of that key.
+    crate::secure_storage::store_ledger_key(&after_two, "not a key").unwrap();
+    crate::secure_storage::forget_held();
     load_key(&dir, DEVICE).unwrap();
     let after_damage = key_id().unwrap();
     db.with_transaction(begin_this_key).unwrap().keep().unwrap();
@@ -880,7 +888,7 @@ fn only_sound_ledgers_name_own_keys() {
         ),
     );
     fs::remove_file(dir.join(DEVICE_KEYS_FILE)).unwrap();
-    fs::remove_file(dir.join(DEVICE_KEY_PREVIOUS_FILE)).unwrap();
+    forget_earlier(&dir);
     load_key(&dir, DEVICE).unwrap();
     db.with_conn(count_own_keys).unwrap();
     let own = own_keys().unwrap();
