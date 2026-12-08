@@ -19,6 +19,9 @@ pub mod device;
 pub mod find;
 pub mod host;
 pub mod listener;
+// Only its tests run until the core reads the networks at home.
+#[cfg(test)]
+pub mod net;
 pub mod pair;
 pub mod pins;
 pub mod sync;
