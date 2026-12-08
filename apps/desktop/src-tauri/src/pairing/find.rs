@@ -11,14 +11,15 @@
 //!
 //! The find key is HKDF-SHA256 without a salt of the host's static public
 //! key followed by the guest's, expanded with `KEY_LABEL`. Neither key
-//! crosses the network in the clear, but a pairing by typed code sends both
-//! under keys of that handshake alone: someone who joins it while the code
-//! shows learns the host's, and one who stands between the two learns the
-//! guest's too. A find key learned so lets them make the host answer and
-//! spend its answers, which holds syncs up but lets no one in, as the
-//! handshake with the pinned keys decides. An epoch is the
-//! Unix time in seconds divided by `PAIRING_FIND_EPOCH_SECS`, and goes into
-//! a tag as eight bytes, big-endian. Each tag is HMAC-SHA256 under the find
+//! crosses the network readable without the code of the pairing: by QR code
+//! the guest sends its key sealed to the host's, which only the code shows,
+//! and by typed code both go under keys of the code, which the host checks
+//! before it sends its own (`wire`). Someone who knew the code and stood
+//! between the two could learn both, and a find key learned so lets them
+//! make the host answer and spend its answers, which holds syncs up but
+//! lets no one in, as the handshake with the pinned keys decides. An epoch
+//! is the Unix time in seconds divided by `PAIRING_FIND_EPOCH_SECS`, and
+//! goes into a tag as eight bytes, big-endian. Each tag is HMAC-SHA256 under the find
 //! key of a label, the epoch and what follows them below.
 //!
 //! - The port of an epoch: `PAIRING_DYNAMIC_PORT_LOWEST` plus the first two

@@ -5,7 +5,17 @@
 //! names the handshake, for a sync the gate of the answer that led the guest
 //! there (`find`), a Noise handshake whose prologue holds both, then frames
 //! of one kind byte and data. Each Noise message travels with its length in
-//! two bytes before it, as the Noise specification suggests for streams.
+//! two bytes before it, as the Noise specification suggests for streams,
+//! and the handshake's messages carry no data.
+//!
+//! The patterns: `IKpsk2` for the QR code, whose guest knows the host's key
+//! and the code's secret. `XXpsk1` for the typed code, so the host reads the
+//! guest's first message only with the code and sends its own key to no one
+//! who lacks it. IK for a sync, whose host ends the handshake at the first
+//! message of a key it gave no answer to. One deviation: the typed code's
+//! secret holds 130 bits where Noise asks for 256, and anyone who sees the
+//! first message may test guesses of it offline, which 130 bits make
+//! hopeless.
 
 use std::io::{self, Read, Write};
 use std::net::TcpStream;
@@ -58,7 +68,7 @@ impl Pattern {
     fn noise(self) -> &'static str {
         match self {
             Self::Scanned => "Noise_IKpsk2_25519_ChaChaPoly_BLAKE2s",
-            Self::Typed => "Noise_XXpsk3_25519_ChaChaPoly_BLAKE2s",
+            Self::Typed => "Noise_XXpsk1_25519_ChaChaPoly_BLAKE2s",
             Self::Sync => "Noise_IK_25519_ChaChaPoly_BLAKE2s",
         }
     }
@@ -66,7 +76,7 @@ impl Pattern {
     fn psk_place(self) -> Option<u8> {
         match self {
             Self::Scanned => Some(2),
-            Self::Typed => Some(3),
+            Self::Typed => Some(1),
             Self::Sync => None,
         }
     }
@@ -629,6 +639,61 @@ mod tests {
             )
             .is_err()
         );
+        assert!(handle.join().unwrap().is_err());
+    }
+
+    /// What a host at `port` sends back to a first message of `pattern`
+    /// made with `psk`, until it closes the connection.
+    fn reply_to_first_message(
+        port: u16,
+        pattern: Pattern,
+        host: Option<&Key>,
+        psk: Option<&Key>,
+    ) -> Vec<u8> {
+        let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        stream.set_read_timeout(Some(SOON)).unwrap();
+        let opened = opening(pattern).bytes().unwrap();
+        let prologue = prologue(&opened);
+        let own = key(2);
+        let mut builder = builder(pattern, &own, &prologue).unwrap();
+        if let Some(host) = host {
+            builder = builder.remote_public_key(host).unwrap();
+        }
+        if let (Some(place), Some(psk)) = (pattern.psk_place(), psk) {
+            builder = builder.psk(place, psk).unwrap();
+        }
+        let mut state = builder.build_initiator().unwrap();
+        let mut message = vec![0; MESSAGE_BYTES];
+        let length = state.write_message(&[], &mut message).unwrap();
+        stream.write_all(&opened).unwrap();
+        write_message(&mut stream, &message[..length]).unwrap();
+        let mut reply = Vec::new();
+        // Windows may report the closed connection as reset.
+        let _ = stream.read_to_end(&mut reply);
+        reply
+    }
+
+    #[test]
+    fn wrong_code_hides_host_key() {
+        let host_key = key(1);
+        let (port, handle) = host(host_key, Some(key(3)), None);
+        // The host ends at the first message, before it sent its own key.
+        let reply = reply_to_first_message(port, Pattern::Typed, None, Some(&key(4)));
+        assert!(reply.is_empty(), "the host sent {} bytes", reply.len());
+        assert!(handle.join().unwrap().is_err());
+        // With the code it answers, and the guest learns the host's key.
+        let (port, handle) = host(host_key, Some(key(3)), None);
+        let (_, _, seen) = dial_to(port, Pattern::Typed, &key(2), None, Some(&key(3))).unwrap();
+        assert_eq!(seen, public_of(&host_key));
+        handle.join().unwrap().unwrap();
+    }
+
+    #[test]
+    fn unanswered_key_ends_sync() {
+        let host_key = key(1);
+        let (port, handle) = host(host_key, None, Some(public_of(&key(9))));
+        let reply = reply_to_first_message(port, Pattern::Sync, Some(&public_of(&host_key)), None);
+        assert!(reply.is_empty(), "the host sent {} bytes", reply.len());
         assert!(handle.join().unwrap().is_err());
     }
 

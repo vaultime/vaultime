@@ -327,11 +327,15 @@ Core entities: `Game`, `GameAsset`, `Session`, `SessionEvent`, `Device`,
   plugin needs Google's services.
 - Pairing at home (`pairing/`) needs no server. A PC opens a code, a QR code
   for a phone and 130 bits to type, and the device that takes it pairs once
-  the player lets it in on the PC, only from a network at home. The handshakes are Noise from snow:
-  IKpsk2 for the QR code, XXpsk3 for the typed code, IK for every sync. Each
-  side pins the other's static key in `paired-devices.json` next to the
-  database, which no backup carries, keeps its own in the credential store
-  and trusts the other's ledger keys in the ledger. Work in the background
+  the player lets it in on the PC, only from a network at home. The
+  handshakes are Noise from snow: IKpsk2 for the QR code, XXpsk1 for the
+  typed code, so the PC shows its key only to a device that proved the
+  code, IK for every sync, which the PC ends at the first message of a key
+  it gave no answer to. The typed code's 130 bits are the one deviation,
+  as Noise asks for 256 (`wire.rs`). Each side pins the other's static key
+  in `paired-devices.json` next to the database, which no backup carries,
+  keeps its own in the credential store and trusts the other's ledger keys
+  in the ledger. Work in the background
   reads that key without asking and never makes one, so a locked store
   waits for Unlock.
 - Before every sync a guest looks for its host (`look.rs`), only in a
