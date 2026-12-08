@@ -2,8 +2,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use super::checks::open_staged_database;
+use super::rescue::{self, Rescued};
 use super::snapshot::{restore_database_snapshot, rewrite_asset_cache_paths};
-use super::{LocalBackupManifest, PREVIOUS_CACHE_DIR, RESTORED_OPEN_SESSION_REASON, merge};
+use super::{
+    DAMAGED_DIR, LocalBackupManifest, PREVIOUS_CACHE_DIR, RESTORED_OPEN_SESSION_REASON, merge,
+};
 use crate::AppContext;
 use crate::assets::AssetManager;
 use crate::constants::{ASSET_CACHE_DIR, DATABASE_FILE};
@@ -19,7 +22,8 @@ use std::path::Path;
 /// Stages the backup, checks it, then swaps the artwork cache and the
 /// database. A failed database swap puts the old cache back, and this PC
 /// stays the PC it was. Returns the PC this one continues as, if it took
-/// one over, which it only may with `take_over`.
+/// one over, which it only may with `take_over`, and with `damaged`, the
+/// database that did not open, what came in from it, see `rescue`.
 #[expect(clippy::too_many_arguments)]
 pub(super) fn restore_from_staging(
     db: &Database,
@@ -31,7 +35,8 @@ pub(super) fn restore_from_staging(
     artwork: &[String],
     take_over: bool,
     cloud_id: Option<&str>,
-) -> Result<Option<integrity::ledger::Takeover>> {
+    damaged: Option<&Path>,
+) -> Result<(Option<integrity::ledger::Takeover>, Option<Rescued>)> {
     let _ledger = super::ledger_moves(db);
     let staged_assets = staging_dir.join(ASSET_CACHE_DIR);
     create_dir(&staged_assets)?;
@@ -59,6 +64,7 @@ pub(super) fn restore_from_staging(
     // restoring this one undoes the restore.
     let before = super::auto::back_up_before_restore(db, asset_manager, app_context)?;
     let planned;
+    let rescued;
     let mut taking_over = None;
     // Where this PC's ledger stood, before a new key starts a new chain.
     let ledger_before = db.with_conn(integrity::ledger::this_tail)?;
@@ -90,23 +96,31 @@ pub(super) fn restore_from_staging(
             &mut new_key,
         )?;
         rewrite_asset_cache_paths(&staged, cache_dir)?;
-        // A backup made during play holds sessions that were still running.
-        // Nothing tracks this PC's own here, so they are closed like after a
-        // crash. Those of other PCs stay open until a merge brings their end,
-        // as only the PC that recorded a session may close it, and so do
-        // those the PC this one takes over left running, which ran on after
-        // its backup there.
-        let this = integrity::ledger::this_device()?;
-        for session in sessions::get_active_sessions(&staged, &this)? {
-            sessions::recover_session(&staged, &session.id, RESTORED_OPEN_SESSION_REASON)?;
-        }
         // The restored device list may not contain this PC yet.
+        let this = integrity::ledger::this_device()?;
         devices::ensure_device(
             &staged,
             &this,
             std::env::consts::OS,
             &app_context.app_version,
         )?;
+        // Before running sessions close, so one that went on there grows.
+        rescued = damaged.map(|damaged| {
+            let source = damaged.file_name().map_or_else(
+                || damaged.display().to_string(),
+                |name| name.to_string_lossy().into_owned(),
+            );
+            rescue::take_in(&staged, damaged, &staging_dir.join(DAMAGED_DIR), &source)
+        });
+        // A backup made during play holds sessions that were still running.
+        // Nothing tracks this PC's own here, so they are closed like after a
+        // crash. Those of other PCs stay open until a merge brings their end,
+        // as only the PC that recorded a session may close it, and so do
+        // those the PC this one takes over left running, which ran on after
+        // its backup there.
+        for session in sessions::get_active_sessions(&staged, &this)? {
+            sessions::recover_session(&staged, &session.id, RESTORED_OPEN_SESSION_REASON)?;
+        }
     }
     drop(staged);
     if let Some(change) = taking_over.as_mut() {
@@ -126,7 +140,7 @@ pub(super) fn restore_from_staging(
         key.keep();
     }
     settle_restored(db);
-    Ok(planned)
+    Ok((planned, rescued))
 }
 
 /// Brings what goes by the library up to the one just restored. What fails

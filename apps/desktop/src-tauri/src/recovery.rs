@@ -4,7 +4,9 @@
 //! What happens when Vaultime cannot start: the database of a newer version,
 //! a damaged database file or a migration that failed. The player decides
 //! before anything changes, and a database set aside stays next to the new
-//! one, so nothing is lost.
+//! one, so nothing is lost. The play of this device it holds beyond the
+//! backup comes along as far as it reads and checks out, see
+//! `backup::restore_after_damage`.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -97,19 +99,14 @@ pub fn open_database(
             db_path.display()
         ))
     })?;
-    match restore_into_new(context, assets, db_path, &newest) {
-        Ok(database) => {
+    match restore_into_new(context, assets, db_path, &newest, &aside) {
+        Ok((database, rescued)) => {
             info!(
-                "started from {} after the database did not open, the old one is {}",
+                "started from {} after the database did not open, the old one is {}, {rescued:?}",
                 newest.display(),
                 aside.display()
             );
-            let note = format!(
-                "Vaultime started from the automatic backup of {}.\n\nThe database it could not open is kept as {}.",
-                saved_at(&newest),
-                aside.display()
-            );
-            Ok((database, Some(note)))
+            Ok((database, Some(started_note(&newest, &aside, &rescued))))
         }
         Err(problem) => {
             put_back(&aside, db_path);
@@ -126,8 +123,48 @@ pub fn open_database(
 /// The question `open_database` asks before it starts from `backup`.
 pub fn restore_question(reason: &str, backup: &Path) -> String {
     format!(
-        "Vaultime could not open its database. {reason}\n\nIt can set the database aside and start from the newest automatic backup, saved {}. Play recorded after that stays only in the database set aside.\n\nWhen another program may be using the file, quit and start Vaultime again later.",
+        "Vaultime could not open its database. {reason}\n\nIt can set the database aside and start from the newest automatic backup, saved {}. It then takes in the play recorded after that from the database set aside, as far as it still reads and passes its checks. The rest stays only in the database set aside.\n\nWhen another program may be using the file, quit and start Vaultime again later.",
         saved_at(backup)
+    )
+}
+
+/// What the player reads after a start from `backup` in place of the
+/// database now at `aside`, of which `rescued` came along.
+fn started_note(backup: &Path, aside: &Path, rescued: &backup::Rescued) -> String {
+    let saved = saved_at(backup);
+    let started = match rescued.taken {
+        0 => format!("Vaultime started from the automatic backup of {saved}."),
+        1 => format!(
+            "Vaultime started from the automatic backup of {saved} and took in the session recorded after it from the database it could not open."
+        ),
+        taken => format!(
+            "Vaultime started from the automatic backup of {saved} and took in the {taken} sessions recorded after it from the database it could not open."
+        ),
+    };
+    let rest = match (&rescued.problem, rescued.left) {
+        (Some(problem), _) => format!(
+            " Play recorded after the backup stays only in the database it could not open. {}.",
+            problem.trim_end_matches('.')
+        ),
+        (None, 0) => String::new(),
+        (None, 1) => " One session recorded after it did not read or did not pass its checks and stays only there.".to_owned(),
+        (None, left) => format!(
+            " {left} sessions recorded after it did not read or did not pass their checks and stay only there."
+        ),
+    };
+    let removed = match rescued.removed {
+        0 => String::new(),
+        1 => " One session removed after the backup stays removed.".to_owned(),
+        removed => format!(" {removed} sessions removed after the backup stay removed."),
+    };
+    let cut_short = if rescued.cut_short {
+        " Part of it did not read, so more play may stay only there."
+    } else {
+        ""
+    };
+    format!(
+        "{started}{rest}{removed}{cut_short}\n\nThe database it could not open is kept as {}.",
+        aside.display()
     )
 }
 
@@ -213,22 +250,24 @@ fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
     PathBuf::from(format!("{}{suffix}", path.display()))
 }
 
-/// Restores `backup` into a new database at `db_path`. The new database is
-/// closed again when the restore fails.
+/// Restores `backup` into a new database at `db_path` with what came along
+/// from the one set aside at `aside`. The new database is closed again when
+/// the restore fails.
 fn restore_into_new(
     context: &AppContext,
     assets: &AssetManager,
     db_path: &Path,
     backup: &Path,
-) -> crate::error::Result<Database> {
+    aside: &Path,
+) -> crate::error::Result<(Database, backup::Rescued)> {
     let database = Database::open(db_path)?;
     // A restore keeps the settings that stay with a PC from the database it
     // replaces, here a new one without any. A backup of this PC has them.
     if backup::inspect_local_backup(&database, backup)?.source_device_id == context.device_id {
         backup::take_device_settings(&database, backup)?;
     }
-    backup::import_local_backup(&database, assets, context, backup, false)?;
-    Ok(database)
+    let rescued = backup::restore_after_damage(&database, assets, context, backup, aside)?;
+    Ok((database, rescued))
 }
 
 #[cfg(test)]
@@ -334,8 +373,85 @@ mod tests {
             "this is no database"
         );
         assert!(note.contains(&*aside[0].path().to_string_lossy()), "{note}");
+        assert!(
+            note.contains("stays only in the database it could not open. Its file does not read"),
+            "{note}"
+        );
         drop(database);
         fs::remove_dir_all(&context.app_dir).unwrap();
+    }
+
+    /// Play after the backup of `played_and_backed_up`: a session that ended
+    /// after it and a session still running. Returns their ids.
+    fn played_after_the_backup(db_path: &Path, device: &str) -> [String; 2] {
+        use crate::db::repo::sessions;
+        let db = Database::open(db_path).unwrap();
+        let game = &sessions::list_all_sessions(&db).unwrap()[0].game_id;
+        let ended = sessions::create_session(&db, game, device).unwrap();
+        sessions::end_session(
+            &db,
+            &ended.id,
+            90_000,
+            90_000,
+            0,
+            crate::integrity::STATUS_LOCAL,
+        )
+        .unwrap();
+        let running = sessions::create_session(&db, game, device).unwrap();
+        [ended.id, running.id]
+    }
+
+    /// Keeps the database at `db_path` from opening while it still reads, as
+    /// a migration that fails does, after `change`.
+    fn fail_migrations(db_path: &Path, change: &str) {
+        Connection::open(db_path)
+            .unwrap()
+            .execute_batch(&format!(
+                "{change} DELETE FROM _migrations WHERE name = (SELECT MIN(name) FROM _migrations);"
+            ))
+            .unwrap();
+    }
+
+    #[test]
+    fn start_takes_in_newer_play() {
+        let (_scratch, context, assets, db_path) = played_and_backed_up();
+        let [ended, running] = played_after_the_backup(&db_path, &context.device_id);
+        fail_migrations(&db_path, "");
+
+        let (database, note) = open_database(&context, &assets, &db_path, |_, _| true).unwrap();
+        let note = note.unwrap();
+        assert!(
+            note.contains(
+                "took in the 2 sessions recorded after it from the database it could not open."
+            ),
+            "{note}"
+        );
+        let ids: Vec<String> = crate::db::repo::sessions::list_all_sessions(&database)
+            .unwrap()
+            .into_iter()
+            .map(|session| session.id)
+            .collect();
+        assert!(ids.contains(&ended) && ids.contains(&running), "{ids:?}");
+    }
+
+    #[test]
+    fn note_counts_unchecked_play() {
+        let (_scratch, context, assets, db_path) = played_and_backed_up();
+        let [ended, _] = played_after_the_backup(&db_path, &context.device_id);
+        // Raised by hand, so the row no longer matches its events.
+        fail_migrations(
+            &db_path,
+            &format!("UPDATE sessions SET runtime_ms = runtime_ms * 10 WHERE id = '{ended}';"),
+        );
+
+        let (_database, note) = open_database(&context, &assets, &db_path, |_, _| true).unwrap();
+        let note = note.unwrap();
+        assert!(
+            note.contains(
+                "and took in the session recorded after it from the database it could not open. One session recorded after it did not read or did not pass its checks and stays only there."
+            ),
+            "{note}"
+        );
     }
 
     #[test]

@@ -93,6 +93,7 @@ mod checks;
 mod files;
 mod manifest;
 mod previews;
+mod rescue;
 mod restore;
 mod snapshot;
 mod taken;
@@ -137,6 +138,8 @@ const PARTIAL: &str = ".partial";
 pub(crate) const BACKUP_MANIFEST_FILE: &str = "manifest.json";
 /// Where a restore keeps the current artwork until the new one is in place.
 const PREVIOUS_CACHE_DIR: &str = "previous-asset-cache";
+/// Where a restore after a database that did not open reads a copy of it.
+const DAMAGED_DIR: &str = "damaged-database";
 /// Why sessions that a backup caught while they ran are closed after a restore.
 const RESTORED_OPEN_SESSION_REASON: &str = "restored_while_running";
 
@@ -482,6 +485,52 @@ pub(crate) fn import_backup(
     take_over: bool,
     cloud_id: Option<&str>,
 ) -> Result<LocalBackupSummary> {
+    import_with(
+        db,
+        asset_manager,
+        app_context,
+        backup_path,
+        take_over,
+        cloud_id,
+        None,
+    )
+    .map(|(summary, _)| summary)
+}
+
+/// Restores this device's backup at `backup_path` into `db`, a new database
+/// in place of the one at `damaged` that did not open, and takes in the
+/// play of this device the damaged one holds beyond the backup, see
+/// `rescue`. Returns what it took in.
+pub fn restore_after_damage(
+    db: &Database,
+    asset_manager: &AssetManager,
+    app_context: &AppContext,
+    backup_path: &Path,
+    damaged: &Path,
+) -> Result<rescue::Rescued> {
+    let (_, rescued) = import_with(
+        db,
+        asset_manager,
+        app_context,
+        backup_path,
+        false,
+        None,
+        Some(damaged),
+    )?;
+    Ok(rescued.unwrap_or_default())
+}
+
+pub use rescue::Rescued;
+
+fn import_with(
+    db: &Database,
+    asset_manager: &AssetManager,
+    app_context: &AppContext,
+    backup_path: &Path,
+    take_over: bool,
+    cloud_id: Option<&str>,
+    damaged: Option<&Path>,
+) -> Result<(LocalBackupSummary, Option<Rescued>)> {
     let backup_dir = resolve_backup_dir(backup_path)?;
     let (manifest, artwork) = load_and_validate_manifest(&backup_dir)?;
 
@@ -501,6 +550,7 @@ pub(crate) fn import_backup(
         &artwork,
         take_over,
         cloud_id,
+        damaged,
     );
     // When putting the old artwork back failed, it is still in the staging
     // folder, which then stays so nothing is lost.
@@ -513,8 +563,9 @@ pub(crate) fn import_backup(
         cleanup_staging_dir(&staging_dir);
     }
     let mut summary = summary_from_manifest(&manifest, &backup_dir);
-    summary.continues_as = result?;
-    Ok(summary)
+    let (continues_as, rescued) = result?;
+    summary.continues_as = continues_as;
+    Ok((summary, rescued))
 }
 
 /// Copies the images of the backup at `backup_dir` that artwork rows here

@@ -132,10 +132,16 @@ fn check_integrity(database_path: &Path) -> Result<()> {
 /// differ from the ones this version creates. A column compared another way
 /// or a key left out could let a copy take rows its check never saw.
 fn check_same_schema(staged: &Database) -> Result<()> {
-    if staged.with_conn(schema_of)? != *fresh_schema()? {
+    if !staged.with_conn(has_fresh_schema)? {
         return Err(VaultimeError::Refused(FOREIGN_SCHEMA.into()));
     }
     Ok(())
+}
+
+/// Whether the database of `conn` has every part a fresh one gets and no
+/// other, see `schema_of`.
+pub(super) fn has_fresh_schema(conn: &Connection) -> Result<bool> {
+    Ok(schema_of(conn)? == *fresh_schema()?)
 }
 
 /// The schema a fresh database gets, which never changes while the app runs.
