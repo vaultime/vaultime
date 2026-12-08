@@ -1,0 +1,49 @@
+// SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+// Maven Central turns busy shared runners away, also behind the plugin
+// portal, which sends what it does not host on to Maven Central. So CI puts
+// Google's mirror of Maven Central first in every build, buildSrc included,
+// for plugins and libraries, while the build files stay as F-Droid and local
+// builds read them. Google's own repository stays the one asked for
+// Android's libraries, which the mirror lacks.
+
+def mirrorName = 'MavenCentralMirror'
+
+def addMirror = { RepositoryHandler repositories ->
+    repositories.maven {
+        name = mirrorName
+        url = 'https://maven-central.storage-download.googleapis.com/maven2/'
+        content {
+            excludeGroupByRegex 'androidx\\..*'
+            excludeGroupByRegex 'com\\.android(\\..*)?'
+            excludeGroupByRegex 'com\\.google\\.android\\..*'
+            // Plugin markers and the Kotlin DSL plugins, which only the
+            // plugin portal has.
+            excludeModuleByRegex '.*', '.*\\.gradle\\.plugin'
+            excludeGroup 'org.gradle.kotlin'
+        }
+    }
+}
+
+beforeSettings { settings ->
+    addMirror(settings.pluginManagement.repositories)
+}
+
+// A build that names no plugin repositories asks the plugin portal, which
+// has to be named once another repository is.
+settingsEvaluated { settings ->
+    def repositories = settings.pluginManagement.repositories
+    if (repositories.names == [mirrorName] as Set) {
+        repositories.gradlePluginPortal()
+    }
+}
+
+// Before any build script runs, as the allprojects block of the root project
+// gives the others their repositories while it runs.
+projectsLoaded { gradle ->
+    gradle.rootProject.allprojects { project ->
+        addMirror(project.buildscript.repositories)
+        addMirror(project.repositories)
+    }
+}

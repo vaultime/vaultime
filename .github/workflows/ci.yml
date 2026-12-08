@@ -289,13 +289,10 @@ jobs:
           node-version: 24
           cache: npm
           cache-dependency-path: apps/desktop/package-lock.json
-      # Keeps Gradle and its plugins, as Maven Central turns busy shared
-      # runners away. The basic provider is the open source one, and it
-      # saves only from main. Its key hashes the Gradle files, so it comes
-      # before the Rust cache puts back the Gradle settings it keeps.
-      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
-        with:
-          cache-provider: basic
+      # Keeps Gradle and its plugins, which it asks Google's mirror of Maven
+      # Central for first. The key of its cache hashes the Gradle files, so it
+      # comes before the Rust cache puts back the Gradle settings it keeps.
+      - uses: ./.github/actions/gradle
       # The pinned toolchain first, so the cache is keyed by the compiler that
       # builds, and only by it. The runner's own stops being the default
       # before it goes, so rustup removes it without a warning.

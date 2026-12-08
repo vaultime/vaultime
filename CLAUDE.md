@@ -541,7 +541,10 @@ above all in tracking and integrity code.
   `aarch64-linux-android` and runs the APK in the emulator, including a
   cloud backup against a server with a certificate of its own, and a release
   runs its own APKs there the same way before it publishes them
-  (`.github/actions/android-emulator`).
+  (`.github/actions/android-emulator`). Both build with Gradle set up by
+  `.github/actions/gradle`, whose init script puts Google's mirror of Maven
+  Central first, as Maven Central turns busy shared runners away, and keeps
+  the build files as F-Droid and local builds read them.
 - A release signs with the key at `VAULTIME_ANDROID_KEYSTORE`, which the
   release workflow takes from its secrets and needs for a tag, and a build
   without it with the debug key. A new key makes players uninstall, so the
