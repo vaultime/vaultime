@@ -11,7 +11,7 @@
 
 use std::collections::HashSet;
 use std::io::{Read, Write};
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
@@ -101,8 +101,6 @@ pub enum Status {
 #[cfg_attr(test, derive(ts_rs::TS), ts(export, rename = "PairingEnd"))]
 pub enum End {
     Expired,
-    /// Too many tries with a wrong code.
-    Tries,
     TurnedAway,
     /// The device is this one or known here by other keys.
     KnownDevice,
@@ -128,7 +126,8 @@ struct Open {
     shown: Shown,
     me: Introduction,
     deadline: Instant,
-    failed: u32,
+    /// The addresses that tried a wrong code, with how often.
+    failed: Vec<(IpAddr, u32)>,
     status: Status,
     answer: Option<bool>,
 }
@@ -169,7 +168,7 @@ pub fn open(addresses: Vec<SocketAddr>, host: Key, me: Introduction) -> Result<S
         shown: shown.clone(),
         me,
         deadline: Instant::now() + lasts,
-        failed: 0,
+        failed: Vec::new(),
         status: Status::Open,
         answer: None,
     });
@@ -207,12 +206,20 @@ pub fn close() {
     ANSWERED.notify_all();
 }
 
-/// Whether a code is open that takes `pattern`: which code it is and its
-/// secret.
-pub fn secret_for(pattern: Pattern) -> Option<(u64, Key)> {
+/// Whether a code is open that takes `pattern` from `sender`: which code it
+/// is and its secret. An address that tried a wrong code too often gets
+/// none, while the code works for every other.
+pub fn secret_for(pattern: Pattern, sender: IpAddr) -> Option<(u64, Key)> {
     let guard = open_code();
     let open = guard.as_ref()?;
     if open.status != Status::Open || Instant::now() > open.deadline {
+        return None;
+    }
+    if open
+        .failed
+        .iter()
+        .any(|(failed, tries)| *failed == sender && *tries >= PAIRING_CODE_TRIES)
+    {
         return None;
     }
     let secret = match pattern {
@@ -223,11 +230,13 @@ pub fn secret_for(pattern: Pattern) -> Option<(u64, Key)> {
     Some((open.code, secret))
 }
 
-/// Counts a handshake or first frame that failed, which ends the code after
-/// a few. Only what the checks refuse counts, as a wrong code is refused,
-/// like a key of low order or a handshake with data in it. A device that
-/// merely hangs up guessed nothing.
-pub fn failed_try(error: &VaultimeError) {
+/// Counts a handshake or first frame from `sender` that failed, which
+/// shuts that address out of the code after a few. The code stays open for
+/// every other, so no device ends it with a wrong code or junk. Only what
+/// the checks refuse counts, as a wrong code is refused, like a key of low
+/// order or a handshake with data in it. A device that merely hangs up
+/// guessed nothing.
+pub fn failed_try(sender: IpAddr, error: &VaultimeError) {
     if !matches!(error, VaultimeError::Invalid(_)) {
         return;
     }
@@ -235,9 +244,9 @@ pub fn failed_try(error: &VaultimeError) {
         .as_mut()
         .filter(|open| open.status == Status::Open)
     {
-        open.failed += 1;
-        if open.failed >= PAIRING_CODE_TRIES {
-            open.status = Status::Ended { reason: End::Tries };
+        match open.failed.iter_mut().find(|(failed, _)| *failed == sender) {
+            Some((_, tries)) => *tries += 1,
+            None => open.failed.push((sender, 1)),
         }
     }
 }
@@ -263,11 +272,12 @@ fn json(value: &impl Serialize) -> Vec<u8> {
     serde_json::to_vec(value).expect("an introduction always serializes")
 }
 
-/// Serves a guest that finished a pairing handshake with the code `code`:
-/// asks the player, then pins it. `proven` runs once the guest's first
-/// frame came in sealed with the code.
+/// Serves a guest at `sender` that finished a pairing handshake with the
+/// code `code`: asks the player, then pins it. `proven` runs once the
+/// guest's first frame came in sealed with the code.
 pub fn serve<S: Read + Write>(
     mut channel: Channel<S>,
+    sender: IpAddr,
     app_dir: &Path,
     ledger: &dyn Ledger,
     code: u64,
@@ -282,7 +292,7 @@ pub fn serve<S: Read + Write>(
         }
         Err(error) => {
             // Only a frame sealed with the code proves it was known.
-            failed_try(&error);
+            failed_try(sender, &error);
             return Err(error);
         }
     };

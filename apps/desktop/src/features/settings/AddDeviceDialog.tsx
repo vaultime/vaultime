@@ -29,8 +29,6 @@ import { describeError } from "@/lib/utils";
 
 const ENDED: Record<PairingEnd, string> = {
   expired: "The code ran out before a device paired with it.",
-  tries:
-    "A device tried the code with a typo too often, so it no longer works.",
   turned_away: "You turned the device away.",
   known_device: `The device named this ${DEVICE} or a device Vaultime knows by other keys, so Vaultime turned it away.`,
   lost: "The device stopped answering before it paired. Try again with a new code.",

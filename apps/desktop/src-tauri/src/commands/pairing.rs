@@ -138,6 +138,9 @@ pub async fn pairing_scan_code(
     .await
 }
 
+/// What a device says whose code the computer did not take.
+const NOT_TAKEN: &str = "The computer did not take the code. Check that it still shows the code and that you scanned or typed that one, then try again.";
+
 /// Pairs over a stream to the host with the handshake `pattern`, waiting
 /// for the player on the host to let this device in.
 fn join(
@@ -166,7 +169,10 @@ fn join(
         .find(|(address, _)| *address == dialed)
         .map(|(_, net)| *net);
     let opening = wire::Opening::pairing(pattern);
-    let channel = wire::dial(stream, &opening, &own, host, Some(psk))?;
+    // The host ends a handshake with a wrong code, or from an address that
+    // tried too many, without a word to a device that may not know it.
+    let channel = wire::dial(stream, &opening, &own, host, Some(psk))
+        .map_err(|_| VaultimeError::Invalid(NOT_TAKEN.into()))?;
     let pin = pair::ask(channel, &me, dialed, met, &local.app.app_dir, &*local.db)?;
     Ok(PairedDevice::from(&pin))
 }

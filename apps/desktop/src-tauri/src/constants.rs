@@ -842,7 +842,8 @@ pub const MAX_SCAN_FRAME_PIXELS: usize = 4_000_000;
 
 /// How long a pairing code stays open.
 pub const PAIRING_CODE_SECS: u64 = 5 * 60;
-/// Failed handshakes after which a pairing code ends.
+/// Failed handshakes from one address after which a pairing code takes no
+/// more from it.
 pub const PAIRING_CODE_TRIES: u32 = 5;
 /// The most addresses of the host a pairing's QR code names.
 pub const PAIRING_CODE_ADDRESSES: usize = 4;

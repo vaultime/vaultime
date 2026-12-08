@@ -139,9 +139,9 @@ describe("adding a device", () => {
   });
 
   it("says why a code ended and offers a new one", async () => {
-    renderDialog(() => ({ state: "ended", reason: "tries" }));
+    renderDialog(() => ({ state: "ended", reason: "turned_away" }));
     fireEvent.click(screen.getByRole("button", { name: "Show the code" }));
-    expect(await screen.findByText(/tried the code with a typo too often/)).toBeTruthy();
+    expect(await screen.findByText(/You turned the device away/)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Show a new code" }));
     await waitFor(() => expect(core.pairingOpen).toHaveBeenCalledTimes(2));
   });

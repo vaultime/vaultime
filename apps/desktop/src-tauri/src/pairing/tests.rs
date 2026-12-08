@@ -107,16 +107,19 @@ fn host(
     let address = listener.local_addr().unwrap();
     let app_dir = app_dir.to_path_buf();
     let handle = thread::spawn(move || {
-        let (mut stream, _) = listener.accept().unwrap();
+        let (mut stream, peer) = listener.accept().unwrap();
         stream.set_read_timeout(Some(SOON)).unwrap();
         let opening = wire::read_opening(&mut stream).unwrap();
-        let code = pair::secret_for(opening.pattern);
+        let sender = peer.ip();
+        let code = pair::secret_for(opening.pattern, sender);
         let secret = code.map(|(_, secret)| secret);
         let answered = wire::answer(stream, &opening, &HOST_KEY, secret.as_ref(), |_| true);
         let served = match answered {
-            Ok(channel) => pair::serve(channel, &app_dir, &ledger, code.unwrap().0, || Ok(())),
+            Ok(channel) => pair::serve(channel, sender, &app_dir, &ledger, code.unwrap().0, || {
+                Ok(())
+            }),
             Err(error) => {
-                pair::failed_try(&error);
+                pair::failed_try(sender, &error);
                 Err(error)
             }
         };
@@ -223,7 +226,7 @@ fn a_phone_pairs_by_the_scanned_code_once_the_player_allows_it() {
         [("pc".to_owned(), HashSet::from(["pc-key".to_owned()]))]
     );
     // The code pairs once.
-    assert_eq!(pair::secret_for(Pattern::Scanned), None);
+    assert_eq!(pair::secret_for(Pattern::Scanned, address.ip()), None);
     pair::close();
 }
 
@@ -476,17 +479,19 @@ fn a_device_seen_without_keys_may_pair_and_this_one_never_with_itself() {
 }
 
 #[test]
-fn wrong_codes_end_the_code_after_a_few_tries() {
+fn wrong_codes_shut_sender_out() {
     let _turn = turn();
     let (host_dir, guest_dir) = (folder("tries-host"), folder("tries-guest"));
-    pair::open(
+    let shown = pair::open(
         vec!["127.0.0.1:1".parse().unwrap()],
         wire::public_of(&HOST_KEY),
         introduction("pc", "pc-key"),
     )
     .unwrap();
+    let loopback = std::net::Ipv4Addr::LOCALHOST.into();
     for _ in 0..crate::constants::PAIRING_CODE_TRIES {
         let (address, served) = host(&host_dir, FakeLedger::default());
+        // A wrong code, or junk, which the host cannot tell apart.
         assert!(
             guest(
                 address,
@@ -500,8 +505,29 @@ fn wrong_codes_end_the_code_after_a_few_tries() {
         );
         assert!(served.join().unwrap().0.is_err());
     }
-    assert_eq!(pair::status(), Some(Status::Ended { reason: End::Tries }));
-    assert_eq!(pair::secret_for(Pattern::Typed), None);
+    assert_eq!(pair::status(), Some(Status::Open));
+    assert_eq!(pair::secret_for(Pattern::Typed, loopback), None);
+    // Even with the right code, that address tries no more.
+    let (address, served) = host(&host_dir, FakeLedger::default());
+    let typed = TypedCode::parse(&shown.typed.shown()).unwrap();
+    assert!(
+        guest(
+            address,
+            Pattern::Typed,
+            None,
+            &typed.psk(),
+            &guest_dir,
+            &FakeLedger::default()
+        )
+        .is_err()
+    );
+    assert!(served.join().unwrap().0.is_err());
+    // Every other device still pairs with it.
+    let other = std::net::Ipv4Addr::new(192, 168, 1, 31).into();
+    assert_eq!(
+        pair::secret_for(Pattern::Typed, other).map(|(_, secret)| secret),
+        Some(typed.psk())
+    );
     pair::close();
     assert_eq!(pair::status(), None);
 }

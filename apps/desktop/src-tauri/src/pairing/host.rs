@@ -180,6 +180,10 @@ pub fn serve(stream: TcpStream, local: &Local, handshake: Shaking) -> Result<()>
     let to = stream
         .local_addr()
         .map_err(|error| VaultimeError::Offline(error.to_string()))?;
+    let sender = stream
+        .peer_addr()
+        .map_err(|error| VaultimeError::Offline(error.to_string()))?
+        .ip();
     let mut stream = Timed::new(stream, limits.clone())?;
     let opening = wire::read_opening(&mut stream)?;
     let mut proving = Proving {
@@ -192,14 +196,19 @@ pub fn serve(stream: TcpStream, local: &Local, handshake: Shaking) -> Result<()>
         return serve_gated(stream, &opening, to, local, &mut proving);
     }
     // Only while a code is open, whose opening read the key.
-    let (code, secret) = pair::secret_for(opening.pattern)
+    let (code, secret) = pair::secret_for(opening.pattern, sender)
         .ok_or_else(|| VaultimeError::Invalid("No code is open to pair with.".into()))?;
     let own = own_key(Reading::Background)?;
     let channel = wire::answer(stream, &opening, &own, Some(&secret), |_| true)
-        .inspect_err(pair::failed_try)?;
-    pair::serve(channel, &local.app.app_dir, &*local.db, code, || {
-        proving.proven()
-    })
+        .inspect_err(|error| pair::failed_try(sender, error))?;
+    pair::serve(
+        channel,
+        sender,
+        &local.app.app_dir,
+        &*local.db,
+        code,
+        || proving.proven(),
+    )
 }
 
 /// What a sync gets that opened with no gate of an answer this host gave.
