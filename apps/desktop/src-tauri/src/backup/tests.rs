@@ -961,6 +961,7 @@ fn a_backup_lists_what_it_holds_and_links_only_unchanged_artwork() {
             &folder,
             "vaultime-auto",
             previous,
+            None,
         )
         .unwrap();
         PathBuf::from(summary.backup_path)
@@ -1039,6 +1040,7 @@ fn a_backup_puts_a_sound_image_back_into_the_older_backups_that_share_a_bad_one(
             &folder,
             name,
             previous,
+            None,
         )
         .unwrap();
         PathBuf::from(summary.backup_path)

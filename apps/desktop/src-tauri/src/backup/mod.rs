@@ -180,6 +180,11 @@ struct LocalBackupManifest {
     /// without opening each. Older versions wrote none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     ledger_heads: Option<Vec<integrity::ledger::Head>>,
+    /// The place of an automatic backup in the line of this PC's automatic
+    /// backups, which orders them as no clock can, see `auto::next_in_line`.
+    /// Backups saved by hand and those of older versions note none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sequence: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -201,6 +206,7 @@ pub fn export_local_backup(
         app_context,
         destination_dir,
         BACKUP_DIR_PREFIX,
+        None,
         None,
     )
 }
@@ -225,9 +231,10 @@ pub(crate) fn export_backup_to(
     destination_dir: &Path,
     prefix: &str,
     previous_backup: Option<&Path>,
+    sequence: Option<u64>,
 ) -> Result<LocalBackupSummary> {
     let fingerprint = fingerprint::of_backup(db, asset_manager.cache_dir())?;
-    let described = Described::of(db, app_context, fingerprint)?;
+    let described = Described::of(db, app_context, fingerprint, sequence)?;
     let (backup_dir, manifest) = described.write_dir(destination_dir, prefix, |backup_dir| {
         export_database_snapshot(db, &backup_dir.join(DATABASE_FILE))?;
         let artwork = copy_artwork(asset_manager.cache_dir(), backup_dir, previous_backup)?;
@@ -305,10 +312,17 @@ struct Described {
     schema_migrations: Vec<String>,
     /// What the backup holds, see `fingerprint::of_backup`.
     fingerprint: String,
+    /// The place of an automatic backup in line, see `auto::next_in_line`.
+    sequence: Option<u64>,
 }
 
 impl Described {
-    fn of(db: &Database, app_context: &AppContext, fingerprint: String) -> Result<Self> {
+    fn of(
+        db: &Database,
+        app_context: &AppContext,
+        fingerprint: String,
+        sequence: Option<u64>,
+    ) -> Result<Self> {
         Ok(Self {
             backup_id: uuid::Uuid::new_v4().to_string(),
             created_at: integrity::now_timestamp(),
@@ -316,6 +330,7 @@ impl Described {
             device_id: integrity::ledger::this_device()?,
             schema_migrations: list_applied_migrations(db)?,
             fingerprint,
+            sequence,
         })
     }
 
@@ -333,6 +348,7 @@ impl Described {
             device_id: manifest.source_device_id.clone(),
             schema_migrations: manifest.schema_migrations.clone(),
             fingerprint: manifest.fingerprint.clone()?,
+            sequence: manifest.sequence,
         })
     }
 
@@ -404,6 +420,7 @@ impl Described {
             files,
             fingerprint: Some(self.fingerprint.clone()),
             ledger_heads,
+            sequence: self.sequence,
         })
     }
 }

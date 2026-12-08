@@ -592,6 +592,10 @@ pub const BACKUP_HISTORY_LIMIT: usize = 8;
 /// Folder in Vaultime's data folder for automatic backups, unless the user
 /// picks another one.
 pub const AUTO_BACKUP_DIR: &str = "backups";
+/// File next to the database with what automatic backups keep outside it:
+/// the place in line of the newest one made here, which orders them where
+/// a clock that was set back cannot.
+pub const AUTO_BACKUP_STATE_FILE: &str = "automatic-backups.json";
 /// Setting with the idle threshold in seconds. Same as
 /// `SETTINGS.idleThreshold` in `lib/settings.ts`.
 pub const IDLE_THRESHOLD_SETTING: &str = "idle_threshold_seconds";

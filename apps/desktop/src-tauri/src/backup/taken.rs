@@ -40,17 +40,19 @@ pub(crate) struct Taken {
 
 impl Taken {
     /// Takes what a backup of `db` and the artwork of `asset_manager` holds
-    /// now, which `fingerprint` describes, read under the same lock. The
-    /// caller holds the ledger lock, as a restore moves the ledger and swaps
-    /// the artwork, and the artwork is linked while no image moves in.
+    /// now, which `fingerprint` describes, read under the same lock, as the
+    /// automatic backup at `sequence` in line. The caller holds the ledger
+    /// lock, as a restore moves the ledger and swaps the artwork, and the
+    /// artwork is linked while no image moves in.
     pub(crate) fn take(
         db: &Database,
         asset_manager: &AssetManager,
         app_context: &AppContext,
         fingerprint: String,
+        sequence: u64,
     ) -> Result<Self> {
         let cache_dir = asset_manager.cache_dir();
-        let described = Described::of(db, app_context, fingerprint)?;
+        let described = Described::of(db, app_context, fingerprint, Some(sequence))?;
         let folder = snapshots(&app_context.app_dir).join(&described.backup_id);
         create_dir(&folder)?;
         let taken = Self {
@@ -254,7 +256,7 @@ mod tests {
             let _ledger = crate::backup::ledger_moves(&pc.db);
             let fingerprint =
                 crate::backup::fingerprint::of_backup(&pc.db, pc.assets.cache_dir()).unwrap();
-            Taken::take(&pc.db, &pc.assets, &pc.context, fingerprint).unwrap()
+            Taken::take(&pc.db, &pc.assets, &pc.context, fingerprint, 1).unwrap()
         };
         let folder = taken.folder.clone();
         // Vaultime ends while the backup writes, so nothing clears it.
@@ -277,7 +279,7 @@ mod tests {
             let _ledger = crate::backup::ledger_moves(&pc.db);
             let fingerprint =
                 crate::backup::fingerprint::of_backup(&pc.db, pc.assets.cache_dir()).unwrap();
-            Taken::take(&pc.db, &pc.assets, &pc.context, fingerprint).unwrap()
+            Taken::take(&pc.db, &pc.assets, &pc.context, fingerprint, 1).unwrap()
         };
         let linked = taken.folder.join(ASSET_CACHE_DIR).join(&game);
         assert!(!linked.join("cover.thumb.jpg").exists());
@@ -311,7 +313,7 @@ mod tests {
         let _ledger = crate::backup::ledger_moves(&pc.db);
         let fingerprint =
             crate::backup::fingerprint::of_backup(&pc.db, pc.assets.cache_dir()).unwrap();
-        Taken::take(&pc.db, &pc.assets, &pc.context, fingerprint).unwrap()
+        Taken::take(&pc.db, &pc.assets, &pc.context, fingerprint, 1).unwrap()
     }
 
     fn names_in(folder: &Path) -> Vec<String> {

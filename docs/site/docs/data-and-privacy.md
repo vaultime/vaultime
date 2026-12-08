@@ -22,6 +22,9 @@ Inside the data folder:
 `backups`
 : Automatic backups, unless you picked another folder.
 
+`automatic-backups.json`
+: The place in line of the newest automatic backup, which tells which backup is newer whatever the clock says. No backup carries it.
+
 `appearance`
 : The background picture, if you set one.
 

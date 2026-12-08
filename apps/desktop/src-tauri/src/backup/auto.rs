@@ -8,10 +8,12 @@
 //! its manifests name, so several PCs can share a folder. The daily ones go
 //! to the folder the player picked, the others stay in the data folder, so
 //! a drive that is away or slow never holds up a merge, a paired device or
-//! quitting, whose backup the next daily one carries over.
+//! quitting, whose backup the next daily one carries over. Which backup is
+//! newer goes by its place in line, never by a clock that can be set back.
 
 use std::collections::HashMap;
 use std::fs;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError, TryLockError};
 use std::time::{Duration, SystemTime};
@@ -25,9 +27,10 @@ use crate::AppContext;
 use crate::assets::AssetManager;
 use crate::constants::{
     AUTO_BACKUP_DIR, AUTO_BACKUP_ENABLED_SETTING, AUTO_BACKUP_FOLDER_SETTING, AUTO_BACKUP_INTERVAL,
-    AUTO_BACKUP_KEEP, AUTO_BACKUP_ON_QUIT_MIN_AGE, AUTO_BACKUP_PREFIX, AUTO_BACKUP_UNFINISHED_AGE,
-    PAIRED_BACKUP_KEEP, PAIRED_BACKUP_PREFIX, QUIT_BACKUP_PREFIX, RESTORE_SAFETY_BACKUP_KEEP,
-    RESTORE_SAFETY_BACKUP_PREFIX, SAFETY_BACKUP_KEEP, SAFETY_BACKUP_PREFIX,
+    AUTO_BACKUP_KEEP, AUTO_BACKUP_ON_QUIT_MIN_AGE, AUTO_BACKUP_PREFIX, AUTO_BACKUP_STATE_FILE,
+    AUTO_BACKUP_UNFINISHED_AGE, PAIRED_BACKUP_KEEP, PAIRED_BACKUP_PREFIX, QUIT_BACKUP_PREFIX,
+    RESTORE_SAFETY_BACKUP_KEEP, RESTORE_SAFETY_BACKUP_PREFIX, SAFETY_BACKUP_KEEP,
+    SAFETY_BACKUP_PREFIX,
 };
 use crate::db::connection::Database;
 use crate::db::models::BackupSnapshot;
@@ -152,6 +155,18 @@ thread_local! {
 /// app, until a later one gets through, for the backup history to show.
 static FAILED: LazyLock<Mutex<HashMap<PathBuf, (String, String)>>> = LazyLock::new(Mutex::default);
 
+/// Held while a new automatic backup takes its place in line.
+static IN_LINE: Mutex<()> = Mutex::new(());
+
+/// What automatic backups keep beside the database, see
+/// `AUTO_BACKUP_STATE_FILE`.
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+struct Kept {
+    /// The place in line of the newest automatic backup made here.
+    #[serde(default)]
+    sequence: u64,
+}
+
 /// Makes an automatic backup when the newest one is at least `min_age` old
 /// and holds less than this one would, then deletes all but the newest few,
 /// and copies it into the sync folder. Returns the new backup, if any. A
@@ -262,6 +277,7 @@ fn back_up(
         Ok(None)
     };
     let device = this_pc()?;
+    let data = app_context.app_dir.join(AUTO_BACKUP_DIR);
     // Quitting reads no folder the player picked, so the history says when
     // the newest daily backup was made, wherever it went.
     let (enabled, picked, made_lately) = if quitting {
@@ -270,7 +286,7 @@ fn back_up(
         };
         (
             enabled(db)?,
-            app_context.app_dir.join(AUTO_BACKUP_DIR),
+            data.clone(),
             noted_within(db, &device, min_age),
         )
     } else {
@@ -300,6 +316,7 @@ fn back_up(
     let fresh = made_lately || newest_age(&folder, &device, kinds).is_some_and(|age| age < min_age);
     let newest = newest_among(&folder, &device, kinds);
     let noted = newest.as_deref().and_then(fingerprint_of);
+    let seen = newest_in_line(&[&folder, &data], &device);
     let due = {
         let Some(_ledger) = ledger_for(db, quitting) else {
             return skipped();
@@ -309,8 +326,11 @@ fn back_up(
             asset_manager,
             app_context,
             &device,
-            fresh,
-            noted.as_deref(),
+            Looked {
+                fresh,
+                noted: noted.as_deref(),
+                seen,
+            },
         )?
     };
     // The backup the sync folder gets: the new one, or the newest when it
@@ -351,31 +371,43 @@ enum Due {
     /// The newest holds what a new one would.
     Unchanged,
     /// A new one, taken.
-    Taken(Taken),
+    Taken(Box<Taken>),
 }
 
-/// Whether a daily backup is due, from whether the newest of `device` in
-/// its folder is younger than asked, `fresh`, and what it holds, `noted`,
-/// both read before the ledger lock, which the caller holds now, and if so
-/// takes it. A restore meanwhile may have made this PC another one, whose
-/// backups were not looked at, so a new one is taken then.
+/// What the backups of a PC in the folder of its daily ones said, read
+/// before the ledger lock, see `take_if_due`.
+struct Looked<'a> {
+    /// The newest is younger than asked for.
+    fresh: bool,
+    /// What the newest holds.
+    noted: Option<&'a str>,
+    /// The newest place in line among them and those of the data folder.
+    seen: u64,
+}
+
+/// Whether a daily backup of `device` is due, from what its backups said,
+/// `looked`, read before the ledger lock, which the caller holds now, and if
+/// so takes it as the next in line. A restore meanwhile may have made this
+/// PC another one, whose backups were not looked at, so a new one is taken
+/// then.
 fn take_if_due(
     db: &Database,
     asset_manager: &AssetManager,
     app_context: &AppContext,
     device: &str,
-    fresh: bool,
-    noted: Option<&str>,
+    looked: Looked<'_>,
 ) -> Result<Due> {
     let same_pc = this_pc()? == device;
-    if same_pc && fresh {
+    if same_pc && looked.fresh {
         return Ok(Due::Fresh);
     }
     let fingerprint = super::fingerprint::of_backup(db, asset_manager.cache_dir())?;
-    if same_pc && noted == Some(fingerprint.as_str()) {
+    if same_pc && looked.noted == Some(fingerprint.as_str()) {
         return Ok(Due::Unchanged);
     }
-    Taken::take(db, asset_manager, app_context, fingerprint).map(Due::Taken)
+    let sequence = next_in_line(&app_context.app_dir, looked.seen)?;
+    Taken::take(db, asset_manager, app_context, fingerprint, sequence)
+        .map(|taken| Due::Taken(Box::new(taken)))
 }
 
 /// Writes the daily backup `taken` holds into `folder` and puts its
@@ -419,12 +451,13 @@ fn write_daily(
         }
         same
     });
+    let backup = PathBuf::from(&summary.backup_path);
     if let Some(why) = left_out(noted) {
         info!("{why}");
-        super::remove_backup_dir(Path::new(&summary.backup_path));
+        super::remove_backup_dir(&backup);
         return Ok(None);
     }
-    prune(folder, kind, device);
+    prune(folder, kind, device, &backup);
     info!("automatic backup written to {}", summary.backup_path);
     Ok(Some(summary))
 }
@@ -456,12 +489,9 @@ fn carry_over(db: &Database, app_context: &AppContext, folder: &Path, device: &s
         return;
     };
     let newest = newest_of(folder, device, &DAILY);
-    let newer_there = started_at(quit).is_none_or(|started| {
-        newest
-            .as_deref()
-            .and_then(started_at)
-            .is_some_and(|newest| newest >= started)
-    });
+    let newer_there = newest
+        .as_deref()
+        .is_some_and(|newest| place_of(newest) >= place_of(quit));
     let held_there = fingerprint_of(quit)
         .is_some_and(|holds| newest.as_deref().and_then(fingerprint_of) == Some(holds));
     if !newer_there && !held_there {
@@ -519,8 +549,8 @@ fn renamed_daily(quit: &Path) -> Result<PathBuf> {
 /// Deletes the backups before a merge and for paired devices that older
 /// versions kept in `folder`, the one the player picked, as the data folder
 /// gets newer ones in their place: those of this PC that are not among the
-/// newest few of their sort in both folders, by when they started. Done with
-/// the daily backup, which reaches that folder anyway, so a merge never
+/// newest few of their sort in both folders, by their place in line. Done
+/// with the daily backup, which reaches that folder anyway, so a merge never
 /// waits for it.
 fn drop_left_behind(folder: &Path, app_context: &AppContext, device: &str) {
     let data = app_context.app_dir.join(AUTO_BACKUP_DIR);
@@ -528,25 +558,25 @@ fn drop_left_behind(folder: &Path, app_context: &AppContext, device: &str) {
         return;
     }
     for kind in [&BEFORE_MERGE, &PAIRED] {
-        let started = |folder: &Path| -> Vec<Option<NaiveDateTime>> {
+        let places = |folder: &Path| -> Vec<Place> {
             backups_of(folder, kind)
                 .iter()
                 .filter(|backup| made_by(backup, device))
-                .map(|backup| started_at(backup))
+                .map(|backup| place_of(backup))
                 .collect()
         };
-        let mut both: Vec<(Option<NaiveDateTime>, bool)> = started(folder)
+        let mut both: Vec<(Place, bool)> = places(folder)
             .into_iter()
-            .map(|start| (start, true))
-            .chain(started(&data).into_iter().map(|start| (start, false)))
+            .map(|place| (place, true))
+            .chain(places(&data).into_iter().map(|place| (place, false)))
             .collect();
-        both.sort_by_key(|(start, _)| std::cmp::Reverse(*start));
+        both.sort_by(|(one, _), (other, _)| other.cmp(one));
         let kept_here = both
             .iter()
             .take(kind.keep)
             .filter(|(_, here)| *here)
             .count();
-        prune_to(folder, kind, device, kept_here);
+        prune_to(folder, kind, device, kept_here, None);
     }
 }
 
@@ -701,6 +731,7 @@ pub(crate) fn note_before_restore(
         &app_context.app_dir.join(AUTO_BACKUP_DIR),
         &BEFORE_RESTORE,
         &before.source_device_id,
+        Path::new(&before.backup_path),
     );
 }
 
@@ -741,7 +772,7 @@ pub fn for_paired(
     let newest = [paired, daily]
         .into_iter()
         .flatten()
-        .max_by_key(|backup| started_at(backup));
+        .max_by_key(|backup| place_of(backup));
     if made_lately && let Some(newest) = newest {
         return Ok(newest);
     }
@@ -759,10 +790,15 @@ pub(crate) fn back_up_now(
     let picked = folder(db, &app_context.app_dir)?;
     let folder = made_folder(&picked, app_context)?.ok_or_else(|| away(&picked))?;
     let _running = running_in(&folder);
+    let seen = newest_in_line(
+        &[&folder, &app_context.app_dir.join(AUTO_BACKUP_DIR)],
+        &this_pc()?,
+    );
     let taken = {
         let _ledger = super::ledger_moves(db);
         let fingerprint = super::fingerprint::of_backup(db, asset_manager.cache_dir())?;
-        Taken::take(db, asset_manager, app_context, fingerprint)?
+        let sequence = next_in_line(&app_context.app_dir, seen)?;
+        Taken::take(db, asset_manager, app_context, fingerprint, sequence)?
     };
     write_daily(db, &folder, &taken, false)?.ok_or_else(restored_meanwhile)
 }
@@ -804,6 +840,10 @@ pub fn back_up_to_sync_folder(
     let device = this_pc()?;
     let newest = newest_of(&folder, &device, &DAILY);
     let noted = newest.as_deref().and_then(fingerprint_of);
+    let seen = newest_in_line(
+        &[&folder, &app_context.app_dir.join(AUTO_BACKUP_DIR)],
+        &device,
+    );
     let due = {
         // A restore moves the ledger, which a backup must not read halfway.
         let _ledger = super::ledger_moves(db);
@@ -812,8 +852,11 @@ pub fn back_up_to_sync_folder(
             asset_manager,
             app_context,
             &device,
-            false,
-            noted.as_deref(),
+            Looked {
+                fresh: false,
+                noted: noted.as_deref(),
+                seen,
+            },
         )?
     };
     let backup = match &due {
@@ -874,11 +917,18 @@ fn write_backup(
     kind: &Kind,
 ) -> Result<LocalBackupSummary> {
     let summary = write_unpruned(db, asset_manager, app_context, folder, kind)?;
-    prune(folder, kind, &summary.source_device_id);
+    prune(
+        folder,
+        kind,
+        &summary.source_device_id,
+        Path::new(&summary.backup_path),
+    );
     Ok(summary)
 }
 
-/// `write_backup` that leaves the older backups of its sort in place.
+/// `write_backup` that leaves the older backups of its sort in place. The
+/// caller holds the ledger lock, so the backup takes its place in line with
+/// what it holds.
 fn write_unpruned(
     db: &Database,
     asset_manager: &AssetManager,
@@ -888,6 +938,7 @@ fn write_unpruned(
 ) -> Result<LocalBackupSummary> {
     let device = this_pc()?;
     let previous = newest_among(folder, &device, &KINDS);
+    let sequence = next_in_line(&app_context.app_dir, newest_in_line(&[folder], &device))?;
     let summary = export_backup_to(
         db,
         asset_manager,
@@ -895,6 +946,7 @@ fn write_unpruned(
         folder,
         kind.prefix,
         previous.as_deref(),
+        Some(sequence),
     )?;
     note(db, &summary, kind);
     info!("automatic backup written to {}", summary.backup_path);
@@ -935,15 +987,90 @@ fn this_pc() -> Result<String> {
     integrity::ledger::this_device()
 }
 
+/// The place in line of a new automatic backup of the data folder at
+/// `app_dir`: past the newest one made there, which the file beside the
+/// database notes, and past `seen`, the newest of those the caller read, so
+/// a file that went never sets the line back. Noted before the backup is
+/// written, so no two share a place, and taken while the ledger lock is
+/// held, so the line follows what each one holds. A file that does not read
+/// fails the backup, one that is damaged gives way to `seen`.
+pub(super) fn next_in_line(app_dir: &Path, seen: u64) -> Result<u64> {
+    let _in_line = lock(&IN_LINE);
+    let path = app_dir.join(AUTO_BACKUP_STATE_FILE);
+    let failed = |error: &dyn std::fmt::Display| {
+        VaultimeError::Backup(format!(
+            "could not note the place of the backup in {}: {error}",
+            path.display()
+        ))
+    };
+    let kept = match fs::read(&path) {
+        Ok(bytes) => serde_json::from_slice::<Kept>(&bytes).unwrap_or_else(|error| {
+            warn!(
+                "{} is damaged, so backups go on from the newest one there is: {error}",
+                path.display()
+            );
+            Kept::default()
+        }),
+        Err(error) if error.kind() == ErrorKind::NotFound => Kept::default(),
+        Err(error) => return Err(failed(&error)),
+    };
+    let next = Kept {
+        sequence: kept
+            .sequence
+            .max(seen)
+            .checked_add(1)
+            .ok_or_else(|| failed(&"the line is full"))?,
+    };
+    let json = serde_json::to_string(&next).map_err(|error| failed(&error))?;
+    integrity::ledger::replace_file(&path, &json).map_err(|error| failed(&error))?;
+    Ok(next.sequence)
+}
+
+/// The newest place in line of the automatic backups of `device` in
+/// `folders`, of every sort.
+fn newest_in_line(folders: &[&Path], device: &str) -> u64 {
+    folders
+        .iter()
+        .flat_map(|folder| KINDS.iter().flat_map(|kind| backups_of(folder, kind)))
+        .filter(|backup| made_by(backup, device))
+        .filter_map(|backup| sequence_of(&backup))
+        .max()
+        .unwrap_or_default()
+}
+
+/// Where a backup stands in the line of its PC's automatic backups: by the
+/// place its manifest notes, which no clock moves, and for one of an older
+/// version, which notes none and so comes before all that do, by the time
+/// its name ends in.
+type Place = (Option<u64>, Option<NaiveDateTime>);
+
+fn place_of(backup: &Path) -> Place {
+    (sequence_of(backup), started_at(backup))
+}
+
+/// The place in line `backup`'s manifest notes, see `next_in_line`.
+fn sequence_of(backup: &Path) -> Option<u64> {
+    #[derive(serde::Deserialize)]
+    struct InLine {
+        sequence: Option<u64>,
+    }
+    fs::read_to_string(backup.join(BACKUP_MANIFEST_FILE))
+        .ok()
+        .and_then(|manifest| serde_json::from_str::<InLine>(&manifest).ok())
+        .and_then(|in_line| in_line.sequence)
+}
+
+/// `mutex`, also one a thread panicked while holding.
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 /// Age of the newest complete backup of `device` of the sorts `kinds`. The
 /// manifest is written last, so its time is when the backup finished.
 fn newest_age(folder: &Path, device: &str, kinds: &[&Kind]) -> Option<Duration> {
-    kinds
-        .iter()
-        .flat_map(|kind| backups_of(folder, kind))
-        .filter(|backup| made_by(backup, device))
-        .filter_map(|backup| finished_ago(&backup))
-        .min()
+    newest_among(folder, device, kinds)
+        .as_deref()
+        .and_then(finished_ago)
 }
 
 /// How long ago `backup` finished, by its manifest, which is written last.
@@ -970,7 +1097,7 @@ fn newest_among(folder: &Path, device: &str, kinds: &[&Kind]) -> Option<PathBuf>
     kinds
         .iter()
         .filter_map(|kind| newest_of(folder, device, kind))
-        .max_by_key(|backup| started_at(backup))
+        .max_by_key(|backup| place_of(backup))
 }
 
 /// The newest automatic backup of `device` to start from when the database
@@ -991,7 +1118,7 @@ pub fn newest_to_recover(app_dir: &Path, folder: &Path, device: &str) -> Option<
         .collect::<std::collections::BTreeSet<_>>()
         .into_iter()
         .collect();
-    found.sort_by_key(|backup| std::cmp::Reverse(started_at(backup)));
+    found.sort_by_cached_key(|backup| std::cmp::Reverse(place_of(backup)));
     found.into_iter().find(|backup| super::checks_out(backup))
 }
 
@@ -1059,8 +1186,7 @@ const STAMP_LEN: usize = 15;
 /// Length of a backup name's timestamp to the millisecond.
 const STAMP_MS_LEN: usize = STAMP_LEN + 3;
 
-/// The backup folders of one sort, oldest first. Their names end in a
-/// timestamp that sorts by time.
+/// The backup folders of one sort, oldest first, by their place in line.
 fn backups_of(folder: &Path, kind: &Kind) -> Vec<PathBuf> {
     let prefix = format!("{}-", kind.prefix);
     let mut backups: Vec<PathBuf> = fs::read_dir(folder)
@@ -1073,19 +1199,20 @@ fn backups_of(folder: &Path, kind: &Kind) -> Vec<PathBuf> {
         })
         .map(|entry| entry.path())
         .collect();
-    backups.sort();
+    backups.sort_by_cached_key(|backup| (place_of(backup), backup.clone()));
     backups
 }
 
-/// Deletes all but the newest few backups of one sort of `device`, and
-/// unfinished ones that started long enough ago to be left over. Another
-/// PC's backups stay, also one it is writing into the same folder now.
-fn prune(folder: &Path, kind: &Kind, device: &str) {
-    prune_to(folder, kind, device, kind.keep);
+/// Deletes all but the newest few backups of one sort of `device`, never
+/// `written`, the one just written, and unfinished ones that started long
+/// enough ago to be left over. Another PC's backups stay, also one it is
+/// writing into the same folder now.
+fn prune(folder: &Path, kind: &Kind, device: &str, written: &Path) {
+    prune_to(folder, kind, device, kind.keep, Some(written));
 }
 
 /// `prune` that keeps the newest `keep`.
-fn prune_to(folder: &Path, kind: &Kind, device: &str, keep: usize) {
+fn prune_to(folder: &Path, kind: &Kind, device: &str, keep: usize, written: Option<&Path>) {
     let _tidying = tidying(folder);
     let backups = backups_of(folder, kind);
     let now = Utc::now().naive_utc();
@@ -1102,7 +1229,11 @@ fn prune_to(folder: &Path, kind: &Kind, device: &str, keep: usize) {
         .filter(|backup| made_by(backup, device))
         .collect();
     let surplus = mine.len().saturating_sub(keep);
-    for backup in unfinished.chain(mine.into_iter().take(surplus)) {
+    let oldest = mine
+        .into_iter()
+        .filter(|backup| Some(backup.as_path()) != written)
+        .take(surplus);
+    for backup in unfinished.chain(oldest) {
         if let Err(error) = fs::remove_dir_all(backup) {
             warn!(
                 "could not delete the old backup {}: {error}",
@@ -1311,7 +1442,7 @@ mod tests {
         let unfinished = backup(&folder, "vaultime-auto-20260904T010000Z", None);
         let by_hand = backup(&folder, "vaultime-backup-20250101T010000Z", me);
 
-        prune(&folder, &Kind { keep: 2, ..DAILY }, "desktop");
+        prune_to(&folder, &DAILY, "desktop", 2, None);
         assert!(!oldest.exists());
         assert!(middle.exists() && newest.exists());
         assert!(!unfinished.exists(), "an unfinished backup is removed");
@@ -1336,7 +1467,7 @@ mod tests {
             );
         }
 
-        prune(&folder, &BEFORE_MERGE, "desktop");
+        prune_to(&folder, &BEFORE_MERGE, "desktop", BEFORE_MERGE.keep, None);
         assert!(daily.exists());
         assert_eq!(backups_of(&folder, &BEFORE_MERGE).len(), SAFETY_BACKUP_KEEP);
         assert_eq!(newest_of(&folder, "desktop", &DAILY), Some(daily));
@@ -1349,6 +1480,15 @@ mod tests {
     }
 
     /// Points the daily backups of `pc` at a folder of its own and returns it.
+    /// A finished backup of `device` at `sequence` in line.
+    fn in_line(folder: &Path, name: &str, device: &str, sequence: u64) -> PathBuf {
+        let path = folder.join(name);
+        fs::create_dir_all(&path).unwrap();
+        let manifest = serde_json::json!({ "source_device_id": device, "sequence": sequence });
+        fs::write(path.join(BACKUP_MANIFEST_FILE), manifest.to_string()).unwrap();
+        path
+    }
+
     fn picked_folder(pc: &crate::backup::testing::Pc) -> PathBuf {
         let picked = pc.context.app_dir.join("nas");
         fs::create_dir_all(&picked).unwrap();
@@ -1619,7 +1759,7 @@ mod tests {
                         let _ = events.send(());
                     }));
                 });
-                prune_to(data, &DAILY, "desktop", 0);
+                prune_to(data, &DAILY, "desktop", 0, None);
                 let _ = pruned.send(());
             });
             pc.play(&game, 10);
@@ -2039,6 +2179,124 @@ mod tests {
     }
 
     #[test]
+    fn place_in_line_orders_backups() {
+        let folder = crate::test_support::scratch("auto-line");
+        // Written before the clock was set back, so their names lie ahead.
+        let first = in_line(&folder, "vaultime-auto-29990101T000000000Z", "desktop", 1);
+        let second = in_line(&folder, "vaultime-auto-29990102T000000000Z", "desktop", 2);
+        let third = in_line(&folder, "vaultime-auto-29990103T000000000Z", "desktop", 3);
+        // Written after it, so its name is the oldest.
+        let newest = in_line(&folder, "vaultime-auto-20261208T120000000Z", "desktop", 4);
+        // One of an older version notes no place and comes first.
+        let older = backup(&folder, "vaultime-auto-29991231T000000Z", Some("desktop"));
+        assert_eq!(newest_complete(&folder, "desktop"), Some(newest.clone()));
+        assert_eq!(newest_in_line(&[&folder], "desktop"), 4);
+        assert_eq!(newest_in_line(&[&folder], "laptop"), 0);
+
+        prune(&folder, &Kind { keep: 2, ..DAILY }, "desktop", &newest);
+        assert!(newest.exists() && third.exists());
+        assert!(!first.exists() && !second.exists() && !older.exists());
+        // The one just written stays wherever it stands.
+        prune(&folder, &Kind { keep: 1, ..DAILY }, "desktop", &third);
+        assert!(third.exists() && !newest.exists());
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn line_never_goes_back() {
+        let pc = crate::backup::testing::Pc::new("desktop");
+        let app = &pc.context.app_dir;
+        assert_eq!(next_in_line(app, 0).unwrap(), 1);
+        assert_eq!(next_in_line(app, 0).unwrap(), 2);
+        // A backup found further along, as after the file went, moves it on.
+        assert_eq!(next_in_line(app, 9).unwrap(), 10);
+        assert_eq!(next_in_line(app, 3).unwrap(), 11);
+        // A damaged file gives way to the newest backup there is.
+        let file = app.join(AUTO_BACKUP_STATE_FILE);
+        fs::write(&file, [0_u8; 4]).unwrap();
+        assert_eq!(next_in_line(app, 4).unwrap(), 5);
+        // One that does not read stops the backup.
+        fs::remove_file(&file).unwrap();
+        fs::create_dir(&file).unwrap();
+        assert!(next_in_line(app, 0).is_err());
+        fs::remove_dir(&file).unwrap();
+
+        // Every automatic backup takes the next place, whatever its sort.
+        let game = pc.game("Hades", None);
+        pc.play(&game, 30);
+        let daily = back_up_if_due(&pc.db, &pc.assets, &pc.context, Duration::ZERO)
+            .unwrap()
+            .unwrap();
+        pc.play(&game, 10);
+        let paired = for_paired(&pc.db, &pc.assets, &pc.context, Duration::ZERO).unwrap();
+        assert_eq!(sequence_of(Path::new(&daily.backup_path)), Some(1));
+        assert_eq!(sequence_of(&paired), Some(2));
+    }
+
+    #[test]
+    fn paired_backup_after_clock_set_back() {
+        let phone = crate::backup::testing::Pc::phone("phone");
+        let game = phone.game("Velvet Static", None);
+        let data = phone.context.app_dir.join(AUTO_BACKUP_DIR);
+        for minutes in [10, 20] {
+            phone.play(&game, minutes);
+            for_paired(&phone.db, &phone.assets, &phone.context, Duration::ZERO).unwrap();
+        }
+        // The clock goes back, so the names of the backups so far lie ahead.
+        for (day, backup) in backups_of(&data, &PAIRED).iter().enumerate() {
+            let ahead = format!("{}-2999010{}T000000000Z", PAIRED.prefix, day + 1);
+            fs::rename(backup, data.join(ahead)).unwrap();
+        }
+        phone.play(&game, 30);
+        let handed = for_paired(&phone.db, &phone.assets, &phone.context, Duration::ZERO).unwrap();
+        assert!(
+            handed.join(BACKUP_MANIFEST_FILE).is_file(),
+            "the new one stays"
+        );
+        assert_eq!(newest_of(&data, "phone", &PAIRED), Some(handed));
+        assert_eq!(backups_of(&data, &PAIRED).len(), PAIRED_BACKUP_KEEP);
+    }
+
+    #[test]
+    fn quit_backup_carried_after_clock_back() {
+        let pc = crate::backup::testing::Pc::new("desktop");
+        let picked = picked_folder(&pc);
+        let game = pc.game("Hades", None);
+        pc.play(&game, 30);
+        let daily = back_up_if_due(&pc.db, &pc.assets, &pc.context, Duration::ZERO)
+            .unwrap()
+            .unwrap();
+        // The clock goes back, so the daily one's name lies ahead, and
+        // Vaultime starts again an hour later by the history.
+        let ahead = picked.join(format!("{}-29990101T000000000Z", DAILY.prefix));
+        fs::rename(&daily.backup_path, &ahead).unwrap();
+        pc.db
+            .with_conn(|conn| {
+                conn.execute(
+                    "UPDATE backup_snapshots SET created_at = datetime(created_at, '-2 hours')",
+                    [],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        pc.play(&game, 10);
+        let quit = back_up_on_quit(&pc.db, &pc.assets, &pc.context)
+            .unwrap()
+            .unwrap();
+
+        assert!(
+            back_up_at_start(&pc.db, &pc.assets, &pc.context)
+                .unwrap()
+                .is_none()
+        );
+        let carried = newest_of(&picked, "desktop", &DAILY).unwrap();
+        assert_ne!(carried, ahead);
+        let manifest = super::super::read_manifest(&carried).unwrap();
+        assert_eq!(manifest.backup_id, quit.backup_id);
+        assert!(!Path::new(&quit.backup_path).exists());
+    }
+
+    #[test]
     fn a_backup_quitting_skipped_comes_at_the_next_start() {
         let pc = crate::backup::testing::Pc::new("desktop");
         let game = pc.game("Hades", None);
@@ -2359,7 +2617,7 @@ mod tests {
         let stamp = Utc::now().format("%Y%m%dT%H%M%S%.3fZ");
         let writing = backup(&folder, &format!("vaultime-auto-{stamp}"), None);
 
-        prune(&folder, &Kind { keep: 1, ..DAILY }, "desktop");
+        prune_to(&folder, &DAILY, "desktop", 1, None);
         assert!(mine.exists() && theirs.exists());
         assert!(writing.exists(), "a backup another PC is writing stays");
         assert_eq!(newest_complete(&folder, "desktop"), Some(mine.clone()));
@@ -2367,7 +2625,7 @@ mod tests {
         assert_eq!(newest_complete(&folder, "tablet"), None);
 
         let newer = backup(&folder, "vaultime-auto-20260903T010000Z", Some("desktop"));
-        prune(&folder, &Kind { keep: 1, ..DAILY }, "desktop");
+        prune_to(&folder, &DAILY, "desktop", 1, None);
         assert!(!mine.exists() && newer.exists());
         fs::remove_dir_all(folder).unwrap();
     }
