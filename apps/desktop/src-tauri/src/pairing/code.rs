@@ -13,7 +13,7 @@ use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use hkdf::Hkdf;
 use reqwest::Url;
-use sha2::{Digest, Sha256};
+use sha2::Sha256;
 
 use super::wire::{KEY_BYTES, Key};
 use crate::constants::{PAIRING_CODE_ADDRESSES, PAIRING_CODE_GROUP_CHARS, PAIRING_TYPED_SYMBOLS};
@@ -150,10 +150,52 @@ impl TypedCode {
     }
 }
 
-/// The check character of `symbols`, which catches all but one in 32 typos.
+/// The polynomial x^5 + x^2 + 1, whose root generates every nonzero symbol
+/// of GF(32), so 31 places in a row each weigh a symbol differently.
+const FIELD_POLYNOMIAL: u8 = 0b10_0101;
+/// The places a check tells apart, as the root repeats after that many.
+const FIELD_ORDER: usize = 31;
+// The symbols and the check character all weigh differently.
+const _: () = assert!(PAIRING_TYPED_SYMBOLS < FIELD_ORDER);
+
+/// The product of two symbols in GF(32).
+fn field_product(mut left: u8, mut right: u8) -> u8 {
+    let mut product = 0;
+    while right != 0 {
+        if right & 1 != 0 {
+            product ^= left;
+        }
+        right >>= 1;
+        left <<= 1;
+        if left & (1 << SYMBOL_BITS) != 0 {
+            left ^= FIELD_POLYNOMIAL;
+        }
+    }
+    product
+}
+
+/// The root of the field to the power `place`.
+fn root_power(place: usize) -> u8 {
+    (0..place % FIELD_ORDER).fold(1, |power, _| field_product(power, 2))
+}
+
+/// The check character of `symbols`: the one that makes the sum of every
+/// symbol weighed by the root to the power of its place zero, the check
+/// last. A wrong symbol anywhere or two symbols that swapped places always
+/// change that sum, so every such typo fails before any dial.
 fn check_of(symbols: &str) -> char {
-    let hash = Sha256::digest(symbols.as_bytes());
-    char::from(ALPHABET[usize::from(hash[0] >> (u8::BITS - SYMBOL_BITS))])
+    let sum = symbols
+        .bytes()
+        .enumerate()
+        .filter_map(|(place, symbol)| {
+            let value = ALPHABET.iter().position(|known| *known == symbol)?;
+            Some(field_product(root_power(place), value as u8))
+        })
+        .fold(0, |sum, weighed| sum ^ weighed);
+    // The check weighs the root to the power of its place, whose inverse is
+    // the power that completes the order.
+    let inverse = root_power(FIELD_ORDER - symbols.len() % FIELD_ORDER);
+    char::from(ALPHABET[usize::from(field_product(inverse, sum))])
 }
 
 /// The pairing code in a camera frame of grey bytes, `width` a row, as its
@@ -261,17 +303,38 @@ mod tests {
 
     #[test]
     fn a_typo_in_a_typed_code_fails_before_any_dial() {
-        let code = TypedCode("0123456789ABCDEFGHJKMNPQRS".into());
-        let shown = code.shown();
-        assert_eq!(TypedCode::parse(&shown), Some(code));
-        let mut misses = 0;
-        for place in 0..PAIRING_TYPED_SYMBOLS {
-            let mut chars: Vec<char> = shown.replace(' ', "").chars().collect();
-            chars[place] = if chars[place] == 'Z' { 'Y' } else { 'Z' };
-            misses += usize::from(TypedCode::parse(&chars.iter().collect::<String>()).is_some());
+        for code in [
+            TypedCode("0123456789ABCDEFGHJKMNPQRS".into()),
+            TypedCode::new().unwrap(),
+        ] {
+            let shown = code.shown();
+            assert_eq!(TypedCode::parse(&shown), Some(code));
+            let whole: Vec<char> = shown.replace(' ', "").chars().collect();
+            let parses = |chars: &[char]| TypedCode::parse(&chars.iter().collect::<String>());
+            // Every other symbol at every place, the check character too.
+            for place in 0..whole.len() {
+                for symbol in ALPHABET.iter().map(|symbol| char::from(*symbol)) {
+                    let mut chars = whole.clone();
+                    chars[place] = symbol;
+                    assert_eq!(
+                        parses(&chars).is_some(),
+                        symbol == whole[place],
+                        "{symbol} at {place} in {shown}"
+                    );
+                }
+            }
+            // Two different symbols that swapped places, wherever they are.
+            for first in 0..whole.len() {
+                for second in first + 1..whole.len() {
+                    let mut chars = whole.clone();
+                    chars.swap(first, second);
+                    if chars != whole {
+                        assert_eq!(parses(&chars), None, "{first} and {second} in {shown}");
+                    }
+                }
+            }
         }
-        // A hash of five bits lets one typo in 32 through, never most.
-        assert!(misses <= 3, "{misses} typos passed");
+        let shown = TypedCode::new().unwrap().shown();
         assert_eq!(TypedCode::parse(&shown[..shown.len() - 2]), None);
         assert_eq!(TypedCode::parse(&format!("{shown}U")), None);
         assert_eq!(
