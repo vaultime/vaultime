@@ -44,44 +44,61 @@ pub struct Config {
 
 impl Config {
     pub fn from_env() -> Result<Self, AppError> {
+        Self::read(&Vars(&|name| env::var(name)))
+    }
+
+    fn read(vars: &Vars<'_>) -> Result<Self, AppError> {
+        let access_token_secret = vars.secret("VAULTIME_ACCESS_TOKEN_SECRET")?;
+        let refresh_token_pepper = vars.secret("VAULTIME_REFRESH_TOKEN_PEPPER")?;
         Ok(Self {
-            bind: env_var("VAULTIME_API_BIND")?.parse().map_err(|error| {
-                AppError::configuration(format!("invalid VAULTIME_API_BIND value: {error}"))
-            })?,
-            database_url: env_var("VAULTIME_DATABASE_URL")?,
-            backup_root: PathBuf::from(env_var("VAULTIME_BACKUP_ROOT")?),
-            access_token_secret: env_secret("VAULTIME_ACCESS_TOKEN_SECRET")?,
-            refresh_token_pepper: env_secret("VAULTIME_REFRESH_TOKEN_PEPPER")?,
-            own_certificate: env_bool("VAULTIME_OWN_CERTIFICATE", DEFAULT_OWN_CERTIFICATE)?,
-            open_signups: env_bool("VAULTIME_OPEN_SIGNUPS", DEFAULT_OPEN_SIGNUPS)?,
-            signup_code_digest: env_signup_code("VAULTIME_SIGNUP_CODE")?,
+            bind: vars
+                .required("VAULTIME_API_BIND")?
+                .parse()
+                .map_err(|error| {
+                    AppError::configuration(format!("invalid VAULTIME_API_BIND value: {error}"))
+                })?,
+            database_url: vars.required("VAULTIME_DATABASE_URL")?,
+            backup_root: PathBuf::from(vars.required("VAULTIME_BACKUP_ROOT")?),
+            access_token_secret,
+            refresh_token_pepper,
+            own_certificate: vars.boolean("VAULTIME_OWN_CERTIFICATE", DEFAULT_OWN_CERTIFICATE)?,
+            open_signups: vars.boolean("VAULTIME_OPEN_SIGNUPS", DEFAULT_OPEN_SIGNUPS)?,
+            signup_code_digest: vars.signup_code("VAULTIME_SIGNUP_CODE")?,
             max_accounts: parse_max_accounts(
                 "VAULTIME_MAX_ACCOUNTS",
-                env::var("VAULTIME_MAX_ACCOUNTS"),
+                vars.get("VAULTIME_MAX_ACCOUNTS"),
             )?,
-            max_backup_bytes: env_i64("VAULTIME_MAX_BACKUP_BYTES", DEFAULT_MAX_BACKUP_BYTES, 1)?,
-            max_account_bytes: env_i64("VAULTIME_MAX_ACCOUNT_BYTES", DEFAULT_MAX_ACCOUNT_BYTES, 1)?,
-            max_pending_backups_per_account: env_i64(
+            max_backup_bytes: vars.number(
+                "VAULTIME_MAX_BACKUP_BYTES",
+                DEFAULT_MAX_BACKUP_BYTES,
+                1,
+            )?,
+            max_account_bytes: vars.number(
+                "VAULTIME_MAX_ACCOUNT_BYTES",
+                DEFAULT_MAX_ACCOUNT_BYTES,
+                1,
+            )?,
+            max_pending_backups_per_account: vars.number(
                 "VAULTIME_MAX_PENDING_BACKUPS_PER_ACCOUNT",
                 DEFAULT_MAX_PENDING_BACKUPS_PER_ACCOUNT,
                 1,
             )?,
-            max_complete_backups_per_account: env_i64(
+            max_complete_backups_per_account: vars.number(
                 "VAULTIME_MAX_COMPLETE_BACKUPS_PER_ACCOUNT",
                 DEFAULT_MAX_COMPLETE_BACKUPS_PER_ACCOUNT,
                 1,
             )?,
-            min_backup_interval_secs: env_i64(
+            min_backup_interval_secs: vars.number(
                 "VAULTIME_MIN_BACKUP_INTERVAL_SECONDS",
                 DEFAULT_MIN_BACKUP_INTERVAL_SECS,
                 0,
             )?,
-            stale_pending_backup_secs: env_i64(
+            stale_pending_backup_secs: vars.number(
                 "VAULTIME_STALE_PENDING_BACKUP_SECONDS",
                 DEFAULT_STALE_PENDING_BACKUP_SECS,
                 0,
             )?,
-            refresh_reuse_grace_secs: env_i64(
+            refresh_reuse_grace_secs: vars.number(
                 "VAULTIME_REFRESH_REUSE_GRACE_SECONDS",
                 DEFAULT_REFRESH_REUSE_GRACE_SECS,
                 0,
@@ -90,12 +107,61 @@ impl Config {
     }
 }
 
-fn env_var(name: &str) -> Result<String, AppError> {
-    env::var(name).map_err(|_| AppError::configuration(format!("missing env var {name}")))
-}
+/// Where the settings come from: the environment, or a test's list.
+struct Vars<'a>(&'a dyn Fn(&str) -> Result<String, env::VarError>);
 
-fn env_secret(name: &str) -> Result<String, AppError> {
-    check_secret(name, env_var(name)?)
+impl Vars<'_> {
+    fn get(&self, name: &str) -> Result<String, env::VarError> {
+        (self.0)(name)
+    }
+
+    fn required(&self, name: &str) -> Result<String, AppError> {
+        self.get(name)
+            .map_err(|_| AppError::configuration(format!("missing env var {name}")))
+    }
+
+    fn secret(&self, name: &str) -> Result<String, AppError> {
+        let value = self.get(name).map_err(|_| {
+            AppError::configuration(format!(
+                "missing env var {name}, set it to a random value of its own, such as one from openssl rand -hex 32"
+            ))
+        })?;
+        check_secret(name, value)
+    }
+
+    fn signup_code(&self, name: &str) -> Result<Option<[u8; 32]>, AppError> {
+        match self.get(name) {
+            Ok(code) => parse_signup_code(name, &code),
+            Err(env::VarError::NotPresent) => Ok(None),
+            Err(env::VarError::NotUnicode(_)) => {
+                Err(AppError::configuration(format!("invalid env var {name}")))
+            }
+        }
+    }
+
+    fn number(&self, name: &str, default: i64, min: i64) -> Result<i64, AppError> {
+        let value = match self.get(name) {
+            Ok(value) => value.parse::<i64>().map_err(|error| {
+                AppError::configuration(format!("invalid {name} value: {error}"))
+            })?,
+            Err(env::VarError::NotPresent) => default,
+            Err(env::VarError::NotUnicode(_)) => {
+                return Err(AppError::configuration(format!("invalid env var {name}")));
+            }
+        };
+
+        if value < min {
+            return Err(AppError::configuration(format!(
+                "{name} must be at least {min}"
+            )));
+        }
+
+        Ok(value)
+    }
+
+    fn boolean(&self, name: &str, default: bool) -> Result<bool, AppError> {
+        parse_bool(name, self.get(name), default)
+    }
 }
 
 /// A short secret would sign tokens someone could guess.
@@ -106,16 +172,6 @@ fn check_secret(name: &str, value: String) -> Result<String, AppError> {
         )));
     }
     Ok(value)
-}
-
-fn env_signup_code(name: &str) -> Result<Option<[u8; 32]>, AppError> {
-    match env::var(name) {
-        Ok(code) => parse_signup_code(name, &code),
-        Err(env::VarError::NotPresent) => Ok(None),
-        Err(env::VarError::NotUnicode(_)) => {
-            Err(AppError::configuration(format!("invalid env var {name}")))
-        }
-    }
 }
 
 /// An empty value means no code, as `.env.example` ships it. A short code
@@ -153,30 +209,6 @@ fn parse_max_accounts(
             "{name} must be a number of accounts, at least 1"
         ))),
     }
-}
-
-fn env_i64(name: &str, default: i64, min: i64) -> Result<i64, AppError> {
-    let value = match env::var(name) {
-        Ok(value) => value
-            .parse::<i64>()
-            .map_err(|error| AppError::configuration(format!("invalid {name} value: {error}")))?,
-        Err(env::VarError::NotPresent) => default,
-        Err(env::VarError::NotUnicode(_)) => {
-            return Err(AppError::configuration(format!("invalid env var {name}")));
-        }
-    };
-
-    if value < min {
-        return Err(AppError::configuration(format!(
-            "{name} must be at least {min}"
-        )));
-    }
-
-    Ok(value)
-}
-
-fn env_bool(name: &str, default: bool) -> Result<bool, AppError> {
-    parse_bool(name, env::var(name), default)
 }
 
 /// Takes only `true` or `false`, so a misspelled value stops the start
@@ -225,6 +257,51 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What a server needs to start, each secret of its own.
+    fn required() -> Vec<(&'static str, String)> {
+        vec![
+            ("VAULTIME_API_BIND", "127.0.0.1:8080".into()),
+            (
+                "VAULTIME_DATABASE_URL",
+                "postgres://vaultime@db/vaultime".into(),
+            ),
+            ("VAULTIME_BACKUP_ROOT", "/data".into()),
+            ("VAULTIME_ACCESS_TOKEN_SECRET", "a".repeat(MIN_SECRET_CHARS)),
+            (
+                "VAULTIME_REFRESH_TOKEN_PEPPER",
+                "p".repeat(MIN_SECRET_CHARS),
+            ),
+        ]
+    }
+
+    fn read(set: &[(&'static str, String)]) -> Result<Config, AppError> {
+        let lookup = |name: &str| {
+            set.iter()
+                .find(|(set_name, _)| *set_name == name)
+                .map(|(_, value)| value.clone())
+                .ok_or(env::VarError::NotPresent)
+        };
+        Config::read(&Vars(&lookup))
+    }
+
+    #[test]
+    fn starts_with_every_secret_set() {
+        let config = read(&required()).unwrap();
+        assert_eq!(config.refresh_token_pepper, "p".repeat(MIN_SECRET_CHARS));
+        assert!(!config.open_signups);
+    }
+
+    #[test]
+    fn missing_secret_says_how() {
+        let mut set = required();
+        set.retain(|(name, _)| *name != "VAULTIME_REFRESH_TOKEN_PEPPER");
+        assert!(matches!(
+            read(&set),
+            Err(AppError::Configuration(message))
+                if message.ends_with("such as one from openssl rand -hex 32")
+        ));
+    }
 
     #[test]
     fn sign_ups_open_only_when_set_to_true() {
