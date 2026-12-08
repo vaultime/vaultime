@@ -4,7 +4,9 @@
 //! Cloud backups. A cloud backup is an encrypted archive with the database
 //! and the manifest. Artwork is uploaded apart from it, encrypted once per
 //! image, and every backup that shows the same image refers to the same
-//! upload, so artwork takes its space on the server only once.
+//! upload, so artwork takes its space on the server only once. The server
+//! answers a new backup with the images it lacks, which go up before the
+//! archive.
 //!
 //! A device binds every file to what it is and moves the newest entry of
 //! its PC's ledger on the server with each backup, see `writer`. Backups an
@@ -19,9 +21,9 @@ use std::sync::{Mutex, PoisonError};
 
 use chrono::{DateTime, TimeDelta, Utc};
 use log::warn;
+use reqwest::Method;
 use reqwest::blocking::{Body, RequestBuilder, Response};
 use reqwest::header::CONTENT_TYPE;
-use reqwest::{Method, StatusCode};
 use rusqlite::{Connection, OpenFlags};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -42,7 +44,7 @@ use crate::cloud::session::Online;
 use crate::constants::{
     ASSET_CACHE_DIR, BACKUP_KEY_BYTES, CLOUD_AUTO_BACKUP_INTERVAL_SECS, CLOUD_AUTO_BACKUP_SETTING,
     CLOUD_PACE_MAX_SECS, CLOUD_TRANSFER_TIMEOUT, CLOUD_UPLOADED_SETTING, DATABASE_FILE,
-    MAX_ARTWORK_IDS_PER_REQUEST, PHONE_CLOUD_BACKUP_INTERVAL_SECS,
+    PHONE_CLOUD_BACKUP_INTERVAL_SECS,
 };
 use crate::db::connection::Database;
 use crate::db::repo::{devices, settings};
@@ -55,8 +57,6 @@ pub(crate) const CLOUD_STAGING_DIR: &str = ".cloud-staging";
 const ARCHIVE_FORMAT: &str = "zip";
 /// Maps every artwork file of a backup to the blob that holds it.
 const ARTWORK_INDEX_FILE: &str = "artwork.json";
-/// Error code of the API when a backup refers to artwork it does not hold.
-const MISSING_ARTWORK: &str = "missing_artwork";
 
 /// The account whose server refused a backup of this device as too soon
 /// after the last, and when it takes the next.
@@ -218,14 +218,13 @@ struct LedgerMove {
     handover_signature: Option<String>,
 }
 
-#[derive(Debug, Serialize)]
-struct MissingArtworkRequest<'a> {
-    ids: &'a [String],
-}
-
+/// A backup the server made, with the artwork it names that the account
+/// lacks.
 #[derive(Debug, Deserialize)]
-struct MissingArtworkResponse {
-    missing: Vec<String>,
+struct CreatedBackup {
+    #[serde(flatten)]
+    backup: RemoteBackupRecord,
+    missing_blob_ids: Vec<String>,
 }
 
 /// One artwork file of a backup and the blob it is stored as.
@@ -559,8 +558,6 @@ fn upload(
 
         let artwork = index_artwork(&backup_dir, &keys.namer)?;
         write_artwork_index(&backup_dir, &artwork)?;
-        let mut artwork_uploaded =
-            upload_missing_artwork(&api, &keys, &backup_dir, &artwork, &staging_dir)?;
 
         let archive_path = staging_dir.join(format!("{}.zip", local_summary.backup_id));
         create_archive(&backup_dir, &archive_path, |path| {
@@ -597,21 +594,22 @@ fn upload(
             pc_name: pc_name.as_deref(),
             payload_summary: &payload_summary,
             blob_ids: &blob_ids,
-            archive_path: &encrypted_path,
             ledger: &ledger,
         };
 
-        // Artwork no backup refers to may be cleaned up on the server right
-        // after the check, so a refused backup uploads the missing files again.
-        let backup = if let Some(backup) = create_and_upload_backup(&api, &request)? {
-            backup
-        } else {
-            artwork_uploaded +=
-                upload_missing_artwork(&api, &keys, &backup_dir, &artwork, &staging_dir)?;
-            create_and_upload_backup(&api, &request)?.ok_or_else(|| {
-                VaultimeError::Cloud("the server keeps missing artwork of this backup".into())
-            })?
-        };
+        let created = create_backup(&api, &request)?;
+        let artwork_uploaded = upload_artwork(
+            &api,
+            &keys,
+            &backup_dir,
+            &artwork,
+            &created.missing_blob_ids,
+            &staging_dir,
+        )?;
+        let backup = api.put_file(
+            &format!("/backups/{}/content", created.backup.id),
+            &encrypted_path,
+        )?;
 
         Ok(RemoteBackupUploadResult {
             backup,
@@ -980,34 +978,22 @@ fn unique_blob_ids(artwork: &[ArtworkFile]) -> Vec<String> {
         .collect()
 }
 
-/// Uploads the artwork the server does not hold yet. Returns how many files
-/// were new.
-fn upload_missing_artwork(
+/// Uploads `missing`, the artwork of the backup the server does not hold
+/// yet. Returns how many files went up.
+fn upload_artwork(
     api: &Api,
     keys: &Keys,
     backup_dir: &Path,
     artwork: &[ArtworkFile],
+    missing: &[String],
     staging_dir: &Path,
 ) -> Result<usize> {
-    let ids = unique_blob_ids(artwork);
-    let mut missing = Vec::new();
-    for batch in ids.chunks(MAX_ARTWORK_IDS_PER_REQUEST) {
-        let response: MissingArtworkResponse = api
-            .json(
-                Method::POST,
-                "/blobs/missing",
-                Some(&MissingArtworkRequest { ids: batch }),
-            )?
-            .map_err(Refusal::into_error)?;
-        missing.extend(response.missing);
-    }
-
     let by_id: HashMap<&str, &ArtworkFile> = artwork
         .iter()
         .map(|file| (file.blob_id.as_str(), file))
         .collect();
     let sealed = staging_dir.join("artwork.enc");
-    for id in &missing {
+    for id in missing {
         let file = by_id.get(id.as_str()).ok_or_else(|| {
             VaultimeError::Cloud(format!("the server asked for unknown artwork {id}"))
         })?;
@@ -1094,16 +1080,11 @@ struct UploadRequest<'a> {
     pc_name: Option<&'a str>,
     payload_summary: &'a RemoteBackupPayloadSummary,
     blob_ids: &'a [String],
-    archive_path: &'a Path,
     ledger: &'a LedgerMove,
 }
 
-/// Creates the backup and uploads its archive. `None` when the server lacks
-/// some of its artwork.
-fn create_and_upload_backup(
-    api: &Api,
-    upload: &UploadRequest,
-) -> Result<Option<RemoteBackupRecord>> {
+/// Creates the backup, which waits for its artwork and its archive.
+fn create_backup(api: &Api, upload: &UploadRequest) -> Result<CreatedBackup> {
     let mut metadata_json = serde_json::to_value(upload.payload_summary).map_err(|error| {
         VaultimeError::Cloud(format!("failed to serialize backup metadata: {error}"))
     })?;
@@ -1126,27 +1107,17 @@ fn create_and_upload_backup(
         ledger: upload.ledger,
     };
 
-    let created = match api.json::<RemoteBackupRecord>(Method::POST, "/backups", Some(&request))? {
-        Ok(created) => created,
-        Err(refusal) if refusal.code.as_deref() == Some(TOO_SOON) => {
-            if let Some(secs) = refusal.retry_after_secs {
+    match api.json::<CreatedBackup>(Method::POST, "/backups", Some(&request))? {
+        Ok(created) => Ok(created),
+        Err(refusal) => {
+            if let (Some(TOO_SOON), Some(secs)) =
+                (refusal.code.as_deref(), refusal.retry_after_secs)
+            {
                 note_pace(&api.0.account_id, secs);
             }
-            return Err(refusal.into_error());
+            Err(refusal.into_error())
         }
-        Err(refusal)
-            if refusal.status == StatusCode::CONFLICT
-                && refusal.code.as_deref() == Some(MISSING_ARTWORK) =>
-        {
-            return Ok(None);
-        }
-        Err(refusal) => return Err(refusal.into_error()),
-    };
-    api.put_file(
-        &format!("/backups/{}/content", created.id),
-        upload.archive_path,
-    )
-    .map(Some)
+    }
 }
 
 fn payload_summary_from_local(
@@ -1418,6 +1389,62 @@ mod tests {
             json!(ledger::key_id().unwrap())
         );
         assert_eq!(requests[3].json()["head_hash"], json!(tail.1));
+        ledger::act_as(None);
+    }
+
+    #[test]
+    fn artwork_goes_up_first() {
+        use crate::cloud::fake::serve;
+        use crate::cloud::keys::AccountKey;
+
+        let (root, context, db, assets) = pc("artwork-order");
+        ledger::act_as(Some(&ledger::test_pc("order")));
+        db.with_transaction(|conn| ledger::begin_if_empty(conn, "first_start"))
+            .unwrap();
+        fs::create_dir_all(artwork(&root, "one")).unwrap();
+        fs::write(artwork(&root, "one/cover.jpg"), b"cover").unwrap();
+        fs::write(artwork(&root, "one/banner.jpg"), b"banner").unwrap();
+        let key = AccountKey::new().unwrap();
+        let namer = ArtworkNamer::with_key(&key.artwork_key()).unwrap();
+        let cover = namer.id(&artwork(&root, "one/cover.jpg")).unwrap();
+        let record = json!({
+            "id": "b1", "label": null, "storage_key": "k", "checksum": "c",
+            "size_bytes": 1, "backup_created_at": "2026-12-02T12:00:00Z",
+            "uploaded_at": "2026-12-02T12:00:00Z", "status": "pending",
+            "client_device_id": null, "metadata_json": null,
+        });
+        let mut created = record.clone();
+        created["missing_blob_ids"] = json!([cover]);
+        let (address, served) = serve(vec![
+            // The backups of the account, then the first registration of the PC.
+            ("200 OK", "[]".into()),
+            ("200 OK", "[]".into()),
+            ("200 OK", r#"{"challenge":"c1"}"#.into()),
+            ("204 No Content", String::new()),
+            // The backup, which lacks the cover only.
+            ("201 Created", created.to_string()),
+            ("201 Created", String::new()),
+            ("200 OK", record.to_string()),
+        ]);
+        let online = crate::cloud::fake::signed_in(&address, "account-1", &key);
+
+        let uploaded =
+            upload_remote_backup(&db, &assets, &context, &Cloud(&online), None, None).unwrap();
+        assert_eq!(uploaded.artwork_uploaded, 1);
+        let requests = served.join().unwrap();
+        let line = |index: usize| requests[index].head.lines().next().unwrap().to_owned();
+        assert!(line(4).starts_with("POST /v2/backups "), "{}", line(4));
+        assert_eq!(requests[4].json()["blob_ids"].as_array().unwrap().len(), 2);
+        assert!(
+            line(5).starts_with(&format!("PUT /v2/blobs/{cover} ")),
+            "{}",
+            line(5)
+        );
+        assert!(
+            line(6).starts_with("PUT /v2/backups/b1/content "),
+            "{}",
+            line(6)
+        );
         ledger::act_as(None);
     }
 

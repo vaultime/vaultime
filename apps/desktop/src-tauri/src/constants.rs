@@ -901,9 +901,6 @@ pub const KEY_CHECK_BYTES: usize = 16;
 /// Address of the website, where Vaultime is downloaded. Same as `VAULTIME_URL`
 /// in `lib/constants.ts`.
 pub const WEBSITE_URL: &str = "https://vaultime.org";
-/// Most artwork ids asked about in one request. Same as
-/// `MAX_BLOB_IDS_PER_REQUEST` in the API's `constants.rs`.
-pub const MAX_ARTWORK_IDS_PER_REQUEST: usize = 10_000;
 
 // Cloud accounts
 
