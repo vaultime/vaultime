@@ -634,7 +634,7 @@ mod tests {
         let body = json!({ "refresh_token": desk.refresh });
         let refresh = server.send(Method::POST, "/v2/auth/refresh", None, Some(body));
         let sign_out = async {
-            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            until_held_up(&db).await;
             sqlx::query("UPDATE cloud_refresh_tokens SET revoked_at = NOW()")
                 .execute(&mut *change)
                 .await
