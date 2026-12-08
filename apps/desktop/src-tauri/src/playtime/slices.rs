@@ -1333,7 +1333,8 @@ pub(crate) fn rebuild_all_in(conn: &Connection) -> Result<usize> {
 }
 
 /// Builds every slice again when they were made another way or are missing,
-/// like after a restore. Returns how many sessions it went through.
+/// like after an update that counts another way. Returns how many sessions
+/// it went through.
 pub fn ensure_current(db: &Database) -> Result<usize> {
     let built = crate::db::repo::settings::get_setting(db, PLAY_SLICES_VERSION_SETTING)?;
     if built.as_deref() == Some(PLAY_SLICES_VERSION.to_string().as_str()) {

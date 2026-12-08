@@ -8,6 +8,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use log::info;
 use serde::Serialize;
@@ -20,6 +21,7 @@ use crate::constants::{
     APPEARANCE_DIR, ASSET_CACHE_DIR, AUTO_BACKUP_CHECK_INTERVAL, AUTO_BACKUP_INTERVAL,
     DATABASE_FILE, DEVICE_ID_FILE, DEVICE_KEY_FILE, DEVICE_KEY_PASSING_FILE, DEVICE_KEYS_FILE,
     LEDGER_KEY_CHANGED_EVENT, LEDGER_KEY_RETRY_INTERVAL, LIBRARY_CHANGED_EVENT,
+    PLAY_SLICES_RETRY_INTERVAL, PLAY_SLICES_RETRY_INTERVAL_MAX,
 };
 use crate::db::connection::Database;
 use crate::db::repo::devices;
@@ -408,21 +410,37 @@ pub fn log_panics() {
 /// right away: the play slices once their counting changed, as after an
 /// update, then the space of deleted rows given back. Each holds the
 /// database while it runs, so the tracker and the pages wait for it and
-/// never meet half of it.
+/// never meet half of it. A build of the slices that failed, as on a full
+/// disk, is tried again after `PLAY_SLICES_RETRY_INTERVAL`, then after
+/// twice the wait each further time up to `PLAY_SLICES_RETRY_INTERVAL_MAX`,
+/// so one that keeps failing seldom holds the database.
 pub fn start_upkeep<R: Runtime>(app: AppHandle<R>, database: Arc<Database>) {
     let spawned = std::thread::Builder::new()
         .name("vaultime-upkeep".into())
         .spawn(move || {
-            match playtime::slices::ensure_current(&database) {
-                Ok(0) => {}
+            let current = || match playtime::slices::ensure_current(&database) {
+                Ok(0) => true,
                 Ok(count) => {
                     info!("worked out the play slices of {count} sessions");
                     let _ = app.emit(LIBRARY_CHANGED_EVENT, ());
+                    true
                 }
-                Err(error) => log::warn!("play slices not built: {error}"),
-            }
+                Err(error) => {
+                    log::warn!("play slices not built: {error}");
+                    false
+                }
+            };
+            let built = current();
             if let Err(error) = db::upkeep::reclaim_space(&database) {
                 log::warn!("database space not given back: {error}");
+            }
+            if !built {
+                retry_doubling(
+                    current,
+                    std::thread::sleep,
+                    PLAY_SLICES_RETRY_INTERVAL,
+                    PLAY_SLICES_RETRY_INTERVAL_MAX,
+                );
             }
         });
     if let Err(error) = spawned {
@@ -461,6 +479,24 @@ pub fn retry_key<R: Runtime>(app: &AppHandle<R>, database: &Database) {
         }
         Ok(_) => {}
         Err(error) => log::warn!("the ledger key did not read: {error}"),
+    }
+}
+
+/// Runs `attempt` until it succeeds, first after `first`, then after twice
+/// the last wait each time, up to `longest`.
+fn retry_doubling(
+    mut attempt: impl FnMut() -> bool,
+    mut sleep: impl FnMut(Duration),
+    first: Duration,
+    longest: Duration,
+) {
+    let mut wait = first;
+    loop {
+        sleep(wait);
+        if attempt() {
+            return;
+        }
+        wait = (wait * 2).min(longest);
     }
 }
 
@@ -783,6 +819,21 @@ mod tests {
     use super::*;
     use crate::constants::DEVICE_KEY_BINDING_FILE;
     use rusqlite::OptionalExtension;
+
+    #[test]
+    fn retry_doubles_wait_up_to_longest() {
+        let (mut tries, mut waits) = (0, Vec::new());
+        retry_doubling(
+            || {
+                tries += 1;
+                tries == 4
+            },
+            |wait| waits.push(wait.as_secs()),
+            Duration::from_secs(1),
+            Duration::from_secs(3),
+        );
+        assert_eq!(waits, [1, 2, 3, 3]);
+    }
 
     #[test]
     fn a_mac_leaves_the_local_network_out_of_its_host_name() {

@@ -173,6 +173,11 @@ pub const STEPS_ASIDE_HINT_MIN_MS: i64 = 60 * 60 * 1_000;
 /// Setting with the `PLAY_SLICES_VERSION` the slices were built with. A
 /// restore builds them again for the history it brings and writes it anew.
 pub const PLAY_SLICES_VERSION_SETTING: &str = "play_slices_version";
+/// How long the upkeep thread waits before it builds the play slices
+/// again after a build failed, doubled after each further failure.
+pub const PLAY_SLICES_RETRY_INTERVAL: Duration = Duration::from_mins(1);
+/// The longest the upkeep thread waits between two builds that failed.
+pub const PLAY_SLICES_RETRY_INTERVAL_MAX: Duration = Duration::from_hours(1);
 
 // Data folder
 
