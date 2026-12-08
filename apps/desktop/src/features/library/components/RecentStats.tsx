@@ -50,8 +50,9 @@ export function RecentStats({
     {
       label: "Longest",
       value: formatHoursMinutes(longest?.runtime_ms ?? 0),
+      // The game first, so a note a narrow tile shortens keeps its name.
       note: longest
-        ? [formatDayPart(longest.started_at_wall), longestTitle].filter(Boolean).join(", ")
+        ? [longestTitle, formatDayPart(longest.started_at_wall)].filter(Boolean).join(", ")
         : "Nothing yet",
     },
   ];
