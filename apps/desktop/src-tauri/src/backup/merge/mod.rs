@@ -98,17 +98,6 @@ pub(crate) const FAILING: &str = "failing";
 /// have let it in.
 static MERGES: LazyLock<Mutex<HashMap<PathBuf, u64>>> = LazyLock::new(Mutex::default);
 
-/// Notes what the merge `plan` brought, see `merged::remember`. The merge
-/// itself is done, so a failure here only costs a merge that brings nothing.
-fn remember(db: &Database, plan: &Plan, via: &Via, manifest: &LocalBackupManifest) {
-    if let Err(error) = db.with_transaction(|conn| merged::remember(conn, plan, via, manifest)) {
-        warn!(
-            "could not note the merged backup of {}: {error}",
-            plan.preview.device_id
-        );
-    }
-}
-
 /// Counts a merge or a restore that took sessions into `db`, after which a
 /// backup that waited may come in, see `Retry`.
 pub(crate) fn took_in(db: &Database) {
@@ -703,20 +692,25 @@ fn apply_planned<'db>(
     // The staged copy is attached for copying, so its own connection closes.
     if plan.sessions.is_empty() {
         staged.close();
-        copy_from(db, &staged.db_path, copy_annotations)?;
         // Keys the player vouched for count with nothing to take in, so the
         // PC's next backups come in by themselves.
         let vouched = plan.trust.vouches_new_keys();
+        copy_from(db, &staged.db_path, |conn| {
+            copy_annotations(conn)?;
+            if vouched {
+                plan.trust.record(conn, false)?;
+            }
+            // A first merge that brings no session otherwise notes no trust
+            // and no backup, so the PC stays unmerged and its next backup
+            // waits for the player instead of coming in by itself with keys
+            // nobody looked at. The dialog says so.
+            if vouched || !plan.trust.first_merge() {
+                merged::remember(conn, plan, &via, &staged.manifest)?;
+            }
+            Ok(())
+        })?;
         if vouched {
-            db.with_transaction(|conn| plan.trust.record(conn, false))?;
             summary.trusted_new_keys = Some(true);
-        }
-        // A first merge that brings no session otherwise notes no trust and
-        // no backup, so the PC stays unmerged and its next backup waits for
-        // the player instead of coming in by itself with keys nobody looked
-        // at. The dialog says so.
-        if vouched || !plan.trust.first_merge() {
-            remember(db, plan, &via, &staged.manifest);
         }
         return Ok(summary);
     }
@@ -746,11 +740,11 @@ fn apply_planned<'db>(
         if by_player && player_linked {
             settings::note_player_change(conn)?;
         }
+        merged::remember(conn, plan, &via, &staged.manifest)?;
         Ok(copied)
     })?;
     // Checks remembered for the sessions that grew or were vouched for go by
     // themselves, as these gained events or ledger entries.
-    remember(db, plan, &via, &staged.manifest);
     took_in(db);
     // Quarter hours are a cache, worked out in small batches after the copy
     // and before the images download, so the stats count the play as soon

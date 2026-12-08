@@ -425,7 +425,8 @@ fn joined(mine: Vec<Head>, theirs: &[Head]) -> Vec<Head> {
 /// and from the cloud apart, so the server cannot hand out an older one,
 /// also of an earlier key. Only keys that counted for the merge become the
 /// reference, so a key nobody vouched for never makes the device's own
-/// later backups look older.
+/// later backups look older. In the transaction that copies what the merge
+/// brings, so the two are stored together or not at all.
 pub(super) fn remember(
     conn: &Connection,
     plan: &Plan,

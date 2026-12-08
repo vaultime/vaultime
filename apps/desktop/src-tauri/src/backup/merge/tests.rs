@@ -1301,6 +1301,47 @@ fn a_merge_that_brings_nothing_new_still_notes_its_backup() {
 
 /// Makes every note of the merged backups in `pc` fail, as a write that
 /// does not go through would.
+fn refuse_merge_records(pc: &Pc, refuse: bool) {
+    let sql = if refuse {
+        "CREATE TRIGGER no_record_insert BEFORE INSERT ON settings
+             WHEN NEW.key = 'merged_backups' BEGIN SELECT RAISE(ABORT, 'no record'); END;
+         CREATE TRIGGER no_record_update BEFORE UPDATE ON settings
+             WHEN NEW.key = 'merged_backups' BEGIN SELECT RAISE(ABORT, 'no record'); END;"
+    } else {
+        "DROP TRIGGER no_record_insert; DROP TRIGGER no_record_update;"
+    };
+    pc.db
+        .with_conn(|conn| conn.execute_batch(sql).map_err(map_db))
+        .unwrap();
+}
+
+#[test]
+fn merge_and_note_stored_together() {
+    let desktop = Pc::new("desktop");
+    let laptop = Pc::new("laptop");
+    let game = laptop.game("Hades", None);
+    let session = laptop.play(&game, 20);
+    let backup = laptop.back_up();
+    refuse_merge_records(&desktop, true);
+    desktop.act();
+    let failed = apply(
+        &desktop.db,
+        &desktop.assets,
+        &desktop.context,
+        &backup,
+        &[],
+        false,
+    );
+    assert!(failed.is_err());
+    assert_eq!(desktop.status(&session), "missing");
+    assert!(!desktop.adopted(&session));
+
+    refuse_merge_records(&desktop, false);
+    desktop.merge(&backup, &[]);
+    assert_eq!(desktop.status(&session), STATUS_LOCAL);
+    assert!(!merged(&desktop.db).unwrap()["laptop"].heads.is_empty());
+}
+
 #[test]
 fn unreadable_note_stops_merge() {
     let desktop = Pc::new("desktop");
