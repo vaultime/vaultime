@@ -206,6 +206,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A second window size is kept.** Picking another size under Settings, Window while the window still changed to the one before was lost. The window now changes to the size picked last.
 - **Copy image stays after the clipboard turned it down.** In Share your year, a clipboard that refused the picture once took **Copy image** away until the page opened again, also where the next try would pass. It now says why and keeps the button.
 - **The week clock by keyboard and touch.** The hours of When you play on Stats showed their time only to a mouse pointer that rested on them. Each hour now shows its time when you point at it, tap it, or move to it with the arrow keys.
+- **Program paths wrap at their folders.** A long program path on a game's page, under Ignored programs and in Discover broke anywhere, which could leave a letter or two of the program's name alone on the last line. It now wraps after a folder and inside a name only where one is wider than the line.
 
 ## [0.7.1] - 2026-11-18
 

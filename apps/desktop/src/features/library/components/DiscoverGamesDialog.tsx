@@ -4,6 +4,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Check, Loader2, Search } from "lucide-react";
 import { Notice } from "@/components/layout/Page";
+import { PathText } from "@/components/layout/PathText";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -312,7 +313,7 @@ export function DiscoverGamesDialog({
                           Ran {formatHoursMinutes(game.front_seconds * SECOND_MS)}
                         </span>
                       </span>
-                      <span className="block font-mono text-fine text-faint [overflow-wrap:anywhere]">{game.executable_path}</span>
+                      <PathText path={game.executable_path} className="block text-fine text-faint" />
                       {game.same_game && (
                         <span className="block truncate text-ui text-soft">
                           Adds it as another copy of {game.same_game.title} {whereFrom(game.same_game.launcher_source)}
@@ -406,7 +407,7 @@ export function DiscoverGamesDialog({
                             </span>
                           </span>
                         </span>
-                        <span className="block pl-8 font-mono text-fine text-faint [overflow-wrap:anywhere]">{game.executable_path}</span>
+                        <PathText path={game.executable_path} className="block pl-8 text-fine text-faint" />
                       </button>
                       {!added && (
                         <button

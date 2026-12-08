@@ -4,6 +4,7 @@
 import { useEffect, useState } from "react";
 import { Undo2 } from "lucide-react";
 import { PageRow, PageSection } from "@/components/layout/Page";
+import { PathText } from "@/components/layout/PathText";
 import { Button } from "@/components/ui/button";
 import * as api from "@/lib/tauri";
 import type { IgnoredProgram } from "@/lib/types";
@@ -42,7 +43,7 @@ export function IgnoredSection({ onError }: { onError: (message: string | null) 
         <PageRow
           key={program.path_key}
           label={program.title}
-          hint={<span className="font-mono text-fine break-all">{program.path}</span>}
+          hint={<PathText path={program.path} className="text-fine" />}
         >
           <Button variant="outline" size="sm" onClick={() => void allow(program)}>
             <Undo2 className="size-3.5" />

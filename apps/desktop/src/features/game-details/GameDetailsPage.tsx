@@ -5,6 +5,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, Navigate, useNavigate, useParams } from "react-router";
 import { Eye, EyeOff, Pencil, Plus, Square, Timer, Trash2 } from "lucide-react";
 import { Notice } from "@/components/layout/Page";
+import { PathText } from "@/components/layout/PathText";
 import {
   TintedHeader,
   TintedOverline,
@@ -403,7 +404,7 @@ function GamePage({ gameId }: { gameId: string }) {
               <p className="text-ui text-faint">{COUNTED_ON_ANDROID}</p>
             ) : game.executable_path ? (
               <>
-                <div className="font-mono text-xs leading-relaxed break-all text-soft">{game.executable_path}</div>
+                <PathText path={game.executable_path} className="block text-xs leading-relaxed text-soft" />
                 {folderMatch && (
                   <p className="mt-2 text-ui text-faint">
                     {MATCHED_BY[folderMatch]} By file name only when Windows hides the path or the game runs through

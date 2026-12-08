@@ -3,6 +3,7 @@
 
 import { useEffect, useState } from "react";
 import { Pencil, Unlink } from "lucide-react";
+import { PathText } from "@/components/layout/PathText";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import { EditGameDialog, type EditableGame } from "@/features/library/components/EditGameDialog";
@@ -154,11 +155,14 @@ export function LinkedGameRows({ gameId }: { gameId: string }) {
             <li key={install.game_id} className="flex items-start gap-2 border-b border-rule py-2 last:border-b-0">
               <div className="min-w-0 flex-1">
                 <p className="text-ui text-soft">{name}</p>
-                <p className="mt-0.5 font-mono text-xs leading-relaxed break-all text-faint">
-                  {install.executable_path ??
-                    (install.launcher_source === ANDROID_LAUNCHER
-                      ? COUNTED_ON_ANDROID
-                      : "No program set, so it is not tracked.")}
+                <p className="mt-0.5 text-xs leading-relaxed text-faint">
+                  {install.executable_path ? (
+                    <PathText path={install.executable_path} />
+                  ) : install.launcher_source === ANDROID_LAUNCHER ? (
+                    COUNTED_ON_ANDROID
+                  ) : (
+                    "No program set, so it is not tracked."
+                  )}
                 </p>
               </div>
               <Button
