@@ -83,6 +83,14 @@ export function capitalize(text: string): string {
   return text.charAt(0).toUpperCase() + text.slice(1);
 }
 
+/** What a game the player hid shows as where it runs, by no title or cover. The tray says the same. */
+export const HIDDEN_GAME = "a hidden game";
+
+/** The name a running game shows by: its title, or that it is hidden. */
+export function runningName(game: { title: string; is_hidden: boolean } | undefined): string | undefined {
+  return game?.is_hidden ? HIDDEN_GAME : game?.title;
+}
+
 const PLATFORM_NAMES: Record<string, string> = { windows: "Windows", linux: "Linux", macos: "macOS", android: "Android" };
 
 /** The name of a system the core calls `platform`, like macOS for "macos", else `fallback`. */

@@ -3,7 +3,7 @@
 
 import { useEffect, useState } from "react";
 import { Link } from "react-router";
-import { ArrowUpRight, Gamepad2, Square, Timer } from "lucide-react";
+import { ArrowUpRight, EyeOff, Gamepad2, Square, Timer } from "lucide-react";
 import { Cover } from "@/components/media/Cover";
 import { Button } from "@/components/ui/button";
 import { useAwayTimer } from "@/features/away/away-timer-context";
@@ -31,6 +31,7 @@ import { cn } from "@/lib/utils";
 import { useKeyboardUp } from "@/lib/page-environment";
 import { useLowWindow } from "@/lib/window-class";
 import { CAN, DEVICE } from "@/lib/platform";
+import { capitalize, runningName } from "@/lib/words";
 
 /** "45s", "5m", "1m 30s": the idle time with the seconds Settings may add to the minutes. */
 function idleTimeText(seconds: number): string {
@@ -41,16 +42,49 @@ function idleTimeText(seconds: number): string {
 }
 
 /**
+ * What a bar shows of a game: its title, cover and wash, or for one the
+ * player hid, none of them, so nothing on screen names it.
+ */
+function useBarGame(gameId: string | undefined) {
+  const { games, covers, summaries } = useLibrary();
+  const game = games.find((each) => each.id === gameId);
+  const name = runningName(game);
+  const tint = game && !game.is_hidden ? summaries.find((summary) => summary.game.id === gameId)?.tint : undefined;
+  return {
+    name,
+    title: name ? capitalize(name) : "Unknown game",
+    cover: game && !game.is_hidden && gameId ? covers[gameId] : undefined,
+    hidden: game?.is_hidden ?? false,
+    style: tint ? wash(tint.fill) : undefined,
+  };
+}
+
+/** The cover of a bar's game, or a plain tile for one the player hid. */
+function BarCover({ shown, className }: { shown: ReturnType<typeof useBarGame>; className?: string }) {
+  if (shown.hidden) {
+    return (
+      <span
+        className={cn("flex h-12 w-[34px] shrink-0 items-center justify-center rounded-[5px] text-faint ring-1 ring-hairline ring-inset", className)}
+      >
+        <EyeOff className="size-4" strokeWidth={1.6} />
+      </span>
+    );
+  }
+  return <Cover title={shown.title} src={shown.cover} variant="tile" className={cn("h-12 w-[34px] rounded-[5px] text-lg", className)} />;
+}
+
+/**
  * The panel at the bottom of every page: the running game, like a music
  * player. It gives its room to the keyboard while that is up.
  */
 export function LiveBar() {
-  const { games, covers, summaries, idleThresholdSeconds, thisDeviceId } = useLibrary();
+  const { games, idleThresholdSeconds, thisDeviceId } = useLibrary();
   const active = useActiveSessions();
   const countedAt = useCountedAt();
   const current = useCurrentSession();
   const { timer, stop } = useAwayTimer();
-  const timedTitle = timer ? games.find((game) => game.id === timer.game_id)?.title : undefined;
+  const timed = useBarGame(timer?.game_id);
+  const shown = useBarGame(current?.game_id);
   const typing = useKeyboardUp();
 
   // Counted by the core at each poll, as the journal counts the day.
@@ -86,24 +120,18 @@ export function LiveBar() {
     );
   }
 
-  const game = games.find((g) => g.id === current.game_id);
-  const title = game?.title ?? "Unknown game";
+  const title = shown.title;
   // Two installs of one game running at once are one game here.
   const others = new Set(active.map((session) => session.game_id).filter((id) => id !== current.game_id)).size;
   const counted = current.active_ms + current.idle_ms;
   const activeShare = counted > 0 ? current.active_ms / counted : 1;
   const trust = getIntegrityMeta(current.integrity_status).label;
   const startedAt = formatClockTime(parseVaultimeDate(current.started_at_wall));
-  const tint = summaries.find((summary) => summary.game.id === current.game_id)?.tint;
 
   return (
-    <footer
-      aria-label="Live session"
-      className={BAR}
-      style={tint ? wash(tint.fill) : undefined}
-    >
+    <footer aria-label="Live session" className={BAR} style={shown.style}>
       <div className={SIDE}>
-        <Cover title={title} src={covers[current.game_id]} variant="tile" className="h-12 w-[34px] rounded-[5px] text-lg" />
+        <BarCover shown={shown} />
         <div className="flex min-w-0 flex-col leading-[1.35]">
           <span className="truncate text-nav font-medium">
             {title}
@@ -146,12 +174,12 @@ export function LiveBar() {
             type="button"
             onClick={stop}
             // Named by what it does, not by the clock inside it.
-            aria-label={`Stop the timer for ${timedTitle ?? "a game"}`}
-            title={`Stop the timer for ${timedTitle ?? "a game"}`}
+            aria-label={`Stop the timer for ${timed.name ?? "a game"}`}
+            title={`Stop the timer for ${timed.name ?? "a game"}`}
             className="flex min-w-0 items-center gap-2 rounded-lg px-2 py-1.5 text-soft transition-colors hover:bg-raised hover:text-text focus-visible:ring-2 focus-visible:ring-accent/60 focus-visible:outline-none"
           >
             <Timer className="size-3.5 shrink-0 text-accent" />
-            <span className="hidden truncate xl:inline">{timedTitle}</span>
+            <span className="hidden truncate xl:inline">{timed.name && capitalize(timed.name)}</span>
             <RunningClock small runtimeMs={0} since={parseVaultimeDate(timer.started_at).getTime()} />
             <Square className="size-2.5 shrink-0" fill="currentColor" />
           </button>
@@ -162,7 +190,7 @@ export function LiveBar() {
             away
           </span>
         )}
-        <GameLink gameId={current.game_id} title={title} />
+        <GameLink gameId={current.game_id} name={shown.name ?? "the game"} />
       </div>
     </footer>
   );
@@ -175,21 +203,19 @@ function wash(fill: string) {
 
 /** The bar while only the timer for play away from this PC runs. */
 function TimedBar({ timer, onStop }: { timer: AwayTimer; onStop: () => void }) {
-  const { games, covers, summaries } = useLibrary();
-  const title = games.find((game) => game.id === timer.game_id)?.title ?? "Unknown game";
+  const shown = useBarGame(timer.game_id);
   const started = parseVaultimeDate(timer.started_at);
   // A timer left running overnight names its day too.
   const since =
     started.toDateString() === new Date().toDateString()
       ? formatClockTime(started)
       : `${formatCalendarDay(timer.started_at)}, ${formatClockTime(started)}`;
-  const tint = summaries.find((summary) => summary.game.id === timer.game_id)?.tint;
   return (
-    <footer aria-label="Live session" className={BAR} style={tint ? wash(tint.fill) : undefined}>
+    <footer aria-label="Live session" className={BAR} style={shown.style}>
       <div className={SIDE}>
-        <Cover title={title} src={covers[timer.game_id]} variant="tile" className="h-12 w-[34px] rounded-[5px] text-lg" />
+        <BarCover shown={shown} />
         <div className="flex min-w-0 flex-col leading-[1.35]">
-          <span className="truncate text-nav font-medium">{title}</span>
+          <span className="truncate text-nav font-medium">{shown.title}</span>
           <span className="flex items-center gap-2 text-xs text-faint">
             <Timer className="size-3 shrink-0 text-accent" strokeWidth={2} />
             {/* As in the bar of a session, the start time wraps whole onto a line the box hides. */}
@@ -222,13 +248,11 @@ function TimedBar({ timer, onStop }: { timer: AwayTimer; onStop: () => void }) {
  * games wait. Null while nothing waits.
  */
 function useJustPlayed() {
-  const { games, summaries } = useLibrary();
   const held = useHeldBack();
   const play = held.at(0);
-  const title = play && games.find((game) => game.id === play.gameId)?.title;
-  if (!play || !title) return null;
-  const tint = summaries.find((summary) => summary.game.id === play.gameId)?.tint;
-  return { play, title, others: held.length - 1, style: tint ? wash(tint.fill) : undefined };
+  const shown = useBarGame(play?.gameId);
+  if (!play || !shown.name) return null;
+  return { play, shown, others: held.length - 1, style: shown.style };
 }
 
 /**
@@ -237,14 +261,13 @@ function useJustPlayed() {
  * ends then.
  */
 function JustPlayed({ played }: { played: NonNullable<ReturnType<typeof useJustPlayed>> }) {
-  const { covers } = useLibrary();
-  const { play: latest, title, others } = played;
+  const { play: latest, shown, others } = played;
   return (
     <>
-      <Cover title={title} src={covers[latest.gameId]} variant="tile" className="h-12 w-[34px] shrink-0 rounded-[5px] text-lg" />
+      <BarCover shown={shown} className="shrink-0" />
       <div className="flex min-w-0 flex-1 flex-col leading-[1.35]">
         <span className="truncate text-nav font-medium">
-          {title}
+          {shown.title}
           {others > 0 && <span className="ml-2 text-xs font-normal text-faint">and {others} more</span>}
         </span>
         {/* Until when the session stays open wraps onto a line of its own where it does not fit beside the play. */}
@@ -267,7 +290,7 @@ function JustPlayed({ played }: { played: NonNullable<ReturnType<typeof useJustP
           </span>
         </span>
       </div>
-      <GameLink gameId={latest.gameId} title={title} />
+      <GameLink gameId={latest.gameId} name={shown.name ?? "the game"} />
     </>
   );
 }
@@ -284,13 +307,13 @@ function JustPlayedBar() {
   );
 }
 
-/** The arrow to the game page of the game a bar shows. */
-function GameLink({ gameId, title }: { gameId: string; title: string }) {
+/** The arrow to the game page of the game a bar shows, named as the bar names it. */
+function GameLink({ gameId, name }: { gameId: string; name: string }) {
   return (
     <Link
       to={`/library/${gameId}`}
-      aria-label={`Open ${title}`}
-      title={`Open ${title}`}
+      aria-label={`Open ${name}`}
+      title={`Open ${name}`}
       className="flex size-8 shrink-0 items-center justify-center rounded-lg text-soft transition-colors hover:bg-raised hover:text-text focus-visible:ring-2 focus-visible:ring-accent/60 focus-visible:outline-none"
     >
       <ArrowUpRight className="size-4" strokeWidth={1.8} />
@@ -331,20 +354,18 @@ function CompactJustPlayed() {
 
 /** A running timer for play away, over the tabs. */
 function CompactTimer() {
-  const { games, covers, summaries } = useLibrary();
   const { timer, stop } = useAwayTimer();
+  const shown = useBarGame(timer?.game_id);
   if (!timer) return null;
-  const title = games.find((game) => game.id === timer.game_id)?.title ?? "Unknown game";
-  const tint = summaries.find((summary) => summary.game.id === timer.game_id)?.tint;
   return (
     <footer
       aria-label="Live session"
       className="flex min-h-16 items-center gap-3 border-t border-rule bg-window px-(--gutter) py-2"
-      style={tint ? wash(tint.fill) : undefined}
+      style={shown.style}
     >
-      <Cover title={title} src={covers[timer.game_id]} variant="tile" className="h-12 w-[34px] shrink-0 rounded-[5px] text-lg" />
+      <BarCover shown={shown} className="shrink-0" />
       <div className="flex min-w-0 flex-1 flex-col gap-1">
-        <span className="truncate text-nav font-medium">{title}</span>
+        <span className="truncate text-nav font-medium">{shown.title}</span>
         <span className="flex items-center gap-2 text-faint">
           <Timer className="size-3 shrink-0 text-accent" strokeWidth={2} />
           <RunningClock runtimeMs={0} since={parseVaultimeDate(timer.started_at).getTime()} small />

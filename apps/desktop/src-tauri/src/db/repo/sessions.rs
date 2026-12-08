@@ -573,7 +573,11 @@ pub fn show_running_elsewhere(
 #[derive(Debug, Clone)]
 pub struct RunningSession {
     pub session_id: String,
+    /// The game it shows as, through its link.
+    pub game_id: String,
     pub game_title: String,
+    /// Whether the player hid that game, so it shows by no title.
+    pub hidden: bool,
     pub runtime_ms: i64,
 }
 
@@ -583,7 +587,7 @@ pub struct RunningSession {
 pub fn running_on(db: &Database, device_id: &str) -> Result<Vec<RunningSession>> {
     db.with_conn(|conn| {
         let mut stmt = conn.prepare_cached(&format!(
-            "SELECT sessions.id, games.title, sessions.runtime_ms
+            "SELECT sessions.id, games.id, games.title, games.is_hidden, sessions.runtime_ms
                  FROM sessions INDEXED BY idx_sessions_running
                  JOIN games ON games.id = COALESCE(
                      (SELECT linked_game_id FROM game_links
@@ -596,8 +600,10 @@ pub fn running_on(db: &Database, device_id: &str) -> Result<Vec<RunningSession>>
         let rows = stmt.query_map([device_id], |row| {
             Ok(RunningSession {
                 session_id: row.get(0)?,
-                game_title: row.get(1)?,
-                runtime_ms: row.get(2)?,
+                game_id: row.get(1)?,
+                game_title: row.get(2)?,
+                hidden: row.get(3)?,
+                runtime_ms: row.get(4)?,
             })
         })?;
         let mut running = rows.collect::<rusqlite::Result<Vec<_>>>()?;
@@ -921,6 +927,11 @@ mod tests {
         create_session(&db, &game_id, "other").unwrap();
 
         let running = running_on(&db, DEV_ID).unwrap();
+        assert!(
+            running
+                .iter()
+                .all(|session| session.game_id == game_id && !session.hidden)
+        );
         let listed: Vec<(&str, &str)> = running
             .iter()
             .map(|session| (session.session_id.as_str(), session.game_title.as_str()))

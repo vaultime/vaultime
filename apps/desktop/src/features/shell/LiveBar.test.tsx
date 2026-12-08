@@ -24,6 +24,7 @@ const games = [
   { id: "launcher", title: "Launcher", executable_path: "C:/launcher.exe", metadata_json: '{"steps_aside":true}' },
   { id: "hades", title: "Hades", executable_path: "C:/hades.exe", metadata_json: "{}" },
   { id: "tetris", title: "Tetris", executable_path: null, metadata_json: "{}" },
+  { id: "secret", title: "Secret Garden", executable_path: "C:/secret.exe", metadata_json: "{}", is_hidden: true },
 ] as Game[];
 
 /** Hades, running for ten minutes as of the tracker's last count. */
@@ -48,8 +49,8 @@ function show({
 }) {
   const library = {
     games,
-    covers: {},
-    summaries: [],
+    covers: { secret: "art://secret" },
+    summaries: [{ game: games[3], tint: { fill: "rgb(200 0 0)" } }],
     idleThresholdSeconds: 300,
     thisDeviceId: "desktop",
     links,
@@ -245,6 +246,24 @@ describe("the live bar of a build that sees no game run", () => {
     expect(screen.getByRole("timer")).toBeTruthy();
     act(() => screen.getByRole("button", { name: "Stop" }).click());
     expect(stop).toHaveBeenCalledOnce();
+  });
+
+  it("hides a hidden game's name", () => {
+    const secret = { ...hades, id: "secret-now", game_id: "secret" };
+    show({ active: [secret], countedAt: { [secret.id]: NOW.getTime() } });
+    const bar = screen.getByRole("contentinfo", { name: "Live session" });
+    expect(screen.getByText("A hidden game")).toBeTruthy();
+    expect(bar.textContent).not.toContain("Secret");
+    expect(bar.querySelector("img")).toBeNull();
+    expect(bar.getAttribute("style")).toBeNull();
+    expect(screen.getByRole("link", { name: "Open a hidden game" })).toBeTruthy();
+  });
+
+  it("hides a hidden game's timer", () => {
+    can.trackLive = false;
+    show({ compact: true, timer: { game_id: "secret", started_at: new Date().toISOString(), length_known: true } });
+    expect(screen.getByText("A hidden game")).toBeTruthy();
+    expect(screen.queryByText(/Secret/)).toBeNull();
   });
 
   it("leaves a compact window alone while nothing is timed", () => {

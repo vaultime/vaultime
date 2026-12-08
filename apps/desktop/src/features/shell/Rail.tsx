@@ -16,7 +16,7 @@ import { RAIL_RECENT_GAMES } from "@/lib/constants";
 import { launcherCounts, launcherTitle } from "@/lib/launchers";
 import { PHONE } from "@/lib/platform";
 import { cn } from "@/lib/utils";
-import { plural } from "@/lib/words";
+import { plural, runningName } from "@/lib/words";
 import { PLACES, TABS } from "./places";
 import { useTabLink } from "./tab-link";
 
@@ -165,7 +165,7 @@ export function Rail({ onReselect }: { onReselect?: () => void }) {
         {PHONE ? (
           <ReadStatusLine />
         ) : (
-          <span className="min-w-0 flex-1 truncate">{current ? `Tracking ${current.title}` : "Watching for games"}</span>
+          <span className="min-w-0 flex-1 truncate">{current ? `Tracking ${runningName(current)}` : "Watching for games"}</span>
         )}
         {PLACES.filter((each) => each.rail === "foot" && (cloudEnabled || !each.cloud)).map(
           ({ id, to, label, title, icon: Icon }) => (

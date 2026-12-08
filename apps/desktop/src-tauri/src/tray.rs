@@ -177,6 +177,8 @@ fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<StatusItems<R>> {
 }
 
 const NOTHING_RUNNING: &str = "No game running";
+/// What a running game the player hid shows as. The pages say the same.
+const HIDDEN_GAME: &str = "a hidden game";
 const NOTHING_TODAY: &str = "Nothing played today";
 
 /// Keeps the status lines of the tray menu current. They change at most once
@@ -257,7 +259,8 @@ pub(crate) fn status_lines(
 
 /// "Playing Elden Ring, 1h 24m", "2h 40m played today" and "17h 06m in the
 /// past 7 days", from the running sessions and the play of today and the
-/// recent days as the journal and Home count it.
+/// recent days as the journal and Home count it. A game the player hid
+/// shows by no title, as on the page.
 fn describe_status(
     running: &[RunningSession],
     played_today_ms: i64,
@@ -266,24 +269,31 @@ fn describe_status(
     // Two linked installs of one game running at once show as one game.
     let mut shown: Vec<&RunningSession> = Vec::new();
     for span in running {
-        if !shown
-            .iter()
-            .any(|other| other.game_title == span.game_title)
-        {
+        if !shown.iter().any(|other| other.game_id == span.game_id) {
             shown.push(span);
         }
     }
-    let playing = match shown.as_slice() {
+    let hidden = shown.iter().filter(|span| span.hidden).count();
+    let mut names: Vec<String> = shown
+        .iter()
+        .filter(|span| !span.hidden)
+        .map(|span| span.game_title.clone())
+        .collect();
+    match hidden {
+        0 => {}
+        1 => names.push(HIDDEN_GAME.into()),
+        _ => names.push(format!("{hidden} hidden games")),
+    }
+    let playing = match names.as_slice() {
         [] => NOTHING_RUNNING.to_string(),
-        [only] => format!(
-            "Playing {}, {}",
-            only.game_title,
-            format_hours_minutes(only.runtime_ms)
-        ),
-        [first @ .., last] => {
-            let names: Vec<&str> = first.iter().map(|span| span.game_title.as_str()).collect();
-            format!("Playing {} and {}", names.join(", "), last.game_title)
+        [only] if shown.len() == 1 => {
+            format!(
+                "Playing {only}, {}",
+                format_hours_minutes(shown[0].runtime_ms)
+            )
         }
+        [only] => format!("Playing {only}"),
+        [first @ .., last] => format!("Playing {} and {last}", first.join(", ")),
     };
     let today = if played_today_ms < TRAY_MIN_PLAYED_MS {
         NOTHING_TODAY.to_string()
@@ -558,8 +568,17 @@ mod tests {
     fn running(title: &str, minutes: i64) -> RunningSession {
         RunningSession {
             session_id: format!("{title}-{minutes}"),
+            game_id: title.into(),
             game_title: title.into(),
+            hidden: false,
             runtime_ms: minutes * MINUTE_MS,
+        }
+    }
+
+    fn hidden(title: &str, minutes: i64) -> RunningSession {
+        RunningSession {
+            hidden: true,
+            ..running(title, minutes)
         }
     }
 
@@ -592,6 +611,21 @@ mod tests {
         ];
         let lines = describe_status(&spans, 60 * MINUTE_MS, 60 * MINUTE_MS);
         assert_eq!(lines.playing, "Playing Elden Ring, Balatro and Celeste");
+    }
+
+    #[test]
+    fn hidden_games_show_no_title() {
+        let lines = describe_status(&[hidden("Secret", 84)], 0, 0);
+        assert_eq!(lines.playing, "Playing a hidden game, 1h 24m");
+        let spans = [
+            running("Balatro", 30),
+            hidden("Secret", 20),
+            hidden("Other", 10),
+        ];
+        let lines = describe_status(&spans, 0, 0);
+        assert_eq!(lines.playing, "Playing Balatro and 2 hidden games");
+        let two = describe_status(&[hidden("Secret", 20), hidden("Other", 10)], 0, 0);
+        assert_eq!(two.playing, "Playing 2 hidden games");
     }
 
     #[test]

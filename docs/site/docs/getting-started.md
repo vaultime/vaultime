@@ -98,7 +98,7 @@ Ignored programs are listed under Settings, Ignored programs, where **Allow agai
 
 ## Hide a game
 
-Hiding is for privacy, not for programs that are no games. A hidden game is left out of the library, the rail and search, but Vaultime still tracks it and counts its time. Hide it on its page under Tracking. Its page, or Settings, Hidden games, brings it back with **Show in library**.
+Hiding is for privacy, not for programs that are no games. A hidden game is left out of the library, the rail and search, but Vaultime still tracks it and counts its time. While it runs, the live bar, the tray menu and the foot of the rail call it a hidden game, without its title, cover or colors. Hide it on its page under Tracking. Its page, or Settings, Hidden games, brings it back with **Show in library**.
 
 ## Get around
 

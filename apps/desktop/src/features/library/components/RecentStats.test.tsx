@@ -21,6 +21,13 @@ const session = { id: "s1", game_id: "g1", started_at_wall: "2026-11-25 20:10:00
 const summary = { game: { id: "g1", title: "Velvet Static" } } as GameSummary;
 
 describe("RecentStats", () => {
+  it("hides a hidden game's name", () => {
+    const hidden = { game: { id: "g1", title: "Velvet Static", is_hidden: true } } as GameSummary;
+    render(<RecentStats recent={recent} summaries={[hidden]} sessions={[session]} />);
+    expect(screen.getByText(/^A hidden game, \w+/)).toBeTruthy();
+    expect(screen.queryByText(/Velvet/)).toBeNull();
+  });
+
   it("names the longest game first", () => {
     render(<RecentStats recent={recent} summaries={[summary]} sessions={[session]} />);
     expect(screen.getByText(/^Velvet Static, \w+/)).toBeTruthy();
