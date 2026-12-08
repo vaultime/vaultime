@@ -6,6 +6,7 @@ import { useState } from "react";
 import { describe, expect, it, vi } from "vitest";
 import { SettingsContext } from "@/features/settings/settings-context";
 import { fakeSettings } from "@/test/settings";
+import { settle } from "@/test/waits";
 import { PauseNotice } from "./PauseNotice";
 
 const core = vi.hoisted(() => ({
@@ -31,6 +32,8 @@ describe("the line about Android pausing Vaultime", () => {
     core.pausesWhenUnused.mockResolvedValueOnce(false);
     render(<Notice />);
     await waitFor(() => expect(core.pausesWhenUnused).toHaveBeenCalled());
+    // The answer has been drawn by now.
+    await settle();
     expect(screen.queryByRole("button")).toBeNull();
   });
 

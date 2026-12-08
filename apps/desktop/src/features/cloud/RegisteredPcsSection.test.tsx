@@ -36,6 +36,7 @@ describe("the PCs signed in to the account", () => {
     );
 
     expect(await screen.findByText("Desktop, this PC")).toBeDefined();
+    expect(screen.getByText("Old laptop")).toBeDefined();
     const remove = screen.getAllByRole("button", { name: "Remove" });
     expect(remove).toHaveLength(1);
     fireEvent.click(remove[0]);
