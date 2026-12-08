@@ -1079,6 +1079,7 @@ mod tests {
             counted_idle_ms: 0,
             recorded_game_id: None,
             still_running_on: None,
+            held_on: None,
         };
         let mut events = vec![SessionEvent {
             id: "event-1".into(),

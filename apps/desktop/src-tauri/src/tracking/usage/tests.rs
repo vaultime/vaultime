@@ -61,6 +61,62 @@ fn wall(minutes: i64) -> String {
     integrity::format_timestamp(chrono::DateTime::from_timestamp_millis(at(minutes)).unwrap())
 }
 
+/// An open session as a phone's usage read holds one, of `game_id` from
+/// `minutes`, with no event after its start yet.
+fn held_from(db: &Database, game_id: &str, minutes: i64) -> String {
+    let id = uuid::Uuid::new_v4().to_string();
+    db.with_transaction(|conn| {
+        conn.execute(
+            "INSERT INTO sessions (id, game_id, device_id, started_at_wall)
+                 VALUES (?1, ?2, ?3, ?4)",
+            rusqlite::params![id, game_id, PHONE, wall(minutes)],
+        )?;
+        let payload =
+            serde_json::json!({ "game_id": game_id, "device_id": PHONE, "source": USAGE_SOURCE });
+        integrity::append_session_event(
+            conn,
+            &id,
+            "started",
+            &wall(minutes),
+            Some(0),
+            &payload.to_string(),
+        )
+    })
+    .unwrap();
+    id
+}
+
+/// What `session_id` counts, as the pages show it at `minutes`.
+fn counted_at(db: &Database, session_id: &str, minutes: i64) -> i64 {
+    let mut shown = all_sessions(db);
+    let live = crate::tracking::live::LiveSessions::default();
+    crate::playtime::totals::as_shown(db, &live, &mut shown, at(minutes)).unwrap();
+    shown
+        .into_iter()
+        .find(|session| session.id == session_id)
+        .unwrap()
+        .counted_runtime_ms
+}
+
+#[test]
+fn hand_play_beside_held_read_counts() {
+    let (db, ids) = phone_with(&[GAME]);
+    held_from(&db, &ids[0], 0);
+    // Play added on another device after the held session's last event.
+    devices::ensure_device(&db, "desktop", "linux", "0.8.0").unwrap();
+    let added = corrections::add_manual_session(
+        &db,
+        &ids[0],
+        "desktop",
+        &wall(30),
+        30 * MINUTE,
+        "Couch",
+        None,
+    )
+    .unwrap();
+    assert_eq!(counted_at(&db, &added.id, 120), 30 * MINUTE);
+}
+
 /// A read of `events` on this phone, fetched from where the last read stopped.
 fn read_at(db: &Database, events: &[RawUsageEvent], minutes: i64) -> UsageRead {
     read_as(db, PHONE, events, minutes)

@@ -232,9 +232,12 @@ fn placed_between(
         let Some(start_ms) = wall_ms(&session.started_at_wall) else {
             continue;
         };
+        // A session a phone's usage read holds open ends at its last event,
+        // as no tracker runs it.
         let running_here = session.ended_at_wall.is_none()
             && session.device_id == this_device
-            && !left.contains(&session.id);
+            && !left.contains(&session.id)
+            && !crate::db::repo::sessions::read_from_usage(conn, &session.id)?;
         let end_ms = match session.ended_at_wall.as_deref() {
             Some(end) => wall_ms(end).unwrap_or(start_ms),
             None if running_here => now_ms,

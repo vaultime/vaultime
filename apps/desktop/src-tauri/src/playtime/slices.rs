@@ -759,7 +759,8 @@ fn added_by_hand(conn: &Connection, session_id: &str) -> Result<bool> {
 /// left out. Two games at once can both be real play. That play was seen, so time added by hand counts only
 /// around it, the same on every device. A game left running idle there is
 /// no play. A session still running without stretches yet counts up to
-/// now on this device and up to its last event from another one.
+/// now on this device and up to its last event from another one, and so
+/// does one a phone's usage read holds open, which no tracker runs.
 fn recorded_elsewhere(
     conn: &Connection,
     session: &Session,
@@ -833,7 +834,10 @@ fn recorded_elsewhere(
         let Some(other_start) = wall_ms(&other_start) else {
             continue;
         };
-        let other_end = if this.as_deref() == Some(device.as_str()) && !left.contains(&id) {
+        let other_end = if this.as_deref() == Some(device.as_str())
+            && !left.contains(&id)
+            && !crate::db::repo::sessions::read_from_usage(conn, &id)?
+        {
             now_ms
         } else {
             conn.query_row(
@@ -868,7 +872,8 @@ fn beside_on_its_device(
         return Ok(Vec::new());
     };
     // Sessions another PC left running end at their last event here, and
-    // so do those the PC this one took over left running.
+    // so do those the PC this one took over left running and those a
+    // phone's usage read holds open.
     let elsewhere = integrity::ledger::this_device().is_ok_and(|me| me != session.device_id);
     let left = if elsewhere {
         std::collections::HashSet::new()
@@ -876,7 +881,10 @@ fn beside_on_its_device(
         integrity::ledger::left_by_takeover(conn, &session.device_id)?
     };
     let open_end = |id: &str| -> Result<i64> {
-        if !elsewhere && !left.contains(id) {
+        if !elsewhere
+            && !left.contains(id)
+            && !crate::db::repo::sessions::read_from_usage(conn, id)?
+        {
             return Ok(now_ms);
         }
         let last: Option<String> = conn
@@ -1388,6 +1396,7 @@ mod tests {
             counted_idle_ms: 0,
             recorded_game_id: None,
             still_running_on: None,
+            held_on: None,
         }
     }
 

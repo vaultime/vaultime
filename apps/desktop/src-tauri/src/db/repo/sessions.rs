@@ -70,6 +70,7 @@ pub(crate) fn row_to_session(row: &Row) -> rusqlite::Result<Session> {
         counted_idle_ms: 0,
         recorded_game_id: None,
         still_running_on: None,
+        held_on: None,
     })
 }
 
@@ -487,18 +488,20 @@ pub fn get_active_sessions(db: &Database, device_id: &str) -> Result<Vec<Session
     })
 }
 
-/// Shows an open session of another PC than `this_device` as it was when
-/// the backup it came with was made: up to its last event, with the PC it
-/// was still running on, and so one the PC this one took over left running.
-/// Only what is shown changes, the session stays open.
+/// Shows an open session no tracker of `this_device` runs up to its last
+/// event: one of another PC as it was when the backup it came with was
+/// made, with the PC it was still running on, and so one the PC this one
+/// took over left running, and one a phone's usage read holds open, here
+/// or on another device, with that phone. Only what is shown changes, the
+/// session stays open.
 pub fn show_running_elsewhere(
     db: &Database,
     this_device: &str,
     sessions: &mut [Session],
 ) -> Result<()> {
-    if !sessions
+    if sessions
         .iter()
-        .any(|session| session.ended_at_wall.is_none())
+        .all(|session| session.ended_at_wall.is_some())
     {
         return Ok(());
     }
@@ -510,18 +513,27 @@ pub fn show_running_elsewhere(
         )?;
         let mut pc_name =
             conn.prepare_cached("SELECT COALESCE(name, id) FROM devices WHERE id = ?1")?;
-        for session in sessions.iter_mut().filter(|session| {
-            session.ended_at_wall.is_none()
-                && (session.device_id != this_device || left.contains(&session.id))
-        }) {
+        for session in sessions
+            .iter_mut()
+            .filter(|session| session.ended_at_wall.is_none())
+        {
+            let held = read_from_usage(conn, &session.id)?;
+            if !held && session.device_id == this_device && !left.contains(&session.id) {
+                continue;
+            }
             let last: Option<String> = last_event
                 .query_row([&session.id], |row| row.get(0))
                 .optional()?;
             let name: Option<String> = pc_name
                 .query_row([&session.device_id], |row| row.get(0))
                 .optional()?;
+            let name = name.unwrap_or_else(|| session.device_id.clone());
             session.ended_at_wall = Some(last.unwrap_or_else(|| session.started_at_wall.clone()));
-            session.still_running_on = Some(name.unwrap_or_else(|| session.device_id.clone()));
+            if held {
+                session.held_on = Some(name);
+            } else {
+                session.still_running_on = Some(name);
+            }
         }
         Ok(())
     })
@@ -1010,6 +1022,43 @@ mod tests {
         assert_eq!(running, [tracked.id]);
         assert!(recover_session(&db, &held, "startup_orphan_cleanup").is_err());
         assert_eq!(get_session(&db, &held).unwrap().ended_at_wall, None);
+    }
+
+    #[test]
+    fn untracked_open_shown_to_last_event() {
+        let db = test_db();
+        let game_id = seed_game(&db);
+        let held = held_by_a_read(&db, &game_id);
+        let tracked = create_session(&db, &game_id, DEV_ID).unwrap();
+        devices::ensure_device(&db, "laptop", "linux", "0.1.0").unwrap();
+        let theirs = create_session(&db, &game_id, "laptop").unwrap();
+
+        let mut shown = vec![
+            get_session(&db, &held).unwrap(),
+            tracked.clone(),
+            theirs.clone(),
+        ];
+        show_running_elsewhere(&db, DEV_ID, &mut shown).unwrap();
+        let [held, tracked_shown, theirs_shown] = &shown[..] else {
+            panic!("three sessions");
+        };
+        assert_eq!(held.held_on.as_deref(), Some(DEV_ID));
+        assert_eq!(held.still_running_on, None);
+        assert_eq!(
+            held.ended_at_wall.as_deref(),
+            Some("2026-11-30T20:00:00.000Z")
+        );
+        assert_eq!(
+            tracked_shown.ended_at_wall, None,
+            "the tracker here runs it"
+        );
+        assert_eq!(tracked_shown.held_on, None);
+        assert_eq!(theirs_shown.still_running_on.as_deref(), Some("laptop"));
+        assert_eq!(theirs_shown.held_on, None);
+        assert_eq!(
+            theirs_shown.ended_at_wall.as_ref(),
+            Some(&theirs.started_at_wall)
+        );
     }
 
     #[test]

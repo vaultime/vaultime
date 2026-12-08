@@ -86,7 +86,13 @@ fn runs(db: &Database, this_device: &str, now_ms: i64) -> Result<Vec<Run>> {
             };
             let end_ms = match end {
                 Some(end) => wall_ms(&end).unwrap_or(start_ms),
-                None if device_id == this_device && !left.contains(&id) => now_ms,
+                // One a phone's usage read holds open ends at its last event.
+                None if device_id == this_device
+                    && !left.contains(&id)
+                    && !crate::db::repo::sessions::read_from_usage(conn, &id)? =>
+                {
+                    now_ms
+                }
                 None => last_event
                     .query_row([&id], |row| row.get::<_, String>(0))
                     .optional()?

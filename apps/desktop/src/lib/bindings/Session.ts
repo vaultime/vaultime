@@ -29,4 +29,11 @@ recorded_game_id?: string,
  * `ended_at_wall` then holds. Never stored, the session stays open
  * until a merge brings its end.
  */
-still_running_on?: string, };
+still_running_on?: string, 
+/**
+ * The phone whose read of its usage history holds the session open, as
+ * its game may still come back, for a session shown up to its last
+ * checkpoint, which `ended_at_wall` then holds. Never stored, only that
+ * phone's next read continues or ends it.
+ */
+held_on?: string, };

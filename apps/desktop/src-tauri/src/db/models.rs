@@ -185,6 +185,13 @@ pub struct Session {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, ts(optional))]
     pub still_running_on: Option<String>,
+    /// The phone whose read of its usage history holds the session open, as
+    /// its game may still come back, for a session shown up to its last
+    /// checkpoint, which `ended_at_wall` then holds. Never stored, only that
+    /// phone's next read continues or ends it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub held_on: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
