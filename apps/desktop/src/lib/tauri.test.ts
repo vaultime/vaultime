@@ -6,11 +6,13 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 /** `protectWindow` with fresh holds, and what it asked the core for. */
 async function protection() {
   vi.resetModules();
-  const invoke = vi.fn<(command: string, args: { protected: boolean }) => Promise<void>>(async () => {});
+  const invoke = vi.fn<(command: string, args: { protected: boolean }) => Promise<boolean>>(
+    async (_command, args) => args.protected,
+  );
   vi.doMock("@tauri-apps/api/core", () => ({ invoke }));
-  const { protectWindow } = await import("./tauri");
+  const { protectWindow, releaseWindowAtStart } = await import("./tauri");
   const asked = () => invoke.mock.calls.map(([, args]) => args.protected);
-  return { protectWindow, asked };
+  return { protectWindow, releaseWindowAtStart, asked, invoke };
 }
 
 describe("protecting the window", () => {
@@ -35,5 +37,25 @@ describe("protecting the window", () => {
     await protectWindow(false);
     await protectWindow(true);
     expect(asked()).toEqual([false, true]);
+  });
+
+  it("asks the core in turn, so a release never lands after a later hold", async () => {
+    const { protectWindow, asked, invoke } = await protection();
+    let answer: (kept: boolean) => void = () => {};
+    invoke.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));
+    const held = protectWindow(true);
+    const released = protectWindow(false);
+    const heldAgain = protectWindow(true);
+    await Promise.resolve();
+    expect(asked()).toEqual([true]);
+    answer(true);
+    await Promise.all([held, released, heldAgain]);
+    expect(asked().at(-1)).toBe(true);
+  });
+
+  it("lets go at the start of a page loaded again", async () => {
+    const { releaseWindowAtStart, asked } = await protection();
+    await releaseWindowAtStart();
+    expect(asked()).toEqual([false]);
   });
 });

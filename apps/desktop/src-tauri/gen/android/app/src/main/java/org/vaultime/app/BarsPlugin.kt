@@ -7,6 +7,7 @@ import android.app.Activity
 import android.graphics.Color
 import android.graphics.drawable.ColorDrawable
 import android.util.Log
+import android.view.WindowManager
 import androidx.core.view.WindowCompat
 import app.tauri.annotation.Command
 import app.tauri.annotation.InvokeArg
@@ -20,9 +21,15 @@ class PaintArgs {
   var lightIcons: Boolean = true
 }
 
+@InvokeArg
+class SecureArgs {
+  var secure: Boolean = false
+}
+
 /**
  * Gives the strips under the system bars the window tone of the page, which
- * shows there as the window behind it, and icons that stand out on it.
+ * shows there as the window behind it, and icons that stand out on it, and
+ * keeps the window out of screenshots while it shows a secret.
  */
 @TauriPlugin
 class BarsPlugin(private val activity: Activity) : Plugin(activity) {
@@ -42,6 +49,19 @@ class BarsPlugin(private val activity: Activity) : Plugin(activity) {
       isAppearanceLightNavigationBars = !args.lightIcons
     }
     Log.i(LOG_TAG, "the bars take ${args.color} with ${if (args.lightIcons) "light" else "dark"} icons")
+    invoke.resolve()
+  }
+
+  /** Keeps the window out of screenshots, recordings and the recent apps while `secure`. */
+  @Command
+  fun secure(invoke: Invoke) {
+    val args = invoke.parseArgs(SecureArgs::class.java)
+    val window = activity.window
+    if (args.secure) {
+      window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+    } else {
+      window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+    }
     invoke.resolve()
   }
 }

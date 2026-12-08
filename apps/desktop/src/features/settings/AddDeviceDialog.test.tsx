@@ -13,7 +13,7 @@ const core = vi.hoisted(() => {
   const state = { answered: null as boolean | null, next: (() => ({ state: "open" })) as Next };
   return {
     state,
-    protectWindow: vi.fn(async (protect: boolean) => void protect),
+    protectWindow: vi.fn(async (protect: boolean) => protect),
     pairingOpen: vi.fn(async () => undefined as unknown),
     pairingStatus: vi.fn(async () => state.next(state.answered)),
     pairingAnswer: vi.fn(async (allow: boolean) => {
@@ -74,7 +74,7 @@ describe("adding a device", () => {
 
   it("protects the window before the code paints", async () => {
     let protect = () => {};
-    core.protectWindow.mockImplementationOnce(() => new Promise((resolve) => (protect = () => resolve(undefined))));
+    core.protectWindow.mockImplementationOnce(() => new Promise((resolve) => (protect = () => resolve(true))));
     renderDialog(() => ({ state: "open" }));
     fireEvent.click(screen.getByRole("button", { name: "Show the code" }));
     await waitFor(() => expect(core.protectWindow).toHaveBeenCalledWith(true));
@@ -84,9 +84,21 @@ describe("adding a device", () => {
     expect(code()).not.toBeNull();
   });
 
+  it("hides the code when unprotected", async () => {
+    core.protectWindow.mockRejectedValueOnce(new Error("no window"));
+    renderDialog(() => ({ state: "open" }));
+    fireEvent.click(screen.getByRole("button", { name: "Show the code" }));
+    expect((await screen.findByRole("alert")).textContent).toContain("so the code stays hidden. No window.");
+    expect(code()).toBeNull();
+    expect(screen.queryByText("7K2M 9QXA 4TRB WJ5N 8HCP 3DYF E6V")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Show anyway" }));
+    expect(code()).not.toBeNull();
+    expect(screen.getByText("7K2M 9QXA 4TRB WJ5N 8HCP 3DYF E6V")).toBeTruthy();
+  });
+
   it("lifts the protection when the dialog closes before the code shows", async () => {
     let protect = () => {};
-    core.protectWindow.mockImplementationOnce(() => new Promise((resolve) => (protect = () => resolve(undefined))));
+    core.protectWindow.mockImplementationOnce(() => new Promise((resolve) => (protect = () => resolve(true))));
     const { close } = renderDialog(() => ({ state: "open" }));
     fireEvent.click(screen.getByRole("button", { name: "Show the code" }));
     await waitFor(() => expect(core.protectWindow).toHaveBeenCalledWith(true));

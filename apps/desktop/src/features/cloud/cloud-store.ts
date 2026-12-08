@@ -47,6 +47,7 @@ import {
 } from "@/lib/tauri";
 import type { AutoMerge, CloudAccount, CloudServerInfo, GameChoice, OldAccount } from "@/lib/types";
 import { coreErrorKind, describeError, logFailure, refusedCertificate } from "@/lib/utils";
+import { holdProtection } from "@/lib/window-protection";
 
 /**
  * Why a phone cannot reach its server at home, which Android 17 lets only
@@ -70,6 +71,8 @@ export interface UntrustedServer {
 export interface ShownRecoveryKey {
   key: string;
   replaced: boolean;
+  /** Why the window is not kept out of screenshots, so the key stays hidden until the player shows it, or null. */
+  exposed: string | null;
 }
 
 /** What the pages show of the cloud. */
@@ -409,22 +412,20 @@ export class CloudStore {
 
   /**
    * Shows a new recovery key until the player says they saved it. The key
-   * sets a new password on its own, so on a desktop the window is out of
+   * sets a new password on its own, so the window is out of screenshots and
    * shared screens before its first frame and until it closes.
    */
   private async showRecoveryKey(key: string, replaced: boolean) {
-    if (!PHONE) {
-      await protectWindow(true).catch(() => {});
-      // A key shown meanwhile holds the protection already.
-      if (this.state.recoveryKey) void protectWindow(false).catch(() => {});
-    }
-    this.set({ recoveryKey: { key, replaced } });
+    const exposed = await holdProtection("the key");
+    // A key shown meanwhile holds the protection already.
+    if (this.state.recoveryKey) void protectWindow(false).catch(() => {});
+    this.set({ recoveryKey: { key, replaced, exposed } });
   }
 
   readonly dismissRecoveryKey = () => {
     if (!this.state.recoveryKey) return;
     this.set({ recoveryKey: null });
-    if (!PHONE) void protectWindow(false).catch(() => {});
+    void protectWindow(false).catch(() => {});
   };
 
   readonly signIn = async (server: string, username: string, password: string) => {

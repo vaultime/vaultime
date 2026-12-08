@@ -3,6 +3,7 @@
 
 import { useState } from "react";
 import { Check, Copy, Download } from "lucide-react";
+import { HiddenSecret } from "@/components/layout/HiddenSecret";
 import { Notice } from "@/components/layout/Page";
 import { Button } from "@/components/ui/button";
 import {
@@ -24,7 +25,8 @@ const RECOVERY_KEY_FILE = "Vaultime recovery key.txt";
 /**
  * A new recovery key, shown this once. It closes only once the player says
  * they saved it, as no one can show it again. The store keeps the window out
- * of shared screens while it shows.
+ * of shared screens while it shows, or the key stays hidden until the player
+ * shows it anyway, and can be copied or saved meanwhile.
  */
 export function RecoveryKeyDialog() {
   const { recoveryKey, dismissRecoveryKey } = useCloudSession();
@@ -37,6 +39,7 @@ export function RecoveryKeyDialog() {
             key={recoveryKey.key}
             recoveryKey={recoveryKey.key}
             replaced={recoveryKey.replaced}
+            exposed={recoveryKey.exposed}
             onDone={dismissRecoveryKey}
           />
         )}
@@ -48,13 +51,16 @@ export function RecoveryKeyDialog() {
 function RecoveryKeyContent({
   recoveryKey,
   replaced,
+  exposed,
   onDone,
 }: {
   recoveryKey: string;
   replaced: boolean;
+  exposed: string | null;
   onDone: () => void;
 }) {
   const [saved, setSaved] = useState(false);
+  const [shownAnyway, setShownAnyway] = useState(false);
   const [copied, setCopied] = useState(false);
   const [savedTo, setSavedTo] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -93,12 +99,16 @@ function RecoveryKeyContent({
           {replaced && " Your earlier recovery key no longer works."}
         </DialogDescription>
       </DialogHeader>
-      <div>
-        <span className="sr-only">Recovery key</span>
-        <p className="rounded-lg border border-hairline bg-ink/40 px-4 py-3 text-center font-mono text-base tracking-wide select-all">
-          {recoveryKey}
-        </p>
-      </div>
+      {exposed && !shownAnyway ? (
+        <HiddenSecret reason={exposed} onShow={() => setShownAnyway(true)} />
+      ) : (
+        <div>
+          <span className="sr-only">Recovery key</span>
+          <p className="rounded-lg border border-hairline bg-ink/40 px-4 py-3 text-center font-mono text-base tracking-wide select-all">
+            {recoveryKey}
+          </p>
+        </div>
+      )}
       <div className="flex flex-wrap gap-2">
         <Button variant="outline" size="sm" onClick={() => void copy()}>
           {copied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}

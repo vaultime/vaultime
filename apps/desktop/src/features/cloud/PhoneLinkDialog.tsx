@@ -3,6 +3,7 @@
 
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { Check, Loader2, QrCode as QrCodeIcon, RotateCcw } from "lucide-react";
+import { HiddenSecret } from "@/components/layout/HiddenSecret";
 import { Notice } from "@/components/layout/Page";
 import { Button } from "@/components/ui/button";
 import {
@@ -19,6 +20,7 @@ import { DEVICE } from "@/lib/platform";
 import { protectWindow } from "@/lib/tauri";
 import type { LinkEnd, LinkStatus, OpenedLink } from "@/lib/types";
 import { describeError } from "@/lib/utils";
+import { holdProtection } from "@/lib/window-protection";
 import { useCloudSession } from "./cloud-context";
 import { LinkDigits } from "./LinkDigits";
 import { QrCode } from "./QrCode";
@@ -36,8 +38,9 @@ const LIVE = new Set<LinkStatus["state"]>(["waiting", "asking", "letting_in"]);
 /**
  * Shows a QR code a phone joins this PC's account with. The code shows only
  * after a click, and the window stays out of screenshots and shared screens
- * while it shows. The phone gets in only once the player saw the same digits
- * on both and let it in here.
+ * while it shows, or the code stays hidden until the player shows it anyway.
+ * The phone gets in only once the player saw the same digits on both and let
+ * it in here.
  */
 export function PhoneLinkDialog({
   open,
@@ -69,6 +72,9 @@ function PhoneLinkContent({ onClose, onJoined }: { onClose: () => void; onJoined
   const closed = useRef(false);
   // The protection `showCode` took before the code's first frame, until the effect below takes it over.
   const handedHold = useRef(false);
+  // Why the window is not kept out of screenshots, and whether the player shows the code anyway.
+  const [exposed, setExposed] = useState<string | null>(null);
+  const [shownAnyway, setShownAnyway] = useState(false);
   const state = status?.state ?? (link ? "waiting" : null);
   const live = state !== null && LIVE.has(state);
   const showingCode = state === "waiting";
@@ -90,8 +96,13 @@ function PhoneLinkContent({ onClose, onJoined }: { onClose: () => void; onJoined
   // Holds the protection while the code shows, the one `showCode` handed over or its own.
   useEffect(() => {
     if (!showingCode) return;
-    if (handedHold.current) handedHold.current = false;
-    else void protectWindow(true).catch(() => {});
+    if (handedHold.current) {
+      handedHold.current = false;
+    } else {
+      void holdProtection("the code").then((reason) => {
+        if (!closed.current) setExposed(reason);
+      });
+    }
     return () => void protectWindow(false).catch(() => {});
   }, [showingCode]);
 
@@ -144,9 +155,11 @@ function PhoneLinkContent({ onClose, onJoined }: { onClose: () => void; onJoined
       // The dialog closed while the link opened.
       if (closed.current) return endLink();
       // The code holds the link's secret, so no frame of it reaches a shared screen.
-      await protectWindow(true).catch(() => {});
+      const reason = await holdProtection("the code");
       if (closed.current) return void protectWindow(false).catch(() => {});
       handedHold.current = true;
+      setExposed(reason);
+      setShownAnyway(false);
       setLink(opened);
     });
 
@@ -235,9 +248,13 @@ function PhoneLinkContent({ onClose, onJoined }: { onClose: () => void; onJoined
               : "Your phone joins this account without a password and backs up as a device of its own. On the phone, turn on Use cloud backup in Vaultime under Settings, Cloud backup, then open Cloud and tap Scan a code."}
         </DialogDescription>
       </DialogHeader>
-      {showingCode && link && (
-        <QrCode rows={link.rows} label="Code for your phone" className="mx-auto w-full max-w-64" />
-      )}
+      {showingCode &&
+        link &&
+        (exposed && !shownAnyway ? (
+          <HiddenSecret reason={exposed} onShow={() => setShownAnyway(true)} />
+        ) : (
+          <QrCode rows={link.rows} label="Code for your phone" className="mx-auto w-full max-w-64" />
+        ))}
       {problem}
       <DialogFooter>
         <DialogClose render={<Button variant="ghost" />}>Cancel</DialogClose>

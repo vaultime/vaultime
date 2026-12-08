@@ -40,16 +40,23 @@ fn main_window(app: &AppHandle) -> Result<tauri::WebviewWindow, VaultimeError> {
         .ok_or_else(|| VaultimeError::Invalid("the Vaultime window is not open".into()))
 }
 
+/// Whether the system keeps a protected window out of screenshots,
+/// recordings and shared screens. Linux desktops have no such protection,
+/// and the screen capture of macOS 15 and later passes over it.
+const KEEPS_WINDOW_OUT_OF_CAPTURE: bool = cfg!(target_os = "windows");
+
 /// Keeps the window out of screenshots, recordings and shared screens while
 /// it shows something secret, like the code a phone joins the account with.
-/// Linux desktops have no such protection.
+/// Says whether the window is kept out of them now, which only Windows
+/// does.
 #[tauri::command]
-pub fn protect_window(app: AppHandle, protected: bool) -> Result<(), VaultimeError> {
+pub fn protect_window(app: AppHandle, protected: bool) -> Result<bool, VaultimeError> {
     main_window(&app)?
         .set_content_protected(protected)
         .map_err(|error| {
             VaultimeError::Invalid(format!("the window could not be protected: {error}"))
-        })
+        })?;
+    Ok(protected && KEEPS_WINDOW_OUT_OF_CAPTURE)
 }
 
 /// The window size picked on this PC and which presets fit its screen.

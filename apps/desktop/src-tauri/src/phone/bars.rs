@@ -1,9 +1,10 @@
 // SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The system bars of the Android app. The strips under them take the
-//! window tone of the page, as the title bar does on a desktop, with icons
-//! in the shade that stands out on it.
+//! The system bars and the window of the Android app. The strips under the
+//! bars take the window tone of the page, as the title bar does on a
+//! desktop, with icons in the shade that stands out on it, and the window
+//! stays out of screenshots while it shows a secret.
 
 use log::warn;
 use serde::Deserialize;
@@ -55,4 +56,17 @@ pub fn set_window_look(bars: State<'_, Bars>, look: PageLook) -> Result<bool> {
         warn!("failed to color the bars: {error}");
     }
     Ok(painted.is_ok())
+}
+
+/// Keeps the window out of screenshots, recordings, shared screens and the
+/// picture of the recent apps while it shows something secret, like the
+/// recovery key. Says whether it is kept out of them now.
+#[tauri::command(async)]
+pub fn protect_window(bars: State<'_, Bars>, protected: bool) -> Result<bool> {
+    bars.0
+        .run_mobile_plugin::<IgnoredAny>("secure", json!({ "secure": protected }))
+        .map_err(|error| {
+            VaultimeError::Invalid(format!("the window could not be protected: {error}"))
+        })?;
+    Ok(protected)
 }

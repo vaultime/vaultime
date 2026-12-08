@@ -3,6 +3,7 @@
 
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { Check, Loader2, QrCode as QrCodeIcon, RotateCcw } from "lucide-react";
+import { HiddenSecret } from "@/components/layout/HiddenSecret";
 import { Notice } from "@/components/layout/Page";
 import { Button } from "@/components/ui/button";
 import {
@@ -26,6 +27,7 @@ import {
 } from "@/lib/tauri";
 import type { OpenedPairing, PairingEnd, PairingStatus } from "@/lib/types";
 import { describeError } from "@/lib/utils";
+import { holdProtection } from "@/lib/window-protection";
 
 const ENDED: Record<PairingEnd, string> = {
   expired: "The code ran out before a device paired with it.",
@@ -88,6 +90,9 @@ function AddDeviceContent({
   // The protection `showCode` took before the code's first frame, until the
   // effect below takes it over.
   const handedHold = useRef(false);
+  // Why the window is not kept out of screenshots, and whether the player shows the code anyway.
+  const [exposed, setExposed] = useState<string | null>(null);
+  const [shownAnyway, setShownAnyway] = useState(false);
   const state = status?.state ?? (code ? "open" : null);
   const live = state !== null && LIVE.has(state);
   const showingCode = state === "open";
@@ -110,8 +115,13 @@ function AddDeviceContent({
   // or its own.
   useEffect(() => {
     if (!showingCode) return;
-    if (handedHold.current) handedHold.current = false;
-    else void protectWindow(true).catch(() => {});
+    if (handedHold.current) {
+      handedHold.current = false;
+    } else {
+      void holdProtection("the code").then((reason) => {
+        if (mounted.current) setExposed(reason);
+      });
+    }
     return () => void protectWindow(false).catch(() => {});
   }, [showingCode]);
 
@@ -168,9 +178,11 @@ function AddDeviceContent({
       // The dialog closed while the code opened.
       if (!mounted.current) return endCode();
       // The code pairs a device, so no frame of it reaches a shared screen.
-      await protectWindow(true).catch(() => {});
+      const reason = await holdProtection("the code");
       if (!mounted.current) return void protectWindow(false).catch(() => {});
       handedHold.current = true;
+      setExposed(reason);
+      setShownAnyway(false);
       setCode(opened);
     });
 
@@ -267,7 +279,10 @@ function AddDeviceContent({
               : `A phone or another ${ANY_DEVICE} pairs with this one over your network at home and syncs its play with it, without a server. Your system may ask whether Vaultime may take connections. Allow it for your network at home.`}
         </DialogDescription>
       </DialogHeader>
-      {showingCode && code && (
+      {showingCode && code && exposed && !shownAnyway && (
+        <HiddenSecret reason={exposed} onShow={() => setShownAnyway(true)} />
+      )}
+      {showingCode && code && (!exposed || shownAnyway) && (
         <>
           <QrCode
             rows={code.rows}

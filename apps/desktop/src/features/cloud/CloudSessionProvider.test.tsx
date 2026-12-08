@@ -44,7 +44,7 @@ vi.mock("@/lib/tauri", () => ({
   cloudSignOut: vi.fn(async () => {}),
   cloudSignUp: vi.fn(),
   isDevelopmentBuild: vi.fn(async () => false),
-  protectWindow: vi.fn(async () => {}),
+  protectWindow: vi.fn(async (protect: boolean) => protect),
   trustServerCertificate: vi.fn(async () => {}),
 }));
 const events = vi.hoisted(() => new Map<string, () => void>());
@@ -324,7 +324,7 @@ describe("the recovery key", () => {
     let protect = () => {};
     vi.mocked(protectWindow)
       .mockClear()
-      .mockImplementationOnce(() => new Promise((resolve) => (protect = () => resolve())));
+      .mockImplementationOnce(() => new Promise((resolve) => (protect = () => resolve(true))));
     const { seen, element } = watch();
     start({ cloud_backup: "true" }, true, element);
     await waitUntil(() => expect(seen.current?.initializing).toBe(false));
@@ -343,6 +343,21 @@ describe("the recovery key", () => {
     fireEvent.click(screen.getByRole("checkbox"));
     fireEvent.click(screen.getByRole("button", { name: "Done" }));
     expect(vi.mocked(protectWindow).mock.calls).toEqual([[true], [false]]);
+  });
+
+  it("hides the key when unprotected", async () => {
+    vi.mocked(cloudAccount).mockResolvedValueOnce(null);
+    vi.mocked(cloudSignUp).mockResolvedValueOnce("7KQ2-M9XT-RAH4-WP3N-ZD8B-VC6F-EJ1G");
+    vi.mocked(protectWindow).mockRejectedValueOnce(new Error("no window"));
+    const { seen, element } = watch();
+    start({ cloud_backup: "true" }, true, element);
+    await waitUntil(() => expect(seen.current?.initializing).toBe(false));
+    await act(() => seen.current!.signUp(ACCOUNT.server, "player", "four words in a row", null));
+    const shown = await screen.findByRole("dialog");
+    expect(shown.textContent).not.toContain("7KQ2-M9XT-RAH4-WP3N-ZD8B-VC6F-EJ1G");
+    expect(shown.textContent).toContain("so the key stays hidden. No window.");
+    fireEvent.click(screen.getByRole("button", { name: "Show anyway" }));
+    expect(screen.getByRole("dialog").textContent).toContain("7KQ2-M9XT-RAH4-WP3N-ZD8B-VC6F-EJ1G");
   });
 
   it("shows even when reading the new sign-in fails, as the account exists", async () => {

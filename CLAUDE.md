@@ -361,7 +361,10 @@ Core entities: `Game`, `GameAsset`, `Session`, `SessionEvent`, `Device`,
   click (`cloud/link.rs`), with the server, the account and a one-time secret
   the server never sees. Both screens show digits the player compares before
   the PC lets it in, the account's key reaches the phone sealed for it alone,
-  and the PC keeps its window out of screenshots meanwhile. Each side's
+  and the PC keeps its window out of screenshots meanwhile. Where a window
+  cannot be kept out, as on Linux and a Mac, such a code or a new recovery
+  key stays hidden until the player picks Show anyway, and Android sets
+  `FLAG_SECURE` while one shows. Each side's
   claim to its id is signed and weighed as in a pairing, the phone's over
   the code and its one-time key, the PC's over the link's transcript. The phone reads
   the code from camera frames in the core with rqrr, as Tauri's scanner

@@ -14,10 +14,10 @@ vi.mock("@/lib/tauri", async (original) => ({ ...(await original<object>()), ...
 
 const KEY = "7KQ2-M9XT-RAH4-WP3N-ZD8B-VC6F-EJ1G";
 
-function renderKey(replaced = false) {
+function renderKey(replaced = false, exposed: string | null = null) {
   const dismissRecoveryKey = vi.fn();
   const dialog = (shown: boolean) => {
-    const recoveryKey = shown ? { key: KEY, replaced } : null;
+    const recoveryKey = shown ? { key: KEY, replaced, exposed } : null;
     const cloud = { recoveryKey, dismissRecoveryKey } as unknown as CloudSessionContextValue;
     return (
       <CloudSessionContext.Provider value={cloud}>
@@ -41,6 +41,18 @@ describe("the recovery key", () => {
     fireEvent.click(screen.getByRole("checkbox"));
     fireEvent.click(done);
     expect(dismiss).toHaveBeenCalledOnce();
+  });
+
+  it("copies a hidden key", async () => {
+    const writeText = vi.fn(async () => {});
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+    renderKey(false, "This system cannot keep the window out of screenshots, so the key stays hidden.");
+    expect(screen.queryByText(KEY)).toBeNull();
+    expect(screen.getByRole("alert").textContent).toContain("Show it only while nobody records");
+    fireEvent.click(screen.getByRole("button", { name: "Copy" }));
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith(KEY));
+    fireEvent.click(screen.getByRole("button", { name: "Show anyway" }));
+    expect(screen.getByText(KEY)).toBeTruthy();
   });
 
   it("copies the key and says where the core saved it", async () => {

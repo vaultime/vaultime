@@ -340,6 +340,8 @@ fn command_handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'sta
         #[cfg(mobile)]
         phone::bars::set_window_look,
         #[cfg(mobile)]
+        phone::bars::protect_window,
+        #[cfg(mobile)]
         phone::get_start_notice,
         #[cfg(mobile)]
         phone::start_from_backup,

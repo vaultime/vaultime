@@ -198,15 +198,35 @@ export async function cloudDescribeDevice(): Promise<void> {
 
 // Dialogs that show a secret can overlap, so one closing must not lift the protection another needs.
 let windowHolds = 0;
+// The last call to the core, which the next waits for, as a phone runs them
+// side by side and a release could otherwise land after a later hold.
+let lastProtection: Promise<unknown> = Promise.resolve();
+
+/** Asks the core for what the holds want once the call before it ended. */
+function sendProtection(): Promise<boolean> {
+  const sent = lastProtection.then(() => invoke<boolean>("protect_window", { protected: windowHolds > 0 }));
+  lastProtection = sent.catch(() => {});
+  return sent;
+}
 
 /**
- * On a desktop, keeps the window out of screenshots and shared screens while
+ * Keeps the window out of screenshots, recordings and shared screens while
  * it shows a secret. Every call with true holds the protection until one call
  * with false lets go of it, and the window stays protected while any hold it.
+ * Says whether the window is kept out of them now, which Windows and a
+ * phone do.
  */
-export async function protectWindow(protect: boolean): Promise<void> {
+export async function protectWindow(protect: boolean): Promise<boolean> {
   windowHolds = Math.max(0, windowHolds + (protect ? 1 : -1));
-  return invoke<void>("protect_window", { protected: windowHolds > 0 });
+  return sendProtection();
+}
+
+/**
+ * Lets go of a protection the window kept from before the page loaded
+ * again, which counts its holds anew. Called once as the page starts.
+ */
+export function releaseWindowAtStart(): Promise<boolean> {
+  return sendProtection();
 }
 
 /** The devices this one paired with over the network at home. */

@@ -620,7 +620,7 @@ mockIPC((cmd, payload) => {
     case "login_item":
       return "on";
     case "protect_window":
-      return null;
+      return args.protected;
     case "get_window_size":
       return mockWindowSize();
     case "set_window_size":

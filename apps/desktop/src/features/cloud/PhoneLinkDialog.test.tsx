@@ -7,7 +7,7 @@ import type { LinkStatus, OpenedLink } from "@/lib/types";
 import { CloudSessionContext, type CloudSessionContextValue } from "./cloud-context";
 import { PhoneLinkDialog } from "./PhoneLinkDialog";
 
-const core = vi.hoisted(() => ({ protectWindow: vi.fn(async (protect: boolean) => void protect) }));
+const core = vi.hoisted(() => ({ protectWindow: vi.fn(async (protect: boolean) => protect) }));
 vi.mock("@/lib/tauri", async (original) => ({ ...(await original<object>()), ...core }));
 vi.mock("@/lib/constants", async (original) => ({ ...(await original<object>()), LINK_POLL_MS: 1 }));
 
@@ -57,7 +57,7 @@ describe("adding a phone", () => {
 
   it("protects the window before the code paints", async () => {
     let protect = () => {};
-    core.protectWindow.mockImplementationOnce(() => new Promise((resolve) => (protect = () => resolve(undefined))));
+    core.protectWindow.mockImplementationOnce(() => new Promise((resolve) => (protect = () => resolve(true))));
     renderDialog(() => ({ state: "waiting" }));
     fireEvent.click(screen.getByRole("button", { name: "Show the code" }));
     await waitFor(() => expect(core.protectWindow).toHaveBeenCalledWith(true));
@@ -68,13 +68,25 @@ describe("adding a phone", () => {
 
   it("lifts the protection when the dialog closes before the code shows", async () => {
     let protect = () => {};
-    core.protectWindow.mockImplementationOnce(() => new Promise((resolve) => (protect = () => resolve(undefined))));
+    core.protectWindow.mockImplementationOnce(() => new Promise((resolve) => (protect = () => resolve(true))));
     const { close } = renderDialog(() => ({ state: "waiting" }));
     fireEvent.click(screen.getByRole("button", { name: "Show the code" }));
     await waitFor(() => expect(core.protectWindow).toHaveBeenCalledWith(true));
     close();
     await act(async () => protect());
     expect(held()).toBe(0);
+  });
+
+  it("hides the code when unprotected", async () => {
+    core.protectWindow.mockResolvedValueOnce(false);
+    renderDialog(() => ({ state: "waiting" }));
+    fireEvent.click(screen.getByRole("button", { name: "Show the code" }));
+    const hidden = await screen.findByRole("alert");
+    expect(hidden.textContent).toContain("so the code stays hidden");
+    expect(code()).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Show anyway" }));
+    expect(code()).not.toBeNull();
+    expect(held()).toBe(1);
   });
 
   it("ends a link that opened after the dialog closed", async () => {
