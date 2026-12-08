@@ -173,7 +173,8 @@ pub fn unlock() -> Result<bool> {
         log::warn!("could not read the sign-outs to tell the servers: {error}");
         Vec::new()
     });
-    for pending in pending {
+    // Sign-outs whose certificate a code pinned need no read of it.
+    for pending in pending.into_iter().filter(|pending| pending.pin.is_none()) {
         let Ok(address) = checked_base_url(&pending.server) else {
             continue;
         };
@@ -192,17 +193,39 @@ pub fn unlock() -> Result<bool> {
 /// sign-in it forgot, for the server to end.
 pub fn forget() -> Result<Option<Stored>> {
     let _writes = writes();
-    forget_kept()
+    let (kept, forgotten) = forget_kept();
+    forgotten.map(|()| kept)
 }
 
-/// The same, for a caller that holds `WRITES`.
-fn forget_kept() -> Result<Option<Stored>> {
+/// Forgets the sign-in as `forget` does and tells its server that it ended,
+/// also when a delete failed, as its token may be gone from this device.
+pub fn forget_and_end() -> Result<()> {
+    let (kept, forgotten) = {
+        let _writes = writes();
+        forget_kept()
+    };
+    if let Some(ended) = kept {
+        end_on_server(
+            &ended.server,
+            "/v2/auth/logout",
+            &ended.refresh_token,
+            ended.refresh_expires_at,
+        );
+    }
+    forgotten
+}
+
+/// The same, for a caller that holds `WRITES`: the sign-in it read, and
+/// whether both deletes went through.
+fn forget_kept() -> (Option<Stored>, Result<()>) {
     let kept = kept().ok().flatten();
     *unsaved_sign_in() = None;
-    secure_storage::clear_account_session()?;
-    secure_storage::clear_account_key()?;
-    crate::backup::folder::forget_shared();
-    Ok(kept)
+    let forgotten =
+        secure_storage::clear_account_session().and_then(|()| secure_storage::clear_account_key());
+    if forgotten.is_ok() {
+        crate::backup::folder::forget_shared();
+    }
+    (kept, forgotten)
 }
 
 /// This device's sign-in, ready for requests.
@@ -228,7 +251,7 @@ impl Online {
             // A sign-in without its key opens nothing, so the page shows this
             // device signed out instead of failing every call, and the server
             // ends it too.
-            forget_kept()?;
+            let (_, forgotten) = forget_kept();
             drop(writes);
             end_on_server(
                 &stored.server,
@@ -236,6 +259,7 @@ impl Online {
                 &stored.refresh_token,
                 stored.refresh_expires_at,
             );
+            forgotten?;
             return Err(VaultimeError::SignedOut(NOT_SIGNED_IN.into()));
         };
         drop(writes);
@@ -430,7 +454,7 @@ impl Online {
             }
             Err(refusal) if refusal.status == StatusCode::UNAUTHORIZED => {
                 if still_kept {
-                    forget_kept()?;
+                    forget_kept().1?;
                 }
                 return Err(VaultimeError::SignedOut(refusal.message));
             }
@@ -483,6 +507,10 @@ struct PendingSignOut {
     path: String,
     refresh_token: String,
     until: DateTime<Utc>,
+    /// The certificate a code pinned for the server, which this device may
+    /// keep nowhere else.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pin: Option<String>,
 }
 
 impl PendingSignOut {
@@ -578,6 +606,7 @@ pub(super) fn end_on_server(address: &str, path: &str, refresh_token: &str, unti
         path: path.to_owned(),
         refresh_token: refresh_token.to_owned(),
         until,
+        pin: None,
     };
     if told(&pending) {
         return;
@@ -600,6 +629,34 @@ fn keep_for_later(pending: PendingSignOut) {
         );
         unkept.untold.push(pending);
         none_pending().store(false, Ordering::Relaxed);
+    }
+}
+
+/// Ends the session of `refresh_token`, good until `until`, that `server`
+/// opened for this device but that it does not keep, through the checks
+/// `server` was made with, which may trust a certificate this device keeps
+/// nowhere yet, else at a later call through the same checks.
+pub(super) fn end_through(server: &Server, refresh_token: &str, until: DateTime<Utc>) {
+    let ended: Result<Answer<serde_json::Value>> = server.send(
+        server
+            .request(Method::POST, "/v2/auth/logout", None)
+            .json(&json!({ "refresh_token": refresh_token })),
+    );
+    let heard = match &ended {
+        Ok(Ok(_)) => true,
+        Ok(Err(refusal)) => refusal.is_final(),
+        Err(_) => false,
+    };
+    // Kept for a later call, as a second try at once finds the server as
+    // the first did.
+    if !heard {
+        keep_for_later(PendingSignOut {
+            server: server.address().to_owned(),
+            path: "/v2/auth/logout".to_owned(),
+            refresh_token: refresh_token.to_owned(),
+            until,
+            pin: server.code_pin().map(str::to_owned),
+        });
     }
 }
 
@@ -690,7 +747,7 @@ fn told(pending: &PendingSignOut) -> bool {
     }
     // A credential store that does not read the server's certificate now
     // may read it at a later call.
-    let server = match Server::new(&pending.server) {
+    let server = match Server::with_pin(&pending.server, pending.pin.clone()) {
         Ok(server) => server,
         Err(error) => {
             log::warn!("the server could not be told of a sign-out yet: {error}");
@@ -1247,6 +1304,7 @@ mod tests {
                 path: "/v2/auth/logout".into(),
                 refresh_token: token.into(),
                 until: Utc::now() + TimeDelta::days(1),
+                pin: None,
             });
         }
         // The sign-in, its key, its certificate, three places and the empty
@@ -1268,6 +1326,7 @@ mod tests {
                 path: "/v2/auth/logout".into(),
                 refresh_token: format!("{index:0>43}"),
                 until,
+                pin: None,
             });
         }
         assert!(sign_outs().untold.is_empty());
@@ -1281,6 +1340,7 @@ mod tests {
             path: "/v1/auth/logout".into(),
             refresh_token: "old".into(),
             until: old_sign_out_until(),
+            pin: None,
         };
         let life = TimeDelta::days(SIGN_OUT_RETRY_DAYS);
         let minute = TimeDelta::minutes(1);
@@ -1296,6 +1356,7 @@ mod tests {
             refresh_token: "stale".into(),
             // Longer ago than a clock that runs ahead explains.
             until: Utc::now() - TimeDelta::days(SIGN_OUT_RETRY_DAYS) - TimeDelta::minutes(1),
+            pin: None,
         };
         // Kept while its token still ran.
         secure_storage::store_pending_sign_out(0, &serde_json::to_string(&stale).unwrap()).unwrap();
@@ -1318,6 +1379,7 @@ mod tests {
             path: "/v2/auth/logout".into(),
             refresh_token: "early".into(),
             until: Utc::now() - TimeDelta::hours(1),
+            pin: None,
         });
         end_pending_sign_outs();
         assert!(pending_sign_outs().unwrap().is_empty());
@@ -1332,6 +1394,7 @@ mod tests {
             path: "/v2/auth/logout".into(),
             refresh_token: token.into(),
             until,
+            pin: None,
         };
         let mut unkept = Unkept::default();
         keep_pending(&[sign_out("a"), sign_out("b"), sign_out("c")], &mut unkept).unwrap();
@@ -1358,6 +1421,21 @@ mod tests {
             Utc::now() + TimeDelta::days(1),
         );
         assert!(stored_places().unwrap().is_empty());
+        end_pending_sign_outs();
+        assert!(pending_sign_outs().unwrap().is_empty());
+        assert_eq!(served.join().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn unheard_end_kept_once() {
+        let (address, served) = serve(vec![
+            (super::super::fake::NO_ANSWER, String::new()),
+            ("200 OK", "{}".into()),
+        ]);
+        let api = Server::new(&address).unwrap();
+        end_through(&api, "handed-out", Utc::now() + TimeDelta::days(1));
+        // Kept for a later call, not sent again at once.
+        assert_eq!(pending_sign_outs().unwrap().len(), 1);
         end_pending_sign_outs();
         assert!(pending_sign_outs().unwrap().is_empty());
         assert_eq!(served.join().unwrap().len(), 2);

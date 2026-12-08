@@ -48,6 +48,8 @@ pub struct Server {
     http: Client,
     refused: Refused,
     address: String,
+    /// The certificate a code pinned for these requests, if one did.
+    code_pin: Option<String>,
 }
 
 /// The server's error envelope.
@@ -162,6 +164,7 @@ impl Server {
     /// requests only, else the one the player trusted for the address.
     pub fn with_pin(address: &str, pin: Option<String>) -> Result<Self> {
         let address = checked_base_url(address)?;
+        let code_pin = pin.clone();
         let pin = certificate::pin_for(&address, pin)?;
         let mut last = REUSED.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(kept) = last
@@ -172,10 +175,14 @@ impl Server {
                 http: kept.http.clone(),
                 refused: kept.refused.clone(),
                 address,
+                code_pin,
             });
         }
         let (tls, refused) = certificate::tls_with(pin.clone())?;
-        let server = Self::with_tls(address, tls, refused)?;
+        let server = Self {
+            code_pin,
+            ..Self::with_tls(address, tls, refused)?
+        };
         let before = last.replace(Reused {
             address: server.address.clone(),
             pin,
@@ -220,11 +227,17 @@ impl Server {
             http,
             refused,
             address,
+            code_pin: None,
         })
     }
 
     pub fn address(&self) -> &str {
         &self.address
+    }
+
+    /// The certificate a code pinned for these requests, if one did.
+    pub fn code_pin(&self) -> Option<&str> {
+        self.code_pin.as_deref()
     }
 
     /// A request to `path` of the API, with the token of a session if any.

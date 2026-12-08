@@ -586,7 +586,7 @@ impl Making<'_> {
             || account.landed(self.server, self.username),
         )?;
         match settled {
-            Settled::Answered(reply) => match keep_session(self.server, reply, &account.key) {
+            Settled::Answered(reply) => match keep_or_end(self.server, reply, &account.key) {
                 Ok(()) => {
                     self.done();
                     Ok(ShownKey::of(&account.recovery, None))
@@ -1183,15 +1183,9 @@ pub fn sign_out() -> Result<()> {
     *unsettled() = None;
     // Forgotten first, so a renewal that ends meanwhile ends its own tokens.
     // A server that cannot be reached hears of it later.
-    if let Some(ended) = session::forget()? {
-        session::end_on_server(
-            &ended.server,
-            "/v2/auth/logout",
-            &ended.refresh_token,
-            ended.refresh_expires_at,
-        );
-    }
-    // A sign-in of 0.7 that never moved goes as well.
+    let ended = session::forget_and_end();
+    // A sign-in of 0.7 that never moved goes as well, also when a delete
+    // above failed.
     if let Some(old) = old_session().ok().flatten() {
         session::end_on_server(
             &old.server,
@@ -1201,7 +1195,7 @@ pub fn sign_out() -> Result<()> {
         );
         forget_old(&old.user.id);
     }
-    Ok(())
+    ended
 }
 
 /// Writes `recovery_key` to `path`, a text file, as a short note that
@@ -1305,7 +1299,17 @@ fn register(server: &Server, challenge: &str, key: &AccountKey, device: &ThisDev
             (challenge, &key.signing_key()),
         )?
         .map_err(Refusal::into_error)?;
-    keep_session(server, reply, key)
+    keep_or_end(server, reply, key)
+}
+
+/// Keeps the session of `reply`, else ends it on the server, as nothing
+/// on this device would hold its token.
+fn keep_or_end(server: &Server, reply: SessionReply, key: &AccountKey) -> Result<()> {
+    let (token, until) = (
+        reply.tokens.refresh_token.clone(),
+        reply.tokens.refresh_expires_at,
+    );
+    keep_session(server, reply, key).inspect_err(|_| session::end_through(server, &token, until))
 }
 
 /// Starts telling servers of sign-outs kept for later in the background,
@@ -2173,16 +2177,75 @@ mod tests {
 
     #[test]
     fn refused_keychain_signs_in_later() {
-        // The server made the account, whose sign-in the keychain did not take.
-        let before = vec![("201 Created", session_reply("anna"))];
-        let (address, served) = serve_fn(4, made_account(0, before, 1));
+        // The server made the account, whose sign-in the keychain did not take,
+        // so its session ends on the server.
+        let before = vec![
+            ("201 Created", session_reply("anna")),
+            ("200 OK", "{}".into()),
+        ];
+        let (address, served) = serve_fn(5, made_account(0, before, 1));
         secure_storage::fail_after(2, 1, false);
         let pending = sign_up_shown(&address, "anna", PASSWORD, None, &device()).unwrap();
         assert!(pending.unsettled.unwrap().contains("could not sign in"));
         assert_eq!(session::kept().unwrap(), None);
         let shown = sign_up_shown(&address, "anna", PASSWORD, None, &device()).unwrap();
         assert_eq!(shown.key, pending.key);
-        signed_up_with(&shown, &served.join().unwrap());
+        let requests = served.join().unwrap();
+        assert!(requests[1].head.starts_with("POST /v2/auth/logout "));
+        assert_eq!(requests[1].json()["refresh_token"], "refresh");
+        signed_up_with(&shown, &requests);
+    }
+
+    #[test]
+    fn unkept_sign_in_ends_on_server() {
+        let key = AccountKey::new().unwrap();
+        let settings = KdfSettings::new().unwrap();
+        let keys = stretch(PASSWORD, &settings).unwrap();
+        let login = json!({
+            "account_id": "account-1",
+            "challenge": "c7",
+            "password_wrap": key.wrap_with_password(&keys, &settings).unwrap(),
+            "key_id": key.key_id(),
+        });
+        let (address, served) = serve(vec![
+            ("200 OK", serde_json::to_string(&settings.wire()).unwrap()),
+            ("200 OK", login.to_string()),
+            ("200 OK", session_reply("anna")),
+            ("200 OK", "{}".into()),
+        ]);
+        // The write check goes through, the sign-in's write does not.
+        secure_storage::fail_after(2, 1, false);
+        sign_in(&address, "anna", PASSWORD, &device()).unwrap_err();
+        let requests = served.join().unwrap();
+        assert!(requests[3].head.starts_with("POST /v2/auth/logout "));
+        assert_eq!(requests[3].json()["refresh_token"], "refresh");
+    }
+
+    #[test]
+    fn failed_delete_still_signs_out() {
+        let (address, served) = serve(vec![("200 OK", "{}".into())]);
+        signed_in(&address, &AccountKey::new().unwrap());
+        // The sign-in goes, the key's delete fails.
+        secure_storage::fail_after(1, 1, false);
+        sign_out().unwrap_err();
+        let requests = served.join().unwrap();
+        assert_eq!(requests[0].json()["refresh_token"], "refresh");
+    }
+
+    #[test]
+    fn failed_delete_ends_old_sign_in() {
+        let (address, served) = serve(vec![
+            ("200 OK", "{}".into()),
+            ("200 OK", r#"{"success":true}"#.into()),
+        ]);
+        signed_in_with_old(&address);
+        signed_in(&address, &AccountKey::new().unwrap());
+        // The sign-in goes, the key's delete fails.
+        secure_storage::fail_after(1, 1, false);
+        sign_out().unwrap_err();
+        let requests = served.join().unwrap();
+        assert!(requests[1].head.starts_with("POST /v1/auth/logout "));
+        assert_eq!(old_account().unwrap(), None);
     }
 
     #[test]

@@ -25,7 +25,7 @@ use x25519_dalek::{PublicKey, StaticSecret};
 use zeroize::{Zeroize, Zeroizing};
 
 use super::account::{SessionReply, keep_session, plain_label_for};
-use super::client::{Answer, Refusal, Server, read as read_json};
+use super::client::{Refusal, Server, read as read_json};
 use super::keys::AccountKey;
 use super::session::{self, Online};
 use super::tags::Tags;
@@ -912,29 +912,10 @@ pub fn claim(me: &OwnLedger, known: Known<'_>, trust: Trust<'_>) -> Result<Claim
     // The link is spent either way.
     *guard = None;
     if let Err(error) = joined {
-        end_claimed(&server, &handed_out.0, handed_out.1);
+        session::end_through(&server, &handed_out.0, handed_out.1);
         return Err(error);
     }
     Ok(ClaimStatus::Joined)
-}
-
-/// Ends the session the server opened for a claim that this device does not
-/// keep, through the checks of the code, which this device trusts nowhere
-/// else yet, else once it can.
-fn end_claimed(server: &Server, refresh_token: &str, refresh_expires_at: DateTime<Utc>) {
-    let ended: Result<Answer<Value>> = server.send(
-        server
-            .request(Method::POST, "/v2/auth/logout", None)
-            .json(&json!({ "refresh_token": refresh_token })),
-    );
-    if !matches!(ended, Ok(Ok(_))) {
-        session::end_on_server(
-            server.address(),
-            "/v2/auth/logout",
-            refresh_token,
-            refresh_expires_at,
-        );
-    }
 }
 
 /// The account key and the grant of a claim with how the PC's claim to its
@@ -1463,6 +1444,19 @@ mod tests {
 
     /// How the claim of a phone that joined the account of a PC goes, when
     /// `answer` makes the server's answer of the grant the PC sealed and the
+    /// The session a server hands out for the claim of `phone-1` to the
+    /// account of `key`.
+    fn handed_out(key: &AccountKey) -> Value {
+        json!({
+            "access_token": "access",
+            "refresh_token": "refresh",
+            "expires_at": Utc::now() + TimeDelta::minutes(15),
+            "refresh_expires_at": Utc::now() + TimeDelta::days(30),
+            "account": { "id": "account-1", "username": "anna" },
+            "device": { "id": "device-9", "client_device_id": Tags::of(key).tag("phone-1") },
+        })
+    }
+
     /// session the server hands out, at a server that shows `certificate`.
     /// A phone that `refuses` the grant, or whose ledger does not take its
     /// keys as with `trust_fails`, ends that session on the server and
@@ -1499,15 +1493,7 @@ mod tests {
                 )
                 .unwrap(),
             };
-            let session = json!({
-                "access_token": "access",
-                "refresh_token": "refresh",
-                "expires_at": Utc::now() + TimeDelta::minutes(15),
-                "refresh_expires_at": Utc::now() + TimeDelta::days(30),
-                "account": { "id": "account-1", "username": "anna" },
-                "device": { "id": "device-9", "client_device_id": Tags::of(&key).tag("phone-1") },
-            });
-            let mut answers = vec![("200 OK", answer(&agreement, grant, session))];
+            let mut answers = vec![("200 OK", answer(&agreement, grant, handed_out(&key)))];
             if ends {
                 answers.push(("200 OK", r#"{"success":true}"#.into()));
             }
@@ -1575,6 +1561,35 @@ mod tests {
         );
         assert!(claimed.unwrap_err().to_string().contains("ledger"));
         assert_eq!(session::kept().unwrap(), None);
+    }
+
+    #[test]
+    fn unheard_claim_end_told_later() {
+        let _turn = turn();
+        let certificate = TestCertificate::own();
+        let pin = certificate.fingerprint.clone();
+        let (phone, key) = (device("phone-1", "b"), AccountKey::new().unwrap());
+        let (_, served) = serve_tls_for(certificate, |address| {
+            let link = opened_link(address, &key, &pin);
+            let (started, _) = joined_by(&link, &phone);
+            *joining() = Some(PhoneLink::Joined(Box::new(started)));
+            // A grant that never opens, so the phone ends the session.
+            let session = json!({ "session": handed_out(&key), "grant": "never opened" });
+            vec![
+                ("200 OK", session.to_string()),
+                (super::super::fake::NO_ANSWER, String::new()),
+                ("200 OK", r#"{"success":true}"#.into()),
+            ]
+        });
+        let mut trust = |_: &str, _: &HashSet<String>| -> Result<()> { panic!("trusted") };
+        claim(&phone, &nobody, &mut trust).unwrap_err();
+        // Told through the certificate of the code, which this device kept
+        // nowhere.
+        session::end_pending_sign_outs();
+        let requests = served.join().unwrap();
+        assert_eq!(requests.len(), 3);
+        assert!(requests[2].head.starts_with("POST /v2/auth/logout "));
+        assert_eq!(requests[2].json()["refresh_token"], "refresh");
     }
 
     #[test]
