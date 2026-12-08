@@ -360,6 +360,9 @@ pub struct BackupRecordResponse {
     pub size_bytes: i64,
     pub backup_created_at: DateTime<Utc>,
     pub uploaded_at: DateTime<Utc>,
+    /// Seconds since `uploaded_at` by the server's clock, never below 0, so
+    /// a device judges whether a backup is due without its own clock.
+    pub age_secs: i64,
     pub status: String,
     pub client_device_id: Option<String>,
     pub metadata_json: Option<Value>,

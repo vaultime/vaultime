@@ -12,7 +12,7 @@ use axum::extract::{Path as AxumPath, Request, State};
 use axum::http::header::{CACHE_CONTROL, CONTENT_LENGTH, CONTENT_TYPE};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri};
 use axum::response::Response;
-use chrono::{DateTime, Duration, Utc};
+use chrono::{DateTime, Utc};
 use futures_util::TryStreamExt;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -47,7 +47,9 @@ const SOURCE_PC_FIELD: &str = "source_device_id";
 /// Turns `b`, a CTE of `cloud_backups` rows, into `BackupRecordResponse` rows.
 const BACKUP_RECORD_SELECT: &str = "
     SELECT b.id, b.label, b.storage_key, b.checksum, b.size_bytes, b.backup_created_at,
-           b.uploaded_at, b.status, d.client_device_id, b.metadata_json,
+           b.uploaded_at, GREATEST(FLOOR(EXTRACT(EPOCH FROM NOW() - b.uploaded_at)), 0)::BIGINT
+               AS age_secs,
+           b.status, d.client_device_id, b.metadata_json,
            b.writer_key, b.head_sequence, b.head_hash
     FROM b
     LEFT JOIN cloud_devices d ON d.id = b.device_id
@@ -572,9 +574,11 @@ async fn enforce_backup_limits(
     // A PC counts on its own only once it registered its ledger keys. Any
     // other name a backup gives waits for the account's last backup. The
     // newest backup of each PC that counts stays, so only so many may have
-    // one at a time, and deleting a PC's backups frees its place.
-    let (pending_backups, last_complete_at, new_pc, pcs_backed_up) =
-        sqlx::query_as::<_, (i64, Option<DateTime<Utc>>, bool, i64)>(
+    // one at a time, and deleting a PC's backups frees its place. The pause
+    // goes by the age of the last backup by the database's clock, which set
+    // its `uploaded_at`.
+    let (pending_backups, last_complete_age_secs, new_pc, pcs_backed_up) =
+        sqlx::query_as::<_, (i64, Option<i64>, bool, i64)>(
             r#"
         WITH counted AS (
             SELECT DISTINCT ledger_device_id AS pc FROM cloud_ledger_keys WHERE account_id = $1
@@ -583,10 +587,10 @@ async fn enforce_backup_limits(
         )
         SELECT
             COUNT(*) FILTER (WHERE status = 'pending'),
-            MAX(uploaded_at) FILTER (
+            FLOOR(EXTRACT(EPOCH FROM NOW() - MAX(uploaded_at) FILTER (
                 WHERE status = 'complete'
                   AND (metadata_json->>$3 = $2 OR NOT (SELECT counts FROM own))
-            ),
+            )))::BIGINT,
             (SELECT counts FROM own)
                 AND NOT COALESCE(BOOL_OR(metadata_json->>$3 = $2), FALSE),
             COUNT(DISTINCT metadata_json->>$3)
@@ -613,15 +617,17 @@ async fn enforce_backup_limits(
     }
 
     let min_interval_secs = state.config.min_backup_interval_secs;
-    if let Some(last_complete_at) = last_complete_at {
-        let left = (last_complete_at + Duration::seconds(min_interval_secs)) - Utc::now();
-        if left > Duration::zero() {
+    // A backup ahead of the clock, as one taken before the clock was set
+    // back, counts as just made, so the pause never grows past its length.
+    if let Some(age_secs) = last_complete_age_secs {
+        let left = min_interval_secs - age_secs.max(0);
+        if left > 0 {
             return Err(AppError::too_soon(
                 format!(
                     "wait at least {} minutes between cloud backups",
                     min_interval_secs / SECS_PER_MINUTE
                 ),
-                left.num_seconds().max(1),
+                left,
             ));
         }
     }
@@ -1325,6 +1331,45 @@ mod db_tests {
             StatusCode::CREATED,
             "another PC is not held up: {answer}"
         );
+    }
+
+    #[sqlx::test]
+    async fn age_by_server_clock(db: PgPool) {
+        let server = Server::new(db);
+        let (anna, desk) = anna(&server).await;
+        let token = desk.access;
+        let mut pc = registered(&server, &anna, &token, "pc-a").await;
+        let (_, created) = server.create_backup(&token, &mut pc, b"one", &[]).await;
+        assert_eq!(created["age_secs"], 0);
+        let (_, uploaded) = server
+            .upload(&token, created["id"].as_str().unwrap(), b"one")
+            .await;
+        assert_eq!(uploaded["age_secs"], 0);
+        let age_and_wait = async |pc: &mut Pc| {
+            let age = listed(&server, &token).await[0]["age_secs"].as_i64();
+            let (_, answer) = server.create_backup(&token, pc, b"two", &[]).await;
+            (age, answer["error"]["retry_after_secs"].as_i64())
+        };
+
+        // Ten minutes ago by the server's clock, whenever the app made it.
+        sqlx::query("UPDATE cloud_backups SET uploaded_at = NOW() - INTERVAL '10 minutes'")
+            .execute(&server.db)
+            .await
+            .unwrap();
+        // A minute of room for a slow machine.
+        let (age, wait) = age_and_wait(&mut pc).await;
+        assert!(age.is_some_and(|age| (600..660).contains(&age)), "{age:?}");
+        assert!(
+            wait.is_some_and(|wait| (240..=300).contains(&wait)),
+            "{wait:?}"
+        );
+        // Taken while the clock ran a day ahead, it holds up the next backup
+        // no longer than the pause.
+        sqlx::query("UPDATE cloud_backups SET uploaded_at = NOW() + INTERVAL '1 day'")
+            .execute(&server.db)
+            .await
+            .unwrap();
+        assert_eq!(age_and_wait(&mut pc).await, (Some(0), Some(15 * 60)));
     }
 
     /// Sends `body` as the content of the backup `id` and answers with the
