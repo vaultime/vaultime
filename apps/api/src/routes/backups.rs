@@ -1112,66 +1112,10 @@ mod db_tests {
     use uuid::Uuid;
 
     use crate::constants::{MAX_DEVICES_PER_ACCOUNT, UNSTARTED_UPLOAD_SECS};
-    use crate::testing::{NewAccount, Server, error_of};
+    use crate::testing::{NewAccount, Pc, Server, Session, error_of};
 
     fn checksum(content: &[u8]) -> String {
         hex::encode(Sha256::digest(content))
-    }
-
-    fn backup_of(pc: &str, content: &[u8]) -> Value {
-        json!({
-            "label": "Evening",
-            "checksum": checksum(content),
-            "backup_created_at": "2026-11-29T20:00:00Z",
-            "metadata_json": { "source_device_id": pc },
-            "blob_ids": [],
-        })
-    }
-
-    async fn create(server: &Server, token: &str, body: Value) -> (StatusCode, Value) {
-        server
-            .send(Method::POST, "/v1/backups", Some(token), Some(body))
-            .await
-    }
-
-    async fn upload(server: &Server, token: &str, id: &str, content: &[u8]) -> (StatusCode, Value) {
-        let (status, bytes) = server
-            .raw(
-                Method::PUT,
-                &format!("/v1/backups/{id}/content"),
-                Some(token),
-                "application/octet-stream",
-                content.to_vec(),
-            )
-            .await;
-        (
-            status,
-            serde_json::from_slice(&bytes).unwrap_or(Value::Null),
-        )
-    }
-
-    /// Creates and uploads a backup of `pc`, returning its id.
-    async fn back_up(server: &Server, token: &str, pc: &str, content: &[u8]) -> String {
-        let (status, created) = create(server, token, backup_of(pc, content)).await;
-        assert_eq!(status, StatusCode::CREATED, "{created}");
-        let id = created["id"].as_str().unwrap().to_owned();
-        let (status, answer) = upload(server, token, &id, content).await;
-        assert_eq!(status, StatusCode::OK, "{answer}");
-        id
-    }
-
-    async fn register_keys(server: &Server, token: &str, pc: &str, key: char) {
-        let (status, _) = server
-            .send(
-                Method::POST,
-                "/v1/ledger-keys",
-                Some(token),
-                Some(
-                    json!({ "ledger_device_id": pc, "public_keys": [key.to_string().repeat(64)] }),
-                ),
-            )
-            .await;
-        assert_eq!(status, StatusCode::NO_CONTENT);
     }
 
     fn ids(list: &Value) -> Vec<&str> {
@@ -1182,48 +1126,59 @@ mod db_tests {
             .collect()
     }
 
+    /// Anna, signed up on her first PC.
+    async fn anna(server: &Server) -> (NewAccount, Session) {
+        let anna = NewAccount::new("anna");
+        let session = server.sign_up_device(&anna).await;
+        (anna, session)
+    }
+
+    async fn listed(server: &Server, token: &str) -> Value {
+        let (status, list) = server
+            .send(Method::GET, "/v2/backups", Some(token), None)
+            .await;
+        assert_eq!(status, StatusCode::OK, "{list}");
+        list
+    }
+
+    /// A registered PC of `account`.
+    async fn registered(server: &Server, account: &NewAccount, token: &str, name: &str) -> Pc {
+        let mut pc = server.pc(account, name).await;
+        server.register_pc(account, token, &mut pc).await;
+        pc
+    }
+
     #[sqlx::test]
     async fn a_backup_goes_up_and_comes_back_whole(db: PgPool) {
         let server = Server::new(db);
-        let token = server.sign_up("player@example.com").await.access;
+        let (anna, desk) = anna(&server).await;
+        let token = desk.access;
+        let mut pc = registered(&server, &anna, &token, "pc-a").await;
         let content = b"sealed backup bytes";
 
-        let (status, created) = create(&server, &token, backup_of("pc-a", content)).await;
+        let (status, created) = server.create_backup(&token, &mut pc, content, &[]).await;
         assert_eq!(status, StatusCode::CREATED, "{created}");
         assert_eq!(created["status"], "pending");
         let id = created["id"].as_str().unwrap();
-        let path = format!("/v1/backups/{id}");
+        let path = format!("/v2/backups/{id}");
+        let download = format!("{path}/download");
         let (status, _) = server
-            .raw(
-                Method::GET,
-                &format!("{path}/download"),
-                Some(&token),
-                "",
-                Vec::new(),
-            )
+            .raw(Method::GET, &download, Some(&token), "", Vec::new())
             .await;
         assert_eq!(status, StatusCode::CONFLICT, "nothing to download yet");
 
-        let (status, uploaded) = upload(&server, &token, id, content).await;
+        let (status, uploaded) = server.upload(&token, id, content).await;
         assert_eq!(status, StatusCode::OK, "{uploaded}");
         assert_eq!(uploaded["status"], "complete");
         assert_eq!(uploaded["size_bytes"], content.len());
-        let (status, again) = upload(&server, &token, id, content).await;
+        let (status, again) = server.upload(&token, id, content).await;
         assert_eq!(status, StatusCode::CONFLICT, "{again}");
 
-        let (_, list) = server
-            .send(Method::GET, "/v1/backups", Some(&token), None)
-            .await;
+        let list = listed(&server, &token).await;
         assert_eq!(ids(&list), [id]);
         assert_eq!(list[0]["metadata_json"]["source_device_id"], "pc-a");
         let (status, downloaded) = server
-            .raw(
-                Method::GET,
-                &format!("{path}/download"),
-                Some(&token),
-                "",
-                Vec::new(),
-            )
+            .raw(Method::GET, &download, Some(&token), "", Vec::new())
             .await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(downloaded, content);
@@ -1232,20 +1187,23 @@ mod db_tests {
     #[sqlx::test]
     async fn a_backup_that_differs_from_its_checksum_is_dropped(db: PgPool) {
         let server = Server::new(db);
-        let token = server.sign_up("player@example.com").await.access;
-        let mut bad = backup_of("pc-a", b"one");
+        let (anna, desk) = anna(&server).await;
+        let token = desk.access;
+        let mut pc = registered(&server, &anna, &token, "pc-a").await;
+        let mut bad = pc.backup(b"one", &[]);
         bad["checksum"] = json!("not a digest");
-        let (status, _) = create(&server, &token, bad).await;
+        let (status, _) = server
+            .send(Method::POST, "/v2/backups", Some(&token), Some(bad))
+            .await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
-
-        let (_, created) = create(&server, &token, backup_of("pc-a", b"one")).await;
+        let (_, created) = server.create_backup(&token, &mut pc, b"one", &[]).await;
         let id = created["id"].as_str().unwrap();
-        let (status, answer) = upload(&server, &token, id, b"two").await;
+        let (status, answer) = server.upload(&token, id, b"two").await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{answer}");
         let (status, _) = server
             .send(
                 Method::GET,
-                &format!("/v1/backups/{id}"),
+                &format!("/v2/backups/{id}"),
                 Some(&token),
                 None,
             )
@@ -1256,25 +1214,30 @@ mod db_tests {
     #[sqlx::test]
     async fn one_upload_at_a_time_and_a_pause_between_backups_of_a_pc(db: PgPool) {
         let server = Server::new(db);
-        let token = server.sign_up("player@example.com").await.access;
-        register_keys(&server, &token, "pc-a", 'a').await;
-        register_keys(&server, &token, "pc-b", 'b').await;
+        let (anna, desk) = anna(&server).await;
+        let token = desk.access;
+        let mut a = registered(&server, &anna, &token, "pc-a").await;
+        let mut b = registered(&server, &anna, &token, "pc-b").await;
 
-        let (_, lost) = create(&server, &token, backup_of("pc-a", b"one")).await;
-        let (status, answer) = create(&server, &token, backup_of("pc-b", b"two")).await;
+        let (_, lost) = server.create_backup(&token, &mut a, b"one", &[]).await;
+        let (status, answer) = server.create_backup(&token, &mut b, b"two", &[]).await;
         assert_eq!(status, StatusCode::CONFLICT, "{answer}");
         assert_eq!(
             error_of(&answer).1,
             "a backup upload is already pending for this account"
         );
         // The PC starting again lost its upload, which the new one replaces.
-        let (status, pending) = create(&server, &token, backup_of("pc-a", b"one")).await;
+        let (status, pending) = server.create_backup(&token, &mut a, b"one", &[]).await;
         assert_eq!(status, StatusCode::CREATED, "{pending}");
-        let (status, _) = upload(&server, &token, lost["id"].as_str().unwrap(), b"one").await;
+        let (status, _) = server
+            .upload(&token, lost["id"].as_str().unwrap(), b"one")
+            .await;
         assert_eq!(status, StatusCode::NOT_FOUND);
 
-        upload(&server, &token, pending["id"].as_str().unwrap(), b"one").await;
-        let (status, answer) = create(&server, &token, backup_of("pc-a", b"two")).await;
+        server
+            .upload(&token, pending["id"].as_str().unwrap(), b"one")
+            .await;
+        let (status, answer) = server.create_backup(&token, &mut a, b"two", &[]).await;
         assert_eq!(status, StatusCode::CONFLICT, "{answer}");
         assert_eq!(
             error_of(&answer),
@@ -1283,7 +1246,7 @@ mod db_tests {
         // It says when it takes the next, so a device need not try before.
         let left = answer["error"]["retry_after_secs"].as_i64().unwrap();
         assert!((1..=15 * 60).contains(&left), "{left}");
-        let (status, answer) = create(&server, &token, backup_of("pc-b", b"two")).await;
+        let (status, answer) = server.create_backup(&token, &mut b, b"two", &[]).await;
         assert_eq!(
             status,
             StatusCode::CREATED,
@@ -1301,7 +1264,7 @@ mod db_tests {
     ) -> impl Future<Output = StatusCode> + Send + 'static {
         let request = Request::builder()
             .method(Method::PUT)
-            .uri(format!("/v1/backups/{id}/content"))
+            .uri(format!("/v2/backups/{id}/content"))
             .header(AUTHORIZATION, format!("Bearer {token}"))
             .header(CONTENT_TYPE, "application/octet-stream")
             .header(CONTENT_LENGTH, 3)
@@ -1314,10 +1277,11 @@ mod db_tests {
     #[sqlx::test]
     async fn an_upload_that_broke_off_holds_up_no_other_pc(db: PgPool) {
         let server = Server::new(db);
-        let token = server.sign_up("player@example.com").await.access;
-        register_keys(&server, &token, "pc-a", 'a').await;
-        register_keys(&server, &token, "pc-b", 'b').await;
-        let (_, lost) = create(&server, &token, backup_of("pc-a", b"one")).await;
+        let (anna, desk) = anna(&server).await;
+        let token = desk.access;
+        let mut a = registered(&server, &anna, &token, "pc-a").await;
+        let mut b = registered(&server, &anna, &token, "pc-b").await;
+        let (_, lost) = server.create_backup(&token, &mut a, b"one", &[]).await;
         let body = Body::from_stream(stream::iter([
             Ok(Bytes::from_static(b"o")),
             Err(std::io::Error::other("the connection broke")),
@@ -1325,17 +1289,18 @@ mod db_tests {
         let status = send_body(&server, &token, lost["id"].as_str().unwrap(), body).await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
 
-        let (status, answer) = create(&server, &token, backup_of("pc-b", b"two")).await;
+        let (status, answer) = server.create_backup(&token, &mut b, b"two", &[]).await;
         assert_eq!(status, StatusCode::CREATED, "{answer}");
     }
 
     #[sqlx::test]
     async fn an_upload_whose_device_went_away_holds_up_no_other_pc(db: PgPool) {
         let server = Server::new(db);
-        let token = server.sign_up("player@example.com").await.access;
-        register_keys(&server, &token, "pc-a", 'a').await;
-        register_keys(&server, &token, "pc-b", 'b').await;
-        let (_, lost) = create(&server, &token, backup_of("pc-a", b"one")).await;
+        let (anna, desk) = anna(&server).await;
+        let token = desk.access;
+        let mut a = registered(&server, &anna, &token, "pc-a").await;
+        let mut b = registered(&server, &anna, &token, "pc-b").await;
+        let (_, lost) = server.create_backup(&token, &mut a, b"one", &[]).await;
         // A body that never ends, which says when the upload reads it.
         let (reading, read) = tokio::sync::oneshot::channel();
         let body = Body::from_stream(stream::once(async move {
@@ -1353,19 +1318,22 @@ mod db_tests {
         upload.abort();
         assert!(upload.await.unwrap_err().is_cancelled());
 
-        let (status, answer) = create(&server, &token, backup_of("pc-b", b"two")).await;
+        let (status, answer) = server.create_backup(&token, &mut b, b"two", &[]).await;
         assert_eq!(status, StatusCode::CREATED, "{answer}");
     }
 
     #[sqlx::test]
     async fn a_backup_whose_content_never_started_goes_with_the_next_upload(db: PgPool) {
         let server = Server::new(db);
-        let token = server.sign_up("player@example.com").await.access;
+        let (anna, desk) = anna(&server).await;
+        let token = desk.access;
+        let mut a = registered(&server, &anna, &token, "pc-a").await;
+        let mut b = registered(&server, &anna, &token, "pc-b").await;
         let content = b"sealed backup bytes";
-        let (status, _) = create(&server, &token, backup_of("pc-a", content)).await;
+        let (status, _) = server.create_backup(&token, &mut a, content, &[]).await;
         assert_eq!(status, StatusCode::CREATED);
         // One that may still get its content holds the others up.
-        let (status, _) = create(&server, &token, backup_of("pc-b", content)).await;
+        let (status, _) = server.create_backup(&token, &mut b, content, &[]).await;
         assert_eq!(status, StatusCode::CONFLICT);
 
         sqlx::query("UPDATE cloud_backups SET uploaded_at = NOW() - make_interval(secs => $1)")
@@ -1373,23 +1341,22 @@ mod db_tests {
             .execute(&server.db)
             .await
             .unwrap();
-        let (status, answer) = create(&server, &token, backup_of("pc-b", content)).await;
+        let (status, answer) = server.create_backup(&token, &mut b, content, &[]).await;
         assert_eq!(status, StatusCode::CREATED, "{answer}");
     }
 
     #[sqlx::test]
     async fn a_backup_over_the_size_limit_is_refused(db: PgPool) {
         let server = Server::new(db);
-        let token = server.sign_up("player@example.com").await.access;
+        let (anna, desk) = anna(&server).await;
+        let token = desk.access;
+        let mut pc = registered(&server, &anna, &token, "pc-a").await;
         let content = vec![7_u8; 2000];
-        let (_, created) = create(&server, &token, backup_of("pc-a", &content)).await;
+        let (_, created) = server.create_backup(&token, &mut pc, &content, &[]).await;
         let id = created["id"].as_str().unwrap();
-        let (status, answer) = upload(&server, &token, id, &content).await;
+        let (status, answer) = server.upload(&token, id, &content).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{answer}");
-        let (_, list) = server
-            .send(Method::GET, "/v1/backups", Some(&token), None)
-            .await;
-        assert_eq!(list, json!([]));
+        assert_eq!(listed(&server, &token).await, json!([]));
     }
 
     #[sqlx::test]
@@ -1398,18 +1365,17 @@ mod db_tests {
             config.max_complete_backups_per_account = 2;
             config.min_backup_interval_secs = 0;
         });
-        let token = server.sign_up("player@example.com").await.access;
-        register_keys(&server, &token, "pc-a", 'a').await;
-        register_keys(&server, &token, "pc-b", 'b').await;
+        let (anna, desk) = anna(&server).await;
+        let token = desk.access;
+        let mut a = server.pc(&anna, "pc-a").await;
+        let mut b = server.pc(&anna, "pc-b").await;
 
-        back_up(&server, &token, "pc-a", b"a1").await;
-        let b1 = back_up(&server, &token, "pc-b", b"b1").await;
-        back_up(&server, &token, "pc-a", b"a2").await;
-        let a3 = back_up(&server, &token, "pc-a", b"a3").await;
+        server.back_up(&anna, &token, &mut a, b"a1").await;
+        let b1 = server.back_up(&anna, &token, &mut b, b"b1").await;
+        server.back_up(&anna, &token, &mut a, b"a2").await;
+        let a3 = server.back_up(&anna, &token, &mut a, b"a3").await;
 
-        let (_, list) = server
-            .send(Method::GET, "/v1/backups", Some(&token), None)
-            .await;
+        let list = listed(&server, &token).await;
         assert_eq!(ids(&list), [a3.as_str(), b1.as_str()]);
     }
 
@@ -1419,43 +1385,49 @@ mod db_tests {
             config.max_complete_backups_per_account = 4;
             config.min_backup_interval_secs = 0;
         });
-        let token = server.sign_up("player@example.com").await.access;
-        register_keys(&server, &token, "pc", 'a').await;
-        register_keys(&server, &token, "phone", 'b').await;
-        let a1 = back_up(&server, &token, "pc", b"a1").await;
-        let a2 = back_up(&server, &token, "pc", b"a2").await;
-        let mut phone = Vec::new();
+        let (anna, desk) = anna(&server).await;
+        let token = desk.access;
+        let mut pc = server.pc(&anna, "pc").await;
+        let mut phone = server.pc(&anna, "phone").await;
+        let a1 = server.back_up(&anna, &token, &mut pc, b"a1").await;
+        let a2 = server.back_up(&anna, &token, &mut pc, b"a2").await;
+        let mut phones = Vec::new();
         for n in 1..=4 {
-            phone.push(back_up(&server, &token, "phone", format!("p{n}").as_bytes()).await);
+            let content = format!("p{n}");
+            phones.push(
+                server
+                    .back_up(&anna, &token, &mut phone, content.as_bytes())
+                    .await,
+            );
         }
-        let (_, list) = server
-            .send(Method::GET, "/v1/backups", Some(&token), None)
-            .await;
+        let list = listed(&server, &token).await;
         assert_eq!(
             ids(&list),
-            [&phone[3], &phone[2], &a2, &a1].map(String::as_str)
+            [&phones[3], &phones[2], &a2, &a1].map(String::as_str)
         );
     }
 
     #[sqlx::test]
     async fn room_is_made_first_from_a_large_old_backup(db: PgPool) {
         let server = Server::with(db, |config| config.min_backup_interval_secs = 0);
-        let token = server.sign_up("player@example.com").await.access;
-        register_keys(&server, &token, "pc", 'a').await;
-        register_keys(&server, &token, "phone", 'b').await;
+        let (anna, desk) = anna(&server).await;
+        let token = desk.access;
+        let mut pc = server.pc(&anna, "pc").await;
+        let mut phone = server.pc(&anna, "phone").await;
         // Seven small backups of the phone, then two large ones of the pc,
         // pass the 4096 bytes of storage.
         let mut kept = Vec::new();
         for n in 1..=7 {
-            kept.insert(0, back_up(&server, &token, "phone", &[n; 300]).await);
+            kept.insert(
+                0,
+                server.back_up(&anna, &token, &mut phone, &[n; 300]).await,
+            );
         }
-        back_up(&server, &token, "pc", &[8; 1000]).await;
-        kept.insert(0, back_up(&server, &token, "pc", &[9; 1000]).await);
+        server.back_up(&anna, &token, &mut pc, &[8; 1000]).await;
+        kept.insert(0, server.back_up(&anna, &token, &mut pc, &[9; 1000]).await);
         // The older large one of the pc goes, not the oldest backups, the
         // small ones of the phone, nor those of the device with the most.
-        let (_, list) = server
-            .send(Method::GET, "/v1/backups", Some(&token), None)
-            .await;
+        let list = listed(&server, &token).await;
         assert_eq!(
             ids(&list),
             kept.iter().map(String::as_str).collect::<Vec<_>>()
@@ -1465,34 +1437,53 @@ mod db_tests {
     #[sqlx::test]
     async fn a_backup_that_does_not_fit_beside_the_newest_of_every_pc_goes(db: PgPool) {
         let server = Server::with(db, |config| config.min_backup_interval_secs = 0);
-        let token = server.sign_up("player@example.com").await.access;
+        let (anna, desk) = anna(&server).await;
+        let token = desk.access;
         // Four PCs of 1000 bytes each fill most of the 4096 bytes of storage.
         let mut newest = Vec::new();
-        for (n, pc) in (1_u8..).zip(["pc-a", "pc-b", "pc-c", "pc-d"]) {
-            register_keys(&server, &token, pc, 'a').await;
-            newest.insert(0, back_up(&server, &token, pc, &[n; 1000]).await);
+        let mut pcs = Vec::new();
+        for (n, name) in (1_u8..).zip(["pc-a", "pc-b", "pc-c", "pc-d"]) {
+            let mut pc = server.pc(&anna, name).await;
+            newest.insert(0, server.back_up(&anna, &token, &mut pc, &[n; 1000]).await);
+            pcs.push(pc);
         }
 
         // A fifth PC does not fit beside them, and they all stay.
-        register_keys(&server, &token, "pc-e", 'e').await;
-        let (_, created) = create(&server, &token, backup_of("pc-e", &[5; 1000])).await;
+        let mut fifth = registered(&server, &anna, &token, "pc-e").await;
+        let (_, created) = server
+            .create_backup(&token, &mut fifth, &[5; 1000], &[])
+            .await;
         let id = created["id"].as_str().unwrap();
-        let (status, answer) = upload(&server, &token, id, &[5; 1000]).await;
+        let (status, answer) = server.upload(&token, id, &[5; 1000]).await;
         assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE, "{answer}");
         assert_eq!(error_of(&answer).0, "storage_full");
-        let (_, list) = server
-            .send(Method::GET, "/v1/backups", Some(&token), None)
-            .await;
-        assert_eq!(ids(&list), newest);
+        assert_eq!(ids(&listed(&server, &token).await), newest);
 
         // A PC that has a backup there makes room with its own older one.
-        let again = back_up(&server, &token, "pc-a", &[6; 1000]).await;
+        let again = server.back_up(&anna, &token, &mut pcs[0], &[6; 1000]).await;
         newest.pop();
         newest.insert(0, again);
-        let (_, list) = server
-            .send(Method::GET, "/v1/backups", Some(&token), None)
-            .await;
-        assert_eq!(ids(&list), newest);
+        assert_eq!(ids(&listed(&server, &token).await), newest);
+    }
+
+    /// A backup of the account `username` in `status` that names no PC, as
+    /// an app of 0.7 could leave one.
+    async fn stored_backup(server: &Server, username: &str, status: &str) -> String {
+        let id = Uuid::new_v4();
+        sqlx::query(
+            "INSERT INTO cloud_backups (id, account_id, storage_key, checksum, size_bytes,
+                 backup_created_at, status)
+             SELECT $1, id, id::text || '/' || $1::text || '.vaultime.enc', $2, 0, NOW(), $4
+             FROM cloud_accounts WHERE username = $3",
+        )
+        .bind(id)
+        .bind(checksum(b""))
+        .bind(username)
+        .bind(status)
+        .execute(&server.db)
+        .await
+        .unwrap();
+        id.to_string()
     }
 
     #[sqlx::test]
@@ -1501,26 +1492,21 @@ mod db_tests {
             config.max_complete_backups_per_account = 1;
             config.min_backup_interval_secs = 0;
         });
-        let token = server.sign_up("player@example.com").await.access;
-        register_keys(&server, &token, "pc-a", 'a').await;
-        let mut nameless = backup_of("pc-a", b"none");
-        nameless["metadata_json"] = Value::Null;
-        let (_, created) = create(&server, &token, nameless).await;
-        let (status, _) = upload(&server, &token, created["id"].as_str().unwrap(), b"none").await;
-        assert_eq!(status, StatusCode::OK);
+        let (anna, desk) = anna(&server).await;
+        let token = desk.access;
+        let mut pc = registered(&server, &anna, &token, "pc-a").await;
+        stored_backup(&server, "anna", "complete").await;
 
-        back_up(&server, &token, "pc-a", b"a1").await;
-        let a2 = back_up(&server, &token, "pc-a", b"a2").await;
-        let (_, list) = server
-            .send(Method::GET, "/v1/backups", Some(&token), None)
-            .await;
-        assert_eq!(ids(&list), [a2.as_str()]);
+        server.back_up(&anna, &token, &mut pc, b"a1").await;
+        let a2 = server.back_up(&anna, &token, &mut pc, b"a2").await;
+        assert_eq!(ids(&listed(&server, &token).await), [a2.as_str()]);
     }
 
     #[sqlx::test]
     async fn so_many_pcs_keep_backups_until_one_is_deleted(db: PgPool) {
         let server = Server::with(db, |config| config.min_backup_interval_secs = 0);
-        let token = server.sign_up("player@example.com").await.access;
+        let (anna, desk) = anna(&server).await;
+        let token = desk.access;
         // All PCs but the last come in by SQL, as their requests would only
         // take time.
         sqlx::query(
@@ -1541,31 +1527,34 @@ mod db_tests {
         .execute(&server.db)
         .await
         .unwrap();
-        let last = format!("pc-{MAX_DEVICES_PER_ACCOUNT}");
-        register_keys(&server, &token, &last, 'a').await;
-        back_up(&server, &token, &last, b"last").await;
-        register_keys(&server, &token, "pc-new", 'a').await;
-        let (status, answer) = create(&server, &token, backup_of("pc-new", b"new")).await;
+        let mut last = server
+            .pc(&anna, &format!("pc-{MAX_DEVICES_PER_ACCOUNT}"))
+            .await;
+        server.back_up(&anna, &token, &mut last, b"last").await;
+        let mut new = registered(&server, &anna, &token, "pc-new").await;
+        let (status, answer) = server.create_backup(&token, &mut new, b"new", &[]).await;
         assert_eq!(status, StatusCode::CONFLICT, "{answer}");
 
-        // PCs the account backs up go on, and so does a name without keys.
-        back_up(&server, &token, "pc-1", b"again").await;
-        back_up(&server, &token, "unregistered", b"other").await;
+        // PCs the account backs up go on.
+        let mut first = server.pc(&anna, "pc-1").await;
+        server.back_up(&anna, &token, &mut first, b"again").await;
 
         sqlx::query("DELETE FROM cloud_backups WHERE metadata_json->>'source_device_id' = 'pc-2'")
             .execute(&server.db)
             .await
             .unwrap();
-        back_up(&server, &token, "pc-new", b"new").await;
+        server.back_up(&anna, &token, &mut new, b"new").await;
     }
 
     #[sqlx::test]
     async fn another_account_cannot_reach_a_backup(db: PgPool) {
         let server = Server::new(db);
-        let owner = server.sign_up("player@example.com").await.access;
-        let other = server.sign_up("friend@example.com").await.access;
-        let id = back_up(&server, &owner, "pc-a", b"mine").await;
-        let path = format!("/v1/backups/{id}");
+        let (anna, desk) = anna(&server).await;
+        let owner = desk.access;
+        let other = server.sign_up_device(&NewAccount::new("ben")).await.access;
+        let mut pc = server.pc(&anna, "pc-a").await;
+        let id = server.back_up(&anna, &owner, &mut pc, b"mine").await;
+        let path = format!("/v2/backups/{id}");
 
         let (status, _) = server.send(Method::GET, &path, Some(&other), None).await;
         assert_eq!(status, StatusCode::NOT_FOUND);
@@ -1579,45 +1568,18 @@ mod db_tests {
             )
             .await;
         assert_eq!(status, StatusCode::NOT_FOUND);
-        let (_, list) = server
-            .send(Method::GET, "/v1/backups", Some(&other), None)
-            .await;
-        assert_eq!(list, json!([]));
+        assert_eq!(listed(&server, &other).await, json!([]));
         let (status, _) = server.send(Method::GET, &path, Some(&owner), None).await;
         assert_eq!(status, StatusCode::OK);
-    }
-
-    /// A backup of the account `username` in `status`, as the uploads of 0.8
-    /// leave one.
-    async fn stored_backup(server: &Server, username: &str, status: &str) -> String {
-        let id = Uuid::new_v4();
-        sqlx::query(
-            "INSERT INTO cloud_backups (id, account_id, storage_key, checksum, size_bytes,
-                 backup_created_at, status)
-             SELECT $1, id, id::text || '/' || $1::text || '.vaultime.enc', $2, 0, NOW(), $4
-             FROM cloud_accounts WHERE username = $3",
-        )
-        .bind(id)
-        .bind(checksum(b""))
-        .bind(username)
-        .bind(status)
-        .execute(&server.db)
-        .await
-        .unwrap();
-        id.to_string()
     }
 
     #[sqlx::test]
     async fn an_unfinished_backup_stays_while_an_upload_runs(db: PgPool) {
         let server = Server::new(db);
-        let anna = NewAccount::new("anna");
-        let pc = server.sign_up_device(&anna).await;
+        let (anna, pc) = anna(&server).await;
         let pending = stored_backup(&server, "anna", "pending").await;
         let complete = stored_backup(&server, "anna", "complete").await;
-        let account = sqlx::query_scalar::<_, Uuid>("SELECT id FROM cloud_accounts")
-            .fetch_one(&server.db)
-            .await
-            .unwrap();
+        let account = server.account_id("anna").await;
         let (pending, complete) = (
             format!("/v2/backups/{pending}"),
             format!("/v2/backups/{complete}"),
@@ -1637,14 +1599,9 @@ mod db_tests {
     #[sqlx::test]
     async fn a_device_reads_backups_and_deletes_only_what_the_account_signs(db: PgPool) {
         let server = Server::new(db);
-        let anna = NewAccount::new("anna");
-        let pc = server.sign_up_device(&anna).await;
+        let (anna, pc) = anna(&server).await;
         let backup = stored_backup(&server, "anna", "complete").await;
-        let (status, list) = server
-            .send(Method::GET, "/v2/backups", Some(&pc.access), None)
-            .await;
-        assert_eq!(status, StatusCode::OK, "{list}");
-        assert_eq!(ids(&list), [backup.as_str()]);
+        assert_eq!(ids(&listed(&server, &pc.access).await), [backup.as_str()]);
         let path = format!("/v2/backups/{backup}");
         let (status, _) = server
             .send(Method::GET, &path, Some(&pc.access), None)
@@ -1661,10 +1618,7 @@ mod db_tests {
         assert_eq!(status, StatusCode::FORBIDDEN);
         let (status, answer) = server.delete_signed(&anna, &pc.access, &path).await;
         assert_eq!(status, StatusCode::NO_CONTENT, "{answer}");
-        let (_, list) = server
-            .send(Method::GET, "/v2/backups", Some(&pc.access), None)
-            .await;
-        assert_eq!(list, json!([]));
+        assert_eq!(listed(&server, &pc.access).await, json!([]));
 
         // Sessions of 0.7 and of 0.8 each keep to their own routes.
         let old = server.sign_up("old@example.com").await;

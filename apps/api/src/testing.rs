@@ -136,7 +136,167 @@ impl NewAccount {
     }
 }
 
+/// A PC of an account of 0.8 that backs up as the app does: with its own
+/// writer key, each backup bringing its ledger one entry on.
+pub struct Pc {
+    pub name: String,
+    writer: SigningKey,
+    account_id: Uuid,
+    /// The newest entry of its ledger the server holds, 0 before the account
+    /// registered it.
+    head: i64,
+}
+
+impl Pc {
+    pub fn new(name: &str, account_id: Uuid) -> Self {
+        let seed: [u8; 32] = Sha256::digest(format!("writer {name}").as_bytes()).into();
+        Self {
+            name: name.to_owned(),
+            writer: SigningKey::from_bytes(&seed),
+            account_id,
+            head: 0,
+        }
+    }
+
+    pub fn writer_key(&self) -> String {
+        hex::encode(self.writer.verifying_key().to_bytes())
+    }
+
+    fn entry(&self, sequence: i64) -> String {
+        hex::encode(Sha256::digest(
+            format!("{} {sequence}", self.name).as_bytes(),
+        ))
+    }
+
+    /// What the account signs to let this PC write from its first entry on.
+    pub fn registration(&self) -> Value {
+        json!({
+            "ledger_device_id": self.name, "writer_key": self.writer_key(),
+            "head_sequence": 1, "head_hash": self.entry(1),
+        })
+    }
+
+    /// A backup of `content` that brings the ledger one entry on, naming
+    /// `blob_ids` as its artwork.
+    pub fn backup(&self, content: &[u8], blob_ids: &[String]) -> Value {
+        let checksum = hex::encode(Sha256::digest(content));
+        let (base, head) = (self.head, self.head + 1);
+        let message = format!(
+            "vaultime backup v1\n{}\n{}\n{base}:{}\n{head}:{}\n{checksum}",
+            self.account_id,
+            self.name,
+            self.entry(base),
+            self.entry(head)
+        );
+        json!({
+            "label": "Evening",
+            "checksum": checksum,
+            "backup_created_at": "2026-12-02T20:00:00Z",
+            "metadata_json": { "source_device_id": self.name },
+            "blob_ids": blob_ids,
+            "ledger_device_id": self.name,
+            "writer_key": self.writer_key(),
+            "base_sequence": base,
+            "base_hash": self.entry(base),
+            "head_sequence": head,
+            "head_hash": self.entry(head),
+            "writer_signature": hex::encode(self.writer.sign(message.as_bytes()).to_bytes()),
+        })
+    }
+}
+
 impl Server {
+    /// The id of the account `username`.
+    pub async fn account_id(&self, username: &str) -> Uuid {
+        sqlx::query_scalar("SELECT id FROM cloud_accounts WHERE username = $1")
+            .bind(username)
+            .fetch_one(&self.db)
+            .await
+            .unwrap()
+    }
+
+    /// A PC of `account`, not registered yet.
+    pub async fn pc(&self, account: &NewAccount, name: &str) -> Pc {
+        Pc::new(
+            name,
+            self.account_id(&account.username().to_lowercase()).await,
+        )
+    }
+
+    /// Lets `pc` back up, a change `account` signs on the device of `token`.
+    pub async fn register_pc(&self, account: &NewAccount, token: &str, pc: &mut Pc) {
+        let (status, answer) = self
+            .change(
+                account,
+                token,
+                Method::POST,
+                "/v2/writers",
+                &pc.registration(),
+            )
+            .await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{answer}");
+        pc.head = 1;
+    }
+
+    /// Creates a backup of `content` of `pc` from the device of `token`.
+    pub async fn create_backup(
+        &self,
+        token: &str,
+        pc: &mut Pc,
+        content: &[u8],
+        blob_ids: &[String],
+    ) -> (StatusCode, Value) {
+        let (status, answer) = self
+            .send(
+                Method::POST,
+                "/v2/backups",
+                Some(token),
+                Some(pc.backup(content, blob_ids)),
+            )
+            .await;
+        if status == StatusCode::CREATED {
+            pc.head += 1;
+        }
+        (status, answer)
+    }
+
+    /// Sends `content` as the content of the backup `id`.
+    pub async fn upload(&self, token: &str, id: &str, content: &[u8]) -> (StatusCode, Value) {
+        let (status, bytes) = self
+            .raw(
+                Method::PUT,
+                &format!("/v2/backups/{id}/content"),
+                Some(token),
+                "application/octet-stream",
+                content.to_vec(),
+            )
+            .await;
+        (
+            status,
+            serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+        )
+    }
+
+    /// Backs `content` up as `pc`, registering it first if need be, and
+    /// returns the backup's id.
+    pub async fn back_up(
+        &self,
+        account: &NewAccount,
+        token: &str,
+        pc: &mut Pc,
+        content: &[u8],
+    ) -> String {
+        if pc.head == 0 {
+            self.register_pc(account, token, pc).await;
+        }
+        let (status, created) = self.create_backup(token, pc, content, &[]).await;
+        assert_eq!(status, StatusCode::CREATED, "{created}");
+        let id = created["id"].as_str().unwrap().to_owned();
+        let (status, answer) = self.upload(token, &id, content).await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        id
+    }
+
     /// Open sign-ups and the limits of `Config::for_tests`.
     pub fn new(db: PgPool) -> Self {
         Self::with(db, |_| {})
