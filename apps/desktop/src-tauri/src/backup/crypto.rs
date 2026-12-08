@@ -92,7 +92,7 @@ pub fn encrypt_padded(
 
 /// The bound scheme without padding, which `open_file` still reads.
 #[cfg(test)]
-fn encrypt_bound(
+pub(crate) fn encrypt_bound(
     input_path: &Path,
     output_path: &Path,
     key: &[u8; BACKUP_KEY_BYTES],
@@ -119,6 +119,9 @@ pub fn artwork_context(account: &str, blob_id: &str) -> String {
 pub struct Opener<'a> {
     pub key: &'a [u8; BACKUP_KEY_BYTES],
     pub context: &'a str,
+    /// What a file sealed before devices went by tags is bound to, its PC
+    /// named by id, where that differs from `context`.
+    pub before_tags: Option<&'a str>,
     pub legacy: Option<&'a [u8; BACKUP_KEY_BYTES]>,
 }
 
@@ -179,6 +182,7 @@ pub fn decrypt_file(
     let opener = Opener {
         key,
         context: "",
+        before_tags: None,
         legacy: Some(key),
     };
     open_file(input_path, output_path, &opener)
@@ -207,7 +211,8 @@ pub fn open_file(input_path: &Path, output_path: &Path, opener: &Opener) -> Resu
         })?;
         (legacy, AAD_V2.to_vec())
     } else if &magic == MAGIC_V3 {
-        (opener.key, [AAD_V3, opener.context.as_bytes()].concat())
+        let context = opener.before_tags.unwrap_or(opener.context);
+        (opener.key, [AAD_V3, context.as_bytes()].concat())
     } else {
         return Err(VaultimeError::Backup(
             "the backup has an unknown encryption header".into(),
@@ -697,6 +702,7 @@ mod tests {
                 &Opener {
                     key,
                     context,
+                    before_tags: None,
                     legacy: Some(&KEY),
                 },
             )
@@ -722,6 +728,7 @@ mod tests {
         let by = Opener {
             key: &KEY,
             context,
+            before_tags: None,
             legacy: None,
         };
         open_file(sealed, opened, &by)?;
@@ -777,6 +784,7 @@ mod tests {
         let mut opener = Opener {
             key: &new,
             context: "anything",
+            before_tags: None,
             legacy: Some(&KEY),
         };
         open_file(&sealed, &out, &opener).unwrap();

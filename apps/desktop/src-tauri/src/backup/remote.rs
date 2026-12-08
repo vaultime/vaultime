@@ -167,12 +167,17 @@ pub struct RemoteBackupRecord {
 
 impl RemoteBackupRecord {
     /// What the backup file is bound to, empty for one of 0.7: the PC as
-    /// the server names it, by its tag or, before tags, its id.
-    fn context(&self, account: &str) -> String {
-        let pc = self
+    /// the server names it, by its tag or, before tags, its id. With
+    /// `known`, as a file sealed before tags is, by the id it names.
+    fn context(&self, account: &str, known: Option<&Known>) -> String {
+        let listed = self
             .metadata_json
             .as_ref()
             .and_then(|metadata| metadata.get(SOURCE_PC_FIELD)?.as_str());
+        let pc = match known {
+            Some(known) => listed.and_then(|pc| known.id_of(pc)),
+            None => listed,
+        };
         match (pc, self.head_sequence, self.head_hash.as_deref()) {
             (Some(pc), Some(sequence), Some(hash)) => {
                 crypto::backup_context(account, pc, (sequence, hash))
@@ -371,6 +376,27 @@ impl Keys {
         let opener = Opener {
             key: &self.encrypt,
             context: &context,
+            before_tags: None,
+            legacy: self.legacy.as_deref(),
+        };
+        crypto::open_file(sealed, plain, &opener)
+    }
+
+    /// Opens the archive of `backup`, also one sealed before devices went by
+    /// tags, which is bound to its PC's id, as far as `known` names it.
+    fn open_backup(
+        &self,
+        sealed: &Path,
+        plain: &Path,
+        backup: &RemoteBackupRecord,
+        known: &Known,
+    ) -> Result<()> {
+        let context = backup.context(&self.account, None);
+        let before_tags = backup.context(&self.account, Some(known));
+        let opener = Opener {
+            key: &self.encrypt,
+            context: &context,
+            before_tags: Some(before_tags.as_str()).filter(|before| *before != context),
             legacy: self.legacy.as_deref(),
         };
         crypto::open_file(sealed, plain, &opener)
@@ -923,13 +949,14 @@ pub fn restore_remote_backup(
     let staging_dir = create_staging_dir(&app_context.app_dir, "restore")?;
 
     let result = (|| {
-        let (mut backup, extracted_dir) = fetch_backup(cloud, backup_id, &staging_dir)?;
+        let known = Known::of(db, &cloud.0.key)?;
+        let (mut backup, extracted_dir) = fetch_backup(cloud, backup_id, &staging_dir, &known)?;
         let index = read_artwork_index(&extracted_dir)?;
         fs::remove_file(extracted_dir.join(ARTWORK_INDEX_FILE)).map_err(map_backup_io)?;
         put_in_place(cloud, &extracted_dir, &index)?;
         let missed = missed_in(&extracted_dir, &index)?;
         let names = cloud.0.key.names_key();
-        open_record(&mut backup, &names, &Known::of(db, &cloud.0.key)?);
+        open_record(&mut backup, &names, &known);
 
         // The manifest check in the import confirms every artwork file too.
         let local_summary = super::import_backup(
@@ -976,6 +1003,7 @@ pub(crate) fn fetch_backup(
     cloud: &Cloud,
     backup_id: &str,
     staging_dir: &Path,
+    known: &Known,
 ) -> Result<(RemoteBackupRecord, PathBuf)> {
     // The id comes from the server and ends up in request paths.
     let backup_id = uuid::Uuid::parse_str(backup_id)
@@ -1002,9 +1030,7 @@ pub(crate) fn fetch_backup(
     }
 
     let decrypted_archive_path = staging_dir.join("backup.zip");
-    keys.open(&archive_path, &decrypted_archive_path, |account| {
-        backup.context(account)
-    })?;
+    keys.open_backup(&archive_path, &decrypted_archive_path, &backup, known)?;
 
     let extracted_dir = staging_dir.join("extracted");
     extract_archive(&decrypted_archive_path, &extracted_dir)?;
@@ -1816,6 +1842,49 @@ mod tests {
             .map(|image| (image.path.as_str(), image.blob_id.as_str(), image.bytes))
             .collect();
         assert_eq!(noted, [(path.as_str(), blob_id.as_str(), 5)]);
+    }
+
+    #[test]
+    fn pre_tag_backup_opens() {
+        use crate::cloud::fake::serve_bytes;
+        use crate::cloud::keys::AccountKey;
+
+        let root = crate::test_support::scratch("before-tags");
+        let folder = root.join("backup");
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("vaultime.db"), b"database").unwrap();
+        let (zip, sealed) = (root.join("backup.zip"), root.join("backup.enc"));
+        create_archive(&folder, &zip, |_| true).unwrap();
+        let key = AccountKey::new().unwrap();
+        let head = "ab".repeat(32);
+        // Sealed for the PC by its id, which the server then moved to its tag.
+        let by_id = crypto::backup_context("account-1", "desk", (3, &head));
+        crypto::encrypt_bound(&zip, &sealed, &key.backup_key(), &by_id).unwrap();
+        let tags = Tags::of(&key);
+        let id = uuid::Uuid::new_v4().to_string();
+        let record = json!({
+            "id": id, "label": null, "storage_key": "k",
+            "checksum": hash_file(&sealed).unwrap().1, "size_bytes": 1,
+            "backup_created_at": "2026-12-02T12:00:00Z", "uploaded_at": "2026-12-02T12:00:00Z",
+            "status": "complete", "client_device_id": null,
+            "metadata_json": { SOURCE_PC_FIELD: tags.tag("desk") },
+            "writer_key": "cd".repeat(32), "head_sequence": 3, "head_hash": head,
+        });
+        let (address, served) = serve_bytes(vec![
+            ("200 OK", record.to_string().into_bytes()),
+            ("200 OK", fs::read(&sealed).unwrap()),
+        ]);
+        let online = crate::cloud::fake::signed_in(&address, "account-1", &key);
+        let known = Known::new(tags, ["desk".to_owned()]);
+        let staging = root.join("staging");
+        fs::create_dir_all(&staging).unwrap();
+
+        let (_, extracted) = fetch_backup(&Cloud(&online), &id, &staging, &known).unwrap();
+        served.join().unwrap();
+        assert_eq!(
+            fs::read(extracted.join("vaultime.db")).unwrap(),
+            b"database"
+        );
     }
 
     #[test]

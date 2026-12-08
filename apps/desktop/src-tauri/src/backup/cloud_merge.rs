@@ -189,7 +189,8 @@ pub fn preview_cloud_merge(
     trust_new_keys: bool,
 ) -> Result<MergePreview> {
     let _staging = staging();
-    let preview = staged(app_context, cloud, backup_id).and_then(|(folder, source)| {
+    let known = Known::of(db, &cloud.0.key)?;
+    let preview = staged(app_context, cloud, backup_id, &known).and_then(|(folder, source)| {
         let registered = registered_keys_of(cloud, &source)?;
         let preview =
             merge::preview_from_cloud(db, app_context, &folder, trust_new_keys, &registered)?;
@@ -214,7 +215,7 @@ pub fn merge_cloud_backup(
     trust_new_keys: bool,
 ) -> Result<MergeSummary> {
     let _staging = staging();
-    let (folder, source) = staged(app_context, cloud, backup_id)?;
+    let (folder, source) = staged(app_context, cloud, backup_id, &Known::of(db, &cloud.0.key)?)?;
     let registered = registered_keys_of(cloud, &source)?;
     let fetch = |folder: &Path, paths: &[String]| remote::fetch_artwork(db, cloud, folder, paths);
     let summary = merge::apply_from_cloud(
@@ -292,7 +293,7 @@ pub fn merge_due_cloud_backups(
                 asset_manager,
                 app_context,
                 cloud,
-                (&registered, known.tags()),
+                (&registered, &known),
                 pc,
             ) {
                 kept.extend(retry.map(|retry| (merge.clone(), retry)));
@@ -320,16 +321,17 @@ fn merge_one(
     asset_manager: &AssetManager,
     app_context: &AppContext,
     cloud: &Cloud,
-    (registered, tags): (&HashMap<String, HashSet<String>>, &Tags),
+    (registered, known): (&HashMap<String, HashSet<String>>, &Known),
     pc: CloudPc,
 ) -> Option<(AutoMerge, Option<Retry>)> {
+    let tags = known.tags();
     if staging_folder(app_context, &pc.backup_id)
         .is_ok_and(|folder| PREVIEWS.shows(&folder.join("backup")))
     {
         return None;
     }
     let before = Standing::of(db);
-    let merged = staged(app_context, cloud, &pc.backup_id).and_then(|(folder, source)| {
+    let merged = staged(app_context, cloud, &pc.backup_id, known).and_then(|(folder, source)| {
         // The listing names the PC its uploader gave. The keys go by the PC
         // the backup itself names, and the two have to agree.
         if !tags.names(&pc.device_id, &source) {
@@ -406,7 +408,12 @@ pub(crate) fn automatic_choices(preview: &MergePreview) -> Vec<GameChoice> {
 /// The folder of the downloaded cloud backup `backup_id` and the PC it is
 /// of, downloaded first unless an open preview shows it, so a copy that a
 /// failed let-go left behind, maybe in part, is never taken.
-fn staged(app_context: &AppContext, cloud: &Cloud, backup_id: &str) -> Result<(PathBuf, String)> {
+fn staged(
+    app_context: &AppContext,
+    cloud: &Cloud,
+    backup_id: &str,
+    known: &Known,
+) -> Result<(PathBuf, String)> {
     let folder = staging_folder(app_context, backup_id)?;
     let backup = folder.join("backup");
     if !(PREVIEWS.shows(&backup) && backup.is_dir()) {
@@ -416,7 +423,7 @@ fn staged(app_context: &AppContext, cloud: &Cloud, backup_id: &str) -> Result<(P
             VaultimeError::Backup(format!("failed to stage the backup: {error}"))
         })?;
         let fetched =
-            remote::fetch_backup(cloud, backup_id, &download).and_then(|(_, extracted)| {
+            remote::fetch_backup(cloud, backup_id, &download, known).and_then(|(_, extracted)| {
                 fs::rename(&extracted, &backup).map_err(|error| {
                     VaultimeError::Backup(format!("failed to stage the backup: {error}"))
                 })
@@ -1173,8 +1180,17 @@ mod tests {
 
         let assets = AssetManager::new(folder.join(crate::constants::ASSET_CACHE_DIR));
         let db = database();
-        let tags = Tags::of(&online.key);
-        let merge = |pc| merge_one(&db, &assets, &context, &cloud, (&HashMap::new(), &tags), pc);
+        let known = Known::new(Tags::of(&online.key), Vec::new());
+        let merge = |pc| {
+            merge_one(
+                &db,
+                &assets,
+                &context,
+                &cloud,
+                (&HashMap::new(), &known),
+                pc,
+            )
+        };
         assert_eq!(merge(pc.clone()), None);
         assert!(held.join(crate::backup::BACKUP_MANIFEST_FILE).is_file());
 
