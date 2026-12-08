@@ -293,6 +293,21 @@ pub fn record_checkpoint(
     })
 }
 
+/// Refuses a write to a session that is gone or closed, after whose end only
+/// corrections may follow.
+fn ensure_open(conn: &Connection, session_id: &str) -> Result<()> {
+    let open: Option<bool> = conn
+        .prepare_cached("SELECT ended_at_wall IS NULL FROM sessions WHERE id = ?1")?
+        .query_row([session_id], |row| row.get(0))
+        .optional()?;
+    if open != Some(true) {
+        return Err(VaultimeError::Tracking(
+            "session not found or already closed".into(),
+        ));
+    }
+    Ok(())
+}
+
 /// Marks a session as suspicious and records the reason in the event log.
 pub fn flag_session_suspicious(
     db: &Database,
@@ -305,6 +320,7 @@ pub fn flag_session_suspicious(
     let event_time_wall = integrity::now_timestamp();
 
     db.with_transaction(|conn| {
+        ensure_open(conn, session_id)?;
         let updated = conn.execute(
             "UPDATE sessions
                  SET integrity_status = ?1
@@ -348,6 +364,7 @@ pub fn record_tracking_gap(
     // The event and its pin go in together, so a failed pin cannot leave an
     // event that the next tick records a second time.
     db.with_transaction(|conn| {
+        ensure_open(conn, session_id)?;
         integrity::append_session_event(
             conn,
             session_id,
@@ -1285,6 +1302,23 @@ mod tests {
 
         let updated = get_session(&db, &session.id).unwrap();
         assert_eq!(updated.integrity_status, integrity::STATUS_SUSPICIOUS);
+    }
+
+    #[test]
+    fn closed_session_takes_no_flag_or_pause() {
+        let db = test_db();
+        let game_id = seed_game(&db);
+        let session = create_session(&db, &game_id, DEV_ID).unwrap();
+        end_session(&db, &session.id, 0, 0, 0, integrity::STATUS_LOCAL).unwrap();
+
+        let flagged = flag_session_suspicious(&db, &session.id, 0, 0, 0, "test_reason");
+        assert!(flagged.is_err());
+        let paused = record_tracking_gap(&db, &session.id, 0, 60_000, 60_000, chrono::Utc::now());
+        assert!(paused.is_err());
+        // Nothing followed its end, so it still passes its check.
+        let closed = get_session(&db, &session.id).unwrap();
+        assert_eq!(closed.integrity_status, integrity::STATUS_LOCAL);
+        assert!(flag_session_suspicious(&db, "gone", 0, 0, 0, "test_reason").is_err());
     }
 
     #[test]
