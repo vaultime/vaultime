@@ -9,7 +9,8 @@
 //! to the folder the player picked, the others stay in the data folder, so
 //! a drive that is away or slow never holds up a merge, a paired device or
 //! quitting, whose backup the next daily one carries over. Which backup is
-//! newer goes by its place in line, never by a clock that can be set back.
+//! newer goes by its place in line, never by a clock that can be set back,
+//! and how old one is by the clock that counts through sleep where it can.
 
 use std::collections::HashMap;
 use std::fs;
@@ -37,6 +38,7 @@ use crate::db::models::BackupSnapshot;
 use crate::db::repo::{backup_snapshots, settings};
 use crate::error::{Result, VaultimeError};
 use crate::integrity;
+use crate::platform::clock::SinceBoot;
 
 /// A sort of automatic backup: its folder name prefix, how many are kept and
 /// its label in the backup history.
@@ -154,6 +156,20 @@ thread_local! {
 /// When the last daily check failed and why, by the data folder of the
 /// app, until a later one gets through, for the backup history to show.
 static FAILED: LazyLock<Mutex<HashMap<PathBuf, (String, String)>>> = LazyLock::new(Mutex::default);
+
+/// When each automatic backup written in this run finished, by its folder,
+/// so how old it is goes by the clock that counts from the start of the
+/// device through sleep and never jumps. One from an earlier run, or from a
+/// system without that clock, goes by the time of its manifest, see
+/// `finished_ago`.
+static FINISHED: LazyLock<Mutex<HashMap<PathBuf, SinceBoot>>> = LazyLock::new(Mutex::default);
+
+/// When the newest daily backup or backup on quit of this run finished,
+/// with the PC it names, by the data folder of the app, for quitting, which
+/// reads no folder the player picked. A restore forgets it, as the backup
+/// history then is that of the backup it restored.
+static DAILY_FINISHED: LazyLock<Mutex<HashMap<PathBuf, (String, SinceBoot)>>> =
+    LazyLock::new(Mutex::default);
 
 /// Held while a new automatic backup takes its place in line.
 static IN_LINE: Mutex<()> = Mutex::new(());
@@ -278,17 +294,15 @@ fn back_up(
     };
     let device = this_pc()?;
     let data = app_context.app_dir.join(AUTO_BACKUP_DIR);
-    // Quitting reads no folder the player picked, so the history says when
-    // the newest daily backup was made, wherever it went.
+    // Quitting reads no folder the player picked, so this run, else the
+    // history, says when the newest daily backup was made, wherever it went.
     let (enabled, picked, made_lately) = if quitting {
         let Some(_ledger) = free_ledger(db) else {
             return skipped();
         };
-        (
-            enabled(db)?,
-            data.clone(),
-            noted_within(db, &device, min_age),
-        )
+        let made_lately = daily_finished_within(&app_context.app_dir, &device, min_age)
+            .unwrap_or_else(|| noted_within(db, &device, min_age));
+        (enabled(db)?, data.clone(), made_lately)
     } else {
         (enabled(db)?, folder(db, &app_context.app_dir)?, false)
     };
@@ -338,7 +352,7 @@ fn back_up(
     // once it is back.
     let (made, copied) = match &due {
         Due::Taken(taken) => {
-            let made = write_daily(db, &folder, taken, quitting)?;
+            let made = write_daily(db, app_context, &folder, taken, quitting)?;
             let copied = made
                 .as_ref()
                 .map(|summary| PathBuf::from(&summary.backup_path));
@@ -421,6 +435,7 @@ fn take_if_due(
 /// folder, see `running_in`, is held. On quit it is a backup on quit.
 fn write_daily(
     db: &Database,
+    app_context: &AppContext,
     folder: &Path,
     taken: &Taken,
     quitting: bool,
@@ -456,6 +471,10 @@ fn write_daily(
         info!("{why}");
         super::remove_backup_dir(&backup);
         return Ok(None);
+    }
+    if let Some(now) = SinceBoot::now() {
+        note_finished(&backup, now.clone());
+        lock(&DAILY_FINISHED).insert(app_context.app_dir.clone(), (device.to_owned(), now));
     }
     prune(folder, kind, device, &backup);
     info!("automatic backup written to {}", summary.backup_path);
@@ -505,6 +524,10 @@ fn carry_over(db: &Database, app_context: &AppContext, folder: &Path, device: &s
         match carried {
             Ok(carried) => {
                 info!("carried the backup on quit to {}", carried.display());
+                let finished = lock(&FINISHED).get(quit).cloned();
+                if let Some(at) = finished {
+                    note_finished(&carried, at);
+                }
                 if let Err(error) = backup_snapshots::repoint(
                     db,
                     &quit.to_string_lossy(),
@@ -720,13 +743,16 @@ pub(crate) fn back_up_before_restore(
 
 /// Notes the backup saved before a restore in the history of the restored
 /// database, which replaced the one that noted it, and deletes the oldest of
-/// its sort past the newest few now that the restore went through.
+/// its sort past the newest few now that the restore went through. The
+/// daily backup this run made counts no more for quitting, as the history
+/// does not either, see `noted_within`.
 pub(crate) fn note_before_restore(
     db: &Database,
     app_context: &AppContext,
     before: &LocalBackupSummary,
 ) {
     note(db, before, &BEFORE_RESTORE);
+    lock(&DAILY_FINISHED).remove(&app_context.app_dir);
     prune(
         &app_context.app_dir.join(AUTO_BACKUP_DIR),
         &BEFORE_RESTORE,
@@ -767,7 +793,7 @@ pub fn for_paired(
     }
     let made_lately = paired
         .as_deref()
-        .and_then(finished_ago)
+        .and_then(age_of)
         .is_some_and(|age| age < min_age);
     let newest = [paired, daily]
         .into_iter()
@@ -800,7 +826,7 @@ pub(crate) fn back_up_now(
         let sequence = next_in_line(&app_context.app_dir, seen)?;
         Taken::take(db, asset_manager, app_context, fingerprint, sequence)?
     };
-    write_daily(db, &folder, &taken, false)?.ok_or_else(restored_meanwhile)
+    write_daily(db, app_context, &folder, &taken, false)?.ok_or_else(restored_meanwhile)
 }
 
 /// What a daily backup that had to be made says when a restore came while
@@ -860,7 +886,7 @@ pub fn back_up_to_sync_folder(
         )?
     };
     let backup = match &due {
-        Due::Taken(taken) => write_daily(db, &folder, taken, false)?
+        Due::Taken(taken) => write_daily(db, app_context, &folder, taken, false)?
             .map(|summary| PathBuf::from(summary.backup_path))
             .ok_or_else(restored_meanwhile)?,
         Due::Unchanged | Due::Fresh => newest.ok_or_else(restored_meanwhile)?,
@@ -948,6 +974,9 @@ fn write_unpruned(
         previous.as_deref(),
         Some(sequence),
     )?;
+    if let Some(now) = SinceBoot::now() {
+        note_finished(Path::new(&summary.backup_path), now);
+    }
     note(db, &summary, kind);
     info!("automatic backup written to {}", summary.backup_path);
     Ok(summary)
@@ -1065,12 +1094,45 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Age of the newest complete backup of `device` of the sorts `kinds`. The
-/// manifest is written last, so its time is when the backup finished.
+/// Notes that `backup` finished at `at` in this run, see `FINISHED`.
+fn note_finished(backup: &Path, at: SinceBoot) {
+    lock(&FINISHED).insert(backup.to_path_buf(), at);
+}
+
+/// Whether the newest daily backup or backup on quit of `device` that this
+/// run made since the newest restore here finished less than `min_age` ago,
+/// none when it made none, see `DAILY_FINISHED`.
+fn daily_finished_within(app_dir: &Path, device: &str, min_age: Duration) -> Option<bool> {
+    let finished = lock(&DAILY_FINISHED)
+        .get(app_dir)
+        .filter(|(made_by, _)| made_by == device)
+        .map(|(_, at)| at.clone());
+    finished.as_ref().and_then(since).map(|age| age < min_age)
+}
+
+/// How long ago the clock of `FINISHED` read `at`, None where it cannot
+/// tell.
+fn since(at: &SinceBoot) -> Option<Duration> {
+    let ms = SinceBoot::now()?.since(at)?;
+    u64::try_from(ms).ok().map(Duration::from_millis)
+}
+
+/// Age of the newest complete backup of `device` of the sorts `kinds`, see
+/// `age_of`.
 fn newest_age(folder: &Path, device: &str, kinds: &[&Kind]) -> Option<Duration> {
     newest_among(folder, device, kinds)
         .as_deref()
-        .and_then(finished_ago)
+        .and_then(age_of)
+}
+
+/// How long ago `backup` finished: by the clock of `FINISHED` for
+/// one this run wrote, else by its manifest, see `finished_ago`.
+fn age_of(backup: &Path) -> Option<Duration> {
+    let finished = lock(&FINISHED).get(backup).cloned();
+    finished
+        .as_ref()
+        .and_then(since)
+        .or_else(|| finished_ago(backup))
 }
 
 /// How long ago `backup` finished, by its manifest, which is written last.
@@ -1234,6 +1296,7 @@ fn prune_to(folder: &Path, kind: &Kind, device: &str, keep: usize, written: Opti
         .filter(|backup| Some(backup.as_path()) != written)
         .take(surplus);
     for backup in unfinished.chain(oldest) {
+        lock(&FINISHED).remove(backup);
         if let Err(error) = fs::remove_dir_all(backup) {
             warn!(
                 "could not delete the old backup {}: {error}",
@@ -1480,6 +1543,12 @@ mod tests {
     }
 
     /// Points the daily backups of `pc` at a folder of its own and returns it.
+    /// Forgets what this run knows of the backups of `pc`, as a restart does.
+    fn restart(pc: &crate::backup::testing::Pc) {
+        lock(&FINISHED).retain(|backup, _| !backup.starts_with(&pc.context.app_dir));
+        lock(&DAILY_FINISHED).remove(&pc.context.app_dir);
+    }
+
     /// A finished backup of `device` at `sequence` in line.
     fn in_line(folder: &Path, name: &str, device: &str, sequence: u64) -> PathBuf {
         let path = folder.join(name);
@@ -1487,6 +1556,16 @@ mod tests {
         let manifest = serde_json::json!({ "source_device_id": device, "sequence": sequence });
         fs::write(path.join(BACKUP_MANIFEST_FILE), manifest.to_string()).unwrap();
         path
+    }
+
+    /// Sets when the manifest of `backup` counts as written.
+    fn finished_at(backup: &Path, at: SystemTime) {
+        fs::File::options()
+            .write(true)
+            .open(backup.join(BACKUP_MANIFEST_FILE))
+            .unwrap()
+            .set_modified(at)
+            .unwrap();
     }
 
     fn picked_folder(pc: &crate::backup::testing::Pc) -> PathBuf {
@@ -2044,6 +2123,32 @@ mod tests {
         let game = pc.game("Hades", None);
         pc.play(&game, 30);
         back_up_now(&pc.db, &pc.assets, &pc.context).unwrap();
+        restart(&pc);
+        pc.play(&game, 10);
+        assert!(
+            back_up_on_quit(&pc.db, &pc.assets, &pc.context)
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn quit_counts_daily_of_this_run() {
+        let pc = crate::backup::testing::Pc::new("desktop");
+        picked_folder(&pc);
+        let game = pc.game("Hades", None);
+        pc.play(&game, 30);
+        back_up_now(&pc.db, &pc.assets, &pc.context).unwrap();
+        // The clock jumps two hours ahead, so the history says it is old.
+        pc.db
+            .with_conn(|conn| {
+                conn.execute(
+                    "UPDATE backup_snapshots SET created_at = datetime(created_at, '-2 hours')",
+                    [],
+                )?;
+                Ok(())
+            })
+            .unwrap();
         pc.play(&game, 10);
         assert!(
             back_up_on_quit(&pc.db, &pc.assets, &pc.context)
@@ -2164,17 +2269,60 @@ mod tests {
         let made = back_up_if_due(&pc.db, &pc.assets, &pc.context, AUTO_BACKUP_INTERVAL)
             .unwrap()
             .unwrap();
-        fs::File::options()
-            .write(true)
-            .open(Path::new(&made.backup_path).join(BACKUP_MANIFEST_FILE))
-            .unwrap()
-            .set_modified(SystemTime::now() + Duration::from_hours(48))
-            .unwrap();
+        // Made before this run, as one a sync service wrote.
+        restart(&pc);
+        finished_at(
+            Path::new(&made.backup_path),
+            SystemTime::now() + Duration::from_hours(48),
+        );
         pc.play(&game, 10);
         assert!(
             back_up_if_due(&pc.db, &pc.assets, &pc.context, AUTO_BACKUP_INTERVAL)
                 .unwrap()
                 .is_some()
+        );
+    }
+
+    #[test]
+    fn run_ages_ignore_clock_jumps() {
+        let pc = crate::backup::testing::Pc::new("desktop");
+        let game = pc.game("Hades", None);
+        pc.play(&game, 30);
+        let made = back_up_if_due(&pc.db, &pc.assets, &pc.context, AUTO_BACKUP_INTERVAL)
+            .unwrap()
+            .unwrap();
+        // The clock jumps two days ahead, so its manifest looks two days old.
+        let made = PathBuf::from(made.backup_path);
+        let jumped = SystemTime::now() - Duration::from_hours(48);
+        finished_at(&made, jumped);
+        pc.play(&game, 10);
+        assert!(
+            back_up_if_due(&pc.db, &pc.assets, &pc.context, AUTO_BACKUP_INTERVAL)
+                .unwrap()
+                .is_none(),
+            "it was made a moment ago"
+        );
+
+        // So is one for paired devices.
+        let hour = Duration::from_hours(1);
+        let handed = for_paired(&pc.db, &pc.assets, &pc.context, hour).unwrap();
+        finished_at(&handed, jumped);
+        pc.play(&game, 10);
+        assert_eq!(
+            for_paired(&pc.db, &pc.assets, &pc.context, hour).unwrap(),
+            handed
+        );
+
+        // A restart goes by the manifest again.
+        restart(&pc);
+        assert!(
+            back_up_if_due(&pc.db, &pc.assets, &pc.context, AUTO_BACKUP_INTERVAL)
+                .unwrap()
+                .is_some()
+        );
+        assert_ne!(
+            for_paired(&pc.db, &pc.assets, &pc.context, hour).unwrap(),
+            handed
         );
     }
 
@@ -2270,6 +2418,7 @@ mod tests {
         // Vaultime starts again an hour later by the history.
         let ahead = picked.join(format!("{}-29990101T000000000Z", DAILY.prefix));
         fs::rename(&daily.backup_path, &ahead).unwrap();
+        restart(&pc);
         pc.db
             .with_conn(|conn| {
                 conn.execute(
@@ -2312,6 +2461,7 @@ mod tests {
             .unwrap()
             .set_modified(SystemTime::now() - Duration::from_hours(2))
             .unwrap();
+        restart(&pc);
         pc.play(&game, 10);
         let held = super::super::ledger_moves(&pc.db);
         assert!(
