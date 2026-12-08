@@ -98,19 +98,29 @@ pub(super) fn restore_database_snapshot(db: &Database, backup_db_path: &Path) ->
                 VaultimeError::Backup(format!(
                     "failed to restore database tables from backup: {error}"
                 ))
-            })
+            })?;
+            // Remembered checks go by row numbers, which the new rows take
+            // over, so they go before the slices read the new history.
+            integrity::forget_checks();
+            // The slices of the restored history commit with it, so no page
+            // reads it without them.
+            crate::playtime::slices::rebuild_all_in(conn)?;
+            conn.execute_batch("COMMIT;\nPRAGMA foreign_keys=ON;")
+                .map_err(|error| {
+                    VaultimeError::Backup(format!("failed to save the restored tables: {error}"))
+                })
         });
         if restore_result.is_err() {
             // Apart, so a failed rollback cannot leave foreign keys off.
             let _ = conn.execute_batch("ROLLBACK;");
             let _ = conn.execute_batch("PRAGMA foreign_keys=ON;");
         }
+        // Again, as the slices may have remembered checks of rows that rolled
+        // back.
+        integrity::forget_checks();
         let detach_result = conn.execute_batch("DETACH DATABASE backup_restore;");
 
         restore_result?;
-        // Remembered checks go by row numbers, which the new rows take over,
-        // so they go before anything can read the new history.
-        integrity::forget_checks();
         // The restore is committed by now, so it stands.
         if let Err(error) = detach_result {
             warn!("could not detach the restored backup database: {error}");
@@ -119,9 +129,9 @@ pub(super) fn restore_database_snapshot(db: &Database, backup_db_path: &Path) ->
     })
 }
 
-/// Replaces every restored table with the backup's rows. Tables and columns
-/// that a backup predates stay empty or take their defaults, so backups of
-/// older versions restore too.
+/// Replaces every restored table with the backup's rows, in a transaction
+/// left open for the slices. Tables and columns that a backup predates stay
+/// empty or take their defaults, so backups of older versions restore too.
 fn restore_statements(conn: &Connection) -> Result<String> {
     let mut statements = String::from("PRAGMA foreign_keys=OFF;\nBEGIN IMMEDIATE;\n");
     let quoted = |keys: &mut dyn Iterator<Item = &str>| {
@@ -144,8 +154,7 @@ fn restore_statements(conn: &Connection) -> Result<String> {
     let kept_settings = quoted(&mut kept());
     let skipped_settings = quoted(&mut kept().chain(roles::settings_of(Scope::Rebuilt)));
     // Slices and stretches belong to the history they were built from. The
-    // restore builds them for the restored one, or the next start, since the
-    // version setting goes too.
+    // restore builds them for the restored one before it commits.
     for table in roles::tables_restored(Restore::Rebuilt) {
         let _ = writeln!(statements, "DELETE FROM {table};");
     }
@@ -177,7 +186,6 @@ fn restore_statements(conn: &Connection) -> Result<String> {
             "INSERT INTO {table} ({columns}) SELECT {columns} FROM backup_restore.{table}{skip};"
         );
     }
-    statements.push_str("COMMIT;\nPRAGMA foreign_keys=ON;");
     Ok(statements)
 }
 

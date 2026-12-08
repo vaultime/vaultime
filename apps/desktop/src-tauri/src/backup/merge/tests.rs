@@ -4071,6 +4071,58 @@ fn a_fresh_install_restoring_a_pcs_backup_continues_as_that_pc() {
 }
 
 #[test]
+fn takeover_slices_end_left_play() {
+    let desktop = Pc::new("desktop");
+    let (client, game) = (desktop.game("Client", None), desktop.game("Hades", None));
+    desktop.act();
+    games::set_steps_aside(&desktop.db, &client, true).unwrap();
+    // Hades still ran when the backup was made, its last event at 16:10.
+    let started = DateTime::parse_from_rfc3339("2026-10-02T16:00:00Z")
+        .unwrap()
+        .with_timezone(&Utc);
+    let running = sessions::create_session_at(&desktop.db, &game, "desktop", started).unwrap();
+    desktop
+        .db
+        .with_transaction(|conn| {
+            integrity::append_session_event(
+                conn,
+                &running.id,
+                "heartbeat",
+                "2026-10-02T16:10:00.000Z",
+                Some(10 * MINUTE),
+                &json!({ "runtime_ms": 10 * MINUTE, "active_ms": 10 * MINUTE, "idle_ms": 0 })
+                    .to_string(),
+            )?;
+            conn.execute(
+                "UPDATE sessions SET runtime_ms = ?1, active_ms = ?1 WHERE id = ?2",
+                params![10 * MINUTE, running.id],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    let launcher = desktop.play_at(&client, "2026-10-02T16:00:00Z", 60);
+    let during_play = desktop.back_up();
+
+    let fresh = Pc::new("reinstalled");
+    fresh.act();
+    import_local_backup(&fresh.db, &fresh.assets, &fresh.context, &during_play, true).unwrap();
+    // Left running by the PC taken over, Hades counts up to its last event,
+    // so the launcher steps aside for ten minutes only.
+    let counted: i64 = fresh
+        .db
+        .with_conn(|conn| {
+            conn.query_row(
+                "SELECT COALESCE(SUM(runtime_ms), 0) FROM play_slices WHERE session_id = ?1",
+                [&launcher],
+                |row| row.get(0),
+            )
+            .map_err(map_db)
+        })
+        .unwrap();
+    assert_eq!(counted, 50 * MINUTE);
+}
+
+#[test]
 fn takeover_keeps_running_end() {
     let laptop = Pc::new("laptop");
     let desktop = Pc::new("desktop");

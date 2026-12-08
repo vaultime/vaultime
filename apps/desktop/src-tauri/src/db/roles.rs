@@ -24,8 +24,8 @@ use crate::constants::{
 pub(crate) enum Restore {
     /// Takes the backup's rows in place of this PC's.
     Copied,
-    /// Empties it, as the restore works it out again from the others, or the
-    /// next start where that fails.
+    /// Empties it, as the restore works it out again from the others before
+    /// it commits.
     Rebuilt,
     /// Keeps this PC's rows.
     Kept,

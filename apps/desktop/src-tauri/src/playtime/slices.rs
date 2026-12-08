@@ -1301,32 +1301,35 @@ pub(crate) fn rebuild_for_game_in(conn: &Connection, game_id: &str) -> Result<()
 /// Builds the slices of every closed session again. Returns how many
 /// sessions it went through.
 pub fn rebuild_all(db: &Database) -> Result<usize> {
-    db.with_transaction(|conn| {
-        conn.execute_batch("DELETE FROM play_slices; DELETE FROM play_spans;")?;
-        // Sessions added by hand last, as their time set aside follows where
-        // the time of other devices' sessions fell.
-        let ids: Vec<String> = {
-            let mut stmt = conn.prepare(
-                "SELECT id FROM sessions WHERE ended_at_wall IS NOT NULL
-                 ORDER BY EXISTS(SELECT 1 FROM session_events first
-                     WHERE first.session_id = sessions.id
-                       AND first.event_type = 'added_manually')",
-            )?;
-            let rows = stmt.query_map([], |row| row.get(0))?;
-            rows.collect::<rusqlite::Result<_>>()?
-        };
-        let mut longest = LongestBeside::default();
-        for id in &ids {
-            place_session(conn, id, Some(&mut longest))?;
-        }
-        conn.execute(
-            "INSERT INTO settings (key, value, updated_at)
-             VALUES (?1, ?2, datetime('now'))
-             ON CONFLICT(key) DO UPDATE SET value = ?2, updated_at = datetime('now')",
-            params![PLAY_SLICES_VERSION_SETTING, PLAY_SLICES_VERSION.to_string()],
+    db.with_transaction(rebuild_all_in)
+}
+
+/// `rebuild_all` on `conn`, as in a transaction of the caller.
+pub(crate) fn rebuild_all_in(conn: &Connection) -> Result<usize> {
+    conn.execute_batch("DELETE FROM play_slices; DELETE FROM play_spans;")?;
+    // Sessions added by hand last, as their time set aside follows where
+    // the time of other devices' sessions fell.
+    let ids: Vec<String> = {
+        let mut stmt = conn.prepare(
+            "SELECT id FROM sessions WHERE ended_at_wall IS NOT NULL
+             ORDER BY EXISTS(SELECT 1 FROM session_events first
+                 WHERE first.session_id = sessions.id
+                   AND first.event_type = 'added_manually')",
         )?;
-        Ok(ids.len())
-    })
+        let rows = stmt.query_map([], |row| row.get(0))?;
+        rows.collect::<rusqlite::Result<_>>()?
+    };
+    let mut longest = LongestBeside::default();
+    for id in &ids {
+        place_session(conn, id, Some(&mut longest))?;
+    }
+    conn.execute(
+        "INSERT INTO settings (key, value, updated_at)
+         VALUES (?1, ?2, datetime('now'))
+         ON CONFLICT(key) DO UPDATE SET value = ?2, updated_at = datetime('now')",
+        params![PLAY_SLICES_VERSION_SETTING, PLAY_SLICES_VERSION.to_string()],
+    )?;
+    Ok(ids.len())
 }
 
 /// Builds every slice again when they were made another way or are missing,

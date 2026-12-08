@@ -305,6 +305,65 @@ fn a_restore_forgets_the_checks_before_the_new_rows_can_be_read() {
     fs::remove_dir_all(&context.app_dir).ok();
 }
 
+#[test]
+fn restore_commits_with_slices() {
+    use crate::constants::{PLAY_SLICES_VERSION, PLAY_SLICES_VERSION_SETTING};
+    use crate::db::repo::settings::get_setting;
+
+    let (_scratch, context) = test_paths();
+    let db = Database::open(&context.app_dir.join("vaultime.db")).unwrap();
+    devices::ensure_device(&db, &context.device_id, "linux", "0.1.0").unwrap();
+    let game = games::create_game(
+        &db,
+        &CreateGame {
+            title: "Game".into(),
+            executable_path: Some("/games/game.exe".into()),
+            install_folder: None,
+            launcher_source: None,
+        },
+    )
+    .unwrap();
+    let session = sessions::create_session(&db, &game.id, &context.device_id).unwrap();
+    sessions::end_session(&db, &session.id, 60_000, 60_000, 0, integrity::STATUS_LOCAL).unwrap();
+    let copy = context.app_dir.join("copy.db");
+    export_database_snapshot(&db, &copy).unwrap();
+    games::delete_game(&db, &game.id).unwrap();
+    let counted = |db: &Database| -> i64 {
+        db.with_conn(|conn| {
+            conn.query_row(
+                "SELECT COALESCE(SUM(runtime_ms), 0) FROM play_slices",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(crate::db::repo::map_db)
+        })
+        .unwrap()
+    };
+    let slices = |trigger: &str| {
+        db.with_conn(|conn| conn.execute_batch(trigger).map_err(crate::db::repo::map_db))
+            .unwrap();
+    };
+
+    // As when the disk is full: nothing of the backup comes in.
+    slices(
+        "CREATE TEMP TRIGGER full BEFORE INSERT ON play_slices
+         BEGIN SELECT RAISE(ABORT, 'disk full'); END;",
+    );
+    assert!(restore_database_snapshot(&db, &copy).is_err());
+    assert!(games::get_game(&db, &game.id).is_err());
+    slices("DROP TRIGGER full;");
+
+    restore_database_snapshot(&db, &copy).unwrap();
+    assert!(games::get_game(&db, &game.id).is_ok());
+    assert_eq!(counted(&db), 60_000);
+    assert_eq!(
+        get_setting(&db, PLAY_SLICES_VERSION_SETTING).unwrap(),
+        Some(PLAY_SLICES_VERSION.to_string())
+    );
+    drop(db);
+    fs::remove_dir_all(&context.app_dir).ok();
+}
+
 /// A data folder of its own for a PC that acts as `test-device`.
 fn test_paths() -> (crate::test_support::Scratch, AppContext) {
     integrity::ledger::act_as(Some(&integrity::ledger::test_pc("test-device")));

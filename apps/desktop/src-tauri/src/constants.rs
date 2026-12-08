@@ -171,7 +171,7 @@ pub const STEPS_ASIDE_HINT_MIN_OPENED_FIRST_SHARE: f64 = 0.5;
 /// stepping aside, in milliseconds.
 pub const STEPS_ASIDE_HINT_MIN_MS: i64 = 60 * 60 * 1_000;
 /// Setting with the `PLAY_SLICES_VERSION` the slices were built with. A
-/// restore drops it, so the slices are built again for the restored history.
+/// restore builds them again for the history it brings and writes it anew.
 pub const PLAY_SLICES_VERSION_SETTING: &str = "play_slices_version";
 
 // Data folder

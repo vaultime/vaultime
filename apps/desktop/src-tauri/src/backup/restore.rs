@@ -159,11 +159,6 @@ fn settle_restored(db: &Database) {
     {
         warn!("this device was not described after the restore: {error}");
     }
-    // The restored history gets its slices now, so the stats are right as
-    // soon as the pages read them again.
-    if let Err(error) = crate::playtime::slices::rebuild_all(db) {
-        warn!("play slices not rebuilt after the restore: {error}");
-    }
 }
 
 /// Moves the artwork staged at `staged_assets` in place of the one at
