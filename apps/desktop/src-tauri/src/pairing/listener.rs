@@ -755,6 +755,21 @@ mod tests {
         wire::dial(stream, &Opening::sync(gate), &[1; 32], Some(&host), None).map(drop)
     }
 
+    /// Whether the listener let go of `at` by `deadline`, as a socket of the
+    /// test can take its port then, which it cannot while the listener holds
+    /// it. Turns of a busy machine come late, so it tries each turn.
+    fn let_go(at: SocketAddrV4, deadline: Instant) -> bool {
+        loop {
+            if std::net::TcpListener::bind(at).is_ok() {
+                return true;
+            }
+            if Instant::now() >= deadline {
+                return false;
+            }
+            thread::sleep(TURN);
+        }
+    }
+
     #[test]
     fn a_listener_takes_a_connection_only_where_it_answered_and_only_by_its_gate() {
         const ANSWERED: Duration = Duration::from_millis(300);
@@ -816,9 +831,14 @@ mod tests {
         // With it, it gets past the gate, here to the key the store keeps.
         assert!(dial(answered.at, key.gate(&answered)).is_err());
         assert_eq!(served.recv_timeout(SOON).unwrap(), Err(KEY_LOCKED.into()));
-        // The answer is spent, so the listener soon takes no connection there.
-        thread::sleep(TURN * 4);
-        assert!(TcpStream::connect_timeout(&SocketAddr::V4(answered.at), QUIET).is_err());
+        // The answer is spent, so the listener takes no connection there once
+        // no other answer there waits, as one to a probe the test sent again
+        // while a busy machine answered late.
+        wait_until(|| !TICKETS.pending(Instant::now()).contains(&answered.at));
+        assert!(
+            let_go(answered.at, Instant::now() + SOON),
+            "a spent answer kept its port"
+        );
         // From outside home it answers nothing.
         AWAY.store(true, Ordering::SeqCst);
         assert_eq!(look(&device, key, epoch, QUIET * 6), None);
@@ -826,8 +846,11 @@ mod tests {
         // An answer no guest takes up stops taking connections once it ran
         // out.
         let unused = look(&device, key, epoch, SOON).expect("the listener answered");
-        thread::sleep(ANSWERED + TURN * 4);
-        assert!(TcpStream::connect_timeout(&SocketAddr::V4(unused.at), QUIET).is_err());
+        thread::sleep(ANSWERED);
+        assert!(
+            let_go(unused.at, Instant::now() + SOON),
+            "an answer that ran out kept its port"
+        );
         stop.store(true, Ordering::SeqCst);
         running.join().unwrap();
         assert!(served.try_recv().is_err(), "a connection reached the host");
