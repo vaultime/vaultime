@@ -11,6 +11,8 @@ pub const BYTES_PER_MIB: i64 = 1024 * 1024;
 pub const BYTES_PER_GIB: i64 = 1024 * BYTES_PER_MIB;
 /// Seconds in one minute.
 pub const SECS_PER_MINUTE: i64 = 60;
+/// Seconds in one hour.
+pub const SECS_PER_HOUR: i64 = 60 * SECS_PER_MINUTE;
 
 // Database
 
@@ -93,9 +95,17 @@ pub const DEFAULT_OWN_CERTIFICATE: bool = false;
 /// characters.
 /// Operators fill them in by hand, `openssl rand -hex 32` gives 64.
 pub const MIN_SECRET_CHARS: usize = 32;
-/// Shortest sign-up code, in characters. The limit of requests per address
-/// keeps guessing a code this long slow, and it still fits a message.
+/// Shortest sign-up code, in characters. The server's daily count of wrong
+/// codes keeps guessing a code this long slow, and it still fits a message.
 pub const MIN_SIGNUP_CODE_CHARS: usize = 8;
+/// Wrong sign-up codes the whole server takes within a day of the first,
+/// after which it takes no code until that day is over. However many
+/// addresses guess, that holds guessing to this many tries in each day the
+/// count runs, and friends who mistype their code never come near it.
+pub const SIGN_UP_CODE_FAILURES_PER_DAY: i32 = 100;
+/// How long the server's count of wrong sign-up codes runs before it
+/// starts over, in seconds.
+pub const SIGN_UP_CODE_FAILURES_FORGOTTEN_SECS: i64 = 24 * SECS_PER_HOUR;
 
 // Abuse limits
 //

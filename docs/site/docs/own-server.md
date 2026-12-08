@@ -37,7 +37,11 @@ When you pick **Connect**, Vaultime shows the fingerprint of the certificate the
 
 Send a friend the address of the server and the sign-up code. While `VAULTIME_OPEN_SIGNUPS` is `true`, anyone with the code can create an account, so sign-ups can stay open. If the code reaches the wrong people, change it and run `docker compose up -d` again. Accounts that exist keep working, and the code never signs anyone in.
 
-The code has to match exactly, capitals included. Use letters, digits, dashes and spaces, as Docker Compose reads `$` and `#` in `.env` itself. The server reads the code only from `.env`, never logs it and tells the Cloud page only that it needs one. Wrong codes count toward the limit of sign-up and sign-in requests per address, which keeps guessing slow, so pick words that are not easy to guess.
+The code has to match exactly, capitals included. Use letters, digits, dashes and spaces, as Docker Compose reads `$` and `#` in `.env` itself. The server reads the code only from `.env`, never logs it and tells the Cloud page only that it needs one. Wrong codes count toward the limit of sign-up and sign-in requests per address, and the server takes at most 100 wrong codes from all addresses together within a day of the first wrong one. After that it takes no code, the right one neither, until that day is over, and the Cloud page says how long to wait. So pick words that are not easy to guess. To let sign-ups in again sooner, run this in the folder of the server:
+
+```
+docker compose exec db psql -U vaultime -c "DELETE FROM cloud_sign_up_code_failures"
+```
 
 To take no more than a set number of accounts, add `VAULTIME_MAX_ACCOUNTS=4` with your number to `.env` and run `docker compose up -d` again. Once that many accounts exist, the server takes no new ones even with the right code, and the Cloud page says so. Accounts that exist keep working.
 

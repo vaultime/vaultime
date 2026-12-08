@@ -333,7 +333,118 @@ mod tests {
     use serde_json::json;
     use sqlx::PgPool;
 
+    use futures_util::future::join_all;
+
+    use crate::auth::signup_code_digest;
+    use crate::config::Config;
+    use crate::constants::SIGN_UP_CODE_FAILURES_PER_DAY;
     use crate::testing::{NewAccount, Server, Session, error_of, until_held_up};
+
+    fn with_code(config: &mut Config) {
+        config.signup_code_digest = Some(signup_code_digest("river-lantern-42"));
+    }
+
+    /// The keys of `name` with `code` as its sign-up code.
+    fn sending(name: &str, code: &str) -> NewAccount {
+        let mut account = NewAccount::new(name);
+        account.edit(|body| body["signup_code"] = json!(code));
+        account
+    }
+
+    async fn sign_up(server: &Server, account: &NewAccount) -> (StatusCode, serde_json::Value) {
+        server
+            .sign_up_with_keys(account, account.signature_of_body())
+            .await
+    }
+
+    async fn code_failures(db: &PgPool) -> i32 {
+        sqlx::query_scalar("SELECT failures FROM cloud_sign_up_code_failures")
+            .fetch_one(db)
+            .await
+            .unwrap()
+    }
+
+    #[sqlx::test]
+    async fn wrong_codes_count_server_wide(db: PgPool) {
+        let server = Server::with(db.clone(), with_code);
+        // A right code starts no count.
+        let (status, answer) = sign_up(&server, &sending("first", "river-lantern-42")).await;
+        assert_eq!(status, StatusCode::CREATED, "{answer}");
+        let counted: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM cloud_sign_up_code_failures")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        assert_eq!(counted, 0);
+        sqlx::query(
+            "INSERT INTO cloud_sign_up_code_failures (id, failures, counting_since)
+             VALUES (1, $1, NOW() - INTERVAL '90 minutes')",
+        )
+        .bind(SIGN_UP_CODE_FAILURES_PER_DAY - 1)
+        .execute(&db)
+        .await
+        .unwrap();
+        let (status, answer) = sign_up(&server, &sending("guess", "river-lantern-41")).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{answer}");
+        assert_eq!(error_of(&answer).1, "the sign-up code is not right");
+
+        // The day's guesses are used up, so the right code waits too, also
+        // after a restart.
+        let anna = sending("anna", " river-lantern-42 ");
+        for server in [&server, &Server::with(db.clone(), with_code)] {
+            let (status, answer) = sign_up(server, &anna).await;
+            assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{answer}");
+            assert_eq!(
+                error_of(&answer).1,
+                "this server took too many wrong sign-up codes today. Try again in 23 hours."
+            );
+        }
+
+        // A day after the count began, the right code gets in, and the next
+        // wrong one starts the count over.
+        sqlx::query(
+            "UPDATE cloud_sign_up_code_failures SET counting_since = NOW() - INTERVAL '1 day 1 minute'",
+        )
+        .execute(&db)
+        .await
+        .unwrap();
+        let (status, answer) = sign_up(&server, &anna).await;
+        assert_eq!(status, StatusCode::CREATED, "{answer}");
+        let (status, _) = sign_up(&server, &sending("again", "river-lantern-43")).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert_eq!(code_failures(&db).await, 1);
+    }
+
+    #[sqlx::test]
+    async fn parallel_codes_count_singly(db: PgPool) {
+        let server = Server::with(db.clone(), with_code);
+        sqlx::query(
+            "INSERT INTO cloud_sign_up_code_failures (id, failures, counting_since)
+             VALUES (1, $1, NOW())",
+        )
+        .bind(SIGN_UP_CODE_FAILURES_PER_DAY - 2)
+        .execute(&db)
+        .await
+        .unwrap();
+        let guesses: Vec<NewAccount> = (0..6)
+            .map(|n| sending(&format!("guess{n}"), &format!("guess-{n}-1234")))
+            .collect();
+        let answers = join_all(guesses.iter().map(|guess| sign_up(&server, guess))).await;
+        let count = |wanted| {
+            answers
+                .iter()
+                .filter(|(status, _)| *status == wanted)
+                .count()
+        };
+        assert_eq!(
+            (
+                count(StatusCode::FORBIDDEN),
+                count(StatusCode::TOO_MANY_REQUESTS)
+            ),
+            (2, 4),
+            "{answers:?}"
+        );
+        assert_eq!(code_failures(&db).await, SIGN_UP_CODE_FAILURES_PER_DAY);
+    }
 
     #[sqlx::test]
     async fn the_account_cap_closes_sign_ups_once_reached(db: PgPool) {

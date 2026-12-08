@@ -104,7 +104,7 @@ pub async fn sign_up(
         AppError::bad_request(format!("the request is not an account: {error}"))
     })?;
     if let Some(digest) = &state.config.signup_code_digest {
-        check_signup_code(digest, payload.signup_code.as_deref())?;
+        check_signup_code(&state.db, digest, payload.signup_code.as_deref()).await?;
     }
     let username = new_username(&payload.username)?;
     let keys = NewKeys::of(&payload.keys)?;

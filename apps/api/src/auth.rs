@@ -10,11 +10,15 @@ use chrono::{DateTime, Duration, Utc};
 use jsonwebtoken::{DecodingKey, EncodingKey, Header, Validation, decode, encode};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use sqlx::PgPool;
 use uuid::Uuid;
 
 use crate::AppState;
 use crate::config::Config;
-use crate::constants::{ACCESS_TOKEN_TTL_MINUTES, REFRESH_TOKEN_BYTES, REFRESH_TOKEN_TTL_DAYS};
+use crate::constants::{
+    ACCESS_TOKEN_TTL_MINUTES, REFRESH_TOKEN_BYTES, REFRESH_TOKEN_TTL_DAYS, SECS_PER_HOUR,
+    SIGN_UP_CODE_FAILURES_FORGOTTEN_SECS, SIGN_UP_CODE_FAILURES_PER_DAY,
+};
 use crate::error::{AppError, AppResult};
 
 #[derive(Debug, Clone)]
@@ -68,17 +72,80 @@ pub fn signup_code_digest(code: &str) -> [u8; 32] {
     Sha256::digest(code.trim().as_bytes()).into()
 }
 
-/// Compares digests, so how long it takes tells nothing about the code.
-pub fn check_signup_code(expected: &[u8; 32], sent: Option<&str>) -> AppResult<()> {
+/// Checks the code a sign-up sent. Wrong codes count for the whole server
+/// in the database, from the first one on, and once
+/// `SIGN_UP_CODE_FAILURES_PER_DAY` came within a day of it, no code passes
+/// until that day is over, the right one neither, so no number of
+/// addresses, no full rate limiter and no restart lets guessing go on. A
+/// right code counts nothing. Digests are compared, so how long it takes
+/// tells nothing about the code.
+pub async fn check_signup_code(
+    db: &PgPool,
+    expected: &[u8; 32],
+    sent: Option<&str>,
+) -> AppResult<()> {
     let Some(sent) = sent else {
         return Err(AppError::forbidden(
             "this server needs a sign-up code, which Vaultime asks for from version 0.7.1 on",
         ));
     };
-    if signup_code_digest(sent) != *expected {
-        return Err(AppError::forbidden("the sign-up code is not right"));
+    // Refused without the row's lock while the day's guesses are used up.
+    let used_up = sqlx::query_scalar::<_, i64>(
+        "SELECT CEIL(EXTRACT(EPOCH FROM counting_since + make_interval(secs => $1) - NOW()))::BIGINT
+         FROM cloud_sign_up_code_failures
+         WHERE id = 1 AND failures >= $2 AND counting_since > NOW() - make_interval(secs => $1)",
+    )
+    .bind(SIGN_UP_CODE_FAILURES_FORGOTTEN_SECS)
+    .bind(SIGN_UP_CODE_FAILURES_PER_DAY)
+    .fetch_optional(db)
+    .await?;
+    if let Some(wait_secs) = used_up {
+        return Err(too_many_wrong_codes(wait_secs));
     }
-    Ok(())
+    // Locks the row, so codes sent at once are counted one after another.
+    let mut tx = db.begin().await?;
+    let used_up = sqlx::query_scalar::<_, Option<i64>>(
+        "SELECT CASE WHEN failures >= $2 AND counting_since > NOW() - make_interval(secs => $1)
+             THEN CEIL(EXTRACT(EPOCH FROM counting_since + make_interval(secs => $1) - NOW()))::BIGINT
+         END
+         FROM cloud_sign_up_code_failures WHERE id = 1 FOR UPDATE",
+    )
+    .bind(SIGN_UP_CODE_FAILURES_FORGOTTEN_SECS)
+    .bind(SIGN_UP_CODE_FAILURES_PER_DAY)
+    .fetch_optional(&mut *tx)
+    .await?
+    .flatten();
+    if let Some(wait_secs) = used_up {
+        return Err(too_many_wrong_codes(wait_secs));
+    }
+    if signup_code_digest(sent) == *expected {
+        return Ok(());
+    }
+    // The first wrong code, and the first a day after the count began,
+    // starts the count.
+    sqlx::query(
+        "INSERT INTO cloud_sign_up_code_failures AS f (id, failures, counting_since)
+         VALUES (1, 1, NOW())
+         ON CONFLICT (id) DO UPDATE SET (failures, counting_since) = (
+             CASE WHEN f.counting_since <= NOW() - make_interval(secs => $1)
+                 THEN 1 ELSE f.failures + 1 END,
+             CASE WHEN f.counting_since <= NOW() - make_interval(secs => $1)
+                 THEN NOW() ELSE f.counting_since END
+         )",
+    )
+    .bind(SIGN_UP_CODE_FAILURES_FORGOTTEN_SECS)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Err(AppError::forbidden("the sign-up code is not right"))
+}
+
+fn too_many_wrong_codes(wait_secs: i64) -> AppError {
+    let hours = (wait_secs.max(1) + SECS_PER_HOUR - 1) / SECS_PER_HOUR;
+    let unit = if hours == 1 { "hour" } else { "hours" };
+    AppError::TooManyRequests(format!(
+        "this server took too many wrong sign-up codes today. Try again in {hours} {unit}."
+    ))
 }
 
 pub fn hash_refresh_token(token: &str, pepper: &str) -> String {
@@ -371,19 +438,17 @@ mod tests {
     }
 
     #[test]
-    fn only_the_set_sign_up_code_passes() {
+    fn codes_count_without_spaces() {
         let expected = signup_code_digest("river-lantern-42");
-        assert!(check_signup_code(&expected, Some("river-lantern-42")).is_ok());
-        assert!(check_signup_code(&expected, Some(" river-lantern-42\n")).is_ok());
-        let refused = |sent| match check_signup_code(&expected, sent) {
-            Err(AppError::Forbidden(message)) => message,
-            other => panic!("{sent:?} gave {other:?}"),
-        };
-        assert_eq!(
-            refused(Some("River-Lantern-42")),
-            "the sign-up code is not right"
-        );
-        assert_eq!(refused(Some("")), "the sign-up code is not right");
-        assert!(refused(None).contains("from version 0.7.1 on"));
+        assert_eq!(signup_code_digest(" river-lantern-42\n"), expected);
+        assert_ne!(signup_code_digest("River-Lantern-42"), expected);
+    }
+
+    #[test]
+    fn code_wait_in_whole_hours() {
+        let message = |seconds| too_many_wrong_codes(seconds).to_string();
+        assert!(message(0).ends_with("in 1 hour."));
+        assert!(message(SECS_PER_HOUR).ends_with("in 1 hour."));
+        assert!(message(SECS_PER_HOUR + 1).ends_with("in 2 hours."));
     }
 }

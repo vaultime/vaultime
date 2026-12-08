@@ -257,27 +257,15 @@ mod tests {
             health.contains(r#""signups_open":true,"signup_code_required":true,"sign_in":2,"#),
             "{health}"
         );
-        for (code, message) in [
-            (
-                None,
-                "this server needs a sign-up code, which Vaultime asks for from version 0.7.1 on",
+        // A code that was sent at all counts in the database, see routes/auth.rs.
+        let sign_up = send(address, "POST /v2/auth/signup", &sign_up_body(None)).await;
+        assert!(sign_up.starts_with("HTTP/1.1 403 "), "{sign_up}");
+        assert!(
+            sign_up.ends_with(
+                r#"{"error":{"code":"forbidden","message":"this server needs a sign-up code, which Vaultime asks for from version 0.7.1 on"}}"#
             ),
-            (Some("guess-1234"), "the sign-up code is not right"),
-        ] {
-            let sign_up = send(address, "POST /v2/auth/signup", &sign_up_body(code)).await;
-            assert!(sign_up.starts_with("HTTP/1.1 403 "), "{sign_up}");
-            assert!(
-                sign_up.ends_with(&format!(
-                    r#"{{"error":{{"code":"forbidden","message":"{message}"}}}}"#
-                )),
-                "{sign_up}"
-            );
-        }
-        // The right code gets on to the keys, still before the database.
-        let body = sign_up_body(Some(" river-lantern-42 "));
-        let sign_up = send(address, "POST /v2/auth/signup", &body).await;
-        assert!(sign_up.starts_with("HTTP/1.1 400 "), "{sign_up}");
-        assert!(sign_up.contains("kdf salt must be 16 bytes"), "{sign_up}");
+            "{sign_up}"
+        );
     }
 
     #[tokio::test]
