@@ -235,7 +235,6 @@ impl Pc {
         json!({
             "label": "Evening",
             "checksum": checksum,
-            "backup_created_at": "2026-12-02T20:00:00Z",
             "metadata_json": { "source_device_id": self.id },
             "blob_ids": blob_ids,
             "ledger_device_id": self.id,

@@ -284,11 +284,12 @@ pub struct FolderKeyResponse {
     pub changed_at: DateTime<Utc>,
 }
 
+/// A new backup. When the app made it goes sealed in its metadata, so the
+/// server keeps the time it took the backup as its time of creation.
 #[derive(Debug, Deserialize)]
 pub struct CreateBackupRequest {
     pub label: Option<String>,
     pub checksum: String,
-    pub backup_created_at: DateTime<Utc>,
     pub metadata_json: Option<Value>,
     #[serde(default)]
     pub blob_ids: Vec<String>,

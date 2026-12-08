@@ -409,7 +409,6 @@ mod db_tests {
         );
         json!({
             "checksum": checksum(content),
-            "backup_created_at": "2026-12-02T20:00:00Z",
             "metadata_json": { "source_device_id": PC },
             "ledger_device_id": PC,
             "writer_key": hex::encode(writer.verifying_key().to_bytes()),

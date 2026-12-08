@@ -12,7 +12,6 @@ use axum::extract::{Path as AxumPath, Request, State};
 use axum::http::header::{CACHE_CONTROL, CONTENT_LENGTH, CONTENT_TYPE};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri};
 use axum::response::Response;
-use chrono::{DateTime, Utc};
 use futures_util::TryStreamExt;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -119,7 +118,6 @@ pub async fn create_device_backup(
 struct NewBackup {
     label: Option<String>,
     checksum: String,
-    backup_created_at: DateTime<Utc>,
     metadata_json: Value,
     source_pc: Option<String>,
     blob_ids: Vec<String>,
@@ -155,7 +153,6 @@ impl NewBackup {
         Ok(Self {
             label: label.map(str::to_owned),
             checksum: checksum.to_owned(),
-            backup_created_at: payload.backup_created_at,
             metadata_json,
             source_pc,
             blob_ids: validate_blob_ids(&payload.blob_ids, MAX_BLOB_IDS_PER_BACKUP)?,
@@ -215,7 +212,7 @@ async fn insert_backup(
                  head_sequence,
                  head_hash
              )
-             VALUES ($1, $2, $3, $4, $5, $6, 0, $7, 'pending', $8, $9, $10, $11)
+             VALUES ($1, $2, $3, $4, $5, $6, 0, NOW(), 'pending', $7, $8, $9, $10)
              RETURNING *
          )
          {BACKUP_RECORD_SELECT}"
@@ -226,7 +223,6 @@ async fn insert_backup(
     .bind(backup.label)
     .bind(storage_key)
     .bind(backup.checksum)
-    .bind(backup.backup_created_at)
     .bind(backup.metadata_json)
     .bind(writer_key)
     .bind(head_sequence)
@@ -1037,7 +1033,6 @@ mod tests {
         let request = |label: &str, metadata_json: Value| CreateBackupRequest {
             label: Some(label.to_owned()),
             checksum: "a".repeat(64),
-            backup_created_at: Utc::now(),
             metadata_json: Some(metadata_json),
             blob_ids: Vec::new(),
         };
@@ -1333,6 +1328,27 @@ mod db_tests {
             status,
             StatusCode::CREATED,
             "another PC is not held up: {answer}"
+        );
+    }
+
+    #[sqlx::test]
+    async fn dated_by_server_clock(db: PgPool) {
+        let server = Server::new(db);
+        let (anna, desk) = anna(&server).await;
+        let token = desk.access;
+        let pc = registered(&server, &anna, &token, "pc-a").await;
+        // A time an app sends is not kept.
+        let mut body = pc.backup(b"one", &[]);
+        body["backup_created_at"] = json!("2001-01-01T00:00:00Z");
+        let (status, created) = server
+            .send(Method::POST, "/v2/backups", Some(&token), Some(body))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{created}");
+        let made: chrono::DateTime<chrono::Utc> =
+            serde_json::from_value(created["backup_created_at"].clone()).unwrap();
+        assert!(
+            (chrono::Utc::now() - made).num_minutes().abs() < 1,
+            "{made}"
         );
     }
 
