@@ -1,11 +1,19 @@
 // SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! How the systems write the tables this device's networks at home are
-//! read from: the default routes and the neighbors of Linux, and the
-//! routing tables of macOS.
+//! The tables this device's networks at home are read from, as each system
+//! tells them without a permission: the addresses of its links, its
+//! default routes and the hardware addresses of its neighbors.
 
 use std::net::Ipv4Addr;
+
+/// An IPv4 address of a link of this device.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Interface {
+    link: u32,
+    address: Ipv4Addr,
+    prefix: u8,
+}
 
 /// A default route, through the router at `gateway` on `link`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -84,6 +92,101 @@ fn linux_neighbors(text: &str, link: impl Fn(&str) -> Option<u32>) -> Vec<Neighb
             })
         })
         .collect()
+}
+
+/// The links, routes and neighbors of a Unix system's own interfaces.
+#[cfg(all(unix, desktop))]
+mod unix {
+    use std::ffi::{CStr, CString};
+    use std::net::Ipv4Addr;
+
+    use super::{Interface, prefix_of};
+
+    /// The index of the link named `name`.
+    pub fn link(name: &str) -> Option<u32> {
+        let name = CString::new(name).ok()?;
+        // SAFETY: the name is a valid C string for the call.
+        let index = unsafe { libc::if_nametoindex(name.as_ptr()) };
+        (index != 0).then_some(index)
+    }
+
+    fn ipv4(address: *const libc::sockaddr) -> Option<Ipv4Addr> {
+        // SAFETY: the system hands out each address as a valid sockaddr or
+        // none, and one of the IPv4 family as a sockaddr_in.
+        unsafe {
+            if address.is_null() || i32::from((*address).sa_family) != libc::AF_INET {
+                return None;
+            }
+            let address = &*address.cast::<libc::sockaddr_in>();
+            Some(Ipv4Addr::from(u32::from_be(address.sin_addr.s_addr)))
+        }
+    }
+
+    /// The IPv4 addresses of the links that are up, leaving out loopback and
+    /// links between two devices.
+    pub fn interfaces() -> Vec<Interface> {
+        let mut first: *mut libc::ifaddrs = std::ptr::null_mut();
+        // SAFETY: the call fills `first` with a list it hands back below.
+        if unsafe { libc::getifaddrs(&raw mut first) } != 0 {
+            return Vec::new();
+        }
+        let mut found = Vec::new();
+        let mut next = first;
+        while !next.is_null() {
+            // SAFETY: each entry of the list stays valid until it is freed.
+            let entry = unsafe { &*next };
+            next = entry.ifa_next;
+            let flags = i32::try_from(entry.ifa_flags).unwrap_or(0);
+            if flags & libc::IFF_UP == 0
+                || flags & (libc::IFF_LOOPBACK | libc::IFF_POINTOPOINT) != 0
+                || entry.ifa_name.is_null()
+            {
+                continue;
+            }
+            // SAFETY: the name is a valid C string while the list lives.
+            let name = unsafe { CStr::from_ptr(entry.ifa_name) }.to_string_lossy();
+            let (Some(address), Some(prefix), Some(link)) = (
+                ipv4(entry.ifa_addr),
+                ipv4(entry.ifa_netmask).and_then(prefix_of),
+                link(&name),
+            ) else {
+                continue;
+            };
+            found.push(Interface {
+                link,
+                address,
+                prefix,
+            });
+        }
+        // SAFETY: the list came from getifaddrs and is freed once.
+        unsafe { libc::freeifaddrs(first) };
+        found
+    }
+}
+
+/// A phone hosts no pairing and learns its networks from Android, which
+/// says which of them are Wi-Fi (`phone/network.rs`).
+#[cfg(target_os = "android")]
+mod system {
+    use super::{Interface, Neighbor, Route};
+
+    pub fn read() -> (Vec<Interface>, Vec<Route>, Vec<Neighbor>) {
+        (Vec::new(), Vec::new(), Vec::new())
+    }
+}
+
+#[cfg(target_os = "linux")]
+mod system {
+    use super::{Interface, Neighbor, Route, linux_neighbors, linux_routes, unix};
+
+    pub fn read() -> (Vec<Interface>, Vec<Route>, Vec<Neighbor>) {
+        let read = |path: &str| std::fs::read_to_string(path).unwrap_or_default();
+        (
+            unix::interfaces(),
+            linux_routes(&read("/proc/net/route"), unix::link),
+            linux_neighbors(&read("/proc/net/arp"), unix::link),
+        )
+    }
 }
 
 /// The size of a message header of the routing tables of macOS.
@@ -183,6 +286,211 @@ fn bsd_routes(dump: &[u8]) -> Vec<BsdRoute> {
         routes.push(route);
     }
     routes
+}
+
+#[cfg(target_os = "macos")]
+mod system {
+    use super::{BsdRoute, Interface, Neighbor, Next, Route, bsd_routes, unix};
+
+    /// The routes of the IPv4 table that carry `flags`.
+    fn dump(flags: i32) -> Vec<BsdRoute> {
+        let mut mib = [
+            libc::CTL_NET,
+            libc::PF_ROUTE,
+            0,
+            libc::AF_INET,
+            libc::NET_RT_FLAGS,
+            flags,
+        ];
+        let length = u32::try_from(mib.len()).expect("six names");
+        let mut size = 0;
+        // SAFETY: the first call only asks for the size of the dump.
+        let asked = unsafe {
+            libc::sysctl(
+                mib.as_mut_ptr(),
+                length,
+                std::ptr::null_mut(),
+                &raw mut size,
+                std::ptr::null_mut(),
+                0,
+            )
+        };
+        if asked != 0 {
+            return Vec::new();
+        }
+        // Room for routes that come meanwhile.
+        size += size / 2;
+        let mut dump = vec![0u8; size];
+        // SAFETY: the buffer holds `size` bytes, which the call writes at most.
+        let read = unsafe {
+            libc::sysctl(
+                mib.as_mut_ptr(),
+                length,
+                dump.as_mut_ptr().cast(),
+                &raw mut size,
+                std::ptr::null_mut(),
+                0,
+            )
+        };
+        if read != 0 {
+            return Vec::new();
+        }
+        dump.truncate(size);
+        bsd_routes(&dump)
+    }
+
+    pub fn read() -> (Vec<Interface>, Vec<Route>, Vec<Neighbor>) {
+        let routes = dump(libc::RTF_GATEWAY)
+            .into_iter()
+            .filter_map(|route| match (route.destination, route.next) {
+                (Some(destination), Next::Address(gateway))
+                    if destination.is_unspecified() && route.default_mask =>
+                {
+                    Some(Route {
+                        link: route.link,
+                        gateway,
+                    })
+                }
+                _ => None,
+            })
+            .collect();
+        let neighbors = dump(libc::RTF_LLINFO)
+            .into_iter()
+            .filter_map(|route| match (route.destination, route.next) {
+                (Some(address), Next::Hardware(hardware)) => Some(Neighbor {
+                    link: route.link,
+                    address,
+                    hardware,
+                }),
+                _ => None,
+            })
+            .collect();
+        (unix::interfaces(), routes, neighbors)
+    }
+}
+
+#[cfg(windows)]
+mod system {
+    use std::net::Ipv4Addr;
+
+    use windows_sys::Win32::NetworkManagement::IpHelper::{
+        FreeMibTable, GetIpForwardTable2, GetIpNetTable2, GetUnicastIpAddressTable,
+        MIB_IPFORWARD_ROW2, MIB_IPFORWARD_TABLE2, MIB_IPNET_ROW2, MIB_IPNET_TABLE2,
+        MIB_UNICASTIPADDRESS_ROW, MIB_UNICASTIPADDRESS_TABLE,
+    };
+    use windows_sys::Win32::Networking::WinSock::{
+        AF_INET, IpDadStatePreferred, NlnsDelay, NlnsPermanent, NlnsProbe, NlnsReachable,
+        NlnsStale, SOCKADDR_INET,
+    };
+
+    use super::{Interface, Neighbor, Route};
+
+    fn ipv4(address: &SOCKADDR_INET) -> Option<Ipv4Addr> {
+        // SAFETY: the family says which member of the union is set.
+        unsafe {
+            (address.si_family == AF_INET)
+                .then(|| Ipv4Addr::from(u32::from_be(address.Ipv4.sin_addr.S_un.S_addr)))
+        }
+    }
+
+    /// The rows of a table the system filled, freed once read. `rows` gives
+    /// where its rows start and how many it holds, from the table's pointer,
+    /// which reaches past the one row its type declares.
+    fn rows<Table, Row: Copy, T>(
+        fill: impl FnOnce(*mut *mut Table) -> u32,
+        rows: impl FnOnce(*const Table) -> (*const Row, u32),
+        read: impl FnMut(&Row) -> Option<T>,
+    ) -> Vec<T> {
+        let mut table: *mut Table = std::ptr::null_mut();
+        if fill(&raw mut table) != 0 || table.is_null() {
+            return Vec::new();
+        }
+        let (first, count) = rows(table);
+        // SAFETY: the system filled the table with as many rows as it says,
+        // which live until it is freed.
+        let all = unsafe { std::slice::from_raw_parts(first, count as usize) };
+        let read = all.iter().filter_map(read).collect();
+        // SAFETY: the table came from the system and is freed once.
+        unsafe { FreeMibTable(table.cast()) };
+        read
+    }
+
+    pub fn read() -> (Vec<Interface>, Vec<Route>, Vec<Neighbor>) {
+        let interfaces = rows(
+            // SAFETY: the call fills the pointer with a table of its own.
+            |table| unsafe { GetUnicastIpAddressTable(AF_INET, table) },
+            |table: *const MIB_UNICASTIPADDRESS_TABLE| {
+                // SAFETY: the system filled the table behind the pointer.
+                unsafe {
+                    (
+                        std::ptr::addr_of!((*table).Table).cast::<MIB_UNICASTIPADDRESS_ROW>(),
+                        (*table).NumEntries,
+                    )
+                }
+            },
+            |row| {
+                (row.DadState == IpDadStatePreferred).then_some(())?;
+                Some(Interface {
+                    link: row.InterfaceIndex,
+                    address: ipv4(&row.Address)?,
+                    prefix: row.OnLinkPrefixLength,
+                })
+            },
+        );
+        let routes = rows(
+            // SAFETY: as above.
+            |table| unsafe { GetIpForwardTable2(AF_INET, table) },
+            |table: *const MIB_IPFORWARD_TABLE2| {
+                // SAFETY: as above.
+                unsafe {
+                    (
+                        std::ptr::addr_of!((*table).Table).cast::<MIB_IPFORWARD_ROW2>(),
+                        (*table).NumEntries,
+                    )
+                }
+            },
+            |row| {
+                let destination = ipv4(&row.DestinationPrefix.Prefix)?;
+                let gateway = ipv4(&row.NextHop)?;
+                (row.DestinationPrefix.PrefixLength == 0
+                    && destination.is_unspecified()
+                    && !gateway.is_unspecified())
+                .then_some(Route {
+                    link: row.InterfaceIndex,
+                    gateway,
+                })
+            },
+        );
+        let known = [
+            NlnsReachable,
+            NlnsStale,
+            NlnsDelay,
+            NlnsProbe,
+            NlnsPermanent,
+        ];
+        let neighbors = rows(
+            // SAFETY: as above.
+            |table| unsafe { GetIpNetTable2(AF_INET, table) },
+            |table: *const MIB_IPNET_TABLE2| {
+                // SAFETY: as above.
+                unsafe {
+                    (
+                        std::ptr::addr_of!((*table).Table).cast::<MIB_IPNET_ROW2>(),
+                        (*table).NumEntries,
+                    )
+                }
+            },
+            |row| {
+                (known.contains(&row.State) && row.PhysicalAddressLength == 6).then_some(())?;
+                Some(Neighbor {
+                    link: row.InterfaceIndex,
+                    address: ipv4(&row.Address)?,
+                    hardware: row.PhysicalAddress[..6].try_into().ok()?,
+                })
+            },
+        );
+        (interfaces, routes, neighbors)
+    }
 }
 
 #[cfg(test)]
@@ -312,5 +620,19 @@ mod tests {
         );
         // A dump cut short ends with the last whole message.
         assert_eq!(bsd_routes(&dump[..dump.len() - 1]).len(), 2);
+    }
+
+    #[test]
+    fn this_pc_reads_its_links_and_routes() {
+        // A machine that reaches outside has a link and a route, which a
+        // reader that fails reads as none. A phone reads its networks from
+        // Android instead.
+        let outside = std::net::UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))
+            .and_then(|socket| socket.connect((Ipv4Addr::new(192, 0, 2, 1), 9)));
+        if cfg!(not(target_os = "android")) && outside.is_ok() {
+            let (interfaces, routes, _) = system::read();
+            assert!(!interfaces.is_empty(), "no link read");
+            assert!(!routes.is_empty(), "no default route read");
+        }
     }
 }
