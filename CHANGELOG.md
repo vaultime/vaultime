@@ -200,6 +200,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **The stats count games side by side once everywhere.** The months, the years, the hours of the week, what a day of the calendar showed when you pointed at it and the share each game took counted two games running at once twice, while the hours played at the top counted them once. They now all count that time once, and a stretch you played one game while another sat idle counts as active.
 - **Copies of a game count their minutes at once only once.** Two installs of one game, or one game on two PCs, that ran at the same time for a few minutes of a quarter hour could count those minutes twice, up to seven and a half minutes each time. The totals now take how long the copies ran at once from when each ran, and a stretch you played one copy while another sat idle counts as active.
 - **Start when you log in shows what the system does.** On Linux and on a Mac, the switch read on while the desktop or System Settings had turned the login item off, so Vaultime never started. It now reads off then. On Linux the switch turns the item on again, and on a Mac, where only System Settings can let it start, Settings says so and opens Login Items there.
+- **A cloud code scanned at home says where it goes.** Scanning the code that adds a phone to a cloud account under Devices at home sent you to the Cloud page, which a phone without cloud backup does not show. It now says to turn on **Use cloud backup** first.
 
 ## [0.7.1] - 2026-11-18
 

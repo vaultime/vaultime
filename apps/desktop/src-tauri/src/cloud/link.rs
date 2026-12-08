@@ -1120,6 +1120,18 @@ mod tests {
     }
 
     #[test]
+    fn pairing_names_cloud_setting() {
+        let _turn = turn();
+        let code = code(Some(&pin_text(&[7; KEY_BYTES])));
+        let (width, luma) = drawn(&qr_rows(&code.text()).unwrap());
+        let refused = crate::pairing::code::read_frame(width, &luma).unwrap_err();
+        assert!(
+            refused.to_string().contains("Use cloud backup"),
+            "{refused}"
+        );
+    }
+
+    #[test]
     fn a_key_of_low_order_is_refused() {
         let (pc, _) = one_time_key().unwrap();
         let heard = transcript("code", &[0; KEY_BYTES], b"request");

@@ -210,7 +210,7 @@ pub fn read_frame(width: usize, luma: &[u8]) -> Result<Option<String>> {
         .any(|text| crate::cloud::link::is_link_code(text))
     {
         return Err(VaultimeError::Invalid(
-            "That code adds a phone to an account. Scan it on the Cloud page.".into(),
+            "That code adds a phone to a cloud account. Scan it on the Cloud page, which shows once Use cloud backup is on under Settings, Cloud backup.".into(),
         ));
     }
     if texts.is_empty() {
