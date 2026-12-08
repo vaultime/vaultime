@@ -28,6 +28,7 @@ use super::account::{SessionReply, keep_session, plain_label_for};
 use super::client::{Answer, Refusal, Server, read as read_json};
 use super::keys::AccountKey;
 use super::session::{self, Online};
+use super::tags::Tags;
 use crate::assets::is_plain_name;
 use crate::backup::crypto::seal_pc_name;
 use crate::constants::{LINK_CODE_DIGITS, MAX_SCAN_FRAME_PIXELS};
@@ -647,7 +648,7 @@ pub fn approve(online: &Online, own: &OwnLedger) -> Result<()> {
     };
     let body = json!({
         "device": {
-            "client_device_id": request.device_id,
+            "client_device_id": Tags::of(&online.key).tag(&request.device_id),
             "device_name": plain_label_for(&request.platform),
             "platform": request.platform,
             "app_version": request.app_version,
@@ -957,7 +958,7 @@ fn take_grant(
     let session = &claimed.session;
     if session.account.id != joining.code.account_id
         || session.account.username != joining.code.username
-        || session.device.client_device_id != me.device_id
+        || session.device.client_device_id != Tags::of(&key).tag(&me.device_id)
         || grant.device_id == me.device_id
     {
         return Ok(Err(foreign()));
@@ -1504,7 +1505,7 @@ mod tests {
                 "expires_at": Utc::now() + TimeDelta::minutes(15),
                 "refresh_expires_at": Utc::now() + TimeDelta::days(30),
                 "account": { "id": "account-1", "username": "anna" },
-                "device": { "id": "device-9", "client_device_id": "phone-1" },
+                "device": { "id": "device-9", "client_device_id": Tags::of(&key).tag("phone-1") },
             });
             let mut answers = vec![("200 OK", answer(&agreement, grant, session))];
             if ends {
@@ -1857,7 +1858,7 @@ mod tests {
         let listed = devices::list(&online).unwrap();
         let joined = listed
             .iter()
-            .find(|device| device.client_device_id == phone_id)
+            .find(|device| device.client_device_id == Tags::of(&online.key).tag(&phone_id))
             .unwrap();
         assert_eq!(joined.device_name, "Pixel");
     }

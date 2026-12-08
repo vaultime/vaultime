@@ -61,8 +61,11 @@ pub async fn discard_cloud_merge(app: AppHandle, backup_id: String) -> Result<()
 
 /// The account's backups, through this device's sign-in.
 #[tauri::command]
-pub async fn cloud_backups() -> Result<Vec<RemoteBackupRecord>, VaultimeError> {
-    on_blocking_pool(|| signed_in(backup::remote::list_backups)).await
+pub async fn cloud_backups(app: AppHandle) -> Result<Vec<RemoteBackupRecord>, VaultimeError> {
+    on_blocking_pool(move || {
+        signed_in(|cloud| backup::remote::shown_backups(&app.state::<Arc<Database>>(), cloud))
+    })
+    .await
 }
 
 #[tauri::command]
@@ -259,7 +262,6 @@ fn upload(
         &app.state::<AssetManager>(),
         &app.state::<AppContext>(),
         cloud,
-        None,
         label,
     )?;
     note_upload(&db, &result);

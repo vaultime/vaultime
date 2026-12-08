@@ -18,3 +18,4 @@ pub mod home;
 pub mod keys;
 pub mod link;
 pub mod session;
+pub mod tags;

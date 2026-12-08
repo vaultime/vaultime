@@ -23,12 +23,11 @@ use serde::Serialize;
 use super::merge::{
     self, FromCloud, GameChoice, MergePreview, MergeSummary, Retry, Standing, instant,
 };
-use super::remote::{
-    self, CLOUD_STAGING_DIR, Cloud, PC_NAME_FIELD, RemoteBackupRecord, SOURCE_PC_FIELD,
-};
+use super::remote::{self, CLOUD_STAGING_DIR, Cloud, PC_NAME_FIELD, RemoteBackupRecord};
 use super::{cleanup_staging_dir, crypto, load_and_validate_manifest};
 use crate::AppContext;
 use crate::assets::AssetManager;
+use crate::cloud::tags::{Known, Tags};
 use crate::constants::BACKUP_KEY_BYTES;
 use crate::db::connection::Database;
 use crate::db::models::Device;
@@ -64,6 +63,8 @@ fn staging() -> MutexGuard<'static, ()> {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct CloudPc {
+    /// Its id, or the tag the server names it by while it was never seen
+    /// here, until its backup tells.
     pub device_id: String,
     /// Its name from the backup, sealed with the backup key, or as this PC
     /// knows it.
@@ -100,14 +101,16 @@ pub struct AutoMerge {
 /// The newest cloud backup of every other PC of the account.
 pub fn list_cloud_pcs(db: &Database, cloud: &Cloud) -> Result<Vec<CloudPc>> {
     let backups = remote::list_backups(cloud)?;
-    cloud_pcs(db, &backups, &remote::names_keys(cloud))
+    let known = Known::of(db, &cloud.0.key)?;
+    cloud_pcs(db, &backups, &remote::names_keys(cloud), &known)
 }
 
-/// `list_cloud_pcs` from the backup records.
+/// `list_cloud_pcs` from the backup records, whose PCs `names` reads.
 fn cloud_pcs(
     db: &Database,
     backups: &[RemoteBackupRecord],
     keys: &[[u8; BACKUP_KEY_BYTES]],
+    names: &Known,
 ) -> Result<Vec<CloudPc>> {
     let this = ledger::this_device()?;
     let merged = merge::merged(db)?;
@@ -118,7 +121,8 @@ fn cloud_pcs(
         .collect();
     let mut newest: HashMap<&str, &RemoteBackupRecord> = HashMap::new();
     for backup in backups.iter().filter(|backup| backup.status == "complete") {
-        let Some(device) = metadata_text(backup, SOURCE_PC_FIELD) else {
+        // A PC never seen here goes by its tag until its backup tells.
+        let Some(device) = remote::source_of(backup).map(|pc| names.id_of(pc).unwrap_or(pc)) else {
             continue;
         };
         if device == this {
@@ -256,12 +260,13 @@ pub fn merge_due_cloud_backups(
 ) -> Result<Vec<AutoMerge>> {
     let _staging = staging();
     let backups = remote::list_backups(cloud)?;
+    let known = Known::of(db, &cloud.0.key)?;
     let here = merge::db_key(db);
     let mut waiting = WAITING.lock().unwrap_or_else(PoisonError::into_inner);
     let mut done = Vec::new();
     let mut kept = Vec::new();
     let mut due = Vec::new();
-    for pc in cloud_pcs(db, &backups, &remote::names_keys(cloud))? {
+    for pc in cloud_pcs(db, &backups, &remote::names_keys(cloud), &known)? {
         if !(pc.merged_before && pc.newer) {
             continue;
         }
@@ -280,9 +285,14 @@ pub fn merge_due_cloud_backups(
     if !due.is_empty() {
         let registered = remote::registered_keys(cloud)?;
         for pc in due {
-            if let Some((merge, retry)) =
-                merge_one(db, asset_manager, app_context, cloud, &registered, pc)
-            {
+            if let Some((merge, retry)) = merge_one(
+                db,
+                asset_manager,
+                app_context,
+                cloud,
+                (&registered, known.tags()),
+                pc,
+            ) {
                 kept.extend(retry.map(|retry| (merge.clone(), retry)));
                 done.push(merge);
             }
@@ -308,7 +318,7 @@ fn merge_one(
     asset_manager: &AssetManager,
     app_context: &AppContext,
     cloud: &Cloud,
-    registered: &HashMap<String, HashSet<String>>,
+    (registered, tags): (&HashMap<String, HashSet<String>>, &Tags),
     pc: CloudPc,
 ) -> Option<(AutoMerge, Option<Retry>)> {
     if staging_folder(app_context, &pc.backup_id)
@@ -320,13 +330,13 @@ fn merge_one(
     let merged = staged(app_context, cloud, &pc.backup_id).and_then(|(folder, source)| {
         // The listing names the PC its uploader gave. The keys go by the PC
         // the backup itself names, and the two have to agree.
-        if source != pc.device_id {
+        if !tags.names(&pc.device_id, &source) {
             return Err(VaultimeError::Refused(format!(
                 "the backup is of {source}, not of {}",
                 pc.device_id
             )));
         }
-        let keys = registered.get(&source).cloned().unwrap_or_default();
+        let keys = remote::registered_of(registered, tags, &source);
         let fetch = |folder: &Path, paths: &[String]| remote::fetch_artwork(cloud, folder, paths);
         let cloud = FromCloud {
             backup_id: &pc.backup_id,
@@ -430,9 +440,12 @@ fn staging_folder(app_context: &AppContext, backup_id: &str) -> Result<PathBuf> 
 
 /// The keys `device_id` registered with the server.
 fn registered_keys_of(cloud: &Cloud, device_id: &str) -> Result<HashSet<String>> {
-    Ok(remote::registered_keys(cloud)?
-        .remove(device_id)
-        .unwrap_or_default())
+    let registered = remote::registered_keys(cloud)?;
+    Ok(remote::registered_of(
+        &registered,
+        &Tags::of(&cloud.0.key),
+        device_id,
+    ))
 }
 
 /// Removes what cloud transfers left behind in a run that ended early. Runs
@@ -455,11 +468,18 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+    use crate::backup::remote::SOURCE_PC_FIELD;
     use crate::constants::MERGED_BACKUPS_SETTING;
     use crate::db::repo::settings;
     use crate::playtime::testing::database;
 
     const KEY: [u8; BACKUP_KEY_BYTES] = [5; BACKUP_KEY_BYTES];
+
+    /// Reads the PCs of backups from before tags, which name them by id.
+    fn names() -> Known {
+        let key = crate::cloud::keys::AccountKey::new().unwrap();
+        Known::new(Tags::of(&key), Vec::new())
+    }
 
     fn record(
         id: &str,
@@ -536,7 +556,7 @@ mod tests {
     fn lists_the_newest_backup_of_every_other_pc() {
         let db = database();
         ledger::act_as(Some(&ledger::test_pc("device")));
-        let pcs = cloud_pcs(&db, &backups(), &[KEY]).unwrap();
+        let pcs = cloud_pcs(&db, &backups(), &[KEY], &names()).unwrap();
         let listed: Vec<(&str, Option<&str>, &str, bool, bool)> = pcs
             .iter()
             .map(|pc| {
@@ -568,7 +588,9 @@ mod tests {
             .map_err(crate::db::repo::map_db)
         })
         .unwrap();
-        let deck = cloud_pcs(&db, &backups(), &[KEY]).unwrap().remove(1);
+        let deck = cloud_pcs(&db, &backups(), &[KEY], &names())
+            .unwrap()
+            .remove(1);
         assert_eq!(deck.device_id, "deck");
         assert!(!deck.merged_before && deck.newer);
         // Its keys trusted, as after a pairing or the code it joined by, its
@@ -576,7 +598,9 @@ mod tests {
         let keys = HashSet::from(["deck key".to_owned()]);
         db.with_conn(|conn| ledger::trust_keys(conn, "deck", &keys))
             .unwrap();
-        let deck = cloud_pcs(&db, &backups(), &[KEY]).unwrap().remove(1);
+        let deck = cloud_pcs(&db, &backups(), &[KEY], &names())
+            .unwrap()
+            .remove(1);
         assert!(deck.merged_before && deck.newer);
 
         // Merged before: newer by the backup and its ledger, never by the
@@ -587,7 +611,10 @@ mod tests {
             backups[1].writer_key = sequence.map(|_| "key".to_owned());
             backups[1].head_sequence = sequence;
             backups[1].head_hash = sequence.map(|_| "hash".to_owned());
-            cloud_pcs(&db, &backups, &[KEY]).unwrap().remove(0).newer
+            cloud_pcs(&db, &backups, &[KEY], &names())
+                .unwrap()
+                .remove(0)
+                .newer
         };
         // As Vaultime 0.7 noted it, the time alone, which a look inside settles.
         assert!(laptop(r#"{"laptop":"2026-10-20T10:00:00.000Z"}"#, None));
@@ -609,7 +636,7 @@ mod tests {
         let db = database();
         ledger::act_as(Some(&ledger::test_pc("device")));
         devices::rename_device(&db, "laptop", "Old laptop").unwrap();
-        let pcs = cloud_pcs(&db, &backups(), &[[6; BACKUP_KEY_BYTES]]).unwrap();
+        let pcs = cloud_pcs(&db, &backups(), &[[6; BACKUP_KEY_BYTES]], &names()).unwrap();
         let laptop = pcs.iter().find(|pc| pc.device_id == "laptop").unwrap();
         assert_eq!(laptop.name.as_deref(), Some("Old laptop"));
         ledger::act_as(None);
@@ -619,7 +646,7 @@ mod tests {
     fn a_name_sealed_with_the_key_of_0_7_opens_with_it_after_the_move() {
         let db = database();
         ledger::act_as(Some(&ledger::test_pc("device")));
-        let pcs = cloud_pcs(&db, &backups(), &[[6; BACKUP_KEY_BYTES], KEY]).unwrap();
+        let pcs = cloud_pcs(&db, &backups(), &[[6; BACKUP_KEY_BYTES], KEY], &names()).unwrap();
         assert_eq!(pcs[0].name.as_deref(), Some("Laptop"));
         ledger::act_as(None);
     }
@@ -727,7 +754,7 @@ mod tests {
 
         fn upload(&self, cloud: &Cloud) -> remote::RemoteBackupUploadResult {
             self.act();
-            remote::upload_remote_backup(&self.db, &self.assets, &self.context, cloud, None, None)
+            remote::upload_remote_backup(&self.db, &self.assets, &self.context, cloud, None)
                 .unwrap()
         }
 
@@ -785,7 +812,8 @@ mod tests {
         // The server keeps the laptop's keys, and its name is sealed.
         laptop.act();
         let registered = remote::registered_keys(&cloud).unwrap();
-        assert_eq!(registered["laptop-e2e"], ledger::own_keys().unwrap());
+        let tag = Tags::of(&online.key).tag("laptop-e2e");
+        assert_eq!(registered[&tag], ledger::own_keys().unwrap());
         let listed = remote::list_backups(&cloud).unwrap();
         let record = listed
             .iter()
@@ -798,8 +826,9 @@ mod tests {
 
         // The desktop merges the laptop by hand the first time.
         desktop.act();
-        let pcs = cloud_pcs(&desktop.db, &listed, &remote::names_keys(&cloud)).unwrap();
-        let pc = pcs.iter().find(|pc| pc.device_id == "laptop-e2e").unwrap();
+        let pcs = list_cloud_pcs(&desktop.db, &cloud).unwrap();
+        // Never seen here, it goes by its tag.
+        let pc = pcs.iter().find(|pc| pc.device_id == tag).unwrap();
         assert_eq!(pc.name.as_deref(), Some("Laptop"));
         assert!(!pc.merged_before && pc.newer);
         let preview =
@@ -945,15 +974,12 @@ mod tests {
         assert_eq!(uploaded.backup.writer_key.as_deref(), Some(key.as_str()));
         assert!(uploaded.backup.head_sequence.is_some());
         let registered = remote::registered_keys(&cloud).unwrap();
-        assert_eq!(registered["laptop-device-e2e"], HashSet::from([key]));
+        let tag = Tags::of(&online.key).tag("laptop-device-e2e");
+        assert_eq!(registered[&tag], HashSet::from([key]));
 
         desktop.act();
-        let listed = remote::list_backups(&cloud).unwrap();
-        let pcs = cloud_pcs(&desktop.db, &listed, &remote::names_keys(&cloud)).unwrap();
-        let pc = pcs
-            .iter()
-            .find(|pc| pc.device_id == "laptop-device-e2e")
-            .unwrap();
+        let pcs = list_cloud_pcs(&desktop.db, &cloud).unwrap();
+        let pc = pcs.iter().find(|pc| pc.device_id == tag).unwrap();
         assert_eq!(pc.name.as_deref(), Some("Laptop"));
         let merged = merge_cloud_backup(
             &desktop.db,
@@ -985,7 +1011,7 @@ mod tests {
         // holds the laptop's newest entry, turns it away.
         copy.play(&hades);
         let refused =
-            remote::upload_remote_backup(&copy.db, &copy.assets, &copy.context, &cloud, None, None)
+            remote::upload_remote_backup(&copy.db, &copy.assets, &copy.context, &cloud, None)
                 .unwrap_err();
         assert_eq!(refused.kind(), "writer_moved", "{refused}");
 
@@ -1054,15 +1080,9 @@ mod tests {
         laptop.me = ledger::test_pc("laptop-e2e");
         laptop.play(game);
         laptop.act();
-        let refused = remote::upload_remote_backup(
-            &laptop.db,
-            &laptop.assets,
-            &laptop.context,
-            cloud,
-            None,
-            None,
-        )
-        .unwrap_err();
+        let refused =
+            remote::upload_remote_backup(&laptop.db, &laptop.assets, &laptop.context, cloud, None)
+                .unwrap_err();
         assert_eq!(refused.kind(), "writer_moved", "{refused}");
         remote::reclaim_pc(&laptop.db, cloud.0).unwrap();
         let renewed = laptop.upload(cloud);
@@ -1134,7 +1154,8 @@ mod tests {
 
         let assets = AssetManager::new(folder.join(crate::constants::ASSET_CACHE_DIR));
         let db = database();
-        let merge = |pc| merge_one(&db, &assets, &context, &cloud, &HashMap::new(), pc);
+        let tags = Tags::of(&online.key);
+        let merge = |pc| merge_one(&db, &assets, &context, &cloud, (&HashMap::new(), &tags), pc);
         assert_eq!(merge(pc.clone()), None);
         assert!(held.join(crate::backup::BACKUP_MANIFEST_FILE).is_file());
 

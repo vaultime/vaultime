@@ -22,6 +22,7 @@ use super::keys::{
     AccountKey, KdfSettings, KdfWire, PasswordKeys, RecoveryKey, SecretHex, stretch,
 };
 use super::session::{self, Online, Stored, Tokens};
+use super::tags::Tags;
 use crate::backup::crypto::seal_pc_name;
 #[cfg(unix)]
 use crate::constants::PRIVATE_FILE_MODE;
@@ -42,8 +43,9 @@ pub struct ThisDevice {
 }
 
 #[derive(Serialize)]
-struct DeviceBody<'a> {
-    client_device_id: &'a str,
+struct DeviceBody {
+    /// The id's tag, see `tags`.
+    client_device_id: String,
     device_name: &'static str,
     platform: &'static str,
     app_version: &'static str,
@@ -51,9 +53,9 @@ struct DeviceBody<'a> {
 }
 
 impl ThisDevice {
-    fn body(&self, key: &AccountKey) -> Result<DeviceBody<'_>> {
+    fn body(&self, key: &AccountKey) -> Result<DeviceBody> {
         Ok(DeviceBody {
-            client_device_id: &self.client_device_id,
+            client_device_id: Tags::of(key).tag(&self.client_device_id),
             device_name: plain_label(),
             platform: std::env::consts::OS,
             app_version: env!("CARGO_PKG_VERSION"),
@@ -354,7 +356,7 @@ impl NewAccount {
         Ok(stretch(password, &self.settings)?.login_key == self.keys.login_key)
     }
 
-    fn body<'a>(&self, device: &'a ThisDevice) -> Result<NewKeys<'a>> {
+    fn body(&self, device: &ThisDevice) -> Result<NewKeys> {
         Ok(NewKeys {
             kdf: self.settings.wire(),
             login_key: SecretHex::of(&self.keys.login_key),
@@ -691,7 +693,7 @@ pub fn sign_up_shown(
 
 /// The keys of a new account, as a sign-up and a move from 0.7 send them.
 #[derive(Serialize)]
-struct NewKeys<'a> {
+struct NewKeys {
     kdf: KdfWire,
     login_key: SecretHex,
     recovery_login_key: SecretHex,
@@ -699,13 +701,13 @@ struct NewKeys<'a> {
     recovery_wrap: String,
     key_id: String,
     signing_key: String,
-    device: DeviceBody<'a>,
+    device: DeviceBody,
 }
 
 #[derive(Serialize)]
 struct SignUp<'a> {
     #[serde(flatten)]
-    keys: NewKeys<'a>,
+    keys: NewKeys,
     username: &'a str,
     signup_code: Option<&'a str>,
 }
@@ -713,7 +715,7 @@ struct SignUp<'a> {
 #[derive(Serialize)]
 struct Upgrade<'a> {
     #[serde(flatten)]
-    keys: NewKeys<'a>,
+    keys: NewKeys,
     old_password: &'a str,
 }
 
@@ -1362,7 +1364,7 @@ mod tests {
             "expires_at": Utc::now() + TimeDelta::minutes(15),
             "refresh_expires_at": Utc::now() + TimeDelta::days(30),
             "account": { "id": "account-1", "username": username },
-            "device": { "id": "device-1", "client_device_id": "install-1" },
+            "device": { "id": "device-1", "client_device_id": "a tag of install-1" },
         })
         .to_string()
     }
@@ -1393,7 +1395,11 @@ mod tests {
         let sent = requests[0].json();
         assert_eq!(sent["username"], "Anna");
         assert_eq!(sent["signup_code"], "code");
-        assert_eq!(sent["device"]["client_device_id"], "install-1");
+        let key = Online::open().unwrap().key;
+        assert_eq!(
+            sent["device"]["client_device_id"],
+            Tags::of(&key).tag("install-1")
+        );
         assert!(sent["device"]["sealed_name"].is_string());
         let public = sent["signing_key"].as_str().unwrap();
         let signature = requests[0].header("vaultime-signature").unwrap();

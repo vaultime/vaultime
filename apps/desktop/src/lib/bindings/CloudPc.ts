@@ -3,7 +3,12 @@
 /**
  * The newest cloud backup of another PC.
  */
-export type CloudPc = { device_id: string, 
+export type CloudPc = { 
+/**
+ * Its id, or the tag the server names it by while it was never seen
+ * here, until its backup tells.
+ */
+device_id: string, 
 /**
  * Its name from the backup, sealed with the backup key, or as this PC
  * knows it.

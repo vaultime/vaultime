@@ -36,6 +36,7 @@ const BACKUP_INFO: &[u8] = b"vaultime backup encryption v1";
 const ARTWORK_INFO: &[u8] = b"vaultime artwork id v1";
 const NAMES_INFO: &[u8] = b"vaultime sealed names v1";
 const FOLDER_WRAP_INFO: &[u8] = b"vaultime sync folder wrap v1";
+const DEVICE_TAG_INFO: &[u8] = b"vaultime device tag v1";
 const RECOVERY_CHECK_LABEL: &[u8] = b"vaultime recovery check v1";
 /// The check characters of a sync folder's recovery key, which a new
 /// recovery key keeps apart from those of an account's, see
@@ -356,6 +357,11 @@ impl AccountKey {
         expand(&self.key, FOLDER_WRAP_INFO)
     }
 
+    /// Makes the tags devices name themselves by to the server.
+    pub fn device_tag_key(&self) -> Zeroizing<[u8; ACCOUNT_KEY_BYTES]> {
+        expand(&self.key, DEVICE_TAG_INFO)
+    }
+
     /// The backup key of 0.7, for the backups made before the switch.
     pub fn legacy(&self) -> Option<&[u8; ACCOUNT_KEY_BYTES]> {
         self.legacy.as_ref()
@@ -590,11 +596,12 @@ mod tests {
         // Each comes wrapped, so nothing of it stays once dropped.
         let account = AccountKey::new().unwrap();
         let recovery = RecoveryKey::new().unwrap();
-        let _: [Zeroizing<[u8; ACCOUNT_KEY_BYTES]>; 4] = [
+        let _: [Zeroizing<[u8; ACCOUNT_KEY_BYTES]>; 5] = [
             account.backup_key(),
             account.artwork_key(),
             account.names_key(),
             account.folder_wrap_key(),
+            account.device_tag_key(),
         ];
         let _: Zeroizing<[u8; LOGIN_KEY_BYTES]> = recovery.login_key();
         let _: Zeroizing<[u8; ACCOUNT_KEY_BYTES]> = recovery.derive(b"test");
@@ -607,6 +614,7 @@ mod tests {
             *account.backup_key(),
             *account.artwork_key(),
             *account.names_key(),
+            *account.device_tag_key(),
             account.key,
         ];
         for (index, key) in keys.iter().enumerate() {

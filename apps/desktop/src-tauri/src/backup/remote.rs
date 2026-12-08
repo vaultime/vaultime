@@ -9,9 +9,10 @@
 //! archive.
 //!
 //! A device binds every file to what it is and moves the newest entry of
-//! its PC's ledger on the server with each backup, see `writer`. Backups an
-//! account made with 0.7 still open with the key of its passphrase, which
-//! the move to 0.8 took along.
+//! its PC's ledger on the server with each backup, see `writer`. It names
+//! its PC by its tag, see `cloud::tags`. Backups an account made with 0.7
+//! still open with the key of its passphrase, which the move to 0.8 took
+//! along.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{self, File};
@@ -41,6 +42,7 @@ use crate::assets::AssetManager;
 use crate::backup::{LocalBackupSummary, cleanup_staging_dir, export_local_backup, hash_file};
 use crate::cloud::client::{Answer, Refusal, TOO_SOON, read, read_answer};
 use crate::cloud::session::Online;
+use crate::cloud::tags::{self, Known, Tags};
 use crate::constants::{
     ASSET_CACHE_DIR, BACKUP_KEY_BYTES, CLOUD_AUTO_BACKUP_INTERVAL_SECS, CLOUD_AUTO_BACKUP_SETTING,
     CLOUD_PACE_MAX_SECS, CLOUD_TRANSFER_TIMEOUT, CLOUD_UPLOADED_SETTING, DATABASE_FILE,
@@ -153,7 +155,8 @@ pub struct RemoteBackupRecord {
 }
 
 impl RemoteBackupRecord {
-    /// What the backup file is bound to, empty for one of 0.7.
+    /// What the backup file is bound to, empty for one of 0.7: the PC as
+    /// the server names it, by its tag or, before tags, its id.
     fn context(&self, account: &str) -> String {
         let pc = self
             .metadata_json
@@ -198,7 +201,6 @@ struct CreateBackupRequest<'a> {
     checksum: &'a str,
     backup_created_at: &'a str,
     metadata_json: Value,
-    client_device_id: Option<&'a str>,
     blob_ids: &'a [String],
     #[serde(flatten)]
     ledger: &'a LedgerMove,
@@ -384,7 +386,6 @@ pub fn upload_remote_backup(
     asset_manager: &AssetManager,
     app_context: &AppContext,
     cloud: &Cloud,
-    client_device_id: Option<&str>,
     label: Option<&str>,
 ) -> Result<RemoteBackupUploadResult> {
     // The server and the devices that read it would know a key or pins this
@@ -393,16 +394,10 @@ pub fn upload_remote_backup(
     // Read before the export, so a change made meanwhile counts as not
     // uploaded yet.
     let fingerprint = list_backups(cloud).and_then(|listed| {
-        fingerprint::of_upload(db, asset_manager.cache_dir(), &in_account(&listed))
+        let known = Known::of(db, &cloud.0.key)?;
+        fingerprint::of_upload(db, asset_manager.cache_dir(), &in_account(&listed, &known))
     });
-    let result = upload(
-        db,
-        asset_manager,
-        app_context,
-        cloud,
-        client_device_id,
-        label,
-    )?;
+    let result = upload(db, asset_manager, app_context, cloud, label)?;
     match fingerprint {
         Ok(fingerprint) => remember_upload(db, &result.backup.id, &fingerprint),
         Err(error) => warn!("no fingerprint for the cloud backup: {error}"),
@@ -453,16 +448,13 @@ pub fn back_up_if_due(
     let cloud = Cloud(online);
     let this = ledger::this_device()?;
     let listed = list_backups(&cloud)?;
-    let in_account = in_account(&listed);
+    let known = Known::of(db, &online.key)?;
+    let in_account = in_account(&listed, &known);
     let newest = listed
         .into_iter()
         .filter(|backup| {
             backup.status == "complete"
-                && backup
-                    .metadata_json
-                    .as_ref()
-                    .and_then(|metadata| metadata.get(SOURCE_PC_FIELD)?.as_str())
-                    == Some(this.as_str())
+                && source_of(backup).is_some_and(|pc| known.tags().names(pc, &this))
         })
         .max_by_key(|backup| instant(&backup.uploaded_at));
     let last: Option<Uploaded> = settings::get_setting(db, CLOUD_UPLOADED_SETTING)?
@@ -487,7 +479,6 @@ pub fn back_up_if_due(
         asset_manager,
         app_context,
         &cloud,
-        None,
         Some(AUTOMATIC_LABEL),
     ) {
         // Too soon for the server is no failure, the next check goes on.
@@ -498,16 +489,23 @@ pub fn back_up_if_due(
     Ok(Some(result))
 }
 
-/// The devices with a complete backup among `listed`, the account's.
-fn in_account(listed: &[RemoteBackupRecord]) -> HashSet<String> {
+/// The devices `known` here with a complete backup among `listed`, the
+/// account's.
+fn in_account(listed: &[RemoteBackupRecord], known: &Known) -> HashSet<String> {
     listed
         .iter()
         .filter(|backup| backup.status == "complete")
-        .filter_map(|backup| {
-            let metadata = backup.metadata_json.as_ref()?;
-            Some(metadata.get(SOURCE_PC_FIELD)?.as_str()?.to_owned())
-        })
+        .filter_map(|backup| Some(known.id_of(source_of(backup)?)?.to_owned()))
         .collect()
+}
+
+/// The PC a backup is of, as the server names it.
+pub(crate) fn source_of(backup: &RemoteBackupRecord) -> Option<&str> {
+    backup
+        .metadata_json
+        .as_ref()?
+        .get(SOURCE_PC_FIELD)?
+        .as_str()
 }
 
 /// Whether the automatic cloud backup is due: this PC has none on the
@@ -535,7 +533,6 @@ fn upload(
     asset_manager: &AssetManager,
     app_context: &AppContext,
     cloud: &Cloud,
-    client_device_id: Option<&str>,
     label: Option<&str>,
 ) -> Result<RemoteBackupUploadResult> {
     let _ledger = super::ledger_moves(db);
@@ -552,6 +549,7 @@ fn upload(
         let local_summary = export_local_backup(db, asset_manager, app_context, &export_root)?;
         let backup_dir = PathBuf::from(&local_summary.backup_path);
         let pc = local_summary.source_device_id.clone();
+        let tag = Tags::of(&online.key).tag(&pc);
         // The backup is bound to the newest entry of this PC's ledger it holds.
         let (head_sequence, head_hash) = backup_head(&backup_dir)?;
         let head = (head_sequence, head_hash.as_str());
@@ -565,7 +563,7 @@ fn upload(
         })?;
         let encrypted_path = staging_dir.join(format!("{}.enc", local_summary.backup_id));
         keys.seal(&archive_path, &encrypted_path, |account| {
-            crypto::backup_context(account, &pc, head)
+            crypto::backup_context(account, &tag, head)
         })?;
 
         let (archive_size_bytes, archive_checksum) = hash_file(&encrypted_path)?;
@@ -579,7 +577,7 @@ fn upload(
         let ledger = move_ledger(
             online,
             &backup_dir,
-            &pc,
+            (&pc, &tag),
             head,
             &payload_summary.archive_checksum,
         )?;
@@ -589,7 +587,7 @@ fn upload(
             .map(|name| crypto::seal_pc_name(&name, &keys.names))
             .transpose()?;
         let request = UploadRequest {
-            client_device_id,
+            pc_tag: &tag,
             label,
             pc_name: pc_name.as_deref(),
             payload_summary: &payload_summary,
@@ -646,20 +644,18 @@ const MOVED: &str = concat!(
     ". If this is the one you use, take its place back on the Cloud page."
 );
 
-/// How this backup moves the server's ledger of `pc` to `head`: from the
-/// entry the server holds, after a handover by an earlier key of this PC,
-/// or from `head` itself when the account registers the PC's key first.
+/// How this backup moves the server's ledger of `pc`, which it names by
+/// `tag`, to `head`: from the entry the server holds, after a handover by
+/// an earlier key of this PC, or from `head` itself when the account
+/// registers the PC's key first.
 fn move_ledger(
     online: &Online,
     backup_dir: &Path,
-    pc: &str,
+    (pc, tag): (&str, &str),
     head: (i64, &str),
     checksum: &str,
 ) -> Result<LedgerMove> {
-    let writers: Vec<Writer> = online.call(Method::GET, "/v2/writers", None::<&()>)?;
-    let writer = writers
-        .into_iter()
-        .find(|writer| writer.ledger_device_id == pc);
+    let writer = writer_of(online, pc, tag)?;
     let conn = open_backup_db(backup_dir)?;
     let current = ledger::key_id()?;
     let taken_over = ledger::taken_over_keys(&conn)?;
@@ -672,7 +668,7 @@ fn move_ledger(
     // current one, from the newest entry the server holds.
     let handover = match &writer {
         Some(writer) => {
-            let message = writer::handover_message(account, pc, writer.head(), &current);
+            let message = writer::handover_message(account, tag, writer.head(), &current);
             ledger::sign_as(&writer.key, message.as_bytes())?
         }
         None => None,
@@ -688,15 +684,15 @@ fn move_ledger(
             (writer.head_sequence, writer.head_hash.clone())
         }
         (Step::Register | Step::Reclaim, _) => {
-            register_writer(online, pc, &current, head)?;
+            register_writer(online, tag, &current, head)?;
             (head.0, head.1.to_owned())
         }
         _ => return Err(VaultimeError::WriterMoved(MOVED.into())),
     };
-    let message = writer::backup_message(account, pc, (base.0, &base.1), head, checksum);
+    let message = writer::backup_message(account, tag, (base.0, &base.1), head, checksum);
     let (writer_key, writer_signature) = ledger::sign(message.as_bytes())?;
     Ok(LedgerMove {
-        ledger_device_id: pc.to_owned(),
+        ledger_device_id: tag.to_owned(),
         writer_key,
         base_sequence: base.0,
         base_hash: base.1,
@@ -707,11 +703,31 @@ fn move_ledger(
     })
 }
 
-/// Lets `key` write the ledger of `pc` from `head` on, signed by the account
-/// key, for the first backup of a PC or a PC this one took over.
-fn register_writer(online: &Online, pc: &str, key: &str, head: (i64, &str)) -> Result<()> {
+/// The server's writer of `pc`, which it names by `tag`. One it still files
+/// under the PC's id moves to the tag first, as a backup moves the ledger of
+/// the PC its tag names.
+fn writer_of(online: &Online, pc: &str, tag: &str) -> Result<Option<Writer>> {
+    let writers: Vec<Writer> = online.call(Method::GET, "/v2/writers", None::<&()>)?;
+    if let Some(writer) = writers.iter().find(|writer| writer.ledger_device_id == tag) {
+        return Ok(Some(writer.clone()));
+    }
+    let Some(mut writer) = writers
+        .into_iter()
+        .find(|writer| writer.ledger_device_id == pc)
+    else {
+        return Ok(None);
+    };
+    tags::move_listed(online, &[pc])?;
+    tag.clone_into(&mut writer.ledger_device_id);
+    Ok(Some(writer))
+}
+
+/// Lets `key` write the ledger of the PC `tag` names from `head` on, signed
+/// by the account key, for the first backup of a PC or a PC this one took
+/// over.
+fn register_writer(online: &Online, tag: &str, key: &str, head: (i64, &str)) -> Result<()> {
     let body = json!({
-        "ledger_device_id": pc,
+        "ledger_device_id": tag,
         "writer_key": key,
         "head_sequence": head.0,
         "head_hash": head.1,
@@ -738,7 +754,7 @@ pub fn reclaim_pc(db: &Database, online: &Online) -> Result<()> {
     })?;
     register_writer(
         online,
-        &ledger::this_device()?,
+        &Tags::of(&online.key).tag(&ledger::this_device()?),
         &ledger::key_id()?,
         (head.0, &head.1),
     )
@@ -781,7 +797,8 @@ pub fn restore_remote_backup(
 /// Field of a backup's metadata that holds its PC's name, sealed with the
 /// backup key, so the server never reads it.
 pub(crate) const PC_NAME_FIELD: &str = "pc_name";
-/// Field of a backup's metadata that names its PC.
+/// Field of a backup's metadata that names its PC: by its tag, or by its id
+/// on backups from before tags. The server groups backups by it.
 pub(crate) const SOURCE_PC_FIELD: &str = "source_device_id";
 /// The label of the automatic cloud backup.
 const AUTOMATIC_LABEL: &str = "Automatic";
@@ -862,6 +879,22 @@ pub(crate) fn list_backups(cloud: &Cloud) -> Result<Vec<RemoteBackupRecord>> {
     Api::new(cloud)?.get("/backups")
 }
 
+/// The account's backups as the page shows them: each naming the id of
+/// its PC where this device knows the tag the server names it by.
+pub fn shown_backups(db: &Database, cloud: &Cloud) -> Result<Vec<RemoteBackupRecord>> {
+    let known = Known::of(db, &cloud.0.key)?;
+    let mut listed = list_backups(cloud)?;
+    for backup in &mut listed {
+        let id = source_of(backup)
+            .and_then(|pc| known.id_of(pc))
+            .map(str::to_owned);
+        if let (Some(id), Some(metadata)) = (id, backup.metadata_json.as_mut()) {
+            metadata[SOURCE_PC_FIELD] = Value::String(id);
+        }
+    }
+    Ok(listed)
+}
+
 /// Deletes a backup of the account, a change the account signs.
 pub fn delete_backup(online: &Online, backup_id: &str) -> Result<()> {
     // The id names a path, so it has to be a plain uuid.
@@ -895,7 +928,8 @@ struct LedgerKeysRecord {
     public_keys: Vec<String>,
 }
 
-/// The ledger keys each PC of the account registered, by PC.
+/// The ledger keys each PC of the account registered, by the server's name
+/// of each PC, see `registered_of`.
 pub(crate) fn registered_keys(cloud: &Cloud) -> Result<HashMap<String, HashSet<String>>> {
     let records: Vec<LedgerKeysRecord> = Api::new(cloud)?.get("/ledger-keys")?;
     Ok(records
@@ -907,6 +941,21 @@ pub(crate) fn registered_keys(cloud: &Cloud) -> Result<HashMap<String, HashSet<S
             )
         })
         .collect())
+}
+
+/// The keys of `registered` the PC `device_id` registered: by its tag, and
+/// by its id on rows from before tags.
+pub(crate) fn registered_of(
+    registered: &HashMap<String, HashSet<String>>,
+    tags: &Tags,
+    device_id: &str,
+) -> HashSet<String> {
+    [device_id.to_owned(), tags.tag(device_id)]
+        .iter()
+        .filter_map(|name| registered.get(name))
+        .flatten()
+        .cloned()
+        .collect()
 }
 
 /// How the app names itself to a cloud server, as some proxies refuse
@@ -1074,7 +1123,8 @@ fn artwork_target(extracted_dir: &Path, path: &str) -> Result<PathBuf> {
 }
 
 struct UploadRequest<'a> {
-    client_device_id: Option<&'a str>,
+    /// The tag of the backup's PC, which its metadata names it by.
+    pc_tag: &'a str,
     label: Option<&'a str>,
     /// The PC's name, sealed with the backup key.
     pc_name: Option<&'a str>,
@@ -1088,8 +1138,11 @@ fn create_backup(api: &Api, upload: &UploadRequest) -> Result<CreatedBackup> {
     let mut metadata_json = serde_json::to_value(upload.payload_summary).map_err(|error| {
         VaultimeError::Cloud(format!("failed to serialize backup metadata: {error}"))
     })?;
-    if let (Some(metadata), Some(pc_name)) = (metadata_json.as_object_mut(), upload.pc_name) {
-        metadata.insert(PC_NAME_FIELD.into(), pc_name.into());
+    if let Some(metadata) = metadata_json.as_object_mut() {
+        metadata.insert(SOURCE_PC_FIELD.into(), upload.pc_tag.into());
+        if let Some(pc_name) = upload.pc_name {
+            metadata.insert(PC_NAME_FIELD.into(), pc_name.into());
+        }
     }
     let request = CreateBackupRequest {
         label: upload
@@ -1099,10 +1152,6 @@ fn create_backup(api: &Api, upload: &UploadRequest) -> Result<CreatedBackup> {
         checksum: &upload.payload_summary.archive_checksum,
         backup_created_at: &upload.payload_summary.created_at,
         metadata_json,
-        client_device_id: upload
-            .client_device_id
-            .map(str::trim)
-            .filter(|value| !value.is_empty()),
         blob_ids: upload.blob_ids,
         ledger: upload.ledger,
     };
@@ -1375,7 +1424,7 @@ mod tests {
 
         // The upload gets as far as the server.
         let cloud = Cloud(&online);
-        let refused = upload_remote_backup(&db, &assets, &context, &cloud, None, None).unwrap_err();
+        let refused = upload_remote_backup(&db, &assets, &context, &cloud, None).unwrap_err();
         assert_ne!(refused.kind(), "integrity", "{refused}");
         reclaim_pc(&db, &online).unwrap();
 
@@ -1428,13 +1477,23 @@ mod tests {
         ]);
         let online = crate::cloud::fake::signed_in(&address, "account-1", &key);
 
-        let uploaded =
-            upload_remote_backup(&db, &assets, &context, &Cloud(&online), None, None).unwrap();
+        let uploaded = upload_remote_backup(&db, &assets, &context, &Cloud(&online), None).unwrap();
         assert_eq!(uploaded.artwork_uploaded, 1);
         let requests = served.join().unwrap();
         let line = |index: usize| requests[index].head.lines().next().unwrap().to_owned();
         assert!(line(4).starts_with("POST /v2/backups "), "{}", line(4));
-        assert_eq!(requests[4].json()["blob_ids"].as_array().unwrap().len(), 2);
+        let created = requests[4].json();
+        assert_eq!(created["blob_ids"].as_array().unwrap().len(), 2);
+        // The PC goes by its tag alone.
+        let tag = Tags::of(&key).tag("order");
+        assert_eq!(created["ledger_device_id"], json!(tag));
+        assert_eq!(created["metadata_json"][SOURCE_PC_FIELD], json!(tag));
+        assert_eq!(requests[3].json()["ledger_device_id"], json!(tag));
+        assert!(
+            !requests
+                .iter()
+                .any(|request| request.body.contains("\"order\""))
+        );
         assert!(
             line(5).starts_with(&format!("PUT /v2/blobs/{cover} ")),
             "{}",
@@ -1535,9 +1594,13 @@ mod tests {
         };
         phone.act();
         let listing: Vec<RemoteBackupRecord> = serde_json::from_str(&listed("complete")).unwrap();
+        let known = Known::new(
+            Tags::of(&crate::cloud::keys::AccountKey::new().unwrap()),
+            Vec::new(),
+        );
+        let in_account = in_account(&listing, &known);
         let print =
-            fingerprint::of_upload(&phone.db, phone.assets.cache_dir(), &in_account(&listing))
-                .unwrap();
+            fingerprint::of_upload(&phone.db, phone.assets.cache_dir(), &in_account).unwrap();
         remember_upload(&phone.db, "phone-backup", &print);
         // Checks against a server that lists `listing` and refuses an upload
         // that starts, whether one was due.
@@ -1577,7 +1640,8 @@ mod tests {
             ("200 OK", r#"{"challenge":"c1"}"#.into()),
             ("200 OK", "{}".into()),
         ]);
-        reclaim_pc(&db, &signed_in(address, "account-1")).unwrap();
+        let online = signed_in(address, "account-1");
+        reclaim_pc(&db, &online).unwrap();
 
         let requests = served.join().unwrap();
         assert!(requests[1].head.starts_with("POST /v2/writers "));
@@ -1586,12 +1650,85 @@ mod tests {
         assert_eq!(
             requests[1].json(),
             json!({
-                "ledger_device_id": "desk",
+                "ledger_device_id": Tags::of(&online.key).tag("desk"),
                 "writer_key": ledger::key_id().unwrap(),
                 "head_sequence": tail.0,
                 "head_hash": tail.1,
             })
         );
+        ledger::act_as(None);
+    }
+
+    #[test]
+    fn writer_moves_to_tag() {
+        use crate::cloud::fake::serve;
+
+        let (_root, context, db, assets) = pc("clear-writer");
+        ledger::act_as(Some(&ledger::test_pc("desk")));
+        db.with_transaction(|conn| ledger::begin_if_empty(conn, "first_start"))
+            .unwrap();
+        let tail = db.with_conn(ledger::this_tail).unwrap().unwrap();
+        // As an app from before tags left it.
+        let writers = json!([{
+            "ledger_device_id": "desk", "writer_key": ledger::key_id().unwrap(),
+            "head_sequence": tail.0, "head_hash": tail.1,
+            "updated_at": "2026-12-02T12:00:00Z",
+        }]);
+        let (address, served) = serve(vec![
+            ("200 OK", "[]".into()),
+            ("200 OK", writers.to_string()),
+            ("200 OK", r#"{"challenge":"c1"}"#.into()),
+            ("204 No Content", String::new()),
+            ("500 Internal Server Error", "{}".into()),
+        ]);
+        let online = signed_in(address, "account-1");
+        upload_remote_backup(&db, &assets, &context, &Cloud(&online), None).unwrap_err();
+
+        let requests = served.join().unwrap();
+        let tag = Tags::of(&online.key).tag("desk");
+        assert!(requests[3].head.starts_with("POST /v2/tags "));
+        assert_eq!(
+            requests[3].json(),
+            json!({ "tags": [{ "device_id": "desk", "tag": tag }] })
+        );
+        // The backup continues the writer's chain as its tag.
+        let created = requests[4].json();
+        assert!(requests[4].head.starts_with("POST /v2/backups "));
+        assert_eq!(created["ledger_device_id"], json!(tag));
+        assert_eq!(created["base_sequence"], json!(tail.0));
+        ledger::act_as(None);
+    }
+
+    #[test]
+    fn page_reads_tags_as_ids() {
+        use crate::cloud::fake::serve;
+
+        let (_root, _context, db, _assets) = pc("shown");
+        ledger::act_as(Some(&ledger::test_pc("desk")));
+        let key = crate::cloud::keys::AccountKey::new().unwrap();
+        let tags = Tags::of(&key);
+        let record = |id: &str, pc: &str| {
+            let mut record = json!({
+                "id": id, "label": null, "storage_key": "k", "checksum": "c",
+                "size_bytes": 1, "backup_created_at": "2026-12-02T12:00:00Z",
+                "uploaded_at": "2026-12-02T12:00:00Z", "status": "complete",
+                "client_device_id": null, "metadata_json": {},
+            });
+            record["metadata_json"][SOURCE_PC_FIELD] = json!(pc);
+            record
+        };
+        let stranger = tags.tag("deck");
+        let listed = json!([
+            record("b1", &tags.tag("desk")),
+            record("b2", "laptop"),
+            record("b3", &stranger),
+        ]);
+        let (address, served) = serve(vec![("200 OK", listed.to_string())]);
+        let online = crate::cloud::fake::signed_in(&address, "account-1", &key);
+        let shown = shown_backups(&db, &Cloud(&online)).unwrap();
+        served.join().unwrap();
+        let sources: Vec<&str> = shown.iter().filter_map(source_of).collect();
+        assert_eq!(sources, ["desk", "laptop", stranger.as_str()]);
         ledger::act_as(None);
     }
 
@@ -1648,7 +1785,7 @@ mod tests {
         fs::write(artwork(&root, "one/cover.jpg"), b"cover-a").unwrap();
         fs::write(artwork(&root, "one/banner.jpg"), b"shared").unwrap();
         fs::write(artwork(&root, "two/banner.jpg"), b"shared").unwrap();
-        let upload = || upload_remote_backup(&db, &assets, &context, &cloud, None, None);
+        let upload = || upload_remote_backup(&db, &assets, &context, &cloud, None);
 
         let first = upload().unwrap();
         assert_eq!(first.artwork_uploaded, 2, "the shared image goes up once");
