@@ -366,7 +366,8 @@ const GameTile = memo(function GameTile({
             </Badge>
           )}
         </span>
-        <span className="flex min-w-0 flex-col gap-0.5">
+        {/* A touch screen shows the options beside these lines, off the cover's art. */}
+        <span className="flex min-w-0 flex-col gap-0.5 pointer-coarse:pr-10">
           <span className="truncate text-sm text-text">{game.title}</span>
           <span className="flex items-center gap-1.5 truncate text-xs text-faint">
             {favorite && (
@@ -408,7 +409,7 @@ const GameTile = memo(function GameTile({
       <DropdownMenu>
         <DropdownMenuTrigger
           aria-label={`Options for ${game.title}`}
-          className="absolute top-2 right-2 flex size-8 items-center justify-center rounded-full bg-ink/80 text-soft opacity-0 transition-opacity pointer-coarse:opacity-100 group-hover:opacity-100 hover:text-text focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-accent/70 focus-visible:outline-none data-popup-open:opacity-100"
+          className="absolute top-2 right-2 flex size-8 items-center justify-center rounded-full bg-ink/80 text-soft opacity-0 transition-opacity pointer-coarse:top-auto pointer-coarse:right-0 pointer-coarse:bottom-0 pointer-coarse:bg-transparent pointer-coarse:opacity-100 group-hover:opacity-100 hover:text-text focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-accent/70 focus-visible:outline-none data-popup-open:opacity-100"
         >
           <MoreHorizontal className="size-4" strokeWidth={1.8} />
         </DropdownMenuTrigger>
