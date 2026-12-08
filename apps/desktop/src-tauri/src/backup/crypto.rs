@@ -347,7 +347,8 @@ impl ArtworkNamer {
         let mut derive = new_mac(key)?;
         derive.update(ARTWORK_ID_LABEL);
         Ok(Self {
-            mac: new_mac(&derive.finalize().into_bytes())?,
+            // Read in place, as the output wipes itself once it drops.
+            mac: new_mac(derive.finalize().as_bytes())?,
         })
     }
 
@@ -636,6 +637,16 @@ mod tests {
             assert_eq!(round_trip(&dir, &bytes).unwrap(), bytes, "length {len}");
         }
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn hash_states_wipe_on_drop() {
+        use hmac::digest::block_api::CoreProxy;
+        fn wiped<T: zeroize::ZeroizeOnDrop>() {}
+        // An HMAC state holds the cores of hashes that took in its key.
+        wiped::<<Sha256 as CoreProxy>::Core>();
+        wiped::<Sha256>();
+        wiped::<hmac::digest::CtOutput<Hmac<Sha256>>>();
     }
 
     #[test]
