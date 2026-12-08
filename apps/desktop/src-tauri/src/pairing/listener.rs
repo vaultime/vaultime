@@ -156,6 +156,8 @@ pub fn ensure(local: &Arc<Local>) {
         RUNNING.store(false, Ordering::SeqCst);
         if let Err(error) = listened {
             warn!("the listener for paired devices stopped: {error}");
+            // Its socket went with it, so no device reaches the code.
+            pair::unreachable();
             // Nothing else starts it again before the next code.
             thread::sleep(ADDRESS_CHECK);
         }
@@ -272,6 +274,42 @@ fn listen_at(bound: &mut Vec<Bound>, address: Ipv4Addr, registry: &Registry) -> 
     }
 }
 
+/// Takes connections where the code just opened names, and no longer where
+/// neither the code open nor an answer needs them or at an address no
+/// longer at home. A code whose connections it cannot take ends, as no
+/// device would reach it.
+fn tend(bound: &mut Vec<Bound>, registry: &Registry, addresses: &[Ipv4Addr]) {
+    let code = CODE.lock().unwrap_or_else(PoisonError::into_inner).take();
+    if let Some(socket) = code {
+        for earlier in bound.iter_mut() {
+            earlier.for_code = false;
+        }
+        match adopt(socket, true, bound, registry) {
+            Ok(adopted) => bound.push(adopted),
+            Err(error) => {
+                warn!("could not take connections for the code: {error}");
+                pair::unreachable();
+            }
+        }
+    }
+    let open = code_open();
+    let pending = TICKETS.pending(Instant::now());
+    bound.retain_mut(|kept| {
+        let keep = needed(kept.at, kept.for_code, open, &pending, addresses);
+        if !keep {
+            if kept.for_code && open {
+                pair::unreachable();
+            }
+            let _ = registry.deregister(&mut kept.connections);
+            info!(
+                "no longer taking connections of paired devices on port {}",
+                kept.at.port()
+            );
+        }
+        keep
+    });
+}
+
 fn listen(local: &Arc<Local>, setup: &Setup) -> Result<()> {
     let failed = |error: std::io::Error| VaultimeError::Offline(error.to_string());
     let mut poll = Poll::new().map_err(failed)?;
@@ -300,29 +338,7 @@ fn listen(local: &Arc<Local>, setup: &Setup) -> Result<()> {
                 .flat_map(|net| [net.address, net.broadcast()])
                 .collect();
         }
-        let code = CODE.lock().unwrap_or_else(PoisonError::into_inner).take();
-        if let Some(socket) = code {
-            for earlier in &mut bound {
-                earlier.for_code = false;
-            }
-            match adopt(socket, true, &bound, poll.registry()) {
-                Ok(adopted) => bound.push(adopted),
-                Err(error) => warn!("could not take connections for the code: {error}"),
-            }
-        }
-        let open = code_open();
-        let pending = TICKETS.pending(Instant::now());
-        bound.retain_mut(|kept| {
-            let keep = needed(kept.at, kept.for_code, open, &pending, &addresses);
-            if !keep {
-                let _ = poll.registry().deregister(&mut kept.connections);
-                info!(
-                    "no longer taking connections of paired devices on port {}",
-                    kept.at.port()
-                );
-            }
-            keep
-        });
+        tend(&mut bound, poll.registry(), &addresses);
         if addresses.is_empty() {
             looks.close(poll.registry());
         } else {
@@ -521,6 +537,52 @@ mod tests {
         drop_ended_code();
         assert!(CODE.lock().unwrap().is_none());
         assert!(TcpStream::connect_timeout(&at, Duration::from_millis(100)).is_err());
+    }
+
+    #[test]
+    fn unreachable_code_ends() {
+        let _turn = crate::pairing::tests::turn();
+        let pc = Pc::new("listener-code");
+        let local = Arc::new(Local {
+            db: Arc::new(Database::open(&pc.context.app_dir.join(DATABASE_FILE)).unwrap()),
+            assets: AssetManager::new(pc.context.app_dir.join(ASSET_CACHE_DIR)),
+            app: pc.context.clone(),
+            merged: Box::new(|| {}),
+            noted: Box::new(|| {}),
+            home: Box::new(|| Ok(true)),
+            networks: Box::new(Vec::new),
+        });
+        let socket = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let me = pair::Introduction {
+            device_id: "pc".into(),
+            name: "PC".into(),
+            platform: "windows".into(),
+            app_version: "0.8.0".into(),
+            ledger_keys: Vec::new(),
+            addresses: Vec::new(),
+        };
+        pair::open(vec![socket.local_addr().unwrap()], [5; 32], me).unwrap();
+        *CODE.lock().unwrap() = Some(socket);
+        // As after this PC's address in the network changed, the address
+        // the code names is no longer one at home.
+        let setup = Setup {
+            hear_at: Ipv4Addr::LOCALHOST,
+            homes: Vec::new,
+            toward,
+            epoch: Some(free_epoch(&[])),
+            answered: Duration::from_secs(1),
+            tick: Some(TURN),
+            serve: Box::new(|_, _| {}),
+            stop: Arc::default(),
+        };
+        listen(&local, &setup).unwrap();
+        assert_eq!(
+            pair::status(),
+            Some(pair::Status::Ended {
+                reason: pair::End::Unreachable
+            })
+        );
+        pair::close();
     }
 
     #[test]

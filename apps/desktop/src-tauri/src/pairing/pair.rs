@@ -109,6 +109,9 @@ pub enum End {
     /// A backup held the ledger longer than the device would wait to be let
     /// in, so neither pinned the other.
     Busy,
+    /// This PC could take no connections for the code, as when its address
+    /// in the network changed.
+    Unreachable,
 }
 
 /// The code a host shows, as the page shows it.
@@ -198,6 +201,19 @@ pub fn answer(allow: bool) -> Result<()> {
     open.answer = Some(allow);
     ANSWERED.notify_all();
     Ok(())
+}
+
+/// Ends the open code as one no device can reach, while no device is let
+/// in on it.
+pub fn unreachable() {
+    let mut guard = open_code();
+    if let Some(open) = guard.as_mut().filter(|open| open.status == Status::Open) {
+        open.status = Status::Ended {
+            reason: End::Unreachable,
+        };
+        drop(guard);
+        ANSWERED.notify_all();
+    }
 }
 
 /// Ends the open code.
