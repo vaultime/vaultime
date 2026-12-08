@@ -1303,6 +1303,7 @@ mod tests {
         super::super::files::create_archive(&backup, &archive, |_| true).unwrap();
         crypto::encrypt_file(&archive, &sealed, &KEY).unwrap();
         listed.checksum = super::super::hash_file(&sealed).unwrap().1;
+        listed.size_bytes = i64::try_from(fs::metadata(&sealed).unwrap().len()).unwrap();
 
         let download = fs::read(&sealed).unwrap();
         let (address, served) =

@@ -297,34 +297,47 @@ impl<'a> Api<'a> {
             .map_err(Refusal::into_error)
     }
 
-    /// Streams the answer to `route` into `destination`.
-    fn download(&self, route: &str, destination: &Path) -> Result<()> {
-        if self.download_unless_gone(route, destination)? {
-            Ok(())
-        } else {
-            Err(VaultimeError::Cloud(
+    /// Streams the answer to `route` into `destination`, which holds at
+    /// most `at_most` bytes.
+    fn download(&self, route: &str, destination: &Path, at_most: u64) -> Result<()> {
+        match self.try_download(route, destination, at_most)? {
+            Download::Came => Ok(()),
+            Download::Gone => Err(VaultimeError::Cloud(
                 "the cloud server no longer holds the file".into(),
-            ))
+            )),
+            Download::TooLarge => Err(VaultimeError::Cloud(
+                "the cloud server sent more than the file holds".into(),
+            )),
         }
     }
 
-    /// `download`, which tells a file the server no longer holds by false.
-    fn download_unless_gone(&self, route: &str, destination: &Path) -> Result<bool> {
+    /// `download`, which tells a file the server no longer holds or sends
+    /// larger than it is from the errors worth another try.
+    fn try_download(&self, route: &str, destination: &Path, at_most: u64) -> Result<Download> {
         let answer = self.exchange(&Method::GET, route, |request| {
             Ok(request.timeout(CLOUD_TRANSFER_TIMEOUT))
         })?;
         let mut response = match answer {
             Ok(response) => response,
-            Err(refusal) if refusal.status == reqwest::StatusCode::NOT_FOUND => return Ok(false),
+            Err(refusal) if refusal.status == reqwest::StatusCode::NOT_FOUND => {
+                return Ok(Download::Gone);
+            }
             Err(refusal) => return Err(refusal.into_error()),
         };
         if let Some(parent) = destination.parent() {
             fs::create_dir_all(parent).map_err(map_backup_io)?;
         }
         let mut file = File::create(destination).map_err(map_backup_io)?;
-        std::io::copy(&mut response, &mut file).map_err(map_backup_io)?;
+        // A server that sends more than the file holds never fills the disk.
+        let mut capped = response.by_ref().take(at_most.saturating_add(1));
+        let copied = std::io::copy(&mut capped, &mut file).map_err(map_backup_io)?;
+        if copied > at_most {
+            drop(file);
+            let _ = fs::remove_file(destination);
+            return Ok(Download::TooLarge);
+        }
         file.flush().map_err(map_backup_io)?;
-        Ok(true)
+        Ok(Download::Came)
     }
 
     /// Uploads the file at `source` to `route`.
@@ -339,6 +352,16 @@ impl<'a> Api<'a> {
         .map_err(Refusal::into_error)
         .and_then(read)
     }
+}
+
+/// How a download went, apart from errors worth another try.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Download {
+    Came,
+    /// The server no longer holds the file.
+    Gone,
+    /// The server sent more than the file holds, so it is another file.
+    TooLarge,
 }
 
 /// The keys of the account's backups and the account they are bound to.
@@ -1143,7 +1166,13 @@ pub(crate) fn fetch_backup(
     }
 
     let archive_path = staging_dir.join("backup.enc");
-    api.download(&format!("/backups/{backup_id}/download"), &archive_path)?;
+    let size = u64::try_from(backup.size_bytes)
+        .map_err(|_| VaultimeError::Cloud("the server listed an invalid backup size".into()))?;
+    api.download(
+        &format!("/backups/{backup_id}/download"),
+        &archive_path,
+        size,
+    )?;
 
     let (_, actual_checksum) = hash_file(&archive_path)?;
     if actual_checksum != backup.checksum {
@@ -1182,14 +1211,20 @@ pub(crate) fn fetch_artwork(
     put
 }
 
-/// Puts the artwork of `index` in place in `backup_dir`, see `put_artwork`.
+/// Puts the artwork of `index` that the manifest in `backup_dir` lists in
+/// place there, see `put_artwork`. The import ignores the rest.
 fn put_in_place(cloud: &Cloud, backup_dir: &Path, index: &BTreeMap<String, String>) -> Result<()> {
+    let listed: HashMap<String, u64> = read_manifest(backup_dir)?
+        .files
+        .into_iter()
+        .map(|file| (file.path, file.bytes))
+        .collect();
     let sealed_dir = backup_dir.join(".artwork");
     let put = fs::create_dir_all(&sealed_dir)
         .map_err(map_backup_io)
         .and_then(|()| {
             let (api, keys) = (Api::new(cloud)?, Keys::of(cloud)?);
-            put_artwork(&api, &keys, backup_dir, index, &sealed_dir)
+            put_artwork(&api, &keys, backup_dir, (index, &listed), &sealed_dir)
         });
     let _ = fs::remove_dir_all(&sealed_dir);
     put
@@ -1359,7 +1394,13 @@ fn fill_in(
         return settled(db, image, Filled::NotWanted);
     }
     let (sealed, plain) = (staging_dir.join("image.enc"), staging_dir.join("image"));
-    if !api.download_unless_gone(&format!("/blobs/{}", image.blob_id), &sealed)? {
+    let came = match crypto::sealed_len_at_most(image.bytes) {
+        Some(at_most) => {
+            api.try_download(&format!("/blobs/{}", image.blob_id), &sealed, at_most)?
+        }
+        None => Download::TooLarge,
+    };
+    if came != Download::Came {
         return settled(db, image, Filled::Lost);
     }
     // Only what the server sent lets an image go, never a read or a write
@@ -1689,20 +1730,24 @@ fn read_artwork_index(extracted_dir: &Path) -> Result<BTreeMap<String, String>> 
     .map_err(|error| VaultimeError::Backup(format!("the artwork index is damaged: {error}")))
 }
 
-/// Puts the artwork of `index` into the extracted backup folder, each image
-/// downloaded once, through a sealed file in `staging_dir`. An image that
-/// does not come leaves only its game without the picture.
+/// Puts the artwork of `index` that `listed` names with its size in bytes
+/// into the extracted backup folder, each image downloaded once and never
+/// larger than that size sealed, through a sealed file in `staging_dir`. An
+/// image that does not come leaves only its game without the picture.
 fn put_artwork(
     api: &Api,
     keys: &Keys,
     extracted_dir: &Path,
-    index: &BTreeMap<String, String>,
+    (index, listed): (&BTreeMap<String, String>, &HashMap<String, u64>),
     staging_dir: &Path,
 ) -> Result<()> {
     let sealed = staging_dir.join("artwork.enc");
     let mut restored: HashMap<&str, PathBuf> = HashMap::new();
     for (path, blob_id) in index {
         let target = artwork_target(extracted_dir, path)?;
+        let Some(&bytes) = listed.get(path) else {
+            continue;
+        };
         if let Some(parent) = target.parent() {
             fs::create_dir_all(parent).map_err(map_backup_io)?;
         }
@@ -1715,8 +1760,9 @@ fn put_artwork(
                 "the artwork index names an invalid id for {path}"
             )));
         }
-        let fetched = api
-            .download(&format!("/blobs/{blob_id}"), &sealed)
+        let fetched = crypto::sealed_len_at_most(bytes)
+            .ok_or_else(|| VaultimeError::Backup(format!("the manifest lists {path} too large")))
+            .and_then(|at_most| api.download(&format!("/blobs/{blob_id}"), &sealed, at_most))
             .and_then(|()| {
                 keys.open(&sealed, &target, |account| {
                     crypto::artwork_context(account, blob_id)
@@ -2005,7 +2051,8 @@ mod tests {
         let id = uuid::Uuid::new_v4().to_string();
         let record = json!({
             "id": id, "label": null, "storage_key": "k",
-            "checksum": hash_file(&sealed).unwrap().1, "size_bytes": 1,
+            "checksum": hash_file(&sealed).unwrap().1,
+            "size_bytes": fs::metadata(&sealed).unwrap().len(),
             "backup_created_at": "2026-12-02T12:00:00Z", "uploaded_at": "2026-12-02T12:00:00Z",
             "status": "complete", "client_device_id": null, "metadata_json": null,
         });
@@ -2050,7 +2097,8 @@ mod tests {
         let id = uuid::Uuid::new_v4().to_string();
         let record = json!({
             "id": id, "label": null, "storage_key": "k",
-            "checksum": hash_file(&sealed).unwrap().1, "size_bytes": 1,
+            "checksum": hash_file(&sealed).unwrap().1,
+            "size_bytes": fs::metadata(&sealed).unwrap().len(),
             "backup_created_at": "2026-12-02T12:00:00Z", "uploaded_at": "2026-12-02T12:00:00Z",
             "status": "complete", "client_device_id": null,
             "metadata_json": { SOURCE_PC_FIELD: tags.tag("desk") },
@@ -2074,6 +2122,44 @@ mod tests {
     }
 
     #[test]
+    fn download_stops_past_size() {
+        use crate::cloud::fake::serve_bytes;
+
+        let root = crate::test_support::scratch("download-cap");
+        let id = uuid::Uuid::new_v4().to_string();
+        let record = json!({
+            "id": id, "label": null, "storage_key": "k", "checksum": "c", "size_bytes": 99,
+            "backup_created_at": "2026-12-02T12:00:00Z", "uploaded_at": "2026-12-02T12:00:00Z",
+            "status": "complete", "client_device_id": null, "metadata_json": null,
+        });
+        let (address, served) = serve_bytes(vec![
+            ("200 OK", vec![1; 100]),
+            ("200 OK", vec![1; 100]),
+            ("200 OK", record.to_string().into_bytes()),
+            ("200 OK", vec![1; 100]),
+        ]);
+        let key = crate::cloud::keys::AccountKey::new().unwrap();
+        let online = crate::cloud::fake::signed_in(&address, "account", &key);
+        let api = Api::new(&Cloud(&online)).unwrap();
+        let file = root.join("file");
+
+        let route = format!("/blobs/{}", "a".repeat(64));
+        let first = api.try_download(&route, &file, 99).unwrap();
+        assert_eq!((first, file.exists()), (Download::TooLarge, false));
+        assert_eq!(
+            api.try_download(&route, &file, 100).unwrap(),
+            Download::Came
+        );
+        assert_eq!(fs::read(&file).unwrap(), [1; 100]);
+        // A backup larger than the server listed it never comes down.
+        let known = Known::new(Tags::of(&key), []);
+        let fetched = fetch_backup(&Cloud(&online), &id, &root, &known);
+        assert!(fetched.is_err_and(|error| error.to_string().contains("more than")));
+        assert!(!root.join("backup.enc").exists());
+        served.join().unwrap();
+    }
+
+    #[test]
     fn missed_images_filled_later() {
         use crate::cloud::fake::serve_bytes;
         use crate::cloud::keys::AccountKey;
@@ -2092,7 +2178,13 @@ mod tests {
         )
         .unwrap();
         let target = |name: &str| assets.cache_dir().join(&game.id).join(name);
-        for name in ["cover.jpg", "banner.jpg", "gone.jpg", "other.jpg"] {
+        for name in [
+            "cover.jpg",
+            "banner.jpg",
+            "gone.jpg",
+            "other.jpg",
+            "large.jpg",
+        ] {
             let cache_path = target(name).to_string_lossy().into_owned();
             game_assets::create_asset(
                 &db,
@@ -2112,13 +2204,14 @@ mod tests {
             sha256: crate::hex::encode(&Sha256::digest(content)),
         };
         // The cover comes and the banner fails again. The server no longer
-        // holds one, holds another image under the id of the next, and the
-        // game lost its icon.
+        // holds one, holds another image under the ids of the next two, one
+        // larger than it, and the game lost its icon.
         let missed = [
             image("cover.jpg", 'a', b"cover"),
             image("banner.jpg", 'b', b"banner"),
             image("gone.jpg", 'c', b"gone"),
             image("other.jpg", 'd', b"other"),
+            image("large.jpg", 'f', b"large"),
             image("icon.png", 'e', b"icon"),
         ];
         note_missed(&db, &missed).unwrap();
@@ -2138,12 +2231,13 @@ mod tests {
             ("200 OK", sealed(b"cover", &missed[0].blob_id)),
             ("500 Internal Server Error", b"{}".to_vec()),
             ("404 Not Found", b"{}".to_vec()),
-            ("200 OK", sealed(b"not this one", &missed[3].blob_id)),
+            ("200 OK", sealed(b"OTHER", &missed[3].blob_id)),
+            ("200 OK", sealed(&[1; 4096], &missed[4].blob_id)),
         ]);
         let online = crate::cloud::fake::signed_in(&address, "account", &key);
 
         assert_eq!(fill_in_artwork(&db, &assets, &root, &Cloud(&online)), 1);
-        assert_eq!(served.join().unwrap().len(), 4);
+        assert_eq!(served.join().unwrap().len(), 5);
         assert_eq!(fs::read(target("cover.jpg")).unwrap(), b"cover");
         assert!(!target("banner.jpg").exists());
         assert_eq!(db.with_conn(missed_images).unwrap(), [missed[1].clone()]);

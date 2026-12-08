@@ -47,6 +47,8 @@ const AAD_V4: &[u8] = b"vaultime-cloud-backup-v4\n";
 /// The length in front of the content of a padded file.
 const LENGTH_BYTES: u64 = 8;
 pub(super) const TAG_BYTES: usize = 16;
+/// The flags and the two lengths in front of every chunk.
+const CHUNK_HEADER_BYTES: usize = 1 + 4 + 4;
 const CHUNK_INDEX_BYTES: usize = 8;
 pub(super) const V2_NONCE_BYTES: usize = 24;
 const V2_NONCE_PREFIX_BYTES: usize = V2_NONCE_BYTES - CHUNK_INDEX_BYTES;
@@ -101,6 +103,21 @@ pub(crate) fn encrypt_bound(
     let mut input = BufReader::new(File::open(input_path).map_err(io)?);
     let aad = [AAD_V3, context.as_bytes()].concat();
     encrypt(&mut input, output_path, key, *MAGIC_V3, &aad)
+}
+
+/// The most bytes a file of `plain_len` bytes takes sealed by any scheme
+/// `open_file` reads, which caps its download. None past what a file can
+/// hold.
+pub fn sealed_len_at_most(plain_len: u64) -> Option<u64> {
+    let content = LENGTH_BYTES.checked_add(plain_len).and_then(padme)?;
+    let chunk_bytes = u64::try_from(ENCRYPTION_CHUNK_BYTES).ok()?;
+    let chunks = content.div_ceil(chunk_bytes).max(1);
+    let per_chunk = u64::try_from(CHUNK_HEADER_BYTES + TAG_BYTES).ok()?;
+    let header = u64::try_from(MAGIC_V2.len() + V2_NONCE_PREFIX_BYTES).ok()?;
+    chunks
+        .checked_mul(per_chunk)?
+        .checked_add(header)?
+        .checked_add(content)
 }
 
 /// What a backup file is bound to: its account, its PC and the newest entry
@@ -618,6 +635,32 @@ mod tests {
             let bytes: Vec<u8> = (0..len).map(|i| (i % 251) as u8).collect();
             assert_eq!(round_trip(&dir, &bytes).unwrap(), bytes, "length {len}");
         }
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn sealed_size_within_cap() {
+        let dir = scratch();
+        let (plain, sealed) = (dir.join("plain"), dir.join("sealed"));
+        let sealed_len = || fs::metadata(&sealed).unwrap().len();
+        for len in [
+            0,
+            1,
+            4,
+            100,
+            ENCRYPTION_CHUNK_BYTES - 8,
+            ENCRYPTION_CHUNK_BYTES * 2 + 17,
+        ] {
+            fs::write(&plain, vec![3_u8; len]).unwrap();
+            let cap = sealed_len_at_most(len as u64).unwrap();
+            encrypt_padded(&plain, &sealed, &KEY, "c").unwrap();
+            assert_eq!(sealed_len(), cap, "padded, length {len}");
+            encrypt_bound(&plain, &sealed, &KEY, "c").unwrap();
+            assert!(sealed_len() <= cap, "bound, length {len}");
+            encrypt_file(&plain, &sealed, &KEY).unwrap();
+            assert!(sealed_len() <= cap, "of 0.7, length {len}");
+        }
+        assert_eq!(sealed_len_at_most(u64::MAX - 4), None);
         fs::remove_dir_all(dir).unwrap();
     }
 
