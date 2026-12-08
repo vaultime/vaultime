@@ -41,6 +41,11 @@ const PAIRING_KEY_ACCOUNT: &str = "pairing-key";
 /// installed app, so it stays under the installed app's service in every
 /// build.
 const LEDGER_KEY_ACCOUNT_PREFIX: &str = "ledger-key:";
+/// The key of the sync folder this install uses, see
+/// `backup::folder::key`. One install uses one folder at a time, so Stop
+/// forgets it also while the folder is away. It belongs to the data folder
+/// as the ledger key does and is kept the same way.
+const SYNC_FOLDER_KEY_ACCOUNT: &str = "sync-folder-key";
 /// Written and deleted again to see that the store takes writes.
 const WRITE_CHECK_ACCOUNT: &str = "write-check";
 
@@ -252,6 +257,26 @@ pub fn load_pairing_key_quietly() -> Result<Quiet> {
     store::get_quietly(PAIRING_KEY_ACCOUNT)
 }
 
+/// Keeps the sync folder's key. `scope` is empty outside tests, where each
+/// test PC keeps its own in the store they share.
+pub fn store_sync_folder_key(scope: &str, stored: &str) -> Result<()> {
+    write(&format!("{SYNC_FOLDER_KEY_ACCOUNT}{scope}"), stored)
+}
+
+pub fn load_sync_folder_key(scope: &str) -> Result<Option<String>> {
+    read(&format!("{SYNC_FOLDER_KEY_ACCOUNT}{scope}"))
+}
+
+/// Reads the sync folder's key without letting the store ask the player
+/// to unlock it, as work in the background does.
+pub fn load_sync_folder_key_quietly(scope: &str) -> Result<Quiet> {
+    store::get_quietly(&format!("{SYNC_FOLDER_KEY_ACCOUNT}{scope}"))
+}
+
+pub fn clear_sync_folder_key(scope: &str) -> Result<()> {
+    remove(&format!("{SYNC_FOLDER_KEY_ACCOUNT}{scope}"))
+}
+
 pub fn clear_account_key(account_id: &str) -> Result<()> {
     remove(&format!("{ACCOUNT_KEY_ACCOUNT_PREFIX}{account_id}"))
 }
@@ -360,17 +385,20 @@ mod keyring_store {
     }
 
     /// The service the app keeps an entry under: the installed app's for
-    /// the ledger keys, which belong to the data folder every build shares.
+    /// the keys that belong to the data folder every build shares.
     pub(super) fn app_service(account: &str) -> &'static str {
-        if is_ledger_key(account) {
+        if is_data_folder_key(account) {
             super::INSTALLED_SERVICE
         } else {
             super::KEYRING_SERVICE
         }
     }
 
-    fn is_ledger_key(account: &str) -> bool {
+    /// Whether `account` is a key of the data folder: a ledger key or the
+    /// sync folder's key.
+    fn is_data_folder_key(account: &str) -> bool {
         account.starts_with(super::LEDGER_KEY_ACCOUNT_PREFIX)
+            || account.starts_with(super::SYNC_FOLDER_KEY_ACCOUNT)
     }
 
     /// Held through every call on macOS, so none overlaps a quiet read,
@@ -602,14 +630,14 @@ mod keyring_store {
         let failed =
             |error| VaultimeError::Cloud(format!("failed to access secure storage: {error}"));
         #[cfg(windows)]
-        if is_ledger_key(account) {
+        if is_data_folder_key(account) {
             return local_entry(account).map_err(failed);
         }
         Entry::new(service(account), account).map_err(failed)
     }
 
-    /// An entry Windows keeps on this PC alone, as the ledger key belongs to
-    /// it, where the default roams with a roaming profile.
+    /// An entry Windows keeps on this PC alone, as the keys of the data
+    /// folder belong to it, where the default roams with a roaming profile.
     #[cfg(windows)]
     fn local_entry(account: &str) -> keyring_core::Result<Entry> {
         // Sets the store up, as keyring does on its first entry.
@@ -832,9 +860,13 @@ mod tests {
     }
 
     #[test]
-    fn ledger_keys_stay_installed() {
+    fn data_folder_keys_stay_installed() {
         let ledger = format!("{LEDGER_KEY_ACCOUNT_PREFIX}ab");
         assert_eq!(keyring_store::app_service(&ledger), INSTALLED_SERVICE);
+        assert_eq!(
+            keyring_store::app_service(SYNC_FOLDER_KEY_ACCOUNT),
+            INSTALLED_SERVICE
+        );
         assert_eq!(
             keyring_store::app_service(PAIRING_KEY_ACCOUNT),
             KEYRING_SERVICE

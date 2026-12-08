@@ -35,6 +35,10 @@ const BACKUP_INFO: &[u8] = b"vaultime backup encryption v1";
 const ARTWORK_INFO: &[u8] = b"vaultime artwork id v1";
 const NAMES_INFO: &[u8] = b"vaultime sealed names v1";
 const RECOVERY_CHECK_LABEL: &[u8] = b"vaultime recovery check v1";
+/// The check characters of a sync folder's recovery key, which a new
+/// recovery key keeps apart from those of an account's, see
+/// `RecoveryKey::new`.
+pub const SYNC_FOLDER_RECOVERY_CHECK_LABEL: &[u8] = b"vaultime sync recovery check v1";
 /// First byte of a wrapped account key, for the format of what follows.
 const WRAP_VERSION: u8 = 1;
 const WRAP_NONCE_BYTES: usize = 24;
@@ -171,14 +175,34 @@ impl Drop for RecoveryKey {
 }
 
 impl RecoveryKey {
+    /// A new recovery key, drawn again while its check characters for a
+    /// sync folder are those for an account, so each form tells a key of the
+    /// other by them, and no key of one passes the check of the other.
     pub fn new() -> Result<Self> {
-        Ok(Self(random()?))
+        Self::drawn(random::<RECOVERY_KEY_BYTES>)
+    }
+
+    /// `new` with the bytes that `draw` gives.
+    fn drawn(mut draw: impl FnMut() -> Result<[u8; RECOVERY_KEY_BYTES]>) -> Result<Self> {
+        loop {
+            let key = Self(draw()?);
+            if key.check(RECOVERY_CHECK_LABEL) != key.check(SYNC_FOLDER_RECOVERY_CHECK_LABEL) {
+                return Ok(key);
+            }
+        }
     }
 
     /// The key as typed: Crockford's base32 in groups, either case, where O
     /// reads as 0 and I and L as 1. None when it is not one or a character
     /// is wrong.
     pub fn parse(typed: &str) -> Option<Self> {
+        Self::parse_checked(typed, RECOVERY_CHECK_LABEL)
+    }
+
+    /// `parse` for a recovery key of something else, whose check characters
+    /// come from `label`, so each form says when the player typed the key of
+    /// the other.
+    pub fn parse_checked(typed: &str, label: &[u8]) -> Option<Self> {
         let chars: Vec<u8> = typed
             .bytes()
             .filter(|byte| !matches!(byte, b'-' | b' ' | b'\t' | b'\n' | b'\r'))
@@ -198,18 +222,23 @@ impl RecoveryKey {
             value = value.checked_mul(1 << BASE32_BITS)?.checked_add(digit)?;
         }
         let key = Self(value.to_be_bytes());
-        (key.check() == chars[RECOVERY_DATA_CHARS..]).then_some(key)
+        (key.check(label) == chars[RECOVERY_DATA_CHARS..]).then_some(key)
     }
 
     /// The key to show once, in groups of four.
     pub fn display(&self) -> String {
+        self.display_checked(RECOVERY_CHECK_LABEL)
+    }
+
+    /// `display` with the check characters of `label`, see `parse_checked`.
+    pub fn display_checked(&self, label: &[u8]) -> String {
         let mut value = u128::from_be_bytes(self.0);
         let mut data = [0_u8; RECOVERY_DATA_CHARS];
         for char in data.iter_mut().rev() {
             *char = BASE32[usize::try_from(value % 32).unwrap_or_default()];
             value /= 32;
         }
-        let chars: Vec<u8> = data.iter().copied().chain(self.check()).collect();
+        let chars: Vec<u8> = data.iter().copied().chain(self.check(label)).collect();
         chars
             .chunks(RECOVERY_GROUP_CHARS)
             .map(|group| String::from_utf8_lossy(group).into_owned())
@@ -225,9 +254,15 @@ impl RecoveryKey {
         expand(&self.0, RECOVERY_KEY_ENCRYPTION_INFO)
     }
 
-    fn check(&self) -> Vec<u8> {
+    /// A key made from this one for `info` alone, as the sync folder wraps
+    /// its key with one.
+    pub(crate) fn derive(&self, info: &[u8]) -> [u8; ACCOUNT_KEY_BYTES] {
+        expand(&self.0, info)
+    }
+
+    fn check(&self, label: &[u8]) -> Vec<u8> {
         let digest = Sha256::new()
-            .chain_update(RECOVERY_CHECK_LABEL)
+            .chain_update(label)
             .chain_update(self.0)
             .finalize();
         let bits = u32::from(u16::from_be_bytes([digest[0], digest[1]]));
@@ -543,6 +578,19 @@ mod tests {
             .replace('1', "l");
         assert!(RecoveryKey::parse(&typed) == Some(key.clone()));
         assert!(RecoveryKey::parse(&format!(" {} ", shown.replace('-', ""))) == Some(key));
+    }
+
+    #[test]
+    fn recovery_keys_drawn_apart() {
+        // The first draw has the same check characters for both.
+        let first = RecoveryKey(101_u128.to_be_bytes());
+        assert_eq!(
+            first.check(RECOVERY_CHECK_LABEL),
+            first.check(SYNC_FOLDER_RECOVERY_CHECK_LABEL)
+        );
+        let mut draws = [101_u128, 0].into_iter();
+        let key = RecoveryKey::drawn(|| Ok(draws.next().unwrap().to_be_bytes())).unwrap();
+        assert_eq!(key.display(), "0000-0000-0000-0000-0000-0000-00E3");
     }
 
     #[test]

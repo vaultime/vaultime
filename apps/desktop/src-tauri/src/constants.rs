@@ -735,6 +735,12 @@ pub const SYNC_DIR: &str = "Vaultime";
 /// Folder in a PC's part of the sync folder with its images, each named by
 /// its checksum.
 pub const SYNC_ARTWORK_DIR: &str = "artwork";
+/// Folder in the sync folder with the key file of each generation of an
+/// encrypted folder's key.
+pub const SYNC_KEYS_DIR: &str = "keys";
+/// Largest key file of an encrypted sync folder Vaultime reads. One is a
+/// few hundred bytes.
+pub const SYNC_KEY_FILE_MAX_BYTES: u64 = 16 * 1024;
 /// File in a PC's part of the sync folder that names the PC.
 pub const SYNC_PC_FILE: &str = "pc.json";
 /// File next to the database with the backups this copy of Vaultime put

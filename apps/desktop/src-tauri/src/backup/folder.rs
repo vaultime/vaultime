@@ -17,6 +17,11 @@
     not(test),
     expect(dead_code, reason = "the sealed writer of the next step uses it")
 )]
+mod key;
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the sealed writer of the next step uses it")
+)]
 mod seal;
 
 use std::collections::{HashMap, HashSet};
@@ -615,6 +620,43 @@ fn sync_folder(folder: &Path) -> Result<()> {
             folder.display()
         ))
     })
+}
+
+/// Writes the file `name` in `dir` through `.<name>.partial`, which reaches
+/// the disk before it takes the name, so a file under a name Vaultime gives
+/// is whole on the PC that wrote it. Returns what `fill` returned.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the sealed writer of the next step uses it")
+)]
+fn put_file<T>(
+    dir: &Path,
+    name: &str,
+    fill: impl FnOnce(&mut std::io::BufWriter<&fs::File>) -> Result<T>,
+) -> Result<T> {
+    let partial = dir.join(format!(".{name}{PARTIAL}"));
+    let target = dir.join(name);
+    let failed = |error: std::io::Error| {
+        VaultimeError::Backup(format!("could not write {}: {error}", target.display()))
+    };
+    let written = fs::File::create(&partial).map_err(failed).and_then(|file| {
+        let mut out = std::io::BufWriter::new(&file);
+        let value = fill(&mut out)?;
+        std::io::Write::flush(&mut out).map_err(failed)?;
+        drop(out);
+        super::files::sync_written(&file).map_err(failed)?;
+        drop(file);
+        if is_link(&target) {
+            remove(&target);
+        }
+        fs::rename(&partial, &target).map_err(failed)?;
+        sync_folder(dir)?;
+        Ok(value)
+    });
+    if written.is_err() {
+        remove(&partial);
+    }
+    written
 }
 
 /// Whether `path` is a link, a junction on Windows included, which the sync

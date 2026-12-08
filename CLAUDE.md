@@ -422,6 +422,15 @@ Core entities: `Game`, `GameAsset`, `Session`, `SessionEvent`, `Device`,
   backup says why and the sync goes on, so each side still gets what it can
   read.
 
+## Sync folder
+
+- The key of an encrypted sync folder lives only in the credential store
+  (`backup/folder/key.rs`), the newest generation and the one before. The
+  folder holds key files with the key sealed by its recovery key, and no
+  backup carries the key. Work in the background reads it without asking
+  (`Reading::Background`) and leaves a locked store to the player's click.
+  An entry that does not read holds no key, so the ways in stay open.
+
 ## UX
 
 Premium and image-rich while open, quiet in the background. Never ship stock
@@ -563,7 +572,8 @@ one-line comment, never into the name.
   sign-in in keyring entries of their own, so trying one never signs out an
   installed Vaultime, and pair with a key, pins and received backups of
   their own (`paired-devices-dev.json`, `paired-backups-dev`). The ledger key
-  stays in the installed app's entry, as both builds read one data folder.
+  and the sync folder's key stay in the installed app's entries, as both
+  builds read one data folder.
   Before every dev and build run Tauri runs
   `scripts/third-party-notices.mjs`, which writes the gitignored
   `public/third-party-notices.txt` that Settings, About shows.
