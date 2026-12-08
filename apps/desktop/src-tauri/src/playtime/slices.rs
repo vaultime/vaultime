@@ -1040,17 +1040,14 @@ fn span_of(conn: &Connection, session_id: &str) -> Result<Option<Bounds>> {
 }
 
 /// Works out the slices of a session again, and of the sessions that step
-/// aside around it. An open session keeps none, its time is placed when it
-/// is asked for. Games that step aside never set time aside for each other,
-/// so a session of one leaves the others as they are.
+/// aside around it, around an open one up to where it ends for them, see
+/// `spans_beside_sessions`. An open session keeps none, its time is placed
+/// when it is asked for. Games that step aside never set time aside for
+/// each other, so a session of one leaves the others as they are.
 pub fn rebuild_session_and_around(conn: &Connection, session_id: &str) -> Result<()> {
     rebuild_session(conn, session_id)?;
-    if let Some((start, Some(end), game_id, device)) = span_of(conn, session_id)?
-        && !steps_aside(conn, &game_id)?
-    {
-        rebuild_aside_around(conn, &start, &end, &device)?;
-    }
-    Ok(())
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    rebuild_aside_around_spans_in(conn, &spans_beside_sessions(conn, &[session_id], now_ms)?)
 }
 
 /// Marks the slices as stale inside the caller's transaction, so the next
@@ -1061,8 +1058,8 @@ pub(crate) fn mark_stale(conn: &Connection) -> Result<()> {
 
 /// Works out, in a merge's transaction, the slices of the sessions `ids` it
 /// took in and of the sessions that step aside around them on the same PC,
-/// and around `before`, the spans and PCs where sessions that grew lay
-/// before the merge.
+/// around open ones up to where they end for them, and around `before`, the
+/// spans and PCs where sessions that grew lay before the merge.
 pub fn rebuild_merged_in(
     conn: &Connection,
     ids: &[&str],
@@ -1086,11 +1083,10 @@ pub fn rebuild_merged_in(
     }
     for id in &ids {
         rebuild_session_with(conn, id, &mut longest)?;
-        if let Some((start, Some(end), game_id, device)) = span_of(conn, id)?
-            && !steps_aside(conn, &game_id)?
-        {
-            around.extend(aside_sessions_around(conn, &start, &end, &device)?);
-        }
+    }
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    for (start, end, device) in spans_beside_sessions(conn, &ids, now_ms)? {
+        around.extend(aside_sessions_around(conn, &start, &end, &device)?);
     }
     for id in around.iter().filter(|id| !merged.contains(id.as_str())) {
         rebuild_session_with(conn, id, &mut longest)?;
@@ -1099,9 +1095,10 @@ pub fn rebuild_merged_in(
 }
 
 /// The clock spans and PCs of the sessions of a game and of the games
-/// linked to it, open ones up to now, so the sessions that stepped
-/// aside for them can be built again once they are gone. Games that step
-/// aside are left out, since those never set time aside for each other.
+/// linked to it, open ones up to where they end for the sessions around
+/// them, so the sessions that stepped aside for them can be built again
+/// once they are gone. Games that step aside are left out, since those
+/// never set time aside for each other.
 #[cfg(test)]
 pub fn spans_beside(db: &Database, game_id: &str) -> Result<Vec<(String, String, String)>> {
     db.with_conn(|conn| spans_beside_in(conn, game_id))
@@ -1112,23 +1109,60 @@ pub(crate) fn spans_beside_in(
     conn: &Connection,
     game_id: &str,
 ) -> Result<Vec<(String, String, String)>> {
+    let now_ms = chrono::Utc::now().timestamp_millis();
     let mut spans = Vec::new();
     for id in crate::db::repo::games::with_linked(conn, game_id)? {
         if steps_aside(conn, &id)? {
             continue;
         }
-        let mut stmt = conn.prepare_cached(
-            "SELECT started_at_wall, COALESCE(ended_at_wall, ?2), device_id FROM sessions
-                 WHERE game_id = ?1",
-        )?;
-        let rows = stmt.query_map(params![id, integrity::now_timestamp()], |row| {
-            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
-        })?;
-        for row in rows {
-            spans.push(row?);
+        for (_, start, end, device) in counted_sessions(conn, &id, now_ms)? {
+            spans.push((start, end, device));
         }
     }
     Ok(spans)
+}
+
+/// The sessions of the game `game_id` alone, each with its id, start, end
+/// and PC, an open one up to where it ends for the sessions around it, see
+/// `OpenEnds`.
+fn counted_sessions(
+    conn: &Connection,
+    game_id: &str,
+    now_ms: i64,
+) -> Result<Vec<(String, String, String, String)>> {
+    let rows: Vec<(String, String, Option<String>, String)> = conn
+        .prepare_cached(
+            "SELECT id, started_at_wall, ended_at_wall, device_id FROM sessions
+                 WHERE game_id = ?1",
+        )?
+        .query_map([game_id], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    let mut sessions = Vec::with_capacity(rows.len());
+    for (id, start, end, device) in rows {
+        let end = match end {
+            Some(end) => end,
+            None => open_end_of(conn, &id, &start, &device, now_ms)?,
+        };
+        sessions.push((id, start, end, device));
+    }
+    Ok(sessions)
+}
+
+/// Where the open session `id`, which started at `start` on `device`, ends
+/// for the sessions around it, see `OpenEnds`.
+fn open_end_of(
+    conn: &Connection,
+    id: &str,
+    start: &str,
+    device: &str,
+    now_ms: i64,
+) -> Result<String> {
+    let start_ms = wall_ms(start).unwrap_or(now_ms);
+    let end_ms = OpenEnds::of(conn, device, now_ms)?.end(conn, id, start_ms)?;
+    Ok(DateTime::from_timestamp_millis(end_ms)
+        .map_or_else(|| start.to_owned(), integrity::format_timestamp))
 }
 
 /// The clock spans and PCs of the sessions among `ids` whose games do not
@@ -1148,13 +1182,9 @@ pub fn spans_beside_sessions(
         if steps_aside(conn, &game_id)? {
             continue;
         }
-        let end = if let Some(end) = end {
-            end
-        } else {
-            let start_ms = wall_ms(&start).unwrap_or(now_ms);
-            let end_ms = OpenEnds::of(conn, &device, now_ms)?.end(conn, id, start_ms)?;
-            DateTime::from_timestamp_millis(end_ms)
-                .map_or_else(|| start.clone(), integrity::format_timestamp)
+        let end = match end {
+            Some(end) => end,
+            None => open_end_of(conn, id, &start, &device, now_ms)?,
         };
         spans.push((start, end, device));
     }
@@ -1260,27 +1290,18 @@ fn place_session(
 }
 
 /// Builds again the slices that depend on whether `game_id` steps aside:
-/// its own sessions and those of the games linked to it, and those
-/// of games that step aside around them, open ones up to now.
+/// its own sessions and those of the games linked to it, and those of games
+/// that step aside around them, open ones up to where they end for those.
 pub fn rebuild_for_game(db: &Database, game_id: &str) -> Result<()> {
     db.with_transaction(|conn| rebuild_for_game_in(conn, game_id))
 }
 
 /// `rebuild_for_game` on `conn`, as in a transaction of the caller.
 pub(crate) fn rebuild_for_game_in(conn: &Connection, game_id: &str) -> Result<()> {
-    let now = integrity::now_timestamp();
-    let mut spans: Vec<(String, String, String, String)> = Vec::new();
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    let mut spans = Vec::new();
     for id in crate::db::repo::games::with_linked(conn, game_id)? {
-        let mut stmt = conn.prepare_cached(
-            "SELECT id, started_at_wall, COALESCE(ended_at_wall, ?2), device_id FROM sessions
-                 WHERE game_id = ?1",
-        )?;
-        let rows = stmt.query_map(params![id, now], |row| {
-            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
-        })?;
-        for row in rows {
-            spans.push(row?);
-        }
+        spans.extend(counted_sessions(conn, &id, now_ms)?);
     }
     // A launcher session around several of them is built once.
     let mut longest = LongestBeside::default();
@@ -1925,6 +1946,111 @@ mod tests {
             .with_conn(|conn| spans_beside_sessions(conn, &[held.as_str()], now))
             .unwrap();
         assert_eq!(spans[0].1, "2026-10-02T17:30:00.000Z");
+        ledger::act_as(None);
+    }
+
+    #[test]
+    fn open_session_rebuilds_around() {
+        use crate::db::repo::sessions;
+        use crate::integrity::ledger;
+        use crate::playtime::testing::{Mark, database, game, recorded, utc};
+
+        type Rebuild = fn(&Connection, &str) -> Result<()>;
+        let rebuilds: [(&str, Rebuild); 2] = [
+            ("merge", |conn, id| rebuild_merged_in(conn, &[id], &[])),
+            ("read", rebuild_session_and_around),
+        ];
+        for (name, rebuild) in rebuilds {
+            let db = database();
+            ledger::act_as(Some(&ledger::test_pc("device")));
+            let (client, match_game) = (game(&db, "Client"), game(&db, "Match"));
+            crate::db::repo::games::set_steps_aside(&db, &client, true).unwrap();
+            let launcher = recorded(
+                &db,
+                &client,
+                "laptop",
+                "2026-10-02T17:10:00Z",
+                &[Mark::Check(30, 30, 30)],
+            );
+            // Then a session the laptop left open comes in, its last event at 17:30.
+            let open = sessions::create_session_at(
+                &db,
+                &match_game,
+                "laptop",
+                utc("2026-10-02T16:30:00Z"),
+            )
+            .unwrap();
+            let counted = || {
+                db.with_conn(|conn| {
+                    conn.query_row(
+                        "SELECT COALESCE(SUM(runtime_ms), 0) FROM play_slices
+                             WHERE session_id = ?1",
+                        [&launcher],
+                        |row| row.get::<_, i64>(0),
+                    )
+                    .map_err(map_db)
+                })
+                .unwrap()
+            };
+            db.with_transaction(|conn| {
+                integrity::append_session_event(
+                    conn,
+                    &open.id,
+                    "heartbeat",
+                    "2026-10-02T17:30:00.000Z",
+                    Some(60 * MINUTE),
+                    &counters(60 * MINUTE, 60 * MINUTE, 0).to_string(),
+                )?;
+                conn.execute(
+                    "UPDATE sessions SET runtime_ms = ?1, active_ms = ?1 WHERE id = ?2",
+                    params![60 * MINUTE, open.id],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+            assert_eq!(counted(), 30 * MINUTE, "{name}");
+
+            db.with_transaction(|conn| rebuild(conn, &open.id)).unwrap();
+            assert_eq!(counted(), 10 * MINUTE, "{name}");
+            ledger::act_as(None);
+        }
+    }
+
+    #[test]
+    fn open_game_spans_end_where_counted() {
+        use crate::db::repo::sessions;
+        use crate::integrity::ledger;
+        use crate::playtime::testing::{database, game, utc};
+
+        let db = database();
+        ledger::act_as(Some(&ledger::test_pc("device")));
+        let match_game = game(&db, "Match");
+        let open =
+            sessions::create_session_at(&db, &match_game, "laptop", utc("2026-10-02T16:30:00Z"))
+                .unwrap();
+        db.with_conn(|conn| {
+            integrity::append_session_event(
+                conn,
+                &open.id,
+                "heartbeat",
+                "2026-10-02T17:30:00.000Z",
+                Some(60 * MINUTE),
+                &counters(60 * MINUTE, 60 * MINUTE, 0).to_string(),
+            )
+        })
+        .unwrap();
+        // Up to its last event, not to now, as no tracker here runs it.
+        let spans = db
+            .with_conn(|conn| spans_beside_in(conn, &match_game))
+            .unwrap();
+        assert_eq!(
+            spans,
+            [(
+                "2026-10-02T16:30:00.000Z".to_owned(),
+                "2026-10-02T17:30:00.000Z".to_owned(),
+                "laptop".to_owned()
+            )]
+        );
         ledger::act_as(None);
     }
 
