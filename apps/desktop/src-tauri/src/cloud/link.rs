@@ -887,46 +887,53 @@ pub fn claim(me: &OwnLedger, known: Known<'_>, trust: Trust<'_>) -> Result<Claim
         Ok(response) => response,
     };
     let claimed: Claimed = read_json(response)?;
-    let (key, grant, stands) = match take_grant(joining, &claimed, me, known)? {
-        Ok(taken) => taken,
-        Err(refused) => {
-            // The server opened a session for this device that nothing
-            // keeps, ended through the checks of the code, which this
-            // device trusts nowhere else yet.
-            let tokens = &claimed.session.tokens;
-            let ended: Result<Answer<Value>> = server.send(
-                server
-                    .request(Method::POST, "/v2/auth/logout", None)
-                    .json(&json!({ "refresh_token": tokens.refresh_token })),
-            );
-            if !matches!(ended, Ok(Ok(_))) {
-                session::end_on_server(
-                    server.address(),
-                    "/v2/auth/logout",
-                    &tokens.refresh_token,
-                    tokens.refresh_expires_at,
-                );
+    let tokens = &claimed.session.tokens;
+    let handed_out = (tokens.refresh_token.clone(), tokens.refresh_expires_at);
+    let joined = take_grant(joining, &claimed, me, known)
+        .and_then(|taken| taken)
+        .and_then(|(key, grant, stands)| {
+            // Only a certificate this device's own checks refuse as no
+            // authority vouches for it, as a server's own, needs keeping.
+            if let Some(seen) = server.seen().filter(|seen| seen.own) {
+                secure_storage::store_server_certificate(&joining.code.server, &seen.fingerprint)?;
             }
-            *guard = None;
-            return Err(refused);
-        }
-    };
-    // Only a certificate this device's own checks refuse as no authority
-    // vouches for it, as a server's own, needs keeping.
-    if let Some(seen) = server.seen().filter(|seen| seen.own) {
-        secure_storage::store_server_certificate(&joining.code.server, &seen.fingerprint)?;
-    }
-    // The keys of a computer that only says it is one known here count once
-    // the player confirms them, as for a backup that brings them.
-    if stands.trusts() {
-        trust(
-            &grant.device_id,
-            &grant.ledger_keys.iter().cloned().collect(),
-        )?;
-    }
-    keep_session(&server, claimed.session, &key)?;
+            // The keys of a computer that only says it is one known here
+            // count once the player confirms them, as for a backup that
+            // brings them.
+            if stands.trusts() {
+                trust(
+                    &grant.device_id,
+                    &grant.ledger_keys.iter().cloned().collect(),
+                )?;
+            }
+            keep_session(&server, claimed.session, &key)
+        });
+    // The link is spent either way.
     *guard = None;
+    if let Err(error) = joined {
+        end_claimed(&server, &handed_out.0, handed_out.1);
+        return Err(error);
+    }
     Ok(ClaimStatus::Joined)
+}
+
+/// Ends the session the server opened for a claim that this device does not
+/// keep, through the checks of the code, which this device trusts nowhere
+/// else yet, else once it can.
+fn end_claimed(server: &Server, refresh_token: &str, refresh_expires_at: DateTime<Utc>) {
+    let ended: Result<Answer<Value>> = server.send(
+        server
+            .request(Method::POST, "/v2/auth/logout", None)
+            .json(&json!({ "refresh_token": refresh_token })),
+    );
+    if !matches!(ended, Ok(Ok(_))) {
+        session::end_on_server(
+            server.address(),
+            "/v2/auth/logout",
+            refresh_token,
+            refresh_expires_at,
+        );
+    }
 }
 
 /// The account key and the grant of a claim with how the PC's claim to its
@@ -1456,15 +1463,17 @@ mod tests {
     /// How the claim of a phone that joined the account of a PC goes, when
     /// `answer` makes the server's answer of the grant the PC sealed and the
     /// session the server hands out, at a server that shows `certificate`.
-    /// A phone that `refuses` the grant ends that session on the server and
+    /// A phone that `refuses` the grant, or whose ledger does not take its
+    /// keys as with `trust_fails`, ends that session on the server and
     /// forgets the code. Hands back the server's address, how the claim went
     /// and the keys the phone trusted.
     fn claimed(
         certificate: TestCertificate,
         known: Known<'_>,
-        refuses: bool,
+        (refuses, trust_fails): (bool, bool),
         answer: impl FnOnce(&Agreement, Grant, Value) -> String,
     ) -> (String, Result<ClaimStatus>, Trusted) {
+        let ends = refuses || trust_fails;
         let phone = device("phone-1", "b");
         let pc = device("pc-1", "a");
         let key = AccountKey::new().unwrap();
@@ -1498,22 +1507,27 @@ mod tests {
                 "device": { "id": "device-9", "client_device_id": "phone-1" },
             });
             let mut answers = vec![("200 OK", answer(&agreement, grant, session))];
-            if refuses {
+            if ends {
                 answers.push(("200 OK", r#"{"success":true}"#.into()));
             }
             answers
         });
         let mut trusted = Vec::new();
         let claimed = claim(&phone, known, &mut |device, keys| {
+            if trust_fails {
+                return Err(VaultimeError::Cloud(
+                    "the ledger did not take the keys".into(),
+                ));
+            }
             trusted.push((device.to_owned(), keys.clone()));
             Ok(())
         });
-        if refuses {
+        if ends {
             assert!(joining().is_none());
         }
         let requests = served.join().unwrap();
-        assert_eq!(requests.len(), 1 + usize::from(refuses));
-        if refuses {
+        assert_eq!(requests.len(), 1 + usize::from(ends));
+        if ends {
             assert!(requests[1].head.starts_with("POST /v2/auth/logout "));
             assert_eq!(requests[1].json()["refresh_token"], "refresh");
         }
@@ -1527,10 +1541,12 @@ mod tests {
         let signer = |_: &str| Ok(Some(HashSet::from([ledger::key_id().unwrap()])));
         let certificate = TestCertificate::own();
         let pin = certificate.fingerprint.clone();
-        let (address, claimed, trusted) =
-            claimed(certificate, &signer, false, |agreement, grant, session| {
-                claim_answer(agreement, &grant, &session)
-            });
+        let (address, claimed, trusted) = claimed(
+            certificate,
+            &signer,
+            (false, false),
+            |agreement, grant, session| claim_answer(agreement, &grant, &session),
+        );
         assert_eq!(claimed.unwrap(), ClaimStatus::Joined);
         assert_eq!(
             trusted,
@@ -1548,15 +1564,30 @@ mod tests {
     }
 
     #[test]
+    fn unkept_claim_ends_session() {
+        let _turn = turn();
+        let (_, claimed, _) = claimed(
+            TestCertificate::own(),
+            &nobody,
+            (false, true),
+            |agreement, grant, session| claim_answer(agreement, &grant, &session),
+        );
+        assert!(claimed.unwrap_err().to_string().contains("ledger"));
+        assert_eq!(session::kept().unwrap(), None);
+    }
+
+    #[test]
     fn phone_keeps_only_own_certificate() {
         let _turn = turn();
         let (certificate, authority) = TestCertificate::signed();
         // The phone's system trusts the authority, as the PC's did.
         certificate::trust_authority(Some(authority));
-        let (address, claimed, _) =
-            claimed(certificate, &nobody, false, |agreement, grant, session| {
-                claim_answer(agreement, &grant, &session)
-            });
+        let (address, claimed, _) = claimed(
+            certificate,
+            &nobody,
+            (false, false),
+            |agreement, grant, session| claim_answer(agreement, &grant, &session),
+        );
         certificate::trust_authority(None);
         assert_eq!(claimed.unwrap(), ClaimStatus::Joined);
         assert_eq!(
@@ -1660,7 +1691,7 @@ mod tests {
         ];
         for answer in answers {
             let (address, claimed, trusted) =
-                claimed(TestCertificate::own(), &nobody, true, answer);
+                claimed(TestCertificate::own(), &nobody, (true, false), answer);
             let error = claimed.unwrap_err();
             assert!(error.to_string().contains("another account"), "{error}");
             assert!(trusted.is_empty());
@@ -1686,7 +1717,7 @@ mod tests {
             let (_, claimed, trusted) = claimed(
                 TestCertificate::own(),
                 known,
-                false,
+                (false, false),
                 |agreement, grant, session| claim_answer(agreement, &grant, &session),
             );
             assert_eq!(claimed.unwrap(), ClaimStatus::Joined);
