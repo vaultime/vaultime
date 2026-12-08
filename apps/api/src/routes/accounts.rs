@@ -19,8 +19,8 @@ use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
 use super::auth::{
-    NO_NEW_ACCOUNTS, SessionKind, below_account_cap, insert_refresh_token, lock_sign_ups, rotate,
-    user_agent,
+    NO_NEW_ACCOUNTS, SessionKind, below_account_cap, count_refresh, insert_refresh_token,
+    lock_sign_ups, rotate, user_agent,
 };
 use super::devices::{NewDevice, upsert};
 use crate::AppState;
@@ -476,13 +476,7 @@ pub async fn refresh(
     headers: HeaderMap,
     Json(payload): Json<RefreshRequest>,
 ) -> AppResult<Json<TokensResponse>> {
-    if !state
-        .limits
-        .auth_by_client
-        .allow(&client_key(&state.config, peer, &headers))
-    {
-        return Err(AppError::too_many_requests());
-    }
+    count_refresh(&state, peer, &headers)?;
     let rotated = rotate(
         &state,
         &payload.refresh_token,

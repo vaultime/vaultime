@@ -53,10 +53,7 @@ pub async fn refresh(
     headers: HeaderMap,
     Json(payload): Json<RefreshRequest>,
 ) -> AppResult<Json<AuthResponse>> {
-    let client = client_key(&state.config, peer, &headers);
-    if !state.limits.auth_by_client.allow(&client) {
-        return Err(AppError::too_many_requests());
-    }
+    count_refresh(&state, peer, &headers)?;
     let rotated = rotate(
         &state,
         &payload.refresh_token,
@@ -71,6 +68,19 @@ pub async fn refresh(
         rotated.refresh_token,
         rotated.refresh_expires_at,
     )?))
+}
+
+/// Counts a renewal against its address, apart from the sign-ins there.
+pub(super) fn count_refresh(
+    state: &AppState,
+    peer: SocketAddr,
+    headers: &HeaderMap,
+) -> AppResult<()> {
+    let client = client_key(&state.config, peer, headers);
+    if !state.limits.refreshes_by_client.allow(&client) {
+        return Err(AppError::too_many_requests());
+    }
+    Ok(())
 }
 
 /// Which sessions a refresh renews.
@@ -444,6 +454,27 @@ mod tests {
             "{answers:?}"
         );
         assert_eq!(code_failures(&db).await, SIGN_UP_CODE_FAILURES_PER_DAY);
+    }
+
+    #[sqlx::test]
+    async fn renewals_keep_sign_ins(db: PgPool) {
+        let server = Server::new(db);
+        let anna = NewAccount::new("anna");
+        let mut session = server.sign_up_device(&anna).await;
+        let old = server.old_account("player@example.com").await;
+        let (status, answer) = server.refresh(&old.refresh).await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        // As many devices behind one address renew.
+        for _ in 0..crate::constants::AUTH_REQUESTS_PER_WINDOW_PER_CLIENT {
+            let body = json!({ "refresh_token": session.refresh });
+            let (status, answer) = server
+                .send(Method::POST, "/v2/auth/refresh", None, Some(body))
+                .await;
+            assert_eq!(status, StatusCode::OK, "{answer}");
+            session = Session::of(&answer);
+        }
+        let (status, answer) = server.log_in("anna", &anna.login_key()).await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
     }
 
     #[sqlx::test]
