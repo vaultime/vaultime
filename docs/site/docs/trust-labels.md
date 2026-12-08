@@ -37,6 +37,8 @@ There is no Verified label. Vaultime saves it for a check done by a server, and 
 - The session holds a time below zero or longer than ten years.
 - The session came from [another PC](several-pcs.md) and did not pass its check with the keys this PC trusts for that PC.
 
+Sessions an older Vaultime marked Suspicious for a change of the clock keep the label, as Vaultime never changes the history. Their line in the journal and the game's event log say how far the clock moved, worked out from the session's notes, and when that is two minutes or less, that Vaultime now notes such a change and keeps a session Local.
+
 A suspicious session stays Suspicious when you correct it, so a correction can never hide a flag. Clock changes from time zones and daylight saving time do not count, as Vaultime keeps its times in UTC.
 
 ## Where labels show

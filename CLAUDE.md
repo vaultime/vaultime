@@ -451,6 +451,8 @@ Core entities: `Game`, `GameAsset`, `Session`, `SessionEvent`, `Device`,
   sleep flags it. A session ends by that clock, so no step no event notes
   reaches its end. The chain check repeats that judgement from the events
   of a session whose start names the limit (`integrity/clock_steps.rs`).
+  A flag of an older clock check stays, and the core works out from the
+  checkpoints how far the clock moved there (`EarlierClockCheck`).
 - Expect suspend and resume, crashes and unclear process exits.
 - Keep debug visibility high. Tracking correctness is the biggest product
   risk.

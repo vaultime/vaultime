@@ -3,8 +3,11 @@
 
 import { CLOCK_CHANGE_SECONDS_MAX_MS, DAY_MS, MINUTE_MS, SECOND_MS } from "@/lib/constants";
 import { formatHoursMinutes } from "@/lib/time";
-import type { SessionEvent } from "@/lib/types";
+import type { EarlierClockCheck, SessionEvent } from "@/lib/types";
 import { capitalize } from "@/lib/words";
+
+/** A session event as the log lists it, with how far the clock moved for a flag of an older Vaultime's clock check. */
+export type LoggedEvent = SessionEvent & { earlier_clock?: EarlierClockCheck | null };
 
 interface IntegrityMeta {
   label: string;
@@ -114,6 +117,28 @@ function clockReason(reason: string, payload: Record<string, unknown> | null): s
   }
 }
 
+/**
+ * What an older Vaultime's clock check found where it flagged `event`, as the core worked it out from the
+ * session's notes, "The system clock was set 3s back.", `during` the session for a line about it. Null for
+ * any other event.
+ */
+export function earlierClockNote(event: LoggedEvent, during: boolean): string | null {
+  const check = event.earlier_clock;
+  if (event.event_type !== "integrity_flagged" || !check) return null;
+  const reason = parseIntegrityPayload(event.payload_json)?.reason;
+  // Rounded up as a flag of this version, as the core judges both by one limit.
+  const moved = `${formatFlaggedChange(check.moved_ms)} ${check.moved_ms < 0 ? "back" : "ahead"}`;
+  let found: string;
+  if (reason === "wall_clock_drift_exceeded") {
+    found = `The system clock drifted ${moved} over the session.`;
+  } else if (reason === "wall_clock_moved_backwards" || reason === "wall_clock_step_mismatch") {
+    found = `The system clock was set ${moved}${during ? " during it" : ""}.`;
+  } else {
+    return null;
+  }
+  return check.within_limit ? `${found} Vaultime now notes changes this small and keeps such sessions Local.` : found;
+}
+
 function formatIntegrityReason(reason: string | null | undefined): string {
   switch (reason) {
     case "wall_clock_moved_backwards":
@@ -183,7 +208,7 @@ export function previousRuntimeMs(payload: Record<string, unknown> | null): numb
     : null;
 }
 
-export function getIntegrityEventDetail(event: SessionEvent): string {
+export function getIntegrityEventDetail(event: LoggedEvent): string {
   const payload = parseIntegrityPayload(event.payload_json);
   const reason =
     typeof payload?.reason === "string"
@@ -192,7 +217,7 @@ export function getIntegrityEventDetail(event: SessionEvent): string {
 
   switch (event.event_type) {
     case "integrity_flagged":
-      return reason ?? "Marked as suspicious";
+      return earlierClockNote(event, false) ?? reason ?? "Marked as suspicious";
     case "recovered":
       return reason ?? "Closed after Vaultime was interrupted";
     case "started":

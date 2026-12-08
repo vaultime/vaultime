@@ -64,7 +64,7 @@ Most of that time should be idle already. To take it out, point at the session a
 
 ### Why is a session Suspicious?
 
-The reason is under the session in the journal and in the game's event log. The usual cause is a system clock far off that Windows or a time service set right while a game ran, as after a start with a wrong hardware clock, so let the clock settle before you play. Changes of up to two minutes in all keep a session Local. The label stays, even after a correction, so that a flag cannot be hidden. See [Trust labels](trust-labels.md#what-makes-a-session-suspicious).
+The reason is under the session in the journal and in the game's event log. The usual cause is a system clock far off that Windows or a time service set right while a game ran, as after a start with a wrong hardware clock, so let the clock settle before you play. Changes of up to two minutes in all keep a session Local. A session an older Vaultime flagged for a smaller change keeps its label, and its line says how far the clock moved. The label stays, even after a correction, so that a flag cannot be hidden. See [Trust labels](trust-labels.md#what-makes-a-session-suspicious).
 
 ### Why is a session Recovered?
 

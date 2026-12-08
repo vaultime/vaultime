@@ -48,6 +48,7 @@ import type {
   MergePreview,
   MergeSummary,
   NewGames,
+  NotableEvent,
   OldAccount,
   OpenedLink,
   OpenedPairing,
@@ -60,7 +61,6 @@ import type {
   PlayTotal,
   RecentPlay,
   Session,
-  SessionEvent,
   SessionScreenshots,
   SessionList,
   SessionNote,
@@ -698,13 +698,13 @@ export async function getLibraryRevision(): Promise<number> {
 }
 
 /** The events of a game's sessions without the checkpoints, newest first. */
-export async function getNotableEventsForGame(gameId: string): Promise<SessionEvent[]> {
-  return invoke<SessionEvent[]>("get_notable_events_for_game", { gameId });
+export async function getNotableEventsForGame(gameId: string): Promise<NotableEvent[]> {
+  return invoke<NotableEvent[]>("get_notable_events_for_game", { gameId });
 }
 
 /** The events of the sessions `sessionIds` without the checkpoints, newest first. */
-export async function getNotableEventsForSessions(sessionIds: string[]): Promise<SessionEvent[]> {
-  return invoke<SessionEvent[]>("get_notable_events_for_sessions", { sessionIds });
+export async function getNotableEventsForSessions(sessionIds: string[]): Promise<NotableEvent[]> {
+  return invoke<NotableEvent[]>("get_notable_events_for_sessions", { sessionIds });
 }
 
 /** What brings Vaultime's updates when a distribution package installed it, like "the AUR". */

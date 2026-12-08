@@ -331,6 +331,16 @@ describe("sessionTrustNote", () => {
     expect(sessionTrustNote(played, [event(played.id, "clock_step", { step_ms: -3_000 })])).toBeNull();
   });
 
+  it("explains an older clock flag", () => {
+    const flag = event(flagged.id, "integrity_flagged", { reason: "wall_clock_moved_backwards", drift_ms: -2_000 });
+    const small = [{ ...flag, earlier_clock: { moved_ms: -3_000, within_limit: true } }];
+    expect(sessionTrustNote(flagged, small)).toBe(
+      "The system clock was set 3s back during it. Vaultime now notes changes this small and keeps such sessions Local.",
+    );
+    const large = [{ ...flag, earlier_clock: { moved_ms: -1_800_000, within_limit: false } }];
+    expect(sessionTrustNote(flagged, large)).toBe("The system clock was set 30m back during it.");
+  });
+
   it("words a flagged clock change", () => {
     const set = [event(flagged.id, "integrity_flagged", { reason: "clock_set_back", offset_ms: -180_000 })];
     expect(sessionTrustNote(flagged, set)).toBe("The system clock was set 3m back in all during it.");

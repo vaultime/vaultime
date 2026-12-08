@@ -96,6 +96,29 @@ describe("session log", () => {
     expect(getIntegrityEventDetail(event("recovered"))).toBe("Closed after Vaultime was interrupted");
   });
 
+  it("explains older clock flags", () => {
+    const flag = (reason: string, moved_ms: number, within_limit: boolean) => ({
+      ...event("integrity_flagged", { reason, drift_ms: 0 }),
+      earlier_clock: { moved_ms, within_limit },
+    });
+    expect(getIntegrityEventDetail(flag("wall_clock_moved_backwards", -3_000, true))).toBe(
+      "The system clock was set 3s back. Vaultime now notes changes this small and keeps such sessions Local.",
+    );
+    expect(getIntegrityEventDetail(flag("wall_clock_step_mismatch", 1_800_000, false))).toBe(
+      "The system clock was set 30m ahead.",
+    );
+    expect(getIntegrityEventDetail(flag("wall_clock_moved_backwards", -120_400, false))).toBe(
+      "The system clock was set 2m 01s back.",
+    );
+    expect(getIntegrityEventDetail(flag("wall_clock_drift_exceeded", 46_000, true))).toBe(
+      "The system clock drifted 46s ahead over the session. Vaultime now notes changes this small and keeps such sessions Local.",
+    );
+    // Without what the core worked out, the reason alone.
+    expect(getIntegrityEventDetail({ ...flag("wall_clock_moved_backwards", 0, true), earlier_clock: null })).toBe(
+      "The system clock went back",
+    );
+  });
+
   it("words a clock step", () => {
     expect(getIntegrityEventDetail(event("clock_step", { step_ms: -3_000 }))).toBe("Set 3s back. The time counts in full.");
     expect(getIntegrityEventDetail(event("clock_step", { step_ms: 90_000 }))).toBe(

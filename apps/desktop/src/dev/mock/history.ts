@@ -118,7 +118,14 @@ export const events: SessionEvent[] = allSessions.flatMap((session, index) => {
     hash_self: "preview",
     signature: null,
   });
-  if (session.integrity_status === "suspicious") return [event("integrity_flagged", { reason: "wall_clock_step_mismatch" })];
+  if (session.integrity_status === "suspicious") {
+    // The clock set back half an hour while it ran, past what keeps a session Local.
+    const offset_ms = -(30 * MINUTE_MS + 3000);
+    return [
+      event("clock_step", { step_ms: offset_ms, offset_ms }),
+      event("integrity_flagged", { reason: "clock_set_back", offset_ms }),
+    ];
+  }
   if (session.integrity_status === "recovered") return [event("recovered", { reason: "startup_orphan_cleanup" })];
   if (index === 3) return [event("tracking_gap", { wall_gap_ms: 2 * HOUR_MS + 14 * MINUTE_MS })];
   return [];

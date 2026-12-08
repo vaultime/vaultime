@@ -13,7 +13,8 @@ use tauri::State;
 use crate::AppContext;
 use crate::constants::RECENT_PLAY_MAX_DAYS;
 use crate::db::connection::Database;
-use crate::db::models::{Session, SessionEvent, SessionNote};
+use crate::db::models::{Session, SessionNote};
+use crate::db::repo::session_events::NotableEvent;
 use crate::db::repo::{annotations, corrections, games, session_events, sessions};
 use crate::error::VaultimeError;
 use crate::integrity::ledger;
@@ -202,7 +203,7 @@ pub fn get_library_revision(db: State<'_, Arc<Database>>) -> u64 {
 pub fn get_notable_events_for_game(
     db: State<'_, Arc<Database>>,
     game_id: String,
-) -> Result<Vec<SessionEvent>, VaultimeError> {
+) -> Result<Vec<NotableEvent>, VaultimeError> {
     session_events::list_notable_events_for_game(&db, &game_id)
 }
 
@@ -212,7 +213,7 @@ pub fn get_notable_events_for_game(
 pub fn get_notable_events_for_sessions(
     db: State<'_, Arc<Database>>,
     session_ids: Vec<String>,
-) -> Result<Vec<SessionEvent>, VaultimeError> {
+) -> Result<Vec<NotableEvent>, VaultimeError> {
     session_events::list_notable_events_for_sessions(&db, &session_ids)
 }
 

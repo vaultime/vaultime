@@ -21,8 +21,10 @@ import {
   WORKING_DAYS_PER_WEEK,
 } from "@/lib/constants";
 import {
+  earlierClockNote,
   formatClockChange,
   formatFlaggedChange,
+  type LoggedEvent,
   normalizeIntegrityStatus,
   parseIntegrityPayload,
   pauseMs,
@@ -45,7 +47,7 @@ import {
   weekdayOf,
 } from "@/lib/time";
 import { DEVICE } from "@/lib/platform";
-import type { PlayBefore, Session, SessionEvent } from "@/lib/types";
+import type { PlayBefore, Session } from "@/lib/types";
 import { markWords, marksBetween } from "@/lib/milestones";
 import { stableHash } from "@/lib/utils";
 import { capitalize, DAY_PART_WORDS, numberWords } from "@/lib/words";
@@ -426,7 +428,7 @@ export function copiesNote(
 }
 
 /** Why a session is flagged or rebuilt, and time left out, in plain words. Null when all is normal. */
-export function sessionTrustNote(session: Session, events: SessionEvent[]): string | null {
+export function sessionTrustNote(session: Session, events: LoggedEvent[]): string | null {
   const notes: string[] = [];
   let gapMs = 0;
   let clockSetMs: number | null = null;
@@ -435,7 +437,7 @@ export function sessionTrustNote(session: Session, events: SessionEvent[]): stri
   for (const event of events) {
     if (event.session_id !== session.id) continue;
     const payload = parseIntegrityPayload(event.payload_json);
-    const reason = reasonNote(payload?.reason, payload);
+    const reason = earlierClockNote(event, true) ?? reasonNote(payload?.reason, payload);
     if ((event.event_type === "integrity_flagged" || event.event_type === "recovered") && reason) {
       if (!notes.includes(reason)) notes.push(reason);
     }
