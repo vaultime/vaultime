@@ -224,6 +224,16 @@ pub const DEVICE_KEYS_FILE: &str = "device-keys";
 /// restore replaced, so the one the cloud server knows can hand over to the
 /// current key. Backups leave it out.
 pub const DEVICE_KEY_PREVIOUS_FILE: &str = "device-key-previous";
+/// File next to the database that names the keys this PC signs its ledger
+/// with and the machine its folder belongs to, while the credential store
+/// keeps the keys. Backups leave it out.
+pub const DEVICE_KEY_BINDING_FILE: &str = "device-key-binding";
+/// Longest a call on the credential store that never asks the player waits
+/// for an answer, so a store that hangs holds up no start.
+pub const QUIET_STORE_CALL_TIMEOUT: Duration = Duration::from_secs(5);
+/// Longest a Mac waits for its hardware UUID, which ties the data folder to
+/// the machine.
+pub const MACHINE_ID_WAIT_SECS: i64 = 5;
 /// Databases whose ledger check is remembered at once: the app's own and a
 /// backup being merged or restored.
 pub const LEDGER_CHECKS_REMEMBERED: usize = 4;

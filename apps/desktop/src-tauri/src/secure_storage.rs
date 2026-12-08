@@ -36,6 +36,11 @@ const ACCOUNT_KEY_ACCOUNT_PREFIX: &str = "cloud-account-key:";
 const SERVER_CERTIFICATE_ACCOUNT_PREFIX: &str = "cloud-server-certificate:";
 /// This install's static key for pairings over the network at home.
 const PAIRING_KEY_ACCOUNT: &str = "pairing-key";
+/// A key this PC signs its ledger with, by its public half in hex. It
+/// belongs to the data folder, which development builds share with the
+/// installed app, so it stays under the installed app's service in every
+/// build.
+const LEDGER_KEY_ACCOUNT_PREFIX: &str = "ledger-key:";
 /// Written and deleted again to see that the store takes writes.
 const WRITE_CHECK_ACCOUNT: &str = "write-check";
 
@@ -251,6 +256,22 @@ pub fn clear_account_key(account_id: &str) -> Result<()> {
     remove(&format!("{ACCOUNT_KEY_ACCOUNT_PREFIX}{account_id}"))
 }
 
+/// Keeps the seed of the ledger key `public`, both in hex.
+pub fn store_ledger_key(public: &str, seed: &str) -> Result<()> {
+    write(&format!("{LEDGER_KEY_ACCOUNT_PREFIX}{public}"), seed)
+}
+
+/// The seed of the ledger key `public` in hex, None when the store holds
+/// none. Quietly, a store that would ask fails as locked, also when it
+/// holds no such entry, as only a store open to the call can tell.
+pub fn load_ledger_key(public: &str) -> Result<Option<String>> {
+    read(&format!("{LEDGER_KEY_ACCOUNT_PREFIX}{public}"))
+}
+
+pub fn clear_ledger_key(public: &str) -> Result<()> {
+    remove(&format!("{LEDGER_KEY_ACCOUNT_PREFIX}{public}"))
+}
+
 /// Fails while the store takes no writes. A locked Secret Service answers a
 /// read of a missing entry without asking to be unlocked, while a write asks.
 pub fn check_writes() -> Result<()> {
@@ -328,11 +349,29 @@ mod keyring_store {
     use crate::error::{Result, VaultimeError};
 
     /// The ignored test writes to a service of its own, never to the app's.
-    const SERVICE: &str = if cfg!(test) {
-        "de.codfish.vaultime.test"
-    } else {
-        super::KEYRING_SERVICE
-    };
+    const TEST_SERVICE: &str = "de.codfish.vaultime.test";
+
+    fn service(account: &str) -> &'static str {
+        if cfg!(test) {
+            TEST_SERVICE
+        } else {
+            app_service(account)
+        }
+    }
+
+    /// The service the app keeps an entry under: the installed app's for
+    /// the ledger keys, which belong to the data folder every build shares.
+    pub(super) fn app_service(account: &str) -> &'static str {
+        if is_ledger_key(account) {
+            super::INSTALLED_SERVICE
+        } else {
+            super::KEYRING_SERVICE
+        }
+    }
+
+    fn is_ledger_key(account: &str) -> bool {
+        account.starts_with(super::LEDGER_KEY_ACCOUNT_PREFIX)
+    }
 
     /// Held through every call on macOS, so none overlaps a quiet read,
     /// which turns the keychain's prompts off for the whole app.
@@ -389,7 +428,9 @@ mod keyring_store {
     }
 
     /// The Secret Service unlocks an item it reads, which asks the player,
-    /// so only an item it holds unlocked is read.
+    /// so only an item it holds unlocked is read. It tells an entry missing
+    /// only while its default collection is open, as a locked one may keep
+    /// its items out of a search.
     #[cfg(target_os = "linux")]
     pub(super) fn get_quietly(account: &str) -> Result<super::Quiet> {
         secrets::with_item(account, |item| match item {
@@ -403,13 +444,14 @@ mod keyring_store {
                         )
                     })
             }
-            secrets::Item::Missing => Ok(super::Quiet::Missing),
-            secrets::Item::Locked => Ok(super::Quiet::Locked),
+            secrets::Item::Missing(Some(_)) => Ok(super::Quiet::Missing),
+            secrets::Item::Missing(None) | secrets::Item::Locked => Ok(super::Quiet::Locked),
         })
     }
 
     /// Only an item the Secret Service holds unlocked takes a new secret
-    /// without asking. A new item waits for the player, as only they sign in.
+    /// without asking, and a new item goes only into an open default
+    /// collection, where the keyring's store puts it too.
     #[cfg(target_os = "linux")]
     pub(super) fn set_quietly(account: &str, value: &str) -> Result<bool> {
         secrets::with_item(account, |item| match item {
@@ -417,7 +459,17 @@ mod keyring_store {
                 .set_secret(value.as_bytes(), secrets::CONTENT_TYPE)
                 .map(|()| true)
                 .map_err(secrets::failed),
-            secrets::Item::Missing | secrets::Item::Locked => Ok(false),
+            secrets::Item::Missing(Some(collection)) => collection
+                .create_item(
+                    &format!("keyring:{account}@{}", service(account)),
+                    secrets::attributes(account),
+                    value.as_bytes(),
+                    true,
+                    secrets::CONTENT_TYPE,
+                )
+                .map(|_| true)
+                .map_err(secrets::failed),
+            secrets::Item::Missing(None) | secrets::Item::Locked => Ok(false),
         })
     }
 
@@ -425,18 +477,23 @@ mod keyring_store {
     pub(super) fn delete_quietly(account: &str) -> Result<bool> {
         secrets::with_item(account, |item| match item {
             secrets::Item::Unlocked(item) => item.delete().map(|()| true).map_err(secrets::failed),
-            secrets::Item::Missing => Ok(true),
+            secrets::Item::Missing(_) => Ok(true),
             secrets::Item::Locked => Ok(false),
         })
     }
 
     /// The Secret Service as the keyring's store keeps its items, called
-    /// without unlocking anything.
+    /// without unlocking anything, over a connection of its own that waits
+    /// at most `QUIET_STORE_CALL_TIMEOUT` for each answer, so a service that
+    /// hangs or is missing holds up nothing.
     #[cfg(target_os = "linux")]
     mod secrets {
-        use secret_service::EncryptionType;
-        use secret_service::blocking::SecretService;
+        use std::collections::HashMap;
 
+        use secret_service::EncryptionType;
+        use secret_service::blocking::{Collection, SecretService};
+
+        use crate::constants::QUIET_STORE_CALL_TIMEOUT;
         use crate::error::{Result, VaultimeError};
 
         /// What the keyring's store marks its secrets as.
@@ -446,26 +503,39 @@ mod keyring_store {
         pub enum Item<'a> {
             Unlocked(&'a secret_service::blocking::Item<'a>),
             Locked,
-            Missing,
+            /// No item, with the default collection while it is open.
+            Missing(Option<&'a Collection<'a>>),
         }
 
         pub fn failed(error: secret_service::Error) -> VaultimeError {
             VaultimeError::Cloud(format!("secure storage error: {error}"))
         }
 
+        /// The attributes the keyring's store finds an entry by.
+        pub fn attributes(account: &str) -> HashMap<&str, &str> {
+            HashMap::from([("service", super::service(account)), ("username", account)])
+        }
+
         /// Runs `call` on the item of `account`. One locked among more
         /// counts as locked, as the keyring's store would unlock it.
         pub fn with_item<T>(account: &str, call: impl FnOnce(Item) -> Result<T>) -> Result<T> {
-            let secrets = SecretService::connect(EncryptionType::Dh).map_err(failed)?;
-            let found = secrets
-                .search_items(std::collections::HashMap::from([
-                    ("service", super::SERVICE),
-                    ("username", account),
-                ]))
+            let connection = zbus::blocking::connection::Builder::session()
+                .and_then(|builder| builder.method_timeout(QUIET_STORE_CALL_TIMEOUT).build())
+                .map_err(|error| VaultimeError::Cloud(format!("secure storage error: {error}")))?;
+            let secrets = SecretService::connect_with_existing(EncryptionType::Dh, connection)
                 .map_err(failed)?;
+            let found = secrets.search_items(attributes(account)).map_err(failed)?;
             match (found.unlocked.as_slice(), found.locked.is_empty()) {
                 ([item], true) => call(Item::Unlocked(item)),
-                ([], true) => call(Item::Missing),
+                ([], true) => {
+                    // No default collection, or one that does not answer,
+                    // tells nothing about its items.
+                    let collection = secrets.get_default_collection().ok();
+                    let open = collection
+                        .as_ref()
+                        .filter(|collection| collection.is_locked().is_ok_and(|locked| !locked));
+                    call(Item::Missing(open))
+                }
                 ([] | [_], false) => call(Item::Locked),
                 _ => Err(VaultimeError::Cloud(
                     "secure storage error: more than one entry of that name".into(),
@@ -529,9 +599,26 @@ mod keyring_store {
     }
 
     fn entry(account: &str) -> Result<Entry> {
-        Entry::new(SERVICE, account).map_err(|error| {
-            VaultimeError::Cloud(format!("failed to access secure storage: {error}"))
-        })
+        let failed =
+            |error| VaultimeError::Cloud(format!("failed to access secure storage: {error}"));
+        #[cfg(windows)]
+        if is_ledger_key(account) {
+            return local_entry(account).map_err(failed);
+        }
+        Entry::new(service(account), account).map_err(failed)
+    }
+
+    /// An entry Windows keeps on this PC alone, as the ledger key belongs to
+    /// it, where the default roams with a roaming profile.
+    #[cfg(windows)]
+    fn local_entry(account: &str) -> keyring_core::Result<Entry> {
+        // Sets the store up, as keyring does on its first entry.
+        if Entry::store_status().is_err() {
+            return Err(Error::NoDefaultStore);
+        }
+        let modifiers = std::collections::HashMap::from([("persistence", "local")]);
+        keyring_core::Entry::new_with_modifiers(service(account), account, &modifiers)
+            .map(|inner| Entry { inner })
     }
 
     fn failed(error: Error) -> VaultimeError {
@@ -742,6 +829,16 @@ mod tests {
     #[test]
     fn development_builds_leave_the_installed_apps_entries_alone() {
         assert_eq!(KEYRING_SERVICE, "de.codfish.vaultime.dev");
+    }
+
+    #[test]
+    fn ledger_keys_stay_installed() {
+        let ledger = format!("{LEDGER_KEY_ACCOUNT_PREFIX}ab");
+        assert_eq!(keyring_store::app_service(&ledger), INSTALLED_SERVICE);
+        assert_eq!(
+            keyring_store::app_service(PAIRING_KEY_ACCOUNT),
+            KEYRING_SERVICE
+        );
     }
 
     // Existing cloud backups must stay decryptable across crate upgrades.

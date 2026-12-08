@@ -77,17 +77,20 @@ pub fn boot(app_dir: PathBuf, ask: impl FnOnce(&str, &Path) -> bool) -> Result<C
     let db_path = app_dir.join(DATABASE_FILE);
     let first_start = !db_path.exists();
     let device_id = device_id(&app_dir, &db_path)?;
-    // Before the database opens, as a restore at start checks sessions with it.
-    integrity::ledger::load_key(&app_dir, &device_id).map_err(|error| {
-        Stop::Fatal(format!(
-            concat!(
-                "Vaultime could not load the key of this ",
-                device!(),
-                "'s ledger. {}"
-            ),
-            error.user_message()
-        ))
-    })?;
+    // Before the database opens, as a restore at start checks sessions with
+    // it, and quietly, as nothing asks the player before the window shows.
+    crate::secure_storage::quietly(|| integrity::ledger::load_key(&app_dir, &device_id)).map_err(
+        |error| {
+            Stop::Fatal(format!(
+                concat!(
+                    "Vaultime could not load the key of this ",
+                    device!(),
+                    "'s ledger. {}"
+                ),
+                error.user_message()
+            ))
+        },
+    )?;
     let platform = std::env::consts::OS.to_string();
     let version = env!("CARGO_PKG_VERSION").to_string();
     let context = AppContext {
@@ -121,19 +124,21 @@ pub fn boot(app_dir: PathBuf, ask: impl FnOnce(&str, &Path) -> bool) -> Result<C
     info!("device registered: {device_id} ({platform} v{version})");
     // Sessions recorded without a ledger would count as this PC's own
     // without a pin, so a ledger that does not begin stops the start.
-    let begun = match database.with_transaction(integrity::ledger::open) {
-        // Its first entry committed, so what began stays.
-        Ok(begun) => {
-            let carried = begun.carried;
-            begun.keep().map(|()| carried)
-        }
-        Err(error) => {
-            if let Err(error) = database.with_conn(integrity::ledger::drop_key_made_now) {
-                log::warn!("the key made at this start stays: {error}");
+    let begun =
+        match crate::secure_storage::quietly(|| database.with_transaction(integrity::ledger::open))
+        {
+            // Its first entry committed, so what began stays.
+            Ok(begun) => {
+                let carried = begun.carried;
+                begun.keep().map(|()| carried)
             }
-            Err(error)
-        }
-    };
+            Err(error) => {
+                if let Err(error) = database.with_conn(integrity::ledger::drop_key_made_now) {
+                    log::warn!("the key made at this start stays: {error}");
+                }
+                Err(error)
+            }
+        };
     match begun {
         Ok(Some(count)) => info!("the ledger of this PC began with {count} sessions"),
         Ok(None) => {}

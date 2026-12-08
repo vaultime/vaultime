@@ -29,6 +29,7 @@ use crate::error::{Result, VaultimeError};
 use crate::hex;
 use crate::integrity::now_timestamp;
 
+mod binding;
 mod checks;
 mod claims;
 mod identity;

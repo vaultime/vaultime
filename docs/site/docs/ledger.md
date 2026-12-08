@@ -12,7 +12,7 @@ Changing an event, removing one or editing the totals breaks the chain or the ma
 
 A chain inside the database can be rebuilt by someone who rewrites the whole database. That is what the ledger is for.
 
-Each PC keeps a ledger, a second chain that it signs with a key of its own. The key is in the file `device-key` next to the database. It never goes into a backup and never leaves the PC through Vaultime. The ledger:
+Each PC keeps a ledger, a second chain that it signs with a key of its own. The key is in the file `device-key` next to the database, and a copy in the system's credential store, which the file `device-key-binding` names. Neither goes into a backup or leaves the PC through Vaultime. The ledger:
 
 - pins a session's record when the session starts, every five minutes while it runs, idle time included, when it ends and when it is corrected,
 - notes every session you remove, together with its game,
