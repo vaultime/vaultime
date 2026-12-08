@@ -434,7 +434,8 @@ Core entities: `Game`, `GameAsset`, `Session`, `SessionEvent`, `Device`,
 - Count durations by the monotonic clock and place them by the wall clock.
   Each tick measures the wall clock against the clock that counts through
   sleep, or the monotonic clock where that does not read. A step past
-  `CLOCK_STEP_RECORD_MS` and `CLOCK_DRIFT_PPM` of the tick goes into the
+  `CLOCK_STEP_RECORD_MS` and `CLOCK_DRIFT_PPM` of the tick, or small ones
+  that add up past that for the session's time so far, goes into the
   session as a `clock_step`, in one write with the checkpoint before it.
   The session stays Local while its noted steps move its clock by
   `CLOCK_OFFSET_MAX_MS` or less in all, a limit its start names,

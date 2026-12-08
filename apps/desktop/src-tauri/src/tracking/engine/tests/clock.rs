@@ -141,6 +141,25 @@ fn back_and_ahead_net_out() {
 }
 
 #[test]
+fn small_steps_add_up() {
+    let mut d = driven().with_boot_clock();
+    let mut ticks = 0;
+    // Just under a second back at every tick.
+    while is_local(&d) {
+        d.set_clock(chrono::Duration::milliseconds(-900)).unwrap();
+        ticks += 1;
+        assert!(ticks <= 200, "flagged in the end");
+    }
+
+    // Noted each time they add up past a second and the drift allowed.
+    let steps = noted(&d);
+    assert!(steps.iter().all(|(step, _)| *step == -1_800));
+    assert_eq!(steps.len(), 67);
+    assert_eq!(ticks, 134);
+    assert_eq!(d.payloads("integrity_flagged")[0]["offset_ms"], -120_600);
+}
+
+#[test]
 fn monotonic_jump_flags() {
     let mut d = driven().with_boot_clock();
     d.awake_ticks(2);

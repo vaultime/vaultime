@@ -409,7 +409,9 @@ pub fn record_tracking_gap(
 pub struct ClockStep {
     /// The moment of the last counted tick on the clock after the step.
     pub wall_after: DateTime<Utc>,
-    /// How far the step moved the clock, signed.
+    /// How far the steps it notes moved the clock, signed: the step of one
+    /// tick, or the small ones since the session's start that no event
+    /// noted, added up.
     pub step_ms: i64,
     /// How far the monotonic clock, the clock that counts through sleep and
     /// the sleep reading moved in the tick that showed it.

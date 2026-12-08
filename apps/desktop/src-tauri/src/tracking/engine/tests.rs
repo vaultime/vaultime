@@ -1489,14 +1489,25 @@ fn a_failed_idle_read_measures_the_cpu_of_games() {
 #[test]
 fn noted_steps_follow_the_limits() {
     let record = CLOCK_STEP_RECORD_MS;
-    // A tick's step is noted once it passes the limit.
-    assert_eq!(step_to_note(record, 0), None);
-    assert_eq!(step_to_note(-record - 1, 0), Some(-record - 1));
-    // A long tick may drift more before its step counts.
+    // A tick's own step is noted once it passes the limit, alone.
+    assert_eq!(step_to_note(record, 0, 0, 0), None);
+    assert_eq!(step_to_note(-record - 1, 0, 500, 0), Some(-record - 1));
+    // Smaller ones add up past it and the drift the time so far allows.
+    assert_eq!(step_to_note(-600, 0, -400, 0), None);
+    assert_eq!(step_to_note(-600, 0, -401, 0), Some(-1_001));
     let day_ms = 24 * 60 * 60 * 1_000;
     let allowed = record + day_ms * CLOCK_DRIFT_PPM / 1_000_000;
-    assert_eq!(step_to_note(allowed, day_ms), None);
-    assert_eq!(step_to_note(allowed + 1, day_ms), Some(allowed + 1));
+    assert_eq!(step_to_note(600, 0, allowed - 600, day_ms), None);
+    assert_eq!(
+        step_to_note(600, 0, allowed - 599, day_ms),
+        Some(allowed + 1)
+    );
+    // A long tick may drift more before its step counts alone.
+    assert_eq!(step_to_note(allowed, day_ms, 0, day_ms), None);
+    assert_eq!(
+        step_to_note(allowed + 1, day_ms, 0, day_ms),
+        Some(allowed + 1)
+    );
     // How far they moved the clock in all decides the label, back or ahead.
     assert_eq!(clock_reason(CLOCK_OFFSET_MAX_MS), None);
     assert_eq!(clock_reason(-CLOCK_OFFSET_MAX_MS), None);

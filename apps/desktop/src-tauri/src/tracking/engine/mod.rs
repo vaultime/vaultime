@@ -101,6 +101,9 @@ struct ActiveSession {
     /// How far the steps of the wall clock the session noted moved its
     /// clock.
     clock_offset_ms: i64,
+    /// The steps of the wall clock since the start too small to note alone
+    /// that no event noted yet, which add up, see `step_to_note`.
+    unnoted_step_ms: i64,
     /// How long the PC had slept since boot, at the last tick.
     last_asleep_ms: Option<i64>,
     /// How long the tracker had waited for the database in all, at the
@@ -148,6 +151,7 @@ impl ActiveSession {
             last_since_boot_ms: None,
             paused_ms: 0,
             clock_offset_ms: 0,
+            unnoted_step_ms: 0,
             last_asleep_ms: platform::clock::asleep_ms(),
             last_waited_ms: 0,
             integrity_status,

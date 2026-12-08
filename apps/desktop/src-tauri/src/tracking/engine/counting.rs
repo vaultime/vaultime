@@ -138,7 +138,7 @@ pub(super) fn apply_observation(
     {
         session.pending_flag.get_or_insert(REASON_MONOTONIC_JUMPED);
     }
-    note_clock_step(db, session, &elapsed, clocks)?;
+    let unnoted_ms = note_clock_step(db, session, &elapsed, clocks)?;
 
     let parts = tick_parts(
         session,
@@ -161,7 +161,15 @@ pub(super) fn apply_observation(
                 (session.last_wall_at + chrono::Duration::milliseconds(part_ms)).min(current_wall),
             )
         };
-        count_part(db, session, active, part_ms, part_end, clocks, last)?;
+        count_part(
+            db,
+            session,
+            active,
+            part_ms,
+            part_end,
+            clocks,
+            last.then_some(unnoted_ms),
+        )?;
     }
     if let Some(last_input) = activity_snapshot.idle.last_input() {
         session.last_input_at = Some(last_input);
@@ -204,20 +212,24 @@ fn leave_out_pause(
 /// does not read, see `step_to_note`. It goes in one write with the
 /// checkpoint before it, on the clock before it, and with the flag when the
 /// steps the session noted move its clock past `CLOCK_OFFSET_MAX_MS` in all.
-/// The rest of the tick counts on the new clock.
+/// The rest of the tick counts on the new clock. Returns the step it leaves
+/// in the tick.
 fn note_clock_step(
     db: &Database,
     session: &mut ActiveSession,
     elapsed: &ElapsedMs,
     clocks: &Clocks,
-) -> crate::error::Result<()> {
+) -> crate::error::Result<i64> {
     let span_ms = elapsed.reference();
     let step_ms = elapsed.wall - span_ms;
-    let Some(noted_ms) = step_to_note(step_ms, span_ms) else {
-        return Ok(());
+    let since_start_ms = session.runtime_ms + session.paused_ms + span_ms;
+    let Some(noted_ms) = step_to_note(step_ms, span_ms, session.unnoted_step_ms, since_start_ms)
+    else {
+        return Ok(step_ms);
     };
     let offset_ms = session.clock_offset_ms + noted_ms;
-    // The last counted tick as the new clock shows it.
+    // The last counted tick as the new clock shows it. Steps noted before
+    // as they added up moved the clock at their own ticks already.
     let wall_after = session.last_wall_at + chrono::Duration::milliseconds(step_ms);
     let flag = clock_flag(session, offset_ms, wall_after, session.paused_ms);
     let before = session
@@ -251,17 +263,30 @@ fn note_clock_step(
     }
     session.last_wall_at = wall_after;
     session.clock_offset_ms = offset_ms;
+    session.unnoted_step_ms += step_ms - noted_ms;
     if flag.is_some() {
         mark_flagged(db, session);
     }
-    Ok(())
+    Ok(0)
 }
 
 /// How much of a tick's step of the wall clock a session notes: `step_ms`
-/// once it passes what the tick, `span_ms` long, may drift. None leaves it
-/// in the tick.
-pub(super) fn step_to_note(step_ms: i64, span_ms: i64) -> Option<i64> {
-    (step_ms.unsigned_abs() > drift_allowed_ms(span_ms)).then_some(step_ms)
+/// alone once it passes what the tick, `span_ms` long, may drift, else with
+/// `unnoted_ms`, the smaller steps since its start that no event noted, once
+/// they add up past what its time so far, `since_start_ms`, may drift, as
+/// many small steps move its clock as far as one large one. None leaves the
+/// step to add up.
+pub(super) fn step_to_note(
+    step_ms: i64,
+    span_ms: i64,
+    unnoted_ms: i64,
+    since_start_ms: i64,
+) -> Option<i64> {
+    if step_ms.unsigned_abs() > drift_allowed_ms(span_ms) {
+        return Some(step_ms);
+    }
+    let added_up = unnoted_ms + step_ms;
+    (added_up.unsigned_abs() > drift_allowed_ms(since_start_ms)).then_some(added_up)
 }
 
 /// How far the wall clock may move apart from the clock that counts through
@@ -313,8 +338,9 @@ fn clock_flag(
     })
 }
 
-/// Counts `part_ms` as active or idle time that ended at `(now, wall)`, the
-/// `last` part of the tick of `clocks`.
+/// Counts `part_ms` as active or idle time that ended at `(now, wall)`, a
+/// part of the tick of `clocks`. The last part comes with the step of the
+/// wall clock the tick left unnoted, `unnoted_step`.
 fn count_part(
     db: &Database,
     session: &mut ActiveSession,
@@ -322,7 +348,7 @@ fn count_part(
     part_ms: i64,
     (now, current_wall): (Instant, DateTime<Utc>),
     clocks: &Clocks,
-    last: bool,
+    unnoted_step: Option<i64>,
 ) -> crate::error::Result<()> {
     // The time between two checkpoints stays all active or all idle.
     if session
@@ -351,14 +377,16 @@ fn count_part(
     // and steps measured against the monotonic clock never pile up.
     session.last_tick_at += Duration::from_millis(part_ms.unsigned_abs());
     session.last_wall_at = current_wall;
-    // The sleep and the wait move on with the last part only, so a write
-    // that fails before it leaves the rest of the tick to the next one with
-    // the wait that explains it. The clock that counts through sleep moves
-    // with the parts before it, as the monotonic clock does.
-    if last {
+    // The sleep, the wait and the step left unnoted move on with the last
+    // part only, so a write that fails before it leaves the rest of the
+    // tick to the next one with the wait that explains it, which measures
+    // the same step again. The clock that counts through sleep moves with
+    // the parts before it, as the monotonic clock does.
+    if let Some(unnoted_ms) = unnoted_step {
         session.last_since_boot_ms = clocks.since_boot_ms;
         session.last_asleep_ms = clocks.asleep_ms;
         session.last_waited_ms = clocks.waited_ms;
+        session.unnoted_step_ms += unnoted_ms;
     } else {
         session.last_since_boot_ms = session.last_since_boot_ms.map(|ms| ms + part_ms);
     }

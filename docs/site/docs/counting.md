@@ -43,7 +43,7 @@ When a game is gone at a check that came more than a minute after the last one, 
 
 ## When the clock changes
 
-Vaultime measures play with a clock that setting the system clock does not move, so a change of the clock, by hand or by a time service, never adds or takes away time. A change of more than a second while a game runs is noted in the session's log with its size. The session stays Local while its changes move its clock by two minutes or less in all, as when Windows sets the clock right by a few seconds. A larger change marks it [Suspicious](trust-labels.md#what-makes-a-session-suspicious), and so does Vaultime's steady clock running ahead of the clock that keeps running through sleep, which counts all the time it counts. A change before a game starts or between two sessions is not seen, as no session runs to note it.
+Vaultime measures play with a clock that setting the system clock does not move, so a change of the clock, by hand or by a time service, never adds or takes away time. A change while a game runs is noted in the session's log with its size, and so are small changes once they add up past a second and 500 millionths of the session's time. The session stays Local while its changes move its clock by two minutes or less in all, as when Windows sets the clock right by a few seconds. A larger change marks it [Suspicious](trust-labels.md#what-makes-a-session-suspicious), and so does Vaultime's steady clock running ahead of the clock that keeps running through sleep, which counts all the time it counts. A change before a game starts or between two sessions is not seen, as no session runs to note it.
 
 ## When a session ends
 
