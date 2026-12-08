@@ -14,10 +14,11 @@ import { ServerForm } from "@/features/cloud/ServerForm";
 import { useCloudSession } from "@/features/cloud/cloud-context";
 import { useLibrary } from "@/features/library/library-context";
 import { useFinishRestore } from "@/features/settings/use-finish-restore";
-import { MINUTE_MS, PHONE_CLOUD_BACKUP_INTERVAL_MS } from "@/lib/constants";
+import { MINUTE_MS, PHONE_CLOUD_BACKUP_INTERVAL_MS, SECOND_MS } from "@/lib/constants";
 import { ANY_DEVICE, DEVICE, PHONE } from "@/lib/platform";
 import type { CloudBackupRecord, CloudStorage } from "@/lib/types";
 import { getThisPc } from "@/lib/tauri";
+import { formatHoursShort } from "@/lib/time";
 import { coreErrorKind, describeError } from "@/lib/utils";
 import { BackupRow, DeleteBackupDialog, RestoreBackupDialog } from "./BackupDialogs";
 import { HomeNetworkNotice } from "./HomeNetworkNotice";
@@ -455,6 +456,14 @@ export function CloudPage() {
                     {formatByteSize(storage.limit_bytes)}
                   </span>
                 </PageRow>
+              )}
+              {storage?.cleanup_failing_secs != null && (
+                <Notice tone="warning" className="my-4">
+                  The server&apos;s hourly cleanup of this account has failed for{" "}
+                  {formatHoursShort(Math.max(storage.cleanup_failing_secs * SECOND_MS, MINUTE_MS))}, so old backups
+                  and images it no longer needs stay, and the space may run out. Whoever runs the server finds why in
+                  its log.
+                </Notice>
               )}
 
               <div className="mt-6 flex flex-wrap gap-3">

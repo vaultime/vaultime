@@ -1327,6 +1327,10 @@ pub struct CloudStorage {
     pub backup_bytes: i64,
     pub artwork_bytes: i64,
     pub limit_bytes: i64,
+    /// For how many seconds the server's hourly cleanup of the account has
+    /// failed, by its own clock, None while it works.
+    #[serde(default)]
+    pub cleanup_failing_secs: Option<i64>,
 }
 
 pub fn storage(online: &Online) -> Result<CloudStorage> {

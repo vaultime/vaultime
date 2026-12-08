@@ -3,4 +3,9 @@
 /**
  * How much room the account takes on the server.
  */
-export type CloudStorage = { backup_bytes: number, artwork_bytes: number, limit_bytes: number, };
+export type CloudStorage = { backup_bytes: number, artwork_bytes: number, limit_bytes: number, 
+/**
+ * For how many seconds the server's hourly cleanup of the account has
+ * failed, by its own clock, None while it works.
+ */
+cleanup_failing_secs: number | null, };

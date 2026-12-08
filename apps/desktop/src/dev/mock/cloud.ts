@@ -182,7 +182,12 @@ export function cloudIpc(cmd: string, args: Record<string, unknown>): unknown {
       return [cloudBackup("backup-2", "Before the reinstall", 2, 7, 38), cloudBackup("backup-1", "Backup", 16, 6, 24)];
     case "cloud_storage":
       reachable();
-      return { backup_bytes: 480_000, artwork_bytes: 8_700_000, limit_bytes: 2048 * 1024 * 1024 };
+      return {
+        backup_bytes: 480_000,
+        artwork_bytes: 8_700_000,
+        limit_bytes: 2048 * 1024 * 1024,
+        cleanup_failing_secs: null,
+      };
     case "cloud_delete_backup":
       return null;
     case "cloud_back_up_if_due":

@@ -86,7 +86,7 @@ function renderPage(
     listBackups: vi.fn(async () => [backup]),
     listDevices: vi.fn(async () => []),
     removeDevice: vi.fn(async () => {}),
-    getStorage: vi.fn(async () => ({ backup_bytes: 0, artwork_bytes: 0, limit_bytes: 1 })),
+    getStorage: vi.fn(async () => ({ backup_bytes: 0, artwork_bytes: 0, limit_bytes: 1, cleanup_failing_secs: null })),
     restoreRemoteBackup,
     ...change,
   } as unknown as CloudSessionContextValue;
@@ -355,6 +355,17 @@ describe("the list of cloud backups", () => {
     fireEvent.click(screen.getByRole("button", { name: "Back up now" }));
     expect(await screen.findByText("Wait at least 15 minutes between cloud backups")).toBeTruthy();
     await waitFor(() => expect(listBackups).toHaveBeenCalledTimes(2));
+  });
+
+  it("shows how long cleanup failed", async () => {
+    const getStorage = vi.fn(async () => ({
+      backup_bytes: 0,
+      artwork_bytes: 0,
+      limit_bytes: 1,
+      cleanup_failing_secs: 3 * 60 * 60,
+    }));
+    renderPage(cloudBackup("this-pc"), restored(null), { getStorage });
+    expect(await screen.findByText(/hourly cleanup of this account has failed for 3h/)).toBeTruthy();
   });
 
   it("shows why the merge failed", () => {

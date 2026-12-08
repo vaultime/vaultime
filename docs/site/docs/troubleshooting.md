@@ -155,6 +155,10 @@ Moving an account of 0.7 asks for the password you signed in with on 0.7, which 
 
 Moving an account of 0.7 asks for it only on a PC where it was never entered. Move the account from a PC of yours that had it entered instead. If none did, the backups made with 0.7 cannot be opened: pick **Sign out instead** and create a new account.
 
+### The server's cleanup of this account has failed
+
+Once an hour the server removes the old backups your account no longer keeps and the images no backup needs. While that fails for your account, the Cloud page says for how long. Nothing is lost, but no space is freed, so the account may fill up and new backups fail. Whoever runs the server finds the reason in its log, see [Your own server](own-server.md).
+
 ### A backup comes from a newer Vaultime
 
 Vaultime reads backups of a newer version, from a file, a sync folder or the cloud, as long as that version changed nothing in what backups hold. When it did, Vaultime says so and leaves the backup alone. Update Vaultime on this PC from the [website](https://vaultime.org/#download) and try again.
