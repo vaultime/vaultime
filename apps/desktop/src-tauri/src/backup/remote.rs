@@ -936,7 +936,7 @@ fn move_to_tags(
     online: &Online,
     listed: &[RemoteBackupRecord],
 ) -> Result<Vec<Writer>> {
-    let mut writers: Vec<Writer> = online.call(Method::GET, "/v2/writers", None::<&()>)?;
+    let writers: Vec<Writer> = online.call(Method::GET, "/v2/writers", None::<&()>)?;
     let registered: Vec<LedgerKeysRecord> =
         online.call(Method::GET, "/v2/ledger-keys", None::<&()>)?;
     let devices: Vec<ListedDevice> = online.call(Method::GET, "/v2/devices", None::<&()>)?;
@@ -958,14 +958,14 @@ fn move_to_tags(
         .filter(|name| !tags::is_tag(name) && known.knows(name))
         .map(str::to_owned)
         .collect();
+    if clear.is_empty() {
+        return Ok(writers);
+    }
     let ids: Vec<&str> = clear.iter().map(String::as_str).collect();
     tags::move_listed(online, &ids)?;
-    for writer in &mut writers {
-        if clear.contains(&writer.ledger_device_id) {
-            writer.ledger_device_id = known.tags().tag(&writer.ledger_device_id);
-        }
-    }
-    Ok(writers)
+    // Where a tag held a writer already, the server kept that one, so its
+    // list says which stays.
+    online.call(Method::GET, "/v2/writers", None::<&()>)
 }
 
 /// Lets `key` write the ledger of the PC `tag` names from `head` on, signed
@@ -2770,25 +2770,35 @@ mod tests {
         db.with_transaction(|conn| ledger::begin_if_empty(conn, "first_start"))
             .unwrap();
         let tail = db.with_conn(ledger::this_tail).unwrap().unwrap();
-        // As an app from before tags left it.
-        let writers = json!([{
-            "ledger_device_id": "desk", "writer_key": ledger::key_id().unwrap(),
-            "head_sequence": tail.0, "head_hash": tail.1,
-            "updated_at": "2026-12-02T12:00:00Z",
-        }]);
+        let key = crate::cloud::keys::AccountKey::new().unwrap();
+        let tag = Tags::of(&key).tag("desk");
+        let writer = |pc: &str, head: (i64, &str)| {
+            json!({
+                "ledger_device_id": pc, "writer_key": ledger::key_id().unwrap(),
+                "head_sequence": head.0, "head_hash": head.1,
+                "updated_at": "2026-12-02T12:00:00Z",
+            })
+        };
+        // As an app from before tags left it, beside a writer its tag holds,
+        // which the server keeps.
+        let stale = "ff".repeat(32);
+        let listed = json!([writer("desk", (9, &stale)), writer(&tag, (tail.0, &tail.1))]);
         let mut answers = account_lists("[]");
-        answers[1].1 = writers.to_string();
+        answers[1].1 = listed.to_string();
         answers.extend([
             ("200 OK", r#"{"challenge":"c1"}"#.into()),
             ("204 No Content", String::new()),
+            (
+                "200 OK",
+                json!([writer(&tag, (tail.0, &tail.1))]).to_string(),
+            ),
             ("500 Internal Server Error", "{}".into()),
         ]);
         let (address, served) = serve(answers);
-        let online = signed_in(address, "account-1");
+        let online = crate::cloud::fake::signed_in(&address, "account-1", &key);
         upload_remote_backup(&db, &assets, &context, &Cloud(&online), None).unwrap_err();
 
         let requests = served.join().unwrap();
-        let tag = Tags::of(&online.key).tag("desk");
         assert_eq!(
             sent(&requests, "POST /v2/tags ").json(),
             json!({ "tags": [{ "device_id": "desk", "tag": tag }] })
@@ -2824,6 +2834,7 @@ mod tests {
         answers.extend([
             ("200 OK", r#"{"challenge":"c1"}"#.into()),
             ("204 No Content", String::new()),
+            ("200 OK", "[]".into()),
             ("500 Internal Server Error", "{}".into()),
         ]);
         let (address, served) = serve(answers);
