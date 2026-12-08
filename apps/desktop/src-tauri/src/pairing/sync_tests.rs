@@ -643,10 +643,12 @@ fn a_backup_that_waited_waits_no_longer_once_as_new_came_in_another_way() {
 #[test]
 fn a_guest_that_finds_no_host_dials_nothing_and_says_what_to_check() {
     let (_host, guest, listener) = paired([14; 32]);
-    // It met the host on loopback, which stands in for the network at home.
+    // It met the host on loopback, which stands in for the network at home,
+    // a host of a system without steps of its own.
     pins::update(&guest.local.app.app_dir, |pins| {
         for pin in &mut pins.devices {
             pin.networks = vec![KnownNet::of(&look::LOOPBACK)];
+            pin.platform = "linux".into();
         }
     })
     .unwrap();
@@ -682,7 +684,32 @@ fn a_guest_that_finds_no_host_dials_nothing_and_says_what_to_check() {
         let kept = pins::load(&guest.local.app.app_dir).unwrap();
         let note = kept.hosts().next().unwrap().last_error.clone();
         assert!(note.is_some_and(|note| note.contains(says)));
+        assert!(!failed.user_message().contains("Windows"), "{failed}");
     }
+    // A computer that runs Windows gets the steps of its firewall.
+    pins::update(&guest.local.app.app_dir, |pins| {
+        for pin in &mut pins.devices {
+            pin.platform = "windows".into();
+        }
+    })
+    .unwrap();
+    let local = Local {
+        db: Arc::clone(&guest.local.db),
+        assets: AssetManager::new(guest.local.app.app_dir.join(ASSET_CACHE_DIR)),
+        app: guest.local.app.clone(),
+        merged: Box::new(|| {}),
+        noted: Box::new(|| {}),
+        home: Box::new(|| Ok(true)),
+        networks: Box::new(|| vec![look::LOOPBACK]),
+    };
+    guest.act();
+    let failed = device::sync_with(&local, "host", Reading::Background).unwrap_err();
+    assert!(
+        failed
+            .user_message()
+            .contains("Allow an app through firewall"),
+        "{failed}"
+    );
 }
 
 /// Serves the next connection to `listener` as `host`, whose store asks

@@ -227,6 +227,20 @@ const NOT_HERE: &str = concat!(
 /// connection where it said.
 const FOUND_CLOSED: &str = "The computer answered in this network but did not take the connection. Check that its firewall lets Vaultime take connections, then sync again.";
 
+/// What a guest adds when the computer it finds no way into runs Windows,
+/// whose firewall keeps an app out from a first prompt answered no on.
+const WINDOWS_FIREWALL: &str = "On the computer, open Windows Security, Firewall and network protection, Allow an app through firewall, and tick Private for Vaultime.";
+
+/// What a guest says of a look or a dial to the host of `pin` that failed
+/// with `message`, with the steps of Windows' firewall for a computer that
+/// runs it.
+fn way_in(message: &str, pin: &Pin) -> VaultimeError {
+    if pin.platform == "windows" && matches!(message, NOT_HERE | FOUND_CLOSED) {
+        return VaultimeError::Offline(format!("{message} {WINDOWS_FIREWALL}"));
+    }
+    VaultimeError::Offline(message.into())
+}
+
 /// A stream to `address`, each read and write waiting at most `idle` and
 /// the whole connection lasting `PAIRING_CONNECTION_SECS`.
 fn dial(address: SocketAddr, idle: Duration) -> std::io::Result<Timed> {
@@ -319,7 +333,7 @@ fn dial_host(local: &Local, pin: &Pin, key: &FindKey) -> Result<(Timed, Found)> 
             .map(|stream| (stream, found))
             .map_err(|error| {
                 warn!("the computer did not take a connection: {error}");
-                VaultimeError::Offline(FOUND_CLOSED.into())
+                way_in(FOUND_CLOSED, pin)
             });
         }
         Looked::NoHome => NO_HOME,
@@ -327,7 +341,7 @@ fn dial_host(local: &Local, pin: &Pin, key: &FindKey) -> Result<(Timed, Found)> 
         Looked::Elsewhere => ELSEWHERE,
         Looked::NoAnswer => NOT_HERE,
     };
-    Err(VaultimeError::Offline(message.into()))
+    Err(way_in(message, pin))
 }
 
 /// How the sync with a paired device went.
