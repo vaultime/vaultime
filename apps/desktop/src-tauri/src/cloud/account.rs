@@ -227,8 +227,9 @@ const PASSWORD_UNKNOWN: &str = "the server's answer got lost and the server did 
 const PASSWORD_LOST: &str = "the server's answers got lost, and the password has not changed \
     yet. Try again once the server answers, and if the old password no longer works by then, \
     use the new one.";
-const RECOVERY_KEY_LOST: &str = "the server's answer got lost, so the recovery key you saved \
-    may no longer work. Make a new one now.";
+const RECOVERY_KEY_UNSETTLED: &str = "the server's answer got lost, so Vaultime could not tell \
+    whether this recovery key replaced the one you saved before. Keep both, and make a new one \
+    once the server answers.";
 
 /// What a sign-up or a move from 0.7 says when its answer got lost.
 struct LostTexts {
@@ -996,8 +997,12 @@ pub fn describe(device: &ThisDevice) -> Result<()> {
 }
 
 /// Replaces the recovery key, with the current password, which the server
-/// checks. Returns the new one to show once.
-pub fn new_recovery_key(password: &str) -> Result<String> {
+/// checks. Returns the new one to show once. A change whose answer got lost
+/// is checked with the server by a recovery with the new key, and sent
+/// again while the server says it made none. When Vaultime cannot tell, the
+/// key comes back unsettled, as the earlier one may still be the one that
+/// works.
+pub fn new_recovery_key(password: &str) -> Result<ShownKey> {
     let online = Online::open()?;
     let proof = Proof::of(&online, password)?;
     let recovery = RecoveryKey::new()?;
@@ -1008,11 +1013,44 @@ pub fn new_recovery_key(password: &str) -> Result<String> {
         },
         proof,
     };
-    online
-        .change_once::<()>(Method::POST, "/v2/account/recovery", Some(&body))?
-        .or_lost(RECOVERY_KEY_LOST)?
-        .map_err(Refusal::into_error)?;
-    Ok(recovery.display())
+    let username = online.tokens().username;
+    let settled = settle(
+        false,
+        || online.change_once::<()>(Method::POST, "/v2/account/recovery", Some(&body)),
+        || recovers(&online.server, &username, &recovery),
+    )?;
+    Ok(match settled {
+        Settled::Answered(()) | Settled::Landed => ShownKey::of(&recovery, None),
+        // One sent last may still come through.
+        Settled::Unknown | Settled::Lost => ShownKey::of(&recovery, Some(RECOVERY_KEY_UNSETTLED)),
+    })
+}
+
+/// Whether `recovery` is the recovery key of the account `username`, as a
+/// recovery with it tells.
+fn recovers(server: &Server, username: &str, recovery: &RecoveryKey) -> Landed {
+    let probe = RecoveryProbe {
+        username,
+        recovery_login_key: SecretHex::of(&*recovery.login_key()),
+    };
+    let answer: Result<Answer<serde_json::Value>> = server.send(
+        server
+            .request(Method::POST, "/v2/auth/recover", None)
+            .json(&probe),
+    );
+    match answer {
+        Ok(Ok(_)) => Landed::Yes,
+        Ok(Err(refusal)) if refusal.status == StatusCode::UNAUTHORIZED => Landed::No,
+        Ok(Err(refusal)) => {
+            let error = refusal.into_error();
+            log::warn!("could not ask whether a new recovery key went through: {error}");
+            Landed::Unknown
+        }
+        Err(error) => {
+            log::warn!("could not ask whether a new recovery key went through: {error}");
+            Landed::Unknown
+        }
+    }
 }
 
 /// Signs this device out and forgets its keys. The server ends the session
@@ -1514,7 +1552,8 @@ mod tests {
         ]);
         signed_in(&address, &key);
         let shown = new_recovery_key(PASSWORD).unwrap();
-        let recovery = RecoveryKey::parse(&shown).unwrap();
+        assert_eq!(shown.unsettled, None);
+        let recovery = RecoveryKey::parse(&shown.key).unwrap();
 
         let requests = served.join().unwrap();
         assert_eq!(requests[0].json()["username"], "anna");
@@ -1534,25 +1573,59 @@ mod tests {
     }
 
     #[test]
-    fn a_lost_answer_says_the_change_may_have_gone_through() {
-        let lost = || (NO_ANSWER, String::new());
-        let says = |error: VaultimeError, what: &str| {
-            assert_eq!(error.kind(), "offline", "{error}");
-            assert!(error.to_string().contains(what), "{error}");
-        };
-
-        let key = AccountKey::new().unwrap();
-        let settings = KdfSettings::new().unwrap();
-        let (address, served) = serve(vec![
-            ("200 OK", serde_json::to_string(&settings.wire()).unwrap()),
-            ("200 OK", r#"{"challenge":"c5"}"#.into()),
-            lost(),
-        ]);
-        signed_in(&address, &key);
-        says(
-            new_recovery_key(PASSWORD).unwrap_err(),
-            "Make a new one now",
+    fn lost_recovery_key_counts() {
+        let current = KdfSettings::new().unwrap();
+        let (address, served) = serve_fn(4, move |requests| match requests.len() {
+            1 => kdf(&current),
+            2 => challenge("c5"),
+            3 => no_answer(),
+            _ => ("200 OK", r#"{"challenge":"r1"}"#.into()),
+        });
+        signed_in(&address, &AccountKey::new().unwrap());
+        let shown = new_recovery_key(PASSWORD).unwrap();
+        assert_eq!(shown.unsettled, None);
+        let requests = served.join().unwrap();
+        assert!(requests[3].head.starts_with("POST /v2/auth/recover "));
+        let (sent, probe) = (requests[2].json(), requests[3].json());
+        assert_eq!(probe["username"], "anna");
+        assert_eq!(probe["recovery_login_key"], sent["recovery_login_key"]);
+        let recovery = RecoveryKey::parse(&shown.key).unwrap();
+        assert_eq!(
+            sent["recovery_login_key"],
+            hex::encode(&*recovery.login_key())
         );
+    }
+
+    #[test]
+    fn lost_recovery_key_sent_again() {
+        let current = KdfSettings::new().unwrap();
+        let (address, served) = serve(vec![
+            kdf(&current),
+            challenge("c5"),
+            no_answer(),
+            ("401 Unauthorized", String::new()),
+            challenge("c6"),
+            ("204 No Content", String::new()),
+        ]);
+        signed_in(&address, &AccountKey::new().unwrap());
+        assert_eq!(new_recovery_key(PASSWORD).unwrap().unsettled, None);
+        let requests = served.join().unwrap();
+        assert_eq!(requests[5].json(), requests[2].json());
+    }
+
+    #[test]
+    fn unknown_recovery_key_shown_unsettled() {
+        let current = KdfSettings::new().unwrap();
+        let (address, served) = serve(vec![
+            kdf(&current),
+            challenge("c5"),
+            no_answer(),
+            no_answer(),
+        ]);
+        signed_in(&address, &AccountKey::new().unwrap());
+        let shown = new_recovery_key(PASSWORD).unwrap();
+        assert!(RecoveryKey::parse(&shown.key).is_some());
+        assert!(shown.unsettled.unwrap().contains("Keep both"));
         served.join().unwrap();
     }
 

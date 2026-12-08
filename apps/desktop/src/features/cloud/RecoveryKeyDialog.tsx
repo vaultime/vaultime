@@ -71,6 +71,15 @@ export function RecoveryKeyDialog() {
   );
 }
 
+/** What the dialog says of a key that replaced another or that may not work yet. */
+function keyNote(replaced: boolean, pending: boolean, replacedNote: string) {
+  if (pending && replaced) {
+    return " The server's answer got lost, so your earlier recovery key may still be the one that works. Keep both until you make a new key once the server answers.";
+  }
+  if (pending) return " The server's answer got lost, so it works only once Vaultime finished. Keep it anyway.";
+  return replaced ? ` ${replacedNote}` : null;
+}
+
 /** A recovery key of `kind` shown once, with the tick that closes it. */
 export function RecoveryKeyContent({
   recoveryKey,
@@ -123,9 +132,7 @@ export function RecoveryKeyContent({
         <DialogTitle>{text.title}</DialogTitle>
         <DialogDescription>
           {text.opens} Vaultime shows it only this once.
-          {pending
-            ? " The server's answer got lost, so it works only once Vaultime finished. Keep it anyway."
-            : replaced && ` ${text.replaced}`}
+          {keyNote(replaced, pending, text.replaced)}
         </DialogDescription>
       </DialogHeader>
       {exposed && !shownAnyway ? (

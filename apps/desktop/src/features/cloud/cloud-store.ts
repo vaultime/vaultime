@@ -494,9 +494,10 @@ export class CloudStore {
     await this.signedIn(() => cloudChangePassword(current, next, signOutOthers));
   };
 
-  /** Replaces the recovery key with the current password and shows the new one. */
+  /** Replaces the recovery key with the current password and shows the new one, also while it may not work yet. */
   readonly newRecoveryKey = async (password: string) => {
-    await this.showRecoveryKey(await this.signedIn(() => cloudNewRecoveryKey(password)), true);
+    const shown = await this.signedIn(() => cloudNewRecoveryKey(password));
+    await this.showRecoveryKey(shown.key, true, shown.unsettled !== null);
   };
 
   readonly signOut = async () => {

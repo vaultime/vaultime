@@ -141,16 +141,6 @@ pub enum Once<T> {
     Lost(VaultimeError),
 }
 
-impl<T> Once<T> {
-    /// The answer, or for a lost one its error saying `lost` instead.
-    pub fn or_lost(self, lost: &str) -> Result<Answer<T>> {
-        match self {
-            Self::Answered(answer) => Ok(answer),
-            Self::Lost(error) => Err(lost_answer(error, lost)),
-        }
-    }
-}
-
 impl Server {
     pub fn new(address: &str) -> Result<Self> {
         Self::with_pin(address, None)
@@ -350,14 +340,6 @@ impl Server {
             .header(CONTENT_TYPE, "application/json")
             .body(bytes);
         self.send_once(request)
-    }
-}
-
-/// `error` saying `lost` instead, of the same kind.
-fn lost_answer(error: VaultimeError, lost: &str) -> VaultimeError {
-    match error {
-        VaultimeError::Offline(_) => VaultimeError::Offline(lost.into()),
-        _ => VaultimeError::Cloud(lost.into()),
     }
 }
 

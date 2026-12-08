@@ -13,6 +13,7 @@ import {
   cloudBackups,
   cloudMergeDue,
   cloudMoveOldAccount,
+  cloudNewRecoveryKey,
   cloudOldAccount,
   cloudReclaimPc,
   cloudSignIn,
@@ -40,6 +41,7 @@ vi.mock("@/lib/tauri", () => ({
   cloudBackups: vi.fn(async () => []),
   cloudMergeDue: vi.fn(async () => []),
   cloudMoveOldAccount: vi.fn(),
+  cloudNewRecoveryKey: vi.fn(),
   cloudOldAccount: vi.fn(async () => null),
   cloudReclaimPc: vi.fn(async () => {}),
   cloudSignIn: vi.fn(async () => {}),
@@ -395,6 +397,17 @@ describe("the recovery key", () => {
     expect(seen.current?.recoveryKey).toEqual({ key: shownKey().key, replaced: false, exposed: null, pending: true });
     expect((await screen.findByRole("dialog")).textContent).toContain("works only once Vaultime finished");
     expect(cloudAccount).toHaveBeenCalledOnce();
+  });
+
+  it("shows an unsettled new key", async () => {
+    vi.mocked(cloudNewRecoveryKey).mockResolvedValueOnce(shownKey("the server's answer got lost."));
+    const { seen, element } = watch();
+    start({ cloud_backup: "true" }, true, element);
+    await waitUntil(() => expect(seen.current?.account).toEqual(ACCOUNT));
+    await act(async () => {
+      await seen.current!.newRecoveryKey("my password");
+    });
+    expect(seen.current?.recoveryKey).toEqual({ key: shownKey().key, replaced: true, exposed: null, pending: true });
   });
 
   it("shows an unsettled move key", async () => {
