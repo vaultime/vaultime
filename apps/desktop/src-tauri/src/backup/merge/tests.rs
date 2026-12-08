@@ -2673,6 +2673,204 @@ fn play_added_by_hand_here_is_named_when_the_same_play_comes_in() {
     );
 }
 
+/// The time `pc` counts on 2 October 2026 for every game, and each session
+/// as shown: its id, what it counts and what it sets aside, in minutes.
+fn counted_on_the_day(pc: &Pc) -> (i64, Vec<(String, i64, i64)>) {
+    pc.act();
+    let day = chrono::NaiveDate::from_ymd_opt(2026, 10, 2).unwrap();
+    let now = Utc::now().timestamp_millis();
+    let live = LiveSessions::default();
+    let played: i64 = totals::play_totals(
+        &pc.db,
+        &live,
+        &Utc,
+        day,
+        day + TimeDelta::days(1),
+        totals::Bucket::Day,
+        None,
+        now,
+    )
+    .unwrap()
+    .iter()
+    .map(|total| total.runtime_ms)
+    .sum();
+    let mut shown = sessions::list_all_sessions(&pc.db).unwrap();
+    totals::as_shown(&pc.db, &live, &mut shown, now).unwrap();
+    let mut each: Vec<(String, i64, i64)> = shown
+        .into_iter()
+        .map(|session| {
+            (
+                session.id,
+                session.counted_runtime_ms / MINUTE,
+                session.set_aside_ms / MINUTE,
+            )
+        })
+        .collect();
+    each.sort();
+    (played / MINUTE, each)
+}
+
+#[test]
+fn hand_play_once_per_game() {
+    let desktop = Pc::new("desktop");
+    let laptop = Pc::new("laptop");
+    let ours = desktop.game("Hades", None);
+    let theirs = laptop.game("Hades", None);
+    let recorded = laptop.play_at(&theirs, "2026-10-02T18:00:00Z", 60);
+    desktop.act();
+    let add = |start: &str, minutes: i64| {
+        corrections::add_manual_session(
+            &desktop.db,
+            &ours,
+            "desktop",
+            start,
+            minutes * MINUTE,
+            "On the laptop",
+            None,
+        )
+        .unwrap()
+        .id
+    };
+    let inside = add("2026-10-02T18:10:00.000Z", 30);
+    let past = add("2026-10-02T18:40:00.000Z", 40);
+    // Kept apart from the laptop's game, and taken in by an automatic merge.
+    let backup = laptop.back_up();
+    desktop.act();
+    apply_by_itself(
+        &desktop.db,
+        &desktop.assets,
+        &desktop.context,
+        &backup,
+        None,
+    )
+    .unwrap()
+    .unwrap();
+
+    // Two games at once both count.
+    let mut apart = vec![
+        (recorded.clone(), 60, 0),
+        (inside.clone(), 30, 0),
+        (past.clone(), 40, 0),
+    ];
+    apart.sort();
+    assert_eq!(counted_on_the_day(&desktop), (130, apart.clone()));
+
+    // Once the two count as one game, the laptop's record counts in full,
+    // the time added by hand only around it, and every session stays.
+    let link = |to: Option<&str>| {
+        desktop.act();
+        crate::library::link_game(&desktop.db, &theirs, to).unwrap();
+    };
+    link(Some(&ours));
+    let mut expected = vec![
+        (recorded.clone(), 60, 0),
+        (inside.clone(), 0, 30),
+        (past.clone(), 20, 20),
+    ];
+    expected.sort();
+    assert_eq!(counted_on_the_day(&desktop), (80, expected));
+    assert_eq!(desktop.status(&inside), integrity::STATUS_MANUAL);
+    link(None);
+    assert_eq!(counted_on_the_day(&desktop), (130, apart));
+
+    // Once the laptop's game is gone here, the time added by hand counts.
+    link(Some(&ours));
+    desktop.act();
+    crate::library::delete_game(&desktop.db, &desktop.assets, &theirs).unwrap();
+    let mut expected = vec![(inside, 30, 0), (past, 40, 0)];
+    expected.sort();
+    assert_eq!(counted_on_the_day(&desktop), (70, expected));
+}
+
+/// Adds `minutes` of play by hand from `start` to a game of `pc`, then
+/// links `theirs`, a game of another PC, to that game. Returns the game and
+/// the session.
+fn added_then_linked(pc: &Pc, theirs: &str, start: &str, minutes: i64) -> (String, String) {
+    let ours = pc.game("Hades", None);
+    pc.act();
+    let added = corrections::add_manual_session(
+        &pc.db,
+        &ours,
+        &pc.context.device_id,
+        start,
+        minutes * MINUTE,
+        "Couch",
+        None,
+    )
+    .unwrap()
+    .id;
+    crate::library::link_game(&pc.db, theirs, Some(&ours)).unwrap();
+    (ours, added)
+}
+
+#[test]
+fn hand_play_counts_once_everywhere() {
+    let desktop = Pc::new("desktop");
+    let laptop = Pc::new("laptop");
+    let theirs = laptop.game("Hades", None);
+    let recorded = laptop.play_at(&theirs, "2026-10-02T18:00:00Z", 60);
+    desktop.merge(&laptop.back_up(), &[]);
+    let (ours, added) = added_then_linked(&desktop, &theirs, "2026-10-02T18:30:00.000Z", 60);
+    let mut expected = vec![(recorded.clone(), 60, 0), (added.clone(), 30, 30)];
+    expected.sort();
+    assert_eq!(counted_on_the_day(&desktop), (90, expected.clone()));
+    // The laptop counts the same once it merges the desktop with the games
+    // as one.
+    laptop.merge(&desktop.back_up(), &[link(&ours, Some(&theirs))]);
+    assert_eq!(counted_on_the_day(&laptop), (90, expected));
+}
+
+#[test]
+fn hand_play_beside_idle_counts() {
+    let desktop = Pc::new("desktop");
+    let laptop = Pc::new("laptop");
+    let theirs = laptop.game("Hades", None);
+    let idle = laptop.play_at(&theirs, "2026-10-02T18:00:00Z", 60);
+    // The laptop's game ran the whole hour without anyone at it.
+    laptop
+        .db
+        .with_transaction(|conn| {
+            conn.execute(
+                "UPDATE session_events
+                 SET payload_json = json_set(payload_json, '$.active_ms', 0, '$.idle_ms', ?2)
+                 WHERE session_id = ?1 AND event_type = 'ended'",
+                params![idle, 60 * MINUTE],
+            )?;
+            conn.execute(
+                "UPDATE sessions SET active_ms = 0, idle_ms = ?2 WHERE id = ?1",
+                params![idle, 60 * MINUTE],
+            )?;
+            crate::playtime::slices::rebuild_session_and_around(conn, &idle)
+        })
+        .unwrap();
+    desktop.merge(&laptop.back_up(), &[]);
+    let (_, added) = added_then_linked(&desktop, &theirs, "2026-10-02T18:10:00.000Z", 30);
+    // Idle time there is no play, so the time added by hand sets nothing
+    // aside, and the two copies share their time as copies do.
+    desktop.act();
+    let mut shown = sessions::list_all_sessions(&desktop.db).unwrap();
+    let now = Utc::now().timestamp_millis();
+    totals::as_shown(&desktop.db, &LiveSessions::default(), &mut shown, now).unwrap();
+    let added = shown.iter().find(|session| session.id == added).unwrap();
+    assert_eq!(added.set_aside_ms, 0);
+}
+
+#[test]
+fn hand_play_beside_merged_record() {
+    let desktop = Pc::new("desktop");
+    let laptop = Pc::new("laptop");
+    let tablet = Pc::new("tablet");
+    let theirs = laptop.game("Hades", None);
+    let recorded = laptop.play_at(&theirs, "2026-10-02T18:00:00Z", 60);
+    desktop.merge(&laptop.back_up(), &[]);
+    // From before the laptop's play began, so it comes first.
+    let (_, added) = added_then_linked(&desktop, &theirs, "2026-10-02T17:50:00.000Z", 60);
+    tablet.merge(&desktop.back_up(), &[]);
+    let mut expected = vec![(recorded, 60, 0), (added, 10, 50)];
+    expected.sort();
+    assert_eq!(counted_on_the_day(&tablet), (70, expected));
+}
+
 #[test]
 fn a_restore_keeps_the_pcs_this_one_has_seen() {
     let desktop = Pc::new("desktop");

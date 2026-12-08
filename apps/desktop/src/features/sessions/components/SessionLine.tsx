@@ -171,7 +171,7 @@ export function SessionLine({
         {live ? " so far." : "."}
         {amountsNote && <span> {amountsNote}</span>}
         {session.set_aside_ms >= MINUTE_MS && (
-          <span> {formatHoursMinutes(session.set_aside_ms)} set aside while other games ran.</span>
+          <span> {formatHoursMinutes(session.set_aside_ms)} set aside for other play at the same time.</span>
         )}
         {elsewhere && (
           <span>

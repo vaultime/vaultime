@@ -634,7 +634,8 @@ pub fn steps_aside(conn: &Connection, game_id: &str) -> Result<bool> {
 /// aside ran beside it on the same PC, sorted and joined, up to `now_ms` for
 /// running ones of this PC and up to their last event for those another PC
 /// left running. A launcher on one PC never steps aside for a game on
-/// another. Empty unless the session's game steps aside.
+/// another. A session added by hand also sets aside the time another
+/// device recorded play, see `recorded_elsewhere`. Empty otherwise.
 pub fn aside_stretches(
     conn: &Connection,
     session: &Session,
@@ -712,16 +713,153 @@ fn reach_on(conn: &Connection, device: &str) -> Result<Option<Reach>> {
 }
 
 /// `aside_stretches`, with `longest` to read only the sessions that started
-/// late enough to reach the session.
+/// late enough to reach the session. A session added by hand also sets
+/// aside the time another device recorded play, see `recorded_elsewhere`.
 fn aside_stretches_within(
     conn: &Connection,
     session: &Session,
     now_ms: i64,
     longest: Option<&mut LongestBeside>,
 ) -> Result<Vec<(i64, i64)>> {
-    if !steps_aside(conn, &session.game_id)? {
-        return Ok(Vec::new());
+    let beside = if steps_aside(conn, &session.game_id)? {
+        beside_on_its_device(conn, session, now_ms, longest)?
+    } else {
+        Vec::new()
+    };
+    if !added_by_hand(conn, &session.id)? {
+        return Ok(beside);
     }
+    let mut stretches = beside;
+    stretches.extend(recorded_elsewhere(conn, session, now_ms)?);
+    stretches.sort_unstable();
+    let mut joined: Vec<(i64, i64)> = Vec::with_capacity(stretches.len());
+    for (from, to) in stretches {
+        match joined.last_mut() {
+            Some(last) if from <= last.1 => last.1 = last.1.max(to),
+            _ => joined.push((from, to)),
+        }
+    }
+    Ok(joined)
+}
+
+/// Whether the player added `session_id` by hand.
+fn added_by_hand(conn: &Connection, session_id: &str) -> Result<bool> {
+    conn.prepare_cached(
+        "SELECT EXISTS(SELECT 1 FROM session_events
+             WHERE session_id = ?1 AND event_type = 'added_manually')",
+    )?
+    .query_row([session_id], |row| row.get(0))
+    .map_err(map_db)
+}
+
+/// The stretches of `session`, added by hand, in which another device than
+/// the one it was added on recorded active play of the game it shows as:
+/// where the active time of its sessions of that game and the games linked
+/// with it fell, those of games that step aside and those added by hand
+/// left out. Two games at once can both be real play. That play was seen, so time added by hand counts only
+/// around it, the same on every device. A game left running idle there is
+/// no play. A session still running without stretches yet counts up to
+/// now on this device and up to its last event from another one.
+fn recorded_elsewhere(
+    conn: &Connection,
+    session: &Session,
+    now_ms: i64,
+) -> Result<Vec<(i64, i64)>> {
+    let (Some(start), Some(end)) = (
+        wall_ms(&session.started_at_wall),
+        session.ended_at_wall.as_deref().and_then(wall_ms),
+    ) else {
+        return Ok(Vec::new());
+    };
+    let format = |ms: i64| {
+        chrono::DateTime::from_timestamp_millis(ms)
+            .map_or_else(String::new, integrity::format_timestamp)
+    };
+    let this = integrity::ledger::this_device().ok();
+    let mut stmt = conn.prepare_cached(&format!(
+        "SELECT sessions.id, sessions.device_id, sessions.started_at_wall,
+                sessions.ended_at_wall
+             FROM sessions JOIN games ON games.id = sessions.game_id
+             WHERE sessions.device_id != ?1 AND NOT ({STEPS_ASIDE})
+               AND (sessions.ended_at_wall IS NULL OR sessions.runtime_ms > 0)
+               AND sessions.started_at_wall < ?3
+               AND (sessions.ended_at_wall IS NULL OR sessions.ended_at_wall > ?2)
+               AND NOT EXISTS (SELECT 1 FROM session_events first
+                   WHERE first.session_id = sessions.id
+                     AND first.event_type = 'added_manually')
+               AND COALESCE((SELECT linked_game_id FROM game_links
+                       WHERE game_links.game_id = sessions.game_id), sessions.game_id)
+                   = COALESCE((SELECT linked_game_id FROM game_links
+                       WHERE game_links.game_id = ?4), ?4)"
+    ))?;
+    let others = stmt
+        .query_map(
+            params![
+                session.device_id,
+                format(start),
+                format(end),
+                session.game_id
+            ],
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, Option<String>>(3)?,
+                ))
+            },
+        )?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut spans_of_session = conn.prepare_cached(
+        "SELECT span_start, span_end FROM play_spans
+             WHERE session_id = ?1 AND span_end > span_start AND active_ms > 0",
+    )?;
+    let mut stretches = Vec::new();
+    for (id, device, other_start, other_end) in others {
+        // Its active stretches, so a sleep it left out and idle time are no
+        // play, as the time between two checkpoints is all of one kind.
+        let before = stretches.len();
+        let rows = spans_of_session.query_map([&id], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        for row in rows {
+            stretches.push(row?);
+        }
+        if other_end.is_some() || stretches.len() > before {
+            continue;
+        }
+        let Some(other_start) = wall_ms(&other_start) else {
+            continue;
+        };
+        let other_end = if this.as_deref() == Some(device.as_str()) {
+            now_ms
+        } else {
+            conn.query_row(
+                "SELECT event_time_wall FROM session_events
+                 WHERE session_id = ?1 ORDER BY sequence DESC LIMIT 1",
+                [&id],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()?
+            .as_deref()
+            .and_then(wall_ms)
+            .unwrap_or(other_start)
+        };
+        stretches.push((other_start, other_end));
+    }
+    Ok(stretches
+        .into_iter()
+        .map(|(from, to): (i64, i64)| (from.max(start), to.min(end)))
+        .filter(|(from, to)| from < to)
+        .collect())
+}
+
+/// The stretches of `session`, of a game that steps aside, in which a game
+/// that does not ran beside it on the same PC, see `aside_stretches`.
+fn beside_on_its_device(
+    conn: &Connection,
+    session: &Session,
+    now_ms: i64,
+    longest: Option<&mut LongestBeside>,
+) -> Result<Vec<(i64, i64)>> {
     let Some(start) = wall_ms(&session.started_at_wall) else {
         return Ok(Vec::new());
     };
@@ -808,8 +946,10 @@ fn aside_stretches_within(
     Ok(stretches)
 }
 
-/// Closed sessions of games that step aside and ran on `device` at some
-/// point between `from` and `to`. Only those on the same PC step aside.
+/// Closed sessions whose time set aside depends on play on `device` between
+/// `from` and `to`: those of games that step aside on that PC, as only
+/// those on the same PC step aside, and those added by hand on another
+/// device, see `recorded_elsewhere`.
 fn aside_sessions_around(
     conn: &Connection,
     from: &str,
@@ -826,7 +966,22 @@ fn aside_sessions_around(
                AND sessions.started_at_wall < ?2 AND sessions.ended_at_wall > ?1"
     ))?;
     let rows = stmt.query_map([from, to, device], |row| row.get(0))?;
-    rows.collect::<rusqlite::Result<_>>().map_err(map_db)
+    let mut ids: Vec<String> = rows.collect::<rusqlite::Result<_>>()?;
+    // Sessions added by hand are few, found through their first event.
+    let mut by_hand = conn.prepare_cached(
+        "SELECT sessions.id FROM session_events first
+             JOIN sessions ON sessions.id = first.session_id
+             WHERE first.event_type = 'added_manually'
+               AND sessions.device_id != ?3 AND sessions.ended_at_wall IS NOT NULL
+               AND sessions.started_at_wall < ?2 AND sessions.ended_at_wall > ?1",
+    )?;
+    for row in by_hand.query_map([from, to, device], |row| row.get::<_, String>(0))? {
+        let id = row?;
+        if !ids.contains(&id) {
+            ids.push(id);
+        }
+    }
+    Ok(ids)
 }
 
 /// Builds again the slices of sessions of games that step aside and ran on
@@ -900,6 +1055,19 @@ pub fn rebuild_merged(db: &Database, ids: &[String]) -> Result<()> {
         return Ok(());
     }
     let merged: std::collections::HashSet<&String> = ids.iter().collect();
+    // Time added by hand counts around play recorded elsewhere, so it is
+    // placed once the recorded sessions of the same merge have their spans.
+    let by_hand = db.with_conn(|conn| {
+        let mut by_hand = std::collections::HashSet::new();
+        for id in ids {
+            if added_by_hand(conn, id)? {
+                by_hand.insert(id.clone());
+            }
+        }
+        Ok(by_hand)
+    })?;
+    let mut ids = ids.to_vec();
+    ids.sort_by_key(|id| by_hand.contains(id));
     let mut around = std::collections::BTreeSet::new();
     for batch in ids.chunks(MERGE_SLICE_BATCH) {
         db.with_transaction(|conn| {
@@ -1115,9 +1283,15 @@ pub fn rebuild_for_game(db: &Database, game_id: &str) -> Result<()> {
 pub fn rebuild_all(db: &Database) -> Result<usize> {
     db.with_transaction(|conn| {
         conn.execute_batch("DELETE FROM play_slices; DELETE FROM play_spans;")?;
+        // Sessions added by hand last, as their time set aside follows where
+        // the time of other devices' sessions fell.
         let ids: Vec<String> = {
-            let mut stmt =
-                conn.prepare("SELECT id FROM sessions WHERE ended_at_wall IS NOT NULL")?;
+            let mut stmt = conn.prepare(
+                "SELECT id FROM sessions WHERE ended_at_wall IS NOT NULL
+                 ORDER BY EXISTS(SELECT 1 FROM session_events first
+                     WHERE first.session_id = sessions.id
+                       AND first.event_type = 'added_manually')",
+            )?;
             let rows = stmt.query_map([], |row| row.get(0))?;
             rows.collect::<rusqlite::Result<_>>()?
         };

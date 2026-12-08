@@ -84,7 +84,7 @@ describe("merge text", () => {
       "1 session does not pass its check here, so it comes in Suspicious.",
       "2 sessions this PC played before it was set up again fail their check there, so they stay out.",
       "Laptop signs with a key this PC does not trust for it, so that key vouches for nothing here unless you say so below.",
-      "2 sessions you added by hand here overlap sessions that come in. If they were the same play, take them out after the merge.",
+      "2 sessions you added by hand here overlap sessions that come in. Where they count as the same game, the active play your other PCs recorded counts and the time added by hand is set aside, and every session stays.",
       "1 session went on differently on both PCs and stays as here.",
       "2 sessions still ran there and come with the next merge.",
       "1 session you removed here stays away.",

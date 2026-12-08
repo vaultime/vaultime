@@ -409,7 +409,8 @@ fn played_by_slice(
 }
 
 /// Fills in the time set aside of sessions whose game steps aside for
-/// others: what the session holds minus what its slices count. Running
+/// others, and of sessions added by hand where another device recorded
+/// play: what the session holds minus what its slices count. Running
 /// sessions, already brought up to the latest tick, are placed up to it.
 pub fn fill_set_aside(
     db: &Database,
@@ -424,16 +425,25 @@ pub fn fill_set_aside(
             let rows = stmt.query_map([], |row| row.get(0))?;
             rows.collect::<rusqlite::Result<_>>()?
         };
-        if stepping.is_empty() {
+        // Found through the index of first events added by hand.
+        let by_hand: HashSet<String> = {
+            let mut stmt = conn.prepare_cached(
+                "SELECT session_id FROM session_events WHERE event_type = 'added_manually'",
+            )?;
+            let rows = stmt.query_map([], |row| row.get(0))?;
+            rows.collect::<rusqlite::Result<_>>()?
+        };
+        if stepping.is_empty() && by_hand.is_empty() {
             return Ok(());
         }
+        let sets_aside = |session: &Session| {
+            stepping.contains(&session.game_id) || by_hand.contains(&session.id)
+        };
         // Closed sessions read what their slices count, which the running
         // sessions the live bar asks for every few seconds do not need.
         let closed: Vec<&str> = sessions
             .iter()
-            .filter(|session| {
-                session.ended_at_wall.is_some() && stepping.contains(&session.game_id)
-            })
+            .filter(|session| session.ended_at_wall.is_some() && sets_aside(session))
             .map(|session| session.id.as_str())
             .collect();
         let counted: HashMap<String, [i64; 3]> = if closed.is_empty() {
@@ -451,10 +461,7 @@ pub fn fill_set_aside(
             })?;
             rows.collect::<rusqlite::Result<_>>()?
         };
-        for session in sessions
-            .iter_mut()
-            .filter(|session| stepping.contains(&session.game_id))
-        {
+        for session in sessions.iter_mut().filter(|session| sets_aside(session)) {
             let kept = if session.ended_at_wall.is_some() {
                 counted.get(&session.id).copied().unwrap_or_default()
             } else {

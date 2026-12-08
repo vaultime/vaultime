@@ -131,6 +131,10 @@ Core entities: `Game`, `GameAsset`, `Session`, `SessionEvent`, `Device`,
   counting rules change, never edit history to match a rule, and keep enough
   metadata to recalculate. Time counts on the day it happened. Time a
   launcher set aside for another game stays in the record but counts nowhere.
+  Time added by hand is set aside where another device recorded active
+  play of the same shown game (`slices::recorded_elsewhere`), and is placed
+  after the recorded sessions it may step aside for. Two games at once
+  both count.
 - Android sessions are read from the usage history after the fact, so they
   keep the `Local` label with a note on where they came from.
 

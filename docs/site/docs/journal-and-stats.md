@@ -59,7 +59,7 @@ Give a reason under **Why**. The session is then labeled Edited, unless it was S
 
 ## Add play Vaultime did not see
 
-Played on a Steam Deck or a PC without Vaultime? On the game's page, **Add a session** asks for the start, the length, where you played and, for Steam games, whether you played through Steam. A session added by hand is labeled Manual, counts as active time and can be up to 24 hours long.
+Played on a Steam Deck or a PC without Vaultime? On the game's page, **Add a session** asks for the start, the length, where you played and, for Steam games, whether you played through Steam. A session added by hand is labeled Manual, counts as active time and can be up to 24 hours long. Where another device recorded active play of the same game at the same time, that record counts and the time you added is set aside there, so the same play counts as that device recorded it.
 
 About to play away from the PC? **Start a timer** on the game's page. The live bar shows the timed game and its clock, also after Vaultime or the PC restarts. Setting the system clock while the timer runs leaves the timed length as it is, unless the PC also restarts in between, as then only the clock spans the time. Windows does not always tell a restart apart from a change of the clock, so there the dialog asks you for the length when the clock changed. **Stop the timer** there or on the game's page opens the same dialog with the start and the length filled in. Shorten the length if the timer ran on after you stopped, then **Save session**, or pick **Keep timing** or **Discard**. One timer runs at a time, and a game another PC recorded is timed on that PC.
 

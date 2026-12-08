@@ -106,7 +106,7 @@ export function mergeNotes(preview: MergePreview, { fromCloud = false } = {}): s
   if (preview.overlapping_manual > 0) {
     const one = preview.overlapping_manual === 1;
     notes.push(
-      `${plural(preview.overlapping_manual, "session")} you added by hand here ${one ? "overlaps" : "overlap"} sessions that come in. If ${one ? "it was" : "they were"} the same play, take ${one ? "it" : "them"} out after the merge.`,
+      `${plural(preview.overlapping_manual, "session")} you added by hand here ${one ? "overlaps" : "overlap"} sessions that come in. Where they count as the same game, the active play your other ${ANY_DEVICE}s recorded counts and the time added by hand is set aside, and every session stays.`,
     );
   }
   const changed = preview.conflicts.filter((conflict) => conflict.reason === "changed_on_both").length;
