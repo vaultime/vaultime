@@ -386,16 +386,29 @@ pub fn body_signature(signer: &SigningKey, label: &str, body: &[u8]) -> String {
     hex::encode(&signer.sign(message.as_bytes()).to_bytes())
 }
 
-/// A request that got no answer at all.
+/// A request that got no answer at all. The log says why, down to its first
+/// cause, like a closed connection or a refused handshake.
 pub fn unreachable(error: reqwest::Error) -> VaultimeError {
     if error.is_timeout() {
-        warn!("the cloud server took too long: {error}");
+        warn!("the cloud server took too long: {}", with_causes(&error));
         return VaultimeError::Cloud(
             "the cloud server took too long to answer. Try again later.".into(),
         );
     }
-    warn!("no answer from the cloud server: {error}");
+    warn!("no answer from the cloud server: {}", with_causes(&error));
     VaultimeError::Offline("could not reach the cloud server. Check your connection.".into())
+}
+
+/// `error` with each error that caused it.
+fn with_causes(error: &dyn std::error::Error) -> String {
+    let mut text = error.to_string();
+    let mut cause = error.source();
+    while let Some(inner) = cause {
+        text.push_str(": ");
+        text.push_str(&inner.to_string());
+        cause = inner.source();
+    }
+    text
 }
 
 #[cfg(test)]
@@ -527,6 +540,18 @@ mod tests {
             body_signature(&signer, "vaultime signup v1", sent.body.as_bytes())
         );
         assert_eq!(sent.header("authorization"), None);
+    }
+
+    #[test]
+    fn lost_request_logs_its_causes() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = format!("http://{}/v2/storage", listener.local_addr().unwrap());
+        let served = std::thread::spawn(move || drop(listener.accept().unwrap()));
+        let error = Client::new().get(&address).send().unwrap_err();
+        served.join().unwrap();
+        let logged = with_causes(&error);
+        assert!(logged.starts_with(&error.to_string()), "{logged}");
+        assert!(logged.len() > error.to_string().len(), "{logged}");
     }
 
     #[test]
