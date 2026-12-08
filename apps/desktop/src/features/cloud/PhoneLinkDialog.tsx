@@ -107,7 +107,9 @@ function PhoneLinkContent({ onClose, onJoined }: { onClose: () => void; onJoined
   }, [showingCode]);
 
   const heard = useEffectEvent((next: LinkStatus) => {
-    setStatus(next);
+    // An answer the poll asked for before the player let the phone in never takes that back.
+    const before = next.state === "asking" || next.state === "waiting";
+    setStatus((current) => (before && current?.state === "letting_in" ? current : next));
     if (next.state === "joined" || next.state === "ended") linkOpen.current = false;
     if (next.state === "joined") onJoined();
   });

@@ -125,6 +125,19 @@ describe("adding a phone", () => {
     expect(screen.getByText(/could not prove/)).toBeTruthy();
   });
 
+  it("never steps back from letting in", async () => {
+    // The core answers from before the player's click a while longer.
+    const { cloud } = renderDialog(() => ASKING);
+    fireEvent.click(screen.getByRole("button", { name: "Show the code" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Let it in" }));
+    expect(await screen.findByText("Letting Pixel 9 in")).toBeTruthy();
+    const asked = cloud.linkStatus.mock.calls.length;
+    await waitFor(() => expect(cloud.linkStatus.mock.calls.length).toBeGreaterThan(asked + 1));
+    expect(screen.getByText("Letting Pixel 9 in")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Let it in" })).toBeNull();
+    expect(cloud.approveLink).toHaveBeenCalledOnce();
+  });
+
   it("ends the link when the player turns the phone away or closes the dialog", async () => {
     const asking = renderDialog(() => ASKING);
     fireEvent.click(screen.getByRole("button", { name: "Show the code" }));
