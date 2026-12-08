@@ -60,6 +60,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A copied sign-in cannot fill your account.** The server takes images only for a backup that the PC's own key signed, so someone holding a copy of a device's sign-in can no longer fill the account with made-up images until every backup fails for lack of space.
 - **A slow upload ends in time.** The server gives each upload of a backup or an image 30 minutes in all, as long as Vaultime waits for one, so a device that sends a little at a time can no longer keep your other devices from backing up for good.
 - **A check that fails costs no old backup.** When the server could not check whether a new backup fits beside the newest backups of your other PCs, it still removed older backups to make room. It now keeps them, and the upload fails, so the device tries again later.
+- **Files left behind go.** Every hour the server removes the files of uploads that never finished, as a server stopped in the middle of an upload leaves them. It keeps the other files its database does not name and the folder of an account it does not know, and notes them in its log, as the database may be older than those files or not the one they belong to.
 
 ### Backups
 

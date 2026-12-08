@@ -19,13 +19,18 @@ use tokio::fs;
 use tokio::sync::OwnedMutexGuard;
 use uuid::Uuid;
 
-use super::backups::{is_sha256_hex, receive_body, remove_file_if_present, stored_file_response};
+use super::backups::{
+    UNFINISHED_EXTENSION, is_sha256_hex, receive_body, remove_file_if_present, stored_file_response,
+};
 use crate::AppState;
 use crate::auth::{AccountSession, DeviceSession};
 use crate::config::Config;
 use crate::constants::{BYTES_PER_GIB, BYTES_PER_MIB};
 use crate::error::{AppError, AppResult};
 use crate::models::StorageResponse;
+
+/// The folder in an account's folder that holds its artwork.
+pub(super) const BLOB_FOLDER: &str = "blobs";
 
 /// Why artwork no backup of the uploading device names is refused.
 const NOT_WANTED: &str = "no backup of this device waits for this artwork";
@@ -70,9 +75,12 @@ pub async fn upload_blob(
         return Err(storage_full(state.config.max_account_bytes));
     }
 
-    let storage_key = format!("{account_id}/blobs/{blob_id}.{}", Uuid::new_v4());
+    let storage_key = format!("{account_id}/{BLOB_FOLDER}/{blob_id}.{}", Uuid::new_v4());
     let final_path = state.config.backup_root.join(&storage_key);
-    let temp_path = state.config.backup_root.join(format!("{storage_key}.part"));
+    let temp_path = state
+        .config
+        .backup_root
+        .join(format!("{storage_key}.{UNFINISHED_EXTENSION}"));
     if let Some(parent) = final_path.parent() {
         fs::create_dir_all(parent).await?;
     }

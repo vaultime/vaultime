@@ -977,8 +977,12 @@ fn backup_path(root: &Path, storage_key: &str) -> PathBuf {
     root.join(storage_key)
 }
 
+/// The extension of the file an upload writes until its content came in
+/// whole, when the file takes its own name.
+pub(super) const UNFINISHED_EXTENSION: &str = "part";
+
 fn temporary_backup_path(final_path: &Path, backup_id: Uuid) -> PathBuf {
-    final_path.with_file_name(format!("{backup_id}.part"))
+    final_path.with_file_name(format!("{backup_id}.{UNFINISHED_EXTENSION}"))
 }
 
 pub(super) fn is_sha256_hex(value: &str) -> bool {

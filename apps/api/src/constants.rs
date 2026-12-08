@@ -204,6 +204,10 @@ pub const MAX_LINK_GRANT_HEX_CHARS: usize = 2 * (8192 + 40);
 /// How often the server removes stale uploads, unused artwork and expired
 /// sessions, in seconds.
 pub const MAINTENANCE_INTERVAL_SECS: u64 = 60 * 60;
+/// Files no row names whose storage keys the hourly warning about them
+/// lists. It counts all of them, so the line stays short however many there
+/// are.
+pub const UNNAMED_FILES_LOGGED: usize = 5;
 
 // Sign-in failures
 //

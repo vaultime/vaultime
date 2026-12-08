@@ -2,16 +2,22 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! Cleanup that runs on a timer, so an account that never uploads again still
-//! loses its stale uploads and unused artwork.
+//! loses its stale uploads and unused artwork, and the files of uploads that
+//! never finished go.
 
+use std::collections::{BTreeSet, HashSet};
+use std::ffi::OsStr;
+use std::io::ErrorKind;
+use std::path::Path;
 use std::time::Duration;
 
+use tokio::fs;
 use uuid::Uuid;
 
-use super::backups::prune_stale_pending_backups;
-use super::blobs::collect_unreferenced_blobs;
+use super::backups::{prune_stale_pending_backups, remove_file_if_present};
+use super::blobs::{BLOB_FOLDER, collect_unreferenced_blobs};
 use crate::AppState;
-use crate::constants::MAINTENANCE_INTERVAL_SECS;
+use crate::constants::{MAINTENANCE_INTERVAL_SECS, UNNAMED_FILES_LOGGED};
 use crate::error::AppResult;
 
 pub fn spawn_maintenance(state: AppState) {
@@ -37,6 +43,12 @@ async fn run(state: &AppState) -> AppResult<()> {
     )
     .fetch_all(&state.db)
     .await?;
+    let mut accounts: BTreeSet<Uuid> = accounts.into_iter().collect();
+    // The round goes on without the folders when they do not list.
+    match account_folders(&state.config.backup_root).await {
+        Ok(folders) => accounts.extend(folders),
+        Err(error) => tracing::error!(error = %error, "listing the account folders failed"),
+    }
     for account_id in accounts {
         // An account that is uploading right now is left for the next round,
         // so a long upload never loses its pending backup halfway.
@@ -45,7 +57,8 @@ async fn run(state: &AppState) -> AppResult<()> {
         };
         let cleaned = async {
             prune_stale_pending_backups(state, account_id).await?;
-            collect_unreferenced_blobs(state, account_id).await
+            collect_unreferenced_blobs(state, account_id).await?;
+            sweep_files(state, account_id).await
         };
         if let Err(error) = cleaned.await {
             tracing::error!(%account_id, error = %error, "account cleanup failed");
@@ -62,10 +75,133 @@ async fn run(state: &AppState) -> AppResult<()> {
     Ok(())
 }
 
+/// The accounts that have a folder under `root`, which is named by the id.
+async fn account_folders(root: &Path) -> std::io::Result<Vec<Uuid>> {
+    let mut entries = match fs::read_dir(root).await {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error),
+    };
+    let mut accounts = Vec::new();
+    while let Some(entry) = entries.next_entry().await? {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        let Ok(account_id) = Uuid::parse_str(name) else {
+            continue;
+        };
+        // Only the form storage keys take, so no other folder counts.
+        if entry.file_type().await?.is_dir() && account_id.to_string() == name {
+            accounts.push(account_id);
+        }
+    }
+    Ok(accounts)
+}
+
+/// Removes the files in the account's folder that uploads left unfinished,
+/// as a server stopped mid upload leaves them, and notes in the log the
+/// other files no row of the account names. Those stay, as the database
+/// may be older than them. Runs under the account's upload lock, so no file
+/// or row comes meanwhile.
+async fn sweep_files(state: &AppState, account_id: Uuid) -> AppResult<()> {
+    let folder = state.config.backup_root.join(account_id.to_string());
+    let exists =
+        sqlx::query_scalar::<_, bool>("SELECT EXISTS (SELECT 1 FROM cloud_accounts WHERE id = $1)")
+            .bind(account_id)
+            .fetch_one(&state.db)
+            .await?;
+    // Its account may be gone, or the database may not be the one of this
+    // data folder, as after a restore of the folder alone, and the server
+    // cannot tell the two apart.
+    if !exists {
+        tracing::warn!(
+            folder = %folder.display(),
+            "the database knows no account of this folder, so it stays. Remove it once the account is gone for good"
+        );
+        return Ok(());
+    }
+    let named: HashSet<String> = sqlx::query_scalar::<_, String>(
+        "SELECT storage_key FROM cloud_backups WHERE account_id = $1
+         UNION ALL
+         SELECT storage_key FROM cloud_blobs WHERE account_id = $1",
+    )
+    .bind(account_id)
+    .fetch_all(&state.db)
+    .await?
+    .into_iter()
+    .collect();
+    let prefix = account_id.to_string();
+    let mut swept = Swept::default();
+    sweep_folder(&folder, &prefix, &named, &mut swept).await?;
+    let blobs = format!("{prefix}/{BLOB_FOLDER}");
+    sweep_folder(&folder.join(BLOB_FOLDER), &blobs, &named, &mut swept).await?;
+    if swept.removed > 0 {
+        tracing::info!(%account_id, count = swept.removed, "removed files of unfinished uploads");
+    }
+    if swept.unnamed > 0 {
+        tracing::warn!(
+            folder = %folder.display(),
+            count = swept.unnamed,
+            first = %swept.first_unnamed.join(", "),
+            "no row names these files, so they stay, as the database may be older than them. Remove them once you know it is the right one"
+        );
+    }
+    Ok(())
+}
+
+/// What a sweep of an account's folder found.
+#[derive(Default)]
+struct Swept {
+    /// How many files of unfinished uploads it removed.
+    removed: usize,
+    /// How many other files no row names.
+    unnamed: usize,
+    /// The storage keys of the first `UNNAMED_FILES_LOGGED` of them.
+    first_unnamed: Vec<String>,
+}
+
+/// Removes the files in `folder` that uploads left unfinished and notes the
+/// other ones whose storage key, `prefix` and their name, is not in `named`.
+/// Leaves folders alone.
+async fn sweep_folder(
+    folder: &Path,
+    prefix: &str,
+    named: &HashSet<String>,
+    swept: &mut Swept,
+) -> std::io::Result<()> {
+    let mut entries = match fs::read_dir(folder).await {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    while let Some(entry) = entries.next_entry().await? {
+        if entry.file_type().await?.is_dir() {
+            continue;
+        }
+        let path = entry.path();
+        let key = format!("{prefix}/{}", entry.file_name().to_string_lossy());
+        if named.contains(&key) {
+            continue;
+        }
+        if path.extension() == Some(OsStr::new(super::backups::UNFINISHED_EXTENSION)) {
+            remove_file_if_present(&path).await?;
+            swept.removed += 1;
+        } else {
+            swept.unnamed += 1;
+            if swept.first_unnamed.len() < UNNAMED_FILES_LOGGED {
+                swept.first_unnamed.push(key);
+            }
+        }
+    }
+    Ok(())
+}
+
 #[cfg(all(test, feature = "db-tests"))]
 mod db_tests {
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
 
+    use axum::http::{Method, StatusCode};
     use sqlx::{AssertSqlSafe, PgPool};
     use uuid::Uuid;
 
@@ -212,5 +348,100 @@ mod db_tests {
             (uploads(&server, busy).await, busy_part.exists()),
             (0, false)
         );
+    }
+
+    #[sqlx::test]
+    async fn runs_with_unreadable_folders(db: PgPool) {
+        let server = Server::new(db);
+        let (account, _) = stale_upload(&server, "idle@example.com").await;
+        // A data folder that is not a folder any more.
+        let root = &server.state.config.backup_root;
+        std::fs::remove_dir_all(root).unwrap();
+        std::fs::write(root, b"not a folder").unwrap();
+
+        run(&server.state).await.unwrap();
+        assert_eq!(uploads(&server, account).await, 0);
+        std::fs::remove_file(root).unwrap();
+    }
+
+    #[sqlx::test]
+    async fn warning_names_few_files(db: PgPool) {
+        let (logged, _guard) = crate::connections::tests::capture_logs();
+        let server = Server::new(db);
+        let (account, _) = stale_upload(&server, "idle@example.com").await;
+        let folder = server.state.config.backup_root.join(account.to_string());
+        let shown = crate::constants::UNNAMED_FILES_LOGGED;
+        let count = shown + 2;
+        for index in 0..count {
+            std::fs::write(folder.join(format!("unnamed-{index}.vaultime.enc")), b"x").unwrap();
+        }
+
+        run(&server.state).await.unwrap();
+        let text = crate::connections::tests::text(&logged);
+        assert!(text.contains(&format!("count={count}")), "{text}");
+        assert_eq!(text.matches("unnamed-").count(), shown, "{text}");
+    }
+
+    /// The names of the files in `folder`, sorted.
+    fn files(folder: &Path) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(folder)
+            .unwrap()
+            .map(|entry| entry.unwrap())
+            .filter(|entry| entry.file_type().unwrap().is_file())
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[sqlx::test]
+    async fn sweeps_unfinished_uploads_only(db: PgPool) {
+        let server = Server::new(db);
+        let anna = NewAccount::new("anna");
+        let token = server.sign_up_device(&anna).await.access;
+        let mut pc = server.pc(&anna, "pc-a").await;
+        server.register_pc(&anna, &token, &mut pc).await;
+        let cover = "c0".repeat(32);
+        let (_, created) = server
+            .create_backup(&token, &mut pc, b"one", std::slice::from_ref(&cover))
+            .await;
+        let id = created["id"].as_str().unwrap();
+        let path = format!("/v2/blobs/{cover}");
+        let (status, _) = server
+            .raw(Method::PUT, &path, Some(&token), "", b"art".to_vec())
+            .await;
+        assert_eq!(status, StatusCode::CREATED);
+        let (status, _) = server.upload(&token, id, b"one").await;
+        assert_eq!(status, StatusCode::OK);
+        let root = &server.state.config.backup_root;
+        let folder = root.join(server.account_id("anna").await.to_string());
+        // Files no row names, as of backups made after the dump a database
+        // was restored from, stay.
+        let newer = [
+            format!("{}.vaultime.enc", Uuid::new_v4()),
+            format!("blobs/{cover}.{}", Uuid::new_v4()),
+        ];
+        for file in &newer {
+            std::fs::write(folder.join(file), b"newer").unwrap();
+        }
+        let (kept, kept_art) = (files(&folder), files(&folder.join("blobs")));
+
+        // What a server stopped mid upload leaves.
+        for stray in [
+            format!("{id}.part"),
+            format!("blobs/{cover}.{}.part", Uuid::new_v4()),
+        ] {
+            std::fs::write(folder.join(stray), b"left").unwrap();
+        }
+        // The folder of an account the database does not know, which may be
+        // a database that is not the one of these files.
+        let unknown = root.join(Uuid::new_v4().to_string());
+        std::fs::create_dir_all(&unknown).unwrap();
+        std::fs::write(unknown.join("backup.vaultime.enc"), b"kept").unwrap();
+        run(&server.state).await.unwrap();
+
+        assert_eq!(files(&folder), kept);
+        assert_eq!(files(&folder.join("blobs")), kept_art);
+        assert_eq!(files(&unknown), ["backup.vaultime.enc"]);
     }
 }
