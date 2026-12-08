@@ -18,29 +18,41 @@ vi.mock("@/lib/tauri", () => ({
   saveShareImage: vi.fn(async () => {}),
 }));
 vi.mock("./share-card-draw", () => ({ drawShareCard: vi.fn(async () => {}) }));
-// A card naming two games with covers and one with a typeset cover.
+// A card naming two games with covers and one with a typeset cover, 40 minutes of play, or none.
+const sample = vi.hoisted(() => ({ played: true, files: true }));
 vi.mock("@/lib/share-card", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/share-card")>()),
-  buildShareCard: vi.fn(() => ({
-    year: 2026,
-    activeMs: 0,
-    daysPlayed: 0,
-    games: [
-      { gameId: "hades", cover: "art://hades" },
-      { gameId: "typeset", cover: null },
-      { gameId: "celeste", cover: "art://celeste" },
-    ],
-  })),
+  buildShareCard: vi.fn(() =>
+    sample.played
+      ? {
+          year: 2026,
+          activeMs: 40 * 60_000,
+          daysPlayed: 1,
+          games: [
+            { gameId: "hades", cover: "art://hades" },
+            { gameId: "typeset", cover: null },
+            { gameId: "celeste", cover: "art://celeste" },
+          ],
+        }
+      : null,
+  ),
   shareChoices: () => [],
 }));
+vi.mock("@/lib/platform", async (original) => {
+  const actual = await original<typeof import("@/lib/platform")>();
+  return {
+    ...actual,
+    CAN: new Proxy(actual.CAN, { get: (can, name) => (name === "saveFiles" ? sample.files : Reflect.get(can, name)) }),
+  };
+});
 
-function show() {
+function show(year = 2026) {
   const dialog = (open: boolean) => (
     <AppearanceContext.Provider
       value={{ appearance: { ground: "graphite" }, mode: "dark", accentHues: [], accent: "#d1d1d1" } as never}
     >
       <LibraryContext.Provider value={{ summaries: [], covers: {} } as never}>
-        <ShareYearDialog open={open} onOpenChange={() => {}} stats={{ year: 2026 } as YearStats} now={new Date(2026, 10, 18)} />
+        <ShareYearDialog open={open} onOpenChange={() => {}} stats={{ year } as YearStats} now={new Date(2026, 10, 18)} />
       </LibraryContext.Provider>
     </AppearanceContext.Provider>
   );
@@ -58,6 +70,8 @@ async function save(times: number) {
 }
 
 beforeEach(() => {
+  sample.played = true;
+  sample.files = true;
   failures = 0;
   vi.mocked(getCoverDataUrls).mockReset();
   vi.mocked(getCoverDataUrls).mockImplementation(async (ids: string[]) =>
@@ -102,6 +116,27 @@ describe("saving the card of the year", () => {
     await save(2);
     expect(getCoverDataUrls).toHaveBeenCalledTimes(2);
     expect(vi.mocked(getCoverDataUrls).mock.calls[1][0]).toEqual(["hades", "celeste"]);
+  });
+});
+
+describe("the card of a year", () => {
+  it("names its play in words", async () => {
+    show();
+    expect(await screen.findByRole("img", { name: "2026 in play: forty minutes of active play on 1 day." })).toBeTruthy();
+  });
+
+  it("says a past year had none", () => {
+    sample.played = false;
+    show(2024);
+    expect(screen.getByText("Nothing played in 2024")).toBeTruthy();
+    expect(screen.queryByText(/Once you play/)).toBeNull();
+  });
+
+  it("draws no empty footer", () => {
+    sample.files = false;
+    show();
+    expect(screen.queryByRole("button", { name: /Save as PNG/ })).toBeNull();
+    expect([...document.querySelectorAll("[role=dialog] div")].filter((box) => box.className.includes("border-t") && !box.textContent)).toEqual([]);
   });
 });
 
