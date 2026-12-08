@@ -260,16 +260,11 @@ pub fn cover_data_urls(
         .collect())
 }
 
-/// Deletes a game with the games linked to it, and their cached artwork.
-pub fn delete_game(db: &Database, asset_manager: &AssetManager, game_id: &str) -> Result<bool> {
-    let ids = db.with_conn(|conn| games::deleted_with(conn, game_id))?;
-    let deleted = games::delete_game(db, game_id)?;
-    if deleted {
-        for id in &ids {
-            remove_game_cache(asset_manager, id);
-        }
+/// Removes the artwork of the games `ids`, once their rows are gone.
+pub(crate) fn remove_game_caches(asset_manager: &AssetManager, ids: &[String]) {
+    for id in ids {
+        remove_game_cache(asset_manager, id);
     }
-    Ok(deleted)
 }
 
 /// A single folder or file name, never a path, so an id or name from a
@@ -1317,29 +1312,6 @@ mod tests {
         settings::set_setting(&db, ARTWORK_BACKFILL_SETTING, "0").unwrap();
         assert_eq!(backfill_steam_covers(&db, &cache).unwrap(), 1);
         fs::remove_dir_all(cache.cache_dir()).unwrap();
-    }
-
-    #[test]
-    fn deleting_a_game_removes_its_cached_artwork() {
-        let db = Database::open_in_memory().unwrap();
-        let (_scratch, asset_manager) = test_cache();
-        let game = create_game(&db);
-        let other = create_game(&db);
-        for id in [&game.id, &other.id] {
-            let dir = asset_manager.cache_dir().join(id);
-            fs::create_dir_all(&dir).unwrap();
-            fs::write(dir.join("cover.png"), b"png").unwrap();
-        }
-
-        assert!(delete_game(&db, &asset_manager, &game.id).unwrap());
-        assert!(!asset_manager.cache_dir().join(&game.id).exists());
-        assert!(asset_manager.cache_dir().join(&other.id).exists());
-
-        // A game without cached artwork deletes cleanly.
-        fs::remove_dir_all(asset_manager.cache_dir().join(&other.id)).unwrap();
-        assert!(delete_game(&db, &asset_manager, &other.id).unwrap());
-
-        fs::remove_dir_all(asset_manager.cache_dir()).unwrap();
     }
 
     #[test]

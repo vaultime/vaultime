@@ -3,7 +3,8 @@
 
 //! Changes to the library that also change where play counts: linking a
 //! game, letting it step aside and deleting it. Each works out the slices
-//! it touches once more.
+//! it touches once more in the change's own transaction, so no page reads
+//! the change without them, and a change whose slices fail is not saved.
 
 use log::warn;
 
@@ -19,12 +20,10 @@ use crate::playtime::slices;
 /// out once more where the time of every game it now counts with fell, since
 /// whether they step aside follows the game shown.
 pub fn link_game(db: &Database, game_id: &str, linked_game_id: Option<&str>) -> Result<()> {
-    games::link_game(db, game_id, linked_game_id)?;
-    let shown = db.with_conn(|conn| games::shown_id(conn, game_id));
-    stale_unless(
-        db,
-        shown.and_then(|shown| slices::rebuild_for_game(db, &shown)),
-    )
+    db.with_transaction(|conn| {
+        games::link_by_player(conn, game_id, linked_game_id)?;
+        slices::rebuild_for_game_in(conn, &games::shown_id(conn, game_id)?)
+    })
 }
 
 /// Works out once more where the time of `shown` and every game that counts
@@ -36,18 +35,36 @@ pub(crate) fn rebuild_linked(db: &Database, shown: &str) -> Result<()> {
 /// Makes a game count only while no other game runs, like a launcher, or
 /// always again, and works out where all play fell once more.
 pub fn set_steps_aside(db: &Database, game_id: &str, steps_aside: bool) -> Result<Game> {
-    let game = games::set_steps_aside(db, game_id, steps_aside)?;
-    stale_unless(db, slices::rebuild_for_game(db, game_id))?;
-    Ok(game)
+    db.with_transaction(|conn| {
+        let game = games::set_steps_aside_in(conn, game_id, steps_aside)?;
+        slices::rebuild_for_game_in(conn, game_id)?;
+        Ok(game)
+    })
 }
 
 /// Deletes a game with its sessions and artwork. Games that stepped aside
-/// for it count that time again.
+/// for it count that time again, and games of other PCs that counted as it
+/// stay and count as themselves from then on.
 pub fn delete_game(db: &Database, asset_manager: &AssetManager, game_id: &str) -> Result<bool> {
-    let spans = slices::spans_beside(db, game_id)?;
-    let deleted = assets::delete_game(db, asset_manager, game_id)?;
-    // The game is gone either way.
-    let _ = stale_unless(db, slices::rebuild_aside_around_spans(db, &spans));
+    // The removals are signed with this PC's key, which a restore swaps.
+    let _ledger = crate::backup::ledger_moves(db);
+    let (ids, deleted) = db.with_transaction(|conn| {
+        let ids = games::deleted_with(conn, game_id)?;
+        let kept: Vec<String> = games::with_linked(conn, game_id)?
+            .into_iter()
+            .filter(|id| !ids.contains(id))
+            .collect();
+        let spans = slices::spans_beside_in(conn, game_id)?;
+        let deleted = games::delete_in(conn, game_id)?;
+        slices::rebuild_aside_around_spans_in(conn, &spans)?;
+        for game in &kept {
+            slices::rebuild_for_game_in(conn, game)?;
+        }
+        Ok((ids, deleted))
+    })?;
+    if deleted {
+        assets::remove_game_caches(asset_manager, &ids);
+    }
     Ok(deleted)
 }
 
@@ -107,6 +124,63 @@ mod tests {
     }
 
     #[test]
+    fn kept_game_counts_as_itself() {
+        let db = database();
+        let (client, match_game) = (game(&db, "Client"), game(&db, "Match"));
+        // The laptop's copy of the client, which counted as the one here.
+        let copy = game(&db, "Client on the laptop");
+        db.with_conn(|conn| {
+            conn.execute(
+                "UPDATE games SET origin_device_id = 'laptop' WHERE id = ?1",
+                [&copy],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+        link_game(&db, &copy, Some(&client)).unwrap();
+        set_steps_aside(&db, &client, true).unwrap();
+        crate::playtime::testing::recorded(
+            &db,
+            &copy,
+            "laptop",
+            "2026-09-28T16:00:00Z",
+            &[crate::playtime::testing::Mark::Check(180, 180, 180)],
+        );
+        crate::playtime::testing::recorded(
+            &db,
+            &match_game,
+            "laptop",
+            "2026-09-28T16:30:00Z",
+            &[crate::playtime::testing::Mark::Check(150, 150, 150)],
+        );
+        assert_eq!(runtime_of(&db, &client), 30 * MINUTE);
+
+        let cache = crate::test_support::scratch("library-kept");
+        assert!(delete_game(&db, &AssetManager::new(cache.to_path_buf()), &client).unwrap());
+        assert_eq!(runtime_of(&db, &copy), 180 * MINUTE);
+    }
+
+    #[test]
+    fn deleting_a_game_removes_its_cached_artwork() {
+        let db = database();
+        let (gone, kept) = (game(&db, "Gone"), game(&db, "Kept"));
+        let cache = crate::test_support::scratch("library-artwork");
+        let assets = AssetManager::new(cache.to_path_buf());
+        for id in [&gone, &kept] {
+            let dir = assets.cache_dir().join(id);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("cover.png"), b"png").unwrap();
+        }
+
+        assert!(delete_game(&db, &assets, &gone).unwrap());
+        assert!(!assets.cache_dir().join(&gone).exists());
+        assert!(assets.cache_dir().join(&kept).exists());
+        // A game without cached artwork deletes cleanly.
+        std::fs::remove_dir_all(assets.cache_dir().join(&kept)).unwrap();
+        assert!(delete_game(&db, &assets, &kept).unwrap());
+    }
+
+    #[test]
     fn a_launcher_counts_again_once_the_running_game_beside_it_steps_aside() {
         use crate::integrity::ledger;
         let db = database();
@@ -130,7 +204,7 @@ mod tests {
     }
 
     #[test]
-    fn a_rebuild_that_fails_after_a_change_leaves_every_slice_to_the_next_start() {
+    fn failed_rebuild_keeps_change_out() {
         let db = database();
         let (client, match_game) = (game(&db, "Client"), game(&db, "Match"));
         let (steam, gog) = (game(&db, "Steam copy"), game(&db, "GOG copy"));
@@ -152,21 +226,28 @@ mod tests {
             .unwrap();
         };
 
+        // Neither change is saved, and the slices stay current.
         failing(true);
         assert!(set_steps_aside(&db, &client, true).is_err());
-        failing(false);
-        assert!(
-            db.with_conn(|conn| slices::steps_aside(conn, &client))
-                .unwrap()
-        );
-        assert_eq!(slices::ensure_current(&db).unwrap(), 3);
-        assert_eq!(runtime_of(&db, &client), 30 * MINUTE);
-
-        failing(true);
         assert!(link_game(&db, &gog, Some(&steam)).is_err());
         failing(false);
-        assert_eq!(games::links(&db).unwrap().get(&gog), Some(&steam));
-        assert_eq!(slices::ensure_current(&db).unwrap(), 3);
+        assert!(
+            !db.with_conn(|conn| slices::steps_aside(conn, &client))
+                .unwrap()
+        );
+        assert_eq!(games::links(&db).unwrap().get(&gog), None);
+        assert_eq!(slices::ensure_current(&db).unwrap(), 0);
+        assert_eq!(runtime_of(&db, &client), 180 * MINUTE);
+
+        // The match stays when the launcher beside it cannot count again.
+        set_steps_aside(&db, &client, true).unwrap();
+        let cache = crate::test_support::scratch("library-failing");
+        let assets = AssetManager::new(cache.to_path_buf());
+        failing(true);
+        assert!(delete_game(&db, &assets, &match_game).is_err());
+        failing(false);
+        assert!(games::get_game(&db, &match_game).is_ok());
+        assert_eq!(runtime_of(&db, &client), 30 * MINUTE);
     }
 
     #[test]

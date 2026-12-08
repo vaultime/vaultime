@@ -2718,7 +2718,7 @@ fn delete_keeps_other_pcs_games() {
     desktop.merge(&laptop.back_up(), &[link(&theirs, Some(&ours))]);
 
     desktop.act();
-    crate::assets::delete_game(&desktop.db, &desktop.assets, &ours).unwrap();
+    crate::library::delete_game(&desktop.db, &desktop.assets, &ours).unwrap();
     // The install here goes with it, the laptop's game stays on its own.
     let left: Vec<String> = games::list_all_games(&desktop.db)
         .unwrap()

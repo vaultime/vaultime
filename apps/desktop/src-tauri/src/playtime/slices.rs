@@ -1144,26 +1144,33 @@ pub fn rebuild_merged(db: &Database, ids: &[String]) -> Result<()> {
 /// linked to it, open ones up to now, so the sessions that stepped
 /// aside for them can be built again once they are gone. Games that step
 /// aside are left out, since those never set time aside for each other.
+#[cfg(test)]
 pub fn spans_beside(db: &Database, game_id: &str) -> Result<Vec<(String, String, String)>> {
-    db.with_conn(|conn| {
-        let mut spans = Vec::new();
-        for id in crate::db::repo::games::with_linked(conn, game_id)? {
-            if steps_aside(conn, &id)? {
-                continue;
-            }
-            let mut stmt = conn.prepare_cached(
-                "SELECT started_at_wall, COALESCE(ended_at_wall, ?2), device_id FROM sessions
-                     WHERE game_id = ?1",
-            )?;
-            let rows = stmt.query_map(params![id, integrity::now_timestamp()], |row| {
-                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
-            })?;
-            for row in rows {
-                spans.push(row?);
-            }
+    db.with_conn(|conn| spans_beside_in(conn, game_id))
+}
+
+/// `spans_beside` on `conn`, as in a transaction of the caller.
+pub(crate) fn spans_beside_in(
+    conn: &Connection,
+    game_id: &str,
+) -> Result<Vec<(String, String, String)>> {
+    let mut spans = Vec::new();
+    for id in crate::db::repo::games::with_linked(conn, game_id)? {
+        if steps_aside(conn, &id)? {
+            continue;
         }
-        Ok(spans)
-    })
+        let mut stmt = conn.prepare_cached(
+            "SELECT started_at_wall, COALESCE(ended_at_wall, ?2), device_id FROM sessions
+                 WHERE game_id = ?1",
+        )?;
+        let rows = stmt.query_map(params![id, integrity::now_timestamp()], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        })?;
+        for row in rows {
+            spans.push(row?);
+        }
+    }
+    Ok(spans)
 }
 
 /// The clock spans and PCs of the sessions among `ids` whose games do not
@@ -1199,16 +1206,23 @@ pub fn spans_beside_sessions(
 /// Builds again, once each, the slices of the sessions that step aside
 /// around any of `spans`, each a start, an end and a PC.
 pub fn rebuild_aside_around_spans(db: &Database, spans: &[(String, String, String)]) -> Result<()> {
-    db.with_transaction(|conn| {
-        let mut ids = std::collections::BTreeSet::new();
-        for (from, to, device) in spans {
-            ids.extend(aside_sessions_around(conn, from, to, device)?);
-        }
-        for id in &ids {
-            rebuild_session(conn, id)?;
-        }
-        Ok(())
-    })
+    db.with_transaction(|conn| rebuild_aside_around_spans_in(conn, spans))
+}
+
+/// `rebuild_aside_around_spans` on `conn`, as in a transaction of the
+/// caller.
+pub(crate) fn rebuild_aside_around_spans_in(
+    conn: &Connection,
+    spans: &[(String, String, String)],
+) -> Result<()> {
+    let mut ids = std::collections::BTreeSet::new();
+    for (from, to, device) in spans {
+        ids.extend(aside_sessions_around(conn, from, to, device)?);
+    }
+    for id in &ids {
+        rebuild_session(conn, id)?;
+    }
+    Ok(())
 }
 
 /// Works out the slices of a session again. An open session keeps none, its
@@ -1291,36 +1305,39 @@ fn place_session(
 /// its own sessions and those of the games linked to it, and those
 /// of games that step aside around them, open ones up to now.
 pub fn rebuild_for_game(db: &Database, game_id: &str) -> Result<()> {
-    db.with_transaction(|conn| {
-        let now = integrity::now_timestamp();
-        let mut spans: Vec<(String, String, String, String)> = Vec::new();
-        for id in crate::db::repo::games::with_linked(conn, game_id)? {
-            let mut stmt = conn.prepare_cached(
-                "SELECT id, started_at_wall, COALESCE(ended_at_wall, ?2), device_id FROM sessions
-                     WHERE game_id = ?1",
-            )?;
-            let rows = stmt.query_map(params![id, now], |row| {
-                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
-            })?;
-            for row in rows {
-                spans.push(row?);
-            }
+    db.with_transaction(|conn| rebuild_for_game_in(conn, game_id))
+}
+
+/// `rebuild_for_game` on `conn`, as in a transaction of the caller.
+pub(crate) fn rebuild_for_game_in(conn: &Connection, game_id: &str) -> Result<()> {
+    let now = integrity::now_timestamp();
+    let mut spans: Vec<(String, String, String, String)> = Vec::new();
+    for id in crate::db::repo::games::with_linked(conn, game_id)? {
+        let mut stmt = conn.prepare_cached(
+            "SELECT id, started_at_wall, COALESCE(ended_at_wall, ?2), device_id FROM sessions
+                 WHERE game_id = ?1",
+        )?;
+        let rows = stmt.query_map(params![id, now], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+        })?;
+        for row in rows {
+            spans.push(row?);
         }
-        // A launcher session around several of them is built once.
-        let mut longest = LongestBeside::default();
-        let mut around = std::collections::BTreeSet::new();
-        for (id, start, end, device) in &spans {
-            rebuild_session_with(conn, id, &mut longest)?;
-            around.extend(aside_sessions_around(conn, start, end, device)?);
-        }
-        for (id, ..) in &spans {
-            around.remove(id);
-        }
-        for id in &around {
-            rebuild_session_with(conn, id, &mut longest)?;
-        }
-        Ok(())
-    })
+    }
+    // A launcher session around several of them is built once.
+    let mut longest = LongestBeside::default();
+    let mut around = std::collections::BTreeSet::new();
+    for (id, start, end, device) in &spans {
+        rebuild_session_with(conn, id, &mut longest)?;
+        around.extend(aside_sessions_around(conn, start, end, device)?);
+    }
+    for (id, ..) in &spans {
+        around.remove(id);
+    }
+    for id in &around {
+        rebuild_session_with(conn, id, &mut longest)?;
+    }
+    Ok(())
 }
 
 /// Builds the slices of every closed session again. Returns how many

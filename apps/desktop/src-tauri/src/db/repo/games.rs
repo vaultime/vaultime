@@ -129,10 +129,17 @@ pub fn list_game_links(db: &Database) -> Result<Vec<GameLink>> {
 /// The game may be another install of the same game here, or a game of
 /// another PC. Both keep their own sessions, only what is shown changes.
 pub fn link_game(db: &Database, game_id: &str, linked_game_id: Option<&str>) -> Result<()> {
-    db.with_transaction(|conn| {
-        link_in(conn, game_id, linked_game_id)?;
-        settings::note_player_change(conn)
-    })
+    db.with_transaction(|conn| link_by_player(conn, game_id, linked_game_id))
+}
+
+/// `link_game` on `conn`, as in a transaction of the caller.
+pub(crate) fn link_by_player(
+    conn: &rusqlite::Connection,
+    game_id: &str,
+    linked_game_id: Option<&str>,
+) -> Result<()> {
+    link_in(conn, game_id, linked_game_id)?;
+    settings::note_player_change(conn)
 }
 
 /// `link_game` inside its transaction. Links never chain: a game that
@@ -332,59 +339,62 @@ pub fn update_game(db: &Database, id: &str, input: &UpdateGame) -> Result<Game> 
 pub fn delete_game(db: &Database, id: &str) -> Result<bool> {
     // The removals are signed with this PC's key, which a restore swaps.
     let _ledger = crate::backup::ledger_moves(db);
-    db.with_transaction(|conn| {
-        let ids = deleted_with(conn, id)?;
-        let this = integrity::ledger::this_device().ok();
-        // Play of this device's own that goes is a change of the player's.
-        for game_id in &ids {
-            let own: bool = conn.query_row(
-                "SELECT EXISTS(SELECT 1 FROM sessions WHERE game_id = ?1 AND device_id = ?2)",
-                params![game_id, this],
-                |row| row.get(0),
+    db.with_transaction(|conn| delete_in(conn, id))
+}
+
+/// `delete_game` on `conn`, inside a transaction of a caller that holds
+/// `ledger_moves`.
+pub(crate) fn delete_in(conn: &rusqlite::Connection, id: &str) -> Result<bool> {
+    let ids = deleted_with(conn, id)?;
+    let this = integrity::ledger::this_device().ok();
+    // Play of this device's own that goes is a change of the player's.
+    for game_id in &ids {
+        let own: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sessions WHERE game_id = ?1 AND device_id = ?2)",
+            params![game_id, this],
+            |row| row.get(0),
+        )?;
+        if own {
+            settings::note_player_change(conn)?;
+            break;
+        }
+    }
+    let mut deleted = false;
+    for game_id in &ids {
+        let found: Option<(Option<String>, Option<String>)> = conn
+            .query_row(
+                "SELECT executable_path, origin_device_id FROM games WHERE id = ?1",
+                [game_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        // A game of another PC names a path on that PC.
+        let program = found
+            .filter(|(_, origin)| origin.is_none() || *origin == this)
+            .and_then(|(program, _)| program);
+        if let Some(program) = program.filter(|path| !path.trim().is_empty()) {
+            conn.execute(
+                "INSERT OR IGNORE INTO offered_programs (path_key) VALUES (?1)",
+                [path_key(program.trim())],
             )?;
-            if own {
-                settings::note_player_change(conn)?;
-                break;
-            }
         }
-        let mut deleted = false;
-        for game_id in &ids {
-            let found: Option<(Option<String>, Option<String>)> = conn
-                .query_row(
-                    "SELECT executable_path, origin_device_id FROM games WHERE id = ?1",
-                    [game_id],
-                    |row| Ok((row.get(0)?, row.get(1)?)),
-                )
-                .optional()?;
-            // A game of another PC names a path on that PC.
-            let program = found
-                .filter(|(_, origin)| origin.is_none() || *origin == this)
-                .and_then(|(program, _)| program);
-            if let Some(program) = program.filter(|path| !path.trim().is_empty()) {
-                conn.execute(
-                    "INSERT OR IGNORE INTO offered_programs (path_key) VALUES (?1)",
-                    [path_key(program.trim())],
-                )?;
-            }
-            let sessions: Vec<String> = {
-                let mut stmt = conn.prepare(
-                    "SELECT id FROM sessions WHERE game_id = ?1 ORDER BY started_at_wall",
-                )?;
-                let rows = stmt.query_map([game_id], |row| row.get(0))?;
-                rows.collect::<rusqlite::Result<_>>()?
-            };
-            for session_id in &sessions {
-                integrity::ledger::record_removed(conn, session_id, "game_deleted")?;
-            }
-            deleted |= conn.execute("DELETE FROM games WHERE id = ?1", [game_id])? > 0;
+        let sessions: Vec<String> = {
+            let mut stmt = conn
+                .prepare("SELECT id FROM sessions WHERE game_id = ?1 ORDER BY started_at_wall")?;
+            let rows = stmt.query_map([game_id], |row| row.get(0))?;
+            rows.collect::<rusqlite::Result<_>>()?
+        };
+        for session_id in &sessions {
+            integrity::ledger::record_removed(conn, session_id, "game_deleted")?;
         }
-        // The events go with the sessions, and the row numbers of the newest
-        // can come back, which remembered checks go by.
-        if deleted {
-            integrity::forget_checks();
-        }
-        Ok(deleted)
-    })
+        deleted |= conn.execute("DELETE FROM games WHERE id = ?1", [game_id])? > 0;
+    }
+    // The events go with the sessions, and the row numbers of the newest
+    // can come back, which remembered checks go by.
+    if deleted {
+        integrity::forget_checks();
+    }
+    Ok(deleted)
 }
 
 /// The games deleting `id` removes: the game and the other installs on this
@@ -408,7 +418,18 @@ pub(crate) fn deleted_with(conn: &rusqlite::Connection, id: &str) -> Result<Vec<
 /// Makes a game count only while no other game runs, or always again. The
 /// rest of its metadata stays as it is.
 pub fn set_steps_aside(db: &Database, id: &str, steps_aside: bool) -> Result<Game> {
-    change_by_player(db, id, |metadata| metadata.steps_aside = steps_aside)
+    db.with_transaction(|conn| set_steps_aside_in(conn, id, steps_aside))
+}
+
+/// `set_steps_aside` on `conn`, as in a transaction of the caller.
+pub(crate) fn set_steps_aside_in(
+    conn: &rusqlite::Connection,
+    id: &str,
+    steps_aside: bool,
+) -> Result<Game> {
+    let game = change_metadata_in(conn, id, |metadata| metadata.steps_aside = steps_aside)?;
+    settings::note_player_change(conn)?;
+    Ok(game)
 }
 
 /// Makes a game one of the player's favorites, or no longer. The rest of

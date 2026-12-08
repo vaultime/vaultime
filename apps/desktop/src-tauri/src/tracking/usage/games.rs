@@ -17,6 +17,7 @@ use crate::db::models::{CreateGame, Game, GameMetadata};
 use crate::db::repo::games;
 use crate::error::Result;
 use crate::integrity;
+use crate::playtime::slices;
 
 /// An app the launcher of the phone shows, as a game it could be.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -197,9 +198,10 @@ pub fn offer(db: &Database, mut apps: Vec<PhoneApp>) -> Result<Vec<PhoneApp>> {
 /// stays the game it is, found in the same transaction that would add it,
 /// so a second tap while the first adds it adds nothing. The games other
 /// devices recorded for the app count as the new game, see
-/// `link_others_in`. Only a game added here links them, so one the player
-/// unlinked stays apart. A cover that cannot be made leaves the game
-/// without one.
+/// `link_others_in`, and where their time falls is worked out in the same
+/// change, so the game comes with it or not at all. Only a game added here
+/// links them, so one the player unlinked stays apart. A cover that cannot
+/// be made leaves the game without one.
 pub fn add(
     db: &Database,
     asset_manager: &AssetManager,
@@ -228,17 +230,15 @@ pub fn add(
             },
         )?;
         let game = games::set_launcher_id_in(conn, &game.id, package)?;
-        let linked = link_others_in(conn, package, &game.id)?;
-        Ok(Ok((game, linked)))
+        if link_others_in(conn, package, &game.id)? > 0 {
+            slices::rebuild_for_game_in(conn, &game.id)?;
+        }
+        Ok(Ok(game))
     })?;
-    let (game, linked) = match added {
+    let game = match added {
         Ok(added) => added,
         Err(known) => return games::get_game(db, &known),
     };
-    // The game is in either way, and a failed rebuild waits for the next start.
-    if linked > 0 {
-        let _ = crate::library::rebuild_linked(db, &game.id);
-    }
     if let Some(png) = png
         && let Err(error) =
             app_icon::add_icon_cover(db, asset_manager, &game.id, icons_dir, package, png)
@@ -366,6 +366,30 @@ mod tests {
         // The usage history of the new phone counts for its own game.
         let found = find(&new.db, DRIFT).unwrap().map(|game| game.id);
         assert_eq!(found, Some(ours));
+    }
+
+    #[test]
+    fn failed_slices_add_no_game() {
+        let old = Pc::phone("old-phone");
+        let theirs = old.pick(DRIFT);
+        old.play(&theirs, 30);
+        let new = Pc::phone("new-phone");
+        restore(&new, &old.back_up());
+        // As when the disk is full.
+        new.db
+            .with_conn(|conn| {
+                conn.execute_batch(
+                    "CREATE TEMP TRIGGER full BEFORE INSERT ON play_slices
+                     BEGIN SELECT RAISE(ABORT, 'disk full'); END;",
+                )?;
+                Ok(())
+            })
+            .unwrap();
+
+        let icons = new.context.app_dir.join("app-icons");
+        assert!(add(&new.db, &new.assets, &icons, DRIFT, "Neon Drift", None).is_err());
+        assert_eq!(shown_of(&new), std::slice::from_ref(&theirs));
+        assert!(links_of(&new).is_empty());
     }
 
     #[test]
