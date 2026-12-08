@@ -247,9 +247,7 @@ fn copy_into(db: &Database, picked: &Path, backup: &Path, take: bool) -> Result<
         )));
     }
     let manifest = read_manifest(backup)?;
-    // Every PC of the folder copies its own there, so one holding nothing
-    // of its own has nothing for the others yet.
-    if !super::holds_own(db)? {
+    if !holds_own_backup(db, &manifest)? {
         return Ok(());
     }
     let own = pc_folder(&root_in(picked), &manifest.source_device_id)?;
@@ -340,6 +338,36 @@ fn copy_into(db: &Database, picked: &Path, backup: &Path, take: bool) -> Result<
     write_pc_file(db, &own, &manifest);
     prune(&own, SYNC_BACKUP_KEEP);
     Ok(())
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Runs on this thread while a copy into the sync folder looks whose
+    /// backup it is, for tests of the locks it holds.
+    static CHECKING: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Whether the backup `manifest` describes goes into the sync folder: one
+/// of the PC this one is now, as a restore may have made it continue as
+/// another one since the backup was picked, whose folder there takes only
+/// its own, and only once this PC holds something of the player's own, as
+/// one holding nothing has nothing for the others yet. Both are read under
+/// the ledger lock, which a takeover holds, so none lands between them.
+fn holds_own_backup(db: &Database, manifest: &LocalBackupManifest) -> Result<bool> {
+    let _ledger = super::ledger_moves(db);
+    #[cfg(test)]
+    if let Some(meanwhile) = CHECKING.with(std::cell::RefCell::take) {
+        meanwhile();
+    }
+    if ledger::this_device()? != manifest.source_device_id {
+        info!(
+            "the backup {} is of another PC than this one is now, so it stays out of the sync folder",
+            manifest.backup_id
+        );
+        return Ok(false);
+    }
+    super::holds_own(db)
 }
 
 /// What `SYNC_PUBLISHED_FILE` holds: the backups this copy of Vaultime put
@@ -1400,6 +1428,51 @@ mod tests {
         laptop.play(&game, 10);
         publish(&laptop.db, &back_up(&laptop)).unwrap();
         assert_eq!(fs::read(&image).unwrap(), b"cover");
+    }
+
+    #[test]
+    fn a_backup_of_the_pc_this_one_was_before_a_takeover_stays_out() {
+        let laptop = Pc::new("laptop");
+        let root = sync_folder(&laptop, &laptop.context.app_dir.join("Dropbox"));
+        played(&laptop);
+        let backup = back_up(&laptop);
+        // A restore made this PC continue as the desktop since, which holds
+        // a change of the player's own.
+        Pc::new("desktop").act();
+        laptop.db.with_conn(settings::note_player_change).unwrap();
+        publish(&laptop.db, &backup).unwrap();
+        assert!(!root.join("laptop").exists());
+        assert!(!root.join("desktop").exists());
+    }
+
+    #[test]
+    fn whose_backup_it_is_is_read_under_the_ledger_lock() {
+        let laptop = Pc::new("laptop");
+        let root = sync_folder(&laptop, &laptop.context.app_dir.join("Dropbox"));
+        played(&laptop);
+        let backup = back_up(&laptop);
+        let (checking, check) = std::sync::mpsc::channel::<()>();
+        let (checked, go_on) = std::sync::mpsc::channel::<()>();
+        std::thread::scope(|scope| {
+            let laptop = &laptop;
+            let backup = &backup;
+            let copy = scope.spawn(move || {
+                laptop.act();
+                CHECKING.with(|hook| {
+                    *hook.borrow_mut() = Some(Box::new(move || {
+                        checking.send(()).unwrap();
+                        let _ = go_on.recv();
+                    }));
+                });
+                publish(&laptop.db, backup)
+            });
+            check.recv().unwrap();
+            let held = laptop.db.ledger_lock().try_lock().is_none();
+            drop(checked);
+            assert!(held, "a takeover may land while the copy looks");
+            copy.join().unwrap().unwrap();
+        });
+        assert_eq!(backups_in(&root.join("laptop")).len(), 1);
     }
 
     #[test]
