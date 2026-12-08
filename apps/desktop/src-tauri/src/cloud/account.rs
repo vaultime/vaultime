@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use zeroize::Zeroizing;
 
-use super::client::{Answer, Refusal, Server};
+use super::client::{Answer, Once, Refusal, Server};
 use super::keys::{
     AccountKey, KdfSettings, KdfWire, PasswordKeys, RecoveryKey, SecretHex, stretch,
 };
@@ -24,7 +24,9 @@ use super::session::{self, Online, Stored, Tokens};
 use crate::backup::crypto::seal_pc_name;
 #[cfg(unix)]
 use crate::constants::PRIVATE_FILE_MODE;
-use crate::constants::{BACKUP_KEY_BYTES, MIN_PASSWORD_CHARS, MIN_PASSWORD_DISTINCT_CHARS};
+use crate::constants::{
+    BACKUP_KEY_BYTES, LOST_ANSWER_RESENDS, MIN_PASSWORD_CHARS, MIN_PASSWORD_DISTINCT_CHARS,
+};
 use crate::error::{Result, VaultimeError};
 use crate::hex;
 use crate::secure_storage::{self, SecretText};
@@ -223,10 +225,13 @@ pub fn new_password_problem(password: &str) -> Option<String> {
     }
 }
 
-// What a change the server makes once says when its answer got lost, as
-// it may have gone through.
-const SIGN_UP_LOST: &str = "the server's answer got lost, so the account may have been made. \
-    Try to sign in with it, and if that works, make a new recovery key.";
+// What a change the server makes once says when its answer got lost and
+// Vaultime could not tell whether it went through.
+const SIGN_UP_UNKNOWN: &str = "the server's answer got lost and the server did not answer \
+    again, so the account may have been made. Try to sign in with it, and if that works, make \
+    a new recovery key.";
+const SIGN_UP_LOST: &str = "the server's answers got lost, and it holds no such account yet. \
+    Pick Create account again once the server answers.";
 const MOVE_LOST: &str = "the server's answer got lost, so the account may have moved. \
     Try again, and if Vaultime says it moved, sign in with the new password and make a new \
     recovery key.";
@@ -234,6 +239,86 @@ const PASSWORD_LOST: &str = "the server's answer got lost, so the password may h
     If the old one no longer works, use the new one.";
 const RECOVERY_KEY_LOST: &str = "the server's answer got lost, so the recovery key you saved \
     may no longer work. Make a new one now.";
+
+/// The keys of a new account, made once, so a change sent again after its
+/// answer got lost sends the same.
+struct NewAccount {
+    key: AccountKey,
+    recovery: RecoveryKey,
+    settings: KdfSettings,
+    keys: PasswordKeys,
+}
+
+impl NewAccount {
+    fn new(password: &str, legacy: Option<&[u8; BACKUP_KEY_BYTES]>) -> Result<Self> {
+        if let Some(problem) = new_password_problem(password) {
+            return Err(VaultimeError::Invalid(problem));
+        }
+        let settings = KdfSettings::new()?;
+        Ok(Self {
+            keys: stretch(password, &settings)?,
+            settings,
+            key: match legacy {
+                Some(legacy) => AccountKey::keeping(legacy)?,
+                None => AccountKey::new()?,
+            },
+            recovery: RecoveryKey::new()?,
+        })
+    }
+
+    fn body<'a>(&self, device: &'a ThisDevice) -> Result<NewKeys<'a>> {
+        Ok(NewKeys {
+            kdf: self.settings.wire(),
+            login_key: SecretHex::of(&self.keys.login_key),
+            recovery_login_key: SecretHex::of(&*self.recovery.login_key()),
+            password_wrap: self.key.wrap_with_password(&self.keys, &self.settings)?,
+            recovery_wrap: self.key.wrap_with_recovery(&self.recovery)?,
+            key_id: self.key.key_id(),
+            signing_key: hex::encode(self.key.signing_key().verifying_key().as_bytes()),
+            device: device.body(&self.key)?,
+        })
+    }
+
+    /// Whether the account `username` on `server` has these keys, by the
+    /// random salt of their password, which the server names for it.
+    fn landed(&self, server: &Server, username: &str) -> Landed {
+        landed(server, username, &self.settings)
+    }
+
+    /// Signs this device in to the account these keys made.
+    fn sign_in(&self, server: &Server, username: &str, device: &ThisDevice) -> Result<()> {
+        let reply = log_in_with(server, username, &self.keys)?;
+        open_and_register(server, &reply, &self.keys, &self.settings, device)
+    }
+}
+
+/// Whether a change whose answer got lost went through, as the server
+/// tells when asked.
+enum Landed {
+    Yes,
+    No,
+    Unknown,
+}
+
+/// Whether the password of the account `username` is stretched with
+/// `settings`, whose salt is random, so only a change this device made
+/// names it.
+fn landed(server: &Server, username: &str, settings: &KdfSettings) -> Landed {
+    let named: Result<KdfWire> = server.call(
+        Method::POST,
+        "/v2/auth/params",
+        None,
+        Some(&json!({ "username": username })),
+    );
+    match named {
+        Ok(wire) if wire.salt.eq_ignore_ascii_case(&settings.wire().salt) => Landed::Yes,
+        Ok(_) => Landed::No,
+        Err(error) => {
+            log::warn!("could not ask whether a change went through: {error}");
+            Landed::Unknown
+        }
+    }
+}
 
 /// Makes an account with new keys and signs this device in. Returns the
 /// recovery key to show once.
@@ -246,24 +331,45 @@ pub fn sign_up(
 ) -> Result<String> {
     store_answers()?;
     let server = Server::new(address)?;
-    let key = AccountKey::new()?;
-    let recovery = RecoveryKey::new()?;
+    let username = username.trim();
+    let signup_code = signup_code.map(str::trim).filter(|code| !code.is_empty());
+    let account = NewAccount::new(password, None)?;
     let body = SignUp {
-        keys: new_keys(&key, &recovery, password, device)?,
-        username: username.trim(),
-        signup_code: signup_code.map(str::trim).filter(|code| !code.is_empty()),
+        keys: account.body(device)?,
+        username,
+        signup_code,
     };
-    let reply: SessionReply = server
-        .self_signed(
+    let signer = account.key.signing_key();
+    for sent in 0..=LOST_ANSWER_RESENDS {
+        let once = server.self_signed(
             "/v2/auth/signup",
             None,
             &body,
-            ("vaultime signup v1", &key.signing_key()),
-        )?
-        .or_lost(SIGN_UP_LOST)?
-        .map_err(Refusal::into_error)?;
-    keep_session(&server, reply, &key)?;
-    Ok(recovery.display())
+            ("vaultime signup v1", &signer),
+        )?;
+        let landed = match once {
+            Once::Answered(Ok(reply)) => {
+                keep_session(&server, reply, &account.key)?;
+                return Ok(account.recovery.display());
+            }
+            // The first may have come through late.
+            Once::Answered(Err(refusal)) if sent > 0 => match account.landed(&server, username) {
+                Landed::Yes => Landed::Yes,
+                _ => return Err(refusal.into_error()),
+            },
+            Once::Answered(Err(refusal)) => return Err(refusal.into_error()),
+            Once::Lost(_) => account.landed(&server, username),
+        };
+        match landed {
+            Landed::Yes => {
+                account.sign_in(&server, username, device)?;
+                return Ok(account.recovery.display());
+            }
+            Landed::No => {}
+            Landed::Unknown => return Err(VaultimeError::Offline(SIGN_UP_UNKNOWN.into())),
+        }
+    }
+    Err(VaultimeError::Offline(SIGN_UP_LOST.into()))
 }
 
 /// The keys of a new account, as a sign-up and a move from 0.7 send them.
@@ -810,7 +916,7 @@ mod tests {
     use serde_json::Value;
     use sha2::{Digest, Sha256};
 
-    use super::super::fake::{NO_ANSWER, serve};
+    use super::super::fake::{NO_ANSWER, Request, serve, serve_fn};
     use super::*;
 
     const PASSWORD: &str = "correct horse battery staple";
@@ -1167,20 +1273,6 @@ mod tests {
             assert!(error.to_string().contains(what), "{error}");
         };
 
-        let (address, served) = serve(vec![lost(), ("504 Gateway Timeout", String::new())]);
-        says(
-            sign_up(&address, "anna", PASSWORD, None, &device()).unwrap_err(),
-            "account may have been made",
-        );
-        // A proxy that gave up waiting for the server counts too.
-        let error = sign_up(&address, "anna", PASSWORD, None, &device()).unwrap_err();
-        assert!(
-            error.to_string().contains("account may have been made"),
-            "{error}"
-        );
-        served.join().unwrap();
-        assert_eq!(session::kept().unwrap(), None);
-
         let key = AccountKey::new().unwrap();
         let settings = KdfSettings::new().unwrap();
         let (address, served) = serve(vec![
@@ -1219,6 +1311,86 @@ mod tests {
         );
         served.join().unwrap();
         assert!(old_account().unwrap().is_some());
+    }
+
+    /// Answers a sign-up the server made whose answer got lost, by what
+    /// its first request sent: `probes` times the settings of its password,
+    /// then a sign-in with its wrap and the session of its device. `before`
+    /// answers the requests that come first.
+    fn made_account(
+        before: Vec<&'static str>,
+        probes: usize,
+    ) -> impl FnMut(&[Request]) -> (&'static str, String) {
+        move |requests| {
+            let sent = requests[0].json();
+            let index = requests.len() - 1;
+            let Some(after) = index.checked_sub(before.len()) else {
+                return (before[index], String::new());
+            };
+            if after < probes {
+                return ("200 OK", sent["kdf"].to_string());
+            }
+            if after > probes {
+                return ("200 OK", session_reply("anna"));
+            }
+            let login = json!({
+                "challenge": "c1",
+                "password_wrap": sent["password_wrap"],
+                "key_id": sent["key_id"],
+            });
+            ("200 OK", login.to_string())
+        }
+    }
+
+    /// Checks that `shown` is the recovery key of the account the first
+    /// request of `requests` made, and that this device is signed in to it.
+    fn signed_up_with(shown: &str, requests: &[Request]) {
+        let sent = requests[0].json();
+        let opened = AccountKey::open_recovery_wrap(
+            sent["recovery_wrap"].as_str().unwrap(),
+            &RecoveryKey::parse(shown).unwrap(),
+            sent["key_id"].as_str().unwrap(),
+        );
+        assert!(opened == Some(session::Online::open().unwrap().key));
+    }
+
+    #[test]
+    fn lost_sign_up_signs_in() {
+        // A proxy that gave up waiting for the server's answer.
+        let (address, served) = serve_fn(4, made_account(vec!["504 Gateway Timeout"], 1));
+        let shown = sign_up(&address, "anna", PASSWORD, None, &device()).unwrap();
+        let requests = served.join().unwrap();
+        assert!(requests[1].head.starts_with("POST /v2/auth/params "));
+        assert!(requests[3].head.starts_with("POST /v2/devices/register "));
+        signed_up_with(&shown, &requests);
+    }
+
+    #[test]
+    fn lost_sign_up_sent_again() {
+        let made_up =
+            json!({ "salt": "ab".repeat(16), "memory_kib": 65536, "passes": 3, "lanes": 4 });
+        let (address, served) = serve(vec![
+            (NO_ANSWER, String::new()),
+            ("200 OK", made_up.to_string()),
+            ("201 Created", session_reply("anna")),
+        ]);
+        let shown = sign_up(&address, "anna", PASSWORD, None, &device()).unwrap();
+        let requests = served.join().unwrap();
+        let (first, again) = (requests[0].json(), requests[2].json());
+        assert_eq!(
+            (&again["kdf"], &again["key_id"]),
+            (&first["kdf"], &first["key_id"])
+        );
+        signed_up_with(&shown, &requests);
+    }
+
+    #[test]
+    fn unknown_sign_up_says_so() {
+        let (address, served) = serve(vec![(NO_ANSWER, String::new()), (NO_ANSWER, String::new())]);
+        let error = sign_up(&address, "anna", PASSWORD, None, &device()).unwrap_err();
+        assert!(error.to_string().contains("may have been made"), "{error}");
+        assert_eq!(served.join().unwrap().len(), 2);
+        assert_eq!(session::kept().unwrap(), None);
     }
 
     #[test]

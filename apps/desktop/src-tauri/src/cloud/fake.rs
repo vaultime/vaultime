@@ -64,6 +64,41 @@ fn bodies(answers: Vec<(&'static str, String)>) -> Vec<(&'static str, Vec<u8>)> 
         .collect()
 }
 
+/// Like `serve`, answering each of `count` requests with what `answer`
+/// makes of it and those before, as for an answer that names what an
+/// earlier request sent.
+pub fn serve_fn(
+    count: usize,
+    mut answer: impl FnMut(&[Request]) -> (&'static str, String) + Send + 'static,
+) -> (String, thread::JoinHandle<Vec<Request>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = format!("http://{}", listener.local_addr().unwrap());
+    let served = thread::spawn(move || {
+        let mut requests = Vec::new();
+        for _ in 0..count {
+            let (mut stream, _) = listener.accept().unwrap();
+            requests.push(read_request(&mut stream));
+            let (status, body) = answer(&requests);
+            write_answer(&mut stream, status, body.as_bytes());
+        }
+        requests
+    });
+    (address, served)
+}
+
+/// Writes the answer `status` with `body`, or hangs up for `NO_ANSWER`.
+fn write_answer(stream: &mut impl Write, status: &str, body: &[u8]) {
+    if status != NO_ANSWER {
+        write!(
+            stream,
+            "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        )
+        .unwrap();
+        stream.write_all(body).unwrap();
+    }
+}
+
 fn answer(
     answers: impl FnOnce(&str) -> Vec<(&'static str, Vec<u8>)>,
     mut meanwhile: impl FnMut(usize) + Send + 'static,
@@ -79,15 +114,7 @@ fn answer(
                 let (mut stream, _) = listener.accept().unwrap();
                 let request = read_request(&mut stream);
                 meanwhile(index);
-                if status != NO_ANSWER {
-                    write!(
-                        stream,
-                        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                        body.len()
-                    )
-                    .unwrap();
-                    stream.write_all(&body).unwrap();
-                }
+                write_answer(&mut stream, status, &body);
                 request
             })
             .collect()

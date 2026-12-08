@@ -959,6 +959,9 @@ pub const SIGN_IN_VERSION: u32 = 2;
 /// that runs ahead of the server's drops none early. Same as
 /// `REFRESH_TOKEN_TTL_DAYS` in the API's `constants.rs`.
 pub const SIGN_OUT_RETRY_DAYS: i64 = 30;
+/// How often a change the server makes once is sent again right away, once
+/// its answer got lost and the server says it did not make it.
+pub const LOST_ANSWER_RESENDS: usize = 1;
 /// A cloud token that runs out sooner than this is renewed before a request.
 pub const TOKEN_RENEWAL_MARGIN_SECS: i64 = 60;
 /// Digits both screens show when a phone joins by QR code, for the player

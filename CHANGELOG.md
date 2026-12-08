@@ -71,6 +71,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A failed merge from the cloud shows.** When bringing in the newer cloud backups of your other devices failed, only the log said so. The Cloud page now says why, as for the automatic backup, until one gets through.
 - **Fewer copies of keys in memory.** Vaultime wipes the copies it makes of the account's key, the recovery key, the keys your password gives and the backup key of 0.7 once it is done with them, and the memory that stretched your password.
 - **A proxy that gives up counts as a lost answer.** When a proxy in front of the server gave up waiting for it during a sign-up, the move of an account or a change of the password or the recovery key, the app took that for a refusal, though the server may have made the change. It now says that the change may have gone through.
+- **A lost answer no longer loses a new account.** When the server's answer to a sign-up got lost, the app only said the account might exist, and its recovery key was never shown, even when the server had made it. Vaultime now asks the server whether it made the account and signs in to it or sends it again.
 
 ### Backups
 

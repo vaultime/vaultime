@@ -131,6 +131,8 @@ On the Cloud page, type the address of the server under **Your server** and pick
 
 Vaultime then shows your recovery key once. Copy it or save it as a file, keep it where only you can reach it, and tick that you did. With it you can set a new password when you forget yours. On Windows and a phone the window stays out of screenshots, recordings and shared screens while it shows the key. Elsewhere, or when that fails, the key stays hidden until you pick **Show anyway**, and **Copy** and **Save as file** work meanwhile.
 
+When the server's answer to **Create account** gets lost, Vaultime asks the server whether it made the account. If it did, Vaultime signs in to it, and if it did not, Vaultime sends the same account once more. When the server does not answer that either, Vaultime says the account may have been made: try to sign in with it, and if that works, make a new recovery key.
+
 > [!CAUTION]
 > Your password, your recovery key and the devices signed in to your account are the only ways into your cloud backups. A new password or recovery key needs the current password, also on a signed-in device, so whoever reaches your unlocked PC cannot lock you out. Nobody else can let you in, whoever runs the server included. Your local backups depend on none of them.
 
