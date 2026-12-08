@@ -346,8 +346,9 @@ Core entities: `Game`, `GameAsset`, `Session`, `SessionEvent`, `Device`,
   15 minutes, tagged with a key of both static keys and where they went
   (`find.rs`). The host hears on every address while a guest is paired,
   reads a probe only as sent to its own addresses at home or their
-  broadcasts and answers only from its private address with a default
-  route (`answer.rs`). It takes
+  broadcasts and since it began to hear, by the second the probe names, so
+  one recorded before a restart gets no second answer, and answers only
+  from its private address with a default route (`answer.rs`). It takes
   connections only at the address of an open code and for
   `PAIRING_ANSWERED_SECS` at one it answered from, each time on a new port
   of that range (`listener.rs`). It lets a pairing in only while a code is

@@ -19,18 +19,23 @@
 //! make the host answer and spend its answers, which holds syncs up but
 //! lets no one in, as the handshake with the pinned keys decides. An epoch
 //! is the Unix time in seconds divided by `PAIRING_FIND_EPOCH_SECS`, and
-//! goes into a tag as eight bytes, big-endian. Each tag is HMAC-SHA256 under the find
-//! key of a label, the epoch and what follows them below.
+//! goes into a tag as eight bytes, big-endian. Each tag is HMAC-SHA256 under
+//! the find key of a label, the epoch and what follows them below.
 //!
 //! - The port of an epoch: `PAIRING_DYNAMIC_PORT_LOWEST` plus the first two
 //!   bytes of the tag of `PORT_LABEL`, big-endian, modulo the size of the
 //!   range.
 //! - A probe, `MESSAGE_BYTES` long: a random nonce of `NONCE_BYTES`, the
-//!   tag of `PROBE_LABEL`, the nonce and the IPv4 address it goes to in four
-//!   bytes, and random bytes to the end. The host reads it only for an
-//!   address of its own at home or the broadcast of its network there, so a
-//!   probe that went to an address the host had before, which another
-//!   device may hold now, gets an answer nowhere.
+//!   tag of `PROBE_LABEL`, the nonce, the IPv4 address it goes to in four
+//!   bytes and the second it was sent in eight, Unix time, big-endian, then
+//!   that second masked with the first eight bytes of the tag of
+//!   `TIME_LABEL` and the nonce, and random bytes to the end. Its second
+//!   lies in its epoch. The host reads it only for an address of its own at
+//!   home or the broadcast of its network there, so a probe that went to an
+//!   address the host had before, which another device may hold now, gets
+//!   an answer nowhere. It answers only a probe sent since it began to hear,
+//!   as it keeps the nonces it answered only in memory, so a probe someone
+//!   recorded before the host started again gets no second answer.
 //! - An answer, as long: a random nonce of its own, the port masked with
 //!   the first two bytes of the tag of `MASK_LABEL` and both nonces, the
 //!   probe's first, the tag of `ANSWER_LABEL`, both nonces, the IPv4
@@ -62,6 +67,7 @@ use crate::error::{Result, VaultimeError};
 const KEY_LABEL: &[u8] = b"vaultime find key 1";
 const PORT_LABEL: &[u8] = b"vaultime find port 1";
 const PROBE_LABEL: &[u8] = b"vaultime find probe 1";
+const TIME_LABEL: &[u8] = b"vaultime find time 1";
 const MASK_LABEL: &[u8] = b"vaultime find mask 1";
 const ANSWER_LABEL: &[u8] = b"vaultime find answer 1";
 const GATE_LABEL: &[u8] = b"vaultime find gate 1";
@@ -71,9 +77,10 @@ pub const MESSAGE_BYTES: usize = 64;
 const NONCE_BYTES: usize = 16;
 const TAG_BYTES: usize = 32;
 const PORT_BYTES: usize = 2;
+const TIME_BYTES: usize = 8;
 /// The length of a gate.
 pub const GATE_BYTES: usize = NONCE_BYTES + TAG_BYTES;
-const _: () = assert!(NONCE_BYTES + TAG_BYTES <= MESSAGE_BYTES);
+const _: () = assert!(NONCE_BYTES + TAG_BYTES + TIME_BYTES <= MESSAGE_BYTES);
 const _: () = assert!(NONCE_BYTES + PORT_BYTES + TAG_BYTES <= MESSAGE_BYTES);
 const PORT_SPAN: u32 = PAIRING_DYNAMIC_PORT_HIGHEST as u32 - PAIRING_DYNAMIC_PORT_LOWEST as u32 + 1;
 // Two bytes modulo the span make every port as likely.
@@ -111,10 +118,26 @@ pub fn bind_dynamic<T>(mut bind: impl FnMut(u16) -> io::Result<T>) -> io::Result
     Err(failed)
 }
 
-/// The epoch at `now`. A clock before 1970 counts as the first.
-pub fn epoch_at(now: SystemTime) -> u64 {
+/// The second of Unix time at `now`. A clock before 1970 counts as its
+/// first.
+pub fn second_at(now: SystemTime) -> u64 {
     now.duration_since(UNIX_EPOCH)
-        .map_or(0, |since| since.as_secs() / PAIRING_FIND_EPOCH_SECS)
+        .map_or(0, |since| since.as_secs())
+}
+
+/// The epoch of the second `second` of Unix time.
+pub fn epoch_of(second: u64) -> u64 {
+    second / PAIRING_FIND_EPOCH_SECS
+}
+
+/// The first second of `epoch`.
+pub fn second_of_epoch(epoch: u64) -> u64 {
+    epoch.saturating_mul(PAIRING_FIND_EPOCH_SECS)
+}
+
+/// The epoch at `now`.
+pub fn epoch_at(now: SystemTime) -> u64 {
+    epoch_of(second_at(now))
 }
 
 /// The epochs a host in `epoch` hears in: the one before, its own and the
@@ -183,31 +206,50 @@ impl FindKey {
         dynamic_port([tag[0], tag[1]])
     }
 
-    fn probe_mac(&self, epoch: u64, nonce: &Nonce, to: Ipv4Addr) -> Hmac<Sha256> {
+    fn probe_mac(&self, epoch: u64, nonce: &Nonce, to: Ipv4Addr, sent: u64) -> Hmac<Sha256> {
         let mut mac = self.mac(PROBE_LABEL, epoch);
         mac.update(nonce);
         mac.update(&to.octets());
+        mac.update(&sent.to_be_bytes());
         mac
     }
 
-    /// A new probe of `epoch` to `to` and its nonce.
-    pub fn probe(&self, epoch: u64, to: Ipv4Addr) -> Result<(Nonce, Message)> {
+    fn time_mask(&self, epoch: u64, nonce: &Nonce) -> u64 {
+        let mut mac = self.mac(TIME_LABEL, epoch);
+        mac.update(nonce);
+        let tag = mac.finalize().into_bytes();
+        u64::from_be_bytes(tag[..TIME_BYTES].try_into().expect("eight bytes"))
+    }
+
+    /// A new probe sent at the second `sent` of Unix time to `to`, of the
+    /// epoch of that second, and its nonce.
+    pub fn probe(&self, sent: u64, to: Ipv4Addr) -> Result<(Nonce, Message)> {
+        let epoch = epoch_of(sent);
         let mut message = random()?;
         let nonce: Nonce = message[..NONCE_BYTES].try_into().expect("a nonce's length");
-        let tag = self.probe_mac(epoch, &nonce, to).finalize().into_bytes();
-        message[NONCE_BYTES..][..TAG_BYTES].copy_from_slice(&tag);
+        let tag = self
+            .probe_mac(epoch, &nonce, to, sent)
+            .finalize()
+            .into_bytes();
+        let masked = sent ^ self.time_mask(epoch, &nonce);
+        let rest = &mut message[NONCE_BYTES..];
+        rest[..TAG_BYTES].copy_from_slice(&tag);
+        rest[TAG_BYTES..][..TIME_BYTES].copy_from_slice(&masked.to_be_bytes());
         Ok((nonce, message))
     }
 
-    /// The nonce of `data` when it is a probe of this pairing in `epoch`
-    /// sent to `to`.
-    pub fn read_probe(&self, epoch: u64, to: Ipv4Addr, data: &[u8]) -> Option<Nonce> {
+    /// The nonce of `data` and the second it was sent when it is a probe of
+    /// this pairing in `epoch` sent to `to`.
+    pub fn read_probe(&self, epoch: u64, to: Ipv4Addr, data: &[u8]) -> Option<(Nonce, u64)> {
         let message: &Message = data.try_into().ok()?;
         let nonce: Nonce = message[..NONCE_BYTES].try_into().ok()?;
-        self.probe_mac(epoch, &nonce, to)
-            .verify_slice(&message[NONCE_BYTES..][..TAG_BYTES])
+        let rest = &message[NONCE_BYTES..];
+        let masked = u64::from_be_bytes(rest[TAG_BYTES..][..TIME_BYTES].try_into().ok()?);
+        let sent = masked ^ self.time_mask(epoch, &nonce);
+        self.probe_mac(epoch, &nonce, to, sent)
+            .verify_slice(&rest[..TAG_BYTES])
             .ok()?;
-        Some(nonce)
+        (epoch_of(sent) == epoch).then_some((nonce, sent))
     }
 
     fn mask(&self, epoch: u64, probe: &Nonce, own: &[u8]) -> u16 {
@@ -319,6 +361,8 @@ mod tests {
     use super::*;
 
     const EPOCH: u64 = 1_965_000;
+    /// A second in `EPOCH`.
+    const SENT: u64 = EPOCH * PAIRING_FIND_EPOCH_SECS + 7;
     const HOST: Ipv4Addr = Ipv4Addr::new(192, 168, 1, 20);
     const AT: SocketAddrV4 = SocketAddrV4::new(HOST, 51_234);
     const BROADCAST: Ipv4Addr = Ipv4Addr::new(192, 168, 1, 255);
@@ -356,7 +400,7 @@ mod tests {
         // Thirty-two random bytes agree by chance at one place in 2^248.
         let key = key();
         let probes: Vec<(Nonce, Message)> =
-            (0..32).map(|_| key.probe(EPOCH, HOST).unwrap()).collect();
+            (0..32).map(|_| key.probe(SENT, HOST).unwrap()).collect();
         let messages: Vec<Message> = probes.iter().map(|(_, probe)| *probe).collect();
         assert_eq!(fixed_place(&messages), None);
         let answers: Vec<Message> = probes
@@ -374,19 +418,24 @@ mod tests {
     #[test]
     fn a_probe_reads_only_with_its_key_and_epoch_where_it_went() {
         let key = key();
-        let (nonce, probe) = key.probe(EPOCH, HOST).unwrap();
-        assert_eq!(key.read_probe(EPOCH, HOST, &probe), Some(nonce));
+        let (nonce, probe) = key.probe(SENT, HOST).unwrap();
+        assert_eq!(key.read_probe(EPOCH, HOST, &probe), Some((nonce, SENT)));
         assert_eq!(other().read_probe(EPOCH, HOST, &probe), None);
         assert_eq!(key.read_probe(EPOCH + 1, HOST, &probe), None);
         // Read for another address, as when it went to one the host had.
         assert_eq!(key.read_probe(EPOCH, BROADCAST, &probe), None);
-        let (nonce, sent) = key.probe(EPOCH, BROADCAST).unwrap();
-        assert_eq!(key.read_probe(EPOCH, BROADCAST, &sent), Some(nonce));
+        let (nonce, sent) = key.probe(SENT, BROADCAST).unwrap();
+        assert_eq!(key.read_probe(EPOCH, BROADCAST, &sent), Some((nonce, SENT)));
         let short = &probe[..MESSAGE_BYTES - 1];
         assert_eq!(key.read_probe(EPOCH, HOST, short), None);
         let mut longer = probe.to_vec();
         longer.push(0);
         assert_eq!(key.read_probe(EPOCH, HOST, &longer), None);
+        // Its second changed on the way, as by one who would make an old
+        // probe look new.
+        let mut later = probe;
+        later[NONCE_BYTES + TAG_BYTES + TIME_BYTES - 1] ^= 1;
+        assert_eq!(key.read_probe(EPOCH, HOST, &later), None);
         for place in [0, NONCE_BYTES, NONCE_BYTES + TAG_BYTES - 1] {
             let mut changed = probe;
             changed[place] ^= 1;
@@ -397,7 +446,7 @@ mod tests {
     #[test]
     fn an_answer_names_the_port_only_to_its_probe_from_where_it_came() {
         let key = key();
-        let (nonce, probe) = key.probe(EPOCH, HOST).unwrap();
+        let (nonce, probe) = key.probe(SENT, HOST).unwrap();
         let (answered, answer) = key.answer(EPOCH, &nonce, AT).unwrap();
         assert_eq!(answered.at, AT);
         assert_eq!(
@@ -408,7 +457,7 @@ mod tests {
         // send the guest elsewhere.
         let elsewhere = Ipv4Addr::new(192, 168, 1, 66);
         assert_eq!(key.read_answer(EPOCH, &nonce, elsewhere, &answer), None);
-        let (other_nonce, _) = key.probe(EPOCH, HOST).unwrap();
+        let (other_nonce, _) = key.probe(SENT, HOST).unwrap();
         assert_eq!(key.read_answer(EPOCH, &other_nonce, HOST, &answer), None);
         assert_eq!(key.read_answer(EPOCH + 1, &nonce, HOST, &answer), None);
         assert_eq!(other().read_answer(EPOCH, &nonce, HOST, &answer), None);
@@ -428,7 +477,7 @@ mod tests {
     #[test]
     fn a_gate_opens_only_the_connection_its_answer_led_to() {
         let key = key();
-        let (nonce, _) = key.probe(EPOCH, HOST).unwrap();
+        let (nonce, _) = key.probe(SENT, HOST).unwrap();
         let (answered, answer) = key.answer(EPOCH, &nonce, AT).unwrap();
         let read = key.read_answer(EPOCH, &nonce, HOST, &answer).unwrap();
         let gate = key.gate(&read);
@@ -529,6 +578,8 @@ mod tests {
         assert_eq!(epoch_at(almost), EPOCH);
         assert_eq!(epoch_at(almost + Duration::from_secs(1)), EPOCH + 1);
         assert_eq!(epoch_at(UNIX_EPOCH - Duration::from_secs(1)), 0);
+        assert_eq!(second_at(start), EPOCH * PAIRING_FIND_EPOCH_SECS);
+        assert_eq!(epoch_of(SENT), EPOCH);
         assert_eq!(around(EPOCH), [EPOCH - 1, EPOCH, EPOCH + 1]);
         assert_eq!(around(0), [0, 0, 1]);
     }

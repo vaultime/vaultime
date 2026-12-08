@@ -7,8 +7,9 @@
 //! pairing and epoch heard on its port and each address it may have gone
 //! to, and nothing else: no read of the credential store, no answer and no
 //! line in the log. Only a probe sent to one of the host's addresses at home
-//! or the broadcast of its network passes. A probe that passes is answered
-//! only from home, once by its nonce, a pairing at one address once in
+//! or the broadcast of its network passes, and only one sent since the host
+//! began to hear, as its nonces live only as long. A probe that passes is
+//! answered only from home, once by its nonce, a pairing at one address once in
 //! `PAIRING_FIND_REPEAT_MS`, at most `PAIRING_FIND_ANSWERS` times in
 //! `PAIRING_FIND_WINDOW_SECS` and only from an address of the host's in a
 //! network at home, which its answer names.
@@ -85,6 +86,9 @@ pub(super) enum Reply {
 /// What the host answered lately.
 #[derive(Default)]
 pub(super) struct Answers {
+    /// The second of Unix time the host began to hear at, before which it
+    /// answers no probe, as it noted no nonce of one.
+    since: u64,
     /// When the answers counted now began, and how many there were.
     counted: Option<(Instant, u32)>,
     /// The nonces of the probes that passed their tag, with their epoch, so a
@@ -98,6 +102,14 @@ pub(super) struct Answers {
 }
 
 impl Answers {
+    /// The answers of a host that began to hear at the second `since`.
+    pub(super) fn since(since: u64) -> Self {
+        Self {
+            since,
+            ..Self::default()
+        }
+    }
+
     /// The reply to `data` from `source` at `now` on a port where `heard`
     /// come, none for anything but a new probe of one of them from home,
     /// sent to one of the addresses `to`, within the limits. `here` gives the
@@ -123,7 +135,8 @@ impl Answers {
         let (key, epoch, nonce) = heard.iter().find_map(|(key, epoch)| {
             to.iter()
                 .find_map(|to| key.read_probe(*epoch, *to, data))
-                .map(|nonce| (*key, *epoch, nonce))
+                .filter(|(_, sent)| *sent >= self.since)
+                .map(|(nonce, _)| (*key, *epoch, nonce))
         })?;
         // Noted before anything else, so no probe passes twice, not even
         // one held back for the limit or for a move.
@@ -209,15 +222,16 @@ fn open(bind_to: Ipv4Addr, port: u16, registry: &Registry) -> io::Result<UdpSock
 }
 
 impl Answerer {
-    /// Hears on `bind_to`, nothing until the first refresh.
-    pub fn new(bind_to: Ipv4Addr) -> Self {
+    /// Hears on `bind_to` from the second `since` of Unix time on, nothing
+    /// until the first refresh.
+    pub fn new(bind_to: Ipv4Addr, since: u64) -> Self {
         Self {
             bind_to,
             keys: Vec::new(),
             epoch: None,
             sockets: BTreeMap::new(),
             skipped: BTreeSet::new(),
-            answers: Answers::default(),
+            answers: Answers::since(since),
             buffer: vec![0; DATAGRAM_BYTES],
         }
     }
@@ -361,6 +375,7 @@ pub(super) mod tests {
     use mio::{Events, Poll};
 
     use super::*;
+    use crate::pairing::find::second_of_epoch;
     use crate::pairing::wire::KEY_BYTES;
 
     const EPOCH: u64 = 1_965_000;
@@ -371,6 +386,11 @@ pub(super) mod tests {
     pub(in crate::pairing) const PORT: u16 = 51_234;
     /// How long a test waits for an answer it should not get.
     pub(in crate::pairing) const QUIET: Duration = Duration::from_millis(100);
+
+    /// The first second of `epoch`, which a test's probe of it is sent at.
+    pub(in crate::pairing) fn second_of(epoch: u64) -> u64 {
+        second_of_epoch(epoch)
+    }
 
     /// The find key of a test's guest. Tests run side by side on loopback,
     /// so each one takes keys of its own, whose ports differ.
@@ -406,9 +426,16 @@ pub(super) mod tests {
     }
 
     impl Host {
+        /// A host that began to hear in the epoch before `epoch`, so it
+        /// hears probes of every epoch it may.
         pub fn new(keys: &[FindKey], epoch: u64) -> Self {
+            Self::since(keys, epoch, second_of(epoch - 1))
+        }
+
+        /// A host that began to hear at the second `since`.
+        pub fn since(keys: &[FindKey], epoch: u64, since: u64) -> Self {
             let poll = Poll::new().unwrap();
-            let mut answerer = Answerer::new(Ipv4Addr::LOCALHOST);
+            let mut answerer = Answerer::new(Ipv4Addr::LOCALHOST, since);
             answerer.refresh(poll.registry(), keys, epoch);
             Self {
                 poll,
@@ -475,7 +502,7 @@ pub(super) mod tests {
         let key = guest(2);
         let epoch = free_epoch(&[key]);
         let mut host = Host::new(&[key], epoch);
-        let (nonce, probe) = key.probe(epoch, Ipv4Addr::LOCALHOST).unwrap();
+        let (nonce, probe) = key.probe(second_of(epoch), Ipv4Addr::LOCALHOST).unwrap();
         let device = send(&[(key.port(epoch), probe)]);
         let hearing = host.answer();
         let answers = heard(&device, QUIET);
@@ -498,7 +525,10 @@ pub(super) mod tests {
         let mut noise = [0; MESSAGE_BYTES];
         getrandom::fill(&mut noise).unwrap();
         let device = send(&[
-            (key.port(epoch), guest(4).probe(epoch, LOOPBACK).unwrap().1),
+            (
+                key.port(epoch),
+                guest(4).probe(second_of(epoch), LOOPBACK).unwrap().1,
+            ),
             (key.port(epoch), noise),
             (key.port(epoch), [0; MESSAGE_BYTES]),
         ]);
@@ -522,7 +552,8 @@ pub(super) mod tests {
             // address only once in a while.
             let mut host = Host::new(&[key], epoch);
             // A guest sends in its own epoch alone.
-            let device = send(&[(key.port(off), key.probe(off, LOOPBACK).unwrap().1)]);
+            let probe = key.probe(second_of(off), LOOPBACK).unwrap().1;
+            let device = send(&[(key.port(off), probe)]);
             host.answer();
             assert_eq!(heard(&device, QUIET).len(), answered, "a guest in {off}");
         }
@@ -547,7 +578,7 @@ pub(super) mod tests {
         );
         assert_eq!(host.answerer.sockets[&first.port(epoch)].pairs.len(), 2);
         for (key, other) in [(first, second), (second, first)] {
-            let (nonce, probe) = key.probe(epoch, LOOPBACK).unwrap();
+            let (nonce, probe) = key.probe(second_of(epoch), LOOPBACK).unwrap();
             let device = send(&[(key.port(epoch), probe)]);
             host.answer();
             let answers = heard(&device, QUIET);
@@ -573,7 +604,7 @@ pub(super) mod tests {
         );
         let device = send(&[(
             removed.port(epoch),
-            removed.probe(epoch, LOOPBACK).unwrap().1,
+            removed.probe(second_of(epoch), LOOPBACK).unwrap().1,
         )]);
         host.answer();
         assert!(heard(&device, QUIET).is_empty());
@@ -621,7 +652,7 @@ pub(super) mod tests {
         source: SocketAddr,
         now: Instant,
     ) -> Option<Reply> {
-        let (_, probe) = key.probe(EPOCH, HOME).unwrap();
+        let (_, probe) = key.probe(second_of(EPOCH), HOME).unwrap();
         answers.reply(
             &[(key, EPOCH)],
             &probe,
@@ -648,7 +679,7 @@ pub(super) mod tests {
         ] {
             assert_eq!(reply(&mut answers, key, at(away), now), None, "{away}");
         }
-        let (_, probe) = key.probe(EPOCH, HOME).unwrap();
+        let (_, probe) = key.probe(second_of(EPOCH), HOME).unwrap();
         let moved = answers.reply(&heard, &probe, home, &[HOME], now, |_| None, |_| Some(PORT));
         assert_eq!(moved, Some(Reply::Moved));
         for source in ["10.0.0.4:1", "169.254.3.4:1", "127.0.0.1:1"] {
@@ -677,7 +708,7 @@ pub(super) mod tests {
         let mut answers = Answers::default();
         let now = Instant::now();
         let home = at("192.168.1.30:50000");
-        let (_, probe) = key.probe(EPOCH, HOME).unwrap();
+        let (_, probe) = key.probe(second_of(EPOCH), HOME).unwrap();
         let answer = |answers: &mut Answers, at: Instant, here: Option<Ipv4Addr>| {
             answers.reply(&heard, &probe, home, &[HOME], at, |_| here, |_| Some(PORT))
         };
@@ -689,6 +720,64 @@ pub(super) mod tests {
         assert_eq!(answer(&mut answers, later, Some(Ipv4Addr::LOCALHOST)), None);
         // A fresh probe of the guest then is answered.
         assert!(reply(&mut answers, key, home, later).is_some());
+    }
+
+    #[test]
+    fn ignores_probe_before_start() {
+        let key = guest(2);
+        let heard = [(key, EPOCH)];
+        let home = at("192.168.1.30:50000");
+        let started = second_of(EPOCH) + 100;
+        let reply = |answers: &mut Answers, probe: &Message| {
+            answers.reply(
+                &heard,
+                probe,
+                home,
+                &[HOME],
+                Instant::now(),
+                |_| Some(Ipv4Addr::LOCALHOST),
+                |_| Some(PORT),
+            )
+        };
+        // Answered before the host started again, then sent again by one
+        // who recorded it, in the same epoch.
+        let (_, recorded) = key.probe(started - 1, HOME).unwrap();
+        assert!(reply(&mut Answers::since(started - 60), &recorded).is_some());
+        let mut again = Answers::since(started);
+        assert_eq!(reply(&mut again, &recorded), None);
+        // A probe the guest sends now gets its answer.
+        let (_, fresh) = key.probe(started, HOME).unwrap();
+        assert!(matches!(
+            reply(&mut again, &fresh),
+            Some(Reply::Answer { .. })
+        ));
+    }
+
+    #[test]
+    fn restart_skips_heard_probe() {
+        let key = guest(43);
+        let epoch = free_epoch(&[key]);
+        let sent = second_of(epoch) + 30;
+        let (nonce, probe) = key.probe(sent, LOOPBACK).unwrap();
+        let mut host = Host::since(&[key], epoch, sent - 10);
+        let device = send(&[(key.port(epoch), probe)]);
+        host.answer();
+        assert_eq!(heard(&device, QUIET).len(), 1);
+        drop(host);
+        // As after a restart, which forgot the nonces it answered.
+        let mut host = Host::since(&[key], epoch, sent + 1);
+        let device = send(&[(key.port(epoch), probe)]);
+        assert_eq!(host.answer(), Hearing::default());
+        assert!(heard(&device, QUIET).is_empty());
+        let (nonce_now, now) = key.probe(sent + 1, LOOPBACK).unwrap();
+        let device = send(&[(key.port(epoch), now)]);
+        host.answer();
+        let answers = heard(&device, QUIET);
+        assert_ne!(nonce, nonce_now);
+        assert!(
+            key.read_answer(epoch, &nonce_now, LOOPBACK, &answers[0])
+                .is_some()
+        );
     }
 
     #[test]
@@ -712,7 +801,7 @@ pub(super) mod tests {
     #[test]
     fn a_host_that_takes_no_connections_answers_nothing() {
         let key = guest(2);
-        let (_, probe) = key.probe(EPOCH, HOME).unwrap();
+        let (_, probe) = key.probe(second_of(EPOCH), HOME).unwrap();
         let mut answers = Answers::default();
         let reply = answers.reply(
             &[(key, EPOCH)],
@@ -734,7 +823,7 @@ pub(super) mod tests {
         let now = Instant::now();
         let here = [HOME, Ipv4Addr::new(192, 168, 1, 255)];
         let reply = |answers: &mut Answers, to: Ipv4Addr, source: &str| {
-            let (_, probe) = key.probe(EPOCH, to).unwrap();
+            let (_, probe) = key.probe(second_of(EPOCH), to).unwrap();
             answers.reply(
                 &heard,
                 &probe,

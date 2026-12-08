@@ -277,7 +277,12 @@ fn listen(local: &Arc<Local>, setup: &Setup) -> Result<()> {
     let mut poll = Poll::new().map_err(failed)?;
     let mut events = Events::with_capacity(PAIRING_EVENTS);
     let mut bound: Vec<Bound> = Vec::new();
-    let mut looks = Answerer::new(setup.hear_at);
+    // Probes of a test's epoch were sent before it began.
+    let since = setup.epoch.map_or_else(
+        || find::second_at(SystemTime::now()),
+        |epoch| find::second_of_epoch(epoch.saturating_sub(1)),
+    );
+    let mut looks = Answerer::new(setup.hear_at, since);
     let mut addresses = Vec::new();
     // Where a probe may have gone: those and the broadcasts of their networks.
     let mut destinations = Vec::new();
@@ -551,7 +556,8 @@ mod tests {
     fn look(device: &UdpSocket, key: FindKey, epoch: u64, wait: Duration) -> Option<Answered> {
         let until = Instant::now() + wait;
         while Instant::now() < until {
-            let (nonce, probe) = key.probe(epoch, Ipv4Addr::LOCALHOST).unwrap();
+            let sent = find::second_of_epoch(epoch);
+            let (nonce, probe) = key.probe(sent, Ipv4Addr::LOCALHOST).unwrap();
             device
                 .send_to(&probe, (Ipv4Addr::LOCALHOST, key.port(epoch)))
                 .unwrap();

@@ -20,7 +20,9 @@ use mio::net::UdpSocket;
 use mio::{Events, Interest, Poll, Registry, Token};
 
 use super::answer::{DATAGRAM_BYTES, from_home, passing};
-use super::find::{Answered, FindKey, Nonce, bind_dynamic, epoch_at};
+use super::find::{
+    Answered, FindKey, Nonce, bind_dynamic, epoch_at, epoch_of, second_at, second_of_epoch,
+};
 use super::net::{DISCARD_PORT, HomeNet, source_toward};
 use super::pins::KnownNet;
 use crate::constants::{
@@ -222,6 +224,16 @@ struct Sent {
     route: Route,
 }
 
+/// The second a probe of `epoch` sent now names: the clock's, kept within
+/// that epoch, as a look that crosses into the next still sends to its port.
+fn second_in(epoch: u64) -> u64 {
+    let now = second_at(SystemTime::now());
+    if epoch_of(now) == epoch {
+        return now;
+    }
+    now.clamp(second_of_epoch(epoch), second_of_epoch(epoch + 1) - 1)
+}
+
 /// Sends the probes of `key` along `routes` to its port of `epoch`, in
 /// `PAIRING_FIND_PROBES` rounds within `wait` as Wi-Fi may lose one, each
 /// probe with a nonce of its own, and returns the first answer.
@@ -255,7 +267,7 @@ fn probe(key: &FindKey, routes: &[Route], epoch: u64, wait: Duration) -> Option<
             else {
                 continue;
             };
-            let (nonce, probe) = key.probe(epoch, route.to).ok()?;
+            let (nonce, probe) = key.probe(second_in(epoch), route.to).ok()?;
             match socket.send_to(&probe, SocketAddr::from((route.to, port))) {
                 Ok(_) => sent.push(Sent {
                     nonce,
