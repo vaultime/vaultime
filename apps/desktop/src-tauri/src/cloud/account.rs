@@ -160,11 +160,6 @@ impl Proof {
     /// The proof of `password`, stretched as the server says the account's
     /// current password is.
     fn of(online: &Online, password: &str) -> Result<Self> {
-        Self::with_settings(online, password).map(|(proof, _)| proof)
-    }
-
-    /// The same with how the current password is stretched.
-    fn with_settings(online: &Online, password: &str) -> Result<(Self, KdfSettings)> {
         let username = online.tokens().username;
         let wire: KdfWire = online.server.call(
             Method::POST,
@@ -172,13 +167,11 @@ impl Proof {
             None,
             Some(&json!({ "username": username })),
         )?;
-        let settings = KdfSettings::from_wire(&wire)?;
-        let keys = stretch(password, &settings)?;
-        let proof = Self {
+        let keys = stretch(password, &KdfSettings::from_wire(&wire)?)?;
+        Ok(Self {
             current_login_key: SecretHex::of(&keys.login_key),
             key_id: online.key.key_id(),
-        };
-        Ok((proof, settings))
+        })
     }
 }
 
@@ -237,9 +230,19 @@ const PASSWORD_LOST: &str = "the server's answers got lost, and the password has
 const RECOVERY_KEY_UNSETTLED: &str = "the server's answer got lost, so Vaultime could not tell \
     whether this recovery key replaced the one you saved before. Keep both, and make a new one \
     once the server answers.";
-const DELETE_UNKNOWN: &str = "the server's answer got lost and the server did not answer \
-    again, so the account may have been deleted. Pick Delete account again once the server \
-    answers, and if it was, this device signs out.";
+const DELETE_UNKNOWN: &str = concat!(
+    "the server's answer got lost and the server did not answer again, so the account may ",
+    "have been deleted. Pick Delete account again once the server answers, and if it was, ",
+    "this ",
+    device!(),
+    " signs out."
+);
+const DELETE_SIGNED_OUT: &str = concat!(
+    "the server's answer got lost, and the server ended the sign-in of this ",
+    device!(),
+    " meanwhile, so the account may have been deleted. Sign in to see whether it is still ",
+    "there."
+);
 const DELETE_LOST: &str = concat!(
     "the server's answers got lost, and the account was still there when Vaultime last asked. ",
     "Pick Delete account again once the server answers. If this ",
@@ -1071,20 +1074,30 @@ fn recovers(server: &Server, username: &str, recovery: &RecoveryKey) -> Landed {
 
 /// Deletes the account on the server, with its current password, which the
 /// server checks, and forgets this device's sign-in. A deletion whose answer
-/// got lost is checked with the server and sent again while the account is
-/// still there.
+/// got lost is sent again while this device's sign-in still works, which
+/// shows that the account is still there. A sign-in the server refuses
+/// tells nothing, as another device may have ended it, so Vaultime then
+/// says that the account may be gone.
 pub fn delete_account(password: &str) -> Result<()> {
     let online = Online::open()?;
-    let (proof, settings) = Proof::with_settings(&online, password)?;
+    let proof = Proof::of(&online, password)?;
     let settled = settle(
         false,
         || online.change_once::<()>(Method::DELETE, "/v2/account", Some(&proof)),
-        || gone(&online, &settings),
+        || still_there(&online),
     )?;
-    match settled {
-        Settled::Answered(()) | Settled::Landed => {}
-        Settled::Unknown => return Err(VaultimeError::Offline(DELETE_UNKNOWN.into())),
-        Settled::Lost => return Err(VaultimeError::Offline(DELETE_LOST.into())),
+    let pending = match settled {
+        Settled::Answered(()) | Settled::Landed => None,
+        Settled::Unknown => Some(DELETE_UNKNOWN),
+        Settled::Lost => Some(DELETE_LOST),
+    };
+    if let Some(pending) = pending {
+        // A sign-in the server refused meanwhile is forgotten already.
+        return Err(if session::kept()?.is_none() {
+            VaultimeError::SignedOut(DELETE_SIGNED_OUT.into())
+        } else {
+            VaultimeError::Offline(pending.into())
+        });
     }
     // The server holds nothing of it anymore, so a sign-in kept by mistake
     // is refused and forgotten at its next use.
@@ -1094,22 +1107,15 @@ pub fn delete_account(password: &str) -> Result<()> {
     Ok(())
 }
 
-/// Whether the account is gone: the server refuses this device's sign-in,
-/// and it names other settings for the account's name than those of its
-/// password, which a sign-in another device removed would not change.
-fn gone(online: &Online, settings: &KdfSettings) -> Landed {
+/// Whether the account is still there, as this device's sign-in still
+/// working shows.
+fn still_there(online: &Online) -> Landed {
     match online.call::<serde_json::Value>(Method::GET, "/v2/account/challenge", None::<&()>) {
-        Ok(_) => return Landed::No,
-        Err(VaultimeError::SignedOut(_)) => {}
+        Ok(_) => Landed::No,
         Err(error) => {
-            log::warn!("could not ask whether the account is gone: {error}");
-            return Landed::Unknown;
+            log::warn!("could not ask whether the account is still there: {error}");
+            Landed::Unknown
         }
-    }
-    match landed(&online.server, &online.tokens().username, settings) {
-        Landed::Yes => Landed::No,
-        Landed::No => Landed::Yes,
-        Landed::Unknown => Landed::Unknown,
     }
 }
 
@@ -1841,22 +1847,25 @@ mod tests {
     }
 
     #[test]
-    fn lost_deletion_counts_once_gone() {
-        let made_up = KdfSettings::new().unwrap();
+    fn lost_deletion_says_so() {
+        // Deleted, or another device ended this one's sign-in meanwhile.
         let (address, served) = serve(vec![
             kdf(&KdfSettings::new().unwrap()),
             challenge("c8"),
             no_answer(),
             refused(),
             refused(),
-            kdf(&made_up),
         ]);
         signed_in(&address, &AccountKey::new().unwrap());
-        delete_account(PASSWORD).unwrap();
+        let error = delete_account(PASSWORD).unwrap_err();
+        assert_eq!(error.kind(), "signed_out", "{error}");
+        assert!(
+            error.to_string().contains("may have been deleted"),
+            "{error}"
+        );
         assert_eq!(session::kept().unwrap(), None);
         let requests = served.join().unwrap();
         assert!(requests[3].head.starts_with("GET /v2/account/challenge "));
-        assert!(requests[5].head.starts_with("POST /v2/auth/params "));
     }
 
     #[test]
@@ -1878,23 +1887,39 @@ mod tests {
     }
 
     #[test]
-    fn removed_device_deletes_nothing() {
-        // Another device removed this one while the answer got lost, so
-        // the account still names the settings of its password.
-        let current = KdfSettings::new().unwrap();
+    fn resent_deletion_signs_out() {
         let (address, served) = serve(vec![
-            kdf(&current),
+            kdf(&KdfSettings::new().unwrap()),
             challenge("c8"),
             no_answer(),
+            challenge("c9"),
             refused(),
-            refused(),
-            kdf(&current),
             refused(),
         ]);
         signed_in(&address, &AccountKey::new().unwrap());
         let error = delete_account(PASSWORD).unwrap_err();
         assert_eq!(error.kind(), "signed_out", "{error}");
-        assert_eq!(served.join().unwrap().len(), 7);
+        assert_eq!(session::kept().unwrap(), None);
+        served.join().unwrap();
+    }
+
+    #[test]
+    fn unknown_deletion_says_so() {
+        let (address, served) = serve(vec![
+            kdf(&KdfSettings::new().unwrap()),
+            challenge("c8"),
+            no_answer(),
+            no_answer(),
+        ]);
+        signed_in(&address, &AccountKey::new().unwrap());
+        let error = delete_account(PASSWORD).unwrap_err();
+        assert_eq!(error.kind(), "offline", "{error}");
+        assert!(
+            error.to_string().contains("may have been deleted"),
+            "{error}"
+        );
+        assert!(session::kept().unwrap().is_some());
+        served.join().unwrap();
     }
 
     /// Answers a sign-up or a move the server made whose answer got lost,
