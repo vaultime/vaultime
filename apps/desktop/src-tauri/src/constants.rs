@@ -729,6 +729,12 @@ pub const AUTO_BACKUP_CHECK_INTERVAL: Duration = Duration::from_hours(1);
 /// PCs. A restore keeps this PC's own, and only a command that checks the
 /// folder sets it.
 pub const SYNC_FOLDER_SETTING: &str = "sync_folder";
+/// Setting with the check of the newest key this PC keeps for its sync
+/// folder and the folder as picked, written before the credential store
+/// takes the key and again whenever it gives keys without it, and emptied
+/// only with every key, so a store that does not answer, or that lost the
+/// key, never makes that folder plain.
+pub const SYNC_FOLDER_SEALED_SETTING: &str = "sync_folder_sealed";
 /// Folder Vaultime keeps in the picked sync folder, unless the picked one has
 /// this name already.
 pub const SYNC_DIR: &str = "Vaultime";
@@ -741,6 +747,19 @@ pub const SYNC_KEYS_DIR: &str = "keys";
 /// Largest key file of an encrypted sync folder Vaultime reads. One is a
 /// few hundred bytes.
 pub const SYNC_KEY_FILE_MAX_BYTES: u64 = 16 * 1024;
+/// Largest head of a sealed backup in the sync folder Vaultime opens. One
+/// is a few KiB and grows by about 120 bytes an image.
+pub const SYNC_HEAD_MAX_BYTES: u64 = 16 * 1024 * 1024;
+/// Images a pack of a sealed sync folder backup holds at most, but one
+/// image larger than that gets a pack of its own.
+pub const SYNC_PACK_MAX_BYTES: u64 = 32 * 1024 * 1024;
+/// A pack of which less than one part in this many is listed by the kept
+/// backups has those images go into the next backup's pack, so it ages out
+/// with the backups that list it.
+pub const SYNC_PACK_REPACK_SHARE: u64 = 4;
+/// Folder in Vaultime's data folder where the database a sealed sync folder
+/// backup takes is deflated, so nothing plain of it reaches the folder.
+pub const SYNC_OUTGOING_DIR: &str = ".sync-outgoing";
 /// File in a PC's part of the sync folder that names the PC.
 pub const SYNC_PC_FILE: &str = "pc.json";
 /// File next to the database with the backups this copy of Vaultime put

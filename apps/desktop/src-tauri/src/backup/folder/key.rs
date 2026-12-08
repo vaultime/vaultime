@@ -23,8 +23,12 @@ use zeroize::{Zeroize, Zeroizing};
 
 use super::seal::SealKey;
 use crate::cloud::keys::RecoveryKey;
-use crate::constants::{BACKUP_KEY_BYTES, KEY_CHECK_BYTES, SYNC_KEY_FILE_MAX_BYTES, SYNC_KEYS_DIR};
+use crate::constants::{
+    BACKUP_KEY_BYTES, KEY_CHECK_BYTES, SYNC_FOLDER_SEALED_SETTING, SYNC_KEY_FILE_MAX_BYTES,
+    SYNC_KEYS_DIR,
+};
 use crate::db::connection::Database;
+use crate::db::repo::settings;
 use crate::error::{Result, VaultimeError};
 use crate::secure_storage::{self, Quiet};
 
@@ -102,6 +106,129 @@ impl FolderKey {
         )));
         mac.update(device_id.as_bytes());
         crate::hex::encode(&mac.finalize().into_bytes()[..TAG_BYTES])
+    }
+}
+
+/// The keys a PC reads its sync folder with, newest first, the first of
+/// which seals what it writes.
+pub(super) struct Ring {
+    keys: Vec<FolderKey>,
+}
+
+impl Ring {
+    pub(super) fn newest(&self) -> &FolderKey {
+        &self.keys[0]
+    }
+
+    pub(super) fn folder(&self) -> &str {
+        &self.keys[0].folder
+    }
+
+    pub(super) fn seal_keys(&self) -> Vec<SealKey> {
+        self.keys.iter().map(FolderKey::seal_key).collect()
+    }
+
+    /// The folders `device_id` seals its backups in with each key.
+    pub(super) fn tags(&self, device_id: &str) -> Vec<String> {
+        self.keys.iter().map(|key| key.tag(device_id)).collect()
+    }
+}
+
+/// What this PC can do with its sync folder.
+pub(super) enum Access {
+    /// No key file, and no key here: backups go in plain.
+    Plain,
+    /// It holds the key, so it seals what it writes and opens the others.
+    Open(Ring),
+    /// The folder is encrypted, and this PC holds no key for it.
+    Locked,
+    /// The credential store keeps the key locked until the player unlocks it.
+    KeyringLocked,
+    /// A key file of a newer Vaultime.
+    Newer,
+}
+
+/// What this PC can do with the sync folder at `root`, reading its key the
+/// way `reading` allows. A key it holds for a folder whose key file went
+/// still seals, so a PC with the key never writes plain again.
+pub(super) fn access(db: &Database, root: &Path, reading: Reading) -> Result<Access> {
+    let found = key_files(root);
+    if found.newer {
+        return Ok(Access::Newer);
+    }
+    let held = match held(db, reading) {
+        Ok(held) => held,
+        // A store that does not work holds no key of a folder this PC never
+        // kept a key for, which stays plain without a key file, as on a
+        // system without a keyring.
+        Err(error) if found.files.is_empty() => {
+            log::info!("the key of the sync folder did not read: {error}");
+            Held::Missing
+        }
+        Err(error) => return Err(error),
+    };
+    Ok(match held {
+        // A store that keeps no key, or keeps it locked, holds none of a
+        // plain folder this PC never kept a key for, which stays plain. A
+        // folder this PC kept a key for never goes plain without it.
+        Held::Missing | Held::Locked if found.files.is_empty() && !sealed_here(db)? => {
+            Access::Plain
+        }
+        Held::Locked => Access::KeyringLocked,
+        Held::Missing => Access::Locked,
+        Held::Keys(keys) => {
+            let ours = |file: &KeyFile| file.folder == keys[0].folder;
+            if found.files.is_empty() || found.files.iter().any(ours) {
+                // Keys without their note, as after a restore of older
+                // settings, bring it back, so the folder never goes plain.
+                if !sealed_here(db)? {
+                    let noted = note_of(&keys[0].folder, &keys[0].check_hex(), &picked_text(db));
+                    settings::set_setting(db, SYNC_FOLDER_SEALED_SETTING, &noted)?;
+                }
+                Access::Open(Ring { keys })
+            } else {
+                Access::Locked
+            }
+        }
+    })
+}
+
+/// Whether this PC kept a key for the sync folder as picked now, as
+/// `SYNC_FOLDER_SEALED_SETTING` notes. A note that does not read names any
+/// folder.
+fn sealed_here(db: &Database) -> Result<bool> {
+    let noted = settings::get_setting(db, SYNC_FOLDER_SEALED_SETTING)?.unwrap_or_default();
+    let now = picked_text(db);
+    Ok(!noted.is_empty() && note_parts(&noted).is_none_or(|(_, _, picked)| picked == now))
+}
+
+/// The note of the key whose check is `check`, of the folder id `folder`,
+/// kept for the sync folder as picked at `picked`.
+fn note_of(folder: &str, check: &str, picked: &str) -> String {
+    format!("{check} {folder} {picked}")
+}
+
+/// The check, the folder id and the folder as picked that `noted` names,
+/// see `note_of`, none for a note that does not read, as one whose check or
+/// folder id is not lowercase hex of its length.
+fn note_parts(noted: &str) -> Option<(&str, &str, &str)> {
+    let (check, rest) = noted.split_once(' ')?;
+    let (folder, picked) = rest.split_once(' ')?;
+    (is_hex(check, KEY_CHECK_BYTES) && is_hex(folder, FOLDER_ID_BYTES))
+        .then_some((check, folder, picked))
+}
+
+/// The sync folder as picked, as `SYNC_FOLDER_SEALED_SETTING` names it,
+/// empty without one.
+fn picked_text(db: &Database) -> String {
+    super::picked(db).map_or_else(String::new, |picked| picked.to_string_lossy().into_owned())
+}
+
+/// Notes `noted` in `SYNC_FOLDER_SEALED_SETTING`, as what a keep that failed
+/// found there.
+fn put_sealed(db: &Database, noted: &str) {
+    if let Err(error) = settings::set_setting(db, SYNC_FOLDER_SEALED_SETTING, noted) {
+        log::warn!("could not note the sync folder this PC keeps a key for: {error}");
     }
 }
 
@@ -393,10 +520,17 @@ fn decoded(stored: &str) -> Option<Vec<FolderKey>> {
 
 /// Keeps `keys`, newest first, of which the store takes the newest two,
 /// and holds them for the run. Fails while the store takes no key, and
-/// then holds none, so a folder never goes on without its key kept.
+/// then holds none, so a folder never goes on without its key kept. The
+/// sync folder as picked is noted first, see `sealed_here`, so no crash
+/// leaves a key kept without that note.
 pub(super) fn keep(db: &Database, mut keys: Vec<FolderKey>) -> Result<()> {
     keys.sort_by_key(|key| std::cmp::Reverse(key.generation));
     keys.truncate(2);
+    let before = settings::get_setting(db, SYNC_FOLDER_SEALED_SETTING)?.unwrap_or_default();
+    if let Some(newest) = keys.first() {
+        let noted = note_of(&newest.folder, &newest.check_hex(), &picked_text(db));
+        settings::set_setting(db, SYNC_FOLDER_SEALED_SETTING, &noted)?;
+    }
     let folder = keys
         .first()
         .map_or_else(String::new, |key| key.folder.clone());
@@ -415,21 +549,24 @@ pub(super) fn keep(db: &Database, mut keys: Vec<FolderKey>) -> Result<()> {
     );
     let mut held = HELD.lock().unwrap_or_else(PoisonError::into_inner);
     held.remove(&place(db));
-    secure_storage::store_sync_folder_key(&scope(db), &stored).map_err(|error| {
-        VaultimeError::Invalid(format!(
+    if let Err(error) = secure_storage::store_sync_folder_key(&scope(db), &stored) {
+        put_sealed(db, &before);
+        return Err(VaultimeError::Invalid(format!(
             "Vaultime cannot keep the key of the sync folder in the system's credential store, so the folder stays as it was: {}",
             error.user_message()
-        ))
-    })?;
+        )));
+    }
     held.insert(place(db), keys);
     Ok(())
 }
 
-/// Forgets the key on this PC, as when it leaves the folder.
+/// Forgets the key on this PC, as when it leaves the folder, and then its
+/// note, see `sealed_here`.
 pub(super) fn forget(db: &Database) -> Result<()> {
     let mut held = HELD.lock().unwrap_or_else(PoisonError::into_inner);
     held.remove(&place(db));
-    secure_storage::clear_sync_folder_key(&scope(db))
+    secure_storage::clear_sync_folder_key(&scope(db))?;
+    settings::set_setting(db, SYNC_FOLDER_SEALED_SETTING, "")
 }
 
 fn mac(key: &[u8]) -> Hmac<Sha256> {
@@ -632,6 +769,127 @@ pub(super) mod tests {
         assert!(matches!(
             held(&pc.db, Reading::Player).unwrap(),
             Held::Missing
+        ));
+    }
+
+    #[test]
+    fn note_reads_strictly() {
+        let check = "ab".repeat(KEY_CHECK_BYTES);
+        let folder = "cd".repeat(FOLDER_ID_BYTES);
+        let noted = note_of(&folder, &check, "D:\\Drop box");
+        assert_eq!(
+            note_parts(&noted),
+            Some((check.as_str(), folder.as_str(), "D:\\Drop box"))
+        );
+        for unread in [
+            format!("{check} D:\\Dropbox"),
+            note_of(&folder.to_uppercase(), &check, "D:\\Dropbox"),
+            note_of(&folder, &check[1..], "D:\\Dropbox"),
+            note_of("../../x", &check, "D:\\Dropbox"),
+        ] {
+            assert_eq!(note_parts(&unread), None, "{unread}");
+        }
+    }
+
+    #[test]
+    fn broken_store_leaves_plain() {
+        let pc = Pc::new("laptop");
+        let root = pc.context.app_dir.join("Vaultime");
+        fs::create_dir_all(&root).unwrap();
+        // A system without a keyring, where this PC never kept a key.
+        secure_storage::fail_next(usize::MAX, true);
+        let plain = access(&pc.db, &root, Reading::Background);
+        make(&root).unwrap();
+        let encrypted = access(&pc.db, &root, Reading::Background);
+        secure_storage::fail_next(0, false);
+        assert!(matches!(plain.unwrap(), Access::Plain));
+        assert!(
+            encrypted.is_err(),
+            "an encrypted folder waits for the store"
+        );
+    }
+
+    /// Points `pc` at a sync folder and returns the folder backups go in.
+    fn sync_root(pc: &Pc) -> PathBuf {
+        super::super::tests::sync_folder(pc, &pc.context.app_dir.join("Dropbox"))
+    }
+
+    /// Has `pc` keep a key for its folder at `root`, which someone then
+    /// empties, as when its drive is away and the place it was mounted
+    /// shows, and lets go of what it read, as a new run of the app would.
+    fn emptied(pc: &Pc, root: &Path) {
+        let (key, _) = make(root).unwrap();
+        keep(&pc.db, vec![key]).unwrap();
+        fs::remove_dir_all(root).unwrap();
+        fs::create_dir_all(root).unwrap();
+        HELD.lock().unwrap().remove(&place(&pc.db));
+    }
+
+    #[test]
+    fn emptied_folder_waits_for_store() {
+        let pc = Pc::new("laptop");
+        let root = sync_root(&pc);
+        emptied(&pc, &root);
+        secure_storage::fail_next(usize::MAX, true);
+        let failing = access(&pc.db, &root, Reading::Background);
+        secure_storage::fail_next(0, false);
+        secure_storage::lock_quietly(true);
+        let locked = access(&pc.db, &root, Reading::Background);
+        secure_storage::lock_quietly(false);
+        assert!(matches!(failing.unwrap(), Access::Locked));
+        assert!(matches!(locked.unwrap(), Access::KeyringLocked));
+    }
+
+    #[test]
+    fn reset_keyring_never_plain() {
+        let pc = Pc::new("laptop");
+        let root = sync_root(&pc);
+        emptied(&pc, &root);
+        secure_storage::clear_sync_folder_key(&scope(&pc.db)).unwrap();
+        assert!(matches!(
+            access(&pc.db, &root, Reading::Background).unwrap(),
+            Access::Locked
+        ));
+        // Leaving forgets the note with the key.
+        forget(&pc.db).unwrap();
+        assert!(matches!(
+            access(&pc.db, &root, Reading::Background).unwrap(),
+            Access::Plain
+        ));
+    }
+
+    #[test]
+    fn failed_keep_puts_note_back() {
+        let pc = Pc::new("laptop");
+        let root = sync_root(&pc);
+        fs::create_dir_all(&root).unwrap();
+        secure_storage::fail_next(1, false);
+        assert!(keep(&pc.db, vec![fixed(1)]).is_err());
+        assert!(matches!(
+            access(&pc.db, &root, Reading::Background).unwrap(),
+            Access::Plain
+        ));
+    }
+
+    #[test]
+    fn kept_keys_restore_note() {
+        let pc = Pc::new("laptop");
+        let root = sync_root(&pc);
+        let (key, _) = make(&root).unwrap();
+        keep(&pc.db, vec![key]).unwrap();
+        // A restore of older settings took the note.
+        settings::set_setting(&pc.db, SYNC_FOLDER_SEALED_SETTING, "").unwrap();
+        assert!(matches!(
+            access(&pc.db, &root, Reading::Background).unwrap(),
+            Access::Open(_)
+        ));
+        // The keyring then loses the key, and the folder is emptied.
+        secure_storage::clear_sync_folder_key(&scope(&pc.db)).unwrap();
+        HELD.lock().unwrap().remove(&place(&pc.db));
+        fs::remove_dir_all(&root).unwrap();
+        assert!(matches!(
+            access(&pc.db, &root, Reading::Background).unwrap(),
+            Access::Locked
         ));
     }
 }

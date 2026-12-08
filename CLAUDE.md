@@ -430,6 +430,20 @@ Core entities: `Game`, `GameAsset`, `Session`, `SessionEvent`, `Device`,
   backup carries the key. Work in the background reads it without asking
   (`Reading::Background`) and leaves a locked store to the player's click.
   An entry that does not read holds no key, so the ways in stay open.
+  `sync_folder_sealed` names the folder as picked, the check of the key this
+  PC keeps and its folder id, the check and the id lowercase hex of their
+  length or the note does not read. It is written before the store takes
+  the key, again whenever the store gives keys without it, as after a
+  restore of older settings, and emptied only with every key, so a store
+  that does not answer, or that lost the key, never makes a folder this PC
+  sealed plain, and a plain one it never sealed stays plain and takes
+  copies, also while the store is locked, as on a system without a keyring.
+- Backups and image packs in an encrypted folder are sealed in the VTSYNC1
+  format (`seal.rs`): the cloud's chunked XChaCha20-Poly1305 behind a clear
+  header with the key's generation and check, each chunk bound to the
+  file's kind, folder, PC tag and name, and padded, so a size tells only its
+  top bits. VTSYNC1 never changes. A new format takes a new version in the
+  magic, which an older Vaultime reports as newer.
 
 ## UX
 

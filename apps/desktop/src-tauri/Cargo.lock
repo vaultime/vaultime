@@ -6054,6 +6054,7 @@ dependencies = [
  "dirs 7.0.0",
  "dispatch2",
  "ed25519-dalek",
+ "flate2",
  "getrandom 0.4.3",
  "hkdf",
  "hmac",

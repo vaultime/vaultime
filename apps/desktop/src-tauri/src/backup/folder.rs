@@ -15,14 +15,19 @@
 
 #[cfg_attr(
     not(test),
-    expect(dead_code, reason = "the sealed writer of the next step uses it")
+    expect(dead_code, reason = "picking and opening a folder use the rest")
 )]
 mod key;
 #[cfg_attr(
     not(test),
-    expect(dead_code, reason = "the sealed writer of the next step uses it")
+    expect(dead_code, reason = "the sealed reader of the next step uses the rest")
 )]
 mod seal;
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the sealed reader of the next step uses the rest")
+)]
+mod sealed;
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -44,8 +49,8 @@ use crate::AppContext;
 use crate::assets::{AssetManager, is_plain_name};
 use crate::constants::{
     AUTO_BACKUP_PREFIX, BACKUP_VERSION, DATABASE_FILE, SYNC_ARTWORK_DIR, SYNC_BACKUP_KEEP,
-    SYNC_DIR, SYNC_FOLDER_SETTING, SYNC_IMAGES_WAIT, SYNC_PC_FILE, SYNC_PUBLISHED_FILE,
-    SYNC_STAGING_DIR,
+    SYNC_DIR, SYNC_FOLDER_SETTING, SYNC_IMAGES_WAIT, SYNC_OUTGOING_DIR, SYNC_PC_FILE,
+    SYNC_PUBLISHED_FILE, SYNC_STAGING_DIR,
 };
 use crate::db::connection::Database;
 use crate::db::models::Device;
@@ -269,17 +274,37 @@ pub fn take_while_waiting(db: &Database, why: &str) -> Result<()> {
         }
         ledger::this_device()?
     };
-    let own = pc_folder(&root_in(&picked), &device)?;
-    let newest = backups_in(&own)
-        .last()
-        .and_then(|backup| Some(backup.file_name()?.to_str()?.to_owned()));
+    let root = root_in(&picked);
+    let mut there = match key::access(db, &root, key::Reading::Player)? {
+        key::Access::Plain => names(&backups_in(&pc_folder(&root, &device)?)),
+        key::Access::Open(ring) => {
+            let tag = ring.newest().tag(&device);
+            sealed::heads_in(&root.join(&tag), &ring, &tag)
+                .iter()
+                .map(|found| sealed::noted_as(&found.manifest, &found.file))
+                .collect()
+        }
+        // Nothing of this PC there to take back.
+        _ => Vec::new(),
+    };
     let record = db
         .path()
         .map(|path| path.with_file_name(SYNC_PUBLISHED_FILE));
-    match (newest, record) {
-        (Some(newest), Some(record)) => note_published(&record, &own, &newest, true),
+    match (there.pop(), record) {
+        (Some(newest), Some(record)) => {
+            there.push(newest.clone());
+            note_published(&record, there, &newest, true)
+        }
         _ => Ok(()),
     }
+}
+
+/// The names of `backups`.
+fn names(backups: &[PathBuf]) -> Vec<String> {
+    backups
+        .iter()
+        .filter_map(|backup| Some(backup.file_name()?.to_str()?.to_owned()))
+        .collect()
 }
 
 /// Why this PC's newest backup did not reach the sync folder, while the
@@ -318,7 +343,57 @@ fn copy_into(
     if !holds_own_backup(db, &manifest)? {
         return Ok(());
     }
-    let own = pc_folder(&root_in(picked), &manifest.source_device_id)?;
+    let root = root_in(picked);
+    // The player's pick may have the credential store ask, work in the
+    // background never.
+    let reading = if take {
+        key::Reading::Player
+    } else {
+        key::Reading::Background
+    };
+    let record = db
+        .path()
+        .map(|path| path.with_file_name(SYNC_PUBLISHED_FILE));
+    match key::access(db, &root, reading)? {
+        key::Access::Plain => copy_plain(db, &root, backup, name, &manifest, take),
+        key::Access::Open(ring) => {
+            sealed::copy(db, &root, &ring, backup, &manifest, record.as_deref(), take)
+        }
+        key::Access::Locked => Err(VaultimeError::Invalid(
+            concat!(
+                "The sync folder is encrypted, and this ",
+                device!(),
+                " has no key for it yet. Open it under Settings, Sync folder."
+            )
+            .into(),
+        )),
+        key::Access::KeyringLocked => Err(VaultimeError::Invalid(KEYRING_LOCKED.into())),
+        key::Access::Newer => Err(VaultimeError::Refused(
+            concat!(
+                "A newer Vaultime encrypted the sync folder. Update Vaultime on this ",
+                device!(),
+                "."
+            )
+            .into(),
+        )),
+    }
+}
+
+/// What the page says while the credential store keeps the key locked.
+const KEYRING_LOCKED: &str =
+    "Vaultime reads the sync folder's key once the system's keyring is unlocked.";
+
+/// `copy_into` for a folder that is not encrypted, under `name` in place of
+/// the backup's own, see `publish_as`.
+fn copy_plain(
+    db: &Database,
+    root: &Path,
+    backup: &Path,
+    name: Option<&str>,
+    manifest: &LocalBackupManifest,
+    take: bool,
+) -> Result<()> {
+    let own = pc_folder(root, &manifest.source_device_id)?;
     let name = name
         .or_else(|| backup.file_name().and_then(|name| name.to_str()))
         .filter(|name| name.starts_with(&format!("{AUTO_BACKUP_PREFIX}-")))
@@ -340,11 +415,11 @@ fn copy_into(
         .path()
         .map(|path| path.with_file_name(SYNC_PUBLISHED_FILE))
     {
-        note_published(&record, &own, name, take)?;
+        note_published(&record, names(&backups_in(&own)), name, take)?;
     }
 
     let target = own.join(name);
-    let whole = !is_link(&target) && is_whole(&target, &manifest);
+    let whole = !is_link(&target) && is_whole(&target, manifest);
     // Images that went missing there or changed size since come back with
     // every copy. A new backup reads those there too, so one stored damaged,
     // as older versions copied images in unchecked, is replaced.
@@ -402,7 +477,7 @@ fn copy_into(
         sync_folder(&own)?;
         info!("backup copied into the sync folder at {}", target.display());
     }
-    write_pc_file(db, &own, &manifest);
+    write_pc_file(db, &own, manifest);
     prune(&own, SYNC_BACKUP_KEEP);
     Ok(())
 }
@@ -449,19 +524,16 @@ struct Published {
 }
 
 /// Notes in `record` that this copy of Vaultime puts the backup `name` into
-/// `own`, its PC's folder in the sync folder. Refuses while `own` holds a
-/// backup this copy did not put there, which another copy that runs as
-/// this PC put there, as after its data folder was copied, unless the
-/// player `take`s the folder back. The first time every backup there counts
-/// as this copy's, as earlier versions noted none. The record keeps the
-/// names from the oldest backup there on, so it stays small, and a backup
-/// older than every name it keeps counts as this copy's, as one a sync
-/// service brought back after it was deleted.
-fn note_published(record: &Path, own: &Path, name: &str, take: bool) -> Result<()> {
-    let there: Vec<String> = backups_in(own)
-        .iter()
-        .filter_map(|backup| Some(backup.file_name()?.to_str()?.to_owned()))
-        .collect();
+/// its PC's folder in the sync folder, which holds the backups `there`, by
+/// names that sort by time. Refuses while one of those is a backup this
+/// copy did not put there, which another copy that runs as this PC put
+/// there, as after its data folder was copied, unless the player `take`s
+/// the folder back. The first time every backup there counts as this
+/// copy's, as earlier versions noted none. The record keeps the names from
+/// the oldest backup there on, so it stays small, and a backup older than
+/// every name it keeps counts as this copy's, as one a sync service brought
+/// back after it was deleted.
+fn note_published(record: &Path, there: Vec<String>, name: &str, take: bool) -> Result<()> {
     let noted: Option<HashSet<String>> = fs::read_to_string(record)
         .ok()
         .and_then(|json| serde_json::from_str::<Published>(&json).ok())
@@ -625,10 +697,6 @@ fn sync_folder(folder: &Path) -> Result<()> {
 /// Writes the file `name` in `dir` through `.<name>.partial`, which reaches
 /// the disk before it takes the name, so a file under a name Vaultime gives
 /// is whole on the PC that wrote it. Returns what `fill` returned.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the sealed writer of the next step uses it")
-)]
 fn put_file<T>(
     dir: &Path,
     name: &str,
@@ -1270,13 +1338,15 @@ pub(super) fn merge_by_itself(
     Ok(merged)
 }
 
-/// Clears what an earlier run left in staging.
+/// Clears what an earlier run left in staging and in the folder of
+/// databases deflated for a sealed copy.
 pub fn sweep(app_dir: &Path) {
-    let folder = app_dir.join(SYNC_STAGING_DIR);
-    if folder.exists()
-        && let Err(error) = fs::remove_dir_all(&folder)
-    {
-        warn!("could not clear {}: {error}", folder.display());
+    for folder in [SYNC_STAGING_DIR, SYNC_OUTGOING_DIR].map(|name| app_dir.join(name)) {
+        if folder.exists()
+            && let Err(error) = fs::remove_dir_all(&folder)
+        {
+            warn!("could not clear {}: {error}", folder.display());
+        }
     }
 }
 
@@ -1340,19 +1410,19 @@ mod tests {
     use crate::db::repo::sessions;
 
     /// Points `pc` at a sync folder and returns the folder backups go in.
-    fn sync_folder(pc: &Pc, picked: &Path) -> PathBuf {
+    pub(super) fn sync_folder(pc: &Pc, picked: &Path) -> PathBuf {
         fs::create_dir_all(picked).unwrap();
         settings::set_setting(&pc.db, SYNC_FOLDER_SETTING, &picked.to_string_lossy()).unwrap();
         root_in(picked)
     }
 
-    fn art(pc: &Pc, game: &str, name: &str, content: &[u8]) {
+    pub(super) fn art(pc: &Pc, game: &str, name: &str, content: &[u8]) {
         let folder = pc.assets.cache_dir().join(game);
         fs::create_dir_all(&folder).unwrap();
         fs::write(folder.join(name), content).unwrap();
     }
 
-    fn back_up(pc: &Pc) -> PathBuf {
+    pub(super) fn back_up(pc: &Pc) -> PathBuf {
         pc.act();
         PathBuf::from(
             auto::back_up_now(&pc.db, &pc.assets, &pc.context)
@@ -1362,7 +1432,7 @@ mod tests {
     }
 
     /// A game of `pc` with a session, so its backups go to the sync folder.
-    fn played(pc: &Pc) -> String {
+    pub(super) fn played(pc: &Pc) -> String {
         let game = pc.game("Hades", None);
         pc.play(&game, 30);
         game
@@ -1463,6 +1533,20 @@ mod tests {
             fs::read(&copied).unwrap(),
             fs::read(backup.join(DATABASE_FILE)).unwrap()
         );
+    }
+
+    #[test]
+    fn locked_store_copies_plain() {
+        let laptop = Pc::new("laptop");
+        let root = sync_folder(&laptop, &laptop.context.app_dir.join("Dropbox"));
+        played(&laptop);
+        let backup = back_up(&laptop);
+        // This PC never kept a key, and its keyring stays locked.
+        crate::secure_storage::lock_quietly(true);
+        let published = publish(&laptop.db, &backup);
+        crate::secure_storage::lock_quietly(false);
+        published.unwrap();
+        assert_eq!(backups_in(&root.join("laptop")).len(), 1);
     }
 
     #[test]
