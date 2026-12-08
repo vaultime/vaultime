@@ -168,11 +168,16 @@ if (providers.gradleProperty("vaultimeApkPerTarget").isPresent) {
 }
 
 // The Kotlin half of the core's certificate checks, published by its crate
-// next to the code and asked for nothing else.
+// next to the code. Only this repository is asked for it, so no build waits
+// on Google or Maven Central for a group neither holds.
 repositories {
-    maven {
-        url = uri("https://github.com/rustls/rustls-platform-verifier/raw/maven-archive/android-release-support/maven/")
-        content { includeGroup("org.rustls") }
+    exclusiveContent {
+        forRepository {
+            maven {
+                url = uri("https://github.com/rustls/rustls-platform-verifier/raw/maven-archive/android-release-support/maven/")
+            }
+        }
+        filter { includeGroup("org.rustls") }
     }
 }
 
