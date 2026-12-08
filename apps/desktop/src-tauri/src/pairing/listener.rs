@@ -560,6 +560,7 @@ mod tests {
             app_version: "0.8.0".into(),
             ledger_keys: Vec::new(),
             addresses: Vec::new(),
+            proofs: Vec::new(),
         };
         pair::open(vec![socket.local_addr().unwrap()], [5; 32], me).unwrap();
         *CODE.lock().unwrap() = Some(socket);

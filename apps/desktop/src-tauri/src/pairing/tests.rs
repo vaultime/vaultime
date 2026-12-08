@@ -13,6 +13,7 @@ use super::pair::{self, End, Introduction, Ledger, Status};
 use super::pins::{self, Role};
 use super::wire::{self, Key, Pattern};
 use crate::error::Result;
+use crate::integrity::ledger::{Proof, Side};
 use crate::test_support::{Scratch, scratch};
 
 const SOON: Duration = Duration::from_secs(10);
@@ -79,6 +80,10 @@ impl Ledger for FakeLedger {
             .push((device_id.into(), keys.clone()));
         Ok(())
     }
+
+    fn prove(&self, side: Side, me: &Introduction, transcript: &[u8]) -> Result<Vec<Proof>> {
+        crate::integrity::ledger::prove(side, &me.device_id, &me.ledger_keys, transcript)
+    }
 }
 
 fn introduction(device_id: &str, key: &str) -> Introduction {
@@ -89,6 +94,7 @@ fn introduction(device_id: &str, key: &str) -> Introduction {
         app_version: "0.8.0".into(),
         ledger_keys: vec![key.into()],
         addresses: Vec::new(),
+        proofs: Vec::new(),
     }
 }
 
@@ -198,7 +204,8 @@ fn a_phone_pairs_by_the_scanned_code_once_the_player_allows_it() {
         asked,
         Some(Status::Asking {
             name: "phone name".into(),
-            platform: "android".into()
+            platform: "android".into(),
+            unproven: false,
         })
     );
     let (served, host_ledger) = served.join().unwrap();
@@ -384,39 +391,146 @@ fn a_device_the_player_turns_away_pins_nothing_on_either_side() {
     pair::close();
 }
 
-#[test]
-fn a_device_known_by_other_keys_never_reaches_the_player() {
-    let _turn = turn();
-    let (host_dir, guest_dir) = (folder("known-host"), folder("known-guest"));
-    let ledger = FakeLedger {
-        known: HashMap::from([(
-            "phone".to_owned(),
-            Some(HashSet::from(["older-key".to_owned()])),
-        )]),
+/// What a pairing of the guest "phone" came to.
+struct Claimed {
+    /// What the player saw, none when it was never asked.
+    asked: Option<Status>,
+    served: Result<()>,
+    joined: Result<pins::Pin>,
+    host: FakeLedger,
+    guest: FakeLedger,
+}
+
+/// Pairs the guest "phone" with a host whose ledger trusts `known` for it,
+/// where `pinned` already pinned another device as "phone", while the guest
+/// trusts `known_host` for the host. The player lets it in when asked.
+fn pair_claiming(name: &str, known: &[&str], pinned: bool, known_host: &[&str]) -> Claimed {
+    let keys = |keys: &[&str]| Some(keys.iter().map(|key| (*key).to_owned()).collect());
+    let (host_dir, guest_dir) = (
+        folder(&format!("{name}-host")),
+        folder(&format!("{name}-guest")),
+    );
+    if pinned {
+        pins::update(&host_dir, |pins| {
+            pins.pin(pins::Pin {
+                role: Role::Guest,
+                device_id: "phone".into(),
+                name: "Another phone".into(),
+                platform: "android".into(),
+                key: pins::key_text(&[9; 32]),
+                addresses: Vec::new(),
+                paired_at: "2026-12-03T01:00:00Z".into(),
+                last_sync: None,
+                last_error: None,
+                waiting: None,
+                networks: Vec::new(),
+                locked: false,
+            });
+        })
+        .unwrap();
+    }
+    let host_ledger = FakeLedger {
+        known: HashMap::from([("phone".to_owned(), keys(known))]),
         ..FakeLedger::default()
     };
-    let (address, served) = host(&host_dir, ledger);
+    let (address, served) = host(&host_dir, host_ledger);
     let shown = pair::open(
         vec![address],
         wire::public_of(&HOST_KEY),
         introduction("pc", "pc-key"),
     )
     .unwrap();
-    let asked = guest(
+    let watching = thread::spawn(|| {
+        let until = Instant::now() + SOON;
+        while Instant::now() < until {
+            match pair::status() {
+                Some(asked @ Status::Asking { .. }) => {
+                    pair::answer(true).unwrap();
+                    return Some(asked);
+                }
+                Some(Status::Ended { .. }) => return None,
+                _ => thread::sleep(Duration::from_millis(5)),
+            }
+        }
+        None
+    });
+    let guest_ledger = FakeLedger {
+        known: HashMap::from([("pc".to_owned(), keys(known_host))]),
+        ..FakeLedger::default()
+    };
+    let joined = guest(
         address,
         Pattern::Scanned,
         Some(&shown.scan.host),
         &shown.scan.secret,
         &guest_dir,
-        &FakeLedger::default(),
+        &guest_ledger,
     );
-    assert!(asked.is_err());
-    served.join().unwrap().0.unwrap();
+    let (served, host_ledger) = served.join().unwrap();
+    Claimed {
+        asked: watching.join().unwrap(),
+        served,
+        joined,
+        host: host_ledger,
+        guest: guest_ledger,
+    }
+}
+
+#[test]
+fn unproven_id_only_claims() {
+    let _turn = turn();
+    // It knows the public keys the phone uses, which every backup names.
+    let claimed = pair_claiming("unproven", &["older-key"], false, &["older-pc-key"]);
+    assert_eq!(
+        claimed.asked,
+        Some(Status::Asking {
+            name: "phone name".into(),
+            platform: "android".into(),
+            unproven: true,
+        })
+    );
+    claimed.served.unwrap();
+    claimed.joined.unwrap();
+    // Each side pinned the other, while the keys wait for the player.
+    assert!(claimed.host.trusted.lock().unwrap().is_empty());
+    assert!(claimed.guest.trusted.lock().unwrap().is_empty());
+    pair::close();
+
+    // It never takes the place of the phone paired here.
+    let claimed = pair_claiming("unproven-pinned", &["older-key"], true, &[]);
+    assert_eq!(claimed.asked, None);
+    claimed.served.unwrap();
+    assert!(claimed.joined.is_err());
     assert_eq!(
         pair::status(),
         Some(Status::Ended {
             reason: End::KnownDevice
         })
+    );
+    pair::close();
+}
+
+#[test]
+fn trusted_signature_proves_id() {
+    let _turn = turn();
+    let phone = crate::integrity::ledger::test_pc("phone");
+    crate::integrity::ledger::act_as(Some(&phone));
+    let key = crate::hex::encode(phone.0.verifying_key().as_bytes());
+    // Also in place of the pin of a phone it was before a new install.
+    let claimed = pair_claiming("proven", &[&key], true, &[]);
+    crate::integrity::ledger::act_as(None);
+    assert!(matches!(
+        claimed.asked,
+        Some(Status::Asking {
+            unproven: false,
+            ..
+        })
+    ));
+    claimed.served.unwrap();
+    claimed.joined.unwrap();
+    assert_eq!(
+        *claimed.host.trusted.lock().unwrap(),
+        [("phone".to_owned(), HashSet::from(["phone-key".to_owned()]))]
     );
     pair::close();
 }

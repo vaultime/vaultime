@@ -5,9 +5,11 @@
 //! introduces itself, the player lets it in on the host, the host
 //! introduces itself back and the guest accepts it. The host pins the guest
 //! and says so, and only then does the guest pin the host, as a pin only
-//! the side that listens keeps costs nothing. Each side trusts the other's
-//! ledger keys, as the player vouched for the pairing, but never for this
-//! device's own id or one it trusts other keys for.
+//! the side that listens keeps costs nothing. Each side signs the handshake
+//! with its ledger keys. A device whose id the other trusts keys for counts
+//! as that device only with a signature by one of them, else it pairs with
+//! its keys left for the player to confirm, never in place of a device
+//! paired with another key, and never as this device.
 
 use std::collections::HashSet;
 use std::io::{Read, Write};
@@ -29,6 +31,7 @@ use crate::constants::{
     PAIRING_INTRODUCTION_BYTES, PAIRING_KEEP_SECS,
 };
 use crate::error::{Result, VaultimeError};
+use crate::integrity::ledger::{Proof, Side, Standing, standing};
 
 /// Frames of a pairing.
 const ASK: u8 = 1;
@@ -52,6 +55,10 @@ pub struct Introduction {
     /// Where a host listens, for the guest to dial next time.
     #[serde(default)]
     pub addresses: Vec<String>,
+    /// Signatures over this pairing's handshake by the ledger keys the
+    /// device holds, which prove it is the device it names.
+    #[serde(default)]
+    pub proofs: Vec<Proof>,
 }
 
 /// The ledger, as far as a pairing reads and writes it.
@@ -62,19 +69,54 @@ pub trait Ledger {
     /// Notes that this device trusts `keys` for `device_id`, waiting for
     /// the ledger no later than `until`, and fails as busy after that.
     fn trust(&self, device_id: &str, keys: &HashSet<String>, until: Instant) -> Result<()>;
+    /// This device's proofs that it is the device `me` names, from `side`
+    /// of the handshake `transcript`.
+    fn prove(&self, side: Side, me: &Introduction, transcript: &[u8]) -> Result<Vec<Proof>>;
 }
 
-/// Whether `other` may pair with `me`: never as this device, and only with
-/// all the keys this device trusts for it. A device seen without keys may,
-/// as the player vouches for it by pairing.
-fn may_pair(me: &Introduction, other: &Introduction, ledger: &dyn Ledger) -> Result<bool> {
+/// How the claim of `other` to its id stands, as it introduced itself from
+/// `side` over `channel`. None when it may not pair: as this device, or in
+/// place of a device paired here with another key that it cannot prove to
+/// be.
+fn claim<S: Read + Write>(
+    me: &Introduction,
+    other: &Introduction,
+    side: Side,
+    channel: &Channel<S>,
+    app_dir: &Path,
+    ledger: &dyn Ledger,
+) -> Result<Option<Standing>> {
     if other.device_id == me.device_id || !is_plain_name(&other.device_id) {
-        return Ok(false);
+        return Ok(None);
     }
-    let offered: HashSet<String> = other.ledger_keys.iter().cloned().collect();
-    Ok(ledger
-        .known(&other.device_id)?
-        .is_none_or(|known| known.is_subset(&offered)))
+    let known = ledger.known(&other.device_id)?;
+    let stands = standing(
+        known.as_ref(),
+        side,
+        &other.device_id,
+        &other.ledger_keys,
+        channel.transcript(),
+        &other.proofs,
+    );
+    let key = key_text(channel.remote());
+    let replaces = pins::load(app_dir)?
+        .devices
+        .iter()
+        .any(|pin| pin.device_id == other.device_id && pin.key != key);
+    Ok((!replaces || stands == Standing::Proven).then_some(stands))
+}
+
+/// `me` with its proofs for `side` of the handshake of `channel`.
+fn proven<S: Read + Write>(
+    me: &Introduction,
+    side: Side,
+    channel: &Channel<S>,
+    ledger: &dyn Ledger,
+) -> Result<Introduction> {
+    Ok(Introduction {
+        proofs: ledger.prove(side, me, channel.transcript())?,
+        ..me.clone()
+    })
 }
 
 /// How the code a host opened is going.
@@ -83,10 +125,13 @@ fn may_pair(me: &Introduction, other: &Introduction, ledger: &dyn Ledger) -> Res
 #[cfg_attr(test, derive(ts_rs::TS), ts(export, rename = "PairingStatus"))]
 pub enum Status {
     Open,
-    /// A device asks to pair, waiting for the player.
+    /// A device asks to pair, waiting for the player. `unproven` when this
+    /// device trusts keys for the id it names and none of them signed, so
+    /// it only says it is that device.
     Asking {
         name: String,
         platform: String,
+        unproven: bool,
     },
     Paired {
         name: String,
@@ -320,23 +365,24 @@ pub fn serve<S: Read + Write>(
         .map(|open| open.me.clone())
         .ok_or_else(ended)?;
     // Without the code's lock, as the ledger may wait for the database.
-    let may = may_pair(&me, &guest, ledger)?;
+    let stands = claim(&me, &guest, Side::Guest, &channel, app_dir, ledger)?;
     {
         let mut guard = open_code();
         let open = guard
             .as_mut()
             .filter(|open| open.code == code && open.status == Status::Open)
             .ok_or_else(ended)?;
-        if !may {
+        let Some(stands) = stands else {
             open.status = Status::Ended {
                 reason: End::KnownDevice,
             };
             drop(guard);
             return channel.send(TURNED_AWAY, b"known device");
-        }
+        };
         open.status = Status::Asking {
             name: guest.name.clone(),
             platform: guest.platform.clone(),
+            unproven: stands == Standing::Unproven,
         };
         open.answer = None;
     }
@@ -351,7 +397,7 @@ pub fn serve<S: Read + Write>(
     }
     // From the player's yes on, every way out ends the code, so the page
     // never waits on a device that is gone.
-    let welcomed = welcome(&mut channel, &me, &guest, app_dir, ledger);
+    let welcomed = welcome(&mut channel, &me, &guest, stands, app_dir, ledger);
     set_status(
         code,
         match &welcomed {
@@ -369,16 +415,19 @@ pub fn serve<S: Read + Write>(
 }
 
 /// Introduces the host to the guest the player let in, and pins it once it
-/// accepts. False when the guest turned the host away. A ledger that stays
-/// busy until the guest would stop waiting fails it before either pins.
+/// accepts, trusting its keys as far as `stands` lets it. False when the
+/// guest turned the host away. A ledger that stays busy until the guest
+/// would stop waiting fails it before either pins.
 fn welcome<S: Read + Write>(
     channel: &mut Channel<S>,
     me: &Introduction,
     guest: &Introduction,
+    stands: Option<Standing>,
     app_dir: &Path,
     ledger: &dyn Ledger,
 ) -> Result<bool> {
-    channel.send(WELCOME, &json(me))?;
+    let mine = proven(me, Side::Host, channel, ledger)?;
+    channel.send(WELCOME, &json(&mine))?;
     match channel.receive()?.0 {
         ACCEPTED => {}
         TURNED_AWAY => return Ok(false),
@@ -389,11 +438,15 @@ fn welcome<S: Read + Write>(
         }
     }
     let until = Instant::now() + Duration::from_secs(PAIRING_KEEP_SECS);
-    let trusted = ledger.trust(
-        &guest.device_id,
-        &guest.ledger_keys.iter().cloned().collect(),
-        until,
-    );
+    let trusted = if stands.is_some_and(Standing::trusts) {
+        ledger.trust(
+            &guest.device_id,
+            &guest.ledger_keys.iter().cloned().collect(),
+            until,
+        )
+    } else {
+        Ok(())
+    };
     if let Err(error) = trusted {
         // The guest stops waiting at once and pins nothing either.
         let reason = match &error {
@@ -463,7 +516,8 @@ pub fn ask<S: Read + Write>(
     app_dir: &Path,
     ledger: &dyn Ledger,
 ) -> Result<Pin> {
-    channel.send(ASK, &json(me))?;
+    let mine = proven(me, Side::Guest, &channel, ledger)?;
+    channel.send(ASK, &json(&mine))?;
     let host = match channel.receive()? {
         (WELCOME, data) => introduction(&data)?,
         (TURNED_AWAY, _) => {
@@ -477,13 +531,13 @@ pub fn ask<S: Read + Write>(
             ));
         }
     };
-    if !may_pair(me, &host, ledger)? {
+    let Some(stands) = claim(me, &host, Side::Host, &channel, app_dir, ledger)? else {
         let _ = channel.send(TURNED_AWAY, b"known device");
         return Err(VaultimeError::Invalid(
             "That computer is known here by other keys, so this device does not pair with it."
                 .into(),
         ));
-    }
+    };
     channel.send(ACCEPTED, &[])?;
     match channel.receive()? {
         (KEPT, _) => {}
@@ -502,11 +556,15 @@ pub fn ask<S: Read + Write>(
     // Nothing waits on this device any more, so it waits as long as a
     // connection may last.
     let until = Instant::now() + Duration::from_secs(PAIRING_CONNECTION_SECS);
-    ledger.trust(
-        &host.device_id,
-        &host.ledger_keys.iter().cloned().collect(),
-        until,
-    )?;
+    // The keys of a computer that only says it is the one known here count
+    // once the player confirms them, as for a backup that brings them.
+    if stands.trusts() {
+        ledger.trust(
+            &host.device_id,
+            &host.ledger_keys.iter().cloned().collect(),
+            until,
+        )?;
+    }
     let mut pin = pin_of(Role::Host, &host, channel.remote());
     // The address that answered first, the others after.
     let dialed = dialed.ip().to_string();

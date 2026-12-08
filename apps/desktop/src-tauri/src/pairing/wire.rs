@@ -275,6 +275,9 @@ pub struct Channel<S> {
     stream: S,
     noise: TransportState,
     remote: Key,
+    /// The handshake's hash, the same on both sides and on no other
+    /// connection, which claims sign.
+    transcript: Vec<u8>,
     sealed: Vec<u8>,
 }
 
@@ -320,7 +323,7 @@ fn shake<S: Read + Write>(
     stream: &mut S,
     mut state: HandshakeState,
     mut admit: impl FnMut(&Key) -> bool,
-) -> Result<(TransportState, Key)> {
+) -> Result<(TransportState, Key, Vec<u8>)> {
     let mut message = vec![0; MESSAGE_BYTES];
     let mut payload = vec![0; MESSAGE_BYTES];
     let mut admitted = false;
@@ -356,7 +359,12 @@ fn shake<S: Read + Write>(
         .get_remote_static()
         .and_then(|remote| remote.try_into().ok())
         .ok_or_else(ended)?;
-    Ok((state.into_transport_mode().map_err(noise_error)?, remote))
+    let transcript = state.get_handshake_hash().to_vec();
+    Ok((
+        state.into_transport_mode().map_err(noise_error)?,
+        remote,
+        transcript,
+    ))
 }
 
 /// Dials as the guest, opening with `opening`. `host` is the host's key
@@ -384,8 +392,8 @@ pub fn dial<S: Read + Write>(
     }
     let state = builder.build_initiator().map_err(noise_error)?;
     stream.write_all(&opened).map_err(|error| broke(&error))?;
-    let (noise, remote) = shake(&mut stream, state, |remote| usable_key(own, remote))?;
-    Ok(Channel::new(stream, noise, remote))
+    let (noise, remote, transcript) = shake(&mut stream, state, |remote| usable_key(own, remote))?;
+    Ok(Channel::new(stream, noise, remote, transcript))
 }
 
 /// Answers as the host a dial that opened with `opening`, which it read and
@@ -407,18 +415,19 @@ pub fn answer<S: Read + Write>(
         builder = builder.psk(place, psk).map_err(noise_error)?;
     }
     let state = builder.build_responder().map_err(noise_error)?;
-    let (noise, remote) = shake(&mut stream, state, |remote| {
+    let (noise, remote, transcript) = shake(&mut stream, state, |remote| {
         usable_key(own, remote) && admit(remote)
     })?;
-    Ok(Channel::new(stream, noise, remote))
+    Ok(Channel::new(stream, noise, remote, transcript))
 }
 
 impl<S: Read + Write> Channel<S> {
-    fn new(stream: S, noise: TransportState, remote: Key) -> Self {
+    fn new(stream: S, noise: TransportState, remote: Key, transcript: Vec<u8>) -> Self {
         Self {
             stream,
             noise,
             remote,
+            transcript,
             sealed: vec![0; MESSAGE_BYTES],
         }
     }
@@ -426,6 +435,11 @@ impl<S: Read + Write> Channel<S> {
     /// The other side's static key, as the handshake proved it.
     pub fn remote(&self) -> &Key {
         &self.remote
+    }
+
+    /// The handshake's hash, which only this connection shares.
+    pub fn transcript(&self) -> &[u8] {
+        &self.transcript
     }
 
     /// Whether this side dialed, as a guest does.

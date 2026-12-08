@@ -33,7 +33,7 @@ use crate::constants::{
 use crate::db::connection::Database;
 use crate::db::repo::devices;
 use crate::error::{Result, VaultimeError};
-use crate::integrity::ledger;
+use crate::integrity::ledger::{self, Proof, Side};
 
 /// A paired device as the pages show it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -168,6 +168,10 @@ impl Ledger for Database {
         })?;
         self.with_conn(|conn| ledger::trust_keys(conn, device_id, keys))
     }
+
+    fn prove(&self, side: Side, me: &Introduction, transcript: &[u8]) -> Result<Vec<Proof>> {
+        ledger::prove(side, &me.device_id, &me.ledger_keys, transcript)
+    }
 }
 
 /// How this device introduces itself to one it pairs with.
@@ -189,6 +193,7 @@ pub fn introduction(db: &Database) -> Result<Introduction> {
         app_version: env!("CARGO_PKG_VERSION").into(),
         ledger_keys,
         addresses: Vec::new(),
+        proofs: Vec::new(),
     })
 }
 

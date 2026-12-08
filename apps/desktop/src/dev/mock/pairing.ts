@@ -53,7 +53,7 @@ export function pairingIpc(cmd: string, args: Record<string, unknown>, mergePrev
     case "pairing_devices":
       return devices;
     case "pairing_open":
-      status = asks ? { state: "asking", name: MOCK_PHONE, platform: "android" } : { state: "open" };
+      status = asks ? { state: "asking", name: MOCK_PHONE, platform: "android", unproven: false } : { state: "open" };
       return {
         text: "vaultime-pair:1?a=192.168.1.20%3A52417&k=preview&x=preview",
         rows: sampleQrRows(),

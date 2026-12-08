@@ -98,7 +98,7 @@ describe("adding a device", () => {
 
   it("pairs a device only once the player lets it", async () => {
     const { onPaired } = renderDialog((answered) =>
-      answered ? { state: "paired", name: "Pixel 9" } : { state: "asking", name: "Pixel 9", platform: "android" },
+      answered ? { state: "paired", name: "Pixel 9" } : { state: "asking", name: "Pixel 9", platform: "android", unproven: false },
     );
     fireEvent.click(screen.getByRole("button", { name: "Show the code" }));
     expect(await screen.findByText("Let Pixel 9 pair?")).toBeTruthy();
@@ -112,8 +112,15 @@ describe("adding a device", () => {
     expect(onPaired).toHaveBeenCalledWith("Pixel 9");
   });
 
+  it("flags an unproven device", async () => {
+    renderDialog(() => ({ state: "asking", name: "Pixel 9", platform: "android", unproven: true }));
+    fireEvent.click(screen.getByRole("button", { name: "Show the code" }));
+    expect(await screen.findByText("Let the device that says it is Pixel 9 pair?")).toBeTruthy();
+    expect(screen.getByText(/could not prove/)).toBeTruthy();
+  });
+
   it("offers no way to turn a device away once the player let it pair", async () => {
-    const { onPaired } = renderDialog(() => ({ state: "asking", name: "Pixel 9", platform: "android" }));
+    const { onPaired } = renderDialog(() => ({ state: "asking", name: "Pixel 9", platform: "android", unproven: false }));
     fireEvent.click(screen.getByRole("button", { name: "Show the code" }));
     fireEvent.click(await screen.findByRole("button", { name: "Let it pair" }));
     expect(await screen.findByText("Pairing with Pixel 9")).toBeTruthy();
@@ -123,7 +130,7 @@ describe("adding a device", () => {
   });
 
   it("ends the code when the player turns a device away or closes the dialog", async () => {
-    const asking = renderDialog(() => ({ state: "asking", name: "Pixel 9", platform: "android" }));
+    const asking = renderDialog(() => ({ state: "asking", name: "Pixel 9", platform: "android", unproven: false }));
     fireEvent.click(screen.getByRole("button", { name: "Show the code" }));
     fireEvent.click(await screen.findByRole("button", { name: "Turn it away" }));
     await waitFor(() => expect(core.pairingAnswer).toHaveBeenCalledWith(false));

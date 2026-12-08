@@ -337,7 +337,12 @@ Core entities: `Game`, `GameAsset`, `Session`, `SessionEvent`, `Device`,
   typed code, so the PC shows its key only to a device that proved the
   code, IK for every sync, which the PC ends at the first message of a key
   it gave no answer to. The typed code's 130 bits are the one deviation,
-  as Noise asks for 256 (`wire.rs`). Each side pins the other's static key
+  as Noise asks for 256 (`wire.rs`). Each side signs the handshake's hash
+  with every ledger key it holds (`ledger::claims`). A device whose id the
+  other trusts keys for counts as it only with a signature by one of them,
+  else it pairs with its keys left for the player to confirm and the host
+  says it only says it is that device, and it never takes the place of a
+  pin with another key. Each side pins the other's static key
   in `paired-devices.json` next to the database, which no backup carries,
   keeps its own in the credential store and trusts the other's ledger keys
   in the ledger. Work in the background reads that key without asking and

@@ -208,10 +208,16 @@ function AddDeviceContent({
     return (
       <>
         <DialogHeader>
-          <DialogTitle>Let {status.name || "the device"} pair?</DialogTitle>
+          <DialogTitle>
+            {status.unproven
+              ? `Let the device that says it is ${status.name || "a device you know"} pair?`
+              : `Let ${status.name || "the device"} pair?`}
+          </DialogTitle>
           <DialogDescription>
-            {name} then hands this {DEVICE} its play and takes the play of this{" "}
-            {DEVICE} whenever it syncs, over your network at home.
+            {status.unproven ? "It" : name} then hands this {DEVICE} its play and takes the play of this {DEVICE}{" "}
+            whenever it syncs, over your network at home.
+            {status.unproven &&
+              ` It could not prove it is the device Vaultime knows by that name, so its play counts only once you confirm its key under Merge.`}
           </DialogDescription>
         </DialogHeader>
         {problem}
