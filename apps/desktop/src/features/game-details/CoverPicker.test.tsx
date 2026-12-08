@@ -1,8 +1,10 @@
 // SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import type { GameAssetView } from "@/lib/types";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { PLAYER_ARTWORK_SOURCE } from "@/lib/constants";
 import * as api from "@/lib/tauri";
 import { CoverPicker } from "./CoverPicker";
 
@@ -13,7 +15,7 @@ const platform = vi.hoisted(() => ({
   openPicture: vi.fn(),
 }));
 vi.mock("@/lib/platform", () => platform);
-vi.mock("@/lib/tauri", () => ({ openArtworkFile: vi.fn(), importGameAsset: vi.fn() }));
+vi.mock("@/lib/tauri", () => ({ openArtworkFile: vi.fn(), importGameAsset: vi.fn(), deleteGameAsset: vi.fn(async () => []) }));
 
 const mocked = vi.mocked(api);
 
@@ -51,6 +53,25 @@ describe("the cover picker", () => {
     expect((await screen.findByRole("alert")).textContent).toBe(`Could not open the image: ${refused}`);
     expect(mocked.openArtworkFile).not.toHaveBeenCalled();
     expect(screen.getByRole("button", { name: "Add image" })).toHaveProperty("disabled", false);
+  });
+
+  it("asks before deleting a cover", async () => {
+    const cover = { id: "cover-1", source: PLAYER_ARTWORK_SOURCE, thumb_url: "art://thumb", is_preferred: true } as GameAssetView;
+    const onChanged = vi.fn();
+    render(<CoverPicker gameId="game-1" gameTitle="Drift" assets={[cover]} onChanged={onChanged} scannable={false} />);
+    fireEvent.click(screen.getByRole("button", { name: "Delete your image 1" }));
+    const ask = screen.getByRole("group", { name: "Delete this image?" });
+    expect(ask.textContent).toContain("The next image becomes the cover.");
+    // The safe answer has the focus.
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Keep it" }));
+    fireEvent.click(screen.getByRole("button", { name: "Keep it" }));
+    expect(screen.queryByRole("group", { name: "Delete this image?" })).toBeNull();
+    expect(mocked.deleteGameAsset).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("button", { name: "Delete your image 1" }));
+    fireEvent.click(screen.getByRole("button", { name: "Delete" }));
+    await waitFor(() => expect(mocked.deleteGameAsset).toHaveBeenCalledWith("game-1", "cover-1"));
+    await waitFor(() => expect(screen.queryByRole("group", { name: "Delete this image?" })).toBeNull());
   });
 
   it("offers no image where the build opens no files, as in the demo", () => {

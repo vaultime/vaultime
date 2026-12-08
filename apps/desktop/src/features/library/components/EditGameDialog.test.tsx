@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import * as api from "@/lib/tauri";
 import { EditGameDialog } from "./EditGameDialog";
 
-const platform = vi.hoisted(() => ({ CAN: { useFiles: false } }));
+const platform = vi.hoisted(() => ({ CAN: { useFiles: false }, openFileDialog: vi.fn(async () => "D:/Games/Tunic") }));
 vi.mock("@/lib/platform", async (original) => ({ ...(await original<object>()), ...platform }));
 vi.mock("@/lib/tauri", () => ({ updateGame: vi.fn(async () => {}), scanGameAssets: vi.fn(async () => []) }));
 
@@ -53,5 +53,22 @@ describe("editing a game", () => {
     expect((screen.getByLabelText("Install folder") as HTMLInputElement).value).toBe(pcGame.install_folder);
     expect(screen.getByRole("button", { name: "Choose the program" })).toBeTruthy();
     expect(screen.getByText("A new program or folder is scanned for cover art again.")).toBeTruthy();
+  });
+
+  it("scans only a new folder", async () => {
+    platform.CAN.useFiles = true;
+    const onSaved = vi.fn();
+    const { unmount } = render(<EditGameDialog game={pcGame} onClose={() => {}} onSaved={onSaved} />);
+    fireEvent.change(screen.getByLabelText("Title"), { target: { value: "Tunic Deluxe" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(onSaved).toHaveBeenCalledOnce());
+    expect(api.scanGameAssets).not.toHaveBeenCalled();
+    unmount();
+
+    render(<EditGameDialog game={pcGame} onClose={() => {}} onSaved={onSaved} />);
+    fireEvent.click(screen.getByRole("button", { name: "Choose the install folder" }));
+    await waitFor(() => expect((screen.getByLabelText("Install folder") as HTMLInputElement).value).toBe("D:/Games/Tunic"));
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(api.scanGameAssets).toHaveBeenCalledWith("tunic"));
   });
 });
