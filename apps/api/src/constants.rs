@@ -166,7 +166,8 @@ pub const DEFAULT_REFRESH_REUSE_GRACE_SECS: i64 = 30;
 pub const MAX_DEVICES_PER_ACCOUNT: i64 = 50;
 /// PCs whose ledger keys one account keeps. Keys stay for merges once a PC's
 /// backups are gone, and a reinstalled phone is a new one, so this is well
-/// above the PCs backed up at a time.
+/// above the PCs backed up at a time. A new PC past it makes the account
+/// forget the keys of the PC without backups whose newest key came first.
 pub const MAX_LEDGER_PCS_PER_ACCOUNT: i64 = 500;
 /// Longest device id, name, platform, app version or backup label, in
 /// characters.
@@ -186,7 +187,8 @@ pub const MAX_BACKUP_METADATA_BYTES: usize = 64 * 1024;
 /// 40 characters of four bytes each come to 400.
 pub const MAX_SEALED_NAME_CHARS: usize = 512;
 /// Ledger keys one PC may register. A PC gets a new key when it is set up
-/// again, so a handful is normal.
+/// again, so a handful is normal. A new key past it makes the account forget
+/// the PC's oldest key but its writer.
 pub const MAX_LEDGER_KEYS_PER_PC: i64 = 64;
 /// Sync folders whose key an account keeps. A player has one, and a new
 /// folder comes only when they pick another place.

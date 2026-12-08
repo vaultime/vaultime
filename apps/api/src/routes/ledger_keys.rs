@@ -4,7 +4,9 @@
 //! The public keys each PC's ledger signs with, which enter as the writers
 //! of their PC's ledger (`writers.rs`). A PC that merges another one's
 //! backup counts that PC's keys only when they are here. A registered key
-//! stays.
+//! stays until the account's limits make room for a newer one
+//! (`writers.rs`), and a merge of play the forgotten key signed then asks the
+//! player to confirm it.
 
 use axum::Json;
 use axum::extract::State;

@@ -17,15 +17,13 @@ use serde::Deserialize;
 use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
+use super::backups::SOURCE_PC_FIELD;
 use super::devices::lock_account;
 use crate::AppState;
 use crate::auth::DeviceSession;
 use crate::challenges::{Lock, signed_by_session};
 use crate::constants::{DEVICE_TAG_HEX_CHARS, MAX_DEVICE_FIELD_CHARS, MAX_TAG_MOVES_PER_REQUEST};
 use crate::error::{AppError, AppResult};
-
-/// The field of a backup's metadata that names its PC.
-const SOURCE_PC_FIELD: &str = "source_device_id";
 
 /// Whether `text` has the form of a tag: an HMAC-SHA256 in lowercase hex.
 pub(super) fn is_tag(text: &str) -> bool {

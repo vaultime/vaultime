@@ -240,10 +240,12 @@ Core entities: `Game`, `GameAsset`, `Session`, `SessionEvent`, `Device`,
   sessions that came in unvouched.
 - From the cloud, a first merge, and the first of a PC known only through
   others, counts only the keys that PC registered with the server, which
-  keeps every key it was given. Newer backups of a PC whose keys this one
-  trusts, from a merge, a pairing or a phone's join code, come in by
-  themselves only when they need no confirmation and no session fails. One
-  that waits is tried again only once that may let it in (`merge::Retry`).
+  keeps every key it was given up to its limits, past which it forgets the
+  oldest but a PC's writer key and the keys of PCs with backups there. Newer
+  backups of a PC whose keys this one trusts, from a merge, a pairing or a
+  phone's join code, come in by themselves only when they need no
+  confirmation and no session fails. One that waits is tried again only once
+  that may let it in (`merge::Retry`).
   Play relayed from a trusted PC counts only with that PC's own pins, which
   come with it: a merge takes in byte for byte the sound ledgers a backup
   holds of keys that count here (`ledger::relayed_keys`), and those keys count for

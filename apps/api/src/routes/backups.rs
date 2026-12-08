@@ -41,7 +41,7 @@ use crate::models::{
 };
 
 /// The field of a backup's metadata that names the PC it is of.
-const SOURCE_PC_FIELD: &str = "source_device_id";
+pub(super) const SOURCE_PC_FIELD: &str = "source_device_id";
 
 /// Turns `b`, a CTE of `cloud_backups` rows, into `BackupRecordResponse` rows.
 const BACKUP_RECORD_SELECT: &str = "
