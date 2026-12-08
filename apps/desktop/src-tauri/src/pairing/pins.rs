@@ -8,6 +8,7 @@
 
 use std::fs;
 use std::io::Write;
+use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, PoisonError};
@@ -16,7 +17,9 @@ use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde::{Deserialize, Serialize};
 
+use super::net::HomeNet;
 use super::wire::Key;
+use crate::constants::PAIRING_KNOWN_NETWORKS;
 #[cfg(unix)]
 use crate::constants::PRIVATE_FILE_MODE;
 use crate::error::{Result, VaultimeError};
@@ -73,6 +76,43 @@ impl Pin {
     pub fn key(&self) -> Option<Key> {
         key_of(&self.key)
     }
+}
+
+/// A network at home where this device met its host: its range and the
+/// hardware address of its router, where the system told it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KnownNet {
+    pub network: Ipv4Addr,
+    pub prefix: u8,
+    #[serde(default)]
+    pub router: Option<[u8; 6]>,
+}
+
+impl KnownNet {
+    pub fn of(net: &HomeNet) -> Self {
+        Self {
+            network: net.network(),
+            prefix: net.prefix,
+            router: net.router,
+        }
+    }
+
+    /// Whether `net` is this network: the same range, and the same router
+    /// where this one knows its router. Android tells no router without a
+    /// permission, so a phone knows a network by its range alone.
+    pub fn matches(&self, net: &HomeNet) -> bool {
+        self.network == net.network()
+            && self.prefix == net.prefix
+            && self.router.is_none_or(|router| net.router == Some(router))
+    }
+}
+
+/// Puts `net` first among the `networks` a pin knows, in place of one of the
+/// same range, keeping at most `PAIRING_KNOWN_NETWORKS`.
+pub fn remember(networks: &mut Vec<KnownNet>, net: KnownNet) {
+    networks.retain(|known| (known.network, known.prefix) != (net.network, net.prefix));
+    networks.insert(0, net);
+    networks.truncate(PAIRING_KNOWN_NETWORKS);
 }
 
 fn key_of(text: &str) -> Option<Key> {
@@ -224,6 +264,32 @@ mod tests {
         assert_eq!(pins.guest_with(&[3; 32]).unwrap().device_id, "phone");
         assert!(pins.guest_with(&[1; 32]).is_none());
         assert_eq!(pins.guest_with(&[2; 32]).unwrap().key(), Some([2; 32]));
+    }
+
+    #[test]
+    fn a_pin_knows_the_newest_networks_by_range_and_router() {
+        let net = |third: u8, router: Option<[u8; 6]>| HomeNet {
+            address: Ipv4Addr::new(192, 168, third, 30),
+            prefix: 24,
+            router,
+        };
+        let mut networks = Vec::new();
+        for third in 0..=u8::try_from(PAIRING_KNOWN_NETWORKS).unwrap() {
+            remember(&mut networks, KnownNet::of(&net(third, None)));
+        }
+        assert_eq!(networks.len(), PAIRING_KNOWN_NETWORKS);
+        // The oldest goes, and a range met again moves first with what it
+        // tells now, as its router.
+        assert!(!networks.iter().any(|known| known.matches(&net(0, None))));
+        remember(&mut networks, KnownNet::of(&net(2, Some([4; 6]))));
+        assert_eq!(networks.len(), PAIRING_KNOWN_NETWORKS);
+        assert_eq!(networks[0].router, Some([4; 6]));
+        // Known with its router, it is that network only with that router.
+        assert!(networks[0].matches(&net(2, Some([4; 6]))));
+        assert!(!networks[0].matches(&net(2, Some([5; 6]))));
+        assert!(!networks[0].matches(&net(2, None)));
+        // Known without, as a phone knows it, by its range alone.
+        assert!(networks[1].matches(&net(PAIRING_KNOWN_NETWORKS as u8, Some([5; 6]))));
     }
 
     #[test]
