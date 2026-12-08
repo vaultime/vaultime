@@ -93,12 +93,28 @@ class DocumentsPlugin(private val activity: Activity) : Plugin(activity) {
     val args = invoke.parseArgs(DocumentArgs::class.java)
     inBackground(invoke) {
       val uri = Uri.parse(args.uri)
-      val size = queried(uri, OpenableColumns.SIZE) { it.getLong(0) }
-      val input = granted { activity.contentResolver.openInputStream(uri) }
-        ?: throw IOException("Android did not let Vaultime read the file you picked.")
-      input.use { BoundedCopy.copy(it, size, args.maxBytes) { File(args.path).outputStream() } }
+      copyIn(uri, File(args.path), args.maxBytes, BoundedCopy.TOO_LARGE)
       invoke.resolve(JSObject().put("name", displayName(uri)))
     }
+  }
+
+  /** Copies the picture at `uri` as [openFrom] does, with a message of its own for one too large. */
+  @Command
+  fun openPictureFrom(invoke: Invoke) {
+    val args = invoke.parseArgs(DocumentArgs::class.java)
+    inBackground(invoke) {
+      val uri = Uri.parse(args.uri)
+      copyIn(uri, File(args.path), args.maxBytes, Pictures.tooLarge(args.maxBytes))
+      invoke.resolve(JSObject().put("name", displayName(uri)))
+    }
+  }
+
+  /** Copies the document at [uri] into [file], at most [maxBytes] of it, else says [tooLarge]. */
+  private fun copyIn(uri: Uri, file: File, maxBytes: Long, tooLarge: String) {
+    val size = queried(uri, OpenableColumns.SIZE) { it.getLong(0) }
+    val input = granted { activity.contentResolver.openInputStream(uri) }
+      ?: throw IOException("Android did not let Vaultime read the file you picked.")
+    input.use { BoundedCopy.copy(it, size, maxBytes, tooLarge) { file.outputStream() } }
   }
 
   /** The document opened to be written from its start. Some providers know no truncating mode. */

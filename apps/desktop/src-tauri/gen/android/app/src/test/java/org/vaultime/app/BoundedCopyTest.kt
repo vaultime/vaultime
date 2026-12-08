@@ -24,27 +24,29 @@ class BoundedCopyTest {
   @Test
   fun aDocumentKnownToBeTooLargeIsNeitherReadNorCopied() {
     val refused = assertThrows(IOException::class.java) {
-      BoundedCopy.copy(unread, MAX_BYTES + 1, MAX_BYTES) { fail("opened the copy"); ByteArrayOutputStream() }
+      BoundedCopy.copy(unread, MAX_BYTES + 1, MAX_BYTES, BoundedCopy.TOO_LARGE) { fail("opened the copy"); ByteArrayOutputStream() }
     }
     assertEquals(BoundedCopy.TOO_LARGE, refused.message)
   }
 
   @Test
-  fun aDocumentOfUnknownSizeStopsOnceMoreCame() {
-    assertThrows(IOException::class.java) {
-      BoundedCopy.copy(ByteArrayInputStream(ByteArray(MAX_BYTES.toInt() + 1)), null, MAX_BYTES) { ByteArrayOutputStream() }
+  fun unknownSizeStopsAtLimit() {
+    val refused = assertThrows(IOException::class.java) {
+      BoundedCopy.copy(ByteArrayInputStream(ByteArray(MAX_BYTES.toInt() + 1)), null, MAX_BYTES, TOO_LARGE_PICTURE) { ByteArrayOutputStream() }
     }
+    assertEquals(TOO_LARGE_PICTURE, refused.message)
   }
 
   @Test
   fun aDocumentWithinTheSizeIsCopiedWhole() {
     val bytes = ByteArray(MAX_BYTES.toInt()) { it.toByte() }
     val copy = ByteArrayOutputStream()
-    BoundedCopy.copy(ByteArrayInputStream(bytes), MAX_BYTES, MAX_BYTES) { copy }
+    BoundedCopy.copy(ByteArrayInputStream(bytes), MAX_BYTES, MAX_BYTES, BoundedCopy.TOO_LARGE) { copy }
     assertArrayEquals(bytes, copy.toByteArray())
   }
 
   private companion object {
     const val MAX_BYTES = 64L
+    const val TOO_LARGE_PICTURE = "This picture is too large."
   }
 }

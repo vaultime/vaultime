@@ -130,6 +130,8 @@ describe("files saved and opened through the system's picker", () => {
     const opened = await openFile({ filters: [{ name: "Backup", extensions: ["zip"] }] });
     expect(dialog.open).toHaveBeenCalledWith(expect.objectContaining({ multiple: false, directory: false }));
     expect(opened).toMatchObject({ path: "/cache/documents/2/document", name: "backup.zip" });
+    // Copied as it is, as large as a backup may be.
+    expect(core.openDocument).toHaveBeenCalledWith("content://downloads/9", false);
     await opened?.release();
     expect(core.discardDocument).toHaveBeenCalledWith("/cache/documents/2/document");
   });
@@ -138,6 +140,37 @@ describe("files saved and opened through the system's picker", () => {
     const { openFile, core } = await files("linux", "/home/anna/backup.zip");
     expect(await openFile({})).toMatchObject({ path: "/home/anna/backup.zip", name: "/home/anna/backup.zip" });
     expect(core.openDocument).not.toHaveBeenCalled();
+  });
+
+  /** The extensions the picker offered for a picture, in lower case. */
+  function offered(dialog: { open: { mock: { calls: unknown[][] } } }): string[] {
+    const [[{ filters }]] = dialog.open.mock.calls as [[{ filters: { extensions: string[] }[] }]];
+    return filters.flatMap((filter) => filter.extensions.map((extension) => extension.toLowerCase()));
+  }
+
+  it("offers a phone the pictures the core reads and copies one as a picture", async () => {
+    const { openPicture, dialog, core } = await files("android", "content://media/external/images/41");
+    const opened = await openPicture({ title: "Choose a cover image", typeName: "Images" });
+    expect(dialog.open).toHaveBeenCalledWith(expect.objectContaining({ title: "Choose a cover image", multiple: false }));
+    expect(offered(dialog)).toEqual(expect.arrayContaining(["png", "jpg", "webp", "svg"]));
+    // Android's picker offers the MIME types these name, so a photo the core cannot read, like HEIC, is not offered.
+    expect(offered(dialog)).not.toContain("heic");
+    expect(offered(dialog)).not.toContain("image/*");
+    expect(core.openDocument).toHaveBeenCalledWith("content://media/external/images/41", true);
+    expect(opened).toMatchObject({ path: "/cache/documents/2/document" });
+  });
+
+  it("offers desktops readable pictures", async () => {
+    for (const platform of ["windows", "linux", "darwin"]) {
+      const { openPicture, dialog, core } = await files(platform, "/home/anna/cover.png");
+      expect(await openPicture({ title: "Choose a background picture", typeName: "Pictures" })).toMatchObject({
+        path: "/home/anna/cover.png",
+      });
+      expect(dialog.open).toHaveBeenCalledWith(expect.objectContaining({ filters: [expect.objectContaining({ name: "Pictures" })] }));
+      expect(offered(dialog)).toEqual(expect.arrayContaining(["png", "jpg", "webp", "svg"]));
+      for (const photo of ["heic", "heif", "avif"]) expect(offered(dialog), platform).not.toContain(photo);
+      expect(core.openDocument).not.toHaveBeenCalled();
+    }
   });
 });
 

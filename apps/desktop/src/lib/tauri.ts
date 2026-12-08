@@ -453,9 +453,12 @@ export async function saveDocument(uri: string, path: string): Promise<string> {
   return invoke<string>("save_document", { uri, path });
 }
 
-/** On a phone, copies the document at `uri` the player picked into a staged file for the core. */
-export async function openDocument(uri: string): Promise<{ path: string; name: string }> {
-  return invoke<{ path: string; name: string }>("open_document", { uri });
+/**
+ * On a phone, copies the document at `uri` the player picked into a staged
+ * file for the core, a `picture` only as large as the core reads one.
+ */
+export async function openDocument(uri: string, picture: boolean): Promise<{ path: string; name: string }> {
+  return invoke<{ path: string; name: string }>("open_document", { uri, picture });
 }
 
 /** On a phone, removes a staged file once the core is done with it. */

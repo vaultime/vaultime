@@ -66,6 +66,9 @@ pub mod pairing;
 pub mod paths;
 #[cfg(mobile)]
 mod phone;
+// What the phone asks of its file picker, tested on every platform.
+#[cfg(any(mobile, test))]
+mod picked;
 pub mod platform;
 pub mod playtime;
 pub mod recovery;

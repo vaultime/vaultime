@@ -12,7 +12,7 @@ const platform = vi.hoisted(() => ({
   CAN: { saveFiles: true },
   DEVICE: "device",
   PHONE: true,
-  openFile: vi.fn(),
+  openPicture: vi.fn(),
 }));
 vi.mock("@/lib/platform", () => platform);
 
@@ -48,21 +48,31 @@ describe("the background picture", () => {
 
   it("is chosen through the system's picker on a phone too, and the phone's copy goes once it is read", async () => {
     const release = vi.fn(async () => {});
-    platform.openFile.mockResolvedValue({ path: STAGED, name: "beach.jpg", release });
+    platform.openPicture.mockResolvedValue({ path: STAGED, name: "beach.jpg", release });
     const chooseBackground = vi.fn(async () => {});
     renderSection(chooseBackground);
 
     fireEvent.click(screen.getByRole("button", { name: "Choose a picture" }));
     await waitFor(() => expect(release).toHaveBeenCalledTimes(1));
     expect(chooseBackground).toHaveBeenCalledWith(STAGED);
-    const [{ filters }] = platform.openFile.mock.calls[0] as [{ filters: { extensions: string[] }[] }];
-    expect(filters[0].extensions).toEqual(expect.arrayContaining(["png", "jpg", "webp"]));
-    expect(filters[0].extensions).not.toContain("heic");
+    // A picture, which a phone copies as the core reads one.
+    expect(platform.openPicture).toHaveBeenCalledWith({ title: "Choose a background picture", typeName: "Pictures" });
+  });
+
+  it("keeps the picture in use", async () => {
+    const refused = "This picture is too large. Pick one under 64 MB.";
+    platform.openPicture.mockRejectedValue({ kind: "invalid", message: refused });
+    const chooseBackground = vi.fn(async () => {});
+    renderSection(chooseBackground);
+
+    fireEvent.click(screen.getByRole("button", { name: "Choose a picture" }));
+    expect((await screen.findByRole("alert")).textContent).toBe(refused);
+    expect(chooseBackground).not.toHaveBeenCalled();
   });
 
   it("lets go of the copy of a file that is no picture and says so", async () => {
     const release = vi.fn(async () => {});
-    platform.openFile.mockResolvedValue({ path: STAGED, name: "notes.jpg", release });
+    platform.openPicture.mockResolvedValue({ path: STAGED, name: "notes.jpg", release });
     renderSection(vi.fn(async () => Promise.reject(new Error("this file is not a picture Vaultime can read."))));
 
     fireEvent.click(screen.getByRole("button", { name: "Choose a picture" }));

@@ -16,8 +16,9 @@ use tauri::{AppHandle, Manager, Runtime, State, Wry};
 
 use crate::assets::is_plain_name;
 use crate::backup::BACKUP_MANIFEST_FILE;
-use crate::constants::{DOCUMENTS_CACHE_DIR, OPENED_DOCUMENT_MAX_BYTES};
+use crate::constants::DOCUMENTS_CACHE_DIR;
 use crate::error::{Result, VaultimeError};
+use crate::picked::DocumentCopy;
 
 /// The name a staged file takes when the page offers none that fits.
 const UNNAMED: &str = "document";
@@ -39,15 +40,6 @@ pub(crate) fn plugin() -> TauriPlugin<Wry> {
         .build()
 }
 
-/// A staged file and the document the player picked.
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct Copy<'a> {
-    uri: &'a str,
-    path: &'a Path,
-    max_bytes: u64,
-}
-
 /// What the Kotlin side answers after a copy.
 #[derive(Deserialize)]
 struct Copied {
@@ -63,15 +55,9 @@ pub struct OpenedDocument {
 }
 
 impl Documents {
-    fn copy(&self, command: &str, uri: &str, path: &Path) -> Result<Option<String>> {
-        let copy = Copy {
-            uri,
-            path,
-            max_bytes: OPENED_DOCUMENT_MAX_BYTES,
-        };
+    fn copy(&self, command: &str, copy: DocumentCopy) -> Result<Copied> {
         self.0
             .run_mobile_plugin::<Copied>(command, copy)
-            .map(|copied| copied.name)
             .map_err(|error| VaultimeError::Invalid(error.to_string()))
     }
 }
@@ -144,26 +130,32 @@ pub fn save_document(
 ) -> Result<String> {
     let folder = staged_folder(&app, &path)?;
     let path = Path::new(&path);
-    let saved = documents.copy("saveTo", &uri, path);
+    let saved = documents.copy("saveTo", DocumentCopy::file(&uri, path));
     discard(&folder);
     let fallback = path
         .file_name()
         .map(|name| name.to_string_lossy().into_owned());
-    Ok(saved?.or(fallback).unwrap_or_else(|| UNNAMED.into()))
+    Ok(saved?.name.or(fallback).unwrap_or_else(|| UNNAMED.into()))
 }
 
 /// Copies the document at `uri` the player picked to open into a staged
-/// file for the core.
+/// file for the core, a `picture` only as large as the core reads one.
 #[tauri::command(async)]
 pub fn open_document(
     app: AppHandle,
     documents: State<'_, Documents>,
     uri: String,
+    picture: bool,
 ) -> Result<OpenedDocument> {
     let path = stage(&app, UNNAMED)?;
-    match documents.copy("openFrom", &uri, &path) {
-        Ok(name) => {
-            let name = name.unwrap_or_else(|| UNNAMED.into());
+    let copied = if picture {
+        documents.copy("openPictureFrom", DocumentCopy::picture(&uri, &path))
+    } else {
+        documents.copy("openFrom", DocumentCopy::file(&uri, &path))
+    };
+    match copied {
+        Ok(copied) => {
+            let name = copied.name.unwrap_or_else(|| UNNAMED.into());
             // Under the document's own name, which the history of backups
             // shows, though never as the manifest of a backup folder.
             let named = path.with_file_name(&name);

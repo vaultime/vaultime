@@ -10,7 +10,7 @@ const platform = vi.hoisted(() => ({
   CAN: { saveFiles: true },
   DEVICE: "device",
   PHONE: true,
-  openFile: vi.fn(),
+  openPicture: vi.fn(),
 }));
 vi.mock("@/lib/platform", () => platform);
 vi.mock("@/lib/tauri", () => ({ openArtworkFile: vi.fn(), importGameAsset: vi.fn() }));
@@ -27,23 +27,30 @@ describe("the cover picker", () => {
     platform.CAN.saveFiles = true;
   });
 
-  it("lets a phone pick the types the core reads and lets go of a copy it cannot open", async () => {
+  it("lets go of an unreadable copy", async () => {
     const release = vi.fn(async () => {});
-    platform.openFile.mockResolvedValue({ path: "/cache/documents/1/broken.png", name: "broken.png", release });
+    platform.openPicture.mockResolvedValue({ path: "/cache/documents/1/broken.png", name: "broken.png", release });
     mocked.openArtworkFile.mockRejectedValue("failed to decode image");
     renderPicker();
 
     fireEvent.click(screen.getByRole("button", { name: "Add image" }));
     // The message names the phone's copy of the file, a path without spaces to wrap at.
     expect((await screen.findByRole("alert")).className).toContain("[overflow-wrap:anywhere]");
-    expect(platform.openFile).toHaveBeenCalledWith({ title: "Choose a cover image", filters: [expect.anything()] });
-    // Android's picker offers the MIME types these name, so a HEIC photo, which the core cannot read, is not offered.
-    const [{ filters }] = platform.openFile.mock.calls[0] as [{ filters: { extensions: string[] }[] }];
-    expect(filters[0].extensions).toEqual(expect.arrayContaining(["png", "jpg", "webp", "svg"]));
-    expect(filters[0].extensions).not.toContain("heic");
-    expect(filters[0].extensions).not.toContain("image/*");
+    // A picture, which a phone copies as the core reads one.
+    expect(platform.openPicture).toHaveBeenCalledWith({ title: "Choose a cover image", typeName: "Images" });
     expect(mocked.openArtworkFile).toHaveBeenCalledWith("/cache/documents/1/broken.png");
     expect(release).toHaveBeenCalledTimes(1);
+  });
+
+  it("says why a picture was refused", async () => {
+    const refused = "This picture is too large. Pick one under 64 MB.";
+    platform.openPicture.mockRejectedValue({ kind: "invalid", message: refused });
+    renderPicker();
+
+    fireEvent.click(screen.getByRole("button", { name: "Add image" }));
+    expect((await screen.findByRole("alert")).textContent).toBe(`Could not open the image: ${refused}`);
+    expect(mocked.openArtworkFile).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: "Add image" })).toHaveProperty("disabled", false);
   });
 
   it("offers no image where the build opens no files, as in the demo", () => {

@@ -15,13 +15,12 @@ import { formatOklch, oklchToHex } from "@/lib/color";
 import {
   ACCENT_LEVELS,
   ACCENT_WHEEL_STEPS,
-  ARTWORK_DIALOG_EXTENSIONS,
   BACKGROUND_BLUR_PX,
   BACKGROUND_DIM_PERCENT,
   GAME_ACCENT,
   TEXT_SIZE_CHOICES_PERCENT,
 } from "@/lib/constants";
-import { CAN, DEVICE, openFile, PHONE } from "@/lib/platform";
+import { CAN, DEVICE, openPicture, PHONE } from "@/lib/platform";
 import { radioTabIndex } from "@/lib/radio-group";
 import {
   ACCENT_SWATCH_IDS,
@@ -46,9 +45,6 @@ const SOURCES: { value: BackgroundSource; label: string }[] = [
   { value: "picture", label: "Picture" },
   { value: "none", label: "None" },
 ];
-
-/** What the picker offers for a background: the types the core reads, on a phone too. */
-const PICTURE_FILES = [{ name: "Pictures", extensions: ARTWORK_DIALOG_EXTENSIONS }];
 
 const GROUND_NAMES: Record<GroundId, string> = {
   vault: "Vault",
@@ -119,7 +115,7 @@ export function AppearanceSection() {
 
   const choosePicture = () =>
     run(async () => {
-      const file = await openFile({ title: "Choose a background picture", filters: PICTURE_FILES });
+      const file = await openPicture({ title: "Choose a background picture", typeName: "Pictures" });
       if (!file) return;
       // The core keeps a copy of its own, so a phone's copy of the file goes once it is read.
       try {

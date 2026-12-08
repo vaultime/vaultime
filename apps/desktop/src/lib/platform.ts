@@ -10,6 +10,7 @@
 
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import type { OpenDialogOptions, SaveDialogOptions } from "@tauri-apps/plugin-dialog";
+import { ARTWORK_DIALOG_EXTENSIONS } from "./constants";
 import { DEMO } from "./demo";
 import { discardDocument, openDocument, removeUnsavedDocument, saveDocument, stageDocument } from "./tauri";
 
@@ -145,15 +146,31 @@ export interface OpenedFile {
   release: () => Promise<void>;
 }
 
+/** What the dialog that opens a file asks: its title and the types it offers. */
+type OpenFileOptions = Omit<OpenDialogOptions, "multiple" | "directory">;
+
 /**
  * Asks for one file to open. On a phone Android copies the document the
  * player picked into the app's cache, which `release` clears again.
  */
-export async function openFile(options: Omit<OpenDialogOptions, "multiple" | "directory">): Promise<OpenedFile | null> {
+export async function openFile(options: OpenFileOptions): Promise<OpenedFile | null> {
+  return openPicked(options, false);
+}
+
+/**
+ * Asks for one picture to open, of the types the core reads, which the
+ * dialog lists as `typeName`. A phone refuses a picture larger than the core
+ * reads as it copies it.
+ */
+export async function openPicture({ title, typeName }: { title: string; typeName: string }): Promise<OpenedFile | null> {
+  return openPicked({ title, filters: [{ name: typeName, extensions: ARTWORK_DIALOG_EXTENSIONS }] }, true);
+}
+
+async function openPicked(options: OpenFileOptions, picture: boolean): Promise<OpenedFile | null> {
   const picked = await openDialog({ ...options, multiple: false, directory: false });
   if (typeof picked !== "string") return null;
   if (!PHONE) return { path: picked, name: picked, release: async () => {} };
-  const staged = await openDocument(picked);
+  const staged = await openDocument(picked, picture);
   return { ...staged, release: () => discardDocument(staged.path).catch(() => {}) };
 }
 export { info, warn } from "@tauri-apps/plugin-log";

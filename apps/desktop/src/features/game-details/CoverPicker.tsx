@@ -6,15 +6,12 @@ import { flushSync } from "react-dom";
 import { Crop, ImagePlus, Loader2, RefreshCw, Trash2, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { CoverCropDialog, type CropTarget } from "@/features/game-details/CoverCropDialog";
-import { ARTWORK_DIALOG_EXTENSIONS, PLAYER_ARTWORK_SOURCE } from "@/lib/constants";
-import { CAN, DEVICE, type OpenedFile, openFile } from "@/lib/platform";
+import { PLAYER_ARTWORK_SOURCE } from "@/lib/constants";
+import { CAN, DEVICE, type OpenedFile, openPicture } from "@/lib/platform";
 import * as api from "@/lib/tauri";
 import type { GameAssetView } from "@/lib/types";
 import { cn, describeError } from "@/lib/utils";
 import { AsideSection } from "./Aside";
-
-/** What the picker offers for a cover: the types the core reads, on a phone too. */
-const IMAGE_FILES = [{ name: "Images", extensions: ARTWORK_DIALOG_EXTENSIONS }];
 
 /** The last part of a path, on Windows or Linux. */
 function fileName(path: string): string {
@@ -79,7 +76,7 @@ export function CoverPicker({
   };
   const addImage = () =>
     run(async () => {
-      const file = await openFile({ title: "Choose a cover image", filters: IMAGE_FILES });
+      const file = await openPicture({ title: "Choose a cover image", typeName: "Images" });
       if (!file) return null;
       release();
       opened.current = file;
