@@ -874,9 +874,10 @@ pub fn claim(me: &OwnLedger, known: Known<'_>, trust: Trust<'_>) -> Result<Claim
         Err(refused) => {
             // The server opened a session for this device that nothing keeps.
             session::end_on_server(
-                &server,
+                server.address(),
                 "/v2/auth/logout",
                 &claimed.session.tokens.refresh_token,
+                claimed.session.tokens.refresh_expires_at,
             );
             *guard = None;
             return Err(refused);

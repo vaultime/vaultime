@@ -28,10 +28,15 @@ use crate::error::VaultimeError;
 use crate::secure_storage;
 use crate::tracking::engine::TrackingEngine;
 
-/// Checks that a Vaultime server answers at the address the player typed.
+/// Checks that a Vaultime server answers at the address the player typed,
+/// and tells servers of sign-outs kept for later meanwhile.
 #[tauri::command]
 pub async fn check_cloud_server(address: String) -> Result<ServerInfo, VaultimeError> {
-    on_blocking_pool(move || backup::server::check(&address)).await
+    on_blocking_pool(move || {
+        crate::cloud::session::end_pending_sign_outs();
+        backup::server::check(&address)
+    })
+    .await
 }
 
 /// Trusts the server's own certificate with `fingerprint` for the address

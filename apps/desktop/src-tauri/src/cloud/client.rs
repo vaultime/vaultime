@@ -76,6 +76,17 @@ pub struct Refusal {
 }
 
 impl Refusal {
+    /// Whether the server turned the request itself down, which sending it
+    /// again changes nothing about, unlike a server that failed or asks to
+    /// wait.
+    pub fn is_final(&self) -> bool {
+        self.status.is_client_error()
+            && !matches!(
+                self.status,
+                StatusCode::REQUEST_TIMEOUT | StatusCode::TOO_MANY_REQUESTS
+            )
+    }
+
     fn of(response: Response) -> Self {
         let status = response.status();
         let body = response.text().unwrap_or_default();

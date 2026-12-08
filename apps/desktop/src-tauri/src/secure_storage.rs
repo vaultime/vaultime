@@ -31,7 +31,14 @@ const CLOUD_SESSION_ACCOUNT: &str = "cloud-session";
 const CLOUD_BACKUP_KEY_ACCOUNT_PREFIX: &str = "cloud-backup-key:";
 /// The sign-in from 0.8 on, which the core keeps instead of the page.
 const ACCOUNT_SESSION_ACCOUNT: &str = "cloud-account";
-const ACCOUNT_KEY_ACCOUNT_PREFIX: &str = "cloud-account-key:";
+/// The account key of that sign-in with the id of its account, in one entry,
+/// so each sign-in replaces the key of the one before even when that one's
+/// sign-in no longer reads.
+const ACCOUNT_KEY_ACCOUNT: &str = "cloud-account-key";
+/// A sign-out whose server did not hear of it yet, to tell it later, by
+/// its place from 0. Each has an entry of its own, as a list outgrows what
+/// one credential of Windows holds.
+const PENDING_SIGN_OUT_ACCOUNT_PREFIX: &str = "cloud-sign-out:";
 /// The fingerprint of a server's own certificate the player trusted, by
 /// its address. It stays with this device, as backups leave the store out.
 const SERVER_CERTIFICATE_ACCOUNT_PREFIX: &str = "cloud-server-certificate:";
@@ -264,11 +271,28 @@ pub fn clear_account_session() -> Result<()> {
 }
 
 pub fn store_account_key(account_id: &str, stored: &str) -> Result<()> {
-    write(&format!("{ACCOUNT_KEY_ACCOUNT_PREFIX}{account_id}"), stored)
+    write(ACCOUNT_KEY_ACCOUNT, &format!("{account_id}\n{stored}"))
 }
 
+/// The account key kept for `account_id`, None when the one kept belongs
+/// to another account.
 pub fn load_account_key(account_id: &str) -> Result<Option<Secret>> {
-    read(&format!("{ACCOUNT_KEY_ACCOUNT_PREFIX}{account_id}"))
+    Ok(read(ACCOUNT_KEY_ACCOUNT)?.and_then(|kept| {
+        let (owner, stored) = kept.split_once('\n')?;
+        (owner == account_id).then(|| Secret::new(stored.to_owned()))
+    }))
+}
+
+pub fn store_pending_sign_out(place: usize, json: &str) -> Result<()> {
+    write(&format!("{PENDING_SIGN_OUT_ACCOUNT_PREFIX}{place}"), json)
+}
+
+pub fn load_pending_sign_out(place: usize) -> Result<Option<Secret>> {
+    read(&format!("{PENDING_SIGN_OUT_ACCOUNT_PREFIX}{place}"))
+}
+
+pub fn clear_pending_sign_out(place: usize) -> Result<()> {
+    remove(&format!("{PENDING_SIGN_OUT_ACCOUNT_PREFIX}{place}"))
 }
 
 pub fn store_server_certificate(address: &str, fingerprint: &str) -> Result<()> {
@@ -328,8 +352,8 @@ pub fn clear_sync_folder_key(scope: &str) -> Result<()> {
     remove(&format!("{SYNC_FOLDER_KEY_ACCOUNT}{scope}"))
 }
 
-pub fn clear_account_key(account_id: &str) -> Result<()> {
-    remove(&format!("{ACCOUNT_KEY_ACCOUNT_PREFIX}{account_id}"))
+pub fn clear_account_key() -> Result<()> {
+    remove(ACCOUNT_KEY_ACCOUNT)
 }
 
 /// Keeps the seed of the ledger key `public`, both in hex.
@@ -928,7 +952,7 @@ mod keyring_store {
 
 #[cfg(test)]
 pub use memory_store::{
-    fail_next, lock_quietly, share, shared, without_store, without_store_for_player,
+    fail_after, fail_next, lock_quietly, share, shared, without_store, without_store_for_player,
 };
 
 /// Secrets of the test thread, so tests never touch the system's store. A
@@ -945,8 +969,9 @@ mod memory_store {
 
     thread_local! {
         static SECRETS: RefCell<Secrets> = RefCell::default();
-        /// The calls of this thread left to fail, and whether reads count.
-        static FAILING: Cell<(usize, bool)> = const { Cell::new((0, false)) };
+        /// The calls of this thread to let through first, those left to
+        /// fail, and whether reads count.
+        static FAILING: Cell<(usize, usize, bool)> = const { Cell::new((0, 0, false)) };
         /// Whether reads that never ask find the store locked.
         static LOCKED: Cell<bool> = const { Cell::new(false) };
         /// Whether every call of this thread finds no store.
@@ -986,7 +1011,12 @@ mod memory_store {
     /// Makes the next `count` writes of this thread fail, and its reads too
     /// with `reads`, as a store that stops answering.
     pub fn fail_next(count: usize, reads: bool) {
-        FAILING.set((count, reads));
+        fail_after(0, count, reads);
+    }
+
+    /// The same once `skip` calls that count went through.
+    pub fn fail_after(skip: usize, count: usize, reads: bool) {
+        FAILING.set((skip, count, reads));
     }
 
     fn answers(read: bool) -> Result<()> {
@@ -995,11 +1025,15 @@ mod memory_store {
                 "secure storage error: no credential store".into(),
             ));
         }
-        let (count, reads) = FAILING.get();
+        let (skip, count, reads) = FAILING.get();
         if count == 0 || (read && !reads) {
             return Ok(());
         }
-        FAILING.set((count - 1, reads));
+        if skip > 0 {
+            FAILING.set((skip - 1, count, reads));
+            return Ok(());
+        }
+        FAILING.set((0, count - 1, reads));
         Err(VaultimeError::Cloud(
             "secure storage error: the store did not answer".into(),
         ))
@@ -1056,8 +1090,17 @@ mod memory_store {
         Ok(true)
     }
 
+    /// The most bytes a credential of Windows holds, which keeps a password
+    /// as UTF-16, so every value a test keeps fits there too.
+    const WINDOWS_CREDENTIAL_BYTES: usize = 2560;
+
     pub(super) fn set(account: &str, value: &str) -> Result<()> {
         answers_player(false)?;
+        if value.encode_utf16().count() * 2 > WINDOWS_CREDENTIAL_BYTES {
+            return Err(VaultimeError::Cloud(
+                "secure storage error: the value is longer than a credential holds".into(),
+            ));
+        }
         with(|secrets| secrets.insert(account.into(), value.into()));
         Ok(())
     }

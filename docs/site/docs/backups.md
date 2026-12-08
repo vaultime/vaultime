@@ -123,7 +123,7 @@ Before every restore, from a folder, a file, the sync folder or the cloud, Vault
 
 ### Turning it on
 
-Cloud backup is off on a new install, and the menu has no Cloud page. Turn on **Use cloud backup** under Settings, Cloud backup, and the Cloud page joins the menu. Turned off, Vaultime neither signs in nor uploads backups, and it does not read a saved sign-in from the keyring. A PC that is signed in keeps cloud backup until you sign out.
+Cloud backup is off on a new install, and the menu has no Cloud page. Turn on **Use cloud backup** under Settings, Cloud backup, and the Cloud page joins the menu. Turned off, Vaultime neither signs in nor uploads backups, and it does not read a saved sign-in from the keyring. A PC that is signed in keeps cloud backup until you sign out. Signing out ends the sign-in on the server too, and a PC that cannot reach the server then tells it the next time it does.
 
 ### Signing up
 

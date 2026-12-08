@@ -21,7 +21,7 @@ use zeroize::Zeroizing;
 use super::client::{Answer, Refusal, Server, read_answer};
 use super::keys::AccountKey;
 use crate::backup::remote::checked_base_url;
-use crate::constants::TOKEN_RENEWAL_MARGIN_SECS;
+use crate::constants::{SIGN_OUT_RETRY_DAYS, TOKEN_RENEWAL_MARGIN_SECS};
 use crate::error::{Result, VaultimeError};
 use crate::secure_storage::{self, Secret, SecretText};
 
@@ -91,15 +91,9 @@ struct Challenge {
     challenge: String,
 }
 
-/// Keeps a new sign-in, replacing any before it.
+/// Keeps a new sign-in, replacing any before it and its key.
 pub fn keep(stored: &Stored, key: &AccountKey) -> Result<()> {
     let _writes = writes();
-    // The key of an account signed in before stays nowhere.
-    if let Some(before) = kept().ok().flatten()
-        && before.account_id != stored.account_id
-    {
-        secure_storage::clear_account_key(&before.account_id)?;
-    }
     secure_storage::store_account_key(&stored.account_id, &key.stored())?;
     secure_storage::store_account_session(&to_json(stored)?)?;
     crate::backup::folder::forget_shared();
@@ -117,17 +111,42 @@ pub fn kept() -> Result<Option<Stored>> {
         .transpose()
 }
 
-/// Reads the sign-in, its key and the certificate trusted for its server as
-/// the player asked, which may have the store ask to unlock it, so work in
-/// the background finds them for the rest of the run. Says whether this
-/// device is signed in.
+/// Reads the sign-in, its key, the sign-outs kept for later and the
+/// certificates trusted for their servers as the player asked, which may
+/// have the store ask to unlock it, so work in the background finds them
+/// for the rest of the run. Says whether this device is signed in.
 pub fn unlock() -> Result<bool> {
-    let Some(kept) = kept()? else {
-        return Ok(false);
+    let mut read = Vec::new();
+    let signed_in = match kept()? {
+        Some(kept) => {
+            secure_storage::load_account_key(&kept.account_id)?;
+            let address = checked_base_url(&kept.server)?;
+            secure_storage::load_server_certificate(&address)?;
+            read.push(address);
+            true
+        }
+        None => false,
     };
-    secure_storage::load_account_key(&kept.account_id)?;
-    secure_storage::load_server_certificate(&checked_base_url(&kept.server)?)?;
-    Ok(true)
+    // Told in the background, which reads them only quietly, also after
+    // this device signed out. A store that does not read them leaves them
+    // to a later unlock and never keeps the sign-in locked.
+    let pending = stored_sign_outs().unwrap_or_else(|error| {
+        log::warn!("could not read the sign-outs to tell the servers: {error}");
+        Vec::new()
+    });
+    for pending in pending {
+        let Ok(address) = checked_base_url(&pending.server) else {
+            continue;
+        };
+        if read.contains(&address) {
+            continue;
+        }
+        if let Err(error) = secure_storage::load_server_certificate(&address) {
+            log::warn!("could not read the certificate of a server to tell of a sign-out: {error}");
+        }
+        read.push(address);
+    }
+    Ok(signed_in)
 }
 
 /// Forgets the sign-in and the account key on this device. Returns the
@@ -141,9 +160,7 @@ pub fn forget() -> Result<Option<Stored>> {
 fn forget_kept() -> Result<Option<Stored>> {
     let kept = kept().ok().flatten();
     secure_storage::clear_account_session()?;
-    if let Some(kept) = &kept {
-        secure_storage::clear_account_key(&kept.account_id)?;
-    }
+    secure_storage::clear_account_key()?;
     crate::backup::folder::forget_shared();
     Ok(kept)
 }
@@ -161,14 +178,23 @@ pub struct Online {
 impl Online {
     /// The sign-in, renewed first when its token is about to run out.
     pub fn open() -> Result<Self> {
+        end_pending_sign_outs();
         let writes = writes();
         let stored = kept()?.ok_or_else(|| VaultimeError::SignedOut(NOT_SIGNED_IN.into()))?;
         let Some(key) = secure_storage::load_account_key(&stored.account_id)?
             .and_then(|text| AccountKey::from_stored(&text))
         else {
             // A sign-in without its key opens nothing, so the page shows this
-            // device signed out instead of failing every call.
+            // device signed out instead of failing every call, and the server
+            // ends it too.
             forget_kept()?;
+            drop(writes);
+            end_on_server(
+                &stored.server,
+                "/v2/auth/logout",
+                &stored.refresh_token,
+                stored.refresh_expires_at,
+            );
             return Err(VaultimeError::SignedOut(NOT_SIGNED_IN.into()));
         };
         drop(writes);
@@ -328,7 +354,12 @@ impl Online {
             Ok(tokens) if still_kept => tokens,
             Ok(tokens) => {
                 drop(writes);
-                end_on_server(&self.server, "/v2/auth/logout", &tokens.refresh_token);
+                end_on_server(
+                    self.server.address(),
+                    "/v2/auth/logout",
+                    &tokens.refresh_token,
+                    tokens.refresh_expires_at,
+                );
                 return Err(VaultimeError::SignedOut(NOT_SIGNED_IN.into()));
             }
             Err(refusal) if refusal.status == StatusCode::UNAUTHORIZED => {
@@ -372,17 +403,319 @@ fn once_more<T>(step: impl Fn() -> Result<T>) -> Result<T> {
     })
 }
 
-/// Tells the server at `path` that the sign-in of `refresh_token` ended, as
-/// far as it can be reached.
-pub(super) fn end_on_server(server: &Server, path: &str, refresh_token: &str) {
+/// A sign-out the server did not hear of yet, kept until the server can be
+/// reached or the refresh token runs out there.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct PendingSignOut {
+    server: String,
+    path: String,
+    refresh_token: String,
+    until: DateTime<Utc>,
+}
+
+impl PendingSignOut {
+    /// Whether the refresh token ran out on the server by `now`, the end the
+    /// server named compared with this device's clock, which may run ahead.
+    fn ran_out(&self, now: DateTime<Utc>) -> bool {
+        self.until + TimeDelta::days(SIGN_OUT_RETRY_DAYS) <= now
+    }
+}
+
+/// What this run knows of the sign-outs to tell beyond the credential store.
+#[derive(Debug, Default)]
+struct Unkept {
+    /// Sign-outs the store did not take, told at each later call.
+    untold: Vec<PendingSignOut>,
+    /// Refresh tokens of sign-outs told whose removal the store did not
+    /// take, which no later call tells again.
+    told: Vec<String>,
+}
+
+/// Held over every change of the kept sign-outs, with what this run knows
+/// of them beyond the store.
+#[cfg(not(test))]
+fn sign_outs() -> MutexGuard<'static, Unkept> {
+    static PENDING: Mutex<Unkept> = Mutex::new(Unkept {
+        untold: Vec::new(),
+        told: Vec::new(),
+    });
+    PENDING.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The same for each test thread, as each keeps a credential store of its own.
+#[cfg(test)]
+fn sign_outs() -> MutexGuard<'static, Unkept> {
+    thread_local! {
+        static PENDING: &'static Mutex<Unkept> = Box::leak(Box::default());
+    }
+    PENDING
+        .with(|pending| *pending)
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Set while a thread tells servers of the kept sign-outs, so a call that
+/// comes meanwhile starts no other.
+#[cfg(not(test))]
+fn telling() -> &'static AtomicBool {
+    static TELLING: AtomicBool = AtomicBool::new(false);
+    &TELLING
+}
+
+/// The same for each test thread, as each keeps a credential store of its own.
+#[cfg(test)]
+fn telling() -> &'static AtomicBool {
+    thread_local! {
+        static TELLING: &'static AtomicBool = Box::leak(Box::default());
+    }
+    TELLING.with(|flag| *flag)
+}
+
+/// Lets a later call tell again once a telling ends, also by a panic or as
+/// a thread that never started.
+struct Telling;
+
+impl Drop for Telling {
+    fn drop(&mut self) {
+        telling().store(false, Ordering::Release);
+    }
+}
+
+/// Set once no kept sign-out is left, so most calls read nothing.
+#[cfg(not(test))]
+fn none_pending() -> &'static AtomicBool {
+    static NONE_PENDING: AtomicBool = AtomicBool::new(false);
+    &NONE_PENDING
+}
+
+/// The same for each test thread, as each keeps a credential store of its own.
+#[cfg(test)]
+fn none_pending() -> &'static AtomicBool {
+    thread_local! {
+        static NONE_PENDING: &'static AtomicBool = Box::leak(Box::default());
+    }
+    NONE_PENDING.with(|flag| *flag)
+}
+
+/// Tells the server at `address` and `path` that the sign-in of
+/// `refresh_token`, good until `until`, ended. A server that cannot be
+/// reached hears of it at a later call, see `end_pending_sign_outs`.
+pub(super) fn end_on_server(address: &str, path: &str, refresh_token: &str, until: DateTime<Utc>) {
+    let pending = PendingSignOut {
+        server: address.to_owned(),
+        path: path.to_owned(),
+        refresh_token: refresh_token.to_owned(),
+        until,
+    };
+    if told(&pending) {
+        return;
+    }
+    keep_for_later(pending);
+}
+
+/// Keeps `pending` to tell its server at a later call, and in this run's
+/// memory where the credential store does not take it.
+fn keep_for_later(pending: PendingSignOut) {
+    let mut unkept = sign_outs();
+    // A list that cannot be read now is never written over.
+    let kept = listed(&unkept).and_then(|mut kept| {
+        kept.push(pending.clone());
+        keep_pending(&kept, &mut unkept)
+    });
+    if let Err(error) = kept {
+        log::warn!(
+            "the sign-out to tell the server later is kept only while Vaultime runs: {error}"
+        );
+        unkept.untold.push(pending);
+        none_pending().store(false, Ordering::Relaxed);
+    }
+}
+
+/// Tells the servers of the sign-outs kept for later in the background, so
+/// no call waits for a server that cannot be reached.
+pub fn end_pending_sign_outs() {
+    if none_pending().load(Ordering::Relaxed) {
+        return;
+    }
+    // A test thread keeps a credential store of its own, so the work stays
+    // on it.
+    #[cfg(test)]
+    start_telling(|work| {
+        work();
+        Ok(())
+    });
+    #[cfg(not(test))]
+    start_telling(|work| std::thread::Builder::new().spawn(work).map(drop));
+}
+
+/// Tells the servers of the kept sign-outs through `spawn`, unless a telling
+/// runs. A `spawn` that fails drops the work, which lets a later call tell.
+fn start_telling(spawn: impl FnOnce(Box<dyn FnOnce() + Send>) -> std::io::Result<()>) {
+    if telling().swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let guard = Telling;
+    let started = spawn(Box::new(move || {
+        let _telling = guard;
+        secure_storage::quietly(tell_pending_sign_outs);
+    }));
+    if let Err(error) = started {
+        log::warn!("could not start telling servers of sign-outs: {error}");
+    }
+}
+
+/// Tells the servers of the kept sign-outs as far as they can be reached
+/// now and forgets those whose refresh token ran out. `sign_outs` is held to
+/// read and write the list, never while a server is asked.
+fn tell_pending_sign_outs() {
+    // A store locked to the background keeps its list for a later call,
+    // while what only this run holds is told now.
+    let kept = {
+        let unkept = sign_outs();
+        listed(&unkept).unwrap_or_else(|_| unkept.untold.clone())
+    };
+    let now = Utc::now();
+    let done: Vec<PendingSignOut> = kept
+        .into_iter()
+        .filter(|pending| pending.ran_out(now) || told(pending))
+        .collect();
+    let mut unkept = sign_outs();
+    unkept.untold.retain(|pending| !done.contains(pending));
+    let read = stored_sign_outs().and_then(|stored| Ok((listed(&unkept)?, stored)));
+    let Ok((current, stored)) = read else {
+        note_told(&mut unkept, &done);
+        return;
+    };
+    let left: Vec<PendingSignOut> = current
+        .into_iter()
+        .filter(|pending| !done.contains(pending))
+        .collect();
+    if left != stored
+        && let Err(error) = keep_pending(&left, &mut unkept)
+    {
+        log::warn!("could not keep the sign-outs left to tell: {error}");
+        note_told(&mut unkept, &done);
+    }
+    // Those told whose removal the store did not take wait for no call.
+    none_pending().store(left.is_empty(), Ordering::Relaxed);
+}
+
+/// Notes the refresh tokens of `done` as told, so no later call of this
+/// run tells them again while the store still lists them.
+fn note_told(unkept: &mut Unkept, done: &[PendingSignOut]) {
+    for pending in done {
+        if !unkept.told.contains(&pending.refresh_token) {
+            unkept.told.push(pending.refresh_token.clone());
+        }
+    }
+}
+
+/// Whether the server heard of `pending`, or never could, as its address
+/// does not read.
+fn told(pending: &PendingSignOut) -> bool {
+    let Ok(server) = Server::new(&pending.server) else {
+        return true;
+    };
     let ended: Result<Answer<serde_json::Value>> = server.send(
         server
-            .request(Method::POST, path, None)
-            .json(&json!({ "refresh_token": refresh_token })),
+            .request(Method::POST, &pending.path, None)
+            .json(&json!({ "refresh_token": pending.refresh_token })),
     );
-    if let Err(error) = ended {
-        log::warn!("the server did not hear of the sign-out: {error}");
+    match ended {
+        Ok(Ok(_)) => true,
+        // A token the server no longer knows needs no ending, while a server
+        // that failed or asks to wait may still take it later.
+        Ok(Err(refusal)) if refusal.is_final() => true,
+        Ok(Err(refusal)) => {
+            log::warn!(
+                "the server did not take a sign-out yet: {}",
+                refusal.into_error()
+            );
+            false
+        }
+        Err(error) => {
+            log::warn!("the server did not hear of a sign-out: {error}");
+            false
+        }
     }
+}
+
+/// The sign-outs left to tell.
+#[cfg(test)]
+fn pending_sign_outs() -> Result<Vec<PendingSignOut>> {
+    listed(&sign_outs())
+}
+
+/// The sign-outs left to tell with what this run knows beyond the store:
+/// those it keeps but this run told go, and those only this run holds come.
+fn listed(unkept: &Unkept) -> Result<Vec<PendingSignOut>> {
+    let mut listed: Vec<PendingSignOut> = stored_sign_outs()?
+        .into_iter()
+        .filter(|pending| !unkept.told.contains(&pending.refresh_token))
+        .collect();
+    for pending in &unkept.untold {
+        if !listed.contains(pending) {
+            listed.push(pending.clone());
+        }
+    }
+    Ok(listed)
+}
+
+/// The sign-outs the store keeps for later, each in its place up to the
+/// first empty one, None where one does not parse.
+fn stored_places() -> Result<Vec<Option<PendingSignOut>>> {
+    let mut places = Vec::new();
+    while let Some(json) = secure_storage::load_pending_sign_out(places.len())? {
+        places.push(serde_json::from_str(&json).ok());
+    }
+    Ok(places)
+}
+
+/// The sign-outs the store keeps for later. One that does not parse is left
+/// to the server, whose tokens run out, and one a write that stopped halfway
+/// left in two places counts once.
+fn stored_sign_outs() -> Result<Vec<PendingSignOut>> {
+    let mut stored = Vec::new();
+    for pending in stored_places()?.into_iter().flatten() {
+        if !stored.contains(&pending) {
+            stored.push(pending);
+        }
+    }
+    Ok(stored)
+}
+
+/// Has the store keep `pending`, from `listed`, without those whose refresh
+/// token ran out, so once it took them this run knows nothing beyond the
+/// store. The list keeps its order, so each sign-out moves to an earlier
+/// place or stays. Places fill from the first and empty from the last, so a
+/// write that stops halfway leaves every sign-out in some place and no gap.
+fn keep_pending(pending: &[PendingSignOut], unkept: &mut Unkept) -> Result<()> {
+    let now = Utc::now();
+    let kept: Vec<&PendingSignOut> = pending
+        .iter()
+        .filter(|pending| !pending.ran_out(now))
+        .collect();
+    let before = stored_places()?.len();
+    if !kept.is_empty() {
+        none_pending().store(false, Ordering::Relaxed);
+    }
+    for (place, pending) in kept.iter().enumerate() {
+        let json = serde_json::to_string(pending)
+            .map_err(|error| VaultimeError::Cloud(format!("failed to keep a sign-out: {error}")))?;
+        secure_storage::store_pending_sign_out(place, &json)?;
+    }
+    for place in (kept.len()..before).rev() {
+        secure_storage::clear_pending_sign_out(place)?;
+    }
+    *unkept = Unkept::default();
+    Ok(())
+}
+
+/// The end a sign-out of 0.7 counts from, whose kept sign-in names none:
+/// now, so it is told again for `SIGN_OUT_RETRY_DAYS` from now, as long as
+/// its refresh token may still live.
+pub(super) fn old_sign_out_until() -> DateTime<Utc> {
+    Utc::now()
 }
 
 fn to_json(stored: &Stored) -> Result<Secret> {
@@ -442,6 +775,8 @@ mod tests {
             account_id: "account-2".into(),
             ..stored.clone()
         };
+        // Also when the sign-in before no longer reads.
+        secure_storage::store_account_session("not a sign-in").unwrap();
         keep(&other, &AccountKey::new().unwrap()).unwrap();
         assert_eq!(secure_storage::load_account_key("account-1").unwrap(), None);
         assert!(
@@ -702,12 +1037,252 @@ mod tests {
     }
 
     #[test]
-    fn a_sign_in_whose_key_is_gone_is_forgotten() {
-        let (stored, _) = signed_in("https://cloud.example.com", TimeDelta::minutes(10));
-        secure_storage::clear_account_key(&stored.account_id).unwrap();
+    fn keyless_sign_in_ends() {
+        let (address, served) = serve(vec![("200 OK", "{}".into())]);
+        let (stored, _) = signed_in(&address, TimeDelta::minutes(10));
+        secure_storage::clear_account_key().unwrap();
         let error = Online::open().err().unwrap();
         assert_eq!(error.kind(), "signed_out", "{error}");
         assert_eq!(kept().unwrap(), None);
+        let requests = served.join().unwrap();
+        assert!(requests[0].head.starts_with("POST /v2/auth/logout "));
+        assert_eq!(requests[0].json()["refresh_token"], &*stored.refresh_token);
+    }
+
+    #[test]
+    fn failing_server_keeps_sign_out() {
+        let (address, served) = serve(vec![
+            ("503 Service Unavailable", "{}".into()),
+            ("200 OK", "{}".into()),
+            // A token the server no longer knows needs no ending.
+            ("401 Unauthorized", "{}".into()),
+        ]);
+        let until = Utc::now() + TimeDelta::days(1);
+        end_on_server(&address, "/v2/auth/logout", "kept-token", until);
+        assert_eq!(pending_sign_outs().unwrap().len(), 1);
+        end_pending_sign_outs();
+        assert!(pending_sign_outs().unwrap().is_empty());
+        end_on_server(&address, "/v2/auth/logout", "unknown-token", until);
+        assert!(pending_sign_outs().unwrap().is_empty());
+        assert_eq!(served.join().unwrap().len(), 3);
+    }
+
+    #[test]
+    fn missed_sign_out_told_later() {
+        let (address, served) = serve(vec![
+            (super::super::fake::NO_ANSWER, String::new()),
+            (super::super::fake::NO_ANSWER, String::new()),
+            ("200 OK", "{}".into()),
+        ]);
+        let until = Utc::now() + TimeDelta::days(1);
+        end_on_server(&address, "/v2/auth/logout", "kept-token", until);
+        // One that ran out on the server is never kept.
+        let gone = Utc::now() - TimeDelta::days(SIGN_OUT_RETRY_DAYS);
+        end_on_server("http://127.0.0.1:9", "/v2/auth/logout", "gone", gone);
+        assert_eq!(pending_sign_outs().unwrap().len(), 1);
+        end_pending_sign_outs();
+        assert_eq!(
+            pending_sign_outs().unwrap().len(),
+            1,
+            "the server still did not answer"
+        );
+        end_pending_sign_outs();
+        assert!(pending_sign_outs().unwrap().is_empty());
+        assert!(stored_places().unwrap().is_empty());
+        let requests = served.join().unwrap();
+        assert_eq!(requests.len(), 3);
+        assert_eq!(requests[2].json()["refresh_token"], "kept-token");
+    }
+
+    #[test]
+    fn locked_store_keeps_sign_outs() {
+        let (address, served) = serve(vec![
+            (super::super::fake::NO_ANSWER, String::new()),
+            ("200 OK", "{}".into()),
+        ]);
+        let until = Utc::now() + TimeDelta::days(1);
+        end_on_server(&address, "/v2/auth/logout", "kept-token", until);
+        // A new run, whose store stays locked to the background.
+        secure_storage::forget_held();
+        secure_storage::lock_quietly(true);
+        secure_storage::quietly(end_pending_sign_outs);
+        // The player's unlock reads the list, so the background tells it.
+        assert!(!unlock().unwrap());
+        secure_storage::quietly(end_pending_sign_outs);
+        // The store still lists it, as it took no write, but no call tells
+        // it again.
+        assert!(
+            secure_storage::quietly(pending_sign_outs)
+                .unwrap()
+                .is_empty()
+        );
+        secure_storage::quietly(end_pending_sign_outs);
+        secure_storage::lock_quietly(false);
+        assert_eq!(served.join().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn unread_sign_outs_leave_sign_in() {
+        signed_in("http://127.0.0.1:9", TimeDelta::minutes(15));
+        // The fourth read, of the list, fails, as a prompt the player
+        // turned down.
+        secure_storage::fail_after(3, 1, true);
+        assert!(unlock().unwrap());
+    }
+
+    #[test]
+    fn unlock_reads_each_server_once() {
+        let (stored, _) = signed_in("http://127.0.0.1:9", TimeDelta::minutes(15));
+        let other = "http://127.0.0.1:7".to_owned();
+        for (server, token) in [(&stored.server, "a"), (&stored.server, "b"), (&other, "c")] {
+            keep_for_later(PendingSignOut {
+                server: server.clone(),
+                path: "/v2/auth/logout".into(),
+                refresh_token: token.into(),
+                until: Utc::now() + TimeDelta::days(1),
+            });
+        }
+        // The sign-in, its key, its certificate, three places and the empty
+        // one after them, and the other certificate, so the read after them
+        // fails.
+        secure_storage::fail_after(8, 1, true);
+        assert!(unlock().unwrap());
+        secure_storage::load_account_session().unwrap_err();
+    }
+
+    #[test]
+    fn many_sign_outs_kept() {
+        // More than a list in one credential of Windows holds.
+        let count = 20;
+        let until = Utc::now() + TimeDelta::days(1);
+        for index in 0..count {
+            keep_for_later(PendingSignOut {
+                server: "https://vaultime.example.com:8443".into(),
+                path: "/v2/auth/logout".into(),
+                refresh_token: format!("{index:0>43}"),
+                until,
+            });
+        }
+        assert!(sign_outs().untold.is_empty());
+        assert_eq!(stored_sign_outs().unwrap().len(), count);
+    }
+
+    #[test]
+    fn old_sign_out_told_for_token_life() {
+        let old = PendingSignOut {
+            server: "https://cloud.example.com".into(),
+            path: "/v1/auth/logout".into(),
+            refresh_token: "old".into(),
+            until: old_sign_out_until(),
+        };
+        let life = TimeDelta::days(SIGN_OUT_RETRY_DAYS);
+        let minute = TimeDelta::minutes(1);
+        assert!(!old.ran_out(Utc::now() + life - minute));
+        assert!(old.ran_out(Utc::now() + life + minute));
+    }
+
+    #[test]
+    fn expired_sign_outs_pruned() {
+        let stale = PendingSignOut {
+            server: "https://cloud.example.com".into(),
+            path: "/v2/auth/logout".into(),
+            refresh_token: "stale".into(),
+            // Longer ago than a clock that runs ahead explains.
+            until: Utc::now() - TimeDelta::days(SIGN_OUT_RETRY_DAYS) - TimeDelta::minutes(1),
+        };
+        // Kept while its token still ran.
+        secure_storage::store_pending_sign_out(0, &serde_json::to_string(&stale).unwrap()).unwrap();
+        keep_for_later(PendingSignOut {
+            refresh_token: "fresh".into(),
+            until: Utc::now() + TimeDelta::days(1),
+            ..stale
+        });
+        let stored = stored_sign_outs().unwrap();
+        assert_eq!(stored.len(), 1);
+        assert_eq!(stored[0].refresh_token, "fresh");
+    }
+
+    #[test]
+    fn fast_clock_still_tells() {
+        let (address, served) = serve(vec![("200 OK", "{}".into())]);
+        // Its end has passed by this device's clock, which runs ahead.
+        keep_for_later(PendingSignOut {
+            server: address,
+            path: "/v2/auth/logout".into(),
+            refresh_token: "early".into(),
+            until: Utc::now() - TimeDelta::hours(1),
+        });
+        end_pending_sign_outs();
+        assert!(pending_sign_outs().unwrap().is_empty());
+        assert_eq!(served.join().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn halfway_write_loses_nothing() {
+        let until = Utc::now() + TimeDelta::days(1);
+        let sign_out = |token: &str| PendingSignOut {
+            server: "https://cloud.example.com".into(),
+            path: "/v2/auth/logout".into(),
+            refresh_token: token.into(),
+            until,
+        };
+        let mut unkept = Unkept::default();
+        keep_pending(&[sign_out("a"), sign_out("b"), sign_out("c")], &mut unkept).unwrap();
+        // The first was told, and the store takes only the first write.
+        secure_storage::fail_after(1, 1, false);
+        keep_pending(&[sign_out("b"), sign_out("c")], &mut unkept).unwrap_err();
+        let stored = stored_sign_outs().unwrap();
+        assert!(stored.contains(&sign_out("b")), "{stored:?}");
+        assert!(stored.contains(&sign_out("c")), "{stored:?}");
+    }
+
+    #[test]
+    fn unkept_sign_out_told_later() {
+        let (address, served) = serve(vec![
+            (super::super::fake::NO_ANSWER, String::new()),
+            ("200 OK", "{}".into()),
+        ]);
+        // The store takes no write of the list either.
+        secure_storage::fail_next(1, false);
+        end_on_server(
+            &address,
+            "/v2/auth/logout",
+            "lost-token",
+            Utc::now() + TimeDelta::days(1),
+        );
+        assert!(stored_places().unwrap().is_empty());
+        end_pending_sign_outs();
+        assert!(pending_sign_outs().unwrap().is_empty());
+        assert_eq!(served.join().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn telling_ends_after_panic() {
+        telling().store(true, Ordering::Release);
+        let guard = Telling;
+        let ended = std::panic::catch_unwind(move || {
+            let _telling = guard;
+            panic!("a telling that fails");
+        });
+        assert!(ended.is_err());
+        assert!(!telling().load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn unstarted_telling_tells_later() {
+        let (address, served) = serve(vec![
+            (super::super::fake::NO_ANSWER, String::new()),
+            ("200 OK", "{}".into()),
+        ]);
+        let until = Utc::now() + TimeDelta::days(1);
+        end_on_server(&address, "/v2/auth/logout", "kept-token", until);
+        // No thread starts, as the system has none to give.
+        start_telling(|work| {
+            drop(work);
+            Err(std::io::Error::other("no thread"))
+        });
+        end_pending_sign_outs();
+        assert_eq!(served.join().unwrap().len(), 2);
     }
 
     #[test]

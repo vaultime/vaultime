@@ -953,6 +953,12 @@ pub const MIN_PASSWORD_DISTINCT_CHARS: usize = 5;
 /// The sign-in a server has to speak, from its health check. Same as
 /// `SIGN_IN_VERSION` in the API's `constants.rs`.
 pub const SIGN_IN_VERSION: u32 = 2;
+/// How long a sign-out that did not reach the server is told again past the
+/// end its server named, or past now for one of 0.7 whose sign-in names no
+/// end, in days: the longest a refresh token lives on a server, so a clock
+/// that runs ahead of the server's drops none early. Same as
+/// `REFRESH_TOKEN_TTL_DAYS` in the API's `constants.rs`.
+pub const SIGN_OUT_RETRY_DAYS: i64 = 30;
 /// A cloud token that runs out sooner than this is renewed before a request.
 pub const TOKEN_RENEWAL_MARGIN_SECS: i64 = 60;
 /// Digits both screens show when a phone joins by QR code, for the player

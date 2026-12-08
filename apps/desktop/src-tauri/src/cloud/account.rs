@@ -604,21 +604,26 @@ pub fn new_recovery_key(password: &str) -> Result<String> {
 /// when it can be reached.
 pub fn sign_out() -> Result<()> {
     // Forgotten first, so a renewal that ends meanwhile ends its own tokens.
+    // A server that cannot be reached hears of it later.
     if let Some(ended) = session::forget()? {
-        end_on_server(&ended.server, "/v2/auth/logout", &ended.refresh_token);
+        session::end_on_server(
+            &ended.server,
+            "/v2/auth/logout",
+            &ended.refresh_token,
+            ended.refresh_expires_at,
+        );
     }
     // A sign-in of 0.7 that never moved goes as well.
     if let Some(old) = old_session().ok().flatten() {
-        end_on_server(&old.server, "/v1/auth/logout", &old.refresh_token);
+        session::end_on_server(
+            &old.server,
+            "/v1/auth/logout",
+            &old.refresh_token,
+            session::old_sign_out_until(),
+        );
         forget_old(&old.user.id);
     }
     Ok(())
-}
-
-fn end_on_server(address: &str, path: &str, refresh_token: &str) {
-    if let Ok(server) = Server::new(address) {
-        session::end_on_server(&server, path, refresh_token);
-    }
 }
 
 /// Writes `recovery_key` to `path`, a text file, as a short note that
@@ -722,10 +727,12 @@ fn register(server: &Server, challenge: &str, key: &AccountKey, device: &ThisDev
     keep_session(server, reply, key)
 }
 
-/// Fails while the credential store takes no writes, before the server
-/// makes an account or a sign-in this device could not keep, whose recovery
-/// key would never show.
+/// Starts telling servers of sign-outs kept for later in the background,
+/// also while the store takes no writes. Then fails while it takes none,
+/// before the server makes an account or a sign-in this device could not
+/// keep, whose recovery key would never show.
 fn store_answers() -> Result<()> {
+    session::end_pending_sign_outs();
     secure_storage::check_writes()
 }
 
@@ -900,6 +907,19 @@ mod tests {
         assert!(old_account().unwrap().is_some());
         let error = move_old_account("", NEW_PASSWORD, None, &device()).unwrap_err();
         assert_eq!(error.kind(), "invalid");
+    }
+
+    #[test]
+    fn refused_store_tells_sign_outs() {
+        let (address, served) = serve(vec![(NO_ANSWER, String::new()), ("200 OK", "{}".into())]);
+        let until = Utc::now() + TimeDelta::days(1);
+        session::end_on_server(&address, "/v2/auth/logout", "kept-token", until);
+        // The store takes no write from here on.
+        secure_storage::fail_next(usize::MAX, false);
+        let checked = store_answers();
+        secure_storage::fail_next(0, false);
+        checked.unwrap_err();
+        assert_eq!(served.join().unwrap().len(), 2);
     }
 
     #[test]
