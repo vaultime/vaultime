@@ -92,12 +92,8 @@ pub(crate) fn router(state: AppState) -> Router {
             get(backups::download_backup::<DeviceSession>),
         )
         .route(
-            "/v2/blobs/missing",
-            post(blobs::missing_blobs::<DeviceSession>),
-        )
-        .route(
             "/v2/blobs/{blob_id}",
-            get(blobs::download_blob::<DeviceSession>).put(blobs::upload_blob::<DeviceSession>),
+            get(blobs::download_blob::<DeviceSession>).put(blobs::upload_blob),
         )
         .route("/v2/storage", get(blobs::storage::<DeviceSession>))
         .route(
@@ -123,13 +119,8 @@ pub(crate) fn router(state: AppState) -> Router {
             get(backups::download_backup::<AuthenticatedAccount>),
         )
         .route(
-            "/v1/blobs/missing",
-            post(blobs::missing_blobs::<AuthenticatedAccount>),
-        )
-        .route(
             "/v1/blobs/{blob_id}",
-            get(blobs::download_blob::<AuthenticatedAccount>)
-                .put(blobs::upload_blob::<AuthenticatedAccount>),
+            get(blobs::download_blob::<AuthenticatedAccount>),
         )
         .route("/v1/storage", get(blobs::storage::<AuthenticatedAccount>))
         .layer(TraceLayer::new_for_http())

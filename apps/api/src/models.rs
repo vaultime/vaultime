@@ -329,16 +329,6 @@ pub struct WriterResponse {
     pub updated_at: DateTime<Utc>,
 }
 
-#[derive(Debug, Deserialize)]
-pub struct MissingBlobsRequest {
-    pub ids: Vec<String>,
-}
-
-#[derive(Debug, Serialize)]
-pub struct MissingBlobsResponse {
-    pub missing: Vec<String>,
-}
-
 #[derive(Debug, Serialize)]
 pub struct StorageResponse {
     pub backup_bytes: i64,
@@ -365,6 +355,15 @@ pub struct BackupRecordResponse {
     pub head_sequence: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub head_hash: Option<String>,
+}
+
+/// A new backup and the artwork it names that the account lacks, which
+/// its device uploads before the content.
+#[derive(Debug, Serialize)]
+pub struct CreatedBackupResponse {
+    #[serde(flatten)]
+    pub backup: BackupRecordResponse,
+    pub missing_blob_ids: Vec<String>,
 }
 
 #[derive(Debug, Serialize)]

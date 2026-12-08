@@ -4,7 +4,9 @@
 //! Artwork blobs: encrypted images stored once per account and shared by every
 //! backup that refers to them. Blob ids are keyed hashes of the image, made on
 //! the client, so the same image always has the same id and the server cannot
-//! tell what it shows.
+//! tell what it shows. A device uploads only the artwork an unfinished backup
+//! of its own names, which its PC's writer key signed, so a token alone adds
+//! nothing that takes room.
 
 use std::collections::HashSet;
 
@@ -18,42 +20,38 @@ use uuid::Uuid;
 
 use super::backups::{is_sha256_hex, receive_body, remove_file_if_present, stored_file_response};
 use crate::AppState;
-use crate::auth::AccountSession;
+use crate::auth::{AccountSession, DeviceSession};
 use crate::config::Config;
-use crate::constants::{BYTES_PER_GIB, BYTES_PER_MIB, MAX_BLOB_IDS_PER_REQUEST};
+use crate::constants::{BYTES_PER_GIB, BYTES_PER_MIB};
 use crate::error::{AppError, AppResult};
-use crate::models::{MissingBlobsRequest, MissingBlobsResponse, StorageResponse};
+use crate::models::StorageResponse;
 
-pub async fn missing_blobs<A: AccountSession>(
-    auth: A,
-    State(state): State<AppState>,
-    Json(payload): Json<MissingBlobsRequest>,
-) -> AppResult<Json<MissingBlobsResponse>> {
-    let ids = validate_blob_ids(&payload.ids, MAX_BLOB_IDS_PER_REQUEST)?;
-    let present: HashSet<String> = sqlx::query_scalar::<_, String>(
-        "SELECT id FROM cloud_blobs WHERE account_id = $1 AND id = ANY($2)",
-    )
-    .bind(auth.account_id())
-    .bind(&ids)
-    .fetch_all(&state.db)
-    .await?
-    .into_iter()
-    .collect();
+/// Why artwork no backup of the uploading device names is refused.
+const NOT_WANTED: &str = "no backup of this device waits for this artwork";
 
-    Ok(Json(MissingBlobsResponse {
-        missing: ids.into_iter().filter(|id| !present.contains(id)).collect(),
-    }))
-}
-
-pub async fn upload_blob<A: AccountSession>(
-    auth: A,
+/// Takes an image an unfinished backup of the device names. One the account
+/// holds already, as another device uploaded it meanwhile, only joins the
+/// backup.
+pub async fn upload_blob(
+    session: DeviceSession,
     State(state): State<AppState>,
     AxumPath(blob_id): AxumPath<String>,
     request: Request,
 ) -> AppResult<StatusCode> {
     let blob_id = validate_blob_id(&blob_id)?;
-    let _upload = state.limits.uploads.lock(auth.account_id()).await?;
-    if blob_exists(&state, auth.account_id(), &blob_id).await? {
+    let account_id = session.account_id;
+    let _upload = state.limits.uploads.lock(account_id).await?;
+    let present = blob_exists(&state, account_id, &blob_id).await?;
+    let Some(backup_id) = wanting_backup(&state, &session, &blob_id).await? else {
+        if present {
+            return Ok(StatusCode::OK);
+        }
+        return Err(AppError::conflict(NOT_WANTED));
+    };
+    if present {
+        let mut tx = state.db.begin().await?;
+        receive_wanted(&mut tx, account_id, backup_id, &blob_id).await?;
+        tx.commit().await?;
         return Ok(StatusCode::OK);
     }
 
@@ -66,12 +64,12 @@ pub async fn upload_blob<A: AccountSession>(
     if declared.is_some_and(|bytes| bytes > max_blob_bytes) {
         return Err(too_large(max_blob_bytes));
     }
-    let room = artwork_room(&state, auth.account_id(), declared).await?;
+    let room = upload_room(&state, account_id).await?;
     if room <= 0 || declared.is_some_and(|bytes| bytes > room) {
         return Err(storage_full(state.config.max_account_bytes));
     }
 
-    let storage_key = format!("{}/blobs/{blob_id}.{}", auth.account_id(), Uuid::new_v4());
+    let storage_key = format!("{account_id}/blobs/{blob_id}.{}", Uuid::new_v4());
     let final_path = state.config.backup_root.join(&storage_key);
     let temp_path = state.config.backup_root.join(format!("{storage_key}.part"));
     if let Some(parent) = final_path.parent() {
@@ -99,34 +97,81 @@ pub async fn upload_blob<A: AccountSession>(
     };
     fs::rename(&temp_path, &final_path).await?;
 
-    let inserted = match sqlx::query(
-        "INSERT INTO cloud_blobs (account_id, id, storage_key, size_bytes)
-         VALUES ($1, $2, $3, $4)
-         ON CONFLICT (account_id, id) DO NOTHING",
-    )
-    .bind(auth.account_id())
-    .bind(&blob_id)
-    .bind(&storage_key)
-    .bind(size_bytes)
-    .execute(&state.db)
-    .await
-    {
-        Ok(done) => done.rows_affected(),
-        Err(error) => {
-            // Its name is new, so without a row no cleanup would find it.
-            if let Err(cleanup_error) = remove_file_if_present(&final_path).await {
-                tracing::error!(error = %cleanup_error, "failed to remove artwork without a row");
-            }
-            return Err(error.into());
-        }
+    let stored = async {
+        let mut tx = state.db.begin().await?;
+        sqlx::query(
+            "INSERT INTO cloud_blobs (account_id, id, storage_key, size_bytes)
+             VALUES ($1, $2, $3, $4)",
+        )
+        .bind(account_id)
+        .bind(&blob_id)
+        .bind(&storage_key)
+        .bind(size_bytes)
+        .execute(&mut *tx)
+        .await?;
+        receive_wanted(&mut tx, account_id, backup_id, &blob_id).await?;
+        tx.commit().await?;
+        AppResult::Ok(())
     };
-
-    // Another upload of the same image won the race, its copy stays.
-    if inserted == 0 {
-        remove_file_if_present(&final_path).await?;
-        return Ok(StatusCode::OK);
+    if let Err(error) = stored.await {
+        // Its name is new, so without a row no cleanup would find it.
+        if let Err(cleanup_error) = remove_file_if_present(&final_path).await {
+            tracing::error!(error = %cleanup_error, "failed to remove artwork without a row");
+        }
+        return Err(error);
     }
     Ok(StatusCode::CREATED)
+}
+
+/// The unfinished backup of the session's device that waits for `blob_id`.
+async fn wanting_backup(
+    state: &AppState,
+    session: &DeviceSession,
+    blob_id: &str,
+) -> AppResult<Option<Uuid>> {
+    Ok(sqlx::query_scalar::<_, Uuid>(
+        "SELECT w.backup_id FROM cloud_backup_wanted_blobs w
+         JOIN cloud_backups b ON b.id = w.backup_id
+         WHERE w.account_id = $1 AND w.blob_id = $2
+           AND b.device_id = $3 AND b.status = 'pending'
+         LIMIT 1",
+    )
+    .bind(session.account_id)
+    .bind(blob_id)
+    .bind(session.device_id)
+    .fetch_optional(&state.db)
+    .await?)
+}
+
+/// Refers the backup `backup_id` to the artwork it waited for, which the
+/// account holds now, and notes the upload's progress, so a backup whose
+/// artwork is still coming in never counts as abandoned.
+async fn receive_wanted(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    account_id: Uuid,
+    backup_id: Uuid,
+    blob_id: &str,
+) -> AppResult<()> {
+    sqlx::query(
+        "INSERT INTO cloud_backup_blobs (backup_id, account_id, blob_id)
+         VALUES ($1, $2, $3)
+         ON CONFLICT DO NOTHING",
+    )
+    .bind(backup_id)
+    .bind(account_id)
+    .bind(blob_id)
+    .execute(&mut **tx)
+    .await?;
+    sqlx::query("DELETE FROM cloud_backup_wanted_blobs WHERE backup_id = $1 AND blob_id = $2")
+        .bind(backup_id)
+        .bind(blob_id)
+        .execute(&mut **tx)
+        .await?;
+    sqlx::query("UPDATE cloud_backups SET uploaded_at = NOW() WHERE id = $1")
+        .bind(backup_id)
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
 }
 
 pub async fn download_blob<A: AccountSession>(
@@ -165,34 +210,54 @@ pub async fn storage<A: AccountSession>(
 }
 
 /// Refers a new backup to its artwork, inside the transaction that creates
-/// it. Fails with `missing_artwork` when the account lacks any of the blobs.
+/// it: to the images the account holds, and as waiting for the others,
+/// which it returns, so its device uploads them next.
 pub(super) async fn attach_blobs(
     connection: &mut sqlx::PgConnection,
     account_id: Uuid,
     backup_id: Uuid,
     blob_ids: &[String],
-) -> AppResult<()> {
+) -> AppResult<Vec<String>> {
     if blob_ids.is_empty() {
-        return Ok(());
+        return Ok(Vec::new());
     }
-    let attached = sqlx::query(
+    let present: HashSet<String> = sqlx::query_scalar::<_, String>(
         "INSERT INTO cloud_backup_blobs (backup_id, account_id, blob_id)
-         SELECT $1, account_id, id FROM cloud_blobs WHERE account_id = $2 AND id = ANY($3)",
+         SELECT $1, account_id, id FROM cloud_blobs WHERE account_id = $2 AND id = ANY($3)
+         RETURNING blob_id",
     )
     .bind(backup_id)
     .bind(account_id)
     .bind(blob_ids)
-    .execute(connection)
+    .fetch_all(&mut *connection)
     .await?
-    .rows_affected();
+    .into_iter()
+    .collect();
+    let missing: Vec<String> = blob_ids
+        .iter()
+        .filter(|id| !present.contains(*id))
+        .cloned()
+        .collect();
+    sqlx::query(
+        "INSERT INTO cloud_backup_wanted_blobs (backup_id, account_id, blob_id)
+         SELECT $1, $2, id FROM UNNEST($3::TEXT[]) AS id",
+    )
+    .bind(backup_id)
+    .bind(account_id)
+    .bind(&missing)
+    .execute(&mut *connection)
+    .await?;
+    Ok(missing)
+}
 
-    let missing = blob_ids.len() - usize::try_from(attached).unwrap_or(blob_ids.len());
-    if missing > 0 {
-        return Err(AppError::missing_artwork(format!(
-            "{missing} artwork files of this backup are not on the server"
-        )));
-    }
-    Ok(())
+/// How many images the backup `backup_id` still waits for.
+pub(super) async fn still_wanted(state: &AppState, backup_id: Uuid) -> AppResult<i64> {
+    Ok(sqlx::query_scalar::<_, i64>(
+        "SELECT COUNT(*) FROM cloud_backup_wanted_blobs WHERE backup_id = $1",
+    )
+    .bind(backup_id)
+    .fetch_one(&state.db)
+    .await?)
 }
 
 /// Deletes artwork no backup refers to once it is older than the grace period,
@@ -232,12 +297,13 @@ pub(super) async fn collect_unreferenced_blobs(
     Ok(())
 }
 
-/// What a backup's content may still add. While a new backup comes in, an
-/// account may go past its storage by up to one backup, since the oldest
-/// backups make room only once the new one is stored. A failed upload so
-/// never costs an old backup. Artwork no backup refers to counts only past
-/// one backup's worth, so made-up artwork cannot take the room the next
-/// backup needs, and an account holds at most its storage and two backups.
+/// What an upload, a backup's artwork or its content, may still add. While
+/// a new backup comes in, an account may go past its storage by up to one
+/// backup, since the oldest backups make room only once the new one is
+/// stored. A failed upload so never costs an old backup. Artwork that a
+/// removed backup left behind counts only past one backup's worth until the
+/// cleanup takes it, so an account holds at most its storage and two
+/// backups.
 pub(super) async fn upload_room(state: &AppState, account_id: Uuid) -> AppResult<i64> {
     let config = &state.config;
     let stray = unreferenced_usage(state, account_id).await?;
@@ -256,32 +322,8 @@ fn room_beside(config: &Config, usage: i64) -> i64 {
         .saturating_sub(usage)
 }
 
-/// What an artwork upload may add. Up to the account's storage anything
-/// goes, as a backup's artwork arrives before the backup that refers to it.
-/// Past it only while the artwork no backup refers to stays within one
-/// backup's worth. An upload `declared` to fit below the storage, the usual
-/// case, needs no sum of that artwork.
-async fn artwork_room(state: &AppState, account_id: Uuid, declared: Option<i64>) -> AppResult<i64> {
-    let usage = sqlx::query_scalar::<_, i64>(
-        "SELECT
-             COALESCE((SELECT SUM(size_bytes) FROM cloud_backups WHERE account_id = $1), 0)::BIGINT
-           + COALESCE((SELECT SUM(size_bytes) FROM cloud_blobs WHERE account_id = $1), 0)::BIGINT",
-    )
-    .bind(account_id)
-    .fetch_one(&state.db)
-    .await?;
-    let config = &state.config;
-    let below_storage = config.max_account_bytes.saturating_sub(usage);
-    if declared.is_some_and(|bytes| bytes < below_storage) {
-        return Ok(below_storage);
-    }
-    let unreferenced = unreferenced_usage(state, account_id).await?;
-    let past_storage = config.max_backup_bytes.saturating_sub(unreferenced);
-    Ok(room_beside(config, usage).min(below_storage.max(past_storage)))
-}
-
-/// Storage taken by artwork no backup refers to, as a backup's artwork
-/// arrives before the backup or a backup that referred to it went.
+/// Storage taken by artwork no backup refers to, as a backup that referred
+/// to it went.
 async fn unreferenced_usage(state: &AppState, account_id: Uuid) -> AppResult<i64> {
     Ok(sqlx::query_scalar::<_, i64>(
         "SELECT COALESCE(SUM(b.size_bytes), 0)::BIGINT FROM cloud_blobs b
@@ -413,22 +455,23 @@ mod tests {
 mod db_tests {
     use axum::http::{Method, StatusCode};
     use serde_json::{Value, json};
-    use sha2::{Digest, Sha256};
     use sqlx::PgPool;
-    use uuid::Uuid;
 
-    use crate::constants::MAX_BLOB_IDS_PER_REQUEST;
-    use crate::testing::{NewAccount, Server, error_of};
+    use crate::testing::{NewAccount, Pc, Server, Session, error_of};
 
     fn id(index: u8) -> String {
         format!("{index:02x}").repeat(32)
+    }
+
+    fn ids(indexes: impl IntoIterator<Item = u8>) -> Vec<String> {
+        indexes.into_iter().map(id).collect()
     }
 
     async fn put(server: &Server, token: &str, blob: &str, content: &[u8]) -> StatusCode {
         server
             .raw(
                 Method::PUT,
-                &format!("/v1/blobs/{blob}"),
+                &format!("/v2/blobs/{blob}"),
                 Some(token),
                 "application/octet-stream",
                 content.to_vec(),
@@ -437,36 +480,53 @@ mod db_tests {
             .0
     }
 
-    async fn missing(server: &Server, token: &str, ids: &[String]) -> Value {
-        let (status, answer) = server
-            .send(
-                Method::POST,
-                "/v1/blobs/missing",
+    async fn get(server: &Server, token: &str, blob: &str) -> (StatusCode, Vec<u8>) {
+        server
+            .raw(
+                Method::GET,
+                &format!("/v2/blobs/{blob}"),
                 Some(token),
-                Some(json!({ "ids": ids })),
+                "",
+                Vec::new(),
             )
-            .await;
-        assert_eq!(status, StatusCode::OK, "{answer}");
-        answer["missing"].clone()
+            .await
     }
 
-    fn backup_with(blobs: &[String]) -> Value {
-        json!({
-            "checksum": "ab".repeat(32),
-            "backup_created_at": "2026-11-29T20:00:00Z",
-            "blob_ids": blobs,
-        })
+    /// Anna on her PC, registered to back up.
+    async fn anna(server: &Server) -> (NewAccount, Session, Pc) {
+        let anna = NewAccount::new("anna");
+        let session = server.sign_up_device(&anna).await;
+        let mut pc = server.pc(&anna, "pc-anna").await;
+        server.register_pc(&anna, &session.access, &mut pc).await;
+        (anna, session, pc)
+    }
+
+    /// Creates a backup of `content` naming `blobs` and returns its id and
+    /// the artwork the server asks for.
+    async fn create(
+        server: &Server,
+        token: &str,
+        pc: &mut Pc,
+        content: &[u8],
+        blobs: &[String],
+    ) -> (String, Value) {
+        let (status, created) = server.create_backup(token, pc, content, blobs).await;
+        assert_eq!(status, StatusCode::CREATED, "{created}");
+        (
+            created["id"].as_str().unwrap().to_owned(),
+            created["missing_blob_ids"].clone(),
+        )
     }
 
     #[sqlx::test]
-    async fn artwork_goes_up_once_and_backups_need_all_of_theirs(db: PgPool) {
-        let server = Server::new(db);
-        let token = server.sign_up("player@example.com").await.access;
+    async fn artwork_goes_up_once(db: PgPool) {
+        let server = Server::with(db, |config| config.min_backup_interval_secs = 0);
+        let (_, desk, mut pc) = anna(&server).await;
+        let token = desk.access;
         let (cover, banner) = (id(1), id(2));
-        assert_eq!(
-            missing(&server, &token, &[cover.clone(), banner.clone()]).await,
-            json!([cover, banner])
-        );
+        let both = [cover.clone(), banner.clone()];
+        let (backup, missing) = create(&server, &token, &mut pc, b"one", &both).await;
+        assert_eq!(missing, json!(both));
 
         assert_eq!(
             put(&server, &token, &cover.to_ascii_uppercase(), b"cover art").await,
@@ -476,96 +536,108 @@ mod db_tests {
             put(&server, &token, &cover, b"cover art").await,
             StatusCode::OK
         );
-        assert_eq!(
-            missing(&server, &token, &[cover.clone(), banner.clone()]).await,
-            json!([banner])
-        );
-        let (status, downloaded) = server
-            .raw(
-                Method::GET,
-                &format!("/v1/blobs/{cover}"),
-                Some(&token),
-                "",
-                Vec::new(),
-            )
-            .await;
-        assert_eq!(status, StatusCode::OK);
-        assert_eq!(downloaded, b"cover art");
-
-        let (status, answer) = server
-            .send(
-                Method::POST,
-                "/v1/backups",
-                Some(&token),
-                Some(backup_with(&[cover.clone(), banner])),
-            )
-            .await;
-        assert_eq!(status, StatusCode::CONFLICT, "{answer}");
-        assert_eq!(error_of(&answer).0, "missing_artwork");
-        let (status, answer) = server
-            .send(
-                Method::POST,
-                "/v1/backups",
-                Some(&token),
-                Some(backup_with(&[cover])),
-            )
-            .await;
-        assert_eq!(status, StatusCode::CREATED, "{answer}");
-
-        let (_, storage) = server
-            .send(Method::GET, "/v1/storage", Some(&token), None)
-            .await;
-        assert_eq!(
-            storage,
-            json!({ "backup_bytes": 0, "artwork_bytes": 9, "limit_bytes": 4096 })
-        );
-    }
-
-    #[sqlx::test]
-    async fn a_backup_refers_to_more_artwork_than_one_missing_check_asks_about(db: PgPool) {
-        let server = Server::new(db);
-        let token = server.sign_up("player@example.com").await.access;
-        // Past the ids of a missing check and past axum's default body limit.
-        let many: Vec<String> = (0..40_000_u32).map(|n| format!("{n:064x}")).collect();
-        let (status, answer) = server
-            .send(
-                Method::POST,
-                "/v1/blobs/missing",
-                Some(&token),
-                Some(json!({ "ids": &many[..=MAX_BLOB_IDS_PER_REQUEST] })),
-            )
-            .await;
-        assert_eq!(status, StatusCode::BAD_REQUEST, "{answer}");
-        let (status, answer) = server
-            .send(
-                Method::POST,
-                "/v1/backups",
-                Some(&token),
-                Some(backup_with(&many)),
-            )
-            .await;
+        // The content waits for all of its artwork.
+        let (status, answer) = server.upload(&token, &backup, b"one").await;
         assert_eq!(status, StatusCode::CONFLICT, "{answer}");
         assert_eq!(
             error_of(&answer),
             (
                 "missing_artwork",
-                "40000 artwork files of this backup are not on the server"
+                "1 artwork files of this backup are not on the server yet"
             )
+        );
+        assert_eq!(
+            put(&server, &token, &banner, b"banner").await,
+            StatusCode::CREATED
+        );
+        let (status, answer) = server.upload(&token, &backup, b"one").await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        assert_eq!(
+            get(&server, &token, &cover).await,
+            (StatusCode::OK, b"cover art".to_vec())
+        );
+
+        // The next backup of the same images uploads none of them again.
+        let (_, missing) = create(&server, &token, &mut pc, b"two", &both).await;
+        assert_eq!(missing, json!([]));
+        let (_, storage) = server
+            .send(Method::GET, "/v2/storage", Some(&token), None)
+            .await;
+        assert_eq!(
+            storage,
+            json!({ "backup_bytes": 3, "artwork_bytes": 15, "limit_bytes": 4096 })
+        );
+    }
+
+    #[sqlx::test]
+    async fn token_alone_uploads_nothing(db: PgPool) {
+        let server = Server::new(db);
+        let (anna, desk, mut pc) = anna(&server).await;
+        let phone = server.add_device(&anna, "phone-anna").await.access;
+
+        // Made-up artwork no backup names takes no room, from any device.
+        let (status, answer) = server
+            .raw(
+                Method::PUT,
+                &format!("/v2/blobs/{}", id(9)),
+                Some(&desk.access),
+                "application/octet-stream",
+                b"made up".to_vec(),
+            )
+            .await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert!(String::from_utf8_lossy(&answer).contains("no backup of this device waits"));
+        // Nor does artwork of another device's backup.
+        create(&server, &desk.access, &mut pc, b"one", &[id(1)]).await;
+        assert_eq!(
+            put(&server, &phone, &id(1), b"cover").await,
+            StatusCode::CONFLICT
+        );
+        let stored: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM cloud_blobs")
+            .fetch_one(&server.db)
+            .await
+            .unwrap();
+        assert_eq!(stored, 0);
+        assert_eq!(
+            put(&server, &desk.access, &id(1), b"cover").await,
+            StatusCode::CREATED
+        );
+    }
+
+    #[sqlx::test]
+    async fn artwork_list_past_body_limit(db: PgPool) {
+        let server = Server::new(db);
+        let (_, desk, mut pc) = anna(&server).await;
+        let many: Vec<String> = (0..40_000_u32).map(|n| format!("{n:064x}")).collect();
+        let (backup, missing) = create(&server, &desk.access, &mut pc, b"one", &many).await;
+        assert_eq!(missing.as_array().unwrap().len(), many.len());
+        let (status, answer) = server.upload(&desk.access, &backup, b"one").await;
+        assert_eq!(status, StatusCode::CONFLICT, "{answer}");
+        assert_eq!(
+            error_of(&answer).1,
+            "40000 artwork files of this backup are not on the server yet"
         );
     }
 
     #[sqlx::test]
     async fn the_cleanup_keeps_new_artwork_and_what_an_unfinished_backup_needs(db: PgPool) {
         let server = Server::new(db);
-        let token = server.sign_up("player@example.com").await.access;
+        let (_, desk, mut pc) = anna(&server).await;
+        let token = desk.access;
+        create(&server, &token, &mut pc, b"one", &ids(1..=3)).await;
         for index in 1..=3 {
             assert_eq!(
                 put(&server, &token, &id(index), b"art").await,
                 StatusCode::CREATED
             );
         }
-        // Only the third is within the grace period, the second is what an
-        // unfinished backup refers to.
+        // The first lost its backup, the second is what the unfinished backup
+        // refers to, and only the third is within the grace period.
+        sqlx::query("DELETE FROM cloud_backup_blobs WHERE blob_id = $1")
+            .bind(id(1))
+            .execute(&server.db)
+            .await
+            .unwrap();
         sqlx::query(
             "UPDATE cloud_blobs SET uploaded_at = NOW() - INTERVAL '2 hours' WHERE id <> $1",
         )
@@ -573,25 +645,16 @@ mod db_tests {
         .execute(&server.db)
         .await
         .unwrap();
-        let (status, answer) = server
-            .send(
-                Method::POST,
-                "/v1/backups",
-                Some(&token),
-                Some(backup_with(&[id(2)])),
-            )
-            .await;
-        assert_eq!(status, StatusCode::CREATED, "{answer}");
 
-        let account = sqlx::query_scalar::<_, Uuid>("SELECT id FROM cloud_accounts")
-            .fetch_one(&server.db)
-            .await
-            .unwrap();
+        let account = server.account_id("anna").await;
         super::collect_unreferenced_blobs(&server.state, account)
             .await
             .unwrap();
-        let all = [id(1), id(2), id(3)];
-        assert_eq!(missing(&server, &token, &all).await, json!([id(1)]));
+        let kept: Vec<String> = sqlx::query_scalar("SELECT id FROM cloud_blobs ORDER BY id")
+            .fetch_all(&server.db)
+            .await
+            .unwrap();
+        assert_eq!(kept, ids(2..=3));
         let folder = server.state.config.backup_root.join(account.to_string());
         assert_eq!(std::fs::read_dir(folder.join("blobs")).unwrap().count(), 2);
     }
@@ -599,19 +662,17 @@ mod db_tests {
     #[sqlx::test]
     async fn artwork_whose_row_fails_leaves_no_file(db: PgPool) {
         let server = Server::new(db);
-        let token = server.sign_up("player@example.com").await.access;
+        let (_, desk, mut pc) = anna(&server).await;
+        create(&server, &desk.access, &mut pc, b"one", &[id(1)]).await;
         sqlx::query("ALTER TABLE cloud_blobs ADD CONSTRAINT refused CHECK (size_bytes < 0)")
             .execute(&server.db)
             .await
             .unwrap();
         assert_eq!(
-            put(&server, &token, &id(1), b"cover art").await,
+            put(&server, &desk.access, &id(1), b"cover art").await,
             StatusCode::INTERNAL_SERVER_ERROR
         );
-        let account = sqlx::query_scalar::<_, Uuid>("SELECT id FROM cloud_accounts")
-            .fetch_one(&server.db)
-            .await
-            .unwrap();
+        let account = server.account_id("anna").await;
         let folder = server.state.config.backup_root.join(account.to_string());
         let left = std::fs::read_dir(folder.join("blobs")).unwrap().count();
         assert_eq!(left, 0);
@@ -620,207 +681,111 @@ mod db_tests {
     #[sqlx::test]
     async fn artwork_has_a_size_limit_and_stays_with_its_account(db: PgPool) {
         let server = Server::new(db);
-        let owner = server.sign_up("player@example.com").await.access;
-        let other = server.sign_up("friend@example.com").await.access;
+        let (_, desk, mut pc) = anna(&server).await;
+        let other = server.sign_up_device(&NewAccount::new("ben")).await.access;
+        create(&server, &desk.access, &mut pc, b"one", &ids(3..=4)).await;
         assert_eq!(
-            put(&server, &owner, &id(3), &[0; 2000]).await,
+            put(&server, &desk.access, &id(3), &[0; 2000]).await,
             StatusCode::BAD_REQUEST
         );
         assert_eq!(
-            put(&server, &owner, "not-a-digest", b"x").await,
+            put(&server, &desk.access, "not-a-digest", b"x").await,
             StatusCode::BAD_REQUEST
         );
 
         assert_eq!(
-            put(&server, &owner, &id(4), b"mine").await,
+            put(&server, &desk.access, &id(4), b"mine").await,
             StatusCode::CREATED
         );
-        let (status, _) = server
-            .raw(
-                Method::GET,
-                &format!("/v1/blobs/{}", id(4)),
-                Some(&other),
-                "",
-                Vec::new(),
-            )
-            .await;
-        assert_eq!(status, StatusCode::NOT_FOUND);
-        assert_eq!(missing(&server, &other, &[id(4)]).await, json!([id(4)]));
+        assert_eq!(get(&server, &other, &id(4)).await.0, StatusCode::NOT_FOUND);
     }
 
     #[sqlx::test]
-    async fn artwork_no_backup_needs_keeps_the_room_a_backup_needs(db: PgPool) {
+    async fn artwork_fits_past_storage(db: PgPool) {
         let server = Server::new(db);
-        let anna = NewAccount::new("anna");
-        let pc = server.sign_up_device(&anna).await.access;
-        let art = vec![7_u8; 1000];
-        let put_art = |index: u8| {
-            let (server, pc, art) = (&server, pc.clone(), art.clone());
-            async move {
-                let path = format!("/v2/blobs/{}", id(index));
-                let octets = "application/octet-stream";
-                server
-                    .raw(Method::PUT, &path, Some(&pc), octets, art)
-                    .await
-                    .0
-            }
-        };
-
-        // Up to the storage, 4096 bytes here, artwork comes in before its backup.
-        for index in 1..=4 {
-            assert_eq!(put_art(index).await, StatusCode::CREATED);
+        let (_, desk, mut pc) = anna(&server).await;
+        // 4096 bytes of storage, and an upload may pass it by one backup's
+        // worth, 1024 bytes.
+        let (backup, _) = create(&server, &desk.access, &mut pc, b"one", &ids(1..=6)).await;
+        for index in 1..=5 {
+            assert_eq!(
+                put(&server, &desk.access, &id(index), &[7; 1000]).await,
+                StatusCode::CREATED
+            );
         }
-        // Past it only within one backup's worth, 1024 bytes, of artwork no
-        // backup refers to.
-        assert_eq!(put_art(5).await, StatusCode::PAYLOAD_TOO_LARGE);
-        let backup_of_pc = |status: &'static str, content: &[u8]| {
-            let (db, checksum) = (server.db.clone(), hex::encode(Sha256::digest(content)));
-            async move {
-                let backup = Uuid::new_v4();
-                sqlx::query(
-                    "INSERT INTO cloud_backups (id, account_id, device_id, storage_key, checksum,
-                         size_bytes, backup_created_at, status)
-                     SELECT $1, account_id, id,
-                         account_id::text || '/' || $1::text || '.vaultime.enc',
-                         $2, 0, NOW(), $3
-                     FROM cloud_devices WHERE client_device_id = 'pc-anna'",
-                )
-                .bind(backup)
-                .bind(checksum)
-                .bind(status)
-                .execute(&db)
-                .await
-                .unwrap();
-                backup
-            }
-        };
-        // Once a backup refers to all of it, made-up artwork may take that
-        // one backup's worth.
-        let stored = backup_of_pc("complete", b"").await;
-        sqlx::query(
-            "INSERT INTO cloud_backup_blobs (backup_id, account_id, blob_id)
-             SELECT $1, account_id, id FROM cloud_blobs",
-        )
-        .bind(stored)
-        .execute(&server.db)
-        .await
-        .unwrap();
-        assert_eq!(put_art(5).await, StatusCode::CREATED);
-        assert_eq!(put_art(6).await, StatusCode::PAYLOAD_TOO_LARGE);
-
-        // That artwork leaves the next backup its room past the storage.
-        let content = vec![9_u8; 1000];
-        let backup = backup_of_pc("pending", &content).await;
-        let path = format!("/v2/backups/{backup}/content");
-        let octets = "application/octet-stream";
-        let (status, answer) = server
-            .raw(Method::PUT, &path, Some(&pc), octets, content)
-            .await;
         assert_eq!(
-            status,
-            StatusCode::OK,
-            "{}",
-            String::from_utf8_lossy(&answer)
+            put(&server, &desk.access, &id(6), &[7; 1000]).await,
+            StatusCode::PAYLOAD_TOO_LARGE
         );
+        // Even without the image that found no room, the backup does not fit
+        // with its artwork and goes as a whole.
+        sqlx::query("DELETE FROM cloud_backup_wanted_blobs")
+            .execute(&server.db)
+            .await
+            .unwrap();
+        let (status, answer) = server.upload(&desk.access, &backup, b"one").await;
+        assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE, "{answer}");
+        let backups: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM cloud_backups")
+            .fetch_one(&server.db)
+            .await
+            .unwrap();
+        assert_eq!(backups, 0);
     }
 
     #[sqlx::test]
     async fn artwork_no_backup_needs_counts_against_a_backup_past_one_backup(db: PgPool) {
-        let server = Server::new(db);
-        let anna = NewAccount::new("anna");
-        let pc = server.sign_up_device(&anna).await.access;
-        let octets = "application/octet-stream";
-        // Made-up artwork may fill the storage, 4096 bytes here.
-        for index in 1..=4 {
-            let path = format!("/v2/blobs/{}", id(index));
-            let (status, _) = server
-                .raw(Method::PUT, &path, Some(&pc), octets, vec![7_u8; 1000])
-                .await;
-            assert_eq!(status, StatusCode::CREATED);
-        }
-        let content = vec![9_u8; 1000];
-        let backup = |status: &'static str, size: i64, content: &[u8]| {
-            let (db, checksum) = (server.db.clone(), hex::encode(Sha256::digest(content)));
-            async move {
-                let backup = Uuid::new_v4();
-                sqlx::query(
-                    "INSERT INTO cloud_backups (id, account_id, device_id, storage_key, checksum,
-                         size_bytes, backup_created_at, status)
-                     SELECT $1, account_id, id,
-                         account_id::text || '/' || $1::text || '.vaultime.enc',
-                         $2, $3, NOW(), $4
-                     FROM cloud_devices WHERE client_device_id = 'pc-anna'",
-                )
-                .bind(backup)
-                .bind(checksum)
-                .bind(size)
-                .bind(status)
-                .execute(&db)
-                .await
-                .unwrap();
-                backup
-            }
-        };
-        // Past one backup's worth, 1024 bytes, it counts against what a
-        // backup adds, so the account never holds more than the storage and
-        // two backups.
-        backup("complete", 1200, b"").await;
-        let pending = backup("pending", 0, &content).await;
-        let path = format!("/v2/backups/{pending}/content");
-        let (status, _) = server
-            .raw(Method::PUT, &path, Some(&pc), octets, content)
+        let server = Server::with(db, |config| config.min_backup_interval_secs = 0);
+        let (anna, desk, mut pc) = anna(&server).await;
+        server
+            .back_up(&anna, &desk.access, &mut pc, &[1; 100])
             .await;
-        assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+        // A stored backup of 1200 bytes, and 4000 bytes of images that
+        // removed backups left behind.
+        sqlx::query("UPDATE cloud_backups SET size_bytes = 1200")
+            .execute(&server.db)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO cloud_blobs (account_id, id, storage_key, size_bytes)
+             SELECT $1, lpad(n::text, 64, '0'), 'left-' || n, 1000
+             FROM generate_series(1, 4) AS n",
+        )
+        .bind(server.account_id("anna").await)
+        .execute(&server.db)
+        .await
+        .unwrap();
+        // Past one backup's worth, 1024 bytes, they count against what a
+        // backup adds, so the account never holds more than its storage and
+        // two backups.
+        let (backup, _) = create(&server, &desk.access, &mut pc, &[9; 1000], &[]).await;
+        let (status, answer) = server.upload(&desk.access, &backup, &[9; 1000]).await;
+        assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE, "{answer}");
     }
 
     #[sqlx::test]
-    async fn devices_of_0_8_share_their_account_artwork_and_keys(db: PgPool) {
+    async fn devices_share_artwork(db: PgPool) {
         let server = Server::new(db);
-        let anna = NewAccount::new("anna");
-        let pc = server.sign_up_device(&anna).await;
+        let (anna, desk, mut pc) = anna(&server).await;
         let phone = server.add_device(&anna, "phone-anna").await;
-        let cover = id(1);
-        let path = format!("/v2/blobs/{cover}");
-        let octets = "application/octet-stream";
-        let (status, _) = server
-            .raw(
-                Method::PUT,
-                &path,
-                Some(&pc.access),
-                octets,
-                b"sealed".to_vec(),
-            )
-            .await;
-        assert_eq!(status, StatusCode::CREATED);
-
-        let (status, answer) = server
-            .send(
-                Method::POST,
-                "/v2/blobs/missing",
-                Some(&phone.access),
-                Some(json!({ "ids": [cover, id(2)] })),
-            )
-            .await;
-        assert_eq!(status, StatusCode::OK, "{answer}");
-        assert_eq!(answer["missing"], json!([id(2)]));
-        let (status, bytes) = server
-            .raw(Method::GET, &path, Some(&phone.access), octets, Vec::new())
-            .await;
+        let (backup, _) = create(&server, &desk.access, &mut pc, b"one", &[id(1)]).await;
         assert_eq!(
-            (status, bytes.as_slice()),
-            (StatusCode::OK, b"sealed".as_slice())
+            put(&server, &desk.access, &id(1), b"sealed").await,
+            StatusCode::CREATED
+        );
+        server.upload(&desk.access, &backup, b"one").await;
+
+        assert_eq!(
+            get(&server, &phone.access, &id(1)).await,
+            (StatusCode::OK, b"sealed".to_vec())
         );
         let (_, storage) = server
             .send(Method::GET, "/v2/storage", Some(&phone.access), None)
             .await;
         assert_eq!(storage["artwork_bytes"], 6);
-        let (status, keys) = server
-            .send(Method::GET, "/v2/ledger-keys", Some(&phone.access), None)
-            .await;
-        assert_eq!((status, keys), (StatusCode::OK, json!([])));
-        let (status, list) = server
-            .send(Method::GET, "/v2/backups", Some(&phone.access), None)
-            .await;
-        assert_eq!((status, list), (StatusCode::OK, json!([])));
+        // The phone's own backup takes the image the account holds.
+        let mut own = server.pc(&anna, "phone-anna").await;
+        server.register_pc(&anna, &phone.access, &mut own).await;
+        let (_, missing) = create(&server, &phone.access, &mut own, b"two", &[id(1)]).await;
+        assert_eq!(missing, json!([]));
     }
 }

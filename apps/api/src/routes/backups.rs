@@ -24,7 +24,7 @@ use tokio_util::io::ReaderStream;
 use uuid::Uuid;
 
 use super::blobs::{
-    attach_blobs, collect_unreferenced_blobs, kept_usage, storage_full, upload_room,
+    attach_blobs, collect_unreferenced_blobs, kept_usage, still_wanted, storage_full, upload_room,
     validate_blob_ids,
 };
 use super::writers::{self, Head};
@@ -37,7 +37,9 @@ use crate::constants::{
     UPLOAD_IDLE_SECS, UPLOAD_WRITE_BUFFER_BYTES,
 };
 use crate::error::{AppError, AppResult};
-use crate::models::{BackupRecordResponse, CreateBackupRequest, CreateDeviceBackupRequest};
+use crate::models::{
+    BackupRecordResponse, CreateBackupRequest, CreateDeviceBackupRequest, CreatedBackupResponse,
+};
 
 /// The field of a backup's metadata that names the PC it is of.
 const SOURCE_PC_FIELD: &str = "source_device_id";
@@ -96,20 +98,28 @@ pub async fn create_backup(
         }
     };
 
+    // An app of 0.7 uploads its artwork first, so the server holds all of it.
     let mut transaction = state.db.begin().await?;
-    let row = insert_backup(&mut transaction, auth.account_id, device_id, backup, None).await?;
+    let created = insert_backup(&mut transaction, auth.account_id, device_id, backup, None).await?;
+    if !created.missing_blob_ids.is_empty() {
+        return Err(AppError::missing_artwork(format!(
+            "{} artwork files of this backup are not on the server",
+            created.missing_blob_ids.len()
+        )));
+    }
     transaction.commit().await?;
 
-    Ok((StatusCode::CREATED, Json(row)))
+    Ok((StatusCode::CREATED, Json(created.backup)))
 }
 
 /// A backup of a device signed in from 0.8 on. It moves its PC's ledger to
-/// the entry it brings, together with the backup's creation.
+/// the entry it brings, together with the backup's creation, and names the
+/// artwork the device uploads next.
 pub async fn create_device_backup(
     session: DeviceSession,
     State(state): State<AppState>,
     Json(payload): Json<CreateDeviceBackupRequest>,
-) -> AppResult<(StatusCode, Json<BackupRecordResponse>)> {
+) -> AppResult<(StatusCode, Json<CreatedBackupResponse>)> {
     let backup = NewBackup::of(&payload.backup)?;
     if backup.source_pc.as_deref() != Some(payload.ledger.ledger_device_id.trim()) {
         return Err(AppError::bad_request(format!(
@@ -133,7 +143,7 @@ pub async fn create_device_backup(
         &backup.checksum,
     )
     .await?;
-    let row = insert_backup(
+    let created = insert_backup(
         &mut transaction,
         session.account_id,
         Some(session.device_id),
@@ -143,7 +153,7 @@ pub async fn create_device_backup(
     .await?;
     transaction.commit().await?;
 
-    Ok((StatusCode::CREATED, Json(row)))
+    Ok((StatusCode::CREATED, Json(created)))
 }
 
 /// The fields of a new backup, checked.
@@ -202,8 +212,9 @@ async fn start_upload(
     source_pc: Option<&str>,
 ) -> AppResult<OwnedMutexGuard<()>> {
     let upload = state.limits.uploads.lock(account_id).await?;
-    // No content comes in while this holds the lock, so an unfinished backup
-    // whose content did not start by now never gets it.
+    // Nothing comes in while this holds the lock, and each image that came
+    // noted its backup's progress, so an unfinished backup that made none
+    // for so long lost its upload.
     let unstarted = UNSTARTED_UPLOAD_SECS.min(state.config.stale_pending_backup_secs);
     prune_pending_backups(state, account_id, unstarted).await?;
     if let Some(pc) = source_pc {
@@ -213,15 +224,15 @@ async fn start_upload(
     Ok(upload)
 }
 
-/// Adds a backup that waits for its content. The backup and its references
-/// to artwork appear together or not at all.
+/// Adds a backup that waits for its artwork and its content. The backup and
+/// its references to artwork appear together or not at all.
 async fn insert_backup(
     transaction: &mut Transaction<'_, Postgres>,
     account_id: Uuid,
     device_id: Option<Uuid>,
     backup: NewBackup,
     head: Option<Head>,
-) -> AppResult<BackupRecordResponse> {
+) -> AppResult<CreatedBackupResponse> {
     let backup_id = Uuid::new_v4();
     let storage_key = format!("{account_id}/{backup_id}.vaultime.enc");
     let (writer_key, head_sequence, head_hash) = match head {
@@ -263,8 +274,12 @@ async fn insert_backup(
     .bind(head_hash)
     .fetch_one(&mut **transaction)
     .await?;
-    attach_blobs(transaction, account_id, backup_id, &backup.blob_ids).await?;
-    Ok(row)
+    let missing_blob_ids =
+        attach_blobs(transaction, account_id, backup_id, &backup.blob_ids).await?;
+    Ok(CreatedBackupResponse {
+        backup: row,
+        missing_blob_ids,
+    })
 }
 
 pub async fn upload_backup_content<A: AccountSession>(
@@ -293,6 +308,12 @@ pub async fn upload_backup_content<A: AccountSession>(
         return Err(AppError::conflict(
             "backup content has already been uploaded",
         ));
+    }
+    let wanted = still_wanted(&state, backup_id).await?;
+    if wanted > 0 {
+        return Err(AppError::missing_artwork(format!(
+            "{wanted} artwork files of this backup are not on the server yet"
+        )));
     }
     let incoming = Incoming {
         upload: Some(upload),

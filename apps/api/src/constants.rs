@@ -119,10 +119,10 @@ pub const RATE_LIMIT_MAX_KEYS: usize = 100_000;
 pub const UPLOAD_LOCK_WAIT_SECS: u64 = 60;
 /// Longest pause between two parts of an upload before it counts as stalled, in seconds.
 pub const UPLOAD_IDLE_SECS: u64 = 120;
-/// Age of an unfinished backup whose content never started, in seconds, past
-/// which the next upload of the account drops it: the longest wait for the
-/// account's upload lock and the longest pause of an upload, so no content
-/// that may still come loses its backup.
+/// How long an unfinished backup may make no progress, no artwork and no
+/// content coming in, before the next upload of the account drops it, in
+/// seconds: the longest wait for the account's upload lock and the longest
+/// pause of an upload, so nothing that may still come loses its backup.
 pub const UNSTARTED_UPLOAD_SECS: i64 = (UPLOAD_LOCK_WAIT_SECS + UPLOAD_IDLE_SECS) as i64;
 /// Write buffer of an upload, in bytes. Large writes keep the trips to the
 /// blocking pool few. An upload holds about twice this in memory, and each
@@ -218,10 +218,6 @@ pub const DEFAULT_STALE_PENDING_BACKUP_SECS: i64 = 60 * SECS_PER_MINUTE;
 
 // Artwork blobs
 
-/// Most blob ids a client may ask about in one missing check. Same as
-/// `MAX_ARTWORK_IDS_PER_REQUEST` in the desktop core's `constants.rs`, which
-/// asks in batches of it.
-pub const MAX_BLOB_IDS_PER_REQUEST: usize = 10_000;
 /// Most artwork ids one backup may refer to. A backup names every image of
 /// its PC's artwork cache in the one request that creates it, which the app
 /// cannot split, so this lies far above the largest library.
