@@ -651,6 +651,67 @@ fn cut_restore_keeps_handover() {
 }
 
 #[test]
+fn changed_ledger_keeps_trust() {
+    let (db, game) = setup();
+    let taken = hex::encode(test_pc("desktop").0.verifying_key().as_bytes());
+    let trusted = hex::encode(test_pc("laptop").0.verifying_key().as_bytes());
+    db.with_transaction(|conn| {
+        append(
+            conn,
+            ENTRY_TOOK_OVER,
+            None,
+            &json!({ "device_id": "test-pc", "key_ids": [taken] }),
+        )?;
+        trust_keys(conn, "laptop", &HashSet::from([trusted.clone()]))
+    })
+    .unwrap();
+    played(&db, &game);
+    let key = key_id().unwrap();
+    outside(
+        &db,
+        &format!(
+            "UPDATE ledger_entries SET payload_json = '{{}}' WHERE key_id = '{key}' AND sequence = 1"
+        ),
+    );
+    assert!(checked_in_full(&db).broken.contains(&key));
+    // Each entry still holds by its own signature.
+    db.with_conn(|conn| {
+        assert!(taken_over_keys(conn)?.contains(&taken));
+        assert_eq!(
+            known_keys(conn, "laptop")?,
+            Some(HashSet::from([trusted.clone()]))
+        );
+        Ok(())
+    })
+    .unwrap();
+}
+
+#[test]
+fn forged_trust_counts_for_nothing() {
+    let (db, _) = setup();
+    let key = key_id().unwrap();
+    let stranger = hex::encode(test_pc("intruder").0.verifying_key().as_bytes());
+    let (forger, _) = test_pc("forger");
+    db.with_conn(|conn| {
+        let last = tail(conn, &key)?;
+        write_entry(
+            conn,
+            &forger,
+            &key,
+            last,
+            ENTRY_TRUSTED,
+            None,
+            &json!({ "device_id": "laptop", "key_id": stranger }),
+        )
+    })
+    .unwrap();
+    integrity::forget_checks();
+    assert!(checked_in_full(&db).broken.contains(&key));
+    let known = db.with_conn(|conn| known_keys(conn, "laptop")).unwrap();
+    assert!(!known.unwrap_or_default().contains(&stranger));
+}
+
+#[test]
 fn only_sound_ledgers_name_own_keys() {
     let dir = crate::test_support::scratch("own-keys");
     let (db, _, _, old) = restored_once(&dir);

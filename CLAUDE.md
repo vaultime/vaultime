@@ -143,7 +143,7 @@ Core entities: `Game`, `GameAsset`, `Session`, `SessionEvent`, `Device`,
 - Each PC keeps a ledger, a hash chain signed with the key in `device-key`
   next to the database, which backups leave out. `device-keys` lists every
   public key it has signed with, and `ledger::count_own_keys` adds those its
-  own sound ledgers name, by a handover or a `took_over` entry. It pins a session's chain at every event but
+  own ledgers name, by a handover in a sound one or a `took_over` entry. It pins a session's chain at every event but
   checkpoints, a checkpoint each time the runtime enters a new
   `CHECKPOINT_PIN_INTERVAL_SECS` stretch, and notes removed sessions and
   restores. A session whose start names that interval may run at most one
@@ -154,6 +154,9 @@ Core entities: `Game`, `GameAsset`, `Session`, `SessionEvent`, `Device`,
   empty ledger takes in the sessions it finds only on a PC that had no key
   before. Else it was emptied, takes in none and goes on under a new key
   the old one hands over to.
+- `trusted` and `took_over` entries count from an own ledger that passes
+  its check and, each by its own signature, from one that fails
+  (`checks::signed_payloads`). The pins of a failing one vouch for nothing.
 - Every restore gives the PC a new key, whose ledger begins with the old
   key's signed handover, and keeps the old one in `device-key-previous`.
   The first entry of a key carries the handover of the newest kept key

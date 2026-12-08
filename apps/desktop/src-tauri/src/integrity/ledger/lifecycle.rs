@@ -1,14 +1,14 @@
 // SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use super::checks::{ENTRY_COLUMNS, ledger_row, signed_by};
+use super::checks::{ENTRY_COLUMNS, entry_holds, ledger_row, ledger_state};
 use super::identity::{
     NewKey, add_own_keys, app_dir, kept_keys, key_before, key_id, note_began, own_keys,
     pending_handover, restore_identity, switch_identity, this_device,
 };
 use super::trust::{any_broken, claimed_keys, handover_signed};
 use super::{ENTRY_BEGAN, ENTRY_CARRIED, ENTRY_RESTORED, ENTRY_TOOK_OVER};
-use super::{append, entry_hash, ledger_error, tail};
+use super::{append, ledger_error, tail};
 use crate::constants::DEVICE_KEYS_FILE;
 use crate::error::{Result, VaultimeError};
 use chrono::{DateTime, Utc};
@@ -97,8 +97,8 @@ impl Begun {
 
 /// Counts as this PC's own the keys its own ledgers in `conn` name besides
 /// `device-keys`: the key that handed over to a key of its own in a sound
-/// ledger, with a good signature, and the keys a sound ledger of its own
-/// notes it took over, and so on from those. Only this PC writes the
+/// ledger, with a good signature, and the keys a ledger of its own notes it
+/// took over, see `checks::taken_over_by`, and so on from those. Only this PC writes the
 /// ledgers of its keys, so a lost or older `device-keys` loses none of them.
 /// So do the keys it keeps in `device-key-previous`.
 pub(crate) fn count_own_keys(conn: &Connection) -> Result<()> {
@@ -109,10 +109,10 @@ pub(crate) fn count_own_keys(conn: &Connection) -> Result<()> {
     let mut found: HashSet<String> = kept_keys()?.difference(&own).cloned().collect();
     own.extend(found.iter().cloned());
     loop {
-        let more: HashSet<String> = own
+        let mut more: HashSet<String> = own
             .iter()
-            .flat_map(|key| {
-                let handed_over = state
+            .filter_map(|key| {
+                state
                     .handovers
                     .get(key)
                     .filter(|(old, signature)| {
@@ -121,12 +121,11 @@ pub(crate) fn count_own_keys(conn: &Connection) -> Result<()> {
                             .get(key)
                             .is_some_and(|device| handover_signed(old, device, key, signature))
                     })
-                    .map(|(old, _)| old.clone());
-                let taken = state.took_over.get(key).into_iter().flatten().cloned();
-                handed_over.into_iter().chain(taken)
+                    .map(|(old, _)| old.clone())
             })
-            .filter(|key| !own.contains(key))
             .collect();
+        more.extend(super::checks::taken_over_by(conn, &own)?);
+        more.retain(|key| !own.contains(key));
         if more.is_empty() {
             break;
         }
@@ -553,14 +552,11 @@ impl Drop for TakingOver {
 
 /// The device id that the newest `began` or `took_over` entry signed by one
 /// of `keys` names, which is the id the PC of those keys goes by, as both
-/// are written with its id once it has it. None when no such entry is
-/// there, and an error when a ledger of those keys does not pass its check.
+/// are written with its id once it has it. Only ledgers that pass their
+/// check count. None when no such entry is there, and an error when none is
+/// because a ledger of those keys fails its check.
 pub(crate) fn named_device(conn: &Connection, keys: &HashSet<String>) -> Result<Option<String>> {
-    if any_broken(conn, keys)? {
-        return Err(VaultimeError::Integrity(
-            concat!("the ledger of this ", device!(), " does not pass its check").into(),
-        ));
-    }
+    let broken = ledger_state(conn)?.broken;
     let mut stmt = conn
         .prepare(
             "SELECT key_id, payload_json FROM ledger_entries
@@ -574,13 +570,18 @@ pub(crate) fn named_device(conn: &Connection, keys: &HashSet<String>) -> Result<
         .map_err(ledger_error)?;
     for row in rows {
         let (key, payload) = row.map_err(ledger_error)?;
-        if !keys.contains(&key) {
+        if !keys.contains(&key) || broken.contains(&key) {
             continue;
         }
         let named = named_in(&payload);
         if named.is_some() {
             return Ok(named);
         }
+    }
+    if keys.iter().any(|key| broken.contains(key)) {
+        return Err(VaultimeError::Integrity(
+            concat!("the ledger of this ", device!(), " does not pass its check").into(),
+        ));
     }
     Ok(None)
 }
@@ -606,16 +607,7 @@ pub(crate) fn last_named_device(
         if !keys.contains(&row.key_id) {
             continue;
         }
-        let hash = entry_hash(
-            &row.key_id,
-            row.sequence,
-            &row.entry_type,
-            row.session_id.as_deref(),
-            &row.recorded_at,
-            &row.payload_json,
-            row.hash_prev.as_deref(),
-        );
-        if hash != row.hash_self || !signed_by(&row.key_id, &hash, &row.signature) {
+        if !entry_holds(&row) {
             return Ok(None);
         }
         return Ok(named_in(&row.payload_json));
@@ -656,16 +648,10 @@ fn read_optional(path: &Path) -> Result<Option<String>> {
     }
 }
 
-/// The keys this PC took over, as its own ledgers that pass their check
-/// note them.
+/// The keys this PC took over, as its own ledgers note them, see
+/// `checks::taken_over_by`.
 pub(crate) fn taken_over_keys(conn: &Connection) -> Result<HashSet<String>> {
-    let mine = own_keys()?;
-    Ok(super::checks::ledger_state(conn)?
-        .took_over
-        .into_iter()
-        .filter(|(key, _)| mine.contains(key))
-        .flat_map(|(_, keys)| keys)
-        .collect())
+    super::checks::taken_over_by(conn, &own_keys()?)
 }
 
 /// The open sessions of `device`, this PC, that the PC it took over left

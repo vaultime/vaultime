@@ -13,7 +13,6 @@ use crate::error::{Result, VaultimeError};
 use crate::integrity;
 use crate::tracking::usage;
 use log::warn;
-use std::collections::HashMap;
 use std::fs::{self};
 use std::path::Path;
 
@@ -222,15 +221,11 @@ fn take_in_restored(
     // of, as when `device-keys` went missing.
     staged.with_conn(integrity::ledger::count_own_keys)?;
     // What this PC vouched for before, so the restore can tell a backup of
-    // this history from one changed elsewhere. A ledger that fails its check
-    // vouches for nothing.
+    // this history from one changed elsewhere. Only its ledgers that pass
+    // their check vouch.
     let own_broken =
         db.with_conn(|conn| integrity::ledger::any_broken(conn, &integrity::ledger::own_keys()?))?;
-    let vouched_before = if own_broken {
-        HashMap::new()
-    } else {
-        db.with_conn(integrity::ledger::own_pins)?
-    };
+    let vouched_before = db.with_conn(integrity::ledger::own_pins)?;
     // A ledger that never vouched for a session is a fresh start, the only
     // time a backup from before ledgers is taken in as it is.
     let fresh = !own_broken && vouched_before.is_empty();

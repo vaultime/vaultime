@@ -12,28 +12,48 @@ use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, OnceLock, PoisonError};
 
-/// The payloads of the entries of `entry_type` that `signers` signed.
+/// The payloads of the entries of `entry_type` that `signers` signed: every
+/// one of a ledger that passes its check, and of one that fails it those
+/// that hold on their own, see `entry_holds`. Only its key writes such an
+/// entry, and one taken out only takes back what it said, so a ledger
+/// changed outside Vaultime loses none of the trust and takeovers it noted.
 pub(super) fn signed_payloads(
     conn: &Connection,
     entry_type: &str,
     signers: &HashSet<String>,
 ) -> Result<Vec<Value>> {
+    let broken = ledger_state(conn)?.broken;
     let mut stmt = conn
-        .prepare_cached("SELECT key_id, payload_json FROM ledger_entries WHERE entry_type = ?1")
+        .prepare_cached(&format!(
+            "SELECT {ENTRY_COLUMNS} FROM ledger_entries WHERE entry_type = ?1"
+        ))
         .map_err(ledger_error)?;
     let rows = stmt
-        .query_map([entry_type], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-        })
+        .query_map([entry_type], ledger_row)
         .map_err(ledger_error)?;
     let mut payloads = Vec::new();
     for row in rows {
-        let (signer, payload) = row.map_err(ledger_error)?;
-        if signers.contains(&signer) {
-            payloads.push(serde_json::from_str(&payload).unwrap_or(Value::Null));
+        let row = row.map_err(ledger_error)?;
+        if signers.contains(&row.key_id) && (!broken.contains(&row.key_id) || entry_holds(&row)) {
+            payloads.push(serde_json::from_str(&row.payload_json).unwrap_or(Value::Null));
         }
     }
     Ok(payloads)
+}
+
+/// The keys the `took_over` entries of `signers` name, see
+/// `signed_payloads`.
+pub(super) fn taken_over_by(
+    conn: &Connection,
+    signers: &HashSet<String>,
+) -> Result<HashSet<String>> {
+    Ok(signed_payloads(conn, ENTRY_TOOK_OVER, signers)?
+        .iter()
+        .filter_map(|payload| payload.get("key_ids")?.as_array())
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(str::to_owned)
+        .collect())
 }
 
 /// Every key the ledgers of `signers` trust, with the PC they trust it for.
@@ -87,8 +107,6 @@ pub(super) struct LedgerState {
     /// The earlier key and its signature that handed over to each key whose
     /// sound ledger begins with a handover.
     pub(super) handovers: HashMap<String, (String, String)>,
-    /// The keys each sound ledger notes it took over, by its key.
-    pub(super) took_over: HashMap<String, Vec<String>>,
 }
 
 /// One key's ledger as checked up to its newest entry.
@@ -105,8 +123,6 @@ pub(super) struct KeyChain {
     pub(super) device: Option<String>,
     /// The earlier key and signature its first entry carries, if any.
     pub(super) handover: Option<(String, String)>,
-    /// The keys its `took_over` entries name.
-    pub(super) took_over: Vec<String>,
 }
 
 /// `chain` with one more entry, whose signature is checked once it is known
@@ -140,23 +156,7 @@ fn step(chain: Option<KeyChain>, entry: &LedgerRow) -> KeyChain {
         ))
     });
     let linked = follows && chain.as_ref().is_none_or(|chain| chain.linked);
-    let mut took_over = chain
-        .as_ref()
-        .map_or_else(Vec::new, |chain| chain.took_over.clone());
-    if entry.entry_type == ENTRY_TOOK_OVER {
-        let payload = serde_json::from_str::<Value>(&entry.payload_json).unwrap_or(Value::Null);
-        took_over.extend(
-            payload
-                .get("key_ids")
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-                .filter_map(Value::as_str)
-                .map(str::to_owned),
-        );
-    }
     KeyChain {
-        took_over,
         sequence: entry.sequence,
         hash: entry.hash_self.clone(),
         linked,
@@ -287,17 +287,10 @@ pub(super) fn state_of(
 ) -> Result<LedgerState> {
     let mut state = LedgerState::default();
     for (key_id, chain) in chains {
-        if chain.linked && chain.signed {
-            if let Some(handover) = &chain.handover {
-                state.handovers.insert(key_id.clone(), handover.clone());
-            }
-            if !chain.took_over.is_empty() {
-                state
-                    .took_over
-                    .insert(key_id.clone(), chain.took_over.clone());
-            }
-        } else {
+        if !(chain.linked && chain.signed) {
             state.broken.insert(key_id.clone());
+        } else if let Some(handover) = &chain.handover {
+            state.handovers.insert(key_id.clone(), handover.clone());
         }
         if let Some(device) = &chain.device {
             state.devices.insert(key_id.clone(), device.clone());
@@ -318,6 +311,21 @@ pub(super) fn state_of(
         }
     }
     Ok(state)
+}
+
+/// Whether one entry holds on its own: its hash matches what it says and
+/// its key signed that hash. Whether its ledger links up is not asked.
+pub(super) fn entry_holds(row: &LedgerRow) -> bool {
+    let hash = entry_hash(
+        &row.key_id,
+        row.sequence,
+        &row.entry_type,
+        row.session_id.as_deref(),
+        &row.recorded_at,
+        &row.payload_json,
+        row.hash_prev.as_deref(),
+    );
+    hash == row.hash_self && signed_by(&row.key_id, &hash, &row.signature)
 }
 
 pub(super) fn signed_by(key_id: &str, hash: &str, signature: &str) -> bool {

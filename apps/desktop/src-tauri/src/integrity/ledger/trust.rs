@@ -98,13 +98,19 @@ pub(crate) fn any_broken(conn: &Connection, keys: &HashSet<String>) -> Result<bo
     Ok(!ledger_state(conn)?.broken.is_disjoint(keys))
 }
 
+/// This PC's own keys whose ledgers pass their check, the only ones whose
+/// entries it relies on.
+fn sound_own_keys(conn: &Connection) -> Result<HashSet<String>> {
+    let broken = ledger_state(conn)?.broken;
+    Ok(own_keys()?
+        .into_iter()
+        .filter(|key| !broken.contains(key))
+        .collect())
+}
+
 /// The keys of another PC that this PC's own ledgers trust.
 pub(super) fn trusted_keys(conn: &Connection, device_id: &str) -> Result<HashSet<String>> {
-    let mine = own_keys()?;
-    if any_broken(conn, &mine)? {
-        return Ok(HashSet::new());
-    }
-    trusted_by(conn, &mine, device_id)
+    trusted_by(conn, &own_keys()?, device_id)
 }
 
 /// The keys this PC trusts for `device_id`, `None` for a device it has
@@ -117,12 +123,8 @@ pub(crate) fn known_keys(conn: &Connection, device_id: &str) -> Result<Option<Ha
 
 /// Every PC this PC's own ledgers trust keys of, with those keys.
 pub(super) fn all_trusted(conn: &Connection) -> Result<HashMap<String, HashSet<String>>> {
-    let mine = own_keys()?;
-    if any_broken(conn, &mine)? {
-        return Ok(HashMap::new());
-    }
     let mut trusted: HashMap<String, HashSet<String>> = HashMap::new();
-    for (device, key) in trust_entries(conn, &mine)? {
+    for (device, key) in trust_entries(conn, &own_keys()?)? {
         trusted.entry(device).or_default().insert(key);
     }
     Ok(trusted)
@@ -407,10 +409,11 @@ impl Trust {
     }
 }
 
-/// The pins this PC's own keys hold in `conn`, by session, so a restore can
-/// tell which sessions of a backup this PC vouched for before.
+/// The pins this PC's own keys hold in `conn` in ledgers that pass their
+/// check, by session, so a restore can tell which sessions of a backup this
+/// PC vouched for before.
 pub(crate) fn own_pins(conn: &Connection) -> Result<HashMap<String, Vec<StoredPin>>> {
-    let mine = own_keys()?;
+    let mine = sound_own_keys(conn)?;
     let mut stmt = conn
         .prepare(
             "SELECT key_id, session_id, entry_type, payload_json FROM ledger_entries
