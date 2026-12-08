@@ -210,6 +210,12 @@ impl Limits {
         *self.0.lock().unwrap_or_else(PoisonError::into_inner) = (idle, deadline);
     }
 
+    /// Gives the connection `lasts` from now, as each half of a sync gets
+    /// its own time.
+    pub fn renew(&self, lasts: Duration) {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).1 = Instant::now() + lasts;
+    }
+
     fn wait(&self) -> io::Result<Duration> {
         let (idle, deadline) = *self.0.lock().unwrap_or_else(PoisonError::into_inner);
         let left = deadline.saturating_duration_since(Instant::now());
@@ -238,6 +244,11 @@ impl Timed {
     /// The address this side of the stream has.
     pub fn local_addr(&self) -> io::Result<std::net::SocketAddr> {
         self.stream.local_addr()
+    }
+
+    /// The limits it is held to, which the side that holds them may move.
+    pub fn limits(&self) -> Limits {
+        self.limits.clone()
     }
 }
 

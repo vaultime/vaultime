@@ -103,7 +103,7 @@ sudo ufw allow from 192.168.1.0/24 to any port 49152:65535 proto udp
 sudo ufw allow from 192.168.1.0/24 to any port 49152:65535 proto tcp
 ```
 
-A first sync with many images can take longer than one connection may last, and the next sync goes on with what is left. On Android 17 and later, allow Nearby devices for Vaultime in Android's settings.
+A first sync with many images can take longer than one connection may last, and the next sync goes on with what is left. Each device's half of a sync gets its own time, so a long half of the computer's never leaves the device's play waiting. On Android 17 and later, allow Nearby devices for Vaultime in Android's settings.
 
 ### The computer no longer has this device among its paired devices
 

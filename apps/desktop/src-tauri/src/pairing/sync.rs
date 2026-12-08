@@ -7,7 +7,8 @@
 //! other it merged last, the side that hands over sends nothing when it has
 //! nothing newer, else the manifest, the taker names the files it lacks and
 //! gets those, or says why it turns the backup away, and the sync goes on.
-//! Each merges what it took once the connection is closed. A side that
+//! Each half gets its own time, so a long first half leaves the second its
+//! own. Each merges what it took once the connection is closed. A side that
 //! cannot go on says why before it closes.
 
 use std::collections::BTreeSet;
@@ -441,9 +442,9 @@ impl Exchange {
 /// hands over and takes in. `outgoing` runs once the guest's first frame
 /// came in, and `since`, which names the newest backup of the guest merged
 /// here, only after the hand over, so nothing reads the database for a
-/// guest that did not prove itself. A failure that ends the sync on this
-/// side, a busy one included, reaches the guest before the connection
-/// closes.
+/// guest that did not prove itself. `next_half` gives the connection the
+/// time of the second half. A failure that ends the sync on this side, a
+/// busy one included, reaches the guest before the connection closes.
 pub fn serve<S: Read + Write>(
     channel: &mut Channel<S>,
     hello: &Hello,
@@ -451,11 +452,13 @@ pub fn serve<S: Read + Write>(
     app_dir: &std::path::Path,
     guest_id: &str,
     since: impl FnOnce() -> Option<String>,
+    next_half: impl FnOnce(),
 ) -> Result<Exchange> {
     send_json(channel, HELLO, hello)?;
     let handed = hand_over(channel, outgoing);
     refuse(channel, &handed);
     let handed = handed?;
+    next_half();
     let took = take_in(channel, app_dir, guest_id, since());
     refuse(channel, &took);
     Ok(Exchange {
@@ -464,8 +467,9 @@ pub fn serve<S: Read + Write>(
     })
 }
 
-/// The guest's side: hears the host's greeting, takes in and hands over.
-/// A failure that ends the sync on this side reaches the host before the
+/// The guest's side: hears the host's greeting, takes in and hands over,
+/// `next_half` giving the connection the time of the second half. A
+/// failure that ends the sync on this side reaches the host before the
 /// connection closes, and the host's backup that came in stays for the
 /// merge however handing over went.
 pub fn ask<S: Read + Write>(
@@ -474,11 +478,13 @@ pub fn ask<S: Read + Write>(
     app_dir: &std::path::Path,
     host_id: &str,
     since: Option<String>,
+    next_half: impl FnOnce(),
 ) -> Result<(Hello, Exchange)> {
     let hello: Hello = receive_json(channel, HELLO)?;
     let took = take_in(channel, app_dir, host_id, since);
     refuse(channel, &took);
     let took = took?;
+    next_half();
     let handed = hand_over(channel, outgoing);
     refuse(channel, &handed);
     Ok((
@@ -553,6 +559,7 @@ mod tests {
                         assert!(proven.get(), "read only after the guest proved itself");
                         host_since
                     },
+                    || {},
                 )
                 .unwrap();
                 served.handed.unwrap();
@@ -568,6 +575,7 @@ mod tests {
                 &guest.context.app_dir,
                 "host",
                 guest_since,
+                || {},
             )
             .unwrap();
             assert_eq!(hello.addresses, ["10.0.0.2"]);
@@ -675,10 +683,12 @@ mod tests {
                         unused,
                         "guest",
                         || None,
+                        || {},
                     )
                 });
                 let mut channel = guest_channel(address);
-                let refused = ask(&mut channel, || Ok(None), unused, "host", None).unwrap_err();
+                let refused =
+                    ask(&mut channel, || Ok(None), unused, "host", None, || {}).unwrap_err();
                 assert_eq!(refused.user_message(), told);
                 assert!(served.join().unwrap().is_err());
             });
@@ -721,14 +731,22 @@ mod tests {
                     &host.context.app_dir,
                     "guest",
                     || None,
+                    || {},
                 )
             });
             guest.act();
             let mut channel = guest_channel(address);
             let outgoing =
                 || paired::outgoing(&guest.db, &guest.assets, &guest.context, Duration::ZERO);
-            let (_, asked) =
-                ask(&mut channel, outgoing, &guest.context.app_dir, "host", None).unwrap();
+            let (_, asked) = ask(
+                &mut channel,
+                outgoing,
+                &guest.context.app_dir,
+                "host",
+                None,
+                || {},
+            )
+            .unwrap();
             (served.join().unwrap().unwrap(), asked)
         });
         assert_eq!(asked.took.unwrap_err().user_message(), NEWER);
@@ -747,6 +765,62 @@ mod tests {
             .unwrap()
             .expect("the guest handed over its play");
         assert_eq!(paired::held(&host.context.app_dir, "guest"), Some(took));
+    }
+
+    #[test]
+    fn each_half_gets_own_time() {
+        // Each half takes most of what a connection may last.
+        const LASTS: Duration = Duration::from_millis(600);
+        const HALF: Duration = Duration::from_millis(400);
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let timed = |stream: TcpStream| {
+            let limits = wire::Limits::new(SOON, std::time::Instant::now() + LASTS);
+            (wire::Timed::new(stream, limits.clone()).unwrap(), limits)
+        };
+        let unused = std::path::Path::new("unused");
+        thread::scope(|scope| {
+            let served = scope.spawn(|| {
+                let (mut stream, _) = listener.accept().unwrap();
+                let opening = wire::read_opening(&mut stream).unwrap();
+                let (stream, limits) = timed(stream);
+                let mut channel = wire::answer(stream, &opening, &[1; 32], None, |_| true).unwrap();
+                let slow = || {
+                    thread::sleep(HALF);
+                    Ok(None)
+                };
+                let hello = Hello {
+                    addresses: Vec::new(),
+                };
+                serve(
+                    &mut channel,
+                    &hello,
+                    slow,
+                    unused,
+                    "guest",
+                    || None,
+                    || {
+                        limits.renew(LASTS);
+                    },
+                )
+            });
+            let (stream, limits) = timed(TcpStream::connect(address).unwrap());
+            let host = wire::public_of(&[1; 32]);
+            let opening = Opening::sync([0; GATE_BYTES]);
+            let mut channel = wire::dial(stream, &opening, &[2; 32], Some(&host), None).unwrap();
+            let slow = || {
+                thread::sleep(HALF);
+                Ok(None)
+            };
+            let (_, asked) = ask(&mut channel, slow, unused, "host", None, || {
+                limits.renew(LASTS);
+            })
+            .unwrap();
+            asked.handed.unwrap();
+            let served = served.join().unwrap().unwrap();
+            served.handed.unwrap();
+            assert_eq!(served.took.unwrap(), None);
+        });
     }
 
     #[test]
@@ -809,6 +883,7 @@ mod tests {
                         read = true;
                         None
                     },
+                    || {},
                 );
                 (served.is_err(), handed, read)
             });

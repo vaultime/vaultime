@@ -480,6 +480,7 @@ fn sync_once(local: &Local, pin: &Pin, own: &wire::Key) -> Result<Done> {
     let (stream, found) = dial_host(local, pin, &key)?;
     let dialed = found.answered.at;
     let opening = Opening::sync(key.gate(&found.answered));
+    let limits = stream.limits();
     let mut channel = wire::dial(stream, &opening, own, Some(&host_key), None)?;
     let (hello, asked) = sync::ask(
         &mut channel,
@@ -489,6 +490,7 @@ fn sync_once(local: &Local, pin: &Pin, own: &wire::Key) -> Result<Done> {
         &local.app.app_dir,
         &pin.device_id,
         since,
+        || limits.renew(Duration::from_secs(PAIRING_CONNECTION_SECS)),
     )?;
     drop(channel);
     let (took, went) = asked.split();

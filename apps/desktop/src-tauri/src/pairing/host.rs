@@ -311,6 +311,7 @@ fn serve_sync(
     // A first message someone recorded and sent again gets this far, but
     // never past the guest's first frame.
     let proven = Cell::new(false);
+    let limits = proving.limits.clone();
     let served = sync::serve(
         &mut channel,
         &Hello { addresses },
@@ -340,6 +341,7 @@ fn serve_sync(
         // The database waits on a merge or a backup, so it is read only
         // once the guest proved itself and has the time of a sync.
         || paired::since(&local.db, &local.app.app_dir, &device_id),
+        || limits.renew(Duration::from_secs(PAIRING_CONNECTION_SECS)),
     )
     .map(sync::Exchange::split);
     drop(channel);

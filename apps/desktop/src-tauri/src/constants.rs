@@ -864,7 +864,8 @@ pub const PAIRING_TYPED_SYMBOLS: usize = 26;
 pub const PAIRING_HANDSHAKE_SECS: u64 = 10;
 /// How long one side of a pairing waits for the next frame.
 pub const PAIRING_IDLE_SECS: u64 = 30;
-/// How long one connection between paired devices may last.
+/// How long one connection between paired devices may last, and each half
+/// of a sync, so a slow first half never leaves the second no time.
 pub const PAIRING_CONNECTION_SECS: u64 = 10 * 60;
 /// How long the host of a pairing may wait for its ledger before it pins
 /// the device it pairs with, in seconds, well inside the time that device
