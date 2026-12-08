@@ -33,6 +33,12 @@ pub const USAGE_SOURCE: &str = "android_usage";
 /// in, so a later read finds it where Android moved it since.
 const READ_CLOCK_FIELD: &str = "read_clock";
 
+/// The field of a read session's start with the id of the phone it was read
+/// on, see `phone_id`, hashed and pinned with the session, so the play of
+/// one phone counts once across its installs by what each session says of
+/// itself.
+pub const PHONE_ID_FIELD: &str = "phone_id";
+
 /// What a read of the usage history did.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(export))]
@@ -242,27 +248,12 @@ pub fn read(
             );
         }
         let tracked: HashSet<String> = games.keys().cloned().collect();
-        // Before where the games read before start, only the games read the
-        // first time count, with the phone's own events that end stretches.
-        let reads_back = |event: &RawUsageEvent| {
-            !current.first_reads.is_empty()
-                && event.at_ms >= current.first_from_ms
-                && (current.first_reads.contains(&event.package)
-                    || !tracked.contains(&event.package))
+        let phone_id = crate::db::repo::devices::phone_id_in(conn, device_id)?;
+        let reader = Reader {
+            device_id,
+            phone_id: phone_id.as_deref(),
         };
-        let mut seen = HashSet::new();
-        let mut events: Vec<RawUsageEvent> = events
-            .iter()
-            .filter(|event| {
-                (since.is_none() || event.at_ms >= current.from_ms || reads_back(event))
-                    && event.at_ms <= now_ms
-                    && DateTime::from_timestamp_millis(event.at_ms).is_some()
-            })
-            .filter(|event| seen.insert(*event))
-            .cloned()
-            .collect();
-        events.sort_by_key(|event| event.at_ms);
-
+        let events = to_count(events, &current, &tracked, now_ms);
         let mut found = sessions_of(stretches::in_front(&events, &tracked), now_ms);
         let mut tally = Tally::new(now_ms);
         go_on_with(conn, device_id, &current, &mut found, &mut tally, now_ms)?;
@@ -278,7 +269,7 @@ pub fn read(
             let session = match covered(
                 conn,
                 &session.package,
-                device_id,
+                &reader,
                 span,
                 current.clock,
                 current.moved_ms,
@@ -293,23 +284,13 @@ pub fn read(
                     None => continue,
                 },
             };
-            write_session(conn, game_id, device_id, session, current.clock, now_ms)?;
+            write_session(conn, game_id, &reader, session, current.clock, now_ms)?;
             tally.changed += 1;
         }
         // Even before the place, as a read that follows the clock starts
         // only a minute before it.
         let read_until_ms = tally.waiting_from;
-        settings::put_setting(conn, USAGE_READ_UNTIL_SETTING, &read_until_ms.to_string())?;
-        clock::store_in(conn, current.clock)?;
-        // A game the player removed stays read, so picking it again never
-        // brings back what was removed with it.
-        let mut read = read_packages_in(conn)?.unwrap_or_default();
-        read.extend(current.packages.iter().cloned());
-        let mut read: Vec<String> = read.into_iter().collect();
-        read.sort();
-        let read = serde_json::to_string(&read)
-            .map_err(|error| VaultimeError::Tracking(error.to_string()))?;
-        settings::put_setting(conn, USAGE_READ_PACKAGES_SETTING, &read)?;
+        keep_place(conn, &current, read_until_ms)?;
         Ok(UsageRead {
             sessions: tally.changed,
             read_until_ms: Some(read_until_ms),
@@ -323,6 +304,51 @@ pub fn read(
         );
     }
     Ok(read)
+}
+
+/// The events of `events` a read counts, each once and in order: those
+/// from where the games read before start, and before that, back to where
+/// Android's history begins, those of the games read the first time with
+/// the phone's own events that end stretches. None past `now_ms`.
+fn to_count(
+    events: &[RawUsageEvent],
+    current: &ReadStart,
+    tracked: &HashSet<String>,
+    now_ms: i64,
+) -> Vec<RawUsageEvent> {
+    let reads_back = |event: &RawUsageEvent| {
+        !current.first_reads.is_empty()
+            && event.at_ms >= current.first_from_ms
+            && (current.first_reads.contains(&event.package) || !tracked.contains(&event.package))
+    };
+    let mut seen = HashSet::new();
+    let mut events: Vec<RawUsageEvent> = events
+        .iter()
+        .filter(|event| {
+            (current.since.is_none() || event.at_ms >= current.from_ms || reads_back(event))
+                && event.at_ms <= now_ms
+                && DateTime::from_timestamp_millis(event.at_ms).is_some()
+        })
+        .filter(|event| seen.insert(*event))
+        .cloned()
+        .collect();
+    events.sort_by_key(|event| event.at_ms);
+    events
+}
+
+/// Keeps where the next read starts, the clock it counts in and the games
+/// read since the place began. A game the player removed stays read, so
+/// picking it again never brings back what was removed with it.
+fn keep_place(conn: &Connection, current: &ReadStart, read_until_ms: i64) -> Result<()> {
+    settings::put_setting(conn, USAGE_READ_UNTIL_SETTING, &read_until_ms.to_string())?;
+    clock::store_in(conn, current.clock)?;
+    let mut read = read_packages_in(conn)?.unwrap_or_default();
+    read.extend(current.packages.iter().cloned());
+    let mut read: Vec<String> = read.into_iter().collect();
+    read.sort();
+    let read =
+        serde_json::to_string(&read).map_err(|error| VaultimeError::Tracking(error.to_string()))?;
+    settings::put_setting(conn, USAGE_READ_PACKAGES_SETTING, &read)
 }
 
 /// What a read changed and the play it holds open.
@@ -628,6 +654,12 @@ fn go_on(conn: &Connection, held: &Held, stretches: &[(i64, i64)], ends: bool) -
     Ok(true)
 }
 
+/// The device a read runs on, and the phone it is, where it noted one.
+struct Reader<'a> {
+    device_id: &'a str,
+    phone_id: Option<&'a str>,
+}
+
 /// How much of a session sessions read before cover.
 #[derive(Debug, PartialEq, Eq)]
 enum Cover {
@@ -641,8 +673,8 @@ enum Cover {
 
 /// Whether a session of `package` read on this phone before already covers
 /// part of the time from `start_ms` to `end_ms`, as when the same days are
-/// read again. A session read by `device_id` counts, and one read by an
-/// earlier install of Vaultime on the same phone, which notes the same
+/// read again. A session read by this device counts, and one an earlier
+/// install of Vaultime on the same phone read, whose start names the same
 /// phone id, so a phone set up again never writes the days that one read,
 /// whatever it is called. One that install left open covers only up to its
 /// newest event. It covers the span it was read with, from its
@@ -655,7 +687,7 @@ enum Cover {
 fn covered(
     conn: &Connection,
     package: &str,
-    device_id: &str,
+    reader: &Reader,
     (start_ms, end_ms): (i64, i64),
     clock: Option<PhoneClock>,
     moved_ms: i64,
@@ -674,29 +706,31 @@ fn covered(
                 json_extract(started.payload_json, '$.{READ_CLOCK_FIELD}.boot'),
                 json_extract(started.payload_json, '$.{READ_CLOCK_FIELD}.started_ms'),
                 sessions.ended_at_wall IS NULL AND sessions.device_id != ?3
-           FROM session_events started
-           JOIN sessions ON sessions.id = started.session_id
-           JOIN devices AS theirs ON theirs.id = sessions.device_id
-           LEFT JOIN devices AS mine ON mine.id = ?3
-          WHERE started.event_type = 'started'
-            AND json_extract(started.payload_json, '$.source') = ?2
+           FROM sessions
+           JOIN session_events AS started
+             ON started.session_id = sessions.id AND started.sequence = 1
+          WHERE json_extract(started.payload_json, '$.source') = ?2
             AND json_extract(started.payload_json, '$.package') = ?1
-            AND (sessions.device_id = ?3 OR theirs.phone_id = mine.phone_id)"
+            AND (sessions.device_id = ?3
+                 OR json_extract(started.payload_json, '$.{PHONE_ID_FIELD}') = ?4)"
     ))?;
     let rows = stmt
-        .query_map(params![package, USAGE_SOURCE, device_id], |row| {
-            // Every install on one phone counts the same starts of it.
-            let read_in = match (row.get::<_, Option<i64>>(2)?, row.get(3)?) {
-                (Some(boot), Some(started_ms)) => Some(PhoneClock { boot, started_ms }),
-                _ => None,
-            };
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, Option<String>>(1)?,
-                read_in,
-                row.get::<_, bool>(4)?,
-            ))
-        })?
+        .query_map(
+            params![package, USAGE_SOURCE, reader.device_id, reader.phone_id],
+            |row| {
+                // Every install on one phone counts the same starts of it.
+                let read_in = match (row.get::<_, Option<i64>>(2)?, row.get(3)?) {
+                    (Some(boot), Some(started_ms)) => Some(PhoneClock { boot, started_ms }),
+                    _ => None,
+                };
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, Option<String>>(1)?,
+                    read_in,
+                    row.get::<_, bool>(4)?,
+                ))
+            },
+        )?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     let mut until = None;
     for (started, ended, read_in, left_open) in &rows {
@@ -731,11 +765,11 @@ fn wall(ms: i64) -> Result<String> {
 /// first, and an end once nothing can join it, all at their own times. One
 /// that waits stays open up to its last checkpoint. A phone tells no app
 /// about touches, so all of it is active time. The start notes the phone's
-/// `clock` it was read in.
+/// `clock` it was read in and the phone's id.
 fn write_session(
     conn: &Connection,
     game_id: &str,
-    device_id: &str,
+    reader: &Reader,
     session: &PhoneSession,
     clock: Option<PhoneClock>,
     now_ms: i64,
@@ -746,12 +780,12 @@ fn write_session(
         "INSERT INTO sessions
             (id, game_id, device_id, started_at_wall, integrity_status, closed_cleanly)
          VALUES (?1, ?2, ?3, ?4, ?5, 0)",
-        params![id, game_id, device_id, wall(start_ms)?, STATUS_LOCAL],
+        params![id, game_id, reader.device_id, wall(start_ms)?, STATUS_LOCAL],
     )?;
 
     let mut start = json!({
         "game_id": game_id,
-        "device_id": device_id,
+        "device_id": reader.device_id,
         "integrity_status": STATUS_LOCAL,
         "source": USAGE_SOURCE,
         "package": session.package,
@@ -760,6 +794,9 @@ fn write_session(
     start[integrity::ledger::CHECKPOINT_PIN_FIELD] = json!(CHECKPOINT_PIN_INTERVAL_SECS);
     if let Some(clock) = clock {
         start[READ_CLOCK_FIELD] = json!(clock);
+    }
+    if let Some(phone_id) = reader.phone_id {
+        start[PHONE_ID_FIELD] = json!(phone_id);
     }
     append(conn, &id, "started", start_ms, 0, &start)?;
     let ends = !session.waiting;

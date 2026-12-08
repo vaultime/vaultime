@@ -284,6 +284,60 @@ fn two_installs_play_merges_once() {
 }
 
 #[test]
+fn earlier_open_copy_counts_once() {
+    use crate::tracking::usage::testing::{paused, resumed};
+    const DRIFT: &str = "com.example.drift";
+    const PIXEL: &str = "0123456789abcdef0123456789abcdef";
+    /// 2026-11-02 18:00 UTC.
+    const EVENING: i64 = 1_793_642_400_000;
+    let old = Pc::phone("pixel-old");
+    let new = Pc::phone("pixel-new");
+    for phone in [&old, &new] {
+        devices::note_phone_id(&phone.db, &phone.context.device_id, PIXEL).unwrap();
+        phone.pick(DRIFT);
+    }
+    // The earlier install held play from 18:00 open at 18:35 and synced
+    // once more before it was gone. The game ran on to 18:50.
+    assert_eq!(
+        old.read_usage(&[resumed(EVENING, DRIFT)], EVENING + 35 * MINUTE)
+            .sessions,
+        1
+    );
+    let history = [
+        resumed(EVENING, DRIFT),
+        paused(EVENING + 50 * MINUTE, DRIFT),
+    ];
+    // Set up again, the phone reads that evening before the earlier
+    // install's backup came to it.
+    assert_eq!(new.read_usage(&history, EVENING + 70 * MINUTE).sessions, 1);
+
+    let desktop = Pc::new("desktop");
+    desktop.merge(&old.back_up(), &[]);
+    let preview = desktop.preview(&new.back_up()).unwrap();
+    assert_eq!((preview.new_sessions, preview.already_here), (0, 1));
+    desktop.merge(&new.back_up(), &[]);
+    desktop.act();
+    assert_eq!(sessions::list_all_sessions(&desktop.db).unwrap().len(), 1);
+
+    // The new install takes in nothing of the open copy either.
+    let preview = new.preview(&old.back_up()).unwrap();
+    assert_eq!((preview.new_sessions, preview.already_here), (0, 1));
+    new.merge(&old.back_up(), &[]);
+    new.act();
+    let [kept] = sessions::list_all_sessions(&new.db)
+        .unwrap()
+        .try_into()
+        .unwrap();
+    assert_eq!(kept.runtime_ms, 50 * MINUTE);
+
+    // A PC that got the later copy first keeps it whole.
+    let laptop = Pc::new("laptop");
+    laptop.merge(&new.back_up(), &[]);
+    let preview = laptop.preview(&old.back_up()).unwrap();
+    assert_eq!((preview.new_sessions, preview.already_here), (0, 1));
+}
+
+#[test]
 fn phone_id_noted_on_known_device() {
     let desktop = Pc::new("desktop");
     let phone = Pc::phone("phone");

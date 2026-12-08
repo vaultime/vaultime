@@ -88,6 +88,17 @@ pub fn note_phone_id(db: &Database, id: &str, phone_id: &str) -> Result<()> {
     })
 }
 
+/// The id of the phone `id` runs on, None for a device that noted none.
+pub(crate) fn phone_id_in(conn: &rusqlite::Connection, id: &str) -> Result<Option<String>> {
+    use rusqlite::OptionalExtension;
+    let phone_id: Option<Option<String>> = conn
+        .query_row("SELECT phone_id FROM devices WHERE id = ?1", [id], |row| {
+            row.get(0)
+        })
+        .optional()?;
+    Ok(phone_id.flatten())
+}
+
 /// Records the key this PC signs its ledger with, and gives the PC a first
 /// name when it has none, or an empty one an older version kept.
 pub fn describe_this_device(db: &Database, id: &str, key_id: &str, name: &str) -> Result<()> {

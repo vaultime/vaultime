@@ -12,7 +12,7 @@ use crate::db::repo::map_db;
 use crate::db::repo::sessions::{row_to_session, stored_session};
 use crate::error::{Result, VaultimeError};
 use crate::integrity::{self, ledger};
-use crate::tracking::usage::USAGE_SOURCE;
+use crate::tracking::usage::{PHONE_ID_FIELD, USAGE_SOURCE};
 use chrono::{DateTime, SecondsFormat, TimeDelta, Utc};
 use rusqlite::{Connection, OptionalExtension, params};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -111,7 +111,7 @@ pub(super) fn plan(
         conflicts: Vec::new(),
         games: Vec::new(),
     };
-    let reads = Reads::of(staged_db, db)?;
+    let reads = Reads::of(staged_db)?;
     let (wanted, staying) = sort_candidates(db, candidates, &reads, &mut preview)?;
     let waiting = if automatic {
         Some(db.with_conn(|conn| merged_of(conn, &source))?.waiting)
@@ -231,79 +231,103 @@ fn sort_candidates(
     Ok((wanted, staying))
 }
 
-/// What tells apart the sessions a phone read from its usage history: the
-/// package each session of the backup was read for, and the phone each
-/// device of the backup or of this PC runs on, where it noted one, which
-/// every install of Vaultime on that phone shares.
+/// What tells apart the sessions of the backup a phone read from its usage
+/// history: the app each was read for, the phone its start names, which
+/// every install of Vaultime on that phone shares, and for one still held
+/// open its newest event, up to which it counts.
 pub(super) struct Reads {
-    packages: HashMap<String, String>,
-    phones: HashMap<String, String>,
+    reads: HashMap<String, Read>,
+}
+
+/// One session a phone read, as its start and its events say.
+struct Read {
+    package: String,
+    phone_id: Option<String>,
+    /// The time of its newest event while it is open.
+    held_until: Option<String>,
 }
 
 impl Reads {
-    fn of(staged: &Database, db: &Database) -> Result<Self> {
-        let packages = staged.with_conn(|conn| {
-            let mut stmt = conn.prepare(
-                "SELECT session_id, COALESCE(json_extract(payload_json, '$.package'), '')
-                     FROM session_events
-                     WHERE sequence = 1 AND json_extract(payload_json, '$.source') = ?1",
-            )?;
-            let rows = stmt.query_map([USAGE_SOURCE], |row| Ok((row.get(0)?, row.get(1)?)))?;
-            rows.collect::<rusqlite::Result<HashMap<String, String>>>()
-                .map_err(map_db)
-        })?;
-        let phones_in = |conn: &Connection| -> Result<HashMap<String, String>> {
-            let mut stmt =
-                conn.prepare("SELECT id, phone_id FROM devices WHERE phone_id IS NOT NULL")?;
-            let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
-            rows.collect::<rusqlite::Result<_>>().map_err(map_db)
-        };
-        let mut phones = db.with_conn(phones_in)?;
-        phones.extend(staged.with_conn(phones_in)?);
-        Ok(Self { packages, phones })
+    fn of(staged: &Database) -> Result<Self> {
+        staged.with_conn(|conn| {
+            let mut stmt = conn.prepare(&format!(
+                "SELECT started.session_id,
+                        COALESCE(json_extract(started.payload_json, '$.package'), ''),
+                        json_extract(started.payload_json, '$.{PHONE_ID_FIELD}'),
+                        CASE WHEN sessions.ended_at_wall IS NULL THEN
+                            (SELECT last.event_time_wall FROM session_events AS last
+                              WHERE last.session_id = started.session_id
+                              ORDER BY last.sequence DESC LIMIT 1)
+                        END
+                   FROM session_events AS started
+                   JOIN sessions ON sessions.id = started.session_id
+                  WHERE started.sequence = 1
+                    AND json_extract(started.payload_json, '$.source') = ?1"
+            ))?;
+            let rows = stmt.query_map([USAGE_SOURCE], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    Read {
+                        package: row.get(1)?,
+                        phone_id: row.get(2)?,
+                        held_until: row.get(3)?,
+                    },
+                ))
+            })?;
+            let reads = rows.collect::<rusqlite::Result<_>>().map_err(map_db)?;
+            Ok(Self { reads })
+        })
     }
 
     /// The package the backup's session `session_id` was read for, None for
     /// one no phone read.
     fn package(&self, session_id: &str) -> Option<&str> {
-        self.packages.get(session_id).map(String::as_str)
+        self.reads.get(session_id).map(|read| read.package.as_str())
     }
 
     fn contains(&self, session_id: &str) -> bool {
-        self.packages.contains_key(session_id)
+        self.reads.contains_key(session_id)
     }
 
-    fn phone(&self, device_id: &str) -> Option<&str> {
-        self.phones.get(device_id).map(String::as_str)
+    /// The phone the start of the backup's session `session_id` names.
+    fn phone(&self, session_id: &str) -> Option<&str> {
+        self.reads.get(session_id)?.phone_id.as_deref()
     }
 
-    /// Whether two devices are one phone: the same device, or two installs
-    /// of Vaultime that noted the same phone.
-    fn same_phone(&self, one: &str, other: &str) -> bool {
-        one == other
+    /// Up to when a session counts: its end, or the newest event of one a
+    /// phone's read holds open.
+    fn end_of<'a>(&'a self, session: &'a Session) -> Option<&'a str> {
+        session
+            .ended_at_wall
+            .as_deref()
+            .or_else(|| self.reads.get(&session.id)?.held_until.as_deref())
+    }
+
+    /// Whether two sessions of the backup were read on one phone: by the
+    /// same device, or by two installs whose sessions name the same phone.
+    fn same_phone(&self, one: &Session, other: &Session) -> bool {
+        one.device_id == other.device_id
             || self
-                .phone(one)
-                .is_some_and(|phone| self.phone(other) == Some(phone))
+                .phone(&one.id)
+                .is_some_and(|phone| self.phone(&other.id) == Some(phone))
     }
 }
-
 /// Whether two sessions are the same play written twice under two ids:
 /// overlapping, neither added by hand, and either both read from a phone's
 /// usage history for the same app on the same phone, under one device id
 /// or two installs of Vaultime on it, or of the same device and game with
 /// the same start and end. A phone that reads its history again after it
 /// restored an older backup of its own writes such a copy, and so does one
-/// set up again that reads the days its earlier install read. A PC whose
+/// set up again that reads the days its earlier install read. A session a
+/// phone's read holds open counts up to its newest event here. A PC whose
 /// clock was set back may record two sessions of a game that overlap,
 /// which stay two.
 fn same_play(one: &Session, other: &Session, reads: &Reads) -> bool {
-    let (Some(one_end), Some(other_end)) = (&one.ended_at_wall, &other.ended_at_wall) else {
+    let (Some(one_end), Some(other_end)) = (reads.end_of(one), reads.end_of(other)) else {
         return false;
     };
     let same_maker = match (reads.package(&one.id), reads.package(&other.id)) {
-        (Some(one_app), Some(other_app)) => {
-            one_app == other_app && reads.same_phone(&one.device_id, &other.device_id)
-        }
+        (Some(one_app), Some(other_app)) => one_app == other_app && reads.same_phone(one, other),
         _ => {
             one.device_id == other.device_id
                 && one.game_id == other.game_id
@@ -315,37 +339,42 @@ fn same_play(one: &Session, other: &Session, reads: &Reads) -> bool {
         && same_maker
         && one.integrity_status != integrity::STATUS_MANUAL
         && other.integrity_status != integrity::STATUS_MANUAL
-        && one.started_at_wall < *other_end
-        && other.started_at_wall < *one_end
+        && one.started_at_wall.as_str() < other_end
+        && other.started_at_wall.as_str() < one_end
 }
 
 /// Whether a session not here by its id is play here already under another
 /// id, see `same_play`, in a copy here that passes its check. A copy here
-/// that fails its check never keeps a sound one out.
+/// that fails its check never keeps a sound one out. A session a phone's
+/// read holds open counts up to its newest event, here and in the backup,
+/// so an open copy and a later one of the same play never both count.
 fn recorded_again(conn: &Connection, session: &Session, reads: &Reads) -> Result<bool> {
-    let Some(ended) = &session.ended_at_wall else {
+    let Some(ended) = reads.end_of(session) else {
         return Ok(false);
     };
     let overlapping = if let Some(package) = reads.package(&session.id) {
         // A phone writes its play only from its usage history, and every
         // install on one phone reads the same.
-        let mut stmt = conn.prepare_cached(
+        let mut stmt = conn.prepare_cached(&format!(
             "SELECT sessions.* FROM sessions
                JOIN session_events AS started
                  ON started.session_id = sessions.id AND started.sequence = 1
               WHERE json_extract(started.payload_json, '$.source') = ?1
                 AND json_extract(started.payload_json, '$.package') = ?2
-                AND (sessions.device_id = ?3 OR sessions.device_id IN
-                     (SELECT id FROM devices WHERE phone_id = ?4))
-                AND sessions.id != ?5 AND sessions.ended_at_wall IS NOT NULL
-                AND sessions.started_at_wall < ?6 AND sessions.ended_at_wall > ?7",
-        )?;
+                AND (sessions.device_id = ?3
+                     OR json_extract(started.payload_json, '$.{PHONE_ID_FIELD}') = ?4)
+                AND sessions.id != ?5 AND sessions.started_at_wall < ?6
+                AND COALESCE(sessions.ended_at_wall,
+                    (SELECT last.event_time_wall FROM session_events AS last
+                      WHERE last.session_id = sessions.id
+                      ORDER BY last.sequence DESC LIMIT 1)) > ?7"
+        ))?;
         stmt.query_map(
             params![
                 USAGE_SOURCE,
                 package,
                 session.device_id,
-                reads.phone(&session.device_id),
+                reads.phone(&session.id),
                 session.id,
                 ended,
                 session.started_at_wall
@@ -400,9 +429,7 @@ fn drop_doubles(sessions: &mut Vec<Planned>, reads: &Reads, preview: &mut MergeP
             let session = &planned.session;
             let key = match reads.package(&session.id) {
                 Some(package) => (
-                    reads
-                        .phone(&session.device_id)
-                        .unwrap_or(&session.device_id),
+                    reads.phone(&session.id).unwrap_or(&session.device_id),
                     package,
                 ),
                 None => (session.device_id.as_str(), session.game_id.as_str()),
@@ -421,8 +448,16 @@ fn drop_doubles(sessions: &mut Vec<Planned>, reads: &Reads, preview: &mut MergeP
                 if !same_play(&a.session, &b.session, reads) {
                     continue;
                 }
-                let keep_one = (a.vouched, std::cmp::Reverse(&a.session.id))
-                    > (b.vouched, std::cmp::Reverse(&b.session.id));
+                // A sound copy first, then one that ended over one held open.
+                let keep_one = (
+                    a.vouched,
+                    a.session.ended_at_wall.is_some(),
+                    std::cmp::Reverse(&a.session.id),
+                ) > (
+                    b.vouched,
+                    b.session.ended_at_wall.is_some(),
+                    std::cmp::Reverse(&b.session.id),
+                );
                 dropped.insert(if keep_one { other } else { one });
             }
         }
