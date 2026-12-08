@@ -210,7 +210,8 @@ pub(super) async fn advance(
 /// Gives a PC its writer key at a request the account signed: its first, or
 /// another one for a PC set up again without its old key or for the real PC
 /// taking its place back from a copy. Other devices ask once before they
-/// trust a key that replaced another this way.
+/// trust a key that replaced another this way. The PC's other keys come
+/// along, so a first merge of play they signed asks nothing.
 pub async fn move_writer(
     session: DeviceSession,
     State(state): State<AppState>,
@@ -225,15 +226,45 @@ pub async fn move_writer(
     let pc = pc_name(&request.ledger_device_id)?;
     let (writer_key, _) = writer_key(&request.writer_key)?;
     let head = Entry::of(request.head_sequence, request.head_hash.trim())?;
+    let keys = keys_of(&writer_key, &request.other_keys)?;
 
     let mut tx = state.db.begin().await?;
     signed.hold(&mut tx, Lock::Share).await?;
     lock_account(&mut tx, "writers", session.account_id).await?;
     make_room_for_pc(&mut tx, session.account_id, pc).await?;
-    make_room_for_keys(&mut tx, session.account_id, pc, &[&writer_key]).await?;
+    let wanted: Vec<&str> = keys.iter().map(String::as_str).collect();
+    make_room_for_keys(&mut tx, session.account_id, pc, &wanted).await?;
     set_writer(&mut tx, session.account_id, pc, &writer_key, &head).await?;
+    sqlx::query(
+        "INSERT INTO cloud_ledger_keys (account_id, ledger_device_id, public_key)
+         SELECT $1, $2, key FROM UNNEST($3::TEXT[]) AS keys(key)
+         ON CONFLICT DO NOTHING",
+    )
+    .bind(session.account_id)
+    .bind(pc)
+    .bind(&wanted)
+    .execute(&mut *tx)
+    .await?;
     tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// The writer key first and the PC's other keys after it, each once and as
+/// ledgers write it. They fit a PC's keys together.
+fn keys_of(writer_key: &str, other_keys: &[String]) -> AppResult<Vec<String>> {
+    let mut keys = vec![writer_key.to_owned()];
+    for raw in other_keys {
+        let (key, _) = parse_key("other_keys", raw)?;
+        if !keys.contains(&key) {
+            keys.push(key);
+        }
+    }
+    if i64::try_from(keys.len()).unwrap_or(i64::MAX) > MAX_LEDGER_KEYS_PER_PC {
+        return Err(AppError::bad_request(format!(
+            "a PC can register up to {MAX_LEDGER_KEYS_PER_PC} keys"
+        )));
+    }
+    Ok(keys)
 }
 
 fn pc_name(raw: &str) -> AppResult<&str> {
@@ -242,9 +273,14 @@ fn pc_name(raw: &str) -> AppResult<&str> {
 
 /// The key as hex, lowercase as ledgers write it, and parsed.
 fn writer_key(raw: &str) -> AppResult<(String, VerifyingKey)> {
-    let writer_key = raw.trim().to_ascii_lowercase();
-    let key = public_key("writer_key", &writer_key)?;
-    Ok((writer_key, key))
+    parse_key("writer_key", raw)
+}
+
+/// The key of `field` as hex, lowercase as ledgers write it, and parsed.
+fn parse_key(field: &str, raw: &str) -> AppResult<(String, VerifyingKey)> {
+    let hex_key = raw.trim().to_ascii_lowercase();
+    let key = public_key(field, &hex_key)?;
+    Ok((hex_key, key))
 }
 
 /// Makes `key` the writer of `pc` with `head` as its newest entry, and one of
@@ -912,6 +948,52 @@ mod db_tests {
         assert_eq!(keys.len(), MAX_LEDGER_KEYS_PER_PC as usize);
         assert!(keys.contains(&public(&key("last"))));
         assert!(!keys.contains(&oldest));
+    }
+
+    #[sqlx::test]
+    async fn other_keys_come_along(db: PgPool) {
+        let server = Server::new(db);
+        let anna = NewAccount::new("anna");
+        let pc = Device::of(&server, server.sign_up_device(&anna).await.access).await;
+        let (writer, earlier, taken) = (key("writer"), key("earlier"), key("taken"));
+        let register = |others: Value| {
+            let mut body = move_to(&writer, 1);
+            body["other_keys"] = others;
+            let (server, anna, token) = (&server, &anna, pc.token.clone());
+            async move {
+                server
+                    .change(anna, &token, Method::POST, "/v2/writers", &body)
+                    .await
+                    .0
+            }
+        };
+        assert_eq!(
+            register(json!(["not a key"])).await,
+            StatusCode::BAD_REQUEST
+        );
+        let too_many: Vec<String> = (0..MAX_LEDGER_KEYS_PER_PC)
+            .map(|n| public(&key(&n.to_string())))
+            .collect();
+        assert_eq!(register(json!(too_many)).await, StatusCode::BAD_REQUEST);
+        assert_eq!(pc.get("/v2/ledger-keys").await, json!([]));
+
+        let others = json!([
+            public(&earlier).to_uppercase(),
+            public(&taken),
+            public(&writer)
+        ]);
+        assert_eq!(register(others).await, StatusCode::NO_CONTENT);
+        let listed = pc.get("/v2/ledger-keys").await;
+        let mut keys: Vec<String> =
+            serde_json::from_value(listed[0]["public_keys"].clone()).unwrap();
+        keys.sort();
+        let mut expected = vec![public(&writer), public(&earlier), public(&taken)];
+        expected.sort();
+        assert_eq!(keys, expected);
+        assert_eq!(
+            pc.get("/v2/writers").await[0]["writer_key"],
+            public(&writer)
+        );
     }
 
     #[sqlx::test]

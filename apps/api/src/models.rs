@@ -329,6 +329,10 @@ pub struct MoveWriterRequest {
     pub writer_key: String,
     pub head_sequence: i64,
     pub head_hash: String,
+    /// The PC's other keys, which signed its ledger before or which it took
+    /// over, so readers count the play they signed too.
+    #[serde(default)]
+    pub other_keys: Vec<String>,
 }
 
 /// The key that writes a PC's ledger and the newest entry it brought.
