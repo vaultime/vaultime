@@ -407,8 +407,13 @@ describe("the recovery key", () => {
       });
     });
     expect(failed).toEqual(new Error("the server's answer got lost."));
-    expect(seen.current?.recoveryKey).toEqual({ key: shownKey().key, replaced: false, exposed: null, pending: true });
-    expect((await screen.findByRole("dialog")).textContent).toContain("works only once Vaultime finished");
+    expect(seen.current?.recoveryKey).toEqual({
+      key: shownKey().key,
+      replaced: false,
+      exposed: null,
+      unsettled: "the server's answer got lost.",
+    });
+    expect((await screen.findByRole("dialog")).textContent).toContain("The server's answer got lost.");
     expect(cloudAccount).toHaveBeenCalledOnce();
   });
 
@@ -420,7 +425,12 @@ describe("the recovery key", () => {
     await act(async () => {
       await seen.current!.newRecoveryKey("my password");
     });
-    expect(seen.current?.recoveryKey).toEqual({ key: shownKey().key, replaced: true, exposed: null, pending: true });
+    expect(seen.current?.recoveryKey).toEqual({
+      key: shownKey().key,
+      replaced: true,
+      exposed: null,
+      unsettled: "the server's answer got lost.",
+    });
   });
 
   it("shows an unsettled move key", async () => {
@@ -434,7 +444,12 @@ describe("the recovery key", () => {
     await act(async () => {
       await expect(moving).rejects.toEqual(new Error("the server's answer got lost."));
     });
-    expect(seen.current?.recoveryKey).toEqual({ key: shownKey().key, replaced: false, exposed: null, pending: true });
+    expect(seen.current?.recoveryKey).toEqual({
+      key: shownKey().key,
+      replaced: false,
+      exposed: null,
+      unsettled: "the server's answer got lost.",
+    });
     expect(seen.current?.oldAccount).not.toBeNull();
   });
 

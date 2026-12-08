@@ -62,7 +62,7 @@ export function RecoveryKeyDialog() {
             recoveryKey={recoveryKey.key}
             replaced={recoveryKey.replaced}
             exposed={recoveryKey.exposed}
-            pending={recoveryKey.pending}
+            unsettled={recoveryKey.unsettled}
             onDone={dismissRecoveryKey}
           />
         )}
@@ -71,12 +71,9 @@ export function RecoveryKeyDialog() {
   );
 }
 
-/** What the dialog says of a key that replaced another or that may not work yet. */
-function keyNote(replaced: boolean, pending: boolean, replacedNote: string) {
-  if (pending && replaced) {
-    return " The server's answer got lost, so your earlier recovery key may still be the one that works. Keep both until you make a new key once the server answers.";
-  }
-  if (pending) return " The server's answer got lost, so it works only once Vaultime finished. Keep it anyway.";
+/** What the dialog says of a key that replaced another, or what the core says is not finished yet. */
+function keyNote(replaced: boolean, unsettled: string | null, replacedNote: string) {
+  if (unsettled !== null) return ` ${describeError(unsettled)}`;
   return replaced ? ` ${replacedNote}` : null;
 }
 
@@ -85,14 +82,14 @@ export function RecoveryKeyContent({
   recoveryKey,
   replaced,
   exposed,
-  pending = false,
+  unsettled = null,
   onDone,
   kind = "account",
 }: {
   recoveryKey: string;
   replaced: boolean;
   exposed: string | null;
-  pending?: boolean;
+  unsettled?: string | null;
   onDone: () => void;
   kind?: RecoveryKind;
 }) {
@@ -132,7 +129,7 @@ export function RecoveryKeyContent({
         <DialogTitle>{text.title}</DialogTitle>
         <DialogDescription>
           {text.opens} Vaultime shows it only this once.
-          {keyNote(replaced, pending, text.replaced)}
+          {keyNote(replaced, unsettled, text.replaced)}
         </DialogDescription>
       </DialogHeader>
       {exposed && !shownAnyway ? (

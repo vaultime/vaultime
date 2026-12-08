@@ -74,8 +74,8 @@ export interface ShownRecoveryKey {
   replaced: boolean;
   /** Why the window is not kept out of screenshots, so the key stays hidden until the player shows it, or null. */
   exposed: string | null;
-  /** Whether the server's answer got lost before Vaultime could tell that the key works. */
-  pending: boolean;
+  /** What the core says is not finished before the key works, null once it does. */
+  unsettled: string | null;
 }
 
 /** What the pages show of the cloud. */
@@ -430,11 +430,11 @@ export class CloudStore {
    * sets a new password on its own, so the window is out of screenshots and
    * shared screens before its first frame and until it closes.
    */
-  private async showRecoveryKey(key: string, replaced: boolean, pending = false) {
+  private async showRecoveryKey(key: string, replaced: boolean, unsettled: string | null = null) {
     const exposed = await holdProtection("the key");
     // A key shown meanwhile holds the protection already.
     if (this.state.recoveryKey) void protectWindow(false).catch(() => {});
-    this.set({ recoveryKey: { key, replaced, exposed, pending } });
+    this.set({ recoveryKey: { key, replaced, exposed, unsettled } });
   }
 
   /**
@@ -443,7 +443,7 @@ export class CloudStore {
    */
   private async madeAccount(shown: ShownKey) {
     // Shown before anything else can fail, as the account may exist from here.
-    await this.showRecoveryKey(shown.key, false, shown.unsettled !== null);
+    await this.showRecoveryKey(shown.key, false, shown.unsettled);
     // The form says what is not finished and what to do.
     if (shown.unsettled !== null) throw new Error(shown.unsettled);
     await this.signedInAnew();
@@ -498,7 +498,7 @@ export class CloudStore {
   /** Replaces the recovery key with the current password and shows the new one, also while it may not work yet. */
   readonly newRecoveryKey = async (password: string) => {
     const shown = await this.signedIn(() => cloudNewRecoveryKey(password));
-    await this.showRecoveryKey(shown.key, true, shown.unsettled !== null);
+    await this.showRecoveryKey(shown.key, true, shown.unsettled);
   };
 
   readonly signOut = async () => {
