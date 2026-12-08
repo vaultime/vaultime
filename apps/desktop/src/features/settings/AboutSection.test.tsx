@@ -26,13 +26,14 @@ const updates: UpdateState = {
   install: vi.fn(async () => {}),
 };
 
-function renderSection() {
+function renderSection(version: string | null = "0.8.0", versionError: string | null = null) {
   render(
     <SettingsContext.Provider value={fakeSettings({})}>
       <AppearanceContext.Provider value={{ appearance: { textSize: 130 } } as never}>
         <UpdateContext.Provider value={updates}>
           <AboutSection
-            version="0.8.0"
+            version={version}
+            versionError={versionError}
             diagnostics={{
               platform: "linux",
               arch: "x86_64",
@@ -55,6 +56,11 @@ function renderSection() {
 
 describe("AboutSection", () => {
   const writeText = vi.fn<(text: string) => Promise<void>>(async () => {});
+
+  it("says the version did not read", () => {
+    renderSection(null, "The core did not answer");
+    expect(screen.getByText("Vaultime could not read its version: The core did not answer")).toBeTruthy();
+  });
 
   beforeEach(() => {
     writeText.mockClear();

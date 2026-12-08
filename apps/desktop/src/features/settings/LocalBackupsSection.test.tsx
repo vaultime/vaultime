@@ -43,7 +43,7 @@ function backup(continuesAs: LocalBackupSummary["continues_as"]): LocalBackupSum
 const HADES = { id: "hades", title: "Hades" } as Game;
 
 /** The section on a PC with the library and settings around it, and the backups so far. */
-function renderSection(snapshots: BackupSnapshot[] = [], games: Game[] = [HADES]) {
+function renderSection(snapshots: BackupSnapshot[] = [], games: Game[] = [HADES], snapshotsError: string | null = null) {
   const refresh = vi.fn(async () => {});
   const reload = vi.fn(async () => {});
   const library = { refresh, thisDeviceId: "this-pc", games } as unknown as NonNullable<
@@ -53,7 +53,7 @@ function renderSection(snapshots: BackupSnapshot[] = [], games: Game[] = [HADES]
     <SettingsContext.Provider value={fakeSettings(values, { reload, reloads })}>
       <LibraryContext.Provider value={library}>
         <LocalBackupsSection
-          initial={{ autoBackup: true, folder: "C:\\Backups", snapshots }}
+          initial={{ autoBackup: true, folder: "C:\\Backups", snapshots, folderError: null, snapshotsError }}
           start={false}
           onError={vi.fn()}
         />
@@ -70,6 +70,14 @@ async function restore() {
 }
 
 describe("the backups so far", () => {
+  it("say a failed listing", async () => {
+    renderSection([], [HADES], "The disk is busy");
+    expect(screen.getByRole("alert").textContent).toBe("Vaultime could not list the backups: The disk is busy");
+    expect(screen.queryByText("No backups saved or restored yet.")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(await screen.findByText("No backups saved or restored yet.")).toBeTruthy();
+  });
+
   it("show where each one went whole, the path on a line of its own", () => {
     const path = "C:\\Users\\kim\\AppData\\Local\\com.vaultime.app\\backups\\vaultime-backup-20261207T091500Z";
     renderSection([

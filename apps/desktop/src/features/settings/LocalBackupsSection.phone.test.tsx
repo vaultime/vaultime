@@ -67,7 +67,7 @@ function renderSection(onError = vi.fn()) {
     <SettingsContext.Provider value={fakeSettings({}, { reload: vi.fn(async () => {}), reloads: 0 })}>
       <LibraryContext.Provider value={library}>
         <LocalBackupsSection
-          initial={{ autoBackup: true, folder: "", snapshots: [] }}
+          initial={{ autoBackup: true, folder: "", snapshots: [], folderError: null, snapshotsError: null }}
           start={false}
           onError={onError}
         />

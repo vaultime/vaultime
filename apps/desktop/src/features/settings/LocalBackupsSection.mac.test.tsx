@@ -39,7 +39,7 @@ function renderSection(snapshots: BackupSnapshot[]) {
   render(
     <SettingsContext.Provider value={fakeSettings({})}>
       <LibraryContext.Provider value={library}>
-        <LocalBackupsSection initial={{ autoBackup: true, folder: "/Users/kim/Documents/Backups", snapshots }} start={false} onError={vi.fn()} />
+        <LocalBackupsSection initial={{ autoBackup: true, folder: "/Users/kim/Documents/Backups", snapshots, folderError: null, snapshotsError: null }} start={false} onError={vi.fn()} />
       </LibraryContext.Provider>
     </SettingsContext.Provider>,
   );

@@ -3,6 +3,7 @@
 
 import { useEffect, useState, type ReactNode } from "react";
 import { Download, FileArchive, Loader2, Upload } from "lucide-react";
+import { ErrorLine } from "@/components/layout/ErrorLine";
 import { Notice, PageRow, PageSection } from "@/components/layout/Page";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
@@ -38,6 +39,15 @@ async function chooseFolder(title: string): Promise<string | null> {
   return typeof selected === "string" ? selected : null;
 }
 
+/** What the settings page read for the section when it opened, with why a read failed. */
+export interface BackupsRead {
+  autoBackup: boolean;
+  folder: string;
+  snapshots: BackupSnapshot[];
+  folderError: string | null;
+  snapshotsError: string | null;
+}
+
 /**
  * Automatic backups, saving and restoring a backup folder or file, and the
  * backups so far. A phone, which picks no folders, saves and restores one
@@ -49,7 +59,7 @@ export function LocalBackupsSection({
   onError,
 }: {
   /** What the settings page read when it opened. */
-  initial: { autoBackup: boolean; folder: string; snapshots: BackupSnapshot[] };
+  initial: BackupsRead;
   /** Saves a backup right away, as asked for from the command palette. */
   start: boolean;
   onError: (message: string | null) => void;
@@ -65,7 +75,9 @@ export function LocalBackupsSection({
     setAutoBackup(get(SETTINGS.autoBackup));
   }
   const [folder, setFolder] = useState(initial.folder);
+  const [folderError, setFolderError] = useState(initial.folderError);
   const [snapshots, setSnapshots] = useState(initial.snapshots);
+  const [snapshotsError, setSnapshotsError] = useState(initial.snapshotsError);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<ReactNode>(null);
   const [restorePreview, setRestorePreview] = useState<LocalBackupSummary | null>(null);
@@ -129,6 +141,15 @@ export function LocalBackupsSection({
       setSnapshots(await api.listBackupSnapshots());
     });
 
+  async function listAgain() {
+    try {
+      setSnapshots(await api.listBackupSnapshots());
+      setSnapshotsError(null);
+    } catch (listError) {
+      setSnapshotsError(describeError(listError));
+    }
+  }
+
   // Started outside the effect, so its folder dialog opens once the page is there.
   useEffect(() => {
     if (!start) return;
@@ -144,6 +165,7 @@ export function LocalBackupsSection({
       if (!picked) return;
       await save(SETTINGS.autoBackupFolder, picked);
       setFolder(await api.getAutoBackupFolder());
+      setFolderError(null);
     });
 
   const chooseRestore = (from: "folder" | "file") =>
@@ -202,7 +224,11 @@ export function LocalBackupsSection({
             label={
               <>
                 Automatic backups go to
-                <span className="mt-1 block font-mono text-xs break-all text-soft">{folder || "Not set"}</span>
+                {folderError === null ? (
+                  <span className="mt-1 block font-mono text-xs break-all text-soft">{folder || "Not set"}</span>
+                ) : (
+                  <ErrorLine className="mt-1 text-xs">Vaultime could not read the folder: {folderError}</ErrorLine>
+                )}
               </>
             }
             hint="Another drive keeps them safe if this one fails."
@@ -245,7 +271,14 @@ export function LocalBackupsSection({
         />
       )}
       <h3 className="label-small mt-8 mb-1">History</h3>
-      {snapshots.length === 0 ? (
+      {snapshotsError !== null ? (
+        <div className="flex flex-wrap items-center gap-3 py-3">
+          <ErrorLine className="text-sm">Vaultime could not list the backups: {snapshotsError}</ErrorLine>
+          <Button variant="outline" size="sm" onClick={() => void listAgain()}>
+            Try again
+          </Button>
+        </div>
+      ) : snapshots.length === 0 ? (
         <p className="py-3 text-sm text-faint">No backups saved or restored yet.</p>
       ) : (
         snapshots.map((snapshot) => {

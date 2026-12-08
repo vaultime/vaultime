@@ -3,6 +3,7 @@
 
 import { useEffect, useState } from "react";
 import { Bug, Copy, ExternalLink, FolderOpen, ScrollText, Sparkles } from "lucide-react";
+import { ErrorLine } from "@/components/layout/ErrorLine";
 import { PageRow, PageSection } from "@/components/layout/Page";
 import { Button } from "@/components/ui/button";
 import { useAppearance } from "@/features/appearance/appearance-context";
@@ -35,12 +36,15 @@ function phoneTextScale(): string | null {
 /** The version, updates, the license and what a player needs to report a problem. */
 export function AboutSection({
   version,
+  versionError = null,
   diagnostics,
   release,
   showingWhatsNew,
   onShowWhatsNew,
 }: {
   version: string | null;
+  /** Why the version could not be read. */
+  versionError?: string | null;
   diagnostics: TrackingDiagnostics | null;
   /** The changes of this version, once they are read. */
   release: Release | null;
@@ -88,7 +92,11 @@ export function AboutSection({
   return (
     <PageSection title="About">
       <PageRow label="Version">
-        <span className="font-mono">{version ?? "unknown"}</span>
+        {version === null && versionError ? (
+          <ErrorLine className="text-sm">Vaultime could not read its version: {versionError}</ErrorLine>
+        ) : (
+          <span className="font-mono">{version ?? "unknown"}</span>
+        )}
       </PageRow>
       <UpdatesRow />
       <PageRow

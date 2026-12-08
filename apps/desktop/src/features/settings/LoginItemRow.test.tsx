@@ -17,14 +17,32 @@ vi.mock("@/lib/platform", async (original) => ({
 
 const onError = vi.fn();
 
-function renderRow(initial: LoginItem) {
-  render(<LoginItemRow initial={initial} label="Start when you log in" hint="Starts in the tray." onError={onError} />);
+function renderRow(initial: LoginItem | null, readError: string | null = null) {
+  render(
+    <LoginItemRow
+      initial={initial}
+      readError={readError}
+      label="Start when you log in"
+      hint="Starts in the tray."
+      onError={onError}
+    />,
+  );
 }
 
 const loginSwitch = () => screen.getByRole("switch", { name: /Start when you log in/ });
 
 describe("LoginItemRow", () => {
   beforeEach(() => vi.clearAllMocks());
+
+  it("says a failed read", async () => {
+    renderRow(null, "The session bus did not answer");
+    expect(screen.getByRole("alert").textContent).toContain("The session bus did not answer");
+    // Inside the paragraph of the row's hint, where no other paragraph may go.
+    expect(document.querySelector("p p")).toBeNull();
+    expect(screen.queryByRole("switch")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(loginSwitch().getAttribute("aria-checked")).toBe("true"));
+  });
 
   it("turns the login item on and off and shows what the system says then", async () => {
     renderRow("off");

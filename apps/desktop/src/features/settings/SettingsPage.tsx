@@ -17,7 +17,7 @@ import { EarlierPlaytimeSection } from "@/features/settings/EarlierPlaytimeSecti
 import { ExportSection } from "@/features/settings/ExportSection";
 import { IdleStepper } from "@/features/settings/IdleStepper";
 import { IgnoredSection } from "@/features/settings/IgnoredSection";
-import { LocalBackupsSection } from "@/features/settings/LocalBackupsSection";
+import { LocalBackupsSection, type BackupsRead } from "@/features/settings/LocalBackupsSection";
 import { LoginItemRow } from "@/features/settings/LoginItemRow";
 import { OtherPcsSection } from "@/features/settings/OtherPcsSection";
 import { PairedDevicesSection } from "@/features/settings/PairedDevicesSection";
@@ -28,7 +28,7 @@ import { IDLE_SAVE_DELAY_MS } from "@/lib/constants";
 import { CAN, DEVICE, loginItem, MAC } from "@/lib/platform";
 import { SETTINGS, type SettingSpec } from "@/lib/settings";
 import * as api from "@/lib/tauri";
-import type { BackupSnapshot, LoginItem, TrackingDiagnostics, TrayStatus } from "@/lib/types";
+import type { LoginItem, TrackingDiagnostics, TrayStatus } from "@/lib/types";
 import { describeError, logFailure } from "@/lib/utils";
 import { useScrollToAnchor } from "@/lib/anchors";
 import { loadReleaseNotes, type Release } from "@/lib/whats-new";
@@ -42,6 +42,16 @@ const TRAY_HINTS: Record<TrayStatus, string> = {
   hidden: "No tray icons here, so closing hides Vaultime. Start Vaultime again to show it. To quit, turn this off and close the window.",
   none: "No tray here, so closing hides Vaultime. Start Vaultime again to show it. To quit, turn this off and close the window.",
 };
+
+/** The value of a read the page can do without, or why it failed, so the page says so in its place. */
+type Read<T> = { value: T; error: null } | { value: null; error: string };
+
+function read<T>(promise: Promise<T>): Promise<Read<T>> {
+  return promise.then(
+    (value) => ({ value, error: null }),
+    (error: unknown) => ({ value: null, error: describeError(error) }),
+  );
+}
 
 /** What the switches of the page show for the saved settings. */
 function switchesFrom(get: SettingsState["get"]) {
@@ -75,17 +85,19 @@ export function SettingsPage() {
   }, [get]);
   const [backgroundActive, setBackgroundActive] = useState(initial.backgroundActive);
   const [diagnostics, setDiagnostics] = useState<TrackingDiagnostics | null>(null);
-  const [backups, setBackups] = useState<{ autoBackup: boolean; folder: string; snapshots: BackupSnapshot[] }>({
+  const [backups, setBackups] = useState<BackupsRead>({
     autoBackup: true,
     folder: "",
     snapshots: [],
+    folderError: null,
+    snapshotsError: null,
   });
-  const [appVersion, setAppVersion] = useState<string | null>(null);
+  const [appVersion, setAppVersion] = useState<Read<string> | null>(null);
   const [release, setRelease] = useState<Release | null>(null);
   const [showingWhatsNew, setShowingWhatsNew] = useState(false);
-  const [tray, setTray] = useState<TrayStatus>("none");
+  const [tray, setTray] = useState<Read<TrayStatus>>({ value: "none", error: null });
   const [closeToTray, setCloseToTray] = useState(initial.closeToTray);
-  const [startsAtLogin, setStartsAtLogin] = useState<LoginItem>("off");
+  const [startsAtLogin, setStartsAtLogin] = useState<Read<LoginItem>>({ value: "off", error: null });
   const [autoDiscover, setAutoDiscover] = useState(initial.autoDiscover);
   const [journalScreenshots, setJournalScreenshots] = useState(initial.journalScreenshots);
   // A restore replaces these settings, and the switches take the restored ones.
@@ -104,20 +116,23 @@ export function SettingsPage() {
     let cancelled = false;
     Promise.all([
       api.getTrackingDiagnostics(),
-      // Optional extras. Failing here must not hide the tracking rules.
-      api.listBackupSnapshots().catch((error) => {
-        logFailure("listing the backups")(error);
-        return [];
-      }),
-      api.getAppVersion().catch(() => null),
-      api.trayStatus().catch((): TrayStatus => "none"),
-      loginItem().catch((): LoginItem => "off"),
-      api.getAutoBackupFolder().catch(() => ""),
+      // Each says what failed in its own place, so the tracking rules still show.
+      read(api.listBackupSnapshots()),
+      read(api.getAppVersion()),
+      read(api.trayStatus()),
+      read(loginItem()),
+      read(api.getAutoBackupFolder()),
     ])
       .then(([nextDiagnostics, nextSnapshots, version, tray, nextLoginItem, backupFolder]) => {
         if (cancelled) return;
         setTray(tray);
-        setBackups({ autoBackup: initial.autoBackup, folder: backupFolder, snapshots: nextSnapshots });
+        setBackups({
+          autoBackup: initial.autoBackup,
+          folder: backupFolder.value ?? "",
+          snapshots: nextSnapshots.value ?? [],
+          folderError: backupFolder.error,
+          snapshotsError: nextSnapshots.error,
+        });
         setStartsAtLogin(nextLoginItem);
         setDiagnostics(nextDiagnostics);
         setAppVersion(version);
@@ -200,9 +215,9 @@ export function SettingsPage() {
 
   // The changes of this version, for What's new under About.
   useEffect(() => {
-    if (!appVersion) return;
+    if (!appVersion?.value) return;
     let cancelled = false;
-    loadReleaseNotes(appVersion)
+    loadReleaseNotes(appVersion.value)
       .then((notes) => {
         if (!cancelled) setRelease(notes);
       })
@@ -230,7 +245,7 @@ export function SettingsPage() {
 
   return (
     <div className="pb-16">
-      <PageHeader overline={appVersion ? `Vaultime ${appVersion}` : "Vaultime"} title="Settings">
+      <PageHeader overline={appVersion?.value ? `Vaultime ${appVersion.value}` : "Vaultime"} title="Settings">
         {!CAN.trackLive || !diagnostics
           ? `Your play leaves this ${DEVICE} only in the backups you make.`
           : diagnostics.running
@@ -275,7 +290,11 @@ export function SettingsPage() {
             <PageRow
               label="Keep tracking when the window is closed"
               htmlFor="close-to-tray"
-              hint={TRAY_HINTS[tray]}
+              hint={
+                tray.error === null
+                  ? TRAY_HINTS[tray.value]
+                  : `Vaultime could not tell whether it shows in the ${TRAY}: ${tray.error}`
+              }
             >
               <Switch
                 id="close-to-tray"
@@ -286,12 +305,16 @@ export function SettingsPage() {
               />
             </PageRow>
             <LoginItemRow
-              initial={startsAtLogin}
+              initial={startsAtLogin.value}
+              readError={startsAtLogin.error}
               label={diagnostics?.platform === "windows" ? "Start with Windows" : "Start when you log in"}
               hint={
-                tray === "shown"
-                  ? `Starts in the ${TRAY}, so your first game counts too.`
-                  : "Starts without a window. Start Vaultime again to open it."
+                // Without the tray's state only what holds either way.
+                tray.error !== null
+                  ? "Starts without a window, so your first game counts too."
+                  : tray.value === "shown"
+                    ? `Starts in the ${TRAY}, so your first game counts too.`
+                    : "Starts without a window. Start Vaultime again to open it."
               }
               onError={setError}
             />
@@ -394,7 +417,8 @@ export function SettingsPage() {
 
         {CAN.goOnline && (
           <AboutSection
-            version={appVersion}
+            version={appVersion?.value ?? null}
+            versionError={appVersion?.error ?? null}
             diagnostics={diagnostics}
             release={release}
             showingWhatsNew={showingWhatsNew}

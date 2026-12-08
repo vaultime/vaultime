@@ -1,7 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { useEffect, useState } from "react";
+import { useEffect, useEffectEvent, useState } from "react";
+import { ErrorLine } from "@/components/layout/ErrorLine";
 import { PageRow } from "@/components/layout/Page";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
@@ -21,17 +22,23 @@ const MOVED_HINT =
  */
 export function LoginItemRow({
   initial,
+  readError = null,
   label,
   hint,
   onError,
 }: {
-  initial: LoginItem;
+  /** The login item's state, null when it could not be read. */
+  initial: LoginItem | null;
+  /** Why it could not be read. */
+  readError?: string | null;
   label: string;
   /** What starting at login does, under the switch. */
   hint: string;
   onError: (message: string) => void;
 }) {
   const [state, setState] = useState(initial);
+  const [unread, setUnread] = useState(initial === null ? readError : null);
+  const failed = useEffectEvent(onError);
 
   // Back from System Settings, the window takes the focus again.
   useEffect(() => {
@@ -39,7 +46,7 @@ export function LoginItemRow({
     function again() {
       loginItem()
         .then(setState)
-        .catch(() => {});
+        .catch((readAgainError) => failed(`Vaultime could not read the login item again: ${describeError(readAgainError)}`));
     }
     window.addEventListener("focus", again);
     return () => window.removeEventListener("focus", again);
@@ -55,7 +62,33 @@ export function LoginItemRow({
       return;
     }
     // macOS keeps a login item the player turned off in System Settings from starting.
-    setState(await loginItem().catch((): LoginItem => (on ? "on" : "off")));
+    try {
+      setState(await loginItem());
+    } catch (readBackError) {
+      onError(`Vaultime turned it ${on ? "on" : "off"} but could not read it back: ${describeError(readBackError)}`);
+    }
+  }
+
+  async function readAgain() {
+    try {
+      setState(await loginItem());
+      setUnread(null);
+    } catch (againError) {
+      setUnread(describeError(againError));
+    }
+  }
+
+  if (state === null) {
+    return (
+      <PageRow
+        label={label}
+        hint={<ErrorLine as="span">Vaultime could not read whether it starts when you log in: {unread}</ErrorLine>}
+      >
+        <Button variant="outline" size="sm" onClick={() => void readAgain()}>
+          Try again
+        </Button>
+      </PageRow>
+    );
   }
 
   if (state === "blocked") {
