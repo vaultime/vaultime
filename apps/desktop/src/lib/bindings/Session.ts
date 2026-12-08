@@ -44,4 +44,8 @@ held_on?: string,
  * then holds. Never stored. Nothing adds to it any more, and the play
  * after it counts as a session of its own.
  */
-left_open_on?: string, };
+left_open_on?: string, 
+/**
+ * Whether a restore on that phone left it open. Never stored.
+ */
+left_by_a_restore?: boolean, };

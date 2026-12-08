@@ -6,9 +6,10 @@
 //! merged backup held, and apart from that the newest ones the cloud gave.
 //! By key, as a device that was set up again signs with a new key, which
 //! goes on from an older entry of its old key's ledger. Also the sessions
-//! an automatic merge left out for their own device's backup.
+//! an automatic merge left out for their own device's backup, and those a
+//! restore brought back open on their device.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use chrono::{DateTime, Utc};
 
@@ -25,6 +26,7 @@ use crate::db::connection::Database;
 use crate::db::repo::settings;
 use crate::error::VaultimeError;
 use crate::integrity::ledger::Head;
+use crate::tracking::usage::copies::left_by_a_restore;
 
 /// The backups of another device this device merged.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -48,6 +50,12 @@ pub(crate) struct Merged {
     /// waits on this device's clock.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) waiting: BTreeMap<String, String>,
+    /// The open sessions of a phone's usage read that a restore brought back
+    /// on their device, its own and those of the devices whose ledgers its
+    /// backups relay, as those ledgers show. Their device never ends them,
+    /// so the set only grows, see `usage::copies::left_by_a_restore`.
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    pub(crate) left_open: BTreeSet<String>,
     /// What a newer Vaultime notes beside these, kept as it is.
     #[serde(flatten)]
     pub(crate) newer: serde_json::Map<String, serde_json::Value>,
@@ -266,6 +274,16 @@ pub(crate) fn merged_heads_of(conn: &Connection, device: &str) -> crate::error::
     Ok(entry_of::<StoredHeads>(&map, MERGED_HEADS_SETTING, device)?.into())
 }
 
+/// The sessions of a phone's usage read that a restore brought back open
+/// on their device, as the merged backups told, see `Merged::left_open`.
+/// A record that does not read tells none, as `merged` reads them.
+pub(crate) fn left_open_elsewhere(db: &Database) -> crate::error::Result<HashSet<String>> {
+    Ok(merged(db)?
+        .into_values()
+        .flat_map(|record| record.left_open)
+        .collect())
+}
+
 /// Every device's entries the cloud backups merged here held, for tests.
 #[cfg(test)]
 pub(super) fn merged_heads(db: &Database) -> HashMap<String, Vec<Head>> {
@@ -351,6 +369,8 @@ pub(crate) fn after_restore(
     for (device, mine) in before.records {
         let record = records.entry(device).or_default();
         record.heads = joined(mine.heads, &record.heads);
+        // A restore brought those sessions back for good on their device.
+        record.left_open.extend(mine.left_open);
     }
     if restored.device != this
         && let Some(head) = restored.head
@@ -361,6 +381,14 @@ pub(crate) fn after_restore(
             restored.entries,
             &head.key,
         );
+        let keys = restored
+            .entries
+            .iter()
+            .map(|entry| entry.key.clone())
+            .collect();
+        record
+            .left_open
+            .extend(left_by_a_restore(staged, restored.device, &keys)?);
         record.folder = Some(restored.backup_id.to_owned());
         record.paired = Some(restored.backup_id.to_owned());
         if let Some(cloud) = restored.cloud {
@@ -449,6 +477,7 @@ pub(super) fn remember(
         Via::Cloud(cloud) => record.cloud = Some(cloud.backup_id.to_owned()),
     }
     record.waiting.clone_from(&plan.left_out);
+    record.left_open.extend(plan.left_open.iter().cloned());
     if let Some(head) = head {
         note(&mut record.heads, &plan.key_entries, &head.key);
     }

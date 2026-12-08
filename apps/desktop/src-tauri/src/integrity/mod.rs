@@ -1081,6 +1081,7 @@ mod tests {
             still_running_on: None,
             held_on: None,
             left_open_on: None,
+            left_by_a_restore: false,
         };
         let mut events = vec![SessionEvent {
             id: "event-1".into(),

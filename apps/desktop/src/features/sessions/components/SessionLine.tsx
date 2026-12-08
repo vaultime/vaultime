@@ -29,9 +29,11 @@ function heldLine(session: Session, elsewhere: string | null): string | null {
   if (!(session.held_on || session.left_open_on) || !session.ended_at_wall) return null;
   const until = formatClockTime(parseVaultimeDate(session.ended_at_wall));
   if (session.left_open_on) {
-    return elsewhere
-      ? `Played on ${elsewhere} up to ${until}. Later play counts as a session of its own.`
-      : `Counted up to ${until}. A restore brought it back open, so later play counts as a session of its own.`;
+    const later = "later play counts as a session of its own.";
+    if (!elsewhere) return `Counted up to ${until}. A restore brought it back open, so ${later}`;
+    return session.left_by_a_restore
+      ? `Played on ${elsewhere} up to ${until}. A restore brought it back open there, so ${later}`
+      : `Played on ${elsewhere} up to ${until}. Later play counts as a session of its own.`;
   }
   if (!elsewhere) {
     return `Counted up to ${until}. Vaultime adds the end once ${USAGE_JOIN_GAP_MS / MINUTE_MS} minutes pass without the game.`;

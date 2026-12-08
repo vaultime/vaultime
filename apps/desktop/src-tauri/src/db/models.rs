@@ -200,6 +200,10 @@ pub struct Session {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, ts(optional))]
     pub left_open_on: Option<String>,
+    /// Whether a restore on that phone left it open. Never stored.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(test, ts(as = "Option<bool>", optional))]
+    pub left_by_a_restore: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

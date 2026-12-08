@@ -27,7 +27,7 @@
 //! holds only the database parts this version creates, so the copy takes
 //! exactly the rows its check saw.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex, PoisonError};
@@ -80,7 +80,7 @@ use copy::copy_relayed_ledgers;
 use linking::{chosen_links, take_links};
 #[cfg(test)]
 use merged::merged_heads;
-pub(crate) use merged::{BeforeRestore, Restored, after_restore, merged};
+pub(crate) use merged::{BeforeRestore, Restored, after_restore, left_open_elsewhere, merged};
 use plan::plan;
 
 /// The schema name a backup is attached under while it is copied.
@@ -379,6 +379,10 @@ struct Plan {
     /// The ledgers of other devices the backup holds, taken in with their
     /// play, see `ledger::relayed_keys`.
     relayed_keys: HashSet<String>,
+    /// The open sessions of a phone's usage read that a restore brought
+    /// back on their device, as the backup's ledgers show, see
+    /// `merged::Merged::left_open`.
+    left_open: BTreeSet<String>,
 }
 
 /// A backup copied into a folder of this app and opened there, migrated to

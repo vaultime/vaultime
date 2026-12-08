@@ -527,6 +527,154 @@ fn ended_long_copy_keeps_follower_out() {
     assert_eq!(played_that_day(&desktop, HELD_EVENING), 62 * MINUTE);
 }
 
+/// How `pc` shows the session `id`.
+fn shown_session(pc: &Pc, id: &str) -> Session {
+    pc.act();
+    let mut shown = sessions::list_all_sessions(&pc.db).unwrap();
+    sessions::show_running_elsewhere(&pc.db, &pc.context.device_id, &mut shown).unwrap();
+    shown.into_iter().find(|session| session.id == id).unwrap()
+}
+
+#[test]
+fn restored_session_shows_left_open() {
+    use crate::tracking::usage::testing::{paused, resumed};
+    const DRIFT: &str = "com.example.drift";
+    let at = |minutes: i64| HELD_EVENING + minutes * MINUTE;
+    let left_open = |pc: &Pc, id: &str| {
+        let shown = shown_session(pc, id);
+        assert_eq!(shown.held_on, None, "{}", pc.context.device_id);
+        assert!(shown.left_open_on.is_some() && shown.left_by_a_restore);
+    };
+    // With and without play of the game after the restore.
+    for later in [false, true] {
+        let phone = Pc::phone("phone");
+        phone.pick(DRIFT);
+        let first = [resumed(at(0), DRIFT), paused(at(30), DRIFT)];
+        assert_eq!(phone.read_usage(&first, at(35)).sessions, 1);
+        let early = phone.back_up();
+        let desktop = Pc::new("desktop");
+        desktop.merge(&early, &[]);
+        let tv = Pc::new("tv");
+        tv.merge(&early, &[]);
+        phone.act();
+        let [held] = sessions::list_all_sessions(&phone.db)
+            .unwrap()
+            .try_into()
+            .unwrap();
+        assert!(shown_session(&desktop, &held.id).held_on.is_some());
+        let desktop_before = desktop.back_up();
+
+        restore_own(&phone, &early);
+        let mut history = first.to_vec();
+        if later {
+            history.extend([resumed(at(38), DRIFT), paused(at(70), DRIFT)]);
+        }
+        assert_eq!(
+            phone.read_usage(&history, at(85)).sessions,
+            usize::from(later)
+        );
+        let restored = phone.back_up();
+        desktop.merge(&restored, &[]);
+        left_open(&desktop, &held.id);
+        // A PC that first sees the phone after the restore.
+        let laptop = Pc::new("laptop");
+        laptop.merge(&restored, &[]);
+        left_open(&laptop, &held.id);
+        // One that trusts the phone and hears of it since only through
+        // the desktop, whose backup relays the phone's ledger.
+        tv.merge(&desktop.back_up(), &[]);
+        left_open(&tv, &held.id);
+        // Still after the desktop restores a backup from before it knew.
+        restore_own(&desktop, &desktop_before);
+        left_open(&desktop, &held.id);
+    }
+}
+
+/// A phone that holds play from 18:00 open at 18:35, with that session.
+fn phone_holding_play() -> (Pc, Session) {
+    use crate::tracking::usage::testing::resumed;
+    const DRIFT: &str = "com.example.drift";
+    let phone = Pc::phone("phone");
+    phone.pick(DRIFT);
+    let read = phone.read_usage(&[resumed(HELD_EVENING, DRIFT)], HELD_EVENING + 35 * MINUTE);
+    assert_eq!(read.sessions, 1);
+    let [held] = sessions::list_all_sessions(&phone.db)
+        .unwrap()
+        .try_into()
+        .unwrap();
+    (phone, held)
+}
+
+#[test]
+fn waiting_key_marks_nothing_left() {
+    use crate::tracking::usage::testing::resumed;
+    let mut phone = Pc::phone("phone");
+    phone.pick("com.example.drift");
+    let desktop = Pc::new("desktop");
+    desktop.merge(&phone.back_up(), &[]);
+    // The phone's key file was lost, and it holds play open under a new
+    // key that waits for the player here.
+    phone.me = ledger::test_pc("phone");
+    let read = phone.read_usage(
+        &[resumed(HELD_EVENING, "com.example.drift")],
+        HELD_EVENING + 35 * MINUTE,
+    );
+    assert_eq!(read.sessions, 1);
+    let [held] = sessions::list_all_sessions(&phone.db)
+        .unwrap()
+        .try_into()
+        .unwrap();
+    let backup = phone.back_up();
+    desktop.merge(&backup, &[]);
+    let still_held = |pc: &Pc| {
+        let shown = shown_session(pc, &held.id);
+        assert!(shown.held_on.is_some() && !shown.left_by_a_restore);
+    };
+    still_held(&desktop);
+    // Nor once the player vouches for the key.
+    desktop.act();
+    apply(
+        &desktop.db,
+        &desktop.assets,
+        &desktop.context,
+        &backup,
+        &[],
+        true,
+    )
+    .unwrap();
+    still_held(&desktop);
+}
+
+#[test]
+fn old_relayed_ledger_marks_nothing() {
+    let (phone, held) = phone_holding_play();
+    let desktop = Pc::new("desktop");
+    let laptop = Pc::new("laptop");
+    let backup = phone.back_up();
+    desktop.merge(&backup, &[]);
+    laptop.merge(&backup, &[]);
+    // The laptop's copy of the phone's ledger ends before the play it holds.
+    laptop
+        .db
+        .with_conn(|conn| {
+            let (key, first): (String, i64) = conn.query_row(
+                "SELECT key_id, MIN(sequence) FROM ledger_entries
+                  WHERE session_id = ?1 AND entry_type = 'pinned'",
+                [&held.id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )?;
+            conn.execute(
+                "DELETE FROM ledger_entries WHERE key_id = ?1 AND sequence >= ?2",
+                rusqlite::params![key, first],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    desktop.merge(&laptop.back_up(), &[]);
+    let shown = shown_session(&desktop, &held.id);
+    assert!(shown.held_on.is_some() && !shown.left_by_a_restore);
+}
+
 #[test]
 fn phone_id_noted_on_known_device() {
     let desktop = Pc::new("desktop");

@@ -11,7 +11,7 @@ use crate::db::models::SessionEvent;
 use crate::error::Result;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 /// Pins a session's chain at an event just appended. See
 /// `pins_checkpoint` for the checkpoints it pins.
@@ -268,7 +268,16 @@ pub(crate) fn adopt(
 /// no key of this PC pinned counts as handed over too. Only for sessions
 /// this PC recorded.
 pub(crate) fn pinned_before_a_handover(conn: &Connection, session_id: &str) -> Result<bool> {
-    let mine = own_keys()?;
+    pinned_before_a_handover_by(conn, &own_keys()?, session_id)
+}
+
+/// `pinned_before_a_handover` for a session of the device whose keys are
+/// `mine`, as its own ledger in `conn` shows, like the one in its backup.
+pub(crate) fn pinned_before_a_handover_by(
+    conn: &Connection,
+    mine: &HashSet<String>,
+    session_id: &str,
+) -> Result<bool> {
     let mut began = conn
         .prepare_cached(
             "SELECT json_extract(payload_json, '$.handed_over_by') FROM ledger_entries
@@ -276,7 +285,7 @@ pub(crate) fn pinned_before_a_handover(conn: &Connection, session_id: &str) -> R
         )
         .map_err(ledger_error)?;
     let mut handed_over = HashSet::new();
-    for key in &mine {
+    for key in mine {
         let by: Option<Option<String>> = began
             .query_row(params![key, ENTRY_BEGAN], |row| row.get(0))
             .optional()
@@ -298,6 +307,21 @@ pub(crate) fn pinned_before_a_handover(conn: &Connection, session_id: &str) -> R
     Ok(!keys
         .iter()
         .any(|key| mine.contains(key) && !handed_over.contains(key)))
+}
+
+/// The devices whose ledgers in `conn` are of `keys`, as each ledger's
+/// first entry names it, each with its keys among them.
+pub(crate) fn devices_of(
+    conn: &Connection,
+    keys: &HashSet<String>,
+) -> Result<HashMap<String, HashSet<String>>> {
+    let mut devices: HashMap<String, HashSet<String>> = HashMap::new();
+    for (key, device) in super::checks::ledger_state(conn)?.devices {
+        if keys.contains(&key) {
+            devices.entry(device).or_default().insert(key);
+        }
+    }
+    Ok(devices)
 }
 
 /// Notes that the player removed a session, so its absence is explained.

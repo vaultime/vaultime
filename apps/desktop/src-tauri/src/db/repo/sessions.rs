@@ -72,6 +72,7 @@ pub(crate) fn row_to_session(row: &Row) -> rusqlite::Result<Session> {
         still_running_on: None,
         held_on: None,
         left_open_on: None,
+        left_by_a_restore: false,
     })
 }
 
@@ -495,8 +496,9 @@ pub fn get_active_sessions(db: &Database, device_id: &str) -> Result<Vec<Session
 /// took over left running, and one a phone's usage read holds open, here
 /// or on another device, with that phone. One that phone never adds to
 /// again is shown as left open there, up to where it counts: one a restore
-/// brought back to this phone, and one beside a later copy of its play,
-/// see `usage::copies`. Only what is shown changes, the session stays open.
+/// brought back there, as this phone's ledger or the phone's in the
+/// backups merged here shows, and one beside a later copy of its play, see
+/// `usage::copies`. Only what is shown changes, the session stays open.
 pub fn show_running_elsewhere(
     db: &Database,
     this_device: &str,
@@ -508,6 +510,7 @@ pub fn show_running_elsewhere(
     {
         return Ok(());
     }
+    let left_elsewhere = crate::backup::merge::left_open_elsewhere(db)?;
     db.with_conn(|conn| {
         let left = integrity::ledger::left_by_takeover(conn, this_device)?;
         let mut last_event = conn.prepare_cached(
@@ -543,13 +546,19 @@ pub fn show_running_elsewhere(
             {
                 session.ended_at_wall = Some(until);
             }
+            let left_by_a_restore = held
+                && if session.device_id == this_device {
+                    integrity::ledger::pinned_before_a_handover(conn, &session.id)?
+                } else {
+                    left_elsewhere.contains(&session.id)
+                };
             let left_open = held
-                && (beside
-                    .is_some_and(|beside| beside.later_copy || beside.counts_until.is_some())
-                    || session.device_id == this_device
-                        && integrity::ledger::pinned_before_a_handover(conn, &session.id)?);
+                && (left_by_a_restore
+                    || beside
+                        .is_some_and(|beside| beside.later_copy || beside.counts_until.is_some()));
             if left_open {
                 session.left_open_on = Some(name);
+                session.left_by_a_restore = left_by_a_restore;
             } else if held {
                 session.held_on = Some(name);
             } else {

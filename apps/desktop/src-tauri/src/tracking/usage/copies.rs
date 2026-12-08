@@ -9,11 +9,14 @@
 //! may keep a longer copy of the held one than the phone. Each moment of the
 //! play counts in one copy only.
 
+use std::collections::{BTreeSet, HashSet};
+
 use rusqlite::{Connection, OptionalExtension, params};
 
 use super::import::{PHONE_ID_FIELD, USAGE_SOURCE};
+use crate::db::repo::sessions::stored_session;
 use crate::error::Result;
-use crate::integrity::STATUS_MANUAL;
+use crate::integrity::{self, STATUS_MANUAL, ledger};
 
 /// One copy of a phone's play, as far as which copy counts.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -200,6 +203,46 @@ pub(crate) fn counted_end(conn: &Connection, session_id: &str) -> Result<Option<
         )?
         .query_row([session_id], |row| row.get(0))
         .optional()?)
+}
+
+/// The open sessions a phone's usage read wrote on `device` that a restore
+/// brought back there, as that device's own ledger in `conn` shows with its
+/// keys `keys`: those that pass their check with those keys, so one of
+/// them pinned or took in each, and of which every key that pinned one
+/// handed over since, see `ledger::pinned_before_a_handover_by`. The phone
+/// never ends or adds to them, so another device that merged its backup
+/// shows them as left open.
+pub(crate) fn left_by_a_restore(
+    conn: &Connection,
+    device: &str,
+    keys: &HashSet<String>,
+) -> Result<BTreeSet<String>> {
+    if keys.is_empty() {
+        return Ok(BTreeSet::new());
+    }
+    let mut stmt = conn.prepare_cached(
+        "SELECT sessions.id FROM sessions
+           JOIN session_events AS started
+             ON started.session_id = sessions.id AND started.sequence = 1
+          WHERE sessions.ended_at_wall IS NULL AND sessions.device_id = ?1
+            AND json_extract(started.payload_json, '$.source') = ?2",
+    )?;
+    let open = stmt
+        .query_map(params![device, USAGE_SOURCE], |row| row.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut left = BTreeSet::new();
+    for id in open {
+        let session = stored_session(conn, &id)?;
+        let checked = integrity::validate_session_history_from(
+            conn,
+            &session,
+            ledger::Viewpoint::Keys(keys),
+        )?;
+        if checked.is_none() && ledger::pinned_before_a_handover_by(conn, keys, &id)? {
+            left.insert(id);
+        }
+    }
+    Ok(left)
 }
 
 #[cfg(test)]

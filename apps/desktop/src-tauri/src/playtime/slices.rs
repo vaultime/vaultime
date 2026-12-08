@@ -1393,6 +1393,7 @@ mod tests {
             still_running_on: None,
             held_on: None,
             left_open_on: None,
+            left_by_a_restore: false,
         }
     }
 

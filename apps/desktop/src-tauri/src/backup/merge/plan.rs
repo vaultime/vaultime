@@ -16,7 +16,7 @@ use crate::tracking::usage::copies::{self, PlayCopy, ReadOf};
 use crate::tracking::usage::{PHONE_ID_FIELD, USAGE_SOURCE};
 use chrono::{DateTime, SecondsFormat, TimeDelta, Utc};
 use rusqlite::{Connection, OptionalExtension, params};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 /// Shown for a backup older than one of its device merged here before,
 /// whichever way each came.
@@ -136,6 +136,8 @@ pub(super) fn plan(
     preview.games = games;
     preview.overlapping_manual = overlapping_manual(db, &sessions)?;
     let relayed_keys = staged_db.with_conn(|conn| ledger::relayed_keys(conn, &this, &trust))?;
+    let left_open =
+        staged_db.with_conn(|conn| left_open(conn, &source, trust.source_keys(), &relayed_keys))?;
     Ok(Plan {
         preview,
         sessions,
@@ -146,7 +148,28 @@ pub(super) fn plan(
         left_out,
         moved,
         relayed_keys,
+        left_open,
     })
+}
+
+/// The open sessions of a phone's usage read in the backup in `staged`
+/// that a restore brought back on their device: those of the backup's
+/// own device `source` by its keys `source_keys`, and those of each device
+/// whose ledger it relays by that device's keys among `relayed`, the
+/// ledgers the merge takes in.
+fn left_open(
+    staged: &Connection,
+    source: &str,
+    source_keys: &HashSet<String>,
+    relayed: &HashSet<String>,
+) -> Result<BTreeSet<String>> {
+    let mut left = copies::left_by_a_restore(staged, source, source_keys)?;
+    for (device, keys) in ledger::devices_of(staged, relayed)? {
+        if device != source {
+            left.extend(copies::left_by_a_restore(staged, &device, &keys)?);
+        }
+    }
+    Ok(left)
 }
 
 /// The sessions of other PCs in the backup, each with its event hashes, and
