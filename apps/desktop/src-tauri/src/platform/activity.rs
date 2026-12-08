@@ -95,6 +95,10 @@ enum DesktopIdle {
     Bound(Duration),
 }
 
+/// Whether the desktop's idle time stops during a sleep, as the monotonic
+/// clock does on Linux and macOS. On Windows it runs on through one.
+const IDLE_TIME_STOPS_IN_SLEEP: bool = cfg!(any(target_os = "linux", target_os = "macos"));
+
 /// The last input the desktop reported, to go by while its reads fail, and
 /// what tells input from before a sleep.
 struct IdleReadings {
@@ -103,9 +107,10 @@ struct IdleReadings {
     /// When the last snapshot was taken, and how long the device had slept
     /// by then.
     noted: Option<(Instant, Option<i64>)>,
-    /// Input up to this time came before a sleep. The monotonic clock stops
-    /// in one on Linux and macOS, so such input would pass for recent.
-    before_sleep: Option<Instant>,
+    /// Input up to this time came before a sleep, with how long the device
+    /// had slept by then. The monotonic clock stops in one on Linux and
+    /// macOS, so such input would pass for recent.
+    before_sleep: Option<(Instant, i64)>,
     /// Whether the last read failed, so a failure is logged once.
     failing: bool,
 }
@@ -133,10 +138,10 @@ impl IdleReadings {
         if let Some((noted_at, Some(then))) = self.noted
             && asleep_ms.is_some_and(|asleep| asleep - then > SUSPEND_DETECT_MS)
         {
-            self.before_sleep = Some(noted_at);
+            self.before_sleep = Some((noted_at, then));
         }
         self.noted = Some((now, asleep_ms));
-        let after_sleep = |at: &Instant| self.before_sleep.is_none_or(|before| *at > before);
+        let after_sleep = |at: &Instant| self.before_sleep.is_none_or(|(before, _)| *at > before);
         let controller = controller
             .and_then(|idle| now.checked_sub(idle))
             .filter(after_sleep);
@@ -151,6 +156,15 @@ impl IdleReadings {
             DesktopIdle::Bound(idle) => (now.checked_sub(idle), false),
             DesktopIdle::Failed => (None, false),
         };
+        // Where the idle time stopped in the sleep, input from before it
+        // lies at least that sleep further back.
+        let read = read.map(|read| match (self.before_sleep, asleep_ms) {
+            (Some((before, then)), Some(asleep)) if IDLE_TIME_STOPS_IN_SLEEP && read <= before => {
+                let slept = Duration::from_millis((asleep - then).max(0).unsigned_abs());
+                read.checked_sub(slept).unwrap_or(read)
+            }
+            _ => read,
+        });
         if let Some(read) = read {
             if self.failing {
                 info!("the idle time reads again");
@@ -1165,6 +1179,32 @@ mod tests {
         assert_eq!(
             unclocked.note(failed, None, later, None),
             IdleTime::AtMost(read_at)
+        );
+    }
+
+    #[test]
+    fn a_reading_from_before_a_sleep_counts_the_sleep_as_idle() {
+        let second = Duration::from_secs(1);
+        let mut readings = IdleReadings::new();
+        let start = Instant::now() + Duration::from_secs(60);
+        readings.note(DesktopIdle::Read(second), None, start, Some(1_000));
+        // An hour asleep with no input since, which the idle time left out
+        // where it stops in a sleep.
+        let later = start + second * 5;
+        let read_at = start.checked_sub(second).unwrap();
+        let woke = Some(1_000 + 3_600_000);
+        let shown = readings.note(DesktopIdle::Read(second * 6), None, later, woke);
+        let input_at = if IDLE_TIME_STOPS_IN_SLEEP {
+            read_at.checked_sub(Duration::from_secs(3_600)).unwrap()
+        } else {
+            read_at
+        };
+        assert_eq!(shown, IdleTime::Read(input_at));
+        // Input after the sleep reads as it is.
+        let after = later + second * 5;
+        assert_eq!(
+            readings.note(DesktopIdle::Read(second), None, after, woke),
+            IdleTime::Read(after.checked_sub(second).unwrap())
         );
     }
 
