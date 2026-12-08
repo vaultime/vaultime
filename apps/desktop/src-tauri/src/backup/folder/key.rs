@@ -1930,7 +1930,7 @@ pub(super) mod tests {
 
     /// A recovery key with fixed bytes, for outputs that must stay the same.
     pub(in crate::backup::folder) fn fixed_recovery() -> RecoveryKey {
-        RecoveryKey::parse("0000-0000-0000-0000-0000-0000-00E3").unwrap()
+        RecoveryKey::of_bytes([0; crate::constants::RECOVERY_KEY_BYTES])
     }
 
     /// Damages what the store keeps for `db`, and lets go of what was read.

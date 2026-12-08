@@ -16,15 +16,13 @@ use reqwest::Url;
 use sha2::Sha256;
 
 use super::wire::{KEY_BYTES, Key};
+use crate::check_symbols::{self, ALPHABET, FIELD_ORDER, SYMBOL_BITS};
 use crate::constants::{PAIRING_CODE_ADDRESSES, PAIRING_CODE_GROUP_CHARS, PAIRING_TYPED_SYMBOLS};
 use crate::error::{Result, VaultimeError};
 
 /// The start of a pairing's QR code, with the version of the exchange.
 const SCHEME: &str = "vaultime-pair";
 const VERSION: &str = "1";
-/// Crockford's base32, which leaves out letters that look like digits.
-const ALPHABET: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
-const SYMBOL_BITS: u32 = 5;
 const TYPED_INFO: &[u8] = b"vaultime pair typed v1";
 
 /// What a pairing's QR code holds.
@@ -160,52 +158,19 @@ impl TypedCode {
     }
 }
 
-/// The polynomial x^5 + x^2 + 1, whose root generates every nonzero symbol
-/// of GF(32), so 31 places in a row each weigh a symbol differently.
-const FIELD_POLYNOMIAL: u8 = 0b10_0101;
-/// The places a check tells apart, as the root repeats after that many.
-const FIELD_ORDER: usize = 31;
 // The symbols and the check character all weigh differently.
 const _: () = assert!(PAIRING_TYPED_SYMBOLS < FIELD_ORDER);
 
-/// The product of two symbols in GF(32).
-fn field_product(mut left: u8, mut right: u8) -> u8 {
-    let mut product = 0;
-    while right != 0 {
-        if right & 1 != 0 {
-            product ^= left;
-        }
-        right >>= 1;
-        left <<= 1;
-        if left & (1 << SYMBOL_BITS) != 0 {
-            left ^= FIELD_POLYNOMIAL;
-        }
-    }
-    product
-}
-
-/// The root of the field to the power `place`.
-fn root_power(place: usize) -> u8 {
-    (0..place % FIELD_ORDER).fold(1, |power, _| field_product(power, 2))
-}
-
-/// The check character of `symbols`: the one that makes the sum of every
-/// symbol weighed by the root to the power of its place zero, the check
-/// last. A wrong symbol anywhere or two symbols that swapped places always
-/// change that sum, so every such typo fails before any dial.
+/// The check character of `symbols`, see `check_symbols`: a wrong symbol
+/// anywhere or two symbols that swapped places always change it, so every
+/// such typo fails before any dial.
 fn check_of(symbols: &str) -> char {
-    let sum = symbols
+    let values: Vec<u8> = symbols
         .bytes()
-        .enumerate()
-        .filter_map(|(place, symbol)| {
-            let value = ALPHABET.iter().position(|known| *known == symbol)?;
-            Some(field_product(root_power(place), value as u8))
-        })
-        .fold(0, |sum, weighed| sum ^ weighed);
-    // The check weighs the root to the power of its place, whose inverse is
-    // the power that completes the order.
-    let inverse = root_power(FIELD_ORDER - symbols.len() % FIELD_ORDER);
-    char::from(ALPHABET[usize::from(field_product(inverse, sum))])
+        .filter_map(check_symbols::value_of)
+        .collect();
+    let [check] = check_symbols::checks(&values);
+    char::from(ALPHABET[usize::from(check)])
 }
 
 /// The pairing code in a camera frame of grey bytes, `width` a row, as its

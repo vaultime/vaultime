@@ -18,6 +18,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
+use crate::check_symbols::{self, ALPHABET, FIELD_ORDER, SYMBOL_BITS};
 use crate::constants::{
     ACCOUNT_KEY_BYTES, DEFAULT_KDF_LANES, DEFAULT_KDF_MEMORY_KIB, DEFAULT_KDF_PASSES,
     KDF_OUTPUT_BYTES, KDF_SALT_BYTES, KEY_ID_BYTES, LOGIN_KEY_BYTES, MAX_KDF_LANES,
@@ -37,21 +38,20 @@ const ARTWORK_INFO: &[u8] = b"vaultime artwork id v1";
 const NAMES_INFO: &[u8] = b"vaultime sealed names v1";
 const FOLDER_WRAP_INFO: &[u8] = b"vaultime sync folder wrap v1";
 const DEVICE_TAG_INFO: &[u8] = b"vaultime device tag v1";
-const RECOVERY_CHECK_LABEL: &[u8] = b"vaultime recovery check v1";
+const RECOVERY_CHECK_LABEL: &[u8] = b"vaultime recovery check v2";
 /// The check characters of a sync folder's recovery key, which a new
 /// recovery key keeps apart from those of an account's, see
 /// `RecoveryKey::new`.
-pub const SYNC_FOLDER_RECOVERY_CHECK_LABEL: &[u8] = b"vaultime sync recovery check v1";
+pub const SYNC_FOLDER_RECOVERY_CHECK_LABEL: &[u8] = b"vaultime sync recovery check v2";
 /// First byte of a wrapped account key, for the format of what follows.
 const WRAP_VERSION: u8 = 1;
 const WRAP_NONCE_BYTES: usize = 24;
-/// Crockford's base32, which leaves out I, L, O and U.
-const BASE32: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
-const BASE32_BITS: u32 = 5;
 /// Characters of a recovery key's 128 bits, the first of which holds three.
 const RECOVERY_DATA_CHARS: usize = 26;
-/// Characters of the check that catches a typo before the server is asked.
+/// Characters of the checks that catch a typo before the server is asked.
 const RECOVERY_CHECK_CHARS: usize = 2;
+// The data and the checks all weigh differently.
+const _: () = assert!(RECOVERY_DATA_CHARS + RECOVERY_CHECK_CHARS <= FIELD_ORDER);
 
 /// How a password is stretched with Argon2id. The server hands out the
 /// settings of an account before sign-in, so they are checked here: weaker
@@ -166,21 +166,12 @@ pub fn stretch(password: &str, settings: &KdfSettings) -> Result<PasswordKeys> {
 pub struct RecoveryKey([u8; RECOVERY_KEY_BYTES]);
 
 impl RecoveryKey {
-    /// A new recovery key, drawn again while its check characters for a
-    /// sync folder are those for an account, so each form tells a key of the
-    /// other by them, and no key of one passes the check of the other.
+    /// A new recovery key. Its check characters for a sync folder differ
+    /// from those for an account in both places, as the labels shift them
+    /// apart (`check`), so each form tells a key of the other by them, and no
+    /// key of one passes the check of the other.
     pub fn new() -> Result<Self> {
-        Self::drawn(random::<RECOVERY_KEY_BYTES>)
-    }
-
-    /// `new` with the bytes that `draw` gives.
-    fn drawn(mut draw: impl FnMut() -> Result<[u8; RECOVERY_KEY_BYTES]>) -> Result<Self> {
-        loop {
-            let key = Self(draw()?);
-            if key.check(RECOVERY_CHECK_LABEL) != key.check(SYNC_FOLDER_RECOVERY_CHECK_LABEL) {
-                return Ok(key);
-            }
-        }
+        Ok(Self(random()?))
     }
 
     /// The key as typed: Crockford's base32 in groups, either case, where O
@@ -209,14 +200,19 @@ impl RecoveryKey {
         if chars.len() != RECOVERY_DATA_CHARS + RECOVERY_CHECK_CHARS {
             return None;
         }
-        let digit = |char: &u8| BASE32.iter().position(|each| each == char);
         let mut value = Zeroizing::new(0_u128);
         for char in &chars[..RECOVERY_DATA_CHARS] {
-            let digit = u128::try_from(digit(char)?).ok()?;
-            *value = value.checked_mul(1 << BASE32_BITS)?.checked_add(digit)?;
+            let digit = u128::from(check_symbols::value_of(*char)?);
+            *value = value.checked_mul(1 << SYMBOL_BITS)?.checked_add(digit)?;
         }
         let key = Self(value.to_be_bytes());
-        (key.check(label) == chars[RECOVERY_DATA_CHARS..]).then_some(key)
+        (key.check(label)[..] == chars[RECOVERY_DATA_CHARS..]).then_some(key)
+    }
+
+    /// The key of `bytes`, for tests whose outputs must stay the same.
+    #[cfg(test)]
+    pub(crate) fn of_bytes(bytes: [u8; RECOVERY_KEY_BYTES]) -> Self {
+        Self(bytes)
     }
 
     /// The key to show once, in groups of four.
@@ -226,15 +222,10 @@ impl RecoveryKey {
 
     /// `display` with the check characters of `label`, see `parse_checked`.
     pub fn display_checked(&self, label: &[u8]) -> String {
-        let mut value = Zeroizing::new(u128::from_be_bytes(self.0));
-        let mut data = Zeroizing::new([0_u8; RECOVERY_DATA_CHARS]);
-        for char in data.iter_mut().rev() {
-            *char = BASE32[usize::try_from(*value % 32).unwrap_or_default()];
-            *value /= 32;
-        }
         let chars = Zeroizing::new(
-            data.iter()
-                .copied()
+            self.values()
+                .iter()
+                .map(|value| ALPHABET[usize::from(*value)])
                 .chain(self.check(label))
                 .collect::<Vec<u8>>(),
         );
@@ -259,19 +250,27 @@ impl RecoveryKey {
         expand(&self.0, info)
     }
 
-    fn check(&self, label: &[u8]) -> Vec<u8> {
-        let digest = Sha256::new()
-            .chain_update(label)
-            .chain_update(self.0)
-            .finalize();
-        let bits = u32::from(u16::from_be_bytes([digest[0], digest[1]]));
-        (0..RECOVERY_CHECK_CHARS)
-            .map(|index| {
-                let shift =
-                    BASE32_BITS * u32::try_from(RECOVERY_CHECK_CHARS - 1 - index).unwrap_or(0);
-                BASE32[usize::try_from((bits >> shift) & 0x1f).unwrap_or_default()]
-            })
-            .collect()
+    /// The values of the key's data characters, the first the highest.
+    fn values(&self) -> Zeroizing<[u8; RECOVERY_DATA_CHARS]> {
+        let mut value = Zeroizing::new(u128::from_be_bytes(self.0));
+        let mut values = Zeroizing::new([0_u8; RECOVERY_DATA_CHARS]);
+        for each in values.iter_mut().rev() {
+            *each = u8::try_from(*value % (1 << SYMBOL_BITS)).unwrap_or_default();
+            *value >>= SYMBOL_BITS;
+        }
+        values
+    }
+
+    /// The check characters, see `check_symbols`, which catch any one or
+    /// two wrong characters and so every two that swapped places. The hash
+    /// of `label` shifts them alike for every key, which keeps every such
+    /// typo caught and fails a key of another kind with a label of its own.
+    fn check(&self, label: &[u8]) -> [u8; RECOVERY_CHECK_CHARS] {
+        let checks: [u8; RECOVERY_CHECK_CHARS] = check_symbols::checks(&*self.values());
+        let shift = Sha256::digest(label);
+        std::array::from_fn(|index| {
+            ALPHABET[usize::from(checks[index] ^ shift[index]) % ALPHABET.len()]
+        })
     }
 }
 
@@ -639,25 +638,36 @@ mod tests {
     }
 
     #[test]
-    fn recovery_keys_drawn_apart() {
-        // The first draw has the same check characters for both.
-        let first = RecoveryKey(101_u128.to_be_bytes());
-        assert_eq!(
-            first.check(RECOVERY_CHECK_LABEL),
-            first.check(SYNC_FOLDER_RECOVERY_CHECK_LABEL)
+    fn kinds_never_share_checks() {
+        // The labels shift both check characters apart, whatever the key.
+        let shift = |label: &[u8]| Sha256::digest(label)[..2].to_vec();
+        let (account, folder) = (
+            shift(RECOVERY_CHECK_LABEL),
+            shift(SYNC_FOLDER_RECOVERY_CHECK_LABEL),
         );
-        let mut draws = [101_u128, 0].into_iter();
-        let key = RecoveryKey::drawn(|| Ok(draws.next().unwrap().to_be_bytes())).unwrap();
-        assert_eq!(key.display(), "0000-0000-0000-0000-0000-0000-00E3");
+        let symbols = ALPHABET.len();
+        for place in 0..RECOVERY_CHECK_CHARS {
+            let apart = usize::from(account[place] ^ folder[place]) % symbols;
+            assert_ne!(apart, 0, "{place}");
+        }
+        for key in [
+            FIXED_KEY,
+            RecoveryKey(0_u128.to_be_bytes()),
+            RecoveryKey::new().unwrap(),
+        ] {
+            let account = key.check(RECOVERY_CHECK_LABEL);
+            let folder = key.check(SYNC_FOLDER_RECOVERY_CHECK_LABEL);
+            assert!(account.iter().zip(folder).all(|(one, other)| *one != other));
+        }
     }
 
     #[test]
     fn a_mistyped_recovery_key_is_caught_here() {
-        // A fixed key, as a random one keeps its check after this typo once
-        // in 1024 tries.
-        let shown = "0000-0000-0000-0000-0000-0000-00E3";
-        assert!(RecoveryKey::parse(shown).is_some());
-        assert!(RecoveryKey::parse("0000-A000-0000-0000-0000-0000-00E3").is_none());
+        let shown = FIXED_KEY.display();
+        let mut chars: Vec<char> = shown.chars().collect();
+        chars[5] = if chars[5] == 'A' { 'B' } else { 'A' };
+        let typo: String = chars.into_iter().collect();
+        assert!(RecoveryKey::parse(&typo).is_none());
         assert!(RecoveryKey::parse(&shown[..shown.len() - 1]).is_none());
         assert!(RecoveryKey::parse(&format!("{shown}A")).is_none());
         assert!(
@@ -665,6 +675,42 @@ mod tests {
             "over 128 bits"
         );
         assert!(RecoveryKey::parse("UUUU-UUUU-UUUU-UUUU-UUUU-UUUU-UUUU").is_none());
+    }
+
+    /// A key whose shown form never changes, as saved keys must keep working.
+    const FIXED_KEY: RecoveryKey = RecoveryKey(*b"vaultime-recover");
+
+    #[test]
+    fn shown_key_stays_the_same() {
+        assert_eq!(FIXED_KEY.display(), "3PC5-TPRX-39DN-JJTW-K5CD-QQCS-BJJN");
+    }
+
+    #[test]
+    fn every_typo_is_caught() {
+        for key in [FIXED_KEY, RecoveryKey::new().unwrap()] {
+            let shown = key.display();
+            let whole: Vec<u8> = shown.bytes().filter(|byte| *byte != b'-').collect();
+            let parses = |chars: &[u8]| RecoveryKey::parse(std::str::from_utf8(chars).unwrap());
+            // Every other character at every place, the checks too.
+            for place in 0..whole.len() {
+                for symbol in ALPHABET.iter().filter(|symbol| **symbol != whole[place]) {
+                    let mut chars = whole.clone();
+                    chars[place] = *symbol;
+                    let typo = char::from(*symbol);
+                    assert!(parses(&chars).is_none(), "{typo} at {place} in {shown}");
+                }
+            }
+            // Two different characters that swapped places, wherever they are.
+            for first in 0..whole.len() {
+                for second in first + 1..whole.len() {
+                    let mut chars = whole.clone();
+                    chars.swap(first, second);
+                    if chars != whole {
+                        assert!(parses(&chars).is_none(), "{first} and {second} in {shown}");
+                    }
+                }
+            }
+        }
     }
 
     #[test]

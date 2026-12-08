@@ -45,6 +45,7 @@ pub mod appearance;
 pub mod assets;
 pub mod backup;
 pub mod boot;
+mod check_symbols;
 pub mod cloud;
 pub mod color;
 pub mod commands;
