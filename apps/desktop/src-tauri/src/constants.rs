@@ -368,6 +368,12 @@ pub const USAGE_REREAD_FOLLOWED_MS: i64 = 60 * 1000;
 /// Android keeps it. The phone's journal worker copies as far back at most,
 /// as `KEPT_DAYS` in `UsageJournalWorker.kt`, which a test checks.
 pub const USAGE_FIRST_READ_MS: i64 = 10 * 24 * 60 * 60 * 1000;
+/// Key of the hash that makes a phone's id from the id Android gives the
+/// app, which keeps the value Android gave on the phone.
+pub const PHONE_ID_KEY: &[u8] = b"vaultime phone id 1";
+/// Bytes of that hash a phone's id keeps, enough that two phones never
+/// share one.
+pub const PHONE_ID_BYTES: usize = 16;
 /// Folder of the usage journal in the data folder, which the phone's daily
 /// worker writes. Same as `JOURNAL_DIR` in `UsageJournalWorker.kt`.
 pub const USAGE_JOURNAL_DIR: &str = "usage-journal";
@@ -595,7 +601,7 @@ pub const CROP_BACKDROP_FALLBACK_RGB: [u8; 3] = [0x17, 0x18, 0x19];
 /// is refused. Raise it with every migration that adds or changes a table or
 /// a column or changes what rows mean, so an install a few migrations behind
 /// still reads backups whose newer migrations only touch indexes or clean up.
-pub const BACKUP_VERSION: u32 = 2;
+pub const BACKUP_VERSION: u32 = 3;
 /// Entries shown in the backup history.
 pub const BACKUP_HISTORY_LIMIT: usize = 8;
 /// Folder in Vaultime's data folder for automatic backups, unless the user

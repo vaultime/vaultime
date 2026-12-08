@@ -292,6 +292,16 @@ fn copy_devices(conn: &Connection, devices: &str, source: &str) -> Result<()> {
         ),
         [source],
     )?;
+    // A phone notes its id once, which a device here from before lacks.
+    conn.execute(
+        &format!(
+            "UPDATE main.devices SET phone_id = (
+                 SELECT theirs.phone_id FROM {SOURCE}.devices AS theirs
+                  WHERE theirs.id = main.devices.id)
+             WHERE id {IN_LIST} AND phone_id IS NULL"
+        ),
+        [devices],
+    )?;
     // A name is cleaned as a rename here would clean it.
     crate::db::repo::devices::clean_names(conn)
 }

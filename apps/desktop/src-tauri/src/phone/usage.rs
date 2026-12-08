@@ -20,6 +20,7 @@ use crate::assets::AssetManager;
 use crate::constants::{APP_ICON_DRAW_PX, APP_ICONS_DIR, USAGE_JOURNAL_DIR};
 use crate::db::connection::Database;
 use crate::db::models::Game;
+use crate::db::repo::devices;
 use crate::error::{Result, VaultimeError};
 use crate::tracking::usage::games::PhoneApp;
 use crate::tracking::usage::{self, PhoneClock, RawUsageEvent, UsageRead, games, journal};
@@ -54,6 +55,20 @@ impl Usage {
             granted: bool,
         }
         Ok(self.run::<Access>("access", json!({}))?.granted)
+    }
+
+    /// The id of this phone that every install of Vaultime on it shares,
+    /// None where Android gives the app none.
+    fn phone_id(&self) -> Result<Option<String>> {
+        #[derive(Deserialize)]
+        struct AppId {
+            id: Option<String>,
+        }
+        Ok(self
+            .run::<AppId>("appId", json!({}))?
+            .id
+            .as_deref()
+            .and_then(usage::phone_id))
     }
 
     /// The phone's clock, None on a phone that keeps no count of its starts.
@@ -132,6 +147,13 @@ pub(crate) fn read_now(usage: &Usage, db: &Database, context: &AppContext) -> Re
             read_until_ms: usage::read_until(db)?,
             waiting: Vec::new(),
         });
+    }
+    // Without it the read still counts, its play only does not meet the
+    // play an earlier install on this phone read.
+    match usage.phone_id() {
+        Ok(Some(phone_id)) => devices::note_phone_id(db, &context.device_id, &phone_id)?,
+        Ok(None) => log::warn!("Android gives Vaultime no id of this phone"),
+        Err(error) => log::warn!("{error}"),
     }
     let now_ms = chrono::Utc::now().timestamp_millis();
     // Without the clock the read still counts, it only follows no clock set

@@ -98,6 +98,20 @@ class UsagePlugin(private val activity: Activity) : Plugin(activity) {
   }
 
   /**
+   * The id Android gives every app of Vaultime's signer for this user on this
+   * phone, which stays when Vaultime is installed again. The core keeps only
+   * a keyed hash of it.
+   */
+  @Command
+  fun appId(invoke: Invoke) {
+    val id = Settings.Secure.getString(activity.contentResolver, Settings.Secure.ANDROID_ID)
+    val answer = JSObject()
+    // A phone that gives none leaves it out.
+    id?.let { answer.put("id", it) }
+    invoke.resolve(answer)
+  }
+
+  /**
    * Which start of the phone this is, by Android's count of them, with the
    * wall clock and the time since that start read together, so the core
    * can follow a clock set between two reads.

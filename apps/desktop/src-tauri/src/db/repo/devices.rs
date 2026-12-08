@@ -76,6 +76,18 @@ pub fn get_device(db: &Database, id: &str) -> Result<Device> {
     })
 }
 
+/// Notes the id of the phone `id` runs on, which every install of Vaultime
+/// on it shares, see `tracking::usage::phone_id`.
+pub fn note_phone_id(db: &Database, id: &str, phone_id: &str) -> Result<()> {
+    db.with_conn(|conn| {
+        conn.execute(
+            "UPDATE devices SET phone_id = ?2 WHERE id = ?1 AND phone_id IS NOT ?2",
+            params![id, phone_id],
+        )?;
+        Ok(())
+    })
+}
+
 /// Records the key this PC signs its ledger with, and gives the PC a first
 /// name when it has none, or an empty one an older version kept.
 pub fn describe_this_device(db: &Database, id: &str, key_id: &str, name: &str) -> Result<()> {
