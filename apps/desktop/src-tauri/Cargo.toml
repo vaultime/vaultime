@@ -67,7 +67,7 @@ uuid = { version = "1", features = ["v4"] }
 walkdir = "2"
 x25519-dalek = { version = "3", features = ["static_secrets"] }
 zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
-zeroize = "1.9"
+zeroize = { version = "1.9", features = ["derive"] }
 
 # Phones have no login items, second instances, installers or dialogs of their own.
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]

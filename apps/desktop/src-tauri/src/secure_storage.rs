@@ -1155,6 +1155,15 @@ mod tests {
         assert_eq!(held(), None);
     }
 
+    #[test]
+    fn held_values_wipe() {
+        // Fails to compile once the entries held keep plain strings.
+        fn wiped(_: Option<&Zeroizing<String>>) {}
+        forget_held();
+        write("test-wipe", "secret").unwrap();
+        holding(|held| wiped(held["test-wipe"].1.as_ref()));
+    }
+
     // Writes to the real OS credential store, so it only runs on request:
     // cargo test -- --ignored os_credential_store
     #[test]

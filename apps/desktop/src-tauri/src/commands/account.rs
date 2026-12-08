@@ -10,6 +10,7 @@ use std::sync::Arc;
 
 use serde::Serialize;
 use tauri::{AppHandle, Manager};
+use zeroize::Zeroizing;
 
 use super::on_blocking_pool;
 
@@ -95,6 +96,7 @@ pub async fn cloud_recover(
     new_password: String,
 ) -> Result<(), VaultimeError> {
     on_blocking_pool(move || {
+        let recovery_key = Zeroizing::new(recovery_key);
         account::recover(
             &server,
             &username,

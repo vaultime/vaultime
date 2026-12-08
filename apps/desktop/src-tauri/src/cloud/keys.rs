@@ -16,7 +16,7 @@ use hmac::{Hmac, Mac};
 use serde::Serializer;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use zeroize::{Zeroize, Zeroizing};
+use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 use crate::constants::{
     ACCOUNT_KEY_BYTES, DEFAULT_KDF_LANES, DEFAULT_KDF_MEMORY_KIB, DEFAULT_KDF_PASSES,
@@ -130,6 +130,7 @@ impl KdfSettings {
 }
 
 /// The two keys one password gives.
+#[derive(Zeroize, ZeroizeOnDrop)]
 pub struct PasswordKeys {
     /// Goes to the server, which keeps only a hash of it.
     pub login_key: [u8; LOGIN_KEY_BYTES],
@@ -158,35 +159,10 @@ pub fn stretch(password: &str, settings: &KdfSettings) -> Result<PasswordKeys> {
     })
 }
 
-impl Zeroize for PasswordKeys {
-    fn zeroize(&mut self) {
-        self.login_key.zeroize();
-        self.key_encryption.zeroize();
-    }
-}
-
-impl Drop for PasswordKeys {
-    fn drop(&mut self) {
-        self.zeroize();
-    }
-}
-
 /// The key that sets a new password when the old one is forgotten: 128
 /// random bits the player keeps on paper or in a file.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq, Zeroize, ZeroizeOnDrop)]
 pub struct RecoveryKey([u8; RECOVERY_KEY_BYTES]);
-
-impl Zeroize for RecoveryKey {
-    fn zeroize(&mut self) {
-        self.0.zeroize();
-    }
-}
-
-impl Drop for RecoveryKey {
-    fn drop(&mut self) {
-        self.zeroize();
-    }
-}
 
 impl RecoveryKey {
     /// A new recovery key, drawn again while its check characters for a
@@ -217,7 +193,9 @@ impl RecoveryKey {
     /// come from `label`, so each form says when the player typed the key of
     /// the other.
     pub fn parse_checked(typed: &str, label: &[u8]) -> Option<Self> {
-        let chars: Zeroizing<Vec<u8>> = Zeroizing::new(
+        // Room for all of it at once, so no growing buffer leaves a copy.
+        let mut chars: Zeroizing<Vec<u8>> = Zeroizing::new(Vec::with_capacity(typed.len()));
+        chars.extend(
             typed
                 .bytes()
                 .filter(|byte| !matches!(byte, b'-' | b' ' | b'\t' | b'\n' | b'\r'))
@@ -225,8 +203,7 @@ impl RecoveryKey {
                     b'O' => b'0',
                     b'I' | b'L' => b'1',
                     other => other,
-                })
-                .collect(),
+                }),
         );
         if chars.len() != RECOVERY_DATA_CHARS + RECOVERY_CHECK_CHARS {
             return None;
@@ -299,23 +276,10 @@ impl RecoveryKey {
 
 /// The random key of an account and, for an account that began in 0.7, the
 /// backup key of its passphrase, which opens the backups made before.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq, Zeroize, ZeroizeOnDrop)]
 pub struct AccountKey {
     key: [u8; ACCOUNT_KEY_BYTES],
     legacy: Option<[u8; ACCOUNT_KEY_BYTES]>,
-}
-
-impl Zeroize for AccountKey {
-    fn zeroize(&mut self) {
-        self.key.zeroize();
-        self.legacy.zeroize();
-    }
-}
-
-impl Drop for AccountKey {
-    fn drop(&mut self) {
-        self.zeroize();
-    }
 }
 
 /// The kind of key a wrap is opened with.
@@ -601,6 +565,11 @@ mod tests {
 
     #[test]
     fn key_copies_wipe_themselves() {
+        // Each wipes itself when dropped.
+        fn wiped_on_drop<T: ZeroizeOnDrop>() {}
+        wiped_on_drop::<AccountKey>();
+        wiped_on_drop::<RecoveryKey>();
+        wiped_on_drop::<PasswordKeys>();
         // What a drop runs.
         let mut key = AccountKey::keeping(&[5; ACCOUNT_KEY_BYTES]).unwrap();
         key.zeroize();

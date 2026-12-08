@@ -13,18 +13,19 @@ pub fn encode(bytes: &[u8]) -> String {
     out
 }
 
-/// Reads hex in either case, or `None` when it is not hex.
+/// Reads hex in either case, or `None` when it is not hex. The bytes take
+/// one allocation of their size, so a key read through it leaves no copy
+/// behind in memory a growing buffer gave back.
 pub fn decode(text: &str) -> Option<Vec<u8>> {
     if !text.len().is_multiple_of(2) {
         return None;
     }
-    text.as_bytes()
-        .chunks(2)
-        .map(|pair| {
-            let digit = |byte: u8| char::from(byte).to_digit(16);
-            u8::try_from(digit(pair[0])? * 16 + digit(pair[1])?).ok()
-        })
-        .collect()
+    let mut bytes = Vec::with_capacity(text.len() / 2);
+    for pair in text.as_bytes().chunks(2) {
+        let digit = |byte: u8| char::from(byte).to_digit(16);
+        bytes.push(u8::try_from(digit(pair[0])? * 16 + digit(pair[1])?).ok()?);
+    }
+    Some(bytes)
 }
 
 #[cfg(test)]
@@ -42,5 +43,12 @@ mod tests {
         );
         assert_eq!(super::decode("abc"), None);
         assert_eq!(super::decode("zz"), None);
+    }
+
+    #[test]
+    fn decodes_into_one_buffer() {
+        // A buffer that grew would have left copies of a key behind.
+        let key = "ab".repeat(40);
+        assert_eq!(super::decode(&key).unwrap().capacity(), 40);
     }
 }
