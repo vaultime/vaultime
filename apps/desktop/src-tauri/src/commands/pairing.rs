@@ -148,7 +148,8 @@ fn join(
     psk: &Key,
 ) -> Result<PairedDevice, VaultimeError> {
     // The network it reaches the host from is the first one it looks for
-    // the host in.
+    // the host in, known by its router where the system tells it.
+    net::resolve_routers();
     let reachable =
         device::reachable_from_home(addresses, &(local.networks)(), net::source_toward)?;
     // Before the dial, as the host gives the first frame only seconds.

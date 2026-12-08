@@ -287,7 +287,14 @@ fn dial_host(local: &Local, pin: &Pin, key: &FindKey) -> Result<(Timed, Found)> 
         .iter()
         .filter_map(|address| address.parse().ok())
         .collect();
-    let message = match look(key, &hosts, &pin.networks, &(local.networks)()) {
+    let mut current = (local.networks)();
+    // A router the system forgot, as after waking, reads as another network.
+    let waits = |net: &HomeNet| pin.networks.iter().any(|known| known.waits_for_router(net));
+    if current.iter().any(waits) {
+        super::net::resolve_routers();
+        current = (local.networks)();
+    }
+    let message = match look(key, &hosts, &pin.networks, &current) {
         Looked::Found(found) => {
             return dial(
                 found.answered.at.into(),

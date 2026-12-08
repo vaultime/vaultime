@@ -114,6 +114,16 @@ impl KnownNet {
             && self.prefix == net.prefix
             && self.router.is_none_or(|router| net.router == Some(router))
     }
+
+    /// Whether `net` has this network's range while the system does not
+    /// know its router now, as right after waking, which may well be this
+    /// network's.
+    pub fn waits_for_router(&self, net: &HomeNet) -> bool {
+        self.network == net.network()
+            && self.prefix == net.prefix
+            && self.router.is_some()
+            && net.router.is_none()
+    }
 }
 
 /// Puts `net` first among the `networks` a pin knows, in place of one of the
@@ -343,6 +353,12 @@ mod tests {
         assert!(!networks[0].matches(&net(2, None)));
         // Known without, as a phone knows it, by its range alone.
         assert!(networks[1].matches(&net(PAIRING_KNOWN_NETWORKS as u8, Some([5; 6]))));
+        // A router not known now is asked for before the look, never one
+        // of another range or one that differs.
+        assert!(networks[0].waits_for_router(&net(2, None)));
+        assert!(!networks[0].waits_for_router(&net(3, None)));
+        assert!(!networks[0].waits_for_router(&net(2, Some([5; 6]))));
+        assert!(!networks[1].waits_for_router(&net(PAIRING_KNOWN_NETWORKS as u8, None)));
     }
 
     #[test]

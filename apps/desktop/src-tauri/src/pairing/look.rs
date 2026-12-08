@@ -21,7 +21,7 @@ use mio::{Events, Interest, Poll, Registry, Token};
 
 use super::answer::{DATAGRAM_BYTES, from_home, passing};
 use super::find::{Answered, FindKey, Nonce, epoch_at};
-use super::net::{HomeNet, source_toward};
+use super::net::{DISCARD_PORT, HomeNet, source_toward};
 use super::pins::KnownNet;
 use crate::constants::{
     PAIRING_EVENTS, PAIRING_FIND_DATAGRAMS, PAIRING_FIND_PROBES, PAIRING_FIND_REPEAT_MS,
@@ -167,10 +167,6 @@ fn ways(
     }
     Ok(routes)
 }
-
-/// The discard port, to find the address this device sends from toward
-/// another, which sends nothing there.
-const DISCARD_PORT: u16 = 9;
 
 /// The probes of one round from the networks `known_here`: one straight to
 /// each of `hosts` at home, then the broadcast of each network, those whose

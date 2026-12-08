@@ -10,6 +10,8 @@
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
 
+use crate::constants::PAIRING_ROUTER_WAIT_MS;
+
 /// One network at home this device is in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct HomeNet {
@@ -81,6 +83,15 @@ struct Neighbor {
     hardware: [u8; 6],
 }
 
+/// The default route on `link` that goes through a router in `net`.
+fn route_in<'a>(net: &HomeNet, link: u32, routes: &'a [Route]) -> Option<&'a Route> {
+    routes.iter().find(|route| {
+        route.link == link
+            && net.contains(route.gateway)
+            && ![net.address, net.network(), net.broadcast()].contains(&route.gateway)
+    })
+}
+
 /// The networks at home among `interfaces`: a private address on a link
 /// whose default route goes through a router in its network.
 fn home(interfaces: &[Interface], routes: &[Route], neighbors: &[Neighbor]) -> Vec<HomeNet> {
@@ -89,11 +100,7 @@ fn home(interfaces: &[Interface], routes: &[Route], neighbors: &[Neighbor]) -> V
         let Some(net) = HomeNet::at_home(interface.address, interface.prefix, None) else {
             continue;
         };
-        let Some(route) = routes.iter().find(|route| {
-            route.link == interface.link
-                && net.contains(route.gateway)
-                && ![net.address, net.network(), net.broadcast()].contains(&route.gateway)
-        }) else {
+        let Some(route) = route_in(&net, interface.link, routes) else {
             continue;
         };
         let hardware = neighbors
@@ -118,9 +125,52 @@ pub fn home_networks() -> Vec<HomeNet> {
     home(&interfaces, &routes, &neighbors)
 }
 
+/// The routers of the networks at home among `interfaces` whose hardware
+/// address the system does not know, with this device's address there.
+fn unresolved(
+    interfaces: &[Interface],
+    routes: &[Route],
+    neighbors: &[Neighbor],
+) -> Vec<(Ipv4Addr, Ipv4Addr)> {
+    home(interfaces, routes, neighbors)
+        .iter()
+        .filter(|net| net.router.is_none())
+        .filter_map(|net| {
+            let link = interfaces
+                .iter()
+                .find(|interface| interface.address == net.address)?
+                .link;
+            Some((net.address, route_in(net, link, routes)?.gateway))
+        })
+        .collect()
+}
+
+/// Has the system learn the hardware address of each router of a network
+/// at home it does not know it of, as right after waking, by sending that
+/// router one empty datagram, and waits `PAIRING_ROUTER_WAIT_MS` for it.
+pub fn resolve_routers() {
+    // A test never sends into the network it runs in.
+    if cfg!(test) {
+        return;
+    }
+    let (interfaces, routes, neighbors) = system::read();
+    let mut sent = false;
+    for (from, router) in unresolved(&interfaces, &routes, &neighbors) {
+        if let Ok(socket) = UdpSocket::bind((from, 0)) {
+            sent |= socket.send_to(&[], (router, DISCARD_PORT)).is_ok();
+        }
+    }
+    if sent {
+        std::thread::sleep(std::time::Duration::from_millis(PAIRING_ROUTER_WAIT_MS));
+    }
+}
+
+/// The discard port, which a datagram may go to without doing anything.
+pub(super) const DISCARD_PORT: u16 = 9;
+
 /// An address in a range no network routes, to find the one this device
 /// sends from toward the internet without sending anything.
-const OUTSIDE: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1)), 9);
+const OUTSIDE: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1)), DISCARD_PORT);
 
 /// The address this device sends from to reach `to`, found without sending
 /// anything.
@@ -717,6 +767,24 @@ mod tests {
         assert_eq!(home(&interfaces, &routes, &neighbors)[0].router, None);
         // A link between two devices is none at home.
         assert!(home(&[interface(1, [192, 168, 1, 30], 31)], &routes, &[]).is_empty());
+    }
+
+    #[test]
+    fn a_router_the_system_does_not_know_yet_is_the_one_to_ask() {
+        let interfaces = [
+            interface(1, [192, 168, 1, 30], 24),
+            interface(2, [10, 0, 0, 7], 8),
+        ];
+        let routes = [route(1, [192, 168, 1, 1]), route(2, [10, 0, 0, 1])];
+        let neighbors = [Neighbor {
+            link: 1,
+            address: Ipv4Addr::new(192, 168, 1, 1),
+            hardware: ROUTER,
+        }];
+        assert_eq!(
+            unresolved(&interfaces, &routes, &neighbors),
+            [(Ipv4Addr::new(10, 0, 0, 7), Ipv4Addr::new(10, 0, 0, 1))]
+        );
     }
 
     #[test]
