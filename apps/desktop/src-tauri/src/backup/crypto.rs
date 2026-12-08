@@ -37,11 +37,11 @@ const MAGIC_V2: &[u8; 8] = b"VTENC02\n";
 const MAGIC_V3: &[u8; 8] = b"VTENC03\n";
 const AAD_V2: &[u8] = b"vaultime-cloud-backup-v2";
 const AAD_V3: &[u8] = b"vaultime-cloud-backup-v3\n";
-const TAG_BYTES: usize = 16;
+pub(super) const TAG_BYTES: usize = 16;
 const CHUNK_INDEX_BYTES: usize = 8;
-const V2_NONCE_BYTES: usize = 24;
+pub(super) const V2_NONCE_BYTES: usize = 24;
 const V2_NONCE_PREFIX_BYTES: usize = V2_NONCE_BYTES - CHUNK_INDEX_BYTES;
-const LAST_CHUNK: u8 = 1;
+pub(super) const LAST_CHUNK: u8 = 1;
 /// Derives the key that names artwork from the backup key.
 const ARTWORK_ID_LABEL: &[u8] = b"vaultime artwork id v1";
 const KEY_CHECK_LABEL: &[u8] = b"vaultime key check v1";
@@ -341,7 +341,7 @@ fn decrypt_chunks(
     output.flush().map_err(io)
 }
 
-fn nonce<const N: usize>(prefix: &[u8], index: u64) -> [u8; N] {
+pub(super) fn nonce<const N: usize>(prefix: &[u8], index: u64) -> [u8; N] {
     let mut nonce = [0_u8; N];
     let split = N - CHUNK_INDEX_BYTES;
     nonce[..split].copy_from_slice(&prefix[..split]);
@@ -355,7 +355,7 @@ fn aad(prefix: &[u8], flags: u8) -> Vec<u8> {
     aad
 }
 
-fn write_chunk(
+pub(super) fn write_chunk(
     output: &mut impl Write,
     flags: u8,
     plaintext_len: usize,

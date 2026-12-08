@@ -762,6 +762,10 @@ pub const PAIRING_STAGING_DIR: &str = if cfg!(debug_assertions) {
 /// Backups of a PC kept in the sync folder, older ones are deleted. Same as
 /// `SYNC_BACKUP_KEEP` in `lib/constants.ts`.
 pub const SYNC_BACKUP_KEEP: usize = 3;
+/// Smallest size a sealed head in an encrypted sync folder is padded to,
+/// and from there to the next power of two, so heads tell nothing of how
+/// many images a backup lists until it lists hundreds.
+pub const SYNC_HEAD_MIN_BYTES: u64 = 16 * 1024;
 /// How long a backup in the sync folder waits for images it lists that a
 /// sync service has not brought yet, from when this PC first found them
 /// missing. After that it merges or restores without them.

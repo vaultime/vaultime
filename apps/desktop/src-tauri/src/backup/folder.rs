@@ -13,6 +13,12 @@
 //! merges through the player and its newer ones by themselves, as long as
 //! they need no choice of the player.
 
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the sealed writer of the next step uses it")
+)]
+mod seal;
+
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
