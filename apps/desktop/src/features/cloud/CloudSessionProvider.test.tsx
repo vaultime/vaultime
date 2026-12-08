@@ -134,6 +134,18 @@ describe("the daily cloud backup", () => {
     expect(seen.current?.writerMoved).toBeNull();
   });
 
+  it("clears a merge failure after success", async () => {
+    vi.mocked(cloudMergeDue).mockRejectedValueOnce({ kind: "offline", message: "could not reach the cloud server." });
+    const { seen, element } = watch();
+    start({ cloud_backup: "true" }, true, element);
+    await waitUntil(() => expect(seen.current?.autoMergeError).toBe("Could not reach the cloud server."));
+    await act(async () => {
+      await seen.current!.setAutoBackup(false);
+      await seen.current!.setAutoBackup(true);
+    });
+    await waitUntil(() => expect(seen.current?.autoMergeError).toBeNull());
+  });
+
   it("runs one check at a time, which a check meanwhile joins", async () => {
     let finish = () => {};
     vi.mocked(cloudMergeDue).mockImplementationOnce(() => new Promise((resolve) => (finish = () => resolve([]))));

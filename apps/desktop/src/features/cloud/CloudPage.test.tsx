@@ -81,6 +81,7 @@ function renderPage(
     homeNetwork: null,
     autoBackup: true,
     autoBackupError: null,
+    autoMergeError: null,
     setAutoBackup: vi.fn(),
     listBackups: vi.fn(async () => [backup]),
     listDevices: vi.fn(async () => []),
@@ -338,6 +339,11 @@ describe("the list of cloud backups", () => {
     fireEvent.click(screen.getByRole("button", { name: "Back up now" }));
     expect(await screen.findByText("Wait at least 15 minutes between cloud backups")).toBeTruthy();
     await waitFor(() => expect(listBackups).toHaveBeenCalledTimes(2));
+  });
+
+  it("shows why the merge failed", () => {
+    renderPage(cloudBackup("this-pc"), restored(null), { autoMergeError: "Could not reach the cloud server." });
+    expect(screen.getByText(/backups of your other PCs failed: Could not reach the cloud server/)).toBeTruthy();
   });
 
   it("says why this PC is no longer signed in once the server ended its sign-in", () => {

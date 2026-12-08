@@ -91,6 +91,8 @@ export interface CloudState {
   autoBackup: boolean;
   /** Why the last automatic backup failed, until one succeeds. */
   autoBackupError: string | null;
+  /** Why the last automatic merge from the cloud failed, until one succeeds. */
+  autoMergeError: string | null;
   /** Counts the automatic backups this run uploaded, so a list of backups on screen reads again. */
   autoUploads: number;
   /** Whether the sign-in ended while this PC used it, until it signs in again or the player signs out. */
@@ -146,6 +148,7 @@ export class CloudStore {
       writerMoved: null,
       autoBackup: settings.autoBackup,
       autoBackupError: null,
+      autoMergeError: null,
       autoUploads: 0,
       signInEnded: false,
       waitingMerges: [],
@@ -301,7 +304,10 @@ export class CloudStore {
       if (JSON.stringify(waiting) !== JSON.stringify(this.state.waitingMerges)) {
         this.setFor(generation, { waitingMerges: waiting });
       }
+      this.setFor(generation, { autoMergeError: null });
     } catch (error) {
+      // The next check tries again, as the automatic backup does.
+      this.setFor(generation, { autoMergeError: describeError(error) });
       void warn(`automatic merge from the cloud failed: ${describeError(error)}`);
     }
     if (!this.state.autoBackup || !this.state.account) return;
@@ -406,7 +412,13 @@ export class CloudStore {
   /** A new sign-in starts without what the one before left. */
   private async signedInAnew() {
     this.generation += 1;
-    this.set({ writerMoved: null, autoBackupError: null, waitingMerges: [], signInEnded: false });
+    this.set({
+      writerMoved: null,
+      autoBackupError: null,
+      autoMergeError: null,
+      waitingMerges: [],
+      signInEnded: false,
+    });
     await this.readAccount();
   }
 
@@ -484,6 +496,7 @@ export class CloudStore {
       oldAccount: null,
       writerMoved: null,
       autoBackupError: null,
+      autoMergeError: null,
       waitingMerges: [],
       homeNetwork: null,
       signInEnded: false,

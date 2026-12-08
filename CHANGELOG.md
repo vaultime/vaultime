@@ -68,6 +68,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **The server keeps less about wrong passwords.** It no longer keeps when the last wrong password for an account name came, only when the count began and how long the next try waits.
 - **A keychain that cannot be read says so.** While the system's keychain could not be read, a server whose own certificate you trusted looked as if you never had, and Connect offered to trust a certificate again. Vaultime now says that the keychain could not be read.
 - **A keychain that fails no longer signs you out.** When the keychain did not take the tokens a renewal of the sign-in brought, the device went back to the ones before, which the server takes for only half a minute after a renewal, and signed itself out. Vaultime now renews only while the keychain takes writes, and uses tokens the keychain still did not take while it runs, writing them again at each cloud call.
+- **A failed merge from the cloud shows.** When bringing in the newer cloud backups of your other devices failed, only the log said so. The Cloud page now says why, as for the automatic backup, until one gets through.
 
 ### Backups
 

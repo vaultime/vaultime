@@ -35,6 +35,7 @@ export function CloudPage() {
     account,
     autoBackup,
     autoBackupError,
+    autoMergeError,
     autoUploads,
     deleteBackup,
     getStorage,
@@ -434,6 +435,11 @@ export function CloudPage() {
               {autoBackup && autoBackupError && !writerMoved && (
                 <Notice tone="warning" className="my-4">
                   The last automatic backup failed: {autoBackupError}
+                </Notice>
+              )}
+              {autoMergeError && (
+                <Notice tone="warning" className="my-4">
+                  Bringing in the newer backups of your other {ANY_DEVICE}s failed: {autoMergeError}
                 </Notice>
               )}
 

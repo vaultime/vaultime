@@ -52,6 +52,8 @@ export interface CloudSessionContextValue {
   autoBackup: boolean;
   /** Why the last automatic backup failed, until one succeeds. */
   autoBackupError: string | null;
+  /** Why the last automatic merge from the cloud failed, until one succeeds. */
+  autoMergeError: string | null;
   /** Counts the automatic backups this run uploaded, so a list of backups on screen reads again. */
   autoUploads: number;
   /** Whether the sign-in ended while this PC used it, until it signs in again. */
