@@ -84,7 +84,7 @@ libc = "0.2"
 libloading = "0.9"
 # Already in the build through keyring, to read a secret only while the
 # Secret Service holds it unlocked.
-secret-service = { version = "5", features = ["crypto-rust"] }
+secret-service = { version = "6", features = ["crypto-rust"] }
 x11rb = { version = "0.14", features = ["res", "screensaver", "xinput"] }
 zbus = "5"
 
@@ -112,14 +112,14 @@ security-framework = "3"
 # Already in the build through Tauri, for the webview's memory in the tray.
 webview2-com = "0.39"
 # Already in the build through Tauri, for the shell's shortcut interfaces.
-windows = { version = "0.62", features = [
+windows = { version = "0.101", features = [
     "Win32_Storage_FileSystem",
     "Win32_System_Com",
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }
-windows-registry = "0.100"
-windows-sys = { version = "0.61", features = [
+windows-registry = "0.101"
+windows-sys = { version = "0.101", features = [
     "Wdk_System_SystemInformation",
     "Win32_Devices_HumanInterfaceDevice",
     "Win32_Foundation",
