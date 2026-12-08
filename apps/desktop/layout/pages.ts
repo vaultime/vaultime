@@ -396,30 +396,35 @@ async function tellEnvironment(page: Page, size: Size) {
   }, values);
 }
 
-/** How many stops of the keyboard a page is walked through at most: its bars and the start of its content. */
-const FOCUS_STOPS = 40;
+/** How many stops of the keyboard a page is walked through at most. A page with more fails, so none is walked only in part. */
+const FOCUS_STOPS = 400;
 /** Every page has at least this many: the places of its rail or tabs and its search. */
 const FOCUS_MIN_STOPS = 5;
 /** Marks the elements the walk met, so it ends where the focus comes round again. */
 const MET = "data-layout-met";
 
 /**
- * Walks the page with Tab, as a player with a keyboard does, and fails for
- * a stop that shows nothing of the focus (see `focusStop`).
+ * Walks the whole page with Tab, as a player with a keyboard does, until the
+ * focus comes round again, and fails for a stop that shows nothing of the
+ * focus (see `focusStop`).
  */
 export async function checkFocus(page: Page, path: string, text: string, size: Size) {
   await page.setViewportSize({ width: size.width, height: size.height });
   const errors = await openStill(page, path, text);
   const unseen: string[] = [];
   let met = 0;
-  for (let stop = 0; stop < FOCUS_STOPS; stop++) {
+  let round = false;
+  for (let stop = 0; stop < FOCUS_STOPS && !round; stop++) {
     await page.keyboard.press("Tab");
     const seen = await page.evaluate(focusStop, MET);
     if (!seen) continue;
-    if (seen === "again") break;
-    met++;
-    if (!seen.shows) unseen.push(seen.name);
+    if (seen === "again") round = true;
+    else {
+      met++;
+      if (!seen.shows) unseen.push(seen.name);
+    }
   }
+  expect.soft(round, `the focus came round within ${FOCUS_STOPS} stops`).toBe(true);
   expect.soft(met, "stops of the keyboard").toBeGreaterThanOrEqual(FOCUS_MIN_STOPS);
   expect.soft(unseen, `keyboard stops that show no focus at ${size.name}`).toEqual([]);
   expect.soft(errors, "errors the page logged").toEqual([]);
