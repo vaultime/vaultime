@@ -12,7 +12,7 @@
 //! take. A guest's sync waits for the one before it of the same guest to
 //! merge.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::net::{IpAddr, SocketAddr, TcpStream};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, PoisonError};
@@ -308,6 +308,9 @@ fn serve_sync(
         .collect();
     let device_id = pin.borrow().device_id.clone();
     let mut syncing: Option<Turn<Key>> = None;
+    // A first message someone recorded and sent again gets this far, but
+    // never past the guest's first frame.
+    let proven = Cell::new(false);
     let served = sync::serve(
         &mut channel,
         &Hello { addresses },
@@ -315,6 +318,7 @@ fn serve_sync(
             // Only now did the guest prove itself, so only now does it count,
             // with the time a whole sync may take, its wait for a turn too.
             proving.proven()?;
+            proven.set(true);
             // Its turn lasts through the merge and its note, so the next sync
             // of it, like the one after a phone's read, names what that merge
             // took in.
@@ -339,6 +343,10 @@ fn serve_sync(
     )
     .map(sync::Exchange::split);
     drop(channel);
+    // Nothing of a connection that never proved itself reaches the pin.
+    if !proven.get() {
+        return served.and_then(|(_, went)| went);
+    }
     let pin = pin.into_inner();
     let merged = match &served {
         Ok((Some(_), _)) => paired::merge_received(

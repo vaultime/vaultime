@@ -659,6 +659,42 @@ fn a_sync_without_the_gate_of_an_answer_ends_before_the_host_reads_its_key() {
 }
 
 #[test]
+fn unproven_connection_leaves_pin() {
+    let (host, guest, listener) = paired([22; 32]);
+    let SocketAddr::V4(at) = listener.local_addr().unwrap() else {
+        unreachable!("a loopback address of IPv4");
+    };
+    pins::update(&host.local.app.app_dir, |pins| {
+        for pin in &mut pins.devices {
+            pin.last_sync = Some("2026-12-01T10:00:00Z".into());
+            pin.last_error = Some("An earlier note.".into());
+        }
+    })
+    .unwrap();
+    let before = pins::load(&host.local.app.app_dir).unwrap();
+    host.act();
+    host::give_test_ticket(at, &guest.public());
+    let key = super::find::FindKey::new(&host.public(), &guest.public());
+    let gate = key.gate(&look::test_answered(at));
+    thread::scope(|scope| {
+        let served = scope.spawn(|| {
+            host.act();
+            let (stream, _) = listener.accept().unwrap();
+            let place = host::handshake_place(host::test_sender()).unwrap();
+            host::serve(stream, &host.local, place)
+        });
+        // As a first message sent again, whose sender holds no key to go
+        // on with: the handshake ends on the host's side, then nothing.
+        let stream = TcpStream::connect(at).unwrap();
+        let opening = Opening::sync(gate);
+        let channel = wire::dial(stream, &opening, &guest.key, Some(&host.public()), None);
+        drop(channel.unwrap());
+        assert!(served.join().unwrap().is_err());
+    });
+    assert_eq!(pins::load(&host.local.app.app_dir).unwrap(), before);
+}
+
+#[test]
 fn a_host_whose_store_stays_locked_says_so_on_the_pin_of_the_guest_it_answered() {
     let (host, guest, listener) = paired([18; 32]);
     let SocketAddr::V4(at) = listener.local_addr().unwrap() else {
