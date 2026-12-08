@@ -21,9 +21,7 @@ use log::{info, warn};
 use serde::Serialize;
 use zeroize::Zeroizing;
 
-use super::merge::{
-    self, FromCloud, GameChoice, MergePreview, MergeSummary, Retry, Standing, instant,
-};
+use super::merge::{self, FromCloud, GameChoice, MergePreview, MergeSummary, Retry, Standing};
 use super::remote::{self, CLOUD_STAGING_DIR, Cloud, PC_NAME_FIELD, RemoteBackupRecord};
 use super::{cleanup_staging_dir, crypto, load_and_validate_manifest};
 use crate::AppContext;
@@ -121,6 +119,8 @@ fn cloud_pcs(
         .into_iter()
         .map(|device| (device.id.clone(), device))
         .collect();
+    // The server lists the backup it took last first, whatever its clock
+    // said, so the first of each PC is its newest.
     let mut newest: HashMap<&str, &RemoteBackupRecord> = HashMap::new();
     for backup in backups.iter().filter(|backup| backup.status == "complete") {
         // A PC never seen here whose backup tells nothing goes by its tag.
@@ -130,10 +130,7 @@ fn cloud_pcs(
         if device == this {
             continue;
         }
-        let entry = newest.entry(device).or_insert(backup);
-        if instant(&backup.uploaded_at) > instant(&entry.uploaded_at) {
-            *entry = backup;
-        }
+        newest.entry(device).or_insert(backup);
     }
     let mut pcs: Vec<CloudPc> = newest
         .into_iter()
@@ -523,8 +520,9 @@ mod tests {
         }
     }
 
+    /// Backups as the server lists them, the one it took last first.
     fn backups() -> Vec<RemoteBackupRecord> {
-        vec![
+        let mut listed = vec![
             record(
                 "older",
                 Some("laptop"),
@@ -560,7 +558,35 @@ mod tests {
                 "2026-10-19T08:00:01Z",
                 None,
             ),
-        ]
+        ];
+        listed.sort_by(|a, b| b.uploaded_at.cmp(&a.uploaded_at));
+        listed
+    }
+
+    #[test]
+    fn newest_is_last_taken() {
+        let db = database();
+        ledger::act_as(Some(&ledger::test_pc("device")));
+        // The server took the older one while its clock ran a day ahead.
+        let listed = [
+            record(
+                "newest",
+                Some("laptop"),
+                "2026-10-19T10:00:00Z",
+                "2026-10-19T10:01:00Z",
+                None,
+            ),
+            record(
+                "older",
+                Some("laptop"),
+                "2026-10-18T10:00:00Z",
+                "2026-10-20T10:01:00Z",
+                None,
+            ),
+        ];
+        let pcs = cloud_pcs(&db, &listed, &[], &names()).unwrap();
+        assert_eq!(pcs[0].backup_id, "newest");
+        ledger::act_as(None);
     }
 
     #[test]
@@ -619,9 +645,13 @@ mod tests {
         let laptop = |merged: &str, sequence: Option<i64>| {
             settings::set_setting(&db, MERGED_BACKUPS_SETTING, merged).unwrap();
             let mut backups = backups();
-            backups[1].writer_key = sequence.map(|_| "key".to_owned());
-            backups[1].head_sequence = sequence;
-            backups[1].head_hash = sequence.map(|_| "hash".to_owned());
+            let newest = backups
+                .iter_mut()
+                .find(|backup| backup.id == "newest")
+                .unwrap();
+            newest.writer_key = sequence.map(|_| "key".to_owned());
+            newest.head_sequence = sequence;
+            newest.head_hash = sequence.map(|_| "hash".to_owned());
             cloud_pcs(&db, &backups, &[Zeroizing::new(KEY)], &names())
                 .unwrap()
                 .remove(0)

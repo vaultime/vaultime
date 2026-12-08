@@ -582,13 +582,12 @@ pub fn back_up_if_due(
     let listed = list_backups(&cloud)?;
     let known = Known::of(db, &online.key)?;
     let in_account = in_account(&listed, &known);
-    let newest = listed
-        .iter()
-        .filter(|backup| {
-            backup.status == "complete"
-                && source_of(backup).is_some_and(|pc| known.tags().names(pc, &this))
-        })
-        .max_by_key(|backup| instant(&backup.uploaded_at));
+    // The server lists the backup it took last first, whatever its clock
+    // said.
+    let newest = listed.iter().find(|backup| {
+        backup.status == "complete"
+            && source_of(backup).is_some_and(|pc| known.tags().names(pc, &this))
+    });
     let last: Option<Uploaded> = settings::get_setting(db, CLOUD_UPLOADED_SETTING)?
         .and_then(|stored| serde_json::from_str(&stored).ok());
     let fingerprint = fingerprint::of_upload(db, asset_manager.cache_dir(), &in_account)?;
