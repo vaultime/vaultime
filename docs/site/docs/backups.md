@@ -159,7 +159,7 @@ The first backup after the move uploads every image again, as the account's new 
 - Artwork is stored once per account, so unchanged covers are not uploaded again. A merge downloads only the images it takes in.
 - **Restore** on a backup works like a local restore, after you confirm.
 - **Your devices** lists every PC and phone signed in to your account, by the name you gave it. A PC from a version before 0.7 shows as Vaultime Windows Desktop or Vaultime Linux Desktop. **Remove** signs out a device you no longer use and frees its place, and its backups stay.
-- **Change password** asks for the current password and a new one. **Sign out my other PCs** is on by default, so a password that got out stops working everywhere else. Your backups stay as they are.
+- **Change password** asks for the current password and a new one. The server checks the current password and counts a wrong one like a wrong sign-in, so whoever reaches your unlocked PC cannot set a new one. **Sign out my other PCs** is on by default, so a password that got out stops working everywhere else. Your backups stay as they are.
 - When another copy of Vaultime backs up as this PC, as after you copied the data folder of an earlier Vaultime to a new PC, the server turns this PC's backups away and the Cloud page says so. **This is the PC I use** takes its place back, and from then on the server turns the other copy away.
 
 ### Space and rotation

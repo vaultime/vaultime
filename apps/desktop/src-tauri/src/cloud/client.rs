@@ -28,6 +28,8 @@ const SIGNATURE_HEADER: &str = "vaultime-signature";
 const WRITER_MOVED: &str = "writer_moved";
 /// The code of a backup the server refuses as too soon after the last.
 pub(crate) const TOO_SOON: &str = "too_soon";
+/// The code of a change of keys whose current password is wrong.
+const WRONG_PASSWORD: &str = "wrong_password";
 
 /// The client of the server this device reached last, with the checks it
 /// made for it, so the next requests there reuse its connections and the
@@ -109,6 +111,8 @@ impl Refusal {
             VaultimeError::WriterMoved(self.message)
         } else if self.code.as_deref() == Some(TOO_SOON) {
             VaultimeError::Busy(self.message)
+        } else if self.code.as_deref() == Some(WRONG_PASSWORD) {
+            VaultimeError::Invalid(format!("{}.", self.message))
         } else {
             VaultimeError::Cloud(self.message)
         }

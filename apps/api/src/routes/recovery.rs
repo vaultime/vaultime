@@ -3,7 +3,9 @@
 
 //! A new password, with the recovery key or from a signed-in device, and a
 //! new recovery key. Every change is signed by the account's signing key,
-//! which only an app that opened the account key holds.
+//! which only an app that opened the account key holds. One from a device
+//! also proves the current password, so whoever reaches an unlocked device
+//! cannot lock its owner out.
 
 use std::net::SocketAddr;
 
@@ -23,11 +25,19 @@ use crate::challenges::{
 };
 use crate::error::{AppError, AppResult};
 use crate::failures;
-use crate::keys::{LoginKind, check_wrap, login_hash, same_hash, sign_in_name};
+use crate::keys::{LoginKind, check_key_id, check_wrap, login_hash, same_hash, sign_in_name};
 use crate::limits::client_key;
 use crate::models::{
-    ChallengeResponse, NewPasswordRequest, NewRecoveryKeyRequest, RecoverRequest, RecoveryResponse,
+    ChallengeResponse, DeviceNewPasswordRequest, KeyChangeProof, NewPasswordRequest,
+    NewRecoveryKeyRequest, RecoverRequest, RecoveryResponse,
 };
+
+/// Why a change of keys whose current password is wrong is refused.
+const WRONG_PASSWORD: &str = "the current password is wrong";
+
+/// Why a change of keys that wraps another key than the account's is refused.
+const OTHER_KEY: &str =
+    "this device holds another key than the account's, so sign out and sign in again";
 
 /// A challenge for a change the device is about to sign.
 pub async fn challenge(
@@ -113,27 +123,107 @@ pub async fn recovered_password(
     )
     .await?;
     let mut tx = state.db.begin().await?;
-    set_password(&mut tx, &signed, &payload, None).await?;
+    set_password(&mut tx, &signed, &payload, None, None).await?;
     tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// Sets a new password from a signed-in device. The device's own session
-/// stays, the others end when the player asks for it.
+/// Sets a new password from a signed-in device that proves the current
+/// one. The device's own session stays, the others end when the player asks
+/// for it.
 pub async fn new_password(
     session: DeviceSession,
     State(state): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
     method: Method,
     uri: Uri,
     headers: HeaderMap,
     body: Bytes,
 ) -> AppResult<StatusCode> {
-    let payload: NewPasswordRequest = parse(&body)?;
+    let payload: DeviceNewPasswordRequest = parse(&body)?;
     let signed = signed_by_session(&state.db, &session, &headers, (&method, &uri), &body).await?;
+    let current =
+        CurrentPassword::counted(&state, peer, &headers, session.account_id, &payload.proof)
+            .await?;
     let mut tx = state.db.begin().await?;
-    set_password(&mut tx, &signed, &payload, Some(session.family_id)).await?;
+    set_password(
+        &mut tx,
+        &signed,
+        &payload.password,
+        Some(session.family_id),
+        Some(&current),
+    )
+    .await?;
     tx.commit().await?;
+    current.passed(&state).await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// The current password a change of keys from a device proves, counted as
+/// a sign-in try at the account's name before it is checked, as a sign-in
+/// is.
+struct CurrentPassword {
+    presented: String,
+    key_id: String,
+    name: String,
+    client: String,
+}
+
+impl CurrentPassword {
+    async fn counted(
+        state: &AppState,
+        peer: SocketAddr,
+        headers: &HeaderMap,
+        account_id: Uuid,
+        proof: &KeyChangeProof,
+    ) -> AppResult<Self> {
+        // Before the try counts, as for a sign-in.
+        let presented = login_hash(&LoginKind::Password, &proof.current_login_key)?;
+        check_key_id(&proof.key_id)?;
+        let name =
+            sqlx::query_scalar::<_, String>("SELECT username FROM cloud_accounts WHERE id = $1")
+                .bind(account_id)
+                .fetch_one(&state.db)
+                .await?;
+        let client = client_key(&state.config, peer, headers);
+        let limits = &state.limits;
+        if !limits.auth_by_client.allow(&client) || !limits.try_sign_in(&name, &client) {
+            return Err(AppError::too_many_requests());
+        }
+        failures::attempt(&state.db, &failures::name_key(&name)).await?;
+        Ok(Self {
+            presented,
+            key_id: proof.key_id.trim().to_ascii_lowercase(),
+            name,
+            client,
+        })
+    }
+
+    /// Checks the password and the key against the account's keys, which
+    /// `tx` reads after it took the account's lock.
+    async fn check(&self, tx: &mut Transaction<'_, Postgres>, account_id: Uuid) -> AppResult<()> {
+        let (login_hash, key_id) = sqlx::query_as::<_, (String, String)>(
+            "SELECT login_hash, key_id FROM cloud_account_keys WHERE account_id = $1",
+        )
+        .bind(account_id)
+        .fetch_one(&mut **tx)
+        .await?;
+        if !same_hash(&login_hash, &self.presented) {
+            return Err(AppError::wrong_password(WRONG_PASSWORD));
+        }
+        if !key_id.eq_ignore_ascii_case(&self.key_id) {
+            return Err(AppError::conflict(OTHER_KEY));
+        }
+        Ok(())
+    }
+
+    /// Forgets the tries at the name once the change went through, as a
+    /// right password at a sign-in does.
+    async fn passed(&self, state: &AppState) -> AppResult<()> {
+        failures::forget(&state.db, &failures::name_key(&self.name)).await?;
+        state.limits.signed_in(&self.name, &self.client);
+        Ok(())
+    }
 }
 
 /// Replaces the recovery key from a signed-in device, as when the saved one
@@ -178,6 +268,7 @@ async fn set_password(
     signed: &Signed,
     payload: &NewPasswordRequest,
     keep: Option<Uuid>,
+    current: Option<&CurrentPassword>,
 ) -> AppResult<()> {
     payload.kdf.check()?;
     let login = login_hash(&LoginKind::Password, &payload.login_key)?;
@@ -186,6 +277,9 @@ async fn set_password(
     // Also waits for refreshes of this account to finish, so signing the
     // others out sees the tokens they just handed out.
     signed.hold(tx, Lock::Update).await?;
+    if let Some(current) = current {
+        current.check(tx, account_id).await?;
+    }
     sqlx::query(
         "UPDATE cloud_account_keys
          SET kdf_salt = $2, kdf_memory_kib = $3, kdf_passes = $4, kdf_lanes = $5,
@@ -418,6 +512,7 @@ mod tests {
         // nothing here.
         let foreign = challenge_of(other.clone()).await;
         let (body, login_key) = new_password("anna again", true);
+        let body = anna.proven(body, &anna.login_key());
         let signature = ben.sign_change(&foreign, "POST", "/v2/account/password", &body);
         let (status, _) = server
             .send_signed(
@@ -505,7 +600,8 @@ mod tests {
         let challenge = begun["challenge"].as_str().unwrap();
         let path = "/v2/account/password";
 
-        let (body, _) = new_password("anna kept", false);
+        let (body, kept) = new_password("anna kept", false);
+        let body = anna.proven(body, &anna.login_key());
         let (status, _) = server.change(&anna, &desk, Method::POST, path, &body).await;
         assert_eq!(status, StatusCode::NO_CONTENT);
         let devices = |token: String| {
@@ -535,6 +631,7 @@ mod tests {
         assert_eq!(status, StatusCode::FORBIDDEN, "begun with the old password");
 
         let (body, _) = new_password("anna alone", true);
+        let body = anna.proven(body, &kept);
         let (status, _) = server.change(&anna, &desk, Method::POST, path, &body).await;
         assert_eq!(status, StatusCode::NO_CONTENT);
         assert_eq!(devices(phone).await, StatusCode::UNAUTHORIZED);
@@ -597,6 +694,7 @@ mod tests {
         .await
         .unwrap();
         let (body, _) = new_password("anna alone", true);
+        let body = anna.proven(body, &anna.login_key());
         let change = server.change(&anna, &desk, Method::POST, "/v2/account/password", &body);
         let finish = async {
             tokio::time::sleep(std::time::Duration::from_millis(300)).await;
@@ -632,6 +730,55 @@ mod tests {
     }
 
     #[sqlx::test]
+    async fn device_password_needs_proof(db: PgPool) {
+        let server = Server::new(db.clone());
+        let (anna, desk) = signed_up(&server, "anna").await;
+        let path = "/v2/account/password";
+        let (body, next) = new_password("anna again", false);
+        let tries = || {
+            sqlx::query_scalar::<_, i32>("SELECT failures FROM cloud_sign_in_failures")
+                .fetch_optional(&db)
+        };
+
+        // A wrong password is refused and counts like a wrong sign-in.
+        let wrong = anna.proven(body.clone(), &NewAccount::new("ben").login_key());
+        let (status, answer) = server
+            .change(&anna, &desk, Method::POST, path, &wrong)
+            .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{answer}");
+        assert_eq!(
+            error_of(&answer),
+            ("wrong_password", "the current password is wrong")
+        );
+        assert_eq!(tries().await.unwrap(), Some(1));
+        // So does a wrap of another key than the account's.
+        let mut other = anna.proven(body.clone(), &anna.login_key());
+        other["key_id"] = NewAccount::new("ben").body()["key_id"].clone();
+        let (status, answer) = server
+            .change(&anna, &desk, Method::POST, path, &other)
+            .await;
+        assert_eq!(status, StatusCode::CONFLICT, "{answer}");
+        let mut without = body.clone();
+        without["key_id"] = anna.body()["key_id"].clone();
+        let (status, _) = server
+            .change(&anna, &desk, Method::POST, path, &without)
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "a proof is needed");
+        let (status, _) = server.log_in("anna", &next).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "the password stayed");
+
+        // The right one changes it and gives the tries back.
+        let right = anna.proven(body, &anna.login_key());
+        let (status, answer) = server
+            .change(&anna, &desk, Method::POST, path, &right)
+            .await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{answer}");
+        assert_eq!(tries().await.unwrap(), None);
+        let (status, _) = server.log_in("anna", &next).await;
+        assert_eq!(status, StatusCode::OK);
+    }
+
+    #[sqlx::test]
     async fn key_changes_count_generation(db: PgPool) {
         let server = Server::new(db.clone());
         let (anna, desk) = signed_up(&server, "anna").await;
@@ -657,6 +804,7 @@ mod tests {
         );
 
         let (body, _) = new_password("anna again", false);
+        let body = anna.proven(body, &anna.login_key());
         let (status, _) = server
             .change(&anna, &desk, Method::POST, "/v2/account/password", &body)
             .await;

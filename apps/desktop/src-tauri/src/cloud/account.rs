@@ -148,6 +148,42 @@ impl NewPassword {
     }
 }
 
+/// What proves to the server that the player knows the current password
+/// and that a change of keys wraps the account's key.
+#[derive(Serialize)]
+struct Proof {
+    current_login_key: String,
+    key_id: String,
+}
+
+impl Proof {
+    /// The proof of `password`, stretched as the server says the account's
+    /// current password is.
+    fn of(online: &Online, password: &str) -> Result<Self> {
+        let username = online.tokens().username;
+        let wire: KdfWire = online.server.call(
+            Method::POST,
+            "/v2/auth/params",
+            None,
+            Some(&json!({ "username": username })),
+        )?;
+        let keys = stretch(password, &KdfSettings::from_wire(&wire)?)?;
+        Ok(Self {
+            current_login_key: hex::encode(&keys.login_key),
+            key_id: online.key.key_id(),
+        })
+    }
+}
+
+/// A change of keys with its proof.
+#[derive(Serialize)]
+struct Proven<T: Serialize> {
+    #[serde(flatten)]
+    change: T,
+    #[serde(flatten)]
+    proof: Proof,
+}
+
 /// Why a new password would be easy to guess, if it would.
 pub fn new_password_problem(password: &str) -> Option<String> {
     let mut chars: Vec<char> = password.chars().collect();
@@ -496,25 +532,16 @@ pub fn recover(
     open_and_register(&server, &signed_in, &keys, &settings, device)
 }
 
-/// Sets a new password from this signed-in device, after the current one is
-/// checked with the server. With `sign_out_others`, every other device
+/// Sets a new password from this signed-in device, with the current one,
+/// which the server checks. With `sign_out_others`, every other device
 /// signs in again.
 pub fn change_password(current: &str, new: &str, sign_out_others: bool) -> Result<()> {
     let online = Online::open()?;
-    let username = online.tokens().username;
-    let (reply, keys, settings) =
-        log_in(&online.server, &username, current).map_err(|error| match error {
-            VaultimeError::Invalid(_) => {
-                VaultimeError::Invalid("the current password is wrong.".into())
-            }
-            other => other,
-        })?;
-    if AccountKey::open_password_wrap(&reply.password_wrap, &keys, &settings, &reply.key_id)
-        .is_none_or(|opened| opened != online.key)
-    {
-        return Err(foreign_key());
-    }
-    let body = NewPassword::of(new, &online.key, sign_out_others)?;
+    let change = NewPassword::of(new, &online.key, sign_out_others)?;
+    let body = Proven {
+        change,
+        proof: Proof::of(&online, current)?,
+    };
     online
         .change_once::<()>(
             Method::POST,
@@ -958,44 +985,46 @@ mod tests {
     }
 
     #[test]
-    fn a_new_password_needs_the_current_one_and_keeps_the_account_key() {
+    fn new_password_keeps_account_key() {
         let key = AccountKey::new().unwrap();
         let settings = KdfSettings::new().unwrap();
         let keys = stretch(PASSWORD, &settings).unwrap();
-        let login = json!({
-            "account_id": "account-1",
-            "challenge": "s1",
-            "password_wrap": key.wrap_with_password(&keys, &settings).unwrap(),
-            "key_id": key.key_id(),
-        });
         let wire = serde_json::to_string(&settings.wire()).unwrap();
         let (address, served) = serve(vec![
             ("200 OK", wire.clone()),
-            ("200 OK", login.to_string()),
             ("200 OK", r#"{"challenge":"c2"}"#.into()),
             ("204 No Content", String::new()),
             ("200 OK", wire),
+            ("200 OK", r#"{"challenge":"c3"}"#.into()),
             (
-                "401 Unauthorized",
-                r#"{"error":{"message":"invalid username or password"}}"#.into(),
+                "403 Forbidden",
+                r#"{"error":{"code":"wrong_password","message":"the current password is wrong"}}"#
+                    .into(),
             ),
         ]);
         signed_in(&address, &key);
         let new = "a whole new password, long";
         change_password(PASSWORD, new, true).unwrap();
         let error = change_password("not the password at all", new, true).unwrap_err();
+        assert_eq!(error.kind(), "invalid");
         assert!(error.to_string().contains("current password"), "{error}");
 
         let requests = served.join().unwrap();
-        assert_eq!(requests[1].json()["username"], "anna");
-        let body = requests[3].json();
+        assert_eq!(requests[0].json()["username"], "anna");
+        let body = requests[2].json();
         assert_eq!(body["sign_out_others"], true);
+        assert_eq!(body["current_login_key"], hex::encode(&keys.login_key));
+        assert_eq!(body["key_id"], key.key_id());
         opens_with(&body, new, &key);
         assert!(
-            requests[3]
+            requests[2]
                 .header("vaultime-signature")
                 .unwrap()
                 .starts_with("c2.")
+        );
+        assert_ne!(
+            requests[5].json()["current_login_key"],
+            body["current_login_key"]
         );
     }
 
@@ -1047,15 +1076,8 @@ mod tests {
         served.join().unwrap();
 
         let settings = KdfSettings::new().unwrap();
-        let keys = stretch(PASSWORD, &settings).unwrap();
-        let login = json!({
-            "challenge": "s2",
-            "password_wrap": key.wrap_with_password(&keys, &settings).unwrap(),
-            "key_id": key.key_id(),
-        });
         let (address, served) = serve(vec![
             ("200 OK", serde_json::to_string(&settings.wire()).unwrap()),
-            ("200 OK", login.to_string()),
             ("200 OK", r#"{"challenge":"c6"}"#.into()),
             lost(),
         ]);

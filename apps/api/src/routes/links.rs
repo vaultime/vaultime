@@ -557,10 +557,13 @@ mod tests {
         let changes = [
             (
                 "/v2/account/password",
-                json!({
-                    "kdf": anna.body()["kdf"], "login_key": NewAccount::new("again").login_key(),
-                    "password_wrap": "cc".repeat(72), "sign_out_others": true,
-                }),
+                anna.proven(
+                    json!({
+                        "kdf": anna.body()["kdf"], "login_key": NewAccount::new("again").login_key(),
+                        "password_wrap": "cc".repeat(72), "sign_out_others": true,
+                    }),
+                    &anna.login_key(),
+                ),
             ),
             (
                 "/v2/account/recovery",

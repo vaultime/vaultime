@@ -121,6 +121,14 @@ impl NewAccount {
         format!("{challenge}.{signature}")
     }
 
+    /// `body` with the login key of the current password `current` and this
+    /// account's key id, as a change of keys from a device proves them.
+    pub fn proven(&self, mut body: Value, current: &str) -> Value {
+        body["current_login_key"] = json!(current);
+        body["key_id"] = self.body["key_id"].clone();
+        body
+    }
+
     /// The signature of the sign-up as the app would make it.
     pub fn signature_of_body(&self) -> String {
         self.signature_as("vaultime signup v1")

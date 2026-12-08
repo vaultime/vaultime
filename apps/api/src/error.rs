@@ -41,6 +41,9 @@ pub enum AppError {
     },
     #[error("{0}")]
     TooManyRequests(String),
+    /// The current password a change of keys proves is not right.
+    #[error("{0}")]
+    WrongPassword(String),
     #[error("{0}")]
     Configuration(String),
     /// The message is only logged. Clients get a generic one.
@@ -88,6 +91,10 @@ impl AppError {
         }
     }
 
+    pub fn wrong_password(message: impl Into<String>) -> Self {
+        Self::WrongPassword(message.into())
+    }
+
     pub fn too_many_requests() -> Self {
         Self::TooManyRequests("too many attempts. Try again in a few minutes.".into())
     }
@@ -122,6 +129,7 @@ impl IntoResponse for AppError {
             Self::TooManyRequests(message) => {
                 (StatusCode::TOO_MANY_REQUESTS, "too_many_requests", message)
             }
+            Self::WrongPassword(message) => (StatusCode::FORBIDDEN, "wrong_password", message),
             Self::Configuration(detail) | Self::Internal(detail) => {
                 tracing::error!(error = %detail, "request failed");
                 (

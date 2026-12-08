@@ -81,6 +81,24 @@ pub struct NewPasswordRequest {
     pub sign_out_others: bool,
 }
 
+/// What a change of keys from a signed-in device proves: that its player
+/// knows the current password, and that the new wraps hold the account's
+/// key.
+#[derive(Debug, Deserialize)]
+pub struct KeyChangeProof {
+    pub current_login_key: String,
+    pub key_id: String,
+}
+
+/// A new password from a signed-in device.
+#[derive(Debug, Deserialize)]
+pub struct DeviceNewPasswordRequest {
+    #[serde(flatten)]
+    pub password: NewPasswordRequest,
+    #[serde(flatten)]
+    pub proof: KeyChangeProof,
+}
+
 /// A new recovery key for the account.
 #[derive(Debug, Deserialize)]
 pub struct NewRecoveryKeyRequest {
