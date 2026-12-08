@@ -25,7 +25,8 @@ use crate::db::connection::Database;
 use crate::error::VaultimeError;
 use crate::pairing::code::{self, ScanCode, TypedCode};
 use crate::pairing::device::{self, Local, PairedDevice, Synced};
-use crate::pairing::pins::{self, KnownNet, Role};
+use crate::pairing::net;
+use crate::pairing::pins::{self, Role};
 use crate::pairing::wire::{self, Key, Pattern};
 use crate::pairing::{Reading, own_key_noted, pair};
 
@@ -146,21 +147,23 @@ fn join(
     host: Option<&Key>,
     psk: &Key,
 ) -> Result<PairedDevice, VaultimeError> {
+    // The network it reaches the host from is the first one it looks for
+    // the host in.
+    let reachable =
+        device::reachable_from_home(addresses, &(local.networks)(), net::source_toward)?;
     // Before the dial, as the host gives the first frame only seconds.
     let own = own_key_noted(&local.app.app_dir, Reading::Pairing)?;
     let me = device::introduction(&local.db)?;
+    let dialable: Vec<_> = reachable.iter().map(|(address, _)| *address).collect();
     // The host's answer waits for the player.
     let (stream, dialed) = device::dial_any(
-        addresses,
+        &dialable,
         Duration::from_secs(PAIRING_APPROVE_SECS + PAIRING_IDLE_SECS),
     )?;
-    // The network it reaches the host from, the first one it looks for the
-    // host in.
-    let from = stream.local_addr().ok().map(|from| from.ip());
-    let met = (local.networks)()
+    let met = reachable
         .iter()
-        .find(|net| Some(std::net::IpAddr::V4(net.address)) == from)
-        .map(KnownNet::of);
+        .find(|(address, _)| *address == dialed)
+        .map(|(_, net)| *net);
     let opening = wire::Opening::pairing(pattern);
     let channel = wire::dial(stream, &opening, &own, host, Some(psk))?;
     let pin = pair::ask(channel, &me, dialed, met, &local.app.app_dir, &*local.db)?;

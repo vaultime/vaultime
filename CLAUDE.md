@@ -284,7 +284,7 @@ Core entities: `Game`, `GameAsset`, `Session`, `SessionEvent`, `Device`,
   plugin needs Google's services.
 - Pairing at home (`pairing/`) needs no server. A PC opens a code, a QR code
   for a phone and 130 bits to type, and the device that takes it pairs once
-  the player lets it in on the PC. The handshakes are Noise from snow:
+  the player lets it in on the PC, only from a network at home. The handshakes are Noise from snow:
   IKpsk2 for the QR code, XXpsk3 for the typed code, IK for every sync. Each
   side pins the other's static key in `paired-devices.json` next to the
   database, which no backup carries, keeps its own in the credential store

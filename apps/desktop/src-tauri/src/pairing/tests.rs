@@ -520,3 +520,39 @@ fn unlock_reads_the_key_as_the_player_asked_and_clears_what_the_pins_said() {
         ]
     );
 }
+
+#[test]
+fn a_device_pairs_only_from_a_network_at_home_it_can_look_in_again() {
+    use std::net::Ipv4Addr;
+
+    use super::device::reachable_from_home;
+    use super::net::HomeNet;
+    use super::pins::KnownNet;
+    let home = HomeNet {
+        address: Ipv4Addr::new(192, 168, 1, 30),
+        prefix: 24,
+        router: None,
+    };
+    let addresses = ["192.168.1.20:52417".to_owned(), "10.0.0.5:52417".to_owned()];
+    let at_home = |_: SocketAddr| Some(home.address);
+    let reachable = reachable_from_home(&addresses, &[home], at_home).unwrap();
+    assert_eq!(reachable.len(), 2);
+    assert!(reachable.iter().all(|(_, net)| *net == KnownNet::of(&home)));
+    // Through a VPN that takes the way to one of them, only the other.
+    let through = |to: SocketAddr| match to.ip() {
+        std::net::IpAddr::V4(ip) if ip.octets()[0] == 10 => Some(Ipv4Addr::new(10, 8, 0, 2)),
+        _ => Some(home.address),
+    };
+    let reachable = reachable_from_home(&addresses, &[home], through).unwrap();
+    assert_eq!(reachable[0].0, addresses[0].parse().unwrap());
+    assert_eq!(reachable.len(), 1);
+    // Through one that takes every way, or in no network at home, none.
+    let away = |_: SocketAddr| Some(Ipv4Addr::new(10, 8, 0, 2));
+    let refused = reachable_from_home(&addresses, &[home], away).unwrap_err();
+    assert!(refused.user_message().contains("VPN"), "{refused}");
+    let refused = reachable_from_home(&addresses, &[], at_home).unwrap_err();
+    assert!(
+        refused.user_message().contains("no network at home"),
+        "{refused}"
+    );
+}

@@ -221,10 +221,53 @@ fn dial(address: SocketAddr, idle: Duration) -> std::io::Result<Timed> {
     Timed::new(stream, Limits::new(idle, deadline)).map_err(std::io::Error::other)
 }
 
+/// What a device says that would pair while it is in no network at home.
+const NO_HOME_TO_PAIR: &str = concat!(
+    "This ",
+    device!(),
+    " is in no network at home now. Connect it to the network at home the computer is in, then pair again."
+);
+
+/// What a device says that would reach the computer to pair with only from
+/// outside its networks at home.
+const OUTSIDE_TO_PAIR: &str = concat!(
+    "This ",
+    device!(),
+    " would reach the computer from outside its networks at home, as through a VPN, and could not find it there again to sync. Let the VPN leave the local network alone, then pair again."
+);
+
+/// The `addresses` of a code that this device reaches from one of its
+/// networks at home `nets`, each with that network, as `toward` gives the
+/// address it sends from toward one. A pairing made from elsewhere, as
+/// through a VPN, could never find the computer again, so it dials none of
+/// those.
+pub fn reachable_from_home(
+    addresses: &[String],
+    nets: &[HomeNet],
+    toward: impl Fn(SocketAddr) -> Option<Ipv4Addr>,
+) -> Result<Vec<(SocketAddr, KnownNet)>> {
+    if nets.is_empty() {
+        return Err(VaultimeError::Offline(NO_HOME_TO_PAIR.into()));
+    }
+    let reachable: Vec<(SocketAddr, KnownNet)> = addresses
+        .iter()
+        .filter_map(|address| address.parse().ok())
+        .filter_map(|address: SocketAddr| {
+            let from = toward(address)?;
+            let net = nets.iter().find(|net| net.address == from)?;
+            Some((address, KnownNet::of(net)))
+        })
+        .collect();
+    if reachable.is_empty() {
+        return Err(VaultimeError::Offline(OUTSIDE_TO_PAIR.into()));
+    }
+    Ok(reachable)
+}
+
 /// A stream to the first of the `addresses` of a computer to pair with that
 /// answers, as its code names them.
-pub fn dial_any(addresses: &[String], idle: Duration) -> Result<(Timed, SocketAddr)> {
-    for address in addresses.iter().filter_map(|address| address.parse().ok()) {
+pub fn dial_any(addresses: &[SocketAddr], idle: Duration) -> Result<(Timed, SocketAddr)> {
+    for &address in addresses {
         match dial(address, idle) {
             Ok(stream) => return Ok((stream, address)),
             Err(error) => warn!("the computer did not take a connection at {address}: {error}"),
