@@ -279,8 +279,10 @@ fn carry(
 }
 
 /// Deletes the folder of a backup that does not count, as one that could
-/// not be written whole.
+/// not be written whole, under the lock that tidies the folder that holds
+/// it, as its manifest may be in place for a repair to read already.
 fn remove_backup_dir(backup_dir: &Path) {
+    let _tidying = auto::tidying(backup_dir.parent().unwrap_or(backup_dir));
     if let Err(error) = fs::remove_dir_all(backup_dir)
         && error.kind() != ErrorKind::NotFound
     {

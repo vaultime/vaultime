@@ -355,6 +355,7 @@ impl Earlier {
         if fresh.is_empty() {
             return;
         }
+        let _tidying = super::auto::tidying(folder);
         let Ok(backups) = fs::read_dir(folder) else {
             return;
         };
@@ -377,6 +378,10 @@ impl Earlier {
                     hash_file(&at).is_ok_and(|read| read == (file.bytes, file.sha256.clone()));
                 if sound || !is_artwork_path(&file.path) {
                     continue;
+                }
+                #[cfg(test)]
+                if let Some(meanwhile) = REPAIRING.with(std::cell::RefCell::take) {
+                    meanwhile();
                 }
                 match put_in_place(good, &at) {
                     Ok(()) => log::info!(
@@ -416,6 +421,10 @@ thread_local! {
     /// tests that count how often a backup reads each.
     pub(super) static READS: std::cell::RefCell<Vec<PathBuf>> =
         const { std::cell::RefCell::new(Vec::new()) };
+    /// Runs on this thread before a repair puts its first sound copy back,
+    /// for tests of what goes on meanwhile.
+    pub(super) static REPAIRING: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 /// Copies `source` to `target` and returns the size and SHA-256 hex digest

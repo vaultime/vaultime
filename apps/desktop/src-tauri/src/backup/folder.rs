@@ -298,7 +298,7 @@ fn copy_into(db: &Database, picked: &Path, backup: &Path, take: bool) -> Result<
             is_intact(&stored, file)
         };
         if !sound {
-            copy_in(db, backup, &stored, file)?;
+            copy_in(backup, &stored, file)?;
         }
     }
     sync_folder(&artwork)?;
@@ -317,7 +317,7 @@ fn copy_into(db: &Database, picked: &Path, backup: &Path, take: bool) -> Result<
             .inspect_err(|_| remove(&partial))?;
         if copied != (database.bytes, database.sha256.clone()) {
             remove(&partial);
-            let_go_of_damaged(db, backup, database);
+            let_go_of_damaged(backup, database);
             return Err(VaultimeError::Backup(
                 "the database of the backup is damaged, so the next backup goes in its place"
                     .into(),
@@ -430,7 +430,7 @@ fn copy(source: &Path, target: &Path) -> Result<()> {
 /// already is replaced. One the backup lost or holds damaged stays out, and
 /// a damaged one goes from the backup too, so the next daily backup finds
 /// it lost, copies it afresh and puts it back into the older backups.
-fn copy_in(db: &Database, backup: &Path, stored: &Path, file: &BackupFileEntry) -> Result<()> {
+fn copy_in(backup: &Path, stored: &Path, file: &BackupFileEntry) -> Result<()> {
     let source = backup.join(&file.path);
     let source = source.as_path();
     if !source.is_file() {
@@ -450,7 +450,7 @@ fn copy_in(db: &Database, backup: &Path, stored: &Path, file: &BackupFileEntry) 
             "the image {} of the backup is damaged, so it stays out of the sync folder until the next backup",
             file.path
         );
-        let_go_of_damaged(db, backup, file);
+        let_go_of_damaged(backup, file);
         return Ok(());
     }
     // A link there goes itself, so nothing is written where it led.
@@ -467,29 +467,28 @@ fn copy_in(db: &Database, backup: &Path, stored: &Path, file: &BackupFileEntry) 
 
 #[cfg(test)]
 thread_local! {
-    /// Runs in `let_go_of_damaged` on this thread before it takes the locks,
-    /// for tests of what a backup does meanwhile.
+    /// Runs in `let_go_of_damaged` on this thread once it found the file
+    /// still damaged, before it deletes it, for tests of what a backup does
+    /// meanwhile.
     static LETTING_GO: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
         const { std::cell::RefCell::new(None) };
 }
 
 /// Deletes the copy of `file` in the local `backup` that turned out
 /// damaged, so the next daily backup finds it lost and makes it afresh.
-/// It is read again first under the locks of the automatic backups, as one
-/// may have put a sound copy back meanwhile, see `Earlier::repair`: the one
-/// daily backups hold and the ledger lock the others hold, in that order.
-fn let_go_of_damaged(db: &Database, backup: &Path, file: &BackupFileEntry) {
+/// It is read again first under the lock that tidies its folder, as a
+/// backup may have put a sound copy back meanwhile, see `Earlier::repair`,
+/// which takes the same lock, and no other, as the folder may be slow.
+fn let_go_of_damaged(backup: &Path, file: &BackupFileEntry) {
     let source = backup.join(&file.path);
     let source = source.as_path();
-    let backup_folder = backup.parent().unwrap_or(backup);
+    let _tidying = super::auto::tidying(backup.parent().unwrap_or(backup));
+    if is_intact(source, file) {
+        return;
+    }
     #[cfg(test)]
     if let Some(meanwhile) = LETTING_GO.with(std::cell::RefCell::take) {
         meanwhile();
-    }
-    let _running = super::auto::running_in(backup_folder);
-    let _ledger = super::ledger_moves(db);
-    if is_intact(source, file) {
-        return;
     }
     if let Err(error) = fs::remove_file(source)
         && error.kind() != std::io::ErrorKind::NotFound
@@ -1404,7 +1403,7 @@ mod tests {
     }
 
     #[test]
-    fn an_image_a_backup_put_back_meanwhile_stays() {
+    fn an_image_a_backup_puts_back_while_the_damaged_one_goes_stays() {
         let laptop = Pc::new("laptop");
         sync_folder(&laptop, &laptop.context.app_dir.join("Dropbox"));
         let game = played(&laptop);
@@ -1412,11 +1411,34 @@ mod tests {
         let backup = back_up(&laptop);
         let local = backup.join(ASSET_CACHE_DIR).join(&game).join("cover.jpg");
         fs::write(&local, b"c0ver").unwrap();
-        let put_back = local.clone();
+        let (go, gone) = std::sync::mpsc::channel::<()>();
+        let (events, event) = std::sync::mpsc::channel::<()>();
+        // The next daily backup finds the copy bad and puts a sound one
+        // back: the damaged one goes once that waits for the lock, or once
+        // it went ahead without.
         LETTING_GO.with(|hook| {
-            *hook.borrow_mut() = Some(Box::new(move || fs::write(&put_back, b"cover").unwrap()));
+            *hook.borrow_mut() = Some(Box::new(move || {
+                go.send(()).unwrap();
+                let _ = event.recv();
+            }));
         });
-        publish(&laptop.db, &backup).unwrap();
+        std::thread::scope(|scope| {
+            let laptop = &laptop;
+            let daily = scope.spawn(move || {
+                gone.recv().unwrap();
+                laptop.act();
+                let repaired = events.clone();
+                auto::TIDY_WAITING.with(|hook| {
+                    *hook.borrow_mut() = Some(Box::new(move || {
+                        let _ = events.send(());
+                    }));
+                });
+                auto::back_up_now(&laptop.db, &laptop.assets, &laptop.context).unwrap();
+                let _ = repaired.send(());
+            });
+            publish(&laptop.db, &backup).unwrap();
+            daily.join().unwrap();
+        });
         assert_eq!(fs::read(&local).unwrap(), b"cover");
     }
 

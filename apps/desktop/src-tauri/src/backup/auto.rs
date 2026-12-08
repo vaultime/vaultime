@@ -107,14 +107,31 @@ pub fn enabled(db: &Database) -> bool {
 /// only their own sort, so none of them waits for a folder the player
 /// picked. Each lock lives as long as the app, and there are only as many
 /// as folders were picked.
-static RUNNING: LazyLock<Mutex<HashMap<PathBuf, &'static Mutex<()>>>> =
-    LazyLock::new(Mutex::default);
+static RUNNING: FolderLocks = LazyLock::new(Mutex::default);
+
+/// A lock for each folder of automatic backups that pruning, putting a
+/// sound image back into older backups and deleting one that turned out
+/// damaged or was left out take, so none of them works on a backup another
+/// deletes, which would leave a folder without a manifest. Every backup
+/// takes it whatever else it holds, last and only for those steps, so it
+/// waits for nothing else.
+static TIDYING: FolderLocks = LazyLock::new(Mutex::default);
+
+/// A lock for each folder, made the first time, see `lock_of`.
+type FolderLocks = LazyLock<Mutex<HashMap<PathBuf, &'static Mutex<()>>>>;
 
 #[cfg(test)]
 thread_local! {
     /// Runs on this thread once a daily backup is written but for its
     /// manifest, outside the ledger lock, for tests of what goes on meanwhile.
     static WRITING: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+    /// Runs on this thread when it finds the lock that tidies a folder taken
+    /// and is about to wait for it, for tests of what that lock keeps apart.
+    pub(super) static TIDY_WAITING: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+    /// Runs on this thread once a backup on quit is renamed to a daily one.
+    static RENAMED: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
         const { std::cell::RefCell::new(None) };
     /// Runs on this thread once a daily backup put its manifest in place,
     /// before it looks again under the ledger lock that no restore came, for
@@ -416,7 +433,7 @@ fn left_out(still_this_pc: Option<bool>) -> Option<&'static str> {
 /// the backups on quit. In the data folder itself it is renamed, into
 /// another folder copied and checked, and the history follows it. One that
 /// could not be carried waits for the next check. The lock of `folder` is
-/// held, and that of the data folder is taken to delete them.
+/// held, and the data folder is tidied to delete them, see `TIDYING`.
 fn carry_over(db: &Database, app_context: &AppContext, folder: &Path, device: &str) {
     let data = app_context.app_dir.join(AUTO_BACKUP_DIR);
     let quits: Vec<PathBuf> = backups_of(&data, &QUIT)
@@ -437,6 +454,8 @@ fn carry_over(db: &Database, app_context: &AppContext, folder: &Path, device: &s
         .is_some_and(|holds| newest.as_deref().and_then(fingerprint_of) == Some(holds));
     if !newer_there && !held_there {
         let carried = if same_folder(folder, &data) {
+            // A repair of the data folder never meets it halfway renamed.
+            let _tidying = tidying(&data);
             renamed_daily(quit)
         } else {
             super::carry(quit, folder, DAILY.prefix, newest.as_deref())
@@ -462,8 +481,6 @@ fn carry_over(db: &Database, app_context: &AppContext, folder: &Path, device: &s
             }
         }
     }
-    // The same path is the lock held already.
-    let _data = (folder != data.as_path()).then(|| running_in(&data));
     for quit in &quits {
         super::remove_backup_dir(quit);
     }
@@ -480,6 +497,10 @@ fn renamed_daily(quit: &Path) -> Result<PathBuf> {
     fs::rename(quit, &daily).map_err(|error| {
         VaultimeError::Backup(format!("could not rename the backup on quit: {error}"))
     })?;
+    #[cfg(test)]
+    if let Some(renamed) = RENAMED.with(std::cell::RefCell::take) {
+        renamed();
+    }
     Ok(daily)
 }
 
@@ -523,22 +544,54 @@ fn same_folder(a: &Path, b: &Path) -> bool {
     a == b || matches!((fs::canonicalize(a), fs::canonicalize(b)), (Ok(a), Ok(b)) if a == b)
 }
 
-/// The lock of `folder` in `RUNNING`, made the first time.
-fn lock_of(folder: &Path) -> &'static Mutex<()> {
-    RUNNING
+/// The lock of `folder` in `locks`, made the first time, by its canonical
+/// path, so two spellings of one folder, as through a link or a mapped
+/// drive, share one lock.
+fn lock_of(locks: &FolderLocks, folder: &Path) -> &'static Mutex<()> {
+    locks
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
-        .entry(folder.to_path_buf())
+        .entry(canonical(folder))
         .or_insert_with(|| Box::leak(Box::new(Mutex::new(()))))
 }
 
-/// The lock held while a daily backup is written into `folder`, also for
-/// what deletes a file of one there that turned out damaged, as a backup may
-/// put it back meanwhile.
-pub(super) fn running_in(folder: &Path) -> MutexGuard<'static, ()> {
-    lock_of(folder)
+/// `folder` as `fs::canonicalize` spells it, one not there yet by its
+/// parent's, else as it is. Only folders the caller reads anyway come here,
+/// never one the player picked while quitting.
+fn canonical(folder: &Path) -> PathBuf {
+    fs::canonicalize(folder)
+        .ok()
+        .or_else(|| {
+            Some(
+                fs::canonicalize(folder.parent()?)
+                    .ok()?
+                    .join(folder.file_name()?),
+            )
+        })
+        .unwrap_or_else(|| folder.to_path_buf())
+}
+
+/// The lock held while a daily backup is written into `folder`.
+fn running_in(folder: &Path) -> MutexGuard<'static, ()> {
+    lock_of(&RUNNING, folder)
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The lock held while backups in `folder` are pruned, repaired or deleted,
+/// see `TIDYING`.
+pub(super) fn tidying(folder: &Path) -> MutexGuard<'static, ()> {
+    let lock = lock_of(&TIDYING, folder);
+    match lock.try_lock() {
+        Ok(guard) => return guard,
+        Err(TryLockError::Poisoned(poisoned)) => return poisoned.into_inner(),
+        Err(TryLockError::WouldBlock) => {}
+    }
+    #[cfg(test)]
+    if let Some(waiting) = TIDY_WAITING.with(std::cell::RefCell::take) {
+        waiting();
+    }
+    lock.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// `running_in`, which quitting takes only while it is free.
@@ -546,7 +599,7 @@ fn running_for(folder: &Path, quitting: bool) -> Option<MutexGuard<'static, ()>>
     if !quitting {
         return Some(running_in(folder));
     }
-    match lock_of(folder).try_lock() {
+    match lock_of(&RUNNING, folder).try_lock() {
         Ok(guard) => Some(guard),
         Err(TryLockError::Poisoned(poisoned)) => Some(poisoned.into_inner()),
         Err(TryLockError::WouldBlock) => None,
@@ -746,8 +799,8 @@ pub fn back_up_to_sync_folder(
         Due::Unchanged | Due::Fresh => newest.ok_or_else(restored_meanwhile)?,
     };
     drop(due);
-    // The copy reads the backup outside the lock, as it may delete a file of
-    // it that turned out damaged, which takes the lock.
+    // The copy goes outside the lock, as a sync folder that does not answer
+    // must hold up no other backup.
     drop(running);
     super::folder::take_and_publish(db, &backup)?;
     Ok(backup)
@@ -997,6 +1050,7 @@ fn prune(folder: &Path, kind: &Kind, device: &str) {
 
 /// `prune` that keeps the newest `keep`.
 fn prune_to(folder: &Path, kind: &Kind, device: &str, keep: usize) {
+    let _tidying = tidying(folder);
     let backups = backups_of(folder, kind);
     let now = Utc::now().naive_utc();
     let unfinished = backups.iter().filter(|backup| {
@@ -1385,6 +1439,162 @@ mod tests {
             });
             assert!(fs::read_dir(&picked).unwrap().next().is_none());
         }
+    }
+
+    #[test]
+    fn a_backup_on_quit_carried_over_while_a_merge_repairs_it_keeps_the_repair() {
+        let pc = crate::backup::testing::Pc::new("desktop");
+        let game = pc.game("Hades", None);
+        pc.play(&game, 30);
+        let art = pc.assets.cache_dir().join(&game);
+        fs::create_dir_all(&art).unwrap();
+        fs::write(art.join("cover.jpg"), b"cover").unwrap();
+        let quit = back_up_on_quit(&pc.db, &pc.assets, &pc.context)
+            .unwrap()
+            .unwrap();
+        let cover = Path::new(&quit.backup_path)
+            .join(ASSET_CACHE_DIR)
+            .join(&game)
+            .join("cover.jpg");
+        fs::write(&cover, b"c0ver").unwrap();
+        let (go, gone) = mpsc::channel::<()>();
+        let (events, event) = mpsc::channel::<()>();
+        // The backup before a merge puts a sound cover back into the backup
+        // on quit once the start check's carry waits for the lock, or once
+        // it went ahead without.
+        super::super::files::REPAIRING.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move || {
+                go.send(()).unwrap();
+                let _ = event.recv();
+            }));
+        });
+        std::thread::scope(|scope| {
+            let pc = &pc;
+            scope.spawn(move || {
+                gone.recv().unwrap();
+                pc.act();
+                let renamed = events.clone();
+                TIDY_WAITING.with(|hook| {
+                    *hook.borrow_mut() = Some(Box::new(move || {
+                        let _ = events.send(());
+                    }));
+                });
+                RENAMED.with(|hook| {
+                    *hook.borrow_mut() = Some(Box::new(move || {
+                        let _ = renamed.send(());
+                    }));
+                });
+                back_up_at_start(&pc.db, &pc.assets, &pc.context).unwrap();
+            });
+            let _merging = super::super::ledger_moves(&pc.db);
+            back_up_before_merge(&pc.db, &pc.assets, &pc.context).unwrap();
+        });
+        let data = pc.context.app_dir.join(AUTO_BACKUP_DIR);
+        assert!(backups_of(&data, &QUIT).is_empty());
+        let daily = backups_of(&data, &DAILY);
+        assert_eq!(daily.len(), 1);
+        let carried = daily[0].join(ASSET_CACHE_DIR).join(&game).join("cover.jpg");
+        assert_eq!(fs::read(carried).unwrap(), b"cover");
+        assert!(super::super::checks_out(&daily[0]));
+    }
+
+    #[test]
+    fn a_folder_spelled_two_ways_has_one_lock() {
+        let root = crate::test_support::scratch("two-spellings");
+        fs::create_dir_all(root.join("backups")).unwrap();
+        fs::create_dir_all(root.join("other")).unwrap();
+        let through = root.join("other").join("..");
+        let _running = running_in(&root.join("backups"));
+        assert!(
+            lock_of(&RUNNING, &through.join("backups"))
+                .try_lock()
+                .is_err()
+        );
+        let _tidying = tidying(&through.join("backups"));
+        assert!(lock_of(&TIDYING, &root.join("backups")).try_lock().is_err());
+        // A folder not there yet goes by the spelling of its parent.
+        let _later = running_in(&through.join("later"));
+        assert!(lock_of(&RUNNING, &root.join("later")).try_lock().is_err());
+    }
+
+    #[test]
+    fn a_backup_is_deleted_under_the_lock_that_tidies_its_folder() {
+        let root = crate::test_support::scratch("deleted-tidily");
+        let backup = root.join("vaultime-auto-20260901T010000000Z");
+        fs::create_dir_all(&backup).unwrap();
+        fs::write(backup.join(BACKUP_MANIFEST_FILE), b"{}").unwrap();
+        let (events, event) = mpsc::channel::<&str>();
+        std::thread::scope(|scope| {
+            let held = tidying(&root);
+            let backup = &backup;
+            let deleted = events.clone();
+            let deleting = scope.spawn(move || {
+                TIDY_WAITING.with(|hook| {
+                    *hook.borrow_mut() = Some(Box::new(move || {
+                        let _ = events.send("waiting");
+                    }));
+                });
+                super::super::remove_backup_dir(backup);
+                let _ = deleted.send("deleted");
+            });
+            let first = event.recv().unwrap();
+            drop(held);
+            deleting.join().unwrap();
+            assert_eq!(first, "waiting");
+        });
+        assert!(!backup.exists());
+    }
+
+    #[test]
+    fn a_prune_waits_for_a_repair_in_its_folder() {
+        let pc = crate::backup::testing::Pc::new("desktop");
+        let game = pc.game("Hades", None);
+        pc.play(&game, 30);
+        let art = pc.assets.cache_dir().join(&game);
+        fs::create_dir_all(&art).unwrap();
+        fs::write(art.join("cover.jpg"), b"cover").unwrap();
+        back_up_now(&pc.db, &pc.assets, &pc.context).unwrap();
+        pc.play(&game, 10);
+        let newest = back_up_now(&pc.db, &pc.assets, &pc.context).unwrap();
+        // Both share one copy of the cover, which goes bad.
+        let shared = Path::new(&newest.backup_path)
+            .join(ASSET_CACHE_DIR)
+            .join(&game)
+            .join("cover.jpg");
+        fs::write(&shared, b"c0ver").unwrap();
+        let data = pc.context.app_dir.join(AUTO_BACKUP_DIR);
+        let (repairing, repair) = mpsc::channel::<()>();
+        let (events, event) = mpsc::channel::<()>();
+        // The repair goes on once the prune waits for the lock, or once it
+        // deleted the older backups without.
+        super::super::files::REPAIRING.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move || {
+                repairing.send(()).unwrap();
+                let _ = event.recv();
+            }));
+        });
+        std::thread::scope(|scope| {
+            let data = &data;
+            scope.spawn(move || {
+                repair.recv().unwrap();
+                let pruned = events.clone();
+                TIDY_WAITING.with(|hook| {
+                    *hook.borrow_mut() = Some(Box::new(move || {
+                        let _ = events.send(());
+                    }));
+                });
+                prune_to(data, &DAILY, "desktop", 0);
+                let _ = pruned.send(());
+            });
+            pc.play(&game, 10);
+            back_up_now(&pc.db, &pc.assets, &pc.context).unwrap();
+        });
+        let left: Vec<PathBuf> = fs::read_dir(&data)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect();
+        assert_eq!(left.len(), 1, "{left:?}");
+        assert!(super::super::checks_out(&left[0]));
     }
 
     #[test]
