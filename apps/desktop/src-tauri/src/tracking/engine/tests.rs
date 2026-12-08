@@ -32,6 +32,7 @@ fn desktop_at(at: Instant, idle_for: Duration) -> ActivitySnapshot {
         foreground_supported: true,
         foreground_known: true,
         idle: IdleTime::Read(at.checked_sub(idle_for).unwrap()),
+        captured_at: at,
     }
 }
 
@@ -1580,6 +1581,75 @@ fn a_tick_at_the_lowest_threshold_splits_only_when_late() {
     assert_eq!(away(10_000), [(false, 10_000)]);
     // A later one is active up to the threshold after the input before it.
     assert_eq!(away(10_200), [(true, 5_000), (false, 5_200)]);
+}
+
+/// The idle time of a tick that saw `after`, following one whose capture by
+/// `seen` found the game played and that then waited six minutes for the
+/// database.
+fn idle_after_a_wait(seen: impl Fn(Instant) -> ActivitySnapshot, after: GameObservation) -> i64 {
+    let mut d = driven();
+    d.ticks(2, true);
+    d.session.last_asleep_ms = Some(1_000);
+    let count = |d: &mut Driven,
+                 observation: GameObservation,
+                 snapshot: ActivitySnapshot,
+                 now: Instant,
+                 wall_step: chrono::Duration| {
+        d.now = now;
+        d.wall += wall_step;
+        let clocks = Clocks {
+            now,
+            wall: d.wall,
+            asleep_ms: Some(1_000),
+            waited_ms: d.waited_ms,
+        };
+        apply_observation(
+            &d.f.db,
+            &mut d.session,
+            observation,
+            &settings(),
+            &snapshot,
+            &clocks,
+        )
+        .unwrap();
+    };
+    let step = chrono::Duration::from_std(POLL_INTERVAL).unwrap();
+    let wait = Duration::from_secs(360);
+    let captured = d.now + POLL_INTERVAL;
+    d.waited_ms += wait.as_millis() as i64;
+    let waited = chrono::Duration::from_std(wait).unwrap();
+    count(
+        &mut d,
+        PLAYING,
+        seen(captured),
+        captured + wait,
+        step + waited,
+    );
+    let idle_before = d.session.idle_ms;
+    let next = d.now + POLL_INTERVAL;
+    count(&mut d, after, seen(next), next, step);
+    d.session.idle_ms - idle_before
+}
+
+#[test]
+fn a_game_seen_played_before_a_wait_counts_from_when_it_was_seen() {
+    // It left the front during the wait, while input went on elsewhere.
+    let behind = GameObservation {
+        has_foreground_window: false,
+        ..PLAYING
+    };
+    let windowed = |at| desktop_at(at, Duration::ZERO);
+    assert_eq!(idle_after_a_wait(windowed, behind), 5_000);
+    // Where the window in front does not read, its CPU use stopped then.
+    let quiet = GameObservation {
+        has_process_activity: false,
+        ..PLAYING
+    };
+    let unwindowed = |at| ActivitySnapshot {
+        foreground_supported: false,
+        ..desktop_at(at, Duration::ZERO)
+    };
+    assert_eq!(idle_after_a_wait(unwindowed, quiet), 5_000);
 }
 
 #[test]

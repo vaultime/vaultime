@@ -161,6 +161,7 @@ mod tests {
             foreground_supported: true,
             foreground_known: true,
             idle: crate::platform::activity::IdleTime::Unknown,
+            captured_at: std::time::Instant::now(),
         }
     }
 

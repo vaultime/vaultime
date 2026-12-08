@@ -20,6 +20,9 @@ pub struct ActivitySnapshot {
     /// has it then, and which one cannot be told.
     pub foreground_known: bool,
     pub idle: IdleTime,
+    /// When it was taken, with the window in front and the idle time, just
+    /// after the CPU use of games was measured.
+    pub captured_at: Instant,
 }
 
 /// What a tick knows of when the last input came, placed when the idle time
@@ -58,6 +61,7 @@ pub fn capture_activity_snapshot() -> ActivitySnapshot {
 
     let controller_idle = controller::idle_duration();
     let foreground_pid = imp::foreground_pid();
+    let captured_at = Instant::now();
     let desktop = if idle_detection_strategy() == HEURISTIC {
         DesktopIdle::Unsupported
     } else {
@@ -70,7 +74,8 @@ pub fn capture_activity_snapshot() -> ActivitySnapshot {
         idle: READINGS
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .note(desktop, controller_idle, Instant::now(), clock::asleep_ms()),
+            .note(desktop, controller_idle, captured_at, clock::asleep_ms()),
+        captured_at,
     }
 }
 

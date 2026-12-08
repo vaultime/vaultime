@@ -87,12 +87,14 @@ pub(super) fn apply_observation(
     clocks: &Clocks,
 ) -> crate::error::Result<()> {
     let (now, current_wall) = (clocks.now, clocks.wall);
+    // As of the capture that saw them, so a wait for the database after it
+    // does not stretch the grace that follows them.
     if observation.has_foreground_window {
-        session.last_foreground_at = Some(now);
+        session.last_foreground_at = Some(activity_snapshot.captured_at);
     }
 
     if observation.has_process_activity {
-        session.last_signal_at = now;
+        session.last_signal_at = activity_snapshot.captured_at;
     }
 
     let elapsed = session.elapsed(clocks);
