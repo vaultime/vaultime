@@ -397,3 +397,29 @@ fn take_in_restored(
     })?;
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn failed_swap_keeps_artwork() {
+        let dir = crate::test_support::scratch("swap");
+        let (cache, staging) = (dir.join("cache"), dir.join("staging"));
+        let staged = staging.join("assets");
+        fs::create_dir_all(&cache).unwrap();
+        fs::write(cache.join("cover.jpg"), b"mine").unwrap();
+        fs::create_dir_all(&staged).unwrap();
+        fs::write(staged.join("cover.jpg"), b"restored").unwrap();
+        let db = Database::open_in_memory().unwrap();
+        let unreadable = dir.join("missing").join("vaultime.db");
+
+        // A database the restore cannot open fails once the artwork moved in.
+        assert!(swap_in(&db, &cache, &staging, &staged, &unreadable).is_err());
+        assert_eq!(fs::read(cache.join("cover.jpg")).unwrap(), b"mine");
+        // So does artwork that cannot move in.
+        assert!(swap_in(&db, &cache, &staging, &dir.join("gone"), &unreadable).is_err());
+        assert_eq!(fs::read(cache.join("cover.jpg")).unwrap(), b"mine");
+        assert!(!staging.join(PREVIOUS_CACHE_DIR).exists());
+    }
+}
