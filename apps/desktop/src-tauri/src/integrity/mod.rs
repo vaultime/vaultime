@@ -273,14 +273,7 @@ fn chain_problem(session: &Session, events: &[SessionEvent]) -> Option<&'static 
             return Some("closed_session_missing_terminal_event");
         }
 
-        let end = match last_event.event_type.as_str() {
-            "corrected" | "added_manually" => wall_in_payload(last_event, "ended_at_wall"),
-            // Recoveries from before the end moved into the payload ended at their own time.
-            "recovered" => wall_in_payload(last_event, "ended_at_wall")
-                .or_else(|| Some(last_event.event_time_wall.clone())),
-            _ => Some(last_event.event_time_wall.clone()),
-        };
-        if end.as_deref() != Some(ended_at_wall) {
+        if end_given_by(last_event).as_deref() != Some(ended_at_wall) {
             return Some("session_end_mismatch");
         }
     } else if last_is_terminal {
@@ -382,9 +375,22 @@ fn check_after_close(events: &[SessionEvent]) -> Option<&'static str> {
         .then_some("event_after_close")
 }
 
-/// A correction only ever takes time out. It starts from the counters the
-/// session had just before it, lowers none of them below zero, raises none
-/// of them and never moves the end later.
+/// The end a closing event or a correction gives its session.
+fn end_given_by(event: &SessionEvent) -> Option<String> {
+    match event.event_type.as_str() {
+        "corrected" | "added_manually" => wall_in_payload(event, "ended_at_wall"),
+        // Recoveries from before the end moved into the payload ended at their own time.
+        "recovered" => {
+            wall_in_payload(event, "ended_at_wall").or_else(|| Some(event.event_time_wall.clone()))
+        }
+        _ => Some(event.event_time_wall.clone()),
+    }
+}
+
+/// A correction only ever takes time out. It starts from the counters and
+/// the end the session had just before it, lowers none of the counters
+/// below zero, raises none of them and never moves the end later. One whose
+/// ends do not read cannot show that, so it fails.
 fn check_corrections(events: &[SessionEvent]) -> Option<&'static str> {
     if !events.iter().any(|event| event.event_type == "corrected") {
         return None;
@@ -397,12 +403,15 @@ fn check_corrections(events: &[SessionEvent]) -> Option<&'static str> {
         ])
     };
     let mut before: Option<[i64; 3]> = None;
+    let mut end_before: Option<String> = None;
     for event in events {
         let payload = parse_payload(&event.payload_json);
         match event.event_type.as_str() {
             "started" => before = Some([0; 3]),
-            "heartbeat" | "ended" | "recovered" | "added_manually" => {
+            "heartbeat" => before = payload.as_ref().and_then(counters),
+            "ended" | "recovered" | "added_manually" => {
                 before = payload.as_ref().and_then(counters);
+                end_before = end_given_by(event);
             }
             "corrected" => {
                 let Some(payload) = payload else {
@@ -414,15 +423,21 @@ fn check_corrections(events: &[SessionEvent]) -> Option<&'static str> {
                 let (Some(after), Some(from)) = (after, from) else {
                     return Some("correction_unreadable");
                 };
-                if before.is_some_and(|before| before != from) {
-                    return Some("correction_previous_mismatch");
-                }
                 let new_end = payload_str(&payload, "ended_at_wall").and_then(parse_wall);
                 let old_end = previous
                     .and_then(|previous| payload_str(previous, "ended_at_wall"))
                     .and_then(parse_wall);
-                let ends_later = matches!((new_end, old_end), (Some(new), Some(old)) if new > old);
-                if ends_later
+                let (Some(new_end), Some(old_end)) = (new_end, old_end) else {
+                    return Some("correction_unreadable");
+                };
+                if before.is_some_and(|before| before != from)
+                    || end_before
+                        .as_deref()
+                        .is_some_and(|end| parse_wall(end) != Some(old_end))
+                {
+                    return Some("correction_previous_mismatch");
+                }
+                if new_end > old_end
                     || after
                         .iter()
                         .zip(from)
@@ -431,6 +446,7 @@ fn check_corrections(events: &[SessionEvent]) -> Option<&'static str> {
                     return Some("correction_added_time");
                 }
                 before = Some(after);
+                end_before = Some(new_end.to_rfc3339());
             }
             _ => {}
         }

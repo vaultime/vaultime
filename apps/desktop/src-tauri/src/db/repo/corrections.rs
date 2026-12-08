@@ -826,6 +826,97 @@ mod tests {
     }
 
     #[test]
+    fn unreadable_correction_end_fails() {
+        for (new_end, old_end) in [(None, Some("soon")), (Some("later"), None)] {
+            let (db, game) = setup();
+            let session = played(&db, &game, 60, 60);
+            let end = session.ended_at_wall.clone();
+            db.with_conn(|conn| {
+                conn.execute(
+                    "UPDATE sessions SET runtime_ms = ?1, elapsed_monotonic_ms = ?1, active_ms = ?1,
+                         integrity_status = 'edited'
+                     WHERE id = ?2",
+                    params![30 * MINUTE, session.id],
+                )?;
+                integrity::append_session_event(
+                    conn,
+                    &session.id,
+                    "corrected",
+                    &integrity::now_timestamp(),
+                    Some(30 * MINUTE),
+                    &json!({
+                        "reason": "Less",
+                        "ended_at_wall": new_end.map_or_else(|| end.clone(), |text: &str| Some(text.to_owned())),
+                        "runtime_ms": 30 * MINUTE,
+                        "active_ms": 30 * MINUTE,
+                        "idle_ms": 0,
+                        "integrity_status": "edited",
+                        "closed_cleanly": true,
+                        "previous": {
+                            "ended_at_wall": old_end.map_or_else(|| end.clone(), |text: &str| Some(text.to_owned())),
+                            "runtime_ms": 60 * MINUTE,
+                            "active_ms": 60 * MINUTE,
+                            "idle_ms": 0,
+                            "integrity_status": "local",
+                        },
+                    })
+                    .to_string(),
+                )
+            })
+            .unwrap();
+            assert_eq!(
+                validated(&db, &session.id).integrity_status,
+                STATUS_SUSPICIOUS
+            );
+        }
+    }
+
+    #[test]
+    fn correction_with_later_end_fails() {
+        let (db, game) = setup();
+        let session = played(&db, &game, 60, 60);
+        let end = parse_time(session.ended_at_wall.as_deref().unwrap()).unwrap();
+        let claimed = integrity::format_timestamp(end + chrono::Duration::minutes(30));
+        db.with_conn(|conn| {
+            conn.execute(
+                "UPDATE sessions SET ended_at_wall = ?1, runtime_ms = ?2, elapsed_monotonic_ms = ?2,
+                     active_ms = ?2, integrity_status = 'edited'
+                 WHERE id = ?3",
+                params![claimed, 30 * MINUTE, session.id],
+            )?;
+            integrity::append_session_event(
+                conn,
+                &session.id,
+                "corrected",
+                &integrity::now_timestamp(),
+                Some(30 * MINUTE),
+                &json!({
+                    "reason": "Later",
+                    "ended_at_wall": claimed,
+                    "runtime_ms": 30 * MINUTE,
+                    "active_ms": 30 * MINUTE,
+                    "idle_ms": 0,
+                    "integrity_status": "edited",
+                    "closed_cleanly": true,
+                    "previous": {
+                        "ended_at_wall": claimed,
+                        "runtime_ms": 60 * MINUTE,
+                        "active_ms": 60 * MINUTE,
+                        "idle_ms": 0,
+                        "integrity_status": "local",
+                    },
+                })
+                .to_string(),
+            )
+        })
+        .unwrap();
+        assert_eq!(
+            validated(&db, &session.id).integrity_status,
+            STATUS_SUSPICIOUS
+        );
+    }
+
+    #[test]
     fn suspicious_sessions_stay_suspicious() {
         let (db, game) = setup();
         let session = sessions::create_session(&db, &game, DEVICE).unwrap();

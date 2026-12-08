@@ -30,7 +30,7 @@ There is no Verified label. Vaultime saves it for a check done by a server, and 
 - The session's log or its totals were changed outside Vaultime, so they no longer match.
 - The session names another game or another PC than when it started.
 - Something was added to the session after it ended, other than a correction.
-- A correction would have added time.
+- A correction would have added time, does not start from the times and the end the session had, or its end does not read, so it cannot show that it took time out only.
 - The PC's [ledger](ledger.md) does not know the session, holds a different record of it, or was changed outside Vaultime.
 - The session's time runs more than five minutes past the last note the ledger holds, as when the last note was raised before a restart.
 - The session holds a time below zero or longer than ten years.
