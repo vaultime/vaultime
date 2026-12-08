@@ -21,8 +21,6 @@ pub mod device;
 pub mod find;
 pub mod host;
 pub mod listener;
-// Only its tests run until a guest looks for its host.
-#[cfg(test)]
 pub mod look;
 pub mod net;
 pub mod pair;

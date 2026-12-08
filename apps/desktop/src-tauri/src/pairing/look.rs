@@ -1,19 +1,39 @@
 // SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Where a guest looks for its host before a sync (`find`): only in a
-//! network at home where the two met before, and only from its address
-//! there, which a VPN that takes the network's traffic leaves it none of.
-//! Each round goes straight to every address the host had, through the
-//! router where one lies in another range, then by broadcast, as a firewall
-//! on the guest relates an answer only to what went out straight.
+//! The guest's side of finding (`find`): before a sync it looks for its
+//! host, only in a network at home where the two met before, and only from
+//! its address there, which a VPN that takes the network's traffic leaves
+//! it none of. In each round it sends a probe straight to every address the
+//! host had, through the router where one lies in another range, then one
+//! by broadcast, as a firewall on the guest relates an answer only to what
+//! went out straight.
+//! It sends in its own epoch alone, so looks in different epochs share no
+//! port, and it trusts an answer only for where to dial.
 
-use std::net::Ipv4Addr;
+use std::io;
+use std::net::{Ipv4Addr, SocketAddr};
+use std::time::{Duration, Instant, SystemTime};
 
-use super::answer::from_home;
-use super::find::Answered;
-use super::net::HomeNet;
+use log::warn;
+use mio::net::UdpSocket;
+use mio::{Events, Interest, Poll, Registry, Token};
+
+use super::answer::{DATAGRAM_BYTES, from_home, passing};
+use super::find::{Answered, FindKey, Nonce, epoch_at};
+use super::net::{HomeNet, source_toward};
 use super::pins::KnownNet;
+use crate::constants::{
+    PAIRING_EVENTS, PAIRING_FIND_DATAGRAMS, PAIRING_FIND_PROBES, PAIRING_FIND_REPEAT_MS,
+    PAIRING_FIND_WAIT_MS,
+};
+
+/// How long Windows' firewall lets unicast answers to a broadcast in.
+const WINDOWS_ANSWERS_MS: u64 = 3_000;
+// A guest on Windows hears every answer that comes while it waits.
+const _: () = assert!(PAIRING_FIND_WAIT_MS < WINDOWS_ANSWERS_MS);
+// Each round of a look may take an answer.
+const _: () = assert!(PAIRING_FIND_REPEAT_MS < PAIRING_FIND_WAIT_MS / PAIRING_FIND_PROBES as u64);
 
 /// Where a look found the host.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -39,11 +59,83 @@ pub enum Looked {
     NoAnswer,
 }
 
+/// How a test's guest finds its host, as a test never broadcasts in the
+/// network it runs in.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug)]
+pub(super) enum TestFind {
+    /// The host answered at this address, for a test about something else.
+    At(std::net::SocketAddrV4),
+    /// The guest probes on loopback in this epoch and waits this long.
+    Probe(u64, Duration),
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How a test's guest finds its host, none finding nothing.
+    pub(super) static TEST_FIND: std::cell::Cell<Option<TestFind>> = const { std::cell::Cell::new(None) };
+}
+
+/// Loopback as a network at home, for tests.
+#[cfg(test)]
+pub(super) const LOOPBACK: HomeNet = HomeNet {
+    address: Ipv4Addr::LOCALHOST,
+    prefix: 8,
+    router: None,
+};
+
 /// A probe's way: the address it goes from and the one it goes to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Route {
     net: HomeNet,
     to: Ipv4Addr,
+}
+
+/// Looks for the host of the pairing `key` that had `hosts`, from those of
+/// the networks at home `current` this device is in that match one of the
+/// `known` networks of the pairing.
+pub fn look(key: &FindKey, hosts: &[Ipv4Addr], known: &[KnownNet], current: &[HomeNet]) -> Looked {
+    #[cfg(test)]
+    if let Some(test) = TEST_FIND.get() {
+        return match test {
+            TestFind::At(at) => Looked::Found(Found {
+                answered: Answered {
+                    epoch: epoch_at(SystemTime::now()),
+                    probe: [0; 16],
+                    answer: [1; 16],
+                    at,
+                },
+                net: LOOPBACK,
+            }),
+            TestFind::Probe(epoch, wait) => {
+                let route = Route {
+                    net: LOOPBACK,
+                    to: Ipv4Addr::LOCALHOST,
+                };
+                probe(key, &[route], epoch, wait).map_or(Looked::NoAnswer, Looked::Found)
+            }
+        };
+    }
+    let routes = match ways(hosts, known, current, |to| {
+        source_toward(SocketAddr::from((to, DISCARD_PORT)))
+    }) {
+        Ok(routes) => routes,
+        Err(looked) => return looked,
+    };
+    // A test never sends into the network it runs in.
+    #[cfg(test)]
+    return {
+        let _ = routes;
+        Looked::NoAnswer
+    };
+    #[cfg(not(test))]
+    probe(
+        key,
+        &routes,
+        epoch_at(SystemTime::now()),
+        Duration::from_millis(PAIRING_FIND_WAIT_MS),
+    )
+    .map_or(Looked::NoAnswer, Looked::Found)
 }
 
 /// The probes of one round, or why there are none: no network at home in
@@ -71,6 +163,10 @@ fn ways(
     }
     Ok(routes)
 }
+
+/// The discard port, to find the address this device sends from toward
+/// another, which sends nothing there.
+const DISCARD_PORT: u16 = 9;
 
 /// The probes of one round from the networks `known_here`: one straight to
 /// each of `hosts` at home, then the broadcast of each network, those whose
@@ -108,9 +204,167 @@ fn routes(
     straight
 }
 
+/// A socket that sends from `from`, broadcasts too, on a port of the
+/// system's choice, so no firewall asks whether it may take connections.
+fn sender(from: Ipv4Addr, token: Token, registry: &Registry) -> io::Result<UdpSocket> {
+    let socket = std::net::UdpSocket::bind((from, 0))?;
+    socket.set_broadcast(true)?;
+    socket.set_nonblocking(true)?;
+    let mut socket = UdpSocket::from_std(socket);
+    registry.register(&mut socket, token, Interest::READABLE)?;
+    Ok(socket)
+}
+
+/// A probe that went out.
+struct Sent {
+    nonce: Nonce,
+    route: Route,
+}
+
+/// Sends the probes of `key` along `routes` to its port of `epoch`, in
+/// `PAIRING_FIND_PROBES` rounds within `wait` as Wi-Fi may lose one, each
+/// probe with a nonce of its own, and returns the first answer.
+fn probe(key: &FindKey, routes: &[Route], epoch: u64, wait: Duration) -> Option<Found> {
+    let mut poll = Poll::new()
+        .inspect_err(|error| warn!("could not look for the paired computer: {error}"))
+        .ok()?;
+    let mut sockets: Vec<(Ipv4Addr, UdpSocket)> = Vec::new();
+    for route in routes {
+        if sockets.iter().any(|(from, _)| *from == route.net.address) {
+            continue;
+        }
+        match sender(route.net.address, Token(sockets.len()), poll.registry()) {
+            Ok(socket) => sockets.push((route.net.address, socket)),
+            Err(error) => warn!("could not look for the paired computer: {error}"),
+        }
+    }
+    if sockets.is_empty() {
+        return None;
+    }
+    let port = key.port(epoch);
+    let mut sent: Vec<Sent> = Vec::new();
+    let mut unsent = None;
+    let mut events = Events::with_capacity(PAIRING_EVENTS);
+    let mut buffer = vec![0; DATAGRAM_BYTES];
+    let mut ready: Vec<Token> = Vec::new();
+    let started = Instant::now();
+    for round in 1..=PAIRING_FIND_PROBES {
+        for route in routes {
+            let Some((_, socket)) = sockets.iter().find(|(from, _)| *from == route.net.address)
+            else {
+                continue;
+            };
+            let (nonce, probe) = key.probe(epoch).ok()?;
+            match socket.send_to(&probe, SocketAddr::from((route.to, port))) {
+                Ok(_) => sent.push(Sent {
+                    nonce,
+                    route: *route,
+                }),
+                Err(error) => unsent = Some(error),
+            }
+        }
+        let until = started + wait * round / PAIRING_FIND_PROBES;
+        while let Some(left) = until
+            .checked_duration_since(Instant::now())
+            .filter(|left| !left.is_zero())
+        {
+            let left = if ready.is_empty() {
+                left
+            } else {
+                Duration::ZERO
+            };
+            match poll.poll(&mut events, Some(left)) {
+                Ok(()) => {}
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                Err(error) => {
+                    warn!("could not hear the paired computer: {error}");
+                    return None;
+                }
+            }
+            ready.extend(events.iter().map(mio::event::Event::token));
+            ready.dedup();
+            for token in std::mem::take(&mut ready) {
+                let Some((_, socket)) = sockets.get(token.0) else {
+                    continue;
+                };
+                match answered(socket, key, epoch, &sent, &mut buffer, until) {
+                    Heard::Found(found) => return Some(found),
+                    Heard::More => ready.push(token),
+                    Heard::Nothing => {}
+                }
+            }
+        }
+    }
+    if let Some(error) = unsent {
+        warn!("some probes for the paired computer did not go out: {error}");
+    }
+    None
+}
+
+/// What reading a socket came to.
+enum Heard {
+    Found(Found),
+    /// Datagrams still wait there.
+    More,
+    Nothing,
+}
+
+/// The first answer to one of the probes `sent` among up to
+/// `PAIRING_FIND_DATAGRAMS` of what waits at `socket`, read until `until`.
+/// A datagram is read only against the probes that went straight to where
+/// it came from or by broadcast, so a flood costs a few HMACs each.
+fn answered(
+    socket: &UdpSocket,
+    key: &FindKey,
+    epoch: u64,
+    sent: &[Sent],
+    buffer: &mut [u8],
+    until: Instant,
+) -> Heard {
+    for _ in 0..PAIRING_FIND_DATAGRAMS {
+        if Instant::now() >= until {
+            return Heard::More;
+        }
+        match socket.recv_from(buffer) {
+            Ok((length, SocketAddr::V4(source))) if from_home((*source.ip()).into()) => {
+                let from = *source.ip();
+                let found = sent
+                    .iter()
+                    .filter(|sent| {
+                        sent.route.to == from || sent.route.to == sent.route.net.broadcast()
+                    })
+                    .find_map(|sent| {
+                        key.read_answer(epoch, &sent.nonce, from, &buffer[..length])
+                            .map(|answered| Found {
+                                answered,
+                                net: sent.route.net,
+                            })
+                    });
+                if let Some(found) = found {
+                    return Heard::Found(found);
+                }
+            }
+            Ok(_) => {}
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => return Heard::Nothing,
+            Err(error) if passing(&error) => {}
+            Err(error) => {
+                warn!("could not hear the paired computer: {error}");
+                return Heard::Nothing;
+            }
+        }
+    }
+    Heard::More
+}
+
 #[cfg(test)]
 mod tests {
+    use std::net::SocketAddrV4;
+    use std::thread;
+
     use super::*;
+    use crate::pairing::answer::tests::{Host, PORT, free_epoch, guest};
+
+    const SOON: Duration = Duration::from_secs(10);
 
     fn net(address: [u8; 4], prefix: u8) -> HomeNet {
         HomeNet {
@@ -118,6 +372,77 @@ mod tests {
             prefix,
             router: None,
         }
+    }
+
+    /// Runs `look` in a guest for `key` in `epoch` while `host` answers, and
+    /// returns what it found and how many probes reached the host.
+    fn look_while(host: &mut Host, key: FindKey, epoch: u64, wait: Duration) -> Looked {
+        thread::scope(|scope| {
+            let guest = scope.spawn(move || {
+                TEST_FIND.set(Some(TestFind::Probe(epoch, wait)));
+                look(&key, &[], &[], &[])
+            });
+            while !guest.is_finished() {
+                host.answer();
+            }
+            guest.join().unwrap()
+        })
+    }
+
+    #[test]
+    fn a_guest_finds_its_host_at_once_at_the_port_the_answer_names() {
+        let key = guest(60);
+        let epoch = free_epoch(&[key]);
+        let mut host = Host::new(&[key], epoch);
+        let wait = Duration::from_secs(3);
+        let started = Instant::now();
+        let Looked::Found(found) = look_while(&mut host, key, epoch, wait) else {
+            panic!("the host answered");
+        };
+        assert_eq!(
+            found.answered.at,
+            SocketAddrV4::new(Ipv4Addr::LOCALHOST, PORT)
+        );
+        assert_eq!(found.net, LOOPBACK);
+        // Within its first round, as the first probe got the answer.
+        assert!(started.elapsed() < wait / PAIRING_FIND_PROBES);
+        // A clock an epoch ahead still meets the host, a new one that
+        // answers it afresh on the same ports.
+        drop(host);
+        let mut host = Host::new(&[key], epoch);
+        assert!(matches!(
+            look_while(&mut host, key, epoch + 1, SOON),
+            Looked::Found(_)
+        ));
+    }
+
+    #[test]
+    fn a_guest_finds_no_host_of_another_pairing_and_none_two_epochs_off() {
+        let (key, other) = (guest(61), guest(62));
+        let epoch = free_epoch(&[key, other]);
+        let mut host = Host::new(&[other], epoch);
+        let wait = Duration::from_millis(300);
+        let started = Instant::now();
+        assert_eq!(look_while(&mut host, key, epoch, wait), Looked::NoAnswer);
+        assert!(started.elapsed() >= wait);
+        drop(host);
+        let mut host = Host::new(&[key], epoch);
+        assert_eq!(
+            look_while(&mut host, key, epoch + 2, wait),
+            Looked::NoAnswer
+        );
+    }
+
+    #[test]
+    fn a_guest_that_hears_nothing_waits_its_time_and_gives_up() {
+        let wait = Duration::from_millis(300);
+        let started = Instant::now();
+        TEST_FIND.set(Some(TestFind::Probe(1_965_000, wait)));
+        assert_eq!(look(&guest(63), &[], &[], &[]), Looked::NoAnswer);
+        assert!(started.elapsed() >= wait);
+        assert!(started.elapsed() < SOON);
+        TEST_FIND.set(None);
+        assert_eq!(look(&guest(63), &[], &[], &[]), Looked::NoHome);
     }
 
     #[test]
@@ -206,5 +531,21 @@ mod tests {
                 Ipv4Addr::new(192, 168, 71, 255)
             ]
         );
+    }
+
+    #[test]
+    fn a_test_about_something_else_finds_its_host_where_it_says() {
+        let at = SocketAddrV4::new(Ipv4Addr::LOCALHOST, PORT);
+        TEST_FIND.set(Some(TestFind::At(at)));
+        let looked = look(&guest(65), &[], &[], &[]);
+        TEST_FIND.set(None);
+        assert!(matches!(looked, Looked::Found(found) if found.answered.at == at));
+    }
+
+    #[test]
+    fn a_guest_with_nowhere_to_send_gives_up_at_once() {
+        let started = Instant::now();
+        assert_eq!(probe(&guest(64), &[], 1_965_000, SOON), None);
+        assert!(started.elapsed() < SOON);
     }
 }

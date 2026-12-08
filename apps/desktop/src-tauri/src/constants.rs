@@ -863,6 +863,12 @@ pub const PAIRING_FIND_REPEAT_MS: u64 = 500;
 /// The most datagrams the PC reads at one port before it gets to its other
 /// work, so a flood never keeps it from taking a connection.
 pub const PAIRING_FIND_DATAGRAMS: usize = 64;
+/// How long a device waits for its PC to answer when it looks for it before
+/// a sync, less than the three seconds Windows lets answers to a broadcast
+/// in.
+pub const PAIRING_FIND_WAIT_MS: u64 = 2_000;
+/// How many rounds of probes it sends in that time, as Wi-Fi may lose one.
+pub const PAIRING_FIND_PROBES: u32 = 3;
 /// The most networks at home a device keeps where it met its PC, the ones
 /// it looks for the PC in.
 pub const PAIRING_KNOWN_NETWORKS: usize = 4;
