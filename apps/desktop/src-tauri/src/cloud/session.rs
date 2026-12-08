@@ -613,8 +613,17 @@ fn note_told(unkept: &mut Unkept, done: &[PendingSignOut]) {
 /// Whether the server heard of `pending`, or never could, as its address
 /// does not read.
 fn told(pending: &PendingSignOut) -> bool {
-    let Ok(server) = Server::new(&pending.server) else {
+    if checked_base_url(&pending.server).is_err() {
         return true;
+    }
+    // A credential store that does not read the server's certificate now
+    // may read it at a later call.
+    let server = match Server::new(&pending.server) {
+        Ok(server) => server,
+        Err(error) => {
+            log::warn!("the server could not be told of a sign-out yet: {error}");
+            return false;
+        }
     };
     let ended: Result<Answer<serde_json::Value>> = server.send(
         server
@@ -1324,6 +1333,26 @@ mod tests {
         assert_eq!(kept().unwrap().unwrap().refresh_token, "new-refresh");
         // The server heard only the renewal that the store could keep.
         assert_eq!(served.join().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn sign_out_kept_on_failure() {
+        let (address, served) = serve(vec![("200 OK", "{}".into())]);
+        // The read of the certificate trusted for the server fails.
+        secure_storage::fail_next(1, true);
+        end_on_server(
+            &address,
+            "/v2/auth/logout",
+            "kept-token",
+            Utc::now() + TimeDelta::days(1),
+        );
+        assert_eq!(pending_sign_outs().unwrap().len(), 1);
+        end_pending_sign_outs();
+        assert!(pending_sign_outs().unwrap().is_empty());
+        assert_eq!(
+            served.join().unwrap()[0].json()["refresh_token"],
+            "kept-token"
+        );
     }
 
     #[test]

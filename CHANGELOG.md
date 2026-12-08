@@ -66,6 +66,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A server clock set back holds up no backup.** A backup the server took while its clock ran ahead held up the next one of that PC until the clock caught up. It now waits no longer than the server's pause between two backups, 15 minutes unless its owner set another.
 - **Delete a backup that is not finished.** Deleting a backup still marked Not finished on the Cloud page failed while any device of the account uploaded something, even an image of another backup. It now goes at once, and a device still uploading it is told that it is gone.
 - **The server keeps less about wrong passwords.** It no longer keeps when the last wrong password for an account name came, only when the count began and how long the next try waits.
+- **A keychain that cannot be read says so.** While the system's keychain could not be read, a server whose own certificate you trusted looked as if you never had, and Connect offered to trust a certificate again. Vaultime now says that the keychain could not be read.
 
 ### Backups
 

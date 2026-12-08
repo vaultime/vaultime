@@ -61,21 +61,16 @@ pub fn tls_for(address: &str, pin: Option<String>) -> Result<(ClientConfig, Refu
 
 /// The certificate the checks for `address` trust by its fingerprint, with
 /// where it came from: `pin` from a QR code, else the one the player trusted
-/// for the address. A store that cannot be read leaves only the system's
-/// checks, so most servers still answer, while one that would ask first
-/// fails as locked, as the server's own certificate would fail without it.
+/// for the address. A store that cannot be read fails with its error, as
+/// the system's checks alone would refuse a server's own certificate as if
+/// nobody had trusted it.
 pub fn pin_for(address: &str, pin: Option<String>) -> Result<Option<(String, PinnedBy)>> {
-    if let Some(pin) = pin {
-        return Ok(Some((pin, PinnedBy::Code)));
-    }
-    match secure_storage::load_server_certificate(address) {
-        Ok(pin) => Ok(pin.map(|pin| (pin, PinnedBy::ThisDevice))),
-        Err(error @ VaultimeError::Locked(_)) => Err(error),
-        Err(error) => {
-            log::warn!("the trusted certificate of the cloud server could not be read: {error}");
-            Ok(None)
+    Ok(match pin {
+        Some(pin) => Some((pin, PinnedBy::Code)),
+        None => {
+            secure_storage::load_server_certificate(address)?.map(|pin| (pin, PinnedBy::ThisDevice))
         }
-    }
+    })
 }
 
 /// The system's checks and the cryptography they use.
@@ -331,6 +326,21 @@ mod tests {
         trust(&address, &fingerprint.to_ascii_lowercase()).unwrap();
         assert_eq!(refused(&address), [None, None]);
         assert_eq!(served.join().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn unreadable_store_fails() {
+        let (address, fingerprint, served) = serve_tls(vec![health()]);
+        trust(&address, &fingerprint).unwrap();
+        let store_error = |error: VaultimeError| {
+            assert!(error.to_string().contains("secure storage"), "{error}");
+        };
+        secure_storage::fail_next(1, true);
+        store_error(server::check(&address).unwrap_err());
+        secure_storage::fail_next(1, true);
+        store_error(Server::new(&address).err().unwrap());
+        server::check(&address).unwrap();
+        assert_eq!(served.join().unwrap().len(), 1);
     }
 
     #[test]

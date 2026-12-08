@@ -435,10 +435,7 @@ pub fn open(online: &Online) -> Result<OpenedLink> {
             "A phone joins only a server reached over https.".into(),
         ));
     }
-    let pin = secure_storage::load_server_certificate(address).unwrap_or_else(|error| {
-        log::warn!("the trusted certificate of the cloud server could not be read: {error}");
-        None
-    });
+    let pin = secure_storage::load_server_certificate(address)?;
     let secret = random()?;
     let (own, pc_key) = one_time_key()?;
     let code = LinkCode {

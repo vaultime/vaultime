@@ -125,7 +125,7 @@ When one of two paired devices runs a newer Vaultime whose backups the other can
 
 ### Signing in or pairing fails on Linux
 
-The sign-in, the key this PC pairs with and the key of its ledger are kept in the system keyring. If an error mentions secure storage, install and start a keyring service such as GNOME Keyring or KWallet. A sync or a cloud backup in the background never has the keyring ask to be unlocked. Vaultime reads the sign-in and the key the first time its window comes to the front after it started, which may ask, so while the keyring stays locked, the Cloud page and the device's row under Devices at home say so. Pick **Unlock** there, and Vaultime holds them until it closes.
+The sign-in, the certificate of a server you trusted, the key this PC pairs with and the key of its ledger are kept in the system keyring. If an error mentions secure storage, install and start a keyring service such as GNOME Keyring or KWallet. While the keyring cannot be read, Vaultime reaches no server whose own certificate you trusted, as it cannot tell which certificate that was. A sync or a cloud backup in the background never has the keyring ask to be unlocked. Vaultime reads the sign-in and the key the first time its window comes to the front after it started, which may ask, so while the keyring stays locked, the Cloud page and the device's row under Devices at home say so. Pick **Unlock** there, and Vaultime holds them until it closes.
 
 ### The ledger waits for this PC's key
 
