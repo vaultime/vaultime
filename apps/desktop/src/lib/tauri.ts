@@ -134,8 +134,9 @@ export async function cloudSaveRecoveryKey(path: string, recoveryKey: string): P
 }
 
 /** The account this PC is signed in to, if any. */
-export async function cloudAccount(): Promise<CloudAccount | null> {
-  return invoke<CloudAccount | null>("cloud_account");
+/** The account this device is signed in to. Only `unlock`, which the player asked for, lets a locked credential store ask. */
+export async function cloudAccount(unlock = false): Promise<CloudAccount | null> {
+  return invoke<CloudAccount | null>("cloud_account", { unlock });
 }
 
 /** An account of 0.7 this PC is still signed in to, which moves with a new password. */

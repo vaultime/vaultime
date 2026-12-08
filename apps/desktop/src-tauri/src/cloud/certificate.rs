@@ -56,22 +56,25 @@ impl Refused {
 /// certificate of `pin`, as a QR code passes it on before the player trusts
 /// it for good, else the one the player trusted for the address, if any.
 pub fn tls_for(address: &str, pin: Option<String>) -> Result<(ClientConfig, Refused)> {
-    tls_with(pin_for(address, pin))
+    tls_with(pin_for(address, pin)?)
 }
 
 /// The certificate the checks for `address` trust by its fingerprint, with
 /// where it came from: `pin` from a QR code, else the one the player trusted
 /// for the address. A store that cannot be read leaves only the system's
-/// checks, so most servers still answer.
-pub fn pin_for(address: &str, pin: Option<String>) -> Option<(String, PinnedBy)> {
-    match pin {
-        Some(pin) => Some((pin, PinnedBy::Code)),
-        None => secure_storage::load_server_certificate(address)
-            .unwrap_or_else(|error| {
-                log::warn!("the trusted certificate of {address} could not be read: {error}");
-                None
-            })
-            .map(|pin| (pin, PinnedBy::ThisDevice)),
+/// checks, so most servers still answer, while one that would ask first
+/// fails as locked, as the server's own certificate would fail without it.
+pub fn pin_for(address: &str, pin: Option<String>) -> Result<Option<(String, PinnedBy)>> {
+    if let Some(pin) = pin {
+        return Ok(Some((pin, PinnedBy::Code)));
+    }
+    match secure_storage::load_server_certificate(address) {
+        Ok(pin) => Ok(pin.map(|pin| (pin, PinnedBy::ThisDevice))),
+        Err(error @ VaultimeError::Locked(_)) => Err(error),
+        Err(error) => {
+            log::warn!("the trusted certificate of the cloud server could not be read: {error}");
+            Ok(None)
+        }
     }
 }
 
@@ -367,6 +370,31 @@ mod tests {
         ));
         assert!(check(Some(&fingerprint)).is_ok());
         assert_eq!(served.join().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn background_request_never_asks() {
+        let (address, fingerprint, served) = serve_tls(vec![health()]);
+        trust(&address, &fingerprint).unwrap();
+        // A new run, whose store stays locked to the background, would
+        // otherwise go without the certificate and see it refused.
+        secure_storage::forget_held();
+        secure_storage::lock_quietly(true);
+        assert!(matches!(
+            secure_storage::quietly(|| Server::new(&address)),
+            Err(VaultimeError::Locked(_))
+        ));
+        // Read once as the player asked, the background finds it.
+        let api = Server::new(&address).unwrap();
+        let quiet = secure_storage::quietly(|| Server::new(&address)).unwrap();
+        assert!(
+            quiet
+                .send::<serde_json::Value>(quiet.request(Method::GET, "/healthz", None))
+                .is_ok()
+        );
+        drop(api);
+        secure_storage::lock_quietly(false);
+        assert_eq!(served.join().unwrap().len(), 1);
     }
 
     #[test]

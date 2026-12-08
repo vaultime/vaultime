@@ -127,7 +127,7 @@ impl Server {
     /// requests only, else the one the player trusted for the address.
     pub fn with_pin(address: &str, pin: Option<String>) -> Result<Self> {
         let address = checked_base_url(address)?;
-        let pin = certificate::pin_for(&address, pin);
+        let pin = certificate::pin_for(&address, pin)?;
         let mut last = REUSED.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(kept) = last
             .as_ref()

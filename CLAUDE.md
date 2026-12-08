@@ -301,6 +301,11 @@ Core entities: `Game`, `GameAsset`, `Session`, `SessionEvent`, `Device`,
 - The app reaches a cloud server only through the core, over https or plain
   http to a server on the same PC, so the window's content security policy
   names no outside address.
+- Work in the background calls the credential store only
+  `secure_storage::quietly`, which never lets it ask the player and finds
+  what the run read or wrote last while it stays locked. A renewal there
+  waits for a store that takes the new tokens, and the Cloud page asks for
+  Unlock.
 - A server at home may use a certificate of its own
   (`VAULTIME_OWN_CERTIFICATE`). A device trusts it only after the player
   compared its fingerprint, and then only that certificate for that address,

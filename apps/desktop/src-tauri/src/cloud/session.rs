@@ -4,7 +4,8 @@
 //! The sign-in of this device: its tokens and the account key, kept in the
 //! system's credential store, never in the page. A request whose token the
 //! server refuses renews the sign-in once and goes again, and a renewal the
-//! server refuses signs this device out.
+//! server refuses signs this device out. Work in the background renews only
+//! while the store can keep the new tokens without asking.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -18,6 +19,7 @@ use serde_json::json;
 
 use super::client::{Answer, Refusal, Server, read_answer};
 use super::keys::AccountKey;
+use crate::backup::remote::checked_base_url;
 use crate::constants::TOKEN_RENEWAL_MARGIN_SECS;
 use crate::error::{Result, VaultimeError};
 use crate::secure_storage;
@@ -110,6 +112,19 @@ pub fn kept() -> Result<Option<Stored>> {
             })
         })
         .transpose()
+}
+
+/// Reads the sign-in, its key and the certificate trusted for its server as
+/// the player asked, which may have the store ask to unlock it, so work in
+/// the background finds them for the rest of the run. Says whether this
+/// device is signed in.
+pub fn unlock() -> Result<bool> {
+    let Some(kept) = kept()? else {
+        return Ok(false);
+    };
+    secure_storage::load_account_key(&kept.account_id)?;
+    secure_storage::load_server_certificate(&checked_base_url(&kept.server)?)?;
+    Ok(true)
 }
 
 /// Forgets the sign-in and the account key on this device. Returns the
@@ -288,6 +303,11 @@ impl Online {
         if presented.refresh_token != ours.refresh_token {
             *self.stored.lock().unwrap_or_else(PoisonError::into_inner) = presented;
             return Ok(());
+        }
+        // A renewal spends the refresh token, so work in the background
+        // renews only while the store can keep the new one without asking.
+        if secure_storage::is_quiet() && !secure_storage::account_session_open()? {
+            return Err(secure_storage::locked());
         }
         // The server says when the sign-in ran out, as this device's clock
         // may be set ahead.
@@ -683,6 +703,47 @@ mod tests {
         let error = Online::open().err().unwrap();
         assert_eq!(error.kind(), "signed_out", "{error}");
         assert_eq!(kept().unwrap(), None);
+    }
+
+    #[test]
+    fn background_reads_unlocked_sign_in() {
+        let (stored, _) = signed_in("https://cloud.example.com", TimeDelta::minutes(10));
+        // A new run, whose store stays locked to the background.
+        secure_storage::forget_held();
+        secure_storage::lock_quietly(true);
+        let open = || {
+            secure_storage::quietly(Online::open)
+                .err()
+                .map(|error| error.kind())
+        };
+        assert_eq!(open(), Some("locked"));
+        assert_eq!(secure_storage::quietly(kept).unwrap_err().kind(), "locked");
+        assert!(unlock().unwrap());
+        assert_eq!(open(), None);
+        assert_eq!(secure_storage::quietly(kept).unwrap(), Some(stored));
+        secure_storage::lock_quietly(false);
+    }
+
+    #[test]
+    fn background_renewal_needs_open_store() {
+        let (address, served) = serve(vec![("200 OK", tokens())]);
+        signed_in(&address, TimeDelta::seconds(5));
+        secure_storage::forget_held();
+        secure_storage::lock_quietly(true);
+        assert!(unlock().unwrap());
+        // The refresh token stays unspent while the store would ask.
+        assert_eq!(
+            secure_storage::quietly(Online::open)
+                .err()
+                .map(|error| error.kind()),
+            Some("locked")
+        );
+        secure_storage::lock_quietly(false);
+        let online = secure_storage::quietly(Online::open).unwrap();
+        assert_eq!(online.tokens().refresh_token, "new-refresh");
+        assert_eq!(kept().unwrap().unwrap().refresh_token, "new-refresh");
+        // The server heard only the renewal that the store could keep.
+        assert_eq!(served.join().unwrap().len(), 1);
     }
 
     #[test]

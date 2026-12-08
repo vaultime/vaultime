@@ -25,6 +25,7 @@ use crate::cloud::{self};
 use crate::constants::LIBRARY_CHANGED_EVENT;
 use crate::db::connection::Database;
 use crate::error::VaultimeError;
+use crate::secure_storage;
 use crate::tracking::engine::TrackingEngine;
 
 /// Checks that a Vaultime server answers at the address the player typed.
@@ -129,31 +130,36 @@ pub async fn cloud_merge(
 }
 
 /// Merges the newer backups of the PCs merged here before, as far as they
-/// need no choice of the player.
+/// need no choice of the player. It runs in the background, so it reads the
+/// credential store without asking.
 #[tauri::command]
 pub async fn cloud_merge_due(app: AppHandle) -> Result<Vec<AutoMerge>, VaultimeError> {
-    on_blocking_pool(move || signed_in(|cloud| merge_due(&app, cloud))).await
+    on_blocking_pool(move || secure_storage::quietly(|| signed_in(|cloud| merge_due(&app, cloud))))
+        .await
 }
 
 /// Uploads this device's automatic cloud backup when it is on, something
 /// changed since the last upload and the newest one is a day old on a PC, or
-/// past the server's floor between two backups on a phone.
+/// past the server's floor between two backups on a phone. It runs in the
+/// background, so it reads the credential store without asking.
 #[tauri::command]
 pub async fn cloud_back_up_if_due(
     app: AppHandle,
 ) -> Result<Option<RemoteBackupUploadResult>, VaultimeError> {
     on_blocking_pool(move || {
-        let db = app.state::<Arc<Database>>();
-        let result = backup::remote::back_up_if_due(
-            &db,
-            &app.state::<AssetManager>(),
-            &app.state::<AppContext>(),
-            &Online::open()?,
-        )?;
-        if let Some(result) = &result {
-            note_upload(&db, result);
-        }
-        Ok(result)
+        secure_storage::quietly(|| {
+            let db = app.state::<Arc<Database>>();
+            let result = backup::remote::back_up_if_due(
+                &db,
+                &app.state::<AssetManager>(),
+                &app.state::<AppContext>(),
+                &Online::open()?,
+            )?;
+            if let Some(result) = &result {
+                note_upload(&db, result);
+            }
+            Ok(result)
+        })
     })
     .await
 }

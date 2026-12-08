@@ -18,6 +18,7 @@ use crate::db::connection::Database;
 use crate::db::repo::devices;
 use crate::error::VaultimeError;
 use crate::integrity::ledger;
+use crate::secure_storage;
 
 /// The account this device is signed in to.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -28,15 +29,25 @@ pub struct CloudAccount {
     pub account_id: String,
 }
 
-/// The account this device is signed in to, if any.
+/// The account this device is signed in to, if any. Read as the app starts
+/// without asking, so a locked store fails as locked, and with `unlock` as
+/// the player asked, which may have the store ask.
 #[tauri::command]
-pub async fn cloud_account() -> Result<Option<CloudAccount>, VaultimeError> {
-    on_blocking_pool(|| {
-        Ok(session::kept()?.map(|kept| CloudAccount {
-            server: kept.server,
-            username: kept.username,
-            account_id: kept.account_id,
-        }))
+pub async fn cloud_account(unlock: bool) -> Result<Option<CloudAccount>, VaultimeError> {
+    on_blocking_pool(move || {
+        let read = || -> Result<_, VaultimeError> {
+            Ok(session::kept()?.map(|kept| CloudAccount {
+                server: kept.server,
+                username: kept.username,
+                account_id: kept.account_id,
+            }))
+        };
+        if unlock {
+            session::unlock()?;
+            read()
+        } else {
+            secure_storage::quietly(read)
+        }
     })
     .await
 }
@@ -131,10 +142,10 @@ pub async fn cloud_describe_device(app: AppHandle) -> Result<(), VaultimeError> 
 }
 
 /// The account of an older Vaultime this install is still signed in to,
-/// which can move to the sign-in of this version.
+/// which can move to the sign-in of this version, read without asking.
 #[tauri::command]
 pub async fn cloud_old_account() -> Result<Option<account::OldAccount>, VaultimeError> {
-    on_blocking_pool(account::old_account).await
+    on_blocking_pool(|| secure_storage::quietly(account::old_account)).await
 }
 
 /// Moves that account with a new password, with the backup passphrase of

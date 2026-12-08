@@ -11,6 +11,7 @@
 
 use std::path::Path;
 
+use crate::cloud::session;
 use crate::pairing::{self, pins};
 
 /// What a read in front found.
@@ -18,20 +19,28 @@ use crate::pairing::{self, pins};
 pub struct Loaded {
     /// The pairing key, which syncs with paired devices need.
     pub pairing: bool,
+    /// The cloud sign-in, its key and its server's certificate, which the
+    /// automatic merges and backups need.
+    pub cloud: bool,
 }
 
 /// Reads, as the player is in front, the keys the work in the background
-/// will need and does not hold yet: the pairing key while a device is
-/// paired. A key the store gives no answer for stays unread, which the work
-/// that needs it says.
-pub fn load_in_front(app_dir: &Path) -> Loaded {
+/// will need: the pairing key while a device is paired and it is not held
+/// yet, and the cloud sign-in unless `cloud` says cloud backup is off. A key
+/// the store gives no answer for stays unread, which the work that needs it
+/// says.
+pub fn load_in_front(app_dir: &Path, cloud: bool) -> Loaded {
     let paired = pins::load(app_dir).is_ok_and(|pins| !pins.devices.is_empty());
     let pairing = paired
         && !pairing::key_held()
         && pairing::unlock(app_dir)
             .inspect_err(|error| log::warn!("could not read the pairing key: {error}"))
             .is_ok();
-    Loaded { pairing }
+    let cloud = cloud
+        && session::unlock()
+            .inspect_err(|error| log::warn!("could not read the cloud sign-in: {error}"))
+            .is_ok_and(|signed_in| signed_in);
+    Loaded { pairing, cloud }
 }
 
 /// Reads the keys the background needs the first time the window comes in
@@ -51,8 +60,18 @@ pub fn on_front<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
         .name("vaultime-credentials".into())
         .spawn(move || {
             let app_dir = app.state::<crate::AppContext>().app_dir.clone();
-            if load_in_front(&app_dir).pairing {
+            // Unset on PCs from before the switch, whose start decides it.
+            let cloud = crate::db::repo::settings::get_setting(
+                &app.state::<std::sync::Arc<crate::db::connection::Database>>(),
+                crate::constants::CLOUD_BACKUP_SETTING,
+            )
+            .is_ok_and(|setting| setting.as_deref() != Some("false"));
+            let loaded = load_in_front(&app_dir, cloud);
+            if loaded.pairing {
                 let _ = app.emit(crate::constants::PAIRING_CHANGED_EVENT, ());
+            }
+            if loaded.cloud {
+                let _ = app.emit(crate::constants::CLOUD_SIGN_IN_READ_EVENT, ());
             }
         });
     if let Err(error) = spawned {
@@ -96,19 +115,59 @@ mod tests {
             Err(KeyTrouble::Locked)
         ));
         // With nothing paired, it reads nothing.
-        assert_eq!(load_in_front(&dir), Loaded::default());
+        assert_eq!(load_in_front(&dir, false), Loaded::default());
         assert!(matches!(
             own_key(Reading::Background),
             Err(KeyTrouble::Locked)
         ));
         pins::update(&dir, |pins| pins.pin(guest())).unwrap();
-        assert_eq!(load_in_front(&dir), Loaded { pairing: true });
+        assert_eq!(
+            load_in_front(&dir, false),
+            Loaded {
+                pairing: true,
+                cloud: false
+            }
+        );
         assert_eq!(own_key(Reading::Background).unwrap(), made);
         let pin = pins::load(&dir).unwrap().devices.remove(0);
         assert_eq!((pin.locked, pin.last_error), (false, None));
         // Held for the run, so it reads no more.
-        assert_eq!(load_in_front(&dir), Loaded::default());
+        assert_eq!(load_in_front(&dir, false), Loaded::default());
         secure_storage::lock_quietly(false);
         pairing::forget_key();
+    }
+
+    #[test]
+    fn front_window_reads_cloud_sign_in() {
+        let dir = crate::test_support::scratch("credentials-cloud");
+        std::fs::create_dir_all(&*dir).unwrap();
+        let stored = session::Stored {
+            server: "https://cloud.example.com".into(),
+            account_id: "account-1".into(),
+            username: "anna".into(),
+            device_id: "device-1".into(),
+            access_token: "access".into(),
+            refresh_token: "refresh".into(),
+            expires_at: chrono::Utc::now() + chrono::TimeDelta::minutes(15),
+            refresh_expires_at: chrono::Utc::now() + chrono::TimeDelta::days(30),
+        };
+        session::keep(&stored, &crate::cloud::keys::AccountKey::new().unwrap()).unwrap();
+        secure_storage::forget_held();
+        secure_storage::lock_quietly(true);
+        let background =
+            || secure_storage::quietly(session::Online::open).map(|online| online.account_id);
+        assert_eq!(background().unwrap_err().kind(), "locked");
+        // With cloud backup off, it reads nothing.
+        assert_eq!(load_in_front(&dir, false), Loaded::default());
+        assert_eq!(background().unwrap_err().kind(), "locked");
+        assert_eq!(
+            load_in_front(&dir, true),
+            Loaded {
+                pairing: false,
+                cloud: true
+            }
+        );
+        assert_eq!(background().unwrap(), "account-1");
+        secure_storage::lock_quietly(false);
     }
 }

@@ -475,6 +475,9 @@ pub const LIBRARY_CHANGED_EVENT: &str = "library-changed";
 /// Event the core sends when it noted how a sync with a paired device
 /// went. Same as `PAIRING_CHANGED_EVENT` in `lib/constants.ts`.
 pub const PAIRING_CHANGED_EVENT: &str = "pairing-changed";
+/// Event the core sends once it read the cloud sign-in as the window came
+/// in front. Same as `CLOUD_SIGN_IN_READ_EVENT` in `lib/constants.ts`.
+pub const CLOUD_SIGN_IN_READ_EVENT: &str = "cloud-sign-in-read";
 /// JPEG quality of cached covers, banners and screenshots. Icons stay PNG
 /// for their transparency.
 pub const CACHED_JPEG_QUALITY: u8 = 85;
