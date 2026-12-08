@@ -35,16 +35,22 @@ describe("the keys and the menu of a Mac", () => {
   it("go back and forward with Command and a bracket, but not from a field", { timeout: 20_000 }, async () => {
     const { at, navigate } = openApp("/home");
     await screen.findByText("Active share", undefined, { timeout: 8000 });
+    // The router tells where it is after the page drew, so each step waits for it.
     navigate("/stats");
     await heading("This year");
+    await waitFor(() => expect(at()).toBe("/stats"));
     command("[");
     await waitFor(() => expect(at()).toBe("/home"));
     command("]");
     await waitFor(() => expect(at()).toBe("/stats"));
 
     navigate("/library");
-    command("[", await screen.findByLabelText("Find a game", undefined, { timeout: 8000 }));
-    expect(at()).toBe("/library");
+    const field = await screen.findByLabelText("Find a game", undefined, { timeout: 8000 });
+    await waitFor(() => expect(at()).toBe("/library"));
+    command("[", field);
+    // The field kept the key, so back from the page leads to Stats, not to Home.
+    command("[");
+    await waitFor(() => expect(at()).toBe("/stats"));
   });
 
   it("list going back and forward among the shortcuts", { timeout: 20_000 }, async () => {
