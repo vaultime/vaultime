@@ -25,9 +25,11 @@ tauri-plugin-dialog = "2.9"
 tauri-plugin-log = "2.10"
 tauri-plugin-opener = "2.7"
 tauri-plugin-process = "2.4"
-argon2 = "0.6"
+# Wipes its memory blocks, which the password fills.
+argon2 = { version = "0.6", features = ["zeroize"] }
 base64 = "0.23"
-chacha20poly1305 = "0.11"
+# Wipes the key each cipher holds once it goes.
+chacha20poly1305 = { version = "0.11", features = ["zeroize"] }
 chrono = { version = "0.4", features = ["serde"] }
 dirs = "7"
 ed25519-dalek = "3"

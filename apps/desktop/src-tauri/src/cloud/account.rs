@@ -17,7 +17,9 @@ use serde_json::json;
 use zeroize::Zeroizing;
 
 use super::client::{Answer, Refusal, Server};
-use super::keys::{AccountKey, KdfSettings, KdfWire, PasswordKeys, RecoveryKey, stretch};
+use super::keys::{
+    AccountKey, KdfSettings, KdfWire, PasswordKeys, RecoveryKey, SecretHex, stretch,
+};
 use super::session::{self, Online, Stored, Tokens};
 use crate::backup::crypto::seal_pc_name;
 #[cfg(unix)]
@@ -116,7 +118,7 @@ struct RecoveryReply {
 #[derive(Serialize)]
 struct NewPassword {
     kdf: KdfWire,
-    login_key: String,
+    login_key: SecretHex,
     password_wrap: String,
     sign_out_others: bool,
 }
@@ -140,7 +142,7 @@ impl NewPassword {
         let keys = stretch(password, &settings)?;
         let new = Self {
             kdf: settings.wire(),
-            login_key: hex::encode(&keys.login_key),
+            login_key: SecretHex::of(&keys.login_key),
             password_wrap: key.wrap_with_password(&keys, &settings)?,
             sign_out_others,
         };
@@ -152,7 +154,7 @@ impl NewPassword {
 /// and that a change of keys wraps the account's key.
 #[derive(Serialize)]
 struct Proof {
-    current_login_key: String,
+    current_login_key: SecretHex,
     key_id: String,
 }
 
@@ -169,7 +171,7 @@ impl Proof {
         )?;
         let keys = stretch(password, &KdfSettings::from_wire(&wire)?)?;
         Ok(Self {
-            current_login_key: hex::encode(&keys.login_key),
+            current_login_key: SecretHex::of(&keys.login_key),
             key_id: online.key.key_id(),
         })
     }
@@ -182,6 +184,26 @@ struct Proven<T: Serialize> {
     change: T,
     #[serde(flatten)]
     proof: Proof,
+}
+
+#[derive(Serialize)]
+struct LogIn<'a> {
+    username: &'a str,
+    login_key: SecretHex,
+}
+
+/// The recovery key's login key, which the server answers with the account
+/// key wrapped by the recovery key.
+#[derive(Serialize)]
+struct RecoveryProbe<'a> {
+    username: &'a str,
+    recovery_login_key: SecretHex,
+}
+
+#[derive(Serialize)]
+struct NewRecovery {
+    recovery_login_key: SecretHex,
+    recovery_wrap: String,
 }
 
 /// Why a new password would be easy to guess, if it would.
@@ -226,9 +248,11 @@ pub fn sign_up(
     let server = Server::new(address)?;
     let key = AccountKey::new()?;
     let recovery = RecoveryKey::new()?;
-    let mut body = new_keys(&key, &recovery, password, device)?;
-    body["username"] = json!(username.trim());
-    body["signup_code"] = json!(signup_code.map(str::trim).filter(|code| !code.is_empty()));
+    let body = SignUp {
+        keys: new_keys(&key, &recovery, password, device)?,
+        username: username.trim(),
+        signup_code: signup_code.map(str::trim).filter(|code| !code.is_empty()),
+    };
     let reply: SessionReply = server
         .self_signed(
             "/v2/auth/signup",
@@ -243,23 +267,50 @@ pub fn sign_up(
 }
 
 /// The keys of a new account, as a sign-up and a move from 0.7 send them.
-fn new_keys(
+#[derive(Serialize)]
+struct NewKeys<'a> {
+    kdf: KdfWire,
+    login_key: SecretHex,
+    recovery_login_key: SecretHex,
+    password_wrap: String,
+    recovery_wrap: String,
+    key_id: String,
+    signing_key: String,
+    device: DeviceBody<'a>,
+}
+
+#[derive(Serialize)]
+struct SignUp<'a> {
+    #[serde(flatten)]
+    keys: NewKeys<'a>,
+    username: &'a str,
+    signup_code: Option<&'a str>,
+}
+
+#[derive(Serialize)]
+struct Upgrade<'a> {
+    #[serde(flatten)]
+    keys: NewKeys<'a>,
+    old_password: &'a str,
+}
+
+fn new_keys<'a>(
     key: &AccountKey,
     recovery: &RecoveryKey,
     password: &str,
-    device: &ThisDevice,
-) -> Result<serde_json::Value> {
+    device: &'a ThisDevice,
+) -> Result<NewKeys<'a>> {
     let password = NewPassword::of(password, key, false)?;
-    Ok(json!({
-        "kdf": password.kdf,
-        "login_key": password.login_key,
-        "recovery_login_key": hex::encode(&*recovery.login_key()),
-        "password_wrap": password.password_wrap,
-        "recovery_wrap": key.wrap_with_recovery(recovery)?,
-        "key_id": key.key_id(),
-        "signing_key": hex::encode(key.signing_key().verifying_key().as_bytes()),
-        "device": device.body(key)?,
-    }))
+    Ok(NewKeys {
+        kdf: password.kdf,
+        login_key: password.login_key,
+        recovery_login_key: SecretHex::of(&*recovery.login_key()),
+        password_wrap: password.password_wrap,
+        recovery_wrap: key.wrap_with_recovery(recovery)?,
+        key_id: key.key_id(),
+        signing_key: hex::encode(key.signing_key().verifying_key().as_bytes()),
+        device: device.body(key)?,
+    })
 }
 
 /// The sign-in of 0.7 an install keeps until its account moves.
@@ -305,7 +356,8 @@ pub fn old_account() -> Result<Option<OldAccount>> {
     let Some(old) = old_session()? else {
         return Ok(None);
     };
-    let has_backup_key = secure_storage::find_cloud_backup_key(&old.user.id)?.is_some();
+    let has_backup_key =
+        Zeroizing::new(secure_storage::find_cloud_backup_key(&old.user.id)?).is_some();
     Ok(Some(OldAccount {
         server: old.server,
         username: old.user.username,
@@ -348,17 +400,19 @@ pub fn move_old_account(
     let server = Server::new(&old.server)?;
     let access_token = renew_old(&server, &old)?;
     // The server takes the move once, so a key left behind stays behind.
-    let legacy = match secure_storage::find_cloud_backup_key(&old.user.id)? {
+    let legacy = Zeroizing::new(match secure_storage::find_cloud_backup_key(&old.user.id)? {
         Some(legacy) => Some(legacy),
         None => old_key_from(&server, &access_token, &old.user.id, old_passphrase)?,
-    };
-    let key = match legacy {
-        Some(legacy) => AccountKey::keeping(&legacy)?,
+    });
+    let key = match &*legacy {
+        Some(legacy) => AccountKey::keeping(legacy)?,
         None => AccountKey::new()?,
     };
     let recovery = RecoveryKey::new()?;
-    let mut body = new_keys(&key, &recovery, new_password, device)?;
-    body["old_password"] = json!(old_password);
+    let body = Upgrade {
+        keys: new_keys(&key, &recovery, new_password, device)?,
+        old_password,
+    };
     let reply: SessionReply = server
         .self_signed(
             "/v2/auth/upgrade",
@@ -510,14 +564,13 @@ pub fn recover(
     })?;
     store_answers()?;
     let server = Server::new(address)?;
-    let answer: Answer<RecoveryReply> = server.send(
-        server
-            .request(Method::POST, "/v2/auth/recover", None)
-            .json(&json!({
-                "username": username.trim(),
-                "recovery_login_key": hex::encode(&*recovery.login_key()),
-            })),
-    )?;
+    let answer: Answer<RecoveryReply> =
+        server.send(server.request(Method::POST, "/v2/auth/recover", None).json(
+            &RecoveryProbe {
+                username: username.trim(),
+                recovery_login_key: SecretHex::of(&*recovery.login_key()),
+            },
+        ))?;
     let reply = answer.map_err(|refusal| {
         if refusal.status == StatusCode::UNAUTHORIZED {
             VaultimeError::Invalid("the username or the recovery key is wrong.".into())
@@ -583,10 +636,10 @@ pub fn new_recovery_key(password: &str) -> Result<String> {
     let proof = Proof::of(&online, password)?;
     let recovery = RecoveryKey::new()?;
     let body = Proven {
-        change: json!({
-            "recovery_login_key": hex::encode(&*recovery.login_key()),
-            "recovery_wrap": online.key.wrap_with_recovery(&recovery)?,
-        }),
+        change: NewRecovery {
+            recovery_login_key: SecretHex::of(&*recovery.login_key()),
+            recovery_wrap: online.key.wrap_with_recovery(&recovery)?,
+        },
         proof,
     };
     online
@@ -696,7 +749,10 @@ fn log_in_with(server: &Server, username: &str, keys: &PasswordKeys) -> Result<S
     let answer: Answer<SignInReply> = server.send(
         server
             .request(Method::POST, "/v2/auth/login", None)
-            .json(&json!({ "username": username, "login_key": hex::encode(&keys.login_key) })),
+            .json(&LogIn {
+                username,
+                login_key: SecretHex::of(&keys.login_key),
+            }),
     )?;
     answer.map_err(|refusal| {
         if refusal.status != StatusCode::UNAUTHORIZED {

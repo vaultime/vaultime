@@ -271,7 +271,10 @@ pub fn clear_account_session() -> Result<()> {
 }
 
 pub fn store_account_key(account_id: &str, stored: &str) -> Result<()> {
-    write(ACCOUNT_KEY_ACCOUNT, &format!("{account_id}\n{stored}"))
+    write(
+        ACCOUNT_KEY_ACCOUNT,
+        &Zeroizing::new(format!("{account_id}\n{stored}")),
+    )
 }
 
 /// The account key kept for `account_id`, None when the one kept belongs
@@ -386,7 +389,7 @@ pub fn store_cloud_backup_key(
     passphrase: &str,
     expected_key_check: Option<&str>,
 ) -> Result<()> {
-    let key = derive_cloud_backup_key(account_id, passphrase)?;
+    let key = Zeroizing::new(derive_cloud_backup_key(account_id, passphrase)?);
     if let Some(expected) = expected_key_check
         && expected != crate::backup::crypto::key_check(&key)?
     {

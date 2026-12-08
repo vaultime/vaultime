@@ -13,6 +13,7 @@ use chacha20poly1305::{KeyInit, XChaCha20Poly1305, XNonce};
 use ed25519_dalek::SigningKey;
 use hkdf::Hkdf;
 use hmac::{Hmac, Mac};
+use serde::Serializer;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use zeroize::{Zeroize, Zeroizing};
@@ -157,10 +158,16 @@ pub fn stretch(password: &str, settings: &KdfSettings) -> Result<PasswordKeys> {
     })
 }
 
-impl Drop for PasswordKeys {
-    fn drop(&mut self) {
+impl Zeroize for PasswordKeys {
+    fn zeroize(&mut self) {
         self.login_key.zeroize();
         self.key_encryption.zeroize();
+    }
+}
+
+impl Drop for PasswordKeys {
+    fn drop(&mut self) {
+        self.zeroize();
     }
 }
 
@@ -169,9 +176,15 @@ impl Drop for PasswordKeys {
 #[derive(Clone, PartialEq, Eq)]
 pub struct RecoveryKey([u8; RECOVERY_KEY_BYTES]);
 
+impl Zeroize for RecoveryKey {
+    fn zeroize(&mut self) {
+        self.0.zeroize();
+    }
+}
+
 impl Drop for RecoveryKey {
     fn drop(&mut self) {
-        self.0.zeroize();
+        self.zeroize();
     }
 }
 
@@ -204,23 +217,25 @@ impl RecoveryKey {
     /// come from `label`, so each form says when the player typed the key of
     /// the other.
     pub fn parse_checked(typed: &str, label: &[u8]) -> Option<Self> {
-        let chars: Vec<u8> = typed
-            .bytes()
-            .filter(|byte| !matches!(byte, b'-' | b' ' | b'\t' | b'\n' | b'\r'))
-            .map(|byte| match byte.to_ascii_uppercase() {
-                b'O' => b'0',
-                b'I' | b'L' => b'1',
-                other => other,
-            })
-            .collect();
+        let chars: Zeroizing<Vec<u8>> = Zeroizing::new(
+            typed
+                .bytes()
+                .filter(|byte| !matches!(byte, b'-' | b' ' | b'\t' | b'\n' | b'\r'))
+                .map(|byte| match byte.to_ascii_uppercase() {
+                    b'O' => b'0',
+                    b'I' | b'L' => b'1',
+                    other => other,
+                })
+                .collect(),
+        );
         if chars.len() != RECOVERY_DATA_CHARS + RECOVERY_CHECK_CHARS {
             return None;
         }
         let digit = |char: &u8| BASE32.iter().position(|each| each == char);
-        let mut value = 0_u128;
+        let mut value = Zeroizing::new(0_u128);
         for char in &chars[..RECOVERY_DATA_CHARS] {
             let digit = u128::try_from(digit(char)?).ok()?;
-            value = value.checked_mul(1 << BASE32_BITS)?.checked_add(digit)?;
+            *value = value.checked_mul(1 << BASE32_BITS)?.checked_add(digit)?;
         }
         let key = Self(value.to_be_bytes());
         (key.check(label) == chars[RECOVERY_DATA_CHARS..]).then_some(key)
@@ -233,13 +248,18 @@ impl RecoveryKey {
 
     /// `display` with the check characters of `label`, see `parse_checked`.
     pub fn display_checked(&self, label: &[u8]) -> String {
-        let mut value = u128::from_be_bytes(self.0);
-        let mut data = [0_u8; RECOVERY_DATA_CHARS];
+        let mut value = Zeroizing::new(u128::from_be_bytes(self.0));
+        let mut data = Zeroizing::new([0_u8; RECOVERY_DATA_CHARS]);
         for char in data.iter_mut().rev() {
-            *char = BASE32[usize::try_from(value % 32).unwrap_or_default()];
-            value /= 32;
+            *char = BASE32[usize::try_from(*value % 32).unwrap_or_default()];
+            *value /= 32;
         }
-        let chars: Vec<u8> = data.iter().copied().chain(self.check(label)).collect();
+        let chars = Zeroizing::new(
+            data.iter()
+                .copied()
+                .chain(self.check(label))
+                .collect::<Vec<u8>>(),
+        );
         chars
             .chunks(RECOVERY_GROUP_CHARS)
             .map(|group| String::from_utf8_lossy(group).into_owned())
@@ -285,10 +305,16 @@ pub struct AccountKey {
     legacy: Option<[u8; ACCOUNT_KEY_BYTES]>,
 }
 
-impl Drop for AccountKey {
-    fn drop(&mut self) {
+impl Zeroize for AccountKey {
+    fn zeroize(&mut self) {
         self.key.zeroize();
         self.legacy.zeroize();
+    }
+}
+
+impl Drop for AccountKey {
+    fn drop(&mut self) {
+        self.zeroize();
     }
 }
 
@@ -343,7 +369,7 @@ impl AccountKey {
 
     /// Signs every change to the account. The server keeps its public half.
     pub fn signing_key(&self) -> SigningKey {
-        SigningKey::from_bytes(&expand(&self.key, SIGNING_INFO))
+        SigningKey::from_bytes(&Zeroizing::new(expand(&self.key, SIGNING_INFO)))
     }
 
     /// Encrypts backups and artwork.
@@ -409,7 +435,8 @@ impl AccountKey {
 
     fn wrap(&self, wrapper: &Wrapper) -> Result<String> {
         let nonce: [u8; WRAP_NONCE_BYTES] = random()?;
-        let sealed = XChaCha20Poly1305::new((&*wrapper.key()).into())
+        let key = wrapper.key();
+        let sealed = XChaCha20Poly1305::new((&*key).into())
             .encrypt(
                 &XNonce::from(nonce),
                 Payload {
@@ -430,8 +457,9 @@ impl AccountKey {
             return None;
         }
         let (nonce, sealed) = rest.split_at_checked(WRAP_NONCE_BYTES)?;
+        let key = wrapper.key();
         let plain = Zeroizing::new(
-            XChaCha20Poly1305::new((&*wrapper.key()).into())
+            XChaCha20Poly1305::new((&*key).into())
                 .decrypt(
                     &XNonce::from(<[u8; WRAP_NONCE_BYTES]>::try_from(nonce).ok()?),
                     Payload {
@@ -465,6 +493,21 @@ impl AccountKey {
                 _ => return None,
             },
         })
+    }
+}
+
+/// A key in hex, as a request sends it, which wipes itself once it goes.
+pub struct SecretHex(Zeroizing<String>);
+
+impl SecretHex {
+    pub fn of(bytes: &[u8]) -> Self {
+        Self(Zeroizing::new(hex::encode(bytes)))
+    }
+}
+
+impl Serialize for SecretHex {
+    fn serialize<S: Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
+        serializer.serialize_str(&self.0)
     }
 }
 
@@ -554,6 +597,23 @@ mod tests {
         assert_eq!(opened.legacy(), Some(&[5; ACCOUNT_KEY_BYTES]));
         assert!(AccountKey::from_stored(&opened.stored()) == Some(opened));
         assert!(AccountKey::from_stored("00ff").is_none());
+    }
+
+    #[test]
+    fn key_copies_wipe_themselves() {
+        // What a drop runs.
+        let mut key = AccountKey::keeping(&[5; ACCOUNT_KEY_BYTES]).unwrap();
+        key.zeroize();
+        assert!(key.key == [0; ACCOUNT_KEY_BYTES] && key.legacy.is_none());
+        let mut recovery = RecoveryKey::new().unwrap();
+        recovery.zeroize();
+        assert_eq!(recovery.0, [0; RECOVERY_KEY_BYTES]);
+        let mut keys = stretch("correct horse battery staple", &settings()).unwrap();
+        keys.zeroize();
+        assert_eq!(keys.login_key, [0; LOGIN_KEY_BYTES]);
+        // Copies handed out wipe themselves too.
+        let _: Zeroizing<String> = AccountKey::new().unwrap().stored();
+        let _: Zeroizing<[u8; LOGIN_KEY_BYTES]> = RecoveryKey::new().unwrap().login_key();
     }
 
     #[test]

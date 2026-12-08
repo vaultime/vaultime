@@ -179,8 +179,8 @@ fn opening(text: &str, phone_key: &[u8; KEY_BYTES]) -> [u8; KEY_BYTES] {
 }
 
 /// The token the phone shows the server, made from the code's secret.
-pub fn token(secret: &[u8; KEY_BYTES]) -> [u8; KEY_BYTES] {
-    derive(None, secret, b"vaultime link token v1")
+pub fn token(secret: &[u8; KEY_BYTES]) -> Zeroizing<[u8; KEY_BYTES]> {
+    Zeroizing::new(derive(None, secret, b"vaultime link token v1"))
 }
 
 /// The id the server knows a link by: the hash of its token.
@@ -197,8 +197,8 @@ pub fn open_request(text: &str, secret: &[u8; KEY_BYTES], sealed: &str) -> Optio
     unseal(&request_key(secret), sealed, &request_aad(text))
 }
 
-fn request_key(secret: &[u8; KEY_BYTES]) -> [u8; KEY_BYTES] {
-    derive(None, secret, b"vaultime link request v1")
+fn request_key(secret: &[u8; KEY_BYTES]) -> Zeroizing<[u8; KEY_BYTES]> {
+    Zeroizing::new(derive(None, secret, b"vaultime link request v1"))
 }
 
 fn request_aad(text: &str) -> Vec<u8> {
@@ -255,13 +255,15 @@ impl Agreement {
     }
 
     pub fn seal_grant(&self, grant: &Grant) -> Result<String> {
-        let plain = serde_json::to_vec(grant)
-            .map_err(|error| VaultimeError::Cloud(format!("failed to write the grant: {error}")))?;
+        let plain = Zeroizing::new(serde_json::to_vec(grant).map_err(|error| {
+            VaultimeError::Cloud(format!("failed to write the grant: {error}"))
+        })?);
         seal(&self.seal_key, &plain, &self.grant_aad())
     }
 
     pub fn open_grant(&self, sealed: &str) -> Option<Grant> {
-        serde_json::from_slice(&unseal(&self.seal_key, sealed, &self.grant_aad())?).ok()
+        let plain = Zeroizing::new(unseal(&self.seal_key, sealed, &self.grant_aad())?);
+        serde_json::from_slice(&plain).ok()
     }
 
     fn grant_aad(&self) -> Vec<u8> {
@@ -437,7 +439,7 @@ pub fn open(online: &Online) -> Result<OpenedLink> {
             "A phone joins only a server reached over https.".into(),
         ));
     }
-    let secret = random()?;
+    let secret = Zeroizing::new(random()?);
     let (own, pc_key) = one_time_key()?;
     let id = link_id(&token(&secret));
     // On connections of its own, so the code names the certificate the
@@ -462,7 +464,7 @@ pub fn open(online: &Online) -> Result<OpenedLink> {
         username: online.tokens().username,
         key_id: online.key.key_id(),
         pc_key,
-        secret,
+        secret: *secret,
         certificate,
     };
     let text = code.text();
@@ -650,7 +652,7 @@ pub fn approve(online: &Online, own: &OwnLedger) -> Result<()> {
             "platform": request.platform,
             "app_version": request.app_version,
             "sealed_name": (!request.name.is_empty())
-                .then(|| seal_pc_name(&request.name, &online.key.names_key()))
+                .then(|| seal_pc_name(&request.name, &Zeroizing::new(online.key.names_key())))
                 .transpose()?,
         },
         "claim_hash": request.claim_hash,
@@ -718,6 +720,9 @@ struct Joining {
 impl Drop for Joining {
     fn drop(&mut self) {
         self.claim.zeroize();
+        if let Some(Value::String(token)) = self.body.get_mut("token") {
+            token.zeroize();
+        }
     }
 }
 
@@ -843,7 +848,7 @@ fn start_join(code: LinkCode, text: &str, me: &OwnLedger, name: &str) -> Result<
         transcript(text, &phone_key, &raw),
     )?;
     let body = json!({
-        "token": hex::encode(&token(&code.secret)),
+        "token": hex::encode(&*token(&code.secret)),
         "request": seal_request(text, &code.secret, &raw)?,
     });
     Ok(Joining {
@@ -1060,7 +1065,7 @@ mod tests {
     #[test]
     fn the_server_knows_a_link_by_a_hash_that_reveals_no_secret() {
         let secret = [9; KEY_BYTES];
-        let token = token(&secret);
+        let token = *token(&secret);
         assert_ne!(token, secret);
         assert_eq!(link_id(&token), hex::encode(&Sha256::digest(token)));
         assert_ne!(link_id(&token), hex::encode(&Sha256::digest(secret)));
