@@ -15,7 +15,7 @@ The rail on the left lists Home, the journal and the stats, then your library:
 - **All games**, with how many games you have.
 - **Favorites**, the games you marked with a heart.
 - A row for each launcher with its number of games, the launchers with the most games first. Games found in a folder and games you added by hand come last, under **Found in folders** and **Added by hand**.
-- **Recently played**, the five games you played last, with the one running now marked **Playing now**.
+- **Recently played**, the five games you played last, with the one running now marked **Playing now**. A short window shows as many of them as fit.
 
 The **+** next to Library opens **Discover games**. Settings sits at the foot of the rail, with Cloud while cloud backup is on, beside the game Vaultime is tracking.
 
