@@ -22,6 +22,8 @@
     <uses-permission
         android:name="android.permission.FOREGROUND_SERVICE"
         tools:node="remove" />
+    <!-- Notes in the clock log when the phone started, see ClockReceiver. -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
 
     <!-- The apps the launcher shows, to pick games from, and nothing more. -->
     <queries>
@@ -57,6 +59,18 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <!-- Notes the phone's starts and the sets of its clock in the clock
+             log, which Android sends a closed Vaultime too. Only Android
+             sends them, as nothing else can reach it. -->
+        <receiver
+            android:name=".ClockReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.TIME_SET" />
+            </intent-filter>
+        </receiver>
 
         <provider
           android:name="androidx.core.content.FileProvider"

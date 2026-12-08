@@ -53,6 +53,9 @@ class UsagePlugin(private val activity: Activity) : Plugin(activity) {
 
   override fun load(webView: WebView) {
     UsageJournalWorker.schedule(activity.applicationContext)
+    // A start the log missed, as after Vaultime was stopped, or a set it
+    // did not hear.
+    ClockNotes.note(activity.applicationContext, ClockLog.Heard.LOOK)
   }
 
   /** Runs `work` off the UI thread and answers the core even when it fails. */
