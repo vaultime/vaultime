@@ -8,7 +8,7 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-use crate::constants::{AWAY_CLOCK_DRIFT_PPM, AWAY_CLOCK_TOLERANCE_MS, AWAY_TIMER_SETTING};
+use crate::constants::{AWAY_CLOCK_TOLERANCE_MS, AWAY_TIMER_SETTING, CLOCK_DRIFT_PPM, PER_MILLION};
 use crate::db::connection::Database;
 use crate::db::repo::{games, settings};
 use crate::error::{Result, VaultimeError};
@@ -60,7 +60,7 @@ impl Kept {
             .zip(self.since_boot.as_ref())
             .and_then(|(now, then)| now.since(then));
         let disputed = started.zip(ran_ms).filter(|(started, ran_ms)| {
-            let tolerance_ms = AWAY_CLOCK_TOLERANCE_MS + ran_ms * AWAY_CLOCK_DRIFT_PPM / 1_000_000;
+            let tolerance_ms = AWAY_CLOCK_TOLERANCE_MS + ran_ms * CLOCK_DRIFT_PPM / PER_MILLION;
             (now.signed_duration_since(*started).num_milliseconds() - ran_ms).abs() > tolerance_ms
         });
         let (started_at, length_known) = match disputed {

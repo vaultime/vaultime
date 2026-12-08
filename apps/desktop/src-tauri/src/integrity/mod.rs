@@ -27,6 +27,11 @@ pub const STATUS_EDITED: &str = "edited";
 /// Added by the player, never tracked.
 pub const STATUS_MANUAL: &str = "manual";
 
+/// The field of a session's start that names how far the steps of the wall
+/// clock it notes may move its clock in all before it turns Suspicious, in
+/// seconds. Sessions from before Vaultime noted clock steps lack it.
+pub(crate) const CLOCK_OFFSET_MAX_FIELD: &str = "clock_offset_max_secs";
+
 /// Events that close a session. A correction or a session added by hand
 /// carries its end in the payload, the others at their own time.
 const TERMINAL_EVENTS: [&str; 4] = ["ended", "recovered", "corrected", "added_manually"];

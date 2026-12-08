@@ -1283,7 +1283,7 @@ fn sleep_gap_is_skipped_without_flagging() {
     let events = session_events::list_events_for_game(&f.db, &f.game_id).unwrap();
     assert!(events.iter().any(|e| e.event_type == "tracking_gap"));
 
-    // The skipped time must not trip the drift check on the next tick.
+    // The time left out flags nothing on the next tick either.
     session.last_tick_at = Instant::now().checked_sub(Duration::from_secs(5)).unwrap();
     session.last_wall_at = Utc::now() - chrono::Duration::seconds(5);
     tick(&f, &mut session);
@@ -1487,28 +1487,26 @@ fn a_failed_idle_read_measures_the_cpu_of_games() {
 }
 
 #[test]
-fn each_clock_check_names_its_reason() {
-    let tick = POLL_INTERVAL.as_millis() as i64;
-    assert_eq!(detect_integrity_reason(tick, tick, 0), None);
+fn noted_steps_follow_the_limits() {
+    let record = CLOCK_STEP_RECORD_MS;
+    // A tick's step is noted once it passes the limit.
+    assert_eq!(step_to_note(record, 0), None);
+    assert_eq!(step_to_note(-record - 1, 0), Some(-record - 1));
+    // A long tick may drift more before its step counts.
+    let day_ms = 24 * 60 * 60 * 1_000;
+    let allowed = record + day_ms * CLOCK_DRIFT_PPM / 1_000_000;
+    assert_eq!(step_to_note(allowed, day_ms), None);
+    assert_eq!(step_to_note(allowed + 1, day_ms), Some(allowed + 1));
+    // How far they moved the clock in all decides the label, back or ahead.
+    assert_eq!(clock_reason(CLOCK_OFFSET_MAX_MS), None);
+    assert_eq!(clock_reason(-CLOCK_OFFSET_MAX_MS), None);
     assert_eq!(
-        detect_integrity_reason(-CLOCK_BACKWARDS_TOLERANCE_MS - 1, tick, 0),
-        Some("wall_clock_moved_backwards")
+        clock_reason(CLOCK_OFFSET_MAX_MS + 1),
+        Some(REASON_CLOCK_SET_AHEAD)
     );
     assert_eq!(
-        detect_integrity_reason(tick + CLOCK_STEP_TOLERANCE_MS + 1, tick, 0),
-        Some("wall_clock_step_mismatch")
-    );
-    assert_eq!(
-        detect_integrity_reason(tick + CLOCK_STEP_TOLERANCE_MS, tick, 0),
-        None
-    );
-    assert_eq!(
-        detect_integrity_reason(tick, tick, CLOCK_TOTAL_DRIFT_TOLERANCE_MS + 1),
-        Some("wall_clock_drift_exceeded")
-    );
-    assert_eq!(
-        detect_integrity_reason(tick, tick, -CLOCK_TOTAL_DRIFT_TOLERANCE_MS - 1),
-        Some("wall_clock_drift_exceeded")
+        clock_reason(-CLOCK_OFFSET_MAX_MS - 1),
+        Some(REASON_CLOCK_SET_BACK)
     );
 }
 
@@ -1578,11 +1576,12 @@ fn a_clock_step_over_a_minute_while_awake_is_flagged() {
     assert_eq!(session.integrity_status, integrity::STATUS_SUSPICIOUS);
     let events = session_events::list_events_for_game(&f.db, &f.game_id).unwrap();
     assert!(!events.iter().any(|e| e.event_type == "tracking_gap"));
+    assert!(events.iter().any(|e| e.event_type == "clock_step"));
     let flag = events
         .iter()
         .find(|e| e.event_type == "integrity_flagged")
         .unwrap();
-    assert!(flag.payload_json.contains("wall_clock_step_mismatch"));
+    assert!(flag.payload_json.contains(REASON_CLOCK_SET_AHEAD));
 }
 
 #[test]
@@ -1656,6 +1655,12 @@ fn clock_moved_backwards_is_flagged() {
     tick(&f, &mut session);
 
     assert_eq!(session.integrity_status, integrity::STATUS_SUSPICIOUS);
+    let events = session_events::list_events_for_game(&f.db, &f.game_id).unwrap();
+    let flag = events
+        .iter()
+        .find(|e| e.event_type == "integrity_flagged")
+        .unwrap();
+    assert!(flag.payload_json.contains(REASON_CLOCK_SET_BACK));
 }
 
 /// A session started at fixed clocks, ticked on clocks that move exactly
@@ -1667,11 +1672,23 @@ struct Driven {
     wall: DateTime<Utc>,
     /// How long the tracker waited for the database in all.
     waited_ms: i64,
+    /// The clock that counts through sleep and the sleep reading, which
+    /// read only after `with_boot_clock`.
+    since_boot_ms: Option<i64>,
+    asleep_ms: Option<i64>,
 }
 
+/// Where the clock that counts through sleep stands at a session's start.
+const BOOT_MS: i64 = 3_600_000;
+
 fn driven() -> Driven {
+    driven_at("2026-10-02T18:00:00.000Z")
+}
+
+/// `driven` with a session that started at `started`.
+fn driven_at(started: &str) -> Driven {
     let (db, game_id) = library_with("Checkpoint Game");
-    let wall = parse_wall_timestamp("2026-10-02T18:00:00.000Z");
+    let wall = parse_wall_timestamp(started);
     let row = sessions::create_session_at(&db, &game_id, "device", wall).unwrap();
     let now = Instant::now();
     let session = ActiveSession::new(
@@ -1691,10 +1708,75 @@ fn driven() -> Driven {
         now,
         wall,
         waited_ms: 0,
+        since_boot_ms: None,
+        asleep_ms: None,
     }
 }
 
 impl Driven {
+    /// Gives the PC a clock that counts through sleep and a sleep reading
+    /// from the session's start on, which `clock_tick` moves.
+    fn with_boot_clock(mut self) -> Self {
+        self.since_boot_ms = Some(BOOT_MS);
+        self.asleep_ms = Some(0);
+        self.session.last_since_boot_ms = self.since_boot_ms;
+        self.session.last_asleep_ms = self.asleep_ms;
+        self
+    }
+
+    /// One active tick after the monotonic clock moved `mono`, the clock
+    /// that counts through sleep `since_boot`, the sleep reading `slept` and
+    /// the wall clock `wall`.
+    fn clock_tick(
+        &mut self,
+        mono: Duration,
+        since_boot: Duration,
+        slept: Duration,
+        wall: chrono::Duration,
+    ) -> crate::error::Result<()> {
+        let ms = |duration: Duration| duration.as_millis() as i64;
+        self.now += mono;
+        self.wall += wall;
+        self.since_boot_ms = self.since_boot_ms.map(|at| at + ms(since_boot));
+        self.asleep_ms = self.asleep_ms.map(|at| at + ms(slept));
+        apply_observation(
+            &self.f.db,
+            &mut self.session,
+            PLAYING,
+            &settings(),
+            &desktop_at(self.now, Duration::ZERO),
+            &Clocks {
+                now: self.now,
+                wall: self.wall,
+                since_boot_ms: self.since_boot_ms,
+                asleep_ms: self.asleep_ms,
+                waited_ms: self.waited_ms,
+            },
+        )
+    }
+
+    /// One active tick in which the wall clock was set `step` while the PC
+    /// was awake.
+    fn set_clock(&mut self, step: chrono::Duration) -> crate::error::Result<()> {
+        let poll = chrono::Duration::from_std(POLL_INTERVAL).unwrap();
+        self.clock_tick(POLL_INTERVAL, POLL_INTERVAL, Duration::ZERO, poll + step)
+    }
+
+    /// `count` active ticks on clocks that agree.
+    fn awake_ticks(&mut self, count: usize) {
+        for _ in 0..count {
+            self.set_clock(chrono::Duration::zero()).unwrap();
+        }
+    }
+
+    /// The payloads of the events of one type, oldest first.
+    fn payloads(&self, event_type: &str) -> Vec<serde_json::Value> {
+        self.events(event_type)
+            .iter()
+            .map(|event| serde_json::from_str(&event.payload_json).unwrap())
+            .collect()
+    }
+
     /// One tick, `active` or idle, after the clocks moved by `wall_step`.
     fn tick(&mut self, active: bool, wall_step: chrono::Duration) {
         self.try_tick(active, wall_step).unwrap();
@@ -1816,8 +1898,8 @@ fn time_between_whole_milliseconds_counts_on_the_next_tick() {
     for _ in 0..1_000 {
         d.try_tick_by(true, step, wall_step).unwrap();
     }
-    // Each tick cut to whole milliseconds would have lost 0.6 ms, and the
-    // drift check would have seen it pile up.
+    // Each tick cut to whole milliseconds would have lost 0.6 ms, which
+    // would have piled up as steps of the wall clock.
     assert_eq!(d.session.runtime_ms, 5_000_600);
     assert_eq!(d.session.last_checkpoint_fields.drift_ms, 0);
 }
@@ -2012,16 +2094,21 @@ fn a_long_tick_whose_last_part_fails_leaves_it_to_the_next_one() {
     let mut d = driven();
     d.ticks(2, true);
     d.session.last_asleep_ms = Some(1_000);
-    refuse_flags(&d);
-    // Ten minutes on the database without input, with a step of the wall
-    // clock whose flag fails to store in the last part.
+    // The checkpoint after the active part fails, so the idle part waits.
+    run_sql(
+        &d,
+        "CREATE TEMP TRIGGER refuse_checkpoint BEFORE INSERT ON session_events
+         WHEN NEW.event_type = 'heartbeat' AND NEW.event_time_monotonic = 310000
+         BEGIN SELECT RAISE(ABORT, 'refused'); END;",
+    );
+    // Ten minutes on the database without input.
     let step = Duration::from_secs(600);
     d.waited_ms += step.saturating_sub(POLL_INTERVAL).as_millis() as i64;
-    let wall_step = chrono::Duration::from_std(step).unwrap() + chrono::Duration::minutes(2);
+    let wall_step = chrono::Duration::from_std(step).unwrap();
     assert!(d.observe(step, wall_step, step, Some(1_000)).is_err());
     assert_eq!(d.session.runtime_ms, 310_000, "the active part counted");
 
-    allow_flags(&d);
+    run_sql(&d, "DROP TRIGGER refuse_checkpoint");
     d.awake_tick(POLL_INTERVAL, step + POLL_INTERVAL);
     assert_eq!(d.session.runtime_ms, 615_000);
     assert!(d.events("tracking_gap").is_empty());
@@ -2059,7 +2146,7 @@ fn a_failed_write_leaves_the_tick_for_the_next_one() {
     );
     // The same holds for a sleep, which must not lose its gap.
     assert!(d.try_tick(true, chrono::Duration::hours(2)).is_err());
-    assert_eq!(d.session.skipped_wall_ms, 0);
+    assert_eq!(d.session.paused_ms, 0);
     assert_eq!(d.session.last_wall_at, before.0);
 }
 
@@ -2086,8 +2173,8 @@ fn allow_flags(d: &Driven) {
 
 #[test]
 fn a_flag_that_fails_to_store_is_raised_again_by_the_next_tick() {
-    let mut d = driven();
-    d.ticks(2, true);
+    let mut d = driven().with_boot_clock();
+    d.awake_ticks(2);
     let before = (
         d.session.last_wall_at,
         d.session.last_tick_at,
@@ -2095,9 +2182,8 @@ fn a_flag_that_fails_to_store_is_raised_again_by_the_next_tick() {
     );
     refuse_flags(&d);
 
-    // Half a minute more on the wall clock, below the drift a session may
-    // build up, so only this tick's step tells.
-    assert!(d.try_tick(true, chrono::Duration::seconds(35)).is_err());
+    // Three minutes back, past the limit, so the step comes with its flag.
+    assert!(d.set_clock(-chrono::Duration::minutes(3)).is_err());
     assert_eq!(
         (
             d.session.last_wall_at,
@@ -2106,44 +2192,52 @@ fn a_flag_that_fails_to_store_is_raised_again_by_the_next_tick() {
         ),
         before
     );
-    allow_flags(&d);
-    d.ticks(1, true);
-    assert_eq!(d.session.integrity_status, integrity::STATUS_SUSPICIOUS);
-    assert_eq!(d.events("integrity_flagged").len(), 1);
-}
-
-#[test]
-fn a_step_back_whose_flag_fails_to_store_stays_flagged() {
-    let mut d = driven();
-    d.ticks(2, true);
-    refuse_flags(&d);
-    // Ten seconds back within one tick. Taken again with the next tick, the
-    // two ticks together show no step back and too little of a mismatch.
     assert!(
-        d.try_tick_by(true, POLL_INTERVAL, chrono::Duration::seconds(-5))
-            .is_err()
+        d.events("clock_step").is_empty(),
+        "the step waits for its flag"
     );
     allow_flags(&d);
-    d.ticks(1, true);
-
+    d.awake_ticks(1);
     assert_eq!(d.session.integrity_status, integrity::STATUS_SUSPICIOUS);
+    let [step] = &d.events("clock_step")[..] else {
+        panic!("one step");
+    };
     let [flag] = &d.events("integrity_flagged")[..] else {
         panic!("one flag");
     };
-    let payload: serde_json::Value = serde_json::from_str(&flag.payload_json).unwrap();
-    assert_eq!(payload["reason"], "wall_clock_moved_backwards");
+    assert_eq!(flag.sequence, step.sequence + 1);
+    assert_eq!(d.payloads("clock_step")[0]["step_ms"], -180_000);
+}
+
+#[test]
+fn failed_jump_flag_stays_pending() {
+    let mut d = driven().with_boot_clock();
+    d.awake_ticks(2);
+    refuse_flags(&d);
+    // Forty-five seconds on the monotonic clock alone.
+    let poll = chrono::Duration::from_std(POLL_INTERVAL).unwrap();
+    let jumped = d.clock_tick(Duration::from_secs(50), POLL_INTERVAL, Duration::ZERO, poll);
+    assert!(jumped.is_err());
+    assert_eq!(d.session.pending_flag, Some(REASON_MONOTONIC_JUMPED));
+    allow_flags(&d);
+    d.awake_ticks(1);
+
+    assert_eq!(d.session.integrity_status, integrity::STATUS_SUSPICIOUS);
+    let [flag] = &d.payloads("integrity_flagged")[..] else {
+        panic!("one flag");
+    };
+    assert_eq!(flag["reason"], REASON_MONOTONIC_JUMPED);
     assert_eq!(d.session.pending_flag, None);
 }
 
 #[test]
 fn a_session_that_ends_with_a_flag_pending_ends_flagged() {
-    let mut d = driven();
-    d.ticks(2, true);
+    let mut d = driven().with_boot_clock();
+    d.awake_ticks(2);
     refuse_flags(&d);
-    assert!(
-        d.try_tick_by(true, POLL_INTERVAL, chrono::Duration::seconds(-5))
-            .is_err()
-    );
+    let poll = chrono::Duration::from_std(POLL_INTERVAL).unwrap();
+    let jumped = d.clock_tick(Duration::from_secs(50), POLL_INTERVAL, Duration::ZERO, poll);
+    assert!(jumped.is_err());
     allow_flags(&d);
 
     let end = d.wall;
@@ -2228,3 +2322,5 @@ fn a_folder_counts_only_for_launchers_with_folders_of_their_own_and_below_a_driv
     assert_eq!(folder_match(&ours), FolderMatch::Counts);
     std::fs::remove_dir_all(&made).unwrap();
 }
+
+mod clock;

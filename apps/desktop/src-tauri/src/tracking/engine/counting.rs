@@ -3,13 +3,12 @@
 
 use super::{ActiveSession, GameObservation, TrackingSettings};
 use crate::constants::{
-    CHECKPOINT_INTERVAL, CLOCK_BACKWARDS_TOLERANCE_MS, CLOCK_STEP_TOLERANCE_MS,
-    CLOCK_TOTAL_DRIFT_TOLERANCE_MS, FOREGROUND_GRACE, MAX_TICK_GAP_MS, POLL_INTERVAL,
-    SUSPEND_DETECT_MS,
+    CHECKPOINT_INTERVAL, CLOCK_DRIFT_PPM, CLOCK_OFFSET_MAX_MS, CLOCK_STEP_RECORD_MS,
+    FOREGROUND_GRACE, MAX_TICK_GAP_MS, PER_MILLION, POLL_INTERVAL, SUSPEND_DETECT_MS,
 };
 use crate::db::connection::Database;
 use crate::db::repo::sessions;
-use crate::db::repo::sessions::Checkpoint;
+use crate::db::repo::sessions::{Checkpoint, ClockStep, Flag};
 use crate::integrity;
 use crate::platform;
 use crate::platform::activity::{ActivitySnapshot, IdleTime};
@@ -43,6 +42,14 @@ impl Clocks {
         }
     }
 }
+
+/// The steps of the wall clock a session noted moved its clock back or
+/// ahead past `CLOCK_OFFSET_MAX_MS` in all.
+pub(super) const REASON_CLOCK_SET_BACK: &str = "clock_set_back";
+pub(super) const REASON_CLOCK_SET_AHEAD: &str = "clock_set_ahead";
+/// The monotonic clock ran ahead of the clock that counts through sleep,
+/// which counts all it counts, so no second clock confirms that time.
+pub(super) const REASON_MONOTONIC_JUMPED: &str = "monotonic_clock_jumped";
 
 /// How long this thread had waited for the database connection in all.
 pub(super) fn waited_for_database_ms() -> i64 {
@@ -113,36 +120,25 @@ pub(super) fn apply_observation(
     }
 
     let elapsed = session.elapsed(clocks);
-    let (delta_ms, wall_delta_ms) = (elapsed.mono, elapsed.wall);
+    let delta_ms = elapsed.mono;
     if delta_ms <= 0 {
         return Ok(());
     }
 
-    // The clocks move on only once the checkpoint, gap or flag before them
-    // was stored, so a tick whose write fails is taken again in full by the
-    // next one. A flag it found stays pending until stored, as the retaken
-    // tick may hold too small a step to find it again.
+    // The clocks move on only once the checkpoint, gap, step or flag before
+    // them was stored, so a tick whose write fails is taken again in full by
+    // the next one. A flag it found stays pending until stored, as the
+    // retaken tick may hold too small a part to find it again.
     if elapsed.is_gap() {
-        let previous_wall = session.last_wall_at;
-        save_checkpoint(db, session, previous_wall, now)?;
-        sessions::record_tracking_gap(
-            db,
-            &session.session_id,
-            session.runtime_ms,
-            wall_delta_ms,
-            delta_ms,
-            current_wall,
-        )?;
-        session.last_tick_at = now;
-        session.last_wall_at = current_wall;
-        session.last_since_boot_ms = clocks.since_boot_ms;
-        session.last_asleep_ms = clocks.asleep_ms;
-        session.last_waited_ms = clocks.waited_ms;
-        session.skipped_wall_ms += wall_delta_ms.max(0);
-        // Input before a sleep tells nothing of the time after it.
-        session.last_input_at = None;
-        return Ok(());
+        return leave_out_pause(db, session, &elapsed, clocks);
     }
+    if elapsed
+        .since_boot
+        .is_some_and(|since_boot| delta_ms - since_boot > SUSPEND_DETECT_MS)
+    {
+        session.pending_flag.get_or_insert(REASON_MONOTONIC_JUMPED);
+    }
+    note_clock_step(db, session, &elapsed, clocks)?;
 
     let parts = tick_parts(
         session,
@@ -152,8 +148,8 @@ pub(super) fn apply_observation(
         delta_ms,
     );
     // Each part counts as a tick of its own that ends where the next begins,
-    // the last one at the clocks of this tick. A step of the wall clock
-    // shows in the last part, as when it happened is not known.
+    // the last one at the clocks of this tick. A step of the wall clock too
+    // small to note shows in the last part, as when it happened is not known.
     let count = parts.len();
     for (index, (active, part_ms)) in parts.into_iter().enumerate() {
         let last = index + 1 == count;
@@ -173,6 +169,150 @@ pub(super) fn apply_observation(
     Ok(())
 }
 
+/// Leaves out a pause between ticks, as a sleep. The checkpoint before it
+/// goes first, on the clock before it, and the time after it counts from
+/// the tick of `clocks`.
+fn leave_out_pause(
+    db: &Database,
+    session: &mut ActiveSession,
+    elapsed: &ElapsedMs,
+    clocks: &Clocks,
+) -> crate::error::Result<()> {
+    let previous_wall = session.last_wall_at;
+    save_checkpoint(db, session, previous_wall, clocks.now)?;
+    sessions::record_tracking_gap(
+        db,
+        &session.session_id,
+        session.runtime_ms,
+        elapsed.wall,
+        elapsed.mono,
+        clocks.wall,
+    )?;
+    session.last_tick_at = clocks.now;
+    session.last_wall_at = clocks.wall;
+    session.last_since_boot_ms = clocks.since_boot_ms;
+    session.last_asleep_ms = clocks.asleep_ms;
+    session.last_waited_ms = clocks.waited_ms;
+    session.paused_ms += elapsed.wall.max(0);
+    // Input before a sleep tells nothing of the time after it.
+    session.last_input_at = None;
+    Ok(())
+}
+
+/// Notes a step of the wall clock in the tick `elapsed` measures, against
+/// the clock that counts through sleep, or the monotonic clock where that
+/// does not read, see `step_to_note`. It goes in one write with the
+/// checkpoint before it, on the clock before it, and with the flag when the
+/// steps the session noted move its clock past `CLOCK_OFFSET_MAX_MS` in all.
+/// The rest of the tick counts on the new clock.
+fn note_clock_step(
+    db: &Database,
+    session: &mut ActiveSession,
+    elapsed: &ElapsedMs,
+    clocks: &Clocks,
+) -> crate::error::Result<()> {
+    let span_ms = elapsed.reference();
+    let step_ms = elapsed.wall - span_ms;
+    let Some(noted_ms) = step_to_note(step_ms, span_ms) else {
+        return Ok(());
+    };
+    let offset_ms = session.clock_offset_ms + noted_ms;
+    // The last counted tick as the new clock shows it.
+    let wall_after = session.last_wall_at + chrono::Duration::milliseconds(step_ms);
+    let flag = clock_flag(session, offset_ms, wall_after, session.paused_ms);
+    let before = session
+        .has_unsaved_time()
+        .then_some(session.last_checkpoint_fields);
+    let step = ClockStep {
+        wall_after,
+        step_ms: noted_ms,
+        monotonic_ms: elapsed.mono,
+        since_boot_ms: elapsed.since_boot,
+        slept_ms: elapsed.slept,
+        offset_ms,
+    };
+    sessions::record_clock_step(
+        db,
+        &session.session_id,
+        session.runtime_ms,
+        before.as_ref().map(|checkpoint| {
+            (
+                checkpoint,
+                session.integrity_status.as_str(),
+                session.last_wall_at,
+            )
+        }),
+        &step,
+        flag.as_ref(),
+    )?;
+    if let Some(checkpoint) = before {
+        session.stored = checkpoint;
+        session.stored_at = clocks.now;
+    }
+    session.last_wall_at = wall_after;
+    session.clock_offset_ms = offset_ms;
+    if flag.is_some() {
+        mark_flagged(db, session);
+    }
+    Ok(())
+}
+
+/// How much of a tick's step of the wall clock a session notes: `step_ms`
+/// once it passes what the tick, `span_ms` long, may drift. None leaves it
+/// in the tick.
+pub(super) fn step_to_note(step_ms: i64, span_ms: i64) -> Option<i64> {
+    (step_ms.unsigned_abs() > drift_allowed_ms(span_ms)).then_some(step_ms)
+}
+
+/// How far the wall clock may move apart from the clock that counts through
+/// sleep in `span_ms` without a step: `CLOCK_STEP_RECORD_MS` and
+/// `CLOCK_DRIFT_PPM` of the span, as time sync sets the wall clock right and
+/// not that clock.
+pub(super) fn drift_allowed_ms(span_ms: i64) -> u64 {
+    let drift_ms = span_ms.max(0).saturating_mul(CLOCK_DRIFT_PPM) / PER_MILLION;
+    CLOCK_STEP_RECORD_MS.saturating_add(drift_ms).unsigned_abs()
+}
+
+/// Why a session turns Suspicious once the steps it noted move its clock
+/// `offset_ms` in all: past `CLOCK_OFFSET_MAX_MS`, back or ahead by its sign.
+/// None within it.
+pub(super) fn clock_reason(offset_ms: i64) -> Option<&'static str> {
+    if offset_ms.unsigned_abs() <= CLOCK_OFFSET_MAX_MS.unsigned_abs() {
+        return None;
+    }
+    Some(if offset_ms < 0 {
+        REASON_CLOCK_SET_BACK
+    } else {
+        REASON_CLOCK_SET_AHEAD
+    })
+}
+
+/// The flag due once the steps `session` noted move its clock `offset_ms`
+/// in all, see `clock_reason`, dated `at` with its pauses as `paused_ms`.
+/// None for a session flagged before, which stays Suspicious anyway.
+fn clock_flag(
+    session: &ActiveSession,
+    offset_ms: i64,
+    at: DateTime<Utc>,
+    paused_ms: i64,
+) -> Option<Flag<'static>> {
+    let reason = clock_reason(offset_ms)?;
+    if session.integrity_status == integrity::STATUS_SUSPICIOUS {
+        return None;
+    }
+    let wall_elapsed_ms = at
+        .signed_duration_since(session.started_at_wall)
+        .num_milliseconds()
+        .max(0);
+    Some(Flag {
+        reason,
+        at,
+        wall_elapsed_ms,
+        drift_ms: wall_elapsed_ms - paused_ms - session.runtime_ms,
+        offset_ms: Some(offset_ms),
+    })
+}
+
 /// Counts `part_ms` as active or idle time that ended at `(now, wall)`, the
 /// `last` part of the tick of `clocks`.
 fn count_part(
@@ -184,9 +324,6 @@ fn count_part(
     clocks: &Clocks,
     last: bool,
 ) -> crate::error::Result<()> {
-    let wall_delta_ms = current_wall
-        .signed_duration_since(session.last_wall_at)
-        .num_milliseconds();
     // The time between two checkpoints stays all active or all idle.
     if session
         .last_tick_active
@@ -200,15 +337,18 @@ fn count_part(
         .signed_duration_since(session.started_at_wall)
         .num_milliseconds()
         .max(0);
-    let drift_ms = wall_elapsed_ms - session.skipped_wall_ms - runtime_ms;
-
-    if let Some(reason) = detect_integrity_reason(wall_delta_ms, part_ms, drift_ms) {
-        session.pending_flag.get_or_insert(reason);
-    }
-    let flagged = store_pending_flag(db, session, runtime_ms, wall_elapsed_ms, drift_ms)?;
+    let drift_ms = wall_elapsed_ms - session.paused_ms - runtime_ms;
+    let flagged = store_pending_flag(
+        db,
+        session,
+        runtime_ms,
+        wall_elapsed_ms,
+        drift_ms,
+        current_wall,
+    )?;
 
     // Only whole milliseconds count, so the rest stays for the next tick
-    // and the drift check never sees it pile up.
+    // and steps measured against the monotonic clock never pile up.
     session.last_tick_at += Duration::from_millis(part_ms.unsigned_abs());
     session.last_wall_at = current_wall;
     // The sleep and the wait move on with the last part only, so a write
@@ -320,14 +460,15 @@ pub(super) fn tick_parts(
 }
 
 /// Flags the session Suspicious for the reason a clock check left pending,
-/// with the counters and clocks given. Returns whether it stored a flag. A
-/// failed write keeps the reason pending.
+/// with the counters and clocks given, dated `at`. Returns whether it stored
+/// a flag. A failed write keeps the reason pending.
 pub(super) fn store_pending_flag(
     db: &Database,
     session: &mut ActiveSession,
     runtime_ms: i64,
     wall_elapsed_ms: i64,
     drift_ms: i64,
+    at: DateTime<Utc>,
 ) -> crate::error::Result<bool> {
     let Some(reason) = session.pending_flag else {
         return Ok(false);
@@ -336,19 +477,24 @@ pub(super) fn store_pending_flag(
         session.pending_flag = None;
         return Ok(false);
     }
-    sessions::flag_session_suspicious(
-        db,
-        &session.session_id,
-        runtime_ms,
+    let flag = Flag {
+        reason,
+        at,
         wall_elapsed_ms,
         drift_ms,
-        reason,
-    )?;
+        offset_ms: None,
+    };
+    sessions::flag_session_suspicious(db, &session.session_id, runtime_ms, &flag)?;
+    mark_flagged(db, session);
+    Ok(true)
+}
+
+/// Notes that the session's flag is stored, which settles any pending one.
+fn mark_flagged(db: &Database, session: &mut ActiveSession) {
     session.pending_flag = None;
     session.integrity_status = integrity::STATUS_SUSPICIOUS.into();
     // Its trust label shows in the library too.
     db.bump_revision();
-    Ok(true)
 }
 
 /// Stores the counters as of the last counted tick, which happened at
@@ -456,26 +602,6 @@ fn window_counts(
 
     observation.has_process_activity
         || now.saturating_duration_since(session.last_signal_at) < threshold
-}
-
-pub(super) fn detect_integrity_reason(
-    wall_delta_ms: i64,
-    monotonic_delta_ms: i64,
-    drift_ms: i64,
-) -> Option<&'static str> {
-    if wall_delta_ms < -CLOCK_BACKWARDS_TOLERANCE_MS {
-        return Some("wall_clock_moved_backwards");
-    }
-
-    if (wall_delta_ms - monotonic_delta_ms).abs() > CLOCK_STEP_TOLERANCE_MS {
-        return Some("wall_clock_step_mismatch");
-    }
-
-    if drift_ms.abs() > CLOCK_TOTAL_DRIFT_TOLERANCE_MS {
-        return Some("wall_clock_drift_exceeded");
-    }
-
-    None
 }
 
 pub(super) fn parse_wall_timestamp(value: &str) -> DateTime<Utc> {

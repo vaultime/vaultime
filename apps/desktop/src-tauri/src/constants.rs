@@ -45,11 +45,14 @@ pub const AWAY_TIMER_SETTING: &str = "away_timer";
 /// during a timer for play away, in milliseconds, before the timer goes by
 /// the second, as reading two clocks apart moves them a little.
 pub const AWAY_CLOCK_TOLERANCE_MS: i64 = 2_000;
-/// How far the two clocks of a timer for play away may drift apart beyond
-/// `AWAY_CLOCK_TOLERANCE_MS`, in millionths of the time it ran, as the time
-/// sync sets the wall clock right and not the clock that counts through
-/// sleep.
-pub const AWAY_CLOCK_DRIFT_PPM: i64 = 500;
+/// How far the wall clock may drift from the clock that counts through
+/// sleep, in millionths of the time passed, as the time sync sets the wall
+/// clock right and not that clock: beyond `AWAY_CLOCK_TOLERANCE_MS` in a
+/// timer for play away, and beyond `CLOCK_STEP_RECORD_MS` in the steps a
+/// running session leaves unnoted.
+pub const CLOCK_DRIFT_PPM: i64 = 500;
+/// Millionths in one, the unit of `CLOCK_DRIFT_PPM`.
+pub const PER_MILLION: i64 = 1_000_000;
 /// Launchers that give every game a folder of its own, so any game program
 /// in it counts for the game, whichever build or launcher step runs. Same
 /// as `FOLDER_MATCH_LAUNCHERS` in `lib/constants.ts`.
@@ -88,12 +91,15 @@ pub const DEFAULT_IDLE_THRESHOLD_SECS: u64 = 300;
 pub const MIN_IDLE_THRESHOLD_SECS: u64 = 5;
 /// CPU usage in percent at or above which a game process counts as active.
 pub const PROCESS_ACTIVITY_CPU_PERCENT: f32 = 0.5;
-/// A wall clock step back by more than this within one tick flags the session.
-pub const CLOCK_BACKWARDS_TOLERANCE_MS: i64 = 1_000;
-/// Allowed difference between wall and monotonic time within one tick.
-pub const CLOCK_STEP_TOLERANCE_MS: i64 = 20_000;
-/// Allowed drift between wall and monotonic time over a whole session.
-pub const CLOCK_TOTAL_DRIFT_TOLERANCE_MS: i64 = 45_000;
+/// A step of the wall clock against the clock that counts through sleep,
+/// or the monotonic clock where that does not read, that a running session
+/// notes once one tick shows more of it, in milliseconds. Smaller steps add
+/// up until they pass it and `CLOCK_DRIFT_PPM` of the session's time.
+pub const CLOCK_STEP_RECORD_MS: i64 = 1_000;
+/// How far the steps of the wall clock a session noted may move its clock
+/// in all, back or ahead, before it turns Suspicious, in milliseconds. Its
+/// start names it in seconds, so a later change judges no older session.
+pub const CLOCK_OFFSET_MAX_MS: i64 = 120_000;
 /// Where the system tells no sleep, a longer pause between ticks counts as
 /// one and is not counted. On Windows the monotonic clock keeps running
 /// during sleep and on Linux it stops, so both clocks are checked. A game

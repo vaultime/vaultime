@@ -431,8 +431,16 @@ Core entities: `Game`, `GameAsset`, `Session`, `SessionEvent`, `Device`,
 
 - Match games conservatively by executable path, install folder and
   fingerprints.
-- Use monotonic time for durations and compare it with wall-clock time to
-  spot suspicious changes.
+- Count durations by the monotonic clock and place them by the wall clock.
+  Each tick measures the wall clock against the clock that counts through
+  sleep, or the monotonic clock where that does not read. A step past
+  `CLOCK_STEP_RECORD_MS` and `CLOCK_DRIFT_PPM` of the tick goes into the
+  session as a `clock_step`, in one write with the checkpoint before it.
+  The session stays Local while its noted steps move its clock by
+  `CLOCK_OFFSET_MAX_MS` or less in all, a limit its start names,
+  and a monotonic clock that runs ahead of the clock that counts through
+  sleep flags it. A session ends by that clock, so no step no event notes
+  reaches its end.
 - Expect suspend and resume, crashes and unclear process exits.
 - Keep debug visibility high. Tracking correctness is the biggest product
   risk.

@@ -271,6 +271,7 @@ pub(super) fn end_active_session(
         session.runtime_ms,
         fields.wall_elapsed_ms,
         fields.drift_ms,
+        session.last_wall_at,
     )
     .and_then(|_| {
         sessions::end_session_at(

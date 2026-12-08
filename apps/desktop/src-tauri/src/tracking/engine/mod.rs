@@ -20,8 +20,8 @@ use crate::constants::{
 };
 #[cfg(test)]
 use crate::constants::{
-    CHECKPOINT_INTERVAL, CLOCK_BACKWARDS_TOLERANCE_MS, CLOCK_STEP_TOLERANCE_MS,
-    CLOCK_TOTAL_DRIFT_TOLERANCE_MS, FOREGROUND_GRACE, MISSED_TICKS_BEFORE_END,
+    CHECKPOINT_INTERVAL, CLOCK_DRIFT_PPM, CLOCK_OFFSET_MAX_MS, CLOCK_STEP_RECORD_MS,
+    FOREGROUND_GRACE, MISSED_TICKS_BEFORE_END,
 };
 use crate::db::connection::Database;
 use crate::db::models::Game;
@@ -53,13 +53,16 @@ use counting::ElapsedMs;
 use counting::apply_observation;
 use counting::close_orphaned_sessions;
 #[cfg(test)]
-use counting::detect_integrity_reason;
-#[cfg(test)]
 use counting::parse_wall_timestamp;
 #[cfg(test)]
 use counting::should_count_as_active;
 #[cfg(test)]
 use counting::tick_parts;
+#[cfg(test)]
+use counting::{
+    REASON_CLOCK_SET_AHEAD, REASON_CLOCK_SET_BACK, REASON_MONOTONIC_JUMPED, clock_reason,
+    step_to_note,
+};
 use observe::FolderCache;
 pub use observe::FolderMatch;
 use observe::GameIndex;
@@ -93,16 +96,20 @@ struct ActiveSession {
     last_input_at: Option<Instant>,
     /// The clock that counts through sleep at the last counted tick.
     last_since_boot_ms: Option<i64>,
-    /// Wall time skipped by tracking gaps, left out of the drift check.
-    skipped_wall_ms: i64,
+    /// How long the pauses left out lasted by the wall clock.
+    paused_ms: i64,
+    /// How far the steps of the wall clock the session noted moved its
+    /// clock.
+    clock_offset_ms: i64,
     /// How long the PC had slept since boot, at the last tick.
     last_asleep_ms: Option<i64>,
     /// How long the tracker had waited for the database in all, at the
     /// last tick.
     last_waited_ms: i64,
     integrity_status: String,
-    /// The reason a clock check found to flag the session, kept until the
-    /// flag is stored, as a retaken tick can average a step away.
+    /// The reason a check of the clocks found to flag the session, kept
+    /// until the flag is stored, as a retaken tick may hold too small a
+    /// part to find it again.
     pending_flag: Option<&'static str>,
     /// Whether the last counted tick was active. None before the first one.
     last_tick_active: Option<bool>,
@@ -139,7 +146,8 @@ impl ActiveSession {
             last_foreground_at: None,
             last_input_at: None,
             last_since_boot_ms: None,
-            skipped_wall_ms: 0,
+            paused_ms: 0,
+            clock_offset_ms: 0,
             last_asleep_ms: platform::clock::asleep_ms(),
             last_waited_ms: 0,
             integrity_status,

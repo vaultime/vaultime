@@ -4,7 +4,7 @@ Each session keeps a log that only grows, and each PC keeps a signed ledger over
 
 ## The session log
 
-A session is not a single number that gets overwritten. It is a list of events: tracking started, the times saved along the way, sleep left out, the end, and later any correction you make. Each event carries a fingerprint of the one before it, so the events form a chain. The session's totals must match its newest event that counts time.
+A session is not a single number that gets overwritten. It is a list of events: tracking started, the times saved along the way, sleep left out, changes of the system clock, the end, and later any correction you make. Each event carries a fingerprint of the one before it, so the events form a chain. The session's totals must match its newest event that counts time.
 
 Changing an event, removing one or editing the totals breaks the chain or the match, and the session turns [Suspicious](trust-labels.md). Corrections are events too. They name the old values and your reason, so nothing is overwritten without a trace. The event log on a game's page shows the newest events of its sessions, without the times saved along the way.
 
@@ -14,7 +14,7 @@ A chain inside the database can be rebuilt by someone who rewrites the whole dat
 
 Each PC keeps a ledger, a second chain that it signs with a key of its own. The key is in the system's credential store: the Credential Manager on Windows, kept on this PC alone, the keyring on Linux, the keychain on a Mac and a store sealed by Android's Keystore on a phone. The file `device-key-binding` next to the database names the key, the keys it replaced and a mark of this machine made from its id. Neither goes into a backup or leaves the PC through Vaultime, and a copy of the data folder does not carry the key. A machine whose credential store takes nothing, as a Linux desktop without a keyring service, keeps the key in the file `device-key` next to the database, bound the same way, until a store answers. The ledger:
 
-- pins a session's record when the session starts, every five minutes while it runs, idle time included, when it ends and when it is corrected,
+- pins a session's record when the session starts, every five minutes while it runs, idle time included, when it notes a change of the system clock, when it ends and when it is corrected,
 - notes every session you remove, together with its game,
 - notes every restore and every session taken in from another PC,
 - notes when a new install takes over the PC whose backup it restored, see [Several PCs](several-pcs.md#setting-a-pc-up-again).
@@ -61,7 +61,7 @@ Changed
 - A session's times or events edited in the database.
 - A session whose log was rebuilt to look consistent.
 - Sessions deleted outside Vaultime.
-- Clock changes while a game runs.
+- Changes of the system clock while a game runs, of more than two minutes in all besides a second and 500 millionths of the session's time.
 - Time added to the last saved note of a session before a restart, beyond five minutes past what the ledger holds.
 - Times below zero or longer than ten years, which only a damaged or made up record holds.
 - Sessions that turn up without this PC or a trusted PC having recorded them. A PC this one has never seen is trusted on its first merge or restore.
@@ -78,6 +78,7 @@ Changed
 - A made up backup of a PC this one has never seen can bring in made up play, since such a PC is taken at its word, see [Several PCs](several-pcs.md#which-sessions-count).
 - Up to five minutes past the last note the ledger holds can be added to a session that was cut off without anything looking wrong.
 - Vaultime only knows what happened while it ran. Play while it was closed is not recorded at all.
+- Changes of the system clock of up to two minutes in all while a game runs, besides a second and 500 millionths of the session's time, keep a session Local, so they can move up to that much of its play to another day. A clock set before a game starts or between two sessions is not seen.
 - No server checks your history. That is why there is no Verified label.
 
 All of this helps you trust your own records and notice when something went wrong. It is not anti-cheat.

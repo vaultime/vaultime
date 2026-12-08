@@ -1127,15 +1127,14 @@ mod tests {
             drift_ms: 0,
         };
         sessions::record_checkpoint(&db, &session.id, &checkpoint, "local", Utc::now()).unwrap();
-        sessions::flag_session_suspicious(
-            &db,
-            &session.id,
-            MINUTE,
-            MINUTE,
-            30_000,
-            "wall_clock_step_mismatch",
-        )
-        .unwrap();
+        let flag = sessions::Flag {
+            reason: "clock_set_ahead",
+            at: Utc::now(),
+            wall_elapsed_ms: MINUTE,
+            drift_ms: 30_000,
+            offset_ms: None,
+        };
+        sessions::flag_session_suspicious(&db, &session.id, MINUTE, &flag).unwrap();
         let recovered =
             sessions::recover_session(&db, &session.id, "startup_orphan_cleanup").unwrap();
         assert_eq!(recovered.integrity_status, STATUS_SUSPICIOUS);

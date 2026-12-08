@@ -6,11 +6,12 @@
 use std::collections::HashMap;
 use std::sync::PoisonError;
 
+use chrono::{DateTime, Utc};
 use log::warn;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde_json::json;
 
-use crate::constants::{CHAIN_CHECK_THREADS_MAX, CHAIN_CHECKS_PER_THREAD_MIN};
+use crate::constants::{CHAIN_CHECK_THREADS_MAX, CHAIN_CHECKS_PER_THREAD_MIN, CLOCK_OFFSET_MAX_MS};
 use crate::db::connection::Database;
 use crate::db::models::Session;
 use crate::db::repo::map_db;
@@ -125,12 +126,13 @@ pub fn create_session_at(
             ],
         )?;
 
-        // The start names how often its checkpoints are pinned, so the rule
-        // it was recorded under stays known.
+        // The start names how often its checkpoints are pinned and how far
+        // its clock may step, so the rules it was recorded under stay known.
         let mut payload = json!({
             "game_id": game_id,
             "device_id": device_id,
             "integrity_status": integrity::STATUS_LOCAL,
+            (integrity::CLOCK_OFFSET_MAX_FIELD): CLOCK_OFFSET_MAX_MS / 1_000,
         });
         integrity::ledger::note_start(&mut payload)?;
         integrity::append_session_event(
@@ -230,7 +232,7 @@ pub struct Checkpoint {
     pub idle_ms: i64,
     /// Wall time since the session started.
     pub wall_elapsed_ms: i64,
-    /// Wall time minus tracking gaps minus runtime.
+    /// Wall time minus pauses minus runtime.
     pub drift_ms: i64,
 }
 
@@ -242,9 +244,19 @@ pub fn record_checkpoint(
     session_id: &str,
     checkpoint: &Checkpoint,
     integrity_status: &str,
-    at: chrono::DateTime<chrono::Utc>,
+    at: DateTime<Utc>,
 ) -> Result<()> {
-    let event_time_wall = integrity::format_timestamp(at);
+    db.with_transaction(|conn| store_checkpoint(conn, session_id, checkpoint, integrity_status, at))
+}
+
+/// `record_checkpoint` inside the caller's transaction.
+fn store_checkpoint(
+    conn: &Connection,
+    session_id: &str,
+    checkpoint: &Checkpoint,
+    integrity_status: &str,
+    at: DateTime<Utc>,
+) -> Result<()> {
     let Checkpoint {
         runtime_ms,
         active_ms,
@@ -252,45 +264,40 @@ pub fn record_checkpoint(
         wall_elapsed_ms,
         drift_ms,
     } = *checkpoint;
+    let updated = conn.execute(
+        "UPDATE sessions
+             SET elapsed_monotonic_ms = ?1,
+                 active_ms = ?2,
+                 idle_ms = ?3,
+                 runtime_ms = ?1,
+                 integrity_status = ?4
+             WHERE id = ?5 AND ended_at_wall IS NULL",
+        params![runtime_ms, active_ms, idle_ms, integrity_status, session_id],
+    )?;
 
-    db.with_transaction(|conn| {
-        let updated = conn.execute(
-            "UPDATE sessions
-                 SET elapsed_monotonic_ms = ?1,
-                     active_ms = ?2,
-                     idle_ms = ?3,
-                     runtime_ms = ?1,
-                     integrity_status = ?4
-                 WHERE id = ?5 AND ended_at_wall IS NULL",
-            params![runtime_ms, active_ms, idle_ms, integrity_status, session_id],
-        )?;
+    if updated == 0 {
+        return Err(VaultimeError::Tracking(
+            "session not found or already closed".into(),
+        ));
+    }
 
-        if updated == 0 {
-            return Err(VaultimeError::Tracking(
-                "session not found or already closed".into(),
-            ));
-        }
-
-        let mut payload = json!({
-            "runtime_ms": runtime_ms,
-            "active_ms": active_ms,
-            "idle_ms": idle_ms,
-            "wall_elapsed_ms": wall_elapsed_ms,
-            "drift_ms": drift_ms,
-            "integrity_status": integrity_status,
-        });
-        integrity::ledger::note_checkpoint(conn, session_id, &mut payload)?;
-        integrity::append_session_event(
-            conn,
-            session_id,
-            "heartbeat",
-            &event_time_wall,
-            Some(runtime_ms),
-            &payload.to_string(),
-        )?;
-
-        Ok(())
-    })
+    let mut payload = json!({
+        "runtime_ms": runtime_ms,
+        "active_ms": active_ms,
+        "idle_ms": idle_ms,
+        "wall_elapsed_ms": wall_elapsed_ms,
+        "drift_ms": drift_ms,
+        "integrity_status": integrity_status,
+    });
+    integrity::ledger::note_checkpoint(conn, session_id, &mut payload)?;
+    integrity::append_session_event(
+        conn,
+        session_id,
+        "heartbeat",
+        &integrity::format_timestamp(at),
+        Some(runtime_ms),
+        &payload.to_string(),
+    )
 }
 
 /// Refuses a write to a session that is gone or closed, after whose end only
@@ -308,45 +315,62 @@ fn ensure_open(conn: &Connection, session_id: &str) -> Result<()> {
     Ok(())
 }
 
+/// Why and when a running session turns Suspicious, with its clocks then.
+#[derive(Debug, Clone, Copy)]
+pub struct Flag<'a> {
+    pub reason: &'a str,
+    /// The tick that found it.
+    pub at: DateTime<Utc>,
+    pub wall_elapsed_ms: i64,
+    pub drift_ms: i64,
+    /// How far the steps of the wall clock the session noted moved its
+    /// clock, for a flag they raised.
+    pub offset_ms: Option<i64>,
+}
+
 /// Marks a session as suspicious and records the reason in the event log.
 pub fn flag_session_suspicious(
     db: &Database,
     session_id: &str,
     runtime_ms: i64,
-    wall_elapsed_ms: i64,
-    drift_ms: i64,
-    reason: &str,
+    flag: &Flag,
 ) -> Result<()> {
-    let event_time_wall = integrity::now_timestamp();
-
     db.with_transaction(|conn| {
         ensure_open(conn, session_id)?;
-        let updated = conn.execute(
-            "UPDATE sessions
-                 SET integrity_status = ?1
-                 WHERE id = ?2 AND integrity_status != ?1",
-            params![integrity::STATUS_SUSPICIOUS, session_id],
-        )?;
-
-        if updated == 0 {
-            return Ok(());
-        }
-
-        integrity::append_session_event(
-            conn,
-            session_id,
-            "integrity_flagged",
-            &event_time_wall,
-            Some(runtime_ms),
-            &json!({
-                "reason": reason,
-                "wall_elapsed_ms": wall_elapsed_ms,
-                "drift_ms": drift_ms,
-                "integrity_status": integrity::STATUS_SUSPICIOUS,
-            })
-            .to_string(),
-        )
+        store_flag(conn, session_id, runtime_ms, flag)
     })
+}
+
+/// `flag_session_suspicious` inside the caller's transaction.
+fn store_flag(conn: &Connection, session_id: &str, runtime_ms: i64, flag: &Flag) -> Result<()> {
+    let updated = conn.execute(
+        "UPDATE sessions
+             SET integrity_status = ?1
+             WHERE id = ?2 AND integrity_status != ?1",
+        params![integrity::STATUS_SUSPICIOUS, session_id],
+    )?;
+
+    if updated == 0 {
+        return Ok(());
+    }
+
+    let mut payload = json!({
+        "reason": flag.reason,
+        "wall_elapsed_ms": flag.wall_elapsed_ms,
+        "drift_ms": flag.drift_ms,
+        "integrity_status": integrity::STATUS_SUSPICIOUS,
+    });
+    if let Some(offset_ms) = flag.offset_ms {
+        payload["offset_ms"] = json!(offset_ms);
+    }
+    integrity::append_session_event(
+        conn,
+        session_id,
+        "integrity_flagged",
+        &integrity::format_timestamp(flag.at),
+        Some(runtime_ms),
+        &payload.to_string(),
+    )
 }
 
 /// Logs a pause between ticks, such as system sleep, that was left out of the
@@ -357,7 +381,7 @@ pub fn record_tracking_gap(
     runtime_ms: i64,
     wall_gap_ms: i64,
     monotonic_gap_ms: i64,
-    at: chrono::DateTime<chrono::Utc>,
+    at: DateTime<Utc>,
 ) -> Result<()> {
     let event_time_wall = integrity::format_timestamp(at);
 
@@ -377,6 +401,65 @@ pub fn record_tracking_gap(
             })
             .to_string(),
         )
+    })
+}
+
+/// A step of the wall clock that a running session notes.
+#[derive(Debug, Clone, Copy)]
+pub struct ClockStep {
+    /// The moment of the last counted tick on the clock after the step.
+    pub wall_after: DateTime<Utc>,
+    /// How far the step moved the clock, signed.
+    pub step_ms: i64,
+    /// How far the monotonic clock, the clock that counts through sleep and
+    /// the sleep reading moved in the tick that showed it.
+    pub monotonic_ms: i64,
+    pub since_boot_ms: Option<i64>,
+    pub slept_ms: Option<i64>,
+    /// How far the steps the session noted moved its clock with this one.
+    pub offset_ms: i64,
+}
+
+/// Notes a step of the wall clock in a running session with `runtime_ms`,
+/// in one write with the checkpoint `before` it, as of the last counted
+/// tick on the clock before the step, and with the `flag` it raised. It
+/// states no counters and no status, so the session's totals keep matching
+/// its newest checkpoint. Refuses a session that is gone or closed.
+pub fn record_clock_step(
+    db: &Database,
+    session_id: &str,
+    runtime_ms: i64,
+    before: Option<(&Checkpoint, &str, DateTime<Utc>)>,
+    step: &ClockStep,
+    flag: Option<&Flag>,
+) -> Result<()> {
+    let wall_before = step.wall_after - chrono::Duration::milliseconds(step.step_ms);
+    let wall_after = integrity::format_timestamp(step.wall_after);
+    let payload = json!({
+        "wall_before": integrity::format_timestamp(wall_before),
+        "wall_after": wall_after,
+        "step_ms": step.step_ms,
+        "monotonic_ms": step.monotonic_ms,
+        "since_boot_ms": step.since_boot_ms,
+        "slept_ms": step.slept_ms,
+        "offset_ms": step.offset_ms,
+    });
+    db.with_transaction(|conn| {
+        ensure_open(conn, session_id)?;
+        if let Some((checkpoint, status, at)) = before {
+            store_checkpoint(conn, session_id, checkpoint, status, at)?;
+        }
+        integrity::append_session_event(
+            conn,
+            session_id,
+            "clock_step",
+            &wall_after,
+            Some(runtime_ms),
+            &payload.to_string(),
+        )?;
+        flag.map_or(Ok(()), |flag| {
+            store_flag(conn, session_id, runtime_ms, flag)
+        })
     })
 }
 
@@ -1047,6 +1130,16 @@ mod tests {
         db
     }
 
+    fn test_flag() -> Flag<'static> {
+        Flag {
+            reason: "test_reason",
+            at: Utc::now(),
+            wall_elapsed_ms: 0,
+            drift_ms: 0,
+            offset_ms: None,
+        }
+    }
+
     fn seed_game(db: &Database) -> String {
         let game = games::create_game(
             db,
@@ -1290,15 +1383,7 @@ mod tests {
         let game_id = seed_game(&db);
         let session = create_session(&db, &game_id, DEV_ID).unwrap();
 
-        flag_session_suspicious(
-            &db,
-            &session.id,
-            120_000,
-            190_000,
-            70_000,
-            "wall_clock_drift_exceeded",
-        )
-        .unwrap();
+        flag_session_suspicious(&db, &session.id, 0, &test_flag()).unwrap();
 
         let updated = get_session(&db, &session.id).unwrap();
         assert_eq!(updated.integrity_status, integrity::STATUS_SUSPICIOUS);
@@ -1311,14 +1396,14 @@ mod tests {
         let session = create_session(&db, &game_id, DEV_ID).unwrap();
         end_session(&db, &session.id, 0, 0, 0, integrity::STATUS_LOCAL).unwrap();
 
-        let flagged = flag_session_suspicious(&db, &session.id, 0, 0, 0, "test_reason");
+        let flagged = flag_session_suspicious(&db, &session.id, 0, &test_flag());
         assert!(flagged.is_err());
-        let paused = record_tracking_gap(&db, &session.id, 0, 60_000, 60_000, chrono::Utc::now());
+        let paused = record_tracking_gap(&db, &session.id, 0, 60_000, 60_000, Utc::now());
         assert!(paused.is_err());
         // Nothing followed its end, so it still passes its check.
         let closed = get_session(&db, &session.id).unwrap();
         assert_eq!(closed.integrity_status, integrity::STATUS_LOCAL);
-        assert!(flag_session_suspicious(&db, "gone", 0, 0, 0, "test_reason").is_err());
+        assert!(flag_session_suspicious(&db, "gone", 0, &test_flag()).is_err());
     }
 
     #[test]
@@ -1798,8 +1883,7 @@ mod tests {
         let game_id = seed_game(&db);
 
         let flagged = create_session(&db, &game_id, DEV_ID).unwrap();
-        flag_session_suspicious(&db, &flagged.id, 0, 0, 30_000, "wall_clock_moved_backwards")
-            .unwrap();
+        flag_session_suspicious(&db, &flagged.id, 0, &test_flag()).unwrap();
         db.with_conn(|conn| {
             conn.execute(
                 "UPDATE sessions SET integrity_status = 'local' WHERE id = ?1",

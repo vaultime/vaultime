@@ -41,6 +41,10 @@ Time while your PC sleeps is never counted. When the clock that keeps running th
 
 When a game is gone at a check that came more than a minute after the last one, its session ends at that last check, as the game may have closed any time in between.
 
+## When the clock changes
+
+Vaultime measures play with a clock that setting the system clock does not move, so a change of the clock, by hand or by a time service, never adds or takes away time. A change of more than a second while a game runs is noted in the session's log with its size. The session stays Local while its changes move its clock by two minutes or less in all, as when Windows sets the clock right by a few seconds. A larger change marks it [Suspicious](trust-labels.md#what-makes-a-session-suspicious), and so does Vaultime's steady clock running ahead of the clock that keeps running through sleep, which counts all the time it counts. A change before a game starts or between two sessions is not seen, as no session runs to note it.
+
 ## When a session ends
 
 A session ends once the game is missing at two checks in a row, so a game that restarts itself, after an update for example, stays one session when it is back within about ten seconds. The session's time counts up to the last check that saw the game. It ends as long after that check as really passed by a clock that a change of the system clock does not move, so a change in those last seconds does not move its end.

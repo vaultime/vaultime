@@ -8,7 +8,7 @@ Local
 : Recorded normally on this PC, with no sign of a change since. A phone's sessions are Local too. They are written from Android's usage history after the fact, so the clock checks of a PC do not apply to them. A phone session that goes on after its clock was set stays Local, as Android keeps the lengths right, and its line says how far the clock was set. One whose times Vaultime could only guess, as after it was force stopped, says that too. A session recorded while the PC's credential store was locked stays Local while its pins wait for the [key](ledger.md#when-the-credential-store-is-locked), and once they are in. One whose run closed before the key read is signed after a restart, at the state found then.
 
 Suspicious
-: Something about the record does not add up: the system clock jumped while the game ran, or the record was changed outside Vaultime. The session keeps its time, but the label stays.
+: Something about the record does not add up: the system clock was changed by more than two minutes in all while the game ran, besides a second and 500 millionths of the session's time, Vaultime's own clocks disagreed, or the record was changed outside Vaultime. The session keeps its time, but the label stays.
 
 Recovered
 : Vaultime was closed while the game ran, for example after a crash or a power cut, and closed the session on the next start. It keeps the time up to Vaultime's last note, at most 30 seconds before the crash. Only five minutes past the last note the [ledger](ledger.md) holds count, so a session whose notes run further is Suspicious instead. A session another PC was still running when its backup was made is never closed here, see [Several PCs](several-pcs.md#running-sessions).
@@ -25,8 +25,8 @@ There is no Verified label. Vaultime saves it for a check done by a server, and 
 
 ## What makes a session Suspicious
 
-- The system clock went back by more than a second while the game ran.
-- The system clock and Vaultime's own steady clock drifted apart by more than 20 seconds between two checks, or by more than 45 seconds over the whole session.
+- The system clock was set back or ahead while the game ran, by more than two minutes in all. Smaller changes, as when Windows sets the clock right by a few seconds, are noted in the session's log and keep it Local, see [When the clock changes](counting.md#when-the-clock-changes).
+- Vaultime's steady clock ran ahead of the clock that keeps running through sleep, which counts all the time it counts.
 - The session's log or its totals were changed outside Vaultime, so they no longer match.
 - The session names another game or another PC than when it started.
 - Something was added to the session after it ended, other than a correction.
