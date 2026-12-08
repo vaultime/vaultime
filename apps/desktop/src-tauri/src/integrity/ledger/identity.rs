@@ -445,6 +445,31 @@ pub(super) fn kept_keys() -> Result<HashSet<String>> {
     })
 }
 
+/// Signs `message` with this PC's key and every earlier key it keeps, as
+/// a claim to be this PC does. Returns each key's id with its signature in
+/// hex.
+pub(crate) fn sign_all(message: &[u8]) -> Result<Vec<(String, String)>> {
+    use ed25519_dalek::Signer;
+    with_identity(|identity| {
+        let current = identity.key.verifying_key();
+        // A step that made a new key and went down kept that key as well.
+        std::iter::once(&identity.key)
+            .chain(
+                identity
+                    .previous
+                    .iter()
+                    .filter(|key| key.verifying_key() != current),
+            )
+            .map(|key| {
+                (
+                    hex::encode(key.verifying_key().as_bytes()),
+                    hex::encode(&key.sign(message).to_bytes()),
+                )
+            })
+            .collect()
+    })
+}
+
 /// The key this PC kept last for a handover, with its signature that hands
 /// `device`'s ledger over to the current key, unless `handed_over` names it.
 ///
