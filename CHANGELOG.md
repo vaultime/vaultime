@@ -72,6 +72,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Fewer copies of keys in memory.** Vaultime wipes the copies it makes of the account's key, the recovery key, the keys your password gives and the backup key of 0.7 once it is done with them, and the memory that stretched your password.
 - **A proxy that gives up counts as a lost answer.** When a proxy in front of the server gave up waiting for it during a sign-up, the move of an account or a change of the password or the recovery key, the app took that for a refusal, though the server may have made the change. It now says that the change may have gone through.
 - **A lost answer no longer loses a new or moved account.** When the server's answer to a sign-up or to the move of an account from 0.7 got lost, the app only said the change might have gone through, and the recovery key was never shown. Vaultime now asks the server whether it made the change and signs in or sends it again. When the server does not answer, it still shows the recovery key, and trying again finishes the change with the same keys.
+- **A lost answer to a new password is checked.** When the server's answer to a new password got lost, the app only said the password might have changed. Vaultime now asks the server whether it took the new password and sends it again if it did not.
 
 ### Backups
 

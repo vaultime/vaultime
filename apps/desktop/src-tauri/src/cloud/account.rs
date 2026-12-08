@@ -127,12 +127,7 @@ struct NewPassword {
 }
 
 impl NewPassword {
-    fn of(password: &str, key: &AccountKey, sign_out_others: bool) -> Result<Self> {
-        Self::with_keys(password, key, sign_out_others).map(|(new, _, _)| new)
-    }
-
-    /// The same with the keys the password gives and how it was stretched,
-    /// for a sign-in with it right after.
+    /// The new password with the keys it gives and how it was stretched.
     fn with_keys(
         password: &str,
         key: &AccountKey,
@@ -227,8 +222,11 @@ pub fn new_password_problem(password: &str) -> Option<String> {
 }
 
 // What a change the server makes once says when its answer got lost.
-const PASSWORD_LOST: &str = "the server's answer got lost, so the password may have changed. \
-    If the old one no longer works, use the new one.";
+const PASSWORD_UNKNOWN: &str = "the server's answer got lost and the server did not answer \
+    again, so the password may have changed. If the old one no longer works, use the new one.";
+const PASSWORD_LOST: &str = "the server's answers got lost, and the password has not changed \
+    yet. Try again once the server answers, and if the old password no longer works by then, \
+    use the new one.";
 const RECOVERY_KEY_LOST: &str = "the server's answer got lost, so the recovery key you saved \
     may no longer work. Make a new one now.";
 
@@ -961,18 +959,27 @@ pub fn recover(
 
 /// Sets a new password from this signed-in device, with the current one,
 /// which the server checks. With `sign_out_others`, every other device
-/// signs in again.
+/// signs in again. A change whose answer got lost is checked with the
+/// server by the salt of the new password, and sent again while the server
+/// says it made none.
 pub fn change_password(current: &str, new: &str, sign_out_others: bool) -> Result<()> {
     let online = Online::open()?;
-    let change = NewPassword::of(new, &online.key, sign_out_others)?;
+    let (change, _, settings) = NewPassword::with_keys(new, &online.key, sign_out_others)?;
     let body = Proven {
         change,
         proof: Proof::of(&online, current)?,
     };
-    online
-        .change_once::<()>(Method::POST, "/v2/account/password", Some(&body))?
-        .or_lost(PASSWORD_LOST)?
-        .map_err(Refusal::into_error)
+    let username = online.tokens().username;
+    let settled = settle(
+        false,
+        || online.change_once::<()>(Method::POST, "/v2/account/password", Some(&body)),
+        || landed(&online.server, &username, &settings),
+    )?;
+    match settled {
+        Settled::Answered(()) | Settled::Landed => Ok(()),
+        Settled::Unknown => Err(VaultimeError::Offline(PASSWORD_UNKNOWN.into())),
+        Settled::Lost => Err(VaultimeError::Offline(PASSWORD_LOST.into())),
+    }
 }
 
 /// Tells the server this device's name, system and version again, as after
@@ -1547,23 +1554,113 @@ mod tests {
             "Make a new one now",
         );
         served.join().unwrap();
-
-        let (address, served) = serve(vec![
-            ("200 OK", serde_json::to_string(&settings.wire()).unwrap()),
-            ("200 OK", r#"{"challenge":"c6"}"#.into()),
-            lost(),
-        ]);
-        signed_in(&address, &key);
-        says(
-            change_password(PASSWORD, NEW_PASSWORD, false).unwrap_err(),
-            "password may have changed",
-        );
-        served.join().unwrap();
     }
 
     /// A request that gets no answer.
     fn no_answer() -> (&'static str, String) {
         (NO_ANSWER, String::new())
+    }
+
+    fn challenge(challenge: &str) -> (&'static str, String) {
+        ("200 OK", json!({ "challenge": challenge }).to_string())
+    }
+
+    /// The settings of a password the server names.
+    fn kdf(settings: &KdfSettings) -> (&'static str, String) {
+        ("200 OK", serde_json::to_string(&settings.wire()).unwrap())
+    }
+
+    /// The settings of the password `request` sent, as the server names them.
+    fn sent_kdf(request: &Request) -> (&'static str, String) {
+        ("200 OK", request.json()["kdf"].to_string())
+    }
+
+    #[test]
+    fn lost_password_counts_made() {
+        let current = KdfSettings::new().unwrap();
+        let (address, served) = serve_fn(4, move |requests| match requests.len() {
+            1 => kdf(&current),
+            2 => challenge("c6"),
+            3 => no_answer(),
+            _ => sent_kdf(&requests[2]),
+        });
+        signed_in(&address, &AccountKey::new().unwrap());
+        change_password(PASSWORD, NEW_PASSWORD, false).unwrap();
+        let requests = served.join().unwrap();
+        assert!(requests[3].head.starts_with("POST /v2/auth/params "));
+        assert_eq!(requests[3].json()["username"], "anna");
+    }
+
+    #[test]
+    fn lost_new_password_sent_again() {
+        let current = KdfSettings::new().unwrap();
+        let (address, served) = serve(vec![
+            kdf(&current),
+            challenge("c6"),
+            no_answer(),
+            kdf(&current),
+            challenge("c7"),
+            ("204 No Content", String::new()),
+        ]);
+        signed_in(&address, &AccountKey::new().unwrap());
+        change_password(PASSWORD, NEW_PASSWORD, false).unwrap();
+        let requests = served.join().unwrap();
+        assert_eq!(requests[5].json(), requests[2].json());
+        let signature = requests[5].header("vaultime-signature").unwrap();
+        assert!(signature.starts_with("c7."));
+    }
+
+    #[test]
+    fn late_password_counts_refused() {
+        // The first came through only after the server said it had not.
+        let current = KdfSettings::new().unwrap();
+        let wrong =
+            r#"{"error":{"code":"wrong_password","message":"the current password is wrong"}}"#;
+        let (address, served) = serve_fn(7, move |requests| match requests.len() {
+            1 | 4 => kdf(&current),
+            2 | 5 => challenge("c6"),
+            3 => no_answer(),
+            6 => ("403 Forbidden", wrong.into()),
+            _ => sent_kdf(&requests[2]),
+        });
+        signed_in(&address, &AccountKey::new().unwrap());
+        change_password(PASSWORD, NEW_PASSWORD, false).unwrap();
+        served.join().unwrap();
+    }
+
+    #[test]
+    fn unknown_new_password_says_so() {
+        let current = KdfSettings::new().unwrap();
+        let (address, served) = serve(vec![
+            kdf(&current),
+            challenge("c6"),
+            no_answer(),
+            no_answer(),
+        ]);
+        signed_in(&address, &AccountKey::new().unwrap());
+        let error = change_password(PASSWORD, NEW_PASSWORD, false).unwrap_err();
+        assert_eq!(error.kind(), "offline");
+        assert!(error.to_string().contains("may have changed"), "{error}");
+        served.join().unwrap();
+    }
+
+    #[test]
+    fn password_lost_twice_says_so() {
+        let current = KdfSettings::new().unwrap();
+        let (address, served) = serve(vec![
+            kdf(&current),
+            challenge("c6"),
+            no_answer(),
+            kdf(&current),
+            challenge("c7"),
+            no_answer(),
+            kdf(&current),
+        ]);
+        signed_in(&address, &AccountKey::new().unwrap());
+        let error = change_password(PASSWORD, NEW_PASSWORD, false).unwrap_err();
+        assert_eq!(error.kind(), "offline");
+        assert!(error.to_string().contains("has not changed yet"), "{error}");
+        served.join().unwrap();
     }
 
     /// Answers a sign-up or a move the server made whose answer got lost,
