@@ -69,6 +69,22 @@ pub fn open_log_folder(app: AppHandle) -> Result<(), VaultimeError> {
         .map_err(|error| failed(&error))
 }
 
+/// Saves the app's logs into one `.txt` file at `path`, for a report from a
+/// phone, whose log folder stays inside the app. The path must be a file the
+/// app staged for Android's picker, so the page writes nowhere else.
+#[cfg(mobile)]
+#[tauri::command(async)]
+pub fn save_logs(app: AppHandle, path: String) -> Result<(), VaultimeError> {
+    use tauri::Manager;
+
+    crate::phone::documents::staged_folder(&app, &path)?;
+    let folder = app
+        .path()
+        .app_log_dir()
+        .map_err(|error| VaultimeError::Invalid(format!("could not save the log: {error}")))?;
+    crate::logs::save_logs(&folder, Path::new(&path))
+}
+
 /// Whether this is a development build. It keeps its cloud sign-in apart
 /// from the installed app's but shares its settings, so what its own
 /// sign-in says must not decide a setting for both.

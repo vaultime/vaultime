@@ -89,7 +89,7 @@ fn stage<R: Runtime>(app: &AppHandle<R>, name: &str) -> Result<PathBuf> {
 
 /// The folder of the staged file at `path`, never a path outside the staged
 /// files, so the page cannot hand out other files of the app.
-fn staged_folder<R: Runtime>(app: &AppHandle<R>, path: &str) -> Result<PathBuf> {
+pub(crate) fn staged_folder<R: Runtime>(app: &AppHandle<R>, path: &str) -> Result<PathBuf> {
     let root = documents_dir(app)?;
     let path = Path::new(path);
     let staged = path.strip_prefix(&root).is_ok_and(|rest| {

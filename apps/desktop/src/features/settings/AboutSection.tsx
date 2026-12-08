@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { useEffect, useState } from "react";
-import { Bug, Copy, ExternalLink, FolderOpen, ScrollText, Sparkles } from "lucide-react";
+import { Bug, Copy, Download, ExternalLink, FolderOpen, ScrollText, Sparkles } from "lucide-react";
 import { ErrorLine } from "@/components/layout/ErrorLine";
 import { PageRow, PageSection } from "@/components/layout/Page";
 import { Button } from "@/components/ui/button";
@@ -13,7 +13,7 @@ import { UpdatesRow } from "@/features/settings/UpdatesRow";
 import { WhatsNewDialog } from "@/features/updates/WhatsNewDialog";
 import { COPYRIGHT_NOTICE, ISSUE_FORM_URL, REPORT_COPIED_NOTE_MS, VAULTIME_URL } from "@/lib/constants";
 import { windowSize } from "@/lib/page-environment";
-import { DEVICE, openUrl, PHONE } from "@/lib/platform";
+import { DEVICE, openUrl, PHONE, saveFile } from "@/lib/platform";
 import { reportDetails } from "@/lib/report";
 import { SETTINGS } from "@/lib/settings";
 import * as api from "@/lib/tauri";
@@ -27,6 +27,9 @@ const LINKS = [
   { label: "Changelog", url: `${VAULTIME_URL}/changelog.html` },
   { label: "Privacy policy", url: `${VAULTIME_URL}/privacy.html` },
 ];
+
+/** The text file a phone saves its log into. */
+const TEXT_FILES = [{ name: "Text", extensions: ["txt"] }];
 
 /** The text size a phone asks for, which its activity sets on the root before the page starts. */
 function phoneTextScale(): string | null {
@@ -57,7 +60,8 @@ export function AboutSection({
   const [showingNotices, setShowingNotices] = useState(false);
   // How the last copy went, a new one each time so its note shows anew. Its row says so, in view of the button.
   const [copy, setCopy] = useState<{ copied: boolean } | null>(null);
-  const [logsFailure, setLogsFailure] = useState<string | null>(null);
+  // How the last try to open or save the logs went. A phone saves them from the row of a report, which says so.
+  const [logs, setLogs] = useState<{ note: string; failed: boolean } | null>(null);
 
   useEffect(() => {
     if (!copy?.copied) return;
@@ -66,6 +70,7 @@ export function AboutSection({
   }, [copy]);
 
   async function copyDetails() {
+    if (PHONE) setLogs(null);
     const size = windowSize() ?? { width: window.innerWidth, height: window.innerHeight };
     const text = reportDetails({
       version,
@@ -85,8 +90,20 @@ export function AboutSection({
   }
 
   function openLogs() {
-    setLogsFailure(null);
-    api.openLogFolder().catch((error) => setLogsFailure(describeError(error)));
+    setLogs(null);
+    api.openLogFolder().catch((error) => setLogs({ note: describeError(error), failed: true }));
+  }
+
+  // A phone's log folder stays inside the app, so it saves the logs as one file.
+  async function saveLogs() {
+    setLogs(null);
+    setCopy(null);
+    try {
+      const savedTo = await saveFile({ defaultPath: "vaultime-log.txt", filters: TEXT_FILES }, (path) => api.saveLogs(path));
+      if (savedTo) setLogs({ note: `Saved to ${savedTo}.`, failed: false });
+    } catch (error) {
+      setLogs({ note: describeError(error), failed: true });
+    }
   }
 
   return (
@@ -102,12 +119,14 @@ export function AboutSection({
       <PageRow
         label="Report a problem"
         hint={
-          <span role="status" className={copy?.copied === false ? "text-amber" : undefined}>
-            {copy === null
-              ? `Copy the details of this ${DEVICE} first and paste them into the form on GitHub. They name no games, folders or accounts.`
-              : copy.copied
-                ? "Copied. Paste them into the form under Details from Vaultime."
-                : "This system does not let Vaultime use the clipboard."}
+          <span role="status" className={copy?.copied === false || (PHONE && logs?.failed) ? "text-amber" : undefined}>
+            {PHONE && logs
+              ? logs.note
+              : copy === null
+                ? `Copy the details of this ${DEVICE} first and paste them into the form on GitHub. They name no games, folders or accounts.${PHONE ? " The log names games and folders." : ""}`
+                : copy.copied
+                  ? "Copied. Paste them into the form under Details from Vaultime."
+                  : "This system does not let Vaultime use the clipboard."}
           </span>
         }
       >
@@ -120,14 +139,21 @@ export function AboutSection({
             <Bug className="size-3.5" />
             Open the form
           </Button>
+          {/* A phone's log stays inside the app, so its report saves the log here, which keeps the page short. */}
+          {PHONE && (
+            <Button variant="outline" size="sm" onClick={() => void saveLogs()}>
+              <Download className="size-3.5" />
+              Save the log
+            </Button>
+          )}
         </span>
       </PageRow>
       {!PHONE && (
         <PageRow
           label="Logs"
           hint={
-            <span role="status" className={logsFailure ? "text-amber" : undefined}>
-              {logsFailure ?? "What Vaultime did, for a report. They name games and folders, so look through them before you share them."}
+            <span role="status" className={logs?.failed ? "text-amber" : undefined}>
+              {logs?.note ?? "What Vaultime did, for a report. They name games and folders, so look through them before you share them."}
             </span>
           }
         >

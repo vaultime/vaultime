@@ -20,6 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A phone set up again counts its days once.** Every install of Vaultime on a phone notes the same id of that phone, a keyed hash of the id Android gives Vaultime, so play two installs read of the same days counts once, whatever the order you pick your games in and whatever the phone is called.
 - **Photos from the camera as covers and backgrounds.** **Add image** on a game's page and **Choose a picture** in Settings, Appearance offer photos in HEIC, HEIF and AVIF too, which many phone cameras save, and Android turns them into PNG for Vaultime. AVIF needs Android 12 or later, and a phone that cannot read a photo says so.
 - **One game across your phones.** A game you pick on a new phone that your old phone recorded already, as the same Android app, counts as one game with the old phone's, so the library shows it once, also after a restore. Your PCs show the games of one app from several phones as one game too. **Unlink** on the game's page keeps the two apart.
+- **Save the log on the phone.** Settings, About, **Save the log** saves what Vaultime did into one text file where you pick in Android's file picker, to add to a report, as a phone has no log folder to open.
 
 ### macOS preview
 

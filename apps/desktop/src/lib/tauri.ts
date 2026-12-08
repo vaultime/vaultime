@@ -674,6 +674,11 @@ export async function openLogFolder(): Promise<void> {
   return invoke<void>("open_log_folder");
 }
 
+/** Saves the app's logs into one `.txt` file at `path`, for a phone, whose log folder no file manager opens. */
+export async function saveLogs(path: string): Promise<void> {
+  return invoke<void>("save_logs", { path });
+}
+
 /** The Steam screenshots taken during these sessions, for the ones this PC recorded. */
 export async function getSessionScreenshots(sessionIds: string[]): Promise<SessionScreenshots[]> {
   return invoke<SessionScreenshots[]>("session_screenshots", { sessionIds });

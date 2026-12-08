@@ -11,7 +11,7 @@ The game's page
 : Under Tracking it shows the program Vaultime watches and how the game is recognized. The event log lists the newest events recorded for its sessions, such as flags and corrections.
 
 The log files
-: Vaultime writes what it does to log files, which Settings, About, **Open the log folder** shows. On Windows they are in `%LOCALAPPDATA%\com.vaultime.app\logs`, on Linux in `~/.local/share/com.vaultime.app/logs` and on a Mac in `~/Library/Logs/com.vaultime.app`. A file is rotated at about 2 MB and the last three are kept. On Android they stay inside the app.
+: Vaultime writes what it does to log files, which Settings, About, **Open the log folder** shows. On Windows they are in `%LOCALAPPDATA%\com.vaultime.app\logs`, on Linux in `~/.local/share/com.vaultime.app/logs` and on a Mac in `~/Library/Logs/com.vaultime.app`. A file is rotated at about 2 MB and the last three are kept. On Android they stay inside the app, and **Save the log** under Settings, About saves them into one text file where you pick.
 
 ## Tracking
 
@@ -193,6 +193,6 @@ Settings, About has what a report needs.
 
 1. Choose **Copy details**. It copies the version of Vaultime, your system, how Vaultime tells which window is in front, whether you are there and whether it sees controllers, how many controllers it sees, the size of the window and your text size. On a phone it says that play comes from the usage history. It names no games, folders or accounts.
 2. Choose **Open the form**. It opens the bug report form on [GitHub](https://github.com/vaultime/vaultime/issues) with nothing filled in, as Vaultime puts nothing about you into the address. Paste the details under **Details from Vaultime**, then say what you expected and what happened.
-3. On a PC, **Open the log folder** shows the log files. Add the part of the newest one around the problem. Logs name your games and their folders, so remove anything you do not want to share publicly.
+3. On a PC, **Open the log folder** shows the log files, and on a phone **Save the log** saves them into one file. Add the part around the problem. Logs name your games and their folders, so remove anything you do not want to share publicly.
 
 Please report security issues privately as described in the [security policy](https://github.com/vaultime/vaultime/security/policy).

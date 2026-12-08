@@ -62,6 +62,9 @@ pub mod integrity;
 #[cfg(target_os = "linux")]
 pub mod launcher_icon;
 pub mod library;
+// Only a phone saves its log as a file, tested on every platform.
+#[cfg(any(mobile, test))]
+pub mod logs;
 pub mod pairing;
 pub mod paths;
 #[cfg(mobile)]
@@ -177,6 +180,8 @@ fn command_handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'sta
         commands::app::open_log_folder,
         #[cfg(target_os = "macos")]
         commands::backups::open_privacy_settings,
+        #[cfg(mobile)]
+        commands::app::save_logs,
         commands::app::is_development_build,
         commands::pcs::get_this_pc,
         commands::pcs::rename_this_pc,
