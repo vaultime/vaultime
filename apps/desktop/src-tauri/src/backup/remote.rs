@@ -14,7 +14,7 @@
 //! still open with the key of its passphrase, which the move to 0.8 took
 //! along.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::Write;
 use std::path::{Component, Path, PathBuf};
@@ -391,13 +391,13 @@ pub fn upload_remote_backup(
     // The server and the devices that read it would know a key or pins this
     // PC may not keep.
     ledger::ensure_shareable()?;
+    let listed = list_backups(cloud)?;
     // Read before the export, so a change made meanwhile counts as not
     // uploaded yet.
-    let fingerprint = list_backups(cloud).and_then(|listed| {
-        let known = Known::of(db, &cloud.0.key)?;
+    let fingerprint = Known::of(db, &cloud.0.key).and_then(|known| {
         fingerprint::of_upload(db, asset_manager.cache_dir(), &in_account(&listed, &known))
     });
-    let result = upload(db, asset_manager, app_context, cloud, label)?;
+    let result = upload(db, asset_manager, app_context, cloud, &listed, label)?;
     match fingerprint {
         Ok(fingerprint) => remember_upload(db, &result.backup.id, &fingerprint),
         Err(error) => warn!("no fingerprint for the cloud backup: {error}"),
@@ -451,7 +451,7 @@ pub fn back_up_if_due(
     let known = Known::of(db, &online.key)?;
     let in_account = in_account(&listed, &known);
     let newest = listed
-        .into_iter()
+        .iter()
         .filter(|backup| {
             backup.status == "complete"
                 && source_of(backup).is_some_and(|pc| known.tags().names(pc, &this))
@@ -465,13 +465,7 @@ pub fn back_up_if_due(
     } else {
         CLOUD_AUTO_BACKUP_INTERVAL_SECS
     };
-    if !due(
-        newest.as_ref(),
-        last.as_ref(),
-        &fingerprint,
-        Utc::now(),
-        interval,
-    ) {
+    if !due(newest, last.as_ref(), &fingerprint, Utc::now(), interval) {
         return Ok(None);
     }
     let result = match upload(
@@ -479,6 +473,7 @@ pub fn back_up_if_due(
         asset_manager,
         app_context,
         &cloud,
+        &listed,
         Some(AUTOMATIC_LABEL),
     ) {
         // Too soon for the server is no failure, the next check goes on.
@@ -528,11 +523,13 @@ fn due(
     !(fresh || unchanged)
 }
 
+/// Uploads a backup of this PC to the account whose backups are `listed`.
 fn upload(
     db: &Database,
     asset_manager: &AssetManager,
     app_context: &AppContext,
     cloud: &Cloud,
+    listed: &[RemoteBackupRecord],
     label: Option<&str>,
 ) -> Result<RemoteBackupUploadResult> {
     let _ledger = super::ledger_moves(db);
@@ -542,6 +539,7 @@ fn upload(
         let online = cloud.0;
         let api = Api::new(cloud)?;
         let keys = Keys::of(cloud)?;
+        let writers = move_to_tags(db, online, listed)?;
         db.with_transaction(ledger::begin_this_key)?.keep()?;
         let export_root = staging_dir.join("export");
         fs::create_dir_all(&export_root).map_err(map_backup_io)?;
@@ -574,10 +572,13 @@ fn upload(
             artwork.iter().map(|file| file.bytes).sum(),
         );
         let blob_ids = unique_blob_ids(&artwork);
+        let writer = writers
+            .into_iter()
+            .find(|writer| writer.ledger_device_id == tag);
         let ledger = move_ledger(
             online,
             &backup_dir,
-            (&pc, &tag),
+            (writer.as_ref(), &tag),
             head,
             &payload_summary.archive_checksum,
         )?;
@@ -644,18 +645,17 @@ const MOVED: &str = concat!(
     ". If this is the one you use, take its place back on the Cloud page."
 );
 
-/// How this backup moves the server's ledger of `pc`, which it names by
-/// `tag`, to `head`: from the entry the server holds, after a handover by
-/// an earlier key of this PC, or from `head` itself when the account
-/// registers the PC's key first.
+/// How this backup moves the server's ledger of the PC `tag` names to
+/// `head`: from the entry the server holds, that of `writer`, after a
+/// handover by an earlier key of this PC, or from `head` itself when the
+/// account registers the PC's key first.
 fn move_ledger(
     online: &Online,
     backup_dir: &Path,
-    (pc, tag): (&str, &str),
+    (writer, tag): (Option<&Writer>, &str),
     head: (i64, &str),
     checksum: &str,
 ) -> Result<LedgerMove> {
-    let writer = writer_of(online, pc, tag)?;
     let conn = open_backup_db(backup_dir)?;
     let current = ledger::key_id()?;
     let taken_over = ledger::taken_over_keys(&conn)?;
@@ -666,7 +666,7 @@ fn move_ledger(
     let account = &online.account_id;
     // An earlier key of this PC, which a restore replaced, hands over to the
     // current one, from the newest entry the server holds.
-    let handover = match &writer {
+    let handover = match writer {
         Some(writer) => {
             let message = writer::handover_message(account, tag, writer.head(), &current);
             ledger::sign_as(&writer.key, message.as_bytes())?
@@ -674,12 +674,12 @@ fn move_ledger(
         None => None,
     };
     let step = writer::step(
-        writer.as_ref(),
+        writer,
         &own,
         |key, (sequence, hash)| ledger::holds(&conn, key, sequence, hash).unwrap_or(false),
         |_| handover.is_some(),
     );
-    let base: (i64, String) = match (step, &writer) {
+    let base: (i64, String) = match (step, writer) {
         (Step::Continue | Step::HandOver, Some(writer)) => {
             (writer.head_sequence, writer.head_hash.clone())
         }
@@ -703,23 +703,51 @@ fn move_ledger(
     })
 }
 
-/// The server's writer of `pc`, which it names by `tag`. One it still files
-/// under the PC's id moves to the tag first, as a backup moves the ledger of
-/// the PC its tag names.
-fn writer_of(online: &Online, pc: &str, tag: &str) -> Result<Option<Writer>> {
-    let writers: Vec<Writer> = online.call(Method::GET, "/v2/writers", None::<&()>)?;
-    if let Some(writer) = writers.iter().find(|writer| writer.ledger_device_id == tag) {
-        return Ok(Some(writer.clone()));
+/// A device of the account as the server lists it.
+#[derive(Deserialize)]
+struct ListedDevice {
+    client_device_id: String,
+}
+
+/// Moves what the server files under the ids of devices this one knows to
+/// their tags, as older apps named them by their ids, before this PC moves
+/// its ledger, which the server holds under its tag. Its backups are
+/// `listed`. Returns the writers of the account's PCs as they are then.
+fn move_to_tags(
+    db: &Database,
+    online: &Online,
+    listed: &[RemoteBackupRecord],
+) -> Result<Vec<Writer>> {
+    let mut writers: Vec<Writer> = online.call(Method::GET, "/v2/writers", None::<&()>)?;
+    let registered: Vec<LedgerKeysRecord> =
+        online.call(Method::GET, "/v2/ledger-keys", None::<&()>)?;
+    let devices: Vec<ListedDevice> = online.call(Method::GET, "/v2/devices", None::<&()>)?;
+    let known = Known::of(db, &online.key)?;
+    let clear: BTreeSet<String> = listed
+        .iter()
+        .filter_map(source_of)
+        .chain(
+            writers
+                .iter()
+                .map(|writer| writer.ledger_device_id.as_str()),
+        )
+        .chain(registered.iter().map(|pc| pc.ledger_device_id.as_str()))
+        .chain(
+            devices
+                .iter()
+                .map(|device| device.client_device_id.as_str()),
+        )
+        .filter(|name| !tags::is_tag(name) && known.knows(name))
+        .map(str::to_owned)
+        .collect();
+    let ids: Vec<&str> = clear.iter().map(String::as_str).collect();
+    tags::move_listed(online, &ids)?;
+    for writer in &mut writers {
+        if clear.contains(&writer.ledger_device_id) {
+            writer.ledger_device_id = known.tags().tag(&writer.ledger_device_id);
+        }
     }
-    let Some(mut writer) = writers
-        .into_iter()
-        .find(|writer| writer.ledger_device_id == pc)
-    else {
-        return Ok(None);
-    };
-    tags::move_listed(online, &[pc])?;
-    tag.clone_into(&mut writer.ledger_device_id);
-    Ok(Some(writer))
+    Ok(writers)
 }
 
 /// Lets `key` write the ledger of the PC `tag` names from `head` on, signed
@@ -1464,10 +1492,9 @@ mod tests {
         });
         let mut created = record.clone();
         created["missing_blob_ids"] = json!([cover]);
-        let (address, served) = serve(vec![
-            // The backups of the account, then the first registration of the PC.
-            ("200 OK", "[]".into()),
-            ("200 OK", "[]".into()),
+        let mut answers = account_lists("[]");
+        answers.extend([
+            // The first registration of the PC.
             ("200 OK", r#"{"challenge":"c1"}"#.into()),
             ("204 No Content", String::new()),
             // The backup, which lacks the cover only.
@@ -1475,34 +1502,36 @@ mod tests {
             ("201 Created", String::new()),
             ("200 OK", record.to_string()),
         ]);
+        let (address, served) = serve(answers);
         let online = crate::cloud::fake::signed_in(&address, "account-1", &key);
 
         let uploaded = upload_remote_backup(&db, &assets, &context, &Cloud(&online), None).unwrap();
         assert_eq!(uploaded.artwork_uploaded, 1);
         let requests = served.join().unwrap();
-        let line = |index: usize| requests[index].head.lines().next().unwrap().to_owned();
-        assert!(line(4).starts_with("POST /v2/backups "), "{}", line(4));
-        let created = requests[4].json();
-        assert_eq!(created["blob_ids"].as_array().unwrap().len(), 2);
+        let created = sent(&requests, "POST /v2/backups ");
+        assert_eq!(created.json()["blob_ids"].as_array().unwrap().len(), 2);
         // The PC goes by its tag alone.
         let tag = Tags::of(&key).tag("order");
-        assert_eq!(created["ledger_device_id"], json!(tag));
-        assert_eq!(created["metadata_json"][SOURCE_PC_FIELD], json!(tag));
-        assert_eq!(requests[3].json()["ledger_device_id"], json!(tag));
+        assert_eq!(created.json()["ledger_device_id"], json!(tag));
+        assert_eq!(created.json()["metadata_json"][SOURCE_PC_FIELD], json!(tag));
+        let registered = sent(&requests, "POST /v2/writers ");
+        assert_eq!(registered.json()["ledger_device_id"], json!(tag));
         assert!(
             !requests
                 .iter()
                 .any(|request| request.body.contains("\"order\""))
         );
-        assert!(
-            line(5).starts_with(&format!("PUT /v2/blobs/{cover} ")),
-            "{}",
-            line(5)
-        );
-        assert!(
-            line(6).starts_with("PUT /v2/backups/b1/content "),
-            "{}",
-            line(6)
+        let order: Vec<&str> = requests
+            .iter()
+            .filter_map(|request| request.head.split(" HTTP").next())
+            .filter(|line| line.starts_with("PUT "))
+            .collect();
+        assert_eq!(
+            order,
+            [
+                format!("PUT /v2/blobs/{cover}"),
+                "PUT /v2/backups/b1/content".into()
+            ]
         );
         ledger::act_as(None);
     }
@@ -1674,29 +1703,92 @@ mod tests {
             "head_sequence": tail.0, "head_hash": tail.1,
             "updated_at": "2026-12-02T12:00:00Z",
         }]);
-        let (address, served) = serve(vec![
-            ("200 OK", "[]".into()),
-            ("200 OK", writers.to_string()),
+        let mut answers = account_lists("[]");
+        answers[1].1 = writers.to_string();
+        answers.extend([
             ("200 OK", r#"{"challenge":"c1"}"#.into()),
             ("204 No Content", String::new()),
             ("500 Internal Server Error", "{}".into()),
         ]);
+        let (address, served) = serve(answers);
         let online = signed_in(address, "account-1");
         upload_remote_backup(&db, &assets, &context, &Cloud(&online), None).unwrap_err();
 
         let requests = served.join().unwrap();
         let tag = Tags::of(&online.key).tag("desk");
-        assert!(requests[3].head.starts_with("POST /v2/tags "));
         assert_eq!(
-            requests[3].json(),
+            sent(&requests, "POST /v2/tags ").json(),
             json!({ "tags": [{ "device_id": "desk", "tag": tag }] })
         );
         // The backup continues the writer's chain as its tag.
-        let created = requests[4].json();
-        assert!(requests[4].head.starts_with("POST /v2/backups "));
+        let created = sent(&requests, "POST /v2/backups ").json();
         assert_eq!(created["ledger_device_id"], json!(tag));
         assert_eq!(created["base_sequence"], json!(tail.0));
         ledger::act_as(None);
+    }
+
+    #[test]
+    fn listed_ids_move_to_tags() {
+        use crate::cloud::fake::serve;
+
+        let (_root, context, db, assets) = pc("sweep");
+        ledger::act_as(Some(&ledger::test_pc("desk")));
+        db.with_transaction(|conn| ledger::begin_if_empty(conn, "first_start"))
+            .unwrap();
+        devices::ensure_device(&db, "laptop", "linux", "0.7.0").unwrap();
+        let backup = |pc: &str| {
+            let mut record = backup_at("2026-12-01T08:00:00Z");
+            let mut metadata = json!({});
+            metadata[SOURCE_PC_FIELD] = json!(pc);
+            record.metadata_json = Some(metadata);
+            record
+        };
+        // A device never seen here stays as the server names it.
+        let listed = json!([backup("laptop"), backup("stranger")]);
+        let mut answers = account_lists(&listed.to_string());
+        answers[2].1 = r#"[{"ledger_device_id":"old-pc","public_keys":[]}]"#.into();
+        answers[3].1 = r#"[{"client_device_id":"desk"}]"#.into();
+        answers.extend([
+            ("200 OK", r#"{"challenge":"c1"}"#.into()),
+            ("204 No Content", String::new()),
+            ("500 Internal Server Error", "{}".into()),
+        ]);
+        let (address, served) = serve(answers);
+        let online = signed_in(address, "account-1");
+        upload_remote_backup(&db, &assets, &context, &Cloud(&online), None).unwrap_err();
+
+        let requests = served.join().unwrap();
+        let tags = Tags::of(&online.key);
+        assert_eq!(
+            sent(&requests, "POST /v2/tags ").json(),
+            json!({ "tags": [
+                { "device_id": "desk", "tag": tags.tag("desk") },
+                { "device_id": "laptop", "tag": tags.tag("laptop") },
+            ] })
+        );
+        ledger::act_as(None);
+    }
+
+    /// What the server answers first to an upload: the account's backups,
+    /// `listed`, then its writers, keys and devices, all empty.
+    fn account_lists(listed: &str) -> Vec<(&'static str, String)> {
+        vec![
+            ("200 OK", listed.to_owned()),
+            ("200 OK", "[]".into()),
+            ("200 OK", "[]".into()),
+            ("200 OK", "[]".into()),
+        ]
+    }
+
+    /// The request that `head` starts.
+    fn sent<'a>(
+        requests: &'a [crate::cloud::fake::Request],
+        head: &str,
+    ) -> &'a crate::cloud::fake::Request {
+        requests
+            .iter()
+            .find(|request| request.head.starts_with(head))
+            .unwrap_or_else(|| panic!("no {head}"))
     }
 
     #[test]

@@ -86,6 +86,11 @@ impl Known {
         &self.tags
     }
 
+    /// Whether `device_id` is one of the devices this one knows.
+    pub fn knows(&self, device_id: &str) -> bool {
+        self.by_tag.contains_key(&self.tags.tag(device_id))
+    }
+
     /// The id the server's name of a device stands for: the id of a known
     /// tag, or the name itself on a row from before tags. None for the tag
     /// of a device never seen here.
@@ -141,5 +146,6 @@ mod tests {
         assert!(known.tags().names(&stranger, "deck"));
         assert!(known.tags().names("deck", "deck"));
         assert!(!known.tags().names(&stranger, "desk"));
+        assert!(known.knows("desk") && !known.knows("deck"));
     }
 }
