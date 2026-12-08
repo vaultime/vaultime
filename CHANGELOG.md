@@ -59,6 +59,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Delete your cloud account.** A signed-in device that proves the account's password can delete the account on the server, which then removes its devices, sign-ins, keys, backups and artwork. Before, only whoever runs the server could.
 - **A copied sign-in cannot fill your account.** The server takes images only for a backup that the PC's own key signed, so someone holding a copy of a device's sign-in can no longer fill the account with made-up images until every backup fails for lack of space.
 - **A slow upload ends in time.** The server gives each upload of a backup or an image 30 minutes in all, as long as Vaultime waits for one, so a device that sends a little at a time can no longer keep your other devices from backing up for good.
+- **A check that fails costs no old backup.** When the server could not check whether a new backup fits beside the newest backups of your other PCs, it still removed older backups to make room. It now keeps them, and the upload fails, so the device tries again later.
 
 ### Backups
 

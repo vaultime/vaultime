@@ -318,6 +318,40 @@ pub async fn upload_backup_content(
 
     fs::rename(&temp_path, &final_path).await?;
 
+    let row = match store_backup(&state, auth.account_id(), backup_id, size_bytes).await {
+        Ok(row) => row,
+        Err(error) => {
+            if let Err(cleanup_error) = incoming.remove().await {
+                tracing::error!(%backup_id, error = %cleanup_error, "failed to remove a backup that was not stored");
+            }
+            return Err(error);
+        }
+    };
+    let _upload = incoming.keep();
+
+    if let Err(error) = rotate_complete_backups(&state, auth.account_id(), backup_id).await {
+        tracing::error!(account_id = %auth.account_id(), error = %error, "backup rotation failed");
+    }
+    if let Err(error) = make_room(&state, auth.account_id(), backup_id).await {
+        tracing::error!(account_id = %auth.account_id(), error = %error, "making room failed");
+    }
+    if let Err(error) = collect_unreferenced_blobs(&state, auth.account_id()).await {
+        tracing::error!(account_id = %auth.account_id(), error = %error, "artwork cleanup failed");
+    }
+
+    Ok(Json(row))
+}
+
+/// Marks the backup whose content came in whole as complete, together with
+/// the check that it fits beside what rotation never removes, so neither a
+/// backup that does not fit nor a check that fails costs an old backup.
+async fn store_backup(
+    state: &AppState,
+    account_id: Uuid,
+    backup_id: Uuid,
+    size_bytes: i64,
+) -> AppResult<BackupRecordResponse> {
+    let mut tx = state.db.begin().await?;
     let row = sqlx::query_as::<_, BackupRecordResponse>(AssertSqlSafe(format!(
         "WITH b AS (
              UPDATE cloud_backups
@@ -331,42 +365,18 @@ pub async fn upload_backup_content(
     )))
     .bind(size_bytes)
     .bind(backup_id)
-    .bind(auth.account_id())
-    .fetch_optional(&state.db)
-    .await?;
-    let _upload = incoming.keep();
-
+    .bind(account_id)
+    .fetch_optional(&mut *tx)
+    .await?
     // The row can vanish while the body streams in, as when the operator
     // deletes the account.
-    let Some(row) = row else {
-        remove_file_if_present(&final_path).await?;
-        return Err(AppError::not_found("backup not found"));
-    };
-
-    // A backup that does not fit beside what rotation never removes goes
-    // again before anything old is rotated out, so a failed upload never
-    // costs an old backup.
-    match fits_beside_what_stays(&state, auth.account_id(), backup_id).await {
-        Ok(true) => {}
-        Ok(false) => {
-            remove_backup(&state, auth.account_id(), backup_id, &backup.storage_key).await?;
-            return Err(storage_full(state.config.max_account_bytes));
-        }
-        Err(error) => {
-            tracing::error!(account_id = %auth.account_id(), error = %error, "size check failed");
-        }
+    .ok_or_else(|| AppError::not_found("backup not found"))?;
+    let max_account_bytes = state.config.max_account_bytes;
+    if !fits_beside_what_stays(&mut tx, max_account_bytes, account_id, backup_id).await? {
+        return Err(storage_full(max_account_bytes));
     }
-    if let Err(error) = rotate_complete_backups(&state, auth.account_id(), backup_id).await {
-        tracing::error!(account_id = %auth.account_id(), error = %error, "backup rotation failed");
-    }
-    if let Err(error) = make_room(&state, auth.account_id(), backup_id).await {
-        tracing::error!(account_id = %auth.account_id(), error = %error, "making room failed");
-    }
-    if let Err(error) = collect_unreferenced_blobs(&state, auth.account_id()).await {
-        tracing::error!(account_id = %auth.account_id(), error = %error, "artwork cleanup failed");
-    }
-
-    Ok(Json(row))
+    tx.commit().await?;
+    Ok(row)
 }
 
 pub async fn get_backup(
@@ -793,11 +803,12 @@ async fn rotate_complete_backups(
     Ok(())
 }
 
-/// Whether the backup `backup_id` fits the account's storage beside the
+/// Whether the backup `backup_id` fits `max_account_bytes` beside the
 /// newest backup of every other PC that registered its keys, which rotation
 /// never removes, with the artwork all of them refer to.
 async fn fits_beside_what_stays(
-    state: &AppState,
+    connection: &mut sqlx::PgConnection,
+    max_account_bytes: i64,
     account_id: Uuid,
     backup_id: Uuid,
 ) -> AppResult<bool> {
@@ -829,9 +840,9 @@ async fn fits_beside_what_stays(
     .bind(account_id)
     .bind(backup_id)
     .bind(SOURCE_PC_FIELD)
-    .fetch_one(&state.db)
+    .fetch_one(connection)
     .await?;
-    Ok(staying <= state.config.max_account_bytes)
+    Ok(staying <= max_account_bytes)
 }
 
 /// The backup that making room removes next: of the oldest backup of each
@@ -1498,6 +1509,57 @@ mod db_tests {
         newest.pop();
         newest.insert(0, again);
         assert_eq!(ids(&listed(&server, &token).await), newest);
+    }
+
+    /// A body of `content` that says when the upload reads it and comes
+    /// once the test lets it go.
+    fn held_body(
+        content: &'static [u8],
+    ) -> (
+        Body,
+        tokio::sync::oneshot::Receiver<()>,
+        tokio::sync::oneshot::Sender<()>,
+    ) {
+        let (reading, read) = tokio::sync::oneshot::channel();
+        let (go, went) = tokio::sync::oneshot::channel::<()>();
+        let body = Body::from_stream(stream::once(async move {
+            let _ = reading.send(());
+            let _ = went.await;
+            Ok::<_, std::io::Error>(Bytes::from_static(content))
+        }));
+        (body, read, go)
+    }
+
+    #[sqlx::test]
+    async fn failed_fit_deletes_nothing(db: PgPool) {
+        let server = Server::with(db, |config| {
+            config.max_complete_backups_per_account = 2;
+            config.min_backup_interval_secs = 0;
+        });
+        let (anna, desk) = anna(&server).await;
+        let token = desk.access;
+        let mut a = server.pc(&anna, "pc-a").await;
+        let mut b = server.pc(&anna, "pc-b").await;
+        let a1 = server.back_up(&anna, &token, &mut a, b"a1").await;
+        let b1 = server.back_up(&anna, &token, &mut b, b"b1").await;
+        let (_, created) = server.create_backup(&token, &mut a, b"a2!", &[]).await;
+        let (body, read, go) = held_body(b"a2!");
+        let id = created["id"].as_str().unwrap();
+        let upload = tokio::spawn(send_body(&server, &token, id, body));
+        read.await.unwrap();
+        // A size no upload makes, after the upload saw its room, so that the
+        // sum of the fit check alone passes BIGINT and fails.
+        sqlx::query("UPDATE cloud_backups SET size_bytes = $1 WHERE id = $2::uuid")
+            .bind(i64::MAX - 1)
+            .bind(&b1)
+            .execute(&server.db)
+            .await
+            .unwrap();
+        go.send(()).unwrap();
+
+        assert_eq!(upload.await.unwrap(), StatusCode::INTERNAL_SERVER_ERROR);
+        let list = listed(&server, &token).await;
+        assert_eq!(ids(&list), [b1.as_str(), a1.as_str()]);
     }
 
     /// A backup of the account `username` in `status` that names no PC, as
