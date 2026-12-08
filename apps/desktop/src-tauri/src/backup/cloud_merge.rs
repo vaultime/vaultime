@@ -63,8 +63,8 @@ fn staging() -> MutexGuard<'static, ()> {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct CloudPc {
-    /// Its id, or the tag the server names it by while it was never seen
-    /// here, until its backup tells.
+    /// Its id, or the tag the server names it by for a backup from before
+    /// sealed summaries of a PC never seen here.
     pub device_id: String,
     /// Its name from the backup, sealed with the backup key, or as this PC
     /// knows it.
@@ -100,12 +100,13 @@ pub struct AutoMerge {
 
 /// The newest cloud backup of every other PC of the account.
 pub fn list_cloud_pcs(db: &Database, cloud: &Cloud) -> Result<Vec<CloudPc>> {
-    let backups = remote::list_backups(cloud)?;
     let known = Known::of(db, &cloud.0.key)?;
+    let backups = remote::opened_backups(cloud, &known)?;
     cloud_pcs(db, &backups, &remote::names_keys(cloud), &known)
 }
 
-/// `list_cloud_pcs` from the backup records, whose PCs `names` reads.
+/// `list_cloud_pcs` from the backup records with their summaries opened,
+/// whose PCs `names` reads where their summaries did not tell.
 fn cloud_pcs(
     db: &Database,
     backups: &[RemoteBackupRecord],
@@ -121,7 +122,7 @@ fn cloud_pcs(
         .collect();
     let mut newest: HashMap<&str, &RemoteBackupRecord> = HashMap::new();
     for backup in backups.iter().filter(|backup| backup.status == "complete") {
-        // A PC never seen here goes by its tag until its backup tells.
+        // A PC never seen here whose backup tells nothing goes by its tag.
         let Some(device) = remote::source_of(backup).map(|pc| names.id_of(pc).unwrap_or(pc)) else {
             continue;
         };
@@ -259,8 +260,8 @@ pub fn merge_due_cloud_backups(
     cloud: &Cloud,
 ) -> Result<Vec<AutoMerge>> {
     let _staging = staging();
-    let backups = remote::list_backups(cloud)?;
     let known = Known::of(db, &cloud.0.key)?;
+    let backups = remote::opened_backups(cloud, &known)?;
     let here = merge::db_key(db);
     let mut waiting = WAITING.lock().unwrap_or_else(PoisonError::into_inner);
     let mut done = Vec::new();
@@ -827,8 +828,8 @@ mod tests {
         // The desktop merges the laptop by hand the first time.
         desktop.act();
         let pcs = list_cloud_pcs(&desktop.db, &cloud).unwrap();
-        // Never seen here, it goes by its tag.
-        let pc = pcs.iter().find(|pc| pc.device_id == tag).unwrap();
+        // Never seen here, its backup tells which it is.
+        let pc = pcs.iter().find(|pc| pc.device_id == "laptop-e2e").unwrap();
         assert_eq!(pc.name.as_deref(), Some("Laptop"));
         assert!(!pc.merged_before && pc.newer);
         let preview =
@@ -979,7 +980,10 @@ mod tests {
 
         desktop.act();
         let pcs = list_cloud_pcs(&desktop.db, &cloud).unwrap();
-        let pc = pcs.iter().find(|pc| pc.device_id == tag).unwrap();
+        let pc = pcs
+            .iter()
+            .find(|pc| pc.device_id == "laptop-device-e2e")
+            .unwrap();
         assert_eq!(pc.name.as_deref(), Some("Laptop"));
         let merged = merge_cloud_backup(
             &desktop.db,

@@ -5,8 +5,8 @@
  */
 export type CloudPc = { 
 /**
- * Its id, or the tag the server names it by while it was never seen
- * here, until its backup tells.
+ * Its id, or the tag the server names it by for a backup from before
+ * sealed summaries of a PC never seen here.
  */
 device_id: string, 
 /**

@@ -195,11 +195,10 @@ pub struct RemoteBackupRestoreResult {
     pub restored_summary: RemoteBackupRestoreSummary,
 }
 
+/// A new backup. Its label, counts and times go sealed in its metadata.
 #[derive(Debug, Serialize)]
 struct CreateBackupRequest<'a> {
-    label: Option<&'a str>,
     checksum: &'a str,
-    backup_created_at: &'a str,
     metadata_json: Value,
     blob_ids: &'a [String],
     #[serde(flatten)]
@@ -587,11 +586,12 @@ fn upload(
             .and_then(|device| device.name)
             .map(|name| crypto::seal_pc_name(&name, &keys.names))
             .transpose()?;
+        let summary = seal_summary(&payload_summary, label, &keys.names)?;
         let request = UploadRequest {
             pc_tag: &tag,
-            label,
             pc_name: pc_name.as_deref(),
-            payload_summary: &payload_summary,
+            summary: &summary,
+            checksum: &payload_summary.archive_checksum,
             blob_ids: &blob_ids,
             ledger: &ledger,
         };
@@ -605,10 +605,11 @@ fn upload(
             &created.missing_blob_ids,
             &staging_dir,
         )?;
-        let backup = api.put_file(
+        let mut backup = api.put_file(
             &format!("/backups/{}/content", created.backup.id),
             &encrypted_path,
         )?;
+        open_record(&mut backup, &keys.names, &Known::of(db, &online.key)?);
 
         Ok(RemoteBackupUploadResult {
             backup,
@@ -800,7 +801,9 @@ pub fn restore_remote_backup(
     let staging_dir = create_staging_dir(&app_context.app_dir, "restore")?;
 
     let result = (|| {
-        let (backup, extracted_dir) = fetch_backup(cloud, backup_id, &staging_dir, true)?;
+        let (mut backup, extracted_dir) = fetch_backup(cloud, backup_id, &staging_dir, true)?;
+        let names = cloud.0.key.names_key();
+        open_record(&mut backup, &names, &Known::of(db, &cloud.0.key)?);
 
         // The manifest check in the import confirms every artwork file too.
         let local_summary = super::import_backup(
@@ -823,8 +826,11 @@ pub fn restore_remote_backup(
 }
 
 /// Field of a backup's metadata that holds its PC's name, sealed with the
-/// backup key, so the server never reads it.
+/// names key, so the server never reads it.
 pub(crate) const PC_NAME_FIELD: &str = "pc_name";
+/// Field of a backup's metadata that holds its summary and label, sealed
+/// with the names key, so the server reads neither its counts nor its times.
+const SUMMARY_FIELD: &str = "summary";
 /// Field of a backup's metadata that names its PC: by its tag, or by its id
 /// on backups from before tags. The server groups backups by it.
 pub(crate) const SOURCE_PC_FIELD: &str = "source_device_id";
@@ -907,20 +913,92 @@ pub(crate) fn list_backups(cloud: &Cloud) -> Result<Vec<RemoteBackupRecord>> {
     Api::new(cloud)?.get("/backups")
 }
 
-/// The account's backups as the page shows them: each naming the id of
-/// its PC where this device knows the tag the server names it by.
+/// The account's backups as the page shows them, see `open_record`.
 pub fn shown_backups(db: &Database, cloud: &Cloud) -> Result<Vec<RemoteBackupRecord>> {
-    let known = Known::of(db, &cloud.0.key)?;
+    opened_backups(cloud, &Known::of(db, &cloud.0.key)?)
+}
+
+/// The account's backups, each with its summary opened, see `open_record`.
+pub(crate) fn opened_backups(cloud: &Cloud, known: &Known) -> Result<Vec<RemoteBackupRecord>> {
+    let key = cloud.0.key.names_key();
     let mut listed = list_backups(cloud)?;
     for backup in &mut listed {
-        let id = source_of(backup)
-            .and_then(|pc| known.id_of(pc))
-            .map(str::to_owned);
-        if let (Some(id), Some(metadata)) = (id, backup.metadata_json.as_mut()) {
-            metadata[SOURCE_PC_FIELD] = Value::String(id);
-        }
+        open_record(backup, &key, known);
     }
     Ok(listed)
+}
+
+/// What a backup's sealed summary holds.
+#[derive(Serialize, Deserialize)]
+struct Sealed {
+    #[serde(flatten)]
+    payload: RemoteBackupPayloadSummary,
+    label: Option<String>,
+}
+
+/// The summary of a backup and its label, sealed with `key` for its archive.
+fn seal_summary(
+    payload: &RemoteBackupPayloadSummary,
+    label: Option<&str>,
+    key: &[u8; BACKUP_KEY_BYTES],
+) -> Result<String> {
+    let sealed = Sealed {
+        payload: payload.clone(),
+        label: label
+            .map(str::trim)
+            .filter(|label| !label.is_empty())
+            .map(str::to_owned),
+    };
+    let json = serde_json::to_string(&sealed).map_err(|error| {
+        VaultimeError::Cloud(format!("failed to write the backup's summary: {error}"))
+    })?;
+    crypto::seal_summary(&json, key, &payload.archive_checksum)
+}
+
+/// Opens the sealed summary of `backup` with `key` into its metadata, label
+/// and time of creation as the page reads them, naming its PC by its id: as
+/// the summary tells it, which has to be the PC the server names, else as
+/// `known` reads the server's name. One whose summary does not open keeps
+/// only its PC and the name, and one from before summaries what it has.
+fn open_record(backup: &mut RemoteBackupRecord, key: &[u8; BACKUP_KEY_BYTES], known: &Known) {
+    let Some(metadata) = backup.metadata_json.as_mut() else {
+        return;
+    };
+    let listed = metadata
+        .get(SOURCE_PC_FIELD)
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    if let Some(id) = listed.as_deref().and_then(|pc| known.id_of(pc)) {
+        metadata[SOURCE_PC_FIELD] = id.into();
+    }
+    let Some(sealed) = metadata.get(SUMMARY_FIELD).and_then(Value::as_str) else {
+        return;
+    };
+    let opened = crypto::open_summary(sealed, key, &backup.checksum)
+        .and_then(|json| serde_json::from_str::<Sealed>(&json).ok())
+        .filter(|opened| {
+            listed
+                .as_deref()
+                .is_some_and(|pc| known.tags().names(pc, &opened.payload.source_device_id))
+        });
+    let pc_name = metadata.get(PC_NAME_FIELD).cloned();
+    let Some(opened) = opened else {
+        warn!(
+            "the summary of the cloud backup {} does not open",
+            backup.id
+        );
+        if let Some(fields) = metadata.as_object_mut() {
+            fields.retain(|field, _| field == SOURCE_PC_FIELD || field == PC_NAME_FIELD);
+        }
+        return;
+    };
+    let mut shown = serde_json::to_value(&opened.payload).unwrap_or_default();
+    if let Some(pc_name) = pc_name {
+        shown[PC_NAME_FIELD] = pc_name;
+    }
+    backup.metadata_json = Some(shown);
+    backup.backup_created_at = opened.payload.created_at;
+    backup.label = opened.label;
 }
 
 /// Deletes a backup of the account, a change the account signs.
@@ -1153,32 +1231,27 @@ fn artwork_target(extracted_dir: &Path, path: &str) -> Result<PathBuf> {
 struct UploadRequest<'a> {
     /// The tag of the backup's PC, which its metadata names it by.
     pc_tag: &'a str,
-    label: Option<&'a str>,
-    /// The PC's name, sealed with the backup key.
+    /// The PC's name, sealed with the names key.
     pc_name: Option<&'a str>,
-    payload_summary: &'a RemoteBackupPayloadSummary,
+    /// The backup's summary, see `seal_summary`.
+    summary: &'a str,
+    /// The checksum of the sealed archive.
+    checksum: &'a str,
     blob_ids: &'a [String],
     ledger: &'a LedgerMove,
 }
 
 /// Creates the backup, which waits for its artwork and its archive.
 fn create_backup(api: &Api, upload: &UploadRequest) -> Result<CreatedBackup> {
-    let mut metadata_json = serde_json::to_value(upload.payload_summary).map_err(|error| {
-        VaultimeError::Cloud(format!("failed to serialize backup metadata: {error}"))
-    })?;
-    if let Some(metadata) = metadata_json.as_object_mut() {
-        metadata.insert(SOURCE_PC_FIELD.into(), upload.pc_tag.into());
-        if let Some(pc_name) = upload.pc_name {
-            metadata.insert(PC_NAME_FIELD.into(), pc_name.into());
-        }
+    let mut metadata_json = json!({
+        SOURCE_PC_FIELD: upload.pc_tag,
+        SUMMARY_FIELD: upload.summary,
+    });
+    if let Some(pc_name) = upload.pc_name {
+        metadata_json[PC_NAME_FIELD] = pc_name.into();
     }
     let request = CreateBackupRequest {
-        label: upload
-            .label
-            .map(str::trim)
-            .filter(|value| !value.is_empty()),
-        checksum: &upload.payload_summary.archive_checksum,
-        backup_created_at: &upload.payload_summary.created_at,
+        checksum: upload.checksum,
         metadata_json,
         blob_ids: upload.blob_ids,
         ledger: upload.ledger,
@@ -1514,6 +1587,26 @@ mod tests {
         let tag = Tags::of(&key).tag("order");
         assert_eq!(created.json()["ledger_device_id"], json!(tag));
         assert_eq!(created.json()["metadata_json"][SOURCE_PC_FIELD], json!(tag));
+        // Counts, times and the label go sealed.
+        let fields: BTreeSet<String> = created.json()["metadata_json"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .cloned()
+            .collect();
+        assert_eq!(
+            fields,
+            BTreeSet::from([SOURCE_PC_FIELD.to_owned(), SUMMARY_FIELD.to_owned()])
+        );
+        assert!(created.json().get("label").is_none());
+        assert!(created.json().get("backup_created_at").is_none());
+        let sealed = created.json()["metadata_json"][SUMMARY_FIELD].clone();
+        let checksum = created.json()["checksum"].as_str().unwrap().to_owned();
+        let opened =
+            crypto::open_summary(sealed.as_str().unwrap(), &key.names_key(), &checksum).unwrap();
+        let opened: Value = serde_json::from_str(&opened).unwrap();
+        assert_eq!(opened["source_device_id"], "order");
+        assert_eq!(opened["asset_file_count"], 2);
         let registered = sent(&requests, "POST /v2/writers ");
         assert_eq!(registered.json()["ledger_device_id"], json!(tag));
         assert!(
@@ -1810,17 +1903,54 @@ mod tests {
             record
         };
         let stranger = tags.tag("deck");
+        // A backup whose sealed summary names `pc`, with `sessions` in it.
+        let sealed = |id: &str, listed: &str, pc: &str, sessions: i64| {
+            let mut record = record(id, listed);
+            let payload: RemoteBackupPayloadSummary = serde_json::from_value(json!({
+                "local_backup_id": "l", "backup_version": 1, "created_at": "2026-12-01T20:00:00Z",
+                "app_version": "0.8.0", "source_device_id": pc, "overall_checksum": "o",
+                "games_count": 2, "sessions_count": sessions, "assets_count": 0,
+                "asset_file_count": 0, "archive_format": "zip", "encryption": "e",
+                "archive_checksum": "c", "archive_size_bytes": 1,
+            }))
+            .unwrap();
+            record["metadata_json"][SUMMARY_FIELD] =
+                json!(seal_summary(&payload, Some("Evening"), &key.names_key()).unwrap());
+            record
+        };
         let listed = json!([
             record("b1", &tags.tag("desk")),
             record("b2", "laptop"),
             record("b3", &stranger),
+            sealed("b4", &stranger, "deck", 7),
+            // A server that hands out the summary of another PC's backup.
+            sealed("b5", &stranger, "laptop", 9),
         ]);
         let (address, served) = serve(vec![("200 OK", listed.to_string())]);
         let online = crate::cloud::fake::signed_in(&address, "account-1", &key);
         let shown = shown_backups(&db, &Cloud(&online)).unwrap();
         served.join().unwrap();
         let sources: Vec<&str> = shown.iter().filter_map(source_of).collect();
-        assert_eq!(sources, ["desk", "laptop", stranger.as_str()]);
+        assert_eq!(
+            sources,
+            ["desk", "laptop", &stranger, "deck", stranger.as_str()]
+        );
+        let sessions = |backup: &RemoteBackupRecord| {
+            backup
+                .metadata_json
+                .as_ref()?
+                .get("sessions_count")?
+                .as_i64()
+        };
+        assert_eq!(
+            (sessions(&shown[3]), shown[3].label.as_deref()),
+            (Some(7), Some("Evening"))
+        );
+        assert_eq!(shown[3].backup_created_at, "2026-12-01T20:00:00Z");
+        assert_eq!(
+            (sessions(&shown[4]), shown[4].label.as_deref()),
+            (None, None)
+        );
         ledger::act_as(None);
     }
 

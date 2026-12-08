@@ -55,6 +55,7 @@ pub(super) const LAST_CHUNK: u8 = 1;
 const ARTWORK_ID_LABEL: &[u8] = b"vaultime artwork id v1";
 const KEY_CHECK_LABEL: &[u8] = b"vaultime key check v1";
 const SEALED_TEXT_AAD: &[u8] = b"vaultime sealed text v1";
+const SEALED_SUMMARY_AAD: &[u8] = b"vaultime backup summary v1\n";
 
 /// Encrypts `input_path` into `output_path` with the scheme of 0.7.
 #[cfg(test)]
@@ -357,6 +358,29 @@ pub fn key_check(key: &[u8; BACKUP_KEY_BYTES]) -> Result<String> {
 /// metadata the server stores readable: a random nonce and the ciphertext,
 /// as hex.
 pub fn seal_text(text: &str, key: &[u8; BACKUP_KEY_BYTES]) -> Result<String> {
+    seal_with(text, key, SEALED_TEXT_AAD)
+}
+
+/// The summary of a backup, sealed like a text and bound to the checksum of
+/// its archive, so a server cannot hand it out with another backup.
+pub fn seal_summary(json: &str, key: &[u8; BACKUP_KEY_BYTES], checksum: &str) -> Result<String> {
+    seal_with(
+        json,
+        key,
+        &[SEALED_SUMMARY_AAD, checksum.as_bytes()].concat(),
+    )
+}
+
+/// The summary `seal_summary` sealed for the backup of `checksum`.
+pub fn open_summary(sealed: &str, key: &[u8; BACKUP_KEY_BYTES], checksum: &str) -> Option<String> {
+    open_with(
+        sealed,
+        key,
+        &[SEALED_SUMMARY_AAD, checksum.as_bytes()].concat(),
+    )
+}
+
+fn seal_with(text: &str, key: &[u8; BACKUP_KEY_BYTES], aad: &[u8]) -> Result<String> {
     let cipher = XChaCha20Poly1305::new(key.into());
     let mut nonce = [0_u8; V2_NONCE_BYTES];
     getrandom::fill(&mut nonce)
@@ -366,7 +390,7 @@ pub fn seal_text(text: &str, key: &[u8; BACKUP_KEY_BYTES]) -> Result<String> {
             &XNonce::from(nonce),
             Payload {
                 msg: text.as_bytes(),
-                aad: SEALED_TEXT_AAD,
+                aad,
             },
         )
         .map_err(|error| VaultimeError::Backup(format!("failed to encrypt: {error}")))?;
@@ -390,6 +414,10 @@ pub fn open_pc_name(sealed: &str, key: &[u8; BACKUP_KEY_BYTES]) -> Option<String
 
 /// The text `seal_text` sealed. `None` with another key or when it was changed.
 pub fn open_text(sealed: &str, key: &[u8; BACKUP_KEY_BYTES]) -> Option<String> {
+    open_with(sealed, key, SEALED_TEXT_AAD)
+}
+
+fn open_with(sealed: &str, key: &[u8; BACKUP_KEY_BYTES], aad: &[u8]) -> Option<String> {
     let bytes = crate::hex::decode(sealed)?;
     let (nonce, ciphertext) = bytes.split_at_checked(V2_NONCE_BYTES)?;
     let nonce: [u8; V2_NONCE_BYTES] = nonce.try_into().ok()?;
@@ -398,7 +426,7 @@ pub fn open_text(sealed: &str, key: &[u8; BACKUP_KEY_BYTES]) -> Option<String> {
             &XNonce::from(nonce),
             Payload {
                 msg: ciphertext,
-                aad: SEALED_TEXT_AAD,
+                aad,
             },
         )
         .ok()?;
@@ -556,6 +584,15 @@ mod tests {
         assert_eq!(open_text(&changed, &key), None);
         assert_eq!(open_text("not hex", &key), None);
         assert_eq!(open_text("00", &key), None);
+    }
+
+    #[test]
+    fn summary_opens_with_its_backup() {
+        let sealed = seal_summary("{}", &KEY, "sum-1").unwrap();
+        assert_eq!(open_summary(&sealed, &KEY, "sum-1").as_deref(), Some("{}"));
+        assert_eq!(open_summary(&sealed, &KEY, "sum-2"), None);
+        assert_eq!(open_text(&sealed, &KEY), None);
+        assert_eq!(open_summary(&sealed, &[8; BACKUP_KEY_BYTES], "sum-1"), None);
     }
 
     #[test]
