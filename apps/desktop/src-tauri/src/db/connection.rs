@@ -12,7 +12,9 @@ use std::time::{Duration, Instant};
 use log::warn;
 use rusqlite::{Connection, OpenFlags};
 
-use crate::constants::{DATABASE_BUSY_TIMEOUT, WAL_SIZE_LIMIT_BYTES};
+use crate::constants::{
+    DATABASE_BUSY_TIMEOUT, DATABASE_LOCK_LATE, DATABASE_LOCK_SLICE, WAL_SIZE_LIMIT_BYTES,
+};
 use crate::db::repo::{busy, is_busy};
 use crate::error::{Result, VaultimeError};
 
@@ -27,7 +29,7 @@ thread_local! {
 
 /// Thread-safe wrapper around a `SQLite` connection.
 pub struct Database {
-    conn: Mutex<Connection>,
+    conn: parking_lot::Mutex<Connection>,
     /// The file, none for a database in memory.
     path: Option<PathBuf>,
     /// Moves with every write the library loads, so the page reloads only
@@ -78,7 +80,7 @@ impl Database {
             .map_err(|error| VaultimeError::Database(format!("failed to set pragmas: {error}")))?;
 
         let db = Self {
-            conn: Mutex::new(conn),
+            conn: parking_lot::Mutex::new(conn),
             path: Some(path.to_path_buf()),
             revision: AtomicU64::new(0),
             data_version: AtomicI64::new(i64::MIN),
@@ -101,7 +103,7 @@ impl Database {
             .map_err(|error| VaultimeError::Database(format!("failed to set pragmas: {error}")))?;
 
         let db = Self {
-            conn: Mutex::new(conn),
+            conn: parking_lot::Mutex::new(conn),
             path: None,
             revision: AtomicU64::new(0),
             data_version: AtomicI64::new(i64::MIN),
@@ -155,20 +157,15 @@ impl Database {
     where
         F: FnOnce(&Connection) -> Result<T>,
     {
-        let asked = Instant::now();
-        let conn = self.conn.lock().unwrap_or_else(|poisoned| {
-            // A panic while the connection was in use. Dropping its
-            // transaction on the way out rolled it back, so the connection
-            // still works and every later call would fail for nothing.
-            let conn = poisoned.into_inner();
-            self.conn.clear_poison();
-            if !conn.is_autocommit() {
-                let _ = conn.execute_batch("ROLLBACK");
-            }
-            warn!("the database connection was in use during a panic and carries on");
-            conn
-        });
-        LOCK_WAITED.set(LOCK_WAITED.get() + asked.elapsed());
+        let (conn, waited) = take_in_slices(|slice| self.conn.try_lock_for(slice), Instant::now);
+        LOCK_WAITED.set(LOCK_WAITED.get() + waited);
+        // Nothing uses the connection between two calls, so a transaction
+        // still open was left by a write that failed or panicked halfway,
+        // and every later one would fail for it.
+        if !conn.is_autocommit() {
+            let _ = conn.execute_batch("ROLLBACK");
+            warn!("the database connection held an unfinished transaction, rolled it back");
+        }
         let before = conn.total_changes();
         let result = f(&conn);
         if conn.total_changes() != before && !LIVE_WRITES.get() {
@@ -247,10 +244,55 @@ impl Database {
     }
 }
 
+/// Takes a lock by `try_for`, which waits for it at most the time it is
+/// given, and tells how long that took. Each slice of the wait counts at
+/// most a little past its length, as a standby that froze the process
+/// meanwhile was no wait, and the tracker has to see it as a sleep.
+fn take_in_slices<G>(
+    mut try_for: impl FnMut(Duration) -> Option<G>,
+    mut now: impl FnMut() -> Instant,
+) -> (G, Duration) {
+    let mut waited = Duration::ZERO;
+    loop {
+        let asked = now();
+        let taken = try_for(DATABASE_LOCK_SLICE);
+        waited += now()
+            .saturating_duration_since(asked)
+            .min(DATABASE_LOCK_SLICE + DATABASE_LOCK_LATE);
+        if let Some(guard) = taken {
+            return (guard, waited);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::db::repo::map_db;
+
+    #[test]
+    fn a_standby_during_a_wait_for_the_connection_is_no_wait() {
+        let clock = Cell::new(Instant::now());
+        let mut tries = 0;
+        let ((), waited) = take_in_slices(
+            |slice| {
+                tries += 1;
+                // The first slice froze for a night, the next one took it.
+                let took = if tries == 1 {
+                    Duration::from_hours(8)
+                } else {
+                    slice / 2
+                };
+                clock.set(clock.get() + took);
+                (tries == 2).then_some(())
+            },
+            || clock.get(),
+        );
+        assert_eq!(
+            waited,
+            DATABASE_LOCK_SLICE + DATABASE_LOCK_LATE + DATABASE_LOCK_SLICE / 2
+        );
+    }
 
     #[test]
     fn a_thread_counts_how_long_it_waited_for_the_connection() {
@@ -330,7 +372,7 @@ mod tests {
         db.notice_outside_writes().unwrap();
         let start = db.revision();
         db.notice_outside_writes().unwrap();
-        crate::db::repo::settings::put_setting(&db.conn.lock().unwrap(), "own", "x").unwrap();
+        crate::db::repo::settings::put_setting(&db.conn.lock(), "own", "x").unwrap();
         db.notice_outside_writes().unwrap();
         assert_eq!(db.revision(), start);
 
