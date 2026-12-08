@@ -81,19 +81,53 @@ fn play_read_beside_a_stretch_that_waits_is_covered_where_it_moved() {
         resumed(at(10), PUZZLE),
         paused(at(20), PUZZLE),
     ];
-    assert_eq!(read_on(&db, clock(BOOT, 0), &evening, 40).sessions, 1);
+    assert_eq!(read_on(&db, clock(BOOT, 0), &evening, 40).sessions, 2);
     assert_eq!(read_until(&db).unwrap(), Some(at(0)));
 
-    // Set forty minutes ahead and read at 21:30 on the clock.
+    // Set forty minutes ahead and read at 21:30 on the clock. The game held
+    // open goes on in the clock it was read in.
     let ahead = moved(&evening, 40);
-    assert_eq!(read_on(&db, clock(BOOT, 40), &ahead, 90).sessions, 0);
+    assert_eq!(read_on(&db, clock(BOOT, 40), &ahead, 90).sessions, 1);
     assert_eq!(read_until(&db).unwrap(), Some(at(40)));
 
     // Read again at 21:45 with the clock as it was at 21:30, the game still
     // in front, so the puzzle is read again where Android moved it.
-    assert_eq!(read_on(&db, clock(BOOT, 40), &ahead, 105).sessions, 0);
+    assert_eq!(read_on(&db, clock(BOOT, 40), &ahead, 105).sessions, 1);
     assert_eq!(read_until(&db).unwrap(), Some(at(40)));
-    assert_eq!(starts(&db), [wall(10)]);
+    assert_eq!(starts(&db), [wall(0), wall(10)]);
+    let game = &all_sessions(&db)[0];
+    assert_eq!(
+        (game.ended_at_wall.clone(), game.runtime_ms),
+        (None, 65 * MINUTE)
+    );
+    assert_sound(&db, game);
+}
+
+#[test]
+fn held_play_keeps_its_clock() {
+    let (db, ids) = phone_with(&[GAME]);
+    // Played from 20:00 to 20:30 and read at 20:35, so it is held open.
+    let evening = [resumed(at(0), GAME), paused(at(30), GAME)];
+    assert_eq!(read_on(&db, clock(BOOT, 0), &evening, 35).sessions, 1);
+
+    // Set an hour ahead at 20:36, played again from 20:38 to 20:50, which
+    // the clock shows as 21:38 to 21:50, and read at 21:10, shown as 22:10.
+    let mut history = moved(&evening, 60);
+    history.extend([resumed(at(98), GAME), paused(at(110), GAME)]);
+    assert_eq!(read_on(&db, clock(BOOT, 60), &history, 130).sessions, 1);
+    let [session] = all_sessions(&db).try_into().unwrap();
+    assert_eq!(session.started_at_wall, wall(0));
+    assert_eq!(session.ended_at_wall.as_deref(), Some(wall(50).as_str()));
+    assert_eq!(session.runtime_ms, 42 * MINUTE);
+    assert_sound(&db, &session);
+    assert_eq!(
+        event_types(&db, &ids[0]),
+        ["started", "heartbeat", "tracking_gap", "ended"]
+    );
+
+    // Read again later, the evening is not written a second time.
+    assert_eq!(read_on(&db, clock(BOOT, 60), &history, 150).sessions, 0);
+    assert_eq!(all_sessions(&db).len(), 1);
 }
 
 #[test]
@@ -132,7 +166,7 @@ fn a_clock_set_back_past_the_place_reads_on_from_where_it_moved() {
         paused(at(30), GAME),
         resumed(at(40), PUZZLE),
     ];
-    assert_eq!(read_on(&db, clock(BOOT, 0), &evening, 45).sessions, 1);
+    assert_eq!(read_on(&db, clock(BOOT, 0), &evening, 45).sessions, 2);
     assert_eq!(read_until(&db).unwrap(), Some(at(40)));
 
     // Set two hours back at 20:50, the puzzle left at 21:00 and read at
@@ -141,12 +175,14 @@ fn a_clock_set_back_past_the_place_reads_on_from_where_it_moved() {
     history.push(paused(at(-60), PUZZLE));
     assert_eq!(read_on(&db, clock(BOOT, -120), &history, -40).sessions, 1);
 
+    // Held open before the clock was set, it keeps the clock it was read in.
     let puzzle = all_sessions(&db)
         .into_iter()
-        .find(|session| session.started_at_wall == wall(-80))
-        .expect("the puzzle whole, from where Android moved its start");
+        .find(|session| session.started_at_wall == wall(40))
+        .expect("the puzzle whole, from where it was read");
     assert_eq!(puzzle.runtime_ms, 20 * MINUTE);
-    assert_eq!(starts(&db), [wall(-80), wall(0)]);
+    assert_eq!(puzzle.ended_at_wall.as_deref(), Some(wall(60).as_str()));
+    assert_eq!(starts(&db), [wall(0), wall(40)]);
 }
 
 #[test]
@@ -246,7 +282,7 @@ fn a_restart_after_a_clock_set_back_keeps_the_play_that_waits_from_before_the_pl
         boot: BOOT + 1,
         started_ms: at(56),
     };
-    assert_eq!(read_on(&db, after, &history, 60).sessions, 0);
+    assert_eq!(read_on(&db, after, &history, 60).sessions, 1);
     assert_eq!(read_until(&db).unwrap(), Some(at(25)));
 
     // The next read follows the clock, which moved no more, from a minute
@@ -267,7 +303,7 @@ fn a_read_without_a_change_of_the_clock_reads_on_from_its_place() {
         paused(at(30), GAME),
         resumed(at(40), PUZZLE),
     ];
-    assert_eq!(read_on(&db, steady, &history, 45).sessions, 1);
+    assert_eq!(read_on(&db, steady, &history, 45).sessions, 2);
     assert_eq!(read_until(&db).unwrap(), Some(at(40)));
     assert_eq!(
         read_start(&db, Some(steady), at(70)).unwrap().from_ms,
@@ -310,5 +346,10 @@ fn a_read_whose_clock_was_kept_since_its_events_were_fetched_writes_nothing() {
     )
     .unwrap();
     assert_eq!(late.sessions, 0);
-    assert!(all_sessions(&db).is_empty());
+    let [held] = all_sessions(&db).try_into().unwrap();
+    assert_eq!(
+        (held.ended_at_wall, held.runtime_ms),
+        (None, 25 * MINUTE),
+        "as the read between left it"
+    );
 }

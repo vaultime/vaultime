@@ -6,7 +6,7 @@ import type { WaitingPlay } from "./WaitingPlay";
  */
 export type UsageRead = { 
 /**
- * The sessions it wrote.
+ * The sessions it wrote, continued or ended.
  */
 sessions: number, 
 /**
@@ -15,7 +15,8 @@ sessions: number,
  */
 read_until_ms: number | null, 
 /**
- * Play the read holds back, as it may still go on, by game, which the
- * pages show until a later read writes it.
+ * Play the read holds open, as it may still go on, by game. The
+ * history has it as a session up to the read already, and a read
+ * `USAGE_JOIN_GAP_MS` after the game left ends it.
  */
 waiting: Array<WaitingPlay>, };

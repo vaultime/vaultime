@@ -36,17 +36,18 @@ const READ_CLOCK_FIELD: &str = "read_clock";
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct UsageRead {
-    /// The sessions it wrote.
+    /// The sessions it wrote, continued or ended.
     pub sessions: usize,
     /// Up to where the usage history is read, in milliseconds since 1970,
     /// None while no read counted yet.
     pub read_until_ms: Option<i64>,
-    /// Play the read holds back, as it may still go on, by game, which the
-    /// pages show until a later read writes it.
+    /// Play the read holds open, as it may still go on, by game. The
+    /// history has it as a session up to the read already, and a read
+    /// `USAGE_JOIN_GAP_MS` after the game left ends it.
     pub waiting: Vec<WaitingPlay>,
 }
 
-/// Play of one game that a read holds back, as a later stretch may join it.
+/// Play of one game that a read holds open, as a later stretch may join it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct WaitingPlay {
@@ -54,7 +55,7 @@ pub struct WaitingPlay {
     /// When it began, in milliseconds since 1970.
     pub from_ms: i64,
     /// When the game last left the front, the read for one still there,
-    /// so a read `USAGE_JOIN_GAP_MS` later writes it.
+    /// so a read `USAGE_JOIN_GAP_MS` later ends it.
     pub until_ms: i64,
     /// How long the game was in front, up to the read for one still there.
     pub in_front_ms: i64,
@@ -127,16 +128,19 @@ fn read_start_in(conn: &Connection, clock: Option<PhoneClock>, now_ms: i64) -> R
     })
 }
 
-/// Writes the sessions of this device's phone games that `events` finish,
+/// Writes the sessions of this device's phone games that `events` hold,
 /// with where the next read starts and the clock it counts in, in one
 /// transaction. `events` hold the usage history from `start` up to `now_ms`,
 /// in the order the phone recorded them, from one source or more, so the
-/// same event may come twice. A session is written once no later stretch
-/// can join it: its last stretch ended `USAGE_JOIN_GAP_MS` before `now_ms`
-/// and no stretch of its game that is still open began within
-/// `USAGE_JOIN_GAP_MS` of that end. The next read starts at the first
-/// session that waits, so none is cut in two, and a session that one of its
-/// game already covers is never written again, nor play a first read finds
+/// same event may come twice. A session no later stretch can join is
+/// written whole: its last stretch ended `USAGE_JOIN_GAP_MS` before
+/// `now_ms` and no stretch of its game that is still open began within
+/// `USAGE_JOIN_GAP_MS` of that end. One that may still go on is written
+/// open, up to where the read counted it, and the next read continues it
+/// and ends it once nothing can join it any more, with the totals it would
+/// have had written whole. The next read starts at the first session that
+/// stays open, so it reads it whole again. A session that one of its game
+/// already covers is never written again, nor play a first read finds
 /// before `first_read_floors`. Without phone games nothing moves, so the
 /// first games picked bring the history before them along. `start` is what
 /// `read_start` gave for `clock` and `now_ms` when `events` were fetched.
@@ -199,15 +203,15 @@ pub fn read(
             .collect();
         events.sort_by_key(|event| event.at_ms);
 
-        let found = sessions_of(stretches::in_front(&events, &tracked), now_ms);
+        let mut found = sessions_of(stretches::in_front(&events, &tracked), now_ms);
         let mut tally = Tally::new(now_ms);
+        go_on_with(conn, device_id, &current, &mut found, &mut tally, now_ms)?;
         for session in &found {
             let Some(game_id) = games.get(&session.package) else {
                 continue;
             };
             if session.waiting {
                 tally.waits(session.as_waiting(game_id));
-                continue;
             }
             let span = (session.start_ms(), session.end_ms());
             if covered(
@@ -235,15 +239,18 @@ pub fn read(
         })
     })?;
     if read.sessions > 0 {
-        info!("wrote {} sessions from the usage history", read.sessions);
+        info!(
+            "wrote, continued or ended {} sessions from the usage history",
+            read.sessions
+        );
     }
     Ok(read)
 }
 
-/// What a read changed and the play it holds back.
+/// What a read changed and the play it holds open.
 struct Tally {
     changed: usize,
-    /// Where the next read starts, at the first play held back.
+    /// Where the next read starts, at the first play held open.
     waiting_from: i64,
     waiting: Vec<WaitingPlay>,
 }
@@ -261,6 +268,51 @@ impl Tally {
         self.waiting_from = self.waiting_from.min(play.from_ms);
         self.waiting.push(play);
     }
+}
+
+/// Continues the sessions earlier reads hold open with the sessions of
+/// `found` that follow them, in the clock each was read in, and takes those
+/// out of `found`. One that nothing follows any more ends where the read
+/// that wrote it last counted it, once its game stayed away
+/// `USAGE_JOIN_GAP_MS`.
+fn go_on_with(
+    conn: &Connection,
+    device_id: &str,
+    current: &ReadStart,
+    found: &mut Vec<PhoneSession>,
+    tally: &mut Tally,
+    now_ms: i64,
+) -> Result<()> {
+    for held in held_in(conn, device_id)? {
+        let moved = moved_since(current.clock, held.read_in, current.moved_ms);
+        let follows = found.iter().position(|session| {
+            session.package == held.package
+                && session.end_ms() >= held.start_ms.saturating_add(moved)
+                && session.start_ms() - held.last_ms.saturating_add(moved) < USAGE_JOIN_GAP_MS
+        });
+        let Some(index) = follows else {
+            if now_ms - held.last_ms.saturating_add(moved) >= USAGE_JOIN_GAP_MS {
+                go_on(conn, &held, &[], true)?;
+                tally.changed += 1;
+            } else {
+                tally.waits(held.as_waiting(moved));
+            }
+            continue;
+        };
+        let session = found.remove(index);
+        let stretches: Vec<(i64, i64)> = session
+            .stretches
+            .iter()
+            .map(|(from, to)| (from - moved, to - moved))
+            .collect();
+        if go_on(conn, &held, &stretches, !session.waiting)? {
+            tally.changed += 1;
+        }
+        if session.waiting {
+            tally.waits(session.as_waiting(&held.game_id));
+        }
+    }
+    Ok(())
 }
 
 /// How far Android moved what this device recorded in the clock `read_in`,
@@ -433,11 +485,115 @@ fn by_game(waiting: Vec<WaitingPlay>) -> Vec<WaitingPlay> {
     plays
 }
 
+/// A session of this device that an earlier read wrote open, as its game
+/// could still come back. Its times lie in the clock it was read in.
+struct Held {
+    id: String,
+    game_id: String,
+    package: String,
+    start_ms: i64,
+    /// The time of its newest event, up to which it counts.
+    last_ms: i64,
+    /// The runtime its newest event counted.
+    counted_ms: i64,
+    read_in: Option<PhoneClock>,
+}
+
+impl Held {
+    /// The play it holds, its times moved by `moved` into the clock now.
+    fn as_waiting(&self, moved: i64) -> WaitingPlay {
+        WaitingPlay {
+            game_id: self.game_id.clone(),
+            from_ms: self.start_ms.saturating_add(moved),
+            until_ms: self.last_ms.saturating_add(moved),
+            in_front_ms: self.counted_ms,
+        }
+    }
+}
+
+/// The sessions of `device_id` that its reads hold open.
+fn held_in(conn: &Connection, device_id: &str) -> Result<Vec<Held>> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT sessions.id, sessions.game_id,
+                json_extract(started.payload_json, '$.package'),
+                started.event_time_wall,
+                (SELECT last.event_time_wall FROM session_events last
+                  WHERE last.session_id = sessions.id ORDER BY last.sequence DESC LIMIT 1),
+                sessions.runtime_ms,
+                json_extract(started.payload_json, '$.{READ_CLOCK_FIELD}.boot'),
+                json_extract(started.payload_json, '$.{READ_CLOCK_FIELD}.started_ms')
+           FROM sessions INDEXED BY idx_sessions_running
+           JOIN session_events started
+             ON started.session_id = sessions.id AND started.sequence = 1
+          WHERE sessions.ended_at_wall IS NULL AND sessions.device_id = ?1
+            AND json_extract(started.payload_json, '$.source') = ?2
+          ORDER BY sessions.started_at_wall"
+    ))?;
+    let rows = stmt
+        .query_map(params![device_id, USAGE_SOURCE], |row| {
+            let read_in = match (row.get::<_, Option<i64>>(6)?, row.get(7)?) {
+                (Some(boot), Some(started_ms)) => Some(PhoneClock { boot, started_ms }),
+                _ => None,
+            };
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, Option<String>>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, String>(4)?,
+                row.get::<_, i64>(5)?,
+                read_in,
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    rows.into_iter()
+        .map(
+            |(id, game_id, package, started, last, counted_ms, read_in)| {
+                let (Some(start_ms), Some(last_ms)) =
+                    (slices::wall_ms(&started), slices::wall_ms(&last))
+                else {
+                    return Err(VaultimeError::Tracking(format!(
+                        "the open session {id} holds a time that does not read"
+                    )));
+                };
+                Ok(Held {
+                    id,
+                    game_id,
+                    package: package.unwrap_or_default(),
+                    start_ms,
+                    last_ms,
+                    counted_ms,
+                    read_in,
+                })
+            },
+        )
+        .collect()
+}
+
+/// Continues `held` with `stretches` of the same play, in its own clock,
+/// and ends it when `ends`. Whether it changed.
+fn go_on(conn: &Connection, held: &Held, stretches: &[(i64, i64)], ends: bool) -> Result<bool> {
+    let (counted, last, appended) = append_stretches(
+        conn,
+        &held.id,
+        held.start_ms,
+        (held.counted_ms, held.last_ms),
+        stretches,
+        ends,
+    )?;
+    if !appended {
+        return Ok(false);
+    }
+    finish_row(conn, &held.id, counted, ends.then_some(last))?;
+    Ok(true)
+}
+
 /// Whether a session read from the usage history before already covers part
 /// of the time from `start_ms` to `end_ms`, as when the same days are read
 /// again. It covers the span it was read with, from its start to its first
-/// end, so a correction that shortened it brings none of its time back, and
-/// a session the player added or timed keeps no read play out. The span moves as far as Android
+/// end, or to its newest event while a read holds it open, so a correction
+/// that shortened it brings none of its time back, and a session the player
+/// added or timed keeps no read play out. The span moves as far as Android
 /// moved its history since that session was read: by how far `clock` lies
 /// from the clock this device read it in, within one start of the phone,
 /// else by `moved_ms`, the change since the last read.
@@ -451,9 +607,15 @@ fn covered(
 ) -> Result<bool> {
     let mut stmt = conn.prepare(&format!(
         "SELECT started.event_time_wall,
-                (SELECT ended.event_time_wall FROM session_events ended
-                  WHERE ended.session_id = started.session_id AND ended.event_type = 'ended'
-                  ORDER BY ended.sequence LIMIT 1),
+                COALESCE(
+                    (SELECT ended.event_time_wall FROM session_events ended
+                      WHERE ended.session_id = started.session_id AND ended.event_type = 'ended'
+                      ORDER BY ended.sequence LIMIT 1),
+                    CASE WHEN sessions.ended_at_wall IS NULL THEN
+                        (SELECT last.event_time_wall FROM session_events last
+                          WHERE last.session_id = started.session_id
+                          ORDER BY last.sequence DESC LIMIT 1)
+                    END),
                 sessions.device_id = ?3,
                 json_extract(started.payload_json, '$.{READ_CLOCK_FIELD}.boot'),
                 json_extract(started.payload_json, '$.{READ_CLOCK_FIELD}.started_ms')
@@ -497,8 +659,9 @@ fn wall(ms: i64) -> Result<String> {
 
 /// Writes `session` as the tracker would have: a start, a checkpoint at the
 /// end of each stretch, a gap that counts nowhere before each one after the
-/// first, and an end, all at their own times. A phone tells no app about
-/// touches, so all of it is active time. The start notes the phone's
+/// first, and an end once nothing can join it, all at their own times. One
+/// that waits stays open up to its last checkpoint. A phone tells no app
+/// about touches, so all of it is active time. The start notes the phone's
 /// `clock` it was read in.
 fn write_session(
     conn: &Connection,
@@ -530,9 +693,10 @@ fn write_session(
         start[READ_CLOCK_FIELD] = json!(clock);
     }
     append(conn, &id, "started", start_ms, 0, &start)?;
+    let ends = !session.waiting;
     let (counted, last, _) =
-        append_stretches(conn, &id, start_ms, (0, start_ms), &session.stretches, true)?;
-    finish_row(conn, &id, counted, Some(last))
+        append_stretches(conn, &id, start_ms, (0, start_ms), &session.stretches, ends)?;
+    finish_row(conn, &id, counted, ends.then_some(last))
 }
 
 /// Appends the parts of `stretches` past `last_ms` to a session that began

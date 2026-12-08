@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Share your year on the phone.** Share your year and the share of Year in games now work on a phone too, and save the picture through Android's file picker.
 - **Settings says when a newer version is out.** A phone has no updater, so Settings, About asks the website for its newest version while you look at it, and leads to the download page when one is out. It never asks in the background.
 - **The privacy policy covers the phone.** It now says what the Android app reads with usage access and what it keeps of it, and that it keeps no picture of the camera when it scans a code.
+- **Play reaches the journal at once.** A read of the usage history writes play that may still go on as an open session, up to the read, instead of holding it back for ten minutes. Coming back to the game within ten minutes continues that session, and the next read after that ends it with the same time it would have had in one go, also after the phone's clock was set. Crash recovery and the start of the app leave such a session open for the next read.
 - **One game across your phones.** A game you pick on a new phone that your old phone recorded already, as the same Android app, counts as one game with the old phone's, so the library shows it once, also after a restore. Your PCs show the games of one app from several phones as one game too. **Unlink** on the game's page keeps the two apart.
 
 ### macOS preview

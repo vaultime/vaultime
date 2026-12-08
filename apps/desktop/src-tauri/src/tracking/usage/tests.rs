@@ -154,8 +154,15 @@ fn assert_sound(db: &Database, session: &Session) {
         .with_conn(|conn| integrity::validate_session_history(conn, session))
         .unwrap();
     assert_eq!(problem, None, "{session:?}");
+    // An open session is placed as it is shown, up to its last event.
     let placed: i64 = db
         .with_conn(|conn| {
+            if session.ended_at_wall.is_none() {
+                let live = crate::tracking::live::LiveSessions::default();
+                let spans =
+                    crate::playtime::totals::open_session_spans(conn, &live, session, at(0))?;
+                return Ok(spans.iter().map(|span| span.runtime_ms).sum());
+            }
             Ok(conn.query_row(
                 "SELECT COALESCE(SUM(runtime_ms), 0) FROM play_slices WHERE session_id = ?1",
                 [&session.id],
@@ -346,9 +353,9 @@ fn a_game_still_in_front_waits_and_is_never_cut_in_two() {
     assert_eq!(
         first,
         UsageRead {
-            sessions: 0,
+            sessions: 1,
             read_until_ms: Some(at(0)),
-            // Shown until written: the stretch that ended and the one still open.
+            // Held open: the stretch that ended and the one still open.
             waiting: vec![WaitingPlay {
                 game_id: ids[0].clone(),
                 from_ms: at(0),
@@ -357,7 +364,11 @@ fn a_game_still_in_front_waits_and_is_never_cut_in_two() {
             }],
         }
     );
-    assert!(all_sessions(&db).is_empty());
+    let [held] = &all_sessions(&db)[..] else {
+        panic!("one session, held open");
+    };
+    assert_eq!(held.ended_at_wall, None);
+    assert_eq!(held.runtime_ms, (20 + 15) * MINUTE);
 
     history.extend([paused(at(70), GAME)]);
     // The next read hands over the history from where the first stopped.
@@ -374,7 +385,11 @@ fn a_game_still_in_front_waits_and_is_never_cut_in_two() {
         panic!("one session");
     };
     assert_eq!(session.runtime_ms, (20 + 45) * MINUTE);
-    assert_eq!(event_types(&db, &ids[0]).len(), 4);
+    assert_eq!(
+        event_types(&db, &ids[0]),
+        ["started", "heartbeat", "tracking_gap", "heartbeat", "ended"]
+    );
+    assert_sound(&db, session);
 }
 
 #[test]
@@ -385,7 +400,7 @@ fn a_session_that_just_ended_waits_until_nothing_can_join_it() {
     assert_eq!(
         soon,
         UsageRead {
-            sessions: 0,
+            sessions: 1,
             read_until_ms: Some(at(0)),
             waiting: vec![WaitingPlay {
                 game_id: ids[0].clone(),
@@ -398,11 +413,141 @@ fn a_session_that_just_ended_waits_until_nothing_can_join_it() {
 
     let later = read_at(&db, &history, 30 + USAGE_JOIN_GAP_MS / MINUTE);
     assert_eq!(later.sessions, 1);
-    assert!(
-        later.waiting.is_empty(),
-        "written, no longer shown as waiting"
+    assert!(later.waiting.is_empty(), "ended, no longer held");
+    let [session] = &all_sessions(&db)[..] else {
+        panic!("the session held open, now ended");
+    };
+    assert_eq!(session.ended_at_wall.as_deref(), Some(wall(30).as_str()));
+}
+
+/// Every quarter hour's runtime of the sessions of `db`.
+fn quarter_hours(db: &Database) -> Vec<(i64, i64)> {
+    db.with_conn(|conn| {
+        let mut stmt = conn.prepare(
+            "SELECT slice_start, SUM(runtime_ms) FROM play_slices
+                 GROUP BY slice_start ORDER BY slice_start",
+        )?;
+        let rows = stmt
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    })
+    .unwrap()
+}
+
+#[test]
+fn held_play_written_continued_ended() {
+    let (db, ids) = phone_with(&[GAME]);
+    // Played from 20:00 to 20:30 and read at 20:35, when the game could
+    // still come back.
+    let mut history = vec![resumed(at(0), GAME), paused(at(30), GAME)];
+    assert_eq!(read_at(&db, &history, 35).sessions, 1);
+    let [held] = &all_sessions(&db)[..] else {
+        panic!("one session, held open");
+    };
+    assert_eq!(
+        (held.ended_at_wall.clone(), held.runtime_ms),
+        (None, 30 * MINUTE)
     );
-    assert_eq!(all_sessions(&db).len(), 1);
+    assert_eq!(event_types(&db, &ids[0]), ["started", "heartbeat"]);
+    assert_sound(&db, held);
+    let mut shown = all_sessions(&db);
+    sessions::show_running_elsewhere(&db, PHONE, &mut shown).unwrap();
+    assert_eq!(shown[0].ended_at_wall.as_deref(), Some(wall(30).as_str()));
+    let week = crate::playtime::journal::journal_week(
+        &db,
+        &crate::tracking::live::LiveSessions::default(),
+        &chrono::Utc,
+        chrono::NaiveDate::from_ymd_opt(2026, 11, 30).unwrap(),
+        PHONE,
+        at(35),
+    )
+    .unwrap();
+    let parts: Vec<(i64, i64, bool)> = week
+        .days
+        .iter()
+        .flat_map(|day| &day.parts)
+        .map(|part| (part.start_ms, part.end_ms, part.open_end))
+        .collect();
+    assert_eq!(
+        parts,
+        [(at(0), at(30), false)],
+        "drawn up to where it is counted, never up to now"
+    );
+    assert!(
+        shown[0].held_on.is_some(),
+        "shown up to where it is counted"
+    );
+    assert_eq!(shown[0].still_running_on, None);
+    assert!(
+        sessions::get_active_sessions(&db, PHONE)
+            .unwrap()
+            .is_empty(),
+        "no live view counts it as running"
+    );
+
+    // Back at 20:38 and still in front at the read at 20:50.
+    history.push(resumed(at(38), GAME));
+    let read = read_at(&db, &history, 50);
+    assert_eq!(read.sessions, 1);
+    assert_eq!(read.read_until_ms, Some(at(0)));
+    let [held] = &all_sessions(&db)[..] else {
+        panic!("still one session");
+    };
+    assert_eq!(
+        (held.ended_at_wall.clone(), held.runtime_ms),
+        (None, 42 * MINUTE)
+    );
+    assert_sound(&db, held);
+
+    // Left at 21:10 and read at 21:25, which ends it.
+    history.push(paused(at(70), GAME));
+    let read = read_at(&db, &history, 85);
+    assert_eq!((read.sessions, read.waiting.clone()), (1, vec![]));
+    let [ended] = all_sessions(&db).try_into().unwrap();
+    assert_sound(&db, &ended);
+    assert_eq!(
+        event_types(&db, &ids[0]),
+        ["started", "heartbeat", "tracking_gap", "heartbeat", "ended"]
+    );
+    assert_eq!(read_at(&db, &history, 100).sessions, 0, "nothing twice");
+
+    // The same evening read once it was over.
+    let (whole, _) = phone_with(&[GAME]);
+    assert_eq!(read_at(&whole, &history, 85).sessions, 1);
+    let [once] = all_sessions(&whole).try_into().unwrap();
+    let totals = |session: &Session| {
+        (
+            session.started_at_wall.clone(),
+            session.ended_at_wall.clone(),
+            session.runtime_ms,
+            session.active_ms,
+            session.idle_ms,
+            session.elapsed_monotonic_ms,
+        )
+    };
+    assert_eq!(totals(&ended), totals(&once));
+    assert_eq!(totals(&ended).2, (30 + 32) * MINUTE);
+    assert_eq!(quarter_hours(&db), quarter_hours(&whole));
+}
+
+#[test]
+fn held_play_without_history_ends() {
+    let (db, ids) = phone_with(&[GAME]);
+    assert_eq!(read_at(&db, &[resumed(at(0), GAME)], 20).sessions, 1);
+    // A read before the gap passed keeps it open, one after ends it, though
+    // the history no longer holds it, as after a restore weeks later.
+    let soon = read_at(&db, &[], 25);
+    assert_eq!(soon.sessions, 0);
+    assert_eq!(soon.read_until_ms, Some(at(0)));
+    assert_eq!(soon.waiting.len(), 1);
+    let later = read_at(&db, &[], 20 + USAGE_JOIN_GAP_MS / MINUTE);
+    assert_eq!(later.sessions, 1);
+    let [ended] = all_sessions(&db).try_into().unwrap();
+    assert_eq!(ended.game_id, ids[0]);
+    assert_eq!(ended.ended_at_wall.as_deref(), Some(wall(20).as_str()));
+    assert_eq!(ended.runtime_ms, 20 * MINUTE);
+    assert_sound(&db, &ended);
 }
 
 #[test]
@@ -419,8 +564,8 @@ fn reading_the_same_days_again_writes_nothing_twice() {
     read_at(&db, &history, 110);
     assert_eq!(
         all_sessions(&db).len(),
-        2,
-        "the game's first session and the puzzle"
+        3,
+        "the game's first session, the puzzle and the game held open"
     );
     let read_until = read_until(&db).unwrap();
     assert_eq!(read_until, Some(at(100)));
@@ -432,7 +577,7 @@ fn reading_the_same_days_again_writes_nothing_twice() {
     twice.extend(history.iter().cloned());
     twice.push(paused(at(120), GAME));
     let again = read_at(&db, &twice, 200);
-    assert_eq!(again.sessions, 1, "only the stretch that was still open");
+    assert_eq!(again.sessions, 1, "only the session held open, now ended");
     let all = all_sessions(&db);
     assert_eq!(all.len(), 3);
     assert_eq!(
