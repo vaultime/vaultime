@@ -142,7 +142,8 @@ Core entities: `Game`, `GameAsset`, `Session`, `SessionEvent`, `Device`,
 
 - Each PC keeps a ledger, a hash chain signed with the key in `device-key`
   next to the database, which backups leave out. `device-keys` lists every
-  public key it has signed with. It pins a session's chain at every event but
+  public key it has signed with, and `ledger::count_own_keys` adds those its
+  own sound ledgers name, by a handover or a `took_over` entry. It pins a session's chain at every event but
   checkpoints, a checkpoint each time the runtime enters a new
   `CHECKPOINT_PIN_INTERVAL_SECS` stretch, and notes removed sessions and
   restores. A session whose start names that interval may run at most one

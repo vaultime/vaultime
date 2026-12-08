@@ -19,7 +19,7 @@ Each PC keeps a ledger, a second chain that it signs with a key of its own. The 
 - notes every restore and every session taken in from another PC,
 - notes when a new install takes over the PC whose backup it restored, see [Several PCs](several-pcs.md#setting-a-pc-up-again).
 
-The file `device-keys` lists every public key the PC has signed with or took over, so older entries still count as its own after a new key.
+The file `device-keys` lists every public key the PC has signed with or took over, so older entries still count as its own after a new key. The ledger names them too: each new key's first entry names the key that handed the PC over to it, and a takeover names the keys it took over. So when `device-keys` is lost or older than the ledger, Vaultime counts those keys as its own again at the next start and lists them in the file once more.
 
 Every restore gives the PC a new key. Its ledger goes on in a new chain, whose first entry the old key signs to hand the PC over to the new one, instead of going on from the restored copy of the old chain. The old key stays in `device-key-previous`, which never goes into a backup either.
 

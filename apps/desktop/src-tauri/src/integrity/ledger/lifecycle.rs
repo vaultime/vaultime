@@ -2,8 +2,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use super::checks::{ENTRY_COLUMNS, ledger_row, signed_by};
-use super::identity::{key_id, own_keys, restore_identity, switch_identity, this_device};
-use super::trust::{any_broken, claimed_keys};
+use super::identity::{
+    add_own_keys, key_id, own_keys, restore_identity, switch_identity, this_device,
+};
+use super::trust::{any_broken, claimed_keys, handover_signed};
 use super::{ENTRY_BEGAN, ENTRY_CARRIED, ENTRY_RESTORED, ENTRY_TOOK_OVER};
 use super::{append, entry_hash, ledger_error, tail};
 use crate::constants::DEVICE_KEYS_FILE;
@@ -62,6 +64,54 @@ pub fn begin_if_empty(conn: &Connection, reason: &str) -> Result<Option<usize>> 
         )?;
     }
     Ok(Some(tails.len()))
+}
+
+/// Readies this PC's ledger at a start: counts the keys its ledgers name as
+/// its own, see `count_own_keys`, and begins it when it holds no entries,
+/// see `begin_if_empty`. Returns how many sessions it carried, if it began.
+pub fn open(conn: &Connection) -> Result<Option<usize>> {
+    count_own_keys(conn)?;
+    begin_if_empty(conn, "first_start")
+}
+
+/// Counts as this PC's own the keys its own ledgers in `conn` name besides
+/// `device-keys`: the key that handed over to a key of its own in a sound
+/// ledger, with a good signature, and the keys a sound ledger of its own
+/// notes it took over, and so on from those. Only this PC writes the
+/// ledgers of its keys, so a lost or older `device-keys` loses none of them.
+pub(crate) fn count_own_keys(conn: &Connection) -> Result<()> {
+    let state = super::checks::ledger_state(conn)?;
+    let mut own = own_keys()?;
+    let mut found = HashSet::new();
+    loop {
+        let more: HashSet<String> = own
+            .iter()
+            .flat_map(|key| {
+                let handed_over = state
+                    .handovers
+                    .get(key)
+                    .filter(|(old, signature)| {
+                        state
+                            .devices
+                            .get(key)
+                            .is_some_and(|device| handover_signed(old, device, key, signature))
+                    })
+                    .map(|(old, _)| old.clone());
+                let taken = state.took_over.get(key).into_iter().flatten().cloned();
+                handed_over.into_iter().chain(taken)
+            })
+            .filter(|key| !own.contains(key))
+            .collect();
+        if more.is_empty() {
+            break;
+        }
+        own.extend(more.iter().cloned());
+        found.extend(more);
+    }
+    if found.is_empty() {
+        return Ok(());
+    }
+    add_own_keys(&found)
 }
 
 /// Begins the ledger of a new key of this PC with the old key's handover,

@@ -218,6 +218,9 @@ fn take_in_restored(
     new_key: &mut NewKeyStep,
 ) -> Result<()> {
     let ledger_before = new_key.before.clone();
+    // A backup of this PC may name keys of its own that this PC lost track
+    // of, as when `device-keys` went missing.
+    staged.with_conn(integrity::ledger::count_own_keys)?;
     // What this PC vouched for before, so the restore can tell a backup of
     // this history from one changed elsewhere. A ledger that fails its check
     // vouches for nothing.

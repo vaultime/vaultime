@@ -82,6 +82,7 @@ pub(crate) use lifecycle::backup_head;
 pub use lifecycle::begin_if_empty;
 pub(crate) use lifecycle::begin_new_key;
 pub(crate) use lifecycle::begin_this_key;
+pub(crate) use lifecycle::count_own_keys;
 #[cfg(test)]
 pub(crate) use lifecycle::fresh_install;
 pub(crate) use lifecycle::held_entries;
@@ -90,6 +91,7 @@ pub(crate) use lifecycle::is_phone;
 pub(crate) use lifecycle::left_by_takeover;
 pub(crate) use lifecycle::may_take_over;
 pub(crate) use lifecycle::newest_entries;
+pub use lifecycle::open;
 pub(crate) use lifecycle::plan_takeover;
 pub use lifecycle::record_restored;
 pub(crate) use lifecycle::replace_file;

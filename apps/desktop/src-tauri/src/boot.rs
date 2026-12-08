@@ -118,7 +118,7 @@ pub fn boot(app_dir: PathBuf, ask: impl FnOnce(&str, &Path) -> bool) -> Result<C
         return Err(Stop::Fatal(message));
     }
     info!("device registered: {device_id} ({platform} v{version})");
-    match database.with_transaction(|conn| integrity::ledger::begin_if_empty(conn, "first_start")) {
+    match database.with_transaction(integrity::ledger::open) {
         Ok(Some(count)) => info!("the ledger of this PC began with {count} sessions"),
         Ok(None) => {}
         Err(error) => log::warn!("the ledger of this PC did not begin: {error}"),

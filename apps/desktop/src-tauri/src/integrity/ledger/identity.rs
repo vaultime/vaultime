@@ -27,6 +27,8 @@ pub(super) struct Identity {
     pub(super) own: HashSet<String>,
     /// Earlier keys whose private halves it keeps for a handover.
     pub(super) previous: Vec<SigningKey>,
+    /// The data folder its key files are in, unknown to a test PC.
+    pub(super) app_dir: Option<PathBuf>,
 }
 
 /// This PC's identity, from when its key is loaded.
@@ -72,12 +74,13 @@ pub fn load_key(app_dir: &Path, device_id: &str) -> Result<()> {
         seed
     };
     let key = SigningKey::from_bytes(&seed);
-    let own = remember_own_key(app_dir, &key)?;
+    let own = list_own_keys(app_dir, [hex::encode(key.verifying_key().as_bytes())])?;
     install(Identity {
         key,
         device: device_id.to_owned(),
         own,
         previous: read_previous(app_dir)?,
+        app_dir: Some(app_dir.to_owned()),
     });
     Ok(())
 }
@@ -117,9 +120,12 @@ fn replace_private(path: &Path, contents: &str) -> Result<()> {
     })
 }
 
-/// Adds the public half of `key` to the list of keys this PC has signed
-/// with, and returns that list.
-fn remember_own_key(app_dir: &Path, key: &SigningKey) -> Result<HashSet<String>> {
+/// Adds `keys`, public keys in hex, to the list of keys this PC counts as
+/// its own, and returns that list.
+fn list_own_keys(
+    app_dir: &Path,
+    keys: impl IntoIterator<Item = String>,
+) -> Result<HashSet<String>> {
     let path = app_dir.join(DEVICE_KEYS_FILE);
     let listed = match fs::read_to_string(&path) {
         Ok(listed) => listed,
@@ -131,14 +137,20 @@ fn remember_own_key(app_dir: &Path, key: &SigningKey) -> Result<HashSet<String>>
             )));
         }
     };
-    let mut keys: HashSet<String> = listed
+    let mut listed_keys: HashSet<String> = listed
         .lines()
         .map(str::trim)
         .filter(|line| hex::decode(line).is_some_and(|bytes| bytes.len() == 32))
         .map(str::to_owned)
         .collect();
-    let current = hex::encode(key.verifying_key().as_bytes());
-    if keys.insert(current.clone()) {
+    let mut new = String::new();
+    for key in keys {
+        if listed_keys.insert(key.clone()) {
+            new.push_str(&key);
+            new.push('\n');
+        }
+    }
+    if !new.is_empty() {
         let mut file = fs::OpenOptions::new()
             .create(true)
             .append(true)
@@ -146,13 +158,29 @@ fn remember_own_key(app_dir: &Path, key: &SigningKey) -> Result<HashSet<String>>
             .map_err(|error| {
                 VaultimeError::Integrity(format!("failed to open {}: {error}", path.display()))
             })?;
-        std::io::Write::write_all(&mut file, format!("{current}\n").as_bytes()).map_err(
-            |error| {
-                VaultimeError::Integrity(format!("failed to write {}: {error}", path.display()))
-            },
-        )?;
+        std::io::Write::write_all(&mut file, new.as_bytes()).map_err(|error| {
+            VaultimeError::Integrity(format!("failed to write {}: {error}", path.display()))
+        })?;
     }
-    Ok(keys)
+    Ok(listed_keys)
+}
+
+/// Counts `keys` as this PC's own from now on, and lists those
+/// `device-keys` lacks there, so the next start counts them too.
+pub(super) fn add_own_keys(keys: &HashSet<String>) -> Result<()> {
+    let (new, app_dir) = with_identity(|identity| {
+        let new: Vec<String> = keys
+            .iter()
+            .filter(|key| !identity.own.contains(*key))
+            .cloned()
+            .collect();
+        identity.own.extend(new.iter().cloned());
+        (new, identity.app_dir.clone())
+    })?;
+    match app_dir {
+        Some(app_dir) if !new.is_empty() => list_own_keys(&app_dir, new).map(drop),
+        _ => Ok(()),
+    }
 }
 
 fn random_seed() -> Result<[u8; 32]> {
@@ -220,6 +248,7 @@ fn with_identity<T>(f: impl FnOnce(&mut Identity) -> T) -> Result<T> {
                 device,
                 own: HashSet::new(),
                 previous: Vec::new(),
+                app_dir: None,
             });
         Ok(f(identity))
     })
@@ -360,8 +389,10 @@ impl NewKey {
         let keys_path = app_dir.join(DEVICE_KEYS_FILE);
         self.written
             .push((keys_path.clone(), read_optional(&keys_path)?));
-        remember_own_key(app_dir, &old)?;
-        remember_own_key(app_dir, &new)?;
+        list_own_keys(
+            app_dir,
+            [&old, &new].map(|key| hex::encode(key.verifying_key().as_bytes())),
+        )?;
         let key_path = app_dir.join(DEVICE_KEY_FILE);
         self.written
             .push((key_path.clone(), read_optional(&key_path)?));

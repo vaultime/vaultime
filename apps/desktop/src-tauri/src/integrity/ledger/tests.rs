@@ -15,6 +15,7 @@ use rusqlite::Connection;
 use serde_json::json;
 use std::collections::HashSet;
 use std::fs;
+use std::path::Path;
 
 const DEVICE: &str = "device";
 
@@ -508,6 +509,106 @@ fn a_new_key_keeps_the_old_one_to_hand_over_or_puts_it_back() {
     assert!(signed_by(&old, "message", &signature));
     act_as(None);
     fs::remove_dir_all(&dir).ok();
+}
+
+/// A PC with a key file in `dir` that played once, then restored, so a new
+/// key took over from the old one. Returns the database, the game, the
+/// session of the old key and the old key.
+fn restored_once(dir: &Path) -> (Database, String, String, String) {
+    fs::create_dir_all(dir).unwrap();
+    load_key(dir, DEVICE).unwrap();
+    let (db, game) = setup();
+    let older = played(&db, &game);
+    let old = key_id().unwrap();
+    let mut key = NewKey::begin().unwrap();
+    let handover = key.handover(DEVICE).unwrap();
+    db.with_transaction(|conn| begin_new_key(conn, &handover, "restore"))
+        .unwrap();
+    key.write_files(dir).unwrap();
+    key.keep();
+    (db, game, older, old)
+}
+
+#[test]
+fn handed_over_keys_survive_lost_list() {
+    let dir = crate::test_support::scratch("own-keys");
+    let (db, game, older, old) = restored_once(&dir);
+    let later = played(&db, &game);
+
+    fs::remove_file(dir.join(DEVICE_KEYS_FILE)).unwrap();
+    load_key(&dir, DEVICE).unwrap();
+    integrity::forget_checks();
+    assert!(!own_keys().unwrap().contains(&old));
+    assert_eq!(problem(&db, &older).as_deref(), Some("not_in_ledger"));
+    assert_eq!(problem(&db, &later), None);
+
+    db.with_conn(count_own_keys).unwrap();
+    integrity::forget_checks();
+    assert!(own_keys().unwrap().contains(&old));
+    assert_eq!(problem(&db, &older), None);
+    // Listed again, so the next start counts it from the file.
+    let listed = fs::read_to_string(dir.join(DEVICE_KEYS_FILE)).unwrap();
+    assert!(listed.lines().any(|line| line == old));
+    load_key(&dir, DEVICE).unwrap();
+    assert!(own_keys().unwrap().contains(&old));
+    act_as(None);
+}
+
+#[test]
+fn taken_over_keys_survive_lost_list() {
+    let dir = crate::test_support::scratch("own-keys");
+    fs::create_dir_all(&dir).unwrap();
+    load_key(&dir, DEVICE).unwrap();
+    let (db, _) = setup();
+    let taken = hex::encode(test_pc("desktop").0.verifying_key().as_bytes());
+    db.with_transaction(|conn| {
+        append(
+            conn,
+            ENTRY_TOOK_OVER,
+            None,
+            &json!({ "device_id": DEVICE, "key_ids": [taken] }),
+        )
+    })
+    .unwrap();
+    assert!(!own_keys().unwrap().contains(&taken));
+    db.with_conn(count_own_keys).unwrap();
+    assert!(own_keys().unwrap().contains(&taken));
+    act_as(None);
+}
+
+#[test]
+fn only_sound_ledgers_name_own_keys() {
+    let dir = crate::test_support::scratch("own-keys");
+    let (db, _, _, old) = restored_once(&dir);
+    let new = key_id().unwrap();
+    // Another PC's ledger in the same file that claims a takeover counts
+    // for nothing here.
+    let stranger = hex::encode(test_pc("stranger").0.verifying_key().as_bytes());
+    act_as(Some(&test_pc("other")));
+    db.with_transaction(|conn| {
+        append(
+            conn,
+            ENTRY_TOOK_OVER,
+            None,
+            &json!({ "device_id": "other", "key_ids": [stranger] }),
+        )
+    })
+    .unwrap();
+    // A handover the old key never signed names no key either.
+    outside(
+        &db,
+        &format!(
+            "UPDATE ledger_entries SET payload_json = json_set(payload_json, '$.handover', '00')
+             WHERE key_id = '{new}' AND sequence = 1"
+        ),
+    );
+    fs::remove_file(dir.join(DEVICE_KEYS_FILE)).unwrap();
+    load_key(&dir, DEVICE).unwrap();
+    db.with_conn(count_own_keys).unwrap();
+    let own = own_keys().unwrap();
+    assert!(!own.contains(&old));
+    assert!(!own.contains(&stranger));
+    act_as(None);
 }
 
 #[test]

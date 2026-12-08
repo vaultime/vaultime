@@ -52,7 +52,7 @@ fn handed_over(
     }
 }
 
-fn handover_signed(old: &str, device: &str, new: &str, signature: &str) -> bool {
+pub(super) fn handover_signed(old: &str, device: &str, new: &str, signature: &str) -> bool {
     signed_by(
         old,
         &super::identity::handover_message(device, new),
