@@ -171,6 +171,8 @@ fn command_handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'sta
         commands::app::newer_release,
         #[cfg(desktop)]
         commands::app::open_log_folder,
+        #[cfg(target_os = "macos")]
+        commands::backups::open_privacy_settings,
         commands::app::is_development_build,
         commands::pcs::get_this_pc,
         commands::pcs::rename_this_pc,

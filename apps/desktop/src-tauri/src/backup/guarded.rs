@@ -60,6 +60,10 @@ fn window_shown() -> bool {
 
 /// Whether macOS asks the player before Vaultime reaches `path`, told by
 /// the path alone, as looking at the folder is what makes macOS ask.
+pub fn asks_about(path: &Path) -> bool {
+    guarded(path)
+}
+
 fn guarded(path: &Path) -> bool {
     #[cfg(test)]
     if GUARDED.with(|guarded| guarded.borrow().iter().any(|root| path.starts_with(root))) {

@@ -29,6 +29,28 @@ pub fn get_auto_backup_folder(
         .map(|folder| folder.to_string_lossy().into_owned())
 }
 
+/// Where macOS's settings let the player allow Vaultime the folders macOS
+/// asks about, see `backup::guarded`.
+#[cfg(target_os = "macos")]
+const MACOS_FILES_PRIVACY_URL: &str =
+    "x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders";
+
+/// Opens the pane of macOS's settings where the player allows Vaultime a
+/// folder macOS asks about.
+#[cfg(target_os = "macos")]
+#[tauri::command(async)]
+pub fn open_privacy_settings(app: tauri::AppHandle) -> Result<(), VaultimeError> {
+    use tauri_plugin_opener::OpenerExt;
+
+    app.opener()
+        .open_url(MACOS_FILES_PRIVACY_URL, None::<&str>)
+        .map_err(|error| {
+            VaultimeError::Invalid(format!(
+                "could not open the privacy settings of macOS: {error}"
+            ))
+        })
+}
+
 /// The backup history, newest first, and while automatic backups fail why
 /// first.
 #[tauri::command(async)]

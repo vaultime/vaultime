@@ -157,7 +157,10 @@ thread_local! {
 
 /// When the last daily check failed and why, by the data folder of the
 /// app, until a later one gets through, for the backup history to show.
-static FAILED: LazyLock<Mutex<HashMap<PathBuf, (String, String)>>> = LazyLock::new(Mutex::default);
+static FAILED: LazyLock<Mutex<HashMap<PathBuf, Failed>>> = LazyLock::new(Mutex::default);
+
+/// When a daily check failed, why, and whether macOS refused its folder.
+type Failed = (String, String, bool);
 
 /// When each automatic backup written in this run finished, by its folder,
 /// so how old it is goes by the clock that counts from the start of the
@@ -196,6 +199,9 @@ pub fn back_up_if_due(
     min_age: Duration,
 ) -> Result<Option<LocalBackupSummary>> {
     let done = back_up(db, asset_manager, app_context, min_age, false);
+    // Looked at once here, so the history never waits on the folder.
+    let refused =
+        done.is_err() && folder(db, &app_context.app_dir).is_ok_and(|picked| refused_now(&picked));
     let mut failed = FAILED.lock().unwrap_or_else(PoisonError::into_inner);
     match &done {
         Ok(_) => failed.remove(&app_context.app_dir),
@@ -204,6 +210,7 @@ pub fn back_up_if_due(
             (
                 Utc::now().format(HISTORY_TIME_FORMAT).to_string(),
                 error.user_message(),
+                refused,
             ),
         ),
     };
@@ -216,7 +223,7 @@ const HISTORY_TIME_FORMAT: &str = "%Y-%m-%d %H:%M:%S";
 /// The entry the backup history shows first while the daily checks of the
 /// app at `app_dir` fail: when the last one did, why and what to do.
 pub fn failed_check(db: &Database, app_dir: &Path) -> Option<BackupSnapshot> {
-    let (at, problem) = FAILED
+    let (at, problem, refused) = FAILED
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .get(app_dir)
@@ -238,7 +245,17 @@ pub fn failed_check(db: &Database, app_dir: &Path) -> Option<BackupSnapshot> {
             "Automatic backup failed: {}. {next}",
             problem.trim_end_matches('.')
         )),
+        refused_by_system: refused.then_some(true),
     })
+}
+
+/// Whether macOS refuses Vaultime `folder` now, one it guards until the
+/// player allows it. Looked at only while work Vaultime does by itself may
+/// reach it.
+fn refused_now(folder: &Path) -> bool {
+    guarded::asks_about(folder)
+        && guarded::may_reach(folder)
+        && fs::read_dir(folder).is_err_and(|error| error.kind() == ErrorKind::PermissionDenied)
 }
 
 /// The check when the app starts. On a desktop it backs up as quitting would
@@ -959,12 +976,35 @@ pub fn back_up_to_sync_folder(
 /// `folder`, the one daily backups go to, made when it is the one in the
 /// data folder, none for one the player picked that is not there. One the
 /// player picked is never made, so a drive that is away does not fill up
-/// the system disk instead, as a Mac would under `/Volumes`.
+/// the system disk instead, as a Mac would under `/Volumes`. One the system
+/// refuses Vaultime fails with where to allow it.
 fn made_folder(folder: &Path, app_context: &AppContext) -> Result<Option<PathBuf>> {
-    if folder != app_context.app_dir.join(AUTO_BACKUP_DIR) && !folder.is_dir() {
-        return Ok(None);
+    if folder != app_context.app_dir.join(AUTO_BACKUP_DIR) {
+        match fs::metadata(folder) {
+            Ok(meta) if meta.is_dir() => {}
+            Err(error) if error.kind() == ErrorKind::PermissionDenied => {
+                return Err(refused(folder, &error));
+            }
+            _ => return Ok(None),
+        }
     }
     made(folder.to_path_buf()).map(Some)
+}
+
+/// Why daily backups cannot go to `folder`, which the system refuses
+/// Vaultime, on a Mac with where to allow it.
+fn refused(folder: &Path, error: &std::io::Error) -> VaultimeError {
+    VaultimeError::Backup(if cfg!(target_os = "macos") {
+        format!(
+            "macOS does not let Vaultime open the folder for automatic backups, {}. Allow it in System Settings, Privacy & Security, Files and Folders",
+            folder.display()
+        )
+    } else {
+        format!(
+            "Vaultime may not open the folder for automatic backups, {}: {error}",
+            folder.display()
+        )
+    })
 }
 
 /// Why daily backups cannot go to `folder`, one the player picked that is
@@ -2775,8 +2815,52 @@ mod tests {
             failed.remote_path,
             Some(picked.to_string_lossy().into_owned())
         );
+        assert_eq!(failed.refused_by_system, None);
 
         fs::create_dir_all(&picked).unwrap();
+        back_up_if_due(&pc.db, &pc.assets, &pc.context, Duration::ZERO)
+            .unwrap()
+            .unwrap();
+        assert!(failed_check(&pc.db, &pc.context.app_dir).is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn refused_folder_shown_in_history() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let pc = crate::backup::testing::Pc::new("study");
+        let guarded = pc.context.app_dir.join("Documents");
+        let picked = guarded.join("Backups");
+        fs::create_dir_all(&picked).unwrap();
+        settings::set_setting(
+            &pc.db,
+            AUTO_BACKUP_FOLDER_SETTING,
+            &picked.to_string_lossy(),
+        )
+        .unwrap();
+        let game = pc.game("Hades", None);
+        pc.play(&game, 30);
+        // As one macOS guards, refused until allowed.
+        guarded::guard_for_test(&guarded);
+        guarded::note_window_shown();
+        let open = |mode| fs::set_permissions(&guarded, fs::Permissions::from_mode(mode)).unwrap();
+        open(0);
+        // Root opens every folder, so nothing refuses it.
+        if fs::metadata(&picked).is_ok() {
+            open(0o755);
+            return;
+        }
+
+        let error = back_up_if_due(&pc.db, &pc.assets, &pc.context, Duration::ZERO)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains(&picked.display().to_string()), "{error}");
+        assert!(!error.contains("not there"), "{error}");
+        let failed = failed_check(&pc.db, &pc.context.app_dir).unwrap();
+        assert_eq!(failed.refused_by_system, Some(true));
+
+        open(0o755);
         back_up_if_due(&pc.db, &pc.assets, &pc.context, Duration::ZERO)
             .unwrap()
             .unwrap();

@@ -235,4 +235,9 @@ pub struct BackupSnapshot {
     pub checksum: String,
     pub remote_path: Option<String>,
     pub restore_point_label: Option<String>,
+    /// Set on the entry of failed automatic backups while the system refuses
+    /// Vaultime their folder, as macOS does until the player allows it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub refused_by_system: Option<bool>,
 }

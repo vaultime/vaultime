@@ -18,6 +18,7 @@ fn row_to_backup_snapshot(row: &Row) -> rusqlite::Result<BackupSnapshot> {
         checksum: row.get("checksum")?,
         remote_path: row.get("remote_path")?,
         restore_point_label: row.get("restore_point_label")?,
+        refused_by_system: None,
     })
 }
 

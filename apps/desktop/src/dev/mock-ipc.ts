@@ -508,6 +508,7 @@ mockIPC((cmd, payload) => {
       if (MAC) return "a new download of the preview";
       return PHONE ? "a new download from the website" : null;
     case "open_log_folder":
+    case "open_privacy_settings":
       return null;
     case "newer_release":
       // A phone learns of a newer version from the website.

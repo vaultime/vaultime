@@ -11,7 +11,7 @@ import { useSettings } from "@/features/settings/settings-context";
 import { RestorePreview } from "@/features/settings/RestorePreview";
 import { useFinishRestore } from "@/features/settings/use-finish-restore";
 import { AUTO_BACKUP_KEEP } from "@/lib/constants";
-import { CAN, openFile, openFileDialog, saveFile, type OpenedFile } from "@/lib/platform";
+import { CAN, MAC, openFile, openFileDialog, openPrivacySettings, saveFile, type OpenedFile } from "@/lib/platform";
 import { SETTINGS } from "@/lib/settings";
 import * as api from "@/lib/tauri";
 import { formatSessionStart, toDayKey } from "@/lib/time";
@@ -263,6 +263,17 @@ export function LocalBackupsSection({
                   {madeOn && <div className="mt-0.5 text-xs text-faint">{capitalize(madeOn)}</div>}
                   {snapshot.remote_path && (
                     <div className="mt-0.5 font-mono text-xs text-faint [overflow-wrap:anywhere]">{snapshot.remote_path}</div>
+                  )}
+                  {/* macOS keeps the folder from Vaultime until the player allows it there. */}
+                  {MAC && snapshot.refused_by_system && (
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      className="mt-2"
+                      onClick={() => void openPrivacySettings().catch((openError) => onError(describeError(openError)))}
+                    >
+                      Open Privacy settings
+                    </Button>
                   )}
                 </div>
               </div>

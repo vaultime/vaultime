@@ -887,6 +887,11 @@ export async function openLoginItems(): Promise<void> {
   await invoke("open_login_items");
 }
 
+/** Opens System Settings of a Mac at Files and Folders, where the player allows Vaultime a folder macOS asks about. */
+export async function openPrivacySettings(): Promise<void> {
+  await invoke("open_privacy_settings");
+}
+
 export async function discoverGames(
   paths: string[],
 ): Promise<DiscoveredGame[]> {
