@@ -65,6 +65,7 @@ pub(crate) use identity::acting_as;
 pub(crate) use identity::drop_key_made_now;
 use identity::identity;
 pub use identity::key_id;
+pub(crate) use identity::key_line;
 pub use identity::load_key;
 pub(crate) use identity::own_keys;
 #[cfg(test)]

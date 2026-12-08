@@ -9,7 +9,8 @@
 //! to the folder the player picked, the others stay in the data folder, so
 //! a drive that is away or slow never holds up a merge, a paired device or
 //! quitting, whose backup the next daily one carries over. Which backup is
-//! newer goes by its place in line, never by a clock that can be set back,
+//! newer goes by the history it holds and then its place in line, see
+//! `Place`, never by a clock that can be set back,
 //! and how old one is by the clock that counts through sleep where it can. A
 //! folder macOS asks about waits until the window showed, see `guarded`.
 
@@ -1164,26 +1165,54 @@ fn newest_in_line(folders: &[&Path], device: &str) -> u64 {
         .unwrap_or_default()
 }
 
-/// Where a backup stands in the line of its PC's automatic backups: by the
-/// place its manifest notes, which no clock moves, and for one of an older
-/// version, which notes none and so comes before all that do, by the time
-/// its name ends in.
-type Place = (Option<u64>, Option<NaiveDateTime>);
+/// Where a backup stands among its PC's automatic backups. First by the
+/// history it holds: the newest entry of this PC's ledger its manifest
+/// notes, its key ranked along the keys this PC signed with one after
+/// another, as a ledger only grows. Then, for backups of the same history,
+/// by the place in line its manifest notes, and for one of an older version
+/// with neither, which comes before all that note them, by the time its
+/// name ends in. So a line that went back, as after its file was lost,
+/// never puts an older history after a newer one.
+type Place = (Option<(usize, i64)>, Option<u64>, Option<NaiveDateTime>);
 
 fn place_of(backup: &Path) -> Place {
-    (sequence_of(backup), started_at(backup))
+    let noted = noted_of(backup);
+    let head = noted
+        .as_ref()
+        .and_then(|noted| noted.ledger_heads.as_ref()?.last())
+        .and_then(|head| {
+            let line = integrity::ledger::key_line().ok()?;
+            Some((line.iter().position(|key| *key == head.key)?, head.sequence))
+        });
+    (
+        head,
+        noted.and_then(|noted| noted.sequence),
+        started_at(backup),
+    )
+}
+
+/// What a backup's manifest notes of where it stands, see `Place`.
+#[derive(serde::Deserialize)]
+struct Noted {
+    sequence: Option<u64>,
+    /// The newest entry of each ledger it holds, its PC's own at the end.
+    ledger_heads: Option<Vec<NotedHead>>,
+}
+
+#[derive(serde::Deserialize)]
+struct NotedHead {
+    key: String,
+    sequence: i64,
+}
+
+fn noted_of(backup: &Path) -> Option<Noted> {
+    let manifest = fs::read_to_string(backup.join(BACKUP_MANIFEST_FILE)).ok()?;
+    serde_json::from_str(&manifest).ok()
 }
 
 /// The place in line `backup`'s manifest notes, see `next_in_line`.
 fn sequence_of(backup: &Path) -> Option<u64> {
-    #[derive(serde::Deserialize)]
-    struct InLine {
-        sequence: Option<u64>,
-    }
-    fs::read_to_string(backup.join(BACKUP_MANIFEST_FILE))
-        .ok()
-        .and_then(|manifest| serde_json::from_str::<InLine>(&manifest).ok())
-        .and_then(|in_line| in_line.sequence)
+    noted_of(backup).and_then(|noted| noted.sequence)
 }
 
 /// `mutex`, also one a thread panicked while holding.
@@ -2500,6 +2529,50 @@ mod tests {
         );
         assert_eq!(newest_of(&data, "phone", &PAIRED), Some(handed));
         assert_eq!(backups_of(&data, &PAIRED).len(), PAIRED_BACKUP_KEEP);
+    }
+
+    #[test]
+    fn history_orders_after_lost_line() {
+        let pc = crate::backup::testing::Pc::new("desktop");
+        let picked = picked_folder(&pc);
+        let game = pc.game("Hades", None);
+        for minutes in [30, 20] {
+            pc.play(&game, minutes);
+            back_up_if_due(&pc.db, &pc.assets, &pc.context, Duration::ZERO)
+                .unwrap()
+                .unwrap();
+        }
+        let before = backups_of(&picked, &DAILY);
+        let newest_place = before.last().and_then(|daily| sequence_of(daily));
+        // The drive goes away and the file beside the database is lost, so
+        // the backup on quit takes an earlier place in line.
+        let away = pc.context.app_dir.join("unplugged");
+        fs::rename(&picked, &away).unwrap();
+        fs::remove_file(pc.context.app_dir.join(AUTO_BACKUP_STATE_FILE)).unwrap();
+        restart(&pc);
+        pc.db
+            .with_conn(|conn| {
+                conn.execute(
+                    "UPDATE backup_snapshots SET created_at = datetime(created_at, '-2 hours')",
+                    [],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        pc.play(&game, 10);
+        let quit = back_up_on_quit(&pc.db, &pc.assets, &pc.context)
+            .unwrap()
+            .unwrap();
+        let quit_path = PathBuf::from(&quit.backup_path);
+        assert!(sequence_of(&quit_path) < newest_place);
+
+        // It comes back, and the newest history stays the newest.
+        fs::rename(&away, &picked).unwrap();
+        back_up_if_due(&pc.db, &pc.assets, &pc.context, AUTO_BACKUP_INTERVAL).unwrap();
+        let dailies = backups_of(&picked, &DAILY);
+        assert_eq!(dailies.len(), before.len() + 1, "nothing newer went");
+        let newest = super::super::read_manifest(dailies.last().unwrap()).unwrap();
+        assert_eq!(newest.backup_id, quit.backup_id);
     }
 
     #[test]

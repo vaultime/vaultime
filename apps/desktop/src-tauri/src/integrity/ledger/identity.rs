@@ -622,6 +622,26 @@ pub(crate) fn own_keys() -> Result<HashSet<String>> {
     })
 }
 
+/// The keys this PC signed with, from its first to the one it signs with
+/// now, as each restore handed its ledger over to the next. The kept keys
+/// come in the order they were kept, and the current one last, also when a
+/// step that made it went down and kept it too, or while it waits under its
+/// passing name. Keys it counts as its own without their seeds, as ones it
+/// took over or found only in a ledger, are older than all of these and in
+/// no line.
+pub(crate) fn key_line() -> Result<Vec<String>> {
+    with_identity(|identity| {
+        let current = identity.key.verifying_key();
+        identity
+            .previous
+            .iter()
+            .filter(|key| key.verifying_key() != current)
+            .chain(std::iter::once(&identity.key))
+            .map(|key| hex::encode(key.verifying_key().as_bytes()))
+            .collect()
+    })
+}
+
 /// The device id this PC's ledger names.
 pub fn this_device() -> Result<String> {
     Ok(identity()?.1)
@@ -643,4 +663,23 @@ pub(super) fn switch_identity(
 
 pub(super) fn restore_identity(before: (String, HashSet<String>)) {
     let _ = with_identity(|identity| (identity.device, identity.own) = before);
+}
+
+#[cfg(test)]
+mod key_line_tests {
+    use super::*;
+
+    #[test]
+    fn current_key_ends_line() {
+        act_as(Some(&test_pc("line")));
+        let first = key_id().unwrap();
+        let step = NewKey::begin().unwrap();
+        let second = key_id().unwrap();
+        assert_eq!(key_line().unwrap(), [first.clone(), second.clone()]);
+        // A step that went down kept the key it made as well.
+        with_identity(|identity| identity.previous.insert(0, identity.key.clone())).unwrap();
+        assert_eq!(key_line().unwrap(), [first, second]);
+        drop(step);
+        act_as(None);
+    }
 }
