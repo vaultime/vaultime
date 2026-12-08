@@ -134,6 +134,7 @@ pub struct TlsListener {
 /// The handshakes the log names, each kind only so often, as clients can
 /// make them fail at will.
 struct Noted {
+    turned_down: Tally,
     failed: Tally,
     too_long: Tally,
 }
@@ -141,6 +142,10 @@ struct Noted {
 impl Default for Noted {
     fn default() -> Self {
         Self {
+            turned_down: Tally::new(
+                Level::INFO,
+                "a device turned the certificate down, as before its player trusts it",
+            ),
             failed: Tally::new(Level::WARN, "a TLS handshake failed"),
             too_long: Tally::new(
                 Level::WARN,
@@ -182,7 +187,12 @@ impl TlsListener {
     /// log last said it.
     fn flush_tallies(&self) {
         let noted = &self.noted;
-        for tally in [&noted.failed, &noted.too_long, &*self.ends] {
+        for tally in [
+            &noted.turned_down,
+            &noted.failed,
+            &noted.too_long,
+            &*self.ends,
+        ] {
             tally.flush();
         }
     }
@@ -201,6 +211,10 @@ impl Listener for TlsListener {
                     self.handshakes.spawn(async move {
                         match tokio::time::timeout(timeout, acceptor.accept(stream)).await {
                             Ok(Ok(stream)) => Some((stream, peer)),
+                            Ok(Err(error)) if turned_down(&error) => {
+                                noted.turned_down.note(Some(&error));
+                                None
+                            }
                             Ok(Err(error)) => {
                                 noted.failed.note(Some(&error));
                                 None
@@ -226,6 +240,16 @@ impl Listener for TlsListener {
     fn local_addr(&self) -> io::Result<Self::Addr> {
         self.tcp.local_addr()
     }
+}
+
+/// Whether the client ended the handshake with an alert, as a device does
+/// on each Connect before its player trusts the certificate, which is
+/// expected and no failure of the server.
+fn turned_down(error: &io::Error) -> bool {
+    error
+        .get_ref()
+        .and_then(|inner| inner.downcast_ref::<rustls::Error>())
+        .is_some_and(|inner| matches!(inner, rustls::Error::AlertReceived(_)))
 }
 
 #[cfg(test)]
@@ -468,6 +492,46 @@ mod tests {
         tls.read_to_string(&mut answer).await.unwrap();
         assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
         assert!(answer.ends_with("ok"), "{answer}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn refused_certificate_no_failure() {
+        let (logged, _guard) = capture_logs();
+        let dir = data_dir("untrusted");
+        let app = Router::new().route("/", get(|| async { "ok" }));
+        let address = serve(&dir, app, (LONG, LONG)).await;
+        // A client that trusts no certificate, as a device before its player
+        // compared the fingerprint.
+        let client =
+            ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+                .with_safe_default_protocol_versions()
+                .unwrap()
+                .with_root_certificates(RootCertStore::empty())
+                .with_no_client_auth();
+        let connector = TlsConnector::from(Arc::new(client));
+        // Each Connect refuses it again until the player trusts it.
+        for _ in 0..2 {
+            let stream = TcpStream::connect(address).await.unwrap();
+            let refused = connector
+                .connect(ServerName::try_from(CERTIFICATE_NAME).unwrap(), stream)
+                .into_fallible()
+                .await;
+            let Err((_, mut stream)) = refused else {
+                panic!("a client that trusts no certificate connected");
+            };
+            // The server notes the refusal before it closes the connection.
+            assert!(closed(&mut stream).await);
+        }
+        let logged = text(&logged);
+        assert_eq!(
+            logged
+                .matches("a device turned the certificate down")
+                .count(),
+            1,
+            "{logged}"
+        );
+        assert!(!logged.contains("a TLS handshake failed"), "{logged}");
         let _ = std::fs::remove_dir_all(dir);
     }
 }
