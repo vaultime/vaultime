@@ -296,12 +296,16 @@ fn listen_at(bound: &mut Vec<Bound>, address: Ipv4Addr, registry: &Registry) -> 
     }
 }
 
-/// Takes connections where the code just opened names, and no longer where
-/// neither the code open nor an answer needs them or at an address no
-/// longer at home. A code whose connections it cannot take ends, as no
-/// device would reach it.
-fn tend(bound: &mut Vec<Bound>, registry: &Registry, addresses: &[Ipv4Addr]) {
-    let code = CODE.lock().unwrap_or_else(PoisonError::into_inner).take();
+/// Takes connections where `code`, the socket of a code just opened, names,
+/// and no longer where neither the code open nor an answer needs them or at
+/// an address no longer at home. A code whose connections it cannot take
+/// ends, as no device would reach it.
+fn tend(
+    bound: &mut Vec<Bound>,
+    registry: &Registry,
+    addresses: &[Ipv4Addr],
+    code: Option<std::net::TcpListener>,
+) {
     if let Some(socket) = code {
         for earlier in bound.iter_mut() {
             earlier.for_code = false;
@@ -352,12 +356,10 @@ fn listen(local: &Arc<Local>, setup: &Setup) -> Result<()> {
     let mut ready: BTreeSet<Token> = BTreeSet::new();
     while wanted(local, &mut guests) && !setup.stop.load(Ordering::SeqCst) {
         // A code just opened may name an address the last check did not
-        // see yet, as after the router gave this computer a new one.
-        let code_waits = CODE
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .is_some();
-        if code_waits || checked.is_none_or(|checked| checked.elapsed() >= ADDRESS_CHECK) {
+        // see yet, as after the router gave this computer a new one, so the
+        // networks are checked after the code is taken.
+        let code = CODE.lock().unwrap_or_else(PoisonError::into_inner).take();
+        if code.is_some() || checked.is_none_or(|checked| checked.elapsed() >= ADDRESS_CHECK) {
             checked = Some(Instant::now());
             let homes = (setup.homes)();
             addresses = homes.iter().map(|net| net.address).collect();
@@ -366,7 +368,7 @@ fn listen(local: &Arc<Local>, setup: &Setup) -> Result<()> {
                 .flat_map(|net| [net.address, net.broadcast()])
                 .collect();
         }
-        tend(&mut bound, poll.registry(), &addresses);
+        tend(&mut bound, poll.registry(), &addresses, code);
         if addresses.is_empty() {
             looks.close(poll.registry());
         } else {
