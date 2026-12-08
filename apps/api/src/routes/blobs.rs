@@ -16,6 +16,7 @@ use axum::http::StatusCode;
 use axum::http::header::CONTENT_LENGTH;
 use axum::response::Response;
 use tokio::fs;
+use tokio::sync::OwnedMutexGuard;
 use uuid::Uuid;
 
 use super::backups::{is_sha256_hex, receive_body, remove_file_if_present, stored_file_response};
@@ -40,7 +41,7 @@ pub async fn upload_blob(
 ) -> AppResult<StatusCode> {
     let blob_id = validate_blob_id(&blob_id)?;
     let account_id = session.account_id;
-    let _upload = state.limits.uploads.lock(account_id).await?;
+    let upload = state.limits.uploads.lock(account_id).await?;
     let present = blob_exists(&state, account_id, &blob_id).await?;
     let Some(backup_id) = wanting_backup(&state, &session, &blob_id).await? else {
         if present {
@@ -97,30 +98,60 @@ pub async fn upload_blob(
     };
     fs::rename(&temp_path, &final_path).await?;
 
+    // In a task of its own, so a request that goes away while the row is
+    // saved holds the lock until it is, and no upload or cleanup of the
+    // account finds the image half saved.
+    let blob = NewBlob {
+        account_id,
+        backup_id,
+        blob_id,
+        storage_key,
+        size_bytes,
+    };
+    tokio::spawn(store_blob(state, upload, blob))
+        .await
+        .map_err(|error| AppError::internal(format!("saving artwork failed: {error}")))??;
+    Ok(StatusCode::CREATED)
+}
+
+/// An image whose file is in place, for the backup `backup_id`.
+struct NewBlob {
+    account_id: Uuid,
+    backup_id: Uuid,
+    blob_id: String,
+    storage_key: String,
+    size_bytes: i64,
+}
+
+/// Saves the row of `blob` and refers its backup to it, holding `upload`
+/// until that is done or its file went.
+async fn store_blob(state: AppState, upload: OwnedMutexGuard<()>, blob: NewBlob) -> AppResult<()> {
     let stored = async {
         let mut tx = state.db.begin().await?;
         sqlx::query(
             "INSERT INTO cloud_blobs (account_id, id, storage_key, size_bytes)
              VALUES ($1, $2, $3, $4)",
         )
-        .bind(account_id)
-        .bind(&blob_id)
-        .bind(&storage_key)
-        .bind(size_bytes)
+        .bind(blob.account_id)
+        .bind(&blob.blob_id)
+        .bind(&blob.storage_key)
+        .bind(blob.size_bytes)
         .execute(&mut *tx)
         .await?;
-        receive_wanted(&mut tx, account_id, backup_id, &blob_id).await?;
+        receive_wanted(&mut tx, blob.account_id, blob.backup_id, &blob.blob_id).await?;
         tx.commit().await?;
         AppResult::Ok(())
-    };
-    if let Err(error) = stored.await {
-        // Its name is new, so without a row no cleanup would find it.
-        if let Err(cleanup_error) = remove_file_if_present(&final_path).await {
+    }
+    .await;
+    if stored.is_err() {
+        // No row names its new name, so it goes now.
+        let file = state.config.backup_root.join(&blob.storage_key);
+        if let Err(cleanup_error) = remove_file_if_present(&file).await {
             tracing::error!(error = %cleanup_error, "failed to remove artwork without a row");
         }
-        return Err(error);
     }
-    Ok(StatusCode::CREATED)
+    drop(upload);
+    stored
 }
 
 /// The unfinished backup of the session's device that waits for `blob_id`.
@@ -453,11 +484,14 @@ mod tests {
 
 #[cfg(all(test, feature = "db-tests"))]
 mod db_tests {
-    use axum::http::{Method, StatusCode};
+    use axum::body::Body;
+    use axum::http::header::AUTHORIZATION;
+    use axum::http::{Method, Request, StatusCode};
     use serde_json::{Value, json};
     use sqlx::PgPool;
+    use tower::ServiceExt;
 
-    use crate::testing::{NewAccount, Pc, Server, Session, error_of};
+    use crate::testing::{NewAccount, Pc, Server, Session, error_of, until_held_up};
 
     fn id(index: u8) -> String {
         format!("{index:02x}").repeat(32)
@@ -657,6 +691,53 @@ mod db_tests {
         assert_eq!(kept, ids(2..=3));
         let folder = server.state.config.backup_root.join(account.to_string());
         assert_eq!(std::fs::read_dir(folder.join("blobs")).unwrap().count(), 2);
+    }
+
+    #[sqlx::test]
+    async fn image_locked_until_saved(db: PgPool) {
+        let server = Server::new(db.clone());
+        let (_, desk, mut pc) = anna(&server).await;
+        create(&server, &desk.access, &mut pc, b"one", &[id(1)]).await;
+        let account = server.account_id("anna").await;
+        // A row of the same image that a transaction holds, so the upload's
+        // own row waits for it.
+        let mut held = db.begin().await.unwrap();
+        sqlx::query(
+            "INSERT INTO cloud_blobs (account_id, id, storage_key, size_bytes)
+             VALUES ($1, $2, 'held', 1)",
+        )
+        .bind(account)
+        .bind(id(1))
+        .execute(&mut *held)
+        .await
+        .unwrap();
+        let request = Request::builder()
+            .method(Method::PUT)
+            .uri(format!("/v2/blobs/{}", id(1)))
+            .header(AUTHORIZATION, format!("Bearer {}", desk.access))
+            .body(Body::from("cover"))
+            .unwrap();
+        let upload = tokio::spawn(server.router().oneshot(request));
+        until_held_up(&db).await;
+
+        // The device goes away while its row is saved.
+        upload.abort();
+        assert!(upload.await.unwrap_err().is_cancelled());
+        let locks = &server.state.limits.uploads;
+        assert!(locks.try_lock(account).is_none());
+        held.rollback().await.unwrap();
+        for _ in 0..1000 {
+            if locks.try_lock(account).is_some() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        let key: String = sqlx::query_scalar("SELECT storage_key FROM cloud_blobs")
+            .fetch_one(&server.db)
+            .await
+            .unwrap();
+        let file = server.state.config.backup_root.join(key);
+        assert_eq!(std::fs::read(file).unwrap(), b"cover");
     }
 
     #[sqlx::test]
