@@ -10,7 +10,7 @@
 
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import type { OpenDialogOptions, SaveDialogOptions } from "@tauri-apps/plugin-dialog";
-import { ARTWORK_DIALOG_EXTENSIONS } from "./constants";
+import { ARTWORK_DIALOG_EXTENSIONS, PHONE_ARTWORK_DIALOG_EXTENSIONS } from "./constants";
 import { DEMO } from "./demo";
 import { discardDocument, openDocument, removeUnsavedDocument, saveDocument, stageDocument } from "./tauri";
 
@@ -159,11 +159,13 @@ export async function openFile(options: OpenFileOptions): Promise<OpenedFile | n
 
 /**
  * Asks for one picture to open, of the types the core reads, which the
- * dialog lists as `typeName`. A phone refuses a picture larger than the core
- * reads as it copies it.
+ * dialog lists as `typeName`. A phone offers the photos of its camera too,
+ * like HEIC, which Android turns into PNG for the core as it copies them,
+ * and refuses a picture larger than the core reads.
  */
 export async function openPicture({ title, typeName }: { title: string; typeName: string }): Promise<OpenedFile | null> {
-  return openPicked({ title, filters: [{ name: typeName, extensions: ARTWORK_DIALOG_EXTENSIONS }] }, true);
+  const extensions = PHONE ? PHONE_ARTWORK_DIALOG_EXTENSIONS : ARTWORK_DIALOG_EXTENSIONS;
+  return openPicked({ title, filters: [{ name: typeName, extensions }] }, true);
 }
 
 async function openPicked(options: OpenFileOptions, picture: boolean): Promise<OpenedFile | null> {

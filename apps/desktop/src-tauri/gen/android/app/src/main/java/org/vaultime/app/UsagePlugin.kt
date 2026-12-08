@@ -219,8 +219,6 @@ class UsagePlugin(private val activity: Activity) : Plugin(activity) {
     app.category == ApplicationInfo.CATEGORY_GAME || (app.flags and ApplicationInfo.FLAG_IS_GAME) != 0
 
   private companion object {
-    // PNG ignores the quality, which Android still asks for.
-    const val PNG_QUALITY = 100
     // How long the check whether Android pauses Vaultime waits for androidx,
     // which answers at once from Android 12 on.
     const val PAUSE_CHECK_TIMEOUT_MS = 5_000L

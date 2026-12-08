@@ -767,6 +767,10 @@ pub const OPENED_DOCUMENT_MAX_BYTES: u64 = ARCHIVE_MAX_BYTES;
 /// Largest picture the phone app copies in from Android's file picker, as
 /// large as the core reads a cover.
 pub const OPENED_PICTURE_MAX_BYTES: u64 = MAX_ARTWORK_SOURCE_BYTES;
+/// Longest side of a photo the phone app turns into PNG for the core, like
+/// one in HEIC, as long as the core keeps any picture the player picks: a
+/// background.
+pub const OPENED_PHOTO_MAX_SIDE_PX: u32 = BACKGROUND_MAX_SIDE_PX;
 /// Read buffer size for hashing backup files.
 pub const HASH_BUFFER_BYTES: usize = 64 * 1024;
 /// Plaintext size of one encrypted cloud backup chunk.

@@ -148,13 +148,12 @@ describe("files saved and opened through the system's picker", () => {
     return filters.flatMap((filter) => filter.extensions.map((extension) => extension.toLowerCase()));
   }
 
-  it("offers a phone the pictures the core reads and copies one as a picture", async () => {
+  it("offers phones camera photos", async () => {
     const { openPicture, dialog, core } = await files("android", "content://media/external/images/41");
     const opened = await openPicture({ title: "Choose a cover image", typeName: "Images" });
     expect(dialog.open).toHaveBeenCalledWith(expect.objectContaining({ title: "Choose a cover image", multiple: false }));
-    expect(offered(dialog)).toEqual(expect.arrayContaining(["png", "jpg", "webp", "svg"]));
-    // Android's picker offers the MIME types these name, so a photo the core cannot read, like HEIC, is not offered.
-    expect(offered(dialog)).not.toContain("heic");
+    expect(offered(dialog)).toEqual(expect.arrayContaining(["png", "jpg", "webp", "svg", "heic", "heif", "avif"]));
+    // Never every image, as Android would then offer types the core cannot read and Android does not turn into PNG.
     expect(offered(dialog)).not.toContain("image/*");
     expect(core.openDocument).toHaveBeenCalledWith("content://media/external/images/41", true);
     expect(opened).toMatchObject({ path: "/cache/documents/2/document" });

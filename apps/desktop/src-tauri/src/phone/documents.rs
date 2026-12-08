@@ -15,13 +15,9 @@ use tauri::plugin::{PluginHandle, TauriPlugin};
 use tauri::{AppHandle, Manager, Runtime, State, Wry};
 
 use crate::assets::is_plain_name;
-use crate::backup::BACKUP_MANIFEST_FILE;
 use crate::constants::DOCUMENTS_CACHE_DIR;
 use crate::error::{Result, VaultimeError};
-use crate::picked::DocumentCopy;
-
-/// The name a staged file takes when the page offers none that fits.
-const UNNAMED: &str = "document";
+use crate::picked::{DocumentCopy, UNNAMED, staged_name};
 
 /// The Kotlin side of the plugin.
 pub(crate) struct Documents(PluginHandle<Wry>);
@@ -45,6 +41,9 @@ pub(crate) fn plugin() -> TauriPlugin<Wry> {
 struct Copied {
     #[serde(default)]
     name: Option<String>,
+    /// The picture became a PNG.
+    #[serde(default)]
+    png: bool,
 }
 
 /// A file the page picked to open, staged for the core.
@@ -139,7 +138,8 @@ pub fn save_document(
 }
 
 /// Copies the document at `uri` the player picked to open into a staged
-/// file for the core, a `picture` only as large as the core reads one.
+/// file for the core. A `picture` comes as the core reads one: no larger
+/// than it reads, and a photo it cannot read, like HEIC, turned into PNG.
 #[tauri::command(async)]
 pub fn open_document(
     app: AppHandle,
@@ -157,15 +157,12 @@ pub fn open_document(
         Ok(copied) => {
             let name = copied.name.unwrap_or_else(|| UNNAMED.into());
             // Under the document's own name, which the history of backups
-            // shows, though never as the manifest of a backup folder.
-            let named = path.with_file_name(&name);
-            let path = if is_plain_name(&name)
-                && name != BACKUP_MANIFEST_FILE
-                && fs::rename(&path, &named).is_ok()
-            {
-                named
-            } else {
+            // shows, while the page keeps the name the player picked.
+            let named = path.with_file_name(staged_name(&name, copied.png));
+            let path = if named == path || fs::rename(&path, &named).is_err() {
                 path
+            } else {
+                named
             };
             Ok(OpenedDocument {
                 path: path.to_string_lossy().into_owned(),

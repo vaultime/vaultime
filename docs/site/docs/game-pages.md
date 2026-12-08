@@ -34,7 +34,7 @@ The **Cover** section groups images into **Added by you** and **Found on this PC
 
 ### Your own images
 
-**Add image** takes a picture in PNG, JPEG, WebP, GIF, BMP, ICO, TIFF, TGA, QOI, the PNM family or SVG of up to 64 MB, on a phone through Android's picker, so a phone's game can have a cover besides its app icon. The picker offers only these types, so a photo saved as HEIC or AVIF does not show there. You then frame it:
+**Add image** takes a picture in PNG, JPEG, WebP, GIF, BMP, ICO, TIFF, TGA, QOI, the PNM family or SVG of up to 64 MB, on a phone through Android's picker, so a phone's game can have a cover besides its app icon. On a phone the picker also offers photos in HEIC, HEIF and AVIF, which many phone cameras save, and Android turns them into PNG for Vaultime, at most 2560 pixels on the longest side. AVIF needs Android 12 or later. You then frame it:
 
 - Drag the image, use the mouse wheel or the slider to zoom.
 - **Fill** covers the whole frame, **Fit whole image** shows all of it.

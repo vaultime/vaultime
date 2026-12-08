@@ -5,7 +5,11 @@ package org.vaultime.app
 
 import android.app.Activity
 import android.database.Cursor
+import android.graphics.Bitmap
+import android.graphics.ColorSpace
+import android.graphics.ImageDecoder
 import android.net.Uri
+import android.os.Build
 import android.provider.DocumentsContract
 import android.provider.OpenableColumns
 import app.tauri.annotation.Command
@@ -25,6 +29,8 @@ class DocumentArgs {
   var uri: String = ""
   var path: String = ""
   var maxBytes: Long = Long.MAX_VALUE
+  // Longest side of a photo turned into PNG, which only a picture names.
+  var maxSidePx: Int = 0
 }
 
 /**
@@ -98,14 +104,22 @@ class DocumentsPlugin(private val activity: Activity) : Plugin(activity) {
     }
   }
 
-  /** Copies the picture at `uri` as [openFrom] does, with a message of its own for one too large. */
+  /**
+   * Copies the picture at `uri` as [openFrom] does. A photo the core cannot
+   * read, like HEIC, then becomes a PNG in its place, no longer than
+   * `maxSidePx` on either side, and the answer says so. Only the copy is
+   * decoded, so the size bound holds for what Android reads too.
+   */
   @Command
   fun openPictureFrom(invoke: Invoke) {
     val args = invoke.parseArgs(DocumentArgs::class.java)
     inBackground(invoke) {
       val uri = Uri.parse(args.uri)
-      copyIn(uri, File(args.path), args.maxBytes, Pictures.tooLarge(args.maxBytes))
-      invoke.resolve(JSObject().put("name", displayName(uri)))
+      val picture = File(args.path)
+      copyIn(uri, picture, args.maxBytes, Pictures.tooLarge(args.maxBytes))
+      val type = picture.inputStream().use { Pictures.type(Pictures.head(it)) }
+      if (type != null) turnIntoPng(picture, type, args.maxSidePx)
+      invoke.resolve(JSObject().put("name", displayName(uri)).put("png", type != null))
     }
   }
 
@@ -115,6 +129,34 @@ class DocumentsPlugin(private val activity: Activity) : Plugin(activity) {
     val input = granted { activity.contentResolver.openInputStream(uri) }
       ?: throw IOException("Android did not let Vaultime read the file you picked.")
     input.use { BoundedCopy.copy(it, size, maxBytes, tooLarge) { file.outputStream() } }
+  }
+
+  /**
+   * Writes the photo of [type] in [file] over it as a PNG, scaled down to
+   * [maxSidePx] on its longest side. Its pixels come in sRGB and 8 bits,
+   * as the core reads every picture, also one from a wider color space or
+   * in 10 bits.
+   */
+  private fun turnIntoPng(file: File, type: PhotoType, maxSidePx: Int) {
+    val decoded = try {
+      ImageDecoder.decodeBitmap(ImageDecoder.createSource(file)) { decoder, info, _ ->
+        val fitted = Pictures.fitted(info.size.width, info.size.height, maxSidePx)
+        decoder.setTargetSize(fitted.width, fitted.height)
+        decoder.setTargetColorSpace(ColorSpace.get(ColorSpace.Named.SRGB))
+        // Pixels in memory, which compress reads, never on the graphics chip.
+        decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+      }
+    } catch (error: Exception) {
+      throw IOException(Pictures.unreadable(type, Build.VERSION.SDK_INT), error)
+    }
+    val pixels = if (decoded.config == Bitmap.Config.ARGB_8888) decoded else decoded.copy(Bitmap.Config.ARGB_8888, false)
+    try {
+      val written = pixels != null && file.outputStream().use { pixels.compress(Bitmap.CompressFormat.PNG, PNG_QUALITY, it) }
+      if (!written) throw IOException("Android could not turn the picture into PNG. Save it as PNG or JPEG and pick that.")
+    } finally {
+      if (pixels !== decoded) pixels?.recycle()
+      decoded.recycle()
+    }
   }
 
   /** The document opened to be written from its start. Some providers know no truncating mode. */

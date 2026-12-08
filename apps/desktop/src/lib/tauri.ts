@@ -455,7 +455,8 @@ export async function saveDocument(uri: string, path: string): Promise<string> {
 
 /**
  * On a phone, copies the document at `uri` the player picked into a staged
- * file for the core, a `picture` only as large as the core reads one.
+ * file for the core. A `picture` comes as the core reads one: no larger than
+ * it reads, and a photo it cannot read, like HEIC, turned into PNG.
  */
 export async function openDocument(uri: string, picture: boolean): Promise<{ path: string; name: string }> {
   return invoke<{ path: string; name: string }>("open_document", { uri, picture });

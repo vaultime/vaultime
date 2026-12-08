@@ -299,13 +299,19 @@ const ARTWORK_EXTENSIONS = [
 /**
  * The same types for the file dialog. GTK on Linux matches extensions with
  * their case, so the upper case spelling is offered too. Android's picker
- * offers the MIME types they name, so a phone shows no photo the core cannot
- * read, like one in HEIC.
+ * offers the MIME types they name.
  */
 export const ARTWORK_DIALOG_EXTENSIONS = [
   ...ARTWORK_EXTENSIONS,
   ...ARTWORK_EXTENSIONS.map((extension) => extension.toUpperCase()),
 ];
+/**
+ * The types a phone's picker offers: those and the photo types of phone
+ * cameras, which the core cannot read and Android turns into PNG for it as
+ * it copies them (`openPictureFrom` in `DocumentsPlugin.kt`). Android names
+ * the MIME type of AVIF from Android 12 on, the first that reads it.
+ */
+export const PHONE_ARTWORK_DIALOG_EXTENSIONS = [...ARTWORK_DIALOG_EXTENSIONS, "heic", "heif", "avif"];
 
 // Journal
 
