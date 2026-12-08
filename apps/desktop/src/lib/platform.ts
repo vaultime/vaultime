@@ -139,6 +139,21 @@ export async function saveFile(
   return saveDocument(picked, staged).catch(failed);
 }
 
+/**
+ * The backup files a picker offers to open: zips, under both spellings of
+ * the extension on a desktop, as GTK matches them with their case, and on a
+ * phone also under the older types Windows uploads them with to a cloud
+ * drive and files whose provider names no type.
+ */
+export const BACKUP_FILES_TO_OPEN = [
+  {
+    name: "Vaultime backup",
+    extensions: PHONE
+      ? ["zip", "application/x-zip-compressed", "application/x-zip", "application/octet-stream"]
+      : ["zip", "ZIP"],
+  },
+];
+
 /** A file the player picked to read: a path the core opens, its name, and how to let it go once read. */
 export interface OpenedFile {
   path: string;

@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import type { ContextType } from "react";
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { open } from "@tauri-apps/plugin-dialog";
 import { describe, expect, it, vi } from "vitest";
 import { CloudSessionContext, type CloudSessionContextValue } from "@/features/cloud/cloud-context";
 import { LibraryContext } from "@/features/library/library-context";
@@ -11,6 +12,7 @@ import { OtherPcsSection } from "./OtherPcsSection";
 
 const can = vi.hoisted(() => ({ useFiles: true, saveFiles: true }));
 vi.mock("@/lib/platform", async (original) => ({ ...(await original<object>()), CAN: can }));
+vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn(async () => null), save: vi.fn() }));
 
 const LAPTOP: CloudPc = {
   device_id: "laptop",
@@ -79,6 +81,18 @@ describe("the backups of other devices", () => {
     expect(screen.queryByRole("button", { name: "Pick a folder" })).toBeNull();
     expect(screen.getByRole("button", { name: "Pick a file" })).toBeDefined();
     expect(screen.getByText(/pairs with one of them under Devices at home, or from the cloud once cloud backup is on/)).toBeDefined();
+  });
+
+  it("open zips of either spelling", async () => {
+    can.useFiles = true;
+    can.saveFiles = true;
+    renderSection();
+    fireEvent.click(screen.getByRole("button", { name: "Pick a file" }));
+    await waitFor(() =>
+      expect(open).toHaveBeenCalledWith(
+        expect.objectContaining({ filters: [{ name: "Vaultime backup", extensions: ["zip", "ZIP"] }] }),
+      ),
+    );
   });
 
   it("name pairing and the cloud where no file can be picked", () => {

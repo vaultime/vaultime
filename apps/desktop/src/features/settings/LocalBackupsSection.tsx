@@ -12,7 +12,16 @@ import { useSettings } from "@/features/settings/settings-context";
 import { RestorePreview } from "@/features/settings/RestorePreview";
 import { useFinishRestore } from "@/features/settings/use-finish-restore";
 import { AUTO_BACKUP_KEEP } from "@/lib/constants";
-import { CAN, MAC, openFile, openFileDialog, openPrivacySettings, saveFile, type OpenedFile } from "@/lib/platform";
+import {
+  BACKUP_FILES_TO_OPEN,
+  CAN,
+  MAC,
+  openFile,
+  openFileDialog,
+  openPrivacySettings,
+  saveFile,
+  type OpenedFile,
+} from "@/lib/platform";
 import { SETTINGS } from "@/lib/settings";
 import * as api from "@/lib/tauri";
 import { formatSessionStart, toDayKey } from "@/lib/time";
@@ -22,17 +31,6 @@ import { capitalize, numberWords, whichPc } from "@/lib/words";
 
 /** What a backup file is saved as. */
 const BACKUP_FILE = [{ name: "Vaultime backup", extensions: ["zip"] }];
-/**
- * What the phone's picker offers to restore: zip files, also under the older
- * types Windows uploads them with to a cloud drive, and files whose provider
- * names no type.
- */
-const BACKUP_FILE_TYPES = [
-  {
-    name: "Vaultime backup",
-    extensions: ["zip", "application/x-zip-compressed", "application/x-zip", "application/octet-stream"],
-  },
-];
 
 async function chooseFolder(title: string): Promise<string | null> {
   const selected = await openFileDialog({ multiple: false, directory: true, title });
@@ -176,8 +174,7 @@ export function LocalBackupsSection({
         closePreview();
         setRestorePreview(await api.inspectLocalBackup(picked));
       } else {
-        const filters = CAN.useFiles ? BACKUP_FILE : BACKUP_FILE_TYPES;
-        const file = await openFile({ title: "Choose a Vaultime backup file", filters });
+        const file = await openFile({ title: "Choose a Vaultime backup file", filters: BACKUP_FILES_TO_OPEN });
         if (!file) return;
         closePreview();
         try {

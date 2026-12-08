@@ -7,7 +7,7 @@ import { Notice, PageRow, PageSection } from "@/components/layout/Page";
 import { Button } from "@/components/ui/button";
 import { useCloudSession } from "@/features/cloud/cloud-context";
 import { useLibrary } from "@/features/library/library-context";
-import { CAN, ANY_DEVICE, DEVICE, openFile, openFileDialog } from "@/lib/platform";
+import { ANY_DEVICE, BACKUP_FILES_TO_OPEN, CAN, DEVICE, openFile, openFileDialog } from "@/lib/platform";
 import * as api from "@/lib/tauri";
 import { formatLongDate } from "@/lib/time";
 import type { CloudPc, GameChoice, MergePreview, MergeSummary } from "@/lib/types";
@@ -16,8 +16,6 @@ import { describeError } from "@/lib/utils";
 import { plural } from "@/lib/words";
 import { MergeDialog } from "./MergeDialog";
 
-/** Backup files, as a phone saves them. Android also offers zips some apps mislabel. */
-const BACKUP_FILE = [{ name: "Vaultime backup", extensions: CAN.useFiles ? ["zip"] : ["zip", "application/octet-stream"] }];
 
 /** A merge on its way: its preview and where it reads again and merges. */
 interface PendingMerge {
@@ -106,7 +104,7 @@ export function OtherPcsSection({ onError }: { onError: (message: string | null)
   async function pickBackupFile() {
     onError(null);
     setMessage(null);
-    const file = await openFile({ title: `Pick a backup file of another ${ANY_DEVICE}`, filters: BACKUP_FILE });
+    const file = await openFile({ title: `Pick a backup file of another ${ANY_DEVICE}`, filters: BACKUP_FILES_TO_OPEN });
     if (!file) return;
     setBusy("file");
     try {

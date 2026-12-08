@@ -67,6 +67,13 @@ describe("files saved and opened through the system's picker", () => {
   }
   const options = { defaultPath: "sessions.csv" };
 
+  it("opens zips under both spellings", async () => {
+    const [desktop] = (await files("linux", null)).BACKUP_FILES_TO_OPEN;
+    expect(desktop.extensions).toEqual(["zip", "ZIP"]);
+    const [phone] = (await files("android", null)).BACKUP_FILES_TO_OPEN;
+    expect(phone.extensions).toContain("application/x-zip-compressed");
+  });
+
   afterEach(() => {
     vi.doUnmock("@tauri-apps/plugin-dialog");
     vi.doUnmock("./tauri");

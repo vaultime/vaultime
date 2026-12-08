@@ -108,10 +108,9 @@ describe("local backups on a phone", () => {
   it("offers zip files under every type a cloud drive gives them", async () => {
     renderSection();
     await pickLaptopBackup();
-    const [{ filters }] = platform.openFile.mock.calls[0] as unknown as [{ filters: { extensions: string[] }[] }];
-    expect(filters[0].extensions).toEqual(
-      expect.arrayContaining(["zip", "application/x-zip-compressed", "application/x-zip", "application/octet-stream"]),
-    );
+    const [{ filters }] = platform.openFile.mock.calls[0] as unknown as [{ filters: unknown }];
+    // The types a phone's picker offers, which platform.test.ts lists.
+    expect(filters).toBe((await import("@/lib/platform")).BACKUP_FILES_TO_OPEN);
   });
 
   it("lists no saved backup when the copy fails", async () => {

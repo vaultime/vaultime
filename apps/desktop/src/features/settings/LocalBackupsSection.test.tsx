@@ -154,7 +154,7 @@ describe("restoring a local backup", () => {
     fireEvent.click(await screen.findByRole("button", { name: /Replace with this backup/ }));
     await screen.findByText("Backup restored.");
     expect(dialog.open).toHaveBeenLastCalledWith(
-      expect.objectContaining({ directory: false, filters: [{ name: "Vaultime backup", extensions: ["zip"] }] }),
+      expect.objectContaining({ directory: false, filters: [{ name: "Vaultime backup", extensions: ["zip", "ZIP"] }] }),
     );
     expect(api.inspectLocalBackup).toHaveBeenCalledWith(file);
     expect(api.importLocalBackup).toHaveBeenCalledWith(file, false);
