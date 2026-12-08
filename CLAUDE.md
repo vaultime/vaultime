@@ -169,10 +169,19 @@ Core entities: `Game`, `GameAsset`, `Session`, `SessionEvent`, `Device`,
   (`ledger::note_began`), and a start that finds it so goes on with it,
   so a crash in between never reads as an emptied ledger.
 - Work in the background and the start read the key only quietly. A store
-  that would ask stops the start, unless a key file of an older Vaultime
-  still holds the key, which signs until the store opens. A store that
-  answers without the key lost it, and the PC goes on under a new key
-  without a handover.
+  that would ask leaves it waiting (`ledger/waiting.rs`): the tracker and a
+  start's crash recovery, run inside `ledger::recording`, owe their pins
+  with the hashes this run wrote, every other write that signs fails, and
+  sessions started meanwhile name `signed_later` instead of a pin interval,
+  which their first checkpoint once the key read names (`ledger/pins.rs`).
+  Once the key reads, quietly every `LEDGER_KEY_RETRY_INTERVAL`, as the
+  window comes in front or by Unlock, the owed pins go in as `pinned_late`
+  entries, which cover a session from its start, and sessions a run that
+  closed first left get one with `held: false`. Nothing is shared or merged
+  by itself while a pin is owed or the key is held in memory alone
+  (`ledger::may_share`), and steps the player starts read the key as the
+  player first. A store that answers without the key lost it, and the PC
+  goes on under a new key without a handover.
 - A ledger of the current key that fails its check goes on under a new key
   (`ledger::go_on_after_break`), whose first entry names the break with the
   old key's handover. Sessions pinned only in the failing ledger stay

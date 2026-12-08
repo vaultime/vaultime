@@ -62,7 +62,7 @@ pub fn report(conn: &Connection) -> Result<LedgerReport> {
             "SELECT COUNT(*) FROM sessions s WHERE EXISTS (
                  SELECT 1 FROM ledger_entries l
                  WHERE l.session_id = s.id
-                   AND l.entry_type IN ('pinned', 'carried', 'adopted')
+                   AND l.entry_type IN ('pinned', 'pinned_late', 'carried', 'adopted')
                    AND l.key_id IN (SELECT value FROM json_each(?1)))",
             [&mine_json],
             |row| row.get(0),
@@ -71,7 +71,7 @@ pub fn report(conn: &Connection) -> Result<LedgerReport> {
     let missing_sessions = conn
         .query_row(
             "SELECT COUNT(DISTINCT l.session_id) FROM ledger_entries l
-             WHERE l.entry_type IN ('pinned', 'carried', 'adopted')
+             WHERE l.entry_type IN ('pinned', 'pinned_late', 'carried', 'adopted')
                AND l.key_id IN (SELECT value FROM json_each(?1))
                AND NOT EXISTS (SELECT 1 FROM sessions s WHERE s.id = l.session_id)
                AND NOT EXISTS (SELECT 1 FROM ledger_entries r

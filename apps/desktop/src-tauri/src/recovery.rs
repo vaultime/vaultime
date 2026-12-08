@@ -91,6 +91,16 @@ pub fn open_database(
     if !ask(&reason, &newest) {
         return Err(Stop::Declined);
     }
+    // The restore signs with this device's key, which may wait for the
+    // credential store. The player just agreed to it, so the store may ask.
+    if let Err(problem) = crate::integrity::ledger::hold_key_as_player() {
+        return Err(Stop::Fatal(format!(
+            "The automatic backup of {} did not restore. {}\n\nNothing changed. The database is {}.",
+            saved_at(&newest),
+            problem.user_message(),
+            db_path.display()
+        )));
+    }
 
     let stamp = chrono::Utc::now().format("%Y%m%dT%H%M%SZ").to_string();
     let aside = set_aside(db_path, &stamp).map_err(|problem| {

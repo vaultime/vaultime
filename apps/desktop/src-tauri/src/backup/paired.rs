@@ -158,6 +158,11 @@ pub fn outgoing(
     app_context: &AppContext,
     min_age: std::time::Duration,
 ) -> Result<Option<Outgoing>> {
+    // Play whose pins this device owes, or that a key held in memory alone
+    // signed, stays here, while the sync goes on and takes the other's.
+    if !crate::integrity::ledger::may_share()? {
+        return Ok(None);
+    }
     let dir = auto::for_paired(db, asset_manager, app_context, min_age)?;
     let manifest = fs::read(dir.join(BACKUP_MANIFEST_FILE))
         .map_err(|error| failed("could not read the backup's manifest", error))?;

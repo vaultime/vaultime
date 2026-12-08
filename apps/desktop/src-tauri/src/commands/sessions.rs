@@ -168,6 +168,7 @@ pub fn trim_session(
     ended_at: String,
     reason: String,
 ) -> Result<Session, VaultimeError> {
+    crate::integrity::ledger::read_key_for_player(&db)?;
     corrections::trim_session(&db, &session_id, &ended_at, &reason)
 }
 
@@ -188,6 +189,7 @@ pub fn discard_session(
     session_id: String,
     reason: String,
 ) -> Result<Session, VaultimeError> {
+    crate::integrity::ledger::read_key_for_player(&db)?;
     corrections::discard_session(&db, &session_id, &reason)
 }
 
@@ -223,6 +225,7 @@ pub fn add_manual_session(
     reason: String,
     launcher: Option<String>,
 ) -> Result<Session, VaultimeError> {
+    crate::integrity::ledger::read_key_for_player(&db)?;
     corrections::add_manual_session_here(
         &db,
         &game_id,

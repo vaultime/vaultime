@@ -25,11 +25,12 @@ use crate::secure_storage::{self, quietly};
 /// What a start found of this PC's key.
 struct Loaded {
     current: String,
-    key: SigningKey,
+    key: Option<SigningKey>,
     earlier: Vec<String>,
     seeds: HashMap<String, SigningKey>,
     kept: Kept,
     unbegun: bool,
+    owes: bool,
     pending: Option<String>,
 }
 
@@ -42,6 +43,7 @@ impl Loaded {
             kept: self.kept,
             pending: self.pending.clone(),
             unbegun: self.unbegun,
+            owes: self.owes,
         }
     }
 }
@@ -51,9 +53,9 @@ impl Loaded {
 /// device id its ledger names. Backups leave the store and the binding out,
 /// so the key stays on this PC.
 ///
-/// A store that does not answer without asking stops the start, unless a
-/// key file of an older Vaultime still holds the key. A store that answers
-/// without the key lost it, and the PC goes on under a
+/// A store that does not answer without asking leaves the key waiting, and
+/// the PC records with owed pins until it reads, see `super::waiting`. A
+/// store that answers without the key lost it, and the PC goes on under a
 /// new one without a handover, as nothing that could sign one is left. The
 /// key files of an older Vaultime move into the store, and go at a later
 /// start once the store still holds every key, the only proof at hand that
@@ -83,6 +85,8 @@ pub fn load_key(app_dir: &Path, device_id: &str) -> Result<()> {
         key_before: !loaded.unbegun,
         made_now: loaded.unbegun,
         kept: loaded.kept,
+        owed: Vec::new(),
+        owes: loaded.owes,
     });
     Ok(())
 }
@@ -162,9 +166,10 @@ fn migrate(
             .map(|key| (public_of(key), key.clone()))
             .collect(),
         current,
-        key,
+        key: Some(key),
         kept,
         unbegun,
+        owes: false,
         pending: None,
     };
     // The files still hold every key, so the next start tries again.
@@ -174,15 +179,19 @@ fn migrate(
     Ok(loaded)
 }
 
-/// A new key, kept in the credential store where it takes it quietly, and
-/// in the key file on a machine without a store, after the keys restores
-/// replaced, `earlier`. A locked store stops the start, as the key has to
-/// outlast this run.
+/// A new key, kept in the credential store where it takes it quietly, held
+/// in memory alone where the store is locked, and in the key file on a
+/// machine without a store, after the keys restores replaced, `earlier`.
 fn fresh(app_dir: &Path, earlier: Vec<String>, unbegun: bool) -> Result<Loaded> {
     let key = SigningKey::from_bytes(&random_seed()?);
     let kept = match quietly(|| store_seed(&key)) {
         Ok(()) => Kept::Store,
-        Err(error) if error.kind() == "locked" => return Err(error),
+        Err(error) if error.kind() == "locked" => {
+            warn!(
+                "the credential store is locked, so the new ledger key waits in memory until it opens"
+            );
+            Kept::Memory
+        }
         Err(error) => {
             warn!("no credential store took the new ledger key, so its file keeps it: {error}");
             Kept::File
@@ -190,20 +199,23 @@ fn fresh(app_dir: &Path, earlier: Vec<String>, unbegun: bool) -> Result<Loaded> 
     };
     let loaded = Loaded {
         current: public_of(&key),
-        key,
+        key: Some(key),
         earlier,
         seeds: HashMap::new(),
         kept,
         unbegun,
+        owes: false,
         pending: None,
     };
     // The binding first: a key file without one reads as an older
     // Vaultime's key, whose ledger began.
     binding::write(app_dir, &loaded.binding())?;
-    if loaded.kept == Kept::File {
+    if loaded.kept == Kept::File
+        && let Some(key) = &loaded.key
+    {
         replace_private(
             &app_dir.join(DEVICE_KEY_FILE),
-            &hex::encode(&loaded.key.to_bytes()),
+            &hex::encode(&key.to_bytes()),
         )?;
     }
     Ok(loaded)
@@ -216,6 +228,24 @@ fn from_binding(app_dir: &Path, found: Binding) -> Result<Loaded> {
         read_optional(&app_dir.join(DEVICE_KEY_FILE))?.and_then(|saved| key_from(&saved, None));
     let file_key = current_in_files(app_dir, &found, in_file)?;
     let mut loaded = match found.kept {
+        Kept::Memory => {
+            // The store may have taken it as the run before closed, before
+            // the binding said so.
+            if let Some(key) = quietly(|| secure_storage::load_ledger_key(&found.current))
+                .ok()
+                .flatten()
+                .and_then(|saved| key_from(&saved, Some(&found.current)))
+            {
+                let loaded = held(&found, Some(key));
+                binding::write(app_dir, &loaded.binding())?;
+                loaded
+            } else {
+                warn!(
+                    "the ledger key of an earlier run never reached the credential store, so a new one begins"
+                );
+                fresh(app_dir, found.earlier.clone(), found.unbegun)?
+            }
+        }
         Kept::File => match file_key {
             Some(key) => migrate(
                 app_dir,
@@ -230,7 +260,7 @@ fn from_binding(app_dir: &Path, found: Binding) -> Result<Loaded> {
             Ok(saved) => match saved.and_then(|saved| key_from(&saved, Some(&found.current))) {
                 Some(key) => {
                     finish_move(app_dir, &found);
-                    held(&found, key)
+                    held(&found, Some(key))
                 }
                 // The store answers without the key, which a file from
                 // before the move may still hold.
@@ -250,19 +280,22 @@ fn from_binding(app_dir: &Path, found: Binding) -> Result<Loaded> {
                     warn!(
                         "the credential store did not answer, so the key file signs for now: {error}"
                     );
-                    let mut loaded = held(&found, key);
+                    let mut loaded = held(&found, Some(key));
                     loaded.seeds = read_previous(app_dir)?
                         .into_iter()
                         .map(|key| (public_of(&key), key))
                         .collect();
                     loaded
                 }
-                // Nothing but a store that asks has the key.
-                None => return Err(error),
+                None => waiting(app_dir, &found, &error),
             },
         },
     };
-    if loaded.pending != pending {
+    // Pins a run before owed are signed late, also by a key that replaced
+    // a lost one.
+    let owes = found.owes && !loaded.owes;
+    loaded.owes |= owes;
+    if loaded.pending != pending || owes {
         loaded.pending = pending;
         if let Err(error) = binding::write(app_dir, &loaded.binding()) {
             warn!("the key binding is written again at the next start: {error}");
@@ -303,8 +336,8 @@ fn current_in_files(
     Ok(Some(current))
 }
 
-/// The key the binding `found` names, `key`, kept in the store.
-fn held(found: &Binding, key: SigningKey) -> Loaded {
+/// The key the binding `found` names, held, or waiting without `key`.
+fn held(found: &Binding, key: Option<SigningKey>) -> Loaded {
     Loaded {
         current: found.current.clone(),
         key,
@@ -312,8 +345,26 @@ fn held(found: &Binding, key: SigningKey) -> Loaded {
         seeds: HashMap::new(),
         kept: Kept::Store,
         unbegun: found.unbegun,
+        owes: found.owes,
         pending: found.pending.clone(),
     }
+}
+
+/// The key the binding `found` names, waiting for a store that did not
+/// answer without asking. The binding notes that this run may owe pins, so
+/// the first run that holds the key signs what this one could not.
+fn waiting(app_dir: &Path, found: &Binding, error: &VaultimeError) -> Loaded {
+    warn!("this PC's ledger key waits for the credential store: {error}");
+    let loaded = Loaded {
+        owes: true,
+        ..held(found, None)
+    };
+    if !found.owes
+        && let Err(error) = binding::write(app_dir, &loaded.binding())
+    {
+        warn!("the key binding does not note the owed pins: {error}");
+    }
+    loaded
 }
 
 /// A key the store or its file no longer holds, while they answer: a new
@@ -419,7 +470,7 @@ mod tests {
 
     /// The key this PC holds now and where it is kept.
     fn loaded() -> (Option<SigningKey>, String, Kept) {
-        with_identity(|pc| (Some(pc.key.clone()), pc.current.clone(), pc.kept)).unwrap()
+        with_identity(|pc| (pc.key.clone(), pc.current.clone(), pc.kept)).unwrap()
     }
 
     /// A folder of an older Vaultime with its key files.
@@ -442,7 +493,7 @@ mod tests {
         assert_eq!(kept, Kept::Store);
         assert_eq!(stored(&current), key.as_ref().map(seed_of));
         let found = bound(&dir);
-        assert!(found.unbegun);
+        assert!(found.unbegun && !found.owes);
         assert_eq!(found.marker, binding::marker(&current));
         assert!(!dir.join(DEVICE_KEY_FILE).exists());
         // The next start goes on with it.
@@ -452,13 +503,20 @@ mod tests {
     }
 
     #[test]
-    fn locked_store_stops_first_start() {
+    fn locked_store_holds_in_memory() {
         let dir = folder();
         secure_storage::lock_quietly(true);
-        let stopped = load_key(&dir, "pc");
+        load_key(&dir, "pc").unwrap();
+        let (key, first, kept) = loaded();
+        assert!(key.is_some());
+        assert_eq!(kept, Kept::Memory);
+        assert!(!dir.join(DEVICE_KEY_FILE).exists());
+        // Closed before the store took it, the key is gone for good.
         secure_storage::lock_quietly(false);
-        assert_eq!(stopped.unwrap_err().kind(), "locked");
-        assert!(binding::read(&dir).unwrap().is_none());
+        load_key(&dir, "pc").unwrap();
+        let (_, second, kept) = loaded();
+        assert_ne!(second, first);
+        assert_eq!(kept, Kept::Store);
         act_as(None);
     }
 
@@ -540,20 +598,70 @@ mod tests {
         load_key(&dir, "pc").unwrap();
         assert_eq!(loaded().0.map(|key| public_of(&key)), Some(public_of(&key)));
         assert!(dir.join(DEVICE_KEY_FILE).exists());
+        assert!(!bound(&dir).owes);
         act_as(None);
     }
 
     #[test]
-    fn locked_store_stops_start() {
+    fn locked_store_waits() {
         let dir = folder();
         load_key(&dir, "pc").unwrap();
         let current = loaded().1;
         secure_storage::forget_held();
         secure_storage::lock_quietly(true);
-        let stopped = load_key(&dir, "pc");
+        load_key(&dir, "pc").unwrap();
+        let (key, waits_for, kept) = loaded();
+        assert!(key.is_none());
+        assert_eq!((waits_for, kept), (current.clone(), Kept::Store));
+        assert!(bound(&dir).owes);
+        assert_eq!(super::super::key_id().unwrap(), current);
+        act_as(None);
+    }
+
+    #[test]
+    fn waiting_first_key_stays_unbegun() {
+        let dir = folder();
+        load_key(&dir, "pc").unwrap();
+        secure_storage::forget_held();
+        secure_storage::lock_quietly(true);
+        load_key(&dir, "pc").unwrap();
+        let db = crate::db::connection::Database::open_in_memory().unwrap();
+        db.with_transaction(super::super::open)
+            .unwrap()
+            .keep()
+            .unwrap();
+        assert!(bound(&dir).unbegun);
         secure_storage::lock_quietly(false);
-        assert_eq!(stopped.unwrap_err().kind(), "locked");
-        assert_eq!(bound(&dir).current, current);
+        act_as(None);
+    }
+
+    #[test]
+    fn memory_key_found_in_store() {
+        let dir = folder();
+        let key = test_pc("memory").0;
+        // The store took the key as the run closed, before the binding said so.
+        bind(&dir, &key, &[], Kept::Memory, None);
+        secure_storage::store_ledger_key(&public_of(&key), &seed_of(&key)).unwrap();
+        load_key(&dir, "pc").unwrap();
+        assert_eq!(loaded().1, public_of(&key));
+        assert_eq!(loaded().2, Kept::Store);
+        assert_eq!(bound(&dir).kept, Kept::Store);
+        act_as(None);
+    }
+
+    #[test]
+    fn lost_key_keeps_owed_pins() {
+        let dir = folder();
+        let key = test_pc("waited").0;
+        bind(&dir, &key, &[], Kept::Store, None);
+        let mut found = bound(&dir);
+        found.owes = true;
+        binding::write(&dir, &found).unwrap();
+        // The store answers without the key a run that waited left.
+        load_key(&dir, "pc").unwrap();
+        assert_ne!(loaded().1, public_of(&key));
+        assert!(bound(&dir).owes);
+        assert!(with_identity(|pc| pc.owes).unwrap());
         act_as(None);
     }
 
@@ -614,6 +722,7 @@ mod tests {
                 kept,
                 pending: pending.map(public_of),
                 unbegun: false,
+                owes: false,
             },
         )
         .unwrap();

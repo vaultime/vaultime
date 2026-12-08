@@ -3,36 +3,74 @@
 
 import { useEffect, useState } from "react";
 import { PageRow, PageSection } from "@/components/layout/Page";
+import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { useCloudSession } from "@/features/cloud/cloud-context";
-import { DEVICE_NAME_MAX_CHARS } from "@/lib/constants";
+import { DEVICE_NAME_MAX_CHARS, LEDGER_KEY_CHANGED_EVENT } from "@/lib/constants";
 import { ledgerSentence } from "@/lib/sentences";
 import * as api from "@/lib/tauri";
 import { formatCalendarDay } from "@/lib/time";
-import type { ThisPc } from "@/lib/types";
+import type { LedgerKeyState, ThisPc } from "@/lib/types";
 import { describeError, logFailure } from "@/lib/utils";
-import { ANY_DEVICE, DEVICE } from "@/lib/platform";
+import { ANY_DEVICE, DEVICE, listen } from "@/lib/platform";
+
+/** Where the key of this device's ledger stands, in a sentence, none while all is well. */
+function keySentence(state: LedgerKeyState): string | null {
+  switch (state) {
+    case "waiting":
+      return `This ${DEVICE}'s credential store is locked, so its ledger signs the play recorded since once it opens. Until then nothing goes to your other devices or the cloud.`;
+    case "unkept":
+      return `The credential store did not take this ${DEVICE}'s new key yet, so its play stays here until it does.`;
+    case "in_file":
+      return `No credential store answered, so this ${DEVICE} keeps its key in a file next to its data until one does.`;
+    case "ready":
+      return null;
+  }
+}
 
 /** The name of this PC and what its ledger vouches for. */
 export function ThisPcSection({ onError }: { onError: (message: string | null) => void }) {
   const [pc, setPc] = useState<ThisPc | null>(null);
   const [name, setName] = useState("");
+  const [busy, setBusy] = useState(false);
+  // Offered once Unlock did not open the store, for a store that lost the key or no longer opens.
+  const [stillLocked, setStillLocked] = useState(false);
   const { account, describeDevice } = useCloudSession();
 
   useEffect(() => {
     let cancelled = false;
-    api
-      .getThisPc()
-      .then((next) => {
-        if (cancelled) return;
-        setPc(next);
-        setName(next.name);
-      })
-      .catch((error) => onError(describeError(error)));
+    const load = () =>
+      api
+        .getThisPc()
+        .then((next) => {
+          if (cancelled) return;
+          setPc(next);
+          setName((typed) => typed || next.name);
+        })
+        .catch((error) => onError(describeError(error)));
+    void load();
+    // The key may read by itself, as when another program unlocked the store.
+    const stop = listen(LEDGER_KEY_CHANGED_EVENT, () => void load());
     return () => {
       cancelled = true;
+      stop.then((unlisten) => unlisten()).catch(() => {});
     };
   }, [onError]);
+
+  async function readKey(step: () => Promise<ThisPc>) {
+    setBusy(true);
+    onError(null);
+    try {
+      const next = await step();
+      setPc(next);
+      setStillLocked(next.key === "waiting");
+    } catch (error) {
+      setStillLocked(true);
+      onError(describeError(error));
+    } finally {
+      setBusy(false);
+    }
+  }
 
   async function saveName() {
     if (!pc) return;
@@ -53,6 +91,7 @@ export function ThisPcSection({ onError }: { onError: (message: string | null) =
 
   if (!pc) return null;
   const sound = !pc.ledger.broken && pc.ledger.missing_sessions === 0;
+  const keyHint = keySentence(pc.key);
   return (
     <PageSection title={`This ${DEVICE}`} description="Helps you notice sessions changed or removed outside Vaultime.">
       <PageRow label="Name" htmlFor="pc-name" hint={`How this ${DEVICE} shows up on your other ${ANY_DEVICE}s.`} field>
@@ -77,6 +116,29 @@ export function ThisPcSection({ onError }: { onError: (message: string | null) =
           <span className="text-soft">{pc.ledger.broken ? "Changed" : sound ? "In order" : "Sessions missing"}</span>
         </span>
       </PageRow>
+      {keyHint && (
+        <PageRow
+          label="Key"
+          hint={
+            stillLocked
+              ? `${keyHint} If the store lost the key or no longer opens, sign with a new key. Your other devices then ask you once to confirm it.`
+              : keyHint
+          }
+        >
+          {(pc.key === "waiting" || pc.key === "unkept") && (
+            <span className="flex flex-wrap justify-end gap-2">
+              <Button variant="outline" size="sm" disabled={busy} onClick={() => void readKey(api.unlockLedgerKey)}>
+                Unlock
+              </Button>
+              {stillLocked && pc.key === "waiting" && (
+                <Button variant="outline" size="sm" disabled={busy} onClick={() => void readKey(api.signWithNewKey)}>
+                  Sign with a new key
+                </Button>
+              )}
+            </span>
+          )}
+        </PageRow>
+      )}
     </PageSection>
   );
 }

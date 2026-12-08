@@ -59,8 +59,11 @@ fn message(side: Side, device_id: &str, keys: &[String], exchange: &[u8]) -> Str
 }
 
 /// This device's proofs of its claim, by its key and every earlier key it
-/// keeps. The keys of a PC it took over have no private half here.
+/// keeps. The keys of a PC it took over have no private half here. None
+/// while its key is not kept where the next start finds it, see
+/// `waiting::ensure_shareable`, as the other device would trust it.
 pub fn prove(side: Side, device_id: &str, keys: &[String], exchange: &[u8]) -> Result<Vec<Proof>> {
+    super::waiting::ensure_shareable()?;
     Ok(
         identity::sign_all(message(side, device_id, keys, exchange).as_bytes())?
             .into_iter()

@@ -68,6 +68,13 @@ test("timer for play away", async ({ page }, info) => {
   await checkPage(page, info, withState("/library", "mock=unplayed&away=1"), "All games", sizes, { phone: false, gate: true });
 });
 
+// The key row of Settings, This PC, while the ledger's key waits for the
+// credential store, in the smallest window at each text size.
+test("ledger key that waits", async ({ page }, info) => {
+  const sizes = [DESKTOP_SIZES[0], ...DESKTOP_TEXT_SCALES.map((textScale) => ({ ...DESKTOP_SIZES[0], textScale }))];
+  await checkPage(page, info, withState("/settings", `${DESKTOP_STATES[0]}&key=waiting`), "Appearance", sizes, { phone: false, gate: true });
+});
+
 // The smallest free window and the compact preset squeeze a dialog most, and
 // the smallest at the largest text even more.
 const SQUEEZING = ["free minimum", "compact"];

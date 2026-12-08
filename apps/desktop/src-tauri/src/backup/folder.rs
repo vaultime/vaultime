@@ -409,9 +409,12 @@ thread_local! {
 /// another one since the backup was picked, whose folder there takes only
 /// its own, and only once this PC holds something of the player's own, as
 /// one holding nothing has nothing for the others yet. Both are read under
-/// the ledger lock, which a takeover holds, so none lands between them.
+/// the ledger lock, which a takeover holds, so none lands between them. A
+/// PC whose key waits for the credential store copies nothing and says so,
+/// as its newest play lacks its pins.
 fn holds_own_backup(db: &Database, manifest: &LocalBackupManifest) -> Result<bool> {
     let _ledger = super::ledger_moves(db);
+    ledger::ensure_shareable()?;
     #[cfg(test)]
     if let Some(meanwhile) = CHECKING.with(std::cell::RefCell::take) {
         meanwhile();

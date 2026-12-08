@@ -1322,3 +1322,238 @@ fn a_backup_comes_after_the_entry_of_its_key_and_past_it_for_a_key_signed_with_b
     };
     assert!(!after(&[other, forked]));
 }
+
+/// Whether the late pins of a session say this run held their hashes.
+fn late_held(db: &Database, session: &str) -> Vec<bool> {
+    db.with_conn(|conn| {
+        let mut stmt = conn.prepare(
+            "SELECT json_extract(payload_json, '$.held') FROM ledger_entries
+             WHERE session_id = ?1 AND entry_type = 'pinned_late' ORDER BY rowid",
+        )?;
+        let rows = stmt.query_map([session], |row| row.get(0))?;
+        rows.collect::<rusqlite::Result<_>>().map_err(map_db)
+    })
+    .unwrap()
+}
+
+#[test]
+fn owed_pins_sign_late() {
+    act_as(Some(&test_pc(DEVICE)));
+    let (db, game) = setup();
+    let_key_wait();
+    let session = recording(|| played(&db, &game));
+    assert!(pinned_types(&db, &session).is_empty());
+    assert_eq!(problem(&db, &session), None);
+    assert!(!may_share().unwrap());
+    // Nothing else signs while the key waits.
+    let refused = db.with_conn(|conn| record_removed(conn, &session, "gone"));
+    assert_eq!(refused.unwrap_err().kind(), "locked");
+    assert_eq!(read_key(&db, false).unwrap(), KeyState::Ready);
+    // A session that started while the key waited names no pin interval,
+    // so its checkpoints go unpinned.
+    assert_eq!(
+        pinned_as(&db, &session, ENTRY_PINNED_LATE),
+        ["started", "ended"]
+    );
+    assert_eq!(late_held(&db, &session), [true, true]);
+    assert_eq!(problem(&db, &session), None);
+    assert!(may_share().unwrap());
+    act_as(None);
+}
+
+#[test]
+fn new_key_for_unbegun_ledger_carries() {
+    act_as(Some(&test_pc(DEVICE)));
+    let db = Database::open_in_memory().unwrap();
+    devices::ensure_device(&db, DEVICE, "linux", "0.0.0").unwrap();
+    let game = add_game(&db, "Game");
+    // Play from before ledgers, on a first start whose key waits unbegun.
+    let session = played(&db, &game);
+    db.with_conn(|conn| {
+        conn.execute("DELETE FROM ledger_entries", [])
+            .map_err(map_db)
+    })
+    .unwrap();
+    super::identity::with_identity(|pc| {
+        pc.made_now = true;
+        pc.key_before = false;
+    })
+    .unwrap();
+    let_key_wait();
+    begin_anew(&db, true).unwrap();
+    // Its ledger began as a first start's, with the session carried.
+    assert_eq!(problem(&db, &session), None);
+    act_as(None);
+}
+
+#[test]
+fn unkept_key_shares_nothing() {
+    act_as(Some(&test_pc(DEVICE)));
+    let (db, _) = setup();
+    // A key no store took yet, as on a first start with a locked store.
+    super::identity::with_identity(|pc| pc.kept = super::binding::Kept::Memory).unwrap();
+    assert_eq!(ensure_shareable().unwrap_err().kind(), "locked");
+    let proved = prove(Side::Pc, DEVICE, &[], b"exchange");
+    assert_eq!(proved.unwrap_err().kind(), "locked");
+    // Once the store takes it, it shares.
+    share_as_player(&db).unwrap();
+    assert_eq!(key_state().unwrap(), KeyState::Ready);
+    assert_eq!(prove(Side::Pc, DEVICE, &[], b"exchange").unwrap().len(), 1);
+    act_as(None);
+}
+
+#[test]
+fn checkpoints_pinned_after_key_reads() {
+    act_as(Some(&test_pc(DEVICE)));
+    let (db, game) = setup();
+    let_key_wait();
+    let session = recording(|| {
+        let session = sessions::create_session(&db, &game, DEVICE).unwrap();
+        checkpoint_at(&db, &session.id, 30);
+        session.id
+    });
+    assert_eq!(read_key(&db, false).unwrap(), KeyState::Ready);
+    // The first checkpoint once the key read names the interval and is
+    // pinned, as are those in each new stretch of it.
+    let interval = CHECKPOINT_PIN_INTERVAL_SECS;
+    for at in [60, interval + 60, 2 * interval + 60] {
+        checkpoint_at(&db, &session, at);
+    }
+    assert_eq!(
+        pinned_types(&db, &session),
+        ["heartbeat", "heartbeat", "heartbeat"]
+    );
+    assert_eq!(problem(&db, &session), None);
+    // A recovery caps it again from the newest pinned checkpoint.
+    let limit = db
+        .with_conn(|conn| {
+            let events = integrity::load_session_events(conn, &session)?;
+            own_tail_limit(conn, &session, &events)
+        })
+        .unwrap()
+        .unwrap();
+    assert_eq!(limit.interval_ms, interval * 1_000);
+    act_as(None);
+}
+
+#[test]
+fn edit_before_late_pin() {
+    act_as(Some(&test_pc(DEVICE)));
+    let (db, game) = setup();
+    let_key_wait();
+    let session = recording(|| played(&db, &game));
+    lengthen_end(&db, &session);
+    assert_eq!(problem(&db, &session).as_deref(), Some("ledger_mismatch"));
+    read_key(&db, false).unwrap();
+    assert_eq!(problem(&db, &session).as_deref(), Some("ledger_mismatch"));
+    act_as(None);
+}
+
+#[test]
+fn locked_read_keeps_waiting() {
+    act_as(Some(&test_pc(DEVICE)));
+    let (db, game) = setup();
+    let_key_wait();
+    let session = recording(|| played(&db, &game));
+    crate::secure_storage::lock_quietly(true);
+    assert_eq!(read_key(&db, false).unwrap(), KeyState::Waiting);
+    assert!(pinned_as(&db, &session, ENTRY_PINNED_LATE).is_empty());
+    // The player's read may let the store ask.
+    assert_eq!(read_key(&db, true).unwrap(), KeyState::Ready);
+    assert_eq!(pinned_as(&db, &session, ENTRY_PINNED_LATE).len(), 2);
+    crate::secure_storage::lock_quietly(false);
+    act_as(None);
+}
+
+#[test]
+fn restart_signs_left_play() {
+    act_as(Some(&test_pc(DEVICE)));
+    let (db, game) = setup();
+    let_key_wait();
+    let session = recording(|| played(&db, &game));
+    let start = db
+        .with_conn(|conn| integrity::load_session_events(conn, &session))
+        .unwrap()
+        .remove(0);
+    assert!(start.payload_json.contains(waiting::SIGNED_LATER_FIELD));
+    assert!(!start.payload_json.contains(CHECKPOINT_PIN_FIELD));
+    // Closed before the key read: a new run holds the key, not the hashes.
+    identity::with_identity(|pc| pc.owed.clear()).unwrap();
+    let key = identity::signing_key().unwrap_err();
+    assert_eq!(key.kind(), "locked");
+    assert_eq!(problem(&db, &session), None);
+    read_key(&db, false).unwrap();
+    assert_eq!(pinned_as(&db, &session, ENTRY_PINNED_LATE), ["ended"]);
+    assert_eq!(late_held(&db, &session), [false]);
+    assert_eq!(problem(&db, &session), None);
+    act_as(None);
+}
+
+#[test]
+fn recovery_while_waiting_keeps_time() {
+    act_as(Some(&test_pc(DEVICE)));
+    let (db, game) = setup();
+    // Pinned until a crash, then recovered by a start whose key waits.
+    let seconds = CHECKPOINT_PIN_INTERVAL_SECS + 120;
+    let session = crashed_after(&db, &game, seconds);
+    let_key_wait();
+    let recovered =
+        recording(|| sessions::recover_session(&db, &session, "startup_orphan_cleanup").unwrap());
+    assert_eq!(recovered.runtime_ms, seconds * 1_000);
+    assert_eq!(problem(&db, &session), None);
+    // Closed before the key read, the next run signs the recovery late.
+    identity::with_identity(|pc| pc.owed.clear()).unwrap();
+    read_key(&db, false).unwrap();
+    assert_eq!(pinned_as(&db, &session, ENTRY_PINNED_LATE), ["recovered"]);
+    assert_eq!(problem(&db, &session), None);
+    act_as(None);
+}
+
+#[test]
+fn rolled_back_pin_dropped() {
+    act_as(Some(&test_pc(DEVICE)));
+    let (db, game) = setup();
+    let_key_wait();
+    let undone = recording(|| {
+        db.with_transaction(|conn| {
+            let session = uuid::Uuid::new_v4().to_string();
+            conn.execute(
+                "INSERT INTO sessions (id, game_id, device_id, started_at_wall, runtime_ms,
+                     elapsed_monotonic_ms, active_ms, idle_ms, integrity_status, closed_cleanly)
+                 VALUES (?1, ?2, ?3, ?4, 0, 0, 0, 0, 'local', 0)",
+                rusqlite::params![session, game, DEVICE, integrity::now_timestamp()],
+            )
+            .map_err(map_db)?;
+            integrity::append_session_event(
+                conn,
+                &session,
+                "started",
+                &integrity::now_timestamp(),
+                Some(0),
+                "{}",
+            )?;
+            Err::<(), _>(crate::error::VaultimeError::Tracking("undone".into()))
+        })
+    });
+    assert!(undone.is_err());
+    assert!(identity::with_identity(|pc| pc.owed.is_empty()).unwrap());
+    act_as(None);
+}
+
+#[test]
+fn new_key_signs_owed_play() {
+    act_as(Some(&test_pc(DEVICE)));
+    let (db, game) = setup();
+    let old = key_id().unwrap();
+    let_key_wait();
+    let session = recording(|| played(&db, &game));
+    assert_eq!(begin_anew(&db, true).unwrap(), KeyState::Ready);
+    let new = key_id().unwrap();
+    assert_ne!(new, old);
+    assert!(own_keys().unwrap().contains(&old));
+    assert_eq!(pinned_as(&db, &session, ENTRY_PINNED_LATE).len(), 2);
+    assert_eq!(problem(&db, &session), None);
+    // Nothing that could sign a handover was left.
+    assert_eq!(handed_over_to(&db, &new), None);
+    act_as(None);
+}

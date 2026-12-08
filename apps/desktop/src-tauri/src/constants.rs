@@ -505,6 +505,14 @@ pub const PAIRING_CHANGED_EVENT: &str = "pairing-changed";
 /// Event the core sends once it read the cloud sign-in as the window came
 /// in front. Same as `CLOUD_SIGN_IN_READ_EVENT` in `lib/constants.ts`.
 pub const CLOUD_SIGN_IN_READ_EVENT: &str = "cloud-sign-in-read";
+/// Event the core sends when the key of this device's ledger changed where
+/// it stands, as once it read after waiting for the credential store. Same
+/// as `LEDGER_KEY_CHANGED_EVENT` in `lib/constants.ts`.
+pub const LEDGER_KEY_CHANGED_EVENT: &str = "ledger-key-changed";
+/// How often a ledger key that waits for the credential store, or that it
+/// did not take yet, is read again quietly, so a store another program
+/// unlocks lets it through.
+pub const LEDGER_KEY_RETRY_INTERVAL: Duration = Duration::from_secs(60);
 /// JPEG quality of cached covers, banners and screenshots. Icons stay PNG
 /// for their transparency.
 pub const CACHED_JPEG_QUALITY: u8 = 85;

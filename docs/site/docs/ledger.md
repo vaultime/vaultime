@@ -33,7 +33,15 @@ The ledger begins on the first start of a PC, and a start where it cannot begin 
 
 ## When the credential store is locked
 
-Vaultime reads the key at a start without letting the credential store ask, as nothing should ask for a password before you opened its window. A store that would ask, like a Linux keyring that did not unlock at sign-in, stops the start with a message, unless the key files of an earlier version still hold the key, which then sign until the store opens. Unlock the store and start Vaultime again.
+Vaultime reads the key at a start without letting the credential store ask, as nothing should ask for a password before you opened its window. A store that would ask, like a Linux keyring that did not unlock at sign-in or a Mac's keychain after an update of the preview, leaves the key waiting. Tracking goes on all the same: the sessions are written as always and the pins they need wait, with the fingerprints this run wrote, until the key reads. Vaultime reads it again quietly every minute and when its window comes to the front, so a keyring another program unlocks lets it through.
+
+Settings, This PC says the store is locked. **Unlock** reads the key as you asked, which may let the store ask for its password. Once the key reads, the waiting pins go in, and an event changed meanwhile no longer matches them and turns Suspicious. Until then nothing goes to your other devices, the sync folder or the cloud, and backups of other devices are not merged by themselves, so no other device sees play without its pins. A merge, restore or correction you start reads the key as you asked first.
+
+A new key that a locked store did not take yet, as on a first start, is held in memory alone. It signs the play of this PC, but nothing goes to your other devices, the sync folder or the cloud, also when you start it, and no pairing or join code shows it to another device, until the store takes it, by itself or with **Unlock**. A start before that makes another key, which no other device saw.
+
+When Unlock does not open the store, as after the keyring was removed or its password forgotten, **Sign with a new key** lets the ledger go on under a new key. The waiting play is signed with it. Nothing that could sign a handover is left, so your other devices ask you once to confirm the new key.
+
+Should Vaultime close before the key read, the next run that reads it signs the sessions recorded meanwhile at the state it finds them. They keep the Local label with the note "signed after a restart", as nothing on the PC tells them from sessions added outside Vaultime while the store was locked. Sessions that began while the key waited name no pin interval, so a crash before it reads keeps their recorded time instead of cutting it. The first checkpoint of such a session once the key read names it, so from then on its checkpoints are pinned every five minutes and a crash counts it at most five minutes past the last pin, as any other session.
 
 ## Checking the ledger
 
@@ -65,6 +73,7 @@ Changed
 > The ledger shows changes. It does not prevent them, and it is no proof for anyone else.
 
 - Someone with your PC can rewrite the history and the ledger together, and nothing will look wrong. On Windows and Linux any program you run can read the key while the credential store is open, as neither store checks who asks. The store keeps the key out of copies of the data folder and out of backups other tools make.
+- Sessions recorded while the key waited and signed only after a restart are vouched for as they were found then.
 - Removing the newest sessions together with the newest ledger entries leaves a shorter ledger that still checks out.
 - A made up backup of a PC this one has never seen can bring in made up play, since such a PC is taken at its word, see [Several PCs](several-pcs.md#which-sessions-count).
 - Up to five minutes past the last note the ledger holds can be added to a session that was cut off without anything looking wrong.

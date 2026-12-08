@@ -2,9 +2,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use super::identity::own_keys;
+use super::waiting::{self, Owed};
 use super::{
-    CHECKPOINT_PIN_FIELD, COUNTER_EVENTS, ENTRY_ADOPTED, ENTRY_BEGAN, ENTRY_PINNED, ENTRY_REMOVED,
-    RESTATING_EVENTS,
+    CHECKPOINT_PIN_FIELD, COUNTER_EVENTS, ENTRY_ADOPTED, ENTRY_BEGAN, ENTRY_PINNED,
+    ENTRY_PINNED_LATE, ENTRY_REMOVED, RESTATING_EVENTS,
 };
 use super::{append, ledger_error};
 use crate::db::models::SessionEvent;
@@ -13,8 +14,9 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 
-/// Pins a session's chain at an event just appended. See
-/// `pins_checkpoint` for the checkpoints it pins.
+/// Pins a session's chain at an event just appended, or owes the pin while
+/// the key waits, see `waiting::owe`. See `pins_checkpoint` for the
+/// checkpoints it pins.
 pub(crate) fn pin(
     conn: &Connection,
     session_id: &str,
@@ -22,6 +24,9 @@ pub(crate) fn pin(
     hash: &str,
     event_type: &str,
 ) -> Result<()> {
+    if waiting::owe(session_id, sequence, hash, event_type)? {
+        return Ok(());
+    }
     append(
         conn,
         ENTRY_PINNED,
@@ -30,25 +35,20 @@ pub(crate) fn pin(
     )
 }
 
-/// Whether a checkpoint about to be appended with `runtime_ms` gets pinned:
-/// when its session's start names a pin interval and the checkpoint's
-/// runtime lies in another stretch of it than the start or checkpoint before
-/// it. The newest pinned checkpoint then always lies less than one interval
-/// behind the newest one.
+/// Whether a checkpoint about to be appended with `runtime_ms` and
+/// `payload_json` gets pinned: when its session names a pin interval, see
+/// `interval_of`, and the checkpoint's runtime lies in another stretch of it
+/// than the start or checkpoint before it, or when it is the first to name
+/// one. The newest pinned checkpoint then always lies less than one
+/// interval behind the newest one.
 pub(crate) fn pins_checkpoint(
     conn: &Connection,
     session_id: &str,
     runtime_ms: Option<i64>,
+    payload_json: &str,
 ) -> Result<bool> {
-    let start: Option<String> = conn
-        .prepare_cached(
-            "SELECT payload_json FROM session_events
-             WHERE session_id = ?1 AND sequence = 1 AND event_type = 'started'",
-        )
-        .and_then(|mut stmt| stmt.query_row([session_id], |row| row.get(0)).optional())
-        .map_err(ledger_error)?;
-    let Some(interval_ms) = start.as_deref().and_then(interval_in_start) else {
-        return Ok(false);
+    let Some(interval_ms) = interval_of(conn, session_id)? else {
+        return Ok(interval_named(payload_json).is_some());
     };
     let previous: Option<Option<i64>> = conn
         .prepare_cached(
@@ -65,8 +65,24 @@ pub(crate) fn pins_checkpoint(
     })
 }
 
-/// The pin interval a session's start names, in milliseconds.
-fn interval_in_start(payload_json: &str) -> Option<i64> {
+/// The pin interval of a session, in milliseconds: the one its start
+/// names, or for a session that began while this PC's key waited, the one
+/// the first checkpoint after the key read names.
+pub(crate) fn interval_of(conn: &Connection, session_id: &str) -> Result<Option<i64>> {
+    let named: Option<String> = conn
+        .prepare_cached(
+            "SELECT payload_json FROM session_events
+             WHERE session_id = ?1 AND event_type IN ('started', 'heartbeat')
+               AND json_extract(payload_json, '$.checkpoint_pin_secs') IS NOT NULL
+             ORDER BY sequence LIMIT 1",
+        )
+        .and_then(|mut stmt| stmt.query_row([session_id], |row| row.get(0)).optional())
+        .map_err(ledger_error)?;
+    Ok(named.as_deref().and_then(interval_named))
+}
+
+/// The pin interval an event's payload names, in milliseconds.
+fn interval_named(payload_json: &str) -> Option<i64> {
     let payload: Value = serde_json::from_str(payload_json).ok()?;
     payload
         .get(CHECKPOINT_PIN_FIELD)?
@@ -90,8 +106,10 @@ fn counters_of(event: &SessionEvent) -> Option<[i64; 3]> {
 
 /// How far a session's time may run past what its pins vouch for: the
 /// counters of its newest event with counters up to the newest pinned one,
-/// when that was, and the interval its start names. None for a session from
-/// before checkpoint pins, whose time counts as recorded.
+/// when that was, and the interval the session names, see `interval_of`.
+/// None for a session from before checkpoint pins, or one that began while
+/// the key waited and has no checkpoint since it read, whose time counts as
+/// recorded.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct TailLimit {
     pub counters: [i64; 3],
@@ -106,7 +124,10 @@ impl TailLimit {
         let first = events
             .first()
             .filter(|event| event.event_type == "started")?;
-        let interval_ms = interval_in_start(&first.payload_json)?;
+        let interval_ms = events
+            .iter()
+            .filter(|event| matches!(event.event_type.as_str(), "started" | "heartbeat"))
+            .find_map(|event| interval_named(&event.payload_json))?;
         let (wall, counters) = events
             .iter()
             .rev()
@@ -182,7 +203,7 @@ fn vouched_through<'a>(
         let Some((sequence, hash)) = pin_point(&payload) else {
             continue;
         };
-        let restating = entry_type == ENTRY_PINNED
+        let restating = (entry_type == ENTRY_PINNED || entry_type == ENTRY_PINNED_LATE)
             && payload
                 .get("event_type")
                 .and_then(Value::as_str)
@@ -210,7 +231,8 @@ pub(super) fn session_pins(conn: &Connection, session_id: &str) -> Result<Vec<St
     let mut stmt = conn
         .prepare_cached(
             "SELECT key_id, entry_type, payload_json FROM ledger_entries
-             WHERE session_id = ?1 AND entry_type IN ('pinned', 'carried', 'adopted')",
+             WHERE session_id = ?1
+               AND entry_type IN ('pinned', 'pinned_late', 'carried', 'adopted')",
         )
         .map_err(ledger_error)?;
     let rows = stmt
@@ -294,13 +316,15 @@ pub(crate) fn pinned_before_a_handover_by(
     }
     let mut pins = conn
         .prepare_cached(
-            "SELECT DISTINCT key_id FROM ledger_entries WHERE session_id = ?1 AND entry_type = ?2",
+            "SELECT DISTINCT key_id FROM ledger_entries
+             WHERE session_id = ?1 AND entry_type IN (?2, ?3)",
         )
         .map_err(ledger_error)?;
     let keys = pins
-        .query_map(params![session_id, ENTRY_PINNED], |row| {
-            row.get::<_, String>(0)
-        })
+        .query_map(
+            params![session_id, ENTRY_PINNED, ENTRY_PINNED_LATE],
+            |row| row.get::<_, String>(0),
+        )
         .map_err(ledger_error)?
         .collect::<rusqlite::Result<Vec<_>>>()
         .map_err(ledger_error)?;
@@ -322,6 +346,81 @@ pub(crate) fn devices_of(
         }
     }
     Ok(devices)
+}
+
+/// Pins the event a session's chain reached while this PC's key waited, at
+/// the hash this run `held` since it wrote it, or at the state found now
+/// after a run that closed before the key read. Either covers the session
+/// from its start, as `carried` and `adopted` do.
+pub(super) fn pin_late(conn: &Connection, owed: &Owed, held: bool) -> Result<()> {
+    append(
+        conn,
+        ENTRY_PINNED_LATE,
+        Some(&owed.session_id),
+        &waiting::late_payload(owed, held),
+    )
+}
+
+/// Pins late the sessions an earlier run that waited for the key recorded
+/// and closed before it read: those of this PC with an event that says its
+/// pin comes later and no pin of its own keys from that event on, at their
+/// newest event as it is now. Returns how many it pinned.
+pub(super) fn pin_left_late(conn: &Connection) -> Result<usize> {
+    let mine = own_keys()?;
+    let marked: Vec<(String, i64)> = {
+        let mut stmt = conn
+            .prepare(&format!(
+                "SELECT e.session_id, MIN(e.sequence) FROM session_events e
+                 JOIN sessions s ON s.id = e.session_id
+                 WHERE s.device_id = ?1 AND e.payload_json LIKE '%{field}%'
+                   AND json_extract(e.payload_json, '$.{field}') = 1
+                 GROUP BY e.session_id",
+                field = waiting::SIGNED_LATER_FIELD
+            ))
+            .map_err(ledger_error)?;
+        let rows = stmt
+            .query_map([super::identity::this_device()?], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })
+            .map_err(ledger_error)?;
+        rows.collect::<rusqlite::Result<_>>()
+            .map_err(ledger_error)?
+    };
+    let mut pinned = 0;
+    for (session_id, from) in marked {
+        let covered = session_pins(conn, &session_id)?
+            .iter()
+            .filter(|(key, _, _)| mine.contains(key))
+            .filter_map(|(_, _, payload)| serde_json::from_str::<Value>(payload).ok())
+            .any(|payload| pin_point(&payload).is_some_and(|(sequence, _)| sequence >= from));
+        if covered {
+            continue;
+        }
+        let newest: Option<(i64, String, String)> = conn
+            .prepare_cached(
+                "SELECT sequence, hash_self, event_type FROM session_events
+                 WHERE session_id = ?1 AND hash_self IS NOT NULL
+                 ORDER BY sequence DESC LIMIT 1",
+            )
+            .and_then(|mut stmt| {
+                stmt.query_row([&session_id], |row| {
+                    Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+                })
+                .optional()
+            })
+            .map_err(ledger_error)?;
+        if let Some((sequence, hash, event_type)) = newest {
+            let owed = Owed {
+                session_id,
+                sequence,
+                hash,
+                event_type,
+            };
+            pin_late(conn, &owed, false)?;
+            pinned += 1;
+        }
+    }
+    Ok(pinned)
 }
 
 /// Notes that the player removed a session, so its absence is explained.

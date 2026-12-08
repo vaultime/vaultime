@@ -92,6 +92,16 @@ export async function renameThisPc(name: string): Promise<ThisPc> {
   return invoke<ThisPc>("rename_this_pc", { name });
 }
 
+/** Reads this PC's ledger key as you asked, which may let the credential store ask to be unlocked, and signs the play that waited for it. */
+export async function unlockLedgerKey(): Promise<ThisPc> {
+  return invoke<ThisPc>("unlock_ledger_key");
+}
+
+/** Lets this PC's ledger go on under a new key while the old one waits for a credential store that lost it or no longer opens. */
+export async function signWithNewKey(): Promise<ThisPc> {
+  return invoke<ThisPc>("sign_with_new_key");
+}
+
 /** Every PC this database knows, this one included. */
 export async function listDevices(): Promise<Device[]> {
   return invoke<Device[]>("list_devices");

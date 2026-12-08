@@ -15,9 +15,8 @@ use super::clock::{self, PhoneClock};
 use super::events::RawUsageEvent;
 use super::stretches::{self, InFront};
 use crate::constants::{
-    CHECKPOINT_PIN_INTERVAL_SECS, USAGE_FIRST_READ_MS, USAGE_JOIN_GAP_MS,
-    USAGE_READ_PACKAGES_SETTING, USAGE_READ_UNTIL_SETTING, USAGE_REREAD_FOLLOWED_MS,
-    USAGE_REREAD_MARGIN_MS,
+    USAGE_FIRST_READ_MS, USAGE_JOIN_GAP_MS, USAGE_READ_PACKAGES_SETTING, USAGE_READ_UNTIL_SETTING,
+    USAGE_REREAD_FOLLOWED_MS, USAGE_REREAD_MARGIN_MS,
 };
 use crate::db::connection::Database;
 use crate::db::repo::settings;
@@ -804,7 +803,7 @@ fn write_session(
         "package": session.package,
         "read_at_wall": wall(now_ms)?,
     });
-    start[integrity::ledger::CHECKPOINT_PIN_FIELD] = json!(CHECKPOINT_PIN_INTERVAL_SECS);
+    integrity::ledger::note_start(&mut start)?;
     if let Some(clock) = clock {
         start[READ_CLOCK_FIELD] = json!(clock);
     }

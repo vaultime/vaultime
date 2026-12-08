@@ -66,6 +66,7 @@ pub fn delete_game(
     asset_manager: State<'_, AssetManager>,
     id: String,
 ) -> Result<bool, VaultimeError> {
+    crate::integrity::ledger::read_key_for_player(&db)?;
     library::delete_game(&db, &asset_manager, &id)
 }
 

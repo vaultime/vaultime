@@ -69,9 +69,17 @@ pub fn begin_if_empty(conn: &Connection, reason: &str) -> Result<Option<usize>> 
 
 /// Readies this PC's ledger at a start: counts the keys its ledgers name as
 /// its own, see `count_own_keys`, and begins the chain of the key it signs
-/// with where that is missing, see `begin_this_key`.
+/// with where that is missing, see `begin_this_key`, or once that key reads
+/// when it waits for the credential store.
 pub fn open(conn: &Connection) -> Result<Begun> {
     count_own_keys(conn)?;
+    if !super::waiting::holds_key()? {
+        return Ok(Begun {
+            carried: None,
+            new_key: None,
+            waits: true,
+        });
+    }
     begin_this_key(conn)
 }
 
@@ -83,6 +91,8 @@ pub struct Begun {
     /// How many sessions it carried, when the ledger began with them.
     pub carried: Option<usize>,
     new_key: Option<NewKey>,
+    /// Whether nothing began, as the key waits for the credential store.
+    waits: bool,
 }
 
 impl Begun {
@@ -90,6 +100,9 @@ impl Begun {
     pub fn keep(self) -> Result<()> {
         if let Some(key) = self.new_key {
             key.keep();
+        }
+        if self.waits {
+            return Ok(());
         }
         note_began()
     }
@@ -221,6 +234,7 @@ pub(crate) fn begin_this_key(conn: &Connection) -> Result<Begun> {
         return Ok(Begun {
             carried: None,
             new_key: Some(key),
+            waits: false,
         });
     }
     let carried = begin_if_empty(conn, "first_start")?;
@@ -234,6 +248,7 @@ pub(crate) fn begin_this_key(conn: &Connection) -> Result<Begun> {
     Ok(Begun {
         carried,
         new_key: None,
+        waits: false,
     })
 }
 

@@ -105,6 +105,7 @@ pub fn merge_sync_backup(
     choices: Vec<GameChoice>,
     trust_new_keys: bool,
 ) -> Result<MergeSummary, VaultimeError> {
+    crate::integrity::ledger::read_key_for_player(&db)?;
     folder::merge_backup(
         &db,
         &asset_manager,
@@ -169,6 +170,7 @@ pub fn restore_sync_backup(
     device_id: String,
     take_over: bool,
 ) -> Result<LocalBackupSummary, VaultimeError> {
+    crate::integrity::ledger::read_key_for_player(&db)?;
     let summary = engine.while_paused(&db, || {
         folder::restore(&db, &asset_manager, &app_context, &device_id, take_over)
     })?;

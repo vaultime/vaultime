@@ -134,6 +134,7 @@ pub fn import_local_backup(
     path: String,
     take_over: bool,
 ) -> Result<LocalBackupSummary, VaultimeError> {
+    crate::integrity::ledger::read_key_for_player(&db)?;
     let summary = engine.while_paused(&db, || {
         backup::packed::unpacked(&app_context.app_dir, Path::new(&path), |backup| {
             backup::import_local_backup(&db, &asset_manager, &app_context, backup, take_over)

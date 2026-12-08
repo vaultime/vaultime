@@ -25,8 +25,9 @@ use std::sync::{Mutex, PoisonError};
 pub(super) struct Identity {
     /// The public half of the key it signs with, in hex.
     pub(super) current: String,
-    /// That key.
-    pub(super) key: SigningKey,
+    /// That key, while this run holds it. None while it waits for the
+    /// credential store, see `super::waiting`.
+    pub(super) key: Option<SigningKey>,
     /// The device id its ledger names, which a takeover changes.
     pub(super) device: String,
     /// Keys it counts as its own besides the current one: the ones it signed
@@ -48,6 +49,11 @@ pub(super) struct Identity {
     pub(super) made_now: bool,
     /// Where the key is kept.
     pub(super) kept: Kept,
+    /// The pins the ledger owes while the key waits, see `super::waiting`.
+    pub(super) owed: Vec<super::waiting::Owed>,
+    /// Whether a run waited for the key and may have left sessions to sign
+    /// late, see `binding::Binding::owes`.
+    pub(super) owes: bool,
 }
 
 impl Identity {
@@ -56,7 +62,7 @@ impl Identity {
     pub(super) fn holding(key: SigningKey, device: String) -> Self {
         Self {
             current: public_of(&key),
-            key,
+            key: Some(key),
             device,
             own: HashSet::new(),
             earlier: Vec::new(),
@@ -65,6 +71,8 @@ impl Identity {
             key_before: false,
             made_now: false,
             kept: Kept::Store,
+            owed: Vec::new(),
+            owes: false,
         }
     }
 
@@ -77,6 +85,7 @@ impl Identity {
             kept: self.kept,
             pending: None,
             unbegun: self.made_now,
+            owes: self.owes,
         }
     }
 }
@@ -351,10 +360,15 @@ pub(super) fn with_identity<T>(f: impl FnOnce(&mut Identity) -> T) -> Result<T> 
     })
 }
 
-/// A test thread that loads a key acts as that PC from then on.
+/// A test thread that loads a key acts as that PC from then on, also
+/// while the key waits, by the key it loaded or the key the binding names.
 #[cfg(test)]
 pub(super) fn install(identity: Identity) {
-    let pc = (identity.key.clone(), identity.device.clone());
+    let key = identity
+        .key
+        .clone()
+        .unwrap_or_else(|| SigningKey::from_bytes(&random_seed().unwrap()));
+    let pc = (key, identity.device.clone());
     TEST_IDENTITIES.with(|identities| {
         identities.borrow_mut().insert(public_of(&pc.0), identity);
     });
@@ -382,9 +396,9 @@ pub(crate) fn acting_as() -> (SigningKey, String) {
     (signing_key().unwrap(), this_device().unwrap())
 }
 
-/// The key this PC signs with.
+/// The key this PC signs with, unless it waits for the credential store.
 pub(super) fn signing_key() -> Result<SigningKey> {
-    with_identity(|identity| identity.key.clone())
+    with_identity(|identity| identity.key.clone())?.ok_or_else(super::waiting::key_waits)
 }
 
 /// Signs `message` with this PC's key, as a backup tells the server where
@@ -513,13 +527,14 @@ pub(crate) struct NewKey {
 }
 
 impl NewKey {
-    /// Makes this PC sign with a new key from now on, which the old key
-    /// hands over to.
+    /// Makes this PC sign with a new key from now on. Needs the old key,
+    /// which hands over to it.
     pub(crate) fn begin() -> Result<Self> {
         let new = SigningKey::from_bytes(&random_seed()?);
         let before = with_identity(|identity| {
             let before = identity.clone();
-            let old = std::mem::replace(&mut identity.key, new.clone());
+            let old = identity.key.clone()?;
+            identity.key = Some(new.clone());
             let old_public = std::mem::replace(&mut identity.current, public_of(&new));
             identity.own.insert(old_public.clone());
             if !identity.earlier.contains(&old_public) {
@@ -528,8 +543,11 @@ impl NewKey {
             identity.seeds.insert(old_public, old);
             // The new key goes straight in place.
             identity.made_now = false;
-            before
+            Some(before)
         })?;
+        let Some(before) = before else {
+            return Err(super::waiting::key_waits());
+        };
         Ok(Self {
             before: Some(before),
             written: Vec::new(),
@@ -541,7 +559,7 @@ impl NewKey {
     fn old(&self) -> Result<&SigningKey> {
         self.before
             .as_ref()
-            .map(|before| &before.key)
+            .and_then(|before| before.key.as_ref())
             .ok_or_else(|| VaultimeError::Integrity("the new key is kept already".into()))
     }
 
@@ -587,6 +605,11 @@ impl NewKey {
                 Kept::Store
             }
             Err(error) if old_kept == Kept::Store => return Err(error),
+            // A key no store took yet is held in memory alone, as the old one.
+            Err(error) if old_kept == Kept::Memory => {
+                warn!("the new ledger key waits for the credential store: {error}");
+                Kept::Memory
+            }
             Err(error) => {
                 warn!("the new ledger key stays in its file for now: {error}");
                 Kept::File
@@ -678,6 +701,7 @@ fn naming_pending(before: Option<&str>, old: &str, pending: &str) -> Option<Stri
             kept: Kept::Store,
             pending: None,
             unbegun: false,
+            owes: false,
         },
     };
     binding.pending = Some(pending.to_owned());

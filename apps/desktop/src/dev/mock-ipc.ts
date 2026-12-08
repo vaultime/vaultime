@@ -114,6 +114,7 @@ import type {
   EarlierPlaytime,
   GameStatusChange,
   IgnoredProgram,
+  LedgerKeyState,
   LocalBackupSummary,
   PlayBucket,
   ThisPc,
@@ -240,8 +241,11 @@ async function openAsset(gameId: string, assetId: string): Promise<ArtworkSource
   return { ...pickedArt.source, from_original: false };
 }
 
-// ?ledger=missing or ?ledger=broken shows the ledger with a problem.
+// ?ledger=missing or ?ledger=broken shows the ledger with a problem, and
+// ?key=waiting, unkept or in_file where its key stands.
 const ledgerProblem = params.get("ledger");
+const keyStates: LedgerKeyState[] = ["ready", "waiting", "unkept", "in_file"];
+const keyState = keyStates.find((state) => state === params.get("key")) ?? "ready";
 let thisPc: ThisPc = {
   device_id: "preview",
   name: "Desktop",
@@ -255,6 +259,7 @@ let thisPc: ThisPc = {
     goes_on: true,
   },
   fresh: takeoverPreview,
+  key: keyState,
 };
 
 /** The Laptop's backup, which a fresh install would take over unless asked not to. */
@@ -399,6 +404,13 @@ mockIPC((cmd, payload) => {
         : [];
     case "rename_this_pc":
       thisPc = { ...thisPc, name: String(args.name).trim().slice(0, DEVICE_NAME_MAX_CHARS) || thisPc.name };
+      return thisPc;
+    case "unlock_ledger_key":
+      if (params.has("stayslocked")) throw { kind: "locked", message: "The credential store of this PC is locked." };
+      thisPc = { ...thisPc, key: "ready" };
+      return thisPc;
+    case "sign_with_new_key":
+      thisPc = { ...thisPc, key: "ready", ledger: { ...thisPc.ledger, key_id: "9a1e".padEnd(64, "0") } };
       return thisPc;
     case "list_games":
       if (params.has("loadfail")) throw { kind: "database", message: "Database is locked" };

@@ -317,7 +317,15 @@ impl TrackingEngine {
             let tick_lock = Arc::clone(&tick_lock);
             std::thread::Builder::new()
                 .name("vaultime-tracker".into())
-                .spawn(move || poll_loop(&db, &live, &running, &paused, &tick_lock))
+                // Quietly, as nothing in the background asks the player,
+                // and as the recorder whose pins wait while the key does.
+                .spawn(move || {
+                    crate::secure_storage::quietly(|| {
+                        crate::integrity::ledger::recording(|| {
+                            poll_loop(&db, &live, &running, &paused, &tick_lock);
+                        });
+                    });
+                })
                 .expect("failed to spawn tracking thread")
         };
 

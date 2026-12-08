@@ -71,7 +71,7 @@ pub fn append_session_event(
 ) -> Result<()> {
     // Decided before the checkpoint is in, from the one before it.
     let pinned = event_type != "heartbeat"
-        || ledger::pins_checkpoint(conn, session_id, event_time_monotonic)?;
+        || ledger::pins_checkpoint(conn, session_id, event_time_monotonic, payload_json)?;
     let (next_sequence, previous_hash) = next_sequence_and_previous_hash(conn, session_id)?;
     let hash_self = compute_event_hash(
         session_id,

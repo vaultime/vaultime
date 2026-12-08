@@ -1314,3 +1314,24 @@ fn manifest_paths_must_be_plain_names() {
     assert!(!is_artwork_path("asset-cache/game/cover.thumb.jpg"));
     assert!(!is_artwork_path("asset-cache/game/cover.tint.json"));
 }
+
+#[test]
+fn waiting_key_shares_nothing() {
+    let desktop = super::testing::Pc::new("desktop");
+    let game = desktop.game("Hades", None);
+    desktop.play(&game, 30);
+    let backup = desktop.back_up();
+    let laptop = super::testing::Pc::new("laptop");
+    crate::integrity::ledger::let_key_wait();
+    let merged = merge::apply_by_itself(&laptop.db, &laptop.assets, &laptop.context, &backup, None);
+    assert_eq!(merged.unwrap_err().kind(), "locked");
+    let handed = super::paired::outgoing(
+        &laptop.db,
+        &laptop.assets,
+        &laptop.context,
+        std::time::Duration::ZERO,
+    );
+    // The sync goes on and takes the other's backup.
+    assert!(handed.unwrap().is_none());
+    crate::integrity::ledger::act_as(None);
+}

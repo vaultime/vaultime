@@ -140,6 +140,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         crate::backup::guarded::note_window_shown();
     }
     boot::start_automatic_backups(Arc::clone(&database), core.assets(), core.context.clone());
+    boot::start_key_retries(app.handle().clone(), Arc::clone(&database));
     boot::start_backfills(app.handle().clone(), Arc::clone(&database), core.assets());
 
     app.manage(discovery::auto::FoundGames::default());

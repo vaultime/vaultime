@@ -167,7 +167,10 @@ pub(crate) fn read_now(usage: &Usage, db: &Database, context: &AppContext) -> Re
     let from_ms = start.fetch_from_ms();
     let live = usage.events(from_ms, now_ms, start.packages())?;
     let events = journal::read_before(&journal_dir, from_ms, live);
-    let read = usage::read(db, &context.device_id, start, clock, &events, now_ms)?;
+    // The phone's tracker, whose pins wait while its key does.
+    let read = crate::integrity::ledger::recording(|| {
+        usage::read(db, &context.device_id, start, clock, &events, now_ms)
+    })?;
     if let Some(read_until_ms) = read.read_until_ms {
         journal::prune(&journal_dir, usage::reread_from(read_until_ms));
     }

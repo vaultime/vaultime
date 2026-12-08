@@ -85,6 +85,7 @@ fn run(app: &AppHandle, core: Core) {
     let database = Arc::clone(&core.database);
     let context = core.context.clone();
     boot::start_automatic_backups(Arc::clone(&database), core.assets(), core.context.clone());
+    boot::start_key_retries(app.clone(), Arc::clone(&database));
     boot::start_backfills(app.clone(), Arc::clone(&database), core.assets());
     // After the pairing is managed, which the read syncs with.
     core.manage(app);

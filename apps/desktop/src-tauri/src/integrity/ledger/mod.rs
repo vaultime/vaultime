@@ -38,6 +38,7 @@ mod loading;
 mod pins;
 mod report;
 mod trust;
+mod waiting;
 
 pub(crate) use binding::bound_keys;
 #[cfg(test)]
@@ -139,11 +140,29 @@ pub(crate) use trust::session_problem;
 pub(crate) use trust::trust_keys;
 pub(crate) use trust::trusted_count;
 pub(crate) use trust::trusted_devices;
+pub(crate) use waiting::confirm_owed;
+pub(crate) use waiting::ensure_shareable;
+pub(crate) use waiting::hold_key_as_player;
+pub(crate) use waiting::holds_key;
+pub(crate) use waiting::key_waits;
+#[cfg(test)]
+pub(crate) use waiting::let_key_wait;
+pub(crate) use waiting::may_share;
+pub(crate) use waiting::note_checkpoint;
+pub(crate) use waiting::note_later;
+pub(crate) use waiting::note_start;
+pub(crate) use waiting::read_key_for_player;
+pub(crate) use waiting::share_as_player;
+pub use waiting::{KeyState, begin_anew, key_state, read_key, recording, settle_at_start};
 
 /// The first entry of every ledger. It names the PC the key belongs to.
 const ENTRY_BEGAN: &str = "began";
 /// A session's chain up to one event, as this PC wrote it.
 const ENTRY_PINNED: &str = "pinned";
+/// A session's chain up to one event this PC wrote while its key waited for
+/// the credential store, signed once it read. Names whether this PC held
+/// the event's hash since it wrote it. Covers the session from its start.
+const ENTRY_PINNED_LATE: &str = "pinned_late";
 /// A session's chain as it was when the ledger began, so older sessions are
 /// covered too. It vouches for nothing before that moment.
 const ENTRY_CARRIED: &str = "carried";

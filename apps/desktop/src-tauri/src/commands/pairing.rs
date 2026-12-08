@@ -333,7 +333,11 @@ pub async fn pairing_sync(
     device_id: String,
 ) -> Result<Synced, VaultimeError> {
     let local = Arc::clone(&local);
-    on_blocking_pool(move || device::sync_with(&local, &device_id, Reading::Player)).await
+    on_blocking_pool(move || {
+        crate::integrity::ledger::read_key_for_player(&local.db)?;
+        device::sync_with(&local, &device_id, Reading::Player)
+    })
+    .await
 }
 
 /// Syncs with every PC this device paired with.
@@ -388,6 +392,7 @@ pub fn pairing_merge(
     choices: Vec<GameChoice>,
     trust_new_keys: bool,
 ) -> Result<MergeSummary, VaultimeError> {
+    crate::integrity::ledger::read_key_for_player(&local.db)?;
     let summary = paired::merge_backup(
         &local.db,
         &local.assets,

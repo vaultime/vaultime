@@ -19,7 +19,7 @@ use crate::assets::{self, AssetManager};
 use crate::constants::{
     APPEARANCE_DIR, ASSET_CACHE_DIR, AUTO_BACKUP_CHECK_INTERVAL, AUTO_BACKUP_INTERVAL,
     DATABASE_FILE, DEVICE_ID_FILE, DEVICE_KEY_FILE, DEVICE_KEY_PASSING_FILE, DEVICE_KEYS_FILE,
-    LIBRARY_CHANGED_EVENT,
+    LEDGER_KEY_CHANGED_EVENT, LEDGER_KEY_RETRY_INTERVAL, LIBRARY_CHANGED_EVENT,
 };
 use crate::db::connection::Database;
 use crate::db::repo::devices;
@@ -176,6 +176,14 @@ fn begin_ledger(database: &Database, restored: Option<&str>) -> Result<(), Stop>
             }
             return Err(Stop::Fatal(message));
         }
+    }
+    // What an earlier run that waited for the key left to sign goes in
+    // before anything is shared. Should it fail, the key waits again and
+    // the next try signs it.
+    if let Err(error) =
+        crate::secure_storage::quietly(|| integrity::ledger::settle_at_start(database))
+    {
+        log::warn!("the play an earlier run left to sign waits: {error}");
     }
     Ok(())
 }
@@ -346,6 +354,40 @@ pub fn start_upkeep<R: Runtime>(app: AppHandle<R>, database: Arc<Database>) {
         });
     if let Err(error) = spawned {
         log::warn!("could not start the upkeep: {error}");
+    }
+}
+
+/// Reads this device's ledger key again quietly every
+/// `LEDGER_KEY_RETRY_INTERVAL` while it waits for the credential store, the
+/// store did not take it yet or play waits to be signed, on a thread of its
+/// own, until it may share again.
+pub fn start_key_retries<R: Runtime>(app: AppHandle<R>, database: Arc<Database>) {
+    let spawned = std::thread::Builder::new()
+        .name("vaultime-ledger-key".into())
+        .spawn(move || {
+            while !integrity::ledger::may_share().unwrap_or(true) {
+                std::thread::sleep(LEDGER_KEY_RETRY_INTERVAL);
+                retry_key(&app, &database);
+            }
+        });
+    if let Err(error) = spawned {
+        log::warn!("could not start reading the ledger key again: {error}");
+    }
+}
+
+/// Reads this device's ledger key quietly once, see
+/// `integrity::ledger::read_key`, and tells the pages when that changed
+/// where it stands, as the sessions it signed then count again.
+pub fn retry_key<R: Runtime>(app: &AppHandle<R>, database: &Database) {
+    let before = integrity::ledger::key_state().ok();
+    match crate::secure_storage::quietly(|| integrity::ledger::read_key(database, false)) {
+        Ok(after) if Some(after) != before => {
+            info!("the ledger key of this device is {after:?} now");
+            let _ = app.emit(LEDGER_KEY_CHANGED_EVENT, ());
+            let _ = app.emit(LIBRARY_CHANGED_EVENT, ());
+        }
+        Ok(_) => {}
+        Err(error) => log::warn!("the ledger key did not read: {error}"),
     }
 }
 
@@ -924,6 +966,24 @@ mod tests {
         // The next start keeps the new key.
         boot(dir.to_path_buf(), |_, _| unreachable!()).unwrap();
         assert_eq!(integrity::ledger::key_id().unwrap(), new);
+        integrity::ledger::act_as(None);
+    }
+
+    #[test]
+    fn locked_store_starts() {
+        use integrity::ledger::KeyState;
+        let dir = crate::test_support::scratch("locked-store");
+        let first = boot(dir.to_path_buf(), |_, _| unreachable!()).unwrap();
+        let key = integrity::ledger::key_id().unwrap();
+        drop(first);
+        crate::secure_storage::forget_held();
+        crate::secure_storage::lock_quietly(true);
+        let started = boot(dir.to_path_buf(), |_, _| unreachable!()).unwrap();
+        assert_eq!(integrity::ledger::key_id().unwrap(), key);
+        assert_eq!(integrity::ledger::key_state().unwrap(), KeyState::Waiting);
+        crate::secure_storage::lock_quietly(false);
+        let read = integrity::ledger::read_key(&started.database, false).unwrap();
+        assert_eq!(read, KeyState::Ready);
         integrity::ledger::act_as(None);
     }
 

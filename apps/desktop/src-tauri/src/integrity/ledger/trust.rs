@@ -466,7 +466,8 @@ pub(crate) fn own_pins(conn: &Connection) -> Result<HashMap<String, Vec<StoredPi
     let mut stmt = conn
         .prepare(
             "SELECT key_id, session_id, entry_type, payload_json FROM ledger_entries
-             WHERE session_id IS NOT NULL AND entry_type IN ('pinned', 'carried', 'adopted')",
+             WHERE session_id IS NOT NULL
+               AND entry_type IN ('pinned', 'pinned_late', 'carried', 'adopted')",
         )
         .map_err(ledger_error)?;
     let rows = stmt
@@ -513,7 +514,9 @@ pub(crate) fn trust_keys(conn: &Connection, device_id: &str, keys: &HashSet<Stri
 /// one must cover the session from its start or from when it was carried or
 /// taken in, a closed session's time must lie in a pinned part of its chain,
 /// and its time may run at most one pin interval past its newest pinned
-/// checkpoint. `events` are in order and checked.
+/// checkpoint. `events` are in order and checked. Seen from this PC, the
+/// pins it owes while its key waits count as written, and a session it
+/// recorded then, which it signs once the key reads, lacks none.
 pub(crate) fn session_problem(
     conn: &Connection,
     session: &Session,
@@ -521,7 +524,27 @@ pub(crate) fn session_problem(
     timing_events: &[&str],
     viewpoint: Viewpoint,
 ) -> Result<Option<&'static str>> {
-    let pins = session_pins(conn, &session.id)?;
+    let problem = pins_problem(conn, session, events, timing_events, viewpoint)?;
+    if matches!(problem, Some("not_in_ledger" | "unpinned_time_too_long"))
+        && matches!(viewpoint, Viewpoint::ThisPc)
+        && super::waiting::waits_for_key(session, events)?
+    {
+        return Ok(None);
+    }
+    Ok(problem)
+}
+
+fn pins_problem(
+    conn: &Connection,
+    session: &Session,
+    events: &[SessionEvent],
+    timing_events: &[&str],
+    viewpoint: Viewpoint,
+) -> Result<Option<&'static str>> {
+    let mut pins = session_pins(conn, &session.id)?;
+    if matches!(viewpoint, Viewpoint::ThisPc) {
+        pins.extend(super::waiting::owed_pins(&session.id)?);
+    }
     if pins.is_empty() {
         return Ok(Some("not_in_ledger"));
     }

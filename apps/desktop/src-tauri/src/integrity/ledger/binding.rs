@@ -24,6 +24,9 @@ pub(super) enum Kept {
     Store,
     /// In the key file, as the store took no write yet.
     File,
+    /// In memory alone, by a device nobody knows yet, until the store takes
+    /// it. A start that finds it so begins with a new key.
+    Memory,
 }
 
 /// What `device-key-binding` says.
@@ -47,6 +50,10 @@ pub(super) struct Binding {
     /// goes on with it begins it as on a first start.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(super) unbegun: bool,
+    /// Whether a run waited for the key and may have left sessions whose
+    /// pins it owed, which the first run that holds the key signs late.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(super) owes: bool,
 }
 
 impl Binding {
@@ -220,6 +227,7 @@ mod tests {
             kept: Kept::Store,
             pending: None,
             unbegun: true,
+            owes: false,
         };
         write(&dir, &binding).unwrap();
         assert_eq!(read(&dir).unwrap(), Some(binding));

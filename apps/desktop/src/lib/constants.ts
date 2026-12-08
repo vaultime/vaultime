@@ -67,6 +67,9 @@ export const PAIRING_CHANGED_EVENT = "pairing-changed";
 /** Event the core sends once it read the cloud sign-in as the window came in front. Same as CLOUD_SIGN_IN_READ_EVENT in constants.rs. */
 export const CLOUD_SIGN_IN_READ_EVENT = "cloud-sign-in-read";
 
+/** Event the core sends when the key of this device's ledger changed where it stands, as once it read after waiting for the credential store. Same as LEDGER_KEY_CHANGED_EVENT in constants.rs. */
+export const LEDGER_KEY_CHANGED_EVENT = "ledger-key-changed";
+
 /** Event the core sends when the look at start found new games. Same as FOUND_GAMES_EVENT in constants.rs. */
 export const FOUND_GAMES_EVENT = "found-games";
 

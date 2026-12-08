@@ -10,9 +10,7 @@ use log::warn;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde_json::json;
 
-use crate::constants::{
-    CHAIN_CHECK_THREADS_MAX, CHAIN_CHECKS_PER_THREAD_MIN, CHECKPOINT_PIN_INTERVAL_SECS,
-};
+use crate::constants::{CHAIN_CHECK_THREADS_MAX, CHAIN_CHECKS_PER_THREAD_MIN};
 use crate::db::connection::Database;
 use crate::db::models::Session;
 use crate::db::repo::map_db;
@@ -132,7 +130,7 @@ pub fn create_session_at(
             "device_id": device_id,
             "integrity_status": integrity::STATUS_LOCAL,
         });
-        payload[integrity::ledger::CHECKPOINT_PIN_FIELD] = json!(CHECKPOINT_PIN_INTERVAL_SECS);
+        integrity::ledger::note_start(&mut payload)?;
         integrity::append_session_event(
             conn,
             &id,
@@ -271,21 +269,22 @@ pub fn record_checkpoint(
             ));
         }
 
+        let mut payload = json!({
+            "runtime_ms": runtime_ms,
+            "active_ms": active_ms,
+            "idle_ms": idle_ms,
+            "wall_elapsed_ms": wall_elapsed_ms,
+            "drift_ms": drift_ms,
+            "integrity_status": integrity_status,
+        });
+        integrity::ledger::note_checkpoint(conn, session_id, &mut payload)?;
         integrity::append_session_event(
             conn,
             session_id,
             "heartbeat",
             &event_time_wall,
             Some(runtime_ms),
-            &json!({
-                "runtime_ms": runtime_ms,
-                "active_ms": active_ms,
-                "idle_ms": idle_ms,
-                "wall_elapsed_ms": wall_elapsed_ms,
-                "drift_ms": drift_ms,
-                "integrity_status": integrity_status,
-            })
-            .to_string(),
+            &payload.to_string(),
         )?;
 
         Ok(())
@@ -430,22 +429,23 @@ pub fn recover_session(db: &Database, session_id: &str, reason: &str) -> Result<
             ));
         }
 
+        let mut payload = json!({
+            "reason": reason,
+            "ended_at_wall": ended_at_wall,
+            "runtime_ms": runtime_ms,
+            "active_ms": active_ms,
+            "idle_ms": idle_ms,
+            "integrity_status": status,
+            "closed_cleanly": false,
+        });
+        integrity::ledger::note_later(&mut payload)?;
         integrity::append_session_event(
             conn,
             session_id,
             "recovered",
             &recovered_at,
             Some(runtime_ms),
-            &json!({
-                "reason": reason,
-                "ended_at_wall": ended_at_wall,
-                "runtime_ms": runtime_ms,
-                "active_ms": active_ms,
-                "idle_ms": idle_ms,
-                "integrity_status": status,
-                "closed_cleanly": false,
-            })
-            .to_string(),
+            &payload.to_string(),
         )?;
         slices::rebuild_session_and_around(conn, session_id)?;
 

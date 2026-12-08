@@ -186,6 +186,7 @@ impl Database {
         }
         let before = conn.total_changes();
         let result = f(&conn);
+        crate::integrity::ledger::confirm_owed(&conn);
         if conn.total_changes() != before && !LIVE_WRITES.get() {
             self.bump_revision();
         }

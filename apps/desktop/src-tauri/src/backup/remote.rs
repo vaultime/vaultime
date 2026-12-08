@@ -444,6 +444,9 @@ pub fn upload_remote_backup(
     client_device_id: Option<&str>,
     label: Option<&str>,
 ) -> Result<RemoteBackupUploadResult> {
+    // The server and the devices that read it would know a key or pins this
+    // PC may not keep.
+    ledger::ensure_shareable()?;
     // Read before the export, so a change made meanwhile counts as not
     // uploaded yet.
     let fingerprint = list_backups(cloud).and_then(|listed| {
@@ -497,6 +500,8 @@ pub fn back_up_if_due(
     if !super::holds_own(db)? {
         return Ok(None);
     }
+    // Its pins and the signature of its ledger wait for the key.
+    ledger::ensure_shareable()?;
     // A server that paces backups more slowly said when it takes the next,
     // so none is made before.
     if paced(&online.account_id) {
@@ -804,6 +809,7 @@ fn register_writer(online: &Online, pc: &str, key: &str, head: (i64, &str)) -> R
 /// once the player says this is the one they use: the account lets this
 /// PC's key write its ledger on from the newest entry it holds.
 pub fn reclaim_pc(db: &Database, online: &Online) -> Result<()> {
+    ledger::ensure_shareable()?;
     let _ledger = super::ledger_moves(db);
     let (begun, head) = db.with_transaction(|conn| {
         let begun = ledger::begin_this_key(conn)?;

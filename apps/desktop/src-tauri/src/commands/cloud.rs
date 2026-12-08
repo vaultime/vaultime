@@ -86,7 +86,11 @@ pub async fn cloud_upload(
     app: AppHandle,
     label: Option<String>,
 ) -> Result<RemoteBackupUploadResult, VaultimeError> {
-    on_blocking_pool(move || signed_in(|cloud| upload(&app, cloud, label.as_deref()))).await
+    on_blocking_pool(move || {
+        crate::integrity::ledger::share_as_player(&app.state::<Arc<Database>>())?;
+        signed_in(|cloud| upload(&app, cloud, label.as_deref()))
+    })
+    .await
 }
 
 #[tauri::command]
@@ -95,7 +99,11 @@ pub async fn cloud_restore(
     backup_id: String,
     take_over: bool,
 ) -> Result<RemoteBackupRestoreResult, VaultimeError> {
-    on_blocking_pool(move || signed_in(|cloud| restore(&app, cloud, &backup_id, take_over))).await
+    on_blocking_pool(move || {
+        crate::integrity::ledger::read_key_for_player(&app.state::<Arc<Database>>())?;
+        signed_in(|cloud| restore(&app, cloud, &backup_id, take_over))
+    })
+    .await
 }
 
 /// The newest cloud backup of every other PC of the account.
@@ -124,6 +132,7 @@ pub async fn cloud_merge(
     trust_new_keys: bool,
 ) -> Result<MergeSummary, VaultimeError> {
     on_blocking_pool(move || {
+        crate::integrity::ledger::read_key_for_player(&app.state::<Arc<Database>>())?;
         signed_in(|cloud| merge(&app, cloud, &backup_id, &choices, trust_new_keys))
     })
     .await
@@ -169,7 +178,9 @@ pub async fn cloud_back_up_if_due(
 #[tauri::command]
 pub async fn cloud_reclaim_pc(app: AppHandle) -> Result<(), VaultimeError> {
     on_blocking_pool(move || {
-        backup::remote::reclaim_pc(&app.state::<Arc<Database>>(), &Online::open()?)
+        let db = app.state::<Arc<Database>>();
+        crate::integrity::ledger::share_as_player(&db)?;
+        backup::remote::reclaim_pc(&db, &Online::open()?)
     })
     .await
 }

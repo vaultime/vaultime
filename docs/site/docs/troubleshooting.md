@@ -125,7 +125,11 @@ When one of two paired devices runs a newer Vaultime whose backups the other can
 
 ### Signing in or pairing fails on Linux
 
-The sign-in and the key this PC pairs with are kept in the system keyring. If an error mentions secure storage, install and start a keyring service such as GNOME Keyring or KWallet. A sync or a cloud backup in the background never has the keyring ask to be unlocked. Vaultime reads the sign-in and the key the first time its window comes to the front after it started, which may ask, so while the keyring stays locked, the Cloud page and the device's row under Devices at home say so. Pick **Unlock** there, and Vaultime holds them until it closes.
+The sign-in, the key this PC pairs with and the key of its ledger are kept in the system keyring. If an error mentions secure storage, install and start a keyring service such as GNOME Keyring or KWallet. A sync or a cloud backup in the background never has the keyring ask to be unlocked. Vaultime reads the sign-in and the key the first time its window comes to the front after it started, which may ask, so while the keyring stays locked, the Cloud page and the device's row under Devices at home say so. Pick **Unlock** there, and Vaultime holds them until it closes.
+
+### The ledger waits for this PC's key
+
+Settings, This PC says the credential store is locked: the store that keeps the key of the ledger would have asked for its password at the start, which Vaultime leaves until you use it. This happens with a Linux keyring that does not unlock at sign-in, as with automatic login, and on a Mac after each update of the preview. Tracking goes on, and the play waits to be signed. Pick **Unlock** there and enter the store's password. Until then nothing is shared with your other devices, the sync folder or the cloud. When the store no longer opens, as after its password was forgotten or the keyring was removed, **Sign with a new key** appears after a try. Your other devices then ask you once to confirm the new key.
 
 ### This device is no longer signed in
 

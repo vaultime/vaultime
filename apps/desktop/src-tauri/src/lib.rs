@@ -180,6 +180,8 @@ fn command_handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'sta
         commands::app::is_development_build,
         commands::pcs::get_this_pc,
         commands::pcs::rename_this_pc,
+        commands::pcs::unlock_ledger_key,
+        commands::pcs::sign_with_new_key,
         commands::pcs::list_devices,
         commands::games::list_game_links,
         commands::games::link_game,

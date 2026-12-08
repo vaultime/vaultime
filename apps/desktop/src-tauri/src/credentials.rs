@@ -72,6 +72,11 @@ pub fn on_front<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
             )
             .is_ok_and(|setting| setting.as_deref() != Some("false"));
             let loaded = load_in_front(&app_dir, cloud);
+            // Quietly, after the reads that may have unlocked the store.
+            crate::boot::retry_key(
+                &app,
+                &app.state::<std::sync::Arc<crate::db::connection::Database>>(),
+            );
             if loaded.pairing {
                 let _ = app.emit(crate::constants::PAIRING_CHANGED_EVENT, ());
             }
