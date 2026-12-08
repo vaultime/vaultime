@@ -341,10 +341,16 @@ impl Drop for Keys {
 impl Keys {
     fn of(cloud: &Cloud) -> Result<Self> {
         let online = cloud.0;
+        // An account that moved from 0.7 names images as 0.7 did, so the
+        // ones its backups of 0.7 hold never go up again.
+        let namer = match online.key.legacy() {
+            Some(legacy) => ArtworkNamer::new(legacy)?,
+            None => ArtworkNamer::with_key(&online.key.artwork_key())?,
+        };
         Ok(Self {
             encrypt: *online.key.backup_key(),
             names: *online.key.names_key(),
-            namer: ArtworkNamer::with_key(&online.key.artwork_key())?,
+            namer,
             legacy: online.key.legacy().copied(),
             account: online.account_id.clone(),
         })
@@ -2140,6 +2146,40 @@ mod tests {
                 "PUT /v2/backups/b1/content".into()
             ]
         );
+        ledger::act_as(None);
+    }
+
+    #[test]
+    fn moved_account_keeps_image_names() {
+        use crate::cloud::fake::serve;
+        use crate::cloud::keys::AccountKey;
+
+        let (root, context, db, assets) = pc("moved-artwork");
+        ledger::act_as(Some(&ledger::test_pc("moved-art")));
+        db.with_transaction(|conn| ledger::begin_if_empty(conn, "first_start"))
+            .unwrap();
+        fs::create_dir_all(artwork(&root, "one")).unwrap();
+        fs::write(artwork(&root, "one/cover.jpg"), b"cover").unwrap();
+        let legacy = [7; BACKUP_KEY_BYTES];
+        let key = AccountKey::keeping(&legacy).unwrap();
+        let of_0_7 = ArtworkNamer::new(&legacy)
+            .unwrap()
+            .id(&artwork(&root, "one/cover.jpg"))
+            .unwrap();
+        let mut answers = account_lists("[]");
+        answers.extend([
+            ("200 OK", r#"{"challenge":"c1"}"#.into()),
+            ("204 No Content", String::new()),
+            // Only what the backup asks for counts here.
+            ("500 Internal Server Error", "{}".into()),
+        ]);
+        let (address, served) = serve(answers);
+        let online = crate::cloud::fake::signed_in(&address, "account-1", &key);
+
+        upload_remote_backup(&db, &assets, &context, &Cloud(&online), None).unwrap_err();
+        let requests = served.join().unwrap();
+        let created = sent(&requests, "POST /v2/backups ");
+        assert_eq!(created.json()["blob_ids"], json!([of_0_7]));
         ledger::act_as(None);
     }
 
