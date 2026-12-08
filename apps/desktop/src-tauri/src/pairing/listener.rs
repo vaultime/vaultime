@@ -638,7 +638,9 @@ mod tests {
     #[test]
     fn new_code_sees_new_address() {
         let _turn = crate::pairing::tests::turn();
-        let local = local_of(&Pc::new("listener-moved"));
+        // Kept until the database closes, so its folder goes.
+        let pc = Pc::new("listener-moved");
+        let local = local_of(&pc);
         let socket = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         open_code(&socket);
         let stop: Arc<AtomicBool> = Arc::default();
@@ -674,7 +676,9 @@ mod tests {
     #[test]
     fn unreachable_code_ends() {
         let _turn = crate::pairing::tests::turn();
-        let local = local_of(&Pc::new("listener-code"));
+        // Kept until the database closes, so its folder goes.
+        let pc = Pc::new("listener-code");
+        let local = local_of(&pc);
         let socket = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         open_code(&socket);
         *CODE.lock().unwrap() = Some(socket);
