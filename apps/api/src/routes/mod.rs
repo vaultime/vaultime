@@ -12,6 +12,7 @@ mod ledger_keys;
 mod links;
 mod maintenance;
 mod recovery;
+mod tags;
 mod writers;
 
 pub use account_deletion::spawn_sweep;
@@ -86,6 +87,7 @@ pub(crate) fn router(state: AppState) -> Router {
             put(backups::upload_backup_content),
         )
         .route("/v2/writers", get(writers::list).post(writers::move_writer))
+        .route("/v2/tags", post(tags::move_to_tags))
         .route(
             "/v2/backups/{backup_id}",
             get(backups::get_backup).delete(backups::delete_signed_backup),

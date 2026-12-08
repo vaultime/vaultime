@@ -168,6 +168,8 @@ impl NewAccount {
 /// writer key, each backup bringing its ledger one entry on.
 pub struct Pc {
     pub name: String,
+    /// What it names itself by to the server, its name unless told.
+    id: String,
     writer: SigningKey,
     account_id: Uuid,
     /// The newest entry of its ledger the server holds, 0 before the account
@@ -180,10 +182,16 @@ impl Pc {
         let seed: [u8; 32] = Sha256::digest(format!("writer {name}").as_bytes()).into();
         Self {
             name: name.to_owned(),
+            id: name.to_owned(),
             writer: SigningKey::from_bytes(&seed),
             account_id,
             head: 0,
         }
+    }
+
+    /// Names itself by `id` from now on, keeping its key and its ledger.
+    pub fn names_itself(&mut self, id: &str) {
+        self.id = id.to_owned();
     }
 
     pub fn writer_key(&self) -> String {
@@ -199,7 +207,7 @@ impl Pc {
     /// What the account signs to let this PC write from its first entry on.
     pub fn registration(&self) -> Value {
         json!({
-            "ledger_device_id": self.name, "writer_key": self.writer_key(),
+            "ledger_device_id": self.id, "writer_key": self.writer_key(),
             "head_sequence": 1, "head_hash": self.entry(1),
         })
     }
@@ -212,7 +220,7 @@ impl Pc {
         let message = format!(
             "vaultime backup v1\n{}\n{}\n{base}:{}\n{head}:{}\n{checksum}",
             self.account_id,
-            self.name,
+            self.id,
             self.entry(base),
             self.entry(head)
         );
@@ -220,9 +228,9 @@ impl Pc {
             "label": "Evening",
             "checksum": checksum,
             "backup_created_at": "2026-12-02T20:00:00Z",
-            "metadata_json": { "source_device_id": self.name },
+            "metadata_json": { "source_device_id": self.id },
             "blob_ids": blob_ids,
-            "ledger_device_id": self.name,
+            "ledger_device_id": self.id,
             "writer_key": self.writer_key(),
             "base_sequence": base,
             "base_hash": self.entry(base),

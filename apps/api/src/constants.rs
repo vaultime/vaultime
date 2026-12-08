@@ -171,6 +171,14 @@ pub const MAX_LEDGER_PCS_PER_ACCOUNT: i64 = 500;
 /// Longest device id, name, platform, app version or backup label, in
 /// characters.
 pub const MAX_DEVICE_FIELD_CHARS: usize = 200;
+/// Length of the tag a device names itself by, in hex characters: an
+/// HMAC-SHA256 its account's key makes of its id. Same as the app's
+/// `DEVICE_TAG_HEX_CHARS`.
+pub const DEVICE_TAG_HEX_CHARS: usize = 64;
+/// Ids one request moves to their tags: every device and every PC with
+/// keys of an account.
+pub const MAX_TAG_MOVES_PER_REQUEST: usize =
+    (MAX_DEVICES_PER_ACCOUNT + MAX_LEDGER_PCS_PER_ACCOUNT) as usize;
 /// Largest metadata of a backup, as JSON, in bytes. The app sends well
 /// under 1 KiB, and it counts toward no storage, so it stays small.
 pub const MAX_BACKUP_METADATA_BYTES: usize = 64 * 1024;
