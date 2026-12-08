@@ -18,7 +18,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::Write;
 use std::path::{Component, Path, PathBuf};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use chrono::{DateTime, TimeDelta, Utc};
 use log::warn;
@@ -531,7 +531,7 @@ fn upload(
     listed: &[RemoteBackupRecord],
     label: Option<&str>,
 ) -> Result<RemoteBackupUploadResult> {
-    let _ledger = super::ledger_moves(db);
+    let _uploading = uploads();
     let staging_dir = create_staging_dir(&app_context.app_dir, "upload")?;
 
     let result = (|| {
@@ -539,87 +539,143 @@ fn upload(
         let api = Api::new(cloud)?;
         let keys = Keys::of(cloud)?;
         let writers = move_to_tags(db, online, listed)?;
-        db.with_transaction(ledger::begin_this_key)?.keep()?;
-        let export_root = staging_dir.join("export");
-        fs::create_dir_all(&export_root).map_err(map_backup_io)?;
-
-        let local_summary = export_local_backup(db, asset_manager, app_context, &export_root)?;
-        let backup_dir = PathBuf::from(&local_summary.backup_path);
-        let pc = local_summary.source_device_id.clone();
-        let tag = Tags::of(&online.key).tag(&pc);
-        // The backup is bound to the newest entry of this PC's ledger it holds.
-        let (head_sequence, head_hash) = backup_head(&backup_dir)?;
-        let head = (head_sequence, head_hash.as_str());
-
-        let artwork = index_artwork(&backup_dir, &keys.namer)?;
-        write_artwork_index(&backup_dir, &artwork)?;
-
-        let archive_path = staging_dir.join(format!("{}.zip", local_summary.backup_id));
-        create_archive(&backup_dir, &archive_path, |path| {
-            !path.starts_with(&format!("{ASSET_CACHE_DIR}/"))
-        })?;
-        let encrypted_path = staging_dir.join(format!("{}.enc", local_summary.backup_id));
-        keys.seal(&archive_path, &encrypted_path, |account| {
-            crypto::backup_context(account, &tag, head)
-        })?;
-
-        let (archive_size_bytes, archive_checksum) = hash_file(&encrypted_path)?;
-        let payload_summary = payload_summary_from_local(
-            &local_summary,
-            (crypto::SCHEME_PADDED, archive_checksum),
-            archive_size_bytes,
-            artwork.iter().map(|file| file.bytes).sum(),
-        );
-        let blob_ids = unique_blob_ids(&artwork);
-        let writer = writers
-            .into_iter()
-            .find(|writer| writer.ledger_device_id == tag);
-        let ledger = move_ledger(
-            online,
-            &backup_dir,
-            (writer.as_ref(), &tag),
-            head,
-            &payload_summary.archive_checksum,
-        )?;
-        let pc_name = devices::get_device(db, &pc)
-            .ok()
-            .and_then(|device| device.name)
-            .map(|name| crypto::seal_pc_name(&name, &keys.names))
-            .transpose()?;
-        let summary = seal_summary(&payload_summary, label, &keys.names)?;
+        // Reads, merges and restores wait only for the work on this PC,
+        // never for the server.
+        let prepared = {
+            let _ledger = super::ledger_moves(db);
+            let context = (asset_manager, app_context, staging_dir.as_path());
+            prepare(db, context, online, &keys, &writers, label)?
+        };
+        let ledger = &prepared.ledger;
+        if prepared.registers {
+            let head = (ledger.head_sequence, ledger.head_hash.as_str());
+            register_writer(online, &ledger.ledger_device_id, &ledger.writer_key, head)?;
+        }
         let request = UploadRequest {
-            pc_tag: &tag,
-            pc_name: pc_name.as_deref(),
-            summary: &summary,
-            checksum: &payload_summary.archive_checksum,
-            blob_ids: &blob_ids,
-            ledger: &ledger,
+            pc_tag: &ledger.ledger_device_id,
+            pc_name: prepared.pc_name.as_deref(),
+            summary: &prepared.summary,
+            checksum: &prepared.payload_summary.archive_checksum,
+            blob_ids: &unique_blob_ids(&prepared.artwork),
+            ledger,
         };
 
         let created = create_backup(&api, &request)?;
         let artwork_uploaded = upload_artwork(
             &api,
             &keys,
-            &backup_dir,
-            &artwork,
+            &prepared.backup_dir,
+            &prepared.artwork,
             &created.missing_blob_ids,
             &staging_dir,
         )?;
         let mut backup = api.put_file(
             &format!("/backups/{}/content", created.backup.id),
-            &encrypted_path,
+            &prepared.archive,
         )?;
         open_record(&mut backup, &keys.names, &Known::of(db, &online.key)?);
 
         Ok(RemoteBackupUploadResult {
             backup,
-            payload_summary,
+            payload_summary: prepared.payload_summary,
             artwork_uploaded,
         })
     })();
 
     cleanup_staging_dir(&staging_dir);
     result
+}
+
+/// Held while this PC moves its ledger on the server, so two uploads, or an
+/// upload and taking the PC's place back, never continue the same entry.
+static UPLOADS: Mutex<()> = Mutex::new(());
+
+fn uploads() -> MutexGuard<'static, ()> {
+    UPLOADS.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// A backup of this PC, sealed and signed, ready to go up.
+struct Prepared {
+    /// The exported backup, with its artwork, which goes up apart.
+    backup_dir: PathBuf,
+    artwork: Vec<ArtworkFile>,
+    /// The sealed archive.
+    archive: PathBuf,
+    payload_summary: RemoteBackupPayloadSummary,
+    ledger: LedgerMove,
+    /// Whether the account registers the PC's key before the backup.
+    registers: bool,
+    pc_name: Option<String>,
+    summary: String,
+}
+
+/// Exports, seals and signs a backup of this PC in a staging folder, from
+/// `writers`, the server's writers of the account's PCs. The caller holds
+/// the ledger lock, so the key that signs is the one of the ledger the
+/// backup holds.
+fn prepare(
+    db: &Database,
+    (asset_manager, app_context, staging_dir): (&AssetManager, &AppContext, &Path),
+    online: &Online,
+    keys: &Keys,
+    writers: &[Writer],
+    label: Option<&str>,
+) -> Result<Prepared> {
+    db.with_transaction(ledger::begin_this_key)?.keep()?;
+    let export_root = staging_dir.join("export");
+    fs::create_dir_all(&export_root).map_err(map_backup_io)?;
+
+    let local_summary = export_local_backup(db, asset_manager, app_context, &export_root)?;
+    let backup_dir = PathBuf::from(&local_summary.backup_path);
+    let pc = local_summary.source_device_id.clone();
+    let tag = Tags::of(&online.key).tag(&pc);
+    // The backup is bound to the newest entry of this PC's ledger it holds.
+    let (head_sequence, head_hash) = backup_head(&backup_dir)?;
+    let head = (head_sequence, head_hash.as_str());
+
+    let artwork = index_artwork(&backup_dir, &keys.namer)?;
+    write_artwork_index(&backup_dir, &artwork)?;
+
+    let archive_path = staging_dir.join(format!("{}.zip", local_summary.backup_id));
+    create_archive(&backup_dir, &archive_path, |path| {
+        !path.starts_with(&format!("{ASSET_CACHE_DIR}/"))
+    })?;
+    let archive = staging_dir.join(format!("{}.enc", local_summary.backup_id));
+    keys.seal(&archive_path, &archive, |account| {
+        crypto::backup_context(account, &tag, head)
+    })?;
+
+    let (archive_size_bytes, archive_checksum) = hash_file(&archive)?;
+    let payload_summary = payload_summary_from_local(
+        &local_summary,
+        (crypto::SCHEME_PADDED, archive_checksum),
+        archive_size_bytes,
+        artwork.iter().map(|file| file.bytes).sum(),
+    );
+    let writer = writers.iter().find(|writer| writer.ledger_device_id == tag);
+    let (ledger, registers) = move_ledger(
+        online,
+        &backup_dir,
+        (writer, &tag),
+        head,
+        &payload_summary.archive_checksum,
+    )?;
+    let pc_name = devices::get_device(db, &pc)
+        .ok()
+        .and_then(|device| device.name)
+        .map(|name| crypto::seal_pc_name(&name, &keys.names))
+        .transpose()?;
+    let summary = seal_summary(&payload_summary, label, &keys.names)?;
+    Ok(Prepared {
+        backup_dir,
+        artwork,
+        archive,
+        payload_summary,
+        ledger,
+        registers,
+        pc_name,
+        summary,
+    })
 }
 
 /// The newest entry of this PC's ledger in the exported backup, which the
@@ -649,14 +705,14 @@ const MOVED: &str = concat!(
 /// How this backup moves the server's ledger of the PC `tag` names to
 /// `head`: from the entry the server holds, that of `writer`, after a
 /// handover by an earlier key of this PC, or from `head` itself when the
-/// account registers the PC's key first.
+/// account registers the PC's key first, which the second value says.
 fn move_ledger(
     online: &Online,
     backup_dir: &Path,
     (writer, tag): (Option<&Writer>, &str),
     head: (i64, &str),
     checksum: &str,
-) -> Result<LedgerMove> {
+) -> Result<(LedgerMove, bool)> {
     let conn = open_backup_db(backup_dir)?;
     let current = ledger::key_id()?;
     let taken_over = ledger::taken_over_keys(&conn)?;
@@ -684,15 +740,13 @@ fn move_ledger(
         (Step::Continue | Step::HandOver, Some(writer)) => {
             (writer.head_sequence, writer.head_hash.clone())
         }
-        (Step::Register | Step::Reclaim, _) => {
-            register_writer(online, tag, &current, head)?;
-            (head.0, head.1.to_owned())
-        }
+        (Step::Register | Step::Reclaim, _) => (head.0, head.1.to_owned()),
         _ => return Err(VaultimeError::WriterMoved(MOVED.into())),
     };
     let message = writer::backup_message(account, tag, (base.0, &base.1), head, checksum);
     let (writer_key, writer_signature) = ledger::sign(message.as_bytes())?;
-    Ok(LedgerMove {
+    let registers = matches!(step, Step::Register | Step::Reclaim);
+    let ledger = LedgerMove {
         ledger_device_id: tag.to_owned(),
         writer_key,
         base_sequence: base.0,
@@ -701,7 +755,8 @@ fn move_ledger(
         head_hash: head.1.to_owned(),
         writer_signature,
         handover_signature: handover.filter(|_| step == Step::HandOver),
-    })
+    };
+    Ok((ledger, registers))
 }
 
 /// A device of the account as the server lists it.
@@ -772,19 +827,25 @@ fn register_writer(online: &Online, tag: &str, key: &str, head: (i64, &str)) -> 
 /// PC's key write its ledger on from the newest entry it holds.
 pub fn reclaim_pc(db: &Database, online: &Online) -> Result<()> {
     ledger::ensure_shareable()?;
-    let _ledger = super::ledger_moves(db);
-    let (begun, head) = db.with_transaction(|conn| {
-        let begun = ledger::begin_this_key(conn)?;
-        Ok((begun, ledger::this_tail(conn)?))
-    })?;
-    begun.keep()?;
+    let _uploading = uploads();
+    // The key and the entry it registers are read together, never across
+    // the network.
+    let (key, head) = {
+        let _ledger = super::ledger_moves(db);
+        let (begun, head) = db.with_transaction(|conn| {
+            let begun = ledger::begin_this_key(conn)?;
+            Ok((begun, ledger::this_tail(conn)?))
+        })?;
+        begun.keep()?;
+        (ledger::key_id()?, head)
+    };
     let head = head.ok_or_else(|| {
         VaultimeError::Integrity(concat!("the ledger of this ", device!(), " is empty").into())
     })?;
     register_writer(
         online,
         &Tags::of(&online.key).tag(&ledger::this_device()?),
-        &ledger::key_id()?,
+        &key,
         (head.0, &head.1),
     )
 }
@@ -1858,6 +1919,56 @@ mod tests {
                 { "device_id": "desk", "tag": tags.tag("desk") },
                 { "device_id": "laptop", "tag": tags.tag("laptop") },
             ] })
+        );
+        ledger::act_as(None);
+    }
+
+    #[test]
+    fn no_network_under_ledger_lock() {
+        use crate::cloud::fake::serve_with;
+        use crate::cloud::keys::AccountKey;
+        use std::sync::Arc;
+
+        let (_root, context, db, assets) = pc("lock-free");
+        let db = Arc::new(db);
+        ledger::act_as(Some(&ledger::test_pc("free")));
+        db.with_transaction(|conn| ledger::begin_if_empty(conn, "first_start"))
+            .unwrap();
+        let record = json!({
+            "id": "b1", "label": null, "storage_key": "k", "checksum": "c",
+            "size_bytes": 1, "backup_created_at": "2026-12-02T12:00:00Z",
+            "uploaded_at": "2026-12-02T12:00:00Z", "status": "pending",
+            "client_device_id": null, "metadata_json": null,
+        });
+        let mut created = record.clone();
+        created["missing_blob_ids"] = json!([]);
+        let mut answers = account_lists("[]");
+        answers.extend([
+            ("200 OK", r#"{"challenge":"c1"}"#.into()),
+            ("204 No Content", String::new()),
+            ("201 Created", created.to_string()),
+            ("200 OK", record.to_string()),
+            // Taking the place back registers the key again.
+            ("200 OK", r#"{"challenge":"c2"}"#.into()),
+            ("204 No Content", String::new()),
+        ]);
+        let held = Arc::new(Mutex::new(Vec::new()));
+        let (watched, seen) = (Arc::clone(&db), Arc::clone(&held));
+        let (address, served) = serve_with(answers, move |request| {
+            if watched.ledger_lock().try_lock().is_none() {
+                seen.lock().unwrap().push(request);
+            }
+        });
+        let key = AccountKey::new().unwrap();
+        let online = crate::cloud::fake::signed_in(&address, "account-1", &key);
+
+        upload_remote_backup(&db, &assets, &context, &Cloud(&online), None).unwrap();
+        reclaim_pc(&db, &online).unwrap();
+        assert_eq!(served.join().unwrap().len(), 10);
+        assert!(
+            held.lock().unwrap().is_empty(),
+            "{:?}",
+            held.lock().unwrap()
         );
         ledger::act_as(None);
     }

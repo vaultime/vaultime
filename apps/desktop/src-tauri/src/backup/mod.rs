@@ -35,9 +35,10 @@ use crate::db::connection::Database;
 use crate::error::{Result, VaultimeError};
 use crate::integrity;
 
-/// Held while this PC's ledger moves, here or on the server: a cloud upload
-/// from its export to the server's answer, a restore, which starts a new
-/// key, and taking the PC's place back. So none signs from a ledger another
+/// Held while this PC's ledger moves or is signed for the server: a cloud
+/// upload while it exports, seals and signs its backup, never while it
+/// talks to the server, a restore, which starts a new key, and taking the
+/// PC's place back while it reads the entry it registers. So none signs from a ledger another
 /// one is changing, and two uploads never continue the same entry. A merge
 /// holds it too, so it never copies into a database a restore replaced,
 /// though not while a cloud merge downloads the images of its games, and
