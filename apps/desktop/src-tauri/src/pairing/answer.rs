@@ -17,15 +17,16 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use log::{info, warn};
 use mio::net::UdpSocket;
 use mio::{Interest, Registry, Token};
 
-use super::find::{Answered, FindKey, MESSAGE_BYTES, Message, Nonce, around};
+use super::find::{Answered, FindKey, MESSAGE_BYTES, Message, Nonce, around, second_at};
 use crate::constants::{
     PAIRING_FIND_ANSWERS, PAIRING_FIND_DATAGRAMS, PAIRING_FIND_REPEAT_MS, PAIRING_FIND_WINDOW_SECS,
+    PAIRING_PROBE_SKEW_SECS,
 };
 
 /// The most a UDP datagram holds, so no read of one fails for its length.
@@ -219,6 +220,12 @@ fn open(bind_to: Ipv4Addr, port: u16, registry: &Registry) -> io::Result<UdpSock
     let mut socket = UdpSocket::from_std(socket);
     registry.register(&mut socket, Token(usize::from(port)), Interest::READABLE)?;
     Ok(socket)
+}
+
+/// The first second a host that began to hear at `now` answers probes
+/// of, as the clock of a guest may run `PAIRING_PROBE_SKEW_SECS` behind.
+pub fn first_second(now: SystemTime) -> u64 {
+    second_at(now).saturating_sub(PAIRING_PROBE_SKEW_SECS)
 }
 
 impl Answerer {
@@ -751,6 +758,32 @@ pub(super) mod tests {
             reply(&mut again, &fresh),
             Some(Reply::Answer { .. })
         ));
+    }
+
+    #[test]
+    fn answers_clock_slightly_behind() {
+        let key = guest(44);
+        let heard = [(key, EPOCH)];
+        let home = at("192.168.1.30:50000");
+        let started = second_of(EPOCH) + PAIRING_PROBE_SKEW_SECS + 100;
+        let mut answers = Answers::since(first_second(
+            std::time::UNIX_EPOCH + Duration::from_secs(started),
+        ));
+        let mut reply = |sent: u64| {
+            let (_, probe) = key.probe(sent, HOME).unwrap();
+            answers.reply(
+                &heard,
+                &probe,
+                home,
+                &[HOME],
+                Instant::now(),
+                |_| Some(Ipv4Addr::LOCALHOST),
+                |_| Some(PORT),
+            )
+        };
+        // A minute behind still counts, past the allowance it does not.
+        assert!(reply(started - 60).is_some());
+        assert_eq!(reply(started - PAIRING_PROBE_SKEW_SECS - 1), None);
     }
 
     #[test]

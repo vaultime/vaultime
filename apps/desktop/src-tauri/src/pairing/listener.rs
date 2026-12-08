@@ -24,7 +24,7 @@ use log::{info, warn};
 use mio::net::TcpListener;
 use mio::{Events, Interest, Poll, Registry, Token};
 
-use super::answer::Answerer;
+use super::answer::{Answerer, first_second};
 use super::device::Local;
 use super::find::{self, FindKey};
 use super::host;
@@ -36,7 +36,7 @@ use super::wire::Key;
 use crate::constants::{
     PAIRING_ADDRESS_CHECK_SECS, PAIRING_ANSWERED_SECS, PAIRING_DYNAMIC_PORT_LOWEST, PAIRING_EVENTS,
     PAIRING_FIND_DATAGRAMS, PAIRING_GUEST_LISTEN_TICK_MS, PAIRING_LISTEN_TICK_MS,
-    PAIRING_LOG_EVERY_SECS, PAIRING_PROBE_SKEW_SECS,
+    PAIRING_LOG_EVERY_SECS,
 };
 use crate::error::{Result, VaultimeError};
 
@@ -339,7 +339,7 @@ fn listen(local: &Arc<Local>, setup: &Setup) -> Result<()> {
     let mut bound: Vec<Bound> = Vec::new();
     // Probes of a test's epoch were sent before it began.
     let since = setup.epoch.map_or_else(
-        || find::second_at(SystemTime::now()).saturating_sub(PAIRING_PROBE_SKEW_SECS),
+        || first_second(SystemTime::now()),
         |epoch| find::second_of_epoch(epoch.saturating_sub(1)),
     );
     let mut looks = Answerer::new(setup.hear_at, since);
@@ -583,11 +583,9 @@ mod tests {
         assert!(TcpStream::connect_timeout(&at, Duration::from_millis(100)).is_err());
     }
 
-    #[test]
-    fn unreachable_code_ends() {
-        let _turn = crate::pairing::tests::turn();
-        let pc = Pc::new("listener-code");
-        let local = Arc::new(Local {
+    /// What a listener of `pc` reads and writes.
+    fn local_of(pc: &Pc) -> Arc<Local> {
+        Arc::new(Local {
             db: Arc::new(Database::open(&pc.context.app_dir.join(DATABASE_FILE)).unwrap()),
             assets: AssetManager::new(pc.context.app_dir.join(ASSET_CACHE_DIR)),
             app: pc.context.clone(),
@@ -595,8 +593,11 @@ mod tests {
             noted: Box::new(|| {}),
             home: Box::new(|| Ok(true)),
             networks: Box::new(Vec::new),
-        });
-        let socket = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        })
+    }
+
+    /// Opens a code that names where `socket` takes connections.
+    fn open_code(socket: &std::net::TcpListener) {
         let me = pair::Introduction {
             device_id: "pc".into(),
             name: "PC".into(),
@@ -607,6 +608,73 @@ mod tests {
             proofs: Vec::new(),
         };
         pair::open(vec![socket.local_addr().unwrap()], [5; 32], me).unwrap();
+    }
+
+    /// Whether the test's PC got its new address at home yet.
+    static MOVED: AtomicBool = AtomicBool::new(false);
+    /// How often the test's listener asked for the networks at home.
+    static CHECKS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+    fn moved_homes() -> Vec<HomeNet> {
+        CHECKS.fetch_add(1, Ordering::SeqCst);
+        if MOVED.load(Ordering::SeqCst) {
+            vec![crate::pairing::look::LOOPBACK]
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// Waits until `done`, at most `SOON`.
+    fn wait_until(done: impl Fn() -> bool) {
+        let until = Instant::now() + SOON;
+        while !done() {
+            assert!(Instant::now() < until, "waited in vain");
+            thread::sleep(TURN);
+        }
+    }
+
+    #[test]
+    fn new_code_sees_new_address() {
+        let _turn = crate::pairing::tests::turn();
+        let local = local_of(&Pc::new("listener-moved"));
+        let socket = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        open_code(&socket);
+        let stop: Arc<AtomicBool> = Arc::default();
+        let listening = {
+            let (local, stop) = (Arc::clone(&local), Arc::clone(&stop));
+            thread::spawn(move || {
+                let setup = Setup {
+                    hear_at: Ipv4Addr::LOCALHOST,
+                    homes: moved_homes,
+                    toward,
+                    epoch: Some(free_epoch(&[])),
+                    answered: Duration::from_secs(1),
+                    tick: Some(TURN),
+                    serve: Box::new(|_, _| {}),
+                    stop,
+                };
+                listen(&local, &setup)
+            })
+        };
+        // It checked the networks at home before the router gave this PC
+        // the new address the code names, far less than a check ago.
+        wait_until(|| CHECKS.load(Ordering::SeqCst) > 0);
+        MOVED.store(true, Ordering::SeqCst);
+        *CODE.lock().unwrap() = Some(socket);
+        wait_until(|| CODE.lock().unwrap().is_none());
+        thread::sleep(TURN * 3);
+        assert_eq!(pair::status(), Some(pair::Status::Open));
+        stop.store(true, Ordering::SeqCst);
+        listening.join().unwrap().unwrap();
+        pair::close();
+    }
+
+    #[test]
+    fn unreachable_code_ends() {
+        let _turn = crate::pairing::tests::turn();
+        let local = local_of(&Pc::new("listener-code"));
+        let socket = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        open_code(&socket);
         *CODE.lock().unwrap() = Some(socket);
         // As after this PC's address in the network changed, the address
         // the code names is no longer one at home.

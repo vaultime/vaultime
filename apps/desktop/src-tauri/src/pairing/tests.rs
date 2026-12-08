@@ -41,6 +41,10 @@ struct FakeLedger {
     busy: bool,
     /// Fails to write.
     broken: bool,
+    /// Keys a merge brings for an id while the player decides, which it
+    /// knows from its second read on.
+    learns: Option<(String, HashSet<String>)>,
+    reads: std::sync::atomic::AtomicUsize,
 }
 
 impl Ledger for FakeLedger {
@@ -53,6 +57,13 @@ impl Ledger for FakeLedger {
             asked.recv_timeout(SOON).is_ok(),
             "the code stayed locked while the ledger was read"
         );
+        let read = self.reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        if let Some((id, keys)) = &self.learns
+            && read > 0
+            && id == device_id
+        {
+            return Ok(Some(keys.clone()));
+        }
         Ok(self
             .known
             .get(device_id)
@@ -544,6 +555,49 @@ fn trusted_signature_proves_id() {
         *claimed.host.trusted.lock().unwrap(),
         [("phone".to_owned(), HashSet::from(["phone-key".to_owned()]))]
     );
+    pair::close();
+}
+
+#[test]
+fn claim_weighed_again_before_trust() {
+    let _turn = turn();
+    let (host_dir, guest_dir) = (folder("reweigh-host"), folder("reweigh-guest"));
+    let ledger = FakeLedger {
+        learns: Some(("phone".to_owned(), HashSet::from(["older-key".to_owned()]))),
+        ..FakeLedger::default()
+    };
+    let (address, served) = host(&host_dir, ledger);
+    let shown = pair::open(
+        vec![address],
+        wire::public_of(&HOST_KEY),
+        introduction("pc", "pc-key"),
+    )
+    .unwrap();
+    let player = player(true);
+    guest(
+        address,
+        Pattern::Scanned,
+        Some(&shown.scan.host),
+        &shown.scan.secret,
+        &guest_dir,
+        &FakeLedger::default(),
+    )
+    .unwrap();
+    // Nothing was known of it when the player was asked.
+    assert!(matches!(
+        player.join().unwrap(),
+        Some(Status::Asking {
+            unproven: false,
+            ..
+        })
+    ));
+    let (served, host_ledger) = served.join().unwrap();
+    served.unwrap();
+    // It cannot sign with the keys that came in meanwhile, so it pairs
+    // with its keys left for the player.
+    assert!(host_ledger.trusted.lock().unwrap().is_empty());
+    let pins = pins::load(&host_dir).unwrap();
+    assert!(pins.guest_with(&wire::public_of(&GUEST_KEY)).is_some());
     pair::close();
 }
 
