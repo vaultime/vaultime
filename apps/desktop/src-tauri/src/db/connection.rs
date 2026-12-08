@@ -43,6 +43,10 @@ pub struct Database {
     /// Held by a full listing of the sessions, see
     /// `sessions::list_sessions_checked`.
     full_listing: Mutex<()>,
+    /// Threads waiting for the connection another one holds, for tests of
+    /// what a transaction keeps out meanwhile.
+    #[cfg(test)]
+    waiting: std::sync::atomic::AtomicUsize,
 }
 
 impl Database {
@@ -86,6 +90,8 @@ impl Database {
             data_version: AtomicI64::new(i64::MIN),
             ledger_moves: parking_lot::Mutex::new(()),
             full_listing: Mutex::new(()),
+            #[cfg(test)]
+            waiting: std::sync::atomic::AtomicUsize::new(0),
         };
 
         migrate::run_migrations(&db)?;
@@ -109,6 +115,8 @@ impl Database {
             data_version: AtomicI64::new(i64::MIN),
             ledger_moves: parking_lot::Mutex::new(()),
             full_listing: Mutex::new(()),
+            #[cfg(test)]
+            waiting: std::sync::atomic::AtomicUsize::new(0),
         };
 
         migrate::run_migrations(&db)?;
@@ -157,7 +165,17 @@ impl Database {
     where
         F: FnOnce(&Connection) -> Result<T>,
     {
+        #[cfg(test)]
+        let held = self.conn.is_locked();
+        #[cfg(test)]
+        if held {
+            self.waiting.fetch_add(1, Ordering::SeqCst);
+        }
         let (conn, waited) = take_in_slices(|slice| self.conn.try_lock_for(slice), Instant::now);
+        #[cfg(test)]
+        if held {
+            self.waiting.fetch_sub(1, Ordering::SeqCst);
+        }
         LOCK_WAITED.set(LOCK_WAITED.get() + waited);
         // Nothing uses the connection between two calls, so a transaction
         // still open was left by a write that failed or panicked halfway,
@@ -172,6 +190,12 @@ impl Database {
             self.bump_revision();
         }
         result
+    }
+
+    /// How many threads wait for the connection another one holds.
+    #[cfg(test)]
+    pub(crate) fn waiting(&self) -> usize {
+        self.waiting.load(Ordering::SeqCst)
     }
 
     /// How long this thread waited for the connection in all, as while

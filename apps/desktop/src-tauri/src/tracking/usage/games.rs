@@ -194,10 +194,12 @@ pub fn offer(db: &Database, mut apps: Vec<PhoneApp>) -> Result<Vec<PhoneApp>> {
 
 /// Adds the app `package` as a game called `title`, with its icon `png` as
 /// its first cover, kept in `icons_dir`. An app that is a game already
-/// stays the game it is. The games other devices recorded for the app
-/// count as the new game, see `link_others_in`. Only a game added here
-/// links them, so one the player unlinked stays apart. A cover that cannot
-/// be made leaves the game without one.
+/// stays the game it is, found in the same transaction that would add it,
+/// so a second tap while the first adds it adds nothing. The games other
+/// devices recorded for the app count as the new game, see
+/// `link_others_in`. Only a game added here links them, so one the player
+/// unlinked stays apart. A cover that cannot be made leaves the game
+/// without one.
 pub fn add(
     db: &Database,
     asset_manager: &AssetManager,
@@ -206,11 +208,16 @@ pub fn add(
     title: &str,
     png: Option<&[u8]>,
 ) -> Result<Game> {
-    if let Some(game) = find(db, package)? {
-        return Ok(game);
-    }
+    let this = integrity::ledger::this_device().ok();
     // At once, as a game without its package never matches.
-    let (game, linked) = db.with_transaction(|conn| {
+    let added = db.with_transaction(|conn| {
+        if let Some(id) = by_package(conn, this.as_deref())?.remove(package) {
+            return Ok(Err(id));
+        }
+        #[cfg(test)]
+        if let Some(meanwhile) = ADDING.with(std::cell::RefCell::take) {
+            meanwhile();
+        }
         let game = games::create_game_in(
             conn,
             &CreateGame {
@@ -222,8 +229,12 @@ pub fn add(
         )?;
         let game = games::set_launcher_id_in(conn, &game.id, package)?;
         let linked = link_others_in(conn, package, &game.id)?;
-        Ok((game, linked))
+        Ok(Ok((game, linked)))
     })?;
+    let (game, linked) = match added {
+        Ok(added) => added,
+        Err(known) => return games::get_game(db, &known),
+    };
     // The game is in either way, and a failed rebuild waits for the next start.
     if linked > 0 {
         let _ = crate::library::rebuild_linked(db, &game.id);
@@ -235,6 +246,14 @@ pub fn add(
         warn!("no cover from the icon of {package}: {error}");
     }
     games::get_game(db, &game.id)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Runs in `add` between its look for the package and its insert, for
+    /// tests of a second tap meanwhile.
+    static ADDING: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 #[cfg(test)]
@@ -289,6 +308,44 @@ mod tests {
                 Ok(rows)
             })
             .unwrap()
+    }
+
+    #[test]
+    fn second_tap_finds_game() {
+        let phone = &Pc::phone("phone");
+        let icons = &phone.context.app_dir.join("app-icons");
+        let tap = move || {
+            phone.act();
+            add(&phone.db, &phone.assets, icons, DRIFT, "Neon Drift", None)
+                .unwrap()
+                .id
+        };
+        let ids = std::thread::scope(|scope| {
+            let (between, looked) = std::sync::mpsc::channel();
+            let (go, gone) = std::sync::mpsc::channel::<()>();
+            let first = scope.spawn(move || {
+                ADDING.with(|hook| {
+                    *hook.borrow_mut() = Some(Box::new(move || {
+                        between.send(()).unwrap();
+                        gone.recv().unwrap();
+                    }));
+                });
+                tap()
+            });
+            // The second tap comes once the first looked for the app and
+            // found none, and runs as far as it can before the first goes on.
+            looked.recv().unwrap();
+            let second = scope.spawn(tap);
+            while !second.is_finished() && phone.db.waiting() == 0 {
+                std::thread::yield_now();
+            }
+            go.send(()).unwrap();
+            [first.join().unwrap(), second.join().unwrap()]
+        });
+        assert_eq!(ids[0], ids[1], "the second tap waited and found the game");
+        phone.act();
+        assert_eq!(games::list_all_games(&phone.db).unwrap().len(), 1);
+        assert_eq!(packages(&phone.db).unwrap(), [DRIFT]);
     }
 
     #[test]
