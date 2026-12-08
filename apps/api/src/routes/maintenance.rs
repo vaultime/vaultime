@@ -66,11 +66,12 @@ async fn run(state: &AppState) -> AppResult<()> {
 mod db_tests {
     use std::path::PathBuf;
 
-    use sqlx::PgPool;
+    use sqlx::{AssertSqlSafe, PgPool};
     use uuid::Uuid;
 
     use super::run;
-    use crate::testing::Server;
+    use crate::constants::SIGN_IN_FAILURES_FORGOTTEN_SECS;
+    use crate::testing::{NewAccount, Server};
 
     /// An upload of a new account that began two hours ago and never
     /// finished, with the part file it left.
@@ -101,6 +102,90 @@ mod db_tests {
             .fetch_one(&server.db)
             .await
             .unwrap()
+    }
+
+    /// The usernames whose rows of `table` are left, each once.
+    async fn left_in(server: &Server, table: &str) -> Vec<String> {
+        sqlx::query_scalar(AssertSqlSafe(format!(
+            "SELECT DISTINCT a.username FROM {table} t
+             JOIN cloud_accounts a ON a.id = t.account_id ORDER BY a.username"
+        )))
+        .fetch_all(&server.db)
+        .await
+        .unwrap()
+    }
+
+    #[sqlx::test]
+    async fn maintenance_prunes_expired_rows(db: PgPool) {
+        let server = Server::new(db);
+        // One account's rows expired, the other's run on.
+        for (username, lived_secs) in [("anna", -3600_i64), ("bert", 3600)] {
+            server.sign_up_device(&NewAccount::new(username)).await;
+            let (account, device) = sqlx::query_as::<_, (Uuid, Uuid)>(
+                "SELECT a.id, d.id FROM cloud_accounts a
+                 JOIN cloud_devices d ON d.account_id = a.id WHERE a.username = $1",
+            )
+            .bind(username)
+            .fetch_one(&server.db)
+            .await
+            .unwrap();
+            sqlx::query(
+                "INSERT INTO cloud_challenges (challenge_hash, account_id, purpose, expires_at)
+                 VALUES ($1, $2, 'test', NOW() + make_interval(secs => $3))",
+            )
+            .bind(format!("{username}-challenge"))
+            .bind(account)
+            .bind(lived_secs)
+            .execute(&server.db)
+            .await
+            .unwrap();
+            sqlx::query(
+                "INSERT INTO cloud_links (id, account_id, device_id, state, expires_at)
+                 VALUES ($1, $2, $3, 'waiting', NOW() + make_interval(secs => $4))",
+            )
+            .bind(format!("{username}-link"))
+            .bind(account)
+            .bind(device)
+            .bind(lived_secs)
+            .execute(&server.db)
+            .await
+            .unwrap();
+            sqlx::query(
+                "UPDATE cloud_refresh_tokens SET expires_at = NOW() + make_interval(secs => $2)
+                 WHERE account_id = $1",
+            )
+            .bind(account)
+            .bind(lived_secs)
+            .execute(&server.db)
+            .await
+            .unwrap();
+        }
+        // A count of wrong passwords that began longer ago than it is kept, and one of now.
+        for (name, began_secs_ago) in [
+            ("stale", SIGN_IN_FAILURES_FORGOTTEN_SECS + 60),
+            ("fresh", 0),
+        ] {
+            sqlx::query(
+                "INSERT INTO cloud_sign_in_failures (name_hash, failures, last_failed_at, counting_since)
+                 VALUES ($1, 1, NOW(), NOW() - make_interval(secs => $2))",
+            )
+            .bind(name)
+            .bind(began_secs_ago)
+            .execute(&server.db)
+            .await
+            .unwrap();
+        }
+
+        run(&server.state).await.unwrap();
+        for table in ["cloud_challenges", "cloud_links", "cloud_refresh_tokens"] {
+            assert_eq!(left_in(&server, table).await, ["bert"], "{table}");
+        }
+        let failures: Vec<String> =
+            sqlx::query_scalar("SELECT name_hash FROM cloud_sign_in_failures")
+                .fetch_all(&server.db)
+                .await
+                .unwrap();
+        assert_eq!(failures, ["fresh"]);
     }
 
     #[sqlx::test]
