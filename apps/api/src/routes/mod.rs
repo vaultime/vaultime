@@ -6,6 +6,7 @@ mod auth;
 mod backups;
 mod blobs;
 mod devices;
+mod folder_keys;
 mod ledger_keys;
 mod links;
 mod maintenance;
@@ -65,6 +66,12 @@ pub(crate) fn router(state: AppState) -> Router {
         .route("/v2/devices/current", post(devices::describe_current))
         .route("/v2/devices/{device_id}", delete(devices::remove_signed))
         .route("/v2/ledger-keys", get(ledger_keys::list::<DeviceSession>))
+        .route(
+            "/v2/folder-keys/{folder}",
+            get(folder_keys::get)
+                .put(folder_keys::put)
+                .delete(folder_keys::delete),
+        )
         .route(
             "/v2/backups",
             get(backups::list_backups::<DeviceSession>)

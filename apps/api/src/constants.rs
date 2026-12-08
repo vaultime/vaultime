@@ -154,6 +154,16 @@ pub const LEDGER_KEY_HEX_CHARS: usize = 64;
 /// Ledger keys one PC may register. A PC gets a new key when it is set up
 /// again, so a handful is normal.
 pub const MAX_LEDGER_KEYS_PER_PC: i64 = 64;
+/// Sync folders whose key an account keeps. A player has one, and a new
+/// folder comes only when they pick another place.
+pub const MAX_FOLDER_KEYS_PER_ACCOUNT: i64 = 16;
+/// The id of a sync folder as hex: 16 bytes.
+pub const FOLDER_ID_HEX_CHARS: usize = 32;
+/// The check of a sync folder's key as hex: 16 bytes.
+pub const FOLDER_KEY_CHECK_HEX_CHARS: usize = 32;
+/// Longest sealed key of a sync folder, in hex characters. A version byte,
+/// a nonce, the key and a tag come to 146.
+pub const MAX_SEALED_FOLDER_KEY_HEX_CHARS: usize = 512;
 /// How long a link for a phone to join by QR code stays open, in seconds.
 /// The app takes it from the link's `expires_at`, so only the server sets it.
 pub const LINK_LIFETIME_SECS: i64 = 5 * 60;

@@ -239,6 +239,10 @@ mod tests {
             18,
             "867b844be9072f055c8b0185ef8f581ec3e1c7b35749bf839aa4ec63ea7df907d5482999bf0c05220533dd8c8e741ed3",
         ),
+        (
+            19,
+            "cb5ca282b196d4d853cec0ae789b31d8c1465bc16c27ee5628aed52ad8e08ed4361ca40eb54b7b06684b8d27acf732a4",
+        ),
     ];
 
     #[test]

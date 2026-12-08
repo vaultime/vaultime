@@ -241,6 +241,35 @@ pub struct LedgerKeysResponse {
     pub public_keys: Vec<String>,
 }
 
+/// The key of a sync folder, sealed with the account's key.
+#[derive(Debug, Deserialize)]
+pub struct FolderKeyRequest {
+    pub generation: u32,
+    /// Tells keys apart without telling anything about them.
+    pub key_check: String,
+    pub sealed_key: String,
+    /// The check of another key of the same generation whose copy this one
+    /// replaces, as after two devices changed the key at once and one took
+    /// the other's.
+    #[serde(default)]
+    pub replaces: Option<String>,
+}
+
+/// The key whose copy a removal of a sync folder's key expects.
+#[derive(Debug, Deserialize)]
+pub struct FolderKeyRemoval {
+    pub key_check: String,
+}
+
+#[derive(Debug, Serialize, FromRow)]
+pub struct FolderKeyResponse {
+    pub folder_id: String,
+    pub generation: i64,
+    pub key_check: String,
+    pub sealed_key: String,
+    pub changed_at: DateTime<Utc>,
+}
+
 #[derive(Debug, Deserialize)]
 pub struct CreateBackupRequest {
     pub label: Option<String>,
