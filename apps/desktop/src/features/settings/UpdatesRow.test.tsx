@@ -33,6 +33,16 @@ function renderRow(state: Partial<UpdateState>) {
 describe("UpdatesRow", () => {
   beforeEach(() => vi.mocked(api.newerRelease).mockClear());
 
+  it("says the website did not answer", async () => {
+    vi.mocked(api.newerRelease).mockRejectedValueOnce(new Error("The website did not answer"));
+    renderRow({ managedBy: "the AUR" });
+    expect(
+      await screen.findByText(
+        "Updates come through the AUR. Vaultime could not ask the website for a newer version: The website did not answer",
+      ),
+    ).toBeTruthy();
+  });
+
   it("offers to look for a new version and never asks the website itself", () => {
     renderRow({});
     expect(screen.getByRole("button", { name: "Check now" })).toBeTruthy();

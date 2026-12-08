@@ -132,7 +132,9 @@ export function OtherPcsSection({ onError }: { onError: (message: string | null)
     setBusy(pc.backup_id);
     try {
       const dismiss = () =>
-        void cloud.discardCloudMerge(pc.backup_id).catch((error: unknown) => onError(describeError(error)));
+        void cloud
+          .discardCloudMerge(pc.backup_id)
+          .catch((error) => onError(`The downloaded backup could not be cleared away: ${describeError(error)}`));
       const preview = await cloud.previewCloudMerge(pc.backup_id, false);
       if (open.current === false) return dismiss();
       setPending({

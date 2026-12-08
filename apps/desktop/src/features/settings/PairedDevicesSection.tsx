@@ -103,6 +103,8 @@ export function PairedDevicesSection({
 
   const sync = (device: PairedDevice, paired = false) =>
     run(`sync:${device.device_id}`, async () => {
+      // Paired either way, also when the first sync fails.
+      if (paired) setMessage(`Paired with ${pairedName(device)}.`);
       setMessage(
         syncedText(
           device,
@@ -279,7 +281,9 @@ export function PairedDevicesSection({
             api.pairingMerge(pending.deviceId, choices, trustNewKeys)
           }
           onClose={() => {
-            void api.pairingDiscardMerge(pending.deviceId).catch((error: unknown) => onError(describeError(error)));
+            void api
+              .pairingDiscardMerge(pending.deviceId)
+              .catch((error) => onError(`The staged backup could not be cleared away: ${describeError(error)}`));
             setPending(null);
           }}
           onMerged={(done) => {

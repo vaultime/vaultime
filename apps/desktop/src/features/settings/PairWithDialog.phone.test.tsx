@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { PairedDevice } from "@/lib/types";
 import { PairWithDialog } from "./PairWithDialog";
@@ -11,19 +11,39 @@ const core = vi.hoisted(() => ({
   openAppSettings: vi.fn(async () => {}),
   pairingJoinTyped: vi.fn(async (): Promise<PairedDevice | undefined> => undefined),
   pairingCancelJoin: vi.fn(async () => true),
+  pairingScanCode: vi.fn(async (): Promise<string | null> => null),
+  pairingJoinScanned: vi.fn(async (): Promise<PairedDevice | undefined> => undefined),
 }));
 vi.mock("@/lib/tauri", async (original) => ({ ...(await original<object>()), ...core }));
 vi.mock("@/lib/platform", async (original) => ({ ...(await original<object>()), PHONE: true, DEVICE: "device", ANY_DEVICE: "device" }));
-const camera = vi.hoisted(() => ({ state: "missing", retry: vi.fn() }));
+const camera = vi.hoisted(() => ({
+  state: "missing",
+  retry: vi.fn(),
+  frame: null as null | ((luma: Uint8Array, width: number) => Promise<boolean>),
+}));
 vi.mock("@/features/cloud/scan", () => ({
-  useCameraFrames: () => ({ video: { current: null }, camera: camera.state, retry: camera.retry }),
+  useCameraFrames: (_on: boolean, onFrame: (luma: Uint8Array, width: number) => Promise<boolean>) => {
+    camera.frame = onFrame;
+    return { video: { current: null }, camera: camera.state, retry: camera.retry };
+  },
 }));
 
 describe("pairing a phone with a computer", () => {
   beforeEach(() => {
     camera.state = "missing";
     camera.retry.mockClear();
+    core.allowServer.mockReset().mockResolvedValue(false);
   });
+
+  /** Types an address and a code and asks to pair, so the Nearby step shows. */
+  async function refused() {
+    render(<PairWithDialog open onOpenChange={vi.fn()} onPaired={vi.fn()} />);
+    fireEvent.click(screen.getByRole("button", { name: "Type the code" }));
+    fireEvent.change(screen.getByLabelText("Address"), { target: { value: "192.168.1.20:41234" } });
+    fireEvent.change(screen.getByLabelText("Code"), { target: { value: "7k2m 9qxa" } });
+    fireEvent.click(screen.getByRole("button", { name: "Pair" }));
+    expect(await screen.findByText("Allow Nearby devices")).toBeTruthy();
+  }
 
   it("asks to close the app that holds the camera, or to type the code", async () => {
     camera.state = "held";
@@ -33,6 +53,18 @@ describe("pairing a phone with a computer", () => {
     expect(camera.retry).toHaveBeenCalledOnce();
     expect(screen.getByText("You can type the code instead.")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Type the code" })).toBeTruthy();
+  });
+
+  it("says a failed question", async () => {
+    core.allowServer.mockRejectedValueOnce(new Error("The address is no address at home"));
+    render(<PairWithDialog open onOpenChange={vi.fn()} onPaired={vi.fn()} />);
+    fireEvent.click(screen.getByRole("button", { name: "Type the code" }));
+    fireEvent.change(screen.getByLabelText("Address"), { target: { value: "192.168.1.20:41234" } });
+    fireEvent.change(screen.getByLabelText("Code"), { target: { value: "7k2m 9qxa" } });
+    fireEvent.click(screen.getByRole("button", { name: "Pair" }));
+    expect(await screen.findByText("The address is no address at home")).toBeTruthy();
+    expect(screen.queryByText("Allow Nearby devices")).toBeNull();
+    expect(core.pairingJoinTyped).not.toHaveBeenCalled();
   });
 
   it("tries again once Nearby devices is allowed, with what was typed", async () => {
@@ -52,5 +84,31 @@ describe("pairing a phone with a computer", () => {
     await waitFor(() => expect(core.pairingJoinTyped).toHaveBeenCalledWith("192.168.1.20:41234", "7k2m 9qxa"));
     expect(core.pairingJoinTyped).toHaveBeenCalledOnce();
     expect(core.allowServer).toHaveBeenLastCalledWith("http://192.168.1.20:41234");
+  });
+
+  it("says when Android's settings do not open", async () => {
+    core.openAppSettings.mockRejectedValueOnce(new Error("no settings app"));
+    await refused();
+    fireEvent.click(screen.getByRole("button", { name: "Open settings" }));
+    expect(await screen.findByText("Android did not open Vaultime's settings: No settings app")).toBeTruthy();
+  });
+
+  it("keeps Try again after a failed question", async () => {
+    await refused();
+    core.allowServer.mockRejectedValueOnce(new Error("Android did not answer"));
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(await screen.findByText("Android did not answer")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Try again" }).hasAttribute("disabled")).toBe(false);
+  });
+
+  it("starts the camera again after a failed question", async () => {
+    core.pairingScanCode.mockResolvedValueOnce("vaultime-pair:1?a=192.168.1.20%3A45123&k=key&x=secret");
+    core.allowServer.mockRejectedValueOnce(new Error("Android did not answer"));
+    camera.state = "on";
+    render(<PairWithDialog open onOpenChange={vi.fn()} onPaired={vi.fn()} />);
+    expect(await act(() => camera.frame!(new Uint8Array(4), 2))).toBe(true);
+    expect(await screen.findByText("Android did not answer")).toBeTruthy();
+    expect(camera.retry).toHaveBeenCalledOnce();
+    expect(core.pairingJoinScanned).not.toHaveBeenCalled();
   });
 });

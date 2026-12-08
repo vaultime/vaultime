@@ -134,7 +134,14 @@ function JoinByCode({ onJoined }: { onJoined: (username: string) => void }) {
     <Notice tone="warning">
       {error}
       {homeNetwork === "refused" && (
-        <Button size="sm" onClick={() => void openAppSettings().catch(() => {})}>
+        <Button
+          size="sm"
+          onClick={() =>
+            void openAppSettings().catch((openError) =>
+              setError(`Android did not open Vaultime's settings: ${describeError(openError)}`),
+            )
+          }
+        >
           <Settings className="size-3.5" />
           Open settings
         </Button>

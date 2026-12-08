@@ -113,6 +113,8 @@ export function ShareYearDialog({
   const [leftOff, setLeftOff] = useState<ReadonlySet<string>>(() => new Set());
   const [cardMode, setCardMode] = useState<ThemeMode>(mode);
   const [pcName, setPcName] = useState<string | null>(null);
+  // Why the name could not be read, which never goes on the card.
+  const [pcError, setPcError] = useState<string | null>(null);
   const [busy, setBusy] = useState<"save" | "copy" | null>(null);
   // A phone saves through its file picker only.
   const [canCopy, setCanCopy] = useState(() => !PHONE && clipboardTakesImages());
@@ -125,7 +127,7 @@ export function ShareYearDialog({
     exportCovers.current.clear();
     api.getThisPc().then(
       (pc) => !cancelled && setPcName(pc.name),
-      () => {},
+      (error) => !cancelled && setPcError(`The name could not be read, so the card shows none: ${describeError(error)}`),
     );
     return () => {
       cancelled = true;
@@ -268,7 +270,7 @@ export function ShareYearDialog({
               setShowCalendar={setShowCalendar}
               showPcName={showPcName}
               setShowPcName={setShowPcName}
-              pcName={pcName}
+              pcHint={pcName ?? pcError}
               choices={choices}
               onToggleChoice={toggleLeftOff}
               cardMode={cardMode}
@@ -404,7 +406,7 @@ function SidePanel({
   setShowCalendar,
   showPcName,
   setShowPcName,
-  pcName,
+  pcHint,
   choices,
   onToggleChoice,
   cardMode,
@@ -423,7 +425,8 @@ function SidePanel({
   setShowCalendar: (show: boolean) => void;
   showPcName: boolean;
   setShowPcName: (show: boolean) => void;
-  pcName: string | null;
+  /** The name of this device, or why it could not be read. */
+  pcHint: string | null;
   choices: ShareChoice[];
   onToggleChoice: (gameId: string) => void;
   cardMode: ThemeMode;
@@ -493,7 +496,7 @@ function SidePanel({
             <Toggle
               id="share-pc"
               label={`Name of this ${DEVICE}`}
-              hint={pcName ?? undefined}
+              hint={pcHint ?? undefined}
               checked={showPcName}
               onChange={setShowPcName}
             />

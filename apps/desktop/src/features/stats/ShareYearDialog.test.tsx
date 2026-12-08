@@ -7,7 +7,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AppearanceContext } from "@/features/appearance/appearance-context";
 import { LibraryContext } from "@/features/library/library-context";
 import type { YearStats } from "@/lib/stats";
-import { getCoverDataUrls, saveShareImage } from "@/lib/tauri";
+import { buildShareCard } from "@/lib/share-card";
+import { getCoverDataUrls, getThisPc, saveShareImage } from "@/lib/tauri";
 import { ShareYearDialog } from "./ShareYearDialog";
 
 vi.mock("@tauri-apps/plugin-dialog", () => ({ save: vi.fn(async () => "C:/cards/year.png") }));
@@ -20,7 +21,7 @@ vi.mock("./share-card-draw", () => ({ drawShareCard: vi.fn(async () => {}) }));
 // A card naming two games with covers and one with a typeset cover.
 vi.mock("@/lib/share-card", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/share-card")>()),
-  buildShareCard: () => ({
+  buildShareCard: vi.fn(() => ({
     year: 2026,
     activeMs: 0,
     daysPlayed: 0,
@@ -29,7 +30,7 @@ vi.mock("@/lib/share-card", async (importOriginal) => ({
       { gameId: "typeset", cover: null },
       { gameId: "celeste", cover: "art://celeste" },
     ],
-  }),
+  })),
   shareChoices: () => [],
 }));
 
@@ -69,6 +70,13 @@ beforeEach(() => {
 });
 
 describe("saving the card of the year", () => {
+  it("keeps a failed name off the card", async () => {
+    vi.mocked(getThisPc).mockRejectedValueOnce(new Error("busy"));
+    show();
+    expect(await screen.findByText(/The name could not be read, so the card shows none: busy/i)).toBeTruthy();
+    expect(vi.mocked(buildShareCard).mock.calls.at(-1)?.[0].pcName).toBeNull();
+  });
+
   it("reads each shown cover once while the dialog is open, and no typeset one", async () => {
     show();
     await save(1);

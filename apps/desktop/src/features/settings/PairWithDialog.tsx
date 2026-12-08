@@ -83,21 +83,30 @@ function PairWith({
   const [typed, setTyped] = useState("");
   const [error, setError] = useState<string | null>(null);
 
-  /** Pairs once Android lets Vaultime into the network at home, where it asks. */
-  async function pair(at: string | null, join: () => Promise<PairedDevice>) {
+  /**
+   * Pairs once Android lets Vaultime into the network at home, where it
+   * asks. A question that fails says so and goes back with `resume` to the
+   * step it came from.
+   */
+  async function pair(at: string | null, join: () => Promise<PairedDevice>, resume = () => {}) {
     setError(null);
-    if (
-      PHONE &&
-      at &&
-      !(await allowServer(`http://${at}`).catch(() => false))
-    ) {
-      setStep({
-        kind: "refused",
-        retry: () => {
-          setStep({ kind: "refused" });
-          void pair(at, join);
-        },
-      });
+    let allowed = true;
+    if (PHONE && at) {
+      try {
+        allowed = await allowServer(`http://${at}`);
+      } catch (askError) {
+        // A failed question is no refusal, so it says what failed in place of the Nearby step.
+        setError(describeError(askError));
+        resume();
+        return;
+      }
+    }
+    if (!allowed) {
+      const again = () => {
+        setStep({ kind: "refused" });
+        void pair(at, join, () => setStep({ kind: "refused", retry: again }));
+      };
+      setStep({ kind: "refused", retry: again });
       return;
     }
     setStep({ kind: "waiting" });
@@ -118,7 +127,8 @@ function PairWith({
         const text = await pairingScanCode(luma, width);
         if (!text) return false;
         setHint(null);
-        void pair(firstAddressOf(text), () => pairingJoinScanned(text));
+        // The frames end here, so a failed question starts the camera again.
+        void pair(firstAddressOf(text), () => pairingJoinScanned(text), () => retry());
         return true;
       } catch (scanError) {
         setHint(describeError(scanError));
@@ -171,9 +181,17 @@ function PairWith({
             Nearby devices for it.
           </DialogDescription>
         </DialogHeader>
+        {problem}
         <DialogFooter>
           {cancel}
-          <Button variant="outline" onClick={() => void openAppSettings().catch(() => {})}>
+          <Button
+            variant="outline"
+            onClick={() =>
+              void openAppSettings().catch((openError) =>
+                setError(`Android did not open Vaultime's settings: ${describeError(openError)}`),
+              )
+            }
+          >
             <Settings className="size-4" />
             Open settings
           </Button>

@@ -7,6 +7,7 @@ import { SEEN_GAMES_CHECK_MS } from "@/lib/constants";
 import { CAN } from "@/lib/platform";
 import * as api from "@/lib/tauri";
 import { usePageVisible } from "@/lib/use-page-visible";
+import { logFailure } from "@/lib/utils";
 
 const SEEN_CHANGED_EVENT = "vaultime-seen-changed";
 
@@ -35,7 +36,8 @@ export function useSeenGamesCount(): number {
         .then((seen) => {
           if (!cancelled) setCount(seen.length);
         })
-        .catch(() => {});
+        // The badge keeps its count, and the log says why it did not move.
+        .catch(logFailure("counting the games seen running"));
     };
     read();
     const timer = window.setInterval(read, SEEN_GAMES_CHECK_MS);

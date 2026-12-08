@@ -137,7 +137,15 @@ export function useCameraFrames(active: boolean, read: (luma: string, width: num
       const element = video.current;
       if (element) {
         element.srcObject = stream;
-        await element.play().catch(() => {});
+        try {
+          await element.play();
+        } catch {
+          // A picture that never plays leaves a black frame, so it fails with a way to try again.
+          stop(stream);
+          stream = null;
+          if (!stopped) setState("failed");
+          return;
+        }
       }
       setState("on");
       timer = window.setTimeout(() => void tick(), SCAN_FRAME_MS);

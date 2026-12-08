@@ -10,7 +10,7 @@ import { DOWNLOAD_PAGE_URL } from "@/lib/constants";
 import { openUrl } from "@/lib/platform";
 import * as api from "@/lib/tauri";
 import { formatClockTime } from "@/lib/time";
-import { logFailure } from "@/lib/utils";
+import { describeError, logFailure } from "@/lib/utils";
 
 /**
  * Updates that come from elsewhere. The core asks the website for a newer
@@ -19,6 +19,7 @@ import { logFailure } from "@/lib/utils";
  */
 function ManagedUpdatesRow({ managedBy }: { managedBy: string }) {
   const [newer, setNewer] = useState<string | null>(null);
+  const [failure, setFailure] = useState<string | null>(null);
   useEffect(() => {
     let cancelled = false;
     api
@@ -26,14 +27,23 @@ function ManagedUpdatesRow({ managedBy }: { managedBy: string }) {
       .then((version) => {
         if (!cancelled) setNewer(version);
       })
-      // Offline, the row says where updates come from, as it would anyway.
-      .catch(() => {});
+      .catch((error) => {
+        if (!cancelled) setFailure(describeError(error));
+      });
     return () => {
       cancelled = true;
     };
   }, []);
 
-  if (!newer) return <PageRow label="Updates" hint={`Updates come through ${managedBy}.`} />;
+  if (!newer) {
+    const comes = `Updates come through ${managedBy}.`;
+    return (
+      <PageRow
+        label="Updates"
+        hint={failure ? `${comes} Vaultime could not ask the website for a newer version: ${failure}` : comes}
+      />
+    );
+  }
   return (
     <PageRow label="Updates" hint={`Version ${newer} is out. It installs over this one.`}>
       <Button size="sm" onClick={() => openUrl(DOWNLOAD_PAGE_URL).catch(logFailure("opening the download page"))}>
