@@ -12,7 +12,8 @@ use crate::db::repo::map_db;
 use crate::db::repo::sessions::{row_to_session, stored_session};
 use crate::error::{Result, VaultimeError};
 use crate::integrity::{self, ledger};
-use crate::tracking::usage::copies::{self, PlayCopy, ReadOf};
+use crate::playtime::slices::wall_ms;
+use crate::tracking::usage::copies::{self, Place, PlayCopy, ReadOf};
 use crate::tracking::usage::{PHONE_ID_FIELD, USAGE_SOURCE};
 use chrono::{DateTime, SecondsFormat, TimeDelta, Utc};
 use rusqlite::{Connection, OptionalExtension, params};
@@ -261,25 +262,28 @@ fn sort_candidates(
 /// over another copy of its play here, which holds that time already: one
 /// its phone wrote later, once it could no longer go on with the session, as
 /// after a restore brought it back open, or an ended copy the longer one
-/// would end over. The shorter copy stays then, and an open one counts only
-/// up to where another copy takes over, see `copies::counts_until`. Play
-/// the longer copy does not reach, like the phone's later sessions of the
-/// game, never keeps a correction out.
+/// would end over, both on the phone's timeline, see `copies::PlayCopy`. The
+/// shorter copy stays then, and an open one counts only up to where another
+/// copy takes over, see `copies::counts_until`. Play the longer copy does
+/// not reach, like the phone's later sessions of the game, never keeps a
+/// correction out, and neither does a copy here that fails its check.
 fn grows_over_a_copy(conn: &Connection, session: &Session, reads: &Reads) -> Result<bool> {
     let Some((grown, of)) = reads.copy(session) else {
         return Ok(false);
     };
-    Ok(copies::copies_in(conn, &of, &session.id)?
-        .iter()
-        .any(|here| {
-            grown.overlaps(here) && (here.start >= grown.start || !grown.open && !here.open)
-        }))
+    for here in copies::copies_in(conn, &of, &session.id)? {
+        let over = grown.overlaps(&here) && (grown.followed_by(&here) || !grown.open && !here.open);
+        if over && copies::sound(conn, &here.id)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// What tells apart the sessions of the backup a phone read from its usage
 /// history: the app each was read for, the phone its start names, which
-/// every install of Vaultime on that phone shares, and for one still held
-/// open its newest event, up to which it counts.
+/// every install of Vaultime on that phone shares, its place on that
+/// phone's timeline, and up to where it was read.
 pub(super) struct Reads {
     reads: HashMap<String, Read>,
 }
@@ -288,8 +292,10 @@ pub(super) struct Reads {
 struct Read {
     package: String,
     phone_id: Option<String>,
-    /// The time of its newest event while it is open.
-    held_until: Option<String>,
+    /// Up to where it was read, see `copies::read_end_column`.
+    end: String,
+    /// Where it began on its phone's timeline, see `copies::place_of`.
+    place: Option<Place>,
 }
 
 impl Reads {
@@ -299,23 +305,30 @@ impl Reads {
                 "SELECT started.session_id,
                         COALESCE(json_extract(started.payload_json, '$.package'), ''),
                         json_extract(started.payload_json, '$.{PHONE_ID_FIELD}'),
-                        CASE WHEN sessions.ended_at_wall IS NULL THEN
-                            (SELECT last.event_time_wall FROM session_events AS last
-                              WHERE last.session_id = started.session_id
-                              ORDER BY last.sequence DESC LIMIT 1)
-                        END
+                        {},
+                        sessions.started_at_wall,
+                        {}
                    FROM session_events AS started
                    JOIN sessions ON sessions.id = started.session_id
                   WHERE started.sequence = 1
-                    AND json_extract(started.payload_json, '$.source') = ?1"
+                    AND json_extract(started.payload_json, '$.source') = ?1",
+                copies::read_end_column(),
+                copies::place_columns()
             ))?;
             let rows = stmt.query_map([USAGE_SOURCE], |row| {
+                let started: String = row.get(4)?;
+                let pinned: Option<String> = row.get(5)?;
+                let read_clock: Option<String> = row.get(6)?;
+                let place = wall_ms(&started).and_then(|start_ms| {
+                    copies::place_of(pinned.as_deref(), read_clock.as_deref(), start_ms)
+                });
                 Ok((
                     row.get::<_, String>(0)?,
                     Read {
                         package: row.get(1)?,
                         phone_id: row.get(2)?,
-                        held_until: row.get(3)?,
+                        end: row.get(3)?,
+                        place,
                     },
                 ))
             })?;
@@ -339,25 +352,18 @@ impl Reads {
         self.reads.get(session_id)?.phone_id.as_deref()
     }
 
-    /// Up to when a session counts: its end, or the newest event of one a
-    /// phone's read holds open.
-    fn end_of<'a>(&'a self, session: &'a Session) -> Option<&'a str> {
-        session
-            .ended_at_wall
-            .as_deref()
-            .or_else(|| self.reads.get(&session.id)?.held_until.as_deref())
-    }
-
     /// The backup's session as a copy of a phone's play, with what it was
-    /// read of, None for one no phone read.
+    /// read of, None for one no phone read or whose times do not read.
     fn copy(&self, session: &Session) -> Option<(PlayCopy, ReadOf)> {
         let read = self.reads.get(&session.id)?;
         Some((
             PlayCopy {
                 id: session.id.clone(),
-                start: session.started_at_wall.clone(),
-                end: self.end_of(session)?.to_owned(),
+                device_id: session.device_id.clone(),
+                start_ms: wall_ms(&session.started_at_wall)?,
+                end_ms: wall_ms(&read.end)?,
                 open: session.ended_at_wall.is_none(),
+                place: read.place,
             },
             ReadOf {
                 package: read.package.clone(),
@@ -366,73 +372,65 @@ impl Reads {
             },
         ))
     }
-
-    /// Whether two sessions of the backup were read on one phone: by the
-    /// same device, or by two installs whose sessions name the same phone.
-    fn same_phone(&self, one: &Session, other: &Session) -> bool {
-        one.device_id == other.device_id
-            || self
-                .phone(&one.id)
-                .is_some_and(|phone| self.phone(&other.id) == Some(phone))
-    }
 }
-/// Whether two sessions are the same play written twice under two ids:
-/// overlapping, neither added by hand, and either both read from a phone's
-/// usage history for the same app on the same phone, under one device id
-/// or two installs of Vaultime on it, or of the same device and game with
-/// the same start and end. A phone that reads its history again after it
-/// restored an older backup of its own writes such a copy, and so does one
-/// set up again that reads the days its earlier install read. A session a
-/// phone's read holds open counts up to its newest event here. A PC whose
-/// clock was set back may record two sessions of a game that overlap,
-/// which stay two.
-fn same_play(one: &Session, other: &Session, reads: &Reads) -> bool {
-    let (Some(one_end), Some(other_end)) = (reads.end_of(one), reads.end_of(other)) else {
+
+/// Whether two sessions no phone read are the same play written twice under
+/// two ids: of the same device and game with the same start and end,
+/// neither added by hand. Two sessions of a game that a PC whose clock was
+/// set back recorded overlapping stay two. Copies of a phone's play go by
+/// its timeline, see `copies::PlayCopy`.
+fn same_play(one: &Session, other: &Session) -> bool {
+    let (Some(one_end), Some(other_end)) = (&one.ended_at_wall, &other.ended_at_wall) else {
         return false;
     };
-    let same_maker = match (reads.package(&one.id), reads.package(&other.id)) {
-        (Some(one_app), Some(other_app)) => one_app == other_app && reads.same_phone(one, other),
-        _ => {
-            one.device_id == other.device_id
-                && one.game_id == other.game_id
-                && one.started_at_wall == other.started_at_wall
-                && one_end == other_end
-        }
-    };
     one.id != other.id
-        && same_maker
+        && one.device_id == other.device_id
+        && one.game_id == other.game_id
+        && one.started_at_wall == other.started_at_wall
+        && one_end == other_end
         && one.integrity_status != integrity::STATUS_MANUAL
         && other.integrity_status != integrity::STATUS_MANUAL
-        && one.started_at_wall.as_str() < other_end
-        && other.started_at_wall.as_str() < one_end
+        && one.started_at_wall < *one_end
 }
 
 /// Whether a session not here by its id is play here already under another
-/// id, see `same_play`, in a copy here that passes its check. A copy here
-/// that fails its check never keeps a sound one out. Of a phone's play, a
-/// copy here keeps out one that would add nothing beside it, see
-/// `copies::counts_nothing_beside`: an ended one beside an ended one, and an
-/// open one that counts none of its time beside it. A later copy of play
-/// held open here comes in, as the open copy counts only up to its start.
+/// id, in copies here that pass their check. A copy here that fails its
+/// check never keeps a sound one out. Of a phone's play, the sound copies
+/// here of one app on one phone, under one device id or the ids of two
+/// installs on it, keep out one they cover on the phone's timeline, but for
+/// less than its slack, see `copies::PlayCopy::covered_by`, each as
+/// `copies::PlayCopy::keeps_out` says, so a copy that ranks higher comes in
+/// where the one here yields to it: a phone that reads its history
+/// again after it restored an older backup of its own writes such a copy,
+/// and so does one set up again that reads the days its earlier install
+/// read. They cover it also part by part, as the parts of one play lie one
+/// after another where the copy that holds it whole lies. A later copy of
+/// play held open here comes in, as the open copy counts only up to its
+/// start. Of other play, a sound session here that is the same, see
+/// `same_play`.
 fn recorded_again(conn: &Connection, session: &Session, reads: &Reads) -> Result<bool> {
-    let Some(ended) = reads.end_of(session) else {
+    if session.integrity_status == integrity::STATUS_MANUAL {
+        return Ok(false);
+    }
+    if let Some((copy, of)) = reads.copy(session) {
+        let mut keeping = Vec::new();
+        for here in copies::copies_in(conn, &of, &session.id)? {
+            if copy.overlaps(&here) && here.keeps_out(&copy) && copies::sound(conn, &here.id)? {
+                keeping.push(here);
+            }
+        }
+        return Ok(copy.covered_by(&keeping));
+    }
+    let Some(ended) = session.ended_at_wall.as_deref() else {
         return Ok(false);
     };
-    let overlapping = if let Some((copy, of)) = reads.copy(session) {
-        // A phone writes its play only from its usage history, and every
-        // install on one phone reads the same.
-        copies::copies_in(conn, &of, &session.id)?
-            .iter()
-            .filter(|here| copies::counts_nothing_beside(&copy, here))
-            .map(|here| stored_session(conn, &here.id).map_err(map_db))
-            .collect::<Result<Vec<_>>>()?
-    } else {
-        let mut stmt = conn.prepare_cached(
-            "SELECT * FROM sessions
-                 WHERE device_id = ?1 AND game_id = ?2 AND id != ?3
-                   AND ended_at_wall IS NOT NULL AND started_at_wall = ?4 AND ended_at_wall = ?5",
-        )?;
-        stmt.query_map(
+    let mut stmt = conn.prepare_cached(
+        "SELECT * FROM sessions
+             WHERE device_id = ?1 AND game_id = ?2 AND id != ?3
+               AND ended_at_wall IS NOT NULL AND started_at_wall = ?4 AND ended_at_wall = ?5",
+    )?;
+    let here = stmt
+        .query_map(
             params![
                 session.device_id,
                 session.game_id,
@@ -442,15 +440,8 @@ fn recorded_again(conn: &Connection, session: &Session, reads: &Reads) -> Result
             ],
             row_to_session,
         )?
-        .collect::<rusqlite::Result<Vec<_>>>()?
-        .into_iter()
-        .filter(|here| same_play(session, here, reads))
-        .collect::<Vec<_>>()
-    };
-    if session.integrity_status == integrity::STATUS_MANUAL {
-        return Ok(false);
-    }
-    for here in &overlapping {
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for here in here.iter().filter(|here| same_play(session, here)) {
         if integrity::validate_session_history(conn, here)?.is_none() {
             return Ok(true);
         }
@@ -458,62 +449,79 @@ fn recorded_again(conn: &Connection, session: &Session, reads: &Reads) -> Result
     Ok(false)
 }
 
-/// Leaves out a new session that is the same play as another new one of the
-/// backup, see `same_play`: the one that fails its check, else the one with
-/// the larger id, so every device keeps the same copy.
+/// Leaves out new sessions of the backup that another of its new sessions
+/// holds already. Of a phone's play, read by one phone for one app, it
+/// ranks the copies: sound ones first, then ended ones over ones held open,
+/// then longer ones, then by device and id, so every device keeps the same
+/// whatever order they come in. It keeps each unless those kept before
+/// cover it on the phone's timeline, but for less than its slack, see
+/// `copies::PlayCopy::covered_by`, so it leaves out nothing a kept copy
+/// does not hold, and a failing copy, ranked after every sound one, never
+/// keeps a sound one out. Of other play, of two sessions that are the same,
+/// see `same_play`, it keeps the sound one, else the one with the smaller
+/// id.
 fn drop_doubles(sessions: &mut Vec<Planned>, reads: &Reads, preview: &mut MergePreview) {
     // Read play by its phone and app, as two installs on one phone keep
     // games of their own, other play by its device and game.
-    let mut by_game: HashMap<(&str, &str), Vec<usize>> = HashMap::new();
+    let mut read_play: HashMap<(&str, &str), Vec<usize>> = HashMap::new();
+    let mut other_play: HashMap<(&str, &str), Vec<usize>> = HashMap::new();
     for (index, planned) in sessions.iter().enumerate() {
-        if matches!(planned.take, Take::New) {
-            let session = &planned.session;
-            let key = match reads.package(&session.id) {
-                Some(package) => (
+        let session = &planned.session;
+        if !matches!(planned.take, Take::New)
+            || session.integrity_status == integrity::STATUS_MANUAL
+        {
+            continue;
+        }
+        match reads.package(&session.id) {
+            Some(package) => read_play
+                .entry((
                     reads.phone(&session.id).unwrap_or(&session.device_id),
                     package,
-                ),
-                None => (session.device_id.as_str(), session.game_id.as_str()),
-            };
-            by_game.entry(key).or_default().push(index);
+                ))
+                .or_default()
+                .push(index),
+            None => other_play
+                .entry((&session.device_id, &session.game_id))
+                .or_default()
+                .push(index),
         }
     }
     let mut dropped = HashSet::new();
-    for indexes in by_game.values() {
+    for indexes in read_play.values() {
+        let mut ranked: Vec<(usize, PlayCopy)> = indexes
+            .iter()
+            .filter_map(|&index| Some((index, reads.copy(&sessions[index].session)?.0)))
+            .collect();
+        ranked.sort_by_cached_key(|(index, copy)| {
+            (
+                std::cmp::Reverse(sessions[*index].vouched),
+                copy.open,
+                std::cmp::Reverse(copy.length_ms()),
+                copy.device_id.clone(),
+                copy.id.clone(),
+            )
+        });
+        let mut kept: Vec<PlayCopy> = Vec::new();
+        for (index, copy) in ranked {
+            if copy.covered_by(&kept) {
+                dropped.insert(index);
+            } else {
+                kept.push(copy);
+            }
+        }
+    }
+    for indexes in other_play.values() {
         for (at, &one) in indexes.iter().enumerate() {
             for &other in &indexes[at + 1..] {
-                if dropped.contains(&one) || dropped.contains(&other) {
-                    continue;
-                }
                 let (a, b) = (&sessions[one], &sessions[other]);
-                if !same_play(&a.session, &b.session, reads) {
-                    continue;
-                }
-                // A copy held open beside another counts only up to where
-                // that one takes over, so both come in unless one of them
-                // would add nothing.
-                if let (Some((x, _)), Some((y, _))) =
-                    (reads.copy(&a.session), reads.copy(&b.session))
-                    && a.vouched == b.vouched
-                    && (x.open || y.open)
+                if dropped.contains(&one)
+                    || dropped.contains(&other)
+                    || !same_play(&a.session, &b.session)
                 {
-                    if copies::counts_nothing_beside(&x, &y) {
-                        dropped.insert(one);
-                    } else if copies::counts_nothing_beside(&y, &x) {
-                        dropped.insert(other);
-                    }
                     continue;
                 }
-                // A sound copy first, then one that ended over one held open.
-                let keep_one = (
-                    a.vouched,
-                    a.session.ended_at_wall.is_some(),
-                    std::cmp::Reverse(&a.session.id),
-                ) > (
-                    b.vouched,
-                    b.session.ended_at_wall.is_some(),
-                    std::cmp::Reverse(&b.session.id),
-                );
+                let keep_one = (a.vouched, std::cmp::Reverse(&a.session.id))
+                    > (b.vouched, std::cmp::Reverse(&b.session.id));
                 dropped.insert(if keep_one { other } else { one });
             }
         }
@@ -753,4 +761,198 @@ pub(super) fn event_hashes(conn: &Connection, session_id: &str) -> Result<Hashes
     )?;
     let rows = stmt.query_map([session_id], |row| row.get(0))?;
     rows.collect::<rusqlite::Result<_>>().map_err(map_db)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A session one install on a phone read of one app, shown from `start`
+    /// to `end` minutes past 20:00 and placed on the phone's timeline
+    /// `since` minutes after 20:00 of its clock.
+    fn part(id: &str, install: &str, (start, end): (i64, i64), since: i64) -> (Planned, Read) {
+        const EVENING: i64 = 1_796_068_800_000;
+        const MINUTE: i64 = 60_000;
+        let at = |minutes: i64| {
+            integrity::format_timestamp(
+                DateTime::from_timestamp_millis(EVENING + minutes * MINUTE).unwrap(),
+            )
+        };
+        let session = Session {
+            id: id.into(),
+            device_id: install.into(),
+            game_id: format!("{install} game"),
+            started_at_wall: at(start),
+            ended_at_wall: Some(at(end)),
+            integrity_status: integrity::STATUS_LOCAL.into(),
+            ..Session::default()
+        };
+        let read = Read {
+            package: "com.example.drift".into(),
+            phone_id: Some("pixel".into()),
+            end: at(end),
+            place: Some(Place {
+                boot: 4,
+                since_boot_ms: (5 * 60 + since) * MINUTE,
+            }),
+        };
+        let planned = Planned {
+            session,
+            take: Take::New,
+            vouched: true,
+            hashes: Vec::new(),
+        };
+        (planned, read)
+    }
+
+    /// The ids `drop_doubles` keeps of `parts`, given in the order `order`.
+    fn kept(parts: &[(Planned, Read)], order: &[usize]) -> Vec<String> {
+        let mut sessions = Vec::new();
+        let mut reads = HashMap::new();
+        for &index in order {
+            let (planned, read) = &parts[index];
+            reads.insert(
+                planned.session.id.clone(),
+                Read {
+                    package: read.package.clone(),
+                    phone_id: read.phone_id.clone(),
+                    end: read.end.clone(),
+                    place: read.place,
+                },
+            );
+            sessions.push(Planned {
+                session: planned.session.clone(),
+                take: Take::New,
+                vouched: planned.vouched,
+                hashes: Vec::new(),
+            });
+        }
+        let mut preview = MergePreview {
+            new_sessions: sessions.len(),
+            failing: sessions.iter().filter(|planned| !planned.vouched).count(),
+            ..MergePreview::default()
+        };
+        drop_doubles(&mut sessions, &Reads { reads }, &mut preview);
+        assert_eq!(preview.new_sessions, sessions.len());
+        let mut kept: Vec<String> = sessions
+            .into_iter()
+            .map(|planned| planned.session.id)
+            .collect();
+        kept.sort_unstable();
+        kept
+    }
+
+    /// Every order of `count` items.
+    fn orders(count: usize) -> Vec<Vec<usize>> {
+        if count == 0 {
+            return vec![Vec::new()];
+        }
+        let mut all = Vec::new();
+        for order in orders(count - 1) {
+            for at in 0..=order.len() {
+                let mut order = order.clone();
+                order.insert(at, count - 1);
+                all.push(order);
+            }
+        }
+        all
+    }
+
+    #[test]
+    fn copied_play_dropped_once() {
+        // Two installs on one phone read one play with the clock set back
+        // five minutes at 20:30, X1 and X2 on one, Y1 and Y2 on the other,
+        // their ids in the order Y1 < X2 < X1 < Y2.
+        let parts = || {
+            vec![
+                part("b", "x", (25, 45), 30),
+                part("d", "y", (25, 45), 30),
+                part("c", "x", (0, 30), 0),
+                part("a", "y", (0, 30), 0),
+            ]
+        };
+        for order in orders(4) {
+            assert_eq!(kept(&parts(), &order), ["b", "c"], "{order:?}");
+        }
+        // A third install read it as one session before its log began,
+        // which covers the parts and comes first as the longest.
+        let mut more = parts();
+        more.push(part("e", "z", (0, 50), 0));
+        for order in orders(more.len()) {
+            assert_eq!(kept(&more, &order), ["e"], "{order:?}");
+        }
+    }
+
+    #[test]
+    fn failing_copy_covers_no_sound() {
+        let failing = |(mut planned, read): (Planned, Read)| {
+            planned.vouched = false;
+            (planned, read)
+        };
+        // The sound copy stays and the failing one goes, also where the
+        // failing one has the smaller id or reaches further.
+        let parts = [
+            failing(part("a", "x", (0, 30), 0)),
+            part("b", "y", (0, 30), 0),
+        ];
+        for order in orders(parts.len()) {
+            assert_eq!(kept(&parts, &order), ["b"], "{order:?}");
+        }
+        let longer = [
+            failing(part("a", "x", (0, 40), 0)),
+            part("b", "y", (0, 30), 0),
+        ];
+        for order in orders(longer.len()) {
+            assert_eq!(kept(&longer, &order), ["a", "b"], "{order:?}");
+        }
+        // Two failing copies count once.
+        let both = [
+            failing(part("a", "x", (0, 30), 0)),
+            failing(part("b", "y", (0, 30), 0)),
+        ];
+        assert_eq!(kept(&both, &[0, 1]), ["a"]);
+    }
+
+    #[test]
+    fn trimmed_copy_keeps_read_span() {
+        use crate::backup::testing::{MINUTE, Pc};
+        use crate::db::repo::{corrections, sessions};
+        use crate::tracking::usage::testing::{paused, resumed};
+        const DRIFT: &str = "com.example.drift";
+        const EVENING: i64 = 1_793_642_400_000;
+        let at = |minutes: i64| EVENING + minutes * MINUTE;
+        let phone = Pc::phone("phone");
+        phone.pick(DRIFT);
+        let evening = [resumed(at(0), DRIFT), paused(at(50), DRIFT)];
+        assert_eq!(phone.read_usage(&evening, at(70)).sessions, 1);
+        phone.act();
+        let [read] = sessions::list_all_sessions(&phone.db)
+            .unwrap()
+            .try_into()
+            .unwrap();
+        let cut = integrity::format_timestamp(DateTime::from_timestamp_millis(at(20)).unwrap());
+        let trimmed = corrections::trim_session(&phone.db, &read.id, &cut, "Fell asleep").unwrap();
+        let reads = Reads::of(&phone.db).unwrap();
+        let (copy, _) = reads.copy(&trimmed).unwrap();
+        assert_eq!((copy.start_ms, copy.end_ms), (at(0), at(50)));
+    }
+
+    #[test]
+    fn skip_part_beside_next_day() {
+        // A play from 20:00 to 20:10 whose clock showed a day on from 20:05,
+        // and play of the next day at the hours that part showed, read on
+        // two installs.
+        const DAY: i64 = 24 * 60;
+        let parts = [
+            part("a", "x", (0, 5), 0),
+            part("b", "x", (DAY + 5, DAY + 10), 5),
+            part("c", "x", (DAY + 5, DAY + 10), DAY + 5),
+            part("d", "y", (0, 5), 0),
+            part("e", "y", (DAY + 5, DAY + 10), 5),
+            part("f", "y", (DAY + 5, DAY + 10), DAY + 5),
+        ];
+        for order in [[0, 1, 2, 3, 4, 5], [5, 4, 3, 2, 1, 0], [2, 4, 0, 5, 1, 3]] {
+            assert_eq!(kept(&parts, &order), ["a", "b", "c"], "{order:?}");
+        }
+    }
 }

@@ -11,12 +11,12 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use super::clock::{self, ClockLog, PhoneClock};
-use super::events::RawUsageEvent;
+use super::clock::{self, ClockLog, Following, Known, PhoneClock, Place, Shown};
+use super::events::{RawUsageEvent, UsageKind};
 use super::stretches::{self, InFront};
 use crate::constants::{
-    USAGE_FIRST_READ_MS, USAGE_JOIN_GAP_MS, USAGE_READ_PACKAGES_SETTING, USAGE_READ_UNTIL_SETTING,
-    USAGE_REREAD_FOLLOWED_MS, USAGE_REREAD_MARGIN_MS,
+    USAGE_CLOCK_SET_MS, USAGE_FIRST_READ_MS, USAGE_JOIN_GAP_MS, USAGE_READ_PACKAGES_SETTING,
+    USAGE_READ_UNTIL_SETTING, USAGE_REREAD_FOLLOWED_MS, USAGE_REREAD_MARGIN_MS,
 };
 use crate::db::connection::Database;
 use crate::db::repo::settings;
@@ -28,9 +28,28 @@ use crate::playtime::slices;
 /// source.
 pub const USAGE_SOURCE: &str = "android_usage";
 
-/// The field of a read session's start with the phone's clock it was read
-/// in, so a later read finds it where Android moved it since.
-const READ_CLOCK_FIELD: &str = "read_clock";
+/// The field of a read session's start with the phone's clock its times
+/// count in, so a later read finds it where Android moved it since. A read
+/// session lies in one clock: one that changes, by a set or a restart, ends
+/// the session and the play goes on in a new one. A session written before
+/// reads followed the clock to each event names the clock of the read,
+/// whose times it kept.
+pub(super) const READ_CLOCK_FIELD: &str = "read_clock";
+
+/// The field of a read session's start with how far the phone's clock was
+/// set since the play before it ended, which the session goes on from,
+/// positive for ahead.
+pub const CLOCK_SET_FIELD: &str = "clock_set_ms";
+
+/// The field of a read session's start with where it began on the phone's
+/// own timeline, see `clock::Place`, pinned with the session, or null where
+/// the read cannot tell. A read session lies in one clock, so on the
+/// timeline it runs on from there as far as it runs in what the clock
+/// showed. Copies of one play a phone read twice lie at one place, and the
+/// parts of one play, which a read ends where the clock changed, one after
+/// another, see `copies`. A session written before reads pinned it has
+/// none.
+pub const TIMELINE_FIELD: &str = "timeline";
 
 /// The field of a read session's start with the id of the phone it was read
 /// on, see `phone_id`, hashed and pinned with the session, so the play of
@@ -127,10 +146,17 @@ impl ReadStart {
     /// `read_in`: every change since, also across restarts the clock log
     /// follows, else `moved_ms`, the change since the last read.
     fn moved_since(&self, read_in: Option<PhoneClock>) -> i64 {
-        self.clock
-            .zip(read_in)
-            .and_then(|(clock, read_in)| clock.moved_since(read_in, &self.log))
-            .unwrap_or(self.moved_ms)
+        self.known_moved_since(read_in).unwrap_or(self.moved_ms)
+    }
+
+    /// The same where the clock log tells, None where it does not. A phone
+    /// that tells no clock tells nothing, which counts as nothing moved.
+    fn known_moved_since(&self, read_in: Option<PhoneClock>) -> Option<i64> {
+        match (self.clock, read_in) {
+            (Some(clock), Some(read_in)) => clock.moved_since(read_in, &self.log),
+            (Some(_), None) => None,
+            (None, _) => Some(0),
+        }
     }
 }
 
@@ -283,7 +309,13 @@ pub fn read(
         let events = to_count(events, &current, &tracked, now_ms);
         let mut found = sessions_of(stretches::in_front(&events, &tracked), now_ms);
         let mut tally = Tally::new(now_ms);
-        go_on_with(conn, device_id, &current, &mut found, &mut tally, now_ms)?;
+        // In the clock the read counts in, as Android moves nothing for a
+        // change it leaves alone.
+        let following = current.clock.map(|now| current.log.follow(now));
+        let placing = Placing::new(following.as_ref(), &events);
+        go_on_with(
+            conn, &reader, &current, &placing, &mut found, &mut tally, now_ms,
+        )?;
         for session in &found {
             let Some(game_id) = games.get(&session.package) else {
                 continue;
@@ -304,8 +336,13 @@ pub fn read(
                     None => continue,
                 },
             };
-            write_session(conn, game_id, &reader, session, current.clock, now_ms)?;
-            tally.changed += 1;
+            let pieces = placing.pieces(&session.stretches);
+            let play = Play {
+                game_id,
+                package: &session.package,
+                waiting: session.waiting,
+            };
+            tally.changed += write_runs(conn, &reader, &play, &pieces, None, now_ms)?;
         }
         // Even before the place, as a read that follows the clock starts
         // only a minute before it.
@@ -395,42 +432,71 @@ impl Tally {
 }
 
 /// Continues the sessions earlier reads hold open with the sessions of
-/// `found` that follow them, in the clock each was read in, and takes those
+/// `found` that follow them, where Android moved them since, and takes those
 /// out of `found`. One that nothing follows any more ends where the read
 /// that wrote it last counted it, once its game stayed away
-/// `USAGE_JOIN_GAP_MS`.
+/// `USAGE_JOIN_GAP_MS`. One whose play goes on in another clock ends at its
+/// newest event, and the rest is a session of its own.
 fn go_on_with(
     conn: &Connection,
-    device_id: &str,
+    reader: &Reader,
     current: &ReadStart,
+    placing: &Placing,
     found: &mut Vec<PhoneSession>,
     tally: &mut Tally,
     now_ms: i64,
 ) -> Result<()> {
-    for held in held_in(conn, device_id)? {
-        let moved = current.moved_since(held.read_in);
+    for held in held_in(conn, reader.device_id)? {
+        let start = held
+            .start_ms
+            .saturating_add(current.moved_since(held.read_in));
+        let tail = held.tail(current, start);
         let follows = found.iter().position(|session| {
             session.package == held.package
-                && session.end_ms() >= held.start_ms.saturating_add(moved)
-                && session.start_ms() - held.last_ms.saturating_add(moved) < USAGE_JOIN_GAP_MS
+                && session.end_ms() >= start
+                && session.start_ms() - tail.listed_ms < USAGE_JOIN_GAP_MS
         });
         let Some(index) = follows else {
-            if now_ms - held.last_ms.saturating_add(moved) >= USAGE_JOIN_GAP_MS {
-                go_on(conn, &held, &[], true)?;
+            if now_ms - tail.listed_ms >= USAGE_JOIN_GAP_MS {
+                go_on(conn, &held, tail, &[], true)?;
                 tally.changed += 1;
             } else {
-                tally.waits(held.as_waiting(moved));
+                tally.waits(held.as_waiting(start, tail.listed_ms));
             }
             continue;
         };
         let session = found.remove(index);
-        let stretches: Vec<(i64, i64)> = session
-            .stretches
+        let new = past(&placing.pieces(&session.stretches), tail.listed_ms);
+        let split = new
             .iter()
-            .map(|(from, to)| (from - moved, to - moved))
-            .collect();
-        if go_on(conn, &held, &stretches, !session.waiting)? {
+            .position(|piece| !alike(piece.clock, tail.clock))
+            .unwrap_or(new.len());
+        let (same, rest) = new.split_at(split);
+        if go_on(
+            conn,
+            &held,
+            tail,
+            same,
+            !session.waiting || !rest.is_empty(),
+        )? {
             tally.changed += 1;
+        }
+        if let Some(next) = rest.first() {
+            // Where the held play lies only as far as the log tells.
+            let ended = same.last().map_or(
+                (
+                    (tail.listed_ms, tail.shown_ms),
+                    current.known_moved_since(tail.clock).is_some(),
+                ),
+                |piece| ((piece.listed.1, piece.shown.1), piece.known == Known::Sure),
+            );
+            let play = Play {
+                game_id: &held.game_id,
+                package: &held.package,
+                waiting: session.waiting,
+            };
+            let set = set_between(ended, next);
+            tally.changed += write_runs(conn, reader, &play, rest, set, now_ms)?;
         }
         if session.waiting {
             tally.waits(session.as_waiting(&held.game_id));
@@ -562,7 +628,7 @@ fn by_game(waiting: Vec<WaitingPlay>) -> Vec<WaitingPlay> {
 }
 
 /// A session of this device that an earlier read wrote open, as its game
-/// could still come back. Its times lie in the clock it was read in.
+/// could still come back. Its times are what the clock showed.
 struct Held {
     id: String,
     game_id: String,
@@ -572,17 +638,32 @@ struct Held {
     last_ms: i64,
     /// The runtime its newest event counted.
     counted_ms: i64,
+    /// The clock it counts in.
     read_in: Option<PhoneClock>,
 }
 
 impl Held {
-    /// The play it holds, its times moved by `moved` into the clock now.
-    fn as_waiting(&self, moved: i64) -> WaitingPlay {
+    /// The play it holds, from `from_ms` to `until_ms` in the clock now.
+    fn as_waiting(&self, from_ms: i64, until_ms: i64) -> WaitingPlay {
         WaitingPlay {
             game_id: self.game_id.clone(),
-            from_ms: self.start_ms.saturating_add(moved),
-            until_ms: self.last_ms.saturating_add(moved),
+            from_ms,
+            until_ms,
             in_front_ms: self.counted_ms,
+        }
+    }
+
+    /// Where its record stands for the read `current`, its start lying at
+    /// `start_ms` in the clock now.
+    fn tail(&self, current: &ReadStart, start_ms: i64) -> Tail {
+        Tail {
+            counted_ms: self.counted_ms,
+            listed_ms: self
+                .last_ms
+                .saturating_add(current.moved_since(self.read_in)),
+            shown_ms: self.last_ms,
+            clock: self.read_in,
+            began_ms: start_ms,
         }
     }
 }
@@ -599,8 +680,7 @@ fn held_in(conn: &Connection, device_id: &str) -> Result<Vec<Held>> {
                 (SELECT last.event_time_wall FROM session_events last
                   WHERE last.session_id = sessions.id ORDER BY last.sequence DESC LIMIT 1),
                 sessions.runtime_ms,
-                json_extract(started.payload_json, '$.{READ_CLOCK_FIELD}.boot'),
-                json_extract(started.payload_json, '$.{READ_CLOCK_FIELD}.started_ms')
+                json_extract(started.payload_json, '$.{READ_CLOCK_FIELD}')
            FROM sessions INDEXED BY idx_sessions_running
            JOIN session_events started
              ON started.session_id = sessions.id AND started.sequence = 1
@@ -610,10 +690,6 @@ fn held_in(conn: &Connection, device_id: &str) -> Result<Vec<Held>> {
     ))?;
     let rows = stmt
         .query_map(params![device_id, USAGE_SOURCE], |row| {
-            let read_in = match (row.get::<_, Option<i64>>(6)?, row.get(7)?) {
-                (Some(boot), Some(started_ms)) => Some(PhoneClock { boot, started_ms }),
-                _ => None,
-            };
             Ok((
                 row.get::<_, String>(0)?,
                 row.get::<_, String>(1)?,
@@ -621,7 +697,7 @@ fn held_in(conn: &Connection, device_id: &str) -> Result<Vec<Held>> {
                 row.get::<_, String>(3)?,
                 row.get::<_, String>(4)?,
                 row.get::<_, i64>(5)?,
-                read_in,
+                clock_in(row.get(6)?),
             ))
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -655,22 +731,202 @@ fn held_in(conn: &Connection, device_id: &str) -> Result<Vec<Held>> {
         .collect()
 }
 
-/// Continues `held` with `stretches` of the same play, in its own clock,
-/// and ends it when `ends`. Whether it changed.
-fn go_on(conn: &Connection, held: &Held, stretches: &[(i64, i64)], ends: bool) -> Result<bool> {
-    let (counted, last, appended) = append_stretches(
-        conn,
-        &held.id,
-        held.start_ms,
-        (held.counted_ms, held.last_ms),
-        stretches,
-        ends,
-    )?;
+/// A phone's clock in a payload, None where it holds none.
+fn clock_in(json: Option<String>) -> Option<PhoneClock> {
+    json.and_then(|json| serde_json::from_str(&json).ok())
+}
+
+/// Continues `held`, whose record stands at `tail`, with `pieces` of the
+/// same play, and ends it when `ends`. Whether it changed.
+fn go_on(conn: &Connection, held: &Held, tail: Tail, pieces: &[Piece], ends: bool) -> Result<bool> {
+    let (tail, appended) = append_pieces(conn, &held.id, tail, pieces, ends)?;
     if !appended {
         return Ok(false);
     }
-    finish_row(conn, &held.id, counted, ends.then_some(last))?;
+    finish_row(
+        conn,
+        &held.id,
+        tail.counted_ms,
+        ends.then_some(tail.shown_ms),
+    )?;
     Ok(true)
+}
+
+/// A stretch in front as a read writes it, in one clock of the phone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Piece {
+    /// Where it lies in the clock now, as Android lists it.
+    listed: (i64, i64),
+    /// What the clock showed while it ran.
+    shown: (i64, i64),
+    /// The clock it ran in, None on a phone that tells none.
+    clock: Option<PhoneClock>,
+    /// How far the clock log tells that clock, as it does for sure on a
+    /// phone that tells no clock, where nothing moves.
+    known: Known,
+    /// Whether the read knows where it lies on the phone's timeline, see
+    /// `Placing::placed`: what the clock showed less when the phone started
+    /// by that clock.
+    placed: bool,
+}
+
+/// How a read places what Android lists now.
+struct Placing<'a> {
+    /// What the clock log tells, None on a phone that tells no clock.
+    following: Option<&'a Following>,
+    /// From where in the clock now the history holds the start of the
+    /// phone that runs now, see `current_start_in`.
+    current_from: Option<i64>,
+    /// When each event came that the read cannot place on the phone's
+    /// timeline, in order, see `RawUsageEvent::unplaced`.
+    unplaced: Vec<i64>,
+}
+
+impl<'a> Placing<'a> {
+    fn new(following: Option<&'a Following>, events: &[RawUsageEvent]) -> Self {
+        Self {
+            following,
+            current_from: current_start_in(events),
+            unplaced: unplaced_in(events),
+        }
+    }
+
+    /// `stretches`, as Android lists them now, as the read writes them:
+    /// each cut where the clock changed within it, at the time the clock
+    /// showed, as `following` places it. On a phone that tells no clock, as
+    /// Android lists them. A piece that reaches an unplaced event lies at
+    /// no place the read knows on the timeline.
+    fn pieces(&self, stretches: &[(i64, i64)]) -> Vec<Piece> {
+        let mut pieces = Vec::with_capacity(stretches.len());
+        for &(from, to) in stretches {
+            let Some(following) = self.following else {
+                pieces.push(Piece {
+                    listed: (from, to),
+                    shown: (from, to),
+                    clock: None,
+                    known: Known::Sure,
+                    placed: false,
+                });
+                continue;
+            };
+            let mut begins = from;
+            for ends in following.cuts(from, to).into_iter().chain([to]) {
+                let shown = following.shown(begins);
+                let moved = begins.saturating_sub(shown.at_ms);
+                let next = self.unplaced.partition_point(|&at| at < begins);
+                let unplaced = self.unplaced.get(next).is_some_and(|&at| at <= ends);
+                pieces.push(Piece {
+                    listed: (begins, ends),
+                    shown: (shown.at_ms, ends.saturating_sub(moved)),
+                    clock: Some(shown.clock),
+                    known: shown.known,
+                    placed: !unplaced && self.placed(begins, &shown),
+                });
+                begins = ends;
+            }
+        }
+        pieces
+    }
+
+    /// Whether the read knows where what Android lists at `listed_ms`,
+    /// which the clock log places at `shown`, lies on the phone's timeline.
+    /// It does wherever the log follows its start, also where the log
+    /// missed when a set came, as that moves what the clock showed but
+    /// never the time since the start. Before the log began it does only
+    /// in the start that runs now, from its beginning on, where the time
+    /// Android lists less when the phone started by its clock now is the
+    /// time since the start. Never in a count that holds more than one
+    /// start, whose places could meet those of play of an earlier start
+    /// under it, see `Following::doubtful`.
+    fn placed(&self, listed_ms: i64, shown: &Shown) -> bool {
+        if self
+            .following
+            .is_some_and(|following| following.doubtful(shown.clock.boot))
+        {
+            return false;
+        }
+        match shown.known {
+            Known::Sure | Known::Unseen => true,
+            Known::BeforeLog => self.current_from.is_some_and(|from| listed_ms >= from),
+        }
+    }
+}
+
+/// When each of `events` came that a read cannot place on the phone's
+/// timeline, in order.
+fn unplaced_in(events: &[RawUsageEvent]) -> Vec<i64> {
+    let mut times: Vec<i64> = events
+        .iter()
+        .filter(|event| event.unplaced)
+        .map(|event| event.at_ms)
+        .collect();
+    times.sort_unstable();
+    times
+}
+
+/// From where in the clock now the usage history `events` holds the start
+/// of the phone that runs now: from its newest startup, and from any time
+/// where it holds none, as then that start began before the first of
+/// them. None where a shutdown came after that startup or without one
+/// after it, as a clock that went back across a restart leaves the history
+/// out of order.
+fn current_start_in(events: &[RawUsageEvent]) -> Option<i64> {
+    let newest = |kind| {
+        events
+            .iter()
+            .filter(|event| event.usage_kind() == Some(kind))
+            .map(|event| event.at_ms)
+            .max()
+    };
+    match (newest(UsageKind::Startup), newest(UsageKind::Shutdown)) {
+        (Some(startup), Some(shutdown)) if shutdown > startup => None,
+        (None, Some(_)) => None,
+        (Some(startup), _) => Some(startup),
+        (None, None) => Some(i64::MIN),
+    }
+}
+
+/// The parts of `pieces` after `listed_ms` in the clock now, a piece that
+/// reaches over it cut there.
+fn past(pieces: &[Piece], listed_ms: i64) -> Vec<Piece> {
+    pieces
+        .iter()
+        .filter(|piece| piece.listed.1 > listed_ms)
+        .map(|piece| {
+            let mut piece = *piece;
+            let read_before = listed_ms - piece.listed.0;
+            if read_before > 0 {
+                piece.listed.0 += read_before;
+                piece.shown.0 += read_before;
+            }
+            piece
+        })
+        .collect()
+}
+
+/// How far the clock was set between play that ended at `(listed, shown)`,
+/// where it lies in the clock now and what the clock showed then, and the
+/// piece `next` in another clock: what Android moved since the first less
+/// what it moved since the other began. None for a change Android leaves
+/// alone, as across a restart, and unless the log tells for sure where both
+/// lie, `sure` for the first, as play before the log began keeps the times
+/// Android lists and would tell a set that never happened.
+fn set_between(((listed, shown), sure): ((i64, i64), bool), next: &Piece) -> Option<i64> {
+    let set =
+        (listed.saturating_sub(shown)).saturating_sub(next.listed.0.saturating_sub(next.shown.0));
+    (sure && next.known == Known::Sure && set.abs() > USAGE_CLOCK_SET_MS).then_some(set)
+}
+
+/// Whether two clocks are the same as far as Android moves its history. A
+/// read on a phone that told no clock tells no change.
+fn alike(one: Option<PhoneClock>, other: Option<PhoneClock>) -> bool {
+    match (one, other) {
+        (Some(one), Some(other)) => {
+            one.boot == other.boot
+                && one.started_ms.abs_diff(other.started_ms) <= USAGE_CLOCK_SET_MS.unsigned_abs()
+        }
+        _ => true,
+    }
 }
 
 /// The device a read runs on, and the phone it is, where it noted one.
@@ -702,8 +958,9 @@ enum Cover {
 /// start to its first end, or to its newest event while a read holds it
 /// open, so a correction that shortened it brings none of its time back,
 /// and a session the player added or timed keeps no read play out. The span
-/// moves as far as Android moved its history since that session was read,
-/// see `ReadStart::moved_since`.
+/// moves as far as Android moved its history since the clock each end of it
+/// counts in, see `ReadStart::moved_since`, which is the same for both, as
+/// a read session lies in one clock.
 fn covered(
     conn: &Connection,
     package: &str,
@@ -712,22 +969,20 @@ fn covered(
     current: &ReadStart,
 ) -> Result<Cover> {
     let mut stmt = conn.prepare(&format!(
-        "SELECT started.event_time_wall,
-                COALESCE(
-                    (SELECT ended.event_time_wall FROM session_events ended
-                      WHERE ended.session_id = started.session_id AND ended.event_type = 'ended'
-                      ORDER BY ended.sequence LIMIT 1),
-                    CASE WHEN sessions.ended_at_wall IS NULL THEN
-                        (SELECT last.event_time_wall FROM session_events last
-                          WHERE last.session_id = started.session_id
-                          ORDER BY last.sequence DESC LIMIT 1)
-                    END),
-                json_extract(started.payload_json, '$.{READ_CLOCK_FIELD}.boot'),
-                json_extract(started.payload_json, '$.{READ_CLOCK_FIELD}.started_ms'),
+        "SELECT started.event_time_wall, ending.event_time_wall,
+                json_extract(started.payload_json, '$.{READ_CLOCK_FIELD}'),
                 sessions.ended_at_wall IS NULL, sessions.device_id = ?3, sessions.id
            FROM sessions
            JOIN session_events AS started
              ON started.session_id = sessions.id AND started.sequence = 1
+           LEFT JOIN session_events AS ending
+             ON ending.session_id = sessions.id AND ending.sequence = COALESCE(
+                    (SELECT MIN(ended.sequence) FROM session_events ended
+                      WHERE ended.session_id = sessions.id AND ended.event_type = 'ended'),
+                    CASE WHEN sessions.ended_at_wall IS NULL THEN
+                        (SELECT MAX(last.sequence) FROM session_events last
+                          WHERE last.session_id = sessions.id)
+                    END)
           WHERE json_extract(started.payload_json, '$.source') = ?2
             AND json_extract(started.payload_json, '$.package') = ?1
             AND (sessions.device_id = ?3
@@ -738,16 +993,12 @@ fn covered(
             params![package, USAGE_SOURCE, reader.device_id, reader.phone_id],
             |row| {
                 // Every install on one phone counts the same starts of it.
-                let read_in = match (row.get::<_, Option<i64>>(2)?, row.get(3)?) {
-                    (Some(boot), Some(started_ms)) => Some(PhoneClock { boot, started_ms }),
-                    _ => None,
-                };
                 Ok((
                     row.get::<_, String>(0)?,
                     row.get::<_, Option<String>>(1)?,
-                    read_in,
-                    (row.get::<_, bool>(4)?, row.get::<_, bool>(5)?),
-                    row.get::<_, String>(6)?,
+                    clock_in(row.get(2)?),
+                    (row.get::<_, bool>(3)?, row.get::<_, bool>(4)?),
+                    row.get::<_, String>(5)?,
                 ))
             },
         )?
@@ -758,9 +1009,12 @@ fn covered(
         let Some(from) = slices::wall_ms(started) else {
             continue;
         };
-        let to = ended.as_deref().and_then(slices::wall_ms).unwrap_or(from);
         let moved = current.moved_since(*read_in);
-        let (from, to) = (from.saturating_add(moved), to.saturating_add(moved));
+        let from = from.saturating_add(moved);
+        let to = match ended.as_deref().and_then(slices::wall_ms) {
+            Some(to) => to.saturating_add(moved),
+            None => from,
+        };
         if from < end_ms && to > start_ms {
             if !left_open {
                 return Ok(Cover::Whole);
@@ -781,22 +1035,69 @@ fn wall(ms: i64) -> Result<String> {
         .ok_or_else(|| VaultimeError::Tracking(format!("a usage time out of range: {ms}")))
 }
 
-/// Writes `session` as the tracker would have: a start, a checkpoint at the
-/// end of each stretch, a gap that counts nowhere before each one after the
-/// first, and an end once nothing can join it, all at their own times. One
-/// that waits stays open up to its last checkpoint. A phone tells no app
-/// about touches, so all of it is active time. The start notes the phone's
-/// `clock` it was read in and the phone's id.
+/// Play of one game a read writes, and whether a later stretch may still
+/// join it.
+struct Play<'a> {
+    game_id: &'a str,
+    package: &'a str,
+    waiting: bool,
+}
+
+/// Writes `pieces` of `play` as sessions, a new one each time the clock
+/// they ran in changes, so no session reaches over a set of the clock. Each
+/// names how far the clock was set since the one before, the first `set`,
+/// from play before it a session ended at. The last stays open while the
+/// play waits. How many sessions it wrote.
+fn write_runs(
+    conn: &Connection,
+    reader: &Reader,
+    play: &Play,
+    pieces: &[Piece],
+    mut set: Option<i64>,
+    now_ms: i64,
+) -> Result<usize> {
+    let runs: Vec<&[Piece]> = pieces
+        .chunk_by(|one, next| alike(one.clock, next.clock))
+        .collect();
+    for (index, run) in runs.iter().enumerate() {
+        let last = index + 1 == runs.len();
+        write_session(conn, reader, play, run, play.waiting && last, set, now_ms)?;
+        if let (Some(ended), Some(next)) = (
+            run.last(),
+            runs.get(index + 1).and_then(|next| next.first()),
+        ) {
+            set = set_between(
+                ((ended.listed.1, ended.shown.1), ended.known == Known::Sure),
+                next,
+            );
+        }
+    }
+    Ok(runs.len())
+}
+
+/// Writes `pieces`, which lie in one clock, as the tracker would have: a
+/// start, a checkpoint at the end of each stretch, a gap that counts nowhere
+/// before each one after the first, and an end unless it `waits`, all at
+/// the times the clock showed. One that waits stays open up to its last
+/// checkpoint. A phone tells no app about touches, so all of it is active
+/// time. The start notes the phone's clock, the phone's id, where the
+/// session began on the phone's timeline, known only where it is for every
+/// piece, and `set`, how far the clock was set since the play before it.
 fn write_session(
     conn: &Connection,
-    game_id: &str,
     reader: &Reader,
-    session: &PhoneSession,
-    clock: Option<PhoneClock>,
+    play: &Play,
+    pieces: &[Piece],
+    waits: bool,
+    set: Option<i64>,
     now_ms: i64,
 ) -> Result<()> {
+    let Some(first) = pieces.first().copied() else {
+        return Ok(());
+    };
+    let game_id = play.game_id;
     let id = uuid::Uuid::new_v4().to_string();
-    let start_ms = session.start_ms();
+    let start_ms = first.shown.0;
     conn.execute(
         "INSERT INTO sessions
             (id, game_id, device_id, started_at_wall, integrity_status, closed_cleanly)
@@ -809,75 +1110,142 @@ fn write_session(
         "device_id": reader.device_id,
         "integrity_status": STATUS_LOCAL,
         "source": USAGE_SOURCE,
-        "package": session.package,
+        "package": play.package,
         "read_at_wall": wall(now_ms)?,
     });
     integrity::ledger::note_start(&mut start)?;
-    if let Some(clock) = clock {
+    if let Some(clock) = first.clock {
         start[READ_CLOCK_FIELD] = json!(clock);
     }
     if let Some(phone_id) = reader.phone_id {
         start[PHONE_ID_FIELD] = json!(phone_id);
     }
+    if let Some(set) = set {
+        start[CLOCK_SET_FIELD] = json!(set);
+    }
+    let place = first
+        .clock
+        .filter(|_| pieces.iter().all(|piece| piece.placed))
+        .map(|clock| Place {
+            boot: clock.boot,
+            since_boot_ms: start_ms.saturating_sub(clock.started_ms),
+        })
+        // A time before the start of that clock lies in an earlier one.
+        .filter(|place| place.since_boot_ms >= 0);
+    if !older::writing() {
+        start[TIMELINE_FIELD] = json!(place);
+    }
     append(conn, &id, "started", start_ms, 0, &start)?;
-    let ends = !session.waiting;
-    let (counted, last, _) =
-        append_stretches(conn, &id, start_ms, (0, start_ms), &session.stretches, ends)?;
-    finish_row(conn, &id, counted, ends.then_some(last))
+    let ends = !waits;
+    let tail = Tail {
+        counted_ms: 0,
+        listed_ms: first.listed.0,
+        shown_ms: start_ms,
+        clock: first.clock,
+        began_ms: first.listed.0,
+    };
+    let (tail, _) = append_pieces(conn, &id, tail, pieces, ends)?;
+    finish_row(conn, &id, tail.counted_ms, ends.then_some(tail.shown_ms))
 }
 
-/// Appends the parts of `stretches` past `last_ms` to a session that began
-/// at `start_ms` and whose newest event, at `last_ms`, counted `counted_ms`:
-/// a gap that counts nowhere before each stretch that begins after it, and a
-/// checkpoint at the end of each, the last an end when `ends`. A session
-/// that ends with nothing new ends at `last_ms`. The counted time and the
-/// newest event's time after it, and whether it appended any.
-fn append_stretches(
+/// Reads as Vaultime wrote them before reads pinned `TIMELINE_FIELD`, which
+/// tests of such sessions turn on for their thread.
+pub(crate) mod older {
+    #[cfg(test)]
+    thread_local! {
+        static ON: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
+    /// Whether a read writes as before.
+    #[cfg(test)]
+    pub(super) fn writing() -> bool {
+        ON.get()
+    }
+
+    /// Whether a read writes as before, never outside tests.
+    #[cfg(not(test))]
+    pub(super) fn writing() -> bool {
+        false
+    }
+
+    /// Runs `read` with reads that write as before.
+    #[cfg(test)]
+    pub(crate) fn reads<T>(read: impl FnOnce() -> T) -> T {
+        ON.set(true);
+        let done = read();
+        ON.set(false);
+        done
+    }
+}
+
+/// Where a read session's record stands: what its newest event counted,
+/// where that event lies in the clock now and what the clock showed then,
+/// the clock it counts in and where the session began in the clock now.
+#[derive(Debug, Clone, Copy)]
+struct Tail {
+    counted_ms: i64,
+    listed_ms: i64,
+    shown_ms: i64,
+    clock: Option<PhoneClock>,
+    began_ms: i64,
+}
+
+/// Appends the parts of `pieces`, which lie in the session's clock, past
+/// `tail` to a session: a gap that counts nowhere before each piece that
+/// begins after it, and a checkpoint at the end of each, the last an end
+/// when `ends`. Lengths and gaps go by the clock now, the times written by
+/// what the clock showed. A session that ends with nothing new ends at its
+/// newest event. Where the record stands after it, and whether it appended
+/// any.
+fn append_pieces(
     conn: &Connection,
     session_id: &str,
-    start_ms: i64,
-    (mut counted, mut last): (i64, i64),
-    stretches: &[(i64, i64)],
+    mut tail: Tail,
+    pieces: &[Piece],
     ends: bool,
-) -> Result<(i64, i64, bool)> {
-    let new: Vec<(i64, i64)> = stretches
-        .iter()
-        .copied()
-        .filter(|(_, to)| *to > last)
-        .collect();
-    for (index, &(from, to)) in new.iter().enumerate() {
-        if from > last {
+) -> Result<(Tail, bool)> {
+    // A stretch read before in part goes on from the newest event.
+    let new = past(pieces, tail.listed_ms);
+    for (index, piece) in new.iter().enumerate() {
+        if piece.listed.0 > tail.listed_ms {
+            let gap = json!({ "wall_gap_ms": piece.listed.0 - tail.listed_ms });
             append(
                 conn,
                 session_id,
                 "tracking_gap",
-                from,
-                counted,
-                &json!({ "wall_gap_ms": from - last }),
+                piece.shown.0,
+                tail.counted_ms,
+                &gap,
             )?;
-            counted += to - from;
-        } else {
-            counted += to - last;
         }
-        last = to;
+        tail.counted_ms += piece.listed.1 - piece.listed.0;
+        tail.listed_ms = piece.listed.1;
+        tail.shown_ms = piece.shown.1;
         if ends && index + 1 == new.len() {
-            append_end(conn, session_id, last, counted)?;
+            append_end(conn, session_id, tail.shown_ms, tail.counted_ms)?;
         } else {
             let checkpoint = json!({
-                "runtime_ms": counted,
-                "active_ms": counted,
+                "runtime_ms": tail.counted_ms,
+                "active_ms": tail.counted_ms,
                 "idle_ms": 0,
-                "wall_elapsed_ms": to - start_ms,
+                "wall_elapsed_ms": tail.listed_ms - tail.began_ms,
                 "drift_ms": 0,
                 "integrity_status": STATUS_LOCAL,
             });
-            append(conn, session_id, "heartbeat", to, counted, &checkpoint)?;
+            append(
+                conn,
+                session_id,
+                "heartbeat",
+                tail.shown_ms,
+                tail.counted_ms,
+                &checkpoint,
+            )?;
         }
     }
     if ends && new.is_empty() {
-        append_end(conn, session_id, last, counted)?;
+        append_end(conn, session_id, tail.shown_ms, tail.counted_ms)?;
     }
-    Ok((counted, last, ends || !new.is_empty()))
+    Ok((tail, ends || !new.is_empty()))
 }
 
 fn append_end(conn: &Connection, session_id: &str, at_ms: i64, counted: i64) -> Result<()> {

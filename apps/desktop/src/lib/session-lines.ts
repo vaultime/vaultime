@@ -9,6 +9,7 @@ import {
   DAYS_PER_WEEK,
   HOUR_MS,
   MINUTE_MS,
+  SECOND_MS,
   MONTHS_PER_YEAR,
   SESSION_LEFT_RUNNING_MIN_MS,
   SESSION_LEFT_RUNNING_MIN_SHARE,
@@ -355,10 +356,22 @@ export function sessionAmounts(session: Session): string {
   ].join(", ");
 }
 
+/** How far a phone's clock was set before a session that goes on from the one before, in plain words. */
+function clockSetNote(setMs: number): string {
+  const by = Math.abs(setMs);
+  const minutes = Math.round(by / MINUTE_MS) * MINUTE_MS;
+  const days = minutes / DAY_MS;
+  let amount = formatHoursMinutes(minutes);
+  if (Math.round(by / SECOND_MS) < MINUTE_MS / SECOND_MS) amount = `${Math.round(by / SECOND_MS)}s`;
+  else if (Number.isInteger(days)) amount = `${days} ${days === 1 ? "day" : "days"}`;
+  return `Goes on from the session before, after the phone's clock was set ${amount} ${setMs > 0 ? "ahead" : "back"}.`;
+}
+
 /** Why a session is flagged or rebuilt, and time left out, in plain words. Null when all is normal. */
 export function sessionTrustNote(session: Session, events: SessionEvent[]): string | null {
   const notes: string[] = [];
   let gapMs = 0;
+  let clockSetMs: number | null = null;
 
   for (const event of events) {
     if (event.session_id !== session.id) continue;
@@ -369,6 +382,9 @@ export function sessionTrustNote(session: Session, events: SessionEvent[]): stri
     }
     if (event.event_type === "tracking_gap" && typeof payload?.wall_gap_ms === "number") {
       gapMs += payload.wall_gap_ms;
+    }
+    if (event.event_type === "started" && typeof payload?.clock_set_ms === "number") {
+      clockSetMs = payload.clock_set_ms;
     }
     const withReason = (lead: string) => `${lead}${quotedReason(playerReason(payload))}.`;
     if (event.event_type === "corrected") {
@@ -393,5 +409,6 @@ export function sessionTrustNote(session: Session, events: SessionEvent[]): stri
   if (notes.length === 0 && status === "suspicious") notes.push("The clock jumped or the record was changed outside Vaultime.");
   if (notes.length === 0 && status === "recovered") notes.push("Rebuilt after an unclean exit.");
   if (gapMs >= MINUTE_MS) notes.push(`${formatHoursMinutes(gapMs)} of sleep or pause left out.`);
+  if (clockSetMs !== null) notes.push(clockSetNote(clockSetMs));
   return notes.length > 0 ? notes.join(" ") : null;
 }

@@ -133,6 +133,17 @@ fn read_as(db: &Database, device: &str, events: &[RawUsageEvent], minutes: i64) 
     read(db, device, start, None, events, at(minutes)).unwrap()
 }
 
+/// Where `session_id` began on the phone's timeline, as its start pins it:
+/// the start of the phone and the time since it.
+fn place_of(db: &Database, session_id: &str) -> Option<(i64, i64)> {
+    let events = db
+        .with_conn(|conn| crate::integrity::load_session_events(conn, session_id))
+        .unwrap();
+    let start: serde_json::Value = serde_json::from_str(&events[0].payload_json).unwrap();
+    let place = &start[TIMELINE_FIELD];
+    Some((place["boot"].as_i64()?, place["since_boot_ms"].as_i64()?))
+}
+
 fn all_sessions(db: &Database) -> Vec<Session> {
     let mut all = sessions::list_all_sessions(db).unwrap();
     all.sort_by(|a, b| a.started_at_wall.cmp(&b.started_at_wall));

@@ -368,6 +368,16 @@ pub const USAGE_READ_CLOCK_SETTING: &str = "usage_read_clock";
 /// only for a larger one. Same as `CLOCK_SET_MS` in `PhoneClock.kt`, which
 /// the journal worker follows the clock with.
 pub const USAGE_CLOCK_SET_MS: i64 = 2_000;
+/// How far two read sessions of one app on one phone may overlap on the
+/// phone's timeline and still be other play, see `usage::copies`, unless
+/// half the shorter one is less. Sets of the clock no larger than
+/// `USAGE_CLOCK_SET_MS`, which Android leaves alone, are what puts one play
+/// at two places when two reads place it, and Android moves its history by
+/// all of them together once they add up past that, so they part the two
+/// by a few seconds in each start the clock log follows back. A minute holds
+/// that for a dozen starts, and separate sessions of one app lie
+/// `USAGE_JOIN_GAP_MS` apart, ten times as far.
+pub const USAGE_TIMELINE_SLACK_MS: i64 = 60 * 1000;
 /// File in the data folder where the phone notes its starts and the sets of
 /// its clock. Same as `FILE` in `ClockLog.kt`.
 pub const USAGE_CLOCK_LOG_FILE: &str = "clock-log";

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { describe, expect, it } from "vitest";
-import { HOUR_MS, MINUTE_MS } from "@/lib/constants";
+import { HOUR_MS, MINUTE_MS, SECOND_MS } from "@/lib/constants";
 import type { Session } from "@/lib/types";
 import { phraseString } from "@/test/phrases";
 import { at, event, session } from "@/test/sessions";
@@ -247,6 +247,32 @@ describe("sessionTrustNote", () => {
     ];
     expect(sessionTrustNote(played, events)).toBe("2h 14m of sleep or pause left out.");
     expect(sessionTrustNote(played, [])).toBeNull();
+  });
+
+  it("says how far a phone's clock was set", () => {
+    const played = session(at(2026, 9, 29, 21, 0), 60);
+    const set = (clock_set_ms: number) => [event(played.id, "started", { clock_set_ms })];
+    expect(sessionTrustNote(played, set(24 * HOUR_MS))).toBe(
+      "Goes on from the session before, after the phone's clock was set 1 day ahead.",
+    );
+    const back = [...set(-90 * MINUTE_MS), event(played.id, "tracking_gap", { wall_gap_ms: 4 * MINUTE_MS })];
+    expect(sessionTrustNote(played, back)).toBe(
+      "4m of sleep or pause left out. Goes on from the session before, after the phone's clock was set 1h 30m back.",
+    );
+    expect(sessionTrustNote(played, set(30 * SECOND_MS))).toBe(
+      "Goes on from the session before, after the phone's clock was set 30s ahead.",
+    );
+    // A set the phone noted a few milliseconds off a whole day.
+    expect(sessionTrustNote(played, set(-(2 * 24 * HOUR_MS - 400)))).toBe(
+      "Goes on from the session before, after the phone's clock was set 2 days back.",
+    );
+    expect(sessionTrustNote(played, set(24 * HOUR_MS + 123))).toBe(
+      "Goes on from the session before, after the phone's clock was set 1 day ahead.",
+    );
+    expect(sessionTrustNote(played, set(59_700))).toBe(
+      "Goes on from the session before, after the phone's clock was set 1m ahead.",
+    );
+    expect(sessionTrustNote(played, [event(played.id, "started", {})])).toBeNull();
   });
 
   it("gives the reason of a correction and of a session added by hand", () => {

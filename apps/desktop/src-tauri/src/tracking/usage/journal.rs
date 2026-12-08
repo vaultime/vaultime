@@ -74,9 +74,9 @@ fn events_in(path: &Path) -> DayFile {
     day
 }
 
-/// The journal's events from `since_ms` on, in the order it holds them. A
-/// file that does not read whole is said in the log, and its events that
-/// read count.
+/// The journal's events from `since_ms` on, in the order it holds them,
+/// each unplaced, see `RawUsageEvent::unplaced`. A file that does not read
+/// whole is said in the log, and its events that read count.
 fn read(dir: &Path, since_ms: i64) -> Vec<RawUsageEvent> {
     let mut events = Vec::new();
     for path in day_files(dir) {
@@ -90,7 +90,11 @@ fn read(dir: &Path, since_ms: i64) -> Vec<RawUsageEvent> {
         events.extend(
             day.events
                 .into_iter()
-                .filter(|event| event.at_ms >= since_ms),
+                .filter(|event| event.at_ms >= since_ms)
+                .map(|event| RawUsageEvent {
+                    unplaced: true,
+                    ..event
+                }),
         );
     }
     events
@@ -193,6 +197,13 @@ mod tests {
             .timestamp_millis()
     }
 
+    fn copied(event: RawUsageEvent) -> RawUsageEvent {
+        RawUsageEvent {
+            unplaced: true,
+            ..event
+        }
+    }
+
     fn write_day(dir: &Path, day: &str, events: &[RawUsageEvent]) {
         let lines: Vec<String> = events
             .iter()
@@ -224,7 +235,11 @@ mod tests {
 
         assert_eq!(
             read(&dir, 150),
-            [paused(200, "a"), resumed(300, "b"), paused(400, "b")]
+            [
+                copied(paused(200, "a")),
+                copied(resumed(300, "b")),
+                copied(paused(400, "b"))
+            ]
         );
         assert!(read(&dir.join("missing"), 0).is_empty());
     }
@@ -248,7 +263,11 @@ mod tests {
         let live = vec![resumed(297, "b"), paused(397, "b")];
         assert_eq!(
             read_before(&dir, 150, live),
-            [paused(200, "a"), resumed(297, "b"), paused(397, "b")]
+            [
+                copied(paused(200, "a")),
+                resumed(297, "b"),
+                paused(397, "b")
+            ]
         );
         // With nothing from Android the journal counts whole.
         assert_eq!(read_before(&dir, 0, Vec::new()), read(&dir, 0));

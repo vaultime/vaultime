@@ -80,6 +80,15 @@ impl PhoneClock {
     }
 }
 
+/// Where a moment lies on the phone's own timeline, which no set of its
+/// clock moves: the start of the phone it happened in, by Android's count,
+/// and how long after that start, in milliseconds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Place {
+    pub boot: i64,
+    pub since_boot_ms: i64,
+}
+
 /// What noted a line of the phone's clock log.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Noted {
@@ -227,6 +236,94 @@ impl ClockLog {
             .map(|line| line.clock)
     }
 
+    /// What it tells of the phone's clock before `now`, the clock the phone
+    /// shows now: in which clock each moment Android lists happened.
+    pub(super) fn follow(&self, now: PhoneClock) -> Following {
+        let starts = self.followed(now);
+        let mut later = vec![0_i64; starts.len()];
+        for index in (1..starts.len()).rev() {
+            let start = &starts[index];
+            let moved = start
+                .first_ms()
+                .map_or(0, |first| start.last_ms(now).saturating_sub(first));
+            later[index - 1] = later[index].saturating_add(moved);
+        }
+        let mut parts: Vec<Part> = Vec::new();
+        let mut from_ms = i64::MAX;
+        for (index, start) in starts.iter().enumerate() {
+            let last = start.last_ms(now);
+            // Where the start began in the clock now.
+            let origin = last.saturating_add(later[index]);
+            let Some(first) = start.lines.first() else {
+                continue;
+            };
+            if index == 0 {
+                from_ms = origin.saturating_add(if start.from_start {
+                    0
+                } else {
+                    first.since_boot_ms
+                });
+            }
+            let mut add = |since_boot_ms: i64, started_ms: i64, sure: bool| {
+                let part = Part {
+                    from_ms: origin.saturating_add(since_boot_ms),
+                    clock: PhoneClock {
+                        boot: start.boot,
+                        started_ms,
+                    },
+                    moved_ms: last.saturating_sub(started_ms).saturating_add(later[index]),
+                    sure,
+                };
+                if parts
+                    .last()
+                    .is_none_or(|before| (before.clock, before.sure) != (part.clock, part.sure))
+                {
+                    parts.push(part);
+                }
+            };
+            add(0, first.clock.started_ms, true);
+            let mut shown = first.clock.started_ms;
+            for pair in start.lines.windows(2) {
+                let (before, line) = (pair[0], pair[1]);
+                let changed =
+                    line.clock.started_ms.abs_diff(shown) > USAGE_CLOCK_SET_MS.unsigned_abs();
+                match line.noted {
+                    Noted::Set if changed => add(line.since_boot_ms, line.clock.started_ms, true),
+                    Noted::Seen | Noted::Start if changed => {
+                        add(before.since_boot_ms, line.clock.started_ms, false);
+                        add(line.since_boot_ms, line.clock.started_ms, true);
+                    }
+                    Noted::Stopped => {
+                        add(before.since_boot_ms, line.clock.started_ms, false);
+                        add(line.since_boot_ms, line.clock.started_ms, true);
+                    }
+                    _ => continue,
+                }
+                shown = line.clock.started_ms;
+            }
+            // A set the log has no line of yet, at a moment it cannot tell.
+            let newest = start
+                .lines
+                .last()
+                .map_or(first.since_boot_ms, |line| line.since_boot_ms);
+            if start.boot == now.boot
+                && now.started_ms.abs_diff(shown) > USAGE_CLOCK_SET_MS.unsigned_abs()
+            {
+                add(newest, now.started_ms, false);
+            }
+        }
+        Following {
+            now,
+            from_ms,
+            parts,
+            doubtful: starts
+                .iter()
+                .filter(|start| start.doubtful)
+                .map(|start| start.boot)
+                .collect(),
+        }
+    }
+
     /// The starts of the phone it follows without a break up to `now`'s,
     /// oldest first. A start before one counts only when that one's lines
     /// begin with the phone's start, as else a set before them is unknown,
@@ -330,6 +427,110 @@ impl<'a> Started<'a> {
         self.lines
             .last()
             .map_or(now.started_ms, |line| line.clock.started_ms)
+    }
+}
+
+/// Where the clock log places a moment Android lists now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Shown {
+    /// What the clock showed then, in milliseconds since 1970.
+    pub(super) at_ms: i64,
+    /// The phone's clock then.
+    pub(super) clock: PhoneClock,
+    /// How far the log tells it.
+    pub(super) known: Known,
+}
+
+/// How far the clock log tells when a moment happened by the clock then.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Known {
+    /// It tells the clock then.
+    Sure,
+    /// The clock was set around it at a moment the log missed, as while
+    /// Vaultime was stopped, so it counts in the clock after that set.
+    Unseen,
+    /// It lies before the log began, so it keeps the time Android lists.
+    BeforeLog,
+}
+
+/// What the clock log tells of the phone's clock before now, see
+/// `ClockLog::follow`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Following {
+    now: PhoneClock,
+    /// From where in the clock now the log places what Android lists.
+    from_ms: i64,
+    /// The parts of the starts it follows, oldest first.
+    parts: Vec<Part>,
+    /// The counts of starts it follows that hold more than one start, see
+    /// `Started::doubtful`.
+    doubtful: Vec<i64>,
+}
+
+/// A part of a start of the phone in which its clock stayed the same, as far
+/// as the log tells.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Part {
+    /// Where it begins in the clock now, in milliseconds since 1970.
+    from_ms: i64,
+    clock: PhoneClock,
+    /// How far Android moved what happened in it since, by every set after.
+    moved_ms: i64,
+    /// False where the clock was set at a moment the log cannot tell: the
+    /// part then holds the clock after that set.
+    sure: bool,
+}
+
+impl Following {
+    /// Whether the count of starts `boot` holds more than one start of the
+    /// phone, as far as the log follows it, see `Started::doubtful`.
+    pub(super) fn doubtful(&self, boot: i64) -> bool {
+        self.doubtful.contains(&boot)
+    }
+
+    /// What the clock showed when what Android lists at `listed_ms` in the
+    /// clock now happened: that time less every set since. Before the log
+    /// began it keeps the time Android lists, in the clock now, as nothing
+    /// tells how far Android moved it.
+    pub(super) fn shown(&self, listed_ms: i64) -> Shown {
+        let part = (listed_ms >= self.from_ms)
+            .then(|| {
+                self.parts
+                    .iter()
+                    .rev()
+                    .find(|part| part.from_ms <= listed_ms)
+            })
+            .flatten();
+        match part {
+            Some(part) => Shown {
+                at_ms: listed_ms.saturating_sub(part.moved_ms),
+                clock: part.clock,
+                known: if part.sure {
+                    Known::Sure
+                } else {
+                    Known::Unseen
+                },
+            },
+            None => Shown {
+                at_ms: listed_ms,
+                clock: self.now,
+                known: Known::BeforeLog,
+            },
+        }
+    }
+
+    /// The moments in the clock now between `from_ms` and `to_ms` where the
+    /// clock changed, or where the log began or its sureness changed, so
+    /// each stretch between two of them lies in one clock.
+    pub(super) fn cuts(&self, from_ms: i64, to_ms: i64) -> Vec<i64> {
+        self.parts
+            .iter()
+            .map(|part| part.from_ms)
+            .chain(std::iter::once(self.from_ms))
+            .filter(|cut| from_ms < *cut && *cut < to_ms)
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect()
     }
 }
 
@@ -561,6 +762,61 @@ mod tests {
         assert_eq!(
             clock(8, RESTART + 400).moved_since(clock(7, START), &timed),
             Some(400)
+        );
+    }
+
+    /// A line of the log `minutes` after the phone's start.
+    fn noted(name: &str, boot: i64, started_ms: i64, minutes: i64) -> String {
+        format!("{name} {boot} {started_ms} {} .", minutes * 60_000)
+    }
+
+    #[test]
+    fn follow_places_each_moment() {
+        const MINUTE: i64 = 60_000;
+        // A day ahead an hour after the start, an hour back at a moment
+        // Vaultime missed by two hours after it, then stopped meanwhile.
+        let lines = log(&[
+            noted("start", 7, START, 1),
+            noted("set", 7, START + DAY, 60),
+            noted("seen", 7, START + DAY - HOUR, 120),
+            noted("stopped", 7, START + DAY - HOUR, 180),
+        ]);
+        let now = clock(7, START + DAY - HOUR);
+        let following = lines.follow(now);
+        let listed = |minutes: i64| START + DAY - HOUR + minutes * MINUTE;
+        let shown = |minutes| following.shown(listed(minutes));
+        assert_eq!(
+            shown(30),
+            Shown {
+                at_ms: START + 30 * MINUTE,
+                clock: clock(7, START),
+                known: Known::Sure
+            }
+        );
+        assert_eq!(shown(90).at_ms, START + DAY - HOUR + 90 * MINUTE);
+        assert_eq!(shown(90).known, Known::Unseen, "after a set the log missed");
+        assert_eq!(
+            (shown(150).clock, shown(150).known),
+            (now, Known::Unseen),
+            "while stopped"
+        );
+        assert_eq!(shown(200).known, Known::Sure);
+        assert_eq!(
+            following.cuts(listed(0), listed(200)),
+            [listed(60), listed(120), listed(180)]
+        );
+        // A set the log has no line of yet.
+        let behind = lines.follow(clock(7, START + 2 * DAY));
+        assert_eq!(
+            behind.shown(START + 2 * DAY + 200 * MINUTE).known,
+            Known::Unseen
+        );
+        // Before a log that begins after the start, the time Android lists.
+        let late = log(&[noted("seen", 7, START, 100)]);
+        let shown = late.follow(clock(7, START)).shown(START + 50 * MINUTE);
+        assert_eq!(
+            (shown.at_ms, shown.known),
+            (START + 50 * MINUTE, Known::BeforeLog)
         );
     }
 

@@ -5,7 +5,7 @@ Every session carries a label that tells how much its record can be trusted. A l
 ## The labels
 
 Local
-: Recorded normally on this PC, with no sign of a change since. A phone's sessions are Local too. They are written from Android's usage history after the fact, so the clock checks of a PC do not apply to them. A session recorded while the PC's credential store was locked stays Local while its pins wait for the [key](ledger.md#when-the-credential-store-is-locked), and once they are in. One whose run closed before the key read is signed after a restart, at the state found then.
+: Recorded normally on this PC, with no sign of a change since. A phone's sessions are Local too. They are written from Android's usage history after the fact, so the clock checks of a PC do not apply to them. A phone session that goes on after its clock was set stays Local, as Android keeps the lengths right, and its line says how far the clock was set. A session recorded while the PC's credential store was locked stays Local while its pins wait for the [key](ledger.md#when-the-credential-store-is-locked), and once they are in. One whose run closed before the key read is signed after a restart, at the state found then.
 
 Suspicious
 : Something about the record does not add up: the system clock jumped while the game ran, or the record was changed outside Vaultime. The session keeps its time, but the label stays.

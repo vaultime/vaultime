@@ -420,6 +420,473 @@ impl HeldThenRestored {
     }
 }
 
+/// A read of a phone whose game ran from 18:00 to 18:50 while its clock was
+/// set back `back_ms` at 18:30, `read` minutes past 18:00 by the clock then,
+/// which Android lists moved back by the set. The play before the set and
+/// the play after it overlap in what the clock showed.
+fn read_set_back(phone: &Pc, back_ms: i64, read: i64) -> crate::tracking::usage::UsageRead {
+    let started_ms = HELD_EVENING - DAY_MS;
+    let log = format!(
+        "start 4 {started_ms} 60000 .\nset 4 {} {} .\n",
+        started_ms - back_ms,
+        DAY_MS + 30 * MINUTE
+    );
+    read_evening_set_back(phone, back_ms, read, &log)
+}
+
+/// The same read on an install that came after the set, whose clock log
+/// has no line of it, so it keeps the times Android lists.
+fn read_set_back_unnoted(phone: &Pc, back_ms: i64, read: i64) -> crate::tracking::usage::UsageRead {
+    read_evening_set_back(phone, back_ms, read, "")
+}
+
+/// A day, in milliseconds.
+const DAY_MS: i64 = 24 * 60 * MINUTE;
+
+fn read_evening_set_back(
+    phone: &Pc,
+    back_ms: i64,
+    read: i64,
+    log: &str,
+) -> crate::tracking::usage::UsageRead {
+    use crate::tracking::usage::PhoneClock;
+    use crate::tracking::usage::testing::{paused, resumed};
+    let at = |minutes: i64| HELD_EVENING + minutes * MINUTE;
+    let clock = PhoneClock {
+        boot: 4,
+        started_ms: HELD_EVENING - DAY_MS - back_ms,
+    };
+    let events = [
+        resumed(at(0) - back_ms, SET_BACK_GAME),
+        paused(at(50) - back_ms, SET_BACK_GAME),
+    ];
+    phone.read_usage_in(clock, log, &events, at(read) - back_ms)
+}
+
+/// Two installs of Vaultime on one phone.
+fn two_installs() -> (Pc, Pc) {
+    const PIXEL: &str = "0123456789abcdef0123456789abcdef";
+    let old = Pc::phone("pixel-old");
+    let new = Pc::phone("pixel-new");
+    for phone in [&old, &new] {
+        devices::note_phone_id(&phone.db, &phone.context.device_id, PIXEL).unwrap();
+        phone.pick(SET_BACK_GAME);
+    }
+    (old, new)
+}
+
+/// The game of `read_set_back`.
+const SET_BACK_GAME: &str = "com.example.drift";
+
+#[test]
+fn set_back_parts_merge_whole() {
+    // Five minutes back, and three seconds, as automatic time may set it.
+    for back_ms in [5 * MINUTE, 3_000] {
+        let phone = Pc::phone("phone");
+        phone.pick(SET_BACK_GAME);
+        // Read at 19:05 by the clock, once the game stayed away.
+        assert_eq!(read_set_back(&phone, back_ms, 65).sessions, 2);
+        assert_eq!(
+            played_that_day(&phone, HELD_EVENING),
+            50 * MINUTE,
+            "{back_ms}"
+        );
+        let desktop = Pc::new("desktop");
+        let preview = desktop.preview(&phone.back_up()).unwrap();
+        assert_eq!(preview.new_sessions, 2, "{back_ms}");
+        desktop.merge(&phone.back_up(), &[]);
+        assert_eq!(
+            played_that_day(&desktop, HELD_EVENING),
+            50 * MINUTE,
+            "{back_ms}"
+        );
+    }
+}
+
+#[test]
+fn copy_beside_set_back_play_shares() {
+    let phone = Pc::phone("phone");
+    let drift = phone.pick(SET_BACK_GAME);
+    assert_eq!(read_set_back(&phone, 5 * MINUTE, 65).sessions, 2);
+    // The desktop ran the game too while the phone showed 18:15 to 18:25,
+    // the quarter hour the set back showed twice.
+    let desktop = Pc::new("desktop");
+    let ours = desktop.game("Drift", None);
+    desktop.play_at(&ours, "2026-11-02T18:15:00Z", 10);
+    desktop.merge(&phone.back_up(), &[link(&drift, Some(&ours))]);
+    assert_eq!(played_that_day(&desktop, HELD_EVENING), 50 * MINUTE);
+    desktop.act();
+    let mut shown = sessions::list_all_sessions(&desktop.db).unwrap();
+    totals::as_shown(
+        &desktop.db,
+        &LiveSessions::default(),
+        &mut shown,
+        HELD_EVENING + 120 * MINUTE,
+    )
+    .unwrap();
+    let counted: i64 = shown.iter().map(|session| session.counted_runtime_ms).sum();
+    assert_eq!(counted, 50 * MINUTE);
+}
+
+#[test]
+fn launchers_add_up_after_set_back() {
+    let phone = Pc::phone("phone");
+    phone.pick(SET_BACK_GAME);
+    assert_eq!(read_set_back(&phone, 5 * MINUTE, 65).sessions, 2);
+    // A Steam game ran on the desktop from 18:20 to 18:40, beside the
+    // quarter hour the phone showed twice.
+    let desktop = Pc::new("desktop");
+    let other = desktop.game("Match", Some("620"));
+    desktop.play_at(&other, "2026-11-02T18:20:00Z", 20);
+    desktop.merge(&phone.back_up(), &[]);
+    desktop.act();
+    let day = chrono::DateTime::from_timestamp_millis(HELD_EVENING)
+        .unwrap()
+        .date_naive();
+    let days = (day, day + TimeDelta::days(1));
+    let now = HELD_EVENING + DAY_MS;
+    let live = LiveSessions::default();
+    let links = games::links(&desktop.db).unwrap();
+    let launchers = totals::launcher_play(&desktop.db, &live, &Utc, &links, days, now).unwrap();
+    let parts: i64 = launchers.iter().map(|play| play.runtime_ms).sum();
+    let played = totals::day_totals(&desktop.db, &live, &Utc, days.0, days.1, now)
+        .unwrap()
+        .played_ms();
+    // The phone's 50 minutes hold the Steam game's, the quarter hour shown
+    // twice 20 of them.
+    assert_eq!(played, 50 * MINUTE);
+    assert_eq!(launchers.len(), 2);
+    assert_eq!(parts, played);
+}
+
+#[test]
+fn open_part_after_set_back_counts() {
+    let phone = Pc::phone("phone");
+    phone.pick(SET_BACK_GAME);
+    // Read at 18:55 by the clock, so the play after the set stays open.
+    let read = read_set_back(&phone, 5 * MINUTE, 55);
+    assert_eq!((read.sessions, read.waiting.len()), (2, 1));
+    assert_eq!(played_that_day(&phone, HELD_EVENING), 50 * MINUTE);
+    let desktop = Pc::new("desktop");
+    desktop.merge(&phone.back_up(), &[]);
+    assert_eq!(played_that_day(&desktop, HELD_EVENING), 50 * MINUTE);
+
+    // The phone's next read ends it, which the desktop takes in.
+    assert_eq!(read_set_back(&phone, 5 * MINUTE, 65).sessions, 1);
+    desktop.merge(&phone.back_up(), &[]);
+    assert_eq!(played_that_day(&desktop, HELD_EVENING), 50 * MINUTE);
+    phone.act();
+    for session in sessions::list_all_sessions(&phone.db).unwrap() {
+        assert!(session.ended_at_wall.is_some());
+        assert_eq!(desktop.events(&session.id), phone.events(&session.id));
+    }
+}
+
+#[test]
+fn two_installs_set_back_once() {
+    // An hour back at 18:30. One install noted it and wrote the play in two
+    // parts, at 18:00 and at 17:30 as the clock showed, the other came
+    // after it and wrote one session from 17:00, as Android lists it now.
+    let (noted, unnoted) = two_installs();
+    assert_eq!(read_set_back(&noted, 60 * MINUTE, 65).sessions, 2);
+    assert_eq!(read_set_back_unnoted(&unnoted, 60 * MINUTE, 65).sessions, 1);
+    for (first, second, kept) in [(&noted, &unnoted, 2), (&unnoted, &noted, 1)] {
+        let desktop = Pc::new("desktop");
+        desktop.merge(&first.back_up(), &[]);
+        let preview = desktop.preview(&second.back_up()).unwrap();
+        assert_eq!(preview.new_sessions, 0);
+        desktop.merge(&second.back_up(), &[]);
+        assert_eq!(played_that_day(&desktop, HELD_EVENING), 50 * MINUTE);
+        desktop.act();
+        assert_eq!(
+            sessions::list_all_sessions(&desktop.db).unwrap().len(),
+            kept
+        );
+    }
+    // Each install takes in nothing of the other's play.
+    for (phone, other) in [(&noted, &unnoted), (&unnoted, &noted)] {
+        phone.merge(&other.back_up(), &[]);
+        assert_eq!(played_that_day(phone, HELD_EVENING), 50 * MINUTE);
+    }
+}
+
+#[test]
+fn failing_copy_lets_sound_in() {
+    // The backup of one install was changed outside Vaultime, so its copies
+    // of the evening fail their check here and keep no sound copy out.
+    let (old, new) = two_installs();
+    assert_eq!(read_set_back(&old, 60 * MINUTE, 65).sessions, 2);
+    assert_eq!(read_set_back_unnoted(&new, 60 * MINUTE, 65).sessions, 1);
+    let changed = old.back_up();
+    rewrite(&changed, |conn| {
+        let ids: Vec<String> = conn
+            .prepare("SELECT id FROM sessions")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        for id in &ids {
+            lengthen(conn, id);
+        }
+    });
+    let desktop = Pc::new("desktop");
+    assert_eq!(desktop.preview(&changed).unwrap().failing, 2);
+    desktop.merge(&changed, &[]);
+    let preview = desktop.preview(&new.back_up()).unwrap();
+    assert_eq!((preview.new_sessions, preview.already_here), (1, 0));
+}
+
+#[test]
+fn open_copy_yields_to_longer_ended() {
+    use crate::tracking::usage::testing::{paused, resumed};
+    // One install held play from 18:00 open at 18:35, the other read it
+    // ended at 18:35:30, which the open copy covers but for half a minute.
+    let (held, ended) = two_installs();
+    let at = |seconds: i64| HELD_EVENING + seconds * 1_000;
+    let read = held.read_usage(&[resumed(at(0), SET_BACK_GAME)], at(35 * 60));
+    assert_eq!(read.sessions, 1);
+    let evening = [
+        resumed(at(0), SET_BACK_GAME),
+        paused(at(35 * 60 + 30), SET_BACK_GAME),
+    ];
+    assert_eq!(ended.read_usage(&evening, at(60 * 60)).sessions, 1);
+    for (first, second, new_after) in [(&held, &ended, 1), (&ended, &held, 0)] {
+        let desktop = Pc::new("desktop");
+        desktop.merge(&first.back_up(), &[]);
+        let preview = desktop.preview(&second.back_up()).unwrap();
+        assert_eq!(preview.new_sessions, new_after);
+        desktop.merge(&second.back_up(), &[]);
+        assert_eq!(
+            played_that_day(&desktop, HELD_EVENING),
+            35 * MINUTE + 30_000
+        );
+    }
+}
+
+#[test]
+fn trimmed_copy_keeps_reread_out() {
+    use crate::tracking::usage::testing::{paused, resumed};
+    // Played from 18:00 to 18:50 and trimmed to 18:20 on the phone, which
+    // then went back to its backup from before it read the evening and read
+    // it again.
+    let phone = Pc::phone("phone");
+    phone.pick(SET_BACK_GAME);
+    let picked = phone.back_up();
+    let at = |minutes: i64| HELD_EVENING + minutes * MINUTE;
+    let evening = [resumed(at(0), SET_BACK_GAME), paused(at(50), SET_BACK_GAME)];
+    assert_eq!(phone.read_usage(&evening, at(70)).sessions, 1);
+    phone.act();
+    let [read] = sessions::list_all_sessions(&phone.db)
+        .unwrap()
+        .try_into()
+        .unwrap();
+    let cut = crate::integrity::format_timestamp(
+        chrono::DateTime::from_timestamp_millis(at(20)).unwrap(),
+    );
+    corrections::trim_session(&phone.db, &read.id, &cut, "Fell asleep").unwrap();
+    let desktop = Pc::new("desktop");
+    desktop.merge(&phone.back_up(), &[]);
+    restore_own(&phone, &picked);
+    assert_eq!(phone.read_usage(&evening, at(75)).sessions, 1);
+    let preview = desktop.preview(&phone.back_up()).unwrap();
+    assert_eq!((preview.new_sessions, preview.already_here), (0, 1));
+    desktop.merge(&phone.back_up(), &[]);
+    assert_eq!(played_that_day(&desktop, HELD_EVENING), 20 * MINUTE);
+}
+
+#[test]
+fn failing_copy_never_ends_sound() {
+    use crate::tracking::usage::testing::{paused, resumed};
+    // One install holds play from 18:00 open at 18:35. The other read it
+    // ended at 18:50, and its backup was changed outside Vaultime, so that
+    // copy fails its check here.
+    let (held, ended) = two_installs();
+    let at = |minutes: i64| HELD_EVENING + minutes * MINUTE;
+    let read = held.read_usage(&[resumed(at(0), SET_BACK_GAME)], at(35));
+    assert_eq!(read.sessions, 1);
+    let evening = [resumed(at(0), SET_BACK_GAME), paused(at(50), SET_BACK_GAME)];
+    assert_eq!(ended.read_usage(&evening, at(70)).sessions, 1);
+    let changed = ended.back_up();
+    rewrite(&changed, |conn| {
+        let id: String = conn
+            .query_row("SELECT id FROM sessions", [], |row| row.get(0))
+            .unwrap();
+        lengthen(conn, &id);
+    });
+    let desktop = Pc::new("desktop");
+    desktop.merge(&held.back_up(), &[]);
+    assert_eq!(desktop.preview(&changed).unwrap().failing, 1);
+    desktop.merge(&changed, &[]);
+    held.act();
+    let [open] = sessions::list_all_sessions(&held.db)
+        .unwrap()
+        .try_into()
+        .unwrap();
+    // It neither cuts the open copy nor shows it left open.
+    assert!(shown_session(&desktop, &open.id).held_on.is_some());
+    // Nor keeps out the end the phone gives it.
+    assert_eq!(held.read_usage(&evening, at(70)).sessions, 1);
+    let preview = desktop.preview(&held.back_up()).unwrap();
+    assert_eq!(preview.grown_sessions, 1);
+    desktop.merge(&held.back_up(), &[]);
+    assert_eq!(desktop.events(&open.id), held.events(&open.id));
+}
+
+#[test]
+fn restore_reread_set_back_once() {
+    let phone = Pc::phone("phone");
+    phone.pick(SET_BACK_GAME);
+    let picked = phone.back_up();
+    assert_eq!(read_set_back(&phone, 60 * MINUTE, 65).sessions, 2);
+    let desktop = Pc::new("desktop");
+    desktop.merge(&phone.back_up(), &[]);
+    // The phone goes back to its backup from before it read the evening,
+    // reads it again and writes the parts anew, which the desktop holds.
+    restore_own(&phone, &picked);
+    assert_eq!(read_set_back(&phone, 60 * MINUTE, 70).sessions, 2);
+    let preview = desktop.preview(&phone.back_up()).unwrap();
+    assert_eq!((preview.new_sessions, preview.already_here), (0, 2));
+    desktop.merge(&phone.back_up(), &[]);
+    assert_eq!(played_that_day(&desktop, HELD_EVENING), 50 * MINUTE);
+}
+
+#[test]
+fn skip_beside_next_day_once() {
+    use crate::tracking::usage::PhoneClock;
+    use crate::tracking::usage::testing::{paused, resumed};
+    // In front from 18:00 to 18:10 with the clock a day ahead from 18:05,
+    // set right again at 18:10, and played the next day from 18:05 to 18:10,
+    // the hours the clock showed the skipped part at. Read the next day at
+    // 18:30, where Android lists every event where it happened.
+    let at = |minutes: i64| HELD_EVENING + minutes * MINUTE;
+    let started_ms = HELD_EVENING - DAY_MS;
+    let noted_log = format!(
+        "start 4 {started_ms} 60000 .\nset 4 {} {} .\nset 4 {started_ms} {} .\n",
+        started_ms + DAY_MS,
+        DAY_MS + 5 * MINUTE,
+        DAY_MS + 10 * MINUTE
+    );
+    let clock = PhoneClock {
+        boot: 4,
+        started_ms,
+    };
+    let events = [
+        resumed(at(0), SET_BACK_GAME),
+        paused(at(10), SET_BACK_GAME),
+        resumed(at(24 * 60 + 5), SET_BACK_GAME),
+        paused(at(24 * 60 + 10), SET_BACK_GAME),
+    ];
+    let now = at(24 * 60 + 30);
+    let (noted, unnoted) = two_installs();
+    assert_eq!(
+        noted
+            .read_usage_in(clock, &noted_log, &events, now)
+            .sessions,
+        3
+    );
+    assert_eq!(unnoted.read_usage_in(clock, "", &events, now).sessions, 2);
+    let both_days =
+        |pc: &Pc| played_that_day(pc, HELD_EVENING) + played_that_day(pc, HELD_EVENING + DAY_MS);
+    assert_eq!(both_days(&noted), 15 * MINUTE);
+    for (first, second) in [(&noted, &unnoted), (&unnoted, &noted)] {
+        let desktop = Pc::new("desktop");
+        desktop.merge(&first.back_up(), &[]);
+        assert_eq!(both_days(&desktop), 15 * MINUTE);
+        desktop.merge(&second.back_up(), &[]);
+        assert_eq!(both_days(&desktop), 15 * MINUTE);
+    }
+}
+
+#[test]
+fn older_read_copy_once() {
+    use crate::tracking::usage::testing::{paused, resumed};
+    use crate::tracking::usage::{PhoneClock, older};
+    // An install read the evening at 18:55 as Vaultime did before reads
+    // placed their play on the phone's timeline. The clock went an hour
+    // back after it, and a later install read the evening as Android lists
+    // it then, an hour earlier than the first.
+    let (old, new) = two_installs();
+    let at = |minutes: i64| HELD_EVENING + minutes * MINUTE;
+    let clock = |set_ms: i64| PhoneClock {
+        boot: 4,
+        started_ms: HELD_EVENING - DAY_MS + set_ms,
+    };
+    let evening = |set_ms: i64| {
+        [
+            resumed(at(0) + set_ms, SET_BACK_GAME),
+            paused(at(40) + set_ms, SET_BACK_GAME),
+        ]
+    };
+    let read = older::reads(|| old.read_usage_in(clock(0), "", &evening(0), at(55)));
+    assert_eq!(read.sessions, 1);
+    let back = -60 * MINUTE;
+    assert_eq!(
+        new.read_usage_in(clock(back), "", &evening(back), at(70) + back)
+            .sessions,
+        1
+    );
+    for (first, second) in [(&old, &new), (&new, &old)] {
+        let desktop = Pc::new("desktop");
+        desktop.merge(&first.back_up(), &[]);
+        desktop.merge(&second.back_up(), &[]);
+        assert_eq!(played_that_day(&desktop, HELD_EVENING), 40 * MINUTE);
+    }
+    // One an install read so after the phone started again, of play before
+    // that start, has no place and compares by what the clocks showed.
+    let earlier = Pc::phone("pixel-earlier");
+    devices::note_phone_id(
+        &earlier.db,
+        &earlier.context.device_id,
+        "0123456789abcdef0123456789abcdef",
+    )
+    .unwrap();
+    earlier.pick(SET_BACK_GAME);
+    let restarted = PhoneClock {
+        boot: 5,
+        started_ms: at(30),
+    };
+    let read = older::reads(|| earlier.read_usage_in(restarted, "", &evening(back), at(70)));
+    assert_eq!(read.sessions, 1);
+    let desktop = Pc::new("desktop");
+    desktop.merge(&new.back_up(), &[]);
+    desktop.merge(&earlier.back_up(), &[]);
+    assert_eq!(played_that_day(&desktop, HELD_EVENING), 40 * MINUTE);
+}
+
+#[test]
+fn short_plays_read_twice_once() {
+    use crate::tracking::usage::PhoneClock;
+    use crate::tracking::usage::testing::{paused, resumed};
+    // Two plays of 30 seconds, the second ten minutes and a second after the
+    // first ended, read on two installs, one with its clock a second and a
+    // half off, a set Android left alone, so it places them that far apart.
+    let (one, other) = two_installs();
+    let at = |seconds: i64| HELD_EVENING + seconds * 1_000;
+    let events = [
+        resumed(at(0), SET_BACK_GAME),
+        paused(at(30), SET_BACK_GAME),
+        resumed(at(631), SET_BACK_GAME),
+        paused(at(661), SET_BACK_GAME),
+    ];
+    for (phone, off_ms) in [(&one, 0), (&other, 1_500)] {
+        let clock = PhoneClock {
+            boot: 4,
+            started_ms: HELD_EVENING - DAY_MS + off_ms,
+        };
+        let read = phone.read_usage_in(clock, "", &events, at(1_900));
+        assert_eq!(read.sessions, 2);
+    }
+    for (first, second) in [(&one, &other), (&other, &one)] {
+        let desktop = Pc::new("desktop");
+        desktop.merge(&first.back_up(), &[]);
+        let preview = desktop.preview(&second.back_up()).unwrap();
+        assert_eq!((preview.new_sessions, preview.already_here), (0, 2));
+        desktop.merge(&second.back_up(), &[]);
+        assert_eq!(played_that_day(&desktop, HELD_EVENING), MINUTE);
+    }
+}
+
 #[test]
 fn open_long_copy_cut_at_follower() {
     let held = HeldThenRestored::new();

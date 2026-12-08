@@ -119,6 +119,31 @@ impl Pc {
         .unwrap()
     }
 
+    /// A read of this phone's usage history `events`, as Android lists it
+    /// at `now_ms`, with the phone's clock at `clock` and its clock log
+    /// `log`.
+    pub(crate) fn read_usage_in(
+        &self,
+        clock: crate::tracking::usage::PhoneClock,
+        log: &str,
+        events: &[crate::tracking::usage::RawUsageEvent],
+        now_ms: i64,
+    ) -> crate::tracking::usage::UsageRead {
+        use crate::tracking::usage;
+        self.act();
+        let log = usage::ClockLog::parse(log);
+        let start = usage::read_start(&self.db, Some(clock), &log, now_ms).unwrap();
+        usage::read(
+            &self.db,
+            &self.context.device_id,
+            start,
+            Some(clock),
+            events,
+            now_ms,
+        )
+        .unwrap()
+    }
+
     /// A game found on this device, as discovery adds one.
     pub(crate) fn game(&self, title: &str, steam: Option<&str>) -> String {
         self.act();

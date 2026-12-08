@@ -15,6 +15,12 @@ pub struct RawUsageEvent {
     pub package: String,
     #[serde(default)]
     pub class: String,
+    /// Whether a read cannot place it on the phone's timeline, as for a
+    /// line of the usage journal, which keeps the time it was copied at
+    /// while a set of the clock since may have moved Android's history.
+    /// Never stored.
+    #[serde(skip)]
+    pub unplaced: bool,
 }
 
 // The types of Android's `UsageEvents.Event` that move a stretch.
@@ -84,6 +90,7 @@ pub(crate) mod testing {
             at_ms,
             package: package.into(),
             class: class.into(),
+            unplaced: false,
         }
     }
 

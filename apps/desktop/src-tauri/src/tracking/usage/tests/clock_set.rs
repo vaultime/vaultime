@@ -64,6 +64,14 @@ fn moved(events: &[RawUsageEvent], minutes: i64) -> Vec<RawUsageEvent> {
         .collect()
 }
 
+/// What the start of `session_id` notes.
+fn start_of(db: &Database, session_id: &str) -> serde_json::Value {
+    let events = db
+        .with_conn(|conn| crate::integrity::load_session_events(conn, session_id))
+        .unwrap();
+    serde_json::from_str(&events[0].payload_json).unwrap()
+}
+
 fn starts(db: &Database) -> Vec<String> {
     all_sessions(db)
         .into_iter()
@@ -131,27 +139,34 @@ fn play_read_beside_a_stretch_that_waits_is_covered_where_it_moved() {
     assert_eq!(read_until(&db).unwrap(), Some(at(0)));
 
     // Set forty minutes ahead at 20:45 and read at 21:30 on the clock. The
-    // game held open goes on in the clock it was read in.
+    // game held open ends where the clock was set, and goes on from 21:25 on
+    // the clock in a session of its own.
     let set = log(&[(45, clock(BOOT, 40))]);
     let ahead = moved(&evening, 40);
-    assert_eq!(read_on(&db, clock(BOOT, 40), &set, &ahead, 90).sessions, 1);
+    assert_eq!(read_on(&db, clock(BOOT, 40), &set, &ahead, 90).sessions, 2);
     assert_eq!(read_until(&db).unwrap(), Some(at(40)));
 
     // Read again at 21:45 with the clock as it was at 21:30, the game still
     // in front, so the puzzle is read again where Android moved it.
     assert_eq!(read_on(&db, clock(BOOT, 40), &set, &ahead, 105).sessions, 1);
     assert_eq!(read_until(&db).unwrap(), Some(at(40)));
-    assert_eq!(starts(&db), [wall(0), wall(10)]);
-    let game = &all_sessions(&db)[0];
+    assert_eq!(starts(&db), [wall(0), wall(10), wall(85)]);
+    let [before, _, after] = all_sessions(&db).try_into().unwrap();
     assert_eq!(
-        (game.ended_at_wall.clone(), game.runtime_ms),
-        (None, 65 * MINUTE)
+        (before.ended_at_wall.as_deref(), before.runtime_ms),
+        (Some(wall(45).as_str()), 45 * MINUTE)
     );
-    assert_sound(&db, game);
+    assert_eq!(
+        (after.ended_at_wall.clone(), after.runtime_ms),
+        (None, 20 * MINUTE)
+    );
+    assert_eq!(start_of(&db, &after.id)["clock_set_ms"], 40 * MINUTE);
+    assert_sound(&db, &before);
+    assert_sound(&db, &after);
 }
 
 #[test]
-fn held_play_keeps_its_clock() {
+fn held_play_ends_at_set() {
     let (db, ids) = phone_with(&[GAME]);
     // Played from 20:00 to 20:30 and read at 20:35, so it is held open.
     let evening = [resumed(at(0), GAME), paused(at(30), GAME)];
@@ -165,26 +180,38 @@ fn held_play_keeps_its_clock() {
     let set = log(&[(36, clock(BOOT, 60))]);
     let mut history = moved(&evening, 60);
     history.extend([resumed(at(98), GAME), paused(at(110), GAME)]);
+    // The evening ends at its last checkpoint, and the play after the set
+    // is a session of its own that says the clock was set an hour ahead.
     assert_eq!(
         read_on(&db, clock(BOOT, 60), &set, &history, 130).sessions,
-        1
+        2
     );
-    let [session] = all_sessions(&db).try_into().unwrap();
-    assert_eq!(session.started_at_wall, wall(0));
-    assert_eq!(session.ended_at_wall.as_deref(), Some(wall(50).as_str()));
-    assert_eq!(session.runtime_ms, 42 * MINUTE);
-    assert_sound(&db, &session);
+    let [evening, later] = all_sessions(&db).try_into().unwrap();
     assert_eq!(
-        event_types(&db, &ids[0]),
-        ["started", "heartbeat", "tracking_gap", "ended"]
+        (evening.ended_at_wall.as_deref(), evening.runtime_ms),
+        (Some(wall(30).as_str()), 30 * MINUTE)
     );
+    assert_eq!(later.started_at_wall, wall(98));
+    assert_eq!(later.ended_at_wall.as_deref(), Some(wall(110).as_str()));
+    assert_eq!(later.runtime_ms, 12 * MINUTE);
+    assert_eq!(start_of(&db, &later.id)["clock_set_ms"], 60 * MINUTE);
+    // On the phone's timeline it lies 38 minutes after the evening began.
+    assert_eq!(place_of(&db, &evening.id), Some((BOOT, DAY * MINUTE)));
+    assert_eq!(place_of(&db, &later.id), Some((BOOT, (DAY + 38) * MINUTE)));
+    assert_eq!(
+        event_types(&db, &ids[0]).len(),
+        5,
+        "started, checkpoint and end, then started and end"
+    );
+    assert_sound(&db, &evening);
+    assert_sound(&db, &later);
 
     // Read again later, the evening is not written a second time.
     assert_eq!(
         read_on(&db, clock(BOOT, 60), &set, &history, 150).sessions,
         0
     );
-    assert_eq!(all_sessions(&db).len(), 1);
+    assert_eq!(all_sessions(&db).len(), 2);
 }
 
 #[test]
@@ -240,17 +267,24 @@ fn a_clock_set_back_past_the_place_reads_on_from_where_it_moved() {
     history.push(paused(at(-60), PUZZLE));
     assert_eq!(
         read_on(&db, clock(BOOT, -120), &set, &history, -40).sessions,
-        1
+        2
     );
 
-    // Held open before the clock was set, it keeps the clock it was read in.
-    let puzzle = all_sessions(&db)
-        .into_iter()
-        .find(|session| session.started_at_wall == wall(40))
-        .expect("the puzzle whole, from where it was read");
-    assert_eq!(puzzle.runtime_ms, 20 * MINUTE);
-    assert_eq!(puzzle.ended_at_wall.as_deref(), Some(wall(60).as_str()));
-    assert_eq!(starts(&db), [wall(0), wall(40)]);
+    // Held open before the clock was set, it ends where the clock was set,
+    // and the rest shows from 18:50 to 19:00, where the clock put it.
+    assert_eq!(starts(&db), [wall(-70), wall(0), wall(40)]);
+    let [rest, _, puzzle] = all_sessions(&db).try_into().unwrap();
+    assert_eq!(
+        (puzzle.ended_at_wall.as_deref(), puzzle.runtime_ms),
+        (Some(wall(50).as_str()), 10 * MINUTE)
+    );
+    assert_eq!(
+        (rest.ended_at_wall.as_deref(), rest.runtime_ms),
+        (Some(wall(-60).as_str()), 10 * MINUTE)
+    );
+    assert_eq!(start_of(&db, &rest.id)["clock_set_ms"], -120 * MINUTE);
+    assert_sound(&db, &puzzle);
+    assert_sound(&db, &rest);
 }
 
 #[test]
@@ -307,6 +341,9 @@ fn seconds_of_drift_keep_the_clock_android_keeps() {
     let started = &events_of(&db, &ids[0])[0];
     let payload: serde_json::Value = serde_json::from_str(&started.payload_json).unwrap();
     assert_eq!(payload["read_clock"], serde_json::json!(steady));
+    let kept =
+        crate::db::repo::settings::get_setting(&db, crate::constants::USAGE_READ_CLOCK_SETTING);
+    assert_eq!(kept.unwrap(), Some(serde_json::to_string(&steady).unwrap()));
 
     // Another second and a half makes three, which Android applies to its
     // whole history, and the read follows from the clock it kept.
@@ -444,10 +481,12 @@ fn a_read_whose_clock_was_kept_since_its_events_were_fetched_writes_nothing() {
     )
     .unwrap();
     assert_eq!(late.sessions, 0);
-    let [held] = all_sessions(&db).try_into().unwrap();
+    // As the read between left them: ended where the clock was set, and
+    // going on after it.
+    let [ended, held] = all_sessions(&db).try_into().unwrap();
     assert_eq!(
-        (held.ended_at_wall, held.runtime_ms),
-        (None, 25 * MINUTE),
-        "as the read between left it"
+        (ended.ended_at_wall.as_deref(), ended.runtime_ms),
+        (Some(wall(22).as_str()), 22 * MINUTE)
     );
+    assert_eq!((held.ended_at_wall, held.runtime_ms), (None, 3 * MINUTE));
 }
