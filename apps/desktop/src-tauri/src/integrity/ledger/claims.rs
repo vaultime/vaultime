@@ -163,7 +163,7 @@ mod tests {
         };
         let dir = crate::test_support::scratch("claims-keys");
         std::fs::create_dir_all(&dir).unwrap();
-        identity::load_key(&dir, "pc-keys").unwrap();
+        super::super::loading::load_key(&dir, "pc-keys").unwrap();
         // How the claim stands with a device that trusts `known`, and how
         // many keys signed it.
         let claim = |known: &str| {
@@ -204,7 +204,7 @@ mod tests {
             format!("{kept}{}\n", seed.trim()),
         )
         .unwrap();
-        identity::load_key(&dir, "pc-keys").unwrap();
+        super::super::loading::load_key(&dir, "pc-keys").unwrap();
         assert_eq!(claim(&second), (Standing::Proven, 2));
         // A key counted as own without its seed, as one taken over or found
         // only in a ledger, is offered but proves nothing.
