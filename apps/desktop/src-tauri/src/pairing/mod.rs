@@ -14,6 +14,9 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use crate::error::{Result, VaultimeError};
 use crate::secure_storage;
 
+// Only its tests run until the host hears for its guests.
+#[cfg(test)]
+pub mod answer;
 pub mod code;
 pub mod device;
 pub mod find;

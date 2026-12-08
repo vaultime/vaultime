@@ -846,6 +846,17 @@ pub const PAIRING_FIND_EPOCH_SECS: u64 = 15 * 60;
 pub const PAIRING_DYNAMIC_PORT_LOWEST: u16 = 49_152;
 /// The highest port of that range.
 pub const PAIRING_DYNAMIC_PORT_HIGHEST: u16 = 65_535;
+/// The most answers a PC gives the devices that look for it in each
+/// `PAIRING_FIND_WINDOW_SECS`, so no one can make it send much. A device
+/// that looks sends a few rounds of probes and stops at the first answer.
+pub const PAIRING_FIND_ANSWERS: u32 = 8;
+/// The window those answers are counted in.
+pub const PAIRING_FIND_WINDOW_SECS: u64 = 10;
+/// How long a PC answers a paired device at one address only once, as one
+/// round of its probes comes straight and by broadcast, so one round takes
+/// one of the `PAIRING_FIND_ANSWERS`. Shorter than the time between two
+/// rounds, so the next round still gets an answer when Wi-Fi lost one.
+pub const PAIRING_FIND_REPEAT_MS: u64 = 500;
 
 // Appearance
 
