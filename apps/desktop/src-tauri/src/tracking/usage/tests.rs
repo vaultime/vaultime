@@ -550,6 +550,27 @@ fn restore_own(phone: &crate::backup::testing::Pc, backup: &std::path::Path) {
         .unwrap();
 }
 
+#[test]
+fn hand_play_after_left_open_read() {
+    let (phone, backup) = phone_holding_play_backed_up();
+    restore_own(&phone, &backup);
+    let [held] = all_sessions(&phone.db).try_into().unwrap();
+    let add = |minutes: i64| {
+        phone.act();
+        corrections::add_manual_session_here(
+            &phone.db,
+            &held.game_id,
+            &wall(minutes),
+            10 * MINUTE,
+            "Train",
+            None,
+        )
+    };
+    // The session the restore left open ends at 20:30 for good.
+    assert!(add(10).is_err());
+    assert!(add(40).is_ok());
+}
+
 fn shown(phone: &crate::backup::testing::Pc) -> Vec<Session> {
     phone.act();
     let mut shown = all_sessions(&phone.db);

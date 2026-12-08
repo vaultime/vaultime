@@ -205,6 +205,33 @@ pub(crate) fn counted_end(conn: &Connection, session_id: &str) -> Result<Option<
         .optional()?)
 }
 
+/// The open sessions a phone's usage read wrote on `device` that its phone
+/// never adds to again, which end at their newest event: those a later
+/// copy of their play or later play of the game follows, and on this phone
+/// those a restore brought back, see `ledger::pinned_before_a_handover`.
+pub(crate) fn left_open_on(conn: &Connection, device: &str) -> Result<HashSet<String>> {
+    let this_phone = ledger::this_device().is_ok_and(|this| this == device);
+    let mut stmt = conn.prepare_cached(
+        "SELECT sessions.id FROM sessions
+           JOIN session_events AS started
+             ON started.session_id = sessions.id AND started.sequence = 1
+          WHERE sessions.ended_at_wall IS NULL AND sessions.device_id = ?1
+            AND json_extract(started.payload_json, '$.source') = ?2",
+    )?;
+    let open = stmt
+        .query_map(params![device, USAGE_SOURCE], |row| row.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut left = HashSet::new();
+    for id in open {
+        let followed = beside_copies(conn, &id)?
+            .is_some_and(|beside| beside.later_copy || beside.counts_until.is_some());
+        if followed || this_phone && ledger::pinned_before_a_handover(conn, &id)? {
+            left.insert(id);
+        }
+    }
+    Ok(left)
+}
+
 /// The open sessions a phone's usage read wrote on `device` that a restore
 /// brought back there, as that device's own ledger in `conn` shows with its
 /// keys `keys`: those that pass their check with those keys, so one of

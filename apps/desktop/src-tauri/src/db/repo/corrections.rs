@@ -326,9 +326,14 @@ fn check_free_for_play(
         .map_err(|error| VaultimeError::Invalid(error.to_string()))?;
     // An open session of this PC runs up to now. One of another PC, left
     // open in a backup, ends at its last event, as every page shows it, and
-    // so does one the PC this one took over left running.
-    let left = serde_json::to_string(&integrity::ledger::left_by_takeover(conn, device_id)?)
-        .map_err(|error| VaultimeError::Invalid(error.to_string()))?;
+    // so do one the PC this one took over left running and one a phone's
+    // usage read holds open that the phone never adds to again.
+    let mut ended = integrity::ledger::left_by_takeover(conn, device_id)?;
+    ended.extend(crate::tracking::usage::copies::left_open_on(
+        conn, device_id,
+    )?);
+    let left =
+        serde_json::to_string(&ended).map_err(|error| VaultimeError::Invalid(error.to_string()))?;
     let overlaps: bool = conn.query_row(
         "SELECT EXISTS(
                  SELECT 1 FROM sessions s
