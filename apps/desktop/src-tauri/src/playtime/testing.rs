@@ -23,6 +23,9 @@ pub enum Mark {
     Check(i64, i64, i64),
     /// The PC slept or the tracker stalled until here.
     Gap(i64),
+    /// The clock set by the second minutes at the first, noted as a step, so
+    /// the marks after it lie on the new clock.
+    Step(i64, i64),
 }
 
 pub fn utc(text: &str) -> DateTime<Utc> {
@@ -59,7 +62,10 @@ pub fn game(db: &Database, title: &str) -> String {
 pub fn recorded(db: &Database, game_id: &str, device: &str, start: &str, marks: &[Mark]) -> String {
     let start = utc(start);
     let session = sessions::create_session_at(db, game_id, device, start).unwrap();
-    let at = |minute: i64| integrity::format_timestamp(start + TimeDelta::minutes(minute));
+    let mut set = 0;
+    let at = |minute: i64, set: i64| {
+        integrity::format_timestamp(start + TimeDelta::minutes(minute + set))
+    };
     db.with_conn(|conn| {
         let (mut last, mut runtime, mut active) = (0, 0, 0);
         for (index, mark) in marks.iter().enumerate() {
@@ -68,10 +74,28 @@ pub fn recorded(db: &Database, game_id: &str, device: &str, start: &str, marks: 
                     conn,
                     &session.id,
                     "tracking_gap",
-                    &at(minute),
+                    &at(minute, set),
                     Some(runtime * MINUTE),
                     &serde_json::json!({ "wall_gap_ms": (minute - last) * MINUTE }).to_string(),
                 )?,
+                Mark::Step(minute, by) => {
+                    let before = at(minute, set);
+                    set += by;
+                    integrity::append_session_event(
+                        conn,
+                        &session.id,
+                        "clock_step",
+                        &at(minute, set),
+                        Some(runtime * MINUTE),
+                        &serde_json::json!({
+                            "wall_before": before,
+                            "wall_after": at(minute, set),
+                            "step_ms": by * MINUTE,
+                            "offset_ms": set * MINUTE,
+                        })
+                        .to_string(),
+                    )?;
+                }
                 Mark::Check(minute, run, act) => {
                     (last, runtime, active) = (minute, run, act);
                     let closing = index + 1 == marks.len();
@@ -88,7 +112,7 @@ pub fn recorded(db: &Database, game_id: &str, device: &str, start: &str, marks: 
                         conn,
                         &session.id,
                         if closing { "ended" } else { "heartbeat" },
-                        &at(minute),
+                        &at(minute, set),
                         Some(run * MINUTE),
                         &payload.to_string(),
                     )?;
@@ -100,7 +124,7 @@ pub fn recorded(db: &Database, game_id: &str, device: &str, start: &str, marks: 
                  active_ms = ?3, idle_ms = ?4, closed_cleanly = 1
              WHERE id = ?5",
             params![
-                at(last),
+                at(last, set),
                 runtime * MINUTE,
                 active * MINUTE,
                 (runtime - active) * MINUTE,

@@ -388,3 +388,185 @@ fn missing_after_step_ends_on_new_clock() {
             .unwrap();
     assert_eq!(stored.integrity_status, integrity::STATUS_LOCAL);
 }
+
+/// Ends the session at its last counted tick and returns its stretches on
+/// the clock, each with its runtime, in clock order.
+fn end_and_place(d: &mut Driven) -> Vec<(String, String, i64)> {
+    let end = d.session.last_wall_at;
+    assert!(end_active_session(
+        &d.f.db,
+        &LiveSessions::default(),
+        &mut d.session,
+        end
+    ));
+    placed(d)
+}
+
+/// The stretches of the session's time as stored, in clock order.
+fn placed(d: &Driven) -> Vec<(String, String, i64)> {
+    let at = |ms: i64| integrity::format_timestamp(DateTime::from_timestamp_millis(ms).unwrap());
+    let rows: Vec<(i64, i64, i64)> =
+        d.f.db
+            .with_conn(|conn| {
+                let mut stmt = conn.prepare(
+                    "SELECT span_start, span_end, runtime_ms FROM play_spans
+                     WHERE session_id = ?1 ORDER BY span_start",
+                )?;
+                let rows = stmt.query_map([&d.f.session_id], |row| {
+                    Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+                })?;
+                Ok(rows.collect::<rusqlite::Result<_>>()?)
+            })
+            .unwrap();
+    rows.into_iter()
+        .map(|(start, end, runtime)| (at(start), at(end), runtime))
+        .collect()
+}
+
+/// The session's runtime in its slices before and from `midnight`.
+fn runtime_by_day(d: &Driven, midnight: &str) -> (i64, i64) {
+    let midnight = parse_wall_timestamp(midnight).timestamp_millis();
+    d.f.db
+        .with_conn(|conn| {
+            Ok(conn.query_row(
+                "SELECT COALESCE(SUM(CASE WHEN slice_start < ?2 THEN runtime_ms END), 0),
+                        COALESCE(SUM(CASE WHEN slice_start >= ?2 THEN runtime_ms END), 0)
+                 FROM play_slices WHERE session_id = ?1",
+                rusqlite::params![d.f.session_id, midnight],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )?)
+        })
+        .unwrap()
+}
+
+fn stretch(start: &str, end: &str, runtime_ms: i64) -> (String, String, i64) {
+    (
+        format!("2026-10-{start}.000Z"),
+        format!("2026-10-{end}.000Z"),
+        runtime_ms,
+    )
+}
+
+#[test]
+fn small_corrections_place_no_lump() {
+    let mut d = driven().with_boot_clock();
+    d.awake_ticks(3);
+    d.set_clock(seconds(-3)).unwrap();
+    d.awake_ticks(3);
+    d.set_clock(seconds(3)).unwrap();
+    d.awake_ticks(2);
+
+    assert_eq!(
+        end_and_place(&mut d),
+        [
+            stretch("02T18:00:00", "02T18:00:15", 15_000),
+            stretch("02T18:00:12", "02T18:00:32", 20_000),
+            stretch("02T18:00:35", "02T18:00:50", 15_000),
+        ]
+    );
+}
+
+#[test]
+fn large_step_back_places_both_halves() {
+    let mut d = driven().with_boot_clock();
+    d.awake_ticks(720);
+    d.set_clock(chrono::Duration::minutes(-30)).unwrap();
+    d.awake_ticks(6);
+
+    // The half hour the clock showed twice holds play from both times.
+    assert_eq!(
+        end_and_place(&mut d),
+        [
+            stretch("02T18:00:00", "02T19:00:00", 3_600_000),
+            stretch("02T18:30:00", "02T18:30:35", 35_000),
+        ]
+    );
+    assert_eq!(
+        runtime_by_day(&d, "2026-10-03T00:00:00.000Z"),
+        (3_635_000, 0)
+    );
+}
+
+#[test]
+fn step_ahead_at_midnight_counts_next_day() {
+    let mut d = driven_at("2026-10-02T23:50:00.000Z").with_boot_clock();
+    d.awake_ticks(114);
+    // At 23:59:30, forty seconds ahead.
+    d.set_clock(seconds(40)).unwrap();
+    d.awake_ticks(9);
+
+    assert!(is_local(&d));
+    assert_eq!(
+        end_and_place(&mut d),
+        [
+            stretch("02T23:50:00", "02T23:59:30", 570_000),
+            stretch("03T00:00:10", "03T00:01:00", 50_000),
+        ]
+    );
+    assert_eq!(
+        runtime_by_day(&d, "2026-10-03T00:00:00.000Z"),
+        (570_000, 50_000)
+    );
+}
+
+#[test]
+fn hours_ahead_at_midnight_place_the_same() {
+    let mut d = driven_at("2026-10-02T23:20:00.000Z").with_boot_clock();
+    d.awake_ticks(120);
+    // At 23:30, two hours ahead.
+    d.set_clock(chrono::Duration::hours(2)).unwrap();
+    d.awake_ticks(11);
+
+    assert!(!is_local(&d));
+    assert_eq!(
+        end_and_place(&mut d),
+        [
+            stretch("02T23:20:00", "02T23:30:00", 600_000),
+            stretch("03T01:30:00", "03T01:31:00", 60_000),
+        ]
+    );
+}
+
+#[test]
+fn step_back_at_midnight_counts_both_days() {
+    let mut d = driven_at("2026-10-02T23:59:00.000Z").with_boot_clock();
+    d.awake_ticks(18);
+    // At 00:00:30, a minute back.
+    d.set_clock(seconds(-60)).unwrap();
+    d.awake_ticks(12);
+
+    assert!(is_local(&d));
+    end_and_place(&mut d);
+    // Thirty seconds more on the first day, as the clock showed them.
+    assert_eq!(
+        runtime_by_day(&d, "2026-10-03T00:00:00.000Z"),
+        (90_000, 65_000)
+    );
+}
+
+#[test]
+fn trim_cuts_the_later_time() {
+    let mut d = driven().with_boot_clock();
+    d.awake_ticks(120);
+    // At 18:10, ninety seconds back, then on until 18:12.
+    d.set_clock(seconds(-90)).unwrap();
+    d.awake_ticks(41);
+    end_and_place(&mut d);
+
+    // 18:09 came twice, and the trim keeps play up to the later one.
+    let trimmed = crate::db::repo::corrections::trim_session(
+        &d.f.db,
+        &d.f.session_id,
+        "2026-10-02T18:09:00.000Z",
+        "Left it running",
+    )
+    .unwrap();
+    assert_eq!(trimmed.runtime_ms, 630_000);
+    assert_eq!(
+        placed(&d),
+        [
+            stretch("02T18:00:00", "02T18:10:00", 600_000),
+            stretch("02T18:08:30", "02T18:09:00", 30_000),
+        ]
+    );
+}

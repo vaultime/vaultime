@@ -282,11 +282,12 @@ fn apply_correction(
         })
         .to_string(),
     )?;
+    // Where its play lay before the cut, which games that step aside may
+    // share.
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    let before = slices::spans_beside_sessions(conn, &[session.id.as_str()], now_ms)?;
     slices::rebuild_session(conn, &session.id)?;
-    // The span from before the cut, which games that step aside may share.
-    if let Some(old_end) = session.ended_at_wall.as_deref() {
-        slices::rebuild_aside_around(conn, &session.started_at_wall, old_end, &session.device_id)?;
-    }
+    slices::rebuild_aside_around_spans_in(conn, &before)?;
     load(conn, &session.id)
 }
 

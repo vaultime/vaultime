@@ -20,7 +20,8 @@ use crate::earlier::shown_earlier_playtime_in;
 use crate::error::Result;
 use crate::integrity;
 use crate::playtime::slices::{
-    STEPS_ASIDE, Span, apportion, aside_stretches, join_stretches, wall_ms,
+    STEPS_ASIDE, Span, apportion, aside_stretches, extent_of, join_stretches, placing_events,
+    wall_ms,
 };
 use crate::playtime::strip::{PlayRun, SideBySideGroup, StripPart, play_runs, side_by_side};
 use crate::playtime::totals::{
@@ -321,7 +322,9 @@ fn placed_between(
             (Vec::new(), Vec::new())
         } else if running_here {
             let aside = if stepping.contains(&session.game_id) {
-                aside_stretches(conn, &session, now_ms)?
+                let events = placing_events(conn, &session.id)?;
+                let extent = extent_of(&session, &events, end_ms);
+                aside_stretches(conn, &session, extent, now_ms, &stepping)?
             } else {
                 Vec::new()
             };

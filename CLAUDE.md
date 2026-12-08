@@ -129,18 +129,25 @@ Core entities: `Game`, `GameAsset`, `Session`, `SessionEvent`, `Device`,
   play spans (each session's stretches between checkpoints, the source of the
   slices and of clock time counted once). Both are a cache: rebuild them when
   counting rules change, never edit history to match a rule, and keep enough
-  metadata to recalculate. A start rebuilds them where their version
-  differs before anything reads them (`slices::ensure_version`). Every
-  session keeps them, an open one up to its last event, but those the
-  tracker here runs (`sessions::running_here`), which a read places up to
-  the latest tick and whose stored rows no read takes
-  (`slices::place_session`). Time counts on the day it happened. Time a
-  launcher set aside for another game stays in the record but counts nowhere.
-  Time added by hand is set aside where another device recorded active
-  play of the same shown game, or any device's read of a phone's usage
-  history read it, its own included (`slices::recorded_elsewhere`), and is
-  placed after the recorded sessions it may step aside for. Two games at
-  once both count.
+  metadata to recalculate. A start rebuilds them where their version differs
+  before anything reads them (`slices::ensure_version`). Every session keeps
+  them, an open one up to its last event, but those the tracker here runs
+  (`sessions::running_here`), which a read places up to the latest tick and
+  whose stored rows no read takes (`slices::place_session`). Time counts on
+  the day it happened, by the clock that showed: a `clock_step` is a point
+  where the counters stand, so time before it stays on the clock before it,
+  and a moment the clock showed twice counts as the last time it did, so a
+  session's play may lie past its start and end, and what depends on where
+  play lies reads the play spans and finds sessions by their slices, and the
+  tracker's running sessions through `running_here`. Time a launcher set
+  aside for another game, where that game's spans on the same PC lie, stays
+  in the record but counts nowhere, and launchers are placed after the games
+  beside them, those added by hand included, and built again when those
+  change (`slices::rebuild_around`). Time added by hand is set aside where
+  another device recorded active play of the same shown game, or any
+  device's read of a phone's usage history read it, its own included
+  (`slices::recorded_elsewhere`), and is placed after the recorded sessions
+  it may step aside for. Two games at once both count.
 - What a session counts has one form, the stored result of every session
   no tracker here runs plus the tracker's running sessions placed at a
   read, and each page reads it in one transaction with the rows it shows

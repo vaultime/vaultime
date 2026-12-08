@@ -20,7 +20,7 @@ use crate::error::Result;
 use crate::playtime::games::counts_as_play;
 use crate::playtime::slices::{
     self as slices, STEPS_ASIDE, Slice, Span, apportion, aside_stretches, last_point,
-    placing_events, slice_of, slices_from, spans_of, sum_of, wall_ms,
+    placing_events, slice_of, slices_from, spans_with_aside, stepping_games, sum_of, wall_ms,
 };
 use crate::tracking::live::LiveSessions;
 use crate::tracking::usage::copies;
@@ -128,8 +128,10 @@ pub(crate) fn running_spans(
     let latest = live
         .counted(&session.id)
         .or_else(|| last_point(session, &events));
-    let aside = aside_stretches(conn, session, now_ms)?;
-    Ok(spans_of(session, &events, latest, &aside))
+    let stepping = stepping_games(conn)?;
+    spans_with_aside(session, &events, latest, |extent| {
+        aside_stretches(conn, session, extent, now_ms, &stepping)
+    })
 }
 
 /// The moment `running_spans` places a session the tracker here runs up

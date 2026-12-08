@@ -4635,7 +4635,11 @@ fn a_launcher_steps_aside_for_another_pcs_running_game_up_to_its_last_event() {
                 sessions::row_to_session,
             )?;
             let much_later = (last + TimeDelta::days(30)).timestamp_millis();
-            crate::playtime::slices::aside_stretches(conn, &session, much_later)
+            let events = crate::playtime::slices::placing_events(conn, &launcher)?;
+            let end = crate::playtime::slices::wall_ms(session.ended_at_wall.as_deref().unwrap());
+            let extent = crate::playtime::slices::extent_of(&session, &events, end.unwrap());
+            let stepping = crate::playtime::slices::stepping_games(conn)?;
+            crate::playtime::slices::aside_stretches(conn, &session, extent, much_later, &stepping)
         })
         .unwrap();
     assert_eq!(
