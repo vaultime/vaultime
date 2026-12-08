@@ -494,7 +494,7 @@ mod tests {
     use crate::backup::testing::Pc;
     use crate::constants::{ASSET_CACHE_DIR, DATABASE_FILE};
     use crate::db::connection::Database;
-    use crate::pairing::answer::tests::{QUIET, free_epoch, heard};
+    use crate::pairing::answer::tests::{QUIET, free_epoch, heard, hold_reserved, take_reserved};
     use crate::pairing::find::{Answered, GATE_BYTES};
     use crate::pairing::pins::Role;
     use crate::pairing::wire::{self, Opening};
@@ -778,9 +778,11 @@ mod tests {
         });
         let stop = Arc::new(AtomicBool::new(false));
         let (sent, served) = mpsc::channel();
+        let ports = take_reserved();
         let running = {
             let (local, stop) = (Arc::clone(&local), Arc::clone(&stop));
             thread::spawn(move || {
+                hold_reserved(ports);
                 // A keyring the player did not unlock, so a connection that
                 // reads the key says so.
                 secure_storage::lock_quietly(true);

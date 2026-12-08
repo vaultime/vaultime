@@ -375,7 +375,7 @@ mod tests {
     use std::thread;
 
     use super::*;
-    use crate::pairing::answer::tests::{Host, PORT, free_epoch, guest};
+    use crate::pairing::answer::tests::{Host, PORT, free_epoch, free_epoch_and, guest};
 
     const SOON: Duration = Duration::from_secs(10);
 
@@ -421,8 +421,7 @@ mod tests {
         assert!(started.elapsed() < wait / PAIRING_FIND_PROBES);
         // A clock an epoch ahead still meets the host, a new one that
         // answers it afresh on the same ports.
-        drop(host);
-        let mut host = Host::new(&[key], epoch);
+        host.restart(&[key], second_of_epoch(epoch - 1));
         assert!(matches!(
             look_while(&mut host, key, epoch + 1, SOON),
             Looked::Found(_)
@@ -432,14 +431,13 @@ mod tests {
     #[test]
     fn a_guest_finds_no_host_of_another_pairing_and_none_two_epochs_off() {
         let (key, other) = (guest(61), guest(62));
-        let epoch = free_epoch(&[key, other]);
+        let epoch = free_epoch_and(&[key, other], |epoch| vec![key.port(epoch + 2)]);
         let mut host = Host::new(&[other], epoch);
         let wait = Duration::from_millis(300);
         let started = Instant::now();
         assert_eq!(look_while(&mut host, key, epoch, wait), Looked::NoAnswer);
         assert!(started.elapsed() >= wait);
-        drop(host);
-        let mut host = Host::new(&[key], epoch);
+        host.restart(&[key], second_of_epoch(epoch - 1));
         assert_eq!(
             look_while(&mut host, key, epoch + 2, wait),
             Looked::NoAnswer

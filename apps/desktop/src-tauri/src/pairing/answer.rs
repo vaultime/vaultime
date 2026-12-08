@@ -214,8 +214,21 @@ pub struct Hearing {
     pub more: bool,
 }
 
+#[cfg(test)]
+thread_local! {
+    /// The sockets a test thread bound ahead for the ports its hosts hear
+    /// on, which they take in place of binding, so no test that runs beside
+    /// it takes one of those ports between.
+    pub(super) static RESERVED: std::cell::RefCell<BTreeMap<u16, std::net::UdpSocket>> =
+        const { std::cell::RefCell::new(BTreeMap::new()) };
+}
+
 fn open(bind_to: Ipv4Addr, port: u16, registry: &Registry) -> io::Result<UdpSocket> {
-    let socket = std::net::UdpSocket::bind((bind_to, port))?;
+    #[cfg(test)]
+    let reserved = RESERVED.with_borrow_mut(|reserved| reserved.remove(&port));
+    #[cfg(not(test))]
+    let reserved = None;
+    let socket = reserved.map_or_else(|| std::net::UdpSocket::bind((bind_to, port)), Ok)?;
     socket.set_nonblocking(true)?;
     let mut socket = UdpSocket::from_std(socket);
     registry.register(&mut socket, Token(usize::from(port)), Interest::READABLE)?;
@@ -409,19 +422,53 @@ pub(super) mod tests {
         address.parse().unwrap()
     }
 
-    /// Whether the ports of `keys` around `epoch` are all free on loopback
-    /// now, so a test's host hears on each.
-    fn free(keys: &[FindKey], epoch: u64) -> bool {
-        plan(keys, epoch)
-            .keys()
-            .all(|port| std::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, *port)).is_ok())
+    /// Binds each port of `keys` around `epoch` and each of `also` on
+    /// loopback and holds it for the hosts of this thread, unless another
+    /// socket holds one now. Test runs of other checkouts may run beside
+    /// this one with the same keys, so a test sends only to ports it holds.
+    fn reserve(keys: &[FindKey], epoch: u64, also: &[u16]) -> bool {
+        let mut ports: BTreeSet<u16> = plan(keys, epoch).into_keys().collect();
+        ports.extend(also);
+        let bound: Option<Vec<_>> = ports
+            .into_iter()
+            .map(|port| {
+                std::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, port))
+                    .ok()
+                    .map(|socket| (port, socket))
+            })
+            .collect();
+        bound.is_some_and(|bound| {
+            RESERVED.with_borrow_mut(|reserved| reserved.extend(bound));
+            true
+        })
     }
 
-    /// An epoch whose ports of `keys` are all free on loopback now.
+    /// An epoch whose ports of `keys` this thread holds from now on, until
+    /// one of its hosts takes them.
     pub(in crate::pairing) fn free_epoch(keys: &[FindKey]) -> u64 {
+        free_epoch_and(keys, |_| Vec::new())
+    }
+
+    /// The same, holding also the ports `also` names for the epoch, where
+    /// a test's guest sends what no host should answer.
+    pub(in crate::pairing) fn free_epoch_and(
+        keys: &[FindKey],
+        also: impl Fn(u64) -> Vec<u16>,
+    ) -> u64 {
         (EPOCH..EPOCH + 1_000)
-            .find(|&epoch| free(keys, epoch))
+            .find(|&epoch| reserve(keys, epoch, &also(epoch)))
             .expect("a free epoch")
+    }
+
+    /// The ports this thread holds, for a host on another thread.
+    pub(in crate::pairing) fn take_reserved() -> BTreeMap<u16, std::net::UdpSocket> {
+        RESERVED.take()
+    }
+
+    /// Holds `ports`, which another thread reserved, for the hosts of this
+    /// one.
+    pub(in crate::pairing) fn hold_reserved(ports: BTreeMap<u16, std::net::UdpSocket>) {
+        RESERVED.with_borrow_mut(|reserved| reserved.extend(ports));
     }
 
     /// A test's host on loopback, which answers when told to.
@@ -449,6 +496,16 @@ pub(super) mod tests {
                 answerer,
                 bound: Vec::new(),
             }
+        }
+
+        /// The same host as one started again on its ports at the second
+        /// `since` for `keys`, which forgot what it answered. It keeps the
+        /// sockets it holds, so no other test takes a port between.
+        pub fn restart(&mut self, keys: &[FindKey], since: u64) {
+            let epoch = self.answerer.epoch.expect("a host that hears");
+            self.answerer.refresh(self.poll.registry(), keys, epoch);
+            self.answerer.answers = Answers::since(since);
+            self.bound.clear();
         }
 
         /// Answers what reached it, which a test sent before.
@@ -545,9 +602,12 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn a_look_less_than_an_epoch_off_is_answered_and_one_further_is_not() {
+    fn answers_looks_one_epoch_off() {
         let key = guest(20);
-        let epoch = free_epoch(&[key]);
+        let epoch = free_epoch_and(&[key], |epoch| {
+            vec![key.port(epoch - 2), key.port(epoch + 2)]
+        });
+        let mut host = Host::new(&[key], epoch);
         for (off, answered) in [
             (epoch - 2, 0),
             (epoch - 1, 1),
@@ -555,9 +615,9 @@ pub(super) mod tests {
             (epoch + 1, 1),
             (epoch + 2, 0),
         ] {
-            // A host of its own each time, as one answers a look from one
+            // Started anew each time, as a host answers a look from one
             // address only once in a while.
-            let mut host = Host::new(&[key], epoch);
+            host.restart(&[key], second_of(epoch - 1));
             // A guest sends in its own epoch alone.
             let probe = key.probe(second_of(off), LOOPBACK).unwrap().1;
             let device = send(&[(key.port(off), probe)]);
@@ -574,7 +634,7 @@ pub(super) mod tests {
                 (100..=u8::MAX).find_map(|byte| {
                     let key = guest(byte);
                     let met = *ports.entry(key.port(epoch)).or_insert(key);
-                    (met != key && free(&[met, key], epoch)).then_some((met, key, epoch))
+                    (met != key && reserve(&[met, key], epoch, &[])).then_some((met, key, epoch))
                 })
             })
             .unwrap();
@@ -609,10 +669,15 @@ pub(super) mod tests {
             host.answerer.ports(),
             plan(&[kept], epoch).keys().copied().collect::<Vec<_>>()
         );
-        let device = send(&[(
-            removed.port(epoch),
-            removed.probe(second_of(epoch), LOOPBACK).unwrap().1,
-        )]);
+        // Nor does a probe of it that reaches a port it still hears on.
+        let probe = removed.probe(second_of(epoch), LOOPBACK).unwrap().1;
+        let probes: Vec<_> = host
+            .answerer
+            .ports()
+            .into_iter()
+            .map(|port| (port, probe))
+            .collect();
+        let device = send(&probes);
         host.answer();
         assert!(heard(&device, QUIET).is_empty());
     }
@@ -622,10 +687,11 @@ pub(super) mod tests {
         let (key, other) = (guest(40), guest(41));
         let epoch = free_epoch(&[key, other]);
         let taken = key.port(epoch);
-        let holder = std::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, taken)).unwrap();
+        let holder = RESERVED.with_borrow_mut(|reserved| reserved.remove(&taken).unwrap());
         let mut host = Host::new(&[key], epoch);
         assert!(!host.answerer.ports().contains(&taken));
-        drop(holder);
+        // The other program lets go of it, for this host alone.
+        hold_reserved(BTreeMap::from([(taken, holder)]));
         // Not tried again in the same epoch, so it logs once.
         host.answerer
             .refresh(host.poll.registry(), &[key, other], epoch);
@@ -796,9 +862,8 @@ pub(super) mod tests {
         let device = send(&[(key.port(epoch), probe)]);
         host.answer();
         assert_eq!(heard(&device, QUIET).len(), 1);
-        drop(host);
         // As after a restart, which forgot the nonces it answered.
-        let mut host = Host::since(&[key], epoch, sent + 1);
+        host.restart(&[key], sent + 1);
         let device = send(&[(key.port(epoch), probe)]);
         assert_eq!(host.answer(), Hearing::default());
         assert!(heard(&device, QUIET).is_empty());
