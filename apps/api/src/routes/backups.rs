@@ -470,7 +470,7 @@ async fn drop_backup(state: &AppState, signed: &Signed, backup_id: Uuid) -> AppR
         return Err(AppError::conflict("this backup is still uploading"));
     }
     tx.commit().await?;
-    remove_backup_files(&state.config.backup_root, &storage_key, backup_id).await?;
+    remove_files_of(state, backup_id, &storage_key).await;
     // A running upload may be referring a new backup to that artwork.
     if upload.is_some()
         && let Err(error) = collect_unreferenced_blobs(state, account_id).await
@@ -688,11 +688,7 @@ async fn drop_abandoned_upload(state: &AppState, account_id: Uuid, pc: &str) -> 
 
 async fn remove_pending_files(state: &AppState, removed: Vec<(Uuid, String)>) {
     for (backup_id, storage_key) in removed {
-        if let Err(error) =
-            remove_backup_files(&state.config.backup_root, &storage_key, backup_id).await
-        {
-            tracing::error!(%backup_id, error = %error, "failed to remove an unfinished backup upload");
-        }
+        remove_files_of(state, backup_id, &storage_key).await;
     }
 }
 
@@ -937,23 +933,30 @@ impl Drop for Incoming {
     }
 }
 
-/// Removes files before the row. If file removal fails the row stays, so the delete can be
-/// retried and nothing is left orphaned on disk.
+/// Removes the row before the files, so a removal that fails halfway never
+/// leaves a row whose file is gone.
 async fn remove_backup(
     state: &AppState,
     account_id: Uuid,
     backup_id: Uuid,
     storage_key: &str,
 ) -> AppResult<()> {
-    remove_backup_files(&state.config.backup_root, storage_key, backup_id).await?;
-
     sqlx::query("DELETE FROM cloud_backups WHERE id = $1 AND account_id = $2")
         .bind(backup_id)
         .bind(account_id)
         .execute(&state.db)
         .await?;
-
+    remove_files_of(state, backup_id, storage_key).await;
     Ok(())
+}
+
+/// Removes the files of a backup whose row went. One that fails to go stays,
+/// and the maintenance notes it in the log among the files no row names.
+async fn remove_files_of(state: &AppState, backup_id: Uuid, storage_key: &str) {
+    if let Err(error) = remove_backup_files(&state.config.backup_root, storage_key, backup_id).await
+    {
+        tracing::error!(%backup_id, error = %error, "failed to remove the files of a removed backup");
+    }
 }
 
 async fn remove_backup_files(
@@ -1161,7 +1164,7 @@ mod db_tests {
     use uuid::Uuid;
 
     use crate::constants::{MAX_DEVICES_PER_ACCOUNT, UNSTARTED_UPLOAD_SECS};
-    use crate::testing::{NewAccount, Pc, Server, Session, error_of};
+    use crate::testing::{NewAccount, Pc, Server, Session, error_of, refuse_deletes};
 
     fn checksum(content: &[u8]) -> String {
         hex::encode(Sha256::digest(content))
@@ -1426,6 +1429,27 @@ mod db_tests {
 
         let list = listed(&server, &token).await;
         assert_eq!(ids(&list), [a3.as_str(), b1.as_str()]);
+    }
+
+    #[sqlx::test]
+    async fn kept_row_keeps_file(db: PgPool) {
+        let server = Server::with(db, |config| {
+            config.max_complete_backups_per_account = 1;
+            config.min_backup_interval_secs = 0;
+        });
+        let (anna, desk) = anna(&server).await;
+        let token = desk.access;
+        let mut pc = server.pc(&anna, "pc-a").await;
+        let a1 = server.back_up(&anna, &token, &mut pc, b"a1").await;
+        // Rotation then fails to remove the older backup's row.
+        refuse_deletes(&server.db, "cloud_backups").await;
+        server.back_up(&anna, &token, &mut pc, b"a2").await;
+
+        let download = format!("/v2/backups/{a1}/download");
+        let (status, downloaded) = server
+            .raw(Method::GET, &download, Some(&token), "", Vec::new())
+            .await;
+        assert_eq!((status, downloaded), (StatusCode::OK, b"a1".to_vec()));
     }
 
     #[sqlx::test]

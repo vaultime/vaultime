@@ -678,6 +678,24 @@ pub async fn until_held_up(db: &PgPool) {
     panic!("no request waited for a lock");
 }
 
+/// Makes every delete of a row of `table` fail, as a database that breaks
+/// would.
+pub async fn refuse_deletes(db: &PgPool, table: &str) {
+    sqlx::query(
+        "CREATE OR REPLACE FUNCTION refuse() RETURNS trigger LANGUAGE plpgsql
+         AS $$ BEGIN RAISE EXCEPTION 'deletes refused'; END $$",
+    )
+    .execute(db)
+    .await
+    .unwrap();
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "CREATE TRIGGER refuse BEFORE DELETE ON {table} FOR EACH ROW EXECUTE FUNCTION refuse()"
+    )))
+    .execute(db)
+    .await
+    .unwrap();
+}
+
 /// Holds every account as a change of its keys does, with the generation
 /// of their keys counted up, until the transaction ends.
 pub async fn key_change(db: &PgPool) -> sqlx::Transaction<'static, sqlx::Postgres> {
