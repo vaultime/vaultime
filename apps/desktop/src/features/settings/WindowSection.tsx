@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Notice, PageSection } from "@/components/layout/Page";
 import * as api from "@/lib/tauri";
 import type { WindowSizeChoice, WindowSizeState } from "@/lib/types";
@@ -23,8 +23,10 @@ const HINTS: Partial<Record<WindowSizeChoice, string>> = {
 /** A fixed window size like a game client, or a window the player sizes. */
 export function WindowSection() {
   const [state, setState] = useState<WindowSizeState | null>(null);
-  const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // The choice made while the window still changes, which runs once it is done.
+  const waiting = useRef<WindowSizeChoice | null>(null);
+  const changing = useRef(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -43,16 +45,22 @@ export function WindowSection() {
 
   async function choose(choice: WindowSizeChoice) {
     // The radios stay enabled while the window changes, so the focus stays on
-    // them, and a second change meanwhile is left out.
-    if (busy) return;
-    setBusy(true);
-    setError(null);
+    // them. The last choice made meanwhile follows, so none is lost.
+    waiting.current = choice;
+    if (changing.current) return;
+    changing.current = true;
     try {
-      setState(await api.setWindowSize(choice));
-    } catch (saveError) {
-      setError(describeError(saveError));
+      for (let next: WindowSizeChoice | null = waiting.current; next !== null; next = waiting.current) {
+        waiting.current = null;
+        setError(null);
+        try {
+          setState(await api.setWindowSize(next));
+        } catch (saveError) {
+          setError(describeError(saveError));
+        }
+      }
     } finally {
-      setBusy(false);
+      changing.current = false;
     }
   }
 
