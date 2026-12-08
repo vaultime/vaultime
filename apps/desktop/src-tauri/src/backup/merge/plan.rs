@@ -12,6 +12,7 @@ use crate::db::repo::map_db;
 use crate::db::repo::sessions::{row_to_session, stored_session};
 use crate::error::{Result, VaultimeError};
 use crate::integrity::{self, ledger};
+use crate::tracking::usage::copies::{self, PlayCopy, ReadOf};
 use crate::tracking::usage::{PHONE_ID_FIELD, USAGE_SOURCE};
 use chrono::{DateTime, SecondsFormat, TimeDelta, Utc};
 use rusqlite::{Connection, OptionalExtension, params};
@@ -217,6 +218,8 @@ fn sort_candidates(
                 } else {
                     preview.already_here += 1;
                 }
+            } else if theirs.starts_with(&ours) && grows_over_a_copy(conn, &session, reads)? {
+                preview.already_here += 1;
             } else if theirs.starts_with(&ours) {
                 let from_sequence = i64::try_from(ours.len()).unwrap_or(i64::MAX) + 1;
                 wanted.push((session, Take::Grown { from_sequence }, theirs));
@@ -229,6 +232,25 @@ fn sort_candidates(
         Ok(())
     })?;
     Ok((wanted, staying))
+}
+
+/// Whether the backup's longer copy of a session a phone read would grow
+/// over another copy of its play here, which holds that time already: one
+/// its phone wrote later, once it could no longer go on with the session, as
+/// after a restore brought it back open, or an ended copy the longer one
+/// would end over. The shorter copy stays then, and an open one counts only
+/// up to where another copy takes over, see `copies::counts_until`. Play
+/// the longer copy does not reach, like the phone's later sessions of the
+/// game, never keeps a correction out.
+fn grows_over_a_copy(conn: &Connection, session: &Session, reads: &Reads) -> Result<bool> {
+    let Some((grown, of)) = reads.copy(session) else {
+        return Ok(false);
+    };
+    Ok(copies::copies_in(conn, &of, &session.id)?
+        .iter()
+        .any(|here| {
+            grown.overlaps(here) && (here.start >= grown.start || !grown.open && !here.open)
+        }))
 }
 
 /// What tells apart the sessions of the backup a phone read from its usage
@@ -303,6 +325,25 @@ impl Reads {
             .or_else(|| self.reads.get(&session.id)?.held_until.as_deref())
     }
 
+    /// The backup's session as a copy of a phone's play, with what it was
+    /// read of, None for one no phone read.
+    fn copy(&self, session: &Session) -> Option<(PlayCopy, ReadOf)> {
+        let read = self.reads.get(&session.id)?;
+        Some((
+            PlayCopy {
+                id: session.id.clone(),
+                start: session.started_at_wall.clone(),
+                end: self.end_of(session)?.to_owned(),
+                open: session.ended_at_wall.is_none(),
+            },
+            ReadOf {
+                package: read.package.clone(),
+                device_id: session.device_id.clone(),
+                phone_id: read.phone_id.clone(),
+            },
+        ))
+    }
+
     /// Whether two sessions of the backup were read on one phone: by the
     /// same device, or by two installs whose sessions name the same phone.
     fn same_phone(&self, one: &Session, other: &Session) -> bool {
@@ -345,46 +386,23 @@ fn same_play(one: &Session, other: &Session, reads: &Reads) -> bool {
 
 /// Whether a session not here by its id is play here already under another
 /// id, see `same_play`, in a copy here that passes its check. A copy here
-/// that fails its check never keeps a sound one out. A session a phone's
-/// read holds open counts up to its newest event, here and in the backup,
-/// so an open copy and a later one of the same play never both count.
+/// that fails its check never keeps a sound one out. Of a phone's play, a
+/// copy here keeps out one that would add nothing beside it, see
+/// `copies::counts_nothing_beside`: an ended one beside an ended one, and an
+/// open one that counts none of its time beside it. A later copy of play
+/// held open here comes in, as the open copy counts only up to its start.
 fn recorded_again(conn: &Connection, session: &Session, reads: &Reads) -> Result<bool> {
     let Some(ended) = reads.end_of(session) else {
         return Ok(false);
     };
-    let overlapping = if let Some(package) = reads.package(&session.id) {
+    let overlapping = if let Some((copy, of)) = reads.copy(session) {
         // A phone writes its play only from its usage history, and every
         // install on one phone reads the same.
-        let mut stmt = conn.prepare_cached(&format!(
-            "SELECT sessions.* FROM sessions
-               JOIN session_events AS started
-                 ON started.session_id = sessions.id AND started.sequence = 1
-              WHERE json_extract(started.payload_json, '$.source') = ?1
-                AND json_extract(started.payload_json, '$.package') = ?2
-                AND (sessions.device_id = ?3
-                     OR json_extract(started.payload_json, '$.{PHONE_ID_FIELD}') = ?4)
-                AND sessions.id != ?5 AND sessions.started_at_wall < ?6
-                AND COALESCE(sessions.ended_at_wall,
-                    (SELECT last.event_time_wall FROM session_events AS last
-                      WHERE last.session_id = sessions.id
-                      ORDER BY last.sequence DESC LIMIT 1)) > ?7"
-        ))?;
-        stmt.query_map(
-            params![
-                USAGE_SOURCE,
-                package,
-                session.device_id,
-                reads.phone(&session.id),
-                session.id,
-                ended,
-                session.started_at_wall
-            ],
-            row_to_session,
-        )?
-        .collect::<rusqlite::Result<Vec<_>>>()?
-        .into_iter()
-        .filter(|here| here.integrity_status != integrity::STATUS_MANUAL)
-        .collect()
+        copies::copies_in(conn, &of, &session.id)?
+            .iter()
+            .filter(|here| copies::counts_nothing_beside(&copy, here))
+            .map(|here| stored_session(conn, &here.id).map_err(map_db))
+            .collect::<Result<Vec<_>>>()?
     } else {
         let mut stmt = conn.prepare_cached(
             "SELECT * FROM sessions
@@ -446,6 +464,21 @@ fn drop_doubles(sessions: &mut Vec<Planned>, reads: &Reads, preview: &mut MergeP
                 }
                 let (a, b) = (&sessions[one], &sessions[other]);
                 if !same_play(&a.session, &b.session, reads) {
+                    continue;
+                }
+                // A copy held open beside another counts only up to where
+                // that one takes over, so both come in unless one of them
+                // would add nothing.
+                if let (Some((x, _)), Some((y, _))) =
+                    (reads.copy(&a.session), reads.copy(&b.session))
+                    && a.vouched == b.vouched
+                    && (x.open || y.open)
+                {
+                    if copies::counts_nothing_beside(&x, &y) {
+                        dropped.insert(one);
+                    } else if copies::counts_nothing_beside(&y, &x) {
+                        dropped.insert(other);
+                    }
                     continue;
                 }
                 // A sound copy first, then one that ended over one held open.

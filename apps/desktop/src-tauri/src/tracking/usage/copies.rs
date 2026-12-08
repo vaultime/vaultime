@@ -26,7 +26,7 @@ pub(crate) struct PlayCopy {
 }
 
 impl PlayCopy {
-    fn overlaps(&self, other: &Self) -> bool {
+    pub(crate) fn overlaps(&self, other: &Self) -> bool {
         self.id != other.id && other.start < self.end && self.start < other.end
     }
 }
@@ -55,6 +55,19 @@ pub(crate) fn counts_until(this: &PlayCopy, others: &[PlayCopy]) -> Option<Strin
             }
         })
         .min()
+}
+
+/// Whether `this` adds nothing beside `other`, another copy of its play:
+/// both ended, as a phone that read its days again writes, or `this` open
+/// and counting none of its time beside `other`, see `counts_until`.
+pub(crate) fn counts_nothing_beside(this: &PlayCopy, other: &PlayCopy) -> bool {
+    if !this.overlaps(other) {
+        return false;
+    }
+    if !this.open {
+        return !other.open;
+    }
+    counts_until(this, std::slice::from_ref(other)).is_some_and(|until| until <= this.start)
 }
 
 /// What tells the copies of one play apart from other play: the app, the
@@ -235,7 +248,13 @@ mod tests {
         assert_eq!(counts_until(&whole, std::slice::from_ref(&held)), None);
         // From where a later ended one starts, as it holds the rest.
         let rest = copy("c", "20", "50", false);
-        assert_eq!(counts_until(&held, &[rest]), at("20"));
+        assert_eq!(counts_until(&held, std::slice::from_ref(&rest)), at("20"));
+        assert!(counts_nothing_beside(&held, &whole));
+        assert!(!counts_nothing_beside(&held, &rest));
+        assert!(!counts_nothing_beside(&whole, &held));
+        // Two ended copies are the same play read twice.
+        assert!(counts_nothing_beside(&rest, &whole));
+        assert!(counts_nothing_beside(&whole, &rest));
     }
 
     #[test]
@@ -249,5 +268,8 @@ mod tests {
         let long_counts = counts_until(&long, std::slice::from_ref(&twin)).is_none();
         let twin_counts = counts_until(&twin, std::slice::from_ref(&long)).is_none();
         assert_ne!(long_counts, twin_counts);
+        assert_eq!(counts_nothing_beside(&long, &twin), twin_counts);
+        assert!(counts_nothing_beside(&short, &long));
+        assert!(!counts_nothing_beside(&long, &short));
     }
 }

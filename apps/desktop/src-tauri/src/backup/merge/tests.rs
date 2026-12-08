@@ -311,13 +311,14 @@ fn earlier_open_copy_counts_once() {
     // install's backup came to it.
     assert_eq!(new.read_usage(&history, EVENING + 70 * MINUTE).sessions, 1);
 
+    // A PC with the open copy takes the later one in, beside which the open
+    // one counts none of its time.
     let desktop = Pc::new("desktop");
     desktop.merge(&old.back_up(), &[]);
     let preview = desktop.preview(&new.back_up()).unwrap();
-    assert_eq!((preview.new_sessions, preview.already_here), (0, 1));
+    assert_eq!((preview.new_sessions, preview.already_here), (1, 0));
     desktop.merge(&new.back_up(), &[]);
-    desktop.act();
-    assert_eq!(sessions::list_all_sessions(&desktop.db).unwrap().len(), 1);
+    assert_eq!(played_that_day(&desktop, EVENING), 50 * MINUTE);
 
     // The new install takes in nothing of the open copy either.
     let preview = new.preview(&old.back_up()).unwrap();
@@ -335,6 +336,195 @@ fn earlier_open_copy_counts_once() {
     laptop.merge(&new.back_up(), &[]);
     let preview = laptop.preview(&old.back_up()).unwrap();
     assert_eq!((preview.new_sessions, preview.already_here), (0, 1));
+}
+
+/// The time played on the UTC day of `at_ms`, every game together.
+fn played_that_day(pc: &Pc, at_ms: i64) -> i64 {
+    pc.act();
+    let day = chrono::DateTime::from_timestamp_millis(at_ms)
+        .unwrap()
+        .date_naive();
+    totals::day_totals(
+        &pc.db,
+        &LiveSessions::default(),
+        &Utc,
+        day,
+        day + TimeDelta::days(1),
+        at_ms + TimeDelta::days(1).num_milliseconds(),
+    )
+    .unwrap()
+    .games
+    .iter()
+    .map(|total| total.runtime_ms)
+    .sum()
+}
+
+/// A phone that held play from 18:00 to 18:30 open at 18:35 and backed up
+/// then, whose game came back from 18:38 to 19:10, with that backup and the
+/// play of the whole evening.
+struct HeldThenRestored {
+    phone: Pc,
+    early: PathBuf,
+    evening: Vec<crate::tracking::usage::RawUsageEvent>,
+}
+
+/// 2026-11-02 18:00 UTC.
+const HELD_EVENING: i64 = 1_793_642_400_000;
+
+impl HeldThenRestored {
+    fn new() -> Self {
+        use crate::tracking::usage::testing::{paused, resumed};
+        const DRIFT: &str = "com.example.drift";
+        let at = |minutes: i64| HELD_EVENING + minutes * MINUTE;
+        let phone = Pc::phone("phone");
+        phone.pick(DRIFT);
+        let first = [resumed(at(0), DRIFT), paused(at(30), DRIFT)];
+        assert_eq!(phone.read_usage(&first, at(35)).sessions, 1);
+        let early = phone.back_up();
+        let mut evening = first.to_vec();
+        evening.extend([resumed(at(38), DRIFT), paused(at(70), DRIFT)]);
+        Self {
+            phone,
+            early,
+            evening,
+        }
+    }
+
+    fn at(minutes: i64) -> i64 {
+        HELD_EVENING + minutes * MINUTE
+    }
+
+    /// The phone goes on with the session at `minutes`, of the evening up
+    /// to then, and backs up: the longer copy another device keeps.
+    fn longer_copy(&self, minutes: i64) -> PathBuf {
+        let until: Vec<_> = self
+            .evening
+            .iter()
+            .filter(|event| event.at_ms <= Self::at(minutes))
+            .cloned()
+            .collect();
+        assert_eq!(self.phone.read_usage(&until, Self::at(minutes)).sessions, 1);
+        self.phone.back_up()
+    }
+
+    /// The phone restores its early backup and reads the evening after it,
+    /// which writes the play after the session it brought back on its own.
+    fn restore_and_read(&self) -> PathBuf {
+        restore_own(&self.phone, &self.early);
+        assert_eq!(
+            self.phone.read_usage(&self.evening, Self::at(85)).sessions,
+            1
+        );
+        assert_eq!(played_that_day(&self.phone, HELD_EVENING), 62 * MINUTE);
+        self.phone.back_up()
+    }
+}
+
+#[test]
+fn open_long_copy_cut_at_follower() {
+    let held = HeldThenRestored::new();
+    let longer = held.longer_copy(50);
+    let desktop = Pc::new("desktop");
+    desktop.merge(&longer, &[]);
+    let restored = held.restore_and_read();
+    let preview = desktop.preview(&restored).unwrap();
+    assert_eq!((preview.new_sessions, preview.conflicts.len()), (1, 0));
+    desktop.merge(&restored, &[]);
+    assert_eq!(played_that_day(&desktop, HELD_EVENING), 62 * MINUTE);
+
+    // The longer copy shows up to where the later one starts, left open.
+    desktop.act();
+    let mut shown = sessions::list_all_sessions(&desktop.db).unwrap();
+    totals::as_shown(
+        &desktop.db,
+        &LiveSessions::default(),
+        &mut shown,
+        HeldThenRestored::at(90),
+    )
+    .unwrap();
+    sessions::show_running_elsewhere(&desktop.db, "desktop", &mut shown).unwrap();
+    let open = shown
+        .iter()
+        .find(|session| session.left_open_on.is_some())
+        .unwrap();
+    let at_38 = crate::integrity::format_timestamp(
+        chrono::DateTime::from_timestamp_millis(HeldThenRestored::at(38)).unwrap(),
+    );
+    assert_eq!(open.ended_at_wall.as_deref(), Some(at_38.as_str()));
+    assert_eq!(open.runtime_ms, 30 * MINUTE);
+}
+
+#[test]
+fn late_long_copy_never_grows() {
+    for minutes in [50, 85] {
+        let held = HeldThenRestored::new();
+        // The laptop keeps the longer copy, open at 18:50 or ended at 19:25.
+        let laptop = Pc::new("laptop");
+        laptop.merge(&held.longer_copy(minutes), &[]);
+        let desktop = Pc::new("desktop");
+        desktop.merge(&held.restore_and_read(), &[]);
+        let preview = desktop.preview(&laptop.back_up()).unwrap();
+        // It would only add time the later session holds, ended counting it
+        // twice, so it stays out, also from the conflicts.
+        assert_eq!(preview.conflicts.len(), 0, "{:?}", preview.conflicts);
+        assert_eq!((preview.grown_sessions, preview.failing), (0, 0));
+        desktop.merge(&laptop.back_up(), &[]);
+        assert_eq!(
+            played_that_day(&desktop, HELD_EVENING),
+            62 * MINUTE,
+            "{minutes}"
+        );
+    }
+}
+
+#[test]
+fn correction_merges_after_later_play() {
+    use crate::tracking::usage::testing::{paused, resumed};
+    const DRIFT: &str = "com.example.drift";
+    let at = |minutes: i64| HELD_EVENING + minutes * MINUTE;
+    let phone = Pc::phone("phone");
+    phone.pick(DRIFT);
+    let two_evenings = [
+        resumed(at(0), DRIFT),
+        paused(at(40), DRIFT),
+        resumed(at(24 * 60), DRIFT),
+        paused(at(24 * 60 + 30), DRIFT),
+    ];
+    assert_eq!(
+        phone.read_usage(&two_evenings, at(24 * 60 + 60)).sessions,
+        2
+    );
+    let desktop = Pc::new("desktop");
+    desktop.merge(&phone.back_up(), &[]);
+
+    phone.act();
+    let first = sessions::list_all_sessions(&phone.db)
+        .unwrap()
+        .into_iter()
+        .min_by(|a, b| a.started_at_wall.cmp(&b.started_at_wall))
+        .unwrap();
+    let cut = crate::integrity::format_timestamp(
+        chrono::DateTime::from_timestamp_millis(at(25)).unwrap(),
+    );
+    corrections::trim_session(&phone.db, &first.id, &cut, "Fell asleep").unwrap();
+    let preview = desktop.preview(&phone.back_up()).unwrap();
+    assert_eq!(preview.grown_sessions, 1);
+    desktop.merge(&phone.back_up(), &[]);
+    assert_eq!(desktop.events(&first.id), phone.events(&first.id));
+}
+
+#[test]
+fn ended_long_copy_keeps_follower_out() {
+    let held = HeldThenRestored::new();
+    let longer = held.longer_copy(85);
+    let desktop = Pc::new("desktop");
+    desktop.merge(&longer, &[]);
+    let restored = held.restore_and_read();
+    let preview = desktop.preview(&restored).unwrap();
+    assert_eq!((preview.new_sessions, preview.already_here), (0, 1));
+    assert_eq!(preview.conflicts.len(), 0);
+    desktop.merge(&restored, &[]);
+    assert_eq!(played_that_day(&desktop, HELD_EVENING), 62 * MINUTE);
 }
 
 #[test]
