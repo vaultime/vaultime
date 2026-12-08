@@ -4,18 +4,46 @@
 # Sets Gradle up for the Android build of CI and the release. Maven Central
 # turns busy shared runners away, so the init script beside this file puts
 # Google's mirror of it first, which only CI installs, as F-Droid and local
-# builds read the build files as they are.
+# builds read the build files as they are. What Gradle downloaded comes from
+# the newest entry that the Android app job of ci.yml saved from main.
 
 name: Set up Gradle
-description: Checks the Gradle wrapper, keeps Gradle's files and asks Google's mirror of Maven Central first.
+description: Checks the Gradle wrapper, asks Google's mirror of Maven Central first and restores what Gradle downloaded before.
+
+outputs:
+  home:
+    description: The Gradle user home.
+    value: ${{ steps.mirror.outputs.home }}
+  restored-key:
+    description: The key of the entry restored, empty without one.
+    value: ${{ steps.restore.outputs.cache-matched-key }}
 
 runs:
   using: composite
   steps:
-    # The basic provider is the open source one, and it saves only from main.
+    # Checks the wrapper and leaves the cache to the steps here. Its basic
+    # provider saved after a failed build too and never again while its key
+    # matched, so what a build that broke off had downloaded stayed the
+    # cache until the Gradle files changed.
     - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
       with:
-        cache-provider: basic
+        cache-provider: external
     - name: Ask Google's mirror of Maven Central first
+      id: mirror
       shell: bash
-      run: install -D -m 644 "$GITHUB_ACTION_PATH/central-mirror.gradle" "$GRADLE_USER_HOME/init.d/central-mirror.gradle"
+      run: |
+        install -D -m 644 "$GITHUB_ACTION_PATH/central-mirror.gradle" "$GRADLE_USER_HOME/init.d/central-mirror.gradle"
+        echo "home=$GRADLE_USER_HOME" >> "$GITHUB_OUTPUT"
+    # Only what Gradle downloaded, with the access times by which Gradle
+    # removes what no build used for a month. What Gradle makes of it, which
+    # would double the size, it makes again.
+    - name: Restore what Gradle downloaded
+      id: restore
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          ${{ steps.mirror.outputs.home }}/caches/modules-2
+          ${{ steps.mirror.outputs.home }}/caches/journal-1
+          ${{ steps.mirror.outputs.home }}/wrapper/dists
+        key: gradle-${{ runner.os }}-${{ runner.arch }}
+        restore-keys: gradle-${{ runner.os }}-${{ runner.arch }}-

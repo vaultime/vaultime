@@ -544,7 +544,9 @@ above all in tracking and integrity code.
   (`.github/actions/android-emulator`). Both build with Gradle set up by
   `.github/actions/gradle`, whose init script puts Google's mirror of Maven
   Central first, as Maven Central turns busy shared runners away, and keeps
-  the build files as F-Droid and local builds read them.
+  the build files as F-Droid and local builds read them. It restores the
+  newest entry of what Gradle downloaded, which CI saves from main only
+  after a build that passed, under a key that names the downloads.
 - A release signs with the key at `VAULTIME_ANDROID_KEYSTORE`, which the
   release workflow takes from its secrets and needs for a tag, and a build
   without it with the debug key. A new key makes players uninstall, so the

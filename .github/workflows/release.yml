@@ -305,8 +305,7 @@ jobs:
           VAULTIME_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
         run: |
           export JAVA_HOME="$JAVA_HOME_17_X64" NDK_HOME="$ANDROID_NDK_LATEST_HOME"
-          # A repository turns busy shared runners away now and then, and the
-          # Gradle cache misses once the Gradle files changed.
+          # A repository turns busy shared runners away now and then.
           for attempt in 1 2 3; do
             if bash packaging/android/build.sh aarch64 x86_64 | tee "$RUNNER_TEMP/android-build.log"; then
               break

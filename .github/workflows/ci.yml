@@ -289,10 +289,10 @@ jobs:
           node-version: 24
           cache: npm
           cache-dependency-path: apps/desktop/package-lock.json
-      # Keeps Gradle and its plugins, which it asks Google's mirror of Maven
-      # Central for first. The key of its cache hashes the Gradle files, so it
-      # comes before the Rust cache puts back the Gradle settings it keeps.
+      # Puts back what Gradle downloaded, and asks Google's mirror of Maven
+      # Central first for what that lacks.
       - uses: ./.github/actions/gradle
+        id: gradle
       # The pinned toolchain first, so the cache is keyed by the compiler that
       # builds, and only by it. The runner's own stops being the default
       # before it goes, so rustup removes it without a warning.
@@ -326,6 +326,33 @@ jobs:
           export JAVA_HOME="$JAVA_HOME_17_X64" NDK_HOME="$ANDROID_NDK_LATEST_HOME"
           bash packaging/android/build.sh x86_64 | tee /tmp/android-build.log
           echo "APK=$(tail -n 1 /tmp/android-build.log)" >> "$GITHUB_ENV"
+      # Saved from main once the build passed, never after one that broke
+      # off, and only when Gradle downloaded what the entry restored lacked
+      # or removed what no build used for a month. The key names the
+      # downloads, so the newest entry holds what the build needs.
+      - name: Read what Gradle downloaded
+        id: gradle-downloads
+        if: github.ref == 'refs/heads/main'
+        run: |
+          # The daemon writes the access times out as it stops.
+          (cd apps/desktop/src-tauri/gen/android && JAVA_HOME="$JAVA_HOME_17_X64" ./gradlew --stop)
+          cd "$GRADLE_USER_HOME"
+          downloads=$({
+            find caches/modules-2/files-2.1 caches/modules-2/metadata-*/descriptors -type f
+            find wrapper/dists -mindepth 2 -maxdepth 2 -type d
+          } | LC_ALL=C sort | sha256sum | cut -c1-16)
+          echo "key=gradle-$RUNNER_OS-$RUNNER_ARCH-$downloads" >> "$GITHUB_OUTPUT"
+      - name: Keep what Gradle downloaded
+        if: github.ref == 'refs/heads/main' && steps.gradle-downloads.outputs.key != steps.gradle.outputs.restored-key
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          # The folders the gradle action restores, in its order, as only the
+          # same list finds the entry again.
+          path: |
+            ${{ steps.gradle.outputs.home }}/caches/modules-2
+            ${{ steps.gradle.outputs.home }}/caches/journal-1
+            ${{ steps.gradle.outputs.home }}/wrapper/dists
+          key: ${{ steps.gradle-downloads.outputs.key }}
       # A server for the phone to back up to, and the APK in the emulator.
       - uses: ./.github/actions/android-emulator
         with:
