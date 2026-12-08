@@ -7,7 +7,8 @@
 //! and backups made by hand are never touched. A PC counts only the backups
 //! its manifests name, so several PCs can share a folder. The daily ones go
 //! to the folder the player picked, the others stay in the data folder, so
-//! a drive that is away or slow never holds up a merge or a paired device.
+//! a drive that is away or slow never holds up a merge, a paired device or
+//! quitting, whose backup the next daily one carries over.
 
 use std::collections::HashMap;
 use std::fs;
@@ -25,7 +26,7 @@ use crate::assets::AssetManager;
 use crate::constants::{
     AUTO_BACKUP_DIR, AUTO_BACKUP_ENABLED_SETTING, AUTO_BACKUP_FOLDER_SETTING, AUTO_BACKUP_INTERVAL,
     AUTO_BACKUP_KEEP, AUTO_BACKUP_ON_QUIT_MIN_AGE, AUTO_BACKUP_PREFIX, AUTO_BACKUP_UNFINISHED_AGE,
-    PAIRED_BACKUP_KEEP, PAIRED_BACKUP_PREFIX, RESTORE_SAFETY_BACKUP_KEEP,
+    PAIRED_BACKUP_KEEP, PAIRED_BACKUP_PREFIX, QUIT_BACKUP_PREFIX, RESTORE_SAFETY_BACKUP_KEEP,
     RESTORE_SAFETY_BACKUP_PREFIX, SAFETY_BACKUP_KEEP, SAFETY_BACKUP_PREFIX,
 };
 use crate::db::connection::Database;
@@ -66,8 +67,16 @@ const BEFORE_RESTORE: Kind = Kind {
     label: "Before a restore",
 };
 
+/// The backup on quit, which waits in the data folder until the next daily
+/// check carries it into the folder of the daily ones, see `carry_over`.
+const QUIT: Kind = Kind {
+    prefix: QUIT_BACKUP_PREFIX,
+    keep: AUTO_BACKUP_KEEP,
+    label: DAILY.label,
+};
+
 /// Every sort, to read the time a backup's name ends in.
-const KINDS: [&Kind; 4] = [&DAILY, &BEFORE_MERGE, &PAIRED, &BEFORE_RESTORE];
+const KINDS: [&Kind; 5] = [&DAILY, &QUIT, &BEFORE_MERGE, &PAIRED, &BEFORE_RESTORE];
 
 /// Where automatic backups go: the folder picked in Settings, otherwise a
 /// folder in Vaultime's data folder.
@@ -186,9 +195,11 @@ pub fn back_up_at_start(
     back_up_if_due(db, asset_manager, app_context, min_age)
 }
 
-/// The backup on quit. It leaves the sync folder to the check at the next
-/// start, so a folder that is away, like a NAS that is off, cannot hold up
-/// quitting, and so does a merge or an upload that runs meanwhile.
+/// The backup on quit, which goes to the data folder, so a folder the
+/// player picked or a sync folder that is away, like a NAS that is off, or
+/// a share that does not answer cannot hold up quitting. The next backup
+/// carries it there, see `carry_over`, and copies it into the sync folder.
+/// A merge or an upload that runs meanwhile leaves it to the next start.
 pub fn back_up_on_quit(
     db: &Database,
     asset_manager: &AssetManager,
@@ -210,22 +221,28 @@ fn back_up(
     min_age: Duration,
     quitting: bool,
 ) -> Result<Option<LocalBackupSummary>> {
-    // Quitting never waits: not for another daily backup, which may write
-    // into a folder that is slow, and not for a merge or an upload, which
-    // hold the ledger lock for long, and a merge the database too, which
-    // reading a setting would wait for.
+    // Quitting never waits: not for another daily backup into the data
+    // folder, and not for a merge or an upload, which hold the ledger lock
+    // for long, and a merge the database too, which reading a setting would
+    // wait for.
     let skipped = || {
         info!("another backup, a merge or an upload runs, so the backup waits for the next start");
         Ok(None)
     };
-    let settings = || (enabled(db), folder(db, &app_context.app_dir));
-    let (enabled, picked) = if quitting {
+    let device = this_pc()?;
+    // Quitting reads no folder the player picked, so the history says when
+    // the newest daily backup was made, wherever it went.
+    let (enabled, picked, made_lately) = if quitting {
         let Some(_ledger) = free_ledger(db) else {
             return skipped();
         };
-        settings()
+        (
+            enabled(db),
+            app_context.app_dir.join(AUTO_BACKUP_DIR),
+            noted_within(db, &device, min_age),
+        )
     } else {
-        settings()
+        (enabled(db), folder(db, &app_context.app_dir), false)
     };
     if !enabled {
         return Ok(None);
@@ -236,9 +253,18 @@ fn back_up(
     // Made and read outside the ledger lock, as a folder that is away or a
     // share that stops answering may take long to say so.
     let folder = made_folder(picked, app_context)?;
-    let device = this_pc()?;
-    let fresh = newest_age(&folder, &device).is_some_and(|age| age < min_age);
-    let newest = newest_of(&folder, &device, &DAILY);
+    if !quitting {
+        carry_over(db, app_context, &folder, &device);
+    }
+    // Quitting also reads the daily ones of the data folder, where they go
+    // unless the player picked another.
+    let kinds: &[&Kind] = if quitting {
+        &[&DAILY, &QUIT]
+    } else {
+        &[&DAILY]
+    };
+    let fresh = made_lately || newest_age(&folder, &device, kinds).is_some_and(|age| age < min_age);
+    let newest = newest_among(&folder, &device, kinds);
     let noted = newest.as_deref().and_then(fingerprint_of);
     let due = {
         let Some(_ledger) = ledger_for(db, quitting) else {
@@ -323,16 +349,17 @@ fn take_if_due(
 /// puts its manifest in place and notes it, unless a restore came between,
 /// whose new key or takeover makes it the backup of a PC this one no longer
 /// is. Play since it was taken goes into the next one. The lock of the
-/// folder, see `running_in`, is held.
+/// folder, see `running_in`, is held. On quit it is a backup on quit.
 fn write_daily(
     db: &Database,
     folder: &Path,
     taken: &Taken,
     quitting: bool,
 ) -> Result<Option<LocalBackupSummary>> {
+    let kind = if quitting { &QUIT } else { &DAILY };
     let device = taken.device_id();
     let previous = newest_among(folder, device, &KINDS);
-    let written = taken.write(folder, DAILY.prefix, previous.as_deref())?;
+    let written = taken.write(folder, kind.prefix, previous.as_deref())?;
     #[cfg(test)]
     if let Some(meanwhile) = WRITING.with(std::cell::RefCell::take) {
         meanwhile();
@@ -349,12 +376,85 @@ fn write_daily(
             return Ok(None);
         }
         let summary = written.finish()?;
-        note(db, &summary, &DAILY);
+        note(db, &summary, kind);
         summary
     };
-    prune(folder, &DAILY, device);
+    prune(folder, kind, device);
     info!("automatic backup written to {}", summary.backup_path);
     Ok(Some(summary))
+}
+
+/// Carries the newest backup on quit of `device`, which waits in the data
+/// folder, into `folder`, the one daily backups go to, as a daily one,
+/// unless that holds a newer one or one that holds the same, then deletes
+/// the backups on quit. In the data folder itself it is renamed, into
+/// another folder copied and checked, and the history follows it. One that
+/// could not be carried waits for the next check. The lock of `folder` is
+/// held, and that of the data folder is taken to delete them.
+fn carry_over(db: &Database, app_context: &AppContext, folder: &Path, device: &str) {
+    let data = app_context.app_dir.join(AUTO_BACKUP_DIR);
+    let quits: Vec<PathBuf> = backups_of(&data, &QUIT)
+        .into_iter()
+        .filter(|backup| made_by(backup, device))
+        .collect();
+    let Some(quit) = quits.last() else {
+        return;
+    };
+    let newest = newest_of(folder, device, &DAILY);
+    let newer_there = started_at(quit).is_none_or(|started| {
+        newest
+            .as_deref()
+            .and_then(started_at)
+            .is_some_and(|newest| newest >= started)
+    });
+    let held_there = fingerprint_of(quit)
+        .is_some_and(|holds| newest.as_deref().and_then(fingerprint_of) == Some(holds));
+    if !newer_there && !held_there {
+        let carried = if same_folder(folder, &data) {
+            renamed_daily(quit)
+        } else {
+            super::carry(quit, folder, DAILY.prefix, newest.as_deref())
+        };
+        match carried {
+            Ok(carried) => {
+                info!("carried the backup on quit to {}", carried.display());
+                if let Err(error) = backup_snapshots::repoint(
+                    db,
+                    &quit.to_string_lossy(),
+                    &carried.to_string_lossy(),
+                ) {
+                    warn!("the backup history still names the backup on quit: {error}");
+                }
+            }
+            Err(error) => {
+                warn!(
+                    "could not carry the backup {} over to {}: {error}",
+                    quit.display(),
+                    folder.display()
+                );
+                return;
+            }
+        }
+    }
+    // The same path is the lock held already.
+    let _data = (folder != data.as_path()).then(|| running_in(&data));
+    for quit in &quits {
+        super::remove_backup_dir(quit);
+    }
+}
+
+/// Renames the backup on quit `quit` to a daily one in its folder.
+fn renamed_daily(quit: &Path) -> Result<PathBuf> {
+    let stamp = quit
+        .file_name()
+        .and_then(|name| name.to_str())
+        .and_then(|name| name.strip_prefix(QUIT.prefix))
+        .ok_or_else(|| VaultimeError::Backup("not a backup on quit".into()))?;
+    let daily = quit.with_file_name(format!("{}{stamp}", DAILY.prefix));
+    fs::rename(quit, &daily).map_err(|error| {
+        VaultimeError::Backup(format!("could not rename the backup on quit: {error}"))
+    })?;
+    Ok(daily)
 }
 
 /// Deletes the backups before a merge and for paired devices that older
@@ -701,18 +801,30 @@ fn note(db: &Database, summary: &LocalBackupSummary, kind: &Kind) {
     }
 }
 
+/// Whether the backup history noted a daily backup of `device` less than
+/// `min_age` ago.
+fn noted_within(db: &Database, device: &str, min_age: Duration) -> bool {
+    backup_snapshots::newest_noted(db, device, DAILY.label)
+        .ok()
+        .flatten()
+        .and_then(|at| NaiveDateTime::parse_from_str(&at, HISTORY_TIME_FORMAT).ok())
+        .and_then(|at| (Utc::now().naive_utc() - at).to_std().ok())
+        .is_some_and(|age| age < min_age)
+}
+
 /// The PC automatic backups made here name, as `export_backup_to` writes it.
 fn this_pc() -> Result<String> {
     integrity::ledger::this_device()
 }
 
-/// Age of the newest complete daily backup of `device`. The manifest is
-/// written last, so its time is when the backup finished.
-fn newest_age(folder: &Path, device: &str) -> Option<Duration> {
-    backups_of(folder, &DAILY)
+/// Age of the newest complete backup of `device` of the sorts `kinds`. The
+/// manifest is written last, so its time is when the backup finished.
+fn newest_age(folder: &Path, device: &str, kinds: &[&Kind]) -> Option<Duration> {
+    kinds
         .iter()
+        .flat_map(|kind| backups_of(folder, kind))
         .filter(|backup| made_by(backup, device))
-        .filter_map(|backup| finished_ago(backup))
+        .filter_map(|backup| finished_ago(&backup))
         .min()
 }
 
@@ -731,7 +843,7 @@ fn finished_ago(backup: &Path) -> Option<Duration> {
 /// start from when the database does not open. One saved before a restore
 /// is left out, as it holds what the restore replaced.
 pub fn newest_complete(folder: &Path, device: &str) -> Option<PathBuf> {
-    newest_among(folder, device, &[&DAILY, &BEFORE_MERGE, &PAIRED])
+    newest_among(folder, device, &[&DAILY, &QUIT, &BEFORE_MERGE, &PAIRED])
 }
 
 /// The newest backup of `device` in `folder` that finished, of the sorts
@@ -753,7 +865,7 @@ pub fn newest_to_recover(app_dir: &Path, folder: &Path, device: &str) -> Option<
     let mut found: Vec<PathBuf> = [folder.to_path_buf(), app_dir.join(AUTO_BACKUP_DIR)]
         .iter()
         .flat_map(|folder| {
-            [&DAILY, &BEFORE_MERGE, &PAIRED]
+            [&DAILY, &QUIT, &BEFORE_MERGE, &PAIRED]
                 .into_iter()
                 .flat_map(|kind| backups_of(folder, kind))
         })
@@ -1085,7 +1197,10 @@ mod tests {
         assert!(middle.exists() && newest.exists());
         assert!(!unfinished.exists(), "an unfinished backup is removed");
         assert!(by_hand.exists(), "backups made by hand stay");
-        assert!(newest_age(&folder, "desktop").is_some_and(|age| age < Duration::from_secs(60)));
+        assert!(
+            newest_age(&folder, "desktop", &[&DAILY])
+                .is_some_and(|age| age < Duration::from_secs(60))
+        );
         fs::remove_dir_all(folder).unwrap();
     }
 
@@ -1216,7 +1331,7 @@ mod tests {
     }
 
     #[test]
-    fn quitting_never_waits_for_a_daily_backup_that_stalls() {
+    fn quitting_backs_up_to_the_data_folder_while_the_picked_one_stalls() {
         let pc = crate::backup::testing::Pc::new("desktop");
         picked_folder(&pc);
         let game = pc.game("Hades", None);
@@ -1237,12 +1352,138 @@ mod tests {
             });
             let quit = quit.recv_timeout(Duration::from_secs(10));
             drop(release);
-            assert!(
-                quit.expect("quitting waited for the daily backup")
-                    .is_none()
-            );
+            let quit = quit
+                .expect("quitting waited for the picked folder")
+                .expect("quitting made no backup");
+            let data = pc.context.app_dir.join(AUTO_BACKUP_DIR);
+            assert!(Path::new(&quit.backup_path).starts_with(data));
             assert!(daily.join().unwrap().unwrap().is_some());
         });
+    }
+
+    #[test]
+    fn the_next_backup_carries_the_backup_on_quit_into_the_picked_folder() {
+        let pc = crate::backup::testing::Pc::new("desktop");
+        let picked = picked_folder(&pc);
+        let game = pc.game("Hades", None);
+        pc.play(&game, 30);
+        // Its drive is away as Vaultime quits.
+        let away = picked.with_file_name("nas-away");
+        fs::rename(&picked, &away).unwrap();
+        let quit = back_up_on_quit(&pc.db, &pc.assets, &pc.context)
+            .unwrap()
+            .unwrap();
+        let in_data = PathBuf::from(&quit.backup_path);
+        let finished = fs::metadata(in_data.join(BACKUP_MANIFEST_FILE))
+            .and_then(|meta| meta.modified())
+            .unwrap();
+        fs::rename(&away, &picked).unwrap();
+
+        let start = back_up_at_start(&pc.db, &pc.assets, &pc.context).unwrap();
+        assert!(
+            start.is_none(),
+            "the backup on quit holds what a new one would"
+        );
+        let name = in_data.file_name().unwrap().to_string_lossy();
+        let carried = picked.join(name.replacen(QUIT.prefix, DAILY.prefix, 1));
+        assert!(super::super::checks_out(&carried));
+        let manifest = super::super::read_manifest(&carried).unwrap();
+        assert_eq!(manifest.backup_id, quit.backup_id);
+        let carried_finished = fs::metadata(carried.join(BACKUP_MANIFEST_FILE))
+            .and_then(|meta| meta.modified())
+            .unwrap();
+        assert_eq!(carried_finished, finished);
+        assert!(!in_data.exists());
+        let noted = backup_snapshots::list_snapshots(&pc.db, 1).unwrap();
+        assert_eq!(noted[0].remote_path.as_deref(), carried.to_str());
+    }
+
+    #[test]
+    fn a_backup_on_quit_that_changed_since_is_never_carried_and_goes_once_a_newer_one_is_there() {
+        let pc = crate::backup::testing::Pc::new("desktop");
+        let picked = picked_folder(&pc);
+        let game = pc.game("Hades", None);
+        pc.play(&game, 30);
+        let art = pc.assets.cache_dir().join(&game);
+        fs::create_dir_all(&art).unwrap();
+        fs::write(art.join("cover.jpg"), b"cover").unwrap();
+        let away = picked.with_file_name("nas-away");
+        fs::rename(&picked, &away).unwrap();
+        let quit = back_up_on_quit(&pc.db, &pc.assets, &pc.context)
+            .unwrap()
+            .unwrap();
+        fs::rename(&away, &picked).unwrap();
+        let in_data = PathBuf::from(&quit.backup_path);
+        let cover = in_data.join(ASSET_CACHE_DIR).join(&game).join("cover.jpg");
+        fs::write(cover, b"COVER").unwrap();
+
+        let start = back_up_at_start(&pc.db, &pc.assets, &pc.context).unwrap();
+        let made = start.expect("a new backup takes the place of the damaged one");
+        assert_ne!(made.backup_id, quit.backup_id);
+        assert_eq!(backups_of(&picked, &DAILY).len(), 1);
+        back_up_at_start(&pc.db, &pc.assets, &pc.context).unwrap();
+        assert!(!in_data.exists());
+        assert_eq!(backups_of(&picked, &DAILY).len(), 1);
+    }
+
+    #[test]
+    fn a_backup_on_quit_in_the_data_folder_becomes_a_daily_one_at_the_next_start() {
+        let pc = crate::backup::testing::Pc::new("desktop");
+        let game = pc.game("Hades", None);
+        pc.play(&game, 30);
+        let quit = back_up_on_quit(&pc.db, &pc.assets, &pc.context)
+            .unwrap()
+            .unwrap();
+        let data = pc.context.app_dir.join(AUTO_BACKUP_DIR);
+        assert_eq!(backups_of(&data, &QUIT).len(), 1);
+        assert!(
+            back_up_on_quit(&pc.db, &pc.assets, &pc.context)
+                .unwrap()
+                .is_none()
+        );
+
+        let start = back_up_at_start(&pc.db, &pc.assets, &pc.context).unwrap();
+        assert!(
+            start.is_none(),
+            "the backup on quit holds what a new one would"
+        );
+        assert!(backups_of(&data, &QUIT).is_empty());
+        let daily = backups_of(&data, &DAILY);
+        assert_eq!(daily.len(), 1);
+        let manifest = super::super::read_manifest(&daily[0]).unwrap();
+        assert_eq!(manifest.backup_id, quit.backup_id);
+    }
+
+    #[test]
+    fn a_backup_on_quit_that_the_picked_folder_holds_already_goes_without_a_copy() {
+        let pc = crate::backup::testing::Pc::new("desktop");
+        let picked = picked_folder(&pc);
+        let game = pc.game("Hades", None);
+        pc.play(&game, 30);
+        back_up_now(&pc.db, &pc.assets, &pc.context).unwrap();
+        // A quit with no time limit, as the history only knows of the one
+        // the picked folder holds.
+        let quit = back_up(&pc.db, &pc.assets, &pc.context, Duration::ZERO, true)
+            .unwrap()
+            .unwrap();
+        back_up_if_due(&pc.db, &pc.assets, &pc.context, AUTO_BACKUP_INTERVAL).unwrap();
+        assert_eq!(backups_of(&picked, &DAILY).len(), 1);
+        assert!(!Path::new(&quit.backup_path).exists());
+    }
+
+    #[test]
+    fn quitting_goes_by_the_history_for_a_backup_made_lately_in_the_picked_folder() {
+        let pc = crate::backup::testing::Pc::new("desktop");
+        picked_folder(&pc);
+        let game = pc.game("Hades", None);
+        pc.play(&game, 30);
+        back_up_now(&pc.db, &pc.assets, &pc.context).unwrap();
+        pc.play(&game, 10);
+        assert!(
+            back_up_on_quit(&pc.db, &pc.assets, &pc.context)
+                .unwrap()
+                .is_none()
+        );
     }
 
     #[test]

@@ -238,6 +238,46 @@ pub(crate) fn export_backup_to(
     Ok(summary_from_manifest(&manifest, &backup_dir))
 }
 
+/// Writes the backup at `backup` into `destination_dir` again as it is,
+/// as `<prefix>-<timestamp>`, linking artwork that `previous_backup` holds
+/// unchanged from there, and checks that every file came across as its
+/// manifest lists it. Only a backup of this backup version that noted what
+/// it holds is carried. Its manifest keeps the time it finished.
+fn carry(
+    backup: &Path,
+    destination_dir: &Path,
+    prefix: &str,
+    previous_backup: Option<&Path>,
+) -> Result<PathBuf> {
+    let manifest = read_manifest(backup)?;
+    let described = Described::from_manifest(&manifest).ok_or_else(|| {
+        VaultimeError::Backup("the backup comes from another version of Vaultime".into())
+    })?;
+    let finished = fs::metadata(backup.join(BACKUP_MANIFEST_FILE)).and_then(|meta| meta.modified());
+    let (backup_dir, ()) = described.write_dir(destination_dir, prefix, |backup_dir| {
+        copy_hashed(&backup.join(DATABASE_FILE), &backup_dir.join(DATABASE_FILE))?;
+        let artwork = copy_artwork(&backup.join(ASSET_CACHE_DIR), backup_dir, previous_backup)?;
+        let carried = described.manifest(backup_dir, artwork)?;
+        if carried.overall_checksum != manifest.overall_checksum {
+            return Err(VaultimeError::Backup(
+                "the backup changed since it was written".into(),
+            ));
+        }
+        write_manifest(backup_dir, &carried)?;
+        // How old a backup is goes by when its manifest was written.
+        if let Ok(finished) = finished
+            && let Err(error) = fs::File::options()
+                .write(true)
+                .open(backup_dir.join(BACKUP_MANIFEST_FILE))
+                .and_then(|file| file.set_modified(finished))
+        {
+            warn!("the carried backup counts as finished now: {error}");
+        }
+        Ok(())
+    })?;
+    Ok(backup_dir)
+}
+
 /// Deletes the folder of a backup that does not count, as one that could
 /// not be written whole.
 fn remove_backup_dir(backup_dir: &Path) {
@@ -274,6 +314,23 @@ impl Described {
             device_id: integrity::ledger::this_device()?,
             schema_migrations: list_applied_migrations(db)?,
             fingerprint,
+        })
+    }
+
+    /// What the manifest of the backup it describes says, to write it again
+    /// elsewhere, none for one of another backup version or one that noted
+    /// nothing of what it holds.
+    fn from_manifest(manifest: &LocalBackupManifest) -> Option<Self> {
+        if manifest.backup_version != BACKUP_VERSION {
+            return None;
+        }
+        Some(Self {
+            backup_id: manifest.backup_id.clone(),
+            created_at: manifest.created_at.clone(),
+            app_version: manifest.app_version.clone(),
+            device_id: manifest.source_device_id.clone(),
+            schema_migrations: manifest.schema_migrations.clone(),
+            fingerprint: manifest.fingerprint.clone()?,
         })
     }
 

@@ -644,6 +644,9 @@ pub const PAIRED_BACKUP_PREFIX: &str = "vaultime-paired";
 /// Backups made for paired devices that are kept. The one before stays, as
 /// a guest may still be fetching it while the next is made.
 pub const PAIRED_BACKUP_KEEP: usize = 2;
+/// Folder name prefix of the backup made on quit, which waits in the data
+/// folder until the next daily check carries it over as a daily one.
+pub const QUIT_BACKUP_PREFIX: &str = "vaultime-quit";
 /// Folder name prefix of the backups made before a restore, kept apart from
 /// the others, so merges never push them out.
 pub const RESTORE_SAFETY_BACKUP_PREFIX: &str = "vaultime-before-restore";

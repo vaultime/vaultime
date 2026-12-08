@@ -47,6 +47,33 @@ pub fn create_snapshot(
     })
 }
 
+/// When the newest backup of `source_device_id` with `label` was noted,
+/// as SQLite's `datetime` writes it.
+pub fn newest_noted(db: &Database, source_device_id: &str, label: &str) -> Result<Option<String>> {
+    db.with_conn(|conn| {
+        conn.query_row(
+            "SELECT MAX(created_at) FROM backup_snapshots
+                 WHERE source_device_id = ?1 AND restore_point_label = ?2",
+            params![source_device_id, label],
+            |row| row.get(0),
+        )
+        .map_err(map_db)
+    })
+}
+
+/// Points the history at `to` where it names a backup at `from`, which
+/// moved there.
+pub fn repoint(db: &Database, from: &str, to: &str) -> Result<()> {
+    db.with_conn(|conn| {
+        conn.execute(
+            "UPDATE backup_snapshots SET remote_path = ?2 WHERE remote_path = ?1",
+            params![from, to],
+        )
+        .map(|_| ())
+        .map_err(map_db)
+    })
+}
+
 pub fn list_snapshots(db: &Database, limit: usize) -> Result<Vec<BackupSnapshot>> {
     db.with_conn(|conn| {
         let mut stmt = conn.prepare(
