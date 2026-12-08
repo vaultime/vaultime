@@ -111,8 +111,8 @@ pub(super) fn plan(
         conflicts: Vec::new(),
         games: Vec::new(),
     };
-    let from_usage = staged_db.with_conn(read_from_usage)?;
-    let (wanted, staying) = sort_candidates(db, candidates, &from_usage, &mut preview)?;
+    let reads = Reads::of(staged_db, db)?;
+    let (wanted, staying) = sort_candidates(db, candidates, &reads, &mut preview)?;
     let waiting = if automatic {
         Some(db.with_conn(|conn| merged_of(conn, &source))?.waiting)
     } else {
@@ -126,7 +126,7 @@ pub(super) fn plan(
         waiting.as_ref(),
         &mut preview,
     )?;
-    drop_doubles(&mut sessions, &from_usage, &mut preview);
+    drop_doubles(&mut sessions, &reads, &mut preview);
     let Coming {
         games,
         new_games,
@@ -180,7 +180,7 @@ fn read_candidates(
 fn sort_candidates(
     db: &Database,
     candidates: Vec<Candidate>,
-    from_usage: &HashSet<String>,
+    reads: &Reads,
     preview: &mut MergePreview,
 ) -> Result<Sorted> {
     let mut wanted = Vec::new();
@@ -199,7 +199,7 @@ fn sort_candidates(
             // A phone's usage read holds its play open while the game may
             // come back and only ever adds to it, so that comes in up to
             // where it was read. A tracker's session waits for its end.
-            if session.ended_at_wall.is_none() && !from_usage.contains(&session.id) {
+            if session.ended_at_wall.is_none() && !reads.contains(&session.id) {
                 preview.running_there += 1;
                 continue;
             }
@@ -207,7 +207,7 @@ fn sort_candidates(
                 preview.removed_here += 1;
                 continue;
             }
-            if ours.is_empty() && recorded_again(conn, &session, from_usage)? {
+            if ours.is_empty() && recorded_again(conn, &session, reads)? {
                 preview.already_here += 1;
             } else if ours.is_empty() {
                 wanted.push((session, Take::New, theirs));
@@ -231,84 +231,157 @@ fn sort_candidates(
     Ok((wanted, staying))
 }
 
-/// The sessions of the backup a phone read from its usage history.
-fn read_from_usage(conn: &Connection) -> Result<HashSet<String>> {
-    let mut stmt = conn.prepare(
-        "SELECT session_id FROM session_events
-             WHERE sequence = 1 AND json_extract(payload_json, '$.source') = ?1",
-    )?;
-    let rows = stmt.query_map([USAGE_SOURCE], |row| row.get(0))?;
-    rows.collect::<rusqlite::Result<_>>().map_err(map_db)
+/// What tells apart the sessions a phone read from its usage history: the
+/// package each session of the backup was read for, and the phone each
+/// device of the backup or of this PC runs on, where it noted one, which
+/// every install of Vaultime on that phone shares.
+pub(super) struct Reads {
+    packages: HashMap<String, String>,
+    phones: HashMap<String, String>,
 }
 
-/// Whether two sessions are the same play written twice under two ids: of
-/// the same device and game, overlapping, neither added by hand, and both
-/// read from a phone's usage history or with the same start and end. A
-/// phone that reads its history again after it restored an older backup of
-/// its own writes such a copy. A PC whose clock was set back may record two
-/// sessions of a game that overlap, which stay two.
-fn same_play(one: &Session, other: &Session, from_usage: &HashSet<String>) -> bool {
+impl Reads {
+    fn of(staged: &Database, db: &Database) -> Result<Self> {
+        let packages = staged.with_conn(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT session_id, COALESCE(json_extract(payload_json, '$.package'), '')
+                     FROM session_events
+                     WHERE sequence = 1 AND json_extract(payload_json, '$.source') = ?1",
+            )?;
+            let rows = stmt.query_map([USAGE_SOURCE], |row| Ok((row.get(0)?, row.get(1)?)))?;
+            rows.collect::<rusqlite::Result<HashMap<String, String>>>()
+                .map_err(map_db)
+        })?;
+        let phones_in = |conn: &Connection| -> Result<HashMap<String, String>> {
+            let mut stmt =
+                conn.prepare("SELECT id, phone_id FROM devices WHERE phone_id IS NOT NULL")?;
+            let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+            rows.collect::<rusqlite::Result<_>>().map_err(map_db)
+        };
+        let mut phones = db.with_conn(phones_in)?;
+        phones.extend(staged.with_conn(phones_in)?);
+        Ok(Self { packages, phones })
+    }
+
+    /// The package the backup's session `session_id` was read for, None for
+    /// one no phone read.
+    fn package(&self, session_id: &str) -> Option<&str> {
+        self.packages.get(session_id).map(String::as_str)
+    }
+
+    fn contains(&self, session_id: &str) -> bool {
+        self.packages.contains_key(session_id)
+    }
+
+    fn phone(&self, device_id: &str) -> Option<&str> {
+        self.phones.get(device_id).map(String::as_str)
+    }
+
+    /// Whether two devices are one phone: the same device, or two installs
+    /// of Vaultime that noted the same phone.
+    fn same_phone(&self, one: &str, other: &str) -> bool {
+        one == other
+            || self
+                .phone(one)
+                .is_some_and(|phone| self.phone(other) == Some(phone))
+    }
+}
+
+/// Whether two sessions are the same play written twice under two ids:
+/// overlapping, neither added by hand, and either both read from a phone's
+/// usage history for the same app on the same phone, under one device id
+/// or two installs of Vaultime on it, or of the same device and game with
+/// the same start and end. A phone that reads its history again after it
+/// restored an older backup of its own writes such a copy, and so does one
+/// set up again that reads the days its earlier install read. A PC whose
+/// clock was set back may record two sessions of a game that overlap,
+/// which stay two.
+fn same_play(one: &Session, other: &Session, reads: &Reads) -> bool {
     let (Some(one_end), Some(other_end)) = (&one.ended_at_wall, &other.ended_at_wall) else {
         return false;
     };
-    let read = from_usage.contains(&one.id) && from_usage.contains(&other.id);
-    let same_bounds = one.started_at_wall == other.started_at_wall && one_end == other_end;
+    let same_maker = match (reads.package(&one.id), reads.package(&other.id)) {
+        (Some(one_app), Some(other_app)) => {
+            one_app == other_app && reads.same_phone(&one.device_id, &other.device_id)
+        }
+        _ => {
+            one.device_id == other.device_id
+                && one.game_id == other.game_id
+                && one.started_at_wall == other.started_at_wall
+                && one_end == other_end
+        }
+    };
     one.id != other.id
-        && one.device_id == other.device_id
-        && one.game_id == other.game_id
+        && same_maker
         && one.integrity_status != integrity::STATUS_MANUAL
         && other.integrity_status != integrity::STATUS_MANUAL
         && one.started_at_wall < *other_end
         && other.started_at_wall < *one_end
-        && (read || same_bounds)
 }
 
 /// Whether a session not here by its id is play here already under another
 /// id, see `same_play`, in a copy here that passes its check. A copy here
 /// that fails its check never keeps a sound one out.
-fn recorded_again(
-    conn: &Connection,
-    session: &Session,
-    from_usage: &HashSet<String>,
-) -> Result<bool> {
+fn recorded_again(conn: &Connection, session: &Session, reads: &Reads) -> Result<bool> {
     let Some(ended) = &session.ended_at_wall else {
         return Ok(false);
     };
-    let mut stmt = conn.prepare_cached(
-        "SELECT * FROM sessions
-             WHERE device_id = ?1 AND game_id = ?2 AND id != ?3
-               AND ended_at_wall IS NOT NULL AND started_at_wall < ?4 AND ended_at_wall > ?5",
-    )?;
-    let overlapping = stmt
-        .query_map(
+    let overlapping = if let Some(package) = reads.package(&session.id) {
+        // A phone writes its play only from its usage history, and every
+        // install on one phone reads the same.
+        let mut stmt = conn.prepare_cached(
+            "SELECT sessions.* FROM sessions
+               JOIN session_events AS started
+                 ON started.session_id = sessions.id AND started.sequence = 1
+              WHERE json_extract(started.payload_json, '$.source') = ?1
+                AND json_extract(started.payload_json, '$.package') = ?2
+                AND (sessions.device_id = ?3 OR sessions.device_id IN
+                     (SELECT id FROM devices WHERE phone_id = ?4))
+                AND sessions.id != ?5 AND sessions.ended_at_wall IS NOT NULL
+                AND sessions.started_at_wall < ?6 AND sessions.ended_at_wall > ?7",
+        )?;
+        stmt.query_map(
             params![
+                USAGE_SOURCE,
+                package,
                 session.device_id,
-                session.game_id,
+                reads.phone(&session.device_id),
                 session.id,
                 ended,
                 session.started_at_wall
             ],
             row_to_session,
         )?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    // A copy here of a read session counts as read, as a phone writes its
-    // play only from its usage history.
-    let read_here: HashSet<String> = if from_usage.contains(&session.id) {
-        overlapping
-            .iter()
-            .map(|here| here.id.clone())
-            .chain([session.id.clone()])
-            .collect()
+        .collect::<rusqlite::Result<Vec<_>>>()?
+        .into_iter()
+        .filter(|here| here.integrity_status != integrity::STATUS_MANUAL)
+        .collect()
     } else {
-        HashSet::new()
+        let mut stmt = conn.prepare_cached(
+            "SELECT * FROM sessions
+                 WHERE device_id = ?1 AND game_id = ?2 AND id != ?3
+                   AND ended_at_wall IS NOT NULL AND started_at_wall = ?4 AND ended_at_wall = ?5",
+        )?;
+        stmt.query_map(
+            params![
+                session.device_id,
+                session.game_id,
+                session.id,
+                session.started_at_wall,
+                ended
+            ],
+            row_to_session,
+        )?
+        .collect::<rusqlite::Result<Vec<_>>>()?
+        .into_iter()
+        .filter(|here| same_play(session, here, reads))
+        .collect::<Vec<_>>()
     };
+    if session.integrity_status == integrity::STATUS_MANUAL {
+        return Ok(false);
+    }
     for here in &overlapping {
-        if same_play(
-            session,
-            here,
-            &read_here.union(from_usage).cloned().collect(),
-        ) && integrity::validate_session_history(conn, here)?.is_none()
-        {
+        if integrity::validate_session_history(conn, here)?.is_none() {
             return Ok(true);
         }
     }
@@ -318,18 +391,22 @@ fn recorded_again(
 /// Leaves out a new session that is the same play as another new one of the
 /// backup, see `same_play`: the one that fails its check, else the one with
 /// the larger id, so every device keeps the same copy.
-fn drop_doubles(
-    sessions: &mut Vec<Planned>,
-    from_usage: &HashSet<String>,
-    preview: &mut MergePreview,
-) {
+fn drop_doubles(sessions: &mut Vec<Planned>, reads: &Reads, preview: &mut MergePreview) {
+    // Read play by its phone and app, as two installs on one phone keep
+    // games of their own, other play by its device and game.
     let mut by_game: HashMap<(&str, &str), Vec<usize>> = HashMap::new();
     for (index, planned) in sessions.iter().enumerate() {
         if matches!(planned.take, Take::New) {
-            let key = (
-                planned.session.device_id.as_str(),
-                planned.session.game_id.as_str(),
-            );
+            let session = &planned.session;
+            let key = match reads.package(&session.id) {
+                Some(package) => (
+                    reads
+                        .phone(&session.device_id)
+                        .unwrap_or(&session.device_id),
+                    package,
+                ),
+                None => (session.device_id.as_str(), session.game_id.as_str()),
+            };
             by_game.entry(key).or_default().push(index);
         }
     }
@@ -341,7 +418,7 @@ fn drop_doubles(
                     continue;
                 }
                 let (a, b) = (&sessions[one], &sessions[other]);
-                if !same_play(&a.session, &b.session, from_usage) {
+                if !same_play(&a.session, &b.session, reads) {
                     continue;
                 }
                 let keep_one = (a.vouched, std::cmp::Reverse(&a.session.id))

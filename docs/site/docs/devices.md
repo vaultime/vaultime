@@ -43,7 +43,7 @@ A phone is a device of its own. Its play shows on your PCs beside theirs, and it
 ## Replace a phone
 
 1. Sync the old phone one last time. Android keeps the usage history on the phone itself, so play that no PC took in yet goes with the old phone.
-2. On the new phone, install Vaultime and give it usage access. At **Pick your games**, tap **Not now**, add it as in [Add a phone](#add-a-phone) and let the play of your other devices come in. Then pick your games with **Discover** above the game grid in Library. Each one counts as one game with the old phone's game of the same app, see [Games from another PC](several-pcs.md#games-from-another-pc). When you set Vaultime up again on the same phone, this order keeps the days its earlier install counted from being counted twice. If you gave the phone a name of your own in Vaultime, give it the same name under Settings, This device before you pick your games.
+2. On the new phone, install Vaultime, give it usage access, pick your games and add it as in [Add a phone](#add-a-phone). Each game counts as one game with the old phone's game of the same app, see [Games from another PC](several-pcs.md#games-from-another-pc). When you set Vaultime up again on the same phone, the days its earlier install counted count once, in either order and under any name, as every install on one phone notes the same id of that phone.
 3. Remove the old phone on your PC under Devices at home, and under Your devices on the Cloud page. If the old phone no longer runs Vaultime, it never hears the removal, so pick **Forget now** on its row.
 
 The old phone's play stays in the history of your PCs and comes over to the new phone with the next sync.

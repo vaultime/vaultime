@@ -227,6 +227,88 @@ fn the_same_play_written_again_under_another_id_comes_in_once() {
 }
 
 #[test]
+fn two_installs_play_merges_once() {
+    use crate::tracking::usage::testing::{paused, resumed};
+    const DRIFT: &str = "com.example.drift";
+    const PIXEL: &str = "0123456789abcdef0123456789abcdef";
+    /// 2026-11-02 18:00 UTC.
+    const EVENING: i64 = 1_793_642_400_000;
+    let old = Pc::phone("pixel-old");
+    let new = Pc::phone("pixel-new");
+    for phone in [&old, &new] {
+        devices::note_phone_id(&phone.db, &phone.context.device_id, PIXEL).unwrap();
+        phone.pick(DRIFT);
+    }
+    let evening = [
+        resumed(EVENING, DRIFT),
+        paused(EVENING + 40 * MINUTE, DRIFT),
+    ];
+    assert_eq!(old.read_usage(&evening, EVENING + 60 * MINUTE).sessions, 1);
+    // Set up again, the phone reads the same evening before the earlier
+    // install's play came in, and a later stretch.
+    let mut history = evening.to_vec();
+    history.extend([
+        resumed(EVENING + 90 * MINUTE, DRIFT),
+        paused(EVENING + 100 * MINUTE, DRIFT),
+    ]);
+    assert_eq!(new.read_usage(&history, EVENING + 120 * MINUTE).sessions, 2);
+
+    for (first, second, new_after) in [(&old, &new, 1), (&new, &old, 0)] {
+        let desktop = Pc::new("desktop");
+        desktop.merge(&first.back_up(), &[]);
+        let backup = second.back_up();
+        let preview = desktop.preview(&backup).unwrap();
+        assert_eq!((preview.new_sessions, preview.already_here), (new_after, 1));
+        desktop.merge(&backup, &[]);
+        desktop.act();
+        assert_eq!(
+            sessions::list_all_sessions(&desktop.db).unwrap().len(),
+            2,
+            "the evening once and the later stretch"
+        );
+        let phone_of = |device: &str| -> Option<String> {
+            desktop
+                .db
+                .with_conn(|conn| {
+                    conn.query_row(
+                        "SELECT phone_id FROM devices WHERE id = ?1",
+                        [device],
+                        |row| row.get(0),
+                    )
+                    .map_err(map_db)
+                })
+                .unwrap()
+        };
+        assert_eq!(phone_of(&first.context.device_id).as_deref(), Some(PIXEL));
+    }
+}
+
+#[test]
+fn phone_id_noted_on_known_device() {
+    let desktop = Pc::new("desktop");
+    let phone = Pc::phone("phone");
+    let game = phone.pick("com.example.drift");
+    phone.play_at(&game, "2026-11-02T18:00:00Z", 40);
+    desktop.merge(&phone.back_up(), &[]);
+    devices::note_phone_id(&phone.db, "phone", "0123456789abcdef0123456789abcdef").unwrap();
+    phone.play_at(&game, "2026-11-03T18:00:00Z", 30);
+    desktop.merge(&phone.back_up(), &[]);
+    desktop.act();
+    let noted: Option<String> = desktop
+        .db
+        .with_conn(|conn| {
+            conn.query_row(
+                "SELECT phone_id FROM devices WHERE id = 'phone'",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(map_db)
+        })
+        .unwrap();
+    assert_eq!(noted.as_deref(), Some("0123456789abcdef0123456789abcdef"));
+}
+
+#[test]
 fn a_pc_whose_clock_was_set_back_keeps_both_sessions_that_overlap() {
     let desktop = Pc::new("desktop");
     let laptop = Pc::new("laptop");
