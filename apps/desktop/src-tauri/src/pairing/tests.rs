@@ -902,3 +902,65 @@ fn close_or_cancel_pairs_neither() {
         pair::close();
     }
 }
+
+#[test]
+fn unconfirmed_pin_taken_back() {
+    let _turn = turn();
+    let host_dir = folder("unconfirmed-host");
+    // The guest paired before, and this pairing would replace that pin.
+    let before = pins::update(&host_dir, |pins| {
+        let mut pin = guest_pin("phone");
+        pin.key = pins::key_text(&wire::public_of(&GUEST_KEY));
+        pins.pin(pin.clone());
+        pin
+    })
+    .unwrap();
+    // A guest that cannot keep its pin sends no confirmation.
+    let guest_dir = folder("unconfirmed-guest");
+    let blocked = guest_dir.join(pins::PINS_FILE);
+    let (served, joined) = pair_deciding(&host_dir, &guest_dir, || {
+        fs::create_dir(&blocked).unwrap();
+        Ok(())
+    });
+    assert!(served.is_err() && joined.is_err());
+    assert_eq!(pair::status(), Some(Status::Ended { reason: End::Lost }));
+    let kept: Vec<_> = pins::load(&host_dir).unwrap().guests().cloned().collect();
+    assert_eq!(kept, [before]);
+    pair::close();
+}
+
+#[test]
+fn busy_guest_ledger_still_confirms() {
+    let _turn = turn();
+    let (host_dir, guest_dir) = (folder("busy-guest-host"), folder("busy-guest-guest"));
+    let (address, served) = host(&host_dir, FakeLedger::default());
+    let shown = pair::open(
+        vec![address],
+        wire::public_of(&HOST_KEY),
+        introduction("pc", "pc-key"),
+    )
+    .unwrap();
+    let player = player(true);
+    // A backup holds the guest's ledger longer than the host waits for the
+    // confirmation, which comes first.
+    let busy = FakeLedger {
+        busy: true,
+        ..FakeLedger::default()
+    };
+    let pin = guest(
+        address,
+        Pattern::Scanned,
+        Some(&shown.scan.host),
+        &shown.scan.secret,
+        &guest_dir,
+        &busy,
+    )
+    .unwrap();
+    player.join().unwrap();
+    served.join().unwrap().0.unwrap();
+    assert_eq!(pin.device_id, "pc");
+    assert_eq!(pins::load(&host_dir).unwrap().guests().count(), 1);
+    assert_eq!(pins::load(&guest_dir).unwrap().hosts().count(), 1);
+    assert!(busy.trusted.lock().unwrap().is_empty());
+    pair::close();
+}

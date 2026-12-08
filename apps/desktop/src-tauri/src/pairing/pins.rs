@@ -205,12 +205,25 @@ impl Pins {
     }
 
     /// Pins `pin`, in place of any pin of the same role with its device id
-    /// or key, so a pairing whose answer got lost can be repeated.
-    pub fn pin(&mut self, pin: Pin) {
-        self.devices.retain(|known| {
-            known.role != pin.role || (known.device_id != pin.device_id && known.key != pin.key)
-        });
+    /// or key, so a pairing whose answer got lost can be repeated. Returns
+    /// the pins it replaced.
+    pub fn pin(&mut self, pin: Pin) -> Vec<Pin> {
+        let (replaced, kept) = std::mem::take(&mut self.devices)
+            .into_iter()
+            .partition(|known| {
+                known.role == pin.role && (known.device_id == pin.device_id || known.key == pin.key)
+            });
+        self.devices = kept;
         self.devices.push(pin);
+        replaced
+    }
+
+    /// Takes `pin` away again and puts back the pins it `replaced`, as for a
+    /// pairing the other side never confirmed.
+    pub fn unpin(&mut self, pin: &Pin, replaced: Vec<Pin>) {
+        self.devices
+            .retain(|known| known.role != pin.role || known.key != pin.key);
+        self.devices.extend(replaced);
     }
 }
 

@@ -4,8 +4,8 @@
 //! Pairing itself. The host opens a code, the guest dials with it and
 //! introduces itself, the player lets it in on the host, the host
 //! introduces itself back and the guest accepts it. The host pins the guest
-//! and says so, and only then does the guest pin the host, as a pin only
-//! the side that listens keeps costs nothing. Each side decides once:
+//! and says so, then the guest pins the host and confirms, and a host that
+//! hears no confirmation takes its pin away again. Each side decides once:
 //! the guest's Cancel counts until it accepts, the host's closed code until
 //! the guest accepted, and the player's first answer stands. Each side signs the handshake
 //! with its ledger keys. A device whose id the other trusts keys for counts
@@ -41,6 +41,7 @@ const WELCOME: u8 = 2;
 const TURNED_AWAY: u8 = 3;
 const ACCEPTED: u8 = 4;
 const KEPT: u8 = 5;
+const DONE: u8 = 6;
 /// What a device that turns the other away as known by other keys says.
 const KNOWN_REASON: &[u8] = b"known device";
 /// What a host that turns a guest away because its ledger stayed busy says.
@@ -440,7 +441,8 @@ pub fn serve<S: Read + Write>(
 /// accepts, trusting its keys as far as its standing lets it, while the
 /// code stays open. False when the guest turned the host away as known by
 /// other keys. A ledger that stays busy until the guest would stop waiting
-/// fails it before either pins.
+/// fails it before either pins, and a guest that never confirms takes the
+/// pin away again.
 fn welcome<S: Read + Write>(
     channel: &mut Channel<S>,
     me: &Introduction,
@@ -498,10 +500,22 @@ fn welcome<S: Read + Write>(
         let _ = channel.send(TURNED_AWAY, reason);
         return Err(error);
     }
-    pins::update(app_dir, |pins| {
-        pins.pin(pin_of(Role::Guest, guest, channel.remote()));
-    })?;
-    channel.send(KEPT, &[])?;
+    let pin = pin_of(Role::Guest, guest, channel.remote());
+    let replaced = pins::update(app_dir, |pins| pins.pin(pin.clone()))?;
+    let confirmed = channel
+        .send(KEPT, &[])
+        .and_then(|()| match channel.receive()?.0 {
+            DONE => Ok(()),
+            _ => Err(VaultimeError::Invalid(
+                "The other device did not confirm the pairing.".into(),
+            )),
+        });
+    if let Err(error) = confirmed {
+        // A guest whose confirmation got lost finds this computer answering
+        // it no more, which its row says.
+        pins::update(app_dir, |pins| pins.unpin(&pin, replaced))?;
+        return Err(error);
+    }
     Ok(true)
 }
 
@@ -601,18 +615,6 @@ pub fn ask<S: Read + Write>(
             ));
         }
     }
-    // Nothing waits on this device any more, so it waits as long as a
-    // connection may last.
-    let until = Instant::now() + Duration::from_secs(PAIRING_CONNECTION_SECS);
-    // The keys of a computer that only says it is the one known here count
-    // once the player confirms them, as for a backup that brings them.
-    if stands.trusts() {
-        ledger.trust(
-            &host.device_id,
-            &host.ledger_keys.iter().cloned().collect(),
-            until,
-        )?;
-    }
     let mut pin = pin_of(Role::Host, &host, channel.remote());
     // The address that answered first, the others after.
     let dialed = dialed.ip().to_string();
@@ -620,6 +622,24 @@ pub fn ask<S: Read + Write>(
         std::iter::once(dialed.as_str()).chain(host.addresses.iter().map(String::as_str)),
     );
     pin.networks = met.into_iter().collect();
-    pins::update(app_dir, |pins| pins.pin(pin.clone()))?;
+    let replaced = pins::update(app_dir, |pins| pins.pin(pin.clone()))?;
+    if let Err(error) = channel.send(DONE, &[]) {
+        // The host takes its pin away without the confirmation.
+        pins::update(app_dir, |pins| pins.unpin(&pin, replaced))?;
+        return Err(error);
+    }
+    // Nothing waits on this device any more, so it waits as long as a
+    // connection may last. The keys of a computer that only says it is the
+    // one known here count once the player confirms them, as for a backup
+    // that brings them, and so do those a ledger did not take.
+    if stands.trusts() {
+        let until = Instant::now() + Duration::from_secs(PAIRING_CONNECTION_SECS);
+        let keys = host.ledger_keys.iter().cloned().collect();
+        if let Err(error) = ledger.trust(&host.device_id, &keys, until) {
+            log::warn!(
+                "the keys of the computer this device paired with wait for the player, as the ledger did not take them: {error}"
+            );
+        }
+    }
     Ok(pin)
 }
