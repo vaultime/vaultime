@@ -65,7 +65,7 @@ pub(crate) fn router(state: AppState) -> Router {
         .route("/v2/devices", get(devices::list_for_device))
         .route("/v2/devices/current", post(devices::describe_current))
         .route("/v2/devices/{device_id}", delete(devices::remove_signed))
-        .route("/v2/ledger-keys", get(ledger_keys::list::<DeviceSession>))
+        .route("/v2/ledger-keys", get(ledger_keys::list))
         .route(
             "/v2/folder-keys/{folder}",
             get(folder_keys::get)
@@ -96,10 +96,6 @@ pub(crate) fn router(state: AppState) -> Router {
             get(blobs::download_blob::<DeviceSession>).put(blobs::upload_blob),
         )
         .route("/v2/storage", get(blobs::storage::<DeviceSession>))
-        .route(
-            "/v1/ledger-keys",
-            get(ledger_keys::list::<AuthenticatedAccount>).post(ledger_keys::register),
-        )
         .route(
             "/v1/backups",
             get(backups::list_backups::<AuthenticatedAccount>)

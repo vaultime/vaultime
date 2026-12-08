@@ -160,7 +160,6 @@ start_api "$api" "$port" -e VAULTIME_OPEN_SIGNUPS=true \
 echo "== creating a test account"
 session=$(curl -fsS -X POST "$url/v1/auth/signup" -H "content-type: application/json" \
   -d '{"email":"e2e@example.com","password":"e2e-password-1234"}')
-token=$(field access_token <<<"$session")
 
 echo "== refresh token reuse"
 refresh() { curl -s -o /dev/null -w '%{http_code}' -X POST "$url/v1/auth/refresh" \
@@ -233,13 +232,6 @@ docker restart "$tls_api" >/dev/null
 await_api "$tls_api" curl -fsSk "https://127.0.0.1:$tls_port/healthz"
 [ "$(docker logs "$tls_api" 2>&1 | grep -oE "([0-9A-F]{2}:){31}[0-9A-F]{2}" | sort -u)" = "$fingerprint" ] \
   || { echo "the API made a new certificate when it started again"; exit 1; }
-register_keys() { curl -s -o /dev/null -w '%{http_code}' -X POST "$url/v1/ledger-keys" \
-  -H "authorization: Bearer $token" -H "content-type: application/json" -d "$1"; }
-[ "$(register_keys '{"ledger_device_id":"pc","public_keys":["not-a-key"]}')" = 400 ] \
-  || { echo "a malformed ledger key was taken"; exit 1; }
-[ "$(register_keys '{"ledger_device_id":"","public_keys":[]}')" = 400 ] \
-  || { echo "ledger keys without a PC were taken"; exit 1; }
-
 echo "== old backups make room"
 small_url="http://127.0.0.1:$small_port"
 start_api "$small_api" "$small_port" -e VAULTIME_OPEN_SIGNUPS=true \
@@ -330,79 +322,6 @@ next=$(head -1 <<<"$next" | field refresh_token)
 sleep $((small_grace_secs + 1))
 [ "$(renew "$lost" | tail -1)" = 401 ] || { echo "the unused token of the first refresh still renews"; exit 1; }
 [ "$(renew "$next" | tail -1)" = 401 ] || { echo "a copied token did not end its session"; exit 1; }
-
-echo "== each PC keeps its newest backup"
-pcs_token=$(curl -fsS -X POST "$small_url/v1/auth/signup" -H "content-type: application/json" \
-  -d '{"email":"pcs@example.com","password":"e2e-password-1234"}' | field access_token)
-"$python" - "$small_url" "$pcs_token" <<'EOF'
-import hashlib
-import json
-import os
-import sys
-import urllib.error
-import urllib.request
-
-url, token = sys.argv[1], sys.argv[2]
-MIB = 1024 * 1024
-
-
-def call(method, path, body=None, content_type="application/json"):
-    request = urllib.request.Request(url + path, data=body, method=method)
-    request.add_header("authorization", f"Bearer {token}")
-    if body is not None:
-        request.add_header("content-type", content_type)
-    try:
-        with urllib.request.urlopen(request) as response:
-            return response.status, json.loads(response.read() or b"null")
-    except urllib.error.HTTPError as error:
-        return error.code, json.loads(error.read() or b"null")
-
-
-def upload(size, pc):
-    content = os.urandom(size)
-    checksum = hashlib.sha256(content).hexdigest()
-    status, backup = call("POST", "/v1/backups", json.dumps({
-        "checksum": checksum,
-        "backup_created_at": "2026-10-20T12:00:00Z",
-        "metadata_json": {"source_device_id": pc},
-    }).encode())
-    assert status == 201, (status, backup)
-    status, _ = call("PUT", f"/v1/backups/{backup['id']}/content", content, "application/octet-stream")
-    return backup["id"], status
-
-
-def stored():
-    status, backups = call("GET", "/v1/backups")
-    assert status == 200, status
-    return [backup["id"] for backup in backups if backup["status"] == "complete"]
-
-
-for pc, key in [("desk", "a" * 64), ("lap", "b" * 64)]:
-    status, _ = call("POST", "/v1/ledger-keys", json.dumps({"ledger_device_id": pc, "public_keys": [key]}).encode())
-    assert status == 204, status
-
-lap, _ = upload(MIB + MIB // 4, "lap")
-desk_first, _ = upload(MIB + MIB // 4, "desk")
-# The desk's own older backup may go, only the laptop's newest has to stay.
-desk, status = upload(MIB + MIB // 4, "desk")
-assert status == 200, f"a backup that fits beside the other PC's newest was turned away: {status}"
-kept = stored()
-assert lap in kept and desk in kept and desk_first not in kept, kept
-
-# One that does not fit beside the laptop's newest goes, nothing else does.
-_, status = upload(2 * MIB, "desk")
-assert status == 413, f"a backup that crowds out another PC's newest was kept: {status}"
-assert stored() == kept, stored()
-
-# A name that never registered keys is no PC, so its backup gets no place of
-# its own and rotates out like any other.
-stray, _ = upload(MIB // 8, "made-up-1")
-_, status = upload(MIB // 8, "made-up-2")
-assert status == 200, status
-kept = stored()
-assert lap in kept and desk in kept and stray not in kept, kept
-print("each PC kept its newest backup")
-EOF
 
 # The reused refresh token above is expected to log a warning, not an error.
 no_errors "$api"

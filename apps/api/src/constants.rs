@@ -149,8 +149,6 @@ pub const MAX_BACKUP_METADATA_BYTES: usize = 64 * 1024;
 /// Longest sealed PC name, in hex characters. A nonce, a tag and a name of
 /// 40 characters of four bytes each come to 400.
 pub const MAX_SEALED_NAME_CHARS: usize = 512;
-/// An Ed25519 public key as hex, how ledgers name their keys.
-pub const LEDGER_KEY_HEX_CHARS: usize = 64;
 /// Ledger keys one PC may register. A PC gets a new key when it is set up
 /// again, so a handful is normal.
 pub const MAX_LEDGER_KEYS_PER_PC: i64 = 64;
