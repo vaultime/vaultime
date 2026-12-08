@@ -256,7 +256,7 @@ struct LostTexts {
     unsettled: &'static str,
     /// It made the change, but this device could not sign in to it yet.
     sign_in_later: &'static str,
-    /// Every answer got lost, and the server said it made nothing yet.
+    /// Every answer got lost, and the server said it made nothing so far.
     resent: &'static str,
     /// It made the change with the password typed the first time.
     first_password: &'static str,
@@ -267,10 +267,14 @@ static SIGN_UP_LOST: LostTexts = LostTexts {
         could not tell whether it made the account. Keep the recovery key it showed, which is \
         the account's if it did, and pick Create account again once the server answers: \
         Vaultime then finishes the account with the same keys.",
-    sign_in_later: "the server made the account, but this device could not sign in to it yet. \
-        Pick Create account again to sign in.",
-    resent: "the server's answers got lost, and it holds no such account yet. Pick Create \
-        account again once the server answers.",
+    sign_in_later: concat!(
+        "the server made the account, but this ",
+        device!(),
+        " could not sign in to it yet. Pick Create account again to sign in."
+    ),
+    resent: "the server's answers got lost, and it held no such account when Vaultime last \
+        asked. Keep the recovery key it showed, in case the last try still came through, and \
+        pick Create account again once the server answers.",
     first_password: "the server made this account with the password you typed the first time. \
         Type that one again to finish the account.",
 };
@@ -280,10 +284,14 @@ static MOVE_LOST: LostTexts = LostTexts {
         could not tell whether the account moved. Keep the recovery key it showed, which is \
         the account's if it did, and pick Move the account again once the server answers: \
         Vaultime then finishes the move with the same keys.",
-    sign_in_later: "the account moved, but this device could not sign in to it yet. Pick Move \
-        the account again to sign in.",
-    resent: "the server's answers got lost, and the account has not moved yet. Pick Move the \
-        account again once the server answers.",
+    sign_in_later: concat!(
+        "the account moved, but this ",
+        device!(),
+        " could not sign in to it yet. Pick Move the account again to sign in."
+    ),
+    resent: "the server's answers got lost, and the account had not moved when Vaultime last \
+        asked. Keep the recovery key it showed, in case the last try still came through, and \
+        pick Move the account again once the server answers.",
     first_password: "the account moved with the new password you typed the first time. Type \
         that one again to finish the move.",
 };
@@ -576,17 +584,21 @@ impl Making<'_> {
             || account.landed(self.server, self.username),
         )?;
         match settled {
-            Settled::Answered(reply) => {
-                keep_session(self.server, reply, &account.key)?;
-                self.done();
-                Ok(ShownKey::of(&account.recovery, None))
-            }
+            Settled::Answered(reply) => match keep_session(self.server, reply, &account.key) {
+                Ok(()) => {
+                    self.done();
+                    Ok(ShownKey::of(&account.recovery, None))
+                }
+                Err(error) => {
+                    log::warn!("the server made the change, but its sign-in was not kept: {error}");
+                    Ok(self.keep(account, self.lost.sign_in_later))
+                }
+            },
             Settled::Landed => self.finish(account),
             Settled::Unknown => Ok(self.keep(account, self.lost.unsettled)),
+            // The last one may still come through.
             Settled::Lost(reason) => {
-                let resent = with_reason(self.lost.resent, reason.as_deref());
-                self.keep(account, &resent);
-                Err(VaultimeError::Offline(resent))
+                Ok(self.keep(account, &with_reason(self.lost.resent, reason.as_deref())))
             }
         }
     }
@@ -2151,6 +2163,69 @@ mod tests {
         assert!(shown.unsettled.unwrap().contains("could not tell"));
         assert!(RecoveryKey::parse(&shown.key).is_some());
         served.join().unwrap();
+    }
+
+    #[test]
+    fn refused_keychain_signs_in_later() {
+        // The server made the account, whose sign-in the keychain did not take.
+        let before = vec![("201 Created", session_reply("anna"))];
+        let (address, served) = serve_fn(4, made_account(0, before, 1));
+        secure_storage::fail_after(2, 1, false);
+        let pending = sign_up_shown(&address, "anna", PASSWORD, None, &device()).unwrap();
+        assert!(pending.unsettled.unwrap().contains("could not sign in"));
+        assert_eq!(session::kept().unwrap(), None);
+        let shown = sign_up_shown(&address, "anna", PASSWORD, None, &device()).unwrap();
+        assert_eq!(shown.key, pending.key);
+        signed_up_with(&shown, &served.join().unwrap());
+    }
+
+    #[test]
+    fn lost_sign_ups_keep_keys() {
+        let made_up = || {
+            let wire =
+                json!({ "salt": "ab".repeat(16), "memory_kib": 65536, "passes": 3, "lanes": 4 });
+            ("200 OK", wire.to_string())
+        };
+        let before = vec![no_answer(), made_up(), no_answer(), made_up()];
+        let (address, served) = serve_fn(7, made_account(0, before, 1));
+        let pending = sign_up_shown(&address, "anna", PASSWORD, None, &device()).unwrap();
+        assert!(pending.unsettled.unwrap().contains("in case the last try"));
+        // The last one came through after all.
+        let shown = sign_up_shown(&address, "anna", PASSWORD, None, &device()).unwrap();
+        assert_eq!(shown.key, pending.key);
+        signed_up_with(&shown, &served.join().unwrap());
+    }
+
+    #[test]
+    fn sign_out_drops_unsettled() {
+        let (address, served) = serve(vec![
+            no_answer(),
+            no_answer(),
+            ("201 Created", session_reply("anna")),
+        ]);
+        let pending = sign_up_shown(&address, "anna", PASSWORD, None, &device()).unwrap();
+        assert!(pending.unsettled.is_some());
+        sign_out().unwrap();
+        // Asks nothing of the one before and makes new keys.
+        let shown = sign_up_shown(&address, "anna", PASSWORD, None, &device()).unwrap();
+        assert_ne!(shown.key, pending.key);
+        let requests = served.join().unwrap();
+        assert!(requests[2].head.starts_with("POST /v2/auth/signup "));
+    }
+
+    #[test]
+    fn second_sign_up_keeps_unsettled() {
+        let before = vec![
+            no_answer(),
+            no_answer(),
+            ("201 Created", session_reply("bob")),
+        ];
+        let (address, served) = serve_fn(6, made_account(0, before, 1));
+        let pending = sign_up_shown(&address, "anna", PASSWORD, None, &device()).unwrap();
+        sign_up_shown(&address, "bob", PASSWORD, None, &device()).unwrap();
+        let shown = sign_up_shown(&address, "anna", PASSWORD, None, &device()).unwrap();
+        assert_eq!(shown.key, pending.key);
+        signed_up_with(&shown, &served.join().unwrap());
     }
 
     #[test]
