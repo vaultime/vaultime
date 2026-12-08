@@ -226,18 +226,7 @@ pub fn new_password_problem(password: &str) -> Option<String> {
     }
 }
 
-// What a change the server makes once says when its answer got lost and
-// Vaultime could not tell whether it went through.
-const SIGN_UP_UNSETTLED: &str = "the server's answer got lost and the server did not answer \
-    again, so Vaultime could not tell whether it made the account. Keep the recovery key it \
-    showed, which is the account's if it did, and pick Create account again once the server \
-    answers: Vaultime then finishes the account with the same keys.";
-const SIGN_UP_SIGN_IN_LATER: &str = "the server made the account, but this device could not sign \
-    in to it yet. Pick Create account again to sign in.";
-const SIGN_UP_LOST: &str = "the server's answers got lost, and it holds no such account yet. \
-    Pick Create account again once the server answers.";
-const SIGN_UP_FIRST_PASSWORD: &str = "the server made this account with the password you typed \
-    the first time. Type that one again to finish the account.";
+// What a change the server makes once says when its answer got lost.
 const MOVE_LOST: &str = "the server's answer got lost, so the account may have moved. \
     Try again, and if Vaultime says it moved, sign in with the new password and make a new \
     recovery key.";
@@ -245,6 +234,31 @@ const PASSWORD_LOST: &str = "the server's answer got lost, so the password may h
     If the old one no longer works, use the new one.";
 const RECOVERY_KEY_LOST: &str = "the server's answer got lost, so the recovery key you saved \
     may no longer work. Make a new one now.";
+
+/// What a sign-up says when its answer got lost.
+struct LostTexts {
+    /// The server did not say whether it made the change.
+    unsettled: &'static str,
+    /// It made the change, but this device could not sign in to it yet.
+    sign_in_later: &'static str,
+    /// Every answer got lost, and the server said it made nothing yet.
+    resent: &'static str,
+    /// It made the change with the password typed the first time.
+    first_password: &'static str,
+}
+
+static SIGN_UP_LOST: LostTexts = LostTexts {
+    unsettled: "the server's answer got lost and the server did not answer again, so Vaultime \
+        could not tell whether it made the account. Keep the recovery key it showed, which is \
+        the account's if it did, and pick Create account again once the server answers: \
+        Vaultime then finishes the account with the same keys.",
+    sign_in_later: "the server made the account, but this device could not sign in to it yet. \
+        Pick Create account again to sign in.",
+    resent: "the server's answers got lost, and it holds no such account yet. Pick Create \
+        account again once the server answers.",
+    first_password: "the server made this account with the password you typed the first time. \
+        Type that one again to finish the account.",
+};
 
 /// A recovery key to show once.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -261,6 +275,14 @@ impl ShownKey {
         Self {
             key: recovery.display(),
             unsettled: unsettled.map(str::to_owned),
+        }
+    }
+
+    /// The key once it works, else what is not finished as the error.
+    fn settled(self) -> Result<String> {
+        match self.unsettled {
+            None => Ok(self.key),
+            Some(unsettled) => Err(VaultimeError::Offline(unsettled)),
         }
     }
 }
@@ -350,15 +372,57 @@ fn landed(server: &Server, username: &str, settings: &KdfSettings) -> Landed {
     }
 }
 
-/// A change whose answer got lost before Vaultime could tell whether the
-/// server made it, kept while Vaultime runs, so trying again checks first
-/// and finishes it with the same keys.
-enum Unsettled {
-    SignUp {
-        server: String,
-        username: String,
-        account: Box<NewAccount>,
-    },
+/// How a change the server makes once ended.
+enum Settled<T> {
+    /// The server answered.
+    Answered(T),
+    /// Its answer got lost, and the server says it made the change.
+    Landed,
+    /// Its answer got lost, and the server did not say whether it made it.
+    Unknown,
+    /// Every answer got lost, and the server says it made nothing yet.
+    Lost,
+}
+
+/// Sends a change the server makes once with `send`. When its answer got
+/// lost, asks the server with `landed` whether it made the change, and
+/// sends it again while it says no. A refusal of a change that went out
+/// before, as `sent_before` says at first, may mean the one before came
+/// through late, so `landed` decides then.
+fn settle<T>(
+    mut sent_before: bool,
+    mut send: impl FnMut() -> Result<Once<T>>,
+    landed: impl Fn() -> Landed,
+) -> Result<Settled<T>> {
+    for _ in 0..=LOST_ANSWER_RESENDS {
+        let answer = match send()? {
+            Once::Answered(answer) => answer,
+            Once::Lost(error) => {
+                log::warn!("the answer to a change got lost: {error}");
+                sent_before = true;
+                match landed() {
+                    Landed::Yes => return Ok(Settled::Landed),
+                    Landed::No => continue,
+                    Landed::Unknown => return Ok(Settled::Unknown),
+                }
+            }
+        };
+        return match answer {
+            Ok(answer) => Ok(Settled::Answered(answer)),
+            Err(_) if sent_before && matches!(landed(), Landed::Yes) => Ok(Settled::Landed),
+            Err(refusal) => Err(refusal.into_error()),
+        };
+    }
+    Ok(Settled::Lost)
+}
+
+/// A sign-up whose answer got lost before Vaultime could tell whether the
+/// server made it, kept while Vaultime runs, so trying again
+/// asks first and finishes it with the same keys.
+struct Unsettled {
+    server: String,
+    username: String,
+    account: Box<NewAccount>,
 }
 
 #[cfg(not(test))]
@@ -376,6 +440,109 @@ fn unsettled() -> MutexGuard<'static, Option<Unsettled>> {
     UNSETTLED.with(|unsettled| unsettled.lock().unwrap_or_else(PoisonError::into_inner))
 }
 
+/// A sign-up: a change the server makes once, which gives an account new
+/// keys and signs this device in.
+struct Making<'a> {
+    server: &'a Server,
+    username: &'a str,
+    device: &'a ThisDevice,
+    lost: &'static LostTexts,
+}
+
+/// Where a sign-up begun before stands.
+enum Begun {
+    /// None was begun for the account, or one with another password that
+    /// the server did not make.
+    No,
+    /// The server did not make it, so its keys go again.
+    Again(Box<NewAccount>),
+    /// Its key, finished now or still unsettled.
+    Shown(ShownKey),
+}
+
+impl Making<'_> {
+    /// Takes up the change begun before for the same account, asking the
+    /// server whether it made it.
+    fn begun(&self, password: &str) -> Result<Begun> {
+        let taken = unsettled().take();
+        let account = match taken {
+            Some(begun)
+                if begun.server == self.server.address() && begun.username == self.username =>
+            {
+                begun.account
+            }
+            other => {
+                *unsettled() = other;
+                return Ok(Begun::No);
+            }
+        };
+        let same = account.of_password(password)?;
+        match account.landed(self.server, self.username) {
+            Landed::Yes if same => self.finish(account).map(Begun::Shown),
+            Landed::No if same => Ok(Begun::Again(account)),
+            Landed::No => Ok(Begun::No),
+            Landed::Yes => {
+                self.keep(account, self.lost.first_password);
+                Err(VaultimeError::Invalid(self.lost.first_password.into()))
+            }
+            Landed::Unknown if same => Ok(Begun::Shown(self.keep(account, self.lost.unsettled))),
+            Landed::Unknown => {
+                self.keep(account, self.lost.unsettled);
+                Err(VaultimeError::Offline(self.lost.unsettled.into()))
+            }
+        }
+    }
+
+    /// Sends `account` with `send` until the server made it or tells
+    /// nothing more. `again` when it went out before.
+    fn send(
+        &self,
+        account: Box<NewAccount>,
+        again: bool,
+        mut send: impl FnMut(&NewAccount) -> Result<Once<SessionReply>>,
+    ) -> Result<ShownKey> {
+        let settled = settle(
+            again,
+            || send(&account),
+            || account.landed(self.server, self.username),
+        )?;
+        match settled {
+            Settled::Answered(reply) => {
+                keep_session(self.server, reply, &account.key)?;
+                Ok(ShownKey::of(&account.recovery, None))
+            }
+            Settled::Landed => self.finish(account),
+            Settled::Unknown => Ok(self.keep(account, self.lost.unsettled)),
+            Settled::Lost => {
+                self.keep(account, self.lost.resent);
+                Err(VaultimeError::Offline(self.lost.resent.into()))
+            }
+        }
+    }
+
+    /// Signs this device in to the account the server made with `account`
+    /// when its answer got lost.
+    fn finish(&self, account: Box<NewAccount>) -> Result<ShownKey> {
+        if let Err(error) = account.sign_in(self.server, self.username, self.device) {
+            log::warn!("the server made the change, but signing in after it failed: {error}");
+            return Ok(self.keep(account, self.lost.sign_in_later));
+        }
+        Ok(ShownKey::of(&account.recovery, None))
+    }
+
+    /// Keeps `account` for the next try, and returns its key with what is
+    /// not finished.
+    fn keep(&self, account: Box<NewAccount>, unsettled_text: &'static str) -> ShownKey {
+        let shown = ShownKey::of(&account.recovery, Some(unsettled_text));
+        *unsettled() = Some(Unsettled {
+            server: self.server.address().to_owned(),
+            username: self.username.to_owned(),
+            account,
+        });
+        shown
+    }
+}
+
 /// Makes an account with new keys and signs this device in. Returns the
 /// recovery key, failing while the account is not finished.
 pub fn sign_up(
@@ -385,11 +552,7 @@ pub fn sign_up(
     signup_code: Option<&str>,
     device: &ThisDevice,
 ) -> Result<String> {
-    let shown = sign_up_shown(address, username, password, signup_code, device)?;
-    match shown.unsettled {
-        None => Ok(shown.key),
-        Some(unsettled) => Err(VaultimeError::Offline(unsettled)),
-    }
+    sign_up_shown(address, username, password, signup_code, device)?.settled()
 }
 
 /// The same, with the recovery key to show once also when the account is
@@ -407,106 +570,30 @@ pub fn sign_up_shown(
     let server = Server::new(address)?;
     let username = username.trim();
     let signup_code = signup_code.map(str::trim).filter(|code| !code.is_empty());
-    let taken = unsettled().take();
-    let begun = match taken {
-        Some(Unsettled::SignUp {
-            server: at,
-            username: named,
-            account,
-        }) if at == server.address() && named == username => Some(account),
-        other => {
-            *unsettled() = other;
-            None
-        }
-    };
-    let account = match begun {
-        Some(account) => {
-            let same = account.of_password(password)?;
-            match account.landed(&server, username) {
-                Landed::Yes if same => return finish_sign_up(&server, username, device, account),
-                Landed::No if same => account,
-                Landed::No => Box::new(NewAccount::new(password, None)?),
-                Landed::Yes => {
-                    keep_sign_up(&server, username, account);
-                    return Err(VaultimeError::Invalid(SIGN_UP_FIRST_PASSWORD.into()));
-                }
-                Landed::Unknown => {
-                    let shown = ShownKey::of(&account.recovery, Some(SIGN_UP_UNSETTLED));
-                    keep_sign_up(&server, username, account);
-                    return if same {
-                        Ok(shown)
-                    } else {
-                        Err(VaultimeError::Offline(SIGN_UP_UNSETTLED.into()))
-                    };
-                }
-            }
-        }
-        None => Box::new(NewAccount::new(password, None)?),
-    };
-    let body = SignUp {
-        keys: account.body(device)?,
+    let making = Making {
+        server: &server,
         username,
-        signup_code,
+        device,
+        lost: &SIGN_UP_LOST,
     };
-    let signer = account.key.signing_key();
-    for sent in 0..=LOST_ANSWER_RESENDS {
-        let once = server.self_signed(
+    let (account, again) = match making.begun(password)? {
+        Begun::Shown(shown) => return Ok(shown),
+        Begun::Again(account) => (account, true),
+        Begun::No => (Box::new(NewAccount::new(password, None)?), false),
+    };
+    making.send(account, again, |account| {
+        let body = SignUp {
+            keys: account.body(device)?,
+            username,
+            signup_code,
+        };
+        server.self_signed(
             "/v2/auth/signup",
             None,
             &body,
-            ("vaultime signup v1", &signer),
-        )?;
-        let landed = match once {
-            Once::Answered(Ok(reply)) => {
-                keep_session(&server, reply, &account.key)?;
-                return Ok(ShownKey::of(&account.recovery, None));
-            }
-            // The first may have come through late.
-            Once::Answered(Err(refusal)) if sent > 0 => match account.landed(&server, username) {
-                Landed::Yes => Landed::Yes,
-                _ => return Err(refusal.into_error()),
-            },
-            Once::Answered(Err(refusal)) => return Err(refusal.into_error()),
-            Once::Lost(_) => account.landed(&server, username),
-        };
-        match landed {
-            Landed::Yes => return finish_sign_up(&server, username, device, account),
-            Landed::No => {}
-            Landed::Unknown => {
-                let shown = ShownKey::of(&account.recovery, Some(SIGN_UP_UNSETTLED));
-                keep_sign_up(&server, username, account);
-                return Ok(shown);
-            }
-        }
-    }
-    keep_sign_up(&server, username, account);
-    Err(VaultimeError::Offline(SIGN_UP_LOST.into()))
-}
-
-/// Signs this device in to the account a sign-up made, whose answer got lost.
-fn finish_sign_up(
-    server: &Server,
-    username: &str,
-    device: &ThisDevice,
-    account: Box<NewAccount>,
-) -> Result<ShownKey> {
-    match account.sign_in(server, username, device) {
-        Ok(()) => Ok(ShownKey::of(&account.recovery, None)),
-        Err(error) => {
-            log::warn!("the account was made, but signing in to it failed: {error}");
-            let shown = ShownKey::of(&account.recovery, Some(SIGN_UP_SIGN_IN_LATER));
-            keep_sign_up(server, username, account);
-            Ok(shown)
-        }
-    }
-}
-
-fn keep_sign_up(server: &Server, username: &str, account: Box<NewAccount>) {
-    *unsettled() = Some(Unsettled::SignUp {
-        server: server.address().to_owned(),
-        username: username.to_owned(),
-        account,
-    });
+            ("vaultime signup v1", &account.key.signing_key()),
+        )
+    })
 }
 
 /// The keys of a new account, as a sign-up and a move from 0.7 send them.
