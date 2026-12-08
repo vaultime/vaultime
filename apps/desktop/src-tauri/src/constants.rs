@@ -870,6 +870,9 @@ pub const PAIRING_SYNCS_AT_ONCE: usize = 4;
 pub const PAIRING_SYNC_QUEUE_SECS: u64 = PAIRING_IDLE_SECS / 2;
 /// Connections a host takes at once that have not finished the handshake.
 pub const PAIRING_HANDSHAKES_AT_ONCE: usize = 8;
+/// Of those, the most one address holds, so one device never takes them
+/// all.
+pub const PAIRING_HANDSHAKES_PER_SENDER: usize = 2;
 /// The largest manifest of a backup a paired device takes.
 pub const PAIRING_MANIFEST_BYTES: u64 = 8 * 1024 * 1024;
 /// The largest database of a backup a paired device takes.

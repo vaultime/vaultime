@@ -5,15 +5,17 @@
 //! open and a sync of a pinned guest, nothing else. A sync gets to its
 //! handshake only by the gate of an answer the host gave lately
 //! (`tickets`), and only the guest answered then gets past it. A
-//! connection holds one of a few places for handshakes, and only the
-//! handshake's time, until the guest's first frame decrypts. Then it takes
+//! connection holds one of a few places for handshakes, at most a couple of
+//! them for each address, and only the handshake's time, until the guest's
+//! first frame decrypts. Then it takes
 //! one of a few places for syncs and pairings and the time a whole sync may
 //! take. A guest's sync waits for the one before it of the same guest to
 //! merge.
 
 use std::cell::RefCell;
-use std::net::{SocketAddr, TcpStream};
+use std::net::{IpAddr, SocketAddr, TcpStream};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use chrono::Utc;
@@ -30,11 +32,13 @@ use crate::backup::cloud_merge::AutoMerge;
 use crate::backup::paired;
 use crate::constants::{
     PAIRING_BACKUP_MIN_AGE_SECS, PAIRING_CONNECTION_SECS, PAIRING_HANDSHAKE_SECS,
-    PAIRING_HANDSHAKES_AT_ONCE, PAIRING_IDLE_SECS, PAIRING_SYNC_QUEUE_SECS, PAIRING_SYNCS_AT_ONCE,
+    PAIRING_HANDSHAKES_AT_ONCE, PAIRING_HANDSHAKES_PER_SENDER, PAIRING_IDLE_SECS,
+    PAIRING_SYNC_QUEUE_SECS, PAIRING_SYNCS_AT_ONCE,
 };
 use crate::error::{Result, VaultimeError};
 
-static HANDSHAKES: AtomicUsize = AtomicUsize::new(0);
+/// The address of each connection in its handshake.
+static HANDSHAKES: Mutex<Vec<IpAddr>> = Mutex::new(Vec::new());
 static SYNCS: AtomicUsize = AtomicUsize::new(0);
 /// The guests syncing now, by key.
 static SYNCING: Turns<Key> = Turns::new();
@@ -70,7 +74,7 @@ fn queue_wait() -> Duration {
 }
 
 /// Holds one of a few places, given back when dropped.
-pub struct Place(&'static AtomicUsize);
+struct Place(&'static AtomicUsize);
 
 impl Place {
     fn take(count: &'static AtomicUsize, most: usize) -> Option<Self> {
@@ -89,10 +93,28 @@ impl Drop for Place {
     }
 }
 
-/// A place for one more connection in its handshake, none while all are
-/// taken.
-pub fn handshake_place() -> Option<Place> {
-    Place::take(&HANDSHAKES, PAIRING_HANDSHAKES_AT_ONCE)
+/// Holds one of the places for handshakes, given back when dropped.
+pub struct Shaking(IpAddr);
+
+impl Drop for Shaking {
+    fn drop(&mut self) {
+        let mut shaking = HANDSHAKES.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(place) = shaking.iter().position(|sender| *sender == self.0) {
+            shaking.swap_remove(place);
+        }
+    }
+}
+
+/// A place for one more connection in its handshake from `sender`, none
+/// while all are taken or that address holds its share.
+pub fn handshake_place(sender: IpAddr) -> Option<Shaking> {
+    let mut shaking = HANDSHAKES.lock().unwrap_or_else(PoisonError::into_inner);
+    let held = shaking.iter().filter(|held| **held == sender).count();
+    if shaking.len() >= PAIRING_HANDSHAKES_AT_ONCE || held >= PAIRING_HANDSHAKES_PER_SENDER {
+        return None;
+    }
+    shaking.push(sender);
+    Some(Shaking(sender))
 }
 
 /// Gives the ticket of the answer a test's guest `guest` finds this host by
@@ -105,6 +127,15 @@ pub(super) fn give_test_ticket(to: std::net::SocketAddrV4, guest: &Key) {
     TICKETS.give(key, *guest, super::look::test_answered(to), until);
 }
 
+/// An address of its own for each connection a test serves, as tests side
+/// by side all dial from loopback, which would share one sender's places.
+#[cfg(test)]
+pub(super) fn test_sender() -> IpAddr {
+    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let next = NEXT.fetch_add(1, Ordering::Relaxed);
+    std::net::Ipv4Addr::from(0x0AC8_0000 | (next & 0xFFFF)).into()
+}
+
 /// Serves one connection as the listener would once it answered the look
 /// of `guest`.
 #[cfg(test)]
@@ -112,14 +143,14 @@ pub(crate) fn serve_one(stream: TcpStream, local: &Local, guest: &Key) -> Result
     if let Ok(SocketAddr::V4(to)) = stream.local_addr() {
         give_test_ticket(to, guest);
     }
-    let place = handshake_place().expect("a free place");
+    let place = handshake_place(test_sender()).expect("a free place");
     serve(stream, local, place)
 }
 
 /// What a connection holds until the guest's first frame proves it, and
 /// after.
 struct Proving {
-    handshake: Option<Place>,
+    handshake: Option<Shaking>,
     syncing: Option<Place>,
     limits: Limits,
     accepted: Instant,
@@ -142,7 +173,7 @@ impl Proving {
     }
 }
 
-pub fn serve(stream: TcpStream, local: &Local, handshake: Place) -> Result<()> {
+pub fn serve(stream: TcpStream, local: &Local, handshake: Shaking) -> Result<()> {
     let accepted = Instant::now();
     let shake = handshake_time();
     let limits = Limits::new(shake, accepted + shake);
@@ -345,6 +376,22 @@ fn serve_sync(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sender_cannot_take_every_place() {
+        // Addresses of their own, as other tests take places on loopback.
+        let busy: IpAddr = [10, 99, 0, 1].into();
+        let other: IpAddr = [10, 99, 0, 2].into();
+        let held: Vec<Shaking> = (0..PAIRING_HANDSHAKES_PER_SENDER)
+            .map(|_| handshake_place(busy).expect("a free place"))
+            .collect();
+        assert!(handshake_place(busy).is_none());
+        // Another device still gets in.
+        let theirs = handshake_place(other).expect("a place of its own");
+        drop(held);
+        assert!(handshake_place(busy).is_some());
+        drop(theirs);
+    }
 
     #[test]
     fn a_pin_keeps_saying_a_backup_did_not_merge_while_nothing_newer_came() {

@@ -429,7 +429,7 @@ fn refused(peer: SocketAddr, error: &VaultimeError) {
 }
 
 fn take(stream: TcpStream, peer: SocketAddr, local: &Arc<Local>) {
-    let Some(place) = host::handshake_place() else {
+    let Some(place) = host::handshake_place(peer.ip()) else {
         return;
     };
     let local = Arc::clone(local);
@@ -618,7 +618,8 @@ mod tests {
                     answered: ANSWERED,
                     tick: Some(TURN),
                     serve: Box::new(move |stream, _| {
-                        let place = host::handshake_place().unwrap();
+                        let sender = stream.peer_addr().unwrap().ip();
+                        let place = host::handshake_place(sender).unwrap();
                         let served = host::serve(stream, &serving, place);
                         sent.send(served.map_err(|error| error.user_message()))
                             .unwrap();

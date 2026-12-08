@@ -633,7 +633,8 @@ fn serve_locked(host: &Device, listener: &TcpListener) -> crate::error::Result<(
     TEST_KEY.set(None);
     secure_storage::lock_quietly(true);
     let (stream, _) = listener.accept().unwrap();
-    let served = host::serve(stream, &host.local, host::handshake_place().unwrap());
+    let place = host::handshake_place(host::test_sender()).unwrap();
+    let served = host::serve(stream, &host.local, place);
     secure_storage::lock_quietly(false);
     served
 }
@@ -729,7 +730,8 @@ fn an_answer_lets_in_only_the_guest_it_answered_and_only_once() {
     let serve = || {
         host.act();
         let (stream, _) = listener.accept().unwrap();
-        host::serve(stream, &host.local, host::handshake_place().unwrap())
+        let place = host::handshake_place(host::test_sender()).unwrap();
+        host::serve(stream, &host.local, place)
     };
     thread::scope(|scope| {
         // Another paired device that came by the guest's gate.
