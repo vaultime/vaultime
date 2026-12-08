@@ -75,7 +75,7 @@ Every day
 : A calendar of the year with a square for each day, brighter the more you played. A day counts the time the journal shows for it, games side by side once. Point at a day to see what you played, and click it to read that day in the journal.
 
 When you play
-: Your week by hour, so you can see whether you are a weekday evening or a weekend afternoon player.
+: Your week by hour, so you can see whether you are a weekday evening or a weekend afternoon player. Point at an hour, tap it, or move to it with the arrow keys to see its active time.
 
 Games
 : The eight games you played most that year, or of all time.

@@ -286,6 +286,15 @@ export const SAMPLE_POPUPS: SamplePopup[] = [
     placed: "pointer",
   },
   {
+    name: "an hour of the week",
+    path: "/stats",
+    text: "Longest streak",
+    sources: ["components/charts/WeekClock.tsx"],
+    // The last hour of Sunday, whose card stands at the right edge.
+    open: hover('[id^="week-clock-"]', "last"),
+    placed: "pointer",
+  },
+  {
     name: "a month of the year",
     path: "/stats",
     text: "Longest streak",
@@ -326,4 +335,4 @@ export const POPUP_PARTS = ["components/ui/dialog.tsx", "components/ui/dropdown-
 
 /** How a file draws a dialog, a menu or a chart's card, once for each. */
 export const POPUP_MARKS =
-  /<DialogContent\b|<DialogPrimitive\.Popup\b|<DropdownMenuContent\b|<MenuPrimitive\.Popup\b|<PlayCard\b|\bdata-layout-popup\b/g;
+  /<DialogContent\b|<DialogPrimitive\.Popup\b|<DropdownMenuContent\b|<MenuPrimitive\.Popup\b|<PlayCard\b|<ChartCard\b|\bdata-layout-popup\b/g;

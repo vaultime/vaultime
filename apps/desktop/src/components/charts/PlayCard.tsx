@@ -1,11 +1,25 @@
 // SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import type { CSSProperties } from "react";
+import type { CSSProperties, ReactNode } from "react";
 import { MINUTE_MS, PLAY_CARD_GAMES } from "@/lib/constants";
 import type { BucketPlay } from "@/lib/play-totals";
 import { formatHoursMinutes } from "@/lib/time";
 import { CARD_WIDTH_PX, gameTime, type GameLabel } from "./play-card";
+
+/** The card a chart shows beside what the pointer, a tap or the keyboard is on. */
+export function ChartCard({ style, children }: { style?: CSSProperties; children: ReactNode }) {
+  return (
+    <div
+      aria-hidden="true"
+      data-layout-popup
+      style={{ width: CARD_WIDTH_PX, ...style }}
+      className="pointer-events-none absolute z-20 rounded-xl border border-hairline bg-surface px-4 py-3 shadow-lg shadow-scrim/40"
+    >
+      {children}
+    </div>
+  );
+}
 
 /**
  * What was played in a day or a month, each game in its color with its
@@ -32,12 +46,7 @@ export function PlayCard({
   const shown = play?.games.slice(0, PLAY_CARD_GAMES) ?? [];
   const more = (play?.games.length ?? 0) - shown.length;
   return (
-    <div
-      aria-hidden="true"
-      data-layout-popup
-      style={{ width: CARD_WIDTH_PX, ...style }}
-      className="pointer-events-none absolute z-20 rounded-xl border border-hairline bg-surface px-4 py-3 shadow-lg shadow-scrim/40"
-    >
+    <ChartCard style={style}>
       <div className="text-xs font-medium text-faint">{label}</div>
       {!play || (playedMs ?? play.runtimeMs) <= 0 ? (
         <div className="mt-1.5 text-sm text-soft">Not played</div>
@@ -76,6 +85,6 @@ export function PlayCard({
         </>
       )}
       {hint && <div className="mt-2.5 border-t border-rule pt-2 text-xs text-faint">{hint}</div>}
-    </div>
+    </ChartCard>
   );
 }
