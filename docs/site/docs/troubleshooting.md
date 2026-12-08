@@ -88,7 +88,7 @@ Under Settings, Devices at home, the device says why it did not reach the comput
 - **Vaultime did not find the computer**: check that the computer is on, that Vaultime runs there and that no firewall keeps Vaultime out. Both clocks must show the right time, less than 15 minutes apart, as the ports change with the time. A computer that removed the device answers it no more: remove the computer on the device too and pair again.
 - **The computer answered but did not take the connection**: its firewall lets Vaultime hear the device but keeps the connection out.
 
-On a Linux computer with a firewall, open the ports from 49152 to 65535 for TCP and UDP to your network at home alone. With firewalld, for a network at home of 192.168.1.0/24, the range `ip route` names:
+On a Linux PC with a firewall, the computer or one paired with it, open the ports from 49152 to 65535 for TCP and UDP to your network at home alone, as a firewall lets in the answers to a message sent to the whole network only by such a rule. With firewalld, for a network at home of 192.168.1.0/24, the range `ip route` names:
 
 ```
 sudo firewall-cmd --permanent --zone=home --add-source=192.168.1.0/24

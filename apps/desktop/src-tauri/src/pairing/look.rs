@@ -20,7 +20,7 @@ use mio::net::UdpSocket;
 use mio::{Events, Interest, Poll, Registry, Token};
 
 use super::answer::{DATAGRAM_BYTES, from_home, passing};
-use super::find::{Answered, FindKey, Nonce, epoch_at};
+use super::find::{Answered, FindKey, Nonce, bind_dynamic, epoch_at};
 use super::net::{DISCARD_PORT, HomeNet, source_toward};
 use super::pins::KnownNet;
 use crate::constants::{
@@ -204,10 +204,11 @@ fn routes(
     straight
 }
 
-/// A socket that sends from `from`, broadcasts too, on a port of the
-/// system's choice, so no firewall asks whether it may take connections.
+/// A socket that sends from `from`, broadcasts too, on a random port of the
+/// dynamic range, so that the firewall rule for Vaultime lets in the
+/// answers to a broadcast, which a firewall relates to nothing it sent.
 fn sender(from: Ipv4Addr, token: Token, registry: &Registry) -> io::Result<UdpSocket> {
-    let socket = std::net::UdpSocket::bind((from, 0))?;
+    let socket = bind_dynamic(|port| std::net::UdpSocket::bind((from, port)))?;
     socket.set_broadcast(true)?;
     socket.set_nonblocking(true)?;
     let mut socket = UdpSocket::from_std(socket);

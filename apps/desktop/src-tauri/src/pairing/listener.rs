@@ -35,7 +35,7 @@ use super::wire::Key;
 use crate::constants::{
     PAIRING_ADDRESS_CHECK_SECS, PAIRING_ANSWERED_SECS, PAIRING_DYNAMIC_PORT_LOWEST, PAIRING_EVENTS,
     PAIRING_FIND_DATAGRAMS, PAIRING_GUEST_LISTEN_TICK_MS, PAIRING_LISTEN_TICK_MS,
-    PAIRING_LOG_EVERY_SECS, PAIRING_PORT_TRIES,
+    PAIRING_LOG_EVERY_SECS,
 };
 use crate::error::{Result, VaultimeError};
 
@@ -111,19 +111,9 @@ fn tick() -> Duration {
     if code_open() { TICK } else { GUEST_TICK }
 }
 
-/// Takes connections at `address` on a random port of the dynamic range,
-/// trying up to `PAIRING_PORT_TRIES` of them.
+/// Takes connections at `address` on a random port of the dynamic range.
 fn bind_free(address: Ipv4Addr) -> io::Result<std::net::TcpListener> {
-    let mut failed = io::Error::other("no port to try");
-    for _ in 0..PAIRING_PORT_TRIES {
-        let mut bytes = [0; 2];
-        getrandom::fill(&mut bytes).map_err(io::Error::other)?;
-        match std::net::TcpListener::bind((address, find::dynamic_port(bytes))) {
-            Ok(listener) => return Ok(listener),
-            Err(error) => failed = error,
-        }
-    }
-    Err(failed)
+    find::bind_dynamic(|port| std::net::TcpListener::bind((address, port)))
 }
 
 /// Takes connections for a code at `address`, on a new port, which the

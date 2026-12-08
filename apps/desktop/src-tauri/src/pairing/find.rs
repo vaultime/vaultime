@@ -43,6 +43,7 @@
 //!   in two, big-endian. The host lets a sync in only by the gate of an
 //!   answer it gave lately, once, so only its guest gets to its handshake.
 
+use std::io;
 use std::net::{Ipv4Addr, SocketAddrV4};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -53,6 +54,7 @@ use sha2::Sha256;
 use super::wire::{KEY_BYTES, Key};
 use crate::constants::{
     PAIRING_DYNAMIC_PORT_HIGHEST, PAIRING_DYNAMIC_PORT_LOWEST, PAIRING_FIND_EPOCH_SECS,
+    PAIRING_PORT_TRIES,
 };
 use crate::error::{Result, VaultimeError};
 
@@ -89,6 +91,23 @@ pub fn gate_nonce(gate: &Gate) -> Nonce {
 pub fn dynamic_port(bytes: [u8; 2]) -> u16 {
     let offset = u32::from(u16::from_be_bytes(bytes)) % PORT_SPAN;
     PAIRING_DYNAMIC_PORT_LOWEST + offset as u16
+}
+
+/// What `bind` makes of a random port of the dynamic range, trying up to
+/// `PAIRING_PORT_TRIES` of them, as Hyper-V and WSL reserve blocks of the
+/// range on Windows. A firewall rule for Vaultime opens that range alone,
+/// and Linux picks its own ports below it.
+pub fn bind_dynamic<T>(mut bind: impl FnMut(u16) -> io::Result<T>) -> io::Result<T> {
+    let mut failed = io::Error::other("no port to try");
+    for _ in 0..PAIRING_PORT_TRIES {
+        let mut bytes = [0; 2];
+        getrandom::fill(&mut bytes).map_err(io::Error::other)?;
+        match bind(dynamic_port(bytes)) {
+            Ok(bound) => return Ok(bound),
+            Err(error) => failed = error,
+        }
+    }
+    Err(failed)
 }
 
 /// The epoch at `now`. A clock before 1970 counts as the first.
@@ -471,6 +490,34 @@ mod tests {
                 .map(|epoch| other().port(epoch))
                 .collect::<Vec<_>>()
         );
+    }
+
+    #[test]
+    fn a_port_is_bound_in_the_dynamic_range_after_ports_that_fail() {
+        let tried = std::cell::RefCell::new(Vec::new());
+        let bound = bind_dynamic(|port| {
+            tried.borrow_mut().push(port);
+            if tried.borrow().len() < 3 {
+                Err(io::Error::other("reserved"))
+            } else {
+                Ok(port)
+            }
+        })
+        .unwrap();
+        let tried = tried.into_inner();
+        assert_eq!((tried.len(), tried.last()), (3, Some(&bound)));
+        assert!(
+            tried
+                .iter()
+                .all(|port| *port >= PAIRING_DYNAMIC_PORT_LOWEST)
+        );
+        let mut count = 0;
+        let failed = bind_dynamic(|_| -> io::Result<()> {
+            count += 1;
+            Err(io::Error::other("reserved"))
+        });
+        assert!(failed.is_err());
+        assert_eq!(count, PAIRING_PORT_TRIES);
     }
 
     #[test]
