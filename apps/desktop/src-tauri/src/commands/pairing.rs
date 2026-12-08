@@ -6,7 +6,9 @@
 //! its hosts. The core keeps the keys and talks to the other device, the
 //! page shows the code and the paired devices.
 
-use std::sync::Arc;
+use std::net::{Shutdown, TcpStream};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use base64::Engine;
@@ -148,7 +150,7 @@ fn join(
     addresses: &[String],
     pattern: Pattern,
     host: Option<&Key>,
-    psk: &Key,
+    (psk, id): (&Key, u64),
 ) -> Result<PairedDevice, VaultimeError> {
     // The network it reaches the host from is the first one it looks for
     // the host in, known by its router where the system tells it.
@@ -164,6 +166,7 @@ fn join(
         &dialable,
         Duration::from_secs(PAIRING_APPROVE_SECS + PAIRING_IDLE_SECS),
     )?;
+    note_stream(id, &stream)?;
     let met = reachable
         .iter()
         .find(|(address, _)| *address == dialed)
@@ -173,8 +176,102 @@ fn join(
     // tried too many, without a word to a device that may not know it.
     let channel = wire::dial(stream, &opening, &own, host, Some(psk))
         .map_err(|_| VaultimeError::Invalid(NOT_TAKEN.into()))?;
-    let pin = pair::ask(channel, &me, dialed, met, &local.app.app_dir, &*local.db)?;
+    let pin = pair::ask(
+        channel,
+        &me,
+        (dialed, met),
+        &local.app.app_dir,
+        &*local.db,
+        || accept(id),
+    )?;
     Ok(PairedDevice::from(&pin))
+}
+
+/// The join that runs on this device, until it accepted the computer.
+struct Joining {
+    /// Which join it is, so one that ends never frees the place of another.
+    id: u64,
+    /// A copy of the connection, which Cancel shuts.
+    stream: Option<TcpStream>,
+    cancelled: bool,
+    accepted: bool,
+}
+
+static JOINING: Mutex<Option<Joining>> = Mutex::new(None);
+static NEXT_JOIN: AtomicU64 = AtomicU64::new(1);
+
+fn joining() -> MutexGuard<'static, Option<Joining>> {
+    JOINING.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// What a device says when the player cancelled the pairing.
+const CANCELLED: &str = "You cancelled the pairing.";
+
+/// The join `id` while it was not cancelled.
+fn live(joining: &mut Option<Joining>, id: u64) -> Result<&mut Joining, VaultimeError> {
+    joining
+        .as_mut()
+        .filter(|joining| joining.id == id && !joining.cancelled)
+        .ok_or_else(|| VaultimeError::Invalid(CANCELLED.into()))
+}
+
+/// Keeps a copy of the connection of the join `id`, unless it was cancelled.
+fn note_stream(id: u64, stream: &wire::Timed) -> Result<(), VaultimeError> {
+    live(&mut joining(), id)?.stream = stream.try_clone().ok();
+    Ok(())
+}
+
+/// Lets the join `id` accept the computer, unless it was cancelled, after
+/// which Cancel no longer stops it.
+fn accept(id: u64) -> Result<(), VaultimeError> {
+    live(&mut joining(), id)?.accepted = true;
+    Ok(())
+}
+
+/// Ends the join of this device while it has not accepted the computer.
+/// False when it accepted already, so it pairs as the computer let it.
+#[tauri::command]
+pub fn pairing_cancel_join() -> bool {
+    let mut joining = joining();
+    let Some(join) = joining.as_mut() else {
+        return true;
+    };
+    if join.accepted {
+        return false;
+    }
+    join.cancelled = true;
+    if let Some(stream) = &join.stream {
+        let _ = stream.shutdown(Shutdown::Both);
+    }
+    true
+}
+
+/// Runs a join from its start to its end, one at a time, and frees its
+/// place after.
+fn joined(
+    work: impl FnOnce(u64) -> Result<PairedDevice, VaultimeError>,
+) -> Result<PairedDevice, VaultimeError> {
+    let id = NEXT_JOIN.fetch_add(1, Ordering::Relaxed);
+    {
+        let mut joining = joining();
+        if joining.as_ref().is_some_and(|joining| !joining.cancelled) {
+            return Err(VaultimeError::Invalid(
+                "This device pairs already. Wait for it or cancel it first.".into(),
+            ));
+        }
+        *joining = Some(Joining {
+            id,
+            stream: None,
+            cancelled: false,
+            accepted: false,
+        });
+    }
+    let result = work(id);
+    let mut joining = joining();
+    if joining.as_ref().is_some_and(|joining| joining.id == id) {
+        *joining = None;
+    }
+    result
 }
 
 /// Pairs with the PC whose QR code the camera read.
@@ -188,13 +285,15 @@ pub async fn pairing_join_scanned(
     let addresses: Vec<String> = code.addresses.iter().map(ToString::to_string).collect();
     let local = Arc::clone(&local);
     on_blocking_pool(move || {
-        join(
-            &local,
-            &addresses,
-            Pattern::Scanned,
-            Some(&code.host),
-            &code.secret,
-        )
+        joined(|id| {
+            join(
+                &local,
+                &addresses,
+                Pattern::Scanned,
+                Some(&code.host),
+                (&code.secret, id),
+            )
+        })
     })
     .await
 }
@@ -214,13 +313,15 @@ pub async fn pairing_join_typed(
     })?;
     let local = Arc::clone(&local);
     on_blocking_pool(move || {
-        join(
-            &local,
-            &[address.to_string()],
-            Pattern::Typed,
-            None,
-            &typed.psk(),
-        )
+        joined(|id| {
+            join(
+                &local,
+                &[address.to_string()],
+                Pattern::Typed,
+                None,
+                (&typed.psk(), id),
+            )
+        })
     })
     .await
 }

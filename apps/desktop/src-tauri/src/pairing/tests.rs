@@ -142,6 +142,17 @@ fn guest(
     app_dir: &Scratch,
     ledger: &FakeLedger,
 ) -> Result<pins::Pin> {
+    guest_accepting(address, (pattern, host, psk), app_dir, ledger, || Ok(()))
+}
+
+/// The same, with `accept` run before the guest accepts the host.
+fn guest_accepting(
+    address: SocketAddr,
+    (pattern, host, psk): (Pattern, Option<&Key>, &Key),
+    app_dir: &std::path::Path,
+    ledger: &FakeLedger,
+    accept: impl FnOnce() -> Result<()>,
+) -> Result<pins::Pin> {
     let stream = TcpStream::connect(address).unwrap();
     stream.set_read_timeout(Some(SOON)).unwrap();
     let opening = wire::Opening::pairing(pattern);
@@ -149,10 +160,10 @@ fn guest(
     pair::ask(
         channel,
         &introduction("phone", "phone-key"),
-        address,
-        None,
+        (address, None),
         app_dir,
         ledger,
+        accept,
     )
 }
 
@@ -809,4 +820,85 @@ fn a_device_pairs_only_from_a_network_at_home_it_can_look_in_again() {
         refused.user_message().contains("no network at home"),
         "{refused}"
     );
+}
+
+/// Opens a code on a host that serves one pairing in `host_dir` and lets a
+/// guest in `guest_dir` dial it, the player answering yes, with `accept`
+/// run before the guest accepts. Hands back how each side ended.
+fn pair_deciding(
+    host_dir: &Scratch,
+    guest_dir: &std::path::Path,
+    accept: impl FnOnce() -> Result<()>,
+) -> (Result<()>, Result<pins::Pin>) {
+    let (address, served) = host(host_dir, FakeLedger::default());
+    let shown = pair::open(
+        vec![address],
+        wire::public_of(&HOST_KEY),
+        introduction("pc", "pc-key"),
+    )
+    .unwrap();
+    let player = thread::spawn(|| {
+        let until = Instant::now() + SOON;
+        while Instant::now() < until {
+            if let Some(Status::Asking { .. }) = pair::status() {
+                pair::answer(true).unwrap();
+                // The first answer stands.
+                assert!(pair::answer(false).is_err());
+                return;
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+        panic!("the player was never asked");
+    });
+    let joined = guest_accepting(
+        address,
+        (Pattern::Scanned, Some(&shown.scan.host), &shown.scan.secret),
+        guest_dir,
+        &FakeLedger::default(),
+        accept,
+    );
+    player.join().unwrap();
+    (served.join().unwrap().0, joined)
+}
+
+#[test]
+fn first_answer_stands() {
+    let _turn = turn();
+    let (host_dir, guest_dir) = (folder("decided-host"), folder("decided-guest"));
+    let (served, joined) = pair_deciding(&host_dir, &guest_dir, || {
+        assert!(matches!(pair::status(), Some(Status::Welcoming { .. })));
+        Ok(())
+    });
+    served.unwrap();
+    joined.unwrap();
+    assert!(matches!(pair::status(), Some(Status::Paired { .. })));
+    pair::close();
+}
+
+#[test]
+fn close_or_cancel_pairs_neither() {
+    let _turn = turn();
+    for (name, cancels) in [("closed", false), ("cancelled", true)] {
+        let (host_dir, guest_dir) = (
+            folder(&format!("{name}-host")),
+            folder(&format!("{name}-guest")),
+        );
+        let (served, joined) = pair_deciding(&host_dir, &guest_dir, || {
+            if cancels {
+                return Err(crate::error::VaultimeError::Invalid("cancelled".into()));
+            }
+            // The player closes the dialog while the device pairs.
+            pair::close();
+            Ok(())
+        });
+        assert!(served.is_err() && joined.is_err(), "{name}");
+        assert_eq!(pins::load(&host_dir).unwrap().guests().count(), 0);
+        assert_eq!(pins::load(&guest_dir).unwrap().hosts().count(), 0);
+        if cancels {
+            assert_eq!(pair::status(), Some(Status::Ended { reason: End::Lost }));
+        } else {
+            assert_eq!(pair::status(), None);
+        }
+        pair::close();
+    }
 }

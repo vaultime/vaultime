@@ -119,6 +119,13 @@ describe("adding a device", () => {
     expect(screen.getByText(/could not prove/)).toBeTruthy();
   });
 
+  it("shows the pairing once let in", async () => {
+    renderDialog(() => ({ state: "welcoming", name: "Pixel 9" }));
+    fireEvent.click(screen.getByRole("button", { name: "Show the code" }));
+    expect(await screen.findByText("Pairing with Pixel 9")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Turn it away" })).toBeNull();
+  });
+
   it("offers no way to turn a device away once the player let it pair", async () => {
     const { onPaired } = renderDialog(() => ({ state: "asking", name: "Pixel 9", platform: "android", unproven: false }));
     fireEvent.click(screen.getByRole("button", { name: "Show the code" }));

@@ -31,13 +31,13 @@ const ENDED: Record<PairingEnd, string> = {
   expired: "The code ran out before a device paired with it.",
   turned_away: "You turned the device away.",
   known_device: `The device named this ${DEVICE} or a device Vaultime knows by other keys, so Vaultime turned it away.`,
-  lost: "The device stopped answering before it paired. Try again with a new code.",
+  lost: "The device stopped answering or stopped pairing before it paired. Try again with a new code.",
   busy: "A backup kept Vaultime busy until the device stopped waiting, so neither paired. Try again with a new code once it finished.",
   unreachable: `This ${DEVICE} could take no connections for the code, as when its address in your network changed. Show a new code.`,
 };
 
 /** States of a code the page keeps asking the core about. */
-const LIVE = new Set<PairingStatus["state"]>(["open", "asking"]);
+const LIVE = new Set<PairingStatus["state"]>(["open", "asking", "welcoming"]);
 
 /**
  * Shows the code a phone or another PC pairs with this one by, over the
@@ -187,7 +187,7 @@ function AddDeviceContent({
 
   const problem = error && <Notice tone="warning">{error}</Notice>;
 
-  if (status?.state === "asking" && allowed) {
+  if ((status?.state === "asking" && allowed) || status?.state === "welcoming") {
     return (
       <>
         <DialogHeader>

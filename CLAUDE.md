@@ -338,8 +338,10 @@ Core entities: `Game`, `GameAsset`, `Session`, `SessionEvent`, `Device`,
   handshakes are Noise from snow: IKpsk2 for the QR code, XXpsk1 for the
   typed code, so the PC shows its key only to a device that proved the
   code, IK for every sync, which the PC ends at the first message of a key
-  it gave no answer to. The typed code's 130 bits are the one deviation,
-  as Noise asks for 256 (`wire.rs`). Each side signs the handshake's hash
+  it gave no answer to. Each side decides once (`pair.rs`): the player's
+  first answer stands, a closed code turns the guest away until it
+  accepted, and the guest's Cancel counts until then. The typed code's 130
+  bits are the one deviation, as Noise asks for 256 (`wire.rs`). Each side signs the handshake's hash
   with every ledger key it holds (`ledger::claims`). A device whose id the
   other trusts keys for counts as it only with a signature by one of them,
   else it pairs with its keys left for the player to confirm and the host

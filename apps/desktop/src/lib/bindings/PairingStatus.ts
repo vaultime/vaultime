@@ -4,4 +4,4 @@ import type { PairingEnd } from "./PairingEnd";
 /**
  * How the code a host opened is going.
  */
-export type PairingStatus = { "state": "open" } | { "state": "asking", name: string, platform: string, unproven: boolean, } | { "state": "paired", name: string, } | { "state": "ended", reason: PairingEnd, };
+export type PairingStatus = { "state": "open" } | { "state": "asking", name: string, platform: string, unproven: boolean, } | { "state": "welcoming", name: string, } | { "state": "paired", name: string, } | { "state": "ended", reason: PairingEnd, };

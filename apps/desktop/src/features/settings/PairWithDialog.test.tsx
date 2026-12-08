@@ -9,6 +9,7 @@ import { PairWithDialog } from "./PairWithDialog";
 
 const core = vi.hoisted(() => ({
   pairingJoinTyped: vi.fn(async (): Promise<PairedDevice | undefined> => undefined),
+  pairingCancelJoin: vi.fn(async () => true),
 }));
 vi.mock("@/lib/tauri", async (original) => ({ ...(await original<object>()), ...core }));
 
@@ -45,14 +46,17 @@ describe("pairing with another PC", () => {
     expect(core.pairingJoinTyped).toHaveBeenCalledWith("192.168.1.20:41234", "7k2m 9qxa");
   });
 
-  it("still reports a pairing the computer finished after Cancel, as cancelled", async () => {
+  it("cancels a pairing", async () => {
     let finish: (device: PairedDevice) => void = () => {};
     core.pairingJoinTyped.mockReturnValue(new Promise((resolve) => (finish = resolve)));
+    core.pairingCancelJoin.mockResolvedValue(false);
     const onPaired = vi.fn();
     const { rerender } = render(<PairWithDialog open onOpenChange={vi.fn()} onPaired={onPaired} />);
     typeAndPair("192.168.1.20:41234", "7k2m 9qxa");
     expect(await screen.findByRole("status")).toBeTruthy();
+    expect(core.pairingCancelJoin).not.toHaveBeenCalled();
     rerender(<PairWithDialog open={false} onOpenChange={vi.fn()} onPaired={onPaired} />);
+    expect(core.pairingCancelJoin).toHaveBeenCalledOnce();
     finish(HOST);
     await waitFor(() => expect(onPaired).toHaveBeenCalledWith(HOST, true));
   });

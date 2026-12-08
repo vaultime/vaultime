@@ -10,6 +10,7 @@ const core = vi.hoisted(() => ({
   allowServer: vi.fn(async () => false),
   openAppSettings: vi.fn(async () => {}),
   pairingJoinTyped: vi.fn(async (): Promise<PairedDevice | undefined> => undefined),
+  pairingCancelJoin: vi.fn(async () => true),
 }));
 vi.mock("@/lib/tauri", async (original) => ({ ...(await original<object>()), ...core }));
 vi.mock("@/lib/platform", async (original) => ({ ...(await original<object>()), PHONE: true, DEVICE: "device", ANY_DEVICE: "device" }));

@@ -68,6 +68,8 @@ export function pairingIpc(cmd: string, args: Record<string, unknown>, mergePrev
         ? { state: "paired", name: MOCK_PHONE }
         : { state: "ended", reason: "turned_away" };
       return null;
+    case "pairing_cancel_join":
+      return true;
     case "pairing_close":
       status = null;
       return null;

@@ -224,6 +224,11 @@ export async function pairingClose(): Promise<void> {
   return invoke<void>("pairing_close");
 }
 
+/** Ends this device's pairing while it has not accepted the computer. False when it pairs anyway. */
+export async function pairingCancelJoin(): Promise<boolean> {
+  return invoke<boolean>("pairing_cancel_join");
+}
+
 /** Reads a pairing code in a camera frame of grey bytes as base64, `width` a row. */
 export async function pairingScanCode(luma: string, width: number): Promise<string | null> {
   return invoke<string | null>("pairing_scan_code", { luma, width });

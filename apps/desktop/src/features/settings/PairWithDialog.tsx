@@ -23,6 +23,7 @@ import { ANY_DEVICE, DEVICE, PHONE } from "@/lib/platform";
 import {
   allowServer,
   openAppSettings,
+  pairingCancelJoin,
   pairingJoinScanned,
   pairingJoinTyped,
   pairingScanCode,
@@ -67,12 +68,14 @@ function PairWith({
   onPaired: (device: PairedDevice, cancelled: boolean) => void;
 }) {
   const [step, setStep] = useState<Step>({ kind: PHONE ? "scan" : "type" });
-  // Cancel closes the dialog, but a computer that lets the device in still pairs it.
+  // Cancel ends the pairing until this device accepted the computer, after
+  // which it pairs as the computer let it.
   const cancelled = useRef(false);
   useEffect(() => {
     cancelled.current = false;
     return () => {
       cancelled.current = true;
+      void pairingCancelJoin().catch(() => {});
     };
   }, []);
   const [hint, setHint] = useState<string | null>(null);

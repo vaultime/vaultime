@@ -5,7 +5,9 @@
 //! introduces itself, the player lets it in on the host, the host
 //! introduces itself back and the guest accepts it. The host pins the guest
 //! and says so, and only then does the guest pin the host, as a pin only
-//! the side that listens keeps costs nothing. Each side signs the handshake
+//! the side that listens keeps costs nothing. Each side decides once:
+//! the guest's Cancel counts until it accepts, the host's closed code until
+//! the guest accepted, and the player's first answer stands. Each side signs the handshake
 //! with its ledger keys. A device whose id the other trusts keys for counts
 //! as that device only with a signature by one of them, else it pairs with
 //! its keys left for the player to confirm, never in place of a device
@@ -39,6 +41,8 @@ const WELCOME: u8 = 2;
 const TURNED_AWAY: u8 = 3;
 const ACCEPTED: u8 = 4;
 const KEPT: u8 = 5;
+/// What a device that turns the other away as known by other keys says.
+const KNOWN_REASON: &[u8] = b"known device";
 /// What a host that turns a guest away because its ledger stayed busy says.
 const BUSY_REASON: &[u8] = b"busy";
 /// What a host that turns a guest away because its ledger failed says.
@@ -133,6 +137,11 @@ pub enum Status {
         platform: String,
         unproven: bool,
     },
+    /// The player let the device in, and it pairs unless it stops before
+    /// it confirmed, or the player closes the code before it accepted.
+    Welcoming {
+        name: String,
+    },
     Paired {
         name: String,
     },
@@ -149,7 +158,8 @@ pub enum End {
     TurnedAway,
     /// The device is this one or known here by other keys.
     KnownDevice,
-    /// The device stopped answering after the player let it in.
+    /// The device stopped answering or stopped pairing after the player let
+    /// it in.
     Lost,
     /// A backup held the ledger longer than the device would wait to be let
     /// in, so neither pinned the other.
@@ -243,6 +253,12 @@ pub fn answer(allow: bool) -> Result<()> {
         .as_mut()
         .filter(|open| matches!(open.status, Status::Asking { .. }))
         .ok_or_else(|| VaultimeError::Invalid("No device waits to pair.".into()))?;
+    // The first answer stands, so a no after a yes changes nothing.
+    if open.answer.is_some() {
+        return Err(VaultimeError::Invalid(
+            "You answered this device already.".into(),
+        ));
+    }
     open.answer = Some(allow);
     ANSWERED.notify_all();
     Ok(())
@@ -377,7 +393,7 @@ pub fn serve<S: Read + Write>(
                 reason: End::KnownDevice,
             };
             drop(guard);
-            return channel.send(TURNED_AWAY, b"known device");
+            return channel.send(TURNED_AWAY, KNOWN_REASON);
         };
         open.status = Status::Asking {
             name: guest.name.clone(),
@@ -395,9 +411,15 @@ pub fn serve<S: Read + Write>(
         );
         return channel.send(TURNED_AWAY, b"turned away");
     }
+    set_status(
+        code,
+        Status::Welcoming {
+            name: guest.name.clone(),
+        },
+    );
     // From the player's yes on, every way out ends the code, so the page
     // never waits on a device that is gone.
-    let welcomed = welcome(&mut channel, &me, &guest, stands, app_dir, ledger);
+    let welcomed = welcome(&mut channel, &me, &guest, code, app_dir, ledger);
     set_status(
         code,
         match &welcomed {
@@ -415,30 +437,50 @@ pub fn serve<S: Read + Write>(
 }
 
 /// Introduces the host to the guest the player let in, and pins it once it
-/// accepts, trusting its keys as far as `stands` lets it. False when the
-/// guest turned the host away. A ledger that stays busy until the guest
-/// would stop waiting fails it before either pins.
+/// accepts, trusting its keys as far as its standing lets it, while the
+/// code stays open. False when the guest turned the host away as known by
+/// other keys. A ledger that stays busy until the guest would stop waiting
+/// fails it before either pins.
 fn welcome<S: Read + Write>(
     channel: &mut Channel<S>,
     me: &Introduction,
     guest: &Introduction,
-    stands: Option<Standing>,
+    code: u64,
     app_dir: &Path,
     ledger: &dyn Ledger,
 ) -> Result<bool> {
     let mine = proven(me, Side::Host, channel, ledger)?;
     channel.send(WELCOME, &json(&mine))?;
-    match channel.receive()?.0 {
-        ACCEPTED => {}
-        TURNED_AWAY => return Ok(false),
+    match channel.receive()? {
+        (ACCEPTED, _) => {}
+        (TURNED_AWAY, reason) if reason == KNOWN_REASON => return Ok(false),
+        (TURNED_AWAY, _) => {
+            return Err(VaultimeError::Invalid(
+                "The other device stopped pairing.".into(),
+            ));
+        }
         _ => {
             return Err(VaultimeError::Invalid(
                 "The other device sent no answer.".into(),
             ));
         }
     }
+    // A code the player closed meanwhile turns the device away, the last
+    // moment before either side keeps anything.
+    if open_code().as_ref().is_none_or(|open| open.code != code) {
+        let _ = channel.send(TURNED_AWAY, b"turned away");
+        return Err(VaultimeError::Invalid(
+            "You closed the code before the device paired.".into(),
+        ));
+    }
+    // Weighed again, as a merge while the player decided may have brought
+    // keys for the id it names.
+    let Some(stands) = claim(me, guest, Side::Guest, channel, app_dir, ledger)? else {
+        let _ = channel.send(TURNED_AWAY, KNOWN_REASON);
+        return Ok(false);
+    };
     let until = Instant::now() + Duration::from_secs(PAIRING_KEEP_SECS);
-    let trusted = if stands.is_some_and(Standing::trusts) {
+    let trusted = if stands.trusts() {
         ledger.trust(
             &guest.device_id,
             &guest.ledger_keys.iter().cloned().collect(),
@@ -507,14 +549,16 @@ fn pin_of(role: Role, other: &Introduction, key: &Key) -> Pin {
 
 /// Pairs as the guest over a channel that finished its handshake to the
 /// host at `dialed` from the network `met`, and pins the host once the host
-/// pinned this device. Returns the host's pin.
+/// pinned this device. `accept` runs right before the guest accepts the
+/// host, and its error, like the player's Cancel, ends the pairing there.
+/// Returns the host's pin.
 pub fn ask<S: Read + Write>(
     mut channel: Channel<S>,
     me: &Introduction,
-    dialed: SocketAddr,
-    met: Option<KnownNet>,
+    (dialed, met): (SocketAddr, Option<KnownNet>),
     app_dir: &Path,
     ledger: &dyn Ledger,
+    accept: impl FnOnce() -> Result<()>,
 ) -> Result<Pin> {
     let mine = proven(me, Side::Guest, &channel, ledger)?;
     channel.send(ASK, &json(&mine))?;
@@ -532,12 +576,16 @@ pub fn ask<S: Read + Write>(
         }
     };
     let Some(stands) = claim(me, &host, Side::Host, &channel, app_dir, ledger)? else {
-        let _ = channel.send(TURNED_AWAY, b"known device");
+        let _ = channel.send(TURNED_AWAY, KNOWN_REASON);
         return Err(VaultimeError::Invalid(
             "That computer is known here by other keys, so this device does not pair with it."
                 .into(),
         ));
     };
+    if let Err(error) = accept() {
+        let _ = channel.send(TURNED_AWAY, b"stopped");
+        return Err(error);
+    }
     channel.send(ACCEPTED, &[])?;
     match channel.receive()? {
         (KEPT, _) => {}
