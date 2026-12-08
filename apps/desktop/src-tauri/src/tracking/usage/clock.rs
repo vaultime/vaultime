@@ -4,12 +4,19 @@
 //! The phone's clock as a read of the usage history needs it. Android moves
 //! its whole stored usage history by the difference whenever the clock is set
 //! while the phone runs, and nothing across a restart, so a read tells how
-//! far by when the phone started on its clock.
+//! far by when the phone started on its clock, and across restarts by the
+//! phone's clock log.
 
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use log::warn;
 use rusqlite::{Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
-use crate::constants::{USAGE_CLOCK_SET_MS, USAGE_READ_CLOCK_SETTING};
+use crate::constants::{
+    USAGE_CLOCK_LIMIT_MS, USAGE_CLOCK_LOG_LINE_END, USAGE_CLOCK_SET_MS, USAGE_READ_CLOCK_SETTING,
+};
 use crate::db::repo::settings;
 use crate::error::{Result, VaultimeError};
 
@@ -36,9 +43,9 @@ impl PhoneClock {
 
     /// How far the clock was set since `earlier`, as far as Android moved
     /// its stored history: nothing for a change Android leaves alone. None
-    /// when the phone started again since, as nothing tells how far then.
-    pub(super) fn set_since(self, earlier: Self) -> Option<i64> {
-        self.moved_since(earlier).map(|set| {
+    /// when `log` cannot tell, see `moved_since`.
+    pub fn set_since(self, earlier: Self, log: &ClockLog) -> Option<i64> {
+        self.moved_since(earlier, log).map(|set| {
             if set.abs() > USAGE_CLOCK_SET_MS {
                 set
             } else {
@@ -48,10 +55,270 @@ impl PhoneClock {
     }
 
     /// How far Android moved what it recorded while the clock was
-    /// `earlier`: every change since, as it applies each in turn. None when
-    /// the phone started again since.
-    pub(super) fn moved_since(self, earlier: Self) -> Option<i64> {
-        (self.boot == earlier.boot).then(|| self.started_ms.saturating_sub(earlier.started_ms))
+    /// `earlier`: every change since, as it applies each in turn. Within one
+    /// start of the phone that is the change of the clock. Across restarts
+    /// it is, from `log`, the change in `earlier`'s start up to its end and
+    /// in each later start from its beginning, as Android never applies the
+    /// jump between two starts. None when the log does not follow every
+    /// start since without a break, and when `earlier` may have run in
+    /// another start under its count than the newest, see
+    /// `ClockLog::in_newest_start`.
+    pub fn moved_since(self, earlier: Self, log: &ClockLog) -> Option<i64> {
+        if !log.in_newest_start(earlier) {
+            return None;
+        }
+        if self.boot == earlier.boot {
+            return Some(self.started_ms.saturating_sub(earlier.started_ms));
+        }
+        let boots = log.followed(self);
+        let at = boots.iter().position(|boot| boot.boot == earlier.boot)?;
+        let mut moved = boots[at].last_ms(self).saturating_sub(earlier.started_ms);
+        for boot in &boots[at + 1..] {
+            moved = moved.saturating_add(boot.last_ms(self).saturating_sub(boot.first_ms()?));
+        }
+        Some(moved)
+    }
+}
+
+/// What noted a line of the phone's clock log.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Noted {
+    /// The phone started, so Android counts in this clock from its start.
+    Start,
+    /// The clock was set, a moment before the line.
+    Set,
+    /// Vaultime found the clock changed since the line before, at a moment
+    /// it cannot tell, or noted the first clock of a start it missed.
+    Seen,
+    /// As `Seen`, after Vaultime was stopped, so it heard no set since the
+    /// line before even where the clock shows no change.
+    Stopped,
+}
+
+impl Noted {
+    /// The names the phone writes, the same as in `ClockLog.kt`.
+    const NAMES: [(&str, Self); 4] = [
+        ("start", Self::Start),
+        ("set", Self::Set),
+        ("seen", Self::Seen),
+        ("stopped", Self::Stopped),
+    ];
+}
+
+/// One line of the clock log: what noted it, the phone's clock then and how
+/// long after the phone's start, in milliseconds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ClockLine {
+    noted: Noted,
+    clock: PhoneClock,
+    since_boot_ms: i64,
+}
+
+impl ClockLine {
+    /// The line `line` holds, its parts split at each space as `ClockLog.kt`
+    /// splits them, None for one cut short before its end mark, or with a
+    /// negative count of starts or time since the start, or with a clock or
+    /// a time since the start past `USAGE_CLOCK_LIMIT_MS`.
+    fn parse(line: &str) -> Option<Self> {
+        let mut parts = line.split(' ');
+        let name = parts.next()?;
+        let noted = Noted::NAMES.iter().find(|(known, _)| *known == name)?.1;
+        let mut number = || parts.next()?.parse::<i64>().ok();
+        let (boot, started_ms, since_boot_ms) = (number()?, number()?, number()?);
+        let ends = parts.next() == Some(USAGE_CLOCK_LOG_LINE_END) && parts.next().is_none();
+        let sound = boot >= 0
+            && (0..=USAGE_CLOCK_LIMIT_MS).contains(&since_boot_ms)
+            && (-USAGE_CLOCK_LIMIT_MS..=USAGE_CLOCK_LIMIT_MS).contains(&started_ms);
+        (ends && sound).then_some(Self {
+            noted,
+            clock: PhoneClock { boot, started_ms },
+            since_boot_ms,
+        })
+    }
+
+    /// When it was written, by the clock then.
+    fn at_ms(&self) -> i64 {
+        self.clock.started_ms.saturating_add(self.since_boot_ms)
+    }
+}
+
+/// The phone's clock log, `clock-log` in the data folder, which the phone
+/// writes as it starts, as its clock is set and as Vaultime looks at the
+/// clock, see `ClockLog.kt`. It tells how far Android moved its usage
+/// history across restarts.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ClockLog {
+    /// Its lines after the last one that does not read, in the order the
+    /// phone wrote them, as a broken line may have been a set.
+    lines: Vec<ClockLine>,
+}
+
+impl ClockLog {
+    /// The log `text` holds, its lines split at each line feed as
+    /// `ClockLog.kt` splits them, empty ones left out.
+    pub fn parse(text: &str) -> Self {
+        let mut lines = Vec::new();
+        for line in text.split('\n').filter(|line| !line.is_empty()) {
+            match ClockLine::parse(line) {
+                Some(line) => lines.push(line),
+                None => lines.clear(),
+            }
+        }
+        Self { lines }
+    }
+
+    /// The log at `path`, an empty one where there is none. One that does
+    /// not read is said in the log and counts as empty. A line with bytes
+    /// that are no UTF-8 is a broken line, as `ClockLog.kt` reads it.
+    pub fn read(path: &Path) -> Self {
+        match std::fs::read(path) {
+            Ok(bytes) => Self::parse(&String::from_utf8_lossy(&bytes)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Self::default(),
+            Err(error) => {
+                warn!("the clock log {} did not read: {error}", path.display());
+                Self::default()
+            }
+        }
+    }
+
+    /// Its lines of the phone's count of starts `boot`, in the order written.
+    fn lines_of(&self, boot: i64) -> Vec<&ClockLine> {
+        self.lines
+            .iter()
+            .filter(|line| line.clock.boot == boot)
+            .collect()
+    }
+
+    /// Whether `clock` ran in the newest start under its count, as far as
+    /// the log tells: always where the count holds one start, else only
+    /// where a line of its newest start notes that clock, give or take a
+    /// change Android leaves alone, and no line of an earlier one does, see
+    /// `Started::doubtful`. Each read notes a clock that changed.
+    fn in_newest_start(&self, clock: PhoneClock) -> bool {
+        let started = Started::of(clock.boot, self.lines_of(clock.boot));
+        let notes = |started_ms: i64| {
+            started_ms.abs_diff(clock.started_ms) <= USAGE_CLOCK_SET_MS.unsigned_abs()
+        };
+        !started.doubtful
+            || started
+                .lines
+                .iter()
+                .any(|line| notes(line.clock.started_ms))
+                && !started.earlier.iter().any(|&started_ms| notes(started_ms))
+    }
+
+    /// The newest clock it notes in the phone's start `boot`.
+    pub fn newest_in(&self, boot: i64) -> Option<PhoneClock> {
+        self.lines
+            .iter()
+            .rev()
+            .find(|line| line.clock.boot == boot)
+            .map(|line| line.clock)
+    }
+
+    /// The starts of the phone it follows without a break up to `now`'s,
+    /// oldest first. A start before one counts only when that one's lines
+    /// begin with the phone's start, as else a set before them is unknown,
+    /// and so does the end of the start before. A start whose clock began
+    /// before the last line of the one before is a break too, as a clock
+    /// that went back across a restart, like one whose chip lost power,
+    /// leaves Android's history out of order, and so is a count that holds
+    /// more than one start, which hides how they followed one another.
+    fn followed(&self, now: PhoneClock) -> Vec<Started<'_>> {
+        let mut by_boot: BTreeMap<i64, Vec<&ClockLine>> = BTreeMap::new();
+        for line in &self.lines {
+            by_boot.entry(line.clock.boot).or_default().push(line);
+        }
+        let lines = by_boot.remove(&now.boot).unwrap_or_default();
+        let mut boots = vec![Started::of(now.boot, lines)];
+        while let Some(earliest) = boots
+            .last()
+            .filter(|boot| boot.from_start && !boot.doubtful)
+        {
+            let Some(lines) = by_boot.remove(&(earliest.boot - 1)) else {
+                break;
+            };
+            let began = earliest.lines[0].clock.started_ms;
+            if lines.last().is_some_and(|last| began < last.at_ms()) {
+                break;
+            }
+            boots.push(Started::of(earliest.boot - 1, lines));
+        }
+        boots.reverse();
+        boots
+    }
+}
+
+/// One start of the phone as the clock log follows it.
+#[derive(Debug)]
+struct Started<'a> {
+    boot: i64,
+    /// The lines of the newest start under its count.
+    lines: Vec<&'a ClockLine>,
+    /// Whether its lines begin with the phone's start, so the clock Android
+    /// counted in from it is known. A set right after the start line that
+    /// changes the clock no more than Android leaves alone, as automatic
+    /// time does after most starts, notes no set, so it changes nothing.
+    from_start: bool,
+    /// Whether its count holds more than one start, as a phone that did not
+    /// count a start leaves: a start line after the first line of the count,
+    /// or a time since the start that goes back. Android counts each start
+    /// once, so nothing tells in which of them a clock of the count ran, nor
+    /// where on the phone's timeline its play lies.
+    doubtful: bool,
+    /// The clocks the lines of its earlier starts under the count note.
+    earlier: Vec<i64>,
+}
+
+impl<'a> Started<'a> {
+    /// The start `boot` from the lines of its count, in the order written.
+    fn of(boot: i64, lines: Vec<&'a ClockLine>) -> Self {
+        let mut starts: Vec<Vec<&ClockLine>> = Vec::new();
+        for line in lines {
+            match starts.last_mut() {
+                Some(start)
+                    if line.noted != Noted::Start
+                        && start
+                            .last()
+                            .is_some_and(|before| line.since_boot_ms >= before.since_boot_ms) =>
+                {
+                    start.push(line);
+                }
+                _ => starts.push(vec![line]),
+            }
+        }
+        let lines = starts.pop().unwrap_or_default();
+        let from_start = lines
+            .first()
+            .is_some_and(|first| first.noted == Noted::Start);
+        Self {
+            boot,
+            lines,
+            from_start,
+            doubtful: !starts.is_empty(),
+            earlier: starts
+                .iter()
+                .flatten()
+                .map(|line| line.clock.started_ms)
+                .collect(),
+        }
+    }
+
+    /// The clock Android counted in from its beginning, where its lines
+    /// begin with it.
+    fn first_ms(&self) -> Option<i64> {
+        self.from_start.then(|| self.lines[0].clock.started_ms)
+    }
+
+    /// Its last clock: `now`'s for the start the phone runs in, else its
+    /// last line's.
+    fn last_ms(&self, now: PhoneClock) -> i64 {
+        if self.boot == now.boot {
+            return now.started_ms;
+        }
+        self.lines
+            .last()
+            .map_or(now.started_ms, |line| line.clock.started_ms)
     }
 }
 
@@ -88,13 +355,30 @@ mod tests {
     use super::*;
 
     const START: i64 = 1_796_000_000_000;
+    const HOUR: i64 = 3_600_000;
+    const DAY: i64 = 24 * HOUR;
+    /// When the phone started again as its start 8, by its clock then.
+    const RESTART: i64 = START + 5 * HOUR;
+
+    fn log(lines: &[String]) -> ClockLog {
+        ClockLog::parse(&lines.join("\n"))
+    }
+
+    fn line(name: &str, boot: i64, started_ms: i64) -> String {
+        format!("{name} {boot} {started_ms} 60000 .")
+    }
+
+    fn clock(boot: i64, started_ms: i64) -> PhoneClock {
+        PhoneClock { boot, started_ms }
+    }
 
     #[test]
     fn follows_a_set_clock_within_one_start_only() {
         let clock = PhoneClock::new(7, START + 5_000, 5_000);
         assert_eq!(clock.started_ms, START);
+        let none = ClockLog::default();
         let later = |boot, wall_ms, since_boot_ms| {
-            PhoneClock::new(boot, wall_ms, since_boot_ms).set_since(clock)
+            PhoneClock::new(boot, wall_ms, since_boot_ms).set_since(clock, &none)
         };
         assert_eq!(later(7, START + 65_000, 65_000), Some(0), "no change");
         assert_eq!(
@@ -107,10 +391,241 @@ mod tests {
         assert_eq!(later(8, START + 9_000_000, 1_000), None, "a restart");
 
         // What Android recorded moves by every change, small ones included.
-        let moved = |boot, started_ms| PhoneClock { boot, started_ms }.moved_since(clock);
+        let moved = |boot, started_ms| PhoneClock { boot, started_ms }.moved_since(clock, &none);
         assert_eq!(moved(7, START + 1_500), Some(1_500));
         assert_eq!(moved(7, START - 3_600_000), Some(-3_600_000));
         assert_eq!(moved(8, START), None, "a restart");
+    }
+
+    #[test]
+    fn restart_moves_nothing() {
+        // Set an hour back before the read, then started again.
+        let lines = log(&[
+            line("start", 7, START),
+            line("set", 7, START - HOUR),
+            line("start", 8, RESTART),
+        ]);
+        let now = clock(8, RESTART);
+        assert_eq!(now.moved_since(clock(7, START - HOUR), &lines), Some(0));
+        assert_eq!(now.set_since(clock(7, START - HOUR), &lines), Some(0));
+    }
+
+    #[test]
+    fn sets_around_restart_count() {
+        let read = clock(7, START);
+        // A day ahead after the read, then started again.
+        let mut lines = vec![
+            line("start", 7, START),
+            line("set", 7, START + DAY),
+            line("start", 8, RESTART + DAY),
+        ];
+        let now = clock(8, RESTART + DAY);
+        assert_eq!(now.moved_since(read, &log(&lines)), Some(DAY));
+        // And back by a day once it runs again.
+        lines.push(line("set", 8, RESTART));
+        let now = clock(8, RESTART);
+        assert_eq!(now.moved_since(read, &log(&lines)), Some(0));
+        assert_eq!(
+            now.moved_since(clock(8, RESTART + DAY), &log(&lines)),
+            Some(-DAY)
+        );
+    }
+
+    #[test]
+    fn two_restarts_add_up() {
+        let lines = log(&[
+            line("start", 7, START),
+            line("set", 7, START + DAY),
+            line("start", 8, RESTART + DAY),
+            line("seen", 8, RESTART + DAY + HOUR),
+            line("start", 9, RESTART + 2 * DAY),
+            line("set", 9, RESTART + 2 * DAY - 2 * HOUR),
+        ]);
+        let now = clock(9, RESTART + 2 * DAY - 2 * HOUR);
+        assert_eq!(
+            now.moved_since(clock(7, START), &lines),
+            Some(DAY + HOUR - 2 * HOUR)
+        );
+        assert_eq!(
+            now.moved_since(clock(8, RESTART + DAY), &lines),
+            Some(HOUR - 2 * HOUR)
+        );
+        // The log has no line of what it may not have heard yet.
+        assert_eq!(
+            clock(9, RESTART + 2 * DAY).moved_since(clock(7, START + DAY), &lines),
+            Some(HOUR)
+        );
+    }
+
+    #[test]
+    fn gap_in_log_tells_nothing() {
+        let read = clock(7, START);
+        let now = clock(9, RESTART);
+        let missing = log(&[line("start", 7, START), line("start", 9, RESTART)]);
+        assert_eq!(
+            now.moved_since(read, &missing),
+            None,
+            "a start without lines"
+        );
+        // Seen first, as after Vaultime was stopped when the phone started.
+        let seen = log(&[
+            line("start", 7, START),
+            line("seen", 8, RESTART - DAY),
+            line("start", 9, RESTART),
+        ]);
+        assert_eq!(now.moved_since(read, &seen), None);
+        assert_eq!(
+            now.moved_since(clock(8, RESTART - 2 * DAY), &seen),
+            Some(DAY)
+        );
+        // A clock that began before the last line of the start before, as
+        // when its chip lost power and automatic time set it right after.
+        let behind = log(&[
+            line("start", 7, START),
+            line("start", 8, START - 30 * DAY),
+            line("set", 8, RESTART),
+        ]);
+        assert_eq!(clock(8, RESTART).moved_since(read, &behind), None);
+        // A broken line may have been a set.
+        let broken = log(&[
+            line("start", 7, START),
+            "set 7".into(),
+            line("start", 8, RESTART),
+        ]);
+        assert_eq!(clock(8, RESTART).moved_since(read, &broken), None);
+        assert_eq!(clock(6, START).moved_since(read, &broken), None);
+    }
+
+    #[test]
+    fn uncounted_start_breaks_follow() {
+        // Started again at RESTART without counting it, so a second start
+        // line notes the same count.
+        let twice = log(&[line("start", 7, START), line("start", 7, RESTART)]);
+        let now = clock(7, RESTART);
+        assert_eq!(now.moved_since(clock(7, START), &twice), None);
+        assert_eq!(now.set_since(clock(7, START), &twice), None);
+        // Within the newest start the clock follows as before.
+        let later = clock(7, RESTART + HOUR);
+        assert_eq!(later.moved_since(clock(7, RESTART), &twice), Some(HOUR));
+        // Its time since the start going back says the same.
+        let back = log(&[line("start", 7, START), format!("seen 7 {RESTART} 30000 .")]);
+        assert_eq!(now.moved_since(clock(7, START), &back), None);
+        assert_eq!(later.moved_since(clock(7, RESTART), &back), Some(HOUR));
+        // A clock of both starts tells nothing.
+        let same = log(&[line("start", 7, START), line("start", 7, START + 1_000)]);
+        assert_eq!(clock(7, START).moved_since(clock(7, START), &same), None);
+        // A later count follows only the newest start of it, and nothing
+        // before it.
+        let counted = log(&[
+            line("start", 6, START - DAY),
+            line("start", 7, START),
+            line("start", 7, RESTART),
+            line("start", 8, RESTART + DAY),
+        ]);
+        let next = clock(8, RESTART + DAY);
+        assert_eq!(next.moved_since(clock(7, RESTART), &counted), Some(0));
+        assert_eq!(next.moved_since(clock(7, START), &counted), None);
+        assert_eq!(next.moved_since(clock(6, START - DAY), &counted), None);
+    }
+
+    #[test]
+    fn small_changes_across_restart() {
+        let lines = |set: i64| {
+            log(&[
+                line("start", 7, START),
+                line("set", 7, START + set),
+                line("start", 8, RESTART),
+            ])
+        };
+        let now = clock(8, RESTART);
+        assert_eq!(now.set_since(clock(7, START), &lines(1_500)), Some(0));
+        assert_eq!(now.set_since(clock(7, START), &lines(3_000)), Some(3_000));
+        assert_eq!(now.moved_since(clock(7, START), &lines(1_500)), Some(1_500));
+        // Automatic time right after a start breaks nothing.
+        let timed = log(&[
+            line("start", 7, START),
+            line("start", 8, RESTART),
+            line("set", 8, RESTART + 400),
+        ]);
+        assert_eq!(
+            clock(8, RESTART + 400).moved_since(clock(7, START), &timed),
+            Some(400)
+        );
+    }
+
+    #[test]
+    fn reads_the_lines_the_phone_writes() {
+        let text = format!(
+            "{}\n\nstart 8 {RESTART} 1 . extra\n{}\n",
+            line("start", 7, START),
+            line("stopped", 8, RESTART)
+        );
+        let read = ClockLog::parse(&text);
+        assert_eq!(read.newest_in(8), Some(clock(8, RESTART)));
+        assert_eq!(read.newest_in(7), None, "only what follows a broken line");
+        // A line cut in its last number, numbers no phone writes, and lines
+        // `ClockLog.kt` splits otherwise.
+        for broken in [
+            format!("set 7 {START} 6000"),
+            format!("set -1 {START} 6000 ."),
+            format!("set 7 {START} -6000 ."),
+            format!("set 7 {} 6000 .", i64::MAX),
+            format!("set 7 {} 6000 .", -USAGE_CLOCK_LIMIT_MS - 1),
+            format!("set 7 {START} {} .", USAGE_CLOCK_LIMIT_MS + 1),
+            format!("set 7  {START} 6000 ."),
+            format!("set 7 {START} 6000 .\r\n"),
+        ] {
+            let text = format!("{}\n{broken}", line("start", 7, START));
+            assert_eq!(ClockLog::parse(&text).newest_in(7), None, "{broken}");
+        }
+        assert_eq!(
+            ClockLog::parse(&line("seen", 7, START)).newest_in(7),
+            Some(clock(7, START))
+        );
+        let dir = crate::test_support::scratch("clock-log");
+        assert_eq!(ClockLog::read(&dir.join("missing")), ClockLog::default());
+        // A garbled byte breaks its line and drops the lines before it, as
+        // any broken line does, and the lines after it still read.
+        let garbled = [
+            line("start", 7, START).into_bytes(),
+            b"\nset 7 1\xff2 6000 .\n".to_vec(),
+            line("stopped", 8, RESTART).into_bytes(),
+        ]
+        .concat();
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("garbled"), garbled).unwrap();
+        let read = ClockLog::read(&dir.join("garbled"));
+        assert_eq!(
+            (read.newest_in(7), read.newest_in(8)),
+            (None, Some(clock(8, RESTART)))
+        );
+
+        // The names and the file `ClockLog.kt` writes, which builds for Android only.
+        let kotlin = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("gen/android/app/src/main/java/org/vaultime/app/ClockLog.kt"),
+        )
+        .unwrap();
+        assert!(kotlin.contains(&format!(
+            "const val FILE = \"{}\"",
+            crate::constants::USAGE_CLOCK_LOG_FILE
+        )));
+        assert!(kotlin.contains(&format!(
+            "const val LINE_END = \"{USAGE_CLOCK_LOG_LINE_END}\""
+        )));
+        let limit = kotlin
+            .split("const val CLOCK_LIMIT_MS = ")
+            .nth(1)
+            .and_then(|rest| rest.split('L').next())
+            .map(|digits| digits.replace('_', ""));
+        assert_eq!(limit, Some(USAGE_CLOCK_LIMIT_MS.to_string()));
+        for (name, _) in Noted::NAMES {
+            let constant = name.to_uppercase();
+            assert!(
+                kotlin.contains(&format!("const val {constant} = \"{name}\"")),
+                "{name}"
+            );
+        }
     }
 
     #[test]

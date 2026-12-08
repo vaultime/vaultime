@@ -368,6 +368,18 @@ pub const USAGE_READ_CLOCK_SETTING: &str = "usage_read_clock";
 /// only for a larger one. Same as `CLOCK_SET_MS` in `PhoneClock.kt`, which
 /// the journal worker follows the clock with.
 pub const USAGE_CLOCK_SET_MS: i64 = 2_000;
+/// File in the data folder where the phone notes its starts and the sets of
+/// its clock. Same as `FILE` in `ClockLog.kt`.
+pub const USAGE_CLOCK_LOG_FILE: &str = "clock-log";
+/// The mark each line of the clock log ends with, so a line a write cut
+/// short never reads. Same as `LINE_END` in `ClockLog.kt`, which a test
+/// checks.
+pub const USAGE_CLOCK_LOG_LINE_END: &str = ".";
+/// The furthest from 1970 either way a clock of the clock log may lie, the
+/// start of the year 3000, and the longest time since a start, so no sum of
+/// them leaves the times a date holds and an absurd line cannot stop every
+/// read. Same as `CLOCK_LIMIT_MS` in `ClockLog.kt`, which a test checks.
+pub const USAGE_CLOCK_LIMIT_MS: i64 = 32_503_680_000_000;
 /// How far before the place the last read stopped a read of the usage
 /// history starts again when it cannot tell how far the phone's clock was
 /// set since, as after a restart. Android moves its stored history by the

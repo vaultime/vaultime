@@ -11,7 +11,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use super::clock::{self, PhoneClock};
+use super::clock::{self, ClockLog, PhoneClock};
 use super::events::RawUsageEvent;
 use super::stretches::{self, InFront};
 use crate::constants::{
@@ -140,7 +140,7 @@ pub fn read_start(db: &Database, clock: Option<PhoneClock>, now_ms: i64) -> Resu
 fn read_start_in(conn: &Connection, clock: Option<PhoneClock>, now_ms: i64) -> Result<ReadStart> {
     let kept = clock::stored_in(conn)?;
     let followed = match (clock, kept) {
-        (Some(clock), Some(earlier)) => clock.set_since(earlier),
+        (Some(clock), Some(earlier)) => clock.set_since(earlier, &ClockLog::default()),
         _ => None,
     };
     let clock = if followed == Some(0) { kept } else { clock };
@@ -424,7 +424,7 @@ fn go_on_with(
 fn moved_since(clock: Option<PhoneClock>, read_in: Option<PhoneClock>, moved_ms: i64) -> i64 {
     clock
         .zip(read_in)
-        .and_then(|(clock, read_in)| clock.moved_since(read_in))
+        .and_then(|(clock, read_in)| clock.moved_since(read_in, &ClockLog::default()))
         .unwrap_or(moved_ms)
 }
 

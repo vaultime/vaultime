@@ -17,7 +17,7 @@ mod stretches;
 #[cfg(test)]
 mod tests;
 
-pub use clock::PhoneClock;
+pub use clock::{ClockLog, PhoneClock};
 pub use events::RawUsageEvent;
 #[cfg(test)]
 pub(crate) use events::testing;
