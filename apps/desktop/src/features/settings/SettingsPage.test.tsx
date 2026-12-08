@@ -1,0 +1,63 @@
+// SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+import { fireEvent, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeAll, describe, expect, it } from "vitest";
+import { IDLE_SAVE_DELAY_MS } from "@/lib/constants";
+import { SETTINGS } from "@/lib/settings";
+import { failing, loadSampleData, openApp } from "@/test/app";
+import { settle } from "@/test/waits";
+
+type Invoke = (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
+const calls: [string, Record<string, unknown> | undefined][] = [];
+
+beforeAll(async () => {
+  await loadSampleData();
+  // Notes each command the page calls, as the core would get it.
+  const internals = (window as unknown as { __TAURI_INTERNALS__: { invoke: Invoke } }).__TAURI_INTERNALS__;
+  const answer = internals.invoke;
+  internals.invoke = (cmd, args) => {
+    calls.push([cmd, args]);
+    return answer(cmd, args);
+  };
+});
+
+afterEach(() => {
+  calls.length = 0;
+  failing.clear();
+});
+
+const heading = () => screen.findByRole("heading", { level: 1, name: "Settings" }, { timeout: 8000 });
+
+describe("the settings page", () => {
+  it("runs an address request once", { timeout: 20_000 }, async () => {
+    const { at } = openApp("/settings?do=export-csv#export");
+    await heading();
+    await waitFor(() => expect(calls.some(([cmd]) => cmd === "plugin:dialog|save")).toBe(true));
+    // The address lets it go, so going back does not run it again.
+    await waitFor(() => expect(at()).not.toContain("do="));
+    await settle();
+    expect(calls.filter(([cmd]) => cmd === "plugin:dialog|save")).toHaveLength(1);
+  });
+
+  it("saves stepped idle times once", { timeout: 20_000 }, async () => {
+    openApp("/settings");
+    await heading();
+    const more = screen.getByRole("button", { name: "One minute more" });
+    for (let step = 0; step < 3; step++) fireEvent.click(more);
+    const idleSaves = () =>
+      calls.filter(([cmd, args]) => cmd === "set_setting" && args?.key === SETTINGS.idleThreshold.key);
+    expect(idleSaves()).toEqual([]);
+    await waitFor(() => expect(idleSaves()).toHaveLength(1), { timeout: IDLE_SAVE_DELAY_MS * 4 });
+    expect(idleSaves()[0][1]).toMatchObject({ value: "480" });
+  });
+
+  it("says a failed tray read", { timeout: 20_000 }, async () => {
+    failing.add("tray_status");
+    openApp("/settings");
+    await heading();
+    expect(await screen.findByText(/Vaultime could not tell whether it shows in the tray: tray_status failed/i)).toBeTruthy();
+    // Which of the two the login item does is not known then.
+    expect(screen.getByText("Starts without a window, so your first game counts too.")).toBeTruthy();
+  });
+});
