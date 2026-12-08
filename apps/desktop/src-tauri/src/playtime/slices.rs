@@ -760,7 +760,8 @@ fn added_by_hand(conn: &Connection, session_id: &str) -> Result<bool> {
 /// around it, the same on every device. A game left running idle there is
 /// no play. A session still running without stretches yet counts up to
 /// now on this device and up to its last event from another one, and so
-/// does one a phone's usage read holds open, which no tracker runs.
+/// does one a phone's usage read holds open, which no tracker runs, or up
+/// to where a later copy of its play starts.
 fn recorded_elsewhere(
     conn: &Connection,
     session: &Session,
@@ -840,16 +841,10 @@ fn recorded_elsewhere(
         {
             now_ms
         } else {
-            conn.query_row(
-                "SELECT event_time_wall FROM session_events
-                 WHERE session_id = ?1 ORDER BY sequence DESC LIMIT 1",
-                [&id],
-                |row| row.get::<_, String>(0),
-            )
-            .optional()?
-            .as_deref()
-            .and_then(wall_ms)
-            .unwrap_or(other_start)
+            crate::tracking::usage::copies::counted_end(conn, &id)?
+                .as_deref()
+                .and_then(wall_ms)
+                .unwrap_or(other_start)
         };
         stretches.push((other_start, other_end));
     }

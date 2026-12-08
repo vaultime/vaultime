@@ -23,6 +23,7 @@ use crate::playtime::slices::{
     slices_from, spans_of, sum_of, wall_ms,
 };
 use crate::tracking::live::{LiveCounters, LiveSessions};
+use crate::tracking::usage::copies;
 
 /// What one total covers, in local time.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -95,7 +96,9 @@ pub(crate) fn open_sessions(
 
 /// The stretches of an open session, placed up to the tracker's latest tick,
 /// or up to its last event when the tracker does not run it, like a session
-/// left over from a crash.
+/// left over from a crash. One a phone's usage read wrote counts only up to
+/// where a later copy of its play takes over, see
+/// `usage::copies::counts_until`.
 pub(crate) fn open_session_spans(
     conn: &rusqlite::Connection,
     live: &LiveSessions,
@@ -115,7 +118,14 @@ pub(crate) fn open_session_spans(
             },
         ))
     });
-    let aside = aside_stretches(conn, session, now_ms)?;
+    let mut aside = aside_stretches(conn, session, now_ms)?;
+    if let Some(until) = copies::beside_copies(conn, &session.id)?
+        .and_then(|beside| beside.counts_until)
+        .as_deref()
+        .and_then(wall_ms)
+    {
+        aside.push((until, i64::MAX));
+    }
     Ok(spans_of(session, &events, latest, &aside))
 }
 
@@ -567,6 +577,7 @@ pub fn show_counted(
 ) -> Result<()> {
     fill_set_aside(db, live, sessions, now_ms)?;
     fill_copy_overlap(db, live, sessions, now_ms)?;
+    cut_at_later_copies(db, live, sessions, now_ms)?;
     for session in sessions {
         session.runtime_ms = (session.runtime_ms - session.set_aside_ms).max(0);
         session.active_ms = (session.active_ms - session.set_aside_active_ms).max(0);
@@ -576,6 +587,41 @@ pub fn show_counted(
         session.counted_idle_ms = (session.idle_ms - session.copy_overlap_idle_ms).max(0);
     }
     Ok(())
+}
+
+/// Brings an open session a phone's usage read wrote to the time it counts
+/// beside a later copy of its play, see `open_session_spans`. That time
+/// stays in its record but counts nowhere, as the later copy holds it.
+fn cut_at_later_copies(
+    db: &Database,
+    live: &LiveSessions,
+    sessions: &mut [Session],
+    now_ms: i64,
+) -> Result<()> {
+    if sessions
+        .iter()
+        .all(|session| session.ended_at_wall.is_some())
+    {
+        return Ok(());
+    }
+    db.with_conn(|conn| {
+        for session in sessions
+            .iter_mut()
+            .filter(|session| session.ended_at_wall.is_none())
+        {
+            let cut = copies::beside_copies(conn, &session.id)?
+                .is_some_and(|beside| beside.counts_until.is_some());
+            if !cut {
+                continue;
+            }
+            let [runtime, active, idle] =
+                sum_of(&open_session_slices(conn, live, session, now_ms)?);
+            session.runtime_ms = runtime.min(session.runtime_ms);
+            session.active_ms = active.min(session.active_ms);
+            session.idle_ms = idle.min(session.idle_ms);
+        }
+        Ok(())
+    })
 }
 
 /// Each shown game's time per quarter hour, its copies running at the same

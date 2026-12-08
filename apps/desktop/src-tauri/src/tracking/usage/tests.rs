@@ -1116,6 +1116,158 @@ fn earlier_open_copy_covers_to_checkpoint() {
 }
 
 #[test]
+fn hand_play_counts_beside_cut_copy() {
+    const EARLIER: &str = "earlier-install";
+    let (db, ids) = phone_with(&[GAME]);
+    for device in [PHONE, EARLIER] {
+        devices::ensure_device(&db, device, "android", "0.8.0").unwrap();
+        devices::note_phone_id(&db, device, PIXEL_ID).unwrap();
+    }
+    devices::ensure_device(&db, "desktop", "linux", "0.8.0").unwrap();
+    let added = corrections::add_manual_session(
+        &db,
+        &ids[0],
+        "desktop",
+        &wall(40),
+        5 * MINUTE,
+        "Couch",
+        None,
+    )
+    .unwrap();
+    // The earlier install's copy reaches 20:45, the later one of the same
+    // play here runs from 20:35 and pauses from 20:38 to 20:47.
+    assert_eq!(
+        read_as(&db, EARLIER, &[resumed(at(0), GAME)], 35).sessions,
+        1
+    );
+    assert_eq!(read_at(&db, &[resumed(at(0), GAME)], 40).sessions, 1);
+    assert_eq!(
+        read_as(&db, EARLIER, &[resumed(at(0), GAME)], 45).sessions,
+        1
+    );
+    let history = [
+        resumed(at(0), GAME),
+        paused(at(38), GAME),
+        resumed(at(47), GAME),
+        paused(at(55), GAME),
+    ];
+    assert_eq!(read_at(&db, &history, 75).sessions, 1);
+    // The earlier copy counts up to 20:35, so the pause is free.
+    assert_eq!(counted_at(&db, &added.id, 120), 5 * MINUTE);
+}
+
+#[test]
+fn open_copy_counts_until_later_copy() {
+    const EARLIER: &str = "earlier-install";
+    let (db, _) = phone_with(&[GAME]);
+    for device in [PHONE, EARLIER] {
+        devices::ensure_device(&db, device, "android", "0.8.0").unwrap();
+        devices::note_phone_id(&db, device, PIXEL_ID).unwrap();
+    }
+    // The earlier install held play from 20:00 open at 20:35, this one wrote
+    // the play after it from there, and a longer copy of the earlier
+    // install's session, as a merge brings one, reaches 20:45.
+    assert_eq!(
+        read_as(&db, EARLIER, &[resumed(at(0), GAME)], 35).sessions,
+        1
+    );
+    assert_eq!(read_at(&db, &[resumed(at(0), GAME)], 40).sessions, 1);
+    assert_eq!(
+        read_as(&db, EARLIER, &[resumed(at(0), GAME)], 45).sessions,
+        1
+    );
+    let history = [resumed(at(0), GAME), paused(at(50), GAME)];
+    assert_eq!(read_at(&db, &history, 70).sessions, 1);
+
+    let all = all_sessions(&db);
+    let earlier = all
+        .iter()
+        .find(|session| session.device_id == EARLIER)
+        .unwrap();
+    let mine = all
+        .iter()
+        .find(|session| session.device_id == PHONE)
+        .unwrap();
+    assert_eq!(earlier.ended_at_wall, None);
+    assert_eq!(
+        earlier.runtime_ms,
+        45 * MINUTE,
+        "its record keeps all it holds"
+    );
+    assert_eq!(
+        (mine.started_at_wall.clone(), mine.runtime_ms),
+        (wall(35), 15 * MINUTE)
+    );
+    let live = crate::tracking::live::LiveSessions::default();
+    let placed: i64 = db
+        .with_conn(|conn| crate::playtime::totals::open_session_spans(conn, &live, earlier, at(70)))
+        .unwrap()
+        .iter()
+        .map(|span| span.runtime_ms)
+        .sum();
+    assert_eq!(placed, 35 * MINUTE, "up to where the later copy starts");
+    let day = chrono::DateTime::from_timestamp_millis(at(0))
+        .unwrap()
+        .date_naive();
+    let totals = crate::playtime::totals::day_totals(
+        &db,
+        &live,
+        &chrono::Utc,
+        day,
+        day.succ_opt().unwrap(),
+        at(70),
+    )
+    .unwrap();
+    let evening: i64 = totals.games.iter().map(|total| total.runtime_ms).sum();
+    assert_eq!(evening, 50 * MINUTE, "the evening once");
+
+    // Shown up to there, as left open, with the time it counts.
+    let mut shown = all.clone();
+    crate::playtime::totals::as_shown(&db, &live, &mut shown, at(70)).unwrap();
+    sessions::show_running_elsewhere(&db, PHONE, &mut shown).unwrap();
+    let earlier = shown
+        .iter()
+        .find(|session| session.device_id == EARLIER)
+        .unwrap();
+    assert_eq!(earlier.ended_at_wall.as_deref(), Some(wall(35).as_str()));
+    assert_eq!(earlier.runtime_ms, 35 * MINUTE);
+    assert_eq!(
+        (earlier.held_on.as_deref(), earlier.left_open_on.is_some()),
+        (None, true)
+    );
+}
+
+#[test]
+fn later_play_marks_left_open() {
+    const EARLIER: &str = "earlier-install";
+    let (db, _) = phone_with(&[GAME]);
+    for device in [PHONE, EARLIER] {
+        devices::ensure_device(&db, device, "android", "0.8.0").unwrap();
+        devices::note_phone_id(&db, device, PIXEL_ID).unwrap();
+    }
+    let earlier = || {
+        let mut shown = all_sessions(&db);
+        sessions::show_running_elsewhere(&db, PHONE, &mut shown).unwrap();
+        shown
+            .into_iter()
+            .find(|session| session.device_id == EARLIER)
+            .unwrap()
+    };
+    // The earlier install held play open at 20:35 and was gone.
+    assert_eq!(
+        read_as(&db, EARLIER, &[resumed(at(0), GAME)], 35).sessions,
+        1
+    );
+    assert!(earlier().held_on.is_some());
+    // The next evening's play of the game here tells that nothing ends it.
+    let next = [resumed(at(24 * 60), GAME), paused(at(24 * 60 + 30), GAME)];
+    assert_eq!(read_at(&db, &next, 24 * 60 + 60).sessions, 1);
+    let left = earlier();
+    assert_eq!((left.held_on, left.left_open_on.is_some()), (None, true));
+    assert_eq!(left.ended_at_wall.as_deref(), Some(wall(35).as_str()));
+}
+
+#[test]
 fn earlier_install_covers_own_time() {
     const EARLIER: &str = "earlier-install";
     let (db, ids) = phone_with(&[GAME]);

@@ -493,9 +493,10 @@ pub fn get_active_sessions(db: &Database, device_id: &str) -> Result<Vec<Session
 /// event: one of another PC as it was when the backup it came with was
 /// made, with the PC it was still running on, and so one the PC this one
 /// took over left running, and one a phone's usage read holds open, here
-/// or on another device, with that phone. One a restore brought back to
-/// this phone open, which it never adds to again, is shown as left open
-/// there. Only what is shown changes, the session stays open.
+/// or on another device, with that phone. One that phone never adds to
+/// again is shown as left open there, up to where it counts: one a restore
+/// brought back to this phone, and one beside a later copy of its play,
+/// see `usage::copies`. Only what is shown changes, the session stays open.
 pub fn show_running_elsewhere(
     db: &Database,
     this_device: &str,
@@ -531,9 +532,22 @@ pub fn show_running_elsewhere(
                 .optional()?;
             let name = name.unwrap_or_else(|| session.device_id.clone());
             session.ended_at_wall = Some(last.unwrap_or_else(|| session.started_at_wall.clone()));
+            let beside = if held {
+                crate::tracking::usage::copies::beside_copies(conn, &session.id)?
+            } else {
+                None
+            };
+            if let Some(until) = beside
+                .as_ref()
+                .and_then(|beside| beside.counts_until.clone())
+            {
+                session.ended_at_wall = Some(until);
+            }
             let left_open = held
-                && session.device_id == this_device
-                && integrity::ledger::pinned_before_a_handover(conn, &session.id)?;
+                && (beside
+                    .is_some_and(|beside| beside.later_copy || beside.counts_until.is_some())
+                    || session.device_id == this_device
+                        && integrity::ledger::pinned_before_a_handover(conn, &session.id)?);
             if left_open {
                 session.left_open_on = Some(name);
             } else if held {

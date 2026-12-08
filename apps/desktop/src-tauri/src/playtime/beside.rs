@@ -6,7 +6,6 @@
 
 use std::collections::{HashMap, HashSet};
 
-use rusqlite::OptionalExtension;
 use serde::Serialize;
 
 use crate::constants::{
@@ -49,7 +48,8 @@ struct Measured {
 }
 
 /// Every session that counts as play on the clock, open ones up to `now_ms`
-/// on this PC and up to their last event on another.
+/// on this PC and up to their last event on another, an open copy of a
+/// phone's play up to where a later copy starts.
 fn runs(db: &Database, this_device: &str, now_ms: i64) -> Result<Vec<Run>> {
     let links = games::links(db)?;
     db.with_conn(|conn| {
@@ -60,10 +60,6 @@ fn runs(db: &Database, this_device: &str, now_ms: i64) -> Result<Vec<Run>> {
             rows.collect::<rusqlite::Result<_>>()?
         };
         let left = crate::integrity::ledger::left_by_takeover(conn, this_device)?;
-        let mut last_event = conn.prepare_cached(
-            "SELECT event_time_wall FROM session_events
-                 WHERE session_id = ?1 ORDER BY sequence DESC LIMIT 1",
-        )?;
         let mut stmt = conn.prepare_cached(
             "SELECT id, game_id, device_id, started_at_wall, ended_at_wall FROM sessions
                  WHERE ended_at_wall IS NULL OR runtime_ms > 0",
@@ -93,9 +89,8 @@ fn runs(db: &Database, this_device: &str, now_ms: i64) -> Result<Vec<Run>> {
                 {
                     now_ms
                 }
-                None => last_event
-                    .query_row([&id], |row| row.get::<_, String>(0))
-                    .optional()?
+                // Copies of one play a phone read twice count once.
+                None => crate::tracking::usage::copies::counted_end(conn, &id)?
                     .as_deref()
                     .and_then(wall_ms)
                     .unwrap_or(start_ms),
@@ -225,6 +220,56 @@ mod tests {
             end_ms: (start_minute + minutes) * MINUTE,
             stepping: false,
         }
+    }
+
+    #[test]
+    fn copies_of_one_play_count_once() {
+        use crate::db::repo::{devices, games};
+        use crate::tracking::usage::testing::{paused, resumed};
+        use crate::tracking::usage::{read, read_start};
+        const PACKAGE: &str = "com.example.game";
+        // 2026-11-30 20:00 UTC.
+        const EVENING: i64 = 1_796_068_800_000;
+        let at = |minutes: i64| EVENING + minutes * MINUTE;
+        crate::integrity::ledger::act_as(Some(&crate::integrity::ledger::test_pc("phone")));
+        let db = Database::open_in_memory().unwrap();
+        for device in ["phone", "earlier"] {
+            devices::ensure_device(&db, device, "android", "0.8.0").unwrap();
+            devices::note_phone_id(&db, device, "0123456789abcdef0123456789abcdef").unwrap();
+        }
+        let game = games::create_game(
+            &db,
+            &crate::db::models::CreateGame {
+                title: PACKAGE.into(),
+                executable_path: None,
+                install_folder: None,
+                launcher_source: Some(crate::constants::ANDROID_SOURCE.into()),
+            },
+        )
+        .unwrap()
+        .id;
+        games::set_launcher_id(&db, &game, PACKAGE).unwrap();
+        let read_as = |device: &str, events: &[_], minutes: i64| {
+            let start = read_start(&db, None, at(minutes)).unwrap();
+            read(&db, device, start, None, events, at(minutes)).unwrap();
+        };
+        // The earlier install's copy reaches 20:45, and the later one of the
+        // same play runs from 20:35 to 20:50.
+        read_as("earlier", &[resumed(at(0), PACKAGE)], 35);
+        read_as("phone", &[resumed(at(0), PACKAGE)], 40);
+        read_as("earlier", &[resumed(at(0), PACKAGE)], 45);
+        read_as(
+            "phone",
+            &[resumed(at(0), PACKAGE), paused(at(50), PACKAGE)],
+            70,
+        );
+        let own: i64 = runs(&db, "phone", at(70))
+            .unwrap()
+            .iter()
+            .filter(|run| run.game_id == game)
+            .map(|run| run.end_ms - run.start_ms)
+            .sum();
+        assert_eq!(own, 50 * MINUTE);
     }
 
     #[test]

@@ -7,6 +7,7 @@
 //! tested on every platform.
 
 mod clock;
+pub(crate) mod copies;
 mod events;
 pub mod games;
 mod import;
