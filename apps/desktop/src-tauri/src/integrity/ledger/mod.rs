@@ -120,6 +120,7 @@ pub use trust::Viewpoint;
 pub(crate) use trust::any_broken;
 pub(crate) use trust::claimed_keys;
 pub(crate) use trust::comes_after;
+pub(crate) use trust::head_sound;
 pub(crate) use trust::keep_seen;
 pub(crate) use trust::known_keys;
 pub(crate) use trust::own_pins;
@@ -156,6 +157,13 @@ const COUNTER_EVENTS: [&str; 4] = ["started", "heartbeat", "ended", "added_manua
 /// pins vouch for no time: a recovery takes the last checkpoint's counters
 /// and a correction the player's.
 const RESTATING_EVENTS: [&str; 2] = ["recovered", "corrected"];
+
+/// The reason of a first entry after a handover from a ledger of this PC
+/// that fails its check.
+const REASON_LEDGER_BROKEN: &str = "ledger_broken";
+/// The reason of a first entry after a handover from a ledger of this PC
+/// that is gone, as when it was emptied.
+const REASON_LEDGER_GONE: &str = "ledger_gone";
 
 /// A fresh install took over the PC whose backup it restored, see
 /// `Takeover`. Names that PC, the PC this one was before and the keys it
@@ -212,12 +220,23 @@ fn append(
     session_id: Option<&str>,
     payload: &Value,
 ) -> Result<()> {
-    let (key, device) = identity()?;
-    let key_id = hex::encode(key.verifying_key().as_bytes());
+    let (mut key, _) = identity()?;
+    let mut key_id = hex::encode(key.verifying_key().as_bytes());
     let mut last = tail(conn, &key_id)?;
+    // A ledger that fails its check goes on under a new key, which begins
+    // its own. Should that not work, the entry goes on the broken one.
+    if last.is_some() && checks::ledger_state(conn)?.broken.contains(&key_id) {
+        match lifecycle::go_on_after_break(conn) {
+            Ok(_) => {
+                key = identity()?.0;
+                key_id = hex::encode(key.verifying_key().as_bytes());
+                last = tail(conn, &key_id)?;
+            }
+            Err(error) => warn!("this PC's ledger did not go on under a new key: {error}"),
+        }
+    }
     if last.is_none() && entry_type != ENTRY_BEGAN {
-        let first = lifecycle::first_entry(conn, &device)?;
-        write_entry(conn, &key, &key_id, None, ENTRY_BEGAN, None, &first)?;
+        lifecycle::begin_key(conn)?;
         last = tail(conn, &key_id)?;
     }
     // The check reads only the newest signature of a chain, so signing over

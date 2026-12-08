@@ -94,6 +94,5 @@ Only the PC that recorded a session can correct it. Correct it there, then merge
 ## What is refused
 
 - A backup of this PC itself.
-- Any merge while this PC's own ledger fails its check, as after it was changed outside Vaultime.
-- A backup of a PC without a ledger, or with a ledger that was changed.
+- A backup of a PC without a ledger, or whose ledger of the key it signs with now was changed. Started again, Vaultime on that PC goes on under a new key, and its next backup merges. Sessions vouched for only by an older ledger of it that was changed come in Suspicious.
 - A backup that is damaged, holds database parts Vaultime never writes or reads differently from one moment to the next.

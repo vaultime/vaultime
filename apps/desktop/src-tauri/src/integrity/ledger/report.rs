@@ -3,7 +3,7 @@
 
 use super::checks::ledger_state;
 use super::identity::{key_id, own_keys};
-use super::ledger_error;
+use super::{REASON_LEDGER_BROKEN, REASON_LEDGER_GONE, ledger_error};
 use crate::error::{Result, VaultimeError};
 use rusqlite::Connection;
 use serde::Serialize;
@@ -26,8 +26,12 @@ pub struct LedgerReport {
     /// Sessions this PC's ledger names that are gone without a note that the
     /// player removed them.
     pub missing_sessions: i64,
-    /// Whether this PC's ledger fails its check.
+    /// Whether this PC's ledger fails its check, or failed it or was
+    /// emptied before it went on under a new key.
     pub broken: bool,
+    /// Whether the ledger of the key it signs with now passes its check, so
+    /// after a break it went on under a new key and play since counts.
+    pub goes_on: bool,
 }
 
 pub fn report(conn: &Connection) -> Result<LedgerReport> {
@@ -77,12 +81,23 @@ pub fn report(conn: &Connection) -> Result<LedgerReport> {
             |row| row.get(0),
         )
         .map_err(ledger_error)?;
+    // A key that went on after a break names it in its first entry.
+    let went_on_after_break: bool = conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM ledger_entries
+                 WHERE sequence = 1 AND key_id IN (SELECT value FROM json_each(?1))
+                   AND json_extract(payload_json, '$.reason') IN (?2, ?3))",
+            [mine_json.as_str(), REASON_LEDGER_BROKEN, REASON_LEDGER_GONE],
+            |row| row.get(0),
+        )
+        .map_err(ledger_error)?;
     Ok(LedgerReport {
         began_at,
         entries,
         covered_sessions: covered,
         missing_sessions,
-        broken: mine.iter().any(|key| state.broken.contains(key)),
+        broken: went_on_after_break || mine.iter().any(|key| state.broken.contains(key)),
+        goes_on: !state.broken.contains(&key_id),
         key_id,
     })
 }

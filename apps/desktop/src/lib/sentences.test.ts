@@ -259,6 +259,7 @@ describe("ledgerSentence", () => {
     covered_sessions: 4,
     missing_sessions: 0,
     broken: false,
+    goes_on: true,
   };
 
   it("says how much the ledger covers", () => {
@@ -273,5 +274,7 @@ describe("ledgerSentence", () => {
     );
     expect(ledgerSentence({ ...ledger, missing_sessions: 2 })).toContain("2 sessions in the ledger are gone");
     expect(ledgerSentence({ ...ledger, broken: true })).toContain("changed outside Vaultime");
+    expect(ledgerSentence({ ...ledger, broken: true })).toContain("went on under a new key");
+    expect(ledgerSentence({ ...ledger, broken: true, goes_on: false })).not.toContain("new key");
   });
 });

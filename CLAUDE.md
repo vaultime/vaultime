@@ -154,6 +154,11 @@ Core entities: `Game`, `GameAsset`, `Session`, `SessionEvent`, `Device`,
   empty ledger takes in the sessions it finds only on a PC that had no key
   before. Else it was emptied, takes in none and goes on under a new key
   the old one hands over to.
+- A ledger of the current key that fails its check goes on under a new key
+  (`ledger::go_on_after_break`), whose first entry names the break with the
+  old key's handover. Sessions pinned only in the failing ledger stay
+  `ledger_broken`, and a backup is refused only when its newest entry's
+  ledger fails. A preview writes nothing.
 - `trusted` and `took_over` entries count from an own ledger that passes
   its check and, each by its own signature, from one that fails
   (`checks::signed_payloads`). The pins of a failing one vouch for nothing.

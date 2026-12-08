@@ -651,6 +651,63 @@ fn cut_restore_keeps_handover() {
 }
 
 #[test]
+fn changed_ledger_rotates_key() {
+    let (db, game) = setup();
+    let taken = hex::encode(test_pc("desktop").0.verifying_key().as_bytes());
+    let trusted = hex::encode(test_pc("laptop").0.verifying_key().as_bytes());
+    db.with_transaction(|conn| {
+        append(
+            conn,
+            ENTRY_TOOK_OVER,
+            None,
+            &json!({ "device_id": "test-pc", "key_ids": [taken] }),
+        )?;
+        trust_keys(conn, "laptop", &HashSet::from([trusted.clone()]))
+    })
+    .unwrap();
+    let before = played(&db, &game);
+    let old = key_id().unwrap();
+    outside(
+        &db,
+        &format!(
+            "UPDATE ledger_entries SET payload_json = '{{}}' WHERE key_id = '{old}' AND sequence = 1"
+        ),
+    );
+
+    let after = played(&db, &game);
+    let new = key_id().unwrap();
+    assert_ne!(new, old);
+    assert_eq!(handed_over_to(&db, &new), Some(old.clone()));
+    let reason: String = db
+        .with_conn(|conn| {
+            conn.query_row(
+                "SELECT json_extract(payload_json, '$.reason') FROM ledger_entries
+                 WHERE key_id = ?1 AND sequence = 1",
+                [&new],
+                |row| row.get(0),
+            )
+            .map_err(map_db)
+        })
+        .unwrap();
+    assert_eq!(reason, "ledger_broken");
+    // The break stays where it was, and play since is sound.
+    assert_eq!(problem(&db, &before).as_deref(), Some("ledger_broken"));
+    assert_eq!(problem(&db, &after), None);
+    let report = ledger_report(&db);
+    assert!(report.broken && report.goes_on);
+    // What the old ledger noted, each entry signed, goes on in the new one.
+    db.with_conn(|conn| {
+        assert!(taken_over_keys(conn)?.contains(&taken));
+        assert_eq!(
+            known_keys(conn, "laptop")?,
+            Some(HashSet::from([trusted.clone()]))
+        );
+        Ok(())
+    })
+    .unwrap();
+}
+
+#[test]
 fn changed_ledger_keeps_trust() {
     let (db, game) = setup();
     let taken = hex::encode(test_pc("desktop").0.verifying_key().as_bytes());
@@ -709,6 +766,44 @@ fn forged_trust_counts_for_nothing() {
     assert!(checked_in_full(&db).broken.contains(&key));
     let known = db.with_conn(|conn| known_keys(conn, "laptop")).unwrap();
     assert!(!known.unwrap_or_default().contains(&stranger));
+}
+
+#[test]
+fn unbegun_new_key_leaves_nothing() {
+    let (db, game) = setup();
+    played(&db, &game);
+    let old = key_id().unwrap();
+    outside(
+        &db,
+        &format!(
+            "UPDATE ledger_entries SET payload_json = '{{}}' WHERE key_id = '{old}' AND sequence = 1;
+             CREATE TRIGGER refused BEFORE INSERT ON ledger_entries
+             WHEN NEW.key_id != '{old}' BEGIN SELECT RAISE(ABORT, 'refused'); END;"
+        ),
+    );
+    let session = played(&db, &game);
+    assert_eq!(key_id().unwrap(), old);
+    let others: i64 = db
+        .with_conn(|conn| {
+            conn.query_row(
+                "SELECT COUNT(*) FROM ledger_entries WHERE key_id != ?1",
+                [&old],
+                |row| row.get(0),
+            )
+            .map_err(map_db)
+        })
+        .unwrap();
+    assert_eq!(others, 0);
+    assert_eq!(problem(&db, &session).as_deref(), Some("ledger_broken"));
+
+    let report = ledger_report(&db);
+    assert!(report.broken && !report.goes_on);
+
+    // Once a new key can begin, play goes on under it.
+    outside(&db, "DROP TRIGGER refused");
+    let later = played(&db, &game);
+    assert_ne!(key_id().unwrap(), old);
+    assert_eq!(problem(&db, &later), None);
 }
 
 #[test]
@@ -1102,6 +1197,7 @@ fn an_old_entry_another_program_changed_shows_at_the_next_look() {
     let game = add_game(&db, "Game");
     played(&db, &game);
     assert!(db.with_conn(ledger_state).unwrap().broken.is_empty());
+    let key = key_id().unwrap();
 
     // Its hash left as it was, so only hashing the entry again finds it.
     Connection::open(&path)
@@ -1113,7 +1209,8 @@ fn an_old_entry_another_program_changed_shows_at_the_next_look() {
         .unwrap();
     played(&db, &game);
     let state = db.with_conn(ledger_state).unwrap();
-    assert!(state.broken.contains(&key_id().unwrap()));
+    assert!(state.broken.contains(&key));
+    assert_ne!(key_id().unwrap(), key, "it went on under a new key");
     drop(db);
     fs::remove_dir_all(&dir).ok();
 }

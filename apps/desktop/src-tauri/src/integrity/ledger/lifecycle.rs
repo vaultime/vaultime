@@ -220,22 +220,66 @@ pub(crate) fn begin_this_key(conn: &Connection) -> Result<Begun> {
         if let Some(app_dir) = app_dir()? {
             key.write_files(&app_dir)?;
         }
-        let first = first_entry(conn, &this_device()?)?;
-        append(conn, ENTRY_BEGAN, None, &first)?;
+        begin_key(conn)?;
         return Ok(Begun {
             carried: None,
             new_key: Some(key),
         });
     }
     let carried = begin_if_empty(conn, "first_start")?;
-    if carried.is_none() && this_tail(conn)?.is_none() {
-        let first = first_entry(conn, &this_device()?)?;
-        append(conn, ENTRY_BEGAN, None, &first)?;
+    if carried.is_none() {
+        if this_tail(conn)?.is_none() {
+            begin_key(conn)?;
+        } else {
+            go_on_after_break(conn)?;
+        }
     }
     Ok(Begun {
         carried,
         new_key: None,
     })
+}
+
+/// Writes the first entry of the key this PC signs with, see `first_entry`.
+pub(super) fn begin_key(conn: &Connection) -> Result<()> {
+    let first = first_entry(conn, &this_device()?)?;
+    append(conn, ENTRY_BEGAN, None, &first)
+}
+
+/// Goes on under a new key when the ledger of the key this PC signs with
+/// fails its check, as after it was changed outside Vaultime, so merges go
+/// on and new play is pinned in a sound ledger. The old key hands over to
+/// the new one in its first entry, whose reason names the break. Sessions
+/// pinned under the broken ledger keep showing it, as nothing signs over an
+/// entry Vaultime did not sign. Returns whether it went on under a new key.
+pub(crate) fn go_on_after_break(conn: &Connection) -> Result<bool> {
+    let current = key_id()?;
+    if !ledger_state(conn)?.broken.contains(&current) || tail(conn, &current)?.is_none() {
+        return Ok(false);
+    }
+    warn!("this PC's ledger fails its check, so it goes on under a new key");
+    let mut key = NewKey::begin()?;
+    if let Some(app_dir) = app_dir()? {
+        key.write_files(&app_dir)?;
+    }
+    // A first entry that fails leaves none of its entries behind, and the
+    // key and its files go back with `key`.
+    conn.execute_batch("SAVEPOINT go_on_after_break")
+        .map_err(ledger_error)?;
+    if let Err(error) = begin_key(conn) {
+        if let Err(undone) =
+            conn.execute_batch("ROLLBACK TO go_on_after_break; RELEASE go_on_after_break")
+        {
+            warn!("the new key's first entries stay: {undone}");
+        }
+        return Err(error);
+    }
+    conn.execute_batch("RELEASE go_on_after_break")
+        .map_err(ledger_error)?;
+    // The files name the new key, and a first entry rolled back with its
+    // transaction comes again with the next entry, with the handover.
+    key.keep();
+    Ok(true)
 }
 
 /// What the first entry of the key this PC signs with says, for a ledger
@@ -244,12 +288,13 @@ pub(crate) fn begin_this_key(conn: &Connection) -> Result<Begun> {
 /// yet. A restore writes the key files before it swaps the database, so a
 /// PC that went down in between starts with the new key and a database
 /// without its first entry, which then still carries the handover. Its
-/// reason says when the old key's ledger is gone.
+/// reason says when the old key's ledger is gone or fails its check.
 pub(super) fn first_entry(conn: &Connection, device: &str) -> Result<Value> {
-    let handed_over: HashSet<String> = super::checks::ledger_state(conn)?
+    let state = ledger_state(conn)?;
+    let handed_over: HashSet<String> = state
         .handovers
-        .into_values()
-        .map(|(old, _)| old)
+        .values()
+        .map(|(old, _)| old.clone())
         .collect();
     let mut gone = true;
     for key in own_keys()? {
@@ -260,7 +305,13 @@ pub(super) fn first_entry(conn: &Connection, device: &str) -> Result<Value> {
         match pending_handover(device, &handed_over, has_ledger, gone)? {
             Some((old_key, handover)) => json!({
                 "device_id": device,
-                "reason": if tail(conn, &old_key)?.is_some() { "new_key" } else { "ledger_gone" },
+                "reason": if tail(conn, &old_key)?.is_none() {
+                    super::REASON_LEDGER_GONE
+                } else if state.broken.contains(&old_key) {
+                    super::REASON_LEDGER_BROKEN
+                } else {
+                    "new_key"
+                },
                 "sessions": 0,
                 "handed_over_by": old_key,
                 "handover": handover,
@@ -432,7 +483,7 @@ pub(crate) fn plan_takeover(
         return Ok(None);
     }
     let keys = claimed_keys(staged, source)?;
-    if keys.is_empty() || any_broken(staged, &keys)? {
+    if !super::trust::head_sound(staged, &keys)? {
         return Ok(None);
     }
     Ok(Some(Takeover {

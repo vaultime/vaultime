@@ -50,12 +50,6 @@ pub(super) fn plan(
 ) -> Result<Plan> {
     let source = staged.manifest.source_device_id.clone();
     let staged_db = staged.db()?;
-    // Trust recorded in a ledger that fails its check cannot be relied on.
-    if db.with_conn(|conn| ledger::any_broken(conn, &ledger::own_keys()?))? {
-        return Err(VaultimeError::Refused(
-            concat!("This ", device!(), "'s ledger was changed outside Vaultime, so it cannot vouch for sessions of another ", any_device!(), " now.").into(),
-        ));
-    }
     let head = staged_db.with_conn(ledger::backup_head)?;
     // A backup of a device merged before has to go on from the newest entry
     // of each of its keys merged here, whichever way that came, as an older
@@ -92,8 +86,7 @@ pub(super) fn plan(
             let theirs = ledger::trusted_by(conn, trust.source_keys(), &this)?;
             Ok(!theirs.is_empty() && theirs.is_subset(&own_keys))
         })?;
-    let (device_name, candidates) =
-        read_candidates(staged_db, &source, &trust, checked_with_taken_over)?;
+    let (device_name, candidates) = read_candidates(staged_db, &source, checked_with_taken_over)?;
     let mut preview = MergePreview {
         backup_path: staged.path.to_string_lossy().into_owned(),
         backup_created_at: staged.manifest.created_at.clone(),
@@ -158,12 +151,11 @@ pub(super) fn plan(
 fn read_candidates(
     staged: &Database,
     source: &str,
-    trust: &ledger::Trust,
     with_own: bool,
 ) -> Result<(Option<String>, Vec<Candidate>)> {
     let this = ledger::this_device()?;
     staged.with_conn(|conn| {
-        refuse_unmergeable(conn, source, &this, trust.source_keys())?;
+        refuse_unmergeable(conn, source, &this)?;
         let device_name = crate::db::repo::devices::clean_name_of(conn, source)?;
         let mut stmt = conn.prepare(
             "SELECT * FROM sessions WHERE device_id != ?1 OR ?2 ORDER BY started_at_wall",
@@ -529,13 +521,10 @@ fn check_candidates(
 }
 
 /// Refuses a backup of this PC, of a PC that keeps no ledger, and one whose
-/// trusted ledger fails its check.
-fn refuse_unmergeable(
-    staged: &Connection,
-    source: &str,
-    this: &str,
-    trusted: &HashSet<String>,
-) -> Result<()> {
+/// ledger of the key its PC signs with fails its check. An older key's
+/// ledger that fails its check fails only the sessions it vouches for, as
+/// after that PC went on under a new key.
+fn refuse_unmergeable(staged: &Connection, source: &str, this: &str) -> Result<()> {
     let claimed = ledger::claimed_keys(staged, source)?;
     if source == this {
         let ours = ledger::own_keys()?;
@@ -566,9 +555,14 @@ fn refuse_unmergeable(
             .into(),
         ));
     }
-    if ledger::any_broken(staged, trusted)? {
+    if !ledger::head_sound(staged, &claimed)? {
         return Err(VaultimeError::Refused(
-            "The ledger in this backup was changed outside Vaultime, so nothing can be merged from it.".into(),
+            concat!(
+                "The ledger in this backup was changed outside Vaultime, so nothing can be merged from it. Start Vaultime on that ",
+                any_device!(),
+                " again, so its ledger goes on under a new key, then merge its next backup."
+            )
+            .into(),
         ));
     }
     Ok(())

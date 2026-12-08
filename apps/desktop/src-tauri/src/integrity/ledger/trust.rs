@@ -98,6 +98,17 @@ pub(crate) fn any_broken(conn: &Connection, keys: &HashSet<String>) -> Result<bo
     Ok(!ledger_state(conn)?.broken.is_disjoint(keys))
 }
 
+/// Whether the newest entry of the backup in `staged`, the one its PC
+/// wrote last, is of one of `keys` and its ledger passes its check. Older
+/// keys of that PC whose ledgers fail theirs fail only the sessions they
+/// vouch for, as after that PC went on under a new key.
+pub(crate) fn head_sound(staged: &Connection, keys: &HashSet<String>) -> Result<bool> {
+    let Some(head) = backup_head(staged)? else {
+        return Ok(false);
+    };
+    Ok(keys.contains(&head.key) && !ledger_state(staged)?.broken.contains(&head.key))
+}
+
 /// This PC's own keys whose ledgers pass their check, the only ones whose
 /// entries it relies on.
 fn sound_own_keys(conn: &Connection) -> Result<HashSet<String>> {

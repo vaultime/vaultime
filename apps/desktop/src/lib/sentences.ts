@@ -115,6 +115,9 @@ export function sideBySideSentence(group: SideBySideGroup, titleOf: (gameId: str
 
 /** What the ledger of this PC says, in a sentence. */
 export function ledgerSentence(ledger: LedgerReport): string {
+  if (ledger.broken && ledger.goes_on) {
+    return "Its ledger was changed outside Vaultime, so the sessions it covered then are marked Suspicious. It went on under a new key, so play since counts as before.";
+  }
   if (ledger.broken) return "Its ledger was changed outside Vaultime, so the sessions it covers are marked Suspicious.";
   if (ledger.missing_sessions > 0) {
     const one = ledger.missing_sessions === 1;

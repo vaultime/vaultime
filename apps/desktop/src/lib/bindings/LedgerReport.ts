@@ -27,6 +27,12 @@ covered_sessions: number,
  */
 missing_sessions: number, 
 /**
- * Whether this PC's ledger fails its check.
+ * Whether this PC's ledger fails its check, or failed it or was
+ * emptied before it went on under a new key.
  */
-broken: boolean, };
+broken: boolean, 
+/**
+ * Whether the ledger of the key it signs with now passes its check, so
+ * after a break it went on under a new key and play since counts.
+ */
+goes_on: boolean, };

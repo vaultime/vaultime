@@ -252,6 +252,7 @@ let thisPc: ThisPc = {
     covered_sessions: 1204,
     missing_sessions: ledgerProblem === "missing" ? 2 : 0,
     broken: ledgerProblem === "broken",
+    goes_on: true,
   },
   fresh: takeoverPreview,
 };

@@ -2064,28 +2064,66 @@ fn a_pc_set_up_again_from_an_older_backup_comes_in_once_its_new_key_counts() {
 }
 
 #[test]
-fn refuses_to_merge_while_this_pcs_ledger_fails_its_check() {
+fn changed_ledger_keeps_merging() {
     let desktop = Pc::new("desktop");
     let laptop = Pc::new("laptop");
     let game = laptop.game("Hades", None);
     laptop.play(&game, 20);
+    desktop.merge(&laptop.back_up(), &[]);
+    let ours = desktop.game("Celeste", None);
+    let before = desktop.play(&ours, 10);
+    laptop.merge(&desktop.back_up(), &[]);
+    desktop.act();
+    let old = ledger::key_id().unwrap();
     desktop
         .db
         .with_conn(|conn| {
             conn.execute(
-                "UPDATE ledger_entries SET payload_json = '{}' WHERE sequence = 1",
-                [],
+                "UPDATE ledger_entries SET payload_json = '{}' WHERE key_id = ?1 AND sequence = 1",
+                [&old],
             )
             .map_err(map_db)
         })
         .unwrap();
     integrity::forget_checks();
-    let refused = desktop.preview(&laptop.back_up()).unwrap_err();
-    assert!(
-        refused
-            .to_string()
-            .contains(concat!("This ", device!(), "'s ledger"))
-    );
+
+    // Newer play of the laptop still comes in by itself, as the trust the
+    // desktop gave goes on under its new key.
+    let later = laptop.play(&game, 30);
+    let backup = laptop.back_up();
+    // A preview writes nothing and still counts that trust.
+    let preview = desktop.preview(&backup).unwrap();
+    assert!(!preview.unknown_keys);
+    desktop.act();
+    assert_eq!(ledger::key_id().unwrap(), old);
+    let summary = apply_by_itself(
+        &desktop.db,
+        &desktop.assets,
+        &desktop.context,
+        &backup,
+        None,
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(summary.sessions_added, 1);
+    assert_eq!(desktop.status(&later), STATUS_LOCAL);
+    desktop.act();
+    assert_ne!(ledger::key_id().unwrap(), old);
+    // The break stays visible, and play since is sound.
+    assert_eq!(desktop.status(&before), integrity::STATUS_SUSPICIOUS);
+    let after = desktop.play(&ours, 10);
+    assert_eq!(desktop.status(&after), STATUS_LOCAL);
+    assert!(desktop.db.with_conn(ledger::report).unwrap().broken);
+
+    // The laptop takes the new key by the old one's handover.
+    let backup = desktop.back_up();
+    laptop.act();
+    let summary = apply_by_itself(&laptop.db, &laptop.assets, &laptop.context, &backup, None)
+        .unwrap()
+        .unwrap();
+    assert_eq!(summary.sessions_added, 1);
+    assert_eq!(laptop.status(&after), STATUS_LOCAL);
+    assert_eq!(laptop.status(&before), STATUS_LOCAL);
 }
 
 #[test]

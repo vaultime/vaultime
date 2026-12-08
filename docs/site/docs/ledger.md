@@ -40,7 +40,7 @@ Sessions missing
 : Sessions in the ledger are gone from the history without a note that you removed them.
 
 Changed
-: The ledger itself was changed outside Vaultime, so the sessions it covers are marked Suspicious, also those recorded after the change. It stays Changed, as Vaultime never signs over an entry it did not sign. The trust it gave your other PCs and the PCs it took over keep counting, each entry checked by its own signature, but merges of other PCs are refused while it fails its check.
+: The ledger itself was changed or emptied outside Vaultime, so the sessions it covered then are marked Suspicious, and they stay so, as Vaultime never signs over an entry it did not sign. The PC goes on under a new key as soon as it notices: the old key hands the PC over to the new one in an entry that names the break, so play recorded since counts as before, merges go on, and your other PCs take the new key without asking. The trust the old ledger gave other PCs keeps counting, each entry checked by its own signature. It stays Changed, so the break stays visible. Should the new key not begin, as on a full drive, play goes on in the old ledger until it can, and Settings says so.
 
 ## What the checks catch
 
