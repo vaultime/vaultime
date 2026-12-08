@@ -22,6 +22,7 @@ use crate::boot::{self, Core, StartNotice};
 use crate::constants::LIBRARY_CHANGED_EVENT;
 use crate::db::connection::Database;
 use crate::discovery::auto::FoundGames;
+use crate::pairing::device::Local;
 use crate::tracking::engine::TrackingEngine;
 use crate::tracking::live::LiveSessions;
 
@@ -82,10 +83,12 @@ fn open_core(app: &AppHandle, app_dir: PathBuf, restore: bool) -> Option<StartNo
 
 fn run(app: &AppHandle, core: Core) {
     let database = Arc::clone(&core.database);
+    let context = core.context.clone();
     boot::start_automatic_backups(Arc::clone(&database), core.assets(), core.context.clone());
     boot::start_backfills(app.clone(), Arc::clone(&database), core.assets());
-    start_reading(app.clone(), Arc::clone(&database), core.context.clone());
+    // After the pairing is managed, which the read syncs with.
     core.manage(app);
+    start_reading(app.clone(), Arc::clone(&database), context);
     // Nothing runs live, so running and found games stay empty.
     app.manage(TrackingEngine::idle());
     app.manage(Arc::new(LiveSessions::default()));
@@ -94,7 +97,8 @@ fn run(app: &AppHandle, core: Core) {
 }
 
 /// Says in the log whether usage access is on and reads the usage history
-/// once, on a thread of its own so the page shows right away.
+/// once, on a thread of its own so the page shows right away. Play it wrote
+/// goes to the paired computers at once, as after every read.
 fn start_reading(app: AppHandle, database: Arc<Database>, context: AppContext) {
     let spawned = std::thread::Builder::new()
         .name("vaultime-usage".into())
@@ -109,6 +113,7 @@ fn start_reading(app: AppHandle, database: Arc<Database>, context: AppContext) {
             match usage::read_now(&usage, &database, &context) {
                 Ok(read) if read.sessions > 0 => {
                     let _ = app.emit(LIBRARY_CHANGED_EVENT, ());
+                    sync_paired(&app);
                 }
                 Ok(_) => {}
                 Err(error) => log::warn!("the usage history was not read: {error}"),
@@ -116,6 +121,18 @@ fn start_reading(app: AppHandle, database: Arc<Database>, context: AppContext) {
         });
     if let Err(error) = spawned {
         log::warn!("could not start reading the usage history: {error}");
+    }
+}
+
+/// Syncs with the computers this phone paired with, one after another.
+/// Each host takes one sync at a time, so one the page asks for meanwhile
+/// follows this one.
+fn sync_paired(app: &AppHandle) {
+    let Some(local) = app.try_state::<Arc<Local>>() else {
+        return;
+    };
+    if let Err(error) = crate::pairing::device::sync_all(&local) {
+        log::warn!("could not sync with the paired computers after the read: {error}");
     }
 }
 
