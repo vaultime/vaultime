@@ -14,13 +14,16 @@ use chrono::{DateTime, Utc};
 
 use log::warn;
 use rusqlite::{Connection, OptionalExtension};
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 
 use super::{Plan, Via, instant};
 use crate::backup::LocalBackupManifest;
 use crate::constants::{MERGED_BACKUPS_SETTING, MERGED_HEADS_SETTING};
 use crate::db::connection::Database;
 use crate::db::repo::settings;
+use crate::error::VaultimeError;
 use crate::integrity::ledger::Head;
 
 /// The backups of another device this device merged.
@@ -102,29 +105,59 @@ fn note(heads: &mut Vec<Head>, held: &[Head], signs_with: &str) {
     }
 }
 
-/// Each entry of a stored map that reads, by device. One that does not read
-/// is logged and left out, so it costs only its own device's record.
-fn read_each<T: serde::de::DeserializeOwned>(db: &Database, key: &str) -> HashMap<String, T> {
-    let stored = settings::get_setting(db, key)
-        .ok()
-        .flatten()
-        .unwrap_or_default();
-    parse_each(&stored, key)
+/// Shown when the record of what this device merged of another one does not
+/// read, which only a change outside Vaultime leaves.
+const UNREADABLE: &str = concat!(
+    "Vaultime's record of the backups it merged from this ",
+    any_device!(),
+    " does not read, as its database was changed outside Vaultime. So it cannot tell whether this backup is older than one merged before, which could bring back play removed on that ",
+    any_device!(),
+    ". Restore a backup of this ",
+    device!(),
+    " made before the change, and its record comes back with it."
+);
+
+/// The map stored under `key` in `conn`, each device's entry as it is. A
+/// failed read is an error, and so is a map that does not read, as an empty
+/// one would let in an older backup of every device.
+fn stored_map(conn: &Connection, key: &str) -> crate::error::Result<Map<String, Value>> {
+    let stored: Option<String> = conn
+        .query_row("SELECT value FROM settings WHERE key = ?1", [key], |row| {
+            row.get(0)
+        })
+        .optional()?;
+    match stored.as_deref() {
+        None | Some("") => Ok(Map::new()),
+        Some(stored) => serde_json::from_str(stored).map_err(|error| {
+            warn!("could not read {key}: {error}");
+            VaultimeError::Refused(UNREADABLE.into())
+        }),
+    }
 }
 
-/// `read_each` of the map stored as `stored`.
-fn parse_each<T: serde::de::DeserializeOwned>(stored: &str, key: &str) -> HashMap<String, T> {
-    let entries: HashMap<String, serde_json::Value> = match serde_json::from_str(stored) {
-        Ok(entries) => entries,
-        Err(error) => {
-            if !stored.is_empty() {
-                warn!("could not read {key}: {error}");
-            }
-            return HashMap::new();
-        }
-    };
-    entries
-        .into_iter()
+/// The entry of `device` in `map`, the default when it has none. One that
+/// does not read is an error, so it costs only merges of its own device.
+fn entry_of<T: DeserializeOwned + Default>(
+    map: &Map<String, Value>,
+    key: &str,
+    device: &str,
+) -> crate::error::Result<T> {
+    map.get(device).map_or_else(
+        || Ok(T::default()),
+        |entry| {
+            serde_json::from_value(entry.clone()).map_err(|error| {
+                warn!("could not read the entry of {device} in {key}: {error}");
+                VaultimeError::Refused(UNREADABLE.into())
+            })
+        },
+    )
+}
+
+/// Each entry of `map` that reads, by device. One that does not read is
+/// logged and left out, for lists that only point the way: a merge of its
+/// device reads it again with `entry_of` and stops.
+fn each_entry<T: DeserializeOwned>(map: Map<String, Value>, key: &str) -> HashMap<String, T> {
+    map.into_iter()
         .filter_map(|(device, entry)| match serde_json::from_value(entry) {
             Ok(read) => Some((device, read)),
             Err(error) => {
@@ -133,6 +166,23 @@ fn parse_each<T: serde::de::DeserializeOwned>(stored: &str, key: &str) -> HashMa
             }
         })
         .collect()
+}
+
+/// Stores `value` as the entry of `device` in the map under `key`, the
+/// entries of other devices left exactly as they were.
+fn store_entry<T: Serialize>(
+    conn: &Connection,
+    key: &str,
+    device: &str,
+    value: &T,
+) -> crate::error::Result<()> {
+    let mut map = stored_map(conn, key)?;
+    let entry = serde_json::to_value(value)
+        .map_err(|error| VaultimeError::Backup(format!("could not note {key}: {error}")))?;
+    map.insert(device.to_owned(), entry);
+    let stored = serde_json::to_string(&map)
+        .map_err(|error| VaultimeError::Backup(format!("could not note {key}: {error}")))?;
+    settings::put_setting(conn, key, &stored)
 }
 
 /// The cloud's entries of a device as stored, or the one entry a build
@@ -153,40 +203,82 @@ enum Stored {
     Made(#[expect(dead_code, reason = "read only to tell the two apart")] String),
 }
 
-/// What this device merged of each other device, by device.
-pub(crate) fn merged(db: &Database) -> HashMap<String, Merged> {
-    records(read_each(db, MERGED_BACKUPS_SETTING))
+impl Default for Stored {
+    fn default() -> Self {
+        Self::Record(Merged::default())
+    }
+}
+
+impl From<Stored> for Merged {
+    fn from(stored: Stored) -> Self {
+        match stored {
+            Stored::Record(record) => record,
+            Stored::Made(_) => Self::default(),
+        }
+    }
+}
+
+impl Default for StoredHeads {
+    fn default() -> Self {
+        Self::Keys(Vec::new())
+    }
+}
+
+impl From<StoredHeads> for Vec<Head> {
+    fn from(stored: StoredHeads) -> Self {
+        match stored {
+            StoredHeads::Keys(heads) => heads,
+            StoredHeads::One(head) => vec![head],
+        }
+    }
+}
+
+/// What this device merged of each other device whose record reads, by
+/// device, to show and to pick what to look at, none when the whole record
+/// does not read, so the lists still show and lead to a restore. A merge
+/// reads its device's record again with `merged_of`, which stops then.
+pub(crate) fn merged(db: &Database) -> crate::error::Result<HashMap<String, Merged>> {
+    let map = db.with_conn(|conn| match stored_map(conn, MERGED_BACKUPS_SETTING) {
+        Err(VaultimeError::Refused(_)) => Ok(Map::new()),
+        read => read,
+    })?;
+    Ok(records(each_entry(map, MERGED_BACKUPS_SETTING)))
 }
 
 fn records(stored: HashMap<String, Stored>) -> HashMap<String, Merged> {
     stored
         .into_iter()
-        .map(|(device, stored)| {
-            let record = match stored {
-                Stored::Record(record) => record,
-                Stored::Made(_) => Merged::default(),
-            };
-            (device, record)
-        })
+        .map(|(device, stored)| (device, stored.into()))
         .collect()
 }
 
-/// The newest entry of each key's ledger the cloud backups merged here held,
-/// by device.
-pub(crate) fn merged_heads(db: &Database) -> HashMap<String, Vec<Head>> {
-    heads_of(read_each(db, MERGED_HEADS_SETTING))
+/// What this device merged of `device`. A record that does not read is an
+/// error, as merging on without it could let an older backup in.
+pub(crate) fn merged_of(conn: &Connection, device: &str) -> crate::error::Result<Merged> {
+    let map = stored_map(conn, MERGED_BACKUPS_SETTING)?;
+    Ok(entry_of::<Stored>(&map, MERGED_BACKUPS_SETTING, device)?.into())
+}
+
+/// The newest entry of each key's ledger the cloud backups of `device`
+/// merged here held, with the same care as `merged_of`.
+pub(crate) fn merged_heads_of(conn: &Connection, device: &str) -> crate::error::Result<Vec<Head>> {
+    let map = stored_map(conn, MERGED_HEADS_SETTING)?;
+    Ok(entry_of::<StoredHeads>(&map, MERGED_HEADS_SETTING, device)?.into())
+}
+
+/// Every device's entries the cloud backups merged here held, for tests.
+#[cfg(test)]
+pub(super) fn merged_heads(db: &Database) -> HashMap<String, Vec<Head>> {
+    let map = db
+        .with_conn(|conn| stored_map(conn, MERGED_HEADS_SETTING))
+        .unwrap();
+    heads_of(each_entry(map, MERGED_HEADS_SETTING))
 }
 
 fn heads_of(stored: HashMap<String, StoredHeads>) -> HashMap<String, Vec<Head>> {
     stored
         .into_iter()
-        .map(|(device, stored)| {
-            let heads = match stored {
-                StoredHeads::Keys(heads) => heads,
-                StoredHeads::One(head) => vec![head],
-            };
-            (device, heads)
-        })
+        .map(|(device, stored)| (device, stored.into()))
         .collect()
 }
 
@@ -197,11 +289,27 @@ pub(crate) struct BeforeRestore {
 }
 
 impl BeforeRestore {
-    pub(crate) fn of(db: &Database) -> Self {
-        Self {
-            records: merged(db),
-            from_cloud: merged_heads(db),
-        }
+    /// A failed read stops the restore, as it would leave the restored
+    /// records alone. A record that does not read, changed outside
+    /// Vaultime, leaves the restored library's record of its device, which
+    /// is how such a record comes back, see `UNREADABLE`.
+    pub(crate) fn of(db: &Database) -> crate::error::Result<Self> {
+        let read = |key: &str| {
+            db.with_conn(|conn| match stored_map(conn, key) {
+                Err(VaultimeError::Refused(_)) => Ok(Map::new()),
+                read => read,
+            })
+        };
+        Ok(Self {
+            records: records(each_entry(
+                read(MERGED_BACKUPS_SETTING)?,
+                MERGED_BACKUPS_SETTING,
+            )),
+            from_cloud: heads_of(each_entry(
+                read(MERGED_HEADS_SETTING)?,
+                MERGED_HEADS_SETTING,
+            )),
+        })
     }
 }
 
@@ -231,16 +339,13 @@ pub(crate) fn after_restore(
     restored: &Restored<'_>,
     this: &str,
 ) -> crate::error::Result<()> {
-    let stored = |key: &str| -> crate::error::Result<String> {
-        let value: Option<String> = staged
-            .query_row("SELECT value FROM settings WHERE key = ?1", [key], |row| {
-                row.get(0)
-            })
-            .optional()?;
-        Ok(value.unwrap_or_default())
+    // A restored record that does not read leaves this device's own.
+    let stored = |key: &str| match stored_map(staged, key) {
+        Err(VaultimeError::Refused(_)) => Ok(Map::new()),
+        read => read,
     };
-    let mut records = records(parse_each(
-        &stored(MERGED_BACKUPS_SETTING)?,
+    let mut records = records(each_entry(
+        stored(MERGED_BACKUPS_SETTING)?,
         MERGED_BACKUPS_SETTING,
     ));
     for (device, mine) in before.records {
@@ -265,8 +370,8 @@ pub(crate) fn after_restore(
     for record in records.values_mut() {
         record.waiting.clear();
     }
-    let mut from_cloud = heads_of(parse_each(
-        &stored(MERGED_HEADS_SETTING)?,
+    let mut from_cloud = heads_of(each_entry(
+        stored(MERGED_HEADS_SETTING)?,
         MERGED_HEADS_SETTING,
     ));
     for (device, mine) in before.from_cloud {
@@ -320,17 +425,20 @@ fn joined(mine: Vec<Head>, theirs: &[Head]) -> Vec<Head> {
 /// and from the cloud apart, so the server cannot hand out an older one,
 /// also of an earlier key. Only keys that counted for the merge become the
 /// reference, so a key nobody vouched for never makes the device's own
-/// later backups look older. The merge itself is done, so a failure here
-/// only costs a merge that brings nothing.
-pub(super) fn remember(db: &Database, plan: &Plan, via: &Via, manifest: &LocalBackupManifest) {
+/// later backups look older.
+pub(super) fn remember(
+    conn: &Connection,
+    plan: &Plan,
+    via: &Via,
+    manifest: &LocalBackupManifest,
+) -> crate::error::Result<()> {
     let device = &plan.preview.device_id;
     let backup_id = &manifest.backup_id;
     let head = plan
         .head
         .as_ref()
         .filter(|head| plan.trust.source_keys().contains(&head.key));
-    let mut records = merged(db);
-    let record = records.entry(device.clone()).or_default();
+    let mut record = merged_of(conn, device)?;
     match via {
         Via::File => {}
         // A backup that left sessions out is looked at again.
@@ -343,47 +451,42 @@ pub(super) fn remember(db: &Database, plan: &Plan, via: &Via, manifest: &LocalBa
     if let Some(head) = head {
         note(&mut record.heads, &plan.key_entries, &head.key);
     }
-    store(db, MERGED_BACKUPS_SETTING, &records, device);
+    store_entry(conn, MERGED_BACKUPS_SETTING, device, &record)?;
     if let (Via::Cloud(_), Some(head)) = (via, head) {
-        let mut heads = merged_heads(db);
-        note(
-            heads.entry(device.clone()).or_default(),
-            &plan.key_entries,
-            &head.key,
-        );
-        store(db, MERGED_HEADS_SETTING, &heads, device);
+        let mut heads = merged_heads_of(conn, device)?;
+        note(&mut heads, &plan.key_entries, &head.key);
+        store_entry(conn, MERGED_HEADS_SETTING, device, &heads)?;
     }
+    Ok(())
 }
 
 /// Notes the sessions the automatic merge `plan` is for leaves out for their
 /// own device's backup, so their wait goes on from when it began.
-pub(super) fn note_left_out(db: &Database, plan: &Plan) {
+pub(super) fn note_left_out(db: &Database, plan: &Plan) -> crate::error::Result<()> {
     let device = &plan.preview.device_id;
-    let mut records = merged(db);
-    let noted = records.get(device).map(|record| &record.waiting);
-    if noted.unwrap_or(&BTreeMap::new()) == &plan.left_out {
-        return;
-    }
-    records.entry(device.clone()).or_default().waiting = plan.left_out.clone();
-    store(db, MERGED_BACKUPS_SETTING, &records, device);
+    // The library shows nothing of it.
+    Database::live_writes(|| {
+        db.with_transaction(|conn| {
+            let mut record = merged_of(conn, device)?;
+            if record.waiting == plan.left_out {
+                return Ok(());
+            }
+            record.waiting.clone_from(&plan.left_out);
+            store_entry(conn, MERGED_BACKUPS_SETTING, device, &record)
+        })
+    })
 }
 
 /// The time the first session an automatic merge left out of a backup of
-/// `device` stops waiting.
+/// `device` stops waiting. None also when the record does not read, as the
+/// next merge of that device stops on it anyway.
 pub(crate) fn waits_until(db: &Database, device: &str) -> Option<DateTime<Utc>> {
-    merged(db)
-        .remove(device)?
+    db.with_conn(|conn| merged_of(conn, device))
+        .ok()?
         .waiting
         .values()
         .filter_map(|until| instant(until))
         .min()
-}
-
-fn store<T: Serialize>(db: &Database, key: &str, value: &T, device: &str) {
-    let stored = serde_json::to_string(value).unwrap_or_default();
-    if let Err(error) = settings::set_setting(db, key, &stored) {
-        warn!("could not note the merged backup of {device}: {error}");
-    }
 }
 
 #[cfg(test)]
@@ -495,20 +598,64 @@ mod tests {
         );
     }
 
+    fn refused(read: crate::error::Result<impl std::fmt::Debug>) -> bool {
+        matches!(read, Err(VaultimeError::Refused(message)) if message == UNREADABLE)
+    }
+
     #[test]
-    fn an_entry_that_does_not_read_costs_only_its_own_device() {
+    fn unreadable_entry_stops_own_device() {
         let db = crate::playtime::testing::database();
         let stored =
             r#"{"laptop":{"cloud":"b1"},"phone":{"cloud":7},"deck":"2026-11-20T10:00:00Z"}"#;
         settings::set_setting(&db, MERGED_BACKUPS_SETTING, stored).unwrap();
-        let read = merged(&db);
+        let read = merged(&db).unwrap();
         assert_eq!(read["laptop"].cloud.as_deref(), Some("b1"));
         assert!(!read.contains_key("phone"));
         assert!(read.contains_key("deck"));
+        let of = |device: &str| db.with_conn(|conn| merged_of(conn, device));
+        assert_eq!(of("laptop").unwrap().cloud.as_deref(), Some("b1"));
+        assert_eq!(of("tablet").unwrap(), Merged::default());
+        assert!(refused(of("phone")));
         let heads = r#"{"laptop":[{"key":"k1","sequence":4,"hash":"h"}],"phone":"broken"}"#;
         settings::set_setting(&db, MERGED_HEADS_SETTING, heads).unwrap();
-        let read = merged_heads(&db);
-        assert_eq!(read["laptop"].len(), 1);
-        assert!(!read.contains_key("phone"));
+        let heads_of = |device: &str| db.with_conn(|conn| merged_heads_of(conn, device));
+        assert_eq!(heads_of("laptop").unwrap().len(), 1);
+        assert!(refused(heads_of("phone")));
+
+        // A note of one device leaves the others exactly as they were.
+        db.with_transaction(|conn| {
+            let mut laptop = merged_of(conn, "laptop")?;
+            laptop.folder = Some("f1".into());
+            store_entry(conn, MERGED_BACKUPS_SETTING, "laptop", &laptop)
+        })
+        .unwrap();
+        assert_eq!(of("laptop").unwrap().folder.as_deref(), Some("f1"));
+        assert!(refused(of("phone")));
+        assert!(of("deck").is_ok());
+    }
+
+    #[test]
+    fn unreadable_note_never_reads_empty() {
+        let db = crate::playtime::testing::database();
+        settings::set_setting(&db, MERGED_BACKUPS_SETTING, "{not json").unwrap();
+        // The lists show nothing merged, while a merge stops.
+        assert!(merged(&db).unwrap().is_empty());
+        assert!(refused(db.with_conn(|conn| merged_of(conn, "laptop"))));
+        // A restore takes the record of the restored library then.
+        let before = BeforeRestore::of(&db).unwrap();
+        assert!(before.records.is_empty());
+
+        // A read that fails is no record at all.
+        db.with_conn(|conn| {
+            conn.execute_batch("ALTER TABLE settings RENAME TO settings_gone")?;
+            Ok(())
+        })
+        .unwrap();
+        assert!(matches!(
+            db.with_conn(|conn| merged_of(conn, "laptop")),
+            Err(error) if !matches!(error, VaultimeError::Refused(_))
+        ));
+        assert!(merged(&db).is_err());
+        assert!(BeforeRestore::of(&db).is_err());
     }
 }

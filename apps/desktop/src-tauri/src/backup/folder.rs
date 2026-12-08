@@ -732,7 +732,7 @@ pub fn list_pcs(db: &Database) -> Result<Vec<FolderPc>> {
         return Ok(Vec::new());
     };
     let this = ledger::this_device()?;
-    let merged = merge::merged(db);
+    let merged = merge::merged(db)?;
     let trusted = db.with_conn(ledger::trusted_devices)?;
     let known: HashMap<String, Device> = devices::list_devices(db)?
         .into_iter()

@@ -243,7 +243,7 @@ fn take_in_restored(
     })?;
     let seen = db.with_conn(integrity::ledger::seen_pcs)?;
     // Read before this device's own entries go into the staged ledger.
-    let merged_before = merge::BeforeRestore::of(db);
+    let merged_before = merge::BeforeRestore::of(db)?;
     let source_head = staged.with_conn(integrity::ledger::backup_head)?;
     let source_entries =
         staged.with_conn(|conn| integrity::ledger::held_entries(conn, trust.source_keys()))?;

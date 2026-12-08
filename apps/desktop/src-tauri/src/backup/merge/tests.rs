@@ -463,7 +463,7 @@ fn a_relayed_session_waits_on_this_pcs_clock_and_its_backup_is_looked_at_again()
     assert_eq!(desktop.status(&ahead), "missing");
     // It waits two days on this PC's clock, and the backup is looked at
     // again then.
-    let record = merged(&desktop.db).remove("phone").unwrap();
+    let record = merged(&desktop.db).unwrap().remove("phone").unwrap();
     let until = instant(&record.waiting[&ahead]).unwrap();
     let wait = TimeDelta::seconds(RELAYED_SESSION_WAIT_SECS);
     assert!(until <= Utc::now() + wait && until > Utc::now() + wait / 2);
@@ -474,11 +474,14 @@ fn a_relayed_session_waits_on_this_pcs_clock_and_its_backup_is_looked_at_again()
     // Looked at before then, it waits on for the same time.
     let (again, _) = from_folder(&backup);
     assert_eq!(again.unwrap().sessions_added, 0);
-    assert_eq!(merged(&desktop.db)["phone"].waiting, record.waiting);
+    assert_eq!(
+        merged(&desktop.db).unwrap()["phone"].waiting,
+        record.waiting
+    );
 
     // Once that time passed, it comes in as any session that fails its
     // check does, so the merge waits for the player.
-    let mut records = merged(&desktop.db);
+    let mut records = merged(&desktop.db).unwrap();
     let past = "2026-01-01T00:00:00.000Z".to_owned();
     records
         .get_mut("phone")
@@ -493,7 +496,7 @@ fn a_relayed_session_waits_on_this_pcs_clock_and_its_backup_is_looked_at_again()
     let (late, retry) = from_folder(&backup);
     assert_eq!(late.unwrap_err(), FAILING);
     assert!(retry.is_some());
-    assert!(merged(&desktop.db)["phone"].waiting.is_empty());
+    assert!(merged(&desktop.db).unwrap()["phone"].waiting.is_empty());
     assert_eq!(desktop.status(&ahead), "missing");
 }
 
@@ -1264,7 +1267,7 @@ fn a_cloud_merge_takes_only_the_keys_the_pc_registered_at_their_word() {
     assert_eq!(desktop.status(&session), STATUS_LOCAL);
     assert!(desktop.adopted(&session));
     assert_eq!(
-        merged(&desktop.db)["laptop"].cloud.as_deref(),
+        merged(&desktop.db).unwrap()["laptop"].cloud.as_deref(),
         Some("cloud-backup")
     );
 }
@@ -1291,9 +1294,46 @@ fn a_merge_that_brings_nothing_new_still_notes_its_backup() {
     );
     assert_eq!(summary.unwrap().sessions_added, 0);
     assert_eq!(
-        merged(&desktop.db)["laptop"].folder,
+        merged(&desktop.db).unwrap()["laptop"].folder,
         Some(manifest.backup_id)
     );
+}
+
+/// Makes every note of the merged backups in `pc` fail, as a write that
+/// does not go through would.
+#[test]
+fn unreadable_note_stops_merge() {
+    let desktop = Pc::new("desktop");
+    let laptop = Pc::new("laptop");
+    let tablet = Pc::new("tablet");
+    let game = laptop.game("Hades", None);
+    laptop.play(&game, 20);
+    desktop.merge(&laptop.back_up(), &[]);
+    let removed = laptop.play(&game, 5);
+    let older = laptop.back_up();
+    // Changed outside Vaultime, the laptop's record no longer reads.
+    let stored = desktop
+        .db
+        .with_conn(|conn| Ok(stored_setting(conn, MERGED_BACKUPS_SETTING)))
+        .unwrap();
+    let broken = stored.replacen("\"heads\":[", "\"heads\":7,\"was\":[", 1);
+    assert_ne!(broken, stored);
+    settings::set_setting(&desktop.db, MERGED_BACKUPS_SETTING, &broken).unwrap();
+
+    let refused = desktop.preview(&older).unwrap_err();
+    assert!(refused.to_string().contains("does not read"), "{refused}");
+    assert_eq!(desktop.status(&removed), "missing");
+    // Other devices still merge.
+    let other = tablet.play(&tablet.game("Celeste", None), 10);
+    desktop.merge(&tablet.back_up(), &[]);
+    assert_eq!(desktop.status(&other), STATUS_LOCAL);
+
+    // A whole record that does not read stops every merge, while the lists
+    // still show and lead to a restore.
+    settings::set_setting(&desktop.db, MERGED_BACKUPS_SETTING, "{not json").unwrap();
+    assert!(merged(&desktop.db).unwrap().is_empty());
+    let refused = desktop.preview(&tablet.back_up()).unwrap_err();
+    assert!(refused.to_string().contains("does not read"), "{refused}");
 }
 
 #[test]
@@ -1304,7 +1344,7 @@ fn a_first_merge_that_brings_no_session_leaves_the_pc_unmerged() {
     let backup = laptop.back_up();
     let summary = desktop.merge(&backup, &[]);
     assert_eq!(summary.sessions_added, 0);
-    assert!(merged(&desktop.db).is_empty());
+    assert!(merged(&desktop.db).unwrap().is_empty());
 }
 
 #[test]
@@ -1576,7 +1616,7 @@ fn a_restore_keeps_what_the_restored_library_merged_true_to_it() {
     assert_ne!(Standing::of(&desktop.db), standing);
     assert_eq!(desktop.status(&second), "missing");
     desktop.act();
-    let record = &merged::merged(&desktop.db)["laptop"];
+    let record = &merged::merged(&desktop.db).unwrap()["laptop"];
     assert!(
         record.waiting.is_empty(),
         "a wait starts again on this clock"
@@ -1617,7 +1657,7 @@ fn a_restore_of_another_devices_backup_counts_that_backup_as_merged() {
     assert_eq!(desktop.preview(&restored).unwrap().new_sessions, 0);
     assert!(refused_as_older(desktop.preview(&older)));
     let id = crate::backup::read_manifest(&restored).unwrap().backup_id;
-    let record = &merged::merged(&desktop.db)["laptop"];
+    let record = &merged::merged(&desktop.db).unwrap()["laptop"];
     assert_eq!(record.folder.as_deref(), Some(id.as_str()));
     assert_eq!(record.paired.as_deref(), Some(id.as_str()));
     assert_eq!(record.cloud.as_deref(), Some("cloud-backup"));
@@ -1813,7 +1853,7 @@ fn every_way_notes_its_backup_and_how_far_the_ledger_went_only_forward() {
             false,
             via,
         )
-        .map(|_| merged(&desktop.db).remove("laptop").unwrap())
+        .map(|_| merged(&desktop.db).unwrap().remove("laptop").unwrap())
     };
 
     let record = merge_via(&older, Via::File).unwrap();
@@ -1835,7 +1875,7 @@ fn every_way_notes_its_backup_and_how_far_the_ledger_went_only_forward() {
     assert!(refused_as_older(merge_from_cloud(
         &desktop, &laptop, &older
     )));
-    let record = merged(&desktop.db).remove("laptop").unwrap();
+    let record = merged(&desktop.db).unwrap().remove("laptop").unwrap();
     assert_eq!((record.paired, record.cloud), (Some(newer_id), None));
     assert_eq!(record.heads, [newer_head]);
     assert!(!merged_heads(&desktop.db).contains_key("laptop"));

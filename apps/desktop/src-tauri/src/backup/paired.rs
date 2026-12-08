@@ -198,7 +198,9 @@ pub fn still_waits(db: &Database, app_dir: &Path, device_id: &str) -> bool {
     let Some(held) = held(app_dir, device_id) else {
         return false;
     };
-    let Some(merged) = merge::merged(db).remove(device_id) else {
+    // A record that does not read leaves the backup to the player, whose
+    // merge says why it stops.
+    let Ok(Some(merged)) = merge::merged(db).map(|mut merged| merged.remove(device_id)) else {
         return true;
     };
     if merged.paired.as_deref() == Some(held.as_str()) {
@@ -250,7 +252,9 @@ pub fn since(db: &Database, app_dir: &Path, device_id: &str) -> Option<String> {
     unmoved
         .then(|| held(app_dir, device_id))
         .flatten()
-        .or_else(|| merge::merged(db).remove(device_id)?.paired)
+        // A record that does not read asks for the newest backup, whose
+        // merge then says why it stops.
+        .or_else(|| merge::merged(db).ok()?.remove(device_id)?.paired)
 }
 
 /// Whether the backup `device_id` handed over lists images that did not

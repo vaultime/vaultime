@@ -1,9 +1,10 @@
 // SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+use super::instant;
 use super::linking::{Coming, games_coming};
+use super::merged::{merged_heads_of, merged_of};
 use super::{Candidate, Hashes, MergeConflict, MergePreview, Plan, Planned, Sorted, Staged, Take};
-use super::{instant, merged, merged_heads};
 use crate::constants::RELAYED_SESSION_WAIT_SECS;
 use crate::db::connection::Database;
 use crate::db::models::Session;
@@ -64,11 +65,11 @@ pub(super) fn plan(
     if head.is_some() {
         let comes_after =
             |seen: &[ledger::Head]| staged_db.with_conn(|conn| ledger::comes_after(conn, seen));
-        let from_cloud = merged_heads(db).remove(&source).unwrap_or_default();
+        let from_cloud = db.with_conn(|conn| merged_heads_of(conn, &source))?;
         if registered.is_some() && !comes_after(&from_cloud)? {
             return Err(VaultimeError::Refused(OLDER_IN_CLOUD.into()));
         }
-        if !comes_after(&merged(db).remove(&source).unwrap_or_default().heads)? {
+        if !comes_after(&db.with_conn(|conn| merged_of(conn, &source))?.heads)? {
             return Err(VaultimeError::Refused(OLDER.into()));
         }
     }
@@ -117,7 +118,11 @@ pub(super) fn plan(
     };
     let from_usage = staged_db.with_conn(read_from_usage)?;
     let (wanted, staying) = sort_candidates(db, candidates, &from_usage, &mut preview)?;
-    let waiting = automatic.then(|| merged(db).remove(&source).unwrap_or_default().waiting);
+    let waiting = if automatic {
+        Some(db.with_conn(|conn| merged_of(conn, &source))?.waiting)
+    } else {
+        None
+    };
     let (mut sessions, left_out) = check_candidates(
         staged_db,
         &trust,

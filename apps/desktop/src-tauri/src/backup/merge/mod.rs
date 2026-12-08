@@ -77,7 +77,9 @@ use copy::copy_artwork;
 use copy::copy_from;
 use copy::copy_in;
 use linking::chosen_links;
-pub(crate) use merged::{BeforeRestore, Restored, after_restore, merged, merged_heads};
+#[cfg(test)]
+use merged::merged_heads;
+pub(crate) use merged::{BeforeRestore, Restored, after_restore, merged};
 use plan::plan;
 
 /// The schema name a backup is attached under while it is copied.
@@ -95,6 +97,17 @@ pub(crate) const FAILING: &str = "failing";
 /// a backup that waited for the player before is tried again, as that may
 /// have let it in.
 static MERGES: LazyLock<Mutex<HashMap<PathBuf, u64>>> = LazyLock::new(Mutex::default);
+
+/// Notes what the merge `plan` brought, see `merged::remember`. The merge
+/// itself is done, so a failure here only costs a merge that brings nothing.
+fn remember(db: &Database, plan: &Plan, via: &Via, manifest: &LocalBackupManifest) {
+    if let Err(error) = db.with_transaction(|conn| merged::remember(conn, plan, via, manifest)) {
+        warn!(
+            "could not note the merged backup of {}: {error}",
+            plan.preview.device_id
+        );
+    }
+}
 
 /// Counts a merge or a restore that took sessions into `db`, after which a
 /// backup that waited may come in, see `Retry`.
@@ -630,7 +643,7 @@ pub(crate) fn apply_by_itself_via(
         via.cloud().map(|cloud| cloud.registered),
         true,
     )?;
-    merged::note_left_out(db, &plan);
+    merged::note_left_out(db, &plan)?;
     if plan.preview.unknown_keys {
         return Ok(Err(NEW_KEY));
     }
@@ -703,7 +716,7 @@ fn apply_planned<'db>(
         // the player instead of coming in by itself with keys nobody looked
         // at. The dialog says so.
         if vouched || !plan.trust.first_merge() {
-            merged::remember(db, plan, &via, &staged.manifest);
+            remember(db, plan, &via, &staged.manifest);
         }
         return Ok(summary);
     }
@@ -737,7 +750,7 @@ fn apply_planned<'db>(
     })?;
     // Checks remembered for the sessions that grew or were vouched for go by
     // themselves, as these gained events or ledger entries.
-    merged::remember(db, plan, &via, &staged.manifest);
+    remember(db, plan, &via, &staged.manifest);
     took_in(db);
     // Quarter hours are a cache, worked out in small batches after the copy
     // and before the images download, so the stats count the play as soon

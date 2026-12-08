@@ -106,7 +106,7 @@ fn cloud_pcs(
     keys: &[[u8; BACKUP_KEY_BYTES]],
 ) -> Result<Vec<CloudPc>> {
     let this = ledger::this_device()?;
-    let merged = merge::merged(db);
+    let merged = merge::merged(db)?;
     let trusted = db.with_conn(ledger::trusted_devices)?;
     let known: HashMap<String, Device> = devices::list_devices(db)?
         .into_iter()
