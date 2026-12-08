@@ -259,8 +259,8 @@ pub fn sign_up(
             None,
             &body,
             ("vaultime signup v1", &key.signing_key()),
-            SIGN_UP_LOST,
         )?
+        .or_lost(SIGN_UP_LOST)?
         .map_err(Refusal::into_error)?;
     keep_session(&server, reply, &key)?;
     Ok(recovery.display())
@@ -419,8 +419,8 @@ pub fn move_old_account(
             Some(&*access_token),
             &body,
             ("vaultime upgrade v1", &key.signing_key()),
-            MOVE_LOST,
         )?
+        .or_lost(MOVE_LOST)?
         .map_err(Refusal::into_error)?;
     keep_session(&server, reply, &key)?;
     forget_old(&old.user.id);
@@ -607,12 +607,8 @@ pub fn change_password(current: &str, new: &str, sign_out_others: bool) -> Resul
         proof: Proof::of(&online, current)?,
     };
     online
-        .change_once::<()>(
-            Method::POST,
-            "/v2/account/password",
-            Some(&body),
-            PASSWORD_LOST,
-        )?
+        .change_once::<()>(Method::POST, "/v2/account/password", Some(&body))?
+        .or_lost(PASSWORD_LOST)?
         .map_err(Refusal::into_error)
 }
 
@@ -643,12 +639,8 @@ pub fn new_recovery_key(password: &str) -> Result<String> {
         proof,
     };
     online
-        .change_once::<()>(
-            Method::POST,
-            "/v2/account/recovery",
-            Some(&body),
-            RECOVERY_KEY_LOST,
-        )?
+        .change_once::<()>(Method::POST, "/v2/account/recovery", Some(&body))?
+        .or_lost(RECOVERY_KEY_LOST)?
         .map_err(Refusal::into_error)?;
     Ok(recovery.display())
 }
@@ -1175,10 +1167,16 @@ mod tests {
             assert!(error.to_string().contains(what), "{error}");
         };
 
-        let (address, served) = serve(vec![lost()]);
+        let (address, served) = serve(vec![lost(), ("504 Gateway Timeout", String::new())]);
         says(
             sign_up(&address, "anna", PASSWORD, None, &device()).unwrap_err(),
             "account may have been made",
+        );
+        // A proxy that gave up waiting for the server counts too.
+        let error = sign_up(&address, "anna", PASSWORD, None, &device()).unwrap_err();
+        assert!(
+            error.to_string().contains("account may have been made"),
+            "{error}"
         );
         served.join().unwrap();
         assert_eq!(session::kept().unwrap(), None);

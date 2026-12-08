@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use zeroize::Zeroizing;
 
-use super::client::{Answer, Refusal, Server, read_answer};
+use super::client::{Answer, Once, Refusal, Server, read_answer};
 use super::keys::AccountKey;
 use crate::backup::remote::checked_base_url;
 use crate::constants::{SIGN_OUT_RETRY_DAYS, TOKEN_RENEWAL_MARGIN_SECS};
@@ -320,43 +320,9 @@ impl Online {
         path: &str,
         body: Option<&impl Serialize>,
     ) -> Result<Answer<T>> {
-        self.change_with(method, path, body, None)
-    }
-
-    /// The same for a change the server makes once, failing with `lost`
-    /// when its answer got lost, see `Server::send_once`.
-    pub fn change_once<T: DeserializeOwned>(
-        &self,
-        method: Method,
-        path: &str,
-        body: Option<&impl Serialize>,
-        lost: &str,
-    ) -> Result<Answer<T>> {
-        self.change_with(method, path, body, Some(lost))
-    }
-
-    fn change_with<T: DeserializeOwned>(
-        &self,
-        method: Method,
-        path: &str,
-        body: Option<&impl Serialize>,
-        lost: Option<&str>,
-    ) -> Result<Answer<T>> {
-        let signer = self.key.signing_key();
         let attempt = || -> Result<Answer<T>> {
-            let challenge: Challenge =
-                self.call(Method::GET, "/v2/account/challenge", None::<&()>)?;
-            let request = self.server.signed_request(
-                method.clone(),
-                path,
-                Some(&*self.token()),
-                body,
-                (&challenge.challenge, &signer),
-            )?;
-            match lost {
-                Some(lost) => self.server.send_once(request, lost),
-                None => self.server.send(request),
-            }
+            let request = self.signed_change(method.clone(), path, body)?;
+            self.server.send(request)
         };
         match attempt()? {
             Err(refusal) if refusal.status == StatusCode::UNAUTHORIZED => {
@@ -365,6 +331,44 @@ impl Online {
             }
             answer => Ok(answer),
         }
+    }
+
+    /// The same for a change the server makes once, telling apart an answer
+    /// that got lost, see `Server::send_once`.
+    pub fn change_once<T: DeserializeOwned>(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<&impl Serialize>,
+    ) -> Result<Once<T>> {
+        let attempt = || -> Result<Once<T>> {
+            let request = self.signed_change(method.clone(), path, body)?;
+            self.server.send_once(request)
+        };
+        match attempt()? {
+            Once::Answered(Err(refusal)) if refusal.status == StatusCode::UNAUTHORIZED => {
+                self.renew()?;
+                attempt()
+            }
+            once => Ok(once),
+        }
+    }
+
+    /// A change signed over a challenge the server hands out for it.
+    fn signed_change(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<&impl Serialize>,
+    ) -> Result<RequestBuilder> {
+        let challenge: Challenge = self.call(Method::GET, "/v2/account/challenge", None::<&()>)?;
+        self.server.signed_request(
+            method,
+            path,
+            Some(&*self.token()),
+            body,
+            (&challenge.challenge, &self.key.signing_key()),
+        )
     }
 
     pub fn tokens(&self) -> Stored {

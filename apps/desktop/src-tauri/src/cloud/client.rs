@@ -133,6 +133,24 @@ impl Refusal {
 /// An answer, or the server's refusal.
 pub type Answer<T> = std::result::Result<T, Refusal>;
 
+/// How a change the server makes once went.
+pub enum Once<T> {
+    Answered(Answer<T>),
+    /// It may have reached the server, whose answer got lost, as the error
+    /// says.
+    Lost(VaultimeError),
+}
+
+impl<T> Once<T> {
+    /// The answer, or for a lost one its error saying `lost` instead.
+    pub fn or_lost(self, lost: &str) -> Result<Answer<T>> {
+        match self {
+            Self::Answered(answer) => Ok(answer),
+            Self::Lost(error) => Err(lost_answer(error, lost)),
+        }
+    }
+}
+
 impl Server {
     pub fn new(address: &str) -> Result<Self> {
         Self::with_pin(address, None)
@@ -222,29 +240,31 @@ impl Server {
         read_answer(self.exchange(request)?)
     }
 
-    /// Sends a change the server makes once. When the request may have
-    /// reached the server and its answer got lost, the error says `lost`,
-    /// which tells the player what to check, as the change may have gone
-    /// through.
-    pub fn send_once<T: DeserializeOwned>(
-        &self,
-        request: RequestBuilder,
-        lost: &str,
-    ) -> Result<Answer<T>> {
+    /// Sends a change the server makes once, telling apart an answer that
+    /// got lost, after which the change may have gone through.
+    pub fn send_once<T: DeserializeOwned>(&self, request: RequestBuilder) -> Result<Once<T>> {
         let response = match request.send() {
             Ok(response) => response,
             // Nothing left this device before a connection stood.
             Err(error) if error.is_connect() => {
                 return Err(self.refused.explain(unreachable(error)));
             }
-            Err(error) => return Err(lost_answer(unreachable(error), lost)),
+            Err(error) => return Ok(Once::Lost(unreachable(error))),
         };
-        if !response.status().is_success() {
-            return Ok(Err(Refusal::of(response)));
+        // A proxy that gave up waiting for the server, which may have made it.
+        if matches!(
+            response.status(),
+            StatusCode::BAD_GATEWAY | StatusCode::GATEWAY_TIMEOUT
+        ) {
+            return Ok(Once::Lost(Refusal::of(response).into_error()));
         }
-        read(response)
-            .map(Ok)
-            .map_err(|error| lost_answer(error, lost))
+        if !response.status().is_success() {
+            return Ok(Once::Answered(Err(Refusal::of(response))));
+        }
+        Ok(match read(response) {
+            Ok(answer) => Once::Answered(Ok(answer)),
+            Err(error) => Once::Lost(error),
+        })
     }
 
     /// Sends `request` and hands back the answer as it comes, as for a
@@ -313,16 +333,15 @@ impl Server {
     }
 
     /// Sends a body the new keys of an account sign under `label`, as a
-    /// sign-up or the move of an account of 0.7 does. The server makes
-    /// either once, so a lost answer fails with `lost`.
+    /// sign-up or the move of an account of 0.7 does, which the server
+    /// makes once.
     pub fn self_signed<T: DeserializeOwned>(
         &self,
         path: &str,
         token: Option<&str>,
         body: &impl Serialize,
         (label, signer): (&str, &SigningKey),
-        lost: &str,
-    ) -> Result<Answer<T>> {
+    ) -> Result<Once<T>> {
         let bytes = serde_json::to_vec(body)
             .map_err(|error| VaultimeError::Cloud(format!("failed to write a request: {error}")))?;
         let request = self
@@ -330,7 +349,7 @@ impl Server {
             .header(SIGNATURE_HEADER, body_signature(signer, label, &bytes))
             .header(CONTENT_TYPE, "application/json")
             .body(bytes);
-        self.send_once(request, lost)
+        self.send_once(request)
     }
 }
 
@@ -524,14 +543,13 @@ mod tests {
         let (address, served) = serve(vec![("201 Created", "{}".into())]);
         let signer = SigningKey::from_bytes(&[6; 32]);
         let body = json!({ "username": "anna" });
-        let _: Answer<Value> = Server::new(&address)
+        let _: Once<Value> = Server::new(&address)
             .unwrap()
             .self_signed(
                 "/v2/auth/signup",
                 None,
                 &body,
                 ("vaultime signup v1", &signer),
-                "lost",
             )
             .unwrap();
         let sent = &served.join().unwrap()[0];
