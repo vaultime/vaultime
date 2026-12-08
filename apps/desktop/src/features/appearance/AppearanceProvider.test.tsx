@@ -10,6 +10,7 @@ import { hexToOklch } from "@/lib/color";
 import {
   APPEARANCE_CACHE_KEY,
   APPEARANCE_GAME_CACHE_KEY,
+  APPEARANCE_SAVE_DELAY_MS,
   BACKGROUND_BLUR_PX,
   BACKGROUND_DIM_PERCENT,
   WINDOW_LOOK_INTERVAL_MS,
@@ -272,6 +273,73 @@ function TextSizeProbe() {
     </button>
   );
 }
+
+/** A slider of the dim that moves in steps, as a drag does, and one that sets it at once. */
+function DimProbe() {
+  const { appearance, change } = useAppearance();
+  return (
+    <>
+      <output aria-label="Dim">{appearance.dim}</output>
+      <button type="button" onClick={() => [31, 32, 33].forEach((dim) => change({ dim }, { gradual: true }))}>
+        Drag
+      </button>
+      <button type="button" onClick={() => change({ dim: 40 })}>
+        Set
+      </button>
+    </>
+  );
+}
+
+describe("saving a look", () => {
+  async function show() {
+    vi.mocked(api.listSettings).mockResolvedValueOnce([]);
+    const view = render(
+      <SettingsProvider>
+        <AppearanceProvider>
+          <DimProbe />
+        </AppearanceProvider>
+      </SettingsProvider>,
+    );
+    await screen.findByRole("button", { name: "Drag" });
+    vi.mocked(api.setSetting).mockClear();
+    return view;
+  }
+  const dimSaves = () => vi.mocked(api.setSetting).mock.calls.filter(([key]) => key === SETTINGS.backgroundDim.key);
+
+  it("saves a drag once it rests", async () => {
+    await show();
+    vi.useFakeTimers();
+    try {
+      fireEvent.click(screen.getByRole("button", { name: "Drag" }));
+      expect(screen.getByRole("status", { name: "Dim" }).textContent).toBe("33");
+      expect(dimSaves()).toEqual([]);
+      await act(async () => vi.advanceTimersByTime(APPEARANCE_SAVE_DELAY_MS));
+      expect(dimSaves()).toEqual([[SETTINGS.backgroundDim.key, "33"]]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("saves a waiting drag on close", async () => {
+    const { unmount } = await show();
+    fireEvent.click(screen.getByRole("button", { name: "Drag" }));
+    unmount();
+    expect(dimSaves()).toEqual([[SETTINGS.backgroundDim.key, "33"]]);
+  });
+
+  it("drops a drag a set replaces", async () => {
+    await show();
+    vi.useFakeTimers();
+    try {
+      fireEvent.click(screen.getByRole("button", { name: "Drag" }));
+      fireEvent.click(screen.getByRole("button", { name: "Set" }));
+      await act(async () => vi.advanceTimersByTime(APPEARANCE_SAVE_DELAY_MS));
+      expect(dimSaves()).toEqual([[SETTINGS.backgroundDim.key, "40"]]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
 
 describe("the text size", () => {
   it("grows the text from the stored size, keeps it for the next start and saves a new one", async () => {
