@@ -145,7 +145,8 @@ Core entities: `Game`, `GameAsset`, `Session`, `SessionEvent`, `Device`,
   public key it has signed with, and `ledger::count_own_keys` adds those its
   own ledgers name, by a handover in a sound one or a `took_over` entry.
   Key files are written whole, synced and moved in place
-  (`ledger::replace_file`), never appended to. It pins a session's chain
+  (`ledger::replace_file`), never appended to, by a move that reached the
+  disk when it returns (`backup::move_durably`, write-through on Windows). It pins a session's chain
   at every event but checkpoints, a checkpoint each time the runtime
   enters a new `CHECKPOINT_PIN_INTERVAL_SECS` stretch, and notes removed
   sessions and restores. A session whose start names that interval may

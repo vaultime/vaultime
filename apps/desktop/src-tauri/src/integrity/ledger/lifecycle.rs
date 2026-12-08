@@ -696,8 +696,7 @@ pub(crate) fn replace_file(path: &Path, contents: &str) -> std::io::Result<()> {
         std::io::Write::write_all(&mut file, contents.as_bytes())?;
         crate::backup::sync_written(&file)?;
     }
-    fs::rename(&staged, path)?;
-    path.parent().map_or(Ok(()), crate::backup::sync_dir)
+    crate::backup::move_durably(&staged, path)
 }
 
 fn read_optional(path: &Path) -> Result<Option<String>> {

@@ -73,14 +73,9 @@ pub fn load_key(app_dir: &Path, device_id: &str) -> Result<()> {
                 path.display(),
                 aside.display()
             );
-            fs::rename(&path, &aside)
-                .and_then(|()| sync_dir(app_dir))
-                .map_err(|error| {
-                    VaultimeError::Integrity(format!(
-                        "failed to set {} aside: {error}",
-                        path.display()
-                    ))
-                })?;
+            crate::backup::move_durably(&path, &aside).map_err(|error| {
+                VaultimeError::Integrity(format!("failed to set {} aside: {error}", path.display()))
+            })?;
         }
         let seed = random_seed()?;
         replace_private(&path, &hex::encode(&seed))?;
@@ -175,11 +170,9 @@ fn replace_private(path: &Path, contents: &str) -> Result<()> {
     let staged = PathBuf::from(staged);
     let _ = fs::remove_file(&staged);
     write_private(&staged, contents)?;
-    fs::rename(&staged, path)
-        .and_then(|()| path.parent().map_or(Ok(()), sync_dir))
-        .map_err(|error| {
-            VaultimeError::Integrity(format!("failed to write {}: {error}", path.display()))
-        })
+    crate::backup::move_durably(&staged, path).map_err(|error| {
+        VaultimeError::Integrity(format!("failed to write {}: {error}", path.display()))
+    })
 }
 
 /// Adds `keys`, public keys in hex, to the list of keys this PC counts as

@@ -234,9 +234,9 @@ fn plain_fsync(file: &File) -> std::io::Result<()> {
 /// finds a file of a backup without its name. A file system that cannot
 /// sync a folder at all says so with EINVAL, ENOTSUP, EOPNOTSUPP or EBADF,
 /// which is no failure, as PostgreSQL's `fsync_fname_ext` in `fd.c` and
-/// SQLite's `unixSync` in `os_unix.c` treat it. Windows needs no such call, as a
-/// file's name reaches the disk with the file, which is why SQLite syncs
-/// no folder there either.
+/// SQLite's `unixSync` in `os_unix.c` treat it. Windows syncs no folder, as
+/// SQLite does not there either, and a move that has to reach the disk goes
+/// through `move_durably`.
 pub(crate) fn sync_dir(dir: &Path) -> std::io::Result<()> {
     #[cfg(unix)]
     if let Err(error) = File::open(dir).and_then(|dir| sync_written(&dir))
@@ -247,6 +247,66 @@ pub(crate) fn sync_dir(dir: &Path) -> std::io::Result<()> {
     #[cfg(not(unix))]
     let _ = dir;
     Ok(())
+}
+
+/// Moves the file `from` to `to`, replacing a file there, and returns once
+/// the move reached the disk, so a power cut never brings back the file it
+/// replaced. Windows does so with `MoveFileExW` and
+/// `MOVEFILE_WRITE_THROUGH`, which returns only once the move is flushed, as
+/// a plain rename may sit in the cache. Elsewhere the rename is followed by
+/// a sync of the folder of `to`, see `sync_dir`.
+pub(crate) fn move_durably(from: &Path, to: &Path) -> std::io::Result<()> {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Storage::FileSystem::{
+            MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW,
+        };
+        let (from, to) = (wide_path(from)?, wide_path(to)?);
+        // SAFETY: both names end in a zero and live through the call.
+        let moved = unsafe {
+            MoveFileExW(
+                from.as_ptr(),
+                to.as_ptr(),
+                MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+            )
+        };
+        if moved == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        fs::rename(from, to)?;
+        to.parent().map_or(Ok(()), sync_dir)
+    }
+}
+
+/// `path` as a wide name ending in a zero for a Windows call. A name of
+/// `MAX_PATH` or more reaches the file only as a verbatim name of the full
+/// path, which std's own file calls make the same way.
+#[cfg(windows)]
+fn wide_path(path: &Path) -> std::io::Result<Vec<u16>> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Foundation::MAX_PATH;
+    let wide = |path: &Path| -> Vec<u16> { path.as_os_str().encode_wide().collect() };
+    let plain = wide(path);
+    let verbatim: Vec<u16> = r"\\?\".encode_utf16().collect();
+    let mut name = if plain.len() < MAX_PATH as usize || plain.starts_with(&verbatim) {
+        plain
+    } else {
+        let full = wide(&std::path::absolute(path)?);
+        let unc: Vec<u16> = r"\\".encode_utf16().collect();
+        match full.strip_prefix(unc.as_slice()) {
+            Some(share) => r"\\?\UNC\"
+                .encode_utf16()
+                .chain(share.iter().copied())
+                .collect(),
+            None => verbatim.into_iter().chain(full).collect(),
+        }
+    };
+    name.push(0);
+    Ok(name)
 }
 
 /// Whether the file system cannot sync a folder at all.
@@ -766,6 +826,22 @@ pub(super) fn sqlite_string_literal(value: &str) -> String {
 mod tests {
     use super::*;
     use crate::backup::BACKUP_MANIFEST_FILE;
+
+    #[test]
+    fn durable_move_replaces_file() {
+        let dir = crate::test_support::scratch("durable-move");
+        // Past MAX_PATH, which Windows reaches only by a verbatim name.
+        let deep = (0..6).fold(dir.to_path_buf(), |path, step| {
+            path.join(format!("{step}-{}", "x".repeat(48)))
+        });
+        fs::create_dir_all(&deep).unwrap();
+        let (from, to) = (deep.join("new"), deep.join("current"));
+        fs::write(&from, "new").unwrap();
+        fs::write(&to, "old").unwrap();
+        move_durably(&from, &to).unwrap();
+        assert_eq!(fs::read_to_string(&to).unwrap(), "new");
+        assert!(!from.exists());
+    }
 
     #[test]
     fn a_full_sync_the_file_system_refuses_falls_back_to_plain_fsync() {

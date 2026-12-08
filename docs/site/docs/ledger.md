@@ -77,4 +77,4 @@ A fresh install that restores the PC's last backup before anything else continue
 
 A copy of the whole data folder keeps the key. A backup made in Vaultime does not, on purpose.
 
-Vaultime writes its key files whole next to the old ones, waits until they are on the disk and only then moves them in place, so a power cut leaves either the old file or the new one.
+Vaultime writes its key files whole next to the old ones, waits until they are on the disk and only then moves them in place, and waits again until the move is on the disk, so a power cut leaves either the old file or the new one.

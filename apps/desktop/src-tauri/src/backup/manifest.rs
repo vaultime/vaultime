@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use super::files::{
-    compute_overall_checksum, hash_file, is_artwork_path, resolve_manifest_file_path, sync_dir,
-    sync_written,
+    compute_overall_checksum, hash_file, is_artwork_path, move_durably, resolve_manifest_file_path,
+    sync_dir, sync_written,
 };
 use super::{BACKUP_MANIFEST_FILE, BackupFileEntry, LocalBackupManifest, PARTIAL};
 use crate::constants::{BACKUP_VERSION, DATABASE_FILE};
@@ -50,11 +50,10 @@ pub(super) fn write_passing_manifest(
 /// makes the backup whole, and the name of the backup's own folder in the
 /// folder that holds it, both on the disk.
 pub(super) fn put_manifest_in_place(backup_dir: &Path) -> Result<()> {
-    fs::rename(
-        passing_manifest(backup_dir),
-        backup_dir.join(BACKUP_MANIFEST_FILE),
+    move_durably(
+        &passing_manifest(backup_dir),
+        &backup_dir.join(BACKUP_MANIFEST_FILE),
     )
-    .and_then(|()| sync_dir(backup_dir))
     .and_then(|()| backup_dir.parent().map_or(Ok(()), sync_dir))
     .map_err(|error| manifest_failed(backup_dir, &error))
 }
