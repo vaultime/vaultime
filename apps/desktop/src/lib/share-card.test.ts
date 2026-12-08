@@ -8,6 +8,8 @@ import { yearStats } from "@/lib/stats";
 import { estimateYearPlay } from "@/test/play-estimates";
 import { at, session } from "@/test/sessions";
 import type { Session } from "@/lib/types";
+import { markColors, tintForTitle } from "@/lib/game-tint";
+import { parseOklchList } from "@/lib/color";
 import {
   buildShareCard,
   calendarGrid,
@@ -136,6 +138,23 @@ describe("buildShareCard", () => {
     // Grey art keeps its cover and gets no hue.
     expect(balatro.hue).toBeNull();
     expect(balatro.cover).toBe(GAMES.c.cover);
+  });
+
+  it("keeps colors beside a removed game", () => {
+    // A game no longer in the library takes the colors the stats page gives it.
+    const sessions = evenings([["a", 5], ["gone", 3], ["b", 2]]);
+    const card = buildShareCard({
+      stats: yearStats(sessions, 2026, estimateYearPlay(sessions, 2026, now.getTime())),
+      gameInfo: (gameId) => GAMES[gameId],
+      pcName: null,
+      accentHues: [293],
+      options: { showGames: true, showPcName: false, mode: "dark" },
+      now,
+    })!;
+    const marks = markColors([GAMES.a.colors, tintForTitle("").colors, GAMES.b.colors], [293], "dark");
+    const [elden, hades] = card.games;
+    expect(elden.marks[0]).toEqual(parseOklchList(marks[0].fill)[0]);
+    expect(hades.marks[0]).toEqual(parseOklchList(marks[2].fill)[0]);
   });
 
   it("names the top game in its sentence only when it is shown", () => {
