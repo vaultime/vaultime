@@ -454,10 +454,10 @@ export class CloudStore {
   };
 
   /** Moves the account of 0.7 with a new password and shows its recovery key. */
-  readonly moveOldAccount = async (newPassword: string, oldPassphrase: string | null) => {
+  readonly moveOldAccount = async (oldPassword: string, newPassword: string, oldPassphrase: string | null) => {
     let recoveryKey: string;
     try {
-      recoveryKey = await cloudMoveOldAccount(newPassword, oldPassphrase);
+      recoveryKey = await cloudMoveOldAccount(oldPassword, newPassword, oldPassphrase);
     } catch (error) {
       // A sign-in of 0.7 that no longer works is gone from the core.
       if (coreErrorKind(error) === "signed_out") await this.readAccount().catch(logFailure("reading the cloud sign-in again"));

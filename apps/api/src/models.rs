@@ -36,6 +36,15 @@ pub struct AccountKeysRequest {
     pub device: RegisterDeviceRequest,
 }
 
+/// The move of an account of 0.7: the keys its app made and the password it
+/// signed in with on 0.7, which the server checks against the hash it kept.
+#[derive(Debug, Deserialize)]
+pub struct UpgradeRequest {
+    #[serde(flatten)]
+    pub keys: AccountKeysRequest,
+    pub old_password: String,
+}
+
 /// A sign-in of an account from 0.8 on.
 #[derive(Debug, Deserialize)]
 pub struct LoginKeyRequest {

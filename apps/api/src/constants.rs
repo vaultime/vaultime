@@ -25,6 +25,12 @@ pub const ACCESS_TOKEN_TTL_MINUTES: i64 = 15;
 pub const REFRESH_TOKEN_TTL_DAYS: i64 = 30;
 /// Random bytes in a refresh token, before base64url encoding.
 pub const REFRESH_TOKEN_BYTES: usize = 32;
+/// Checks of a password of 0.7 that run at once. Each takes the 19 MiB the
+/// hashes servers of 0.7 kept ask for.
+pub const MAX_CONCURRENT_OLD_PASSWORD_CHECKS: usize = 4;
+/// How long a move waits for a free check of its password of 0.7, in
+/// seconds.
+pub const OLD_PASSWORD_CHECK_WAIT_SECS: u64 = 10;
 /// Longest name sign-in takes. Accounts of 0.7 are named by email addresses,
 /// so it is the limit of the address format.
 pub const SIGN_IN_NAME_MAX_CHARS: usize = 254;

@@ -313,26 +313,36 @@ pub fn old_account() -> Result<Option<OldAccount>> {
     }))
 }
 
+/// Shown when the move has no password of 0.7 to prove.
+const OLD_PASSWORD_MISSING: &str = "enter the password you signed in with on the older Vaultime.";
+
 /// Shown when the move would leave the account's older backups behind.
 const OLD_BACKUP_KEY_MISSING: &str = "this account has backups from the older Vaultime. \
     Enter the backup passphrase you used for them, so they move along.";
 
 /// Moves the account this install is signed in to with 0.7 to the keys of
-/// 0.8, with a new password, and signs this device in. The old sign-in
-/// password never comes up. The account's 0.7 backup key comes along inside
-/// the new wraps, so its older backups still open: the one this install
-/// keeps, else the one of `old_passphrase`, which the newest backup checks.
-/// An account without backups needs no old key. Returns the recovery key to
-/// show once.
+/// 0.8, with its password of 0.7, which the server checks against the hash
+/// it kept, and a new password, and signs this device in. The account's 0.7
+/// backup key comes along inside the new wraps, so its older backups still
+/// open: the one this install keeps, else the one of `old_passphrase`,
+/// which the newest backup checks. An account without backups needs no old
+/// key. Returns the recovery key to show once.
 pub fn move_old_account(
+    old_password: &str,
     new_password: &str,
     old_passphrase: Option<&str>,
     device: &ThisDevice,
 ) -> Result<String> {
     let old = old_session()?.ok_or_else(|| VaultimeError::SignedOut(OLD_SIGN_IN_GONE.into()))?;
+    if old_password.is_empty() {
+        return Err(VaultimeError::Invalid(OLD_PASSWORD_MISSING.into()));
+    }
     if let Some(problem) = new_password_problem(new_password) {
         return Err(VaultimeError::Invalid(problem));
     }
+    // Before the server renews the sign-in of 0.7, whose new tokens this
+    // device could not keep otherwise.
+    store_answers()?;
     // A server still on 0.7 says so, instead of failing the move halfway.
     crate::backup::server::check(&old.server)?;
     let server = Server::new(&old.server)?;
@@ -347,7 +357,8 @@ pub fn move_old_account(
         None => AccountKey::new()?,
     };
     let recovery = RecoveryKey::new()?;
-    let body = new_keys(&key, &recovery, new_password, device)?;
+    let mut body = new_keys(&key, &recovery, new_password, device)?;
+    body["old_password"] = json!(old_password);
     let reply: SessionReply = server
         .self_signed(
             "/v2/auth/upgrade",
@@ -748,6 +759,8 @@ mod tests {
     use super::*;
 
     const PASSWORD: &str = "correct horse battery staple";
+    /// What an account of 0.7 signed in with.
+    const OLD_PASSWORD: &str = "an old password 1";
 
     fn device() -> ThisDevice {
         ThisDevice {
@@ -873,6 +886,20 @@ mod tests {
         }
         secure_storage::fail_next(0, false);
         assert!(served.join().unwrap().is_empty());
+    }
+
+    #[test]
+    fn unwritable_store_stops_move() {
+        let (address, served) = serve(Vec::new());
+        signed_in_with_old(&address);
+        secure_storage::fail_next(usize::MAX, true);
+        let error = move_old_account(OLD_PASSWORD, NEW_PASSWORD, None, &device()).unwrap_err();
+        secure_storage::fail_next(0, false);
+        assert!(error.to_string().contains("secure storage"), "{error}");
+        assert!(served.join().unwrap().is_empty());
+        assert!(old_account().unwrap().is_some());
+        let error = move_old_account("", NEW_PASSWORD, None, &device()).unwrap_err();
+        assert_eq!(error.kind(), "invalid");
     }
 
     #[test]
@@ -1113,7 +1140,7 @@ mod tests {
         ]);
         signed_in_with_old(&address);
         says(
-            move_old_account(NEW_PASSWORD, None, &device()).unwrap_err(),
+            move_old_account(OLD_PASSWORD, NEW_PASSWORD, None, &device()).unwrap_err(),
             "account may have moved",
         );
         served.join().unwrap();
@@ -1198,7 +1225,7 @@ mod tests {
         let body = json!({ "service": "vaultime-api", "signups_open": true });
         let (address, served) = serve(vec![("200 OK", body.to_string())]);
         signed_in_with_old(&address);
-        let error = move_old_account(NEW_PASSWORD, None, &device()).unwrap_err();
+        let error = move_old_account(OLD_PASSWORD, NEW_PASSWORD, None, &device()).unwrap_err();
         assert!(error.to_string().contains("older Vaultime"), "{error}");
         assert_eq!(served.join().unwrap().len(), 1);
         assert!(old_account().unwrap().is_some());
@@ -1231,7 +1258,7 @@ mod tests {
                 has_backup_key: true,
             })
         );
-        let recovery = move_old_account(NEW_PASSWORD, None, &device()).unwrap();
+        let recovery = move_old_account(OLD_PASSWORD, NEW_PASSWORD, None, &device()).unwrap();
 
         let requests = served.join().unwrap();
         assert!(requests[0].head.starts_with("GET /healthz "));
@@ -1241,6 +1268,7 @@ mod tests {
         assert_eq!(requests[2].header("authorization"), Some("Bearer renewed"));
         let sent = requests[2].json();
         assert!(sent.get("username").is_none());
+        assert_eq!(sent["old_password"], OLD_PASSWORD);
         verify(
             sent["signing_key"].as_str().unwrap(),
             &format!("vaultime upgrade v1\n{}", digest(&requests[2].body)),
@@ -1287,15 +1315,26 @@ mod tests {
         ]);
         signed_in_with_old(&address);
         secure_storage::clear_cloud_backup_key("account-1").unwrap();
-        let error = move_old_account(NEW_PASSWORD, None, &device()).unwrap_err();
+        let error = move_old_account(OLD_PASSWORD, NEW_PASSWORD, None, &device()).unwrap_err();
         assert!(error.to_string().contains("backup passphrase"), "{error}");
-        let error =
-            move_old_account(NEW_PASSWORD, Some("not the passphrase"), &device()).unwrap_err();
+        let error = move_old_account(
+            OLD_PASSWORD,
+            NEW_PASSWORD,
+            Some("not the passphrase"),
+            &device(),
+        )
+        .unwrap_err();
         assert!(matches!(error, VaultimeError::Invalid(_)), "{error}");
         assert!(old_account().unwrap().is_some());
 
         // Spaces around it did not count in 0.7 either.
-        move_old_account(NEW_PASSWORD, Some(&format!(" {PASSWORD} ")), &device()).unwrap();
+        move_old_account(
+            OLD_PASSWORD,
+            NEW_PASSWORD,
+            Some(&format!(" {PASSWORD} ")),
+            &device(),
+        )
+        .unwrap();
         let requests = served.join().unwrap();
         assert!(requests[2].head.starts_with("GET /v1/backups "));
         assert_eq!(requests[2].header("authorization"), Some("Bearer renewed"));
@@ -1315,7 +1354,7 @@ mod tests {
         ]);
         signed_in_with_old(&address);
         secure_storage::clear_cloud_backup_key("account-1").unwrap();
-        move_old_account(NEW_PASSWORD, None, &device()).unwrap();
+        move_old_account(OLD_PASSWORD, NEW_PASSWORD, None, &device()).unwrap();
         let requests = served.join().unwrap();
         assert_eq!(moved_key(&requests[3].json(), NEW_PASSWORD).legacy(), None);
         assert!(session::kept().unwrap().is_some());
@@ -1335,7 +1374,7 @@ mod tests {
             ("503 Service Unavailable", busy),
         ]);
         signed_in_with_old(&address);
-        assert!(move_old_account(NEW_PASSWORD, None, &device()).is_err());
+        assert!(move_old_account(OLD_PASSWORD, NEW_PASSWORD, None, &device()).is_err());
         assert_eq!(served.join().unwrap().len(), 3);
         let kept: serde_json::Value =
             serde_json::from_str(&secure_storage::load_cloud_session().unwrap().unwrap()).unwrap();
@@ -1348,7 +1387,7 @@ mod tests {
     fn a_spent_old_sign_in_is_forgotten_and_a_weak_password_asks_nothing() {
         signed_in_with_old("http://127.0.0.1:9");
         assert!(matches!(
-            move_old_account("short", None, &device()),
+            move_old_account(OLD_PASSWORD, "short", None, &device()),
             Err(VaultimeError::Invalid(_))
         ));
         assert!(old_account().unwrap().is_some());
@@ -1356,7 +1395,7 @@ mod tests {
         let refused = r#"{"error":{"message":"refresh token is invalid or expired"}}"#.to_owned();
         let (address, served) = serve(vec![health(), ("401 Unauthorized", refused)]);
         signed_in_with_old(&address);
-        let error = move_old_account(NEW_PASSWORD, None, &device()).unwrap_err();
+        let error = move_old_account(OLD_PASSWORD, NEW_PASSWORD, None, &device()).unwrap_err();
         assert_eq!(error.kind(), "signed_out", "{error}");
         assert_eq!(served.join().unwrap().len(), 2);
         assert_eq!(old_account().unwrap(), None);

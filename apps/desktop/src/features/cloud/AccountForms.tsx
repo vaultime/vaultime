@@ -258,12 +258,14 @@ export function RecoverForm({ server, onDone }: { server: string; onDone: (messa
 }
 
 /**
- * The account an older Vaultime signed in to, moved with a new password. Its
- * backup passphrase comes along from this PC, else the player types it.
- * Signing out instead forgets that key, so it asks first.
+ * The account an older Vaultime signed in to, moved with its old password,
+ * which the server checks, and a new one. Its backup passphrase comes along
+ * from this PC, else the player types it. Signing out instead forgets that
+ * key, so it asks first.
  */
 export function MoveAccountForm({ oldAccount, onDone }: { oldAccount: OldAccount; onDone: (message: string) => void }) {
   const { moveOldAccount, signOut } = useCloudSession();
+  const [oldPassword, setOldPassword] = useState("");
   const [password, setPassword] = useState("");
   const [passwordAgain, setPasswordAgain] = useState("");
   const [passphrase, setPassphrase] = useState("");
@@ -271,6 +273,7 @@ export function MoveAccountForm({ oldAccount, onDone }: { oldAccount: OldAccount
   const [signingOut, setSigningOut] = useState(false);
   const [signOutError, setSignOutError] = useState<string | null>(null);
   const form = useCheckedForm({
+    "cloud-move-old-password": enteredPasswordProblem(oldPassword, "old password"),
     "cloud-move-password": newPasswordProblem(password),
     "cloud-move-password-confirm": repeatProblem(password, passwordAgain, "new password"),
   });
@@ -280,11 +283,24 @@ export function MoveAccountForm({ oldAccount, onDone }: { oldAccount: OldAccount
       className={FORM_CLASS}
       onSubmit={(event) =>
         form.submit(event, async () => {
-          await moveOldAccount(password, passphrase.trim() || null);
+          await moveOldAccount(oldPassword, password, passphrase.trim() || null);
           onDone(`Signed in as ${oldAccount.username}.`);
         })
       }
     >
+      <Field
+        id="cloud-move-old-password"
+        label="Old password"
+        hint="The one you signed in with on the older Vaultime."
+        problem={form.problem("cloud-move-old-password")}
+      >
+        <PasswordInput
+          id="cloud-move-old-password"
+          autoComplete="current-password"
+          value={oldPassword}
+          onChange={(event) => setOldPassword(event.target.value)}
+        />
+      </Field>
       <NewPasswordFields
         prefix="cloud-move"
         label="New password"

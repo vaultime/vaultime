@@ -63,7 +63,7 @@ export interface CloudSessionContextValue {
   /** Sets a new password with the recovery key and signs this PC in. */
   recover: (server: string, username: string, recoveryKey: string, newPassword: string) => Promise<void>;
   /** Moves the account of 0.7 with a new password and shows its recovery key. */
-  moveOldAccount: (newPassword: string, oldPassphrase: string | null) => Promise<void>;
+  moveOldAccount: (oldPassword: string, newPassword: string, oldPassphrase: string | null) => Promise<void>;
   changePassword: (current: string, next: string, signOutOthers: boolean) => Promise<void>;
   /** Replaces the recovery key with the current password and shows the new one. */
   newRecoveryKey: (password: string) => Promise<void>;

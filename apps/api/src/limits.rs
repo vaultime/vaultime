@@ -18,8 +18,8 @@ use crate::config::Config;
 use crate::constants::{
     AUTH_REQUESTS_PER_WINDOW_PER_CLIENT, CHALLENGES_PER_WINDOW_PER_SESSION,
     LINK_REQUESTS_PER_WINDOW_PER_CLIENT, LOGIN_FAILURES_PER_DAY_PER_NAME_AND_CLIENT,
-    LOGIN_FAILURES_PER_WINDOW_PER_NAME_AND_CLIENT, RATE_LIMIT_MAX_KEYS, RATE_WINDOW_SECS,
-    SIGN_IN_FAILURES_FORGOTTEN_SECS, UPLOAD_LOCK_WAIT_SECS,
+    LOGIN_FAILURES_PER_WINDOW_PER_NAME_AND_CLIENT, MAX_CONCURRENT_OLD_PASSWORD_CHECKS,
+    RATE_LIMIT_MAX_KEYS, RATE_WINDOW_SECS, SIGN_IN_FAILURES_FORGOTTEN_SECS, UPLOAD_LOCK_WAIT_SECS,
 };
 use crate::error::{AppError, AppResult};
 
@@ -39,6 +39,8 @@ pub struct Limits {
     /// The same over a day.
     daily_sign_ins_by_name_and_client: RateLimiter,
     pub uploads: AccountLocks,
+    /// Checks of passwords of 0.7 that may run at once.
+    pub old_password_checks: tokio::sync::Semaphore,
 }
 
 impl Limits {
@@ -57,6 +59,7 @@ impl Limits {
                 LOGIN_FAILURES_PER_DAY_PER_NAME_AND_CLIENT,
             ),
             uploads: AccountLocks::default(),
+            old_password_checks: tokio::sync::Semaphore::new(MAX_CONCURRENT_OLD_PASSWORD_CHECKS),
         }
     }
 

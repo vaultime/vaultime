@@ -858,7 +858,7 @@ mod tests {
     /// backups of 0.7, and its old sign-in stops working. A server of today
     /// makes no such account, so `scripts/cloud-e2e.sh` writes its rows.
     #[test]
-    #[ignore = "needs a running API and a sign-in of 0.7, set VAULTIME_E2E_API and VAULTIME_E2E_OLD_SESSION"]
+    #[ignore = "needs a running API and a sign-in of 0.7, set VAULTIME_E2E_API, VAULTIME_E2E_OLD_SESSION and VAULTIME_E2E_OLD_PASSWORD"]
     fn old_account_keeps_backup_key() {
         use crate::cloud::account::{self, ThisDevice};
         use crate::cloud::session::Online;
@@ -881,8 +881,17 @@ mod tests {
             client_device_id: "laptop-old-e2e".into(),
             name: Some("Laptop".into()),
         };
+        let old_password = std::env::var("VAULTIME_E2E_OLD_PASSWORD").unwrap();
+        let wrong = account::move_old_account(
+            "not the old one",
+            "a new password for the move",
+            None,
+            &device,
+        );
+        assert_eq!(wrong.unwrap_err().kind(), "invalid");
         let recovery =
-            account::move_old_account("a new password for the move", None, &device).unwrap();
+            account::move_old_account(&old_password, "a new password for the move", None, &device)
+                .unwrap();
         assert!(crate::cloud::keys::RecoveryKey::parse(&recovery).is_some());
         assert_eq!(account::old_account().unwrap(), None);
         let refused = http

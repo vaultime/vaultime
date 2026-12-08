@@ -5,7 +5,11 @@
 //! and sends only a login key derived from it.
 
 use std::net::SocketAddr;
+use std::time::Duration;
 
+use argon2::Argon2;
+use argon2::password_hash::PasswordVerifier;
+use argon2::password_hash::phc::PasswordHash;
 use axum::Json;
 use axum::body::Bytes;
 use axum::extract::{ConnectInfo, State};
@@ -25,6 +29,7 @@ use crate::auth::{
     generate_refresh_token, hash_refresh_token, refresh_token_expiry,
 };
 use crate::challenges::{Lock, Purpose, SIGNATURE_HEADER, issue, signed_by_account};
+use crate::constants::OLD_PASSWORD_CHECK_WAIT_SECS;
 use crate::error::{AppError, AppResult};
 use crate::failures;
 use crate::keys::{
@@ -35,7 +40,15 @@ use crate::limits::client_key;
 use crate::models::{
     AccountKeysRequest, AccountResponse, KdfSettingsRequest, LoginKeyRequest, NewAccountRequest,
     RefreshRequest, RegisterDeviceRequest, SessionResponse, SignInResponse, TokensResponse,
+    UpgradeRequest,
 };
+
+/// Why a move whose password of 0.7 is wrong is refused.
+const WRONG_OLD_PASSWORD: &str = "the password of the older Vaultime is wrong";
+
+/// Why the move of an account whose server kept no password of 0.7 is refused.
+const NO_OLD_PASSWORD: &str = "this server kept no password of the older Vaultime for this account, so it cannot move. \
+     Make a new account.";
 
 /// How the app has to stretch the password of an account before it signs
 /// in. A name of no account, or of one from 0.7, gets made-up settings that
@@ -130,22 +143,33 @@ pub async fn sign_up(
     Ok((StatusCode::CREATED, Json(session)))
 }
 
-/// Moves an account of 0.7 to the keys its signed-in app made, once. The
-/// account keeps its name and backups. Its password and every session of
-/// 0.7 end, and the app's device gets a session of 0.8.
+/// Moves an account of 0.7 to the keys its signed-in app made, once, with
+/// the password of 0.7, so a copied sign-in of 0.7 alone cannot move it to
+/// someone else's keys. The account keeps its name and backups. Its
+/// password and every session of 0.7 end, and the app's device gets a
+/// session of 0.8.
 pub async fn upgrade(
     account: AuthenticatedAccount,
     State(state): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
     body: Bytes,
 ) -> AppResult<Json<SessionResponse>> {
-    let payload: AccountKeysRequest = serde_json::from_slice(&body)
+    let payload: UpgradeRequest = serde_json::from_slice(&body)
         .map_err(|error| AppError::bad_request(format!("the request is not keys: {error}")))?;
-    let keys = NewKeys::of(&payload)?;
+    let keys = NewKeys::of(&payload.keys)?;
     let signature = headers
         .get(SIGNATURE_HEADER)
         .and_then(|value| value.to_str().ok());
     verify_upgrade(&keys.signing_key, &body, signature)?;
+    check_old_password(
+        &state,
+        peer,
+        &headers,
+        account.account_id,
+        &payload.old_password,
+    )
+    .await?;
 
     let mut tx = state.db.begin().await?;
     let username = sqlx::query_scalar::<_, String>(
@@ -173,6 +197,62 @@ pub async fn upgrade(
     let session = open_session(&mut tx, &state, &headers, account, device).await?;
     tx.commit().await?;
     Ok(Json(session))
+}
+
+/// Checks the password of 0.7 against the hash its server kept, counted as a
+/// sign-in try at the account's name, as a sign-in of 0.7 was.
+async fn check_old_password(
+    state: &AppState,
+    peer: SocketAddr,
+    headers: &HeaderMap,
+    account_id: Uuid,
+    password: &str,
+) -> AppResult<()> {
+    let (name, hash) = sqlx::query_as::<_, (String, Option<String>)>(
+        "SELECT a.username, p.password_hash FROM cloud_accounts a
+         LEFT JOIN cloud_account_passwords p ON p.account_id = a.id
+         WHERE a.id = $1",
+    )
+    .bind(account_id)
+    .fetch_one(&state.db)
+    .await?;
+    let hash = hash.ok_or_else(|| AppError::forbidden(NO_OLD_PASSWORD))?;
+    let client = client_key(&state.config, peer, headers);
+    let limits = &state.limits;
+    if !limits.auth_by_client.allow(&client) || !limits.try_sign_in(&name, &client) {
+        return Err(AppError::too_many_requests());
+    }
+    let failures_key = failures::name_key(&name);
+    failures::attempt(&state.db, &failures_key).await?;
+    if !same_old_password(state, hash, password.to_owned()).await? {
+        return Err(AppError::wrong_password(WRONG_OLD_PASSWORD));
+    }
+    failures::forget(&state.db, &failures_key).await?;
+    limits.signed_in(&name, &client);
+    Ok(())
+}
+
+/// Whether `password` is the one of `hash`, checked on the blocking pool a
+/// few at a time, as each check takes the memory its hash asks for.
+async fn same_old_password(state: &AppState, hash: String, password: String) -> AppResult<bool> {
+    let _permit = tokio::time::timeout(
+        Duration::from_secs(OLD_PASSWORD_CHECK_WAIT_SECS),
+        state.limits.old_password_checks.acquire(),
+    )
+    .await
+    .map_err(|_| AppError::too_many_requests())?
+    .map_err(|error| AppError::internal(format!("password checks are closed: {error}")))?;
+    tokio::task::spawn_blocking(move || {
+        let hash = PasswordHash::new(&hash)
+            .map_err(|error| AppError::internal(format!("a kept password hash: {error}")))?;
+        match Argon2::default().verify_password(password.as_bytes(), &hash) {
+            Ok(()) => Ok(true),
+            Err(argon2::password_hash::Error::PasswordInvalid) => Ok(false),
+            Err(error) => Err(AppError::internal(format!("a kept password hash: {error}"))),
+        }
+    })
+    .await
+    .map_err(|error| AppError::internal(format!("the password check failed: {error}")))?
 }
 
 /// The keys an app of 0.8 made for an account, checked.
@@ -429,7 +509,7 @@ pub async fn refresh(
 #[cfg(all(test, feature = "db-tests"))]
 mod tests {
     use axum::http::{Method, StatusCode};
-    use serde_json::json;
+    use serde_json::{Value, json};
     use sqlx::PgPool;
 
     use futures_util::future::join_all;
@@ -441,7 +521,9 @@ mod tests {
     };
     use crate::failures;
     use crate::keys::{LoginKind, login_hash};
-    use crate::testing::{NewAccount, Server, Session, error_of, key_change, until_held_up};
+    use crate::testing::{
+        NewAccount, OLD_PASSWORD, Server, Session, error_of, key_change, until_held_up,
+    };
 
     #[sqlx::test]
     async fn a_device_signs_in_with_the_login_key_and_its_signed_registration(db: PgPool) {
@@ -700,14 +782,6 @@ mod tests {
     async fn a_signed_in_app_of_0_7_moves_its_account_once(db: PgPool) {
         let server = Server::new(db);
         let desk = server.old_account("anna@example.com").await;
-        // The password hash a server of 0.7 kept, which the move removes.
-        sqlx::query(
-            "INSERT INTO cloud_account_passwords (account_id, password_hash)
-             SELECT id, '$argon2id$v=19$m=19456,t=2,p=1$c2FsdA$aGFzaA' FROM cloud_accounts",
-        )
-        .execute(&server.db)
-        .await
-        .unwrap();
         // What the move reads first: a renewed sign-in and the old backups.
         let (status, renewed) = server.refresh(&desk.refresh).await;
         assert_eq!(status, StatusCode::OK, "{renewed}");
@@ -717,8 +791,9 @@ mod tests {
             .await;
         assert_eq!(status, StatusCode::OK);
         let keys = NewAccount::new("anna@example.com");
-        let upgrade = |signature: String| {
-            let (server, token, body) = (&server, desk.access.clone(), keys.body().clone());
+        let body = keys.upgrade_body(OLD_PASSWORD);
+        let upgrade = |body: Value, signature: String| {
+            let (server, token) = (&server, desk.access.clone());
             async move {
                 server
                     .send_signed(
@@ -733,9 +808,29 @@ mod tests {
         };
 
         // Only the new keys' signature of a move counts, not of a sign-up.
-        let (status, _) = upgrade(keys.signature_of_body()).await;
+        let (status, _) = upgrade(body.clone(), keys.signature_of_body()).await;
         assert_eq!(status, StatusCode::FORBIDDEN);
-        let (status, session) = upgrade(keys.signature_as("vaultime upgrade v1")).await;
+        // The password of 0.7 has to come along and be right, and a wrong
+        // one counts.
+        let alone = keys.body().clone();
+        let (status, _) = upgrade(alone.clone(), keys.signature_of_upgrade(&alone)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        let wrong = keys.upgrade_body("not my old password");
+        let (status, answer) = upgrade(wrong.clone(), keys.signature_of_upgrade(&wrong)).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{answer}");
+        assert_eq!(
+            error_of(&answer),
+            (
+                "wrong_password",
+                "the password of the older Vaultime is wrong"
+            )
+        );
+        let tries: i32 = sqlx::query_scalar("SELECT failures FROM cloud_sign_in_failures")
+            .fetch_one(&server.db)
+            .await
+            .unwrap();
+        assert_eq!(tries, 1);
+        let (status, session) = upgrade(body.clone(), keys.signature_of_upgrade(&body)).await;
         assert_eq!(status, StatusCode::OK, "{session}");
         assert_eq!(session["account"]["username"], "anna@example.com");
         let access = session["access_token"].as_str().unwrap();
@@ -761,8 +856,36 @@ mod tests {
         assert_eq!(passwords, 0);
         let (status, _) = server.log_in("anna@example.com", &keys.login_key()).await;
         assert_eq!(status, StatusCode::OK);
-        let (status, _) = upgrade(keys.signature_as("vaultime upgrade v1")).await;
+        let (status, _) = upgrade(body.clone(), keys.signature_of_upgrade(&body)).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED);
+        let tries: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM cloud_sign_in_failures")
+            .fetch_one(&server.db)
+            .await
+            .unwrap();
+        assert_eq!(tries, 0, "the right password gave the try back");
+    }
+
+    #[sqlx::test]
+    async fn old_account_needs_password(db: PgPool) {
+        let server = Server::new(db);
+        let desk = server.old_account("anna@example.com").await;
+        sqlx::query("DELETE FROM cloud_account_passwords")
+            .execute(&server.db)
+            .await
+            .unwrap();
+        let keys = NewAccount::new("anna@example.com");
+        let body = keys.upgrade_body(OLD_PASSWORD);
+        let (status, answer) = server
+            .send_signed(
+                Method::POST,
+                "/v2/auth/upgrade",
+                Some(&desk.access),
+                &body,
+                keys.signature_of_upgrade(&body),
+            )
+            .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{answer}");
+        assert!(error_of(&answer).1.contains("cannot move"), "{answer}");
     }
 
     #[sqlx::test]

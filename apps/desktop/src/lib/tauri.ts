@@ -181,8 +181,12 @@ export async function cloudRecover(server: string, username: string, recoveryKey
 }
 
 /** Moves the account of 0.7 with a new password, with its backup passphrase where this PC lacks the key. */
-export async function cloudMoveOldAccount(newPassword: string, oldPassphrase: string | null): Promise<string> {
-  return invoke<string>("cloud_move_old_account", { newPassword, oldPassphrase });
+export async function cloudMoveOldAccount(
+  oldPassword: string,
+  newPassword: string,
+  oldPassphrase: string | null,
+): Promise<string> {
+  return invoke<string>("cloud_move_old_account", { oldPassword, newPassword, oldPassphrase });
 }
 
 export async function cloudChangePassword(current: string, next: string, signOutOthers: boolean): Promise<void> {

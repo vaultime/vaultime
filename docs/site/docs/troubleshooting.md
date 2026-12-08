@@ -147,6 +147,10 @@ Another device changed the account's password or recovery key while this one sig
 
 An account made with Vaultime 0.7 signs in with its email only once a PC still signed in to it with 0.7 moved it, see [Moving from 0.7](backups.md#moving-from-07). Until then the sign-in says the username or password is wrong. Install the newest Vaultime from the [website](https://vaultime.org/#download) on such a PC and pick **Move your account** there. If no PC is still signed in with 0.7, the account cannot move: create a new account.
 
+### I forgot the password of 0.7
+
+Moving an account of 0.7 asks for the password you signed in with on 0.7, which the server checks against what a server of 0.7 kept. Without it the account cannot move: pick **Sign out instead** and create a new account. Your local history and local backups stay as they are.
+
 ### I forgot the backup passphrase of 0.7
 
 Moving an account of 0.7 asks for it only on a PC where it was never entered. Move the account from a PC of yours that had it entered instead. If none did, the backups made with 0.7 cannot be opened: pick **Sign out instead** and create a new account.

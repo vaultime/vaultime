@@ -27,6 +27,12 @@ use crate::limits::Limits;
 /// No test answer comes near this.
 const MAX_ANSWER_BYTES: usize = 64 * 1024 * 1024;
 
+/// The password every account of 0.7 of the tests signed in with.
+pub const OLD_PASSWORD: &str = "an old password 1";
+/// Its hash as a server of 0.7 kept it, with Argon2's defaults of then.
+/// `scripts/cloud-e2e.sh` writes the same.
+const OLD_PASSWORD_HASH: &str = "$argon2id$v=19$m=19456,t=2,p=1$D5768hA4mhTR3UVbNcmMGA$Eoy+8v4fZNGW45j2sDzKmcYyVuBABhoIeNER/onhj7U";
+
 pub struct Server {
     router: Router,
     pub db: PgPool,
@@ -127,6 +133,21 @@ impl NewAccount {
         body["current_login_key"] = json!(current);
         body["key_id"] = self.body["key_id"].clone();
         body
+    }
+
+    /// What the app of an account of 0.7 sends to move it to these keys,
+    /// with the password of 0.7 it was given.
+    pub fn upgrade_body(&self, old_password: &str) -> Value {
+        let mut body = self.body.clone();
+        body["old_password"] = json!(old_password);
+        body
+    }
+
+    /// The new keys' signature of a move whose body is `body`.
+    pub fn signature_of_upgrade(&self, body: &Value) -> String {
+        let digest = hex::encode(Sha256::digest(body.to_string().as_bytes()));
+        let message = format!("vaultime upgrade v1\n{digest}");
+        hex::encode(self.signer.sign(message.as_bytes()).to_bytes())
     }
 
     /// The signature of the sign-up as the app would make it.
@@ -399,14 +420,23 @@ impl Server {
         (status, bytes.to_vec())
     }
 
-    /// An account of 0.7 named by `email` and the session of its app, as a
-    /// server of 0.7 left them. No route makes one any more.
+    /// An account of 0.7 named by `email`, with the hash of `OLD_PASSWORD`,
+    /// and the session of its app, as a server of 0.7 left them. No route
+    /// makes one any more.
     pub async fn old_account(&self, email: &str) -> Session {
         let account_id: Uuid = sqlx::query_scalar(
             "INSERT INTO cloud_accounts (username, last_login_at) VALUES ($1, NOW()) RETURNING id",
         )
         .bind(email)
         .fetch_one(&self.db)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO cloud_account_passwords (account_id, password_hash) VALUES ($1, $2)",
+        )
+        .bind(account_id)
+        .bind(OLD_PASSWORD_HASH)
+        .execute(&self.db)
         .await
         .unwrap();
         let config = &self.state.config;

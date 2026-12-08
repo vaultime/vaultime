@@ -197,11 +197,15 @@ describe("the account on the Cloud page", () => {
     renderPage(cloudBackup("this-pc"), restored(null), { account: null, oldAccount, moveOldAccount });
     expect(screen.queryByText("Your server")).toBeNull();
     const password = "four words in a row";
+    fireEvent.click(screen.getByRole("button", { name: "Move the account" }));
+    expect(await screen.findByText("Enter your old password.")).toBeTruthy();
+    expect(moveOldAccount).not.toHaveBeenCalled();
+    fireEvent.change(screen.getByLabelText("Old password"), { target: { value: "my old password" } });
     fireEvent.change(screen.getByLabelText("New password"), { target: { value: password } });
     fireEvent.change(screen.getByLabelText("New password again"), { target: { value: password } });
     fireEvent.change(screen.getByLabelText("Backup passphrase"), { target: { value: " my old passphrase " } });
     fireEvent.click(screen.getByRole("button", { name: "Move the account" }));
-    await waitFor(() => expect(moveOldAccount).toHaveBeenCalledWith(password, "my old passphrase"));
+    await waitFor(() => expect(moveOldAccount).toHaveBeenCalledWith("my old password", password, "my old passphrase"));
     expect(await screen.findByText("Signed in as player@example.com.")).toBeTruthy();
   });
 

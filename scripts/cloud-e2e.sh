@@ -73,9 +73,15 @@ field() { "$python" -c "import json, sys; print(json.load(sys.stdin)['$1'])"; }
 # Every API shares the database and this pepper, so an account of 0.7 made
 # below renews its sign-in at each of them.
 pepper=$(secret)
+# The password each account of 0.7 signed in with, and its hash as a server
+# of 0.7 kept it. The tests of apps/api use the same.
+old_password="an old password 1"
+# shellcheck disable=SC2016 # the hash's $ signs are its own, not expansions
+old_password_hash='$argon2id$v=19$m=19456,t=2,p=1$D5768hA4mhTR3UVbNcmMGA$Eoy+8v4fZNGW45j2sDzKmcYyVuBABhoIeNER/onhj7U'
 
-# Makes an account of 0.7 named $1 with a sign-in, as a server of 0.7 left
-# it, since a server of today makes none. Prints its id and refresh token.
+# Makes an account of 0.7 named $1 with its password and a sign-in, as a
+# server of 0.7 left it, since a server of today makes none. Prints its id
+# and refresh token.
 old_account() {
   local refresh hash id
   refresh=$(secret)
@@ -83,6 +89,9 @@ old_account() {
   id=$(docker exec "$db" psql -U vaultime -d vaultime -tAq -v ON_ERROR_STOP=1 -c "
     WITH account AS (
       INSERT INTO cloud_accounts (username, last_login_at) VALUES ('$1', NOW()) RETURNING id
+    ), password AS (
+      INSERT INTO cloud_account_passwords (account_id, password_hash)
+      SELECT id, '$old_password_hash' FROM account
     ), token AS (
       INSERT INTO cloud_refresh_tokens (account_id, family_id, token_hash, expires_at)
       SELECT id, gen_random_uuid(), '$hash', NOW() + INTERVAL '30 days' FROM account
@@ -222,7 +231,7 @@ echo "== an old account moves"
 old=$(old_account old@example.com)
 read -r old_id old_refresh <<<"$old"
 old_session="{\"refresh_token\":\"$old_refresh\",\"user\":{\"id\":\"$old_id\",\"email\":\"old@example.com\"}}"
-if ! VAULTIME_E2E_API="$url" VAULTIME_E2E_OLD_SESSION="$old_session" \
+if ! VAULTIME_E2E_API="$url" VAULTIME_E2E_OLD_SESSION="$old_session" VAULTIME_E2E_OLD_PASSWORD="$old_password" \
   cargo test --lib old_account_keeps_backup_key -- --ignored --nocapture; then
   echo "== API log"
   docker logs "$api" 2>&1 | tail -"$log_tail_lines"

@@ -143,6 +143,7 @@ export function cloudIpc(cmd: string, args: Record<string, unknown>): unknown {
     case "cloud_move_old_account":
       reachable();
       if (!oldAccount) refused("signed_out", "the sign-in of the older Vaultime on this PC no longer works.");
+      if (args.oldPassword !== MOCK_CLOUD_PASSWORD) refused("invalid", "the password of the older Vaultime is wrong.");
       if (!oldAccount.has_backup_key && !args.oldPassphrase) {
         refused("invalid", "this account has backups from the older Vaultime. Enter the backup passphrase you used for them, so they move along.");
       }
