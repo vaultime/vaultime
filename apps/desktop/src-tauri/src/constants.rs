@@ -596,6 +596,11 @@ pub const AUTO_BACKUP_DIR: &str = "backups";
 /// the place in line of the newest one made here, which orders them where
 /// a clock that was set back cannot.
 pub const AUTO_BACKUP_STATE_FILE: &str = "automatic-backups.json";
+
+/// How many links Vaultime follows by their names to tell whether a folder
+/// lies in one macOS guards, past which it counts as guarded, as a loop of
+/// links would never end. The limit of the system's own path lookups.
+pub const GUARDED_LINK_HOPS_MAX: usize = 32;
 /// Setting with the idle threshold in seconds. Same as
 /// `SETTINGS.idleThreshold` in `lib/settings.ts`.
 pub const IDLE_THRESHOLD_SETTING: &str = "idle_threshold_seconds";
