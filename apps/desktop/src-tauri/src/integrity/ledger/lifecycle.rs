@@ -3,7 +3,8 @@
 
 use super::checks::{ENTRY_COLUMNS, ledger_row, signed_by};
 use super::identity::{
-    add_own_keys, key_id, own_keys, restore_identity, switch_identity, this_device,
+    add_own_keys, key_id, own_keys, pending_handover, restore_identity, switch_identity,
+    this_device,
 };
 use super::trust::{any_broken, claimed_keys, handover_signed};
 use super::{ENTRY_BEGAN, ENTRY_CARRIED, ENTRY_RESTORED, ENTRY_TOOK_OVER};
@@ -185,12 +186,32 @@ pub(crate) fn begin_this_key(conn: &Connection) -> Result<()> {
     if begin_if_empty(conn, "first_start")?.is_some() || this_tail(conn)?.is_some() {
         return Ok(());
     }
-    append(
-        conn,
-        ENTRY_BEGAN,
-        None,
-        &json!({ "device_id": this_device()?, "reason": "first_entry" }),
-    )
+    let first = first_entry(conn, &this_device()?)?;
+    append(conn, ENTRY_BEGAN, None, &first)
+}
+
+/// What the first entry of the key this PC signs with says, for a ledger
+/// that holds others: it names `device`, and the handover of the key kept
+/// last in `device-key-previous` when no ledger holds that key's handover
+/// yet. A restore writes the key files before it swaps the database, so a
+/// PC that went down in between starts with the new key and a database
+/// without its first entry, which then still carries the handover.
+pub(super) fn first_entry(conn: &Connection, device: &str) -> Result<Value> {
+    let handed_over: HashSet<String> = super::checks::ledger_state(conn)?
+        .handovers
+        .into_values()
+        .map(|(old, _)| old)
+        .collect();
+    Ok(match pending_handover(device, &handed_over)? {
+        Some((old_key, handover)) => json!({
+            "device_id": device,
+            "reason": "new_key",
+            "sessions": 0,
+            "handed_over_by": old_key,
+            "handover": handover,
+        }),
+        None => json!({ "device_id": device, "reason": "first_entry" }),
+    })
 }
 
 /// One entry of one key's ledger.

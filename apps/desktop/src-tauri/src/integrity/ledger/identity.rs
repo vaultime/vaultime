@@ -318,6 +318,28 @@ pub(crate) fn sign_as(key_id: &str, message: &[u8]) -> Result<Option<String>> {
     })
 }
 
+/// The key this PC kept last for a handover, with its signature that hands
+/// `device`'s ledger over to the current key, unless `handed_over` names it.
+pub(super) fn pending_handover(
+    device: &str,
+    handed_over: &HashSet<String>,
+) -> Result<Option<(String, String)>> {
+    use ed25519_dalek::Signer;
+    with_identity(|identity| {
+        let old = identity.previous.last()?;
+        let old_key = hex::encode(old.verifying_key().as_bytes());
+        if handed_over.contains(&old_key) || old.verifying_key() == identity.key.verifying_key() {
+            return None;
+        }
+        let new_key = hex::encode(identity.key.verifying_key().as_bytes());
+        let message = handover_message(device, &new_key);
+        Some((
+            old_key,
+            hex::encode(&old.sign(message.as_bytes()).to_bytes()),
+        ))
+    })
+}
+
 /// What an earlier key signs to hand `device`'s ledger over to `new_key`.
 pub(super) fn handover_message(device: &str, new_key: &str) -> String {
     format!("vaultime ledger handover v1\n{device}\n{new_key}")

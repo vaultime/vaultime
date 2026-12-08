@@ -22,7 +22,7 @@
 use ed25519_dalek::{Signer, SigningKey};
 use log::warn;
 use rusqlite::{Connection, OptionalExtension, params};
-use serde_json::{Value, json};
+use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use crate::error::{Result, VaultimeError};
@@ -203,7 +203,7 @@ fn ledger_error(error: rusqlite::Error) -> VaultimeError {
 }
 
 /// Appends an entry to this PC's ledger and signs it. A ledger that has no
-/// entries yet first gets the one that names this PC.
+/// entries yet first gets the one that names this PC, see `first_entry`.
 fn append(
     conn: &Connection,
     entry_type: &str,
@@ -214,15 +214,8 @@ fn append(
     let key_id = hex::encode(key.verifying_key().as_bytes());
     let mut last = tail(conn, &key_id)?;
     if last.is_none() && entry_type != ENTRY_BEGAN {
-        write_entry(
-            conn,
-            &key,
-            &key_id,
-            None,
-            ENTRY_BEGAN,
-            None,
-            &json!({ "device_id": device, "reason": "first_entry" }),
-        )?;
+        let first = lifecycle::first_entry(conn, &device)?;
+        write_entry(conn, &key, &key_id, None, ENTRY_BEGAN, None, &first)?;
         last = tail(conn, &key_id)?;
     }
     // The check reads only the newest signature of a chain, so signing over

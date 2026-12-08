@@ -21,7 +21,7 @@ Each PC keeps a ledger, a second chain that it signs with a key of its own. The 
 
 The file `device-keys` lists every public key the PC has signed with or took over, so older entries still count as its own after a new key. The ledger names them too: each new key's first entry names the key that handed the PC over to it, and a takeover names the keys it took over. So when `device-keys` is lost or older than the ledger, Vaultime counts those keys as its own again at the next start and lists them in the file once more.
 
-Every restore gives the PC a new key. Its ledger goes on in a new chain, whose first entry the old key signs to hand the PC over to the new one, instead of going on from the restored copy of the old chain. The old key stays in `device-key-previous`, which never goes into a backup either.
+Every restore gives the PC a new key. Its ledger goes on in a new chain, whose first entry the old key signs to hand the PC over to the new one, instead of going on from the restored copy of the old chain. The old key stays in `device-key-previous`, which never goes into a backup either. A restore writes the new key before it puts the restored history in place, so a PC that goes down in between starts with the new key and the history it had. The new key's first entry then still carries the handover.
 
 Between two pins, Vaultime saves a session's time every 30 seconds without pinning it. After a crash, a session counts up to its last saved note, but at most five minutes past the last one the ledger holds. A session whose notes run further, as when the last one was raised outside Vaultime, counts up to those five minutes and turns Suspicious. Sessions recorded before Vaultime pinned these notes keep their time as it was.
 

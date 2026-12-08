@@ -576,6 +576,44 @@ fn taken_over_keys_survive_lost_list() {
     act_as(None);
 }
 
+/// The key that handed over to `key` in a sound ledger with a good
+/// signature, if one did.
+fn handed_over_to(db: &Database, key: &str) -> Option<String> {
+    let state = db.with_conn(ledger_state).unwrap();
+    let (old, signature) = state.handovers.get(key)?;
+    let device = state.devices.get(key)?;
+    trust::handover_signed(old, device, key, signature).then(|| old.clone())
+}
+
+#[test]
+fn cut_restore_keeps_handover() {
+    let dir = crate::test_support::scratch("handover");
+    fs::create_dir_all(&dir).unwrap();
+    load_key(&dir, DEVICE).unwrap();
+    let (db, game) = setup();
+    played(&db, &game);
+    let old = key_id().unwrap();
+    // A restore wrote the key files, and the PC went down before it
+    // swapped the database, which still lacks the new key's first entry.
+    let mut key = NewKey::begin().unwrap();
+    key.write_files(&dir).unwrap();
+    key.keep();
+    load_key(&dir, DEVICE).unwrap();
+    let new = key_id().unwrap();
+    assert_ne!(new, old);
+    let later = played(&db, &game);
+    assert_eq!(handed_over_to(&db, &new), Some(old.clone()));
+    assert_eq!(problem(&db, &later), None);
+
+    // A key after a damaged key file gets no second handover of that key.
+    fs::write(dir.join(DEVICE_KEY_FILE), "not a key").unwrap();
+    load_key(&dir, DEVICE).unwrap();
+    let after_damage = key_id().unwrap();
+    db.with_transaction(begin_this_key).unwrap();
+    assert_eq!(handed_over_to(&db, &after_damage), None);
+    act_as(None);
+}
+
 #[test]
 fn only_sound_ledgers_name_own_keys() {
     let dir = crate::test_support::scratch("own-keys");
