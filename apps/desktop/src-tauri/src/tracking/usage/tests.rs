@@ -24,6 +24,8 @@ const CHAT: &str = "com.example.chat";
 const MINUTE: i64 = 60_000;
 /// 2026-11-30 20:00 UTC.
 const EVENING: i64 = 1_796_068_800_000;
+/// The id every install of Vaultime on this phone notes.
+const PIXEL_ID: &str = "0123456789abcdef0123456789abcdef";
 
 /// A phone with `packages` as its games. Returns the database and the game
 /// ids in the same order.
@@ -895,26 +897,28 @@ fn drop_read_until(db: &Database) {
 }
 
 #[test]
-fn a_phone_set_up_again_starts_each_game_after_what_its_earlier_install_read() {
+fn reinstall_skips_earlier_play() {
     const EARLIER: &str = "earlier-install";
-    const TABLET: &str = "tablet";
+    const OTHER: &str = "other-phone";
     let (db, _) = phone_with(&[GAME]);
-    // A new install takes the same maker and model as its name.
-    for (device, name) in [
-        (PHONE, "Google Pixel 8"),
-        (EARLIER, "Google Pixel 8"),
-        (TABLET, "Google Pixel Tablet"),
+    // The earlier install on this phone went by another name, and another
+    // phone of the same model by this one's.
+    for (device, name, phone) in [
+        (PHONE, "Google Pixel 8", PIXEL_ID),
+        (EARLIER, "My phone", PIXEL_ID),
+        (OTHER, "Google Pixel 8", "another-phone-id"),
     ] {
         devices::ensure_device(&db, device, "android", "0.8.0").unwrap();
         devices::rename_device(&db, device, name).unwrap();
+        devices::note_phone_id(&db, device, phone).unwrap();
     }
     // The earlier install read the game from 20:00 to 20:40, and its backup
     // came here with its game and that session.
     let earlier = [resumed(at(0), GAME), paused(at(40), GAME)];
     assert_eq!(read_as(&db, EARLIER, &earlier, 60).sessions, 1);
-    // A tablet played it later, which keeps none of this phone's play out.
-    let tablet = [resumed(at(95), GAME), paused(at(105), GAME)];
-    assert_eq!(read_as(&db, TABLET, &tablet, 120).sessions, 1);
+    // The other phone played it later, which keeps none of this phone's play out.
+    let other = [resumed(at(95), GAME), paused(at(105), GAME)];
+    assert_eq!(read_as(&db, OTHER, &other, 120).sessions, 1);
     db.with_conn(|conn| {
         conn.execute("UPDATE games SET origin_device_id = ?1", [EARLIER])?;
         Ok(())
@@ -927,15 +931,24 @@ fn a_phone_set_up_again_starts_each_game_after_what_its_earlier_install_read() {
     let puzzle = add_game(&db, PUZZLE);
     let mut history = vec![resumed(at(-60), PUZZLE), paused(at(-30), PUZZLE)];
     history.extend(earlier);
-    history.extend([resumed(at(70), GAME), paused(at(90), GAME)]);
-    assert_eq!(read_at(&db, &history, 120).sessions, 2);
+    history.extend([
+        resumed(at(70), GAME),
+        paused(at(90), GAME),
+        resumed(at(100), GAME),
+        paused(at(110), GAME),
+    ]);
+    assert_eq!(read_at(&db, &history, 130).sessions, 3);
     let mut mine: Vec<(String, String)> = all_sessions(&db)
         .into_iter()
         .filter(|session| session.device_id == PHONE)
         .map(|session| (session.game_id, session.started_at_wall))
         .collect();
     mine.sort();
-    let mut expected = vec![(game, wall(70)), (puzzle, wall(-60))];
+    let mut expected = vec![
+        (game.clone(), wall(70)),
+        (game, wall(100)),
+        (puzzle, wall(-60)),
+    ];
     expected.sort();
     assert_eq!(mine, expected);
 }
@@ -966,12 +979,12 @@ fn a_restore_on_a_phone_that_read_play_itself_reads_its_days_again() {
 }
 
 #[test]
-fn a_phone_that_read_play_itself_takes_no_floor_from_its_earlier_install() {
+fn earlier_install_covers_own_time() {
     const EARLIER: &str = "earlier-install";
     let (db, ids) = phone_with(&[GAME]);
     for device in [PHONE, EARLIER] {
         devices::ensure_device(&db, device, "android", "0.8.0").unwrap();
-        devices::rename_device(&db, device, "Google Pixel 8").unwrap();
+        devices::note_phone_id(&db, device, PIXEL_ID).unwrap();
     }
     let first = [resumed(at(0), GAME), paused(at(20), GAME)];
     assert_eq!(read_at(&db, &first, 30).sessions, 1);

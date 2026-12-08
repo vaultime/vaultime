@@ -3,7 +3,7 @@
 
 //! Sessions from the stretches in front, written into the history.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashSet};
 
 use chrono::DateTime;
 use log::info;
@@ -139,10 +139,10 @@ fn read_start_in(conn: &Connection, clock: Option<PhoneClock>, now_ms: i64) -> R
 /// open, up to where the read counted it, and the next read continues it
 /// and ends it once nothing can join it any more, with the totals it would
 /// have had written whole. The next read starts at the first session that
-/// stays open, so it reads it whole again. A session that one of its game
-/// already covers is never written again, nor play a first read finds
-/// before `first_read_floors`. Without phone games nothing moves, so the
-/// first games picked bring the history before them along. `start` is what
+/// stays open, so it reads it whole again. Play that a session read on
+/// this phone before covers is never written again, see `covered`. Without
+/// phone games nothing moves, so the first games picked bring the history
+/// before them along. `start` is what
 /// `read_start` gave for `clock` and `now_ms` when `events` were fetched.
 /// Once a restore or another read changed it, nothing is written and the
 /// next read starts over.
@@ -182,19 +182,11 @@ pub fn read(
             );
         }
         let tracked: HashSet<String> = games.keys().cloned().collect();
-        let floors = if since.is_none() {
-            first_read_floors(conn, device_id, now_ms)?
-        } else {
-            HashMap::new()
-        };
         let mut seen = HashSet::new();
         let mut events: Vec<RawUsageEvent> = events
             .iter()
             .filter(|event| {
                 (since.is_none() || event.at_ms >= current.from_ms)
-                    && floors
-                        .get(&event.package)
-                        .is_none_or(|floor| event.at_ms >= *floor)
                     && event.at_ms <= now_ms
                     && DateTime::from_timestamp_millis(event.at_ms).is_some()
             })
@@ -216,7 +208,7 @@ pub fn read(
             let span = (session.start_ms(), session.end_ms());
             if covered(
                 conn,
-                game_id,
+                &session.package,
                 device_id,
                 span,
                 current.clock,
@@ -323,59 +315,6 @@ fn moved_since(clock: Option<PhoneClock>, read_in: Option<PhoneClock>, moved_ms:
         .zip(read_in)
         .and_then(|(clock, read_in)| clock.moved_since(read_in))
         .unwrap_or(moved_ms)
-}
-
-/// Where the first read of this device starts for each package: at the
-/// newest end of a session read before of that package by a device of this
-/// one's name, so a phone set up again under a new id never writes the days
-/// its earlier install read once that one's backup came here. The name is
-/// the maker and the model unless the player gave one, and a new install
-/// starts with it again, so a tablet's play never hides this phone's own.
-/// Two phones of one model and name count as one here, and a phone that was
-/// given another name gets no floor until it takes that name again. Empty once this device read a session itself, as after a
-/// restore, where `covered` keeps the restored sessions out. An end past
-/// `now_ms` counts as none, like a place past it.
-fn first_read_floors(
-    conn: &Connection,
-    device_id: &str,
-    now_ms: i64,
-) -> Result<HashMap<String, i64>> {
-    let mut stmt = conn.prepare(
-        "SELECT sessions.device_id, json_extract(started.payload_json, '$.package'),
-                (SELECT ended.event_time_wall FROM session_events ended
-                  WHERE ended.session_id = started.session_id AND ended.event_type = 'ended'
-                  ORDER BY ended.sequence LIMIT 1)
-           FROM session_events started
-           JOIN sessions ON sessions.id = started.session_id
-           JOIN devices ON devices.id = sessions.device_id
-          WHERE started.event_type = 'started'
-            AND json_extract(started.payload_json, '$.source') = ?1
-            AND devices.name = (SELECT name FROM devices WHERE id = ?2)",
-    )?;
-    let rows = stmt
-        .query_map(params![USAGE_SOURCE, device_id], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, Option<String>>(1)?,
-                row.get::<_, Option<String>>(2)?,
-            ))
-        })?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    if rows.iter().any(|(device, _, _)| device == device_id) {
-        return Ok(HashMap::new());
-    }
-    let mut floors: HashMap<String, i64> = HashMap::new();
-    for (_, package, ended) in rows {
-        let (Some(package), Some(end)) = (package, ended.as_deref().and_then(slices::wall_ms))
-        else {
-            continue;
-        };
-        if end <= now_ms {
-            let floor = floors.entry(package).or_insert(end);
-            *floor = (*floor).max(end);
-        }
-    }
-    Ok(floors)
 }
 
 fn read_until_in(conn: &Connection) -> Result<Option<i64>> {
@@ -588,18 +527,21 @@ fn go_on(conn: &Connection, held: &Held, stretches: &[(i64, i64)], ends: bool) -
     Ok(true)
 }
 
-/// Whether a session read from the usage history before already covers part
-/// of the time from `start_ms` to `end_ms`, as when the same days are read
-/// again. It covers the span it was read with, from its start to its first
-/// end, or to its newest event while a read holds it open, so a correction
-/// that shortened it brings none of its time back, and a session the player
-/// added or timed keeps no read play out. The span moves as far as Android
-/// moved its history since that session was read: by how far `clock` lies
-/// from the clock this device read it in, within one start of the phone,
-/// else by `moved_ms`, the change since the last read.
+/// Whether a session of `package` read on this phone before already covers
+/// part of the time from `start_ms` to `end_ms`, as when the same days are
+/// read again. A session read by `device_id` counts, and one read by an
+/// earlier install of Vaultime on the same phone, which notes the same
+/// phone id, so a phone set up again never writes the days that one read,
+/// whatever it is called. It covers the span it was read with, from its
+/// start to its first end, or to its newest event while a read holds it
+/// open, so a correction that shortened it brings none of its time back,
+/// and a session the player added or timed keeps no read play out. The span
+/// moves as far as Android moved its history since that session was read:
+/// by how far `clock` lies from the clock it was read in, within one start
+/// of the phone, else by `moved_ms`, the change since the last read.
 fn covered(
     conn: &Connection,
-    game_id: &str,
+    package: &str,
     device_id: &str,
     (start_ms, end_ms): (i64, i64),
     clock: Option<PhoneClock>,
@@ -616,22 +558,22 @@ fn covered(
                           WHERE last.session_id = started.session_id
                           ORDER BY last.sequence DESC LIMIT 1)
                     END),
-                sessions.device_id = ?3,
                 json_extract(started.payload_json, '$.{READ_CLOCK_FIELD}.boot'),
                 json_extract(started.payload_json, '$.{READ_CLOCK_FIELD}.started_ms')
            FROM session_events started
            JOIN sessions ON sessions.id = started.session_id
-          WHERE sessions.game_id = ?1 AND started.event_type = 'started'
-            AND json_extract(started.payload_json, '$.source') = ?2"
+           JOIN devices AS theirs ON theirs.id = sessions.device_id
+           LEFT JOIN devices AS mine ON mine.id = ?3
+          WHERE started.event_type = 'started'
+            AND json_extract(started.payload_json, '$.source') = ?2
+            AND json_extract(started.payload_json, '$.package') = ?1
+            AND (sessions.device_id = ?3 OR theirs.phone_id = mine.phone_id)"
     ))?;
     let rows = stmt
-        .query_map(params![game_id, USAGE_SOURCE, device_id], |row| {
-            // Another device's count of starts tells nothing about this one's.
-            let read_here: bool = row.get(2)?;
-            let read_in = match (row.get::<_, Option<i64>>(3)?, row.get(4)?) {
-                (Some(boot), Some(started_ms)) if read_here => {
-                    Some(PhoneClock { boot, started_ms })
-                }
+        .query_map(params![package, USAGE_SOURCE, device_id], |row| {
+            // Every install on one phone counts the same starts of it.
+            let read_in = match (row.get::<_, Option<i64>>(2)?, row.get(3)?) {
+                (Some(boot), Some(started_ms)) => Some(PhoneClock { boot, started_ms }),
                 _ => None,
             };
             Ok((
