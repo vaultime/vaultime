@@ -41,14 +41,31 @@ runs:
         VAULTIME_ACCESS_TOKEN_SECRET=$(openssl rand -hex 32)
         VAULTIME_REFRESH_TOKEN_PEPPER=$(openssl rand -hex 32)
         export VAULTIME_ACCESS_TOKEN_SECRET VAULTIME_REFRESH_TOKEN_PEPPER
-        nohup target/debug/vaultime-api > "$RUNNER_TEMP/vaultime-server.log" 2>&1 &
-        for _ in $(seq 60); do
-          curl -fsSk https://127.0.0.1:8443/healthz > /dev/null && break
+        # How long the server gets to answer its health check, in seconds.
+        server_wait_secs=120
+        log="$RUNNER_TEMP/vaultime-server.log"
+        nohup target/debug/vaultime-api > "$log" 2>&1 &
+        server=$!
+        # The step ends here unless the server answers, as one that never
+        # does fails the phone's backup later for no reason of the app.
+        up=false
+        for _ in $(seq "$server_wait_secs"); do
+          if curl -fsk -o /dev/null https://127.0.0.1:8443/healthz; then
+            up=true
+            break
+          fi
+          kill -0 "$server" 2>/dev/null || { echo "the server ended before it answered"; break; }
           sleep 1
         done
-        fingerprint=$(grep -oE "([0-9A-F]{2}:){31}[0-9A-F]{2}" "$RUNNER_TEMP/vaultime-server.log" | head -n 1 || true)
-        [ -n "$fingerprint" ] || { cat "$RUNNER_TEMP/vaultime-server.log"; exit 1; }
+        if [ "$up" != true ]; then
+          echo "the server did not answer its health check within $server_wait_secs seconds, its log:"
+          cat "$log"
+          exit 1
+        fi
+        fingerprint=$(grep -oE "([0-9A-F]{2}:){31}[0-9A-F]{2}" "$log" | head -n 1 || true)
+        [ -n "$fingerprint" ] || { echo "the server logged no fingerprint, its log:"; cat "$log"; exit 1; }
         echo "VAULTIME_TEST_FINGERPRINT=$fingerprint" >> "$GITHUB_ENV"
+        echo "VAULTIME_SERVER_LOG=$log" >> "$GITHUB_ENV"
     # The emulator needs the runner's KVM.
     - name: Enable KVM
       shell: bash

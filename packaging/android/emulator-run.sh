@@ -43,10 +43,28 @@ describe_runner() {
   fi
 }
 
+# How long the test server gets to answer before the phone uses it, in
+# seconds.
+server_wait_secs=60
+
+# Waits until the test server on this runner answers on `port`, else prints
+# its log, which the job keeps at VAULTIME_SERVER_LOG, and fails.
+await_server() {
+  local port=$1
+  for _ in $(seq "$server_wait_secs"); do
+    curl -fsk -o /dev/null "https://127.0.0.1:$port/healthz" && return 0
+    sleep 1
+  done
+  echo "the test server did not answer on port $port within $server_wait_secs seconds"
+  [ -z "${VAULTIME_SERVER_LOG:-}" ] || cat "$VAULTIME_SERVER_LOG" || true
+  return 1
+}
+
 # Starts the first APK as it comes, with the server.
 first() {
   if [ -n "${VAULTIME_TEST_SERVER:-}" ]; then
     local port=${VAULTIME_TEST_SERVER##*:}
+    await_server "$port" || return
     adb reverse "tcp:$port" "tcp:$port" || return
   fi
   bash "$here/smoke-test.sh" "$1" "$shot"
