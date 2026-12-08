@@ -184,13 +184,24 @@ async fn wanting_backup(
 
 /// Refers the backup `backup_id` to the artwork it waited for, which the
 /// account holds now, and notes the upload's progress, so a backup whose
-/// artwork is still coming in never counts as abandoned.
+/// artwork is still coming in never counts as abandoned. Refuses the image
+/// once the backup went, as when it was deleted while the image came in.
 async fn receive_wanted(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     account_id: Uuid,
     backup_id: Uuid,
     blob_id: &str,
 ) -> AppResult<()> {
+    // Holds the row, so the backup cannot go before this commits.
+    sqlx::query_scalar::<_, Uuid>(
+        "UPDATE cloud_backups SET uploaded_at = NOW()
+         WHERE id = $1 AND status = 'pending'
+         RETURNING id",
+    )
+    .bind(backup_id)
+    .fetch_optional(&mut **tx)
+    .await?
+    .ok_or_else(|| AppError::conflict(NOT_WANTED))?;
     sqlx::query(
         "INSERT INTO cloud_backup_blobs (backup_id, account_id, blob_id)
          VALUES ($1, $2, $3)
@@ -204,10 +215,6 @@ async fn receive_wanted(
     sqlx::query("DELETE FROM cloud_backup_wanted_blobs WHERE backup_id = $1 AND blob_id = $2")
         .bind(backup_id)
         .bind(blob_id)
-        .execute(&mut **tx)
-        .await?;
-    sqlx::query("UPDATE cloud_backups SET uploaded_at = NOW() WHERE id = $1")
-        .bind(backup_id)
         .execute(&mut **tx)
         .await?;
     Ok(())
@@ -506,7 +513,7 @@ mod db_tests {
     use sqlx::PgPool;
     use tower::ServiceExt;
 
-    use crate::testing::{NewAccount, Pc, Server, Session, error_of, until_held_up};
+    use crate::testing::{NewAccount, Pc, Server, Session, error_of, held_body, until_held_up};
 
     fn id(index: u8) -> String {
         format!("{index:02x}").repeat(32)
@@ -709,6 +716,39 @@ mod db_tests {
         assert_eq!(kept, ids(2..=3));
         let folder = server.state.config.backup_root.join(account.to_string());
         assert_eq!(std::fs::read_dir(folder.join("blobs")).unwrap().count(), 2);
+    }
+
+    #[sqlx::test]
+    async fn deleted_backup_refuses_artwork(db: PgPool) {
+        let server = Server::new(db);
+        let (anna, desk, mut pc) = anna(&server).await;
+        let (backup, _) = create(&server, &desk.access, &mut pc, b"one", &[id(1)]).await;
+        let (body, read, go) = held_body(b"cover");
+        let request = Request::builder()
+            .method(Method::PUT)
+            .uri(format!("/v2/blobs/{}", id(1)))
+            .header(AUTHORIZATION, format!("Bearer {}", desk.access))
+            .body(body)
+            .unwrap();
+        let upload = tokio::spawn(server.router().oneshot(request));
+        read.await.unwrap();
+
+        let path = format!("/v2/backups/{backup}");
+        let (status, answer) = server.delete_signed(&anna, &desk.access, &path).await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{answer}");
+        go.send(()).unwrap();
+        assert_eq!(
+            upload.await.unwrap().unwrap().status(),
+            StatusCode::CONFLICT
+        );
+        let stored: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM cloud_blobs")
+            .fetch_one(&server.db)
+            .await
+            .unwrap();
+        assert_eq!(stored, 0);
+        let account = server.account_id("anna").await.to_string();
+        let folder = server.state.config.backup_root.join(account);
+        assert_eq!(std::fs::read_dir(folder.join("blobs")).unwrap().count(), 0);
     }
 
     #[sqlx::test]

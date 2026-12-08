@@ -10,13 +10,14 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use axum::Router;
-use axum::body::{Body, to_bytes};
+use axum::body::{Body, Bytes, to_bytes};
 use axum::extract::connect_info::MockConnectInfo;
 use axum::http::{Method, Request, StatusCode, header};
 use ed25519_dalek::{Signer, SigningKey};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
+use tokio::sync::oneshot;
 use tower::ServiceExt;
 use uuid::Uuid;
 
@@ -719,6 +720,19 @@ pub async fn key_change(db: &PgPool) -> sqlx::Transaction<'static, sqlx::Postgre
         .await
         .unwrap();
     tx
+}
+
+/// A request body of `content` that says on the first channel when the
+/// server reads it and comes once the test sends on the second.
+pub fn held_body(content: &'static [u8]) -> (Body, oneshot::Receiver<()>, oneshot::Sender<()>) {
+    let (reading, read) = oneshot::channel();
+    let (go, went) = oneshot::channel::<()>();
+    let body = Body::from_stream(futures_util::stream::once(async move {
+        let _ = reading.send(());
+        let _ = went.await;
+        Ok::<_, std::io::Error>(Bytes::from_static(content))
+    }));
+    (body, read, go)
 }
 
 /// The code and message of an error answer.

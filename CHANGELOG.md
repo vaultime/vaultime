@@ -64,6 +64,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A removal that fails leaves no broken backup.** When the server failed halfway through removing an old backup, it could go on listing one whose file was gone, which then failed to restore or merge. It now takes the backup off the list first. A file left behind stays, and the hourly cleanup notes it in its log among the files no row names.
 - **Old backups go without a new one.** Old backups made room only right after an upload. The server now checks every account once an hour, so one whose old backups could not be removed then, or whose limits were lowered, fits them again without waiting for its next backup.
 - **A server clock set back holds up no backup.** A backup the server took while its clock ran ahead held up the next one of that PC until the clock caught up. It now waits no longer than the server's pause between two backups, 15 minutes unless its owner set another.
+- **Delete a backup that is not finished.** Deleting a backup still marked Not finished on the Cloud page failed while any device of the account uploaded something, even an image of another backup. It now goes at once, and a device still uploading it is told that it is gone.
 
 ### Backups
 

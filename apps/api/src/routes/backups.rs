@@ -372,8 +372,8 @@ async fn store_backup(
     .bind(account_id)
     .fetch_optional(&mut *tx)
     .await?
-    // The row can vanish while the body streams in, as when the operator
-    // deletes the account.
+    // The row can vanish while the body streams in, as when another device
+    // deletes the backup or the operator the account.
     .ok_or_else(|| AppError::not_found("backup not found"))?;
     let max_account_bytes = state.config.max_account_bytes;
     if !fits_beside_what_stays(&mut tx, max_account_bytes, account_id, backup_id).await? {
@@ -453,9 +453,11 @@ pub async fn delete_signed_backup(
     drop_backup(&state, &signed, backup_id).await
 }
 
-/// Removes a backup, but not an unfinished one while an upload of its
-/// account runs, which may be writing its content. The row goes in the
-/// transaction that holds the signed request, and the files after it.
+/// Removes a backup, the row in the transaction that holds the signed
+/// request and the files after it. An unfinished backup goes also while an
+/// upload of its account runs, but its files stay to that upload, which may
+/// be writing them and finds its backup gone. Else the maintenance removes
+/// a file an upload left unfinished and notes any other in its log.
 async fn drop_backup(state: &AppState, signed: &Signed, backup_id: Uuid) -> AppResult<StatusCode> {
     let account_id = signed.account_id;
     let upload = state.limits.uploads.try_lock(account_id);
@@ -470,11 +472,10 @@ async fn drop_backup(state: &AppState, signed: &Signed, backup_id: Uuid) -> AppR
     .fetch_optional(&mut *tx)
     .await?
     .ok_or_else(|| AppError::not_found("backup not found"))?;
-    if upload.is_none() && status != "complete" {
-        return Err(AppError::conflict("this backup is still uploading"));
-    }
     tx.commit().await?;
-    remove_files_of(state, backup_id, &storage_key).await;
+    if upload.is_some() || status == "complete" {
+        remove_files_of(state, backup_id, &storage_key).await;
+    }
     // A running upload may be referring a new backup to that artwork.
     if upload.is_some()
         && let Err(error) = collect_unreferenced_blobs(state, account_id).await
@@ -1191,7 +1192,7 @@ mod db_tests {
     use uuid::Uuid;
 
     use crate::constants::{MAX_DEVICES_PER_ACCOUNT, UNSTARTED_UPLOAD_SECS};
-    use crate::testing::{NewAccount, Pc, Server, Session, error_of, refuse_deletes};
+    use crate::testing::{NewAccount, Pc, Server, Session, error_of, held_body, refuse_deletes};
 
     fn checksum(content: &[u8]) -> String {
         hex::encode(Sha256::digest(content))
@@ -1605,25 +1606,6 @@ mod db_tests {
         assert_eq!(ids(&listed(&server, &token).await), newest);
     }
 
-    /// A body of `content` that says when the upload reads it and comes
-    /// once the test lets it go.
-    fn held_body(
-        content: &'static [u8],
-    ) -> (
-        Body,
-        tokio::sync::oneshot::Receiver<()>,
-        tokio::sync::oneshot::Sender<()>,
-    ) {
-        let (reading, read) = tokio::sync::oneshot::channel();
-        let (go, went) = tokio::sync::oneshot::channel::<()>();
-        let body = Body::from_stream(stream::once(async move {
-            let _ = reading.send(());
-            let _ = went.await;
-            Ok::<_, std::io::Error>(Bytes::from_static(content))
-        }));
-        (body, read, go)
-    }
-
     #[sqlx::test]
     async fn failed_fit_deletes_nothing(db: PgPool) {
         let server = Server::with(db, |config| {
@@ -1764,26 +1746,42 @@ mod db_tests {
     }
 
     #[sqlx::test]
-    async fn an_unfinished_backup_stays_while_an_upload_runs(db: PgPool) {
+    async fn unfinished_backup_goes_meanwhile(db: PgPool) {
         let server = Server::new(db);
         let (anna, pc) = anna(&server).await;
         let pending = stored_backup(&server, "anna", "pending").await;
         let complete = stored_backup(&server, "anna", "complete").await;
         let account = server.account_id("anna").await;
-        let (pending, complete) = (
-            format!("/v2/backups/{pending}"),
-            format!("/v2/backups/{complete}"),
-        );
 
-        let upload = server.state.limits.uploads.try_lock(account).unwrap();
-        let (status, answer) = server.delete_signed(&anna, &pc.access, &pending).await;
-        assert_eq!(status, StatusCode::CONFLICT, "{answer}");
-        assert_eq!(error_of(&answer).1, "this backup is still uploading");
-        let (status, answer) = server.delete_signed(&anna, &pc.access, &complete).await;
+        // As an image of another backup comes in.
+        let _upload = server.state.limits.uploads.try_lock(account).unwrap();
+        for id in [pending, complete] {
+            let path = format!("/v2/backups/{id}");
+            let (status, answer) = server.delete_signed(&anna, &pc.access, &path).await;
+            assert_eq!(status, StatusCode::NO_CONTENT, "{answer}");
+        }
+    }
+
+    #[sqlx::test]
+    async fn deleted_upload_leaves_nothing(db: PgPool) {
+        let server = Server::new(db);
+        let (anna, desk) = anna(&server).await;
+        let token = desk.access;
+        let mut pc = registered(&server, &anna, &token, "pc-a").await;
+        let (_, created) = server.create_backup(&token, &mut pc, b"one", &[]).await;
+        let id = created["id"].as_str().unwrap();
+        let (body, read, go) = held_body(b"one");
+        let upload = tokio::spawn(send_body(&server, &token, id, body));
+        read.await.unwrap();
+
+        let path = format!("/v2/backups/{id}");
+        let (status, answer) = server.delete_signed(&anna, &token, &path).await;
         assert_eq!(status, StatusCode::NO_CONTENT, "{answer}");
-        drop(upload);
-        let (status, answer) = server.delete_signed(&anna, &pc.access, &pending).await;
-        assert_eq!(status, StatusCode::NO_CONTENT, "{answer}");
+        go.send(()).unwrap();
+        assert_eq!(upload.await.unwrap(), StatusCode::NOT_FOUND);
+        let account = server.account_id("anna").await.to_string();
+        let folder = server.state.config.backup_root.join(account);
+        assert_eq!(std::fs::read_dir(folder).unwrap().count(), 0);
     }
 
     #[sqlx::test]
