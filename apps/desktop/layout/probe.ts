@@ -178,6 +178,9 @@ export function probe(options: ProbeOptions): ProbeResult {
   const STRETCHABLE =
     "input:not([type=checkbox],[type=radio],[type=range],[type=color],[type=hidden]),textarea,select,[role=combobox],[data-slot=button]";
   const TINY_TEXT_PX = 11;
+  // Text an exception lets stay smaller never goes below this, so a box that
+  // shrinks cannot take it out of reach. The year's weekday letters keep to it.
+  const TINY_TEXT_FLOOR_PX = 9;
   // Sentences about play that wrap read best with room for this many
   // characters on a line, counted at the size the page gave them. Display
   // sentences from this size up may wrap shorter, as headlines do.
@@ -628,7 +631,10 @@ export function probe(options: ProbeOptions): ProbeResult {
         if (!strip) add("offscreen-text", run.el, `"${run.text}"`, run.box);
       }
 
-      if (options.phone && size / (options.textScale ?? 1) < TINY_TEXT_PX) add("tiny-text", run.el, `${size}px "${run.text}"`, run.box);
+      if (options.phone && size / (options.textScale ?? 1) < TINY_TEXT_PX) {
+        add("tiny-text", run.el, `${size}px "${run.text}"`, run.box);
+        if (size < TINY_TEXT_FLOOR_PX) findings[findings.length - 1].allowed = null;
+      }
     }
 
     // Sentences that wrap in a box too narrow or too wide to read well.

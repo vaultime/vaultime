@@ -597,7 +597,9 @@ one-line comment, never into the name.
   apart, icons off center, sentences about play with room for over 75
   characters a line or, below display size, under 20 at the default text
   size, touch targets under 48 dp, hover-only controls, text below fine
-  print, stops without visible focus, and from 840 pixels wide, fields and
+  print, which an exception may keep smaller down to 9 pixels
+  (`TINY_TEXT_FLOOR_PX`), stops without visible focus, and from 840 pixels
+  wide, fields and
   buttons over 640 pixels. Android findings fail as the desktop's do
   (`PHONE_GATE` and `TABLET_GATE` in `layout/pages.ts`). A deliberate case
   carries `data-layout-allow="<rule> -- <reason>"`, never for line length. A

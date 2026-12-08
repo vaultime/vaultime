@@ -254,9 +254,9 @@ const HeatmapMonths = memo(function HeatmapMonths({ year, ...props }: DayProps &
                 className="contents"
                 data-layout-allow="tiny-text -- the letters keep to the width of their day, which does not grow with the text size"
               >
-                {/* A seventh of the month less the gaps, so a wide letter stays inside its day. */}
+                {/* A seventh of the month less the gaps, so a wide letter stays inside its day, and never below the probe's floor. */}
                 {WEEKDAY_LETTERS.map((letter, index) => (
-                  <span key={index} className="text-center text-[min(var(--text-tick),13cqw)] leading-none text-faint">
+                  <span key={index} className="text-center text-[max(9px,min(var(--text-tick),13cqw))] leading-none text-faint">
                     {letter}
                   </span>
                 ))}

@@ -182,6 +182,12 @@ test.describe("the probe", () => {
     expect(await broken(page, `<p style="font-size: 10px">Tiny</p>`)).toEqual([]);
   });
 
+  test("floors allowed tiny text", async ({ page }) => {
+    const tiny = (px: number) => `<p data-layout-allow="tiny-text -- letters of a day" style="font-size: ${px}px">M</p>`;
+    expect(await broken(page, tiny(10), true)).toEqual([]);
+    expect(await broken(page, tiny(8), true)).toEqual(["tiny-text"]);
+  });
+
   test("sees only a focus that draws", async ({ page }) => {
     await page.setContent(`<!doctype html><style>
       button { outline: none; border: 0; background: none; margin: 8px }
