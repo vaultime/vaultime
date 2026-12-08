@@ -162,7 +162,7 @@ pub async fn new_password(
 /// The current password a change of keys from a device proves, counted as
 /// a sign-in try at the account's name before it is checked, as a sign-in
 /// is.
-struct CurrentPassword {
+pub(super) struct CurrentPassword {
     presented: String,
     key_id: String,
     name: String,
@@ -170,7 +170,7 @@ struct CurrentPassword {
 }
 
 impl CurrentPassword {
-    async fn counted(
+    pub(super) async fn counted(
         state: &AppState,
         peer: SocketAddr,
         headers: &HeaderMap,
@@ -201,7 +201,11 @@ impl CurrentPassword {
 
     /// Checks the password and the key against the account's keys, which
     /// `tx` reads after it took the account's lock.
-    async fn check(&self, tx: &mut Transaction<'_, Postgres>, account_id: Uuid) -> AppResult<()> {
+    pub(super) async fn check(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        account_id: Uuid,
+    ) -> AppResult<()> {
         let (login_hash, key_id) = sqlx::query_as::<_, (String, String)>(
             "SELECT login_hash, key_id FROM cloud_account_keys WHERE account_id = $1",
         )
@@ -219,7 +223,7 @@ impl CurrentPassword {
 
     /// Forgets the tries at the name once the change went through, as a
     /// right password at a sign-in does.
-    async fn passed(&self, state: &AppState) -> AppResult<()> {
+    pub(super) async fn passed(&self, state: &AppState) -> AppResult<()> {
         failures::forget(&state.db, &failures::name_key(&state.config, &self.name)).await?;
         state.limits.signed_in(&self.name, &self.client);
         Ok(())

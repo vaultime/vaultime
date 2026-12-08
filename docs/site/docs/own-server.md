@@ -55,7 +55,7 @@ To lock an account, run this in the folder of the server. Set it back to `active
 docker compose exec db psql -U vaultime -c "UPDATE cloud_accounts SET access_state = 'locked' WHERE username = 'friend'"
 ```
 
-To delete an account with its devices and backups, run this instead. The database notes the deleted account, and the server removes the folder of its backups and artwork when it starts and every hour. It never removes a folder whose account it did not see go, so a database restored or set up anew costs no backups.
+A player deletes their own account from a signed-in device with their password. To delete an account yourself, with its devices and backups, run this instead. The database notes the deleted account, and the server removes the folder of its backups and artwork when it starts and every hour. It never removes a folder whose account it did not see go, so a database restored or set up anew costs no backups.
 
 ```
 docker compose exec db psql -U vaultime -c "DELETE FROM cloud_accounts WHERE username = 'friend'"

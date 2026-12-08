@@ -56,6 +56,7 @@ pub(crate) fn router(state: AppState) -> Router {
             "/v2/auth/recover/password",
             post(recovery::recovered_password),
         )
+        .route("/v2/account", delete(account_deletion::delete_account))
         .route("/v2/account/challenge", get(recovery::challenge))
         .route("/v2/account/password", post(recovery::new_password))
         .route("/v2/account/recovery", post(recovery::new_recovery_key))

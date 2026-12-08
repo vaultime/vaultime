@@ -81,4 +81,4 @@ On a phone, Vaultime reads the list of apps your launcher shows, so you can pick
 
 ## Remove your data
 
-Delete the data folder to remove your library and history from this PC, or uninstall Vaultime on a phone. Backups you saved elsewhere are not touched. To delete an account on a cloud server with all its backups, ask whoever runs the server.
+Delete the data folder to remove your library and history from this PC, or uninstall Vaultime on a phone. Backups you saved elsewhere are not touched. A Vaultime server deletes your account when one of your signed-in devices asks for it with your password, and with it everything it kept of the account: its devices, sign-ins, keys, backups and artwork. Files that an upload held up at that moment go within the hour.

@@ -1,20 +1,74 @@
 // SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! The folders of deleted accounts. Each account keeps its backups and
-//! artwork in a folder named by its id. The database notes each account
+//! Deleting an account from one of its signed-in devices, which proves
+//! the current password, and the folders of deleted accounts. Every row of
+//! the account goes in one transaction, and then the folder named by its id
+//! that keeps its backups and artwork. The database notes each account
 //! that is deleted, whichever way it went, and the sweep removes the folders
 //! of those accounts only, so a database that merely lacks an account, as an
 //! empty or a wrong one does, never costs a folder.
 
 use std::io::ErrorKind;
+use std::net::SocketAddr;
 use std::time::Duration;
 
+use axum::body::Bytes;
+use axum::extract::{ConnectInfo, State};
+use axum::http::{HeaderMap, Method, StatusCode, Uri};
 use uuid::Uuid;
 
+use super::recovery::CurrentPassword;
 use crate::AppState;
+use crate::auth::DeviceSession;
+use crate::challenges::{Lock, signed_by_session};
 use crate::constants::MAINTENANCE_INTERVAL_SECS;
-use crate::error::AppResult;
+use crate::error::{AppError, AppResult};
+use crate::models::KeyChangeProof;
+
+/// Deletes the account of the device's session with its devices,
+/// sessions, keys, backups and artwork. The change is signed over a
+/// challenge of the session and proves the current password, counted as
+/// a sign-in try, so whoever reaches an unlocked device cannot delete the
+/// account.
+pub async fn delete_account(
+    session: DeviceSession,
+    State(state): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> AppResult<StatusCode> {
+    let proof: KeyChangeProof = serde_json::from_slice(&body)
+        .map_err(|error| AppError::bad_request(format!("the request is not readable: {error}")))?;
+    let signed = signed_by_session(&state.db, &session, &headers, (&method, &uri), &body).await?;
+    let account_id = session.account_id;
+    let current = CurrentPassword::counted(&state, peer, &headers, account_id, &proof).await?;
+    // Held until the folder is gone, so no upload writes into it meanwhile.
+    let upload = state.limits.uploads.try_lock(account_id);
+    let mut tx = state.db.begin().await?;
+    signed.hold(&mut tx, Lock::Update).await?;
+    current.check(&mut tx, account_id).await?;
+    sqlx::query("DELETE FROM cloud_accounts WHERE id = $1")
+        .bind(account_id)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    tracing::info!(%account_id, "an account was deleted");
+    // The account is gone, so a count left behind only waits for the
+    // pruning, and the answer stays that it went.
+    if let Err(error) = current.passed(&state).await {
+        tracing::error!(%account_id, error = %error, "the sign-in tries of a deleted account stay until pruned");
+    }
+    // An upload that runs writes into the folder, which the sweep takes.
+    if upload.is_some()
+        && let Err(error) = remove_folder(&state, account_id).await
+    {
+        tracing::error!(%account_id, error = %error, "the folder of a deleted account waits for the sweep");
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
 
 /// Sweeps at the start and then as often as the other upkeep runs.
 pub fn spawn_sweep(state: AppState) {
@@ -75,11 +129,199 @@ async fn remove_folder(state: &AppState, account_id: Uuid) -> AppResult<()> {
 
 #[cfg(all(test, feature = "db-tests"))]
 mod tests {
+    use axum::http::{Method, StatusCode};
+    use serde_json::{Value, json};
     use sqlx::PgPool;
     use uuid::Uuid;
 
     use super::sweep;
-    use crate::testing::{NewAccount, Server};
+    use crate::challenges::{KEYS_CHANGED, NOT_SIGNED};
+    use crate::testing::{NewAccount, Server, Session, error_of, key_change, until_held_up};
+
+    const PATH: &str = "/v2/account";
+
+    /// What the app sends to delete `account`, proving `password` as the
+    /// login key of the current password.
+    fn proof(account: &NewAccount, password: &str) -> Value {
+        account.proven(json!({}), password)
+    }
+
+    /// The rows that name `account` in any table, each table with an
+    /// account column included, also ones added later.
+    async fn rows(db: &PgPool, account: Uuid) -> i64 {
+        let tables: Vec<String> = sqlx::query_scalar(
+            "SELECT table_name::TEXT FROM information_schema.columns
+             WHERE table_schema = 'public' AND column_name = 'account_id'",
+        )
+        .fetch_all(db)
+        .await
+        .unwrap();
+        let mut count: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM cloud_accounts WHERE id = $1")
+                .bind(account)
+                .fetch_one(db)
+                .await
+                .unwrap();
+        for table in tables {
+            // The name comes from the database's own catalog.
+            let query = format!("SELECT COUNT(*) FROM {table} WHERE account_id = $1");
+            count += sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(query))
+                .bind(account)
+                .fetch_one(db)
+                .await
+                .unwrap();
+        }
+        count
+    }
+
+    /// `name` signed up on a PC with a backup that names one image.
+    async fn with_backup(server: &Server, name: &str) -> (NewAccount, Session, Uuid) {
+        let account = NewAccount::new(name);
+        let session = server.sign_up_device(&account).await;
+        let mut pc = server.pc(&account, &format!("pc-{name}")).await;
+        server.register_pc(&account, &session.access, &mut pc).await;
+        let image = "ab".repeat(32);
+        let (status, created) = server
+            .create_backup(
+                &session.access,
+                &mut pc,
+                b"history",
+                std::slice::from_ref(&image),
+            )
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{created}");
+        let path = format!("/v2/blobs/{image}");
+        let type_ = "application/octet-stream";
+        let (status, _) = server
+            .raw(
+                Method::PUT,
+                &path,
+                Some(&session.access),
+                type_,
+                b"art".to_vec(),
+            )
+            .await;
+        assert_eq!(status, StatusCode::CREATED);
+        let id = created["id"].as_str().unwrap();
+        let (status, answer) = server.upload(&session.access, id, b"history").await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        let account_id = server.account_id(name).await;
+        (account, session, account_id)
+    }
+
+    #[sqlx::test]
+    async fn deletion_removes_rows_and_files(db: PgPool) {
+        let server = Server::new(db.clone());
+        let (anna, desk, anna_id) = with_backup(&server, "anna").await;
+        let phone = server.add_device(&anna, "phone-anna").await;
+        let (_, _, ben_id) = with_backup(&server, "ben").await;
+        // A wrong password left a count at the name.
+        let (status, _) = server.log_in("anna", &"00".repeat(32)).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        let folder = |id: Uuid| server.state.config.backup_root.join(id.to_string());
+        assert!(folder(anna_id).exists() && rows(&db, anna_id).await > 0);
+
+        let body = proof(&anna, &anna.login_key());
+        let (status, answer) = server
+            .change(&anna, &desk.access, Method::DELETE, PATH, &body)
+            .await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{answer}");
+        assert_eq!(rows(&db, anna_id).await, 0);
+        assert!(!folder(anna_id).exists());
+        let failures: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM cloud_sign_in_failures")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        assert_eq!(failures, 0);
+        let (status, _) = server
+            .send(Method::GET, "/v2/devices", Some(&phone.access), None)
+            .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+        // Another account keeps all of its own, and the name is free.
+        assert!(folder(ben_id).exists() && rows(&db, ben_id).await > 0);
+        server.sign_up_device(&NewAccount::new("anna")).await;
+    }
+
+    #[sqlx::test]
+    async fn a_wrong_password_deletes_nothing(db: PgPool) {
+        let server = Server::new(db.clone());
+        let (anna, desk, anna_id) = with_backup(&server, "anna").await;
+        let before = rows(&db, anna_id).await;
+        let wrong = NewAccount::new("ben").login_key();
+        let (status, answer) = server
+            .change(
+                &anna,
+                &desk.access,
+                Method::DELETE,
+                PATH,
+                &proof(&anna, &wrong),
+            )
+            .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{answer}");
+        assert_eq!(error_of(&answer).0, "wrong_password");
+        // A token alone, without the account's signature, deletes nothing either.
+        let body = proof(&anna, &anna.login_key());
+        let (status, answer) = server
+            .send(Method::DELETE, PATH, Some(&desk.access), Some(body))
+            .await;
+        assert_eq!(
+            (status, error_of(&answer).1),
+            (StatusCode::FORBIDDEN, NOT_SIGNED)
+        );
+        assert_eq!(rows(&db, anna_id).await, before);
+        let counted: i32 = sqlx::query_scalar("SELECT failures FROM cloud_sign_in_failures")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        assert_eq!(counted, 1, "the wrong password counts as a sign-in try");
+        assert!(
+            server
+                .state
+                .config
+                .backup_root
+                .join(anna_id.to_string())
+                .exists()
+        );
+    }
+
+    #[sqlx::test]
+    async fn key_change_keeps_account(db: PgPool) {
+        let server = Server::new(db.clone());
+        let anna = NewAccount::new("anna");
+        let desk = server.sign_up_device(&anna).await;
+        let anna_id = server.account_id("anna").await;
+        let body = proof(&anna, &anna.login_key());
+        let challenge = server.challenge(&desk.access).await;
+        let signature = anna.sign_change(&challenge, "DELETE", PATH, &body);
+        let change = key_change(&db).await;
+        let delete = server.send_signed(Method::DELETE, PATH, Some(&desk.access), &body, signature);
+        let commit = async {
+            until_held_up(&db).await;
+            change.commit().await.unwrap();
+        };
+        let ((status, answer), ()) = tokio::join!(delete, commit);
+        assert_eq!(status, StatusCode::CONFLICT, "{answer}");
+        assert_eq!(error_of(&answer).1, KEYS_CHANGED);
+        assert!(rows(&db, anna_id).await > 0);
+    }
+
+    #[sqlx::test]
+    async fn sweep_takes_busy_folder(db: PgPool) {
+        let server = Server::new(db);
+        let (anna, desk, anna_id) = with_backup(&server, "anna").await;
+        let upload = server.state.limits.uploads.try_lock(anna_id).unwrap();
+        let body = proof(&anna, &anna.login_key());
+        let (status, answer) = server
+            .change(&anna, &desk.access, Method::DELETE, PATH, &body)
+            .await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{answer}");
+        let folder = server.state.config.backup_root.join(anna_id.to_string());
+        assert!(folder.exists());
+        drop(upload);
+        sweep(&server.state).await.unwrap();
+        assert!(!folder.exists());
+    }
 
     async fn notes(db: &PgPool) -> i64 {
         sqlx::query_scalar("SELECT COUNT(*) FROM cloud_deleted_accounts")

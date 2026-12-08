@@ -66,7 +66,7 @@ No other third parties, such as analytics, advertising or cloud storage provider
 ## 5. Retention
 
 - **Local data** stays until you delete it or the app's data folder. The backups a paired device handed over stay until you or the other device remove the pairing.
-- **Data on a cloud server** stays as long as whoever runs that server keeps it. A Vaultime server replaces the oldest backups of an account once it reaches its limits, removes unfinished uploads after about an hour and links for a phone once they ran out.
+- **Data on a cloud server** stays as long as whoever runs that server keeps it, or until you delete your account there. A Vaultime server replaces the oldest backups of an account once it reaches its limits, removes unfinished uploads after about an hour and links for a phone once they ran out.
 
 ## 6. Deletion
 
@@ -74,7 +74,7 @@ No other third parties, such as analytics, advertising or cloud storage provider
 - To stop sharing with a paired device, remove it under Settings, Devices at home on either device. Nothing passes between the two from then on. The other device hears of it the next time the two reach each other, and each removes the backups the other handed over.
 - Delete individual cloud backups from the Cloud page in the app.
 - To remove a device from your cloud account, use **Your devices** on the Cloud page. Its backups stay.
-- To delete your account on a cloud server with all its devices and backups, ask whoever runs that server.
+- A Vaultime server deletes your account when one of your signed-in devices asks for it with your password, and with it the account's devices, sessions, keys, backups and artwork, the files of an upload that ran at that moment within the hour.
 
 ## 7. Security
 
