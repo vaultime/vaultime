@@ -27,7 +27,7 @@ const ENDED: Record<LinkEnd, string> = {
   expired: "The code ran out before a phone joined with it.",
   second_phone: "A second phone used the code, so it no longer works.",
   unreadable: "The phone sent something Vaultime could not read.",
-  known_device: `The phone named this ${DEVICE} or a device your account knows by other keys, so Vaultime turned it away.`,
+  known_device: `The phone named this ${DEVICE}, so Vaultime turned it away.`,
 };
 
 /** States of a link the page keeps asking the core about. */
@@ -169,10 +169,12 @@ function PhoneLinkContent({ onClose, onJoined }: { onClose: () => void; onJoined
     return (
       <>
         <DialogHeader>
-          <DialogTitle>Let {name} in?</DialogTitle>
+          <DialogTitle>{status.unproven ? `Let the phone that says it is ${name} in?` : `Let ${name} in?`}</DialogTitle>
           <DialogDescription>
             Only if your phone shows these digits. It then gets the key to your backups and backs up as a device of its
             own.
+            {status.unproven &&
+              ` It could not prove it is the device Vaultime knows by that name, so its play counts only once you confirm its key under Merge.`}
           </DialogDescription>
         </DialogHeader>
         <LinkDigits digits={status.digits} />

@@ -190,7 +190,7 @@ export function cloudIpc(cmd: string, args: Record<string, unknown>): unknown {
       return { text: "vaultime-link:1?preview", rows: sampleQrRows(), expires_at: iso(now + 5 * MINUTE_MS) };
     case "cloud_link_status":
       if (phoneLetIn) return { state: "joined", name: MOCK_PHONE };
-      return linkAsks ? { state: "asking", name: MOCK_PHONE, digits: MOCK_LINK_DIGITS } : { state: "waiting" };
+      return linkAsks ? { state: "asking", name: MOCK_PHONE, digits: MOCK_LINK_DIGITS, unproven: false } : { state: "waiting" };
     case "cloud_approve_link":
       phoneLetIn = true;
       mockDevices = [

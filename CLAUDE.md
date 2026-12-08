@@ -327,7 +327,9 @@ Core entities: `Game`, `GameAsset`, `Session`, `SessionEvent`, `Device`,
   click (`cloud/link.rs`), with the server, the account and a one-time secret
   the server never sees. Both screens show digits the player compares before
   the PC lets it in, the account's key reaches the phone sealed for it alone,
-  and the PC keeps its window out of screenshots meanwhile. The phone reads
+  and the PC keeps its window out of screenshots meanwhile. Each side's
+  claim to its id is signed and weighed as in a pairing, the phone's over
+  the code and its one-time key, the PC's over the link's transcript. The phone reads
   the code from camera frames in the core with rqrr, as Tauri's scanner
   plugin needs Google's services.
 - Pairing at home (`pairing/`) needs no server. A PC opens a code, a QR code

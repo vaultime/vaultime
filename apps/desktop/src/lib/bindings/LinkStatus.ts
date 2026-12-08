@@ -4,4 +4,4 @@ import type { LinkEnd } from "./LinkEnd";
 /**
  * How the link a PC opened is going.
  */
-export type LinkStatus = { "state": "waiting" } | { "state": "asking", name: string, digits: string, } | { "state": "letting_in", name: string, } | { "state": "joined", name: string, } | { "state": "ended", reason: LinkEnd, };
+export type LinkStatus = { "state": "waiting" } | { "state": "asking", name: string, digits: string, unproven: boolean, } | { "state": "letting_in", name: string, } | { "state": "joined", name: string, } | { "state": "ended", reason: LinkEnd, };

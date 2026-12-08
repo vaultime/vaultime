@@ -28,10 +28,12 @@ use super::account::{SessionReply, keep_session, plain_label_for};
 use super::client::{Refusal, Server, read as read_json};
 use super::keys::AccountKey;
 use super::session::{self, Online};
+use crate::assets::is_plain_name;
 use crate::backup::crypto::seal_pc_name;
 use crate::constants::{LINK_CODE_DIGITS, MAX_SCAN_FRAME_PIXELS};
 use crate::error::{Result, VaultimeError};
 use crate::hex;
+use crate::integrity::ledger::{self, Proof, Side, Standing, standing};
 use crate::secure_storage;
 
 /// The start of a link's QR code, with the version of the exchange.
@@ -144,6 +146,10 @@ pub struct PhoneRequest {
     pub name: String,
     pub platform: String,
     pub app_version: String,
+    /// Signatures over the code and `ephemeral` by the ledger keys the
+    /// phone holds, which prove it is the device it names.
+    #[serde(default)]
+    pub proofs: Vec<Proof>,
 }
 
 /// What the PC hands the phone, sealed to the two of them.
@@ -154,6 +160,20 @@ pub struct Grant {
     /// The PC's ledger device id and keys, which the phone trusts.
     pub device_id: String,
     pub ledger_keys: Vec<String>,
+    /// Signatures over the link's transcript by the ledger keys the PC
+    /// holds, which prove it is the device it names.
+    #[serde(default)]
+    pub proofs: Vec<Proof>,
+}
+
+/// What both sides of a link know before the phone's request, which the
+/// phone's claim signs: the code and the phone's one-time key.
+fn opening(text: &str, phone_key: &[u8; KEY_BYTES]) -> [u8; KEY_BYTES] {
+    Sha256::digest(format!(
+        "vaultime link claim v1\n{text}\n{}",
+        URL_SAFE_NO_PAD.encode(phone_key)
+    ))
+    .into()
 }
 
 /// The token the phone shows the server, made from the code's secret.
@@ -204,6 +224,11 @@ pub struct Agreement {
 }
 
 impl Agreement {
+    /// What both sides heard, which the PC's claim signs.
+    fn heard(&self) -> &[u8] {
+        &self.transcript
+    }
+
     pub fn new(
         own: &StaticSecret,
         other: &[u8; KEY_BYTES],
@@ -340,10 +365,13 @@ pub struct OpenedLink {
 pub enum LinkStatus {
     /// No phone joined yet.
     Waiting,
-    /// A phone asks to join, and shows these digits.
+    /// A phone asks to join, and shows these digits. `unproven` when this
+    /// PC trusts keys for the id it names and none of them signed, so it
+    /// only says it is that device.
     Asking {
         name: String,
         digits: String,
+        unproven: bool,
     },
     /// The PC let it in, and it collects its sign-in.
     LettingIn {
@@ -368,8 +396,7 @@ pub enum LinkEnd {
     SecondPhone,
     /// The phone's request could not be read.
     Unreadable,
-    /// The phone named this PC, a device this PC knows by other keys or one
-    /// it has seen without trusting any, which a pairing lets in.
+    /// The phone named this PC, or no id a device can have.
     KnownDevice,
 }
 
@@ -379,7 +406,7 @@ struct Opened {
     text: String,
     own: StaticSecret,
     id: String,
-    joined: Option<(PhoneRequest, Agreement)>,
+    joined: Option<(PhoneRequest, Agreement, Standing)>,
 }
 
 static OPENED: Mutex<Option<Opened>> = Mutex::new(None);
@@ -480,7 +507,7 @@ pub fn status(
     let name = link
         .joined
         .as_ref()
-        .map_or_default(|(request, _)| request.name.clone());
+        .map_or_default(|(request, ..)| request.name.clone());
     match reply.state.as_str() {
         "waiting" => Ok(LinkStatus::Waiting),
         "joined" => {
@@ -494,15 +521,20 @@ pub fn status(
                     }
                 }
             }
-            let (request, agreement) = link.joined.as_ref().expect("read above");
+            let (request, agreement, stands) = link.joined.as_ref().expect("read above");
             Ok(LinkStatus::Asking {
                 name: request.name.clone(),
                 digits: agreement.digits.clone(),
+                unproven: *stands == Standing::Unproven,
             })
         }
         "approved" => Ok(LinkStatus::LettingIn { name }),
         "claimed" => {
-            if let Some((request, _)) = &link.joined {
+            // The keys of a phone that only says it is a device known here
+            // count once the player confirms them.
+            if let Some((request, _, stands)) = &link.joined
+                && stands.trusts()
+            {
                 trust(
                     &request.device_id,
                     &request.ledger_keys.iter().cloned().collect(),
@@ -522,21 +554,28 @@ fn ended(reason: LinkEnd) -> LinkStatus {
     LinkStatus::Ended { reason }
 }
 
-/// Whether the device `device_id` with `keys`, as the other side of a link
-/// names itself, would take the place of this device, of a device known
-/// here by other keys or of one seen without any, whose play would then
-/// merge as its own.
-fn takes_a_place(
+/// How the claim of the other side of a link to be `device_id` with `keys`
+/// stands, signed with `proofs` from `side` over `exchange`, as a pairing
+/// weighs it. None when it names this device or no id a device can have.
+fn claim_of(
     own: &OwnLedger,
     device_id: &str,
     keys: &[String],
     known: Known<'_>,
-) -> Result<bool> {
-    if device_id == own.device_id {
-        return Ok(true);
+    (side, exchange, proofs): (Side, &[u8], &[Proof]),
+) -> Result<Option<Standing>> {
+    if device_id == own.device_id || !is_plain_name(device_id) {
+        return Ok(None);
     }
-    let offered: HashSet<String> = keys.iter().cloned().collect();
-    Ok(!known(device_id)?.is_some_and(|known| known.is_subset(&offered)))
+    let known = known(device_id)?;
+    Ok(Some(standing(
+        known.as_ref(),
+        side,
+        device_id,
+        keys,
+        exchange,
+        proofs,
+    )))
 }
 
 /// The request of the phone that joined, with what both agree on, or why
@@ -546,7 +585,7 @@ fn read_request(
     sealed: Option<&str>,
     own: &OwnLedger,
     known: Known<'_>,
-) -> Result<std::result::Result<(PhoneRequest, Agreement), LinkEnd>> {
+) -> Result<std::result::Result<(PhoneRequest, Agreement, Standing), LinkEnd>> {
     let Some(raw) = sealed.and_then(|sealed| open_request(&link.text, &link.code.secret, sealed))
     else {
         return Ok(Err(LinkEnd::Unreadable));
@@ -558,12 +597,21 @@ fn read_request(
     else {
         return Ok(Err(LinkEnd::Unreadable));
     };
-    if takes_a_place(own, &request.device_id, &request.ledger_keys, known)? {
+    let opened = opening(&link.text, &phone_key);
+    let claimed = (Side::Phone, opened.as_slice(), request.proofs.as_slice());
+    let Some(stands) = claim_of(
+        own,
+        &request.device_id,
+        &request.ledger_keys,
+        known,
+        claimed,
+    )?
+    else {
         return Ok(Err(LinkEnd::KnownDevice));
-    }
+    };
     let heard = transcript(&link.text, &phone_key, &raw);
     match Agreement::new(&link.own, &phone_key, &link.code.secret, heard) {
-        Ok(agreement) => Ok(Ok((request, agreement))),
+        Ok(agreement) => Ok(Ok((request, agreement, stands))),
         Err(_) => Ok(Err(LinkEnd::Unreadable)),
     }
 }
@@ -571,14 +619,16 @@ fn read_request(
 /// Lets in the phone that asks, sealing the account key to it.
 pub fn approve(online: &Online, own: &OwnLedger) -> Result<()> {
     let guard = opened();
-    let (link, (request, agreement)) = guard
+    let (link, (request, agreement, _)) = guard
         .as_ref()
         .and_then(|link| Some((link, link.joined.as_ref()?)))
         .ok_or_else(|| VaultimeError::Invalid("No phone waits to be let in.".into()))?;
+    let ledger_keys = own.sorted_keys();
     let grant = Grant {
         account_key: online.key.stored(),
+        proofs: ledger::prove(Side::Pc, &own.device_id, &ledger_keys, agreement.heard())?,
         device_id: own.device_id.clone(),
-        ledger_keys: own.sorted_keys(),
+        ledger_keys,
     };
     let body = json!({
         "device": {
@@ -755,10 +805,17 @@ pub fn join(me: &OwnLedger, name: &str) -> Result<String> {
 fn start_join(code: LinkCode, text: &str, me: &OwnLedger, name: &str) -> Result<Joining> {
     let (own, phone_key) = one_time_key()?;
     let claim = random()?;
+    let ledger_keys = me.sorted_keys();
     let request = PhoneRequest {
         ephemeral: encode_key(&phone_key),
+        proofs: ledger::prove(
+            Side::Phone,
+            &me.device_id,
+            &ledger_keys,
+            &opening(text, &phone_key),
+        )?,
         device_id: me.device_id.clone(),
-        ledger_keys: me.sorted_keys(),
+        ledger_keys,
         claim_hash: hex::encode(&Sha256::digest(claim)),
         name: name.to_owned(),
         platform: std::env::consts::OS.to_owned(),
@@ -812,7 +869,7 @@ pub fn claim(me: &OwnLedger, known: Known<'_>, trust: Trust<'_>) -> Result<Claim
         Ok(response) => response,
     };
     let claimed: Claimed = read_json(response)?;
-    let (key, grant) = match take_grant(joining, &claimed, me, known)? {
+    let (key, grant, stands) = match take_grant(joining, &claimed, me, known)? {
         Ok(taken) => taken,
         Err(refused) => {
             // The server opened a session for this device that nothing keeps.
@@ -828,24 +885,28 @@ pub fn claim(me: &OwnLedger, known: Known<'_>, trust: Trust<'_>) -> Result<Claim
     if let Some(pin) = &joining.code.pin {
         secure_storage::store_server_certificate(&joining.code.server, pin)?;
     }
-    trust(
-        &grant.device_id,
-        &grant.ledger_keys.iter().cloned().collect(),
-    )?;
+    // The keys of a computer that only says it is one known here count once
+    // the player confirms them, as for a backup that brings them.
+    if stands.trusts() {
+        trust(
+            &grant.device_id,
+            &grant.ledger_keys.iter().cloned().collect(),
+        )?;
+    }
     keep_session(&server, claimed.session, &key)?;
     *guard = None;
     Ok(ClaimStatus::Joined)
 }
 
-/// The account key and the grant of a claim, or why this device refuses
-/// them: a grant for another account or device, or a PC that would take a
-/// place here.
+/// The account key and the grant of a claim with how the PC's claim to its
+/// id stands, or why this device refuses them: a grant for another account
+/// or device.
 fn take_grant(
     joining: &Joining,
     claimed: &Claimed,
     me: &OwnLedger,
     known: Known<'_>,
-) -> Result<std::result::Result<(AccountKey, Grant), VaultimeError>> {
+) -> Result<std::result::Result<(AccountKey, Grant, Standing), VaultimeError>> {
     let foreign = || VaultimeError::Cloud("the server answered with another account.".into());
     let Some(grant) = joining.agreement.open_grant(&claimed.grant) else {
         return Ok(Err(foreign()));
@@ -863,17 +924,20 @@ fn take_grant(
     {
         return Ok(Err(foreign()));
     }
-    if takes_a_place(me, &grant.device_id, &grant.ledger_keys, known)? {
+    let claimed = (Side::Pc, joining.agreement.heard(), grant.proofs.as_slice());
+    let Some(stands) = claim_of(me, &grant.device_id, &grant.ledger_keys, known, claimed)? else {
         return Ok(Err(VaultimeError::Invalid(
             concat!(
-                "That computer is known here, but not by the keys it offers, so this ",
+                "That computer named this ",
+                device!(),
+                ", so this ",
                 device!(),
                 " does not join through it."
             )
             .into(),
         )));
-    }
-    Ok(Ok((key, grant)))
+    };
+    Ok(Ok((key, grant, stands)))
 }
 
 fn refuse_while_signed_in() -> Result<()> {
@@ -1004,6 +1068,7 @@ mod tests {
             account_key: "key".into(),
             device_id: "pc-1".into(),
             ledger_keys: vec!["aa".repeat(32)],
+            proofs: Vec::new(),
         };
         let sealed = on_pc.seal_grant(&grant).unwrap();
         assert_eq!(on_phone.open_grant(&sealed), Some(grant));
@@ -1104,42 +1169,55 @@ mod tests {
         Ok(Some(HashSet::new()))
     }
 
-    /// The device a PC lets ask with `sealed`, or why it does not.
+    /// The device a PC lets ask with `sealed` and how its claim stands, or
+    /// why it does not.
     fn asks(
         link: &Opened,
         sealed: Option<&str>,
         known: Known<'_>,
-    ) -> std::result::Result<String, LinkEnd> {
+    ) -> std::result::Result<(String, Standing), LinkEnd> {
         read_request(link, sealed, &device("pc-1", "a"), known)
             .unwrap()
-            .map(|(request, _)| request.device_id)
+            .map(|(request, _, stands)| (request.device_id, stands))
     }
 
     #[test]
-    fn a_pc_lets_ask_only_a_phone_it_can_read_that_takes_no_known_place() {
+    fn pc_weighs_phone_claim() {
         let key = AccountKey::new().unwrap();
         let link = opened_link("https://vaultime.example.com", &key, None);
         let phone = device("phone-1", "b");
         let (joining, request) = joined_by(&link, &phone);
-        let (_, agreement) = read_request(&link, Some(&request), &device("pc-1", "a"), &nobody)
+        let (_, agreement, _) = read_request(&link, Some(&request), &device("pc-1", "a"), &nobody)
             .unwrap()
             .unwrap();
         assert_eq!(agreement.digits, joining.agreement.digits);
-        let same = |_: &str| Ok(Some(phone.keys.clone()));
-        assert_eq!(asks(&link, Some(&request), &same), Ok("phone-1".into()));
-
-        // A device known here by other keys, or seen without any, and this
-        // PC itself keep their places.
-        let other = |_: &str| Ok(Some(HashSet::from(["c".repeat(64)])));
+        // The phone signed with its ledger key, which proves a known id.
+        let signer = |_: &str| Ok(Some(HashSet::from([ledger::key_id().unwrap()])));
+        let joined = |stands| Ok(("phone-1".to_owned(), stands));
+        assert_eq!(
+            asks(&link, Some(&request), &signer),
+            joined(Standing::Proven)
+        );
+        assert_eq!(asks(&link, Some(&request), &nobody), joined(Standing::New));
+        // Seen without keys, the player vouches for it, as in a pairing.
         let unvouched = |_: &str| Ok(None);
+        assert_eq!(
+            asks(&link, Some(&request), &unvouched),
+            joined(Standing::New)
+        );
+        // The public keys a device uses prove nothing, as every backup
+        // names them.
+        let same = |_: &str| Ok(Some(phone.keys.clone()));
+        assert_eq!(
+            asks(&link, Some(&request), &same),
+            joined(Standing::Unproven)
+        );
+        // This PC itself keeps its place.
         let (_, as_pc) = joined_by(&link, &device("pc-1", "b"));
-        for (sealed, known) in [
-            (&request, &other as Known<'_>),
-            (&request, &unvouched),
-            (&as_pc, &nobody),
-        ] {
-            assert_eq!(asks(&link, Some(sealed), known), Err(LinkEnd::KnownDevice));
-        }
+        assert_eq!(
+            asks(&link, Some(&as_pc), &nobody),
+            Err(LinkEnd::KnownDevice)
+        );
 
         // Nothing, a request for another code, one that is not a request
         // and one with a key of low order cannot be read.
@@ -1218,7 +1296,8 @@ mod tests {
                 LinkStatus::Waiting,
                 LinkStatus::Asking {
                     name: name(),
-                    digits: joining.agreement.digits.clone()
+                    digits: joining.agreement.digits.clone(),
+                    unproven: false,
                 },
                 LinkStatus::LettingIn { name: name() },
                 LinkStatus::Joined { name: name() },
@@ -1230,15 +1309,14 @@ mod tests {
     }
 
     #[test]
-    fn a_pc_ends_the_link_of_a_phone_that_takes_a_known_place_on_the_server_too() {
+    fn unproven_phone_joins_without_keys() {
         let _turn = turn();
         let key = AccountKey::new().unwrap();
         let link = opened_link("https://vaultime.example.com", &key, None);
-        let id = link.id.clone();
-        let (_, request) = joined_by(&link, &device("phone-1", "b"));
+        let (joining, request) = joined_by(&link, &device("phone-1", "b"));
         let (address, served) = serve(vec![
             state("joined", Some(&request)),
-            ("200 OK", "{}".into()),
+            state("claimed", Some(&request)),
         ]);
         let online = signed_in(&address, &key);
         *opened() = Some(link);
@@ -1247,10 +1325,42 @@ mod tests {
         let pc = device("pc-1", "a");
         assert_eq!(
             status(&online, &pc, &other, &mut trust).unwrap(),
-            ended(LinkEnd::KnownDevice)
+            LinkStatus::Asking {
+                name: "Pixel".into(),
+                digits: joining.agreement.digits.clone(),
+                unproven: true,
+            }
         );
         assert_eq!(
             status(&online, &pc, &other, &mut trust).unwrap(),
+            LinkStatus::Joined {
+                name: "Pixel".into()
+            }
+        );
+        assert_eq!(served.join().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn pc_ends_link_naming_itself() {
+        let _turn = turn();
+        let key = AccountKey::new().unwrap();
+        let link = opened_link("https://vaultime.example.com", &key, None);
+        let id = link.id.clone();
+        let (_, request) = joined_by(&link, &device("pc-1", "b"));
+        let (address, served) = serve(vec![
+            state("joined", Some(&request)),
+            ("200 OK", "{}".into()),
+        ]);
+        let online = signed_in(&address, &key);
+        *opened() = Some(link);
+        let mut trust = |_: &str, _: &HashSet<String>| -> Result<()> { panic!("trusted") };
+        let pc = device("pc-1", "a");
+        assert_eq!(
+            status(&online, &pc, &nobody, &mut trust).unwrap(),
+            ended(LinkEnd::KnownDevice)
+        );
+        assert_eq!(
+            status(&online, &pc, &nobody, &mut trust).unwrap(),
             ended(LinkEnd::Expired)
         );
         let requests = served.join().unwrap();
@@ -1309,14 +1419,22 @@ mod tests {
         let (address, served) = serve_for(|address| {
             let link = opened_link(address, &key, Some(pin_text(&[7; KEY_BYTES])));
             let (started, request) = joined_by(&link, &phone);
-            let (_, agreement) = read_request(&link, Some(&request), &pc, &nobody)
+            let (_, agreement, _) = read_request(&link, Some(&request), &pc, &nobody)
                 .unwrap()
                 .unwrap();
             *joining() = Some(PhoneLink::Joined(Box::new(started)));
+            // Signed with the ledger key of the test's PC, as `approve` does.
             let grant = Grant {
                 account_key: key.stored(),
                 device_id: pc.device_id.clone(),
                 ledger_keys: pc.sorted_keys(),
+                proofs: ledger::prove(
+                    Side::Pc,
+                    &pc.device_id,
+                    &pc.sorted_keys(),
+                    agreement.heard(),
+                )
+                .unwrap(),
             };
             let session = json!({
                 "access_token": "access",
@@ -1352,8 +1470,9 @@ mod tests {
     #[test]
     fn a_phone_keeps_the_sign_in_and_the_keys_of_the_grant_it_claimed() {
         let _turn = turn();
-        let same = |_: &str| Ok(Some(HashSet::from(["a".repeat(64)])));
-        let (address, claimed, trusted) = claimed(&same, false, |agreement, grant, session| {
+        // The PC signed with a key this phone trusts for it.
+        let signer = |_: &str| Ok(Some(HashSet::from([ledger::key_id().unwrap()])));
+        let (address, claimed, trusted) = claimed(&signer, false, |agreement, grant, session| {
             claim_answer(agreement, &grant, &session)
         });
         assert_eq!(claimed.unwrap(), ClaimStatus::Joined);
@@ -1412,22 +1531,28 @@ mod tests {
     }
 
     #[test]
-    fn a_phone_keeps_nothing_of_a_pc_known_here_by_other_keys_or_seen_without_any() {
+    fn phone_trusts_pc_keys() {
         let _turn = turn();
+        let pc_keys = device("pc-1", "a").keys;
+        // A computer this phone trusts other keys for only says it is that
+        // one, as its grant carries no proof by them, so the phone joins
+        // and leaves its keys for the player to confirm.
         let other = |_: &str| Ok(Some(HashSet::from(["c".repeat(64)])));
+        // Seen without keys, the player vouches for it, as in a pairing.
         let unvouched = |_: &str| Ok(None);
-        for known in [&other as Known<'_>, &unvouched] {
-            let (address, claimed, trusted) = claimed(known, true, |agreement, grant, session| {
+        for (known, trusts) in [(&other as Known<'_>, false), (&unvouched, true)] {
+            let (_, claimed, trusted) = claimed(known, false, |agreement, grant, session| {
                 claim_answer(agreement, &grant, &session)
             });
-            let error = claimed.unwrap_err();
-            assert!(error.to_string().contains("known here"), "{error}");
-            assert!(trusted.is_empty());
-            assert_eq!(session::kept().unwrap(), None);
-            assert_eq!(
-                secure_storage::load_server_certificate(&address).unwrap(),
-                None
-            );
+            assert_eq!(claimed.unwrap(), ClaimStatus::Joined);
+            let expected: Trusted = if trusts {
+                vec![("pc-1".to_owned(), pc_keys.clone())]
+            } else {
+                Vec::new()
+            };
+            assert_eq!(trusted, expected);
+            assert!(session::kept().unwrap().is_some());
+            session::forget().unwrap();
         }
     }
 
@@ -1537,7 +1662,8 @@ mod tests {
             asking,
             LinkStatus::Asking {
                 name: "Pixel".into(),
-                digits
+                digits,
+                unproven: false,
             }
         );
         assert_eq!(preview.server, online.server.address());

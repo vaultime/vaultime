@@ -12,7 +12,7 @@ vi.mock("@/lib/tauri", async (original) => ({ ...(await original<object>()), ...
 vi.mock("@/lib/constants", async (original) => ({ ...(await original<object>()), LINK_POLL_MS: 1 }));
 
 const OPENED: OpenedLink = { text: "vaultime-link:1?test", rows: ["101", "010", "101"], expires_at: "" };
-const ASKING: LinkStatus = { state: "asking", name: "Pixel 9", digits: "482915" };
+const ASKING: LinkStatus = { state: "asking", name: "Pixel 9", digits: "482915", unproven: false };
 
 function renderDialog(answer: (approved: boolean) => LinkStatus) {
   let approved = false;
@@ -104,6 +104,13 @@ describe("adding a phone", () => {
     expect(cloud.approveLink).toHaveBeenCalledOnce();
     expect(onJoined).toHaveBeenCalledOnce();
     expect(cloud.closeLink).not.toHaveBeenCalled();
+  });
+
+  it("flags an unproven phone", async () => {
+    renderDialog(() => ({ ...ASKING, unproven: true }));
+    fireEvent.click(screen.getByRole("button", { name: "Show the code" }));
+    expect(await screen.findByText("Let the phone that says it is Pixel 9 in?")).toBeTruthy();
+    expect(screen.getByText(/could not prove/)).toBeTruthy();
   });
 
   it("ends the link when the player turns the phone away or closes the dialog", async () => {
