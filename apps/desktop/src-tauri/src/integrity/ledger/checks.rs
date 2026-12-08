@@ -370,7 +370,10 @@ pub(super) fn ledger_state(conn: &Connection) -> Result<LedgerState> {
     }
     let newest = newest_entry(conn)?;
     let database = conn.path().unwrap_or_default().to_owned();
-    let earlier = {
+    // A database without a file, as tests open many of at once, has no path
+    // to tell it from another one, so it is checked whole each time.
+    let named = !database.is_empty();
+    let earlier = if named {
         let cache = state_cache().lock().unwrap_or_else(PoisonError::into_inner);
         match cache.get(&database) {
             Some(checked) if checked.newest == newest => return Ok(checked.state.clone()),
@@ -380,11 +383,13 @@ pub(super) fn ledger_state(conn: &Connection) -> Result<LedgerState> {
                 .map(|newest| (newest, checked.chains.clone())),
             None => None,
         }
+    } else {
+        None
     };
     // Checked without holding the cache, so checks of other databases go on.
     let chains = chains_now(conn, earlier)?;
     let state = state_of(conn, &chains)?;
-    if writes {
+    if writes && named {
         let mut cache = state_cache().lock().unwrap_or_else(PoisonError::into_inner);
         // Staged backups come and go, so only a few databases are remembered.
         if cache.len() >= LEDGER_CHECKS_REMEMBERED {
@@ -446,4 +451,22 @@ pub(crate) fn forget() {
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .clear();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::connection::Database;
+    use crate::db::repo::devices;
+
+    #[test]
+    fn pathless_database_is_never_remembered() {
+        let db = Database::open_in_memory().unwrap();
+        devices::ensure_device(&db, "device", "linux", "0.0.0").unwrap();
+        db.with_transaction(|conn| super::super::begin_if_empty(conn, "first_start"))
+            .unwrap();
+        db.with_conn(ledger_state).unwrap();
+        let cache = state_cache().lock().unwrap_or_else(PoisonError::into_inner);
+        assert!(!cache.contains_key(""));
+    }
 }
