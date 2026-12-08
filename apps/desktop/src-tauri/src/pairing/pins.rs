@@ -15,7 +15,7 @@ use std::sync::{Mutex, PoisonError};
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use chrono::Utc;
+use chrono::{DateTime, TimeDelta, Utc};
 use serde::{Deserialize, Serialize};
 
 use super::answer::from_home;
@@ -23,7 +23,7 @@ use super::net::HomeNet;
 use super::wire::Key;
 #[cfg(unix)]
 use crate::constants::PRIVATE_FILE_MODE;
-use crate::constants::{PAIRING_CODE_ADDRESSES, PAIRING_KNOWN_NETWORKS};
+use crate::constants::{PAIRING_CODE_ADDRESSES, PAIRING_KNOWN_NETWORKS, PAIRING_REMOVAL_KEEP_SECS};
 use crate::error::{Result, VaultimeError};
 
 /// The file of the pins. A development build pairs with a key of its own,
@@ -76,6 +76,23 @@ pub struct Removal {
     pub at: String,
 }
 
+impl Removal {
+    /// When the pin lets go of it by itself, none for a time that does not
+    /// read.
+    pub fn ends(&self) -> Option<DateTime<Utc>> {
+        let at = DateTime::parse_from_rfc3339(&self.at).ok()?;
+        Some(at.with_timezone(&Utc) + TimeDelta::seconds(PAIRING_REMOVAL_KEEP_SECS))
+    }
+
+    /// Whether it still waits at `now`, for less than
+    /// `PAIRING_REMOVAL_KEEP_SECS`. A clock that runs behind, as before a
+    /// computer set it, never ends one early, so one dated ahead waits
+    /// until Forget.
+    pub fn waits(&self, now: DateTime<Utc>) -> bool {
+        self.ends().is_some_and(|ends| now < ends)
+    }
+}
+
 /// One paired device.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Pin {
@@ -119,6 +136,14 @@ impl Pin {
     /// Where the pairing ended, none while it holds.
     pub fn removed(&self) -> Option<Removed> {
         self.removal.as_ref().map(|removal| removal.side)
+    }
+
+    /// Whether the pin counts at `now`: its pairing holds, or its removal
+    /// still waits.
+    pub fn lingers(&self, now: DateTime<Utc>) -> bool {
+        self.removal
+            .as_ref()
+            .is_none_or(|removal| removal.waits(now))
     }
 
     /// Notes that the pairing ended on `side` now. What its syncs noted
@@ -237,6 +262,16 @@ impl Pins {
         self.devices
             .iter()
             .any(|pin| pin.device_id == device_id && pin.removal.is_none())
+    }
+
+    /// Takes away the pins whose removal no longer waits at `now`, and
+    /// returns their device ids.
+    pub fn sweep(&mut self, now: DateTime<Utc>) -> Vec<String> {
+        let (kept, gone) = std::mem::take(&mut self.devices)
+            .into_iter()
+            .partition(|pin| pin.lingers(now));
+        self.devices = kept;
+        gone.into_iter().map(|pin: Pin| pin.device_id).collect()
     }
 
     /// The guest that holds `key`.
@@ -392,6 +427,45 @@ mod tests {
         assert!(pins.holds("phone"));
         pins.devices[1].note_removed(Removed::There);
         assert!(!pins.holds("phone"));
+    }
+
+    #[test]
+    fn old_removal_ends() {
+        let now = Utc::now();
+        let keep = TimeDelta::seconds(PAIRING_REMOVAL_KEEP_SECS);
+        let removed = |id: &str, at: DateTime<Utc>| {
+            let mut pin = pin(Role::Guest, id, 1);
+            pin.removal = Some(Removal {
+                side: Removed::Here,
+                at: at.to_rfc3339(),
+            });
+            pin
+        };
+        let mut pins = Pins {
+            own: None,
+            devices: vec![
+                pin(Role::Host, "paired", 1),
+                removed("lately", now - keep + TimeDelta::hours(1)),
+                removed("long ago", now - keep - TimeDelta::hours(1)),
+                // As after a clock that runs far behind now.
+                removed("ahead", now + keep + TimeDelta::hours(1)),
+            ],
+        };
+        pins.devices.push(Pin {
+            removal: Some(Removal {
+                side: Removed::There,
+                at: "not a time".into(),
+            }),
+            ..pin(Role::Guest, "unread", 1)
+        });
+        assert_eq!(pins.sweep(now), ["long ago", "unread"]);
+        let kept: Vec<_> = pins
+            .devices
+            .iter()
+            .map(|pin| pin.device_id.as_str())
+            .collect();
+        assert_eq!(kept, ["paired", "lately", "ahead"]);
+        assert_eq!(pins.sweep(now + TimeDelta::hours(2)), ["lately"]);
     }
 
     #[test]

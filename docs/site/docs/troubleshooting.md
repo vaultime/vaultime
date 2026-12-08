@@ -113,11 +113,11 @@ The computer forgot this device under Devices at home. Remove the computer under
 
 ### The computer removed this device
 
-The computer removed this device under Devices at home, so the pairing ended here too, and this device let go of the backup the computer handed over. The play that came in stays. Pick **Forget** to take the row away, and pair again if they should sync.
+The computer removed this device under Devices at home, so the pairing ended here too, and this device let go of the backup the computer handed over. The play that came in stays. Pick **Forget** to take the row away, which Vaultime also does by itself after 30 days, and pair again if they should sync.
 
 ### A paired device says Removing
 
-You removed it, and it has not heard yet. A PC tells a device it removed on the device's next sync, and a device tells its PC once it reaches it. Nothing passes between the two meanwhile. If the other device is gone for good or no longer runs Vaultime, pick **Forget now**. If it still lists this one, remove it there too.
+You removed it, and it has not heard yet. A PC tells a device it removed on the device's next sync, and a device tells its PC once it reaches it. Nothing passes between the two meanwhile. If the other device is gone for good or no longer runs Vaultime, pick **Forget now**, or let Vaultime let go of it by itself 30 days after you removed it. If it still lists this one, remove it there too.
 
 ### A paired device runs an older Vaultime
 

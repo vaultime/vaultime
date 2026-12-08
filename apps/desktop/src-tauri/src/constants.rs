@@ -913,6 +913,9 @@ pub const PAIRING_OWN_ARTWORK_BYTES: u64 = 256 * 1024 * 1024;
 pub const PAIRING_BACKUP_MIN_AGE_SECS: u64 = 60;
 /// How often a PC syncs with the PCs it paired with as a guest.
 pub const PAIRING_GUEST_SYNC_SECS: u64 = 60 * 60;
+/// How long a pin keeps a pairing that ended, for the other side to hear
+/// it, before this device lets go of it by itself.
+pub const PAIRING_REMOVAL_KEEP_SECS: i64 = 30 * 24 * 60 * 60;
 /// Characters of a typed pairing code between two spaces.
 pub const PAIRING_CODE_GROUP_CHARS: usize = 4;
 /// The most an introduction of a device that pairs may take.

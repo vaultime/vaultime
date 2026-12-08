@@ -19,6 +19,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
+use chrono::{DateTime, Utc};
 use log::{info, warn};
 use mio::net::TcpListener;
 use mio::{Events, Interest, Poll, Registry, Token};
@@ -60,42 +61,63 @@ struct Guests {
     /// The find keys of the guests with their static keys, none while this
     /// PC's public key is not noted, which every code notes.
     keys: Vec<(FindKey, Key)>,
+    /// When the first removal of a guest that still waits ends.
+    ends: Option<DateTime<Utc>>,
 }
 
 impl Guests {
-    /// Reads the pins again only once they changed, as the listener asks
-    /// at every turn. Pins that do not read keep the listener going, which
-    /// a guest's sync then needs.
-    fn paired(&mut self, app_dir: &Path) -> bool {
+    /// Reads the pins again only once they changed or a removal ended by
+    /// `now`, as the listener asks at every turn. A guest removed here
+    /// still counts while its removal waits, so it can hear it. Pins that
+    /// do not read keep the listener going, which a guest's sync then needs.
+    fn paired(&mut self, app_dir: &Path, now: DateTime<Utc>) -> bool {
         let revision = pins::revision();
-        if self.read_at != Some(revision) {
+        if self.read_at != Some(revision) || self.ended(now) {
             self.read_at = Some(revision);
             if let Ok(pins) = pins::load(app_dir) {
-                self.paired = pins.guests().next().is_some();
-                self.keys = find_keys(&pins);
+                self.paired = pins.guests().any(|pin| pin.lingers(now));
+                self.keys = find_keys(&pins, now);
+                self.ends = pins
+                    .guests()
+                    .filter(|pin| pin.lingers(now))
+                    .filter_map(|pin| pin.removal.as_ref()?.ends())
+                    .min();
             } else {
                 self.paired = true;
                 self.keys.clear();
+                self.ends = None;
             }
         }
         self.paired
     }
+
+    fn ended(&self, now: DateTime<Utc>) -> bool {
+        self.ends.is_some_and(|ends| ends <= now)
+    }
 }
 
-/// The find keys of the guests `pins` holds, for this PC's public key, with
-/// their static keys.
-fn find_keys(pins: &Pins) -> Vec<(FindKey, Key)> {
+/// The find keys of the guests `pins` holds that count at `now`, for this
+/// PC's public key, with their static keys.
+fn find_keys(pins: &Pins, now: DateTime<Utc>) -> Vec<(FindKey, Key)> {
     pins.own_key().map_or_default(|own| {
         pins.guests()
+            .filter(|pin| pin.lingers(now))
             .filter_map(Pin::key)
             .map(|guest| (FindKey::new(&own, &guest), guest))
             .collect()
     })
 }
 
-/// Whether a code is open or a guest is paired.
+/// Whether a code is open or a guest counts. A removal that ended lets go
+/// of its pin first.
 fn wanted(local: &Local, guests: &mut Guests) -> bool {
-    code_open() || guests.paired(&local.app.app_dir)
+    let now = Utc::now();
+    if guests.ended(now)
+        && let Err(error) = super::device::sweep(&local.app)
+    {
+        warn!("could not let go of the removed pairings: {error}");
+    }
+    code_open() || guests.paired(&local.app.app_dir, now)
 }
 
 fn code_open() -> bool {
@@ -507,18 +529,33 @@ mod tests {
         let dir = crate::test_support::scratch("listener-guests");
         std::fs::create_dir_all(&*dir).unwrap();
         let mut guests = Guests::default();
-        assert!(!guests.paired(&dir));
+        let now = Utc::now();
+        assert!(!guests.paired(&dir, now));
         pins::update(&dir, |pins| {
             pins.own = Some(pins::key_text(&wire::public_of(&OWN)));
             pins.pin(guest(1));
         })
         .unwrap();
-        assert!(guests.paired(&dir));
+        assert!(guests.paired(&dir, now));
         let (own, theirs) = (wire::public_of(&OWN), wire::public_of(&[1; 32]));
         assert_eq!(guests.keys, [(FindKey::new(&own, &theirs), theirs)]);
-        // A guest removed is heard no more.
+        // A guest removed here is heard while it may still hear so, and
+        // no more once its removal ended, with no change to the pins.
+        pins::update(&dir, |pins| {
+            pins.devices[0].removal = Some(pins::Removal {
+                side: pins::Removed::Here,
+                at: now.to_rfc3339(),
+            });
+        })
+        .unwrap();
+        assert!(guests.paired(&dir, now));
+        assert_eq!(guests.keys.len(), 1);
+        let ended = now + chrono::TimeDelta::seconds(crate::constants::PAIRING_REMOVAL_KEEP_SECS);
+        assert!(!guests.paired(&dir, ended));
+        assert!(guests.keys.is_empty());
+        // A guest forgotten is heard no more.
         pins::update(&dir, |pins| pins.devices.clear()).unwrap();
-        assert!(!guests.paired(&dir));
+        assert!(!guests.paired(&dir, now));
         assert!(guests.keys.is_empty());
     }
 
@@ -530,7 +567,7 @@ mod tests {
         let mut guests = Guests::default();
         // Paired, so it listens, but it never reads the credential store to
         // work the keys out, which only a code notes.
-        assert!(guests.paired(&dir));
+        assert!(guests.paired(&dir, Utc::now()));
         assert!(guests.keys.is_empty());
     }
 

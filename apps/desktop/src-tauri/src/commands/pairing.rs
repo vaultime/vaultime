@@ -61,7 +61,7 @@ pub fn pairing_devices(
     db: State<'_, Arc<Database>>,
     app_context: State<'_, AppContext>,
 ) -> Result<Vec<PairedDevice>, VaultimeError> {
-    device::list(&db, &app_context.app_dir)
+    device::list(&db, &app_context)
 }
 
 /// Opens a code for a device to pair with this PC, in place of any open one.

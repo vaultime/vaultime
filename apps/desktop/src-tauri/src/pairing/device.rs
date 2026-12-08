@@ -98,10 +98,15 @@ fn networks<R: tauri::Runtime>(_: &tauri::AppHandle<R>) -> Vec<HomeNet> {
     super::net::home_networks()
 }
 
-/// The devices this one paired with. A backup that waited for the player
-/// shows as waiting only while nothing as new of its device came in
-/// another way since.
-pub fn list(db: &Database, app_dir: &std::path::Path) -> Result<Vec<PairedDevice>> {
+/// The devices this one paired with, once it let go of the removals no
+/// one heard in time. A backup that waited for the player shows as
+/// waiting only while nothing as new of its device came in another way
+/// since.
+pub fn list(db: &Database, app: &AppContext) -> Result<Vec<PairedDevice>> {
+    if let Err(error) = sweep(app) {
+        warn!("could not let go of the removed pairings: {error}");
+    }
+    let app_dir = &app.app_dir;
     Ok(pins::load(app_dir)?
         .devices
         .iter()
@@ -142,6 +147,37 @@ pub fn forget(
         let_go_unless(app, holds, device_id);
     }
     Ok(dropped)
+}
+
+/// Lets go of the pins whose removal is `PAIRING_REMOVAL_KEEP_SECS` old,
+/// heard or not, and of what those devices handed over.
+pub fn sweep(app: &AppContext) -> Result<()> {
+    let now = Utc::now();
+    // Written only when one is over, as the pages and the listener ask often.
+    if pins::load(&app.app_dir)?
+        .devices
+        .iter()
+        .all(|pin| pin.lingers(now))
+    {
+        return Ok(());
+    }
+    let gone = pins::update(&app.app_dir, |pins| {
+        let gone = pins.sweep(now);
+        gone.into_iter()
+            .map(|device_id| {
+                let holds = pins.holds(&device_id);
+                (device_id, holds)
+            })
+            .collect::<Vec<_>>()
+    })?;
+    for (device_id, holds) in gone {
+        info!(
+            "let go of the removed pairing with the paired {}",
+            super::log_name(&device_id)
+        );
+        let_go_unless(app, holds, &device_id);
+    }
+    Ok(())
 }
 
 /// Ends the pairing with `device_id` in `role` on this side. One the other
@@ -564,6 +600,9 @@ pub fn sync_with(local: &Local, device_id: &str, reading: Reading) -> Result<Syn
 /// another, and tells those the player removed here. A host that does not
 /// answer is noted on its pin.
 pub fn sync_all(local: &Local) -> Result<Vec<Synced>> {
+    if let Err(error) = sweep(&local.app) {
+        warn!("could not let go of the removed pairings: {error}");
+    }
     let hosts: Vec<(String, Option<Removed>)> = pins::load(&local.app.app_dir)?
         .hosts()
         .map(|pin| (pin.device_id.clone(), pin.removed()))

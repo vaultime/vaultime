@@ -359,7 +359,8 @@ Core entities: `Game`, `GameAsset`, `Session`, `SessionEvent`, `Device`,
   the guest's first frame, a guest that removed its host in place of that
   frame. The side that removed lets go of the pin once the other
   confirmed, the other keeps it as removed there until the player forgets
-  it, and both let go of what the other handed over at once.
+  it, and both let go of what the other handed over at once. Either
+  record ends by itself after `PAIRING_REMOVAL_KEEP_SECS`.
 - Before every sync a guest looks for its host (`look.rs`), only in a
   network at home it met the host in, known by range and router, on
   Android by range alone and only over Wi-Fi or

@@ -16,7 +16,7 @@ use super::host;
 use super::look::{self, TestFind};
 use super::net::HomeNet;
 use super::pair::Ledger;
-use super::pins::{self, KnownNet, Pin, Removed, Role, key_text};
+use super::pins::{self, KnownNet, Pin, Removal, Removed, Role, key_text};
 use super::tests::TEST_KEY;
 use super::wire::{self, Key, Opening};
 use super::{KEY_LOCKED, Reading};
@@ -631,7 +631,7 @@ fn a_backup_that_waited_waits_no_longer_once_as_new_came_in_another_way() {
     })
     .unwrap();
     let waiting = || {
-        device::list(&guest.local.db, &guest.local.app.app_dir).unwrap()[0]
+        device::list(&guest.local.db, &guest.local.app).unwrap()[0]
             .waiting
             .clone()
     };
@@ -1003,6 +1003,29 @@ fn unpinned_computer_lets_go() {
             .devices
             .is_empty()
     );
+}
+
+#[test]
+fn unheard_removal_expires() {
+    let (host, guest, listener) = paired([34; 32]);
+    let guest_dir = &guest.local.app.app_dir;
+    sync(&host, &guest, &listener);
+    assert!(paired::held(guest_dir, "host").is_some());
+    // The computer is gone, so a try would fail and keep the pin.
+    drop(listener);
+    let keep = chrono::TimeDelta::seconds(crate::constants::PAIRING_REMOVAL_KEEP_SECS);
+    let at = Utc::now() - keep - chrono::TimeDelta::hours(1);
+    pins::update(guest_dir, |pins| {
+        pins.devices[0].removal = Some(Removal {
+            side: Removed::Here,
+            at: at.to_rfc3339(),
+        });
+    })
+    .unwrap();
+    guest.act();
+    assert!(device::sync_all(&guest.local).unwrap().is_empty());
+    assert!(pins::load(guest_dir).unwrap().devices.is_empty());
+    assert_eq!(paired::held(guest_dir, "host"), None);
 }
 
 #[test]
