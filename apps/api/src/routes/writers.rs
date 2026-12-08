@@ -16,10 +16,11 @@
 //! entry.
 //!
 //! An account keeps the keys of a limited number of PCs, and a PC a limited
-//! number of keys. Past a limit the oldest ones make room, never the keys of
-//! a PC with a backup here, nor the PC's writer key, so the account never
-//! gets stuck. A device that meets play signed by a forgotten key asks the
-//! player before it counts it.
+//! number of keys. Past the first limit the PC without a backup here whose
+//! newest key came first is forgotten with all its keys, and past the second
+//! the PC's oldest keys make room, never one that signed a backup kept here
+//! or one the request brings, so the account never gets stuck. A device that
+//! meets play signed by a forgotten key asks the player before it counts it.
 //!
 //! A backup moves the entry when the server creates it, before its content
 //! arrives, so the newest entry may belong to a backup whose upload broke
@@ -377,7 +378,9 @@ async fn make_room_for_pc(
 }
 
 /// Makes room for `keys` of a PC that keeps as many as it may, by forgetting
-/// its oldest keys but its writer's. Called under the account's writers lock.
+/// its oldest keys but `keys` and those that signed a backup kept here. The
+/// writer key they replace may go too. Called under the account's writers
+/// lock.
 async fn make_room_for_keys(
     tx: &mut Transaction<'_, Postgres>,
     account_id: Uuid,
@@ -408,8 +411,10 @@ async fn make_room_for_keys(
              SELECT account_id, ledger_device_id, public_key FROM cloud_ledger_keys
              WHERE account_id = $1 AND ledger_device_id = $2
                AND public_key <> ALL($3::TEXT[])
-               AND public_key NOT IN (SELECT writer_key FROM cloud_writers
-                                      WHERE account_id = $1 AND ledger_device_id = $2)
+               AND NOT EXISTS (SELECT 1 FROM cloud_backups backups
+                               WHERE backups.account_id = $1
+                                 AND backups.metadata_json->>$5 = $2
+                                 AND backups.writer_key = public_key)
              ORDER BY first_seen_at, public_key
              LIMIT $4)",
     )
@@ -417,6 +422,7 @@ async fn make_room_for_keys(
     .bind(pc)
     .bind(keys)
     .bind(over)
+    .bind(SOURCE_PC_FIELD)
     .execute(&mut **tx)
     .await?
     .rows_affected();
@@ -749,7 +755,8 @@ mod db_tests {
         assert_eq!(pc.back_up(&old, 3, 4).await.0, StatusCode::CONFLICT);
         assert_eq!(pc.back_up(&new, 1, 2).await.0, StatusCode::CREATED);
 
-        // A PC at its limit forgets its oldest key but the writer's.
+        // A PC at its limit forgets its oldest key, here the one that hands
+        // over, as the upload it signed went with the new one.
         sqlx::query(
             "UPDATE cloud_ledger_keys SET first_seen_at = NOW() + INTERVAL '1 day'
              WHERE public_key = $1",
@@ -776,9 +783,8 @@ mod db_tests {
         let keys = pc.get("/v2/ledger-keys").await;
         let keys: Vec<String> = serde_json::from_value(keys[0]["public_keys"].clone()).unwrap();
         assert_eq!(keys.len(), MAX_LEDGER_KEYS_PER_PC as usize);
-        for kept in [&old, &new, &third] {
-            assert!(keys.contains(&public(kept)));
-        }
+        assert!(keys.contains(&public(&old)) && keys.contains(&public(&third)));
+        assert!(!keys.contains(&public(&new)));
     }
 
     #[sqlx::test]
@@ -948,6 +954,64 @@ mod db_tests {
         assert_eq!(keys.len(), MAX_LEDGER_KEYS_PER_PC as usize);
         assert!(keys.contains(&public(&key("last"))));
         assert!(!keys.contains(&oldest));
+    }
+
+    #[sqlx::test]
+    async fn kept_backup_keys_stay(db: PgPool) {
+        let server = Server::new(db);
+        let anna = NewAccount::new("anna");
+        let pc = Device::of(&server, server.sign_up_device(&anna).await.access).await;
+        let (old, new, third) = (key("old"), key("new"), key("third"));
+        pc.register(&anna, &old, 1).await;
+        assert_eq!(pc.back_up(&old, 1, 3).await.0, StatusCode::CREATED);
+        let age = |key: String, days: i32| {
+            let server = &server;
+            async move {
+                sqlx::query(
+                    "UPDATE cloud_ledger_keys SET first_seen_at = NOW() - make_interval(days => $2)
+                     WHERE public_key = $1",
+                )
+                .bind(key)
+                .bind(days)
+                .execute(&server.db)
+                .await
+                .unwrap();
+            }
+        };
+        age(public(&old), 3).await;
+        sqlx::query(
+            "INSERT INTO cloud_ledger_keys (account_id, ledger_device_id, public_key, first_seen_at)
+             SELECT $1, $2, md5(n::text) || md5(n::text), NOW() - INTERVAL '1 day' + n * INTERVAL '1 second'
+             FROM generate_series(2, $3) AS n",
+        )
+        .bind(pc.account)
+        .bind(PC)
+        .bind(MAX_LEDGER_KEYS_PER_PC)
+        .execute(&server.db)
+        .await
+        .unwrap();
+        let keys = || async {
+            let listed = pc.get("/v2/ledger-keys").await;
+            serde_json::from_value::<Vec<String>>(listed[0]["public_keys"].clone()).unwrap()
+        };
+
+        // The oldest key signed the backup kept here, so the next makes room.
+        pc.register(&anna, &new, 3).await;
+        let kept = keys().await;
+        assert_eq!(kept.len(), MAX_LEDGER_KEYS_PER_PC as usize);
+        assert!(kept.contains(&public(&old)) && kept.contains(&public(&new)));
+        let second: String = sqlx::query_scalar("SELECT md5('2') || md5('2')")
+            .fetch_one(&server.db)
+            .await
+            .unwrap();
+        assert!(!kept.contains(&second));
+
+        // The writer a key replaces signed nothing kept, so it may go.
+        age(public(&new), 4).await;
+        pc.register(&anna, &third, 3).await;
+        let kept = keys().await;
+        assert!(kept.contains(&public(&third)) && kept.contains(&public(&old)));
+        assert!(!kept.contains(&public(&new)));
     }
 
     #[sqlx::test]
