@@ -58,6 +58,38 @@ describe("programs seen running in Discover", () => {
     expect(within(list).getByText("Hades")).toBeDefined();
   });
 
+  it("drops one added meanwhile", async () => {
+    let finish = () => {};
+    vi.mocked(api.discoverSteamGames).mockReturnValueOnce(new Promise((resolve) => (finish = () => resolve([]))));
+    const { list } = await openWith([seen("Tunic"), seen("Hades")]);
+    fireEvent.click(screen.getByRole("button", { name: "Start the scan" }));
+    await screen.findByRole("status");
+    fireEvent.click(within(list).getAllByRole("button", { name: "Add" })[0]);
+    await waitFor(() => expect(within(list).queryByText("Tunic")).toBeNull());
+    finish();
+    await waitFor(() => expect(screen.queryByRole("status")).toBeNull());
+    expect(screen.queryByText("Tunic")).toBeNull();
+    expect(screen.getByText("Hades")).toBeTruthy();
+  });
+
+  it("shows a scan after reopening", async () => {
+    vi.mocked(api.listSeenGames).mockResolvedValue([]);
+    let finish = () => {};
+    vi.mocked(api.discoverSteamGames).mockReturnValueOnce(new Promise((resolve) => (finish = () => resolve([{ ...seen("Celeste"), source: "steam", source_id: "504230" }]))));
+    const dialog = (open: boolean) => <DiscoverGamesDialog open={open} onOpenChange={() => {}} onImported={() => {}} />;
+    const view = render(dialog(true));
+    fireEvent.click(screen.getByRole("button", { name: "Start the scan" }));
+    await screen.findByRole("status");
+    view.rerender(dialog(false));
+    view.rerender(dialog(true));
+    // Still looking, so no second scan starts beside it.
+    expect(await screen.findByRole("status")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Start the scan" })).toBeNull();
+    finish();
+    expect(await screen.findByText("Celeste")).toBeTruthy();
+    expect(api.discoverSteamGames).toHaveBeenCalledOnce();
+  });
+
   it("forgets one that is no game", async () => {
     const { list } = await openWith([seen("Overlay")]);
     const changed = vi.fn();
