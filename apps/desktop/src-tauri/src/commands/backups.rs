@@ -24,10 +24,9 @@ use crate::tracking::engine::TrackingEngine;
 pub fn get_auto_backup_folder(
     db: State<'_, Arc<Database>>,
     app_context: State<'_, AppContext>,
-) -> String {
+) -> Result<String, VaultimeError> {
     backup::auto::folder(&db, &app_context.app_dir)
-        .to_string_lossy()
-        .into_owned()
+        .map(|folder| folder.to_string_lossy().into_owned())
 }
 
 /// The backup history, newest first, and while automatic backups fail why

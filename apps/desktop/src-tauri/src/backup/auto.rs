@@ -79,21 +79,29 @@ const QUIT: Kind = Kind {
 const KINDS: [&Kind; 5] = [&DAILY, &QUIT, &BEFORE_MERGE, &PAIRED, &BEFORE_RESTORE];
 
 /// Where automatic backups go: the folder picked in Settings, otherwise a
-/// folder in Vaultime's data folder.
-pub fn folder(db: &Database, app_dir: &Path) -> PathBuf {
-    settings::get_setting(db, AUTO_BACKUP_FOLDER_SETTING)
-        .ok()
-        .flatten()
+/// folder in Vaultime's data folder. A setting that does not read fails, so
+/// no backup goes to another folder than the one picked.
+pub fn folder(db: &Database, app_dir: &Path) -> Result<PathBuf> {
+    Ok(settings::get_setting(db, AUTO_BACKUP_FOLDER_SETTING)
+        .map_err(unread)?
         .filter(|folder| !folder.trim().is_empty())
-        .map_or_else(|| app_dir.join(AUTO_BACKUP_DIR), PathBuf::from)
+        .map_or_else(|| app_dir.join(AUTO_BACKUP_DIR), PathBuf::from))
 }
 
-/// On unless the setting says `false`.
-pub fn enabled(db: &Database) -> bool {
-    settings::get_setting(db, AUTO_BACKUP_ENABLED_SETTING)
-        .ok()
-        .flatten()
-        .is_none_or(|value| value != "false")
+/// On unless the setting says `false`. A setting that does not read fails,
+/// so backups the player turned off never come back on by themselves.
+pub fn enabled(db: &Database) -> Result<bool> {
+    Ok(settings::get_setting(db, AUTO_BACKUP_ENABLED_SETTING)
+        .map_err(unread)?
+        .is_none_or(|value| value != "false"))
+}
+
+/// Why automatic backups stop when their settings do not read.
+fn unread(error: VaultimeError) -> VaultimeError {
+    VaultimeError::Backup(format!(
+        "the settings of automatic backups did not read: {}",
+        error.user_message().trim_end_matches('.')
+    ))
 }
 
 /// A lock for each folder daily backups go to, held while one is written
@@ -190,7 +198,9 @@ pub fn failed_check(db: &Database, app_dir: &Path) -> Option<BackupSnapshot> {
         created_at: at,
         source_device_id: None,
         checksum: String::new(),
-        remote_path: Some(folder(db, app_dir).to_string_lossy().into_owned()),
+        remote_path: folder(db, app_dir)
+            .ok()
+            .map(|folder| folder.to_string_lossy().into_owned()),
         restore_point_label: Some(format!(
             "Automatic backup failed: {}. {next}",
             problem.trim_end_matches('.')
@@ -259,12 +269,12 @@ fn back_up(
             return skipped();
         };
         (
-            enabled(db),
+            enabled(db)?,
             app_context.app_dir.join(AUTO_BACKUP_DIR),
             noted_within(db, &device, min_age),
         )
     } else {
-        (enabled(db), folder(db, &app_context.app_dir), false)
+        (enabled(db)?, folder(db, &app_context.app_dir)?, false)
     };
     if !enabled {
         return Ok(None);
@@ -746,7 +756,7 @@ pub(crate) fn back_up_now(
     asset_manager: &AssetManager,
     app_context: &AppContext,
 ) -> Result<LocalBackupSummary> {
-    let picked = folder(db, &app_context.app_dir);
+    let picked = folder(db, &app_context.app_dir)?;
     let folder = made_folder(&picked, app_context)?.ok_or_else(|| away(&picked))?;
     let _running = running_in(&folder);
     let taken = {
@@ -778,7 +788,7 @@ pub fn back_up_to_sync_folder(
     asset_manager: &AssetManager,
     app_context: &AppContext,
 ) -> Result<Option<PathBuf>> {
-    let picked = folder(db, &app_context.app_dir);
+    let picked = folder(db, &app_context.app_dir)?;
     let running = running_in(&picked);
     // Made and read outside the ledger lock, as a folder that is away or a
     // share that stops answering may take long to say so.
@@ -2306,6 +2316,39 @@ mod tests {
             .unwrap()
             .unwrap();
         assert!(failed_check(&pc.db, &pc.context.app_dir).is_none());
+    }
+
+    #[test]
+    fn unread_settings_stop_backups() {
+        let pc = crate::backup::testing::Pc::new("study");
+        let game = pc.game("Hades", None);
+        pc.play(&game, 30);
+        settings::set_setting(&pc.db, AUTO_BACKUP_ENABLED_SETTING, "false").unwrap();
+        pc.db
+            .with_conn(|conn| {
+                conn.execute_batch("ALTER TABLE settings RENAME TO settings_away")?;
+                Ok(())
+            })
+            .unwrap();
+
+        for failed in [
+            back_up_if_due(&pc.db, &pc.assets, &pc.context, Duration::ZERO),
+            back_up_on_quit(&pc.db, &pc.assets, &pc.context),
+        ] {
+            let error = failed.unwrap_err().to_string();
+            assert!(
+                error.contains("settings of automatic backups did not read"),
+                "{error}"
+            );
+        }
+        assert!(folder(&pc.db, &pc.context.app_dir).is_err());
+        let data = pc.context.app_dir.join(AUTO_BACKUP_DIR);
+        assert!(backups_of(&data, &DAILY).is_empty() && backups_of(&data, &QUIT).is_empty());
+        let label = failed_check(&pc.db, &pc.context.app_dir)
+            .unwrap()
+            .restore_point_label
+            .unwrap();
+        assert!(label.contains("did not read"), "{label}");
     }
 
     #[test]
