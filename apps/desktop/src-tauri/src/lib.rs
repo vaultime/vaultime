@@ -49,6 +49,7 @@ pub mod cloud;
 pub mod color;
 pub mod commands;
 pub mod constants;
+pub mod credentials;
 pub mod db;
 #[cfg(desktop)]
 mod desktop;

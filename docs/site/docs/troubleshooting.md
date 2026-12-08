@@ -117,7 +117,7 @@ When one of two paired devices runs a newer Vaultime whose backups the other can
 
 ### Signing in or pairing fails on Linux
 
-The sign-in and the key this PC pairs with are kept in the system keyring. If an error mentions secure storage, install and start a keyring service such as GNOME Keyring or KWallet. A sync in the background never has the keyring ask to be unlocked, so while it stays locked, the device's row under Devices at home says so. Pick **Unlock** there, and Vaultime holds the key until it closes.
+The sign-in and the key this PC pairs with are kept in the system keyring. If an error mentions secure storage, install and start a keyring service such as GNOME Keyring or KWallet. A sync in the background never has the keyring ask to be unlocked. Vaultime reads the key the first time its window comes to the front after it started, which may ask, so while the keyring stays locked, the device's row under Devices at home says so. Pick **Unlock** there, and Vaultime holds the key until it closes.
 
 ### This device is no longer signed in
 

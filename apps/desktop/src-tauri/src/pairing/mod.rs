@@ -145,8 +145,18 @@ thread_local! {
 
 /// Lets go of the key the test thread read, as a new run of the app would.
 #[cfg(test)]
-pub(super) fn forget_key() {
+pub(crate) fn forget_key() {
     HELD.set(None);
+}
+
+/// Whether this run holds the pairing key already.
+pub fn key_held() -> bool {
+    #[cfg(test)]
+    return tests::TEST_KEY.get().is_some() || HELD.get().is_some();
+    #[cfg(not(test))]
+    HELD.lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .is_some()
 }
 
 /// This install's static key for pairings, kept in the credential store,

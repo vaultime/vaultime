@@ -57,6 +57,7 @@ pub(crate) fn builder(log: tauri::plugin::TauriPlugin<tauri::Wry>) -> tauri::Bui
                     tray::put_main_window_away(window.app_handle());
                 }
                 WindowEvent::Resized(_) => window_size::on_main_resized(window.app_handle()),
+                WindowEvent::Focused(true) => crate::credentials::on_front(window.app_handle()),
                 _ => {}
             }
         })

@@ -335,9 +335,10 @@ Core entities: `Game`, `GameAsset`, `Session`, `SessionEvent`, `Device`,
   as Noise asks for 256 (`wire.rs`). Each side pins the other's static key
   in `paired-devices.json` next to the database, which no backup carries,
   keeps its own in the credential store and trusts the other's ledger keys
-  in the ledger. Work in the background
-  reads that key without asking and never makes one, so a locked store
-  waits for Unlock.
+  in the ledger. Work in the background reads that key without asking and
+  never makes one. The first time the window comes in front in a run, the
+  core reads the keys it needs, which may ask (`credentials.rs`), and a
+  store that stays locked waits for Unlock.
 - Before every sync a guest looks for its host (`look.rs`), only in a
   network at home it met the host in, known by range and router, on
   Android by range alone and only over Wi-Fi or
