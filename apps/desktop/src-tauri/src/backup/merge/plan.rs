@@ -196,7 +196,10 @@ fn sort_candidates(
             if session.device_id == this && !ours.is_empty() && !left.contains(&session.id) {
                 continue;
             }
-            if session.ended_at_wall.is_none() {
+            // A phone's usage read holds its play open while the game may
+            // come back and only ever adds to it, so that comes in up to
+            // where it was read. A tracker's session waits for its end.
+            if session.ended_at_wall.is_none() && !from_usage.contains(&session.id) {
                 preview.running_there += 1;
                 continue;
             }
@@ -403,9 +406,10 @@ fn overlapping_manual(db: &Database, sessions: &[Planned]) -> Result<usize> {
 /// check with `problem`, if it does: a new one of a device this one trusts,
 /// which came through the backup's device and so lacks that device's own
 /// pins. That device's own backup brings it vouched, while the rest comes
-/// in. It waits for a while after it ended or after this device first left
-/// it out, which `waiting` notes, whichever came first, so a clock of its
-/// device that runs ahead cannot stretch the wait. One that waited longer
+/// in. It waits for a while after it ended, or from now for one a phone's
+/// read holds open, or after this device first left it out, which `waiting`
+/// notes, whichever came first, so a clock of its device that runs ahead
+/// cannot stretch the wait. One that waited longer
 /// comes in as any session that fails its check does, so the merge waits
 /// for the player and says why.
 fn waits_for_its_device(
@@ -421,7 +425,10 @@ fn waits_for_its_device(
     let until = if let Some(noted) = waiting.get(&session.id) {
         instant(noted)?
     } else {
-        let ended = instant(session.ended_at_wall.as_deref()?)?;
+        let ended = match session.ended_at_wall.as_deref() {
+            Some(ended) => instant(ended)?,
+            None => now,
+        };
         ended.min(now) + TimeDelta::seconds(RELAYED_SESSION_WAIT_SECS)
     };
     (until > now).then_some(until)

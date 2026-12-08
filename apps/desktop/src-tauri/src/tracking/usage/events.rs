@@ -68,7 +68,7 @@ impl RawUsageEvent {
 
 /// Events for the tests, by the names Android gives their types.
 #[cfg(test)]
-pub(super) mod testing {
+pub(crate) mod testing {
     use super::*;
 
     /// Android's type of an activity that stopped, which the core skips.

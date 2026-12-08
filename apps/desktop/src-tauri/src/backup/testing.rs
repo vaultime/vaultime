@@ -98,6 +98,27 @@ impl Pc {
         .id
     }
 
+    /// A read of this phone's usage history at `now_ms`, of a phone that
+    /// tells no clock.
+    pub(crate) fn read_usage(
+        &self,
+        events: &[crate::tracking::usage::RawUsageEvent],
+        now_ms: i64,
+    ) -> crate::tracking::usage::UsageRead {
+        use crate::tracking::usage;
+        self.act();
+        let start = usage::read_start(&self.db, None, now_ms).unwrap();
+        usage::read(
+            &self.db,
+            &self.context.device_id,
+            start,
+            None,
+            events,
+            now_ms,
+        )
+        .unwrap()
+    }
+
     /// A game found on this device, as discovery adds one.
     pub(crate) fn game(&self, title: &str, steam: Option<&str>) -> String {
         self.act();

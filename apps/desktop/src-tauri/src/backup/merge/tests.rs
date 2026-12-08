@@ -3330,6 +3330,80 @@ fn another_pcs_running_session_stays_open_after_a_restore_and_grows_by_merge() {
     assert_eq!(desktop.status(&running.id), STATUS_LOCAL);
 }
 
+#[test]
+fn held_phone_play_merges_then_ends() {
+    use crate::tracking::usage::testing::{paused, resumed};
+    const DRIFT: &str = "com.example.drift";
+    let phone = Pc::phone("phone");
+    let game = phone.pick(DRIFT);
+    // Played until five minutes ago and read now, so the game could still
+    // come back and the read holds the session open.
+    let now = Utc::now().timestamp_millis();
+    let history = [
+        resumed(now - 35 * MINUTE, DRIFT),
+        paused(now - 5 * MINUTE, DRIFT),
+    ];
+    assert_eq!(phone.read_usage(&history, now).sessions, 1);
+    let [held] = sessions::list_all_sessions(&phone.db)
+        .unwrap()
+        .try_into()
+        .unwrap();
+    assert_eq!(held.ended_at_wall, None);
+
+    let desktop = Pc::new("desktop");
+    let summary = desktop.merge(&phone.back_up(), &[]);
+    assert_eq!(summary.sessions_added, 1);
+    assert_eq!(desktop.events(&held.id), phone.events(&held.id));
+    assert_eq!(desktop.status(&held.id), STATUS_LOCAL);
+    desktop.act();
+    assert!(
+        sessions::get_active_sessions(&desktop.db, "desktop")
+            .unwrap()
+            .is_empty(),
+        "no live view counts it"
+    );
+    let mut shown = sessions::list_all_sessions(&desktop.db).unwrap();
+    sessions::show_running_elsewhere(&desktop.db, "desktop", &mut shown).unwrap();
+    let [open] = &shown[..] else {
+        panic!("the phone's session");
+    };
+    assert_eq!(open.held_on.as_deref(), Some("phone"));
+    assert_eq!(open.still_running_on, None);
+    let today = Utc::now().date_naive();
+    let counted = |pc: &Pc| -> i64 {
+        pc.act();
+        totals::play_totals(
+            &pc.db,
+            &LiveSessions::default(),
+            &Utc,
+            today - TimeDelta::days(1),
+            today + TimeDelta::days(1),
+            totals::Bucket::Day,
+            Some(&game),
+            Utc::now().timestamp_millis(),
+        )
+        .unwrap()
+        .iter()
+        .map(|total| total.runtime_ms)
+        .sum()
+    };
+    assert_eq!(counted(&desktop), 30 * MINUTE, "up to its last checkpoint");
+
+    // Ten minutes later the phone's next read ends it, and the next merge
+    // brings the end as the phone wrote it.
+    assert_eq!(phone.read_usage(&history, now + 10 * MINUTE).sessions, 1);
+    let summary = desktop.merge(&phone.back_up(), &[]);
+    assert_eq!(summary.sessions_grown, 1);
+    assert_eq!(desktop.events(&held.id), phone.events(&held.id));
+    assert_eq!(desktop.status(&held.id), STATUS_LOCAL);
+    let [ended] = sessions::list_all_sessions(&desktop.db)
+        .unwrap()
+        .try_into()
+        .unwrap();
+    assert!(ended.ended_at_wall.is_some());
+    assert_eq!(counted(&desktop), 30 * MINUTE);
+}
+
 const HOUR: i64 = 60 * MINUTE;
 
 #[test]

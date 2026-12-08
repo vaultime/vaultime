@@ -55,6 +55,8 @@ A restore gives a PC a new key as well, but there its old key hands over to the 
 
 A session that was still running on the other PC when its backup was made does not come in with a merge. It waits for a later backup, once it has ended there.
 
+A phone's session is different. The phone writes play as soon as it reads it and keeps the session open while the game could still come back, until ten minutes passed without it. Such a session comes in with the merge up to where the phone read it, counts in the journal and the stats up to then, and never shows in the live bar or the tray. Only the phone ends it, and the next merge of the phone's backup brings the rest and the end.
+
 Restoring a backup another PC made while a game ran there leaves that session open, exactly as that PC recorded it. Only the PC that recorded a session may close it, so it is never closed here as Recovered. It counts up to its last saved time, says it was still running on that PC, and never shows in the live bar or the tray. The next merge of that PC brings its real end.
 
 ## Setting a PC up again

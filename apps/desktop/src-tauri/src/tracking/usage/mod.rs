@@ -17,6 +17,8 @@ mod tests;
 
 pub use clock::PhoneClock;
 pub use events::RawUsageEvent;
+#[cfg(test)]
+pub(crate) use events::testing;
 pub use import::{
     ReadStart, USAGE_SOURCE, UsageRead, WaitingPlay, read, read_start, read_until, reread_from,
 };
