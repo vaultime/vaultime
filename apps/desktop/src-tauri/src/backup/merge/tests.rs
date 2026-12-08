@@ -1460,6 +1460,51 @@ fn notes_and_statuses_made_after_a_merge_come_with_the_next_one() {
 }
 
 #[test]
+fn later_note_wins_everywhere() {
+    let desktop = Pc::new("desktop");
+    let laptop = Pc::new("laptop");
+    let game = desktop.game("Hades", None);
+    let session = desktop.play(&game, 20);
+    desktop.act();
+    annotations::set_session_note(&desktop.db, &session, "First").unwrap();
+    annotations::set_game_status(&desktop.db, &game, "playing").unwrap();
+    // The desktop's clock runs a year ahead.
+    let ahead = Utc::now() + TimeDelta::days(365);
+    let (wall, clock) = (
+        integrity::format_timestamp(ahead),
+        crate::db::repo::clock::of_wall_ms(ahead.timestamp_millis()),
+    );
+    desktop
+        .db
+        .with_conn(|conn| {
+            conn.execute(
+                "UPDATE session_notes SET updated_at = ?1, clock = ?2",
+                params![wall, clock],
+            )?;
+            conn.execute(
+                "UPDATE game_status_changes SET changed_at = ?1, clock = ?2",
+                params![wall, clock],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    laptop.merge(&desktop.back_up(), &[]);
+    // The laptop changes both after it saw the desktop's.
+    laptop.act();
+    annotations::set_session_note(&laptop.db, &session, "Second").unwrap();
+    annotations::set_game_status(&laptop.db, &game, "finished").unwrap();
+    desktop.merge(&laptop.back_up(), &[]);
+
+    for pc in [&desktop, &laptop] {
+        pc.act();
+        let notes = annotations::list_session_notes(&pc.db).unwrap();
+        assert_eq!(notes[0].note, "Second");
+        let shown = annotations::list_status_changes(&pc.db).unwrap();
+        assert_eq!(shown.last().unwrap().status, "finished");
+    }
+}
+
+#[test]
 fn a_cleared_note_stays_cleared_and_clears_the_other_pcs_copy() {
     let desktop = Pc::new("desktop");
     let laptop = Pc::new("laptop");

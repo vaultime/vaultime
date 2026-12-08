@@ -293,8 +293,9 @@ fn copy_games(
 }
 
 /// Status changes and notes of every game and session here, also those that
-/// came in before, so the newest on any PC wins. Status changes add up to a
-/// history, of notes the one written last stays.
+/// came in before, so the newest on any PC wins by the logical clock, see
+/// `clock`. Status changes add up to a history, of notes the one written
+/// last stays, the one with the larger text where two share a number.
 pub(super) fn copy_annotations(conn: &Connection) -> Result<()> {
     conn.execute(
         &copy_statement(
@@ -307,12 +308,14 @@ pub(super) fn copy_annotations(conn: &Connection) -> Result<()> {
     )?;
     conn.execute(
         &format!(
-            "INSERT INTO main.session_notes (session_id, note, updated_at)
-             SELECT session_id, note, updated_at FROM {SOURCE}.session_notes
+            "INSERT INTO main.session_notes (session_id, note, updated_at, clock)
+             SELECT session_id, note, updated_at, clock FROM {SOURCE}.session_notes
              WHERE session_id IN (SELECT id FROM main.sessions)
              ON CONFLICT(session_id) DO UPDATE SET note = excluded.note,
-                 updated_at = excluded.updated_at
-             WHERE excluded.updated_at > main.session_notes.updated_at"
+                 updated_at = excluded.updated_at, clock = excluded.clock
+             WHERE excluded.clock > main.session_notes.clock
+                OR (excluded.clock = main.session_notes.clock
+                    AND excluded.note > main.session_notes.note)"
         ),
         [],
     )?;

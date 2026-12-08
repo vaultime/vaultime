@@ -9,7 +9,7 @@ use rusqlite::{Row, params};
 use crate::constants::SESSION_NOTE_MAX_CHARS;
 use crate::db::connection::Database;
 use crate::db::models::{GameStatusChange, SessionNote};
-use crate::db::repo::{games, map_db, settings};
+use crate::db::repo::{clock, games, map_db, settings};
 use crate::error::{Result, VaultimeError};
 use crate::integrity;
 
@@ -35,9 +35,9 @@ fn row_to_note(row: &Row) -> rusqlite::Result<SessionNote> {
     })
 }
 
-/// Every status change that counts, oldest first, each for the game shown.
-/// Changes of a game of another PC count for the game it is linked to, so
-/// the newest change on any PC wins. Another install on this PC that counts
+/// Every status change that counts, oldest first by the logical clock, each
+/// for the game shown. Changes of a game of another PC count for the game it
+/// is linked to, so the newest change on any PC wins, the same on every PC. Another install on this PC that counts
 /// as a game here keeps its changes, but they wait until it is unlinked, so
 /// the game shown keeps the status the player gave it.
 pub fn list_status_changes(db: &Database) -> Result<Vec<GameStatusChange>> {
@@ -54,7 +54,7 @@ fn counted_changes(conn: &rusqlite::Connection) -> Result<Vec<GameStatusChange>>
              WHERE game_links.game_id IS NULL
                 OR (games.origin_device_id IS NOT NULL
                     AND games.origin_device_id IS NOT ?1)
-             ORDER BY changes.changed_at, changes.rowid",
+             ORDER BY changes.clock, changes.id",
     )?;
     let rows = stmt.query_map([this], row_to_change)?;
     let mut changes = rows.collect::<rusqlite::Result<Vec<_>>>()?;
@@ -96,8 +96,15 @@ pub fn set_game_status(
             changed_at: integrity::now_timestamp(),
         };
         conn.execute(
-            "INSERT INTO game_status_changes (id, game_id, status, changed_at) VALUES (?1, ?2, ?3, ?4)",
-            params![change.id, change.game_id, change.status, change.changed_at],
+            "INSERT INTO game_status_changes (id, game_id, status, changed_at, clock)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![
+                change.id,
+                change.game_id,
+                change.status,
+                change.changed_at,
+                clock::next(conn)?
+            ],
         )?;
         settings::note_player_change(conn)?;
         Ok(Some(change))
@@ -130,9 +137,9 @@ pub fn set_session_note(
     db.with_transaction(|conn| {
         if note.is_empty() {
             let cleared = conn.execute(
-                "UPDATE session_notes SET note = '', updated_at = ?2
+                "UPDATE session_notes SET note = '', updated_at = ?2, clock = ?3
                  WHERE session_id = ?1 AND note != ''",
-                params![session_id, integrity::now_timestamp()],
+                params![session_id, integrity::now_timestamp(), clock::next(conn)?],
             )?;
             if cleared > 0 {
                 settings::note_player_change(conn)?;
@@ -145,9 +152,15 @@ pub fn set_session_note(
             updated_at: integrity::now_timestamp(),
         };
         conn.execute(
-            "INSERT INTO session_notes (session_id, note, updated_at) VALUES (?1, ?2, ?3)
-             ON CONFLICT(session_id) DO UPDATE SET note = ?2, updated_at = ?3",
-            params![saved.session_id, saved.note, saved.updated_at],
+            "INSERT INTO session_notes (session_id, note, updated_at, clock)
+             VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(session_id) DO UPDATE SET note = ?2, updated_at = ?3, clock = ?4",
+            params![
+                saved.session_id,
+                saved.note,
+                saved.updated_at,
+                clock::next(conn)?
+            ],
         )?;
         settings::note_player_change(conn)?;
         Ok(Some(saved))
@@ -228,7 +241,7 @@ mod tests {
     }
 
     #[test]
-    fn the_newest_status_on_any_pc_wins() {
+    fn newest_status_wins_by_clock() {
         let db = Database::open_in_memory().unwrap();
         let (here, laptop) = (game(&db), game(&db));
         db.with_conn(|conn| {
@@ -241,9 +254,11 @@ mod tests {
         .unwrap();
         db.with_conn(|conn| {
             conn.execute(
-                "INSERT INTO game_status_changes (id, game_id, status, changed_at) VALUES
-                     ('here', ?1, 'playing', '2026-01-01T00:00:00Z'),
-                     ('from-laptop', ?2, 'finished', '2026-02-01T00:00:00Z')",
+                // The laptop's clock runs a month behind, and it set its status
+                // after this one came in by a merge.
+                "INSERT INTO game_status_changes (id, game_id, status, changed_at, clock) VALUES
+                     ('here', ?1, 'playing', '2026-02-01T00:00:00Z', 7),
+                     ('from-laptop', ?2, 'finished', '2026-01-01T00:00:00Z', 8)",
                 [&here, &laptop],
             )
             .map_err(map_db)

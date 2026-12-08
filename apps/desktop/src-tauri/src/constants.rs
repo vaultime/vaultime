@@ -28,6 +28,10 @@ pub const CHECKPOINT_INTERVAL: Duration = Duration::from_secs(30);
 /// time past the newest pinned checkpoint counts up to this much, so honest
 /// time is never lost and a raised checkpoint gains at most this.
 pub const CHECKPOINT_PIN_INTERVAL_SECS: i64 = 300;
+/// Bits below the wall clock's milliseconds in a number of the logical
+/// clock, which count the changes made within one millisecond. The
+/// migration that brought the clock multiplies by 65536 for the same.
+pub const CLOCK_COUNTER_BITS: u32 = 16;
 /// Longest note on a session, in characters. Same as `SESSION_NOTE_MAX_CHARS`
 /// in `lib/constants.ts`.
 pub const SESSION_NOTE_MAX_CHARS: usize = 280;
@@ -579,7 +583,7 @@ pub const CROP_BACKDROP_FALLBACK_RGB: [u8; 3] = [0x17, 0x18, 0x19];
 /// is refused. Raise it with every migration that adds or changes a table or
 /// a column or changes what rows mean, so an install a few migrations behind
 /// still reads backups whose newer migrations only touch indexes or clean up.
-pub const BACKUP_VERSION: u32 = 1;
+pub const BACKUP_VERSION: u32 = 2;
 /// Entries shown in the backup history.
 pub const BACKUP_HISTORY_LIMIT: usize = 8;
 /// Folder in Vaultime's data folder for automatic backups, unless the user
