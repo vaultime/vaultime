@@ -60,11 +60,14 @@ impl Config {
         let access_token_secret = vars.secret("VAULTIME_ACCESS_TOKEN_SECRET")?;
         let refresh_token_pepper = vars.secret("VAULTIME_REFRESH_TOKEN_PEPPER")?;
         let hash_secret = vars.secret("VAULTIME_HASH_SECRET")?;
-        // The same value would key the hashes as the tokens are signed, and
-        // a secret that leaked through one would undo both.
-        if hash_secret == access_token_secret || hash_secret == refresh_token_pepper {
+        // One value in two places would let a secret that leaked through one
+        // use undo the other as well.
+        if access_token_secret == refresh_token_pepper
+            || hash_secret == access_token_secret
+            || hash_secret == refresh_token_pepper
+        {
             return Err(AppError::configuration(
-                "VAULTIME_HASH_SECRET must differ from the other secrets",
+                "VAULTIME_ACCESS_TOKEN_SECRET, VAULTIME_REFRESH_TOKEN_PEPPER and VAULTIME_HASH_SECRET each need a value of their own",
             ));
         }
         Ok(Self {
@@ -359,26 +362,30 @@ mod tests {
     }
 
     #[test]
-    fn the_hash_secret_is_its_own() {
-        for other in [
-            "VAULTIME_ACCESS_TOKEN_SECRET",
-            "VAULTIME_REFRESH_TOKEN_PEPPER",
+    fn each_secret_is_its_own() {
+        for (from, to) in [
+            (
+                "VAULTIME_ACCESS_TOKEN_SECRET",
+                "VAULTIME_REFRESH_TOKEN_PEPPER",
+            ),
+            ("VAULTIME_ACCESS_TOKEN_SECRET", "VAULTIME_HASH_SECRET"),
+            ("VAULTIME_REFRESH_TOKEN_PEPPER", "VAULTIME_HASH_SECRET"),
         ] {
             let mut set = required();
             let copied = set
                 .iter()
-                .find(|(name, _)| *name == other)
+                .find(|(name, _)| *name == from)
                 .unwrap()
                 .1
                 .clone();
-            set.retain(|(name, _)| *name != "VAULTIME_HASH_SECRET");
-            set.push(("VAULTIME_HASH_SECRET", copied));
+            set.retain(|(name, _)| *name != to);
+            set.push((to, copied));
             assert!(
                 matches!(
                     read(&set),
-                    Err(AppError::Configuration(message)) if message.starts_with("VAULTIME_HASH_SECRET")
+                    Err(AppError::Configuration(message)) if message.ends_with("each need a value of their own")
                 ),
-                "{other}"
+                "{from} as {to}"
             );
         }
     }
