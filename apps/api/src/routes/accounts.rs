@@ -676,8 +676,8 @@ mod tests {
 
         // Near the wait, tries sent at once from many addresses get one place.
         sqlx::query(
-            "INSERT INTO cloud_sign_in_failures (name_hash, failures, last_failed_at)
-             VALUES ($1, $2, NOW())",
+            "INSERT INTO cloud_sign_in_failures (name_hash, failures)
+             VALUES ($1, $2)",
         )
         .bind(failures::name_key(&server.state.config, "anna"))
         .bind(SIGN_IN_FAILURES_BEFORE_WAIT - 1)
@@ -726,8 +726,8 @@ mod tests {
                 for name in ["anna", "nobody"] {
                     sqlx::query(
                         "INSERT INTO cloud_sign_in_failures
-                             (name_hash, failures, last_failed_at, retry_after, counting_since)
-                         VALUES ($1, $2, NOW(), NOW() + INTERVAL '1 hour', NOW() - $3::INTERVAL)
+                             (name_hash, failures, retry_after, counting_since)
+                         VALUES ($1, $2, NOW() + INTERVAL '1 hour', NOW() - $3::INTERVAL)
                          ON CONFLICT (name_hash) DO UPDATE
                          SET failures = EXCLUDED.failures, retry_after = EXCLUDED.retry_after,
                              counting_since = EXCLUDED.counting_since",

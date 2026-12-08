@@ -36,8 +36,8 @@ pub fn name_key(config: &Config, name: &str) -> String {
 pub async fn attempt(db: &PgPool, key: &str) -> AppResult<()> {
     let mut tx = db.begin().await?;
     sqlx::query(
-        "INSERT INTO cloud_sign_in_failures (name_hash, failures, last_failed_at)
-         VALUES ($1, 0, NOW())
+        "INSERT INTO cloud_sign_in_failures (name_hash, failures)
+         VALUES ($1, 0)
          ON CONFLICT (name_hash) DO NOTHING",
     )
     .bind(key)
@@ -61,7 +61,7 @@ pub async fn attempt(db: &PgPool, key: &str) -> AppResult<()> {
     let failures = failures.saturating_add(1);
     sqlx::query(
         "UPDATE cloud_sign_in_failures
-         SET failures = $2, last_failed_at = NOW(), retry_after = $3, counting_since = $4
+         SET failures = $2, retry_after = $3, counting_since = $4
          WHERE name_hash = $1",
     )
     .bind(key)
@@ -156,5 +156,29 @@ mod tests {
         assert!(message(30).ends_with("in 1 minute."));
         assert!(message(60).ends_with("in 1 minute."));
         assert!(message(61).ends_with("in 2 minutes."));
+    }
+}
+
+#[cfg(all(test, feature = "db-tests"))]
+mod db_tests {
+    use sqlx::PgPool;
+
+    #[sqlx::test]
+    async fn count_keeps_only_the_wait(db: PgPool) {
+        let config = crate::config::Config::for_tests();
+        super::attempt(&db, &super::name_key(&config, "anna"))
+            .await
+            .unwrap();
+        let columns: Vec<String> = sqlx::query_scalar(
+            "SELECT column_name::TEXT FROM information_schema.columns
+             WHERE table_name = 'cloud_sign_in_failures' ORDER BY column_name",
+        )
+        .fetch_all(&db)
+        .await
+        .unwrap();
+        assert_eq!(
+            columns,
+            ["counting_since", "failures", "name_hash", "retry_after"]
+        );
     }
 }

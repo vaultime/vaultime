@@ -542,8 +542,8 @@ mod tests {
         let wrong = NewAccount::new("ben").login_key();
         for name in ["anna", "nobody"] {
             sqlx::query(
-                "INSERT INTO cloud_sign_in_failures (name_hash, failures, last_failed_at)
-                 VALUES ($1, $2, NOW())",
+                "INSERT INTO cloud_sign_in_failures (name_hash, failures)
+                 VALUES ($1, $2)",
             )
             .bind(crate::failures::name_key(&server.state.config, name))
             .bind(crate::constants::SIGN_IN_FAILURES_BEFORE_WAIT - 1)

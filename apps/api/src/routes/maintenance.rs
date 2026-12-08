@@ -327,8 +327,8 @@ mod db_tests {
             ("fresh", 0),
         ] {
             sqlx::query(
-                "INSERT INTO cloud_sign_in_failures (name_hash, failures, last_failed_at, counting_since)
-                 VALUES ($1, 1, NOW(), NOW() - make_interval(secs => $2))",
+                "INSERT INTO cloud_sign_in_failures (name_hash, failures, counting_since)
+                 VALUES ($1, 1, NOW() - make_interval(secs => $2))",
             )
             .bind(name)
             .bind(began_secs_ago)
