@@ -609,7 +609,7 @@ fn upload(
             Cloud::Device(_) => None,
         };
         if let Cloud::Device(_) = cloud {
-            db.with_transaction(ledger::begin_this_key)?;
+            db.with_transaction(ledger::begin_this_key)?.keep()?;
         }
         let export_root = staging_dir.join("export");
         fs::create_dir_all(&export_root).map_err(map_backup_io)?;
@@ -805,14 +805,14 @@ fn register_writer(online: &Online, pc: &str, key: &str, head: (i64, &str)) -> R
 /// PC's key write its ledger on from the newest entry it holds.
 pub fn reclaim_pc(db: &Database, online: &Online) -> Result<()> {
     let _ledger = super::ledger_moves(db);
-    let head = db
-        .with_transaction(|conn| {
-            ledger::begin_this_key(conn)?;
-            ledger::this_tail(conn)
-        })?
-        .ok_or_else(|| {
-            VaultimeError::Integrity(concat!("the ledger of this ", device!(), " is empty").into())
-        })?;
+    let (begun, head) = db.with_transaction(|conn| {
+        let begun = ledger::begin_this_key(conn)?;
+        Ok((begun, ledger::this_tail(conn)?))
+    })?;
+    begun.keep()?;
+    let head = head.ok_or_else(|| {
+        VaultimeError::Integrity(concat!("the ledger of this ", device!(), " is empty").into())
+    })?;
     register_writer(
         online,
         &ledger::this_device()?,

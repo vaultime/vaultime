@@ -27,6 +27,8 @@ Between two pins, Vaultime saves a session's time every 30 seconds without pinni
 
 A session that was rewritten outside Vaultime, even with its own log rebuilt to match, no longer matches what the ledger pinned and turns Suspicious. So does a session no ledger knows. Sessions recorded before the ledger existed were taken in as they were when it began.
 
+The ledger begins on the first start of a PC, and a start where it cannot begin stops with a message, as play recorded then would have no pins. A ledger found empty on a PC that already had its key was emptied outside Vaultime. It takes in no session then, so every session it held turns Suspicious, and it goes on under a new key that the old key hands the PC over to, as your other PCs and your cloud server may hold entries of the old key.
+
 ## Checking the ledger
 
 Settings, This PC shows the state of the ledger:

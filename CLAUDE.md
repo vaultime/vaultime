@@ -150,6 +150,10 @@ Core entities: `Game`, `GameAsset`, `Session`, `SessionEvent`, `Device`,
   interval past its newest pinned checkpoint, and a recovery caps it there.
 - On a PC only its own keys count, so every session needs a pin of one of
   them: from its start, from when the ledger began, or from being taken in.
+- A start begins the ledger (`ledger::open`) and stops when it cannot. An
+  empty ledger takes in the sessions it finds only on a PC that had no key
+  before. Else it was emptied, takes in none and goes on under a new key
+  the old one hands over to.
 - Every restore gives the PC a new key, whose ledger begins with the old
   key's signed handover, and keeps the old one in `device-key-previous`.
   The first entry of a key carries the handover of the key kept last while

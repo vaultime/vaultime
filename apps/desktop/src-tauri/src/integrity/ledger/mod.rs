@@ -62,6 +62,7 @@ pub(crate) use identity::NewKey;
 pub(crate) use identity::act_as;
 #[cfg(test)]
 pub(crate) use identity::acting_as;
+pub(crate) use identity::drop_key_made_now;
 use identity::identity;
 pub use identity::key_id;
 pub use identity::load_key;
@@ -75,6 +76,7 @@ use identity::switch_identity;
 #[cfg(test)]
 pub(crate) use identity::test_pc;
 pub use identity::this_device;
+pub use lifecycle::Begun;
 pub(crate) use lifecycle::Head;
 pub use lifecycle::Takeover;
 pub(crate) use lifecycle::TakingOver;

@@ -510,7 +510,12 @@ fn the_player_vouches_for_a_new_key_of_a_backup_that_brings_nothing_new() {
     // The laptop lost its key file and has not played since.
     let renewed = ledger::test_pc("laptop");
     ledger::act_as(Some(&renewed));
-    laptop.db.with_conn(ledger::begin_this_key).unwrap();
+    laptop
+        .db
+        .with_conn(ledger::begin_this_key)
+        .unwrap()
+        .keep()
+        .unwrap();
     let backup = laptop.back_up();
     desktop.act();
     let waits = apply_by_itself(

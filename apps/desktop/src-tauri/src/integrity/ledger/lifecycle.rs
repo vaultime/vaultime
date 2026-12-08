@@ -3,8 +3,8 @@
 
 use super::checks::{ENTRY_COLUMNS, ledger_row, signed_by};
 use super::identity::{
-    add_own_keys, key_id, own_keys, pending_handover, restore_identity, switch_identity,
-    this_device,
+    NewKey, add_own_keys, app_dir, kept_keys, key_before, key_id, note_began, own_keys,
+    pending_handover, restore_identity, switch_identity, this_device,
 };
 use super::trust::{any_broken, claimed_keys, handover_signed};
 use super::{ENTRY_BEGAN, ENTRY_CARRIED, ENTRY_RESTORED, ENTRY_TOOK_OVER};
@@ -68,11 +68,31 @@ pub fn begin_if_empty(conn: &Connection, reason: &str) -> Result<Option<usize>> 
 }
 
 /// Readies this PC's ledger at a start: counts the keys its ledgers name as
-/// its own, see `count_own_keys`, and begins it when it holds no entries,
-/// see `begin_if_empty`. Returns how many sessions it carried, if it began.
-pub fn open(conn: &Connection) -> Result<Option<usize>> {
+/// its own, see `count_own_keys`, and begins the chain of the key it signs
+/// with where that is missing, see `begin_this_key`.
+pub fn open(conn: &Connection) -> Result<Begun> {
     count_own_keys(conn)?;
-    begin_if_empty(conn, "first_start")
+    begin_this_key(conn)
+}
+
+/// What beginning this PC's ledger did, with the new key it may have
+/// started. Kept once the transaction that wrote its first entry committed,
+/// and dropped before, it puts the key and its files back.
+#[must_use]
+pub struct Begun {
+    /// How many sessions it carried, when the ledger began with them.
+    pub carried: Option<usize>,
+    new_key: Option<NewKey>,
+}
+
+impl Begun {
+    /// Keeps what began.
+    pub fn keep(self) -> Result<()> {
+        if let Some(key) = self.new_key {
+            key.keep();
+        }
+        note_began()
+    }
 }
 
 /// Counts as this PC's own the keys its own ledgers in `conn` name besides
@@ -80,10 +100,14 @@ pub fn open(conn: &Connection) -> Result<Option<usize>> {
 /// ledger, with a good signature, and the keys a sound ledger of its own
 /// notes it took over, and so on from those. Only this PC writes the
 /// ledgers of its keys, so a lost or older `device-keys` loses none of them.
+/// So do the keys it keeps in `device-key-previous`.
 pub(crate) fn count_own_keys(conn: &Connection) -> Result<()> {
     let state = super::checks::ledger_state(conn)?;
     let mut own = own_keys()?;
-    let mut found = HashSet::new();
+    // The keys kept for a handover are this PC's too, also before a ledger
+    // here names them, as after a restore that went down before the swap.
+    let mut found: HashSet<String> = kept_keys()?.difference(&own).cloned().collect();
+    own.extend(found.iter().cloned());
     loop {
         let more: HashSet<String> = own
             .iter()
@@ -181,13 +205,38 @@ pub fn this_tail(conn: &Connection) -> Result<Option<(i64, String)>> {
 
 /// Begins the ledger of the key this PC signs with when it holds no entry of
 /// it yet, as after a damaged key file gave the PC a new key, so there is a
-/// newest entry to bind a backup to and to take the PC's place back at.
-pub(crate) fn begin_this_key(conn: &Connection) -> Result<()> {
-    if begin_if_empty(conn, "first_start")?.is_some() || this_tail(conn)?.is_some() {
-        return Ok(());
+/// newest entry to bind a backup to and to take the PC's place back at. A
+/// ledger with no entries at all begins with the sessions it finds on a
+/// first start. One that had a key before was emptied, so it carries none
+/// of them, and it goes on under a new key that the old one hands over to,
+/// as other PCs and the cloud may hold the old key's entries.
+pub(crate) fn begin_this_key(conn: &Connection) -> Result<Begun> {
+    let empty: Option<i64> = conn
+        .query_row("SELECT 1 FROM ledger_entries LIMIT 1", [], |row| row.get(0))
+        .optional()
+        .map_err(ledger_error)?;
+    if empty.is_none() && key_before()? {
+        warn!("this PC's ledger was emptied, so it goes on under a new key and carries no session");
+        let mut key = NewKey::begin()?;
+        if let Some(app_dir) = app_dir()? {
+            key.write_files(&app_dir)?;
+        }
+        let first = first_entry(conn, &this_device()?)?;
+        append(conn, ENTRY_BEGAN, None, &first)?;
+        return Ok(Begun {
+            carried: None,
+            new_key: Some(key),
+        });
     }
-    let first = first_entry(conn, &this_device()?)?;
-    append(conn, ENTRY_BEGAN, None, &first)
+    let carried = begin_if_empty(conn, "first_start")?;
+    if carried.is_none() && this_tail(conn)?.is_none() {
+        let first = first_entry(conn, &this_device()?)?;
+        append(conn, ENTRY_BEGAN, None, &first)?;
+    }
+    Ok(Begun {
+        carried,
+        new_key: None,
+    })
 }
 
 /// What the first entry of the key this PC signs with says, for a ledger
@@ -195,7 +244,8 @@ pub(crate) fn begin_this_key(conn: &Connection) -> Result<()> {
 /// last in `device-key-previous` when no ledger holds that key's handover
 /// yet. A restore writes the key files before it swaps the database, so a
 /// PC that went down in between starts with the new key and a database
-/// without its first entry, which then still carries the handover.
+/// without its first entry, which then still carries the handover. Its
+/// reason says when the old key's ledger is gone.
 pub(super) fn first_entry(conn: &Connection, device: &str) -> Result<Value> {
     let handed_over: HashSet<String> = super::checks::ledger_state(conn)?
         .handovers
@@ -205,7 +255,7 @@ pub(super) fn first_entry(conn: &Connection, device: &str) -> Result<Value> {
     Ok(match pending_handover(device, &handed_over)? {
         Some((old_key, handover)) => json!({
             "device_id": device,
-            "reason": "new_key",
+            "reason": if tail(conn, &old_key)?.is_some() { "new_key" } else { "ledger_gone" },
             "sessions": 0,
             "handed_over_by": old_key,
             "handover": handover,

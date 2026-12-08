@@ -536,6 +536,7 @@ fn handed_over_keys_survive_lost_list() {
     let later = played(&db, &game);
 
     fs::remove_file(dir.join(DEVICE_KEYS_FILE)).unwrap();
+    fs::remove_file(dir.join(DEVICE_KEY_PREVIOUS_FILE)).unwrap();
     load_key(&dir, DEVICE).unwrap();
     integrity::forget_checks();
     assert!(!own_keys().unwrap().contains(&old));
@@ -551,6 +552,29 @@ fn handed_over_keys_survive_lost_list() {
     assert!(listed.lines().any(|line| line == old));
     load_key(&dir, DEVICE).unwrap();
     assert!(own_keys().unwrap().contains(&old));
+    act_as(None);
+}
+
+#[test]
+fn cut_restore_without_list_not_emptied() {
+    let dir = crate::test_support::scratch("own-keys");
+    fs::create_dir_all(&dir).unwrap();
+    load_key(&dir, DEVICE).unwrap();
+    let (db, game) = setup();
+    let older = played(&db, &game);
+    let old = key_id().unwrap();
+    // A restore wrote the key files and went down before the swap, and
+    // device-keys was lost since.
+    let mut key = NewKey::begin().unwrap();
+    key.write_files(&dir).unwrap();
+    key.keep();
+    fs::remove_file(dir.join(DEVICE_KEYS_FILE)).unwrap();
+    load_key(&dir, DEVICE).unwrap();
+    db.with_transaction(open).unwrap().keep().unwrap();
+    integrity::forget_checks();
+    assert!(own_keys().unwrap().contains(&old));
+    assert_eq!(problem(&db, &older), None);
+    assert_eq!(handed_over_to(&db, &key_id().unwrap()), Some(old));
     act_as(None);
 }
 
@@ -609,7 +633,7 @@ fn cut_restore_keeps_handover() {
     fs::write(dir.join(DEVICE_KEY_FILE), "not a key").unwrap();
     load_key(&dir, DEVICE).unwrap();
     let after_damage = key_id().unwrap();
-    db.with_transaction(begin_this_key).unwrap();
+    db.with_transaction(begin_this_key).unwrap().keep().unwrap();
     assert_eq!(handed_over_to(&db, &after_damage), None);
     act_as(None);
 }
@@ -641,6 +665,7 @@ fn only_sound_ledgers_name_own_keys() {
         ),
     );
     fs::remove_file(dir.join(DEVICE_KEYS_FILE)).unwrap();
+    fs::remove_file(dir.join(DEVICE_KEY_PREVIOUS_FILE)).unwrap();
     load_key(&dir, DEVICE).unwrap();
     db.with_conn(count_own_keys).unwrap();
     let own = own_keys().unwrap();
@@ -803,20 +828,25 @@ fn a_key_without_entries_begins_a_ledger_of_its_own_once() {
         })
         .unwrap()
     };
+    let begin = |db: &Database| {
+        db.with_transaction(begin_this_key).unwrap().keep().unwrap();
+    };
     let before = entries(&db);
-    db.with_transaction(begin_this_key).unwrap();
+    begin(&db);
     assert_eq!(entries(&db), before);
 
     // A new key, as after a damaged key file.
     act_as(Some(&test_pc(DEVICE)));
-    db.with_transaction(begin_this_key).unwrap();
-    db.with_transaction(begin_this_key).unwrap();
+    begin(&db);
+    begin(&db);
     assert_eq!(entries(&db), before + 1);
     assert_eq!(db.with_conn(this_tail).unwrap().unwrap().0, 1);
 
-    // An empty ledger begins as on a first start, with its sessions.
+    // An empty ledger of a PC that never had a key begins as on a first
+    // start, with its sessions.
+    act_as(Some(&test_pc(DEVICE)));
     outside(&db, "DELETE FROM ledger_entries");
-    db.with_transaction(begin_this_key).unwrap();
+    db.with_transaction(begin_this_key).unwrap().keep().unwrap();
     integrity::forget_checks();
     assert_eq!(problem(&db, &older), None);
     act_as(None);

@@ -118,10 +118,35 @@ pub fn boot(app_dir: PathBuf, ask: impl FnOnce(&str, &Path) -> bool) -> Result<C
         return Err(Stop::Fatal(message));
     }
     info!("device registered: {device_id} ({platform} v{version})");
-    match database.with_transaction(integrity::ledger::open) {
+    // Sessions recorded without a ledger would count as this PC's own
+    // without a pin, so a ledger that does not begin stops the start.
+    let begun = database
+        .with_transaction(integrity::ledger::open)
+        .and_then(|begun| {
+            let carried = begun.carried;
+            begun.keep()?;
+            Ok(carried)
+        });
+    match begun {
         Ok(Some(count)) => info!("the ledger of this PC began with {count} sessions"),
         Ok(None) => {}
-        Err(error) => log::warn!("the ledger of this PC did not begin: {error}"),
+        Err(error) => {
+            if let Err(error) = integrity::ledger::drop_key_made_now() {
+                log::warn!("the key made at this start stays: {error}");
+            }
+            let mut message = format!(
+                concat!(
+                    "Vaultime could not begin the ledger of this ",
+                    device!(),
+                    ", which vouches for its play. {}\n\nStart Vaultime again. If this keeps happening, look at the free space of the drive its data folder is on."
+                ),
+                error.user_message()
+            );
+            if let Some(note) = &restored {
+                message = format!("{message}\n\n{note}");
+            }
+            return Err(Stop::Fatal(message));
+        }
     }
     if let Err(error) =
         database.with_conn(|conn| db::repo::settings::note_changes_from_before(conn, &device_id))
@@ -538,12 +563,17 @@ fn recovered_id(app_dir: &Path, db_path: &Path, id_path: &Path) -> Result<String
         ))
     };
     let conn = open_read_only(db_path).map_err(|error| stop(error.user_message()))?;
+    let keys = own_public_keys(app_dir).map_err(|error| stop(error.user_message()))?;
     if !has_ledger(&conn).map_err(|error| stop(error.user_message()))? {
+        // Keys without a ledger mean it was emptied, which no install
+        // from before ledgers can tell from.
+        if !keys.is_empty() {
+            return Err(stop("its ledger was emptied".into()));
+        }
         return hostname::get()
             .map(|name| name.to_string_lossy().into_owned())
             .map_err(|error| stop(format!("this {} has no host name: {error}", device!())));
     }
-    let keys = own_public_keys(app_dir).map_err(|error| stop(error.user_message()))?;
     match integrity::ledger::named_device(&conn, &keys) {
         Ok(Some(id)) => {
             log::warn!("the device id file was gone, the ledger names this PC {id}");
@@ -763,6 +793,138 @@ mod tests {
         // Nor can it check a file then.
         fs::write(dir.join(DEVICE_ID_FILE), "another").unwrap();
         assert_eq!(device_id(&dir, &db_path).unwrap(), "another");
+    }
+
+    /// A game with a finished session of a minute in `database`, as
+    /// `device` recorded it. Returns the session's id.
+    fn played_once(database: &Database, device: &str) -> String {
+        use crate::db::repo::{games, sessions};
+        let game = games::create_game(
+            database,
+            &crate::db::models::CreateGame {
+                title: "Game".into(),
+                executable_path: Some("/games/game".into()),
+                install_folder: None,
+                launcher_source: None,
+            },
+        )
+        .unwrap()
+        .id;
+        let session = sessions::create_session(database, &game, device).unwrap();
+        sessions::end_session(
+            database,
+            &session.id,
+            60_000,
+            60_000,
+            0,
+            integrity::STATUS_LOCAL,
+        )
+        .unwrap();
+        session.id
+    }
+
+    /// Why a session fails its check in `database`, if it does.
+    fn problem_of(database: &Database, id: &str) -> Option<String> {
+        integrity::forget_checks();
+        database
+            .with_conn(|conn| {
+                let session = conn.query_row(
+                    "SELECT * FROM sessions WHERE id = ?1",
+                    [id],
+                    db::repo::sessions::row_to_session,
+                )?;
+                integrity::validate_session_history(conn, &session)
+            })
+            .unwrap()
+    }
+
+    fn execute(database: &Database, sql: &str) {
+        database
+            .with_conn(|conn| conn.execute_batch(sql).map_err(db::repo::map_db))
+            .unwrap();
+    }
+
+    #[test]
+    fn emptied_ledger_carries_nothing() {
+        let dir = crate::test_support::scratch("emptied-ledger");
+        let first = boot(dir.to_path_buf(), |_, _| unreachable!()).unwrap();
+        let id = first.context.device_id.clone();
+        let old = integrity::ledger::key_id().unwrap();
+        let session = played_once(&first.database, &id);
+        execute(&first.database, "DELETE FROM ledger_entries");
+        drop(first);
+
+        // Its id cannot come back from a ledger that is gone.
+        fs::remove_file(dir.join(DEVICE_ID_FILE)).unwrap();
+        let Err(Stop::Fatal(message)) = device_id(&dir, &dir.join(DATABASE_FILE)) else {
+            panic!("the start stops");
+        };
+        assert!(message.contains("emptied"), "{message}");
+        fs::write(dir.join(DEVICE_ID_FILE), &id).unwrap();
+
+        let second = boot(dir.to_path_buf(), |_, _| unreachable!()).unwrap();
+        let new = integrity::ledger::key_id().unwrap();
+        assert_ne!(new, old);
+        assert_eq!(
+            problem_of(&second.database, &session).as_deref(),
+            Some("not_in_ledger")
+        );
+        let (reason, by): (String, String) = second
+            .database
+            .with_conn(|conn| {
+                conn.query_row(
+                    "SELECT json_extract(payload_json, '$.reason'),
+                            json_extract(payload_json, '$.handed_over_by')
+                     FROM ledger_entries WHERE key_id = ?1 AND sequence = 1",
+                    [&new],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .map_err(db::repo::map_db)
+            })
+            .unwrap();
+        assert_eq!(
+            (reason.as_str(), by.as_str()),
+            ("ledger_gone", old.as_str())
+        );
+        let later = played_once(&second.database, &id);
+        assert_eq!(problem_of(&second.database, &later), None);
+        drop(second);
+        // The next start keeps the new key.
+        boot(dir.to_path_buf(), |_, _| unreachable!()).unwrap();
+        assert_eq!(integrity::ledger::key_id().unwrap(), new);
+        integrity::ledger::act_as(None);
+    }
+
+    #[test]
+    fn unbegun_ledger_stops_start() {
+        let dir = crate::test_support::scratch("ledger-unbegun");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join(DEVICE_ID_FILE), "this-pc").unwrap();
+        // A database from before ledgers, which cannot take an entry now.
+        let database = Database::open(&dir.join(DATABASE_FILE)).unwrap();
+        devices::ensure_device(&database, "this-pc", "linux", "0.0.0").unwrap();
+        let session = played_once(&database, "this-pc");
+        execute(
+            &database,
+            "DELETE FROM ledger_entries;
+             CREATE TRIGGER refused BEFORE INSERT ON ledger_entries
+             BEGIN SELECT RAISE(ABORT, 'refused'); END;",
+        );
+        drop(database);
+
+        let Err(Stop::Fatal(message)) = boot(dir.to_path_buf(), |_, _| unreachable!()) else {
+            panic!("the start stops");
+        };
+        assert!(message.contains("could not begin the ledger"), "{message}");
+        assert!(!dir.join(DEVICE_KEY_FILE).exists());
+
+        // Once it can, it begins with the sessions it finds.
+        let database = Database::open(&dir.join(DATABASE_FILE)).unwrap();
+        execute(&database, "DROP TRIGGER refused");
+        drop(database);
+        let started = boot(dir.to_path_buf(), |_, _| unreachable!()).unwrap();
+        assert_eq!(problem_of(&started.database, &session), None);
+        integrity::ledger::act_as(None);
     }
 
     #[test]

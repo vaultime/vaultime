@@ -29,6 +29,12 @@ pub(super) struct Identity {
     pub(super) previous: Vec<SigningKey>,
     /// The data folder its key files are in, unknown to a test PC.
     pub(super) app_dir: Option<PathBuf>,
+    /// Whether a key file was there when the key loaded, or its ledger
+    /// began since, so a ledger without entries was emptied.
+    pub(super) key_before: bool,
+    /// Whether the key was made at this start where no key file was, so a
+    /// start that stops before its ledger began can drop it again.
+    pub(super) made_now: bool,
 }
 
 /// This PC's identity, from when its key is loaded.
@@ -55,6 +61,7 @@ pub fn load_key(app_dir: &Path, device_id: &str) -> Result<()> {
     let parsed = saved.as_deref().and_then(|saved| {
         hex::decode(saved.trim()).and_then(|bytes| <[u8; 32]>::try_from(bytes).ok())
     });
+    let key_before = saved.is_some();
     let seed = if let Some(seed) = parsed {
         seed
     } else {
@@ -81,8 +88,50 @@ pub fn load_key(app_dir: &Path, device_id: &str) -> Result<()> {
         own,
         previous: read_previous(app_dir)?,
         app_dir: Some(app_dir.to_owned()),
+        key_before,
+        made_now: !key_before,
     });
     Ok(())
+}
+
+/// Whether this PC had a key before this start or its ledger began since,
+/// so a ledger without entries was emptied.
+pub(super) fn key_before() -> Result<bool> {
+    with_identity(|identity| identity.key_before)
+}
+
+/// The data folder this PC's key files are in, unknown to a test PC.
+pub(super) fn app_dir() -> Result<Option<PathBuf>> {
+    with_identity(|identity| identity.app_dir.clone())
+}
+
+/// Notes that this PC's ledger began, see `key_before`.
+pub(crate) fn note_began() -> Result<()> {
+    with_identity(|identity| {
+        identity.key_before = true;
+        identity.made_now = false;
+    })
+}
+
+/// Drops the key this start made where no key file was, as a start that
+/// stops before its ledger began signed nothing with it, so the next start
+/// makes its own and still begins the ledger with the sessions it finds.
+pub(crate) fn drop_key_made_now() -> Result<()> {
+    let app_dir = with_identity(|identity| {
+        identity
+            .made_now
+            .then(|| identity.app_dir.clone())
+            .flatten()
+    })?;
+    match app_dir {
+        Some(app_dir) => {
+            let path = app_dir.join(DEVICE_KEY_FILE);
+            fs::remove_file(&path).map_err(|error| {
+                VaultimeError::Integrity(format!("failed to remove {}: {error}", path.display()))
+            })
+        }
+        None => Ok(()),
+    }
 }
 
 /// The earlier keys kept next to the key file, a seed in hex a line.
@@ -249,6 +298,8 @@ fn with_identity<T>(f: impl FnOnce(&mut Identity) -> T) -> Result<T> {
                 own: HashSet::new(),
                 previous: Vec::new(),
                 app_dir: None,
+                key_before: false,
+                made_now: false,
             });
         Ok(f(identity))
     })
@@ -315,6 +366,17 @@ pub(crate) fn sign_as(key_id: &str, message: &[u8]) -> Result<Option<String>> {
             .iter()
             .find(|key| hex::encode(key.verifying_key().as_bytes()).eq_ignore_ascii_case(key_id))
             .map(|key| hex::encode(&key.sign(message).to_bytes()))
+    })
+}
+
+/// The public keys of the earlier keys this PC keeps for a handover.
+pub(super) fn kept_keys() -> Result<HashSet<String>> {
+    with_identity(|identity| {
+        identity
+            .previous
+            .iter()
+            .map(|key| hex::encode(key.verifying_key().as_bytes()))
+            .collect()
     })
 }
 
