@@ -746,15 +746,8 @@ fn apply_planned<'db>(
     }
     summary.safety_backup_path =
         Some(auto::back_up_before_merge(db, asset_manager, app_context)?.backup_path);
-    // A session that grew may have been cut short there, so the sessions
-    // that stepped aside for it here are built again where it ended before.
-    let grown: Vec<&str> = plan
-        .sessions
-        .iter()
-        .filter(|planned| matches!(planned.take, Take::Grown { .. }))
-        .map(|planned| planned.session.id.as_str())
-        .collect();
-    let before = slices::closed_spans_beside(db, &grown)?;
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    let before = db.with_conn(|conn| slices::spans_beside_sessions(conn, &grown(plan), now_ms))?;
 
     staged.close();
     let (copied_assets, relinked) = copy_from(db, &staged.db_path, |conn| {
@@ -820,6 +813,17 @@ fn apply_planned<'db>(
         }
     }
     Ok(summary)
+}
+
+/// The sessions `plan` grows. One may have been cut short there, so the
+/// sessions that stepped aside for it here are built again where it lay
+/// before.
+fn grown(plan: &Plan) -> Vec<&str> {
+    plan.sessions
+        .iter()
+        .filter(|planned| matches!(planned.take, Take::Grown { .. }))
+        .map(|planned| planned.session.id.as_str())
+        .collect()
 }
 
 /// Works out again where the play of `shown` games fell, whose links a

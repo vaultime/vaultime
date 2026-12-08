@@ -866,35 +866,11 @@ fn beside_on_its_device(
     let Some(start) = wall_ms(&session.started_at_wall) else {
         return Ok(Vec::new());
     };
-    // Sessions another PC left running end at their last event here, and
-    // so do those the PC this one took over left running and those a
-    // phone's usage read holds open.
-    let elsewhere = integrity::ledger::this_device().is_ok_and(|me| me != session.device_id);
-    let left = if elsewhere {
-        std::collections::HashSet::new()
-    } else {
-        integrity::ledger::left_by_takeover(conn, &session.device_id)?
-    };
-    let open_end = |id: &str| -> Result<i64> {
-        if !elsewhere
-            && !left.contains(id)
-            && !crate::db::repo::sessions::read_from_usage(conn, id)?
-        {
-            return Ok(now_ms);
-        }
-        let last: Option<String> = conn
-            .query_row(
-                "SELECT event_time_wall FROM session_events
-                 WHERE session_id = ?1 ORDER BY sequence DESC LIMIT 1",
-                [id],
-                |row| row.get(0),
-            )
-            .optional()?;
-        Ok(last.as_deref().and_then(wall_ms).unwrap_or(start))
-    };
+    let ends = OpenEnds::of(conn, &session.device_id, now_ms)?;
+    let open_end = |id: &str, from: i64| ends.end(conn, id, from);
     let end = match session.ended_at_wall.as_deref().and_then(wall_ms) {
         Some(end) => end,
-        None => open_end(&session.id)?,
+        None => open_end(&session.id, start)?,
     };
     // A closed session that started before `start` minus the longest one
     // ended before `start`. An empty bound leaves out nothing.
@@ -945,7 +921,7 @@ fn beside_on_its_device(
         };
         let other_end = match other_end.as_deref().and_then(wall_ms) {
             Some(end) => end,
-            None => open_end(&other_id)?,
+            None => open_end(&other_id, other_start)?,
         };
         let (from, to) = (other_start.max(start), other_end.min(end));
         if to <= from {
@@ -957,6 +933,49 @@ fn beside_on_its_device(
         }
     }
     Ok(stretches)
+}
+
+/// Where the open sessions of one PC end for the sessions that step aside
+/// for them: now while one runs there on this PC, else where it ends as it
+/// counts, see `copies::counted_end`, which one another PC left running,
+/// one the PC this one took over left running and one a phone's usage read
+/// holds open all do.
+struct OpenEnds {
+    elsewhere: bool,
+    left: std::collections::HashSet<String>,
+    now_ms: i64,
+}
+
+impl OpenEnds {
+    fn of(conn: &Connection, device: &str, now_ms: i64) -> Result<Self> {
+        let elsewhere = integrity::ledger::this_device().is_ok_and(|me| me != device);
+        let left = if elsewhere {
+            std::collections::HashSet::new()
+        } else {
+            integrity::ledger::left_by_takeover(conn, device)?
+        };
+        Ok(Self {
+            elsewhere,
+            left,
+            now_ms,
+        })
+    }
+
+    /// Where the open session `session_id`, which started at `start_ms`, ends.
+    fn end(&self, conn: &Connection, session_id: &str, start_ms: i64) -> Result<i64> {
+        if !self.elsewhere
+            && !self.left.contains(session_id)
+            && !crate::db::repo::sessions::read_from_usage(conn, session_id)?
+        {
+            return Ok(self.now_ms);
+        }
+        Ok(
+            crate::tracking::usage::copies::counted_end(conn, session_id)?
+                .as_deref()
+                .and_then(wall_ms)
+                .unwrap_or(start_ms),
+        )
+    }
 }
 
 /// Closed sessions whose time set aside depends on play on `device` between
@@ -1147,21 +1166,34 @@ pub fn spans_beside(db: &Database, game_id: &str) -> Result<Vec<(String, String,
     })
 }
 
-/// The clock spans and PCs of the closed sessions among `ids` whose games do
-/// not step aside, so the sessions that stepped aside for them there can be
-/// built again once they changed.
-pub fn closed_spans_beside(db: &Database, ids: &[&str]) -> Result<Vec<(String, String, String)>> {
-    db.with_conn(|conn| {
-        let mut spans = Vec::new();
-        for id in ids {
-            if let Some((start, Some(end), game_id, device)) = span_of(conn, id)?
-                && !steps_aside(conn, &game_id)?
-            {
-                spans.push((start, end, device));
-            }
+/// The clock spans and PCs of the sessions among `ids` whose games do not
+/// step aside, so the sessions that stepped aside for them there can be
+/// built again once they changed. An open session ends where the sessions
+/// that step aside for it end it, see `OpenEnds`.
+pub fn spans_beside_sessions(
+    conn: &Connection,
+    ids: &[&str],
+    now_ms: i64,
+) -> Result<Vec<(String, String, String)>> {
+    let mut spans = Vec::new();
+    for id in ids {
+        let Some((start, end, game_id, device)) = span_of(conn, id)? else {
+            continue;
+        };
+        if steps_aside(conn, &game_id)? {
+            continue;
         }
-        Ok(spans)
-    })
+        let end = if let Some(end) = end {
+            end
+        } else {
+            let start_ms = wall_ms(&start).unwrap_or(now_ms);
+            let end_ms = OpenEnds::of(conn, &device, now_ms)?.end(conn, id, start_ms)?;
+            DateTime::from_timestamp_millis(end_ms)
+                .map_or_else(|| start.clone(), integrity::format_timestamp)
+        };
+        spans.push((start, end, device));
+    }
+    Ok(spans)
 }
 
 /// Builds again, once each, the slices of the sessions that step aside
@@ -1870,6 +1902,129 @@ mod tests {
         assert_eq!(stored_spans(&db), 90_000);
         // Current now, so the next start does nothing.
         assert_eq!(ensure_current(&db).unwrap(), 0);
+    }
+
+    #[test]
+    fn held_read_spans_beside() {
+        use crate::integrity::ledger;
+        use crate::playtime::testing::{database, game};
+        use crate::tracking::usage::USAGE_SOURCE;
+
+        let db = database();
+        ledger::act_as(Some(&ledger::test_pc("device")));
+        let drift = game(&db, "Drift");
+        // Held open by a read of this device's usage history, its last event at 17:30.
+        let held = uuid::Uuid::new_v4().to_string();
+        db.with_transaction(|conn| {
+            conn.execute(
+                "INSERT INTO sessions (id, game_id, device_id, started_at_wall)
+                     VALUES (?1, ?2, 'device', '2026-10-02T16:30:00.000Z')",
+                params![held, drift],
+            )?;
+            let payload = serde_json::json!({ "game_id": drift, "device_id": "device", "source": USAGE_SOURCE });
+            integrity::append_session_event(
+                conn,
+                &held,
+                "started",
+                "2026-10-02T16:30:00.000Z",
+                Some(0),
+                &payload.to_string(),
+            )?;
+            integrity::append_session_event(
+                conn,
+                &held,
+                "heartbeat",
+                "2026-10-02T17:30:00.000Z",
+                Some(60 * MINUTE),
+                &counters(60 * MINUTE, 60 * MINUTE, 0).to_string(),
+            )
+        })
+        .unwrap();
+
+        let now = crate::playtime::testing::utc("2026-10-03T12:00:00Z").timestamp_millis();
+        let spans = db
+            .with_conn(|conn| spans_beside_sessions(conn, &[held.as_str()], now))
+            .unwrap();
+        assert_eq!(spans[0].1, "2026-10-02T17:30:00.000Z");
+        ledger::act_as(None);
+    }
+
+    #[test]
+    fn open_session_spans_beside() {
+        use crate::db::repo::sessions;
+        use crate::integrity::ledger;
+        use crate::playtime::testing::{Mark, database, game, recorded, utc};
+
+        let db = database();
+        ledger::act_as(Some(&ledger::test_pc("device")));
+        let (client, match_game) = (game(&db, "Client"), game(&db, "Match"));
+        crate::db::repo::games::set_steps_aside(&db, &client, true).unwrap();
+        // Left open on the laptop, its last event at 17:30.
+        let open =
+            sessions::create_session_at(&db, &match_game, "laptop", utc("2026-10-02T16:30:00Z"))
+                .unwrap();
+        db.with_conn(|conn| {
+            integrity::append_session_event(
+                conn,
+                &open.id,
+                "heartbeat",
+                "2026-10-02T17:30:00.000Z",
+                Some(60 * MINUTE),
+                &counters(60 * MINUTE, 60 * MINUTE, 0).to_string(),
+            )?;
+            conn.execute(
+                "UPDATE sessions SET runtime_ms = ?1, active_ms = ?1 WHERE id = ?2",
+                params![60 * MINUTE, open.id],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+        // The launcher on the laptop from 17:10 to 17:40 stepped aside up to 17:30.
+        let launcher = recorded(
+            &db,
+            &client,
+            "laptop",
+            "2026-10-02T17:10:00Z",
+            &[Mark::Check(30, 30, 30)],
+        );
+        let counted = |db: &Database| {
+            db.with_conn(|conn| {
+                conn.query_row(
+                    "SELECT COALESCE(SUM(runtime_ms), 0) FROM play_slices WHERE session_id = ?1",
+                    [&launcher],
+                    |row| row.get::<_, i64>(0),
+                )
+                .map_err(map_db)
+            })
+            .unwrap()
+        };
+        assert_eq!(counted(&db), 10 * MINUTE);
+
+        let now = utc("2026-10-03T12:00:00Z").timestamp_millis();
+        let before = db
+            .with_conn(|conn| spans_beside_sessions(conn, &[open.id.as_str()], now))
+            .unwrap();
+        assert_eq!(
+            before,
+            [(
+                "2026-10-02T16:30:00.000Z".to_owned(),
+                "2026-10-02T17:30:00.000Z".to_owned(),
+                "laptop".to_owned()
+            )]
+        );
+        // A merge brings its end at 17:00, so the launcher counts in full.
+        db.with_conn(|conn| {
+            conn.execute(
+                "UPDATE sessions SET ended_at_wall = '2026-10-02T17:00:00.000Z', runtime_ms = ?1,
+                     active_ms = ?1 WHERE id = ?2",
+                params![30 * MINUTE, open.id],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+        rebuild_aside_around_spans(&db, &before).unwrap();
+        assert_eq!(counted(&db), 30 * MINUTE);
+        ledger::act_as(None);
     }
 
     #[test]
