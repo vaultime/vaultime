@@ -127,6 +127,8 @@ use manifest::write_manifest;
 use manifest::write_passing_manifest;
 use restore::create_dir;
 use restore::restore_from_staging;
+#[cfg(test)]
+pub(crate) use restore::{AFTER_SWAP, BEFORE_SWAP, crash_restores_at};
 use snapshot::export_database_snapshot;
 use snapshot::ledger_heads_of;
 use snapshot::list_applied_migrations;

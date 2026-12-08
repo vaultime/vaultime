@@ -253,8 +253,10 @@ Core entities: `Game`, `GameAsset`, `Session`, `SessionEvent`, `Device`,
   ledger takes that PC over (`ledger::Takeover`), unless the player turns it
   off in the restore preview, and the restore then runs as on a PC with
   history. It continues as that PC, the backup's keys for
-  it count as its own beside its new key (written to `device-id` and
-  `device-keys`, noted in a signed `took_over` entry), and a merge takes in
+  it count as its own beside its new key (noted in a signed `took_over`
+  entry, and written to `device-keys` and `device-id` only once the restored
+  database is in place, which a start that finds them behind completes from
+  that entry, `ledger::taken_over_from`), and a merge takes in
   that PC's sessions it lacks only when the backup's PC trusted only keys
   this PC counts as its own for it. A session the backup left running, all
   of whose pins come from taken over keys (`ledger::left_by_takeover`),

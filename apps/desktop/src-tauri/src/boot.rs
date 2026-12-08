@@ -591,8 +591,9 @@ fn device_id(app_dir: &Path, db_path: &Path) -> Result<String, Stop> {
         ))
     })?;
     if let Some(saved) = saved {
-        if has_database {
-            check_against_ledger(app_dir, db_path, &path, &saved)?;
+        if has_database && let Some(taken) = check_against_ledger(app_dir, db_path, &path, &saved)?
+        {
+            return Ok(taken);
         }
         return Ok(saved);
     }
@@ -619,21 +620,41 @@ fn saved_id(saved: &[u8]) -> Option<String> {
 /// Stops the start when this PC's ledger in the database at `db_path` names
 /// another PC than its id file at `id_path`, `saved`, as a damaged file or
 /// one copied from another PC would put its play under that PC. A ledger
-/// that does not read or names no PC leaves it to the file.
+/// that does not read or names no PC leaves it to the file. A takeover that
+/// went down once its restored database was in place is the one exception:
+/// its signed `took_over` entry names the PC this one continues as, and the
+/// start completes the files it left behind and returns that PC's id.
 fn check_against_ledger(
     app_dir: &Path,
     db_path: &Path,
     id_path: &Path,
     saved: &str,
-) -> Result<(), Stop> {
+) -> Result<Option<String>, Stop> {
     let named = open_read_only(db_path).and_then(|conn| {
         if !has_ledger(&conn)? {
             return Ok(None);
         }
-        integrity::ledger::last_named_device(&conn, &own_public_keys(app_dir, true)?)
+        let keys = own_public_keys(app_dir, true)?;
+        let named = integrity::ledger::last_named_device(&conn, &keys)?;
+        let taken = match &named {
+            Some(named) if named != saved => {
+                integrity::ledger::taken_over_from(&conn, &keys, saved, named)?
+            }
+            _ => None,
+        };
+        Ok(named.map(|named| (named, taken)))
     });
     match named {
-        Ok(Some(named)) if named != saved => Err(Stop::Fatal(format!(
+        Ok(Some((named, Some(keys)))) if named != saved => {
+            info!(
+                "a takeover of {named} went down before its files were written, so this start writes them"
+            );
+            if let Err(error) = integrity::ledger::write_takeover_files(app_dir, &named, &keys) {
+                log::warn!("the files of the takeover are written at the next start: {error}");
+            }
+            Ok(Some(named))
+        }
+        Ok(Some((named, None))) if named != saved => Err(Stop::Fatal(format!(
             concat!(
                 "Vaultime could not tell which ",
                 device!(),
@@ -645,10 +666,10 @@ fn check_against_ledger(
             saved,
             named
         ))),
-        Ok(_) => Ok(()),
+        Ok(_) => Ok(None),
         Err(error) => {
             log::warn!("the device id was not checked against the ledger: {error}");
-            Ok(())
+            Ok(None)
         }
     }
 }
@@ -1215,6 +1236,110 @@ mod tests {
                 .unwrap()
                 .is_some_and(|from| from.restored)
         );
+        integrity::ledger::act_on_machine(Some("test-machine"));
+        integrity::ledger::act_as(None);
+    }
+
+    /// A PC that played once, its id and key, the session and a backup of
+    /// it, in a folder that stays while the first value lives.
+    fn backed_up_pc(name: &str) -> (crate::test_support::Scratch, [String; 3], PathBuf) {
+        let dir = crate::test_support::scratch(name);
+        let pc = boot(dir.to_path_buf(), |_, _| unreachable!()).unwrap();
+        let id = pc.context.device_id.clone();
+        let key = integrity::ledger::key_id().unwrap();
+        let session = played_once(&pc.database, &id);
+        let out = dir.join("out");
+        fs::create_dir_all(&out).unwrap();
+        let saved =
+            backup::export_local_backup(&pc.database, &pc.assets(), &pc.context, &out).unwrap();
+        (dir, [id, key, session], PathBuf::from(saved.backup_path))
+    }
+
+    /// Restores `backup` in `pc` with the takeover on, going down as by a
+    /// crash at `step`.
+    fn takeover_down_at(pc: &Core, backup: &Path, step: &'static str) {
+        backup::crash_restores_at(Some(step));
+        let restored =
+            backup::import_local_backup(&pc.database, &pc.assets(), &pc.context, backup, true);
+        backup::crash_restores_at(None);
+        assert!(restored.is_err());
+    }
+
+    #[test]
+    fn takeover_down_before_swap() {
+        let (_old, [old, _, _], backup) = backed_up_pc("takeover-old-before");
+        let dir = crate::test_support::scratch("takeover-before");
+        let fresh = boot(dir.to_path_buf(), |_, _| unreachable!()).unwrap();
+        let new = fresh.context.device_id.clone();
+        takeover_down_at(&fresh, &backup, backup::BEFORE_SWAP);
+        drop(fresh);
+        // Nothing of the takeover was written, so the start goes on as before.
+        let again = boot(dir.to_path_buf(), |_, _| unreachable!()).unwrap();
+        assert_eq!(again.context.device_id, new);
+        assert_ne!(new, old);
+        integrity::ledger::act_as(None);
+    }
+
+    #[test]
+    fn takeover_down_after_swap() {
+        let (_old, [old, key, session], backup) = backed_up_pc("takeover-old-after");
+        let dir = crate::test_support::scratch("takeover-after");
+        let fresh = boot(dir.to_path_buf(), |_, _| unreachable!()).unwrap();
+        takeover_down_at(&fresh, &backup, backup::AFTER_SWAP);
+        drop(fresh);
+        // The start completes the files from the signed took_over entry.
+        let again = boot(dir.to_path_buf(), |_, _| unreachable!()).unwrap();
+        assert_eq!(again.context.device_id, old);
+        assert_eq!(fs::read_to_string(dir.join(DEVICE_ID_FILE)).unwrap(), old);
+        let listed = fs::read_to_string(dir.join(DEVICE_KEYS_FILE)).unwrap();
+        assert!(listed.lines().any(|line| line == key));
+        assert_eq!(problem_of(&again.database, &session), None);
+        integrity::ledger::act_as(None);
+    }
+
+    /// A data folder of a PC that played once, copied to another machine
+    /// and started there: its folder, the old and new ids, the session and
+    /// the backup of the copy.
+    fn copied_pc(name: &str) -> (crate::test_support::Scratch, [String; 3], PathBuf, Core) {
+        let dir = crate::test_support::scratch(name);
+        let first = boot(dir.to_path_buf(), |_, _| unreachable!()).unwrap();
+        let old = first.context.device_id.clone();
+        let session = played_once(&first.database, &old);
+        drop(first);
+        integrity::ledger::act_on_machine(Some("other-machine"));
+        let copy = boot(dir.to_path_buf(), |_, _| unreachable!()).unwrap();
+        let new = copy.context.device_id.clone();
+        let backup = integrity::ledger::copied_from()
+            .unwrap()
+            .unwrap()
+            .backup
+            .unwrap();
+        (dir, [old, new, session], PathBuf::from(backup), copy)
+    }
+
+    #[test]
+    fn continue_as_down_before_swap() {
+        let (dir, [_, new, _], backup, copy) = copied_pc("continue-before");
+        takeover_down_at(&copy, &backup, backup::BEFORE_SWAP);
+        drop(copy);
+        let again = boot(dir.to_path_buf(), |_, _| unreachable!()).unwrap();
+        assert_eq!(again.context.device_id, new);
+        // Still a copy, which may continue as the old PC.
+        assert!(integrity::ledger::copied_from().unwrap().is_some());
+        integrity::ledger::act_on_machine(Some("test-machine"));
+        integrity::ledger::act_as(None);
+    }
+
+    #[test]
+    fn continue_as_down_after_swap() {
+        let (dir, [old, _, session], backup, copy) = copied_pc("continue-after");
+        takeover_down_at(&copy, &backup, backup::AFTER_SWAP);
+        drop(copy);
+        let again = boot(dir.to_path_buf(), |_, _| unreachable!()).unwrap();
+        assert_eq!(again.context.device_id, old);
+        assert_eq!(fs::read_to_string(dir.join(DEVICE_ID_FILE)).unwrap(), old);
+        assert!(integrity::ledger::copied_from().unwrap().is_none());
+        assert_eq!(problem_of(&again.database, &session), None);
         integrity::ledger::act_on_machine(Some("test-machine"));
         integrity::ledger::act_as(None);
     }

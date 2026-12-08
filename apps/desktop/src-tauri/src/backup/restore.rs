@@ -124,18 +124,19 @@ pub(super) fn restore_from_staging(
         }
     }
     drop(staged);
-    if let Some(change) = taking_over.as_mut() {
-        change.write_files(&app_context.app_dir)?;
-    }
     if let Some(key) = new_key.key.as_mut() {
         key.write_files(&app_context.app_dir)?;
     }
+    crash_point(BEFORE_SWAP, &mut taking_over, &mut new_key)?;
     swap_in(db, cache_dir, staging_dir, &staged_assets, &staged_db)?;
+    crash_point(AFTER_SWAP, &mut taking_over, &mut new_key)?;
     if let Some(before) = &before {
         super::auto::note_before_restore(db, app_context, before);
     }
+    // Its files only now, as the signed entry in the restored database is
+    // the record a start completes them from.
     if let Some(change) = taking_over {
-        change.keep();
+        change.keep(&app_context.app_dir);
     }
     if let Some(key) = new_key.key {
         key.keep();
@@ -210,6 +211,49 @@ pub(super) fn create_dir(path: &Path) -> Result<()> {
             path.display()
         ))
     })
+}
+
+/// Where a test makes a restore go down as by a crash: before the restored
+/// database is swapped in, and right after.
+pub(crate) const BEFORE_SWAP: &str = "before the swap";
+pub(crate) const AFTER_SWAP: &str = "after the swap";
+
+#[cfg(test)]
+thread_local! {
+    /// The step at which restores of this test thread go down.
+    static CRASH_AT: std::cell::Cell<Option<&'static str>> = const { std::cell::Cell::new(None) };
+}
+
+/// Makes the restores of this test thread go down as by a crash at `step`,
+/// see `crash_point`, or no more.
+#[cfg(test)]
+pub(crate) fn crash_restores_at(step: Option<&'static str>) {
+    CRASH_AT.set(step);
+}
+
+/// Goes down as by a crash at `step` when a test asks: undoes nothing, as
+/// neither the takeover nor the new key runs its drop.
+#[cfg(test)]
+fn crash_point(
+    step: &'static str,
+    taking_over: &mut Option<integrity::ledger::TakingOver>,
+    new_key: &mut NewKeyStep,
+) -> Result<()> {
+    if CRASH_AT.get() != Some(step) {
+        return Ok(());
+    }
+    std::mem::forget(taking_over.take());
+    std::mem::forget(new_key.key.take());
+    Err(VaultimeError::Backup(format!("went down {step}")))
+}
+
+#[cfg(not(test))]
+fn crash_point(
+    _step: &'static str,
+    _taking_over: &mut Option<integrity::ledger::TakingOver>,
+    _new_key: &mut NewKeyStep,
+) -> Result<()> {
+    Ok(())
 }
 
 /// Where this PC's ledger stood before the restore, and the new key the

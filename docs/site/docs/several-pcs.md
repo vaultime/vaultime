@@ -68,7 +68,7 @@ Turn the switch off when this PC is not that PC, for example when you restore yo
 With the switch on:
 
 - Its sessions are this PC's own again, and the keys the backup names for that PC count as this PC's own beside the new key.
-- The ledger notes the takeover with the keys it took over, so it shows and can be checked.
+- The ledger notes the takeover with the keys it took over, so it shows and can be checked. The PC's id and the list of its keys next to the database change only once the restored history is in place, so a PC that goes down before starts again as it was, and one that goes down after finishes the takeover from that note at its next start.
 - Sessions the PC played after that backup, which another PC took in, come back as this PC's own with the next merge of that PC, as long as that PC checked them only with keys this PC counts as its own, the old ones or the new one.
 
 Only a fresh install takes over: one without sessions, merges or restores of its own. It never continues as a phone, which goes on reading its play under its own id, so a phone's backup comes in as another device's. A PC with history of its own restores another PC's backup as described under [Backups](backups.md#restoring). Tracking goes on as that PC right after the restore, without a restart. A data folder copied to another machine is not the PC set up again: it starts as a new PC with the old one's play as that PC's, and until it holds something of yours of its own, **Continue as** under Settings, This PC makes it continue as the old PC, see [The ledger](ledger.md#a-copied-data-folder).

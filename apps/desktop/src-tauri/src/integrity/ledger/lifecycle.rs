@@ -575,11 +575,11 @@ pub(crate) fn is_phone(conn: &Connection, device: &str) -> Result<bool> {
 }
 
 /// A takeover under way. Dropped before `keep`, it puts this PC's identity
-/// and the files it wrote back as they were.
+/// back as it was. It writes no file before the restored database with its
+/// `took_over` entry is in place, see `keep`.
 pub(crate) struct TakingOver {
     pub(super) takeover: Takeover,
     pub(super) before: Option<(String, HashSet<String>)>,
-    pub(super) written: Vec<(std::path::PathBuf, Option<String>)>,
 }
 
 impl TakingOver {
@@ -589,7 +589,6 @@ impl TakingOver {
         Ok(Self {
             takeover: takeover.clone(),
             before: Some(before),
-            written: Vec::new(),
         })
     }
 
@@ -611,47 +610,19 @@ impl TakingOver {
         )
     }
 
-    /// Writes the device id and the keys taken over next to the database,
-    /// so the next start continues as that PC. The key file stays as it is.
-    pub(crate) fn write_files(&mut self, app_dir: &Path) -> Result<()> {
-        let keys_path = app_dir.join(DEVICE_KEYS_FILE);
-        let listed = read_optional(&keys_path)?;
-        let mut keys = listed.clone().unwrap_or_default();
-        let mut new: Vec<&String> = self
-            .takeover
-            .keys
-            .iter()
-            .filter(|key| !keys.lines().any(|line| line.trim() == key.as_str()))
-            .collect();
-        new.sort();
-        for key in new {
-            if !keys.is_empty() && !keys.ends_with('\n') {
-                keys.push('\n');
-            }
-            keys.push_str(key);
-            keys.push('\n');
-        }
-        let id_path = app_dir.join(crate::constants::DEVICE_ID_FILE);
-        // The keys first: a start that finds them without the new id only
-        // counts more keys as its own.
-        for (path, contents) in [
-            (keys_path, keys),
-            (id_path, self.takeover.device_id.clone()),
-        ] {
-            let previous = read_optional(&path)?;
-            self.written.push((path.clone(), previous));
-            replace_file(&path, &contents).map_err(|error| {
-                VaultimeError::Integrity(format!("failed to write {}: {error}", path.display()))
-            })?;
-        }
-        Ok(())
-    }
-
-    /// Keeps the takeover. A PC made from a copied data folder that took
-    /// over the PC it came from is no longer a copy.
-    pub(crate) fn keep(mut self) {
+    /// Keeps the takeover once the restored database with its `took_over`
+    /// entry is in place in `app_dir`, and writes the device id and the keys
+    /// taken over next to it. The signed entry is the record, so a start
+    /// that finds these files behind it completes them, see
+    /// `taken_over_from`. A PC made from a copied data folder that took over
+    /// the PC it came from is no longer a copy.
+    pub(crate) fn keep(mut self, app_dir: &Path) {
         self.before = None;
-        self.written.clear();
+        if let Err(error) =
+            write_takeover_files(app_dir, &self.takeover.device_id, &self.takeover.keys)
+        {
+            warn!("the start completes the files of the takeover: {error}");
+        }
         if let Err(error) = super::identity::forget_copy() {
             warn!("the note of the copy goes at the next start: {error}");
         }
@@ -663,16 +634,86 @@ impl Drop for TakingOver {
         if let Some(before) = self.before.take() {
             restore_identity(before);
         }
-        for (path, previous) in self.written.drain(..).rev() {
-            let undone = match previous {
-                Some(contents) => replace_file(&path, &contents),
-                None => fs::remove_file(&path),
-            };
-            if let Err(error) = undone {
-                warn!("could not put {} back: {error}", path.display());
-            }
-        }
     }
+}
+
+/// Writes the files of a takeover next to the database in `app_dir`:
+/// `device-keys` with the keys taken over, `keys`, and `device-id` naming
+/// the PC this one continues as, `device_id`. The keys first, so a start
+/// that finds them without the new id only counts more keys as its own.
+/// The key this PC signs with stays as it is.
+pub(crate) fn write_takeover_files(
+    app_dir: &Path,
+    device_id: &str,
+    keys: &HashSet<String>,
+) -> Result<()> {
+    let keys_path = app_dir.join(DEVICE_KEYS_FILE);
+    let mut listed = read_optional(&keys_path)?.unwrap_or_default();
+    let mut new: Vec<&String> = keys
+        .iter()
+        .filter(|key| !listed.lines().any(|line| line.trim() == key.as_str()))
+        .collect();
+    new.sort();
+    for key in new {
+        if !listed.is_empty() && !listed.ends_with('\n') {
+            listed.push('\n');
+        }
+        listed.push_str(key);
+        listed.push('\n');
+    }
+    let id_path = app_dir.join(crate::constants::DEVICE_ID_FILE);
+    for (path, contents) in [(keys_path, listed), (id_path, device_id.to_owned())] {
+        replace_file(&path, &contents).map_err(|error| {
+            VaultimeError::Integrity(format!("failed to write {}: {error}", path.display()))
+        })?;
+    }
+    Ok(())
+}
+
+/// The keys a takeover of the PC `named` took over, when this PC's ledger
+/// in `conn`, by one of its own `keys`, holds a `took_over` entry that
+/// passes its check and says it continues as `named` instead of `saved`,
+/// the id its id file still names. So a takeover that went down once its
+/// restored database was in place, before its files were written, goes on
+/// at the next start. None for every other id that differs.
+pub(crate) fn taken_over_from(
+    conn: &Connection,
+    keys: &HashSet<String>,
+    saved: &str,
+    named: &str,
+) -> Result<Option<HashSet<String>>> {
+    let mut stmt = conn
+        .prepare(&format!(
+            "SELECT {ENTRY_COLUMNS} FROM ledger_entries WHERE entry_type = ?1 ORDER BY rowid DESC"
+        ))
+        .map_err(ledger_error)?;
+    let rows = stmt
+        .query_map([ENTRY_TOOK_OVER], ledger_row)
+        .map_err(ledger_error)?;
+    for row in rows {
+        let row = row.map_err(ledger_error)?;
+        if !keys.contains(&row.key_id) || !entry_holds(&row) {
+            continue;
+        }
+        let Ok(payload) = serde_json::from_str::<Value>(&row.payload_json) else {
+            continue;
+        };
+        let text = |field: &str| payload.get(field).and_then(Value::as_str);
+        if text("device_id") != Some(named) || text("from_device") != Some(saved) {
+            continue;
+        }
+        let taken = payload
+            .get("key_ids")
+            .and_then(Value::as_array)
+            .map_or_else(HashSet::new, |ids| {
+                ids.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect()
+            });
+        return Ok(Some(taken));
+    }
+    Ok(None)
 }
 
 /// The device id that the newest `began` or `took_over` entry signed by one

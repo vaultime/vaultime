@@ -957,16 +957,21 @@ fn a_takeover_given_up_before_it_is_kept_leaves_this_pc_as_it_was() {
         keys: HashSet::from([old_key.clone()]),
     };
     {
-        let mut change = TakingOver::begin(&takeover).unwrap();
-        change.write_files(&dir).unwrap();
+        let _change = TakingOver::begin(&takeover).unwrap();
         assert_eq!(this_device().unwrap(), "after");
         assert!(own_keys().unwrap().contains(&old_key));
-        assert_eq!(fs::read_to_string(&id_file).unwrap(), "after");
+        // No file changes before the restored database is in place.
+        assert_eq!(fs::read_to_string(&id_file).unwrap(), "before");
     }
     assert_eq!(this_device().unwrap(), "before");
     assert!(!own_keys().unwrap().contains(&old_key));
     assert_eq!(fs::read_to_string(&id_file).unwrap(), "before");
     assert!(!dir.join(DEVICE_KEYS_FILE).exists());
+    // Kept, it writes them.
+    TakingOver::begin(&takeover).unwrap().keep(&dir);
+    assert_eq!(fs::read_to_string(&id_file).unwrap(), "after");
+    let listed = fs::read_to_string(dir.join(DEVICE_KEYS_FILE)).unwrap();
+    assert!(listed.lines().any(|line| line == old_key));
     act_as(None);
     fs::remove_dir_all(&dir).ok();
 }
