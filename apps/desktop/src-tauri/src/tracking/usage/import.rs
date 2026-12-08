@@ -200,16 +200,13 @@ pub fn read(
         events.sort_by_key(|event| event.at_ms);
 
         let found = sessions_of(stretches::in_front(&events, &tracked), now_ms);
-        let mut written = 0;
-        let mut waiting_from = now_ms;
-        let mut waiting = Vec::new();
+        let mut tally = Tally::new(now_ms);
         for session in &found {
             let Some(game_id) = games.get(&session.package) else {
                 continue;
             };
             if session.waiting {
-                waiting_from = waiting_from.min(session.start_ms());
-                waiting.push(session.as_waiting(game_id));
+                tally.waits(session.as_waiting(game_id));
                 continue;
             }
             let span = (session.start_ms(), session.end_ms());
@@ -224,23 +221,46 @@ pub fn read(
                 continue;
             }
             write_session(conn, game_id, device_id, session, current.clock, now_ms)?;
-            written += 1;
+            tally.changed += 1;
         }
         // Even before the place, as a read that follows the clock starts
         // only a minute before it.
-        let read_until_ms = waiting_from;
+        let read_until_ms = tally.waiting_from;
         settings::put_setting(conn, USAGE_READ_UNTIL_SETTING, &read_until_ms.to_string())?;
         clock::store_in(conn, current.clock)?;
         Ok(UsageRead {
-            sessions: written,
+            sessions: tally.changed,
             read_until_ms: Some(read_until_ms),
-            waiting: by_game(waiting),
+            waiting: by_game(tally.waiting),
         })
     })?;
     if read.sessions > 0 {
         info!("wrote {} sessions from the usage history", read.sessions);
     }
     Ok(read)
+}
+
+/// What a read changed and the play it holds back.
+struct Tally {
+    changed: usize,
+    /// Where the next read starts, at the first play held back.
+    waiting_from: i64,
+    waiting: Vec<WaitingPlay>,
+}
+
+impl Tally {
+    fn new(now_ms: i64) -> Self {
+        Self {
+            changed: 0,
+            waiting_from: now_ms,
+            waiting: Vec::new(),
+        }
+    }
+
+    fn waits(&mut self, play: WaitingPlay) {
+        self.waiting_from = self.waiting_from.min(play.from_ms);
+        self.waiting.push(play);
+    }
 }
 
 /// How far Android moved what this device recorded in the clock `read_in`,
