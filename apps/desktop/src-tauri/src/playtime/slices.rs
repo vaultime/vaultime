@@ -1299,10 +1299,19 @@ pub fn rebuild_for_game(db: &Database, game_id: &str) -> Result<()> {
 /// `rebuild_for_game` on `conn`, as in a transaction of the caller.
 pub(crate) fn rebuild_for_game_in(conn: &Connection, game_id: &str) -> Result<()> {
     let now_ms = chrono::Utc::now().timestamp_millis();
-    let mut spans = Vec::new();
+    // Time added by hand counts around play recorded elsewhere, so it is
+    // placed once the recorded sessions of these games have their spans.
+    let (mut spans, mut by_hand) = (Vec::new(), Vec::new());
     for id in crate::db::repo::games::with_linked(conn, game_id)? {
-        spans.extend(counted_sessions(conn, &id, now_ms)?);
+        for session in counted_sessions(conn, &id, now_ms)? {
+            if added_by_hand(conn, &session.0)? {
+                by_hand.push(session);
+            } else {
+                spans.push(session);
+            }
+        }
     }
+    spans.append(&mut by_hand);
     // A launcher session around several of them is built once.
     let mut longest = LongestBeside::default();
     let mut around = std::collections::BTreeSet::new();
@@ -2210,6 +2219,64 @@ mod tests {
             counters_at(&[events[0].clone(), events[4].clone()], ms(&at(18, 15, 0))),
             None
         );
+    }
+
+    #[test]
+    fn by_hand_after_linked_play() {
+        use crate::db::repo::corrections;
+        use crate::integrity::ledger;
+        use crate::playtime::testing::{Mark, database, game, recorded};
+
+        let db = database();
+        ledger::act_as(Some(&ledger::test_pc("device")));
+        let (here, there, other) = (game(&db, "Here"), game(&db, "There"), game(&db, "Other"));
+        // On the laptop, There steps aside by its own switch for Other.
+        crate::db::repo::games::set_steps_aside(&db, &there, true).unwrap();
+        recorded(
+            &db,
+            &other,
+            "laptop",
+            "2026-10-02T16:00:00Z",
+            &[Mark::Check(60, 60, 60)],
+        );
+        recorded(
+            &db,
+            &there,
+            "laptop",
+            "2026-10-02T16:00:00Z",
+            &[Mark::Check(60, 60, 60)],
+        );
+        let added = corrections::add_manual_session(
+            &db,
+            &here,
+            "device",
+            "2026-10-02T16:00:00.000Z",
+            60 * MINUTE,
+            "On the laptop",
+            None,
+        )
+        .unwrap()
+        .id;
+        let counted = || {
+            db.with_conn(|conn| {
+                conn.query_row(
+                    "SELECT COALESCE(SUM(runtime_ms), 0) FROM play_slices WHERE session_id = ?1",
+                    [&added],
+                    |row| row.get::<_, i64>(0),
+                )
+                .map_err(map_db)
+            })
+            .unwrap()
+        };
+        assert_eq!(counted(), 60 * MINUTE);
+
+        // Linked to Here, There takes its switch, so its play counts and the
+        // time added by hand steps back from it.
+        crate::library::link_game(&db, &there, Some(&here)).unwrap();
+        assert_eq!(counted(), 0);
+        rebuild_all(&db).unwrap();
+        assert_eq!(counted(), 0);
+        ledger::act_as(None);
     }
 
     #[test]
