@@ -346,6 +346,8 @@ struct Keys {
     encrypt: Zeroizing<[u8; BACKUP_KEY_BYTES]>,
     names: Zeroizing<[u8; BACKUP_KEY_BYTES]>,
     namer: ArtworkNamer,
+    /// How 0.7 named images, for an account that moved from it.
+    namer_of_0_7: Option<ArtworkNamer>,
     legacy: Option<Zeroizing<[u8; BACKUP_KEY_BYTES]>>,
     account: String,
 }
@@ -353,19 +355,36 @@ struct Keys {
 impl Keys {
     fn of(cloud: &Cloud) -> Result<Self> {
         let online = cloud.0;
-        // An account that moved from 0.7 names images as 0.7 did, so the
-        // ones its backups of 0.7 hold never go up again.
-        let namer = match online.key.legacy() {
-            Some(legacy) => ArtworkNamer::new(legacy)?,
-            None => ArtworkNamer::with_key(&online.key.artwork_key())?,
-        };
         Ok(Self {
             encrypt: online.key.backup_key(),
             names: online.key.names_key(),
-            namer,
+            namer: ArtworkNamer::with_key(&online.key.artwork_key())?,
+            namer_of_0_7: online.key.legacy().map(ArtworkNamer::new).transpose()?,
             legacy: online.key.legacy().copied().map(Zeroizing::new),
             account: online.account_id.clone(),
         })
+    }
+
+    /// The id the image at `path` goes up under: the name 0.7 gave it where
+    /// the account holds it so, among `held`, so it never goes up again,
+    /// else the account's own. New images never take names of 0.7, which
+    /// are only as hard to guess as the passphrase they came from.
+    fn artwork_id(&self, path: &Path, held: &HashSet<String>) -> Result<String> {
+        if let Some(namer) = &self.namer_of_0_7 {
+            let named = namer.id(path)?;
+            if held.contains(&named) {
+                return Ok(named);
+            }
+        }
+        self.namer.id(path)
+    }
+
+    /// The images the account holds, where some may have names of 0.7.
+    fn held_images(&self, api: &Api) -> Result<HashSet<String>> {
+        match self.namer_of_0_7 {
+            Some(_) => api.get("/blobs"),
+            None => Ok(HashSet::new()),
+        }
     }
 
     /// Encrypts `plain` into `sealed`, bound to what `context` names for
@@ -678,6 +697,7 @@ fn upload(
         // that went through.
         let known = Known::of(db, &online.key)?;
         let writers = move_to_tags(online, listed, &known)?;
+        let images = keys.held_images(&api)?;
         // A PC another install backs up as learns it before the export. The
         // check reads the ledger as a restore leaves it, never halfway.
         let step = {
@@ -695,7 +715,7 @@ fn upload(
         let prepared = {
             let _ledger = super::ledger_moves(db);
             let context = (asset_manager, app_context, staging_dir.as_path());
-            prepare(db, context, online, &keys, &writers, label)?
+            prepare(db, context, online, (&keys, &images), &writers, label)?
         };
         let ledger = &prepared.ledger;
         if prepared.registers {
@@ -771,7 +791,7 @@ fn prepare(
     db: &Database,
     (asset_manager, app_context, staging_dir): (&AssetManager, &AppContext, &Path),
     online: &Online,
-    keys: &Keys,
+    (keys, images): (&Keys, &HashSet<String>),
     writers: &[Writer],
     label: Option<&str>,
 ) -> Result<Prepared> {
@@ -787,7 +807,7 @@ fn prepare(
     let (head_sequence, head_hash) = backup_head(&backup_dir)?;
     let head = (head_sequence, head_hash.as_str());
 
-    let artwork = index_artwork(&backup_dir, &keys.namer)?;
+    let artwork = index_artwork(&backup_dir, keys, images)?;
     write_artwork_index(&backup_dir, &artwork)?;
 
     let archive_path = staging_dir.join(format!("{}.zip", local_summary.backup_id));
@@ -1581,7 +1601,11 @@ pub(crate) fn checked_base_url(raw: &str) -> Result<String> {
 }
 
 /// Names every artwork file of a backup folder by its content.
-fn index_artwork(backup_dir: &Path, namer: &ArtworkNamer) -> Result<Vec<ArtworkFile>> {
+fn index_artwork(
+    backup_dir: &Path,
+    keys: &Keys,
+    held: &HashSet<String>,
+) -> Result<Vec<ArtworkFile>> {
     let asset_dir = backup_dir.join(ASSET_CACHE_DIR);
     let mut artwork = Vec::new();
     if !asset_dir.exists() {
@@ -1596,7 +1620,7 @@ fn index_artwork(backup_dir: &Path, namer: &ArtworkNamer) -> Result<Vec<ArtworkF
         }
         artwork.push(ArtworkFile {
             path: relative_path(backup_dir, entry.path())?,
-            blob_id: namer.id(entry.path())?,
+            blob_id: keys.artwork_id(entry.path(), held)?,
             bytes: entry
                 .metadata()
                 .map_err(|error| {
@@ -2591,14 +2615,19 @@ mod tests {
             .unwrap();
         fs::create_dir_all(artwork(&root, "one")).unwrap();
         fs::write(artwork(&root, "one/cover.jpg"), b"cover").unwrap();
+        fs::write(artwork(&root, "one/banner.jpg"), b"banner").unwrap();
         let legacy = [7; BACKUP_KEY_BYTES];
         let key = AccountKey::keeping(&legacy).unwrap();
-        let of_0_7 = ArtworkNamer::new(&legacy)
-            .unwrap()
-            .id(&artwork(&root, "one/cover.jpg"))
-            .unwrap();
+        let named = |namer: ArtworkNamer, path: &str| namer.id(&artwork(&root, path)).unwrap();
+        let of_0_7 = |path: &str| named(ArtworkNamer::new(&legacy).unwrap(), path);
+        let own = |path: &str| named(ArtworkNamer::with_key(&key.artwork_key()).unwrap(), path);
         let mut answers = account_lists("[]");
         answers.extend([
+            // The account holds the cover from a backup of 0.7.
+            (
+                "200 OK",
+                json!([of_0_7("one/cover.jpg"), "e".repeat(64)]).to_string(),
+            ),
             ("200 OK", r#"{"challenge":"c1"}"#.into()),
             ("204 No Content", String::new()),
             // Only what the backup asks for counts here.
@@ -2610,7 +2639,8 @@ mod tests {
         upload_remote_backup(&db, &assets, &context, &Cloud(&online), None).unwrap_err();
         let requests = served.join().unwrap();
         let created = sent(&requests, "POST /v2/backups ");
-        assert_eq!(created.json()["blob_ids"], json!([of_0_7]));
+        let ids = json!([own("one/banner.jpg"), of_0_7("one/cover.jpg")]);
+        assert_eq!(created.json()["blob_ids"], ids);
         ledger::act_as(None);
     }
 

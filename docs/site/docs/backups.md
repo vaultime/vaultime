@@ -150,7 +150,7 @@ A PC still signed in with Vaultime 0.7 shows **Move your account** on the Cloud 
 
 When the server's answer to the move gets lost, Vaultime asks the server as for a new account: it signs in once the account moved, or sends the same move once more. When the server does not answer that either, Vaultime still shows the recovery key and says so, and picking **Move the account** again with the same new password once the server answers finishes the move with the same keys. After a restart of Vaultime, pick it again: if the account moved meanwhile, Vaultime says so, and you sign in with the new password.
 
-Images keep the names 0.7 gave them, so the first backup after the move uploads only the images your backups of 0.7 do not hold yet.
+Images your backups of 0.7 hold keep the names 0.7 gave them, so the first backup after the move uploads only the others. New images take names made with the account's key.
 
 ### How it works
 
