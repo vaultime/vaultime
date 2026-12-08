@@ -2651,11 +2651,12 @@ mod tests {
     }
 
     /// Runs against a real API with open sign-ups that keeps two backups,
-    /// allows back to back backups and cleans up unused artwork at once:
+    /// allows back to back backups and keeps unused artwork for the shortest
+    /// time it allows, longer than the test runs:
     /// `VAULTIME_OPEN_SIGNUPS=true`,
     /// `VAULTIME_MAX_COMPLETE_BACKUPS_PER_ACCOUNT=2`,
     /// `VAULTIME_MIN_BACKUP_INTERVAL_SECONDS=0` and
-    /// `VAULTIME_STALE_PENDING_BACKUP_SECONDS=0`.
+    /// `VAULTIME_STALE_PENDING_BACKUP_SECONDS=180`.
     #[test]
     #[ignore = "needs a running API with open sign-ups, set VAULTIME_E2E_API"]
     fn artwork_is_uploaded_once_and_restores() {
@@ -2688,14 +2689,13 @@ mod tests {
         fs::write(artwork(&root, "one/cover.jpg"), b"cover-b").unwrap();
         let third = upload().unwrap();
         assert_eq!(third.artwork_uploaded, 1);
-        // Keeping two backups, the first is gone and the second still needs cover-a.
+        // Keeping two backups, the first is gone and the second still needs
+        // cover-a. Once no backup needs it, it stays until it is older than
+        // the stale age, as an upload may still name it.
         let with_both = storage(&online).unwrap().artwork_bytes;
         assert_eq!(upload().unwrap().artwork_uploaded, 0);
-        let cleaned = storage(&online).unwrap().artwork_bytes;
-        assert!(
-            cleaned < with_both,
-            "cover-a was cleaned up: {with_both} -> {cleaned}"
-        );
+        let unused = storage(&online).unwrap().artwork_bytes;
+        assert_eq!(unused, with_both, "cover-a waits for the stale age");
 
         let (other_root, other_context, other_db, other_assets) = pc("restore");
         restore_remote_backup(

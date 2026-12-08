@@ -116,7 +116,7 @@ sign_up_with() {
 
 # Starts an API container on a host port and waits for its health check.
 # Further arguments go to docker run. Every API takes backups without a pause
-# between them and cleans up unused artwork at once.
+# between them and cleans up unused artwork as soon as the server allows.
 start_api() {
   local name=$1 host_port=$2 health=(curl -fsS)
   shift 2
@@ -132,7 +132,7 @@ start_api() {
     -e VAULTIME_REFRESH_TOKEN_PEPPER="$pepper" \
     -e VAULTIME_HASH_SECRET="$hash_secret" \
     -e VAULTIME_MIN_BACKUP_INTERVAL_SECONDS=0 \
-    -e VAULTIME_STALE_PENDING_BACKUP_SECONDS=0 \
+    -e VAULTIME_STALE_PENDING_BACKUP_SECONDS=180 \
     "$@" "$image" >/dev/null
   await_api "$name" "${health[@]}"
 }

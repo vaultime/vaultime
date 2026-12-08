@@ -172,8 +172,7 @@ async fn start_upload(
     // Nothing comes in while this holds the lock, and each image that came
     // noted its backup's progress, so an unfinished backup that made none
     // for so long lost its upload.
-    let unstarted = UNSTARTED_UPLOAD_SECS.min(state.config.stale_pending_backup_secs);
-    prune_pending_backups(state, account_id, unstarted).await?;
+    prune_pending_backups(state, account_id, UNSTARTED_UPLOAD_SECS).await?;
     if let Some(pc) = source_pc {
         drop_abandoned_upload(state, account_id, pc).await?;
     }

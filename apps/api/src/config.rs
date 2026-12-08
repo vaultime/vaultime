@@ -11,6 +11,7 @@ use crate::constants::{
     DEFAULT_MAX_PENDING_BACKUPS_PER_ACCOUNT, DEFAULT_MIN_BACKUP_INTERVAL_SECS,
     DEFAULT_OPEN_SIGNUPS, DEFAULT_OWN_CERTIFICATE, DEFAULT_REFRESH_REUSE_GRACE_SECS,
     DEFAULT_STALE_PENDING_BACKUP_SECS, MIN_SECRET_CHARS, MIN_SIGNUP_CODE_CHARS,
+    UNSTARTED_UPLOAD_SECS,
 };
 use crate::error::AppError;
 use crate::limits::AddressRange;
@@ -47,6 +48,9 @@ pub struct Config {
     /// Older complete backups beyond this count are rotated out after each new upload.
     pub max_complete_backups_per_account: i64,
     pub min_backup_interval_secs: i64,
+    /// How long an unfinished upload and artwork no backup refers to may
+    /// wait. Never shorter than an upload may pause, or the server would
+    /// drop a backup that is still coming in.
     pub stale_pending_backup_secs: i64,
     pub refresh_reuse_grace_secs: i64,
 }
@@ -118,7 +122,7 @@ impl Config {
             stale_pending_backup_secs: vars.number(
                 "VAULTIME_STALE_PENDING_BACKUP_SECONDS",
                 DEFAULT_STALE_PENDING_BACKUP_SECS,
-                0,
+                UNSTARTED_UPLOAD_SECS,
             )?,
             refresh_reuse_grace_secs: vars.number(
                 "VAULTIME_REFRESH_REUSE_GRACE_SECONDS",
@@ -411,6 +415,24 @@ mod tests {
             read(&set),
             Err(AppError::Configuration(message)) if message.starts_with("VAULTIME_TRUSTED_PROXIES: caddy")
         ));
+    }
+
+    #[test]
+    fn stale_age_covers_pauses() {
+        let name = "VAULTIME_STALE_PENDING_BACKUP_SECONDS";
+        let stale = |value: &str| {
+            let mut set = required();
+            set.push((name, value.into()));
+            read(&set).map(|config| config.stale_pending_backup_secs)
+        };
+        let shortest = UNSTARTED_UPLOAD_SECS.to_string();
+        assert_eq!(stale(&shortest).unwrap(), UNSTARTED_UPLOAD_SECS);
+        for refused in ["0", "1"] {
+            assert!(
+                matches!(stale(refused), Err(AppError::Configuration(message)) if message.starts_with(name)),
+                "{refused}"
+            );
+        }
     }
 
     #[test]
