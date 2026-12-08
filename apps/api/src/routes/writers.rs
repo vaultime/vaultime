@@ -28,12 +28,11 @@ use sqlx::{PgExecutor, PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
 use super::devices::lock_account;
+use super::tags::device_tag;
 use crate::AppState;
 use crate::auth::DeviceSession;
 use crate::challenges::{Lock, signed_by_session};
-use crate::constants::{
-    MAX_DEVICE_FIELD_CHARS, MAX_LEDGER_KEYS_PER_PC, MAX_LEDGER_PCS_PER_ACCOUNT,
-};
+use crate::constants::{MAX_LEDGER_KEYS_PER_PC, MAX_LEDGER_PCS_PER_ACCOUNT};
 use crate::error::{AppError, AppResult};
 use crate::keys::{public_key, verify_signed};
 use crate::models::{LedgerMoveRequest, MoveWriterRequest, WriterResponse};
@@ -231,13 +230,7 @@ pub async fn move_writer(
 }
 
 fn pc_name(raw: &str) -> AppResult<&str> {
-    let pc = raw.trim();
-    if pc.is_empty() || pc.chars().count() > MAX_DEVICE_FIELD_CHARS {
-        return Err(AppError::bad_request(
-            "ledger_device_id is missing or too long",
-        ));
-    }
-    Ok(pc)
+    device_tag(raw, "ledger_device_id")
 }
 
 /// The key as hex, lowercase as ledgers write it, and parsed.
@@ -368,9 +361,10 @@ mod db_tests {
     use uuid::Uuid;
 
     use crate::constants::{MAX_LEDGER_KEYS_PER_PC, MAX_LEDGER_PCS_PER_ACCOUNT};
-    use crate::testing::{NewAccount, Server, error_of};
+    use crate::testing::{NewAccount, Server, error_of, tag};
 
-    const PC: &str = "pc-anna";
+    /// The tag of the PC of the tests.
+    const PC: &str = "a11524cc1ec687afef408dd9b132d9b212fb044cb718fcf36ec9ab0e9d9fbcfa";
 
     fn key(name: &str) -> SigningKey {
         SigningKey::from_bytes(&Sha256::digest(name.as_bytes()).into())
@@ -738,11 +732,11 @@ mod db_tests {
             async move {
                 sqlx::query(
                     "INSERT INTO cloud_ledger_keys (account_id, ledger_device_id, public_key)
-                     SELECT $1, COALESCE($2, 'pc-' || n), md5(n::text) || md5(n::text)
+                     SELECT $1, COALESCE($2, encode(sha256(convert_to('pc-' || n, 'UTF8')), 'hex')), md5(n::text) || md5(n::text)
                      FROM generate_series($3::BIGINT, $4::BIGINT) AS n",
                 )
                 .bind(account)
-                .bind((!pc_name.is_empty()).then_some(pc_name))
+                .bind((!pc_name.is_empty()).then(|| tag(pc_name)))
                 .bind(from)
                 .bind(to)
                 .execute(&server.db)
@@ -768,7 +762,7 @@ mod db_tests {
         // A PC the account backs up already takes keys up to its limit.
         let known = |key: &SigningKey| {
             json!({
-                "ledger_device_id": "pc-1", "writer_key": public(key),
+                "ledger_device_id": tag("pc-1"), "writer_key": public(key),
                 "head_sequence": 1, "head_hash": hash(1),
             })
         };
@@ -799,7 +793,7 @@ mod db_tests {
         stolen["writer_key"] = json!(hex::encode(key("other").verifying_key().to_bytes()));
         assert_eq!(pc.create(stolen).await.0, StatusCode::FORBIDDEN);
         let mut elsewhere = body();
-        elsewhere["metadata_json"] = json!({ "source_device_id": "pc-other" });
+        elsewhere["metadata_json"] = json!({ "source_device_id": tag("pc-other") });
         assert_eq!(pc.create(elsewhere).await.0, StatusCode::BAD_REQUEST);
         let mut half = body();
         half["base_hash"] = Value::Null;

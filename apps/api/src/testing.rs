@@ -64,6 +64,13 @@ impl Session {
     }
 }
 
+/// The tag a device of the tests named `name` goes by, as an app makes it
+/// with its account's key. SQL makes the same with
+/// `encode(sha256(convert_to(name, 'UTF8')), 'hex')`.
+pub fn tag(name: &str) -> String {
+    hex::encode(Sha256::digest(name.as_bytes()))
+}
+
 /// The keys an app of 0.8 would make for a new account. They only have the
 /// right form, the server cannot tell them from real ones.
 pub struct NewAccount {
@@ -85,7 +92,7 @@ impl NewAccount {
             "key_id": hex::encode(&seed[16..]),
             "signing_key": hex::encode(signer.verifying_key().to_bytes()),
             "device": {
-                "client_device_id": format!("pc-{}", username.to_lowercase()),
+                "client_device_id": tag(&format!("pc-{}", username.to_lowercase())),
                 "device_name": "Vaultime Windows Desktop",
                 "platform": "windows",
                 "app_version": "0.8.0",
@@ -168,7 +175,8 @@ impl NewAccount {
 /// writer key, each backup bringing its ledger one entry on.
 pub struct Pc {
     pub name: String,
-    /// What it names itself by to the server, its name unless told.
+    /// What it names itself by to the server, the tag of its name unless
+    /// told.
     id: String,
     writer: SigningKey,
     account_id: Uuid,
@@ -182,7 +190,7 @@ impl Pc {
         let seed: [u8; 32] = Sha256::digest(format!("writer {name}").as_bytes()).into();
         Self {
             name: name.to_owned(),
-            id: name.to_owned(),
+            id: tag(name),
             writer: SigningKey::from_bytes(&seed),
             account_id,
             head: 0,
@@ -492,10 +500,10 @@ impl Server {
         Session::of(&answer)
     }
 
-    /// Signs `account` in on one more device, `client_device_id`.
-    pub async fn add_device(&self, account: &NewAccount, client_device_id: &str) -> Session {
+    /// Signs `account` in on one more device, named `name`.
+    pub async fn add_device(&self, account: &NewAccount, name: &str) -> Session {
         let device = json!({
-            "client_device_id": client_device_id, "device_name": "Vaultime Android",
+            "client_device_id": tag(name), "device_name": "Vaultime Android",
             "platform": "android", "app_version": "0.8.0",
         });
         let (status, answer) = self.register_device(account, &device).await;

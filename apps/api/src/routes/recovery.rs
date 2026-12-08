@@ -341,7 +341,7 @@ mod tests {
         MAX_OPEN_CHALLENGES_PER_SESSION,
     };
     use crate::keys::{LoginKind, login_hash};
-    use crate::testing::{NewAccount, Server, error_of, key_change, until_held_up};
+    use crate::testing::{NewAccount, Server, error_of, key_change, tag, until_held_up};
 
     /// What the app sends for a new password made from `seed`.
     fn new_password(seed: &str, sign_out_others: bool) -> (Value, String) {
@@ -385,7 +385,7 @@ mod tests {
         let challenge = answer["challenge"].as_str().unwrap();
 
         // The recovery's challenge sets a password and nothing else.
-        let phone = json!({ "client_device_id": "phone", "device_name": "Phone", "platform": "android", "app_version": "0.8.0" });
+        let phone = json!({ "client_device_id": tag("phone"), "device_name": "Phone", "platform": "android", "app_version": "0.8.0" });
         let wrong_use = anna.sign_change(challenge, "POST", "/v2/devices/register", &phone);
         let (status, _) = server
             .send_signed(
@@ -627,7 +627,7 @@ mod tests {
         };
         assert_eq!(devices(phone.clone()).await, StatusCode::OK);
         let tablet = json!({
-            "client_device_id": "tablet-anna", "device_name": "Vaultime Android",
+            "client_device_id": tag("tablet-anna"), "device_name": "Vaultime Android",
             "platform": "android", "app_version": "0.8.0",
         });
         let signature = anna.sign_change(challenge, "POST", "/v2/devices/register", &tablet);
@@ -737,7 +737,7 @@ mod tests {
     /// What a device sends to describe itself, a change that leaves the keys.
     fn description() -> Value {
         json!({
-            "client_device_id": "pc", "device_name": "PC",
+            "client_device_id": tag("pc"), "device_name": "PC",
             "platform": "windows", "app_version": "0.8.0",
         })
     }

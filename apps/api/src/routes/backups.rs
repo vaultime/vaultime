@@ -1192,7 +1192,9 @@ mod db_tests {
     use uuid::Uuid;
 
     use crate::constants::{MAX_DEVICES_PER_ACCOUNT, UNSTARTED_UPLOAD_SECS};
-    use crate::testing::{NewAccount, Pc, Server, Session, error_of, held_body, refuse_deletes};
+    use crate::testing::{
+        NewAccount, Pc, Server, Session, error_of, held_body, refuse_deletes, tag,
+    };
 
     fn checksum(content: &[u8]) -> String {
         hex::encode(Sha256::digest(content))
@@ -1256,7 +1258,7 @@ mod db_tests {
 
         let list = listed(&server, &token).await;
         assert_eq!(ids(&list), [id]);
-        assert_eq!(list[0]["metadata_json"]["source_device_id"], "pc-a");
+        assert_eq!(list[0]["metadata_json"]["source_device_id"], tag("pc-a"));
         let (status, downloaded) = server
             .raw(Method::GET, &download, Some(&token), "", Vec::new())
             .await;
@@ -1683,7 +1685,7 @@ mod db_tests {
         // take time.
         sqlx::query(
             "WITH pcs AS (
-                 SELECT a.id AS account_id, 'pc-' || n AS pc
+                 SELECT a.id AS account_id, encode(sha256(convert_to('pc-' || n, 'UTF8')), 'hex') AS pc
                  FROM cloud_accounts a, generate_series(1, $1 - 1) AS n
              ), keys AS (
                  INSERT INTO cloud_ledger_keys (account_id, ledger_device_id, public_key)
@@ -1711,7 +1713,7 @@ mod db_tests {
         let mut first = server.pc(&anna, "pc-1").await;
         server.back_up(&anna, &token, &mut first, b"again").await;
 
-        sqlx::query("DELETE FROM cloud_backups WHERE metadata_json->>'source_device_id' = 'pc-2'")
+        sqlx::query("DELETE FROM cloud_backups WHERE metadata_json->>'source_device_id' = encode(sha256(convert_to('pc-2', 'UTF8')), 'hex')")
             .execute(&server.db)
             .await
             .unwrap();

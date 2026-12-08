@@ -516,7 +516,7 @@ mod tests {
     use crate::failures;
     use crate::keys::{LoginKind, login_hash};
     use crate::testing::{
-        NewAccount, OLD_PASSWORD, Server, Session, error_of, key_change, until_held_up,
+        NewAccount, OLD_PASSWORD, Server, Session, error_of, key_change, tag, until_held_up,
     };
 
     #[sqlx::test]
@@ -532,7 +532,7 @@ mod tests {
         assert_eq!(answer["password_wrap"], anna.body()["password_wrap"]);
         let challenge = answer["challenge"].as_str().unwrap().to_owned();
         let phone = json!({
-            "client_device_id": "phone-anna", "device_name": "Vaultime Android",
+            "client_device_id": tag("phone-anna"), "device_name": "Vaultime Android",
             "platform": "android", "app_version": "0.8.0",
         });
         let signature = anna.sign_change(&challenge, "POST", "/v2/devices/register", &phone);
@@ -595,7 +595,7 @@ mod tests {
         server.sign_up_device(&anna).await;
         let (_, begun) = server.log_in("anna", &anna.login_key()).await;
         let phone = json!({
-            "client_device_id": "phone-anna", "device_name": "Vaultime Android",
+            "client_device_id": tag("phone-anna"), "device_name": "Vaultime Android",
             "platform": "android", "app_version": "0.8.0",
         });
         let challenge = begun["challenge"].as_str().unwrap();
@@ -934,7 +934,7 @@ mod tests {
             .await;
         assert_eq!(status, StatusCode::CREATED, "{answer}");
         assert_eq!(answer["account"]["username"], "anna");
-        assert_eq!(answer["device"]["client_device_id"], "pc-anna");
+        assert_eq!(answer["device"]["client_device_id"], tag("pc-anna"));
         let access = answer["access_token"].as_str().unwrap().to_owned();
         let (status, devices) = server
             .send(Method::GET, "/v2/devices", Some(&access), None)

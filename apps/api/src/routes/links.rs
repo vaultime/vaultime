@@ -394,7 +394,7 @@ mod tests {
     use sha2::{Digest, Sha256};
     use sqlx::PgPool;
 
-    use crate::testing::{NewAccount, Server, Session, until_held_up};
+    use crate::testing::{NewAccount, Server, Session, tag, until_held_up};
 
     /// The token of a link's QR code and the id the server knows it by.
     fn token(byte: u8) -> (String, String) {
@@ -405,7 +405,7 @@ mod tests {
     fn approval(device: &str, claim: &str) -> Value {
         json!({
             "device": {
-                "client_device_id": device, "device_name": "Vaultime Android",
+                "client_device_id": tag(device), "device_name": "Vaultime Android",
                 "platform": "android", "app_version": "0.8.0", "sealed_name": "0a0b",
             },
             "claim_hash": hex::encode(Sha256::digest(hex::decode(claim).unwrap())),
@@ -483,7 +483,10 @@ mod tests {
         assert_eq!(status, StatusCode::OK, "{answer}");
         assert_eq!(answer["grant"], "cd".repeat(64));
         assert_eq!(answer["session"]["account"]["username"], "anna");
-        assert_eq!(answer["session"]["device"]["client_device_id"], "phone-1");
+        assert_eq!(
+            answer["session"]["device"]["client_device_id"],
+            tag("phone-1")
+        );
         let phone = Session::of(&answer["session"]);
         let (status, devices) = server
             .send(Method::GET, "/v2/devices", Some(&phone.access), None)
@@ -752,7 +755,7 @@ mod tests {
             .execute(&mut *removal)
             .await
             .unwrap();
-        sqlx::query("DELETE FROM cloud_devices WHERE client_device_id = 'laptop'")
+        sqlx::query("DELETE FROM cloud_devices WHERE client_device_id = encode(sha256(convert_to('laptop', 'UTF8')), 'hex')")
             .execute(&mut *removal)
             .await
             .unwrap();

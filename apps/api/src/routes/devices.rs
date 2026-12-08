@@ -8,6 +8,7 @@ use axum::http::{HeaderMap, Method, StatusCode, Uri};
 use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
+use super::tags::device_tag;
 use crate::AppState;
 use crate::auth::DeviceSession;
 use crate::challenges::{Lock, Signed, signed_by_session};
@@ -27,7 +28,7 @@ pub(super) struct NewDevice {
 impl NewDevice {
     pub(super) fn of(payload: &RegisterDeviceRequest) -> AppResult<Self> {
         Ok(Self {
-            client_device_id: trim_required(&payload.client_device_id, "client_device_id")?,
+            client_device_id: device_tag(&payload.client_device_id, "client_device_id")?.to_owned(),
             device_name: trim_required(&payload.device_name, "device_name")?,
             platform: trim_required(&payload.platform, "platform")?,
             app_version: trim_required(&payload.app_version, "app_version")?,
@@ -284,11 +285,11 @@ mod db_tests {
     use uuid::Uuid;
 
     use crate::constants::MAX_DEVICES_PER_ACCOUNT;
-    use crate::testing::{NewAccount, Server, error_of, until_held_up};
+    use crate::testing::{NewAccount, Server, error_of, tag, until_held_up};
 
     fn device(id: &str, name: &str) -> Value {
         json!({
-            "client_device_id": id,
+            "client_device_id": tag(id),
             "device_name": name,
             "platform": "windows",
             "app_version": "0.8.0",
@@ -358,7 +359,7 @@ mod db_tests {
         sqlx::query(
             "INSERT INTO cloud_devices (account_id, client_device_id, device_name, platform,
                  app_version)
-             SELECT a.id, 'pc-' || n, 'PC', 'windows', '0.8.0'
+             SELECT a.id, encode(sha256(convert_to('pc-' || n, 'UTF8')), 'hex'), 'PC', 'windows', '0.8.0'
              FROM cloud_accounts a, generate_series(1, $1 - 1) AS n",
         )
         .bind(MAX_DEVICES_PER_ACCOUNT)
@@ -399,7 +400,7 @@ mod db_tests {
         let anna = NewAccount::new("anna");
         let pc = server.sign_up_device(&anna).await;
         let renamed = json!({
-            "client_device_id": "ignored", "device_name": "Vaultime Linux Desktop",
+            "client_device_id": tag("ignored"), "device_name": "Vaultime Linux Desktop",
             "platform": "linux", "app_version": "0.8.1", "sealed_name": "aa55",
         });
         let (status, _) = server
@@ -429,7 +430,7 @@ mod db_tests {
             (&row["sealed_name"], &row["app_version"], &row["platform"]),
             (&json!("aa55"), &json!("0.8.1"), &json!("linux"))
         );
-        assert_ne!(row["client_device_id"], "ignored");
+        assert_ne!(row["client_device_id"], tag("ignored"));
     }
 
     #[sqlx::test]
@@ -445,7 +446,7 @@ mod db_tests {
             .as_array()
             .unwrap()
             .iter()
-            .find(|row| row["client_device_id"] == "phone-anna");
+            .find(|row| row["client_device_id"] == tag("phone-anna"));
         let path = format!("/v2/devices/{}", phone_id.unwrap()["id"].as_str().unwrap());
 
         let (status, _) = server
@@ -477,7 +478,7 @@ mod db_tests {
         let pc = server.sign_up_device(&anna).await;
         server.add_device(&anna, "phone-anna").await;
         let phone: Uuid = sqlx::query_scalar(
-            "SELECT id FROM cloud_devices WHERE client_device_id = 'phone-anna'",
+            "SELECT id FROM cloud_devices WHERE client_device_id = encode(sha256(convert_to('phone-anna', 'UTF8')), 'hex')",
         )
         .fetch_one(&db)
         .await
@@ -529,7 +530,7 @@ mod db_tests {
         let desk = server.sign_up_device(&anna).await.access;
         let laptop = server.add_device(&anna, "laptop").await.access;
         let desk_id: Uuid =
-            sqlx::query_scalar("SELECT id FROM cloud_devices WHERE client_device_id <> 'laptop'")
+            sqlx::query_scalar("SELECT id FROM cloud_devices WHERE client_device_id <> encode(sha256(convert_to('laptop', 'UTF8')), 'hex')")
                 .fetch_one(&db)
                 .await
                 .unwrap();
@@ -544,7 +545,7 @@ mod db_tests {
             .execute(&mut *removal)
             .await
             .unwrap();
-        sqlx::query("DELETE FROM cloud_devices WHERE client_device_id = 'laptop'")
+        sqlx::query("DELETE FROM cloud_devices WHERE client_device_id = encode(sha256(convert_to('laptop', 'UTF8')), 'hex')")
             .execute(&mut *removal)
             .await
             .unwrap();
@@ -586,7 +587,7 @@ mod db_tests {
                 .execute(&mut *removal)
                 .await
                 .unwrap();
-            sqlx::query("DELETE FROM cloud_devices WHERE client_device_id = 'laptop'")
+            sqlx::query("DELETE FROM cloud_devices WHERE client_device_id = encode(sha256(convert_to('laptop', 'UTF8')), 'hex')")
                 .execute(&mut *removal)
                 .await
                 .unwrap();

@@ -6,7 +6,9 @@
 //! meaningless to the server. Apps before named them by their ids, which
 //! for installs from before the device id file are their host names, so a
 //! device moves what the server filed under the ids it knows to their tags,
-//! at a request the account signs. The server cannot make tags itself.
+//! at a request the account signs. The server cannot make tags itself. It
+//! takes a device only by its tag, so an app that still sends ids fails
+//! with a message to update it.
 
 use axum::body::Bytes;
 use axum::extract::State;
@@ -31,6 +33,20 @@ pub(super) fn is_tag(text: &str) -> bool {
         && text
             .bytes()
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
+/// `raw` as a device's tag, or a refusal of an id that names `field`, as
+/// an older app sends it.
+pub(super) fn device_tag<'a>(raw: &'a str, field: &str) -> AppResult<&'a str> {
+    let tag = raw.trim();
+    if is_tag(tag) {
+        Ok(tag)
+    } else {
+        Err(AppError::bad_request(format!(
+            "{field} is not a tag. Update Vaultime: this server takes devices only by the \
+             tags newer versions make of their ids"
+        )))
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -59,12 +75,7 @@ impl Move {
         if is_tag(device_id) {
             return Err(AppError::bad_request("device_id is a tag already"));
         }
-        let tag = request.tag.trim();
-        if !is_tag(tag) {
-            return Err(AppError::bad_request(
-                "a tag is an HMAC-SHA256 in lowercase hex",
-            ));
-        }
+        let tag = device_tag(&request.tag, "tag")?;
         Ok(Self {
             device_id: device_id.to_owned(),
             tag: tag.to_owned(),
@@ -279,7 +290,7 @@ mod db_tests {
     use serde_json::{Value, json};
     use sqlx::PgPool;
 
-    use crate::testing::{NewAccount, Server};
+    use crate::testing::{NewAccount, Server, error_of, tag as tag_of};
 
     fn tag(n: u8) -> String {
         format!("{n:02x}").repeat(32)
@@ -293,10 +304,57 @@ mod db_tests {
         json!({ "tags": tags })
     }
 
+    /// Files what the server holds under the tag of `name` under `name`, as
+    /// an app from before tags left it.
+    async fn in_the_clear(server: &Server, name: &str) {
+        for sql in [
+            "UPDATE cloud_ledger_keys SET ledger_device_id = $2 WHERE ledger_device_id = $1",
+            "UPDATE cloud_writers SET ledger_device_id = $2 WHERE ledger_device_id = $1",
+            "UPDATE cloud_devices SET client_device_id = $2 WHERE client_device_id = $1",
+            "UPDATE cloud_backups
+             SET metadata_json = jsonb_set(metadata_json, '{source_device_id}', to_jsonb($2::TEXT))
+             WHERE metadata_json->>'source_device_id' = $1",
+        ] {
+            sqlx::query(sql)
+                .bind(tag_of(name))
+                .bind(name)
+                .execute(&server.db)
+                .await
+                .unwrap();
+        }
+    }
+
     async fn get(server: &Server, token: &str, path: &str) -> Value {
         let (status, answer) = server.send(Method::GET, path, Some(token), None).await;
         assert_eq!(status, StatusCode::OK, "{answer}");
         answer
+    }
+
+    #[sqlx::test]
+    async fn clear_id_asks_to_update(db: PgPool) {
+        let server = Server::new(db);
+        let anna = NewAccount::new("anna");
+        let desk = server.sign_up_device(&anna).await.access;
+        let device = json!({
+            "client_device_id": "KIMS-PC", "device_name": "Vaultime Windows Desktop",
+            "platform": "windows", "app_version": "0.8.0",
+        });
+        let (status, answer) = server.register_device(&anna, &device).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert!(error_of(&answer).1.contains("Update Vaultime"), "{answer}");
+        let mut pc = server.pc(&anna, "kims-pc").await;
+        pc.names_itself("KIMS-PC");
+        let (status, answer) = server
+            .change(
+                &anna,
+                &desk,
+                Method::POST,
+                "/v2/writers",
+                &pc.registration(),
+            )
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert!(error_of(&answer).1.contains("Update Vaultime"), "{answer}");
     }
 
     #[sqlx::test]
@@ -308,6 +366,8 @@ mod db_tests {
         let backup = server.back_up(&anna, &desk, &mut pc, b"one").await;
         let mut other = server.pc(&anna, "deck").await;
         server.back_up(&anna, &desk, &mut other, b"two").await;
+        in_the_clear(&server, "kims-pc").await;
+        in_the_clear(&server, "pc-anna").await;
 
         // A token alone moves nothing.
         let body = moves(&[("kims-pc", tag(1)), ("pc-anna", tag(2))]);
@@ -327,10 +387,18 @@ mod db_tests {
             .iter()
             .map(|writer| writer["ledger_device_id"].as_str().unwrap())
             .collect();
-        assert_eq!(named, [tag(1).as_str(), "deck"]);
+        let deck = tag_of("deck");
+        let mut expected = [tag(1), deck];
+        expected.sort();
+        assert_eq!(named, expected);
         let keys = get(&server, &desk, "/v2/ledger-keys").await;
-        assert_eq!(keys[0]["ledger_device_id"], tag(1));
-        assert_eq!(keys[0]["public_keys"], json!([pc.writer_key()]));
+        let moved = keys
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|pc| pc["ledger_device_id"] == tag(1))
+            .unwrap();
+        assert_eq!(moved["public_keys"], json!([pc.writer_key()]));
         let listed = get(&server, &desk, &format!("/v2/backups/{backup}")).await;
         assert_eq!(listed["metadata_json"]["source_device_id"], tag(1));
         let devices = get(&server, &desk, "/v2/devices").await;
@@ -346,16 +414,18 @@ mod db_tests {
         let server = Server::with(db, |config| config.min_backup_interval_secs = 0);
         let anna = NewAccount::new("anna");
         let first = server.sign_up_device(&anna).await;
-        // The same PC signed in again as its tag, and registered its key anew.
-        let again = server.add_device(&anna, &tag(1)).await.access;
         let mut clear = server.pc(&anna, "pc-anna").await;
         server
             .back_up(&anna, &first.access, &mut clear, b"old")
             .await;
-        let mut tagged = server.pc(&anna, &tag(1)).await;
+        in_the_clear(&server, "pc-anna").await;
+        // The same PC signed in again as its tag, and registered its key anew.
+        let again = server.add_device(&anna, "pc-anna").await.access;
+        let mut tagged = server.pc(&anna, "pc-anna set up again").await;
+        tagged.names_itself(&tag_of("pc-anna"));
         server.register_pc(&anna, &again, &mut tagged).await;
 
-        let body = moves(&[("pc-anna", tag(1))]);
+        let body = moves(&[("pc-anna", tag_of("pc-anna"))]);
         let (status, answer) = server
             .change(&anna, &again, Method::POST, "/v2/tags", &body)
             .await;
@@ -374,7 +444,7 @@ mod db_tests {
         // session goes on with it.
         let devices = get(&server, &again, "/v2/devices").await;
         assert_eq!(devices.as_array().unwrap().len(), 1);
-        assert_eq!(devices[0]["client_device_id"], tag(1));
+        assert_eq!(devices[0]["client_device_id"], tag_of("pc-anna"));
         let body = json!({ "refresh_token": first.refresh });
         let (status, answer) = server
             .send(Method::POST, "/v2/auth/refresh", None, Some(body))

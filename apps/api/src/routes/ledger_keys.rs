@@ -39,7 +39,7 @@ mod db_tests {
     use serde_json::json;
     use sqlx::PgPool;
 
-    use crate::testing::{NewAccount, Server};
+    use crate::testing::{NewAccount, Server, tag};
 
     #[sqlx::test]
     async fn lists_keys_per_pc(db: PgPool) {
@@ -55,7 +55,7 @@ mod db_tests {
         // The PC set up again writes with another key, and the first stays.
         let other = server.pc(&anna, "pc-a set up again").await.writer_key();
         let moved = json!({
-            "ledger_device_id": "pc-a", "writer_key": other,
+            "ledger_device_id": tag("pc-a"), "writer_key": other,
             "head_sequence": 1, "head_hash": "cd".repeat(32),
         });
         let (status, _) = server
@@ -67,13 +67,20 @@ mod db_tests {
             .send(Method::GET, "/v2/ledger-keys", Some(&desk), None)
             .await;
         assert_eq!(status, StatusCode::OK);
-        assert_eq!(list[0]["ledger_device_id"], "pc-a");
-        let mut keys: Vec<String> = serde_json::from_value(list[0]["public_keys"].clone()).unwrap();
+        let of = |name: &str| {
+            list.as_array()
+                .unwrap()
+                .iter()
+                .find(|pc| pc["ledger_device_id"] == tag(name))
+                .unwrap()["public_keys"]
+                .clone()
+        };
+        let mut keys: Vec<String> = serde_json::from_value(of("pc-a")).unwrap();
         keys.sort();
         let mut expected = vec![a.writer_key(), other];
         expected.sort();
         assert_eq!(keys, expected);
-        assert_eq!(list[1]["public_keys"], json!([b.writer_key()]));
+        assert_eq!(of("pc-b"), json!([b.writer_key()]));
 
         let ben = server.sign_up_device(&NewAccount::new("ben")).await.access;
         let (_, list) = server
