@@ -16,9 +16,10 @@ use uuid::Uuid;
 
 use crate::config::Config;
 use crate::constants::{
-    AUTH_REQUESTS_PER_WINDOW_PER_CLIENT, LINK_REQUESTS_PER_WINDOW_PER_CLIENT,
-    LOGIN_FAILURES_PER_DAY_PER_NAME_AND_CLIENT, LOGIN_FAILURES_PER_WINDOW_PER_NAME_AND_CLIENT,
-    RATE_LIMIT_MAX_KEYS, RATE_WINDOW_SECS, SIGN_IN_FAILURES_FORGOTTEN_SECS, UPLOAD_LOCK_WAIT_SECS,
+    AUTH_REQUESTS_PER_WINDOW_PER_CLIENT, CHALLENGES_PER_WINDOW_PER_SESSION,
+    LINK_REQUESTS_PER_WINDOW_PER_CLIENT, LOGIN_FAILURES_PER_DAY_PER_NAME_AND_CLIENT,
+    LOGIN_FAILURES_PER_WINDOW_PER_NAME_AND_CLIENT, RATE_LIMIT_MAX_KEYS, RATE_WINDOW_SECS,
+    SIGN_IN_FAILURES_FORGOTTEN_SECS, UPLOAD_LOCK_WAIT_SECS,
 };
 use crate::error::{AppError, AppResult};
 
@@ -30,6 +31,8 @@ pub struct Limits {
     /// the sign-ins, so a phone asking every few seconds holds up no
     /// sign-in of the PC beside it.
     pub links_by_client: RateLimiter,
+    /// Challenges for changes per session, by its family of refresh tokens.
+    pub challenges_by_session: RateLimiter,
     /// Sign-in tries per account name from one client address, a quick
     /// stop before the wait per name that `failures.rs` keeps.
     sign_ins_by_name_and_client: RateLimiter,
@@ -44,6 +47,7 @@ impl Limits {
         Self {
             auth_by_client: RateLimiter::new(window, AUTH_REQUESTS_PER_WINDOW_PER_CLIENT),
             links_by_client: RateLimiter::new(window, LINK_REQUESTS_PER_WINDOW_PER_CLIENT),
+            challenges_by_session: RateLimiter::new(window, CHALLENGES_PER_WINDOW_PER_SESSION),
             sign_ins_by_name_and_client: RateLimiter::new(
                 window,
                 LOGIN_FAILURES_PER_WINDOW_PER_NAME_AND_CLIENT,
@@ -96,6 +100,7 @@ impl Limits {
         for limiter in [
             &self.auth_by_client,
             &self.links_by_client,
+            &self.challenges_by_session,
             &self.sign_ins_by_name_and_client,
             &self.daily_sign_ins_by_name_and_client,
         ] {

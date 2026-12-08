@@ -59,9 +59,15 @@ pub const MAX_WRAP_HEX_CHARS: usize = 512;
 pub const SIGN_IN_VERSION: u32 = 2;
 /// Random bytes in a challenge the account's signing key signs.
 pub const CHALLENGE_BYTES: usize = 32;
-/// Open challenges one account keeps for each use. A new one ends the
-/// oldest beyond that, so no session fills the table.
+/// Open sign-in and recovery challenges one account keeps of each. A new
+/// one ends the oldest beyond that, so the table stays small.
 pub const MAX_OPEN_CHALLENGES_PER_ACCOUNT: i64 = 16;
+/// Open challenges for changes one session keeps. A new one ends the
+/// session's oldest beyond that, never another session's.
+pub const MAX_OPEN_CHALLENGES_PER_SESSION: i64 = 16;
+/// Challenges for changes one session may ask for per rate window. Each
+/// signed change takes one, as each backup deleted on the Cloud page does.
+pub const CHALLENGES_PER_WINDOW_PER_SESSION: u32 = 60;
 /// How long a challenge may be used, in seconds.
 pub const CHALLENGE_TTL_SECS: i64 = 5 * 60;
 /// Fewest characters in a new username. The desktop pages check the same

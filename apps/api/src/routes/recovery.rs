@@ -18,7 +18,9 @@ use uuid::Uuid;
 use super::links;
 use crate::AppState;
 use crate::auth::DeviceSession;
-use crate::challenges::{Purpose, end_all, issue, signed_by_account, signed_by_session};
+use crate::challenges::{
+    Purpose, end_all, issue, issue_for_session, signed_by_account, signed_by_session,
+};
 use crate::error::{AppError, AppResult};
 use crate::failures;
 use crate::keys::{LoginKind, check_wrap, login_hash, same_hash, sign_in_name};
@@ -32,7 +34,7 @@ pub async fn challenge(
     session: DeviceSession,
     State(state): State<AppState>,
 ) -> AppResult<Json<ChallengeResponse>> {
-    let challenge = issue(&state.db, session.account_id, Purpose::Change).await?;
+    let challenge = issue_for_session(&state, &session).await?;
     Ok(Json(ChallengeResponse { challenge }))
 }
 
@@ -224,7 +226,8 @@ mod tests {
     use uuid::Uuid;
 
     use crate::constants::{
-        LOGIN_FAILURES_PER_WINDOW_PER_NAME_AND_CLIENT, MAX_OPEN_CHALLENGES_PER_ACCOUNT,
+        CHALLENGES_PER_WINDOW_PER_SESSION, LOGIN_FAILURES_PER_WINDOW_PER_NAME_AND_CLIENT,
+        MAX_OPEN_CHALLENGES_PER_SESSION,
     };
     use crate::testing::{NewAccount, Server, error_of};
 
@@ -605,32 +608,38 @@ mod tests {
         assert!(revoked);
     }
 
+    /// What a device sends to describe itself, a change that leaves the keys.
+    fn description() -> Value {
+        json!({
+            "client_device_id": "pc", "device_name": "PC",
+            "platform": "windows", "app_version": "0.8.0",
+        })
+    }
+
     #[sqlx::test]
-    async fn an_account_keeps_a_limited_number_of_open_challenges(db: PgPool) {
+    async fn open_challenges_per_session(db: PgPool) {
         let server = Server::new(db);
-        let anna = NewAccount::new("anna");
-        let desk = server.sign_up_device(&anna).await.access;
+        let (anna, desk) = signed_up(&server, "anna").await;
+        let laptop = server.add_device(&anna, "laptop").await.access;
         server.log_in("anna", &anna.login_key()).await;
+        let (stolen, kept) = (
+            server.challenge(&laptop).await,
+            server.challenge(&laptop).await,
+        );
         let mut challenges = Vec::new();
-        for _ in 0..=MAX_OPEN_CHALLENGES_PER_ACCOUNT {
-            let (_, answer) = server
-                .send(Method::GET, "/v2/account/challenge", Some(&desk), None)
-                .await;
-            challenges.push(answer["challenge"].as_str().unwrap().to_owned());
+        for _ in 0..=MAX_OPEN_CHALLENGES_PER_SESSION {
+            challenges.push(server.challenge(&desk).await);
         }
-        let body = json!({
-            "recovery_login_key": NewAccount::new("other").recovery_login_key(),
-            "recovery_wrap": "dd".repeat(72),
-        });
-        let send = |challenge: &str| {
-            let signature = anna.sign_change(challenge, "POST", "/v2/account/recovery", &body);
-            let (server, desk, body) = (&server, desk.clone(), body.clone());
+        let send = |token: &str, challenge: &str| {
+            let body = description();
+            let signature = anna.sign_change(challenge, "POST", "/v2/devices/current", &body);
+            let (server, token) = (&server, token.to_owned());
             async move {
                 server
                     .send_signed(
                         Method::POST,
-                        "/v2/account/recovery",
-                        Some(&desk),
+                        "/v2/devices/current",
+                        Some(&token),
                         &body,
                         signature,
                     )
@@ -638,22 +647,44 @@ mod tests {
                     .0
             }
         };
-        // Challenges for changes never push out a sign-in's.
+        // Challenges for changes never push out a sign-in's or another
+        // session's.
         let open: Vec<(String, i64)> = sqlx::query_as(
             "SELECT purpose, COUNT(*) FROM cloud_challenges GROUP BY purpose ORDER BY purpose",
         )
         .fetch_all(&server.db)
         .await
         .unwrap();
-        let expected = [("change", MAX_OPEN_CHALLENGES_PER_ACCOUNT), ("sign_in", 1)];
+        let expected = [
+            ("change", MAX_OPEN_CHALLENGES_PER_SESSION + 2),
+            ("sign_in", 1),
+        ];
         assert_eq!(
             open,
             expected.map(|(purpose, count)| (purpose.to_owned(), count))
         );
-        assert_eq!(send(&challenges[0]).await, StatusCode::FORBIDDEN);
+        assert_eq!(send(&desk, &challenges[0]).await, StatusCode::FORBIDDEN);
         assert_eq!(
-            send(challenges.last().unwrap()).await,
+            send(&desk, challenges.last().unwrap()).await,
             StatusCode::NO_CONTENT
         );
+        // A challenge serves only the session that asked for it.
+        assert_eq!(send(&desk, &stolen).await, StatusCode::FORBIDDEN);
+        assert_eq!(send(&laptop, &kept).await, StatusCode::NO_CONTENT);
+    }
+
+    #[sqlx::test]
+    async fn challenges_per_session_limited(db: PgPool) {
+        let server = Server::new(db);
+        let (anna, desk) = signed_up(&server, "anna").await;
+        let laptop = server.add_device(&anna, "laptop").await.access;
+        for _ in 0..CHALLENGES_PER_WINDOW_PER_SESSION {
+            server.challenge(&desk).await;
+        }
+        let (status, _) = server
+            .send(Method::GET, "/v2/account/challenge", Some(&desk), None)
+            .await;
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+        server.challenge(&laptop).await;
     }
 }

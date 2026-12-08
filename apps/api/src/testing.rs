@@ -486,14 +486,19 @@ impl Server {
         path: &str,
         body: &Value,
     ) -> (StatusCode, Value) {
+        let challenge = self.challenge(token).await;
+        let signature = account.sign_change(&challenge, method.as_str(), path, body);
+        self.send_signed(method, path, Some(token), body, signature)
+            .await
+    }
+
+    /// A challenge for a change the device of `token` signs.
+    pub async fn challenge(&self, token: &str) -> String {
         let (status, answer) = self
             .send(Method::GET, "/v2/account/challenge", Some(token), None)
             .await;
         assert_eq!(status, StatusCode::OK, "{answer}");
-        let challenge = answer["challenge"].as_str().unwrap();
-        let signature = account.sign_change(challenge, method.as_str(), path, body);
-        self.send_signed(method, path, Some(token), body, signature)
-            .await
+        answer["challenge"].as_str().unwrap().to_owned()
     }
 
     /// Deletes `path` from the device of `token`, signed by `account` over a
@@ -504,18 +509,14 @@ impl Server {
         token: &str,
         path: &str,
     ) -> (StatusCode, Value) {
-        let (status, answer) = self
-            .send(Method::GET, "/v2/account/challenge", Some(token), None)
-            .await;
-        assert_eq!(status, StatusCode::OK, "{answer}");
-        let challenge = answer["challenge"].as_str().unwrap();
+        let challenge = self.challenge(token).await;
         let request = Request::builder()
             .method(Method::DELETE)
             .uri(path)
             .header(header::AUTHORIZATION, format!("Bearer {token}"))
             .header(
                 "vaultime-signature",
-                account.sign_bytes(challenge, "DELETE", path, b""),
+                account.sign_bytes(&challenge, "DELETE", path, b""),
             )
             .body(Body::empty())
             .unwrap();
