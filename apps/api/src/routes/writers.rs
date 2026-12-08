@@ -30,7 +30,7 @@ use uuid::Uuid;
 use super::devices::lock_account;
 use crate::AppState;
 use crate::auth::DeviceSession;
-use crate::challenges::signed_by_session;
+use crate::challenges::{Lock, signed_by_session};
 use crate::constants::{
     MAX_DEVICE_FIELD_CHARS, MAX_LEDGER_KEYS_PER_PC, MAX_LEDGER_PCS_PER_ACCOUNT,
 };
@@ -215,12 +215,13 @@ pub async fn move_writer(
 ) -> AppResult<StatusCode> {
     let request: MoveWriterRequest = serde_json::from_slice(&body)
         .map_err(|error| AppError::bad_request(format!("the request is not a move: {error}")))?;
-    signed_by_session(&state.db, &session, &headers, (&method, &uri), &body).await?;
+    let signed = signed_by_session(&state.db, &session, &headers, (&method, &uri), &body).await?;
     let pc = pc_name(&request.ledger_device_id)?;
     let (writer_key, _) = writer_key(&request.writer_key)?;
     let head = Entry::of(request.head_sequence, request.head_hash.trim())?;
 
     let mut tx = state.db.begin().await?;
+    signed.hold(&mut tx, Lock::Share).await?;
     lock_account(&mut tx, "writers", session.account_id).await?;
     make_room_for_pc(&mut tx, session.account_id, pc).await?;
     make_room_for_key(&mut tx, session.account_id, pc, &writer_key).await?;

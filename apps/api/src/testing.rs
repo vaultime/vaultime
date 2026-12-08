@@ -492,6 +492,32 @@ impl Server {
             .await
     }
 
+    /// Sends a signed request with an empty body, as a delete is.
+    pub async fn send_signed_bytes(
+        &self,
+        method: Method,
+        path: &str,
+        token: &str,
+        signature: String,
+    ) -> (StatusCode, Value) {
+        let request = Request::builder()
+            .method(method)
+            .uri(path)
+            .header(header::AUTHORIZATION, format!("Bearer {token}"))
+            .header("vaultime-signature", signature)
+            .body(Body::empty())
+            .unwrap();
+        let response = self.router.clone().oneshot(request).await.unwrap();
+        let status = response.status();
+        let bytes = to_bytes(response.into_body(), MAX_ANSWER_BYTES)
+            .await
+            .unwrap();
+        (
+            status,
+            serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+        )
+    }
+
     /// A challenge for a change the device of `token` signs.
     pub async fn challenge(&self, token: &str) -> String {
         let (status, answer) = self
@@ -510,25 +536,9 @@ impl Server {
         path: &str,
     ) -> (StatusCode, Value) {
         let challenge = self.challenge(token).await;
-        let request = Request::builder()
-            .method(Method::DELETE)
-            .uri(path)
-            .header(header::AUTHORIZATION, format!("Bearer {token}"))
-            .header(
-                "vaultime-signature",
-                account.sign_bytes(&challenge, "DELETE", path, b""),
-            )
-            .body(Body::empty())
-            .unwrap();
-        let response = self.router.clone().oneshot(request).await.unwrap();
-        let status = response.status();
-        let bytes = to_bytes(response.into_body(), MAX_ANSWER_BYTES)
+        let signature = account.sign_bytes(&challenge, "DELETE", path, b"");
+        self.send_signed_bytes(Method::DELETE, path, token, signature)
             .await
-            .unwrap();
-        (
-            status,
-            serde_json::from_slice(&bytes).unwrap_or(Value::Null),
-        )
     }
 
     pub async fn log_in(&self, username: &str, login_key: &str) -> (StatusCode, Value) {

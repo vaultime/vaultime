@@ -26,7 +26,7 @@ use super::accounts::open_session_family;
 use super::devices::{NewDevice, has_room_for};
 use crate::AppState;
 use crate::auth::DeviceSession;
-use crate::challenges::signed_by_session;
+use crate::challenges::{Lock, signed_by_session};
 use crate::constants::{
     LINK_LIFETIME_SECS, LINK_SECRET_HEX_CHARS, MAX_LINK_GRANT_HEX_CHARS, MAX_LINK_REQUEST_HEX_CHARS,
 };
@@ -124,9 +124,10 @@ pub async fn approve(
     let device = NewDevice::of(&payload.device)?;
     let claim_hash = secret_hex(&payload.claim_hash, "claim_hash")?;
     let grant = sealed_hex(&payload.grant, MAX_LINK_GRANT_HEX_CHARS, "grant")?;
-    signed_by_session(&state.db, &session, &headers, (&method, &uri), &body).await?;
+    let signed = signed_by_session(&state.db, &session, &headers, (&method, &uri), &body).await?;
 
     let mut tx = state.db.begin().await?;
+    signed.hold(&mut tx, Lock::Share).await?;
     let own =
         sqlx::query_scalar::<_, String>("SELECT client_device_id FROM cloud_devices WHERE id = $1")
             .bind(session.device_id)
@@ -393,7 +394,7 @@ mod tests {
     use sha2::{Digest, Sha256};
     use sqlx::PgPool;
 
-    use crate::testing::{NewAccount, Server, Session};
+    use crate::testing::{NewAccount, Server, Session, until_held_up};
 
     /// The token of a link's QR code and the id the server knows it by.
     fn token(byte: u8) -> (String, String) {
@@ -715,5 +716,47 @@ mod tests {
             join(&server, "not a token", &request).await.0,
             StatusCode::BAD_REQUEST
         );
+    }
+
+    #[sqlx::test]
+    async fn removed_device_lets_no_phone(db: PgPool) {
+        let server = Server::new(db.clone());
+        let anna = NewAccount::new("anna");
+        let pc = server.sign_up_device(&anna).await;
+        let laptop = server.add_device(&anna, "laptop").await;
+        let (token, id) = token(1);
+        open(&server, &pc, &id).await;
+        assert_eq!(
+            join(&server, &token, &"ab".repeat(80)).await.0,
+            StatusCode::OK
+        );
+        let secret = "22".repeat(32);
+        assert_eq!(
+            claim(&server, &token, &secret).await.0,
+            StatusCode::ACCEPTED
+        );
+
+        // The laptop lets the phone in while its removal holds the account.
+        let path = format!("/v2/links/{id}/approve");
+        let body = approval("phone-1", &secret);
+        let challenge = server.challenge(&laptop.access).await;
+        let signature = anna.sign_change(&challenge, "POST", &path, &body);
+        let mut removal = db.begin().await.unwrap();
+        sqlx::query("SELECT 1 FROM cloud_accounts FOR NO KEY UPDATE")
+            .execute(&mut *removal)
+            .await
+            .unwrap();
+        sqlx::query("DELETE FROM cloud_devices WHERE client_device_id = 'laptop'")
+            .execute(&mut *removal)
+            .await
+            .unwrap();
+        let late = server.send_signed(Method::POST, &path, Some(&laptop.access), &body, signature);
+        let commit = async {
+            until_held_up(&db).await;
+            removal.commit().await.unwrap();
+        };
+        let ((status, answer), ()) = tokio::join!(late, commit);
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{answer}");
+        assert_eq!(link_state(&server, &pc, &id).await.1["state"], "joined");
     }
 }

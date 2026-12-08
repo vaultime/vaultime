@@ -203,6 +203,7 @@ pub async fn end_all<'e>(db: impl PgExecutor<'e>, account_id: Uuid) -> AppResult
 
 /// A request the account signed over a challenge that is now used up. It
 /// counts only once `hold` passed in the transaction that makes the change.
+#[must_use = "a signed request counts only once held"]
 pub struct Signed {
     pub account_id: Uuid,
     generation: i64,

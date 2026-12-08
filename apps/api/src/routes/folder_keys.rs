@@ -18,7 +18,7 @@ use axum::http::{HeaderMap, Method, StatusCode, Uri};
 
 use crate::AppState;
 use crate::auth::DeviceSession;
-use crate::challenges::signed_by_session;
+use crate::challenges::{Lock, signed_by_session};
 use crate::constants::{
     FOLDER_ID_HEX_CHARS, FOLDER_KEY_CHECK_HEX_CHARS, MAX_FOLDER_KEYS_PER_ACCOUNT,
     MAX_SEALED_FOLDER_KEY_HEX_CHARS,
@@ -82,10 +82,11 @@ pub async fn put(
     {
         return Err(AppError::bad_request("sealed_key must be hex"));
     }
-    signed_by_session(&state.db, &session, &headers, (&method, &uri), &body).await?;
+    let signed = signed_by_session(&state.db, &session, &headers, (&method, &uri), &body).await?;
 
     // One change at a time per account, so the limit and the order hold.
     let mut tx = state.db.begin().await?;
+    signed.hold(&mut tx, Lock::Share).await?;
     super::devices::lock_account(&mut tx, "folder-keys", session.account_id).await?;
     let (kept, kept_check, folders) = sqlx::query_as::<_, (Option<i64>, Option<String>, i64)>(
         "SELECT
@@ -160,10 +161,11 @@ pub async fn delete(
     if !is_hex(&request.key_check, FOLDER_KEY_CHECK_HEX_CHARS) {
         return Err(AppError::bad_request("key_check must be 16 bytes as hex"));
     }
-    signed_by_session(&state.db, &session, &headers, (&method, &uri), &body).await?;
+    let signed = signed_by_session(&state.db, &session, &headers, (&method, &uri), &body).await?;
 
     // Under the lock of the account's changes, as a copy that goes in.
     let mut tx = state.db.begin().await?;
+    signed.hold(&mut tx, Lock::Share).await?;
     super::devices::lock_account(&mut tx, "folder-keys", session.account_id).await?;
     let removed = sqlx::query(
         "DELETE FROM cloud_folder_keys WHERE account_id = $1 AND folder_id = $2 AND key_check = $3",

@@ -10,7 +10,7 @@ use uuid::Uuid;
 
 use crate::AppState;
 use crate::auth::DeviceSession;
-use crate::challenges::signed_by_session;
+use crate::challenges::{Lock, Signed, signed_by_session};
 use crate::constants::{MAX_DEVICE_FIELD_CHARS, MAX_DEVICES_PER_ACCOUNT, MAX_SEALED_NAME_CHARS};
 use crate::error::{AppError, AppResult};
 use crate::models::{DeviceResponse, RegisterDeviceRequest};
@@ -124,8 +124,8 @@ pub async fn remove_signed(
     headers: HeaderMap,
     body: Bytes,
 ) -> AppResult<StatusCode> {
-    signed_by_session(&state.db, &session, &headers, (&method, &uri), &body).await?;
-    remove_row(&state.db, session.account_id, device_id).await
+    let signed = signed_by_session(&state.db, &session, &headers, (&method, &uri), &body).await?;
+    remove_row(&state.db, &signed, device_id).await
 }
 
 /// Updates the name, system and version of the device a session belongs
@@ -142,7 +142,9 @@ pub async fn describe_current(
     let request: RegisterDeviceRequest = serde_json::from_slice(&body)
         .map_err(|error| AppError::bad_request(format!("the request is not a device: {error}")))?;
     let device = NewDevice::of(&request)?;
-    signed_by_session(&state.db, &session, &headers, (&method, &uri), &body).await?;
+    let signed = signed_by_session(&state.db, &session, &headers, (&method, &uri), &body).await?;
+    let mut tx = state.db.begin().await?;
+    signed.hold(&mut tx, Lock::Share).await?;
     let updated = sqlx::query(
         "UPDATE cloud_devices
          SET device_name = $1, platform = $2, app_version = $3, sealed_name = $4,
@@ -155,24 +157,23 @@ pub async fn describe_current(
     .bind(device.sealed_name)
     .bind(session.device_id)
     .bind(session.account_id)
-    .execute(&state.db)
+    .execute(&mut *tx)
     .await?
     .rows_affected();
     if updated == 0 {
         return Err(AppError::not_found("device not found"));
     }
+    tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
 /// Takes the account, then the links, then the device with its sessions, in
 /// the order a refresh, a claim and a new link take them, so none of them
 /// deadlocks with it.
-async fn remove_row(db: &PgPool, account_id: Uuid, device_id: Uuid) -> AppResult<StatusCode> {
+async fn remove_row(db: &PgPool, signed: &Signed, device_id: Uuid) -> AppResult<StatusCode> {
+    let account_id = signed.account_id;
     let mut tx = db.begin().await?;
-    sqlx::query("SELECT 1 FROM cloud_accounts WHERE id = $1 FOR NO KEY UPDATE")
-        .bind(account_id)
-        .execute(&mut *tx)
-        .await?;
+    signed.hold(&mut tx, Lock::NoKeyUpdate).await?;
     super::links::end_all(&mut *tx, account_id).await?;
     let removed = sqlx::query("DELETE FROM cloud_devices WHERE id = $1 AND account_id = $2")
         .bind(device_id)
@@ -283,7 +284,7 @@ mod db_tests {
     use uuid::Uuid;
 
     use crate::constants::MAX_DEVICES_PER_ACCOUNT;
-    use crate::testing::{NewAccount, Server, error_of};
+    use crate::testing::{NewAccount, Server, error_of, until_held_up};
 
     fn device(id: &str, name: &str) -> Value {
         json!({
@@ -519,5 +520,108 @@ mod db_tests {
                 .await
                 .unwrap();
         assert_eq!(left, 0, "the renewed token went with the device");
+    }
+
+    #[sqlx::test]
+    async fn mutual_removal_removes_one(db: PgPool) {
+        let server = Server::new(db.clone());
+        let anna = NewAccount::new("anna");
+        let desk = server.sign_up_device(&anna).await.access;
+        let laptop = server.add_device(&anna, "laptop").await.access;
+        let desk_id: Uuid =
+            sqlx::query_scalar("SELECT id FROM cloud_devices WHERE client_device_id <> 'laptop'")
+                .fetch_one(&db)
+                .await
+                .unwrap();
+
+        // The laptop removes the desk while the desk's removal of the laptop
+        // holds the account.
+        let path = format!("/v2/devices/{desk_id}");
+        let challenge = server.challenge(&laptop).await;
+        let signature = anna.sign_bytes(&challenge, "DELETE", &path, b"");
+        let mut removal = db.begin().await.unwrap();
+        sqlx::query("SELECT 1 FROM cloud_accounts FOR NO KEY UPDATE")
+            .execute(&mut *removal)
+            .await
+            .unwrap();
+        sqlx::query("DELETE FROM cloud_devices WHERE client_device_id = 'laptop'")
+            .execute(&mut *removal)
+            .await
+            .unwrap();
+        let late = server.send_signed_bytes(Method::DELETE, &path, &laptop, signature);
+        let commit = async {
+            until_held_up(&db).await;
+            removal.commit().await.unwrap();
+        };
+        let ((status, answer), ()) = tokio::join!(late, commit);
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{answer}");
+        let (status, _) = server
+            .send(Method::GET, "/v2/devices", Some(&desk), None)
+            .await;
+        assert_eq!(status, StatusCode::OK, "the desk stayed");
+    }
+
+    #[sqlx::test]
+    async fn removed_device_signs_nothing(db: PgPool) {
+        let server = Server::new(db.clone());
+        let anna = NewAccount::new("anna");
+        let desk = server.sign_up_device(&anna).await.access;
+        let mut pc = server.pc(&anna, "pc-a").await;
+        let backup = server.back_up(&anna, &desk, &mut pc, b"evening").await;
+        let other = server.pc(&anna, "pc-b").await;
+        let changes = [
+            (
+                Method::POST,
+                "/v2/devices/current".to_owned(),
+                device("laptop", "Laptop"),
+            ),
+            (Method::POST, "/v2/writers".to_owned(), other.registration()),
+            (Method::DELETE, format!("/v2/backups/{backup}"), Value::Null),
+        ];
+        for (method, path, body) in changes {
+            let laptop = server.add_device(&anna, "laptop").await.access;
+            let challenge = server.challenge(&laptop).await;
+            let mut removal = db.begin().await.unwrap();
+            sqlx::query("SELECT 1 FROM cloud_accounts FOR NO KEY UPDATE")
+                .execute(&mut *removal)
+                .await
+                .unwrap();
+            sqlx::query("DELETE FROM cloud_devices WHERE client_device_id = 'laptop'")
+                .execute(&mut *removal)
+                .await
+                .unwrap();
+            let late = async {
+                if method == Method::DELETE {
+                    let signature = anna.sign_bytes(&challenge, "DELETE", &path, b"");
+                    server
+                        .send_signed_bytes(Method::DELETE, &path, &laptop, signature)
+                        .await
+                } else {
+                    let signature = anna.sign_change(&challenge, method.as_str(), &path, &body);
+                    server
+                        .send_signed(method.clone(), &path, Some(&laptop), &body, signature)
+                        .await
+                }
+            };
+            let commit = async {
+                until_held_up(&db).await;
+                removal.commit().await.unwrap();
+            };
+            let ((status, answer), ()) = tokio::join!(late, commit);
+            assert_eq!(status, StatusCode::UNAUTHORIZED, "{path}: {answer}");
+        }
+        let (_, writers) = server
+            .send(Method::GET, "/v2/writers", Some(&desk), None)
+            .await;
+        assert_eq!(writers.as_array().unwrap().len(), 1, "{writers}");
+        let (status, _) = server
+            .send(
+                Method::GET,
+                &format!("/v2/backups/{backup}"),
+                Some(&desk),
+                None,
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "the backup stayed");
     }
 }

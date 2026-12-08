@@ -30,7 +30,7 @@ use super::blobs::{
 use super::writers::{self, Head};
 use crate::AppState;
 use crate::auth::{AccountSession, DeviceSession};
-use crate::challenges::signed_by_session;
+use crate::challenges::{Lock, Signed, signed_by_session};
 use crate::constants::{
     BYTES_PER_MIB, DOWNLOAD_CHUNK_BYTES, MAX_BACKUP_METADATA_BYTES, MAX_BLOB_IDS_PER_BACKUP,
     MAX_DEVICE_FIELD_CHARS, MAX_DEVICES_PER_ACCOUNT, SECS_PER_MINUTE, UNSTARTED_UPLOAD_SECS,
@@ -435,19 +435,32 @@ pub async fn delete_signed_backup(
     headers: HeaderMap,
     body: Bytes,
 ) -> AppResult<StatusCode> {
-    signed_by_session(&state.db, &session, &headers, (&method, &uri), &body).await?;
-    drop_backup(&state, session.account_id, backup_id).await
+    let signed = signed_by_session(&state.db, &session, &headers, (&method, &uri), &body).await?;
+    drop_backup(&state, &signed, backup_id).await
 }
 
 /// Removes a backup, but not an unfinished one while an upload of its
-/// account runs, which may be writing its content.
-async fn drop_backup(state: &AppState, account_id: Uuid, backup_id: Uuid) -> AppResult<StatusCode> {
+/// account runs, which may be writing its content. The row goes in the
+/// transaction that holds the signed request, and the files after it.
+async fn drop_backup(state: &AppState, signed: &Signed, backup_id: Uuid) -> AppResult<StatusCode> {
+    let account_id = signed.account_id;
     let upload = state.limits.uploads.try_lock(account_id);
-    let backup = find_backup(state, account_id, backup_id).await?;
-    if upload.is_none() && backup.status != "complete" {
+    let mut tx = state.db.begin().await?;
+    signed.hold(&mut tx, Lock::Share).await?;
+    let (storage_key, status) = sqlx::query_as::<_, (String, String)>(
+        "DELETE FROM cloud_backups WHERE id = $1 AND account_id = $2
+         RETURNING storage_key, status",
+    )
+    .bind(backup_id)
+    .bind(account_id)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or_else(|| AppError::not_found("backup not found"))?;
+    if upload.is_none() && status != "complete" {
         return Err(AppError::conflict("this backup is still uploading"));
     }
-    remove_backup(state, account_id, backup.id, &backup.storage_key).await?;
+    tx.commit().await?;
+    remove_backup_files(&state.config.backup_root, &storage_key, backup_id).await?;
     // A running upload may be referring a new backup to that artwork.
     if upload.is_some()
         && let Err(error) = collect_unreferenced_blobs(state, account_id).await
