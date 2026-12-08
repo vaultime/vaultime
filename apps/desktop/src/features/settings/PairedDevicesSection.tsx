@@ -13,15 +13,19 @@ import {
 } from "lucide-react";
 import { Notice, PageRow, PageSection } from "@/components/layout/Page";
 import { Button } from "@/components/ui/button";
+import type { HomeNetwork } from "@/features/cloud/cloud-store";
+import { NearbyNotice } from "@/features/cloud/HomeNetworkNotice";
 import { useLibrary } from "@/features/library/library-context";
 import { AddDeviceDialog } from "@/features/settings/AddDeviceDialog";
 import { MergeDialog } from "@/features/settings/MergeDialog";
+import { syncPaired } from "@/features/settings/paired-sync";
 import { PairWithDialog } from "@/features/settings/PairWithDialog";
 import { PAIRING_CHANGED_EVENT } from "@/lib/constants";
 import { pairedHint, pairedName, WAITING } from "@/lib/pairing";
 import { ANY_DEVICE, DEVICE, listen, PHONE } from "@/lib/platform";
 import * as api from "@/lib/tauri";
 import type { MergePreview, PairedDevice, PairedSync } from "@/lib/types";
+import { usePageVisible } from "@/lib/use-page-visible";
 import { describeError } from "@/lib/utils";
 import { plural } from "@/lib/words";
 
@@ -63,6 +67,11 @@ export function PairedDevicesSection({
     deviceId: string;
     preview: MergePreview;
   } | null>(null);
+  // Whether Android keeps a phone from the computers it paired with, which
+  // only a timeout would show otherwise. Once refused, its settings help.
+  const [nearby, setNearby] = useState<HomeNetwork | null>(null);
+  const visible = usePageVisible();
+  const syncsWithHost = PHONE && devices.some((device) => device.role === "host");
 
   const reload = useCallback(
     () =>
@@ -72,6 +81,30 @@ export function PairedDevicesSection({
         .catch((error: unknown) => onError(describeError(error))),
     [onError],
   );
+
+  // Read again each time the page comes back, as from Android's settings.
+  useEffect(() => {
+    if (!syncsWithHost || !visible) return;
+    let cancelled = false;
+    api.mayReachHome().then(
+      (allowed) => !cancelled && setNearby((current) => (allowed ? null : (current ?? "ask"))),
+      (error: unknown) =>
+        !cancelled && onError(`Vaultime could not tell whether Android lets it reach your computer: ${describeError(error)}`),
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [syncsWithHost, visible, devices, onError]);
+
+  async function allowNearby() {
+    if (!(await api.allowHome())) {
+      setNearby("refused");
+      return;
+    }
+    setNearby(null);
+    await syncPaired();
+    await reload();
+  }
 
   // A merge changes the sessions, and with them the rows.
   useEffect(() => {
@@ -160,6 +193,9 @@ export function PairedDevicesSection({
           : `Pair a phone or another ${ANY_DEVICE} over your network at home. Paired devices hand each other their play directly, without a server.`
       }
     >
+      {syncsWithHost && nearby && (
+        <NearbyNotice state={nearby} what="your computer at home" onAllow={allowNearby} className="mb-4" />
+      )}
       {devices.map((device) => {
         const key = `${device.role}:${device.device_id}`;
         return (

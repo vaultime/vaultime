@@ -115,12 +115,30 @@ async fn reach(app: AppHandle, address: String, command: &'static str) -> Result
         if !at_home(&address) {
             return Ok(true);
         }
-        let network = app
-            .try_state::<Network>()
-            .ok_or_else(|| VaultimeError::Cloud("this device has no network plugin".into()))?;
-        network.granted(command)
+        granted_by(&app, command)
     })
     .await
+}
+
+/// Whether Vaultime may reach devices at home now, for a phone paired with
+/// a computer there.
+#[tauri::command]
+pub async fn may_reach_home(app: AppHandle) -> Result<bool> {
+    on_blocking_pool(move || granted_by(&app, "localNetwork")).await
+}
+
+/// Asks the player for the network at home where Android still lets
+/// Vaultime ask. Says whether Vaultime may reach devices there now.
+#[tauri::command]
+pub async fn allow_home(app: AppHandle) -> Result<bool> {
+    on_blocking_pool(move || granted_by(&app, "allowLocalNetwork")).await
+}
+
+/// Runs `command` of the plugin, which answers whether devices at home may be reached.
+fn granted_by(app: &AppHandle, command: &str) -> Result<bool> {
+    app.try_state::<Network>()
+        .ok_or_else(|| VaultimeError::Cloud("this device has no network plugin".into()))?
+        .granted(command)
 }
 
 /// Opens Vaultime's page in Android's settings.

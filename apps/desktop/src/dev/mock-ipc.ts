@@ -37,6 +37,8 @@
 // The fourth game has a GOG install linked to it, and ?discover=1&scan=1&same=1
 // shows a discovered Xbox copy of it marked as the same game.
 // ?loadfail=1 fails to load the library, as the core reports it.
+// ?nearby=1 has Android let a phone reach its computer at home, so
+// Devices at home leaves out the line that asks for Nearby devices.
 // ?pausing=0 has Android never pause Vaultime, so a phone's Home leaves out
 // the line about it, as the store pictures show it. ?waiting=0 has a phone's
 // read hold no play back, so Home leaves out the line about that too.
@@ -545,6 +547,10 @@ mockIPC((cmd, payload) => {
     case "may_reach_server":
     case "allow_server":
       return true;
+    // So the layout checks measure the line that asks for Nearby devices, and Allow leads to Android's settings.
+    case "may_reach_home":
+    case "allow_home":
+      return params.get("nearby") === "1";
     case "open_app_settings":
     case "trust_server_certificate":
       return null;

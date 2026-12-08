@@ -6,45 +6,71 @@ import { Loader2, Settings, Wifi } from "lucide-react";
 import { Notice } from "@/components/layout/Page";
 import { Button } from "@/components/ui/button";
 import { useCloudSession } from "@/features/cloud/cloud-context";
+import type { HomeNetwork } from "@/features/cloud/cloud-store";
 import { openAppSettings } from "@/lib/tauri";
-import { logFailure } from "@/lib/utils";
+import { describeError } from "@/lib/utils";
 
 /**
- * On a phone, says that Android keeps Vaultime from its server at home and
- * lets the player allow it, or open Android's settings once it refused.
+ * On a phone, says that Android keeps Vaultime from `what` in the network
+ * at home and lets the player allow it, or open Android's settings once
+ * they refused, as Android asks no more then.
  */
-export function HomeNetworkNotice({ className }: { className?: string }) {
-  const { homeNetwork, allowHomeNetwork } = useCloudSession();
+export function NearbyNotice({
+  state,
+  what,
+  onAllow,
+  className,
+}: {
+  state: HomeNetwork;
+  /** What Vaultime cannot reach, like "your server at home". */
+  what: string;
+  onAllow: () => Promise<void>;
+  className?: string;
+}) {
   const [asking, setAsking] = useState(false);
-  if (!homeNetwork) return null;
+  const [failure, setFailure] = useState<string | null>(null);
+  const failed = (doing: string) => (error: unknown) => setFailure(`${doing} failed: ${describeError(error)}`);
 
-  if (homeNetwork === "refused") {
-    return (
-      <Notice tone="warning" className={className}>
-        Android keeps Vaultime from your server at home. Allow Nearby devices for Vaultime in its settings.
-        <Button size="sm" onClick={() => openAppSettings().catch(logFailure("opening Android's settings"))}>
+  return (
+    <Notice tone="warning" className={className}>
+      {state === "refused"
+        ? `Android keeps Vaultime from ${what}. Allow Nearby devices for Vaultime in its settings.`
+        : `Allow Nearby devices so Vaultime reaches ${what}.`}
+      {failure && ` ${failure}`}
+      {state === "refused" ? (
+        <Button
+          size="sm"
+          onClick={() => {
+            setFailure(null);
+            openAppSettings().catch(failed("Opening Android's settings"));
+          }}
+        >
           <Settings className="size-3.5" />
           Open settings
         </Button>
-      </Notice>
-    );
-  }
-  return (
-    <Notice tone="warning" className={className}>
-      Your server is in your home network, which Android lets Vaultime reach once you allow Nearby devices.
-      <Button
-        size="sm"
-        disabled={asking}
-        onClick={() => {
-          setAsking(true);
-          allowHomeNetwork()
-            .catch(logFailure("asking for the network at home"))
-            .finally(() => setAsking(false));
-        }}
-      >
-        {asking ? <Loader2 className="size-3.5 animate-spin" /> : <Wifi className="size-3.5" />}
-        Allow
-      </Button>
+      ) : (
+        <Button
+          size="sm"
+          disabled={asking}
+          onClick={() => {
+            setAsking(true);
+            setFailure(null);
+            onAllow()
+              .catch(failed("Asking Android"))
+              .finally(() => setAsking(false));
+          }}
+        >
+          {asking ? <Loader2 className="size-3.5 animate-spin" /> : <Wifi className="size-3.5" />}
+          Allow
+        </Button>
+      )}
     </Notice>
   );
+}
+
+/** The notice for the server at home of the cloud account. */
+export function HomeNetworkNotice({ className }: { className?: string }) {
+  const { homeNetwork, allowHomeNetwork } = useCloudSession();
+  if (!homeNetwork) return null;
+  return <NearbyNotice state={homeNetwork} what="your server at home" onAllow={allowHomeNetwork} className={className} />;
 }

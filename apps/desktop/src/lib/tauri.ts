@@ -465,6 +465,16 @@ export async function allowServer(address: string): Promise<boolean> {
   return invoke<boolean>("allow_server", { address });
 }
 
+/** On a phone, whether Vaultime may reach devices at home now, as a sync with a paired computer does. */
+export async function mayReachHome(): Promise<boolean> {
+  return invoke<boolean>("may_reach_home");
+}
+
+/** On a phone, asks the player for the network at home where Android still lets it. Says whether Vaultime may reach it now. */
+export async function allowHome(): Promise<boolean> {
+  return invoke<boolean>("allow_home");
+}
+
 /** On a phone, opens Vaultime's page in Android's settings. */
 export async function openAppSettings(): Promise<void> {
   return invoke<void>("open_app_settings");

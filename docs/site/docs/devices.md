@@ -56,7 +56,7 @@ Sync it one last time, then remove it under Devices at home and under Your devic
 
 ## When play does not come over
 
-- Under Devices at home, each device says when it last synced and why the last sync failed. A PC must be in your network at home with Vaultime running, and its system must let Vaultime take connections. A device looks for it only in a network where it reached it before. On Android 17 and later, allow Nearby devices for Vaultime.
+- Under Devices at home, each device says when it last synced and why the last sync failed. A PC must be in your network at home with Vaultime running, and its system must let Vaultime take connections. A device looks for it only in a network where it reached it before. On Android 17 and later, allow Nearby devices for Vaultime: while Android keeps Vaultime from the network at home, Devices at home says so with **Allow**, or **Open settings** once you turned it down.
 - A backup that brings a key the device does not know yet, or sessions that fail their check, waits for you with **Merge** on its row.
 - A backup a sync service is still bringing in waits for the next look.
 - More in [Troubleshooting](troubleshooting.md).

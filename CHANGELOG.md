@@ -21,6 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Photos from the camera as covers and backgrounds.** **Add image** on a game's page and **Choose a picture** in Settings, Appearance offer photos in HEIC, HEIF and AVIF too, which many phone cameras save, and Android turns them into PNG for Vaultime. AVIF needs Android 12 or later, and a phone that cannot read a photo says so.
 - **One game across your phones.** A game you pick on a new phone that your old phone recorded already, as the same Android app, counts as one game with the old phone's, so the library shows it once, also after a restore. Your PCs show the games of one app from several phones as one game too. **Unlink** on the game's page keeps the two apart.
 - **Save the log on the phone.** Settings, About, **Save the log** saves what Vaultime did into one text file where you pick in Android's file picker, to add to a report, as a phone has no log folder to open.
+- **Devices at home asks for Nearby devices.** When Android keeps Vaultime from the network at home, as after Nearby devices was turned off for it, a phone's syncs with its computer failed with only a line under the computer. Devices at home now says so with **Allow**, or **Open settings** once you turned it down, and syncs once it may. A notice that asks for Nearby devices for a server at home now says what failed when Android's settings do not open.
 
 ### macOS preview
 
