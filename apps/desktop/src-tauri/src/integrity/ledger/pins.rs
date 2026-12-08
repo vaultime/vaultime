@@ -3,14 +3,15 @@
 
 use super::identity::own_keys;
 use super::{
-    CHECKPOINT_PIN_FIELD, COUNTER_EVENTS, ENTRY_ADOPTED, ENTRY_PINNED, ENTRY_REMOVED,
+    CHECKPOINT_PIN_FIELD, COUNTER_EVENTS, ENTRY_ADOPTED, ENTRY_BEGAN, ENTRY_PINNED, ENTRY_REMOVED,
     RESTATING_EVENTS,
 };
 use super::{append, ledger_error};
 use crate::db::models::SessionEvent;
 use crate::error::Result;
-use rusqlite::{Connection, OptionalExtension};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
+use std::collections::HashSet;
 
 /// Pins a session's chain at an event just appended. See
 /// `pins_checkpoint` for the checkpoints it pins.
@@ -257,6 +258,46 @@ pub(crate) fn adopt(
             "backup_id": backup_id,
         }),
     )
+}
+
+/// Whether every key of this PC that pinned one of its sessions has handed
+/// over to a newer key of it since, as the old key does at a restore. The
+/// restore brought the session back as the backup held it, and the old key
+/// may have pinned more of it that another device keeps, so this PC adds
+/// nothing to it any more, which could only part the two copies. A session
+/// no key of this PC pinned counts as handed over too. Only for sessions
+/// this PC recorded.
+pub(crate) fn pinned_before_a_handover(conn: &Connection, session_id: &str) -> Result<bool> {
+    let mine = own_keys()?;
+    let mut began = conn
+        .prepare_cached(
+            "SELECT json_extract(payload_json, '$.handed_over_by') FROM ledger_entries
+             WHERE key_id = ?1 AND sequence = 1 AND entry_type = ?2",
+        )
+        .map_err(ledger_error)?;
+    let mut handed_over = HashSet::new();
+    for key in &mine {
+        let by: Option<Option<String>> = began
+            .query_row(params![key, ENTRY_BEGAN], |row| row.get(0))
+            .optional()
+            .map_err(ledger_error)?;
+        handed_over.extend(by.flatten());
+    }
+    let mut pins = conn
+        .prepare_cached(
+            "SELECT DISTINCT key_id FROM ledger_entries WHERE session_id = ?1 AND entry_type = ?2",
+        )
+        .map_err(ledger_error)?;
+    let keys = pins
+        .query_map(params![session_id, ENTRY_PINNED], |row| {
+            row.get::<_, String>(0)
+        })
+        .map_err(ledger_error)?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(ledger_error)?;
+    Ok(!keys
+        .iter()
+        .any(|key| mine.contains(key) && !handed_over.contains(key)))
 }
 
 /// Notes that the player removed a session, so its absence is explained.

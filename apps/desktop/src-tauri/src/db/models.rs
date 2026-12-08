@@ -192,6 +192,13 @@ pub struct Session {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, ts(optional))]
     pub held_on: Option<String>,
+    /// The phone that left a session of its usage read open for good, as a
+    /// restore brought it back there, for a session shown up to its newest
+    /// event, which `ended_at_wall` then holds. Never stored. Nothing adds to
+    /// it any more, and the play after it counts as a session of its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub left_open_on: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

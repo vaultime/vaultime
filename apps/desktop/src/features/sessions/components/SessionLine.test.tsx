@@ -58,6 +58,15 @@ describe("a held phone session", () => {
     expect(screen.queryByRole("button", { name: "Correct the time" })).toBeNull();
   });
 
+  it("says a restore left it open", () => {
+    line({ ...held, held_on: undefined, left_open_on: "Pixel 9" }, "pixel");
+    expect(
+      screen.getByText(`Counted up to ${until}. A restore brought it back open, so later play counts as a session of its own.`),
+    ).toBeTruthy();
+    expect(screen.queryByText(/adds the end/)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Correct the time" })).toBeNull();
+  });
+
   it("reads plainly once ended", () => {
     line(session(at(2026, 11, 30, 18, 0), 40, { device_id: "pixel" }), "desktop");
     expect(screen.getByText(/Played on Pixel 9\./)).toBeTruthy();

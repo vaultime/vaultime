@@ -110,6 +110,7 @@ pub(crate) use pins::own_tail_limit;
 pub(crate) use pins::pin;
 pub(crate) use pins::pin_matches;
 pub(crate) use pins::pin_point;
+pub(crate) use pins::pinned_before_a_handover;
 pub(crate) use pins::pins_checkpoint;
 pub(crate) use pins::pins_vouch_for_time;
 pub(crate) use pins::record_removed;

@@ -71,6 +71,7 @@ pub(crate) fn row_to_session(row: &Row) -> rusqlite::Result<Session> {
         recorded_game_id: None,
         still_running_on: None,
         held_on: None,
+        left_open_on: None,
     })
 }
 
@@ -492,8 +493,9 @@ pub fn get_active_sessions(db: &Database, device_id: &str) -> Result<Vec<Session
 /// event: one of another PC as it was when the backup it came with was
 /// made, with the PC it was still running on, and so one the PC this one
 /// took over left running, and one a phone's usage read holds open, here
-/// or on another device, with that phone. Only what is shown changes, the
-/// session stays open.
+/// or on another device, with that phone. One a restore brought back to
+/// this phone open, which it never adds to again, is shown as left open
+/// there. Only what is shown changes, the session stays open.
 pub fn show_running_elsewhere(
     db: &Database,
     this_device: &str,
@@ -529,7 +531,12 @@ pub fn show_running_elsewhere(
                 .optional()?;
             let name = name.unwrap_or_else(|| session.device_id.clone());
             session.ended_at_wall = Some(last.unwrap_or_else(|| session.started_at_wall.clone()));
-            if held {
+            let left_open = held
+                && session.device_id == this_device
+                && integrity::ledger::pinned_before_a_handover(conn, &session.id)?;
+            if left_open {
+                session.left_open_on = Some(name);
+            } else if held {
                 session.held_on = Some(name);
             } else {
                 session.still_running_on = Some(name);

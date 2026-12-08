@@ -577,7 +577,10 @@ impl Held {
     }
 }
 
-/// The sessions of `device_id` that its reads hold open.
+/// The sessions of `device_id` that its reads hold open, without those a
+/// restore brought back, see `integrity::ledger::pinned_before_a_handover`.
+/// Those stay as they are and cover their play up to their newest event, see
+/// `covered`.
 fn held_in(conn: &Connection, device_id: &str) -> Result<Vec<Held>> {
     let mut stmt = conn.prepare(&format!(
         "SELECT sessions.id, sessions.game_id,
@@ -612,7 +615,13 @@ fn held_in(conn: &Connection, device_id: &str) -> Result<Vec<Held>> {
             ))
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
-    rows.into_iter()
+    let mut held = Vec::with_capacity(rows.len());
+    for row in rows {
+        if !integrity::ledger::pinned_before_a_handover(conn, &row.0)? {
+            held.push(row);
+        }
+    }
+    held.into_iter()
         .map(
             |(id, game_id, package, started, last, counted_ms, read_in)| {
                 let (Some(start_ms), Some(last_ms)) =
@@ -665,9 +674,10 @@ struct Reader<'a> {
 enum Cover {
     None,
     Whole,
-    /// Only sessions an earlier install on the phone left open, up to this
-    /// moment, their newest event. That install is gone, so nothing ends
-    /// them, and the play after it counts as the rest of this session.
+    /// Only sessions left open for good, up to this moment, their newest
+    /// event: those an earlier install on the phone left, which is gone, and
+    /// those a restore brought back here. Nothing ends them, and the play
+    /// after it counts as the rest of this session.
     Until(i64),
 }
 
@@ -677,7 +687,8 @@ enum Cover {
 /// install of Vaultime on the same phone read, whose start names the same
 /// phone id, so a phone set up again never writes the days that one read,
 /// whatever it is called. One that install left open covers only up to its
-/// newest event. It covers the span it was read with, from its
+/// newest event, and so does one of this device that a restore brought
+/// back open. It covers the span it was read with, from its
 /// start to its first end, or to its newest event while a read holds it
 /// open, so a correction that shortened it brings none of its time back,
 /// and a session the player added or timed keeps no read play out. The span
@@ -705,7 +716,7 @@ fn covered(
                     END),
                 json_extract(started.payload_json, '$.{READ_CLOCK_FIELD}.boot'),
                 json_extract(started.payload_json, '$.{READ_CLOCK_FIELD}.started_ms'),
-                sessions.ended_at_wall IS NULL AND sessions.device_id != ?3
+                sessions.ended_at_wall IS NULL, sessions.device_id = ?3, sessions.id
            FROM sessions
            JOIN session_events AS started
              ON started.session_id = sessions.id AND started.sequence = 1
@@ -727,13 +738,15 @@ fn covered(
                     row.get::<_, String>(0)?,
                     row.get::<_, Option<String>>(1)?,
                     read_in,
-                    row.get::<_, bool>(4)?,
+                    (row.get::<_, bool>(4)?, row.get::<_, bool>(5)?),
+                    row.get::<_, String>(6)?,
                 ))
             },
         )?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     let mut until = None;
-    for (started, ended, read_in, left_open) in &rows {
+    for (started, ended, read_in, (open, own), id) in &rows {
+        let left_open = *open && (!own || integrity::ledger::pinned_before_a_handover(conn, id)?);
         let Some(from) = slices::wall_ms(started) else {
             continue;
         };

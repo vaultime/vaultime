@@ -21,12 +21,18 @@ import { cn, describeError } from "@/lib/utils";
 
 /**
  * What a session a phone's usage read holds open says after its numbers: up
- * to when it counts, and who adds its end. `elsewhere` names the phone that
+ * to when it counts, and who adds its end, or for one left open for good,
+ * that later play counts on its own. `elsewhere` names the phone that
  * recorded it, null on that phone itself.
  */
 function heldLine(session: Session, elsewhere: string | null): string | null {
-  if (!session.held_on || !session.ended_at_wall) return null;
+  if (!(session.held_on || session.left_open_on) || !session.ended_at_wall) return null;
   const until = formatClockTime(parseVaultimeDate(session.ended_at_wall));
+  if (session.left_open_on) {
+    return elsewhere
+      ? `Played on ${elsewhere} up to ${until}. Later play counts as a session of its own.`
+      : `Counted up to ${until}. A restore brought it back open, so later play counts as a session of its own.`;
+  }
   if (!elsewhere) {
     return `Counted up to ${until}. Vaultime adds the end once ${USAGE_JOIN_GAP_MS / MINUTE_MS} minutes pass without the game.`;
   }
@@ -101,7 +107,13 @@ export function SessionLine({
   const through = recordedThrough(session, links, thisDeviceId);
   // Only the PC that recorded a merged session may change its history.
   const merged = isMergedPc(devices, session.device_id);
-  const correctable = Boolean(onCorrected) && !live && !merged && !session.still_running_on && !session.held_on;
+  const correctable =
+    Boolean(onCorrected) &&
+    !live &&
+    !merged &&
+    !session.still_running_on &&
+    !session.held_on &&
+    !session.left_open_on;
   const held = heldLine(session, elsewhere);
   const [editing, setEditing] = useState(false);
   const noteButton = useRef<HTMLButtonElement>(null);

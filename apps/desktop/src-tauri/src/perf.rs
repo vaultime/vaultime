@@ -183,6 +183,7 @@ fn session_in_memory(
         recorded_game_id: None,
         still_running_on: None,
         held_on: None,
+        left_open_on: None,
     };
     (session, events)
 }

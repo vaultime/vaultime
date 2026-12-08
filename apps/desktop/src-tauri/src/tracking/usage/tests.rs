@@ -533,31 +533,97 @@ fn held_play_written_continued_ended() {
     assert_eq!(quarter_hours(&db), quarter_hours(&whole));
 }
 
-#[test]
-fn a_phone_restoring_its_own_backup_keeps_held_play_open_for_its_next_read() {
+/// A phone that held play from 20:00 to 20:30 open at 20:35 and backed up
+/// then, with that backup.
+fn phone_holding_play_backed_up() -> (crate::backup::testing::Pc, std::path::PathBuf) {
     let phone = crate::backup::testing::Pc::phone(PHONE);
     phone.pick(GAME);
-    let history = [resumed(at(0), GAME), paused(at(30), GAME)];
-    let read_now = |minutes| {
-        phone.act();
-        let start = read_start(&phone.db, None, at(minutes)).unwrap();
-        read(&phone.db, PHONE, start, None, &history, at(minutes)).unwrap()
-    };
-    assert_eq!(read_now(35).sessions, 1);
+    let evening = [resumed(at(0), GAME), paused(at(30), GAME)];
+    assert_eq!(phone.read_usage(&evening, at(35)).sessions, 1);
     let backup = phone.back_up();
-    crate::backup::import_local_backup(&phone.db, &phone.assets, &phone.context, &backup, false)
+    (phone, backup)
+}
+
+fn restore_own(phone: &crate::backup::testing::Pc, backup: &std::path::Path) {
+    phone.act();
+    crate::backup::import_local_backup(&phone.db, &phone.assets, &phone.context, backup, false)
         .unwrap();
+}
+
+fn shown(phone: &crate::backup::testing::Pc) -> Vec<Session> {
+    phone.act();
+    let mut shown = all_sessions(&phone.db);
+    sessions::show_running_elsewhere(&phone.db, PHONE, &mut shown).unwrap();
+    shown
+}
+
+#[test]
+fn restore_leaves_held_play() {
+    let (phone, backup) = phone_holding_play_backed_up();
+    // The game came back at 20:38, and a read at 20:50 went on with the
+    // session, which another device may keep.
+    let later = [
+        resumed(at(0), GAME),
+        paused(at(30), GAME),
+        resumed(at(38), GAME),
+    ];
+    assert_eq!(phone.read_usage(&later, at(50)).sessions, 1);
+    restore_own(&phone, &backup);
     let [held] = all_sessions(&phone.db).try_into().unwrap();
     assert_eq!(held.ended_at_wall, None, "never closed as Recovered");
     assert_eq!(phone.status(&held.id), integrity::STATUS_LOCAL);
+    let restored = phone.events(&held.id);
 
-    // The restore dropped the place, so the next read starts over and ends
-    // the session it holds.
-    assert_eq!(read_now(50).sessions, 1);
-    let [ended] = all_sessions(&phone.db).try_into().unwrap();
-    assert_eq!(ended.id, held.id);
-    assert_eq!(ended.ended_at_wall.as_deref(), Some(wall(30).as_str()));
-    assert_eq!(phone.status(&ended.id), integrity::STATUS_LOCAL);
+    // No read ends it or adds to it, so a longer copy elsewhere stays one
+    // that only goes on from it, though the game never came back.
+    let evening = [resumed(at(0), GAME), paused(at(30), GAME)];
+    for minutes in [50, 200] {
+        let read = phone.read_usage(&evening, at(minutes));
+        assert_eq!((read.sessions, read.waiting), (0, vec![]));
+        assert_eq!(phone.events(&held.id), restored);
+    }
+    let [left] = shown(&phone).try_into().unwrap();
+    assert_eq!(left.ended_at_wall.as_deref(), Some(wall(30).as_str()));
+    assert_eq!(
+        (left.held_on, left.left_open_on.as_deref()),
+        (None, Some(PHONE))
+    );
+    assert_eq!(phone.status(&held.id), integrity::STATUS_LOCAL);
+}
+
+#[test]
+fn restored_held_play_gets_follower() {
+    let (phone, backup) = phone_holding_play_backed_up();
+    restore_own(&phone, &backup);
+    let [held] = all_sessions(&phone.db).try_into().unwrap();
+    let restored = phone.events(&held.id);
+
+    // Back at 20:38 until 21:10, read at 21:25: the play after the session
+    // the restore brought back counts as a session of its own.
+    let history = [
+        resumed(at(0), GAME),
+        paused(at(30), GAME),
+        resumed(at(38), GAME),
+        paused(at(70), GAME),
+    ];
+    assert_eq!(phone.read_usage(&history, at(85)).sessions, 1);
+    assert_eq!(phone.events(&held.id), restored);
+    let all = all_sessions(&phone.db);
+    let left = all.iter().find(|session| session.id == held.id).unwrap();
+    let rest = all.iter().find(|session| session.id != held.id).unwrap();
+    assert_eq!(left.ended_at_wall, None);
+    assert_eq!(rest.started_at_wall, wall(38));
+    assert_eq!(rest.ended_at_wall.as_deref(), Some(wall(70).as_str()));
+    assert_eq!(left.runtime_ms + rest.runtime_ms, (30 + 32) * MINUTE);
+    for session in &all {
+        assert_sound(&phone.db, session);
+    }
+    assert_eq!(
+        phone.read_usage(&history, at(100)).sessions,
+        0,
+        "nothing twice"
+    );
+    assert_eq!(all_sessions(&phone.db).len(), 2);
 }
 
 #[test]
