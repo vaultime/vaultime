@@ -514,7 +514,10 @@ Windows and Linux when platform code changed. CI treats warnings as errors.
 Keep the suites fast and the coverage high: small focused tests, shared
 setup, timing or large-history tests behind `#[ignore]` as in `perf.rs`.
 Check the suite time after adding tests, and cover the edges of new logic,
-above all in tracking and integrity code.
+above all in tracking and integrity code. Name tests short and plain, the
+behavior in about five words at most, like `quit_backup_in_data_folder` or
+`it("hides the secret")`. Setup and edge details go into the test or a
+one-line comment, never into the name.
 
 ### Frontend, from `apps/desktop`
 
