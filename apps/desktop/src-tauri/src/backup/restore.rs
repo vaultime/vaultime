@@ -265,6 +265,13 @@ fn take_in_restored(
         staged.with_conn(|conn| integrity::ledger::held_entries(conn, trust.source_keys()))?;
     let key = new_key.key.insert(integrity::ledger::NewKey::begin()?);
     let handover = key.handover(&this)?;
+    // The restore of a copied data folder is where this PC's ledger names
+    // the copy, as the entry that began it stays in the database replaced.
+    let reason = if integrity::ledger::copied_from()?.is_some_and(|from| !from.restored) {
+        integrity::ledger::REASON_COPIED
+    } else {
+        "restore"
+    };
     // This PC's ledger notes the restore and where it stood before. It
     // takes in each session it does not cover yet that passes with the
     // keys that count for the PC that recorded it, or that it vouched for
@@ -279,7 +286,7 @@ fn take_in_restored(
             None
         };
         if began.is_none() {
-            integrity::ledger::begin_new_key(conn, &handover, "restore")?;
+            integrity::ledger::begin_new_key(conn, &handover, reason)?;
         }
         if let Some(change) = taking_over {
             change.record(conn, &manifest.backup_id)?;

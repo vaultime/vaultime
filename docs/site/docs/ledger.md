@@ -92,4 +92,17 @@ A fresh install that restores the PC's last backup before anything else continue
 
 A backup made in Vaultime never carries the key, on purpose.
 
+## A copied data folder
+
+A data folder copied to another machine carries the mark of the machine it came from, and so does a copy of a whole home folder or profile that brought the credential store along. Vaultime starts such a copy as a new PC that holds the old PC's play as that PC's:
+
+1. It saves the copied database as a backup, `vaultime-copied-` followed by the time, in the `backups` folder of the data folder.
+2. It sets the old PC's `device-keys` and pairings aside with `.copied` added, as they belong to that install, and removes the key files an earlier Vaultime or a machine without a credential store left, so no copy signs with the old PC's key.
+3. It gives the PC a new id and a new key.
+4. It restores that backup with the takeover off, as for a backup of another PC. The old PC's games and sessions come in as that PC's, its trust comes along, and this PC tracks none of its games.
+
+Its ledger begins by naming the PC it was copied from and where that PC's ledger stood, in place of a handover, which only the old key in the other machine's store could sign. Nothing records before the restore went through, and a start that went down in between goes on where it stopped. When the restore keeps failing, the start's message names the backup. Move it out of its folder, and Vaultime starts without that play, which Settings, Other PCs can merge later.
+
+A copy made by an earlier Vaultime, which marked no folder, still carries the key file. Started on another machine, it moves that key into the store as the PC it was copied from, and both copies then back up as that PC, see [Backups](backups.md#sync-folder).
+
 Vaultime writes the binding and its key files whole next to the old ones, waits until they are on the disk and only then moves them in place, and waits again until the move is on the disk, so a power cut leaves either the old file or the new one.

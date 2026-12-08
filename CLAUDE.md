@@ -182,6 +182,13 @@ Core entities: `Game`, `GameAsset`, `Session`, `SessionEvent`, `Device`,
   (`ledger::may_share`), and steps the player starts read the key as the
   player first. A store that answers without the key lost it, and the PC
   goes on under a new key without a handover.
+- A data folder whose binding marks another machine is a copy
+  (`backup/copied.rs`). Before its database opens it saves that database
+  as a `vaultime-copied` backup, sets aside the old install's key list and
+  pairings, removes its key files, takes a new id and key and notes `copied_from` in the binding.
+  The start then restores that backup with the takeover off before
+  anything records and stops while it fails. The new key's ledger names
+  the copy in a `began` entry with reason `copied`.
 - A ledger of the current key that fails its check goes on under a new key
   (`ledger::go_on_after_break`), whose first entry names the break with the
   old key's handover. Sessions pinned only in the failing ledger stay

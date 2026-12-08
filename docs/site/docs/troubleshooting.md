@@ -161,6 +161,14 @@ A program such as a sync tool or a virus scanner holds the database file. Close 
 
 Each PC keeps its id in the file `device-id` in its data folder, and its sessions and ledger go by it. When a program such as a sync tool or a virus scanner holds that file as Vaultime starts, Vaultime stops instead of going on under another id. Close that program, or wait a moment, and start Vaultime again. When the file is gone or damaged, Vaultime takes the id its ledger names and writes the file again. When the file names another PC than the ledger does, as one copied from another PC would, Vaultime stops and names both. Delete the file then and start Vaultime again, so it takes the id the ledger names. Only when the ledger cannot say either, as when the key files next to it are gone too, it asks you to put the file back from a copy of the data folder.
 
+### This PC became a new PC after I copied its data folder
+
+A data folder copied to another machine starts as a new PC, as the key that signs the old PC's ledger stays in the old machine's credential store. The old PC's play comes in as that PC's and counts. See [The ledger](ledger.md#a-copied-data-folder).
+
+### Vaultime says it could not bring in the play of a copied data folder
+
+The restore of the backup it saved of the copied data folder failed, and nothing records before it went through. Start Vaultime again. When it keeps failing, move the backup the message names out of its folder: Vaultime then starts as a new PC without that play, and Settings, Other PCs can merge the backup later.
+
 ### Vaultime says it could not open its database
 
 The database file is damaged, or a program keeps Vaultime from reading it. When a program may be using it, choose **Quit** and start Vaultime again later. Otherwise choose **Restore the backup**: Vaultime renames the database to `vaultime.db.damaged-` followed by the time, keeps it next to the new one and starts from the newest automatic backup whose database checks out, so one that a power cut or a failing disk damaged gives way to the one before. It then takes in the play this PC recorded after that backup from the renamed file, as far as it still reads: each session whose events form an unbroken chain that this PC's ledger in that file pinned with its own keys, like a merge checks a session. Sessions this PC's ledger there notes you removed since, with a game you deleted, stay removed. The note after the start says how many came in, how many stay only in the renamed file and whether part of the file did not read. The sessions of your other PCs, which the next merge brings again, and other changes to the library since the backup, like a renamed game, stay only in the renamed file too. Settings that stay with this PC, like the folder for automatic backups and the look, come back with it. Nothing is deleted, and when the restore fails, everything stays as it was.

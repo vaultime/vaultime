@@ -50,12 +50,14 @@ pub fn begin_if_empty(conn: &Connection, reason: &str) -> Result<Option<usize>> 
         rows.collect::<rusqlite::Result<_>>()
             .map_err(ledger_error)?
     };
-    append(
-        conn,
-        ENTRY_BEGAN,
-        None,
-        &json!({ "device_id": this_device()?, "reason": reason, "sessions": tails.len() }),
-    )?;
+    let mut began =
+        json!({ "device_id": this_device()?, "reason": reason, "sessions": tails.len() });
+    // A PC made from a copied data folder names the PC it was copied from
+    // and where that PC's ledger stood, its handover in place of one.
+    if let Some(from) = super::identity::copied_from()? {
+        began["copied_from"] = json!({ "device_id": from.device_id, "head": from.head });
+    }
+    append(conn, ENTRY_BEGAN, None, &began)?;
     for (session_id, sequence, hash) in &tails {
         append(
             conn,
@@ -153,23 +155,25 @@ pub(crate) fn count_own_keys(conn: &Connection) -> Result<()> {
 
 /// Begins the ledger of a new key of this PC with the old key's handover,
 /// so other PCs that trust the old key take the new one without asking.
+/// One that begins for a copied data folder names it, see `begin_if_empty`.
 pub(crate) fn begin_new_key(
     conn: &Connection,
     (old_key, handover): &(String, String),
     reason: &str,
 ) -> Result<()> {
-    append(
-        conn,
-        ENTRY_BEGAN,
-        None,
-        &json!({
-            "device_id": this_device()?,
-            "reason": reason,
-            "sessions": 0,
-            "handed_over_by": old_key,
-            "handover": handover,
-        }),
-    )
+    let mut began = json!({
+        "device_id": this_device()?,
+        "reason": reason,
+        "sessions": 0,
+        "handed_over_by": old_key,
+        "handover": handover,
+    });
+    if reason == super::REASON_COPIED
+        && let Some(from) = super::identity::copied_from()?
+    {
+        began["copied_from"] = json!({ "device_id": from.device_id, "head": from.head });
+    }
+    append(conn, ENTRY_BEGAN, None, &began)
 }
 
 /// Notes that a backup replaced the history, with where this PC's ledger
@@ -210,6 +214,25 @@ pub(crate) fn restored_at(conn: &Connection) -> Result<Option<DateTime<Utc>>> {
         .max())
 }
 
+/// Whether this PC's own ledgers note a restore of the backup `backup_id`.
+pub(crate) fn notes_restore_of(conn: &Connection, backup_id: &str) -> Result<bool> {
+    let mine = own_keys()?;
+    let mut stmt = conn
+        .prepare_cached(
+            "SELECT key_id FROM ledger_entries
+             WHERE entry_type = ?1 AND json_extract(payload_json, '$.backup_id') = ?2",
+        )
+        .map_err(ledger_error)?;
+    let signers = stmt
+        .query_map(rusqlite::params![ENTRY_RESTORED, backup_id], |row| {
+            row.get::<_, String>(0)
+        })
+        .map_err(ledger_error)?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(ledger_error)?;
+    Ok(signers.iter().any(|key| mine.contains(key)))
+}
+
 /// Where this PC's ledger stands, for a restore to note.
 pub fn this_tail(conn: &Connection) -> Result<Option<(i64, String)>> {
     tail(conn, &key_id()?)
@@ -237,7 +260,12 @@ pub(crate) fn begin_this_key(conn: &Connection) -> Result<Begun> {
             waits: false,
         });
     }
-    let carried = begin_if_empty(conn, "first_start")?;
+    let reason = if super::identity::copied_from()?.is_some() {
+        super::REASON_COPIED
+    } else {
+        "first_start"
+    };
+    let carried = begin_if_empty(conn, reason)?;
     if carried.is_none() {
         if this_tail(conn)?.is_none() {
             begin_key(conn)?;

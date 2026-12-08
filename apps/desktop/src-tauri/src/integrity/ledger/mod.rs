@@ -40,6 +40,9 @@ mod report;
 mod trust;
 mod waiting;
 
+pub(crate) use binding::CopiedFrom;
+#[cfg(test)]
+pub(crate) use binding::act_on_machine;
 pub(crate) use binding::bound_keys;
 #[cfg(test)]
 use checks::ENTRY_COLUMNS;
@@ -68,10 +71,13 @@ pub(crate) use identity::NewKey;
 pub(crate) use identity::act_as;
 #[cfg(test)]
 pub(crate) use identity::acting_as;
+pub(crate) use identity::copied_from;
 pub(crate) use identity::drop_key_made_now;
 pub use identity::key_id;
 pub(crate) use identity::key_line;
+pub(crate) use identity::note_copy_restored;
 pub(crate) use identity::own_keys;
+pub(crate) use identity::remove_durably;
 #[cfg(test)]
 use identity::restore_identity;
 pub(crate) use identity::sign;
@@ -99,6 +105,7 @@ pub(crate) use lifecycle::is_phone;
 pub(crate) use lifecycle::left_by_takeover;
 pub(crate) use lifecycle::may_take_over;
 pub(crate) use lifecycle::newest_entries;
+pub(crate) use lifecycle::notes_restore_of;
 pub use lifecycle::open;
 pub(crate) use lifecycle::plan_takeover;
 pub use lifecycle::record_restored;
@@ -107,7 +114,9 @@ pub(crate) use lifecycle::restored_at;
 pub(crate) use lifecycle::taken_over_keys;
 pub use lifecycle::this_tail;
 pub(crate) use lifecycle::{last_named_device, named_device};
-pub use loading::load_key;
+pub(crate) use loading::begin_as_copy;
+pub(crate) use loading::note_copying;
+pub use loading::{Folder, load_key};
 pub(crate) use pins::StoredPin;
 pub(crate) use pins::adopt;
 pub(crate) use pins::devices_of;
@@ -193,6 +202,10 @@ const REASON_LEDGER_BROKEN: &str = "ledger_broken";
 /// The reason of a first entry after a handover from a ledger of this PC
 /// that is gone, as when it was emptied.
 const REASON_LEDGER_GONE: &str = "ledger_gone";
+
+/// The reason of the first entry of a PC made from a data folder copied from
+/// another machine, which names that PC, see `backup::copied`.
+pub const REASON_COPIED: &str = "copied";
 
 /// A fresh install took over the PC whose backup it restored, see
 /// `Takeover`. Names that PC, the PC this one was before and the keys it

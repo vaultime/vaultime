@@ -12,7 +12,7 @@ use std::path::Path;
 use ed25519_dalek::SigningKey;
 use log::warn;
 
-use super::binding::{self, Binding, Kept};
+use super::binding::{self, Binding, CopiedFrom, Kept};
 use super::identity::{
     Identity, install, key_from, list_own_keys, public_of, random_seed, read_optional,
     read_previous, remove_durably, replace_private, store_seed,
@@ -32,6 +32,7 @@ struct Loaded {
     unbegun: bool,
     owes: bool,
     pending: Option<String>,
+    copied_from: Option<CopiedFrom>,
 }
 
 impl Loaded {
@@ -44,8 +45,20 @@ impl Loaded {
             pending: self.pending.clone(),
             unbegun: self.unbegun,
             owes: self.owes,
+            copied_from: self.copied_from.clone(),
         }
     }
+}
+
+/// Whose data folder a start found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Folder {
+    /// This machine's.
+    Own,
+    /// One copied from another machine, which becomes a new device, see
+    /// `backup::copied`. Until then this PC acts as the one the copy names,
+    /// without its key, which stays on that machine.
+    Copied,
 }
 
 /// Loads this PC's signing key from the credential store, as the binding in
@@ -61,11 +74,32 @@ impl Loaded {
 /// start once the store still holds every key, the only proof at hand that
 /// it keeps them across a restart. A machine whose store takes nothing keeps
 /// the key in its file, bound by the binding, until one does.
-pub fn load_key(app_dir: &Path, device_id: &str) -> Result<()> {
-    let loaded = match binding::read(app_dir)? {
+pub fn load_key(app_dir: &Path, device_id: &str) -> Result<Folder> {
+    let found = binding::read(app_dir)?;
+    // The marker names another machine whatever the store says, as a copy
+    // of a whole home folder or profile may bring the store along.
+    if let Some(found) = found.as_ref().filter(|found| found.copied()) {
+        warn!("this data folder was copied from another machine");
+        install_loaded(
+            app_dir,
+            device_id,
+            Loaded {
+                copied_from: found.copied_from.clone(),
+                ..held(found, None)
+            },
+        )?;
+        return Ok(Folder::Copied);
+    }
+    let loaded = match found {
         Some(found) => from_binding(app_dir, found)?,
         None => without_binding(app_dir)?,
     };
+    install_loaded(app_dir, device_id, loaded)?;
+    Ok(Folder::Own)
+}
+
+/// Makes this PC the one `loaded` says, as `device_id`.
+fn install_loaded(app_dir: &Path, device_id: &str, loaded: Loaded) -> Result<()> {
     // A key whose ledger did not begin is listed once it did.
     let own = if loaded.unbegun {
         let mut own = list_own_keys(app_dir, [])?;
@@ -87,8 +121,29 @@ pub fn load_key(app_dir: &Path, device_id: &str) -> Result<()> {
         kept: loaded.kept,
         owed: Vec::new(),
         owes: loaded.owes,
+        copied_from: loaded.copied_from,
     });
     Ok(())
+}
+
+/// Notes in the binding of a copied folder that its conversion is under
+/// way, with what it saved, so a start after a crash goes on with it.
+pub(crate) fn note_copying(app_dir: &Path, from: &CopiedFrom) -> Result<()> {
+    let mut found = binding::read(app_dir)?.ok_or_else(|| {
+        VaultimeError::Integrity("the binding of the copied folder is gone".into())
+    })?;
+    found.copied_from = Some(from.clone());
+    binding::write(app_dir, &found)
+}
+
+/// Makes this PC a new device `device_id` with a new key, which a copied
+/// data folder becomes, noting `from` in its binding, so its ledger begins
+/// by naming that PC and the next start restores its backup. The key goes
+/// into the store where it takes it quietly, else it is held in memory
+/// alone, as no other device knows this one yet.
+pub(crate) fn begin_as_copy(app_dir: &Path, device_id: &str, from: CopiedFrom) -> Result<()> {
+    let loaded = fresh(app_dir, Vec::new(), true, Some(from))?;
+    install_loaded(app_dir, device_id, loaded)
 }
 
 /// A folder without a binding: one of an older Vaultime with its key files,
@@ -98,7 +153,7 @@ fn without_binding(app_dir: &Path) -> Result<Loaded> {
     let path = app_dir.join(DEVICE_KEY_FILE);
     if let Some(saved) = read_optional(&path)? {
         if let Some(key) = key_from(&saved, None) {
-            return migrate(app_dir, key, &read_previous(app_dir)?, &[], false);
+            return migrate(app_dir, key, &read_previous(app_dir)?, &[], false, None);
         }
         // Set aside for a new key, and the ledger goes on under that one.
         // Its older entries stay checkable, as each names its key.
@@ -111,18 +166,18 @@ fn without_binding(app_dir: &Path) -> Result<Loaded> {
         crate::backup::move_durably(&path, &aside).map_err(|error| {
             VaultimeError::Integrity(format!("failed to set {} aside: {error}", path.display()))
         })?;
-        return fresh(app_dir, Vec::new(), false);
+        return fresh(app_dir, Vec::new(), false, None);
     }
     let passing = app_dir.join(DEVICE_KEY_PASSING_FILE);
     match read_optional(&passing)?.and_then(|saved| key_from(&saved, None)) {
         Some(key) => {
-            let loaded = migrate(app_dir, key, &[], &[], true)?;
+            let loaded = migrate(app_dir, key, &[], &[], true, None)?;
             if let Err(error) = remove_durably(&passing) {
                 warn!("{error}");
             }
             Ok(loaded)
         }
-        None => fresh(app_dir, Vec::new(), true),
+        None => fresh(app_dir, Vec::new(), true, None),
     }
 }
 
@@ -132,13 +187,14 @@ fn without_binding(app_dir: &Path) -> Result<Loaded> {
 /// their files, bound all the same, and a later start tries again. The
 /// files stay until a later start, see `finish_move`. The binding keeps
 /// the earlier keys a binding named before, `earlier`, whose seeds stay in
-/// the store.
+/// the store, and the note of a copy, `copied_from`.
 fn migrate(
     app_dir: &Path,
     key: SigningKey,
     previous: &[SigningKey],
     earlier: &[String],
     unbegun: bool,
+    copied_from: Option<CopiedFrom>,
 ) -> Result<Loaded> {
     let current = public_of(&key);
     let stored = quietly(|| {
@@ -171,6 +227,7 @@ fn migrate(
         unbegun,
         owes: false,
         pending: None,
+        copied_from,
     };
     // The files still hold every key, so the next start tries again.
     if let Err(error) = binding::write(app_dir, &loaded.binding()) {
@@ -182,7 +239,13 @@ fn migrate(
 /// A new key, kept in the credential store where it takes it quietly, held
 /// in memory alone where the store is locked, and in the key file on a
 /// machine without a store, after the keys restores replaced, `earlier`.
-fn fresh(app_dir: &Path, earlier: Vec<String>, unbegun: bool) -> Result<Loaded> {
+/// The binding keeps the note of a copy, `copied_from`.
+fn fresh(
+    app_dir: &Path,
+    earlier: Vec<String>,
+    unbegun: bool,
+    copied_from: Option<CopiedFrom>,
+) -> Result<Loaded> {
     let key = SigningKey::from_bytes(&random_seed()?);
     let kept = match quietly(|| store_seed(&key)) {
         Ok(()) => Kept::Store,
@@ -206,6 +269,7 @@ fn fresh(app_dir: &Path, earlier: Vec<String>, unbegun: bool) -> Result<Loaded> 
         unbegun,
         owes: false,
         pending: None,
+        copied_from,
     };
     // The binding first: a key file without one reads as an older
     // Vaultime's key, whose ledger began.
@@ -243,7 +307,12 @@ fn from_binding(app_dir: &Path, found: Binding) -> Result<Loaded> {
                 warn!(
                     "the ledger key of an earlier run never reached the credential store, so a new one begins"
                 );
-                fresh(app_dir, found.earlier.clone(), found.unbegun)?
+                fresh(
+                    app_dir,
+                    found.earlier.clone(),
+                    found.unbegun,
+                    found.copied_from.clone(),
+                )?
             }
         }
         Kept::File => match file_key {
@@ -253,6 +322,7 @@ fn from_binding(app_dir: &Path, found: Binding) -> Result<Loaded> {
                 &read_previous(app_dir)?,
                 &found.earlier,
                 found.unbegun,
+                found.copied_from.clone(),
             )?,
             None => lost(app_dir, &found)?,
         },
@@ -271,6 +341,7 @@ fn from_binding(app_dir: &Path, found: Binding) -> Result<Loaded> {
                         &read_previous(app_dir)?,
                         &found.earlier,
                         found.unbegun,
+                        found.copied_from.clone(),
                     )?,
                     None => lost(app_dir, &found)?,
                 },
@@ -347,6 +418,7 @@ fn held(found: &Binding, key: Option<SigningKey>) -> Loaded {
         unbegun: found.unbegun,
         owes: found.owes,
         pending: found.pending.clone(),
+        copied_from: found.copied_from.clone(),
     }
 }
 
@@ -374,7 +446,12 @@ fn lost(app_dir: &Path, found: &Binding) -> Result<Loaded> {
         "the key {} of this PC's ledger is gone, so it goes on under a new key",
         found.current
     );
-    fresh(app_dir, found.earlier.clone(), found.unbegun)
+    fresh(
+        app_dir,
+        found.earlier.clone(),
+        found.unbegun,
+        found.copied_from.clone(),
+    )
 }
 
 /// Takes a new key that a step went down keeping out of the store again,
@@ -723,6 +800,7 @@ mod tests {
                 pending: pending.map(public_of),
                 unbegun: false,
                 owes: false,
+                copied_from: None,
             },
         )
         .unwrap();

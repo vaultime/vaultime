@@ -29,6 +29,21 @@ pub(super) enum Kept {
     Memory,
 }
 
+/// The PC whose data folder this one was copied from, see
+/// `backup::copied`. In the binding of the copy it says the conversion is
+/// under way, in the binding of the new PC that it came from the copy.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct CopiedFrom {
+    pub(crate) device_id: String,
+    /// Where that PC's own ledger stood in the copy.
+    pub(crate) head: Option<super::lifecycle::Head>,
+    /// The backup of the copied database, which the new PC restores.
+    pub(crate) backup: Option<String>,
+    /// Whether that restore went through.
+    #[serde(default)]
+    pub(crate) restored: bool,
+}
+
 /// What `device-key-binding` says.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct Binding {
@@ -54,6 +69,8 @@ pub(super) struct Binding {
     /// pins it owed, which the first run that holds the key signs late.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(super) owes: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) copied_from: Option<CopiedFrom>,
 }
 
 impl Binding {
@@ -63,6 +80,12 @@ impl Binding {
         self.current == public
             || self.earlier.iter().any(|key| key == public)
             || self.pending.as_deref() == Some(public)
+    }
+
+    /// Whether the folder was copied from another machine: its marker names
+    /// another machine than this one, which has an id to tell.
+    pub(super) fn copied(&self) -> bool {
+        matches!((&self.marker, marker(&self.current)), (Some(marked), Some(here)) if *marked != here)
     }
 }
 
@@ -228,6 +251,7 @@ mod tests {
             pending: None,
             unbegun: true,
             owes: false,
+            copied_from: None,
         };
         write(&dir, &binding).unwrap();
         assert_eq!(read(&dir).unwrap(), Some(binding));

@@ -5,6 +5,7 @@
 
 pub mod auto;
 pub mod cloud_merge;
+pub mod copied;
 pub mod crypto;
 pub(crate) mod fingerprint;
 pub mod folder;

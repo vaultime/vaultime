@@ -71,7 +71,7 @@ With the switch on:
 - The ledger notes the takeover with the keys it took over, so it shows and can be checked.
 - Sessions the PC played after that backup, which another PC took in, come back as this PC's own with the next merge of that PC, as long as that PC checked them only with keys this PC counts as its own, the old ones or the new one.
 
-Only a fresh install takes over: one without sessions, merges or restores of its own. It never continues as a phone, which goes on reading its play under its own id, so a phone's backup comes in as another device's. A PC with history of its own restores another PC's backup as described under [Backups](backups.md#restoring). Tracking goes on as that PC right after the restore, without a restart.
+Only a fresh install takes over: one without sessions, merges or restores of its own. It never continues as a phone, which goes on reading its play under its own id, so a phone's backup comes in as another device's. A PC with history of its own restores another PC's backup as described under [Backups](backups.md#restoring). Tracking goes on as that PC right after the restore, without a restart. A data folder copied to another machine is not the PC set up again: it starts as a new PC with the old one's play as that PC's, see [The ledger](ledger.md#a-copied-data-folder).
 
 > [!CAUTION]
 > Taking over trusts the backup the way a new PC trusts any PC it has never seen. The same goes for the first merge after it: a PC this one has never seen is taken at its word, also for the sessions it says it took in from this PC. A made up backup can therefore bring in made up play that reads as this PC's own, just as it could bring in made up play of a new PC on any install.

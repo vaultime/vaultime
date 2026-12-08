@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Dominik Schwimmbeck
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use super::binding::{self, Binding, Kept};
+use super::binding::{self, Binding, CopiedFrom, Kept};
 use crate::backup::{sync_dir, sync_written};
 use crate::constants::{
     DEVICE_KEY_BINDING_FILE, DEVICE_KEY_FILE, DEVICE_KEY_PREVIOUS_FILE, DEVICE_KEYS_FILE,
@@ -54,6 +54,9 @@ pub(super) struct Identity {
     /// Whether a run waited for the key and may have left sessions to sign
     /// late, see `binding::Binding::owes`.
     pub(super) owes: bool,
+    /// The PC whose copied data folder this one came from, see
+    /// `backup::copied`.
+    pub(super) copied_from: Option<CopiedFrom>,
 }
 
 impl Identity {
@@ -73,6 +76,7 @@ impl Identity {
             kept: Kept::Store,
             owed: Vec::new(),
             owes: false,
+            copied_from: None,
         }
     }
 
@@ -86,6 +90,7 @@ impl Identity {
             pending: None,
             unbegun: self.made_now,
             owes: self.owes,
+            copied_from: self.copied_from.clone(),
         }
     }
 }
@@ -195,7 +200,7 @@ pub(crate) fn drop_key_made_now(conn: &Connection) -> Result<()> {
 
 /// Removes the file at `path`, if it is there, and waits until that is on
 /// the disk.
-pub(super) fn remove_durably(path: &Path) -> Result<()> {
+pub(crate) fn remove_durably(path: &Path) -> Result<()> {
     let removed = match fs::remove_file(path) {
         Ok(()) => path.parent().map_or(Ok(()), sync_dir),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -702,6 +707,7 @@ fn naming_pending(before: Option<&str>, old: &str, pending: &str) -> Option<Stri
             pending: None,
             unbegun: false,
             owes: false,
+            copied_from: None,
         },
     };
     binding.pending = Some(pending.to_owned());
@@ -738,6 +744,29 @@ pub(crate) fn key_line() -> Result<Vec<String>> {
             .cloned()
             .collect()
     })
+}
+
+/// The PC whose copied data folder this one came from, if it did.
+pub(crate) fn copied_from() -> Result<Option<CopiedFrom>> {
+    with_identity(|identity| identity.copied_from.clone())
+}
+
+/// Notes that the backup of the copied data folder this PC came from was
+/// restored here, so no start restores it again.
+pub(crate) fn note_copy_restored() -> Result<()> {
+    let found = with_identity(|identity| {
+        if let Some(from) = identity.copied_from.as_mut() {
+            from.restored = true;
+        }
+        identity
+            .app_dir
+            .clone()
+            .map(|dir| (dir, identity.binding()))
+    })?;
+    match found {
+        Some((dir, binding)) => binding::write(&dir, &binding),
+        None => Ok(()),
+    }
 }
 
 /// The device id this PC's ledger names.

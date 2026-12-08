@@ -76,21 +76,7 @@ pub fn boot(app_dir: PathBuf, ask: impl FnOnce(&str, &Path) -> bool) -> Result<C
     backup::sweep(&app_dir);
     let db_path = app_dir.join(DATABASE_FILE);
     let first_start = !db_path.exists();
-    let device_id = device_id(&app_dir, &db_path)?;
-    // Before the database opens, as a restore at start checks sessions with
-    // it, and quietly, as nothing asks the player before the window shows.
-    crate::secure_storage::quietly(|| integrity::ledger::load_key(&app_dir, &device_id)).map_err(
-        |error| {
-            Stop::Fatal(format!(
-                concat!(
-                    "Vaultime could not load the key of this ",
-                    device!(),
-                    "'s ledger. {}"
-                ),
-                error.user_message()
-            ))
-        },
-    )?;
+    let device_id = load_identity(&app_dir, &db_path, &asset_cache_dir)?;
     let platform = std::env::consts::OS.to_string();
     let version = env!("CARGO_PKG_VERSION").to_string();
     let context = AppContext {
@@ -122,7 +108,16 @@ pub fn boot(app_dir: PathBuf, ask: impl FnOnce(&str, &Path) -> bool) -> Result<C
         return Err(Stop::Fatal(message));
     }
     info!("device registered: {device_id} ({platform} v{version})");
+    // The restore of a copied data folder signs before anything records,
+    // so a key the store keeps locked is read as a restore at start reads
+    // it, and its message says when that fails.
+    let asked =
+        backup::copied::waiting_copy().is_some() && !integrity::ledger::holds_key().unwrap_or(true);
+    if asked && let Err(error) = integrity::ledger::hold_key_as_player() {
+        log::warn!("the key of this new PC waits for the credential store: {error}");
+    }
     begin_ledger(&database, restored.as_deref())?;
+    restore_copy(&database, &asset_cache_dir, &context, asked)?;
     if let Err(error) =
         database.with_conn(|conn| db::repo::settings::note_changes_from_before(conn, &device_id))
     {
@@ -137,6 +132,84 @@ pub fn boot(app_dir: PathBuf, ask: impl FnOnce(&str, &Path) -> bool) -> Result<C
         first_start,
         restored,
     })
+}
+
+/// This device's id and ledger key, loaded before the database opens, as a
+/// restore at start checks sessions with it, and quietly, as nothing asks
+/// the player before the window shows. A data folder copied from another
+/// machine becomes a new device first, see `backup::copied`.
+fn load_identity(app_dir: &Path, db_path: &Path, asset_cache_dir: &Path) -> Result<String, Stop> {
+    let device_id = device_id(app_dir, db_path)?;
+    let folder =
+        crate::secure_storage::quietly(|| integrity::ledger::load_key(app_dir, &device_id))
+            .map_err(|error| {
+                Stop::Fatal(format!(
+                    concat!(
+                        "Vaultime could not load the key of this ",
+                        device!(),
+                        "'s ledger. {}"
+                    ),
+                    error.user_message()
+                ))
+            })?;
+    if folder == integrity::ledger::Folder::Own {
+        return Ok(device_id);
+    }
+    let assets = AssetManager::new(asset_cache_dir.to_owned());
+    crate::secure_storage::quietly(|| backup::copied::convert(app_dir, &device_id, &assets)).map_err(
+        |error| {
+            Stop::Fatal(format!(
+                concat!(
+                    "Vaultime found its data folder copied from another machine and could not make it a ",
+                    device!(),
+                    " of its own. {}\n\nStart Vaultime again. Its data stays as it was until this works. If it keeps failing as its database does not open, move {} out of {}: Vaultime then starts as a new ",
+                    device!(),
+                    " without that play, and Settings, Local backups can restore one of the automatic backups in its backups folder."
+                ),
+                error.user_message(),
+                DATABASE_FILE,
+                app_dir.display()
+            ))
+        },
+    )
+}
+
+/// Brings in the play of the data folder this PC was copied from, see
+/// `backup::copied::restore_copy`. Nothing records before it did, so a
+/// restore that fails stops the start and says how to go on without it.
+/// After the store was `asked` for the key, its calls may ask again.
+fn restore_copy(
+    database: &Database,
+    asset_cache_dir: &Path,
+    context: &AppContext,
+    asked: bool,
+) -> Result<(), Stop> {
+    let assets = AssetManager::new(asset_cache_dir.to_owned());
+    let restore = || backup::copied::restore_copy(database, &assets, context);
+    if asked {
+        restore()
+    } else {
+        crate::secure_storage::quietly(restore)
+    }
+    .map_err(|error| {
+            let backup = backup::copied::waiting_copy().unwrap_or_default();
+            let next = if error.kind() == "locked" {
+                "Start Vaultime again and let the credential store open when it asks, as it keeps the key the restore signs with.".to_owned()
+            } else {
+                format!(
+                    "Start Vaultime again. If this keeps happening, move the backup {backup} out of its folder. Vaultime then starts without that play, and Settings, Other PCs can merge it later."
+                )
+            };
+            Stop::Fatal(format!(
+                concat!(
+                    "Vaultime could not bring the play of the data folder copied from another machine into this new ",
+                    device!(),
+                    ". {}\n\n{}"
+                ),
+                error.user_message(),
+                next
+            ))
+        })
 }
 
 /// Readies this PC's ledger, see `integrity::ledger::open`. Sessions
@@ -688,6 +761,7 @@ fn own_public_keys(
 mod tests {
     use super::*;
     use crate::constants::DEVICE_KEY_BINDING_FILE;
+    use rusqlite::OptionalExtension;
 
     #[test]
     fn a_mac_leaves_the_local_network_out_of_its_host_name() {
@@ -966,6 +1040,182 @@ mod tests {
         // The next start keeps the new key.
         boot(dir.to_path_buf(), |_, _| unreachable!()).unwrap();
         assert_eq!(integrity::ledger::key_id().unwrap(), new);
+        integrity::ledger::act_as(None);
+    }
+
+    #[test]
+    fn copied_folder_becomes_new_pc() {
+        let dir = crate::test_support::scratch("copied-folder");
+        let first = boot(dir.to_path_buf(), |_, _| unreachable!()).unwrap();
+        let old = first.context.device_id.clone();
+        let session = played_once(&first.database, &old);
+        drop(first);
+        // The folder moves to another machine, with the store along.
+        integrity::ledger::act_on_machine(Some("other-machine"));
+        let second = boot(dir.to_path_buf(), |_, _| unreachable!()).unwrap();
+        let new = second.context.device_id.clone();
+        assert_ne!(new, old);
+        assert_eq!(integrity::ledger::this_device().unwrap(), new);
+        assert_eq!(fs::read_to_string(dir.join(DEVICE_ID_FILE)).unwrap(), new);
+        let from = integrity::ledger::copied_from().unwrap();
+        assert!(from.is_some_and(|from| from.restored));
+        // The old PC's play came in as that PC's and counts.
+        let owner: String = second
+            .database
+            .with_conn(|conn| {
+                conn.query_row(
+                    "SELECT device_id FROM sessions WHERE id = ?1",
+                    [&session],
+                    |row| row.get(0),
+                )
+                .map_err(db::repo::map_db)
+            })
+            .unwrap();
+        assert_eq!(owner, old);
+        assert_eq!(problem_of(&second.database, &session), None);
+        // The new PC's ledger begins by naming the copy.
+        let named: String = second
+            .database
+            .with_conn(|conn| {
+                conn.query_row(
+                    "SELECT json_extract(payload_json, '$.copied_from.device_id') FROM ledger_entries
+                     WHERE entry_type = 'began' AND json_extract(payload_json, '$.reason') = 'copied'",
+                    [],
+                    |row| row.get(0),
+                )
+                .map_err(db::repo::map_db)
+            })
+            .unwrap();
+        assert_eq!(named, old);
+        assert!(dir.join(format!("{DEVICE_KEYS_FILE}.copied")).exists());
+        drop(second);
+        // The next start goes on as the new PC.
+        let third = boot(dir.to_path_buf(), |_, _| unreachable!()).unwrap();
+        assert_eq!(third.context.device_id, new);
+        assert_eq!(problem_of(&third.database, &session), None);
+        integrity::ledger::act_on_machine(Some("test-machine"));
+        integrity::ledger::act_as(None);
+    }
+
+    /// Turns the folder at `dir` of the PC `old` into a new PC as a start on
+    /// another machine does, up to where it went down before the copied play
+    /// came in. Returns the backup that waits.
+    fn copied_halfway(dir: &Path, old: &str) -> PathBuf {
+        integrity::ledger::act_on_machine(Some("other-machine"));
+        let folder = integrity::ledger::load_key(dir, old).unwrap();
+        assert_eq!(folder, integrity::ledger::Folder::Copied);
+        let assets = AssetManager::new(dir.join(ASSET_CACHE_DIR));
+        backup::copied::convert(dir, old, &assets).unwrap();
+        PathBuf::from(backup::copied::waiting_copy().unwrap())
+    }
+
+    fn owner_of(database: &Database, session: &str) -> Option<String> {
+        database
+            .with_conn(|conn| {
+                conn.query_row(
+                    "SELECT device_id FROM sessions WHERE id = ?1",
+                    [session],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(db::repo::map_db)
+            })
+            .unwrap()
+    }
+
+    #[test]
+    fn copy_goes_on_after_crash() {
+        let dir = crate::test_support::scratch("copy-crash");
+        let first = boot(dir.to_path_buf(), |_, _| unreachable!()).unwrap();
+        let old = first.context.device_id.clone();
+        let session = played_once(&first.database, &old);
+        drop(first);
+        // The new key never reached the locked store before the start went
+        // down, so the next one takes another and keeps the copy's note.
+        crate::secure_storage::lock_quietly(true);
+        copied_halfway(&dir, &old);
+        crate::secure_storage::lock_quietly(false);
+        crate::secure_storage::forget_held();
+        let second = boot(dir.to_path_buf(), |_, _| unreachable!()).unwrap();
+        assert_ne!(second.context.device_id, old);
+        assert_eq!(
+            owner_of(&second.database, &session).as_deref(),
+            Some(old.as_str())
+        );
+        assert_eq!(problem_of(&second.database, &session), None);
+        assert!(
+            integrity::ledger::copied_from()
+                .unwrap()
+                .is_some_and(|from| from.restored)
+        );
+        integrity::ledger::act_on_machine(Some("test-machine"));
+        integrity::ledger::act_as(None);
+    }
+
+    #[test]
+    fn copy_restore_reads_locked_key() {
+        let dir = crate::test_support::scratch("copy-locked");
+        let first = boot(dir.to_path_buf(), |_, _| unreachable!()).unwrap();
+        let old = first.context.device_id.clone();
+        let session = played_once(&first.database, &old);
+        drop(first);
+        copied_halfway(&dir, &old);
+        // The store keeps the new key locked at the start that goes on.
+        crate::secure_storage::forget_held();
+        crate::secure_storage::lock_quietly(true);
+        let second = boot(dir.to_path_buf(), |_, _| unreachable!()).unwrap();
+        crate::secure_storage::lock_quietly(false);
+        assert_eq!(
+            owner_of(&second.database, &session).as_deref(),
+            Some(old.as_str())
+        );
+        integrity::ledger::act_on_machine(Some("test-machine"));
+        integrity::ledger::act_as(None);
+    }
+
+    #[test]
+    fn copy_drops_old_key_files() {
+        let dir = crate::test_support::scratch("copy-key-files");
+        // No store answers, so the old PC keeps its key in its file.
+        crate::secure_storage::fail_next(1, false);
+        let first = boot(dir.to_path_buf(), |_, _| unreachable!()).unwrap();
+        let old = first.context.device_id.clone();
+        assert!(dir.join(DEVICE_KEY_FILE).exists());
+        drop(first);
+        integrity::ledger::act_on_machine(Some("other-machine"));
+        let second = boot(dir.to_path_buf(), |_, _| unreachable!()).unwrap();
+        assert_ne!(second.context.device_id, old);
+        assert!(!dir.join(format!("{DEVICE_KEY_FILE}.copied")).exists());
+        // The new key is in the store, so no key file is left.
+        assert!(!dir.join(DEVICE_KEY_FILE).exists());
+        integrity::ledger::act_on_machine(Some("test-machine"));
+        integrity::ledger::act_as(None);
+    }
+
+    #[test]
+    fn failed_copy_restore_stops_start() {
+        let dir = crate::test_support::scratch("copy-fails");
+        let first = boot(dir.to_path_buf(), |_, _| unreachable!()).unwrap();
+        let old = first.context.device_id.clone();
+        let session = played_once(&first.database, &old);
+        drop(first);
+        let backup = copied_halfway(&dir, &old);
+        let manifest = backup.join(backup::BACKUP_MANIFEST_FILE);
+        fs::write(&manifest, "{").unwrap();
+        let Err(Stop::Fatal(message)) = boot(dir.to_path_buf(), |_, _| unreachable!()) else {
+            panic!("the start stops");
+        };
+        assert!(message.contains(&*backup.to_string_lossy()), "{message}");
+        // The player moved the backup away, so the PC goes on without it.
+        fs::rename(&backup, backup.with_file_name("moved-away")).unwrap();
+        let second = boot(dir.to_path_buf(), |_, _| unreachable!()).unwrap();
+        assert_eq!(owner_of(&second.database, &session), None);
+        assert!(
+            integrity::ledger::copied_from()
+                .unwrap()
+                .is_some_and(|from| from.restored)
+        );
+        integrity::ledger::act_on_machine(Some("test-machine"));
         integrity::ledger::act_as(None);
     }
 

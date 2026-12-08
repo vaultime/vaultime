@@ -53,7 +53,7 @@ Below the folder, every PC with a backup there has a row:
 
 A folder that is away, like a drive that is unplugged, or one the system does not let Vaultime open says so in place of the rows. On a Mac, allow Vaultime the folder in System Settings, Privacy & Security, Files and Folders. When the newest backup of this PC did not get into the folder, the section says why until one does.
 
-Only one copy of Vaultime puts the backups of a PC into the folder. When another copy runs as the same PC, as after its data folder was copied to a new PC, the section says so, and choosing the folder again with **Change** on the PC you use makes that copy the one that does.
+Only one copy of Vaultime puts the backups of a PC into the folder. When another copy runs as the same PC, as after an earlier Vaultime's data folder was copied to a new PC, the section says so, and choosing the folder again with **Change** on the PC you use makes that copy the one that does.
 
 A backup the sync service is still bringing in fails its check and waits for the next look. One whose images are not all there yet waits for them up to an hour before it comes in by itself, then comes in without the missing ones, which come at a later look once they arrived. **Merge** and **Restore** never wait for them.
 
@@ -140,7 +140,7 @@ The first backup after the move uploads every image again, as the account's new 
 - **Restore** on a backup works like a local restore, after you confirm.
 - **Your devices** lists every PC and phone signed in to your account, by the name you gave it. A PC from a version before 0.7 shows as Vaultime Windows Desktop or Vaultime Linux Desktop. **Remove** signs out a device you no longer use and frees its place, and its backups stay.
 - **Change password** asks for the current password and a new one. **Sign out my other PCs** is on by default, so a password that got out stops working everywhere else. Your backups stay as they are.
-- When another copy of Vaultime backs up as this PC, as after you copied its data folder to a new PC, the server turns this PC's backups away and the Cloud page says so. **This is the PC I use** takes its place back, and from then on the server turns the other copy away.
+- When another copy of Vaultime backs up as this PC, as after you copied the data folder of an earlier Vaultime to a new PC, the server turns this PC's backups away and the Cloud page says so. **This is the PC I use** takes its place back, and from then on the server turns the other copy away.
 
 ### Space and rotation
 

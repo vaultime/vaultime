@@ -690,6 +690,9 @@ pub const AUTO_BACKUP_KEEP: usize = 7;
 /// Folder name prefix of the backups made before a merge, kept apart from
 /// the daily ones.
 pub const SAFETY_BACKUP_PREFIX: &str = "vaultime-safety";
+/// Folder name prefix of the backup a data folder copied from another
+/// machine is saved as before it goes on as a new device.
+pub const COPIED_BACKUP_PREFIX: &str = "vaultime-copied";
 /// Backups made before a merge that are kept, older ones are deleted.
 pub const SAFETY_BACKUP_KEEP: usize = 3;
 /// Folder name prefix of the backups made for paired devices, when the

@@ -20,7 +20,7 @@ Inside the data folder:
 : Copies of your cover art and other images, with a small copy of each cover for the library and its colors. Backups take the images, the small copies and colors are made again.
 
 `backups`
-: Automatic backups, unless you picked another folder.
+: Automatic backups, unless you picked another folder, and the backup of a data folder copied from another machine, see [The ledger](ledger.md#a-copied-data-folder).
 
 `automatic-backups.json`
 : The place in line of the newest automatic backup, which tells which backup is newer whatever the clock says. No backup carries it.
