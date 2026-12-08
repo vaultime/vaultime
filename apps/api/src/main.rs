@@ -278,6 +278,10 @@ mod tests {
             25,
             "d99d88ab1047fc930b39a29c6703272bf4088503c0a204b162edfc5468d7289b3a79bab8ad650e1dcc109c9a4c11a5ff",
         ),
+        (
+            26,
+            "50d4b4115373600352de9c156b41404d8bbb762b9560a97c72f46585dffa22ca4431773b24ac22c53ffcca49650fed18",
+        ),
     ];
 
     #[test]

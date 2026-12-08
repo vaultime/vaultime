@@ -62,6 +62,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A check that fails costs no old backup.** When the server could not check whether a new backup fits beside the newest backups of your other PCs, it still removed older backups to make room. It now keeps them, and the upload fails, so the device tries again later.
 - **Files left behind go.** Every hour the server removes the files of uploads that never finished, as a server stopped in the middle of an upload leaves them. It keeps the other files its database does not name and the folder of an account it does not know, and notes them in its log, as the database may be older than those files or not the one they belong to.
 - **A removal that fails leaves no broken backup.** When the server failed halfway through removing an old backup, it could go on listing one whose file was gone, which then failed to restore or merge. It now takes the backup off the list first. A file left behind stays, and the hourly cleanup notes it in its log among the files no row names.
+- **Old backups go without a new one.** Old backups made room only right after an upload. The server now checks every account once an hour, so one whose old backups could not be removed then, or whose limits were lowered, fits them again without waiting for its next backup.
 
 ### Backups
 

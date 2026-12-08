@@ -679,7 +679,7 @@ pub async fn until_held_up(db: &PgPool) {
 }
 
 /// Makes every delete of a row of `table` fail, as a database that breaks
-/// would.
+/// would, until `allow_deletes`.
 pub async fn refuse_deletes(db: &PgPool, table: &str) {
     sqlx::query(
         "CREATE OR REPLACE FUNCTION refuse() RETURNS trigger LANGUAGE plpgsql
@@ -690,6 +690,16 @@ pub async fn refuse_deletes(db: &PgPool, table: &str) {
     .unwrap();
     sqlx::query(sqlx::AssertSqlSafe(format!(
         "CREATE TRIGGER refuse BEFORE DELETE ON {table} FOR EACH ROW EXECUTE FUNCTION refuse()"
+    )))
+    .execute(db)
+    .await
+    .unwrap();
+}
+
+/// Lets deletes of rows of `table` through again.
+pub async fn allow_deletes(db: &PgPool, table: &str) {
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "DROP TRIGGER refuse ON {table}"
     )))
     .execute(db)
     .await

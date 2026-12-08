@@ -240,11 +240,14 @@ pub async fn storage(
     auth: DeviceSession,
     State(state): State<AppState>,
 ) -> AppResult<Json<StorageResponse>> {
-    let (backup_bytes, artwork_bytes) = usage_parts(&state, auth.account_id()).await?;
+    let (backup_bytes, artwork_bytes, cleanup_failing_secs) =
+        usage_parts(&state, auth.account_id()).await?;
     Ok(Json(StorageResponse {
         backup_bytes,
         artwork_bytes,
         limit_bytes: state.config.max_account_bytes,
+        // A clock set back since the failure reads as one just now.
+        cleanup_failing_secs: cleanup_failing_secs.map(|secs| secs.max(0)),
     }))
 }
 
@@ -393,11 +396,15 @@ pub(super) async fn kept_usage(state: &AppState, account_id: Uuid) -> AppResult<
     .await?)
 }
 
-async fn usage_parts(state: &AppState, account_id: Uuid) -> AppResult<(i64, i64)> {
-    Ok(sqlx::query_as::<_, (i64, i64)>(
+/// The bytes of the account's backups and of its artwork, and for how many
+/// seconds of the server's clock its cleanup has failed, if it does.
+async fn usage_parts(state: &AppState, account_id: Uuid) -> AppResult<(i64, i64, Option<i64>)> {
+    Ok(sqlx::query_as::<_, (i64, i64, Option<i64>)>(
         "SELECT
              COALESCE((SELECT SUM(size_bytes) FROM cloud_backups WHERE account_id = $1), 0)::BIGINT,
-             COALESCE((SELECT SUM(size_bytes) FROM cloud_blobs WHERE account_id = $1), 0)::BIGINT",
+             COALESCE((SELECT SUM(size_bytes) FROM cloud_blobs WHERE account_id = $1), 0)::BIGINT,
+             (SELECT FLOOR(EXTRACT(EPOCH FROM NOW() - cleanup_failed_at))::BIGINT
+              FROM cloud_accounts WHERE id = $1)",
     )
     .bind(account_id)
     .fetch_one(&state.db)
@@ -607,7 +614,10 @@ mod db_tests {
             .await;
         assert_eq!(
             storage,
-            json!({ "backup_bytes": 3, "artwork_bytes": 15, "limit_bytes": 4096 })
+            json!({
+                "backup_bytes": 3, "artwork_bytes": 15, "limit_bytes": 4096,
+                "cleanup_failing_secs": null,
+            })
         );
     }
 

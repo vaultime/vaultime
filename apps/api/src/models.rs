@@ -345,6 +345,10 @@ pub struct StorageResponse {
     pub backup_bytes: i64,
     pub artwork_bytes: i64,
     pub limit_bytes: i64,
+    /// For how many seconds of the server's clock its hourly cleanup of the
+    /// account has failed, rotating out old backups, removing unused artwork
+    /// and the files of unfinished uploads, or null while it succeeds.
+    pub cleanup_failing_secs: Option<i64>,
 }
 
 #[derive(Debug, Serialize, FromRow)]

@@ -2,8 +2,10 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! Cleanup that runs on a timer, so an account that never uploads again still
-//! loses its stale uploads and unused artwork, and the files of uploads that
-//! never finished go.
+//! loses its stale uploads and unused artwork, fits its limits again after a
+//! rotation that failed, and the files of uploads that never finished go. A
+//! cleanup that fails is noted with the account until one succeeds, and the
+//! storage answer reports the note to the account's devices.
 
 use std::collections::{BTreeSet, HashSet};
 use std::ffi::OsStr;
@@ -14,7 +16,7 @@ use std::time::Duration;
 use tokio::fs;
 use uuid::Uuid;
 
-use super::backups::{prune_stale_pending_backups, remove_file_if_present};
+use super::backups::{prune_stale_pending_backups, remove_file_if_present, rotate_account};
 use super::blobs::{BLOB_FOLDER, collect_unreferenced_blobs};
 use crate::AppState;
 use crate::constants::{MAINTENANCE_INTERVAL_SECS, UNNAMED_FILES_LOGGED};
@@ -36,9 +38,8 @@ async fn run(state: &AppState) -> AppResult<()> {
     // Looks for one row of each account, not at every image of the server.
     let accounts = sqlx::query_scalar::<_, Uuid>(
         "SELECT a.id FROM cloud_accounts a
-         WHERE EXISTS (
-                   SELECT 1 FROM cloud_backups b WHERE b.account_id = a.id AND b.status = 'pending'
-               )
+         WHERE a.cleanup_failed_at IS NOT NULL
+            OR EXISTS (SELECT 1 FROM cloud_backups b WHERE b.account_id = a.id)
             OR EXISTS (SELECT 1 FROM cloud_blobs b WHERE b.account_id = a.id)",
     )
     .fetch_all(&state.db)
@@ -55,13 +56,20 @@ async fn run(state: &AppState) -> AppResult<()> {
         let Some(_upload) = state.limits.uploads.try_lock(account_id) else {
             continue;
         };
-        let cleaned = async {
-            prune_stale_pending_backups(state, account_id).await?;
-            collect_unreferenced_blobs(state, account_id).await?;
-            sweep_files(state, account_id).await
-        };
-        if let Err(error) = cleaned.await {
+        // Each step runs also when one before it failed.
+        let steps = [
+            prune_stale_pending_backups(state, account_id).await,
+            rotate_account(state, account_id).await,
+            collect_unreferenced_blobs(state, account_id).await,
+            sweep_files(state, account_id).await,
+        ];
+        let mut failed = false;
+        for error in steps.into_iter().filter_map(Result::err) {
             tracing::error!(%account_id, error = %error, "account cleanup failed");
+            failed = true;
+        }
+        if let Err(error) = note_cleanup(state, account_id, failed).await {
+            tracing::error!(%account_id, error = %error, "noting the account cleanup failed");
         }
     }
 
@@ -70,6 +78,22 @@ async fn run(state: &AppState) -> AppResult<()> {
     super::links::prune(state).await?;
     // Revoked tokens stay until they expire, so a copy that comes back is recognized.
     sqlx::query("DELETE FROM cloud_refresh_tokens WHERE expires_at < NOW()")
+        .execute(&state.db)
+        .await?;
+    Ok(())
+}
+
+/// Notes since when the account's cleanup fails, or that it succeeded.
+async fn note_cleanup(state: &AppState, account_id: Uuid, failed: bool) -> AppResult<()> {
+    let note = if failed {
+        "UPDATE cloud_accounts SET cleanup_failed_at = COALESCE(cleanup_failed_at, NOW())
+         WHERE id = $1"
+    } else {
+        "UPDATE cloud_accounts SET cleanup_failed_at = NULL
+         WHERE id = $1 AND cleanup_failed_at IS NOT NULL"
+    };
+    sqlx::query(note)
+        .bind(account_id)
         .execute(&state.db)
         .await?;
     Ok(())
@@ -207,7 +231,7 @@ mod db_tests {
 
     use super::run;
     use crate::constants::SIGN_IN_FAILURES_FORGOTTEN_SECS;
-    use crate::testing::{NewAccount, Server};
+    use crate::testing::{NewAccount, Server, allow_deletes, refuse_deletes};
 
     /// An upload of a new account that began two hours ago and never
     /// finished, with the part file it left.
@@ -443,5 +467,93 @@ mod db_tests {
         assert_eq!(files(&folder), kept);
         assert_eq!(files(&folder.join("blobs")), kept_art);
         assert_eq!(files(&unknown), ["backup.vaultime.enc"]);
+    }
+
+    /// Anna's token and three backups of her PC, the newest first, where
+    /// the account keeps two, as an upload whose rotation failed leaves them.
+    async fn over_its_limits(server: &Server) -> (String, Vec<String>) {
+        let anna = NewAccount::new("anna");
+        let token = server.sign_up_device(&anna).await.access;
+        let mut pc = server.pc(&anna, "pc-a").await;
+        let mut ids = Vec::new();
+        for content in [b"a1", b"a2"] {
+            ids.insert(0, server.back_up(&anna, &token, &mut pc, content).await);
+        }
+        refuse_deletes(&server.db, "cloud_backups").await;
+        ids.insert(0, server.back_up(&anna, &token, &mut pc, b"a3").await);
+        (token, ids)
+    }
+
+    fn limits(config: &mut crate::config::Config) {
+        config.max_complete_backups_per_account = 2;
+        config.min_backup_interval_secs = 0;
+    }
+
+    async fn listed(server: &Server, token: &str) -> Vec<String> {
+        let (status, list) = server
+            .send(Method::GET, "/v2/backups", Some(token), None)
+            .await;
+        assert_eq!(status, StatusCode::OK, "{list}");
+        let rows = list.as_array().unwrap().iter();
+        rows.map(|row| row["id"].as_str().unwrap().to_owned())
+            .collect()
+    }
+
+    #[sqlx::test]
+    async fn rotates_what_uploads_missed(db: PgPool) {
+        let server = Server::with(db, limits);
+        let (token, ids) = over_its_limits(&server).await;
+        allow_deletes(&server.db, "cloud_backups").await;
+        assert_eq!(listed(&server, &token).await, ids);
+
+        run(&server.state).await.unwrap();
+        assert_eq!(listed(&server, &token).await, ids[..2]);
+    }
+
+    #[sqlx::test]
+    async fn failed_step_holds_none(db: PgPool) {
+        let server = Server::with(db, limits);
+        over_its_limits(&server).await;
+        let account = server.account_id("anna").await.to_string();
+        let stray = server
+            .state
+            .config
+            .backup_root
+            .join(format!("{account}/{}.part", Uuid::new_v4()));
+        std::fs::write(&stray, b"left").unwrap();
+
+        // Rotation fails, as deletes are still refused, and the sweep runs.
+        run(&server.state).await.unwrap();
+        assert!(!stray.exists());
+    }
+
+    #[sqlx::test]
+    async fn failed_cleanup_shows_in_storage(db: PgPool) {
+        let server = Server::with(db, limits);
+        let (token, _) = over_its_limits(&server).await;
+        let failing = async || {
+            let (status, storage) = server
+                .send(Method::GET, "/v2/storage", Some(&token), None)
+                .await;
+            assert_eq!(status, StatusCode::OK, "{storage}");
+            storage["cleanup_failing_secs"].as_i64()
+        };
+        // The upload's own failure waits for the maintenance to try again.
+        assert_eq!(failing().await, None);
+
+        run(&server.state).await.unwrap();
+        // Seconds since this round, however slow the machine.
+        assert!(failing().await.is_some_and(|secs| secs < 60));
+        sqlx::query("UPDATE cloud_accounts SET cleanup_failed_at = NOW() - INTERVAL '2 hours'")
+            .execute(&server.db)
+            .await
+            .unwrap();
+        // It counts from the first failure, which the next one keeps.
+        run(&server.state).await.unwrap();
+        assert!(failing().await.is_some_and(|secs| secs >= 2 * 60 * 60));
+
+        allow_deletes(&server.db, "cloud_backups").await;
+        run(&server.state).await.unwrap();
+        assert_eq!(failing().await, None);
     }
 }

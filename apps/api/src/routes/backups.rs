@@ -329,6 +329,8 @@ pub async fn upload_backup_content(
     };
     let _upload = incoming.keep();
 
+    // The backup is stored. The maintenance runs what fails here again and
+    // reports a failure that stays.
     if let Err(error) = rotate_complete_backups(&state, auth.account_id(), backup_id).await {
         tracing::error!(account_id = %auth.account_id(), error = %error, "backup rotation failed");
     }
@@ -778,6 +780,25 @@ fn removal_order(backups: &[Complete], keep_id: Uuid) -> Vec<&Complete> {
             *count = count.saturating_sub(1);
         }
     }
+}
+
+/// Rotates and makes room as after an upload, keeping the account's newest
+/// backup as an upload keeps the one it stored, so an account whose rotation
+/// failed or whose limits shrank fits them again without a new backup.
+pub(super) async fn rotate_account(state: &AppState, account_id: Uuid) -> AppResult<()> {
+    let newest = sqlx::query_scalar::<_, Uuid>(
+        "SELECT id FROM cloud_backups WHERE account_id = $1 AND status = 'complete'
+         ORDER BY uploaded_at DESC, id DESC
+         LIMIT 1",
+    )
+    .bind(account_id)
+    .fetch_optional(&state.db)
+    .await?;
+    let Some(newest) = newest else {
+        return Ok(());
+    };
+    rotate_complete_backups(state, account_id, newest).await?;
+    make_room(state, account_id, newest).await
 }
 
 /// Keeps `keep_id`, the newest backup of every PC and others up to
